@@ -136,6 +136,12 @@ fn keychain_clear(account: &str) {
 /// behind in Credential Manager.
 pub const CLEAR_CREDENTIALS_ARG: &str = "--clear-credentials";
 
+/// Whether this run is the uninstallers' credential cleanup: the flag
+/// anywhere after the program path (`args` as `std::env::args()` gives it).
+pub fn is_clear_credentials_run<I: IntoIterator<Item = String>>(args: I) -> bool {
+    args.into_iter().skip(1).any(|a| a == CLEAR_CREDENTIALS_ARG)
+}
+
 /// What `--clear-credentials` does: the keychain half of `wipe_tokens`,
 /// which needs no running app.
 pub fn clear_stored_credentials() {
@@ -902,6 +908,21 @@ async fn confirm_dialog(window: tauri::WebviewWindow, message: String) -> bool {
     rx.recv().await.unwrap_or(false)
 }
 
+/// Whether a new-window request (`target="_blank"`, window.open()) goes to
+/// the default browser: web pages only. Anything else — file:, javascript:,
+/// the TV app's shell scheme, custom protocols — is never handed to the OS.
+fn opens_in_browser(url: &url::Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+}
+
+/// Whether the close button hides `label`'s window to the tray instead of
+/// quitting: only the main window, and only while there is a tray to bring
+/// it back from (TV mode has none).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn hides_on_close(label: &str, has_tray: bool) -> bool {
+    label == "main" && has_tray
+}
+
 /// Builds the "main" window from its tauri.conf.json entry (which has
 /// "create": false), with the TV app's shell requests wired up and, in TV
 /// mode, full screen with the local web UI handed over to the TV app
@@ -952,7 +973,7 @@ fn build_main_window(app: &tauri::App, tv: bool) -> Result<(), Box<dyn std::erro
     // links such as the API-key pages in Settings did nothing. No other
     // scheme (file:, custom protocols) is handed to the OS.
     .on_new_window(|url, _features| {
-        if matches!(url.scheme(), "http" | "https") {
+        if opens_in_browser(&url) {
             if let Err(e) = open::that_detached(url.as_str()) {
                 eprintln!("open {url}: {e}");
             }
@@ -1021,7 +1042,7 @@ const KEY_TRAY_HINT_SHOWN: &str = "close_to_tray_hint_shown";
 #[cfg(target_os = "windows")]
 fn close_to_tray(window: &tauri::Window, api: &tauri::CloseRequestApi) {
     let app = window.app_handle();
-    if window.label() != "main" || app.tray_by_id("main").is_none() {
+    if !hides_on_close(window.label(), app.tray_by_id("main").is_some()) {
         return;
     }
     api.prevent_close();
@@ -1465,5 +1486,92 @@ mod server_url_tests {
             let m = describe_transport_error(Io, detail, false);
             assert!(m.contains("closed before the server answered"), "{detail}: {m}");
         }
+    }
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    #[test]
+    fn only_web_pages_open_in_the_browser() {
+        for (u, browser) in [
+            ("https://www.themoviedb.org/settings/api", true),
+            ("http://10.0.0.66:7070/web/", true),
+            ("file:///C:/Windows/System32/calc.exe", false),
+            ("javascript:alert(1)", false),
+            ("onscreen-shell://exit", false),
+            ("ms-settings:privacy", false),
+            ("data:text/html,hi", false),
+            ("mailto:someone@example.com", false),
+        ] {
+            assert_eq!(opens_in_browser(&url::Url::parse(u).unwrap()), browser, "{u}");
+        }
+    }
+
+    #[test]
+    fn the_close_button_hides_only_the_main_window_and_only_with_a_tray() {
+        assert!(hides_on_close("main", true));
+        assert!(!hides_on_close("main", false), "TV mode has no tray: close quits");
+        assert!(!hides_on_close("other", true));
+    }
+
+    #[test]
+    fn the_credential_cleanup_run_is_recognised_after_the_program_path_only() {
+        let run = |a: &[&str]| is_clear_credentials_run(a.iter().map(|s| s.to_string()));
+        assert!(run(&["onscreen-desktop.exe", "--clear-credentials"]));
+        assert!(run(&["onscreen-desktop.exe", "--tv-mode", "--clear-credentials"]));
+        assert!(!run(&["onscreen-desktop.exe"]));
+        assert!(!run(&["onscreen-desktop.exe", "--tv-mode"]));
+        assert!(!run(&["--clear-credentials"]), "argv[0] is the program path, not a flag");
+        assert!(!run(&[]));
+    }
+
+    /// The uninstallers reach the cleanup only through tauri.conf.json, the
+    /// NSIS hook and the WiX fragment; a renamed flag, moved file or dropped
+    /// guard would otherwise fail silently (sign-ins left behind, or wiped on
+    /// every upgrade).
+    #[test]
+    fn both_installers_run_the_credential_cleanup_on_a_real_uninstall_only() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let conf: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("tauri.conf.json")).unwrap()).unwrap();
+        let windows = &conf["bundle"]["windows"];
+
+        let hooks = windows["nsis"]["installerHooks"].as_str().expect("nsis.installerHooks");
+        let nsh = std::fs::read_to_string(dir.join(hooks)).expect("NSIS hooks file");
+        assert!(nsh.contains("!macro NSIS_HOOK_PREUNINSTALL"), "runs before the files are removed");
+        assert!(nsh.contains(&format!(r#""$INSTDIR\${{MAINBINARYNAME}}.exe" {CLEAR_CREDENTIALS_ARG}"#)));
+        assert!(nsh.contains("${If} $UpdateMode <> 1"), "Tauri's updater (/UPDATE) keeps the sign-in");
+        assert!(
+            nsh.contains(r#"StrCpy $R9 "$EXEPATH" $R8"#) && nsh.contains(r#"${If} $R9 != "$INSTDIR""#),
+            "setup.exe's in-place uninstall (an upgrade) keeps the sign-in"
+        );
+
+        let fragments: Vec<&str> = windows["wix"]["fragmentPaths"]
+            .as_array()
+            .expect("wix.fragmentPaths")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        let wxs = fragments
+            .iter()
+            .map(|f| std::fs::read_to_string(dir.join(f)).expect("WiX fragment"))
+            .find(|x| x.contains("ClearOnScreenCredentials"))
+            .expect("a fragment with the cleanup action");
+        let refs: Vec<&str> = windows["wix"]["componentGroupRefs"]
+            .as_array()
+            .expect("wix.componentGroupRefs")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(
+            refs.iter().any(|r| wxs.contains(&format!(r#"<ComponentGroup Id="{r}""#))),
+            "componentGroupRefs pulls the fragment into the MSI"
+        );
+        // "Path" is the File Id Tauri's WiX template gives the main binary.
+        assert!(wxs.contains(&format!(r#"FileKey="Path" ExeCommand="{CLEAR_CREDENTIALS_ARG}""#)));
+        assert!(wxs.contains(r#"Execute="deferred" Impersonate="yes""#), "runs as the uninstalling user");
+        assert!(wxs.contains(r#"Before="RemoveFiles">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>"#));
     }
 }

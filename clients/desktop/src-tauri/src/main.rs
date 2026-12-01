@@ -6,10 +6,7 @@
 fn main() {
     // The uninstallers' credential cleanup (see CLEAR_CREDENTIALS_ARG):
     // no window, no single-instance hand-over, just the keychain.
-    if std::env::args()
-        .skip(1)
-        .any(|a| a == onscreen_desktop_lib::CLEAR_CREDENTIALS_ARG)
-    {
+    if onscreen_desktop_lib::is_clear_credentials_run(std::env::args()) {
         onscreen_desktop_lib::clear_stored_credentials();
         return;
     }
