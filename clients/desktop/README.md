@@ -521,11 +521,15 @@ SameSite=None dance cookies would require.
   follow-up. Frontend in `commitScrub` suspends polling around
   the IPC so the in-between (engine.current = None) window
   doesn't trigger the polling loop's "engine stopped" exit.
-- **Media keys**: `tauri-plugin-global-shortcut` registers
-  Play/Pause, Next, Previous, Stop globally so they work
-  regardless of focus. Rust handler emits a `media-key` event
-  the AudioPlayer listens for and dispatches into the audio
-  store. Failures (another app holds a shortcut) are non-fatal.
+- **Media keys**: Play/Pause, Next, Previous and Stop arrive
+  through the OS media controls (`souvlaki`, below): Windows
+  routes them to the active SMTC session and Linux desktops to
+  the active MPRIS player, so they control OnScreen while it's
+  playing and stay with other players otherwise. Each becomes a
+  `media-key` event the AudioPlayer dispatches into the audio
+  store. (Through 3.0.0 they were also global hotkeys, which on
+  Windows took them from every other app while OnScreen was
+  open.)
 - **Secure credential storage**: refresh + access tokens live in
   the OS keychain (Windows Credential Manager, macOS Keychain,
   Linux Secret Service via zbus) instead of the plaintext
@@ -539,10 +543,24 @@ SameSite=None dance cookies would require.
   feature, which pulls aegis (crypto) that needs clang-cl on
   Windows MSVC builds.
 - **System tray + OS notifications**: tray menu (Show OnScreen,
-  Play/Pause, Next, Previous, Quit) emits the same `media-key`
-  event the global shortcut handler does, so the AudioPlayer
+  Change server…, Play/Pause, Next, Previous, Quit) emits the same
+  `media-key` event the OS media controls do, so the AudioPlayer
   listener handles both paths uniformly. Left-click brings the
-  window forward (unminimises if needed). Now-playing
+  window forward (unminimises if needed). On Windows the window's
+  close button hides OnScreen to the tray (music keeps playing, a
+  video pauses; the first time, a notification says so) and
+  **Quit OnScreen** exits; elsewhere, and in TV mode, it quits.
+- **One running copy**: `tauri-plugin-single-instance` — launching
+  OnScreen again brings the running window forward instead of
+  starting a second app.
+- **External links**: `target="_blank"` links and `window.open()`
+  open http(s) pages in the default browser (`on_new_window`).
+- **Uninstall**: the NSIS and MSI uninstallers run
+  `onscreen-desktop.exe --clear-credentials` (`src-tauri/windows/`),
+  which removes the user's sign-in from Credential Manager; an
+  upgrade skips it. Settings and the WebView2 profile stay unless
+  the NSIS uninstaller's "Delete the application data" box is
+  ticked. Now-playing
   notifications fire on track change via `tauri-plugin-
   notification` — only when the OnScreen window isn't focused
   (`document.hasFocus()` guard) so album playback doesn't spam
@@ -563,22 +581,13 @@ SameSite=None dance cookies would require.
 
 ## What's not done yet
 
-- **Exclusive-mode toggle**: cpal (still as of 0.18) hard-codes
-  `AUDCLNT_SHAREMODE_SHARED` in its WASAPI host (verified in
-  the crate source) — there's no high-level API to request
-  exclusive mode. Real bit-perfect output needs either a cpal
-  fork or dropping to the raw `wasapi` crate (Windows only)
-  with parallel implementations for CoreAudio HOG mode (macOS)
-  and ALSA `hw:` device opens (Linux). All multi-day work each.
-  Until then, `<audio>` and the cpal default-mode path both
-  route through the OS mixer; a 96 kHz FLAC played to a 48 kHz-
-  configured device gets resampled outside of our control. This
-  is the headline limitation against the audiophile pillar.
-- **OS now-playing widgets** (SMTC on Windows, MPRIS on Linux,
-  MediaPlayer on macOS) — surfaces "now playing" to the OS
-  shell so taskbar/lockscreen widgets show track + art and
-  control transport. `souvlaki` crate is the cross-platform
-  wrapper; integration is its own commit.
+- **Bit-perfect output on macOS and Linux**: Windows has it
+  (the Audio page's exclusive mode opens the device through the
+  raw `wasapi` crate in WASAPI exclusive mode, falling back to
+  shared mode when the device refuses). CoreAudio HOG mode
+  (macOS) and ALSA `hw:` device opens (Linux) aren't written
+  yet; there the switch only tightens cpal's buffer, and the OS
+  mixer still resamples.
 - **Cross-device sync — additional consumers**: watch page
   consumes resume-position events; AudioPlayer session sync
   (multi-device "what's playing", remote-control transport

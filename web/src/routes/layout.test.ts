@@ -22,6 +22,8 @@ const mockSetServerUrl = vi.hoisted(() => vi.fn());
 const mockReloadApp = vi.hoisted(() => vi.fn());
 const mockConnect = vi.hoisted(() => vi.fn());
 const mockOnOpenServerSettings = vi.hoisted(() => vi.fn());
+const mockOnCloseToTray = vi.hoisted(() => vi.fn());
+const mockPauseVisibleVideos = vi.hoisted(() => vi.fn());
 
 // Svelte 5 components are plain functions; a no-op one stands in for the
 // heavy children (player, notification bell, jobs banner) this test doesn't
@@ -61,6 +63,8 @@ vi.mock('$lib/native', () => ({
   getStoredTokens: vi.fn().mockResolvedValue({}),
   reloadApp: mockReloadApp,
   onOpenServerSettings: mockOnOpenServerSettings,
+  onCloseToTray: mockOnCloseToTray,
+  pauseVisibleVideos: mockPauseVisibleVideos,
 }));
 // The probing itself is covered by $lib/serverConnect's own suite.
 vi.mock('$lib/serverConnect', async () => {
@@ -382,14 +386,22 @@ describe('Sign out', () => {
 describe('desktop server setup', () => {
   // The tray menu's "Change server…" handler the layout registered.
   let trayChangeServer: (() => void) | undefined;
+  // The handler for the close button hiding the app to the tray.
+  let closedToTray: (() => void) | undefined;
 
   beforeEach(() => {
     mockIsTauri.mockReturnValue(true);
     trayChangeServer = undefined;
+    closedToTray = undefined;
     mockOnOpenServerSettings.mockImplementation(async (h: () => void) => {
       trayChangeServer = h;
       return () => {};
     });
+    mockOnCloseToTray.mockImplementation(async (h: () => void) => {
+      closedToTray = h;
+      return () => {};
+    });
+    mockPauseVisibleVideos.mockReset();
     mockGetServerUrl.mockResolvedValue(null);
     mockSetServerUrl.mockResolvedValue(undefined);
     mockConnect.mockReset();
@@ -506,6 +518,14 @@ describe('desktop server setup', () => {
     trayChangeServer!();
     expect(await screen.findByRole('heading', { name: 'Change server' })).toBeTruthy();
     expect(mockGoto).not.toHaveBeenCalled();
+  });
+
+  it('closing the window to the tray pauses a playing video', async () => {
+    mockGetServerUrl.mockResolvedValue('http://10.0.0.66:7070');
+    await renderShell();
+    expect(mockPauseVisibleVideos).not.toHaveBeenCalled();
+    closedToTray!();
+    expect(mockPauseVisibleVideos).toHaveBeenCalledTimes(1);
   });
 
   it('browsers get no Server link', async () => {
