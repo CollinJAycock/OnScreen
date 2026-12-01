@@ -83,7 +83,7 @@ API change lands only when every first-party client moves with it — see
   against itself (`tauri.localhost`), so every title failed: direct play
   showed a black screen at 0:00, remux and transcode a
   `manifestParsingError`. A music track opened on its own page failed the
-  same way. Broken since at least 2.5.0.
+  same way. Broken since at least 2.5.0 (#327).
 - **The keyboard's media keys are no longer taken from other apps.** They
   were registered as global hotkeys, so while OnScreen was open, even idle,
   Play/Pause and Next couldn't reach Spotify or a browser tab on Windows.
