@@ -126,9 +126,6 @@
         <p class="muted">
           {#each $i18n.rich('native.server.engineDesc', { element: '<audio>' }) as seg}{#if seg.param}<code>{seg.text}</code>{:else}{seg.text}{/if}{/each}
         </p>
-        <p class="muted">
-          {$i18n('native.server.engineLimits')}
-        </p>
         <label class="toggle">
           <input type="checkbox" checked={$nativeEngine}
             on:change={(e) => nativeEngine.set((e.target as HTMLInputElement).checked)} />
