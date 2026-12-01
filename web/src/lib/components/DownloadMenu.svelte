@@ -18,6 +18,7 @@
     convertedFilename,
     downloadErrorMessage,
     isPreparing,
+    originalFilename,
     progressPercent,
     startBrowserDownload,
   } from '$lib/downloads';
@@ -89,8 +90,14 @@
     open = false;
     if (!isTauri()) return; // the anchor's download attribute does it
     e.preventDefault();
-    const ext = container ? '.' + container.toLowerCase() : '';
-    void saveNative(originalUrl, (title || 'download').replace(/[\\/:*?"<>|]/g, '_') + ext);
+    void saveOriginal();
+  }
+
+  // The save dialog suggests the server's own name for the file (an MP4 is
+  // .mp4 even when its container reads "mov").
+  async function saveOriginal() {
+    const url = originalUrl;
+    await saveNative(url, await originalFilename(url, title, container));
   }
 
   function deliver(j: DownloadJob) {
