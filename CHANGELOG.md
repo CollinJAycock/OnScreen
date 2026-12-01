@@ -165,6 +165,12 @@ API change lands only when every first-party client moves with it — see
   `android-actions/setup-android` 4.0.4. The web, webOS, Tizen, Xbox and
   Roku tests pass on Node 26 without `--no-experimental-webstorage`
   (#307).
+- **Desktop end-to-end tests (Windows).** `clients/desktop/e2e/run.ps1`
+  builds an isolated "OnScreen E2E" copy (its own install, app data and
+  keychain entries; `ONSCREEN_KEYCHAIN_SERVICE` at build time), installs
+  it and checks against a running server what unit tests can't: playback,
+  close-to-tray, single instance, links, media keys through Windows' media
+  session, TV mode, and the uninstaller's sign-in cleanup (#327).
 
 ## [v3.0.0] — 2026-11-24
 

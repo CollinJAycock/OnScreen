@@ -79,7 +79,16 @@ const KEY_ASSET_TOKEN: &str = "asset_token";
 // shared workstation; account is the credential name (the same
 // keys as the legacy store). Linux Secret Service maps these to a
 // schema entry's "service" + "username" attributes.
-const KEYCHAIN_SERVICE: &str = "com.onscreen.desktop";
+//
+// ONSCREEN_KEYCHAIN_SERVICE, read when the app is BUILT (never at run time),
+// gives a test build entries of its own: the desktop end-to-end suite
+// (clients/desktop/e2e) builds "OnScreen E2E" with it, so signing in and
+// uninstalling there never touch a real install's sign-in. Release builds
+// don't set it.
+const KEYCHAIN_SERVICE: &str = match option_env!("ONSCREEN_KEYCHAIN_SERVICE") {
+    Some(service) => service,
+    None => "com.onscreen.desktop",
+};
 
 /// Read a credential from the OS keychain. Returns None when the
 /// entry doesn't exist (NoEntry), which is the normal "first run"

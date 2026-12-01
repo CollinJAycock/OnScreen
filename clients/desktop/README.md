@@ -134,6 +134,16 @@ Catches Rust-level regressions in audio.rs / lib.rs before paying
 for the full Tauri bundle. Use this when you don't trust a Rust
 change.
 
+## End-to-end tests (Windows)
+
+[`e2e/run.ps1`](e2e/README.md) builds an isolated "OnScreen E2E" copy,
+installs it and checks against a running server what only an installed
+app can show: playback, the close button hiding to the tray, a second
+launch handing over, links opening in the browser, media keys through
+Windows' media session, TV mode, and the uninstaller removing the
+sign-in while an upgrade keeps it. Not run in CI (it needs a desktop
+session and a server).
+
 ## Installers
 
 | Platform | File | Notes |
