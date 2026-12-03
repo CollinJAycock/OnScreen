@@ -129,13 +129,13 @@ API change lands only when every first-party client moves with it — see
   under built-in HTTPS carries `tls_group`, which shows the clients that
   fall back to X25519. docs/deployment.md has a new Post-quantum TLS
   section with the reverse-proxy requirements: nginx, HAProxy and Apache
-  need OpenSSL 3.5.
+  need OpenSSL 3.5 (#336).
 - **Desktop app: post-quantum TLS for its built-in player.** The Rust side
   (audio streaming, downloads, now-playing art, server checks) used ureq's
   default rustls config on *ring*, which has no ML-KEM, so it always
   negotiated plain X25519. It now uses rustls on aws-lc-rs and offers
   X25519MLKEM768 first, with the same trusted roots and a classical
-  fallback. The window itself (WebView2) already did.
+  fallback. The window itself (WebView2) already did (#336).
 
 ### Build and CI
 
