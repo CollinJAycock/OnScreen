@@ -338,6 +338,32 @@ func TestLogger_NeverLogsRawQueryString(t *testing.T) {
 	}
 }
 
+// tls_group is how an operator sees which clients negotiate post-quantum key
+// exchange under built-in HTTPS. A real TLS server and Go's default client
+// should log the hybrid ML-KEM group, and plain HTTP logs no tls_group at all.
+func TestLogger_LogsTLSKeyExchangeGroup(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	h := Logger(logger)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+
+	ts := httptest.NewTLSServer(h)
+	defer ts.Close()
+	resp, err := ts.Client().Get(ts.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if !strings.Contains(buf.String(), `"tls_group":"X25519MLKEM768"`) {
+		t.Errorf("TLS request log missing tls_group=X25519MLKEM768: %s", buf.String())
+	}
+
+	buf.Reset()
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+	if strings.Contains(buf.String(), "tls_group") {
+		t.Errorf("plain HTTP request logged a tls_group: %s", buf.String())
+	}
+}
+
 func TestLogger_CapturesRequestID(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))

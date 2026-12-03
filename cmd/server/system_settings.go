@@ -270,5 +270,21 @@ func loadDBTLSConfig(ctx context.Context, svc *settings.Service, cfg *config.Con
 		return nil
 	}
 	logger.Info("UI-managed TLS certificate loaded — serving HTTPS")
-	return &tls.Config{Certificates: []tls.Certificate{cert}}
+	return apiTLSConfig(cert)
+}
+
+// apiTLSConfig is the TLS config the API listener serves with, for both an
+// admin-uploaded certificate and TLS_CERT_FILE/TLS_KEY_FILE (ListenAndServeTLS
+// loads the files into a clone of it).
+//
+// It deliberately leaves CurvePreferences at Go's default. Since Go 1.24 that
+// default offers the hybrid post-quantum key exchange X25519MLKEM768 (Go 1.26
+// adds SecP256r1MLKEM768 and SecP384r1MLKEM1024). A client that offers none of
+// them falls back to X25519 or P-256, so nothing that connects today stops
+// connecting. A classical-only CurvePreferences list, or a `godebug
+// tlsmlkem=0` line in go.mod, would quietly turn post-quantum key exchange off
+// for every client. TestAPITLSConfig_NegotiatesPostQuantumKeyExchange fails if
+// either happens.
+func apiTLSConfig(certs ...tls.Certificate) *tls.Config {
+	return &tls.Config{Certificates: certs}
 }

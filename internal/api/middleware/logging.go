@@ -88,6 +88,14 @@ func Logger(logger *slog.Logger) func(http.Handler) http.Handler {
 			if userID != "" {
 				attrs = append(attrs, "user_id", userID)
 			}
+			// The connection's key exchange, under built-in HTTPS only: behind a
+			// reverse proxy r.TLS is nil and the proxy's logs have it.
+			// X25519MLKEM768 and SecP256r1MLKEM768 / SecP384r1MLKEM1024 are
+			// post-quantum; X25519 or CurveP256 means the client fell back to
+			// a classical exchange. Zero (a resumed TLS 1.2 session) is skipped.
+			if r.TLS != nil && r.TLS.CurveID != 0 {
+				attrs = append(attrs, "tls_group", r.TLS.CurveID.String())
+			}
 
 			logger.InfoContext(r.Context(), "request", attrs...)
 		})

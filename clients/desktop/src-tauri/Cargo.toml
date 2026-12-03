@@ -101,6 +101,14 @@ ringbuf = "0.5"
 # thread, one streaming response, blocking reads are exactly
 # right. Bearer auth via ureq's `set` API.
 ureq = "2"
+# rustls on the aws-lc-rs provider, handed to every ureq agent (src/tls.rs).
+# ureq 2's own config uses ring, which has no ML-KEM; aws-lc-rs offers the
+# hybrid X25519MLKEM768 key exchange first (prefer-post-quantum) and falls
+# back to classical groups. webpki-roots is the same bundle ureq trusts (its
+# 0.26 re-exports 1.x). The 0.23 line must stay the one ureq links, or
+# tls_config() won't accept the config.
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+webpki-roots = "1"
 
 # OS now-playing widget: SystemMediaTransportControls on Windows,
 # MPNowPlayingInfoCenter / MPRemoteCommandCenter on macOS, MPRIS
