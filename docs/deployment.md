@@ -1012,6 +1012,49 @@ media.example.com {
 
 ---
 
+## Post-quantum TLS
+
+Someone who records encrypted traffic today could decrypt it later, once a
+large quantum computer exists ("harvest now, decrypt later"). A *hybrid* key
+exchange closes that: X25519MLKEM768 combines classical X25519 with ML-KEM-768
+(NIST FIPS 203), so a connection is at least as strong as X25519 alone. A
+connection gets it only when both the client and whatever terminates TLS
+support it. Otherwise the two sides agree on a classical exchange, so turning
+it on breaks nothing.
+
+| TLS terminator | Post-quantum key exchange |
+|---|---|
+| [Built-in HTTPS](#built-in-https) | On by default (X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024). Nothing to configure. |
+| Caddy, Traefik | On by default in releases built with Go 1.24 or newer, unless `curves` (Caddy) or `curvePreferences` (Traefik) lists only classical curves. |
+| nginx, HAProxy, Apache | Needs OpenSSL 3.5 or newer, whose default groups put X25519MLKEM768 first (`nginx -V` shows the OpenSSL nginx runs with). Leave `ssl_ecdh_curve` (nginx), `curves` (HAProxy) and `SSLOpenSSLConfCmd Groups` (Apache) unset, or put `X25519MLKEM768` first. The nginx example above sets none of them. |
+| Cloudflare (proxy or Tunnel) | On between the browser and Cloudflare. The Cloudflare → origin leg is a separate connection: `cloudflared` uses post-quantum key agreement to Cloudflare, and a direct origin gets it when the origin supports it (one of the rows above). |
+
+**Clients.** Current Chrome, Edge, Firefox and Safari (iOS and macOS 26 and
+later) offer it. In the desktop app, the window is Chromium (WebView2) or
+WebKitGTK, and the app's own audio player, downloads and server checks offer
+it from this release. The Android TV, Fire TV, phone, Roku, LG, Samsung, Xbox,
+Kodi and Chromecast apps use their platform's TLS, which OnScreen can't change.
+Many of them still negotiate X25519 only.
+
+**Checking.** Under built-in HTTPS every request log line carries
+`tls_group`. `X25519MLKEM768` (or `SecP256r1MLKEM768` / `SecP384r1MLKEM1024`)
+is post-quantum. `X25519` or `CurveP256` means that client fell back to a
+classical exchange. Behind a proxy, test the edge with OpenSSL 3.5 or newer.
+The handshake completes and names X25519MLKEM768 if the edge supports it, and
+fails with a handshake alert if it doesn't:
+
+```bash
+openssl s_client -connect media.example.com:443 -groups X25519MLKEM768 </dev/null
+```
+
+In Chrome, DevTools ▸ Security shows the key exchange for the page.
+
+Certificates stay classical (RSA or ECDSA): no public CA issues post-quantum
+certificates yet. Forging a signature needs a quantum computer at the moment of
+the connection, so recorded traffic isn't at risk from that.
+
+---
+
 ## Single sign-on (OIDC, SAML, LDAP)
 
 OnScreen supports OpenID Connect, SAML 2.0 and LDAP sign-in. There are no env

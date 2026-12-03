@@ -10,6 +10,7 @@
 mod audio;
 mod dsd;
 mod now_playing;
+mod tls;
 mod tv_mode;
 #[cfg(target_os = "windows")]
 mod windows_exclusive;
@@ -371,7 +372,7 @@ async fn probe_server_url(url: String) -> Result<ServerProbe, String> {
 
 fn probe_server_blocking(base: &str, allow_upgrade: bool) -> Result<ServerProbe, String> {
     use std::time::Duration;
-    let agent = ureq::AgentBuilder::new()
+    let agent = tls::agent_builder()
         .redirects(0)
         .timeout_connect(Duration::from_secs(5))
         .timeout(Duration::from_secs(10))
@@ -791,7 +792,7 @@ async fn download_to_file(
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         // No redirects: the URL was origin-checked above, but a 30x could bounce
         // the request (and its bearer) to another host. Fail fast instead.
-        let agent = ureq::AgentBuilder::new().redirects(0).build();
+        let agent = tls::agent_builder().redirects(0).build();
         let mut req = agent.get(&url);
         if let Some(token) = bearer_token.as_ref() {
             if !token.is_empty() {

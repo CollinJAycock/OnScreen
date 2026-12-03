@@ -138,7 +138,7 @@ pub fn hand_over(page: &Url, local: &Url) -> bool {
 /// than the TV app, or one that's down, keeps the desktop UI). Blocking, a
 /// few seconds at most: call it off the main thread.
 pub fn tvapp_answers(url: &Url) -> bool {
-    let agent = ureq::AgentBuilder::new()
+    let agent = crate::tls::agent_builder()
         .timeout_connect(std::time::Duration::from_secs(3))
         .timeout(std::time::Duration::from_secs(6))
         .build();

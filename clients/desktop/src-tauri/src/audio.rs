@@ -320,7 +320,7 @@ fn sleep_unless_stopped(total: Duration, stop: &AtomicBool) {
 /// The ureq agent for audio bodies: short per-read timeout (see
 /// STREAM_READ_POLL) and no redirects.
 fn stream_agent(read_poll: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    crate::tls::agent_builder()
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(read_poll)
         // Disable HTTP redirects: enforce_url_origin already pinned

@@ -992,6 +992,43 @@ again at every dial, so a token sent in cleartext never reaches a public
 address, even if a LAN name later resolves to one. Without the opt-in, an
 ntfy / Gotify server must use `https`.
 
+## Post-quantum posture
+
+What a large quantum computer would break, and where OnScreen stands
+(2026-12). Operator-facing setup is in deployment.md ▸ Post-quantum TLS.
+
+- **TLS key exchange: the "harvest now, decrypt later" risk.** Built-in
+  HTTPS keeps Go's default key exchanges, which include the hybrid ML-KEM
+  groups. `apiTLSConfig` (`cmd/server/system_settings.go`) must not set a
+  classical-only `CurvePreferences`.
+  `TestAPITLSConfig_NegotiatesPostQuantumKeyExchange` fails if it does, or if
+  go.mod turns `tlsmlkem` off. Outbound connections (metadata providers,
+  webhooks, SMTP, LDAP, OIDC, Postgres and Valkey over TLS) are Go clients
+  with the same default, so they use it wherever the far end supports it.
+  The desktop app's Rust HTTP client uses rustls on aws-lc-rs
+  (`clients/desktop/src-tauri/src/tls.rs`), because ureq's own default (ring)
+  has no ML-KEM. A test fails if an agent bypasses `tls::agent_builder()`.
+  Reverse proxies and the TV and phone platforms' TLS are outside our
+  control.
+- **Symmetric cryptography: no change needed.** A quantum computer roughly
+  halves symmetric strength (Grover), and every key here is 256-bit:
+  - PASETO v4.local session tokens (XChaCha20 + BLAKE2b)
+  - AES-256-GCM for secrets at rest
+  - HMAC-SHA256 for segment tokens, webhook signatures and digest links
+  - bcrypt for passwords
+
+  Sessions use v4.local, not v4.public (Ed25519), so they carry no
+  public-key signature to forge.
+- **Signatures: waiting on the ecosystem.** TLS certificates (RSA, ECDSA),
+  the SAML SP key (RSA-2048) and IdP-signed OIDC tokens can only be forged by
+  a quantum computer that exists at the time, not after the fact. They move
+  when CAs and identity providers support ML-DSA. Go 1.27 adds `crypto/mldsa`
+  and ML-DSA in `crypto/x509` and `crypto/tls`; the server is on Go 1.26.
+- **Federation (parked).** The draft (docs/federation-design.md) gives each
+  server an Ed25519 key and signs slips with PASETO v4.public. If it is
+  built, use ML-DSA (Go 1.27) or a hybrid, and record the algorithm with each
+  key so peers can change it without pairing again.
+
 ## Accepted residual risks (by design)
 
 - **LAN discovery** (`:7368/udp`) answers any local-network prober with server
