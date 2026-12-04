@@ -106,6 +106,11 @@ API change lands only when every first-party client moves with it — see
   now starts on the first track in the preferred language, the audio
   picker marks it, and a fallback from direct play or an optimized version
   keeps it.
+- **Android TV / Fire TV: "Change server" no longer closes the app.** On
+  the sign-in screen of an app that already had a server, Change server
+  crashed it (the setup screen filled in the saved address before it had
+  been drawn). It now opens with the saved address and a Cancel back to
+  sign-in.
 
 ### TV web apps (webOS, Tizen, Xbox)
 
