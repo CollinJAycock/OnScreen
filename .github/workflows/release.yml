@@ -191,6 +191,11 @@ jobs:
           subject-name: ${{ steps.imgname.outputs.name }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+          # v4 also files an "artifact metadata storage record" whenever
+          # push-to-registry is on. GitHub keeps those only for
+          # organization-owned repos, and it needs artifact-metadata:write,
+          # which this job doesn't hold; the attestation itself is unchanged.
+          create-storage-record: false
 
   release:
     name: Publish GitHub Release
