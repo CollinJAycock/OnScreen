@@ -186,11 +186,16 @@ jobs:
       # Lets users verify the image came from this workflow:
       #   gh attestation verify oci://ghcr.io/<owner>/<repo>:<tag> --repo <owner>/<repo>
       - name: Attest image provenance
-        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.imgname.outputs.name }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+          # v4 also files an "artifact metadata storage record" whenever
+          # push-to-registry is on. GitHub keeps those only for
+          # organization-owned repos, and it needs artifact-metadata:write,
+          # which this job doesn't hold; the attestation itself is unchanged.
+          create-storage-record: false
 
   release:
     name: Publish GitHub Release
@@ -213,7 +218,7 @@ jobs:
       # longer the only (same-pipeline, unsigned) integrity signal. Verify with:
       #   gh attestation verify onscreen-linux-amd64 --repo <owner>/<repo>
       - name: Attest binary provenance
-        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/onscreen-*
