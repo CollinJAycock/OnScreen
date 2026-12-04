@@ -5,7 +5,7 @@
 // - Persistent server-URL + credential storage (tauri-plugin-store)
 // - Bit-perfect audio output (future: cpal + WASAPI exclusive /
 //   CoreAudio HOG / ALSA hw:)
-// - System integration (tray, notifications, media keys)
+// - System integration (tray, notifications, OS media controls)
 
 mod audio;
 mod dsd;
@@ -25,7 +25,6 @@ use tauri::{
     AppHandle, Emitter, Manager, WebviewWindowBuilder,
 };
 use std::sync::{Arc, OnceLock};
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_store::StoreExt;
 
 /// Returned by `get_app_version` so the frontend can branch on
@@ -81,7 +80,16 @@ const KEY_ASSET_TOKEN: &str = "asset_token";
 // shared workstation; account is the credential name (the same
 // keys as the legacy store). Linux Secret Service maps these to a
 // schema entry's "service" + "username" attributes.
-const KEYCHAIN_SERVICE: &str = "com.onscreen.desktop";
+//
+// ONSCREEN_KEYCHAIN_SERVICE, read when the app is BUILT (never at run time),
+// gives a test build entries of its own: the desktop end-to-end suite
+// (clients/desktop/e2e) builds "OnScreen E2E" with it, so signing in and
+// uninstalling there never touch a real install's sign-in. Release builds
+// don't set it.
+const KEYCHAIN_SERVICE: &str = match option_env!("ONSCREEN_KEYCHAIN_SERVICE") {
+    Some(service) => service,
+    None => "com.onscreen.desktop",
+};
 
 /// Read a credential from the OS keychain. Returns None when the
 /// entry doesn't exist (NoEntry), which is the normal "first run"
@@ -129,6 +137,27 @@ fn keychain_clear(account: &str) {
             Err(e) => eprintln!("keychain: delete {account}: {e}"),
         }
     }
+}
+
+/// `onscreen-desktop --clear-credentials` deletes this user's stored
+/// sign-in from the OS keychain and exits without opening a window. The
+/// Windows uninstallers run it (the NSIS hook and the MSI custom action
+/// under windows/), so uninstalling doesn't leave a 30-day refresh token
+/// behind in Credential Manager.
+pub const CLEAR_CREDENTIALS_ARG: &str = "--clear-credentials";
+
+/// Whether this run is the uninstallers' credential cleanup: the flag
+/// anywhere after the program path (`args` as `std::env::args()` gives it).
+pub fn is_clear_credentials_run<I: IntoIterator<Item = String>>(args: I) -> bool {
+    args.into_iter().skip(1).any(|a| a == CLEAR_CREDENTIALS_ARG)
+}
+
+/// What `--clear-credentials` does: the keychain half of `wipe_tokens`,
+/// which needs no running app.
+pub fn clear_stored_credentials() {
+    keychain_clear(KEY_ACCESS_TOKEN);
+    keychain_clear(KEY_REFRESH_TOKEN);
+    keychain_clear(KEY_ASSET_TOKEN);
 }
 
 /// Returns the configured OnScreen server URL, or None when the user
@@ -385,7 +414,13 @@ fn probe_server_blocking(base: &str, allow_upgrade: bool) -> Result<ServerProbe,
                 "{base} answered with HTTP {code} — is this an OnScreen server's address?"
             ))
         }
-        Err(ureq::Error::Transport(t)) => return Err(format!("{base}: {}", describe_transport(&t))),
+        Err(ureq::Error::Transport(t)) => {
+            let loopback = url::Url::parse(base)
+                .ok()
+                .and_then(|u| u.host().map(|h| is_loopback_host(&h)))
+                .unwrap_or(false);
+            return Err(format!("{base}: {}", describe_transport(&t, loopback)));
+        }
     };
     if (300..400).contains(&resp.status()) {
         let location = resp.header("Location").unwrap_or("").to_string();
@@ -440,7 +475,19 @@ fn https_upgrade_of(endpoint: &str, location: &str) -> Option<String> {
     Some(normalised)
 }
 
-fn describe_transport(t: &ureq::Transport) -> String {
+/// This machine: `localhost` (and `*.localhost`), 127.0.0.0/8 and ::1.
+fn is_loopback_host(host: &url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(d) => {
+            let d = d.to_ascii_lowercase();
+            d == "localhost" || d.ends_with(".localhost")
+        }
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+    }
+}
+
+fn describe_transport(t: &ureq::Transport, loopback: bool) -> String {
     let detail = {
         let mut parts = Vec::new();
         if let Some(m) = t.message() {
@@ -451,12 +498,13 @@ fn describe_transport(t: &ureq::Transport) -> String {
         }
         parts.join(": ")
     };
-    describe_transport_error(t.kind(), &detail)
+    describe_transport_error(t.kind(), &detail, loopback)
 }
 
 /// `describe_transport` on a kind and its message + source text, split out
-/// because tests can't build a `ureq::Transport`.
-fn describe_transport_error(kind: ureq::ErrorKind, detail: &str) -> String {
+/// because tests can't build a `ureq::Transport`. `loopback` is whether the
+/// address is this machine.
+fn describe_transport_error(kind: ureq::ErrorKind, detail: &str, loopback: bool) -> String {
     use ureq::ErrorKind;
     let lower = detail.to_ascii_lowercase();
     // ureq reports a failed TLS handshake (bad or expired certificate,
@@ -466,6 +514,13 @@ fn describe_transport_error(kind: ureq::ErrorKind, detail: &str) -> String {
     match kind {
         ErrorKind::Dns => "the host name couldn't be found (DNS lookup failed).".into(),
         _ if tls => format!("a secure (https://) connection couldn't be set up ({detail})."),
+        // A failed connect to this machine means nothing listens on the
+        // port. It can surface as a time-out: `localhost` is both ::1 and
+        // 127.0.0.1, Windows takes about 2 s to report each one refused,
+        // and the two together outlast the connect time-out.
+        ErrorKind::ConnectionFailed if loopback => {
+            "nothing is listening on that port on this computer — is the server running, and is the port right?".into()
+        }
         ErrorKind::ConnectionFailed if lower.contains("timed out") => {
             "the connection timed out — is the server running, and is the port right?".into()
         }
@@ -473,6 +528,12 @@ fn describe_transport_error(kind: ureq::ErrorKind, detail: &str) -> String {
             "the connection was refused — is the server running, and is the port right?".into()
         }
         _ if lower.contains("timed out") => "the server didn't answer in time.".into(),
+        // Something accepted the connection and closed it without a reply:
+        // e.g. a stopped container's port mapping, or a proxy whose
+        // upstream is down. Raw, this read "Unexpected EOF".
+        _ if lower.contains("eof") || lower.contains("connection reset") || lower.contains("forcibly closed") => {
+            "the connection closed before the server answered — is the server running, and is the port right?".into()
+        }
         _ if detail.is_empty() => kind.to_string(),
         _ => detail.to_string(),
     }
@@ -717,9 +778,7 @@ fn clear_tokens(app: AppHandle) -> Result<(), String> {
 }
 
 fn wipe_tokens(app: &AppHandle) -> Result<(), String> {
-    keychain_clear(KEY_ACCESS_TOKEN);
-    keychain_clear(KEY_REFRESH_TOKEN);
-    keychain_clear(KEY_ASSET_TOKEN);
+    clear_stored_credentials();
     let store = app.store(STORE_FILE).map_err(|e| e.to_string())?;
     store.delete(KEY_ACCESS_TOKEN);
     store.delete(KEY_REFRESH_TOKEN);
@@ -859,11 +918,21 @@ async fn confirm_dialog(window: tauri::WebviewWindow, message: String) -> bool {
     rx.recv().await.unwrap_or(false)
 }
 
-/// Brings the main window forward — used by both the tray icon's
-/// left-click and the "Show OnScreen" menu item. Unminimises before
-/// focusing so a tray click recovers from a minimized state too.
-/// Errors are logged but ignored: the worst case is the user has to
-/// click their dock icon instead.
+/// Whether a new-window request (`target="_blank"`, window.open()) goes to
+/// the default browser: web pages only. Anything else — file:, javascript:,
+/// the TV app's shell scheme, custom protocols — is never handed to the OS.
+fn opens_in_browser(url: &url::Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+}
+
+/// Whether the close button hides `label`'s window to the tray instead of
+/// quitting: only the main window, and only while there is a tray to bring
+/// it back from (TV mode has none).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn hides_on_close(label: &str, has_tray: bool) -> bool {
+    label == "main" && has_tray
+}
+
 /// Builds the "main" window from its tauri.conf.json entry (which has
 /// "create": false), with the TV app's shell requests wired up and, in TV
 /// mode, full screen with the local web UI handed over to the TV app
@@ -908,6 +977,18 @@ fn build_main_window(app: &tauri::App, tv: bool) -> Result<(), Box<dyn std::erro
             None => eprintln!("tv mode: unknown shell request {url}"),
         }
         false
+    })
+    // `target="_blank"` links and window.open(): web pages open in the
+    // user's browser. Without a handler the webview drops the request, so
+    // links such as the API-key pages in Settings did nothing. No other
+    // scheme (file:, custom protocols) is handed to the OS.
+    .on_new_window(|url, _features| {
+        if opens_in_browser(&url) {
+            if let Err(e) = open::that_detached(url.as_str()) {
+                eprintln!("open {url}: {e}");
+            }
+        }
+        tauri::webview::NewWindowResponse::Deny
     });
 
     if tv {
@@ -946,6 +1027,11 @@ fn build_main_window(app: &tauri::App, tv: bool) -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
+/// Brings the main window forward — used by the tray icon's left-click,
+/// the "Show OnScreen" menu item and a second launch. Shows and
+/// unminimises before focusing, so it recovers a window hidden to the tray
+/// or minimized. Errors are ignored: the worst case is the user has to
+/// click the tray icon instead.
 fn focus_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
@@ -954,9 +1040,60 @@ fn focus_main_window(app: &AppHandle) {
     }
 }
 
+/// Store key: the "still running in the tray" notification was shown.
+#[cfg(target_os = "windows")]
+const KEY_TRAY_HINT_SHOWN: &str = "close_to_tray_hint_shown";
+
+/// Windows: the close button hides OnScreen to the tray instead of
+/// quitting, so music keeps playing and the tray's transport controls stay
+/// reachable; Quit OnScreen in the tray menu exits, and launching the app
+/// again brings the window back (single-instance plugin). Only while the
+/// tray exists: TV mode has none, and there the close button still quits.
+#[cfg(target_os = "windows")]
+fn close_to_tray(window: &tauri::Window, api: &tauri::CloseRequestApi) {
+    let app = window.app_handle();
+    if !hides_on_close(window.label(), app.tray_by_id("main").is_some()) {
+        return;
+    }
+    api.prevent_close();
+    let _ = window.hide();
+    // A video in the player would otherwise keep playing with no window to
+    // stop it from; the web UI pauses it. Music carries on.
+    let _ = app.emit("close-to-tray", ());
+    notify_close_to_tray_once(app);
+}
+
+/// The first time the window hides to the tray, says so: otherwise the app
+/// looks closed while music keeps playing.
+#[cfg(target_os = "windows")]
+fn notify_close_to_tray_once(app: &AppHandle) {
+    use tauri_plugin_notification::NotificationExt;
+    let Ok(store) = app.store(STORE_FILE) else { return };
+    if store.get(KEY_TRAY_HINT_SHOWN).and_then(|v| v.as_bool()) == Some(true) {
+        return;
+    }
+    store.set(KEY_TRAY_HINT_SHOWN, true);
+    let _ = store.save();
+    if let Err(e) = app
+        .notification()
+        .builder()
+        .title("OnScreen is still running")
+        .body("It's in the notification area, so music keeps playing. To quit, right-click its icon and choose Quit OnScreen.")
+        .show()
+    {
+        eprintln!("close to tray: notification failed: {e}");
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // First plugin, as the plugin requires: launching OnScreen while
+        // it's already running (the Start-menu shortcut again, or after the
+        // window was closed to the tray) brings the running copy to the
+        // front instead of starting a second one with its own window, tray
+        // icon and audio engine.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| focus_main_window(app)))
         // Persistent key/value store — used to hold the OnScreen
         // server URL the user picked at first launch and (later)
         // any locally-cached preferences. Backed by JSON in the
@@ -973,34 +1110,22 @@ pub fn run() {
         // <a download> doesn't fire the OS save flow on its own) and
         // the OK/Cancel box behind `confirm_dialog`.
         .plugin(tauri_plugin_dialog::init())
-        // Global keyboard shortcuts — registers the OS media keys
-        // (Play/Pause, Next, Previous, Stop) so transport works
-        // when OnScreen isn't focused. The handler emits a
-        // `media-key` event the AudioPlayer in the webview listens
-        // for and dispatches into the audio store. Same-shape UX
-        // as Spotify/Plexamp without having to integrate per-OS
-        // media-control APIs (SMTC/MPRIS/MediaPlayer) — those
-        // remain a follow-up for OS now-playing widgets.
-        .plugin(
-            tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, shortcut, event| {
-                    // Only fire on press, not release — a media-key
-                    // tap emits both states and we'd otherwise
-                    // double-fire every action.
-                    if event.state() != ShortcutState::Pressed {
-                        return;
-                    }
-                    let action = match shortcut.key {
-                        Code::MediaPlayPause => "play-pause",
-                        Code::MediaTrackNext => "next",
-                        Code::MediaTrackPrevious => "previous",
-                        Code::MediaStop => "stop",
-                        _ => return,
-                    };
-                    let _ = app.emit("media-key", action);
-                })
-                .build(),
-        )
+        // Keyboard media keys (Play/Pause, Next, Previous, Stop) come in
+        // through the OS media controls in now_playing.rs: Windows routes
+        // them to the active SMTC session and Linux desktops to the active
+        // MPRIS player, so they reach OnScreen while it's the one playing
+        // and other players otherwise. They used to be registered as global
+        // hotkeys as well, which on Windows took them away from every other
+        // app (Spotify, a browser tab) for as long as OnScreen was open,
+        // even idle.
+        .on_window_event(|window, event| {
+            #[cfg(target_os = "windows")]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                close_to_tray(window, api);
+            }
+            #[cfg(not(target_os = "windows"))]
+            let _ = (window, event);
+        })
         .setup(|app| {
             // The main window, built here rather than from tauri.conf.json
             // ("create": false) so it can take the TV app's shell requests
@@ -1009,31 +1134,15 @@ pub fn run() {
             let tv = tv_mode::detect(&|k| std::env::var(k).ok(), &std::env::args().collect::<Vec<_>>());
             build_main_window(app, tv)?;
 
-            // Register the media-key shortcuts at startup. Failures
-            // here are non-fatal (another app may have grabbed the
-            // shortcut first) — log and keep running rather than
-            // refusing to launch.
-            let gs = app.global_shortcut();
-            for code in [
-                Code::MediaPlayPause,
-                Code::MediaTrackNext,
-                Code::MediaTrackPrevious,
-                Code::MediaStop,
-            ] {
-                if let Err(e) = gs.register(Shortcut::new(None, code)) {
-                    eprintln!("media-key {code:?}: register failed: {e}");
-                }
-            }
-
             // No tray in TV mode: gamescope has no panel to show one, and
             // the controller is the only input there anyway.
             if !tv {
-                // System tray: keeps the app reachable while the window
-                // is closed (X just hides on Windows/Linux per Tauri 2's
-                // default close-behavior, so the tray is the recovery
-                // path). Menu items emit the same `media-key` event the
-                // global-shortcut handler does, so the AudioPlayer's
-                // listener handles both paths uniformly.
+                // System tray: keeps the app reachable while the window is
+                // closed (on Windows the close button hides to the tray —
+                // close_to_tray — and Quit OnScreen here exits; elsewhere
+                // it quits). Menu items emit the same `media-key` event the
+                // OS media controls do (now_playing.rs), so the
+                // AudioPlayer's listener handles both paths uniformly.
                 let show_item = MenuItem::with_id(app, "show", "Show OnScreen", true, None::<&str>)?;
                 // Escape hatch to the server setting from any screen (the setup
                 // wizard and error pages have no sidebar link to it).
@@ -1332,18 +1441,147 @@ mod server_url_tests {
             "tls connection init failed: invalid peer certificate: Expired",
             "tls connection init failed: invalid peer certificate: UnknownIssuer",
         ] {
-            let m = describe_transport_error(ConnectionFailed, detail);
+            let m = describe_transport_error(ConnectionFailed, detail, false);
             assert!(m.contains("secure (https://)"), "{detail}: {m}");
             assert!(m.contains(detail), "{detail}: {m}");
         }
         let refused = describe_transport_error(
             ConnectionFailed,
             "Connect error: No connection could be made because the target machine actively refused it. (os error 10061)",
+            false,
         );
         assert!(refused.contains("refused"), "{refused}");
-        let timed_out = describe_transport_error(ConnectionFailed, "Connect error: connection timed out");
+        let timed_out = describe_transport_error(ConnectionFailed, "Connect error: connection timed out", false);
         assert!(timed_out.contains("timed out"), "{timed_out}");
-        let dns = describe_transport_error(Dns, "No ip address for nas.local");
+        let dns = describe_transport_error(Dns, "No ip address for nas.local", false);
         assert!(dns.contains("DNS"), "{dns}");
+    }
+
+    #[test]
+    fn a_closed_port_on_this_computer_is_not_reported_as_a_time_out() {
+        use ureq::ErrorKind::ConnectionFailed;
+        // What ureq gives for http://localhost:<closed port> on Windows: both
+        // ::1 and 127.0.0.1 are refused after ~2 s each, which outlasts the
+        // connect time-out.
+        for detail in [
+            "Connect error: connection timed out",
+            "Connect error: No connection could be made because the target machine actively refused it. (os error 10061)",
+        ] {
+            let m = describe_transport_error(ConnectionFailed, detail, true);
+            assert!(m.contains("nothing is listening"), "{detail}: {m}");
+            assert!(!m.contains("timed out"), "{detail}: {m}");
+        }
+        for (host, loopback) in [
+            ("localhost", true),
+            ("LOCALHOST", true),
+            ("onscreen.localhost", true),
+            ("127.0.0.1", true),
+            ("127.8.9.10", true),
+            ("[::1]", true),
+            ("10.0.0.5", false),
+            ("nas.local", false),
+            ("localhost.example.com", false),
+        ] {
+            let u = url::Url::parse(&format!("http://{host}:7070")).unwrap();
+            assert_eq!(is_loopback_host(&u.host().unwrap()), loopback, "{host}");
+        }
+    }
+
+    #[test]
+    fn a_connection_closed_without_a_reply_is_explained() {
+        use ureq::ErrorKind::Io;
+        // A stopped container behind Docker's port proxy: the connection is
+        // accepted, then closed.
+        for detail in ["Unexpected EOF", "Connection reset by peer (os error 104)"] {
+            let m = describe_transport_error(Io, detail, false);
+            assert!(m.contains("closed before the server answered"), "{detail}: {m}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    #[test]
+    fn only_web_pages_open_in_the_browser() {
+        for (u, browser) in [
+            ("https://www.themoviedb.org/settings/api", true),
+            ("http://10.0.0.66:7070/web/", true),
+            ("file:///C:/Windows/System32/calc.exe", false),
+            ("javascript:alert(1)", false),
+            ("onscreen-shell://exit", false),
+            ("ms-settings:privacy", false),
+            ("data:text/html,hi", false),
+            ("mailto:someone@example.com", false),
+        ] {
+            assert_eq!(opens_in_browser(&url::Url::parse(u).unwrap()), browser, "{u}");
+        }
+    }
+
+    #[test]
+    fn the_close_button_hides_only_the_main_window_and_only_with_a_tray() {
+        assert!(hides_on_close("main", true));
+        assert!(!hides_on_close("main", false), "TV mode has no tray: close quits");
+        assert!(!hides_on_close("other", true));
+    }
+
+    #[test]
+    fn the_credential_cleanup_run_is_recognised_after_the_program_path_only() {
+        let run = |a: &[&str]| is_clear_credentials_run(a.iter().map(|s| s.to_string()));
+        assert!(run(&["onscreen-desktop.exe", "--clear-credentials"]));
+        assert!(run(&["onscreen-desktop.exe", "--tv-mode", "--clear-credentials"]));
+        assert!(!run(&["onscreen-desktop.exe"]));
+        assert!(!run(&["onscreen-desktop.exe", "--tv-mode"]));
+        assert!(!run(&["--clear-credentials"]), "argv[0] is the program path, not a flag");
+        assert!(!run(&[]));
+    }
+
+    /// The uninstallers reach the cleanup only through tauri.conf.json, the
+    /// NSIS hook and the WiX fragment; a renamed flag, moved file or dropped
+    /// guard would otherwise fail silently (sign-ins left behind, or wiped on
+    /// every upgrade).
+    #[test]
+    fn both_installers_run_the_credential_cleanup_on_a_real_uninstall_only() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let conf: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("tauri.conf.json")).unwrap()).unwrap();
+        let windows = &conf["bundle"]["windows"];
+
+        let hooks = windows["nsis"]["installerHooks"].as_str().expect("nsis.installerHooks");
+        let nsh = std::fs::read_to_string(dir.join(hooks)).expect("NSIS hooks file");
+        assert!(nsh.contains("!macro NSIS_HOOK_PREUNINSTALL"), "runs before the files are removed");
+        assert!(nsh.contains(&format!(r#""$INSTDIR\${{MAINBINARYNAME}}.exe" {CLEAR_CREDENTIALS_ARG}"#)));
+        assert!(nsh.contains("${If} $UpdateMode <> 1"), "Tauri's updater (/UPDATE) keeps the sign-in");
+        assert!(
+            nsh.contains(r#"StrCpy $R9 "$EXEPATH" $R8"#) && nsh.contains(r#"${If} $R9 != "$INSTDIR""#),
+            "setup.exe's in-place uninstall (an upgrade) keeps the sign-in"
+        );
+
+        let fragments: Vec<&str> = windows["wix"]["fragmentPaths"]
+            .as_array()
+            .expect("wix.fragmentPaths")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        let wxs = fragments
+            .iter()
+            .map(|f| std::fs::read_to_string(dir.join(f)).expect("WiX fragment"))
+            .find(|x| x.contains("ClearOnScreenCredentials"))
+            .expect("a fragment with the cleanup action");
+        let refs: Vec<&str> = windows["wix"]["componentGroupRefs"]
+            .as_array()
+            .expect("wix.componentGroupRefs")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(
+            refs.iter().any(|r| wxs.contains(&format!(r#"<ComponentGroup Id="{r}""#))),
+            "componentGroupRefs pulls the fragment into the MSI"
+        );
+        // "Path" is the File Id Tauri's WiX template gives the main binary.
+        assert!(wxs.contains(&format!(r#"FileKey="Path" ExeCommand="{CLEAR_CREDENTIALS_ARG}""#)));
+        assert!(wxs.contains(r#"Execute="deferred" Impersonate="yes""#), "runs as the uninstalling user");
+        assert!(wxs.contains(r#"Before="RemoveFiles">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>"#));
     }
 }

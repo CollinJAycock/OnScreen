@@ -6,9 +6,12 @@ const mockCreate = vi.hoisted(() => vi.fn());
 const mockGet = vi.hoisted(() => vi.fn());
 const mockToast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 const mockStart = vi.hoisted(() => vi.fn());
+const mockIsTauri = vi.hoisted(() => vi.fn(() => false));
+const mockNativeDownload = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('$lib/api', async (orig) => ({
   assetUrl: (p: string) => p,
+  filenameFromDisposition: (await orig<typeof import('$lib/api')>()).filenameFromDisposition,
   downloadsApi: { options: mockOptions, create: mockCreate, get: mockGet },
   ApiRequestError: class extends Error {
     constructor(message: string, readonly status: number, readonly code: string) {
@@ -17,7 +20,7 @@ vi.mock('$lib/api', () => ({
   },
 }));
 vi.mock('$lib/stores/toast', () => ({ toast: mockToast }));
-vi.mock('$lib/native', () => ({ isTauri: () => false, nativeDownload: vi.fn() }));
+vi.mock('$lib/native', () => ({ isTauri: mockIsTauri, nativeDownload: mockNativeDownload }));
 vi.mock('$lib/downloads', async (orig) => ({
   ...(await orig<typeof import('$lib/downloads')>()),
   DOWNLOAD_POLL_MS: 5,
@@ -39,7 +42,12 @@ const job = (over: Record<string, unknown>) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockIsTauri.mockReturnValue(false);
   mockOptions.mockResolvedValue({ file_id: 'file-1', qualities });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 async function openMenu() {
@@ -89,5 +97,77 @@ describe('DownloadMenu', () => {
     await fireEvent.click(await screen.findByRole('menuitem', { name: /720p · 4 Mbps/ }));
     await waitFor(() => expect(mockToast.error).toHaveBeenCalledWith(expect.stringMatching(/damaged/)));
     expect(mockStart).not.toHaveBeenCalled();
+  });
+});
+
+describe('DownloadMenu in the desktop app', () => {
+  // The webview's <a download> doesn't open a save dialog, so the app asks
+  // where to save first (nativeDownload) and needs the file name up front.
+  const serverReply = (disposition: string | null) =>
+    vi.fn().mockResolvedValue(
+      new Response('x', { status: 206, headers: disposition ? { 'Content-Disposition': disposition } : {} }),
+    );
+
+  beforeEach(() => {
+    mockIsTauri.mockReturnValue(true);
+    mockNativeDownload.mockResolvedValue('C:\Users\me\Downloads\Heat.mp4');
+  });
+
+  it("saves the original under the server's file name, not the container's", async () => {
+    const fetchSpy = serverReply(`attachment; filename="Heat.mp4"; filename*=UTF-8''Heat.mp4`);
+    vi.stubGlobal('fetch', fetchSpy);
+    // ffprobe reports an MP4's container as "mov".
+    render(DownloadMenu, { ...props, container: 'mov' });
+    await openMenu();
+    await fireEvent.click(screen.getByRole('menuitem', { name: /Original/ }));
+
+    await waitFor(() => expect(mockNativeDownload).toHaveBeenCalledWith('/media/download/file-1?token=tok', 'Heat.mp4'));
+    expect(fetchSpy).toHaveBeenCalledWith('/media/download/file-1?token=tok', { headers: { Range: 'bytes=0-0' } });
+    await waitFor(() => expect(mockToast.success).toHaveBeenCalledWith(expect.stringMatching(/Heat\.mp4/)));
+  });
+
+  it('falls back to the title and container when the server cannot be asked', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    render(DownloadMenu, props);
+    await openMenu();
+    await fireEvent.click(screen.getByRole('menuitem', { name: /Original/ }));
+    await waitFor(() => expect(mockNativeDownload).toHaveBeenCalledWith('/media/download/file-1?token=tok', 'Heat.mkv'));
+  });
+
+  it('a cancelled save dialog shows nothing; a failed download says why', async () => {
+    vi.stubGlobal('fetch', serverReply(null));
+    mockNativeDownload.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('download HTTP status 403'));
+    render(DownloadMenu, props);
+    await openMenu();
+    await fireEvent.click(screen.getByRole('menuitem', { name: /Original/ }));
+    await waitFor(() => expect(mockNativeDownload).toHaveBeenCalledTimes(1));
+    expect(mockToast.success).not.toHaveBeenCalled();
+    expect(mockToast.error).not.toHaveBeenCalled();
+
+    await openMenu();
+    await fireEvent.click(screen.getByRole('menuitem', { name: /Original/ }));
+    await waitFor(() => expect(mockToast.error).toHaveBeenCalledWith('download HTTP status 403'));
+  });
+
+  it('saves a converted copy as an MP4 named after its quality', async () => {
+    mockCreate.mockResolvedValue(job({ status: 'ready', progress: 1, file_url: '/api/v1/downloads/job-1/file' }));
+    render(DownloadMenu, props);
+    await openMenu();
+    await fireEvent.click(await screen.findByRole('menuitem', { name: /720p · 4 Mbps/ }));
+    await waitFor(() =>
+      expect(mockNativeDownload).toHaveBeenCalledWith('/api/v1/downloads/job-1/file', 'Heat (720p · 4 Mbps).mp4'),
+    );
+    expect(mockStart).not.toHaveBeenCalled();
+  });
+
+  it('a browser leaves the original to the link and asks nothing first', async () => {
+    mockIsTauri.mockReturnValue(false);
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    render(DownloadMenu, props);
+    await openMenu();
+    await fireEvent.click(screen.getByRole('menuitem', { name: /Original/ }));
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockNativeDownload).not.toHaveBeenCalled();
   });
 });

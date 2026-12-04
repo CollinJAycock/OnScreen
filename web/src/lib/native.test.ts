@@ -4,7 +4,7 @@ import { join, relative } from 'node:path';
 const mockInvoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mockInvoke }));
 
-import { confirmAction } from './native';
+import { confirmAction, pauseVisibleVideos } from './native';
 
 afterEach(() => {
   delete window.__TAURI_INTERNALS__;
@@ -86,5 +86,32 @@ describe('browser dialogs', () => {
 
   it('errors are reported with toasts, not window.alert', () => {
     expect(callersOf('alert')).toEqual([]);
+  });
+});
+
+describe('pauseVisibleVideos (the close button hid the app to the tray)', () => {
+  function video(opts: { paused: boolean; videoWidth: number }) {
+    const v = document.createElement('video');
+    const pause = vi.fn();
+    Object.defineProperty(v, 'paused', { get: () => opts.paused });
+    Object.defineProperty(v, 'videoWidth', { get: () => opts.videoWidth });
+    Object.defineProperty(v, 'pause', { value: pause });
+    document.body.appendChild(v);
+    return pause;
+  }
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('pauses a playing video but lets audio-only playback carry on', () => {
+    const film = video({ paused: false, videoWidth: 1920 });
+    const track = video({ paused: false, videoWidth: 0 }); // a FLAC on its own page
+    const idle = video({ paused: true, videoWidth: 1920 });
+
+    expect(pauseVisibleVideos()).toBe(1);
+    expect(film).toHaveBeenCalledTimes(1);
+    expect(track).not.toHaveBeenCalled();
+    expect(idle).not.toHaveBeenCalled();
   });
 });

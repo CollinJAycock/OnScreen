@@ -89,10 +89,8 @@ Not requested:
 
 Behaviour that differs from the `.deb`:
 
-- **Media keys:** the global shortcuts (`tauri-plugin-global-shortcut`) grab
-  keys through X11, so they work in X11 sessions only. On Wayland the
-  registration fails (non-fatal, as it is for the `.deb` on Wayland); MPRIS
-  still gives the desktop's media keys and widgets control.
+- **Media keys:** they come through MPRIS, as for the `.deb`: the desktop
+  routes them to the active player, on X11 and Wayland alike.
 - **Audio devices:** without `/dev/snd`, cpal lists ALSA's virtual devices
   (`default`, `pulse`, `pipewire`), not the sound cards' `hw:`/`plughw:`
   entries the `.deb` shows.

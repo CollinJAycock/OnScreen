@@ -76,6 +76,42 @@ API change lands only when every first-party client moves with it — see
   Valkey is unreachable, each instance hands out the transfers it recorded
   itself (#309).
 
+### Desktop app
+
+- **Video plays again.** The player gave the video element and hls.js the
+  server's relative stream and playlist paths, which the app resolved
+  against itself (`tauri.localhost`), so every title failed: direct play
+  showed a black screen at 0:00, remux and transcode a
+  `manifestParsingError`. A music track opened on its own page failed the
+  same way. Broken since at least 2.5.0 (#327).
+- **The keyboard's media keys are no longer taken from other apps.** They
+  were registered as global hotkeys, so while OnScreen was open, even idle,
+  Play/Pause and Next couldn't reach Spotify or a browser tab on Windows.
+  They now come only through the OS media controls (SMTC on Windows, MPRIS
+  on Linux), which hand them to whichever player is active.
+- **Windows: the close button hides OnScreen to the tray** instead of
+  quitting, so music keeps playing and the tray's controls stay reachable
+  (a playing video pauses; the first time, a notification explains).
+  **Quit OnScreen** in the tray menu exits. TV mode, which has no tray,
+  still quits.
+- **One copy at a time:** launching OnScreen again brings the running
+  window forward instead of opening a second app with its own tray icon
+  and audio engine.
+- **Links that open a new window work.** `target="_blank"` links, such as
+  the API-key pages in Settings, did nothing; they now open in the default
+  browser.
+- **Downloads keep the server's file name.** The save dialog named the
+  original file after its container, so an MP4 was saved as `.mov`.
+- **Uninstalling removes your sign-in.** The 30-day refresh token stayed in
+  Windows Credential Manager after an uninstall; the NSIS and MSI
+  uninstallers now delete it (an upgrade keeps it). Settings stay unless
+  "Delete the application data" is ticked, as before.
+- **Clearer messages:** a closed port on `localhost` was reported as a time-out,
+  and a connection closed before any reply as "Unexpected EOF". The Audio
+  and Server pages no longer say WASAPI exclusive mode is unfinished, or
+  that the native engine can't show the position or move to the next
+  track: both work.
+
 ### Android TV / Fire TV and Android phone
 
 - **Phone: promoted collections on Home.** A collection an admin put on
@@ -147,6 +183,12 @@ API change lands only when every first-party client moves with it — see
   `android-actions/setup-android` 4.0.4. The web, webOS, Tizen, Xbox and
   Roku tests pass on Node 26 without `--no-experimental-webstorage`
   (#307).
+- **Desktop end-to-end tests (Windows).** `clients/desktop/e2e/run.ps1`
+  builds an isolated "OnScreen E2E" copy (its own install, app data and
+  keychain entries; `ONSCREEN_KEYCHAIN_SERVICE` at build time), installs
+  it and checks against a running server what unit tests can't: playback,
+  close-to-tray, single instance, links, media keys through Windows' media
+  session, TV mode, and the uninstaller's sign-in cleanup (#327).
 
 ## [v3.0.0] — 2026-11-24
 

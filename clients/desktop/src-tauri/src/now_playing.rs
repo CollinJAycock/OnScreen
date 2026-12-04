@@ -4,26 +4,27 @@
 // headset display, Apple Watch, etc. all light up with the currently-
 // playing OnScreen track.
 //
-// Two complementary inputs:
-//   1. tauri-plugin-global-shortcut already binds the keyboard media
-//      keys (Play/Pause, Next, Previous) — that handles a USB keyboard
-//      with media keys when the OnScreen window has focus or is
-//      backgrounded. Souvlaki picks up the *system-level* control
-//      surface (lockscreen, Bluetooth headset buttons, watch
-//      complications) which doesn't go through the keyboard layer.
+// Both directions:
+//   1. The OS's transport controls come in here: the lockscreen and
+//      taskbar flyout buttons, Bluetooth headset buttons, watch
+//      complications, and the keyboard media keys (Play/Pause, Next,
+//      Previous, Stop), which Windows routes to the active SMTC session
+//      and Linux desktops to the active MPRIS player. So the keys reach
+//      OnScreen while it's the one playing, and other players otherwise.
+//      (They used to be global hotkeys too, which on Windows took them
+//      from every other app while OnScreen was open.)
 //   2. The frontend pushes track metadata + playback state via the
 //      Tauri commands below whenever a track starts, ends, pauses,
 //      resumes, or seeks. Souvlaki re-publishes that to the OS.
 //
-// Both source events flow into the same `media-key` Tauri event the
-// frontend already listens for, so the AudioPlayer's existing handler
-// covers both paths without a second listener.
+// Control events flow into the `media-key` Tauri event the tray menu
+// also emits, so the AudioPlayer's one handler covers both.
 //
 // Failure mode: souvlaki initialisation can fail (no D-Bus on a
 // minimal Linux container, no HWND yet on Windows during a race). All
-// commands degrade gracefully — the OS widget just doesn't show, but
-// playback itself is unaffected. Keyboard media keys via the global
-// shortcut plugin keep working.
+// commands degrade gracefully — the OS widget and the media keys just
+// don't reach the app, but playback itself is unaffected and the tray
+// menu still works.
 
 use serde::Deserialize;
 use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig};
@@ -63,10 +64,9 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let mut controls = MediaControls::new(config)
         .map_err(|e| format!("souvlaki: build MediaControls: {e:?}"))?;
 
-    // Forward souvlaki control events into the same `media-key` event
-    // tauri-plugin-global-shortcut emits. The frontend AudioPlayer
-    // already maps that event to play / pause / next / previous /
-    // stop, so souvlaki rides for free.
+    // Forward souvlaki control events (media keys included) into the
+    // `media-key` event the tray menu also emits. The frontend
+    // AudioPlayer maps it to play / pause / next / previous / stop.
     let app_clone = app.clone();
     controls
         .attach(move |event| {
@@ -84,10 +84,10 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     Ok(())
 }
 
-/// Map a souvlaki control event to the same string the keyboard
-/// shortcut plugin emits. Unhandled variants drop silently — Stop
-/// folds into the same "stop" action the global shortcut uses;
-/// Quit / Raise / OpenUri are out of scope.
+/// Map a souvlaki control event to the `media-key` action string the
+/// AudioPlayer handles (the tray menu emits the same strings).
+/// Unhandled variants drop silently: Quit / Raise / OpenUri are out of
+/// scope.
 fn action_for(event: MediaControlEvent) -> Option<&'static str> {
     match event {
         MediaControlEvent::Play => Some("play-pause"),
