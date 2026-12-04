@@ -153,7 +153,7 @@ export const NOTICES: Notice[] = [
     name: 'Svelte',
     pkg: 'svelte',
     licence: 'MIT',
-    notice: 'Copyright (c) 2016-2025 Svelte Contributors (https://github.com/sveltejs/svelte/graphs/contributors)',
+    notice: 'Copyright (c) 2016-2026 Svelte Contributors (https://github.com/sveltejs/svelte/graphs/contributors)',
     url: 'https://github.com/sveltejs/svelte',
     role: 'user interface runtime',
   },
