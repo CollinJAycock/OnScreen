@@ -155,7 +155,12 @@ fn run_shared(
     struct ComGuard;
     impl Drop for ComGuard {
         fn drop(&mut self) {
-            wasapi::deinitialize();
+            // SAFETY: the guard exists only after initialize_mta() succeeded
+            // on this thread (S_FALSE counts) and drops on this thread, so
+            // the call balances it. It is declared before every wasapi
+            // object in this function, none of which leaves it, so they all
+            // drop first.
+            unsafe { wasapi::deinitialize() };
         }
     }
     let _com_guard = ComGuard;
