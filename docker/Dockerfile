@@ -70,7 +70,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # ffmpeg-alpine workflow). Same configure flags as Alpine's, so the same
 # codecs and hardware paths. Pinned by digest; the image holds only .apk
 # files, per platform.
-FROM ghcr.io/collinjaycock/onscreen-ffmpeg-alpine:8.1.3-r100@sha256:c92fcf30e7891dd404fd50fa28d8624e1494066e176f1cbde4be57a6e85fcf88 AS ffmpeg-apks
+FROM ghcr.io/collinjaycock/onscreen-ffmpeg-alpine:8.1.3-r100@sha256:861dac525b25b90666ef4792f26c6f8e9ee298aff2e6ac9ab5ad81222711551c AS ffmpeg-apks
 
 # ── Stage 3: minimal runtime image ────────────────────────────────────────────
 FROM alpine:3.24
