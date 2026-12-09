@@ -258,7 +258,7 @@ tasks.withType<Test>().configureEach {
 dependencies {
     // Compose BOM keeps the runtime/UI/material/foundation versions
     // aligned without manual pinning. Material 3 = Material You.
-    val composeBom = platform("androidx.compose:compose-bom:2026.11.01")
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
@@ -355,8 +355,8 @@ dependencies {
     implementation("org.osmdroid:osmdroid-android:6.1.20")
 
     // Dependency injection
-    implementation("com.google.dagger:hilt-android:2.60.1")
-    ksp("com.google.dagger:hilt-android-compiler:2.60.1")
+    implementation("com.google.dagger:hilt-android:2.61")
+    ksp("com.google.dagger:hilt-android-compiler:2.61")
 
     // AndroidX
     implementation("androidx.core:core-ktx:1.19.1")
@@ -375,7 +375,7 @@ dependencies {
     // Unit testing
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
-    testImplementation("io.mockk:mockk:1.14.12")
+    testImplementation("io.mockk:mockk:1.14.13")
     testImplementation("com.google.truth:truth:1.4.5")
     // The auth-scoping guards live in the COMPOSITION of interceptor +
     // authenticator + OkHttp's retry loop, so they need a real client against
