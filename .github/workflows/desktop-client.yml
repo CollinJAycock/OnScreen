@@ -92,7 +92,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: clients/desktop/src-tauri
 
@@ -201,7 +201,7 @@ jobs:
       # Cache cargo registry + the desktop client's target dir. cpal +
       # claxon + ureq + tauri together pull ~300+ crates; the cache
       # cuts cold builds from ~10 min to ~90 s on cache hits.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: clients/desktop/src-tauri
 
