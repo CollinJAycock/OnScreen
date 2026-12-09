@@ -100,7 +100,7 @@ ringbuf = "0.6"
 # don't need a tokio runtime for the audio path: one decoder
 # thread, one streaming response, blocking reads are exactly
 # right. Bearer auth via ureq's `set` API.
-ureq = "2"
+ureq = "3"
 # rustls on the aws-lc-rs provider, handed to every ureq agent (src/tls.rs).
 # ureq 2's own config uses ring, which has no ML-KEM; aws-lc-rs offers the
 # hybrid X25519MLKEM768 key exchange first (prefer-post-quantum) and falls
