@@ -1038,8 +1038,9 @@ Many of them still negotiate X25519 only.
 
 **Checking.** Under built-in HTTPS every request log line carries
 `tls_group`. `X25519MLKEM768` (or `SecP256r1MLKEM768` / `SecP384r1MLKEM1024`)
-is post-quantum. `X25519` or `CurveP256` means that client fell back to a
-classical exchange. Behind a proxy, test the edge with OpenSSL 3.5 or newer.
+is post-quantum. `X25519`, `CurveP256`, `CurveP384` or `CurveP521` means
+that client fell back to a classical exchange (servers built with Go
+1.26.12 or newer prefer P-384 when the client offers it). Behind a proxy, test the edge with OpenSSL 3.5 or newer.
 The handshake completes and names X25519MLKEM768 if the edge supports it, and
 fails with a handshake alert if it doesn't:
 
