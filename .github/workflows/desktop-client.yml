@@ -280,12 +280,14 @@ jobs:
           cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/$appimage" --appimage-extract >/dev/null
           root=$RUNNER_TEMP/squashfs-root
           staged=$(find "$GSTREAMER_PLUGINS_DIR" -mindepth 1 | wc -l)
-          bundled=$(find "$root/usr/lib/gstreamer-1.0" -name 'libgst*.so' | wc -l)
+          # tauri 2.13+ bundles its own plugin (libgsttauriasset) next to the
+          # staged ones; count only ours.
+          bundled=$(find "$root/usr/lib/gstreamer-1.0" -name 'libgst*.so' ! -name libgsttauriasset.so | wc -l)
           echo "GStreamer plugins: $bundled bundled, $staged staged"
           if [[ "$bundled" -ne "$staged" || ! -f "$root/apprun-hooks/linuxdeploy-plugin-gstreamer.sh" ]]; then
             # Name the plugins that differ, not just the counts.
             find "$GSTREAMER_PLUGINS_DIR" -mindepth 1 -printf '%P\n' | sort > "$RUNNER_TEMP/gst-staged.txt"
-            find "$root/usr/lib/gstreamer-1.0" -name 'libgst*.so' -printf '%P\n' | sort > "$RUNNER_TEMP/gst-bundled.txt"
+            find "$root/usr/lib/gstreamer-1.0" -name 'libgst*.so' ! -name libgsttauriasset.so -printf '%P\n' | sort > "$RUNNER_TEMP/gst-bundled.txt"
             echo "Only staged:"; comm -23 "$RUNNER_TEMP/gst-staged.txt" "$RUNNER_TEMP/gst-bundled.txt"
             echo "Only bundled:"; comm -13 "$RUNNER_TEMP/gst-staged.txt" "$RUNNER_TEMP/gst-bundled.txt"
             ls "$root/apprun-hooks" || true

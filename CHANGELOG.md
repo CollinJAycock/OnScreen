@@ -232,7 +232,9 @@ API change lands only when every first-party client moves with it — see
   `Cargo.toml` from 1.90 to 1.94, and tauri 2.12 → 2.13 brings tauri-cli
   2.13.1 (the bundler) in the workflow, the Dockerfile, the Makefile and
   `build.ps1`. A local build needs `rustup update` and
-  `cargo install tauri-cli --locked --version 2.13.1`.
+  `cargo install tauri-cli --locked --version 2.13.1`. The AppImage check
+  leaves out the GStreamer plugin tauri 2.13 adds (libgsttauriasset) and
+  names the plugins that differ when it fails.
 - **Node 26 (the LTS line since 2026-10-28) in CI.** Every `setup-node`
   step moves from 24 to 26, matching the Docker images (`node:26-alpine`),
   and the build-from-source prerequisites now say Node.js 26+. The last
