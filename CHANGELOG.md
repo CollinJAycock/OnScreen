@@ -155,7 +155,40 @@ API change lands only when every first-party client moves with it — see
   to an SDH one, as on the web. A server older than this one has no
   "foreign" choice, and the app offers the other two there.
 
+### Security
+
+- **Post-quantum key exchange, kept on and visible.** Built-in HTTPS already
+  offered the hybrid X25519MLKEM768 key exchange (Go's default since 1.24),
+  which protects traffic recorded today from being decrypted by a future
+  quantum computer. A handshake test now fails if a classical-only curve
+  list or a `tlsmlkem=0` GODEBUG ever turns it off. Each request log line
+  under built-in HTTPS carries `tls_group`, which shows the clients that
+  fall back to X25519. docs/deployment.md has a new Post-quantum TLS
+  section with the reverse-proxy requirements: nginx, HAProxy and Apache
+  need OpenSSL 3.5 (#336).
+- **Desktop app: post-quantum TLS for its built-in player.** The Rust side
+  (audio streaming, downloads, now-playing art, server checks) used ureq's
+  default rustls config on *ring*, which has no ML-KEM, so it always
+  negotiated plain X25519. It now uses rustls on aws-lc-rs and offers
+  X25519MLKEM768 first, with the same trusted roots and a classical
+  fallback. The window itself (WebView2) already did (#336).
+- **`golang.org/x/net` 0.64.0** (with `golang.org/x/crypto` 0.60.0) fixes
+  GO-2026-7052: a backend that returns a huge number of trailers could make
+  the HTTP/2 code burn CPU. govulncheck reported it reachable from the
+  server.
+- **Desktop app: `serde_json` 1.0.157** fixes three advisories published
+  2026-12-06 (RUSTSEC-2026-0649, -0650, -0659): a stack overflow when
+  parsing deeply nested JSON, a `RawValue` read from a map that skipped
+  validation, and a non-UTF-8 error message. `serde` moves off the yanked
+  1.0.229 to 1.0.230.
+
 ### Build and CI
+
+- **The post-quantum handshake test passes on Go 1.26.12.** That release
+  moved P-384 and P-521 ahead of X25519 and P-256 in Go's default curve
+  order (GODEBUG `tlsdemote256ecc`), so a TLS 1.2 client now lands on
+  P-384. The test accepts any classical curve for that case and adds a
+  P-384-only client; the hybrid ML-KEM cases are unchanged.
 
 - **Node 26 (the LTS line since 2026-10-28) in CI.** Every `setup-node`
   step moves from 24 to 26, matching the Docker images (`node:26-alpine`),

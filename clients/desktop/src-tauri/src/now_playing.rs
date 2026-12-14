@@ -209,7 +209,7 @@ fn cache_art_to_temp<R: Runtime>(
     // bearer come from the webview, so refuse anything that isn't the configured
     // server before fetching with the Authorization header.
     crate::audio::enforce_url_origin(app, url)?;
-    let agent = ureq::AgentBuilder::new()
+    let agent = crate::tls::agent_builder()
         .timeout_connect(Duration::from_secs(5))
         .timeout_read(Duration::from_secs(15))
         // No redirects — same reasoning as the audio engine. The art

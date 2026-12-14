@@ -2123,8 +2123,13 @@ func run() error {
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-	if dbTLSConfig != nil {
+	switch {
+	case dbTLSConfig != nil:
 		apiServer.TLSConfig = dbTLSConfig
+	case cfg.TLSEnabled():
+		// Same config as the uploaded-cert path; ListenAndServeTLS adds the
+		// env cert files to a clone of it.
+		apiServer.TLSConfig = apiTLSConfig()
 	}
 	metricsServer := &http.Server{
 		Addr:         cfg.MetricsAddr,

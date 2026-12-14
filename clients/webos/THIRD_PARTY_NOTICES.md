@@ -102,7 +102,7 @@ is derived from it.
 ## Svelte
 
 - Licence: MIT
-- Copyright (c) 2016-2025 Svelte Contributors (https://github.com/sveltejs/svelte/graphs/contributors)
+- Copyright (c) 2016-2026 Svelte Contributors (https://github.com/sveltejs/svelte/graphs/contributors)
 - Source: https://github.com/sveltejs/svelte
 - Used for: user interface runtime
 
