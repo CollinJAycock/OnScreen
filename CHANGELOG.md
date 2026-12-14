@@ -67,6 +67,15 @@ API change lands only when every first-party client moves with it — see
 
 ### Fixed
 
+- **Burned-in Blu-ray subtitles play on ffmpeg 9.1.** On a cropped video
+  (1920x1040, 1920x800…), picking a PGS track "(burned in)" ended the
+  session on the new images: no picture at all from a resume or a seek
+  ("manifestLoadTimeOut" in the web player), or a stop at the first
+  subtitle from the start. ffmpeg starts the subtitle on the video's size
+  and 9.1 refuses the switch to the track's own 1920x1080 when the first
+  cue arrives (8.1 rode it out). The server now gives ffmpeg the track's
+  Blu-ray canvas up front (`-canvas_size`). Full-frame videos, VobSub and
+  DVB tracks are unchanged. Workers built before this burn as before.
 - **Web: the next title picks its own audio and subtitles.** The player
   kept the previous title's subtitle (its file's track) and audio choice
   across a next-episode or in-page navigation, which also skipped the

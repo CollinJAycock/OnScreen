@@ -1644,6 +1644,12 @@ type SubtitleBurn struct {
 	// OffsetMS shifts the subtitles' timing (positive = later), the stream's
 	// admin offset.
 	OffsetMS int64 `json:"offset_ms,omitempty"`
+	// CanvasWidth x CanvasHeight is the canvas the subtitle stream is drawn
+	// on, passed to ffmpeg as -canvas_size; zero leaves ffmpeg's default (the
+	// video's size). Set for a PGS track on a cropped video (PGSBurnCanvas).
+	// A worker that predates it ignores the field and burns as before.
+	CanvasWidth  int `json:"canvas_width,omitempty"`
+	CanvasHeight int `json:"canvas_height,omitempty"`
 }
 
 // outputLimits dereferences OutputLimits (zero = none).

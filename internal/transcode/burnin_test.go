@@ -250,6 +250,66 @@ func TestBuildHLS_BurnIn_SubtitleInput(t *testing.T) {
 	}
 }
 
+// A PGS canvas goes to the subtitle input only (-canvas_size before its -i),
+// never to the picture's input; without one neither input has it.
+func TestBuildHLS_BurnIn_CanvasSize(t *testing.T) {
+	a := burnArgs(EncoderHEVCNVENC)
+	a.StartOffset = 600
+	a.BurnSubtitle = &SubtitleBurn{StreamIndex: 7, CanvasWidth: 1920, CanvasHeight: 1080}
+	args := BuildHLS(a)
+	var in []int
+	for i, s := range args {
+		if s == "-i" {
+			in = append(in, i)
+		}
+	}
+	if len(in) != 2 {
+		t.Fatalf("want two inputs: %s", strings.Join(args, " "))
+	}
+	if got := argAfter(args[in[0]+2:in[1]], "-canvas_size"); got != "1920x1080" {
+		t.Errorf("subtitle input -canvas_size %q, want 1920x1080: %s", got, strings.Join(args, " "))
+	}
+	if argAfter(args[:in[0]], "-canvas_size") != "" {
+		t.Errorf("the picture's input must not get the canvas: %s", strings.Join(args, " "))
+	}
+
+	a.BurnSubtitle = &SubtitleBurn{StreamIndex: 7}
+	if argStr := strings.Join(BuildHLS(a), " "); strings.Contains(argStr, "-canvas_size") {
+		t.Errorf("no canvas set, none passed: %s", argStr)
+	}
+}
+
+// The canvas is the smallest Blu-ray presentation size holding the video,
+// and none where ffmpeg's default (the video's size) is already that.
+func TestPGSBurnCanvas(t *testing.T) {
+	cases := []struct {
+		w, h         int
+		wantW, wantH int
+	}{
+		{1920, 1040, 1920, 1080}, // cropped 1.85:1 Blu-ray rip
+		{1920, 800, 1920, 1080},  // cropped 2.39:1
+		{1828, 1080, 1920, 1080}, // side-cropped
+		{1440, 1080, 1920, 1080}, // 4:3 cut out of a pillarboxed frame
+		{1280, 534, 1280, 720},   // 720p scope re-encode
+		{3840, 1608, 3840, 2160}, // cropped UHD
+		{3840, 2076, 3840, 2160},
+		{1920, 1080, 0, 0}, // full frame: the default already matches
+		{1280, 720, 0, 0},
+		{3840, 2160, 0, 0},
+		{720, 480, 0, 0}, // SD: a DVD-sized track on a DVD-sized frame
+		{720, 576, 0, 0},
+		{704, 400, 0, 0},
+		{4096, 1716, 0, 0}, // larger than any Blu-ray canvas
+		{0, 0, 0, 0},
+		{1920, 0, 0, 0},
+	}
+	for _, tc := range cases {
+		if w, h := PGSBurnCanvas(tc.w, tc.h); w != tc.wantW || h != tc.wantH {
+			t.Errorf("PGSBurnCanvas(%d, %d) = %dx%d, want %dx%d", tc.w, tc.h, w, h, tc.wantW, tc.wantH)
+		}
+	}
+}
+
 // A burn-in has nothing to paint on in a copy or an audio-only session; the
 // request is dropped there rather than producing a graph ffmpeg rejects.
 func TestBuildHLS_BurnIn_IgnoredOnCopyAndAudioOnly(t *testing.T) {
@@ -309,6 +369,16 @@ func TestTranscodeJob_BurnSubtitleRoundTrip(t *testing.T) {
 	plain, _ := json.Marshal(TranscodeJob{SessionID: "s"})
 	if strings.Contains(string(plain), "burn_subtitle") || strings.Contains(string(plain), "audio_passthrough") {
 		t.Errorf("unset fields must be omitted for older workers: %s", plain)
+	}
+
+	canvas := TranscodeJob{SessionID: "s", BurnSubtitle: &SubtitleBurn{StreamIndex: 7, CanvasWidth: 1920, CanvasHeight: 1080}}
+	b, _ = json.Marshal(canvas)
+	if !strings.Contains(string(b), `"burn_subtitle":{"stream_index":7,"canvas_width":1920,"canvas_height":1080}`) {
+		t.Errorf("canvas job JSON: %s", b)
+	}
+	back = TranscodeJob{}
+	if err := json.Unmarshal(b, &back); err != nil || !reflect.DeepEqual(back.BurnSubtitle, canvas.BurnSubtitle) {
+		t.Errorf("canvas round trip: got %+v (%v)", back.BurnSubtitle, err)
 	}
 }
 
