@@ -1,6 +1,7 @@
 package tv.onscreen.android.ui.setup
 
 import android.os.Bundle
+import android.view.View
 import android.widget.Toast
 import androidx.leanback.app.GuidedStepSupportFragment
 import androidx.leanback.widget.GuidanceStylist
@@ -70,30 +71,42 @@ class ServerSetupFragment : GuidedStepSupportFragment() {
                 .title(getString(R.string.connect))
                 .build()
         )
-        // Escape hatch + prefill for an install that ALREADY has a server:
-        // reached from Login's "Change server", this screen used to arrive
-        // empty with no way back — BACK exited the app, making a mistaken
-        // click a full re-type of the URL. Prefill the current URL (editing
-        // beats re-typing on a D-pad) and offer an explicit Cancel.
-        lifecycleScope.launch {
+        // An install that already has a server gets its URL and a Cancel
+        // action in onViewCreated.
+    }
+
+    // Escape hatch + prefill for an install that ALREADY has a server:
+    // reached from Login's "Change server", this screen used to arrive
+    // empty with no way back — BACK exited the app, making a mistaken
+    // click a full re-type of the URL. Prefill the current URL (editing
+    // beats re-typing on a D-pad) and offer an explicit Cancel.
+    //
+    // This waits for the view. It used to run from onCreateActions, and
+    // "Change server" crashed the app: Login had just read the URL, so
+    // DataStore's first() returned without suspending and the block ran
+    // inside onCreate, where setActionsDiffCallback found no adapter yet
+    // (GuidedStepSupportFragment makes it in onCreateView).
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        viewLifecycleOwner.lifecycleScope.launch {
             val stored = prefs.serverUrl.first()
-            if (!stored.isNullOrBlank()) {
-                findActionById(ACTION_URL)?.let { a ->
-                    if (a.description.isNullOrEmpty()) {
-                        a.description = stored
-                        notifyActionChanged(findActionPositionById(ACTION_URL))
-                    }
+            if (stored.isNullOrBlank()) return@launch
+            findActionById(ACTION_URL)?.let { a ->
+                if (a.description.isNullOrEmpty()) {
+                    a.description = stored
+                    notifyActionChanged(findActionPositionById(ACTION_URL))
                 }
-                if (findActionById(ACTION_CANCEL) == null) {
-                    actions.add(
-                        GuidedAction.Builder(requireContext())
-                            .id(ACTION_CANCEL)
-                            .title(getString(R.string.cancel))
-                            .build()
-                    )
-                    setActionsDiffCallback(null)
-                    setActions(actions)
-                }
+            }
+            if (findActionById(ACTION_CANCEL) == null) {
+                val withCancel = actions.toMutableList()
+                withCancel.add(
+                    GuidedAction.Builder(requireContext())
+                        .id(ACTION_CANCEL)
+                        .title(getString(R.string.cancel))
+                        .build()
+                )
+                setActionsDiffCallback(null)
+                setActions(withCancel)
             }
         }
     }
