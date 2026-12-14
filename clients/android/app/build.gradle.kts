@@ -390,6 +390,9 @@ dependencies {
     // Dependency injection
     implementation("com.google.dagger:hilt-android:2.61")
     ksp("com.google.dagger:hilt-android-compiler:2.61")
+    // Hilt 2.61 reads Kotlin metadata up to 2.4; Kotlin 2.5 class files need
+    // the newer reader on the processor path. Drop once Dagger supports 2.5.
+    ksp("org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0")
 
     // AndroidX
     implementation("androidx.core:core-ktx:1.19.1")
