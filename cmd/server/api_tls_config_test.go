@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"math/big"
 	"net"
+	"slices"
 	"testing"
 	"time"
 )
@@ -108,10 +109,15 @@ func TestAPITLSConfig_NegotiatesPostQuantumKeyExchange(t *testing.T) {
 			want:   tls.CurveP256,
 		},
 		{
+			name:   "classical client falls back to P-384",
+			client: func(c *tls.Config) { c.CurvePreferences = []tls.CurveID{tls.CurveP384} },
+			want:   tls.CurveP384,
+		},
+		{
 			// ML-KEM is TLS 1.3 only; a TLS 1.2 client still connects.
-			name:   "TLS 1.2 client falls back to X25519",
+			name:   "TLS 1.2 client falls back to a classical curve",
 			client: func(c *tls.Config) { c.MaxVersion = tls.VersionTLS12 },
-			want:   tls.X25519,
+			want:   anyClassicalCurve,
 		},
 	}
 	for _, tc := range cases {
@@ -119,9 +125,24 @@ func TestAPITLSConfig_NegotiatesPostQuantumKeyExchange(t *testing.T) {
 			client := &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"}
 			tc.client(client)
 			got := handshake(t, server, client).CurveID
+			if tc.want == anyClassicalCurve {
+				if !slices.Contains(classicalCurves, got) {
+					t.Fatalf("negotiated %v, want one of %v", got, classicalCurves)
+				}
+				return
+			}
 			if got != tc.want {
 				t.Fatalf("negotiated %v, want %v", got, tc.want)
 			}
 		})
 	}
 }
+
+// anyClassicalCurve as a case's want accepts any of classicalCurves. Which
+// one a client with Go's default curve list lands on depends on the
+// toolchain: Go 1.26.12 moved P-384 and P-521 ahead of X25519 and P-256
+// (GODEBUG tlsdemote256ecc), so a default TLS 1.2 client went from X25519
+// to P-384.
+const anyClassicalCurve tls.CurveID = 0
+
+var classicalCurves = []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521}
