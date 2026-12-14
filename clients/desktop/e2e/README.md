@@ -29,7 +29,7 @@ compose stack `make test-e2e` uses (`docker/docker-compose.yml`, project
 `e2e_bootstrap_admin` (`test/e2e/e2e_test.go`). Give it a movie library and a
 music library with a few files in them.
 
-Prerequisites: Rust and tauri-cli 2.12.1 (see the desktop README), and
+Prerequisites: Rust 1.94+ and tauri-cli 2.13.1 (see the desktop README), and
 `npm ci` in `web/` (the suite uses its `playwright-core`).
 
 ```powershell

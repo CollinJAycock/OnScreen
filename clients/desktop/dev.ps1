@@ -26,7 +26,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     exit 1
 }
 if (-not (cargo tauri --version 2>$null)) {
-    Write-Host "==> Tauri CLI not installed. Run: cargo install tauri-cli --locked --version 2.12.1 (the version CI pins)" -ForegroundColor Yellow
+    Write-Host "==> Tauri CLI not installed. Run: cargo install tauri-cli --locked --version 2.13.1 (the version CI pins)" -ForegroundColor Yellow
     exit 1
 }
 
