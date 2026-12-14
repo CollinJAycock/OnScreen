@@ -86,7 +86,7 @@ code so the same bundle still serves the browser.
 | Tool | Notes |
 |---|---|
 | Rust 1.94+ | `rustup install stable`. The committed `Cargo.lock` needs 1.94 (tauri-plugin-dialog 2.9, tauri-plugin-fs 2.8; `rust-version` in `Cargo.toml`). CI and the Docker recipe build installers with 1.94.1. |
-| Tauri CLI | `cargo install tauri-cli --locked --version 2.12.1` (or `make client-deps`): the version CI and the Docker recipe pin. The CLI holds the bundler, so this keeps local installers the same as CI's. |
+| Tauri CLI | `cargo install tauri-cli --locked --version 2.13.1` (or `make client-deps`): the version CI and the Docker recipe pin. The CLI holds the bundler, so this keeps local installers the same as CI's. |
 | Platform deps | Windows: WebView2 (preinstalled on Windows 11). macOS: Xcode CLT. Linux (Debian/Ubuntu names): `build-essential pkg-config file libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev libasound2-dev libdbus-1-dev libssl-dev libxdo-dev` — the same list as `linux-build/Dockerfile` and CI. |
 
 ## Dev workflow
@@ -96,7 +96,7 @@ The repo has wrappers for both `make` (Linux/macOS) and PowerShell
 both down on exit. First-time setup needs the Tauri CLI:
 
 ```bash
-cargo install tauri-cli --locked --version 2.12.1     # one-time per box
+cargo install tauri-cli --locked --version 2.13.1     # one-time per box
 # or `make client-deps` from the repo root
 ```
 
@@ -133,6 +133,16 @@ make client-check        # cargo check --locked --all-targets, ~30s after first 
 Catches Rust-level regressions in audio.rs / lib.rs before paying
 for the full Tauri bundle. Use this when you don't trust a Rust
 change.
+
+## End-to-end tests (Windows)
+
+[`e2e/run.ps1`](e2e/README.md) builds an isolated "OnScreen E2E" copy,
+installs it and checks against a running server what only an installed
+app can show: playback, the close button hiding to the tray, a second
+launch handing over, links opening in the browser, media keys through
+Windows' media session, TV mode, and the uninstaller removing the
+sign-in while an upgrade keeps it. Not run in CI (it needs a desktop
+session and a server).
 
 ## Installers
 
@@ -218,7 +228,7 @@ cd ..\clients\desktop\src-tauri; cargo tauri build -- --locked
 ```
 
 `--locked` builds exactly what the committed `Cargo.lock` pins, as CI does.
-Use tauri-cli 2.12.1 (see Prereqs) so the bundler matches CI's: `build.ps1`
+Use tauri-cli 2.13.1 (see Prereqs) so the bundler matches CI's: `build.ps1`
 stops if `cargo tauri --version` reports another version
 (`.\build.ps1 -AnyTauriCli` builds with it anyway, with a warning). Tauri's
 bundler downloads WiX and NSIS itself on first use. Output:
@@ -232,7 +242,7 @@ puts the app under `<dir>\PFiles\OnScreen\`.
 Needs only Docker (Docker Desktop with Linux containers works on Windows);
 no Rust, GTK headers or WSL setup on the host. `linux-build/Dockerfile` is
 ubuntu:24.04 with the same apt packages as CI and the same pinned Rust
-(1.94.1) and tauri-cli (2.12.1), set as build args. The packages match the
+(1.94.1) and tauri-cli (2.13.1), set as build args. The packages match the
 Docker host's architecture: an x86_64 host builds the x86_64 installers that
 CI ships (an ARM host would build arm64 ones; untested).
 
@@ -305,7 +315,7 @@ desktop client at all.
   the pinned toolchain (`cargo +1.94.1 test --locked` in
   `clients/desktop/src-tauri`).
 - **Toolchain**: pinned in the workflow's `env` (`RUST_VERSION` 1.94.1,
-  `TAURI_CLI_VERSION` 2.12.1), with the same values as the Dockerfile's
+  `TAURI_CLI_VERSION` 2.13.1), with the same values as the Dockerfile's
   build args (the Makefile's `client-deps` and `build.ps1` carry the same
   CLI version). Builds use `--locked` against the committed `Cargo.lock`,
   which Dependabot's cargo entry keeps current. When the PR check fails
@@ -521,11 +531,15 @@ SameSite=None dance cookies would require.
   follow-up. Frontend in `commitScrub` suspends polling around
   the IPC so the in-between (engine.current = None) window
   doesn't trigger the polling loop's "engine stopped" exit.
-- **Media keys**: `tauri-plugin-global-shortcut` registers
-  Play/Pause, Next, Previous, Stop globally so they work
-  regardless of focus. Rust handler emits a `media-key` event
-  the AudioPlayer listens for and dispatches into the audio
-  store. Failures (another app holds a shortcut) are non-fatal.
+- **Media keys**: Play/Pause, Next, Previous and Stop arrive
+  through the OS media controls (`souvlaki`, below): Windows
+  routes them to the active SMTC session and Linux desktops to
+  the active MPRIS player, so they control OnScreen while it's
+  playing and stay with other players otherwise. Each becomes a
+  `media-key` event the AudioPlayer dispatches into the audio
+  store. (Through 3.0.0 they were also global hotkeys, which on
+  Windows took them from every other app while OnScreen was
+  open.)
 - **Secure credential storage**: refresh + access tokens live in
   the OS keychain (Windows Credential Manager, macOS Keychain,
   Linux Secret Service via zbus) instead of the plaintext
@@ -539,10 +553,24 @@ SameSite=None dance cookies would require.
   feature, which pulls aegis (crypto) that needs clang-cl on
   Windows MSVC builds.
 - **System tray + OS notifications**: tray menu (Show OnScreen,
-  Play/Pause, Next, Previous, Quit) emits the same `media-key`
-  event the global shortcut handler does, so the AudioPlayer
+  Change server…, Play/Pause, Next, Previous, Quit) emits the same
+  `media-key` event the OS media controls do, so the AudioPlayer
   listener handles both paths uniformly. Left-click brings the
-  window forward (unminimises if needed). Now-playing
+  window forward (unminimises if needed). On Windows the window's
+  close button hides OnScreen to the tray (music keeps playing, a
+  video pauses; the first time, a notification says so) and
+  **Quit OnScreen** exits; elsewhere, and in TV mode, it quits.
+- **One running copy**: `tauri-plugin-single-instance` — launching
+  OnScreen again brings the running window forward instead of
+  starting a second app.
+- **External links**: `target="_blank"` links and `window.open()`
+  open http(s) pages in the default browser (`on_new_window`).
+- **Uninstall**: the NSIS and MSI uninstallers run
+  `onscreen-desktop.exe --clear-credentials` (`src-tauri/windows/`),
+  which removes the user's sign-in from Credential Manager; an
+  upgrade skips it. Settings and the WebView2 profile stay unless
+  the NSIS uninstaller's "Delete the application data" box is
+  ticked. Now-playing
   notifications fire on track change via `tauri-plugin-
   notification` — only when the OnScreen window isn't focused
   (`document.hasFocus()` guard) so album playback doesn't spam
@@ -563,22 +591,13 @@ SameSite=None dance cookies would require.
 
 ## What's not done yet
 
-- **Exclusive-mode toggle**: cpal (still as of 0.18) hard-codes
-  `AUDCLNT_SHAREMODE_SHARED` in its WASAPI host (verified in
-  the crate source) — there's no high-level API to request
-  exclusive mode. Real bit-perfect output needs either a cpal
-  fork or dropping to the raw `wasapi` crate (Windows only)
-  with parallel implementations for CoreAudio HOG mode (macOS)
-  and ALSA `hw:` device opens (Linux). All multi-day work each.
-  Until then, `<audio>` and the cpal default-mode path both
-  route through the OS mixer; a 96 kHz FLAC played to a 48 kHz-
-  configured device gets resampled outside of our control. This
-  is the headline limitation against the audiophile pillar.
-- **OS now-playing widgets** (SMTC on Windows, MPRIS on Linux,
-  MediaPlayer on macOS) — surfaces "now playing" to the OS
-  shell so taskbar/lockscreen widgets show track + art and
-  control transport. `souvlaki` crate is the cross-platform
-  wrapper; integration is its own commit.
+- **Bit-perfect output on macOS and Linux**: Windows has it
+  (the Audio page's exclusive mode opens the device through the
+  raw `wasapi` crate in WASAPI exclusive mode, falling back to
+  shared mode when the device refuses). CoreAudio HOG mode
+  (macOS) and ALSA `hw:` device opens (Linux) aren't written
+  yet; there the switch only tightens cpal's buffer, and the OS
+  mixer still resamples.
 - **Cross-device sync — additional consumers**: watch page
   consumes resume-position events; AudioPlayer session sync
   (multi-device "what's playing", remote-control transport

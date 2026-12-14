@@ -370,6 +370,29 @@ export async function onOpenServerSettings(handler: () => void): Promise<() => v
   return await listen('open-server-settings', () => handler());
 }
 
+/** Subscribe to the window's close button hiding the app to the tray
+ *  (Windows; close_to_tray in lib.rs). Music keeps playing; a video would
+ *  too, with no window to stop it from. No-op in the browser. */
+export async function onCloseToTray(handler: () => void): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  const { listen } = await import('@tauri-apps/api/event');
+  return await listen('close-to-tray', () => handler());
+}
+
+/** Pauses every playing video that has a picture. Audio-only files that
+ *  the player opened in a <video> element (a music track on its own page)
+ *  keep playing, like the music player does. Returns how many it paused. */
+export function pauseVisibleVideos(doc: Document = document): number {
+  let paused = 0;
+  for (const v of Array.from(doc.querySelectorAll('video'))) {
+    if (!v.paused && v.videoWidth > 0) {
+      v.pause();
+      paused++;
+    }
+  }
+  return paused;
+}
+
 /** ReplayGain mode for the native audio engine. The Rust side multiplies
  *  every f32 sample by a per-track factor computed from the file's
  *  REPLAYGAIN_* tags so playback volume is normalised across the catalog.

@@ -20,7 +20,7 @@ Set-Location $PSScriptRoot
 # The CLI carries the bundler, so it decides what goes into the installers.
 # Same pin as .github/workflows/desktop-client.yml (TAURI_CLI_VERSION), the
 # Makefile and linux-build/Dockerfile; change them together.
-$TauriCliVersion = "2.12.1"
+$TauriCliVersion = "2.13.1"
 $installCli = "cargo install tauri-cli --locked --version $TauriCliVersion"
 
 $repoRoot = Resolve-Path "..\.."

@@ -5,8 +5,8 @@ plugins {
     // Kotlin Gradle Plugin version on the build classpath, which is how AGP's
     // built-in Kotlin picks a newer KGP than the one it depends on by default.
     // Keep it and the Compose compiler plugin on the same version.
-    id("org.jetbrains.kotlin.android") version "2.4.21" apply false
-    id("org.jetbrains.kotlin.plugin.compose") version "2.4.21" apply false
-    id("com.google.devtools.ksp") version "2.3.14" apply false
-    id("com.google.dagger.hilt.android") version "2.60.1" apply false
+    id("org.jetbrains.kotlin.android") version "2.5.0" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.5.0" apply false
+    id("com.google.devtools.ksp") version "2.3.15" apply false
+    id("com.google.dagger.hilt.android") version "2.61" apply false
 }

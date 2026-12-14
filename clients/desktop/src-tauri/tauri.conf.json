@@ -47,7 +47,12 @@
     "longDescription": "Native desktop client for the OnScreen media server. Audiophile-grade playback (bit-perfect, gapless) and full feature parity with the web UI.",
     "windows": {
       "wix": {
-        "upgradeCode": "8e8c035e-2aaa-58d0-8a7d-85585a6e84d8"
+        "upgradeCode": "8e8c035e-2aaa-58d0-8a7d-85585a6e84d8",
+        "fragmentPaths": ["windows/clear-credentials.wxs"],
+        "componentGroupRefs": ["ClearCredentialsOnUninstall"]
+      },
+      "nsis": {
+        "installerHooks": "windows/hooks.nsh"
       }
     },
     "linux": {

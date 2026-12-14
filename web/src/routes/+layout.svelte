@@ -6,6 +6,7 @@
   import type { SwitchableUser } from '$lib/api';
   import {
     isTauri, getServerUrl, setServerUrl, getStoredTokens, reloadApp, onOpenServerSettings,
+    onCloseToTray, pauseVisibleVideos,
   } from '$lib/native';
   import { connectToServer, errorText, originOf, type ConnectResult } from '$lib/serverConnect';
   import { rememberSetupDone, setupKnownDone } from '$lib/setupStatusCache';
@@ -109,6 +110,8 @@
         if (serverUnreachable) { serverUrlForm = true; return; }
         goto('/native/server');
       });
+      // Close button → hidden to the tray: stop a video, keep music going.
+      void onCloseToTray(() => { pauseVisibleVideos(); });
       let stored: string | null = null;
       try {
         stored = await getServerUrl();

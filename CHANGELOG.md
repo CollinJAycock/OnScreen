@@ -26,11 +26,12 @@ API change lands only when every first-party client moves with it — see
   the old column defaults but can't undo the backfill.
 - **The foreign rule reaches each app with its update.** The web, Xbox
   and Steam Deck TV mode have it with this server (the server serves their
-  app); Samsung, LG, Android TV, Fire TV, the phone and Quest with their
-  next store release. The other apps (Roku, desktop, Kodi) read the new
-  mode as "only forced subtitles" until they are updated, so on those a
-  film without English audio starts without subtitles: pick the track in
-  the player.
+  app); Samsung, LG, Android TV, Fire TV, the phone, Quest and Roku with
+  their next store release, Kodi with its next add-on release, and the
+  desktop app with its next release (it carries its own copy of the web
+  app). Until then an app reads the new mode as "only forced subtitles",
+  so a film without English audio starts without subtitles there: pick
+  the track in the player.
 - **An outside service failing answers 503, not 502.** TMDB season
   lookups, Plex/Jellyfin/Emby imports, podcast feeds, *arr re-grabs, EPG
   refreshes, Last.fm/Trakt linking, OpenSubtitles search and download, and
@@ -76,6 +77,42 @@ API change lands only when every first-party client moves with it — see
   Valkey is unreachable, each instance hands out the transfers it recorded
   itself (#309).
 
+### Desktop app
+
+- **Video plays again.** The player gave the video element and hls.js the
+  server's relative stream and playlist paths, which the app resolved
+  against itself (`tauri.localhost`), so every title failed: direct play
+  showed a black screen at 0:00, remux and transcode a
+  `manifestParsingError`. A music track opened on its own page failed the
+  same way. Broken since at least 2.5.0 (#327).
+- **The keyboard's media keys are no longer taken from other apps.** They
+  were registered as global hotkeys, so while OnScreen was open, even idle,
+  Play/Pause and Next couldn't reach Spotify or a browser tab on Windows.
+  They now come only through the OS media controls (SMTC on Windows, MPRIS
+  on Linux), which hand them to whichever player is active.
+- **Windows: the close button hides OnScreen to the tray** instead of
+  quitting, so music keeps playing and the tray's controls stay reachable
+  (a playing video pauses; the first time, a notification explains).
+  **Quit OnScreen** in the tray menu exits. TV mode, which has no tray,
+  still quits.
+- **One copy at a time:** launching OnScreen again brings the running
+  window forward instead of opening a second app with its own tray icon
+  and audio engine.
+- **Links that open a new window work.** `target="_blank"` links, such as
+  the API-key pages in Settings, did nothing; they now open in the default
+  browser.
+- **Downloads keep the server's file name.** The save dialog named the
+  original file after its container, so an MP4 was saved as `.mov`.
+- **Uninstalling removes your sign-in.** The 30-day refresh token stayed in
+  Windows Credential Manager after an uninstall; the NSIS and MSI
+  uninstallers now delete it (an upgrade keeps it). Settings stay unless
+  "Delete the application data" is ticked, as before.
+- **Clearer messages:** a closed port on `localhost` was reported as a time-out,
+  and a connection closed before any reply as "Unexpected EOF". The Audio
+  and Server pages no longer say WASAPI exclusive mode is unfinished, or
+  that the native engine can't show the position or move to the next
+  track: both work.
+
 ### Android TV / Fire TV and Android phone
 
 - **Phone: promoted collections on Home.** A collection an admin put on
@@ -106,6 +143,11 @@ API change lands only when every first-party client moves with it — see
   now starts on the first track in the preferred language, the audio
   picker marks it, and a fallback from direct play or an optimized version
   keeps it.
+- **Android TV / Fire TV: "Change server" no longer closes the app.** On
+  the sign-in screen of an app that already had a server, Change server
+  crashed it (the setup screen filled in the saved address before it had
+  been drawn). It now opens with the saved address and a Cancel back to
+  sign-in.
 
 ### TV web apps (webOS, Tizen, Xbox)
 
@@ -118,6 +160,37 @@ API change lands only when every first-party client moves with it — see
   "Always" now prefers the full track to a forced one, and a plain track
   to an SDH one, as on the web. A server older than this one has no
   "foreign" choice, and the app offers the other two there.
+
+### Roku
+
+- **Subtitles when the audio isn't in your language.** The player follows
+  the account's subtitle mode, as the other apps do: in "foreign" (the
+  default) the full track comes on when the audio isn't in your subtitle
+  language and the forced one when it is, picked again when you switch
+  audio unless you chose a subtitle. "Always" picks the full track before
+  a forced one and a plain one before SDH; with no preferred language the
+  track the file marks default comes on (only a forced one in the forced
+  modes), where the app used to leave subtitles off. A picture track never
+  comes on by itself. Settings › Playback's "Forced subtitles only" switch
+  becomes **Show subtitles** (With foreign audio, Only forced, Always; no
+  "foreign" from a server older than this one).
+- **A remux or transcode plays the preferred audio language.** When the
+  track the file marks default was in the preferred language but wasn't
+  its first, the session started on the first track (the server's
+  default); it now asks for the preferred one.
+- **The audio menu switches a direct play's track.** Picking another
+  audio track during a direct play changed the menu's mark and nothing
+  else; the Roku now switches to it.
+
+### Kodi
+
+- **Subtitles when the audio isn't in your language.** The add-on follows
+  the account's subtitle mode (it has no setting of its own): in "foreign"
+  (the default) the full track comes on when the audio isn't in your
+  subtitle language and the forced one when it is. In a direct play the
+  service picks again when you switch audio in Kodi's own menu, until you
+  change the subtitles yourself. "Always" picks the full track before a
+  forced one and a plain one before SDH.
 
 ### Security
 
@@ -153,10 +226,13 @@ API change lands only when every first-party client moves with it — see
   order (GODEBUG `tlsdemote256ecc`), so a TLS 1.2 client now lands on
   P-384. The test accepts any classical curve for that case and adds a
   P-384-only client; the hybrid ML-KEM cases are unchanged.
-- **Desktop app: Rust 1.94.1.** tauri-plugin-dialog 2.9 and tauri-plugin-fs
+- **Desktop app: Rust 1.94.1 and tauri 2.13.** tauri-plugin-dialog 2.9 and tauri-plugin-fs
   2.8 need Rust 1.94, so the pinned toolchain moves from 1.93.0 in the
   workflow and the Linux build Dockerfile, and `rust-version` in
-  `Cargo.toml` from 1.90 to 1.94. A local build needs `rustup update`.
+  `Cargo.toml` from 1.90 to 1.94, and tauri 2.12 → 2.13 brings tauri-cli
+  2.13.1 (the bundler) in the workflow, the Dockerfile, the Makefile and
+  `build.ps1`. A local build needs `rustup update` and
+  `cargo install tauri-cli --locked --version 2.13.1`.
 - **Node 26 (the LTS line since 2026-10-28) in CI.** Every `setup-node`
   step moves from 24 to 26, matching the Docker images (`node:26-alpine`),
   and the build-from-source prerequisites now say Node.js 26+. The last
@@ -165,6 +241,12 @@ API change lands only when every first-party client moves with it — see
   `android-actions/setup-android` 4.0.4. The web, webOS, Tizen, Xbox and
   Roku tests pass on Node 26 without `--no-experimental-webstorage`
   (#307).
+- **Desktop end-to-end tests (Windows).** `clients/desktop/e2e/run.ps1`
+  builds an isolated "OnScreen E2E" copy (its own install, app data and
+  keychain entries; `ONSCREEN_KEYCHAIN_SERVICE` at build time), installs
+  it and checks against a running server what unit tests can't: playback,
+  close-to-tray, single instance, links, media keys through Windows' media
+  session, TV mode, and the uninstaller's sign-in cleanup (#327).
 
 ## [v3.0.0] — 2026-11-24
 
