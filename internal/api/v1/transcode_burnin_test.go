@@ -256,6 +256,49 @@ func TestStart_BurnInStartsSingleReencode(t *testing.T) {
 	}
 }
 
+// A PGS track on a cropped video is burned on its Blu-ray canvas (ffmpeg 9.1
+// otherwise starts it on the video's size and ends the graph when the first
+// cue arrives at 1920x1080); a full-frame video, or a track that carries its
+// own size, needs none.
+func TestStart_BurnInCanvas(t *testing.T) {
+	cases := []struct {
+		name         string
+		w, h         int
+		subtitles    string
+		idx          int
+		wantW, wantH int
+	}{
+		{"PGS on a cropped 1080p video", 1920, 1040, `[{"index":3,"codec":"hdmv_pgs_subtitle"}]`, 3, 1920, 1080},
+		{"PGS on a cropped UHD video", 3840, 1608, `[{"index":3,"codec":"hdmv_pgs_subtitle"}]`, 3, 3840, 2160},
+		{"PGS on a full-frame video", 1920, 1080, `[{"index":3,"codec":"hdmv_pgs_subtitle"}]`, 3, 0, 0},
+		{"VobSub on a cropped video", 1920, 1040, `[{"index":3,"codec":"dvd_subtitle"}]`, 3, 0, 0},
+		{"DVB on a cropped video", 1920, 1040, `[{"index":3,"codec":"dvb_subtitle"}]`, 3, 0, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			itemID, user := uuid.New(), uuid.New()
+			file := burnFile(itemID)
+			file.ResolutionW, file.ResolutionH = ip(tc.w), ip(tc.h)
+			file.SubtitleStreams = []byte(tc.subtitles)
+			h, store := newStartHandler(t, file)
+			registerWorker(t, store, allWorkerFeatures)
+
+			rec := startAs(t, h, itemID, user, "192.0.2.10:1", "videoDecoder=h264,audioDecoder=aac",
+				transcodeStartRequest{BurnSubtitleStreamIndex: ip(tc.idx)})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+			}
+			job := drainJob(t, store)
+			if job.BurnSubtitle == nil {
+				t.Fatal("job has no burn-in")
+			}
+			if job.BurnSubtitle.CanvasWidth != tc.wantW || job.BurnSubtitle.CanvasHeight != tc.wantH {
+				t.Errorf("canvas %dx%d, want %dx%d", job.BurnSubtitle.CanvasWidth, job.BurnSubtitle.CanvasHeight, tc.wantW, tc.wantH)
+			}
+		})
+	}
+}
+
 // Without a burn-in the job has none.
 func TestStart_NoBurnInByDefault(t *testing.T) {
 	itemID, user := uuid.New(), uuid.New()

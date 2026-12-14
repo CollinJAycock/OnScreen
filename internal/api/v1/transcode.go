@@ -472,6 +472,27 @@ func burnInRefusal(file *media.File, parts []media.File, streamIdx int) (code, k
 	return "", "", nil
 }
 
+// burnInCanvas is the subtitle canvas a burn-in of stream streamIdx is drawn
+// on (transcode.PGSBurnCanvas): set for a PGS track on a cropped video, 0, 0
+// otherwise. VobSub and DVB carry their size in the stream, so ffmpeg knows
+// it from the start.
+func burnInCanvas(file *media.File, streamIdx int) (int, int) {
+	if file.ResolutionW == nil || file.ResolutionH == nil {
+		return 0, 0
+	}
+	for _, s := range parseJSONBSubtitleStreams(file.SubtitleStreams) {
+		if s.Index != streamIdx {
+			continue
+		}
+		switch strings.ToLower(s.Codec) {
+		case "hdmv_pgs_subtitle", "pgssub":
+			return transcode.PGSBurnCanvas(*file.ResolutionW, *file.ResolutionH)
+		}
+		return 0, 0
+	}
+	return 0, 0
+}
+
 // burnInOffsetMS is the timing correction a burn-in applies to an embedded
 // stream: the stream's admin offset (subtitle_stream_offsets) when one is
 // set, else the offset on the stream's OCR'd text version, which is where an
@@ -589,6 +610,7 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		burn = &transcode.SubtitleBurn{StreamIndex: idx, OffsetMS: h.burnInOffsetMS(ctx, file.ID, idx)}
+		burn.CanvasWidth, burn.CanvasHeight = burnInCanvas(file, idx)
 		// Always a re-encode: there is no picture to paint on in a copy.
 		body.VideoCopy = false
 	}

@@ -1308,8 +1308,53 @@ func burnInSubtitleInput(a BuildArgs) []string {
 		)
 	}
 	args = append(args, "-analyzeduration", "3000000", "-probesize", "5000000")
+	if b := a.BurnSubtitle; b != nil && b.CanvasWidth > 0 && b.CanvasHeight > 0 {
+		args = append(args, "-canvas_size", fmt.Sprintf("%dx%d", b.CanvasWidth, b.CanvasHeight))
+	}
 	args = append(args, inputArgs(a.InputPath, a.ConcatParts)...)
 	return append(args, "-i", a.InputPath)
+}
+
+// pgsCanvases are the Blu-ray presentation sizes a PGS track is authored on,
+// smallest first. All 16:9.
+var pgsCanvases = [...][2]int{{1280, 720}, {1920, 1080}, {3840, 2160}}
+
+// PGSBurnCanvas is the canvas to burn a PGS track from a video of w x h on:
+// the smallest Blu-ray presentation size that holds the video, or 0, 0 to
+// leave ffmpeg's default (the video's own size) when that is already right.
+//
+// A PGS track's size is only known once its first cue decodes, so ffmpeg
+// starts the burn-in's subtitle input on the video's size and switches it to
+// the track's own size (1920x1080) when that cue arrives. On a cropped video
+// (1920x1040, 1920x800) the switch changes the subtitle's aspect, so the
+// fit-and-pad scale in buildBurnInGraph changes its output size mid-stream.
+// ffmpeg 8.1 rode that out; ffmpeg 9.1 refuses the frame and the filter graph
+// ends with "Invalid argument": no segment is written (from a seek), or the
+// stream stops at the first cue (from the start). Starting the subtitle input
+// on the track's real canvas means
+// no switch at all; when the guess is a size off (a 1080p track on a 4K
+// video, a 1080p track on a 720p re-encode) it is still 16:9, so the scale's
+// output stays put. Measured on QA (10 Things I Hate About You, 1920x1040,
+// 1920x1080 PGS): no canvas = 0 segments from a 10-minute seek on ffmpeg 9.1;
+// 1920x1080 = segments as fast as ffmpeg 8.1, the subtitles drawn identically.
+//
+// Full-frame videos (exactly a presentation size) and SD ones (a DVD-sized
+// track on a DVD-sized frame) keep the default, which already matches.
+func PGSBurnCanvas(w, h int) (int, int) {
+	if w <= 0 || h <= 0 || (w <= 720 && h <= 576) {
+		return 0, 0
+	}
+	for _, c := range pgsCanvases {
+		if w == c[0] && h == c[1] {
+			return 0, 0
+		}
+	}
+	for _, c := range pgsCanvases {
+		if w <= c[0] && h <= c[1] {
+			return c[0], c[1]
+		}
+	}
+	return 0, 0
 }
 
 // videoFilterChain builds the video filters in two parts: the chain proper and
