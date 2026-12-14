@@ -20,12 +20,12 @@
 # FFMPEG_PKGVER, check the patch still applies, and bump the image tag in the
 # workflow and in docker/Dockerfile.
 
-ARG ALPINE_VERSION=3.24
+ARG ALPINE_VERSION=3.25
 FROM alpine:${ALPINE_VERSION} AS build
 
-# community/ffmpeg: upgrade to 8.1.3 (3.24-stable, 2026-10-24).
-ARG APORTS_COMMIT=66cae15cc19799ecaefa1ba9b131aeba0e5f7a86
-ARG FFMPEG_PKGVER=8.1.3
+# community/ffmpeg: upgrade to 9.1 (3.25-stable, 2026-11-24).
+ARG APORTS_COMMIT=ce72a0cf746bc577e08c62378f26f844c1e6b85a
+ARG FFMPEG_PKGVER=9.1
 ARG PKGREL=100
 
 RUN apk add --no-cache alpine-sdk sudo \
@@ -51,7 +51,9 @@ COPY --chown=builder docker/patches/0005-dovi-rpu-convert-p7-to-p81.patch onscre
 # there with -p1), set the release number, and recompute the checksums of
 # the sources (only the new patch's changes). Then build. -r installs the
 # makedepends; the signing key only satisfies abuild, since the standard
-# image installs these files with --allow-untrusted from this image.
+# image installs these files with --allow-untrusted from this image. -P keeps
+# the packages in ~/packages: abuild 3.25 moved its default to
+# ~/.local/share/abuild.
 RUN sed -i \
       -e "s/^pkgrel=.*/pkgrel=${PKGREL}/" \
       -e '/^[[:space:]]*posix-ioctl\.patch$/a onscreen-dovi-rpu-convert-p7-to-p81.patch' \
@@ -60,7 +62,7 @@ RUN sed -i \
  && abuild-keygen -a -i -n -q \
  && abuild checksum \
  && sudo apk update -q \
- && abuild -r \
+ && abuild -r -P /home/builder/packages \
  && mkdir -p /home/builder/out \
  && find /home/builder/packages -name '*.apk' \
       ! -name '*-dev-*' ! -name '*-doc-*' ! -name '*-dbg-*' ! -name 'ffplay-*' \
