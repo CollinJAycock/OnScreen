@@ -283,6 +283,12 @@ jobs:
           bundled=$(find "$root/usr/lib/gstreamer-1.0" -name 'libgst*.so' | wc -l)
           echo "GStreamer plugins: $bundled bundled, $staged staged"
           if [[ "$bundled" -ne "$staged" || ! -f "$root/apprun-hooks/linuxdeploy-plugin-gstreamer.sh" ]]; then
+            # Name the plugins that differ, not just the counts.
+            find "$GSTREAMER_PLUGINS_DIR" -mindepth 1 -printf '%P\n' | sort > "$RUNNER_TEMP/gst-staged.txt"
+            find "$root/usr/lib/gstreamer-1.0" -name 'libgst*.so' -printf '%P\n' | sort > "$RUNNER_TEMP/gst-bundled.txt"
+            echo "Only staged:"; comm -23 "$RUNNER_TEMP/gst-staged.txt" "$RUNNER_TEMP/gst-bundled.txt"
+            echo "Only bundled:"; comm -13 "$RUNNER_TEMP/gst-staged.txt" "$RUNNER_TEMP/gst-bundled.txt"
+            ls "$root/apprun-hooks" || true
             echo "::error::The AppImage is missing its GStreamer plugins or their AppRun hook"
             exit 1
           fi
