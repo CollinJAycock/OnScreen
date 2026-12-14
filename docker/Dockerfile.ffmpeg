@@ -66,7 +66,8 @@ RUN git clone --depth 1 --branch ${VULKAN_HEADERS_TAG} https://github.com/Khrono
 
 # libplacebo from source. Ubuntu 24.04 ships 6.338, but ffmpeg 8.1's
 # vf_libplacebo.c uses PL_ALPHA_NONE (libplacebo API >= 344, i.e. v7), so the
-# distro lib is too old to compile against. Build a pinned v7: meson + ninja,
+# distro lib is too old to compile against, and ffmpeg 9.1's configure requires
+# libplacebo >= 7.351. Build a pinned v7: meson + ninja,
 # python3-jinja2 is a hard dep for the Vulkan glad-loader generation, and
 # shaderc compiles GLSL→SPIR-V (required for the Vulkan filter at runtime).
 # --libdir=lib puts libplacebo.so + libplacebo.pc in /usr/local/lib so the
@@ -74,8 +75,8 @@ RUN git clone --depth 1 --branch ${VULKAN_HEADERS_TAG} https://github.com/Khrono
 # nv-codec-headers uses). Builds against the newer Vulkan headers overlaid above.
 # The commit pin also pins the submodules: their commits are recorded in the
 # superproject tree, so a verified top-level commit fixes them too.
-ARG LIBPLACEBO_TAG=v7.349.0
-ARG LIBPLACEBO_COMMIT=1fd3c7bde7b943fe8985c893310b5269a09b46c5
+ARG LIBPLACEBO_TAG=v7.351.0
+ARG LIBPLACEBO_COMMIT=3188549fba13bbdf3a5a98de2a38c2e71f04e21e
 RUN git clone --recursive --depth 1 --shallow-submodules --branch ${LIBPLACEBO_TAG} \
       https://code.videolan.org/videolan/libplacebo.git /tmp/libplacebo && \
     cd /tmp/libplacebo && \
@@ -99,7 +100,7 @@ RUN git clone --recursive --depth 1 --shallow-submodules --branch ${LIBPLACEBO_T
 # FINGERPRINT (published on https://ffmpeg.org/download.html): the build only
 # proceeds if gpg reports a valid signature whose primary key is exactly that
 # fingerprint. A tampered tarball, a swapped key or a missing .asc all fail.
-ARG FFMPEG_VERSION=8.1.1
+ARG FFMPEG_VERSION=9.1
 ARG FFMPEG_SIGNING_KEY_FPR=FCF986EA15E6E293A5644F10B4322F04D67658D8
 RUN cd /tmp && \
     wget -q https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.bz2 -O ffmpeg.tar.bz2 && \
@@ -113,15 +114,16 @@ RUN cd /tmp && \
     tar xjf ffmpeg.tar.bz2
 
 # Our curated CUDA-tonemap patch set, lifted from jellyfin-ffmpeg's 8.1.1 branch
-# (GPL) and carried as the minimal 3-patch chain on top of mainline 8.1.1:
+# (GPL) and rebased onto mainline 9.1 (each patch's header says what changed):
 #   0002 update-cuda-func-header             (CUDA runtime header additions)
-#   0003 add-enhanced-cuda-pixfmt-converter  (jellyfin's enhanced scale_cuda)
+#   0003 add-enhanced-cuda-pixfmt-converter  (on 9.1: only dither_matrix.h, which
+#        tonemap_cuda needs; 9.1's own rewritten scale_cuda replaces jellyfin's)
 #   0004 add-cuda-tonemap-impl               (the tonemap_cuda filter)
 # This gives an all-VRAM NVIDIA HDR->SDR path (cuvid -> scale_cuda -> tonemap_cuda
 # -> NVENC) that runs on plain CUDA — no Vulkan, so it works on hosts (TrueNAS)
 # where libplacebo can't init. libplacebo stays for Vulkan-capable hosts. Skipped
-# patch 0001 (segment-muxer, unrelated); the chain only needs 0002->0004 and they
-# apply to mainline 8.1.1. Re-vendor from the same branch when bumping FFmpeg.
+# patch 0001 (segment-muxer, unrelated); the chain only needs 0002->0004. Rebase
+# them (and jellyfin's branch, once it moves past 8.1) when bumping FFmpeg.
 #   0005 dovi-rpu-convert-p7-to-p81          (ours, not jellyfin's)
 # adds `-bsf:v dovi_rpu=convert_p81=1`: Dolby Vision profile 7 (UHD Blu-ray dual
 # layer) is remuxed as single-layer profile 8.1 in the same pass, the way
