@@ -73,7 +73,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM ghcr.io/collinjaycock/onscreen-ffmpeg-alpine:8.1.3-r100@sha256:861dac525b25b90666ef4792f26c6f8e9ee298aff2e6ac9ab5ad81222711551c AS ffmpeg-apks
 
 # ── Stage 3: minimal runtime image ────────────────────────────────────────────
-FROM alpine:3.24
+FROM alpine:3.25
 # The ffmpeg packages come from a bind mount, so the .apk files never land in
 # a layer; their dependencies install from Alpine's repositories as usual.
 RUN --mount=type=bind,from=ffmpeg-apks,source=/apks,target=/tmp/ffmpeg-apks \
