@@ -70,10 +70,10 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # ffmpeg-alpine workflow). Same configure flags as Alpine's, so the same
 # codecs and hardware paths. Pinned by digest; the image holds only .apk
 # files, per platform.
-FROM ghcr.io/collinjaycock/onscreen-ffmpeg-alpine:8.1.3-r100@sha256:861dac525b25b90666ef4792f26c6f8e9ee298aff2e6ac9ab5ad81222711551c AS ffmpeg-apks
+FROM ghcr.io/collinjaycock/onscreen-ffmpeg-alpine:9.1-r100@sha256:c65e58aab369b50800ab841824c63ab5fba778162e2ec492a6347644d3559c66 AS ffmpeg-apks
 
 # ── Stage 3: minimal runtime image ────────────────────────────────────────────
-FROM alpine:3.24
+FROM alpine:3.25
 # The ffmpeg packages come from a bind mount, so the .apk files never land in
 # a layer; their dependencies install from Alpine's repositories as usual.
 RUN --mount=type=bind,from=ffmpeg-apks,source=/apks,target=/tmp/ffmpeg-apks \

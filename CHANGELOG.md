@@ -41,6 +41,12 @@ API change lands only when every first-party client moves with it — see
   body of an origin 502 or 504 with its own page, the apps now show the
   server's message instead of "HTTP 502". No OnScreen app needed a change.
   Scripts that matched on 502 should match on the code instead.
+- **The Docker image moves to Alpine 3.25 and ffmpeg 9.1.** The standard
+  image now carries Alpine's ffmpeg 9.1 package (from 8.1.3), still rebuilt
+  with OnScreen's Dolby Vision patch for profile 7 → 8.1 remuxes. Nothing
+  to change: the transcode settings and the image's hardware paths (VAAPI,
+  QSV, Vulkan) work as before. The GPU image (`Dockerfile.gpu`) stays on
+  ffmpeg 8.1 until its CUDA tone-mapping patches move to 9.x.
 
 ### Added
 
