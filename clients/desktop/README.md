@@ -85,8 +85,8 @@ code so the same bundle still serves the browser.
 
 | Tool | Notes |
 |---|---|
-| Rust 1.90+ | `rustup install stable`. The committed `Cargo.lock` needs 1.90 (tauri 2.12; `rust-version` in `Cargo.toml`). CI and the Docker recipe build installers with 1.93.0. |
-| Tauri CLI | `cargo install tauri-cli --locked --version 2.12.1` (or `make client-deps`): the version CI and the Docker recipe pin. The CLI holds the bundler, so this keeps local installers the same as CI's. |
+| Rust 1.94+ | `rustup install stable`. The committed `Cargo.lock` needs 1.94 (tauri-plugin-dialog 2.9, tauri-plugin-fs 2.8; `rust-version` in `Cargo.toml`). CI and the Docker recipe build installers with 1.94.1. |
+| Tauri CLI | `cargo install tauri-cli --locked --version 2.13.1` (or `make client-deps`): the version CI and the Docker recipe pin. The CLI holds the bundler, so this keeps local installers the same as CI's. |
 | Platform deps | Windows: WebView2 (preinstalled on Windows 11). macOS: Xcode CLT. Linux (Debian/Ubuntu names): `build-essential pkg-config file libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev libasound2-dev libdbus-1-dev libssl-dev libxdo-dev` — the same list as `linux-build/Dockerfile` and CI. |
 
 ## Dev workflow
@@ -96,7 +96,7 @@ The repo has wrappers for both `make` (Linux/macOS) and PowerShell
 both down on exit. First-time setup needs the Tauri CLI:
 
 ```bash
-cargo install tauri-cli --locked --version 2.12.1     # one-time per box
+cargo install tauri-cli --locked --version 2.13.1     # one-time per box
 # or `make client-deps` from the repo root
 ```
 
@@ -228,7 +228,7 @@ cd ..\clients\desktop\src-tauri; cargo tauri build -- --locked
 ```
 
 `--locked` builds exactly what the committed `Cargo.lock` pins, as CI does.
-Use tauri-cli 2.12.1 (see Prereqs) so the bundler matches CI's: `build.ps1`
+Use tauri-cli 2.13.1 (see Prereqs) so the bundler matches CI's: `build.ps1`
 stops if `cargo tauri --version` reports another version
 (`.\build.ps1 -AnyTauriCli` builds with it anyway, with a warning). Tauri's
 bundler downloads WiX and NSIS itself on first use. Output:
@@ -242,7 +242,7 @@ puts the app under `<dir>\PFiles\OnScreen\`.
 Needs only Docker (Docker Desktop with Linux containers works on Windows);
 no Rust, GTK headers or WSL setup on the host. `linux-build/Dockerfile` is
 ubuntu:24.04 with the same apt packages as CI and the same pinned Rust
-(1.93.0) and tauri-cli (2.12.1), set as build args. The packages match the
+(1.94.1) and tauri-cli (2.13.1), set as build args. The packages match the
 Docker host's architecture: an x86_64 host builds the x86_64 installers that
 CI ships (an ARM host would build arm64 ones; untested).
 
@@ -312,10 +312,10 @@ desktop client at all.
   on the next release tag. The full installer builds stay off PRs because
   they're slow. Locally, `make client-check` runs
   `cargo check --locked --all-targets`; to match CI exactly, run the tests on
-  the pinned toolchain (`cargo +1.93.0 test --locked` in
+  the pinned toolchain (`cargo +1.94.1 test --locked` in
   `clients/desktop/src-tauri`).
-- **Toolchain**: pinned in the workflow's `env` (`RUST_VERSION` 1.93.0,
-  `TAURI_CLI_VERSION` 2.12.1), with the same values as the Dockerfile's
+- **Toolchain**: pinned in the workflow's `env` (`RUST_VERSION` 1.94.1,
+  `TAURI_CLI_VERSION` 2.13.1), with the same values as the Dockerfile's
   build args (the Makefile's `client-deps` and `build.ps1` carry the same
   CLI version). Builds use `--locked` against the committed `Cargo.lock`,
   which Dependabot's cargo entry keeps current. When the PR check fails

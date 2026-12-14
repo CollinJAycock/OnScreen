@@ -4,7 +4,7 @@ version = "3.0.0"
 description = "OnScreen desktop client"
 authors = ["OnScreen contributors"]
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.94"
 license = "AGPL-3.0"
 
 # Library crate so the Tauri runner can pick it up; main.rs is just

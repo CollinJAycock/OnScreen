@@ -255,7 +255,7 @@ clean:
 CLIENT_DESKTOP_DIR := clients/desktop/src-tauri
 # Same pin as .github/workflows/desktop-client.yml, linux-build/Dockerfile
 # and clients/desktop/build.ps1.
-TAURI_CLI_VERSION  := 2.12.1
+TAURI_CLI_VERSION  := 2.13.1
 
 ## client-deps: install the Tauri 2 CLI globally (one-time per dev box)
 client-deps:

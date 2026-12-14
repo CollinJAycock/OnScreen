@@ -61,8 +61,8 @@ ENV RUSTUP_HOME=/usr/local/rustup \
 # TAURI_CLI_VERSION); change both places together. The dependency set is
 # pinned by src-tauri/Cargo.lock (builds use --locked). Declared after the
 # apt layer, so bumping them doesn't redo apt.
-ARG RUST_VERSION=1.93.0
-ARG TAURI_CLI_VERSION=2.12.1
+ARG RUST_VERSION=1.94.1
+ARG TAURI_CLI_VERSION=2.13.1
 
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
       | sh -s -- -y --no-modify-path --profile minimal \

@@ -121,7 +121,8 @@ root="$check/squashfs-root"
 ls -l "$root" "$root/usr/bin"
 echo "bundled libraries: $(find "$root/usr/lib" -name '*.so*' | wc -l)"
 staged=$(find "$gst_dir" -mindepth 1 | wc -l)
-bundled=$(find "$root/usr/lib/gstreamer-1.0" -name 'libgst*.so' 2>/dev/null | wc -l)
+# tauri 2.13+ adds its own plugin (libgsttauriasset) next to the staged ones.
+bundled=$(find "$root/usr/lib/gstreamer-1.0" -name 'libgst*.so' ! -name libgsttauriasset.so 2>/dev/null | wc -l)
 echo "bundled GStreamer plugins: $bundled (staged: $staged)"
 if [[ "$bundled" -ne "$staged" || ! -f "$root/apprun-hooks/linuxdeploy-plugin-gstreamer.sh" ]]; then
   echo "error: the AppImage is missing its GStreamer plugins or their AppRun hook" >&2
