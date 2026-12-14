@@ -101,7 +101,7 @@ RUN git clone --recursive --depth 1 --shallow-submodules --branch ${LIBPLACEBO_T
 # proceeds if gpg reports a valid signature whose primary key is exactly that
 # fingerprint. A tampered tarball, a swapped key or a missing .asc all fail.
 ARG FFMPEG_VERSION=9.1
-ARG FFMPEG_SIGNING_KEY_FPR=FCF986EA15E6E293A5644F10B4322F04D67658D8
+ARG FFMPEG_RELEASE_FINGERPRINT=FCF986EA15E6E293A5644F10B4322F04D67658D8
 RUN cd /tmp && \
     wget -q https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.bz2 -O ffmpeg.tar.bz2 && \
     wget -q https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.bz2.asc -O ffmpeg.tar.bz2.asc && \
@@ -109,7 +109,7 @@ RUN cd /tmp && \
     export GNUPGHOME="$(mktemp -d)" && \
     gpg --batch --quiet --import ffmpeg-devel.asc && \
     gpg --batch --status-file gpg.status --verify ffmpeg.tar.bz2.asc ffmpeg.tar.bz2 && \
-    grep -Eq "^\[GNUPG:\] VALIDSIG .* ${FFMPEG_SIGNING_KEY_FPR}\$" gpg.status && \
+    grep -Eq "^\[GNUPG:\] VALIDSIG .* ${FFMPEG_RELEASE_FINGERPRINT}\$" gpg.status && \
     rm -rf "$GNUPGHOME" gpg.status ffmpeg.tar.bz2.asc ffmpeg-devel.asc && \
     tar xjf ffmpeg.tar.bz2
 
