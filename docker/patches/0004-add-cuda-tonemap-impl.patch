@@ -1,17 +1,22 @@
-Index: FFmpeg/configure
-===================================================================
+OnScreen: the tonemap_cuda filter (CUDA HDR->SDR, Dolby Vision reshaping), on FFmpeg 9.1.
+From jellyfin-ffmpeg's 8.1.1 branch (GPL), rebased onto FFmpeg 9.1 on 2026-12-14:
+only configure's filter deps conflicted (9.1 replaced transpose_npp with
+transpose_cuda).
+
+diff --git FFmpeg.orig/configure FFmpeg/configure
+index f5e1fbb..9bac39d 100644
 --- FFmpeg.orig/configure
 +++ FFmpeg/configure
-@@ -3522,6 +3522,8 @@ scale_cuda_filter_deps="ffnvcodec"
+@@ -3551,6 +3551,8 @@ scale_cuda_filter_deps="ffnvcodec"
  scale_cuda_filter_deps_any="cuda_nvcc cuda_llvm"
  thumbnail_cuda_filter_deps="ffnvcodec"
  thumbnail_cuda_filter_deps_any="cuda_nvcc cuda_llvm"
 +tonemap_cuda_filter_deps="ffnvcodec const_nan"
 +tonemap_cuda_filter_deps_any="cuda_nvcc cuda_llvm"
- transpose_npp_filter_deps="ffnvcodec libnpp"
+ transpose_cuda_filter_deps="ffnvcodec"
+ transpose_cuda_filter_deps_any="cuda_nvcc cuda_llvm"
  overlay_cuda_filter_deps="ffnvcodec"
- overlay_cuda_filter_deps_any="cuda_nvcc cuda_llvm"
-@@ -4987,6 +4989,15 @@ if enabled cuda_nvcc; then
+@@ -5047,6 +5049,15 @@ if enabled cuda_nvcc; then
      if $nvcc $nvccflags_default 2>&1 | grep -qi unsupported; then
          nvccflags_default="-gencode arch=compute_75,code=sm_75 -O2"
      fi
@@ -26,8 +31,8 @@ Index: FFmpeg/configure
 +    test ${clang_version%%[!0-9]*} -ge 15 && append nvccflags_default "--cuda-feature=+ptx60"
  fi
  
- set_default arch cc cxx doxygen pkg_config ranlib strip sysinclude \
-@@ -7117,7 +7128,7 @@ fi
+ set_default arch cc doxygen pkg_config ranlib strip sysinclude \
+@@ -7103,7 +7114,7 @@ fi
  if enabled cuda_nvcc; then
      nvccflags="$nvccflags -ptx"
  else
@@ -36,11 +41,11 @@ Index: FFmpeg/configure
      check_nvcc cuda_llvm
  fi
  
-Index: FFmpeg/ffbuild/common.mak
-===================================================================
+diff --git FFmpeg.orig/ffbuild/common.mak FFmpeg/ffbuild/common.mak
+index d03764d..600dd21 100644
 --- FFmpeg.orig/ffbuild/common.mak
 +++ FFmpeg/ffbuild/common.mak
-@@ -53,6 +53,7 @@ ASFLAGS    := $(CPPFLAGS) $(ASFLAGS)
+@@ -48,6 +48,7 @@ ASFLAGS    := $(CPPFLAGS) $(ASFLAGS)
  # end up in CXXFLAGS.
  $(call PREPEND,CXXFLAGS, CPPFLAGS)
  X86ASMFLAGS += $(IFLAGS:%=%/) -I$(<D)/ -Pconfig.asm
@@ -48,11 +53,11 @@ Index: FFmpeg/ffbuild/common.mak
  
  HOSTCCFLAGS = $(IFLAGS) $(HOSTCPPFLAGS) $(HOSTCFLAGS)
  LDFLAGS    := $(ALLFFLIBS:%=$(LD_PATH)lib%) $(LDFLAGS)
-Index: FFmpeg/libavfilter/Makefile
-===================================================================
+diff --git FFmpeg.orig/libavfilter/Makefile FFmpeg/libavfilter/Makefile
+index e00652e..5769186 100644
 --- FFmpeg.orig/libavfilter/Makefile
 +++ FFmpeg/libavfilter/Makefile
-@@ -541,6 +541,8 @@ OBJS-$(CONFIG_TMEDIAN_FILTER)
+@@ -542,6 +542,8 @@ OBJS-$(CONFIG_TMEDIAN_FILTER)                += vf_xmedian.o framesync.o
  OBJS-$(CONFIG_TMIDEQUALIZER_FILTER)          += vf_tmidequalizer.o
  OBJS-$(CONFIG_TMIX_FILTER)                   += vf_mix.o framesync.o
  OBJS-$(CONFIG_TONEMAP_FILTER)                += vf_tonemap.o
@@ -61,11 +66,11 @@ Index: FFmpeg/libavfilter/Makefile
  OBJS-$(CONFIG_TONEMAP_OPENCL_FILTER)         += vf_tonemap_opencl.o opencl.o \
                                                  opencl/tonemap.o opencl/colorspace_common.o
  OBJS-$(CONFIG_TONEMAP_VAAPI_FILTER)          += vf_tonemap_vaapi.o vaapi_vpp.o
-Index: FFmpeg/libavfilter/allfilters.c
-===================================================================
+diff --git FFmpeg.orig/libavfilter/allfilters.c FFmpeg/libavfilter/allfilters.c
+index 931ac84..79e6660 100644
 --- FFmpeg.orig/libavfilter/allfilters.c
 +++ FFmpeg/libavfilter/allfilters.c
-@@ -509,6 +509,7 @@ extern const FFFilter ff_vf_tmedian;
+@@ -511,6 +511,7 @@ extern const FFFilter ff_vf_tmedian;
  extern const FFFilter ff_vf_tmidequalizer;
  extern const FFFilter ff_vf_tmix;
  extern const FFFilter ff_vf_tonemap;
@@ -73,11 +78,11 @@ Index: FFmpeg/libavfilter/allfilters.c
  extern const FFFilter ff_vf_tonemap_opencl;
  extern const FFFilter ff_vf_tonemap_vaapi;
  extern const FFFilter ff_vf_tpad;
-Index: FFmpeg/libavfilter/colorspace.c
-===================================================================
+diff --git FFmpeg.orig/libavfilter/colorspace.c FFmpeg/libavfilter/colorspace.c
+index f0bd14b..facadf9 100644
 --- FFmpeg.orig/libavfilter/colorspace.c
 +++ FFmpeg/libavfilter/colorspace.c
-@@ -51,6 +51,18 @@ void ff_matrix_invert_3x3(const double i
+@@ -51,6 +51,18 @@ void ff_matrix_invert_3x3(const double in[3][3], double out[3][3])
      }
  }
  
@@ -96,7 +101,7 @@ Index: FFmpeg/libavfilter/colorspace.c
  void ff_matrix_mul_3x3(double dst[3][3],
                 const double src1[3][3], const double src2[3][3])
  {
-@@ -191,3 +203,162 @@ void ff_update_hdr_metadata(AVFrame *in,
+@@ -191,3 +203,162 @@ void ff_update_hdr_metadata(AVFrame *in, double peak)
              metadata->max_luminance = av_d2q(peak * REFERENCE_WHITE, 10000);
      }
  }
@@ -259,8 +264,8 @@ Index: FFmpeg/libavfilter/colorspace.c
 +float ff_inverse_eotf_bt1886(float x) {
 +    return x > 0.0f ? powf(x, 1.0f / 2.4f) : 0.0f;
 +}
-Index: FFmpeg/libavfilter/colorspace.h
-===================================================================
+diff --git FFmpeg.orig/libavfilter/colorspace.h FFmpeg/libavfilter/colorspace.h
+index 4d98b1d..fe8467c 100644
 --- FFmpeg.orig/libavfilter/colorspace.h
 +++ FFmpeg/libavfilter/colorspace.h
 @@ -23,10 +23,71 @@
@@ -335,7 +340,7 @@ Index: FFmpeg/libavfilter/colorspace.h
  void ff_matrix_mul_3x3(double dst[3][3],
                 const double src1[3][3], const double src2[3][3]);
  void ff_matrix_mul_3x3_vec(double dst[3], const double vec[3], const double mat[3][3]);
-@@ -38,4 +99,14 @@ void ff_fill_rgb2yuv_table(const AVLumaC
+@@ -38,4 +99,14 @@ void ff_fill_rgb2yuv_table(const AVLumaCoefficients *coeffs,
  double ff_determine_signal_peak(AVFrame *in);
  void ff_update_hdr_metadata(AVFrame *in, double peak);
  
@@ -350,8 +355,9 @@ Index: FFmpeg/libavfilter/colorspace.h
 +float ff_inverse_eotf_bt1886(float x);
 +
  #endif
-Index: FFmpeg/libavfilter/cuda/colorspace_common.h
-===================================================================
+diff --git FFmpeg.orig/libavfilter/cuda/colorspace_common.h FFmpeg/libavfilter/cuda/colorspace_common.h
+new file mode 100644
+index 0000000..94a5e36
 --- /dev/null
 +++ FFmpeg/libavfilter/cuda/colorspace_common.h
 @@ -0,0 +1,358 @@
@@ -713,8 +719,9 @@ Index: FFmpeg/libavfilter/cuda/colorspace_common.h
 +}
 +
 +#endif /* AVFILTER_CUDA_COLORSPACE_COMMON_H */
-Index: FFmpeg/libavfilter/cuda/host_util.c
-===================================================================
+diff --git FFmpeg.orig/libavfilter/cuda/host_util.c FFmpeg/libavfilter/cuda/host_util.c
+new file mode 100644
+index 0000000..899d366
 --- /dev/null
 +++ FFmpeg/libavfilter/cuda/host_util.c
 @@ -0,0 +1,74 @@
@@ -792,8 +799,9 @@ Index: FFmpeg/libavfilter/cuda/host_util.c
 +
 +    return ret;
 +}
-Index: FFmpeg/libavfilter/cuda/host_util.h
-===================================================================
+diff --git FFmpeg.orig/libavfilter/cuda/host_util.h FFmpeg/libavfilter/cuda/host_util.h
+new file mode 100644
+index 0000000..e307499
 --- /dev/null
 +++ FFmpeg/libavfilter/cuda/host_util.h
 @@ -0,0 +1,30 @@
@@ -827,8 +835,8 @@ Index: FFmpeg/libavfilter/cuda/host_util.h
 +                       FFCUDAFrame *dst, const AVFrame *src, const AVPixFmtDescriptor *src_desc);
 +
 +#endif /* AVFILTER_CUDA_HOST_UTIL_H */
-Index: FFmpeg/libavfilter/cuda/load_helper.c
-===================================================================
+diff --git FFmpeg.orig/libavfilter/cuda/load_helper.c FFmpeg/libavfilter/cuda/load_helper.c
+index d64dce7..77ec051 100644
 --- FFmpeg.orig/libavfilter/cuda/load_helper.c
 +++ FFmpeg/libavfilter/cuda/load_helper.c
 @@ -31,11 +31,9 @@
@@ -845,7 +853,7 @@ Index: FFmpeg/libavfilter/cuda/load_helper.c
  #if CONFIG_SHADER_COMPRESSION
      uint8_t *out;
      size_t out_len;
-@@ -44,10 +42,51 @@ int ff_cuda_load_module(void *avctx, AVC
+@@ -44,10 +42,51 @@ int ff_cuda_load_module(void *avctx, AVCUDADeviceContext *hwctx, CUmodule *cu_mo
      if (ret < 0)
          return ret;
  
@@ -901,8 +909,8 @@ Index: FFmpeg/libavfilter/cuda/load_helper.c
 +        av_free(data_out);
 +    return ret;
  }
-Index: FFmpeg/libavfilter/cuda/load_helper.h
-===================================================================
+diff --git FFmpeg.orig/libavfilter/cuda/load_helper.h FFmpeg/libavfilter/cuda/load_helper.h
+index 455bf36..44c580f 100644
 --- FFmpeg.orig/libavfilter/cuda/load_helper.h
 +++ FFmpeg/libavfilter/cuda/load_helper.h
 @@ -25,4 +25,11 @@
@@ -917,8 +925,9 @@ Index: FFmpeg/libavfilter/cuda/load_helper.h
 +                          const unsigned char *data, const unsigned int length);
 +
  #endif /* AVFILTER_CUDA_LOAD_HELPER_H */
-Index: FFmpeg/libavfilter/cuda/pixfmt.h
-===================================================================
+diff --git FFmpeg.orig/libavfilter/cuda/pixfmt.h FFmpeg/libavfilter/cuda/pixfmt.h
+new file mode 100644
+index 0000000..90abe3f
 --- /dev/null
 +++ FFmpeg/libavfilter/cuda/pixfmt.h
 @@ -0,0 +1,225 @@
@@ -1147,8 +1156,9 @@ Index: FFmpeg/libavfilter/cuda/pixfmt.h
 +}
 +
 +#endif /* AVFILTER_CUDA_PIXFMT_H */
-Index: FFmpeg/libavfilter/cuda/shared.h
-===================================================================
+diff --git FFmpeg.orig/libavfilter/cuda/shared.h FFmpeg/libavfilter/cuda/shared.h
+new file mode 100644
+index 0000000..d8f26fe
 --- /dev/null
 +++ FFmpeg/libavfilter/cuda/shared.h
 @@ -0,0 +1,33 @@
@@ -1185,8 +1195,9 @@ Index: FFmpeg/libavfilter/cuda/shared.h
 +} FFCUDAFrame;
 +
 +#endif /* AVFILTER_CUDA_SHARED_H */
-Index: FFmpeg/libavfilter/cuda/tonemap.cu
-===================================================================
+diff --git FFmpeg.orig/libavfilter/cuda/tonemap.cu FFmpeg/libavfilter/cuda/tonemap.cu
+new file mode 100644
+index 0000000..3d5c0f4
 --- /dev/null
 +++ FFmpeg/libavfilter/cuda/tonemap.cu
 @@ -0,0 +1,663 @@
@@ -1853,8 +1864,9 @@ Index: FFmpeg/libavfilter/cuda/tonemap.cu
 +TONEMAP_LUT_VARIANT(_dovi, _READER, _RESHAPE, _LUT3D, _WRITER)
 +
 +}
-Index: FFmpeg/libavfilter/cuda/tonemap.h
-===================================================================
+diff --git FFmpeg.orig/libavfilter/cuda/tonemap.h FFmpeg/libavfilter/cuda/tonemap.h
+new file mode 100644
+index 0000000..9173ce3
 --- /dev/null
 +++ FFmpeg/libavfilter/cuda/tonemap.h
 @@ -0,0 +1,43 @@
@@ -1901,8 +1913,9 @@ Index: FFmpeg/libavfilter/cuda/tonemap.h
 +};
 +
 +#endif /* AVFILTER_CUDA_TONEMAP_H */
-Index: FFmpeg/libavfilter/cuda/util.h
-===================================================================
+diff --git FFmpeg.orig/libavfilter/cuda/util.h FFmpeg/libavfilter/cuda/util.h
+new file mode 100644
+index 0000000..471db67
 --- /dev/null
 +++ FFmpeg/libavfilter/cuda/util.h
 @@ -0,0 +1,102 @@
@@ -2008,8 +2021,9 @@ Index: FFmpeg/libavfilter/cuda/util.h
 +}
 +
 +#endif /* AVFILTER_CUDA_UTIL_H */
-Index: FFmpeg/libavfilter/vf_tonemap_cuda.c
-===================================================================
+diff --git FFmpeg.orig/libavfilter/vf_tonemap_cuda.c FFmpeg/libavfilter/vf_tonemap_cuda.c
+new file mode 100644
+index 0000000..902485f
 --- /dev/null
 +++ FFmpeg/libavfilter/vf_tonemap_cuda.c
 @@ -0,0 +1,1284 @@

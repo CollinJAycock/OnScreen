@@ -45,8 +45,11 @@ API change lands only when every first-party client moves with it — see
   image now carries Alpine's ffmpeg 9.1 package (from 8.1.3), still rebuilt
   with OnScreen's Dolby Vision patch for profile 7 → 8.1 remuxes. Nothing
   to change: the transcode settings and the image's hardware paths (VAAPI,
-  QSV, Vulkan) work as before. The GPU image (`Dockerfile.gpu`) stays on
-  ffmpeg 8.1 until its CUDA tone-mapping patches move to 9.x.
+  QSV, Vulkan) work as before. The GPU image (`Dockerfile.gpu`, built on
+  `Dockerfile.ffmpeg`) moves to ffmpeg 9.1 too: its CUDA tone-mapping
+  patches are rebased onto 9.1, whose own rewritten `scale_cuda` replaces
+  jellyfin's, and libplacebo goes to 7.351 (9.1's minimum). Rebuild the
+  `onscreen-ffmpeg` base image before the GPU image.
 
 ### Added
 
