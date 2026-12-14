@@ -138,6 +138,10 @@ def test_connections_are_capped(monkeypatch):
         third.sendall(b"GET /artwork/a.jpg HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n" % port)
         assert third.recv(4096) == b""  # dropped: no slot came free
         third.close()
+        # The slot comes free only once the held connection's handler thread
+        # sees the close, which can take longer than 0.2 s on a busy runner
+        # (Windows CI dropped the next request). Wait longer from here on.
+        monkeypatch.setattr(artproxy, "SLOT_WAIT", 5)
         held.pop().close()  # frees a slot
         status, _, _, body = get(port, "/artwork/a.jpg")
         assert (status, body) == (200, b"PNG!")
