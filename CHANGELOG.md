@@ -153,7 +153,10 @@ API change lands only when every first-party client moves with it — see
   order (GODEBUG `tlsdemote256ecc`), so a TLS 1.2 client now lands on
   P-384. The test accepts any classical curve for that case and adds a
   P-384-only client; the hybrid ML-KEM cases are unchanged.
-
+- **Desktop app: Rust 1.94.1.** tauri-plugin-dialog 2.9 and tauri-plugin-fs
+  2.8 need Rust 1.94, so the pinned toolchain moves from 1.93.0 in the
+  workflow and the Linux build Dockerfile, and `rust-version` in
+  `Cargo.toml` from 1.90 to 1.94. A local build needs `rustup update`.
 - **Node 26 (the LTS line since 2026-10-28) in CI.** Every `setup-node`
   step moves from 24 to 26, matching the Docker images (`node:26-alpine`),
   and the build-from-source prerequisites now say Node.js 26+. The last

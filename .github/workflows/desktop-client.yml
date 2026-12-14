@@ -52,7 +52,7 @@ permissions:
 # linuxdeploy that bundles libwayland-client into the AppImage, which
 # breaks EGL on distros with a newer Mesa (blank window on Fedora 44).
 env:
-  RUST_VERSION: 1.93.0
+  RUST_VERSION: 1.94.1
   TAURI_CLI_VERSION: 2.12.1
 
 jobs:
