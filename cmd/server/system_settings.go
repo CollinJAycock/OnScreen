@@ -280,8 +280,9 @@ func loadDBTLSConfig(ctx context.Context, svc *settings.Service, cfg *config.Con
 // It deliberately leaves CurvePreferences at Go's default. Since Go 1.24 that
 // default offers the hybrid post-quantum key exchange X25519MLKEM768 (Go 1.26
 // adds SecP256r1MLKEM768 and SecP384r1MLKEM1024). A client that offers none of
-// them falls back to X25519 or P-256, so nothing that connects today stops
-// connecting. A classical-only CurvePreferences list, or a `godebug
+// them falls back to a classical curve (P-384, P-521, X25519 or P-256; Go
+// 1.26.12 put the P-384 and P-521 pair first), so nothing that connects today
+// stops connecting. A classical-only CurvePreferences list, or a `godebug
 // tlsmlkem=0` line in go.mod, would quietly turn post-quantum key exchange off
 // for every client. TestAPITLSConfig_NegotiatesPostQuantumKeyExchange fails if
 // either happens.

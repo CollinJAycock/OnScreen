@@ -95,7 +95,7 @@ symphonia-common = "0.6"
 # realtime audio callback can't take a Mutex (blocking inside
 # the callback drops samples = audible glitch) — ringbuf's
 # atomics are the safe primitive.
-ringbuf = "0.5"
+ringbuf = "0.6"
 # ureq — blocking HTTP client. Pulled in over reqwest because we
 # don't need a tokio runtime for the audio path: one decoder
 # thread, one streaming response, blocking reads are exactly
@@ -132,7 +132,7 @@ souvlaki = "0.9"
 # still pending — they fall through to the cpal tight-buffer path.
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
-wasapi = "0.27"
+wasapi = "0.28"
 
 [features]
 # Default to nothing — opt into custom-protocol for production builds
