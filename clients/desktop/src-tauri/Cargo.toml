@@ -25,12 +25,14 @@ tauri-build = { version = "2", features = [] }
 #                        appdata dir so backups + sync work for free.
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-store = "2"
-# OS-level keyboard shortcuts. Used to register the platform media
-# keys (Play/Pause, Next, Previous) so transport works without the
-# app needing focus — same UX as Spotify, Plexamp, etc. The plugin
-# emits an event when a registered combo fires; the AudioPlayer in
-# the webview listens and dispatches to the audio store.
-tauri-plugin-global-shortcut = "2"
+# One running copy: a second launch brings the first one's window to
+# the front (also how a window closed to the tray comes back).
+tauri-plugin-single-instance = "2"
+# Opens target="_blank" links (Settings' API-key pages and the like) in
+# the user's browser — the webview drops new-window requests otherwise.
+# Rust-side, not tauri-plugin-opener, whose default init injects a link
+# script the webview's capabilities would refuse.
+open = "5"
 # OS notifications — surfaces track changes / library events to the
 # system notification centre, so the user sees "Now playing X" in
 # their notification shell when the OnScreen window isn't focused.
@@ -115,10 +117,10 @@ webpki-roots = "1"
 # (D-Bus) on Linux. souvlaki abstracts the three behind one
 # MediaControls struct so we set metadata / playback state once and
 # the lockscreen art + transport buttons + Bluetooth headset
-# controls light up across all three platforms. Already-cached OS
-# media keys via tauri-plugin-global-shortcut keep working — souvlaki
-# adds the *display* widget plus a second event source for
-# system-level transport (Bluetooth play button, Apple Watch, etc.).
+# controls light up across all three platforms. It is also how the
+# keyboard media keys arrive: the OS routes them to the active
+# session, so they reach OnScreen while it's playing and stay with
+# other players otherwise (global hotkeys took them from every app).
 souvlaki = "0.9"
 
 # Windows-only: souvlaki needs an HWND to bind to. tauri::WebviewWindow

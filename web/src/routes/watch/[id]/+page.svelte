@@ -2600,11 +2600,11 @@
     if (!file.video_codec) {
       // Audio-only file (FLAC, MP3, AAC, Opus) — browser <video> element can play
       // these natively from the raw stream without any transcoding.
-      videoEl.src = file.stream_url;
+      videoEl.src = assetUrl(file.stream_url);
       videoEl.load();
     } else if (canDirectPlay(file) && !needsAudioSwitch) {
       // Direct play — browser handles container + codecs natively.
-      videoEl.src = file.stream_url;
+      videoEl.src = assetUrl(file.stream_url);
       videoEl.load();
     } else if (canRemuxVideo(file) || (canDirectPlay(file) && needsAudioSwitch)) {
       // Video is browser-compatible (H.264) but audio or container is not,
@@ -2805,7 +2805,7 @@
 
     const file = item!.files[0];
     playingOptimized = null;
-    videoEl.src = file.stream_url;
+    videoEl.src = assetUrl(file.stream_url);
     videoEl.load();
 
     // Restore position once metadata loads. The codec-escalation gate
@@ -2904,7 +2904,7 @@
       // for. seg0_audio_gap_sec (when non-zero) is how far into the
       // stream to begin playback so we skip silent video while the
       // AAC encoder warms up on a mid-stream -ss.
-      const playlistUrl = sess.playlist_url;
+      const playlistUrl = assetUrl(sess.playlist_url);
       const seg0Gap = sess.seg0_audio_gap_sec ?? 0;
       const offsetSec = sess.start_offset_sec ?? 0;
       // Where in the STREAM the requested content position lives. For a
@@ -3338,7 +3338,7 @@
     // Only a direct play of the source (hls.js attaches a blob: URL). Audio-
     // only plays through the same element and never transcodes here; with a
     // server verdict in hand the direct play was the server's call.
-    if (!item || !file?.video_codec || videoEl.getAttribute('src') !== file.stream_url) return;
+    if (!item || !file?.video_codec || videoEl.getAttribute('src') !== assetUrl(file.stream_url)) return;
     if (serverDecisionFor(file) !== null) return;
     directPlayRetried = true;
     const posMs = videoEl.currentTime > 0

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ApiRequestError } from '$lib/api';
 import {
   convertedFilename,
@@ -6,6 +6,7 @@ import {
   downloadStatusText,
   formatBytes,
   isPreparing,
+  originalFilename,
   progressPercent,
 } from './downloads';
 
@@ -52,5 +53,34 @@ describe('downloads helpers', () => {
   it('builds a safe file name', () => {
     expect(convertedFilename('Alien: Covenant', '720p · 4 Mbps')).toBe('Alien_ Covenant (720p · 4 Mbps).mp4');
     expect(convertedFilename('', '480p · 1 Mbps')).toBe('download (480p · 1 Mbps).mp4');
+  });
+});
+
+describe('originalFilename (the desktop save dialog)', () => {
+  const URL_ = 'http://nas:7070/media/download/f1?token=t';
+  const reply = (status: number, disposition: string | null) =>
+    vi.fn().mockResolvedValue(
+      new Response(status === 206 ? 'x' : null, {
+        status,
+        headers: disposition ? { 'Content-Disposition': disposition } : {},
+      }),
+    );
+
+  it("uses the server's name, so an MP4 whose container reads mov stays .mp4", async () => {
+    const f = reply(206, `attachment; filename="English Direct.mp4"; filename*=UTF-8''English%20Direct.mp4`);
+    expect(await originalFilename(URL_, 'English Direct', 'mov', f)).toBe('English Direct.mp4');
+    expect(f).toHaveBeenCalledWith(URL_, { headers: { Range: 'bytes=0-0' } });
+  });
+
+  it("keeps the UTF-8 name and makes it safe for Windows", async () => {
+    const f = reply(206, `attachment; filename="Amelie.mkv"; filename*=UTF-8''Am%C3%A9lie%3A%20Le%20film.mkv`);
+    expect(await originalFilename(URL_, 'Amélie', 'matroska', f)).toBe('Amélie_ Le film.mkv');
+  });
+
+  it('falls back to title + container when the server gives no name or the request fails', async () => {
+    expect(await originalFilename(URL_, 'Alien: Covenant', 'MKV', reply(206, null))).toBe('Alien_ Covenant.mkv');
+    expect(await originalFilename(URL_, 'Alien', 'mkv', reply(403, 'attachment; filename="x.mkv"'))).toBe('Alien.mkv');
+    const offline = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    expect(await originalFilename(URL_, '', undefined, offline)).toBe('download');
   });
 });

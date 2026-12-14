@@ -1,6 +1,6 @@
 // Converted (lower-quality) downloads: shared helpers for the Download menu
 // on a title's page and the Downloads list on the Account page.
-import { ApiRequestError, type DownloadJob } from '$lib/api';
+import { ApiRequestError, filenameFromDisposition, type DownloadJob } from '$lib/api';
 import { t } from '$lib/i18n/index.svelte';
 
 /** How often a page polls a job that is still being prepared. */
@@ -66,11 +66,40 @@ export function downloadErrorMessage(err: unknown): string {
   return err instanceof Error && err.message ? err.message : t('player.subsearch.downloadFailed');
 }
 
-/** Suggested file name for a converted download (the server sends the same
- *  name in Content-Disposition; the native client can't read that). */
+/** File-name characters Windows refuses, each swapped for '_'. */
+function safeFilename(name: string): string {
+  return name.replace(/[\\/:*?"<>|]/g, '_');
+}
+
+/** Suggested file name for a converted download, for the desktop app's save
+ *  dialog (the server sends the same name in Content-Disposition). Always an
+ *  MP4. */
 export function convertedFilename(title: string, qualityLabel: string): string {
-  const safe = (title || 'download').replace(/[\\/:*?"<>|]/g, '_');
-  return `${safe} (${qualityLabel}).mp4`;
+  return `${safeFilename(title || 'download')} (${qualityLabel}).mp4`;
+}
+
+/** Suggested file name for the original file in the desktop app's save
+ *  dialog, which opens before anything downloads: the name the server gives
+ *  it in Content-Disposition (exposed to the app over CORS), read with a
+ *  one-byte ranged GET. Falls back to the title plus the file's container,
+ *  which can be wrong: ffprobe calls an MP4 "mov". */
+export async function originalFilename(
+  url: string,
+  title: string,
+  container: string | undefined,
+  fetchFn: typeof fetch = fetch,
+): Promise<string> {
+  try {
+    const r = await fetchFn(url, { headers: { Range: 'bytes=0-0' } });
+    void r.body?.cancel().catch(() => {});
+    if (r.ok) {
+      const name = filenameFromDisposition(r.headers.get('Content-Disposition'));
+      if (name) return safeFilename(name);
+    }
+  } catch {
+    // Unreachable or refused: the fallback below.
+  }
+  return safeFilename(title || 'download') + (container ? '.' + container.toLowerCase() : '');
 }
 
 /** Start a browser download of url (already through assetUrl) with a plain
