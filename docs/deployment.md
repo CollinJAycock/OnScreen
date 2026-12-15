@@ -273,7 +273,7 @@ services:
   # Runs the goose binary and migrations bundled in the OnScreen image, so
   # the schema always matches the image version.
   migrate:
-    image: ghcr.io/collinjaycock/onscreen:3.0
+    image: ghcr.io/collinjaycock/onscreen:3.1
     entrypoint: ["/usr/local/bin/goose"]
     depends_on:
       postgres:
@@ -284,7 +284,7 @@ services:
     restart: "no"
 
   server:
-    image: ghcr.io/collinjaycock/onscreen:3.0
+    image: ghcr.io/collinjaycock/onscreen:3.1
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -313,7 +313,7 @@ services:
       retries: 10
 
   worker:
-    image: ghcr.io/collinjaycock/onscreen:3.0
+    image: ghcr.io/collinjaycock/onscreen:3.1
     entrypoint: ["/usr/local/bin/worker"]
     depends_on:
       migrate:
@@ -347,7 +347,7 @@ Replace `/path/to/your/media` with the actual path to your media library. Remove
 
 Release images are published as `ghcr.io/collinjaycock/onscreen:<version>`,
 with `:<major>.<minor>` (used above) and `:<major>` tags that follow the latest
-patch release. Pin a full version such as `:3.0.0` if you want upgrades only
+patch release. Pin a full version such as `:3.1.0` if you want upgrades only
 when you change the tag.
 
 If you'd rather not run a separate `migrate` service, drop it (and the
@@ -677,7 +677,7 @@ goose -dir internal/db/migrations postgres \
 
 # Using the OnScreen image's bundled goose and migrations (no local goose needed)
 docker run --rm --network host --entrypoint /usr/local/bin/goose \
-  ghcr.io/collinjaycock/onscreen:3.0 \
+  ghcr.io/collinjaycock/onscreen:3.1 \
   -dir /migrations postgres \
   "postgres://onscreen:pass@localhost:5432/onscreen?sslmode=disable" up
 
@@ -768,6 +768,33 @@ unready until they're applied.
 ## Upgrading
 
 Back up the database first (see [Database backups](#database-backups)).
+
+### v3.0.x → v3.1.0
+
+1. **Back up** the database (above).
+2. **Pull the new image** (`ghcr.io/collinjaycock/onscreen:3.1`, or
+   `:3.1.0`; `:3` follows it too) or install the new binaries. Migrations
+   00066 and 00067 apply at startup with `AUTO_MIGRATE=true`, or run the
+   migrate step first; both take a moment. 00066 gives every account that
+   hadn't chosen languages English audio and subtitles, with subtitles
+   "when the audio isn't in my language" (CHANGELOG › Upgrade notes).
+   00067 sets the resume floor, which takes titles watched for only a few
+   seconds out of Continue Watching at once.
+3. **The image is about 380 MB larger** (Alpine 3.25, ffmpeg 9.1, and the
+   Intel and AMD GPU drivers). To transcode on an Intel or AMD GPU, pass it
+   in: [GPU-Accelerated Deployment (Intel and AMD)](#gpu-accelerated-deployment-intel-and-amd).
+   Those drivers are new and not yet tested on hardware, so check the
+   worker's `ready` line.
+4. **GPU image (NVIDIA):** rebuild the `onscreen-ffmpeg` base image
+   (ffmpeg 9.1) before `onscreen:gpu`.
+5. **Remote transcode workers:** upgrade them with the server. A v3.0
+   worker keeps working without this release's worker fixes (portrait clips
+   on the hardware encoder, damage checks after a failed play, burned-in
+   Blu-ray subtitles on ffmpeg 9.1).
+6. **Scripts:** an outside service that fails (TMDB, imports, feeds,
+   OpenSubtitles, LDAP…) now answers `503` instead of `502`, and a failed
+   subtitle extraction answers `500` instead of `504`; match on the error
+   `code`.
 
 ### v2.7.x → v3.0.0
 

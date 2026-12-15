@@ -9,7 +9,7 @@ The v2.2.0 server lock was lifted after v2.3.0. Since v2.4, a breaking
 API change lands only when every first-party client moves with it — see
 [docs/server-lock.md](docs/server-lock.md).
 
-## [Unreleased]
+## [v3.1.0] — unreleased
 
 ### Upgrade notes
 
@@ -55,12 +55,19 @@ API change lands only when every first-party client moves with it — see
 - **The Docker image moves to Alpine 3.25 and ffmpeg 9.1.** The standard
   image now carries Alpine's ffmpeg 9.1 package (from 8.1.3), still rebuilt
   with OnScreen's Dolby Vision patch for profile 7 → 8.1 remuxes. Nothing
-  to change: the transcode settings and the image's hardware paths (VAAPI,
-  QSV, Vulkan) work as before. The GPU image (`Dockerfile.gpu`, built on
+  to change: the transcode settings work as before. The image also gains
+  the Intel and AMD GPU drivers it never had, about 380 MB more on disk;
+  to use them, pass the GPU in (Fixed › "The Docker image transcodes on
+  Intel and AMD GPUs"). The GPU image (`Dockerfile.gpu`, built on
   `Dockerfile.ffmpeg`) moves to ffmpeg 9.1 too: its CUDA tone-mapping
   patches are rebased onto 9.1, whose own rewritten `scale_cuda` replaces
   jellyfin's, and libplacebo goes to 7.351 (9.1's minimum). Rebuild the
   `onscreen-ffmpeg` base image before the GPU image.
+- **Remote transcode workers: upgrade them with the server.** Three fixes
+  run in the worker: portrait clips keeping the hardware encoder, queueing
+  a file that fails for a damage check, and the Blu-ray canvas for burned-in
+  subtitles on ffmpeg 9.1. A v3.0 worker keeps working and simply doesn't
+  have them. The embedded worker comes with the server.
 
 ### Added
 
@@ -81,11 +88,13 @@ API change lands only when every first-party client moves with it — see
 - **The Docker image transcodes on Intel and AMD GPUs.** The standard image
   had ffmpeg's VA-API and Quick Sync encoders but none of the drivers behind
   them. With `/dev/dri` passed in, the worker's probe still found no driver,
-  and every Intel or AMD host transcoded on the CPU. Only the NVIDIA GPU
-  image used its GPU. The image now carries Mesa's AMD driver (`radeonsi`)
-  and, on amd64, Intel's `iHD` driver and the Quick Sync runtime. That makes
-  it about 380 MB larger on disk (0.94 → 1.32 GB), most of it the LLVM that
-  the AMD driver needs. To
+  and every Intel or AMD host running the image transcoded on the CPU. Of the
+  Docker images, only the NVIDIA GPU image used its GPU. Native installs
+  were not affected: the Linux server uses the host's own drivers, and the
+  Windows server encodes with AMF (AMD) and Quick Sync (Intel). The image
+  now carries Mesa's AMD driver (`radeonsi`) and, on amd64, Intel's `iHD`
+  driver and the Quick Sync runtime. That makes it about 380 MB larger on
+  disk (0.94 → 1.32 GB), most of it the LLVM that the AMD driver needs. To
   use them on a Linux host, pass the render node in and add the host's
   `render` group: `docker/docker-compose.vaapi.yml` does both, and
   docs/deployment.md ("GPU-Accelerated Deployment (Intel and AMD)") covers
