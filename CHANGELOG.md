@@ -78,6 +78,15 @@ API change lands only when every first-party client moves with it — see
 
 ### Fixed
 
+- **Portrait phone videos transcode on the GPU.** A rotated clip (a phone
+  video shot upright) was re-encoded entirely on the CPU, even on a GPU
+  worker, because ffmpeg only applies a rotation to frames in system
+  memory: a 4K60 HDR portrait clip ran at 0.39x real time and stalled. It
+  now keeps the hardware encoder. On NVIDIA with ffmpeg 9 (the GPU image)
+  the picture is turned on the GPU with `transpose_cuda`, so scaling and the
+  HDR tone-map stay there too (1.37x real time on the same clip); elsewhere
+  the frames pass through system memory, where ffmpeg turns them, before
+  the hardware encoder. Workers need this release.
 - **A file that fails to play is checked for damage at once.** The
   integrity probe that marks a damaged file (so viewers see "this file is
   damaged" instead of a spinner) only ran as the nightly sweep, which is off
