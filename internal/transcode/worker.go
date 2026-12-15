@@ -68,6 +68,11 @@ type sourceProbe struct {
 	rotationDeg     int
 	bitrateKbps     int
 	paramSetsInBand bool
+	// matrix is the display matrix ffprobe printed (row-major, as ffmpeg's
+	// displaymatrix[]); hasMatrix says all three rows were read. Its signs
+	// tell transposeDir a mirrored rotation from a plain one.
+	matrix    [9]int64
+	hasMatrix bool
 }
 
 // parseSourceProbe pulls rotation and bitrate out of ffprobe default-format
@@ -78,8 +83,16 @@ type sourceProbe struct {
 // unit-testable without invoking ffprobe.
 func parseSourceProbe(out string) sourceProbe {
 	var p sourceProbe
+	rows := 0
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
+		// A display matrix row: "00000001:      -65536           0           0".
+		if row, vals, ok := parseMatrixRow(line); ok {
+			copy(p.matrix[row*3:row*3+3], vals[:])
+			rows |= 1 << row
+			p.hasMatrix = rows == 0b111
+			continue
+		}
 		eq := strings.IndexByte(line, '=')
 		if eq < 0 {
 			continue
@@ -88,6 +101,12 @@ func parseSourceProbe(out string) sourceProbe {
 		switch key {
 		case "rotation", "rotate":
 			if deg, err := strconv.Atoi(val); err == nil {
+				// The display matrix's "rotation" is counter-clockwise; the
+				// legacy tag is the clockwise turn a player applies (ffmpeg's
+				// mov demuxer sets the matrix to -rotate). Keep both as CCW.
+				if key == "rotate" {
+					deg = -deg
+				}
 				if d := ((deg % 360) + 360) % 360; d != 0 && p.rotationDeg == 0 {
 					p.rotationDeg = d
 				}
@@ -105,11 +124,36 @@ func parseSourceProbe(out string) sourceProbe {
 	return p
 }
 
+// parseMatrixRow reads one row of ffprobe's display matrix dump
+// ("0000000N: a b c", N in 0..2).
+func parseMatrixRow(line string) (int, [3]int64, bool) {
+	var vals [3]int64
+	if len(line) < 10 || !strings.HasPrefix(line, "0000000") || line[8] != ':' {
+		return 0, vals, false
+	}
+	row := int(line[7] - '0')
+	if row < 0 || row > 2 {
+		return 0, vals, false
+	}
+	fields := strings.Fields(line[9:])
+	if len(fields) != 3 {
+		return 0, vals, false
+	}
+	for i, f := range fields {
+		v, err := strconv.ParseInt(f, 10, 64)
+		if err != nil {
+			return 0, vals, false
+		}
+		vals[i] = v
+	}
+	return row, vals, true
+}
+
 // probeSource probes the input's primary video stream for a display-matrix
 // rotation plus the container bitrate. Portrait phone clips are stored as a
 // landscape frame plus a "rotate 90°" matrix; a stream-copy remux into MPEG-TS
-// drops that matrix and the clip plays sideways, so the worker forces a software
-// re-encode (autorotate bakes the rotation in) when rotationDeg != 0. Returns a
+// drops that matrix and the clip plays sideways, so the worker re-encodes it
+// with the rotation baked in (rotation.go) when rotationDeg != 0. Returns a
 // zero value on any probe error/timeout so a flaky probe never blocks playback.
 func probeSource(ctx context.Context, input string) sourceProbe {
 	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -117,7 +161,7 @@ func probeSource(ctx context.Context, input string) sourceProbe {
 	out, err := exec.CommandContext(pctx, "ffprobe",
 		"-v", "error",
 		"-select_streams", "v:0",
-		"-show_entries", "stream=extradata_size:stream_side_data=rotation:stream_tags=rotate:format=bit_rate",
+		"-show_entries", "stream=extradata_size:stream_side_data=rotation,displaymatrix:stream_tags=rotate:format=bit_rate",
 		"-of", "default=nw=1",
 		// Confine the demuxer to protocols this input needs, so a crafted
 		// source can't turn a probe into an SSRF. Must precede the input.
@@ -144,6 +188,7 @@ type Worker struct {
 	hasTonemapOpenCL bool              // tonemap_opencl filter available in FFmpeg
 	hasZscale        bool              // zscale filter available (libzimg) for software tonemap
 	dvConvert        bool              // ffmpeg's dovi_rpu filter converts Dolby Vision profile 7 to 8.1 (OnScreen's patch); see WorkerFeatureDVConvert
+	transposeCuda    bool              // ffmpeg has transpose_cuda (9.0+): a rotated source turns in VRAM on the CUDA chain (rotation.go)
 	dvTonemapCuda    bool              // tonemap_cuda applies Dolby Vision metadata (apply_dovi); with a working tonemap_cuda, profile 5 → SDR (WorkerFeatureDVTonemap)
 	hasLibfdkAAC     bool              // libfdk_aac encoder available; preferred over native aac (far faster first segment on multichannel)
 	hasLibplacebo    bool              // libplacebo+Vulkan HDR→SDR tonemap works (GPU, vendor-agnostic; preferred over zscale)
@@ -273,6 +318,9 @@ func NewWorker(id, addr string, store *SessionStore, encoders []Encoder, maxSess
 	// Dolby Vision profile 7 → 8.1 conversion needs OnScreen's patched
 	// dovi_rpu filter; advertised as WorkerFeatureDVConvert only if present.
 	dvConvert := ProbeDVConvert(ctx)
+	// A rotated source can turn on the GPU when ffmpeg has transpose_cuda
+	// (9.0+); without it the frames go through system memory (rotation.go).
+	transposeCuda := ProbeFilter(ctx, "transpose_cuda")
 	// Dolby Vision profile 5 → SDR needs a tone-map that applies each frame's
 	// Dolby Vision metadata: tonemap_cuda's apply_dovi, read from the filter's
 	// own options. Whether tonemap_cuda works here is its own probe's job
@@ -331,6 +379,7 @@ func NewWorker(id, addr string, store *SessionStore, encoders []Encoder, maxSess
 		hasTonemapOpenCL: hasTonemapOCL,
 		hasZscale:        hasZscale,
 		dvConvert:        dvConvert,
+		transposeCuda:    transposeCuda,
 		dvTonemapCuda:    dvTonemapCuda,
 		hasLibfdkAAC:     hasLibfdkAAC,
 		hasLibplacebo:    hasLibplacebo,
@@ -416,6 +465,7 @@ func (w *Worker) Start(ctx context.Context) error {
 		"tonemap_opencl", w.hasTonemapOpenCL,
 		"zscale", w.hasZscale,
 		"dv_p7_to_p81", w.dvConvert,
+		"transpose_cuda", w.transposeCuda,
 		"dv_p5_tonemap_cuda", w.dvTonemapCuda,
 		"libfdk_aac", w.hasLibfdkAAC,
 		"libplacebo", w.hasLibplacebo,
@@ -678,12 +728,18 @@ func (w *Worker) runJob(ctx context.Context, job TranscodeJob) (err error) {
 	dvTonemapReady := func() bool { return cudaTonemapUsable && w.dvTonemapCuda }
 	// Phone videos carry a rotation matrix (portrait footage stored as a
 	// landscape frame + "rotate 90°"). A stream-copy remux into MPEG-TS drops
-	// the matrix and the clip plays sideways, so force a full software re-encode:
-	// ffmpeg's autorotate (on by default on the software-decode path) bakes the
-	// rotation into the pixels. Encode at native (auto-rotated) resolution — no
-	// scale/pad, so no pillarbox. Probe failures return 0 (treated as upright).
+	// the matrix and the clip plays sideways, so force a re-encode with the
+	// rotation baked into the pixels — on the GPU with transpose_cuda where the
+	// CUDA chain runs, else through system memory where ffmpeg's autorotate
+	// applies (rotation.go); either way on the hardware encoder. Encode at
+	// native (turned) resolution — no scale/pad, so no pillarbox. Probe
+	// failures return 0 (treated as upright).
 	probe := probeSource(ctx, probeInput)
 	rotated := probe.rotationDeg != 0
+	rotateDir := ""
+	if rotated {
+		rotateDir = transposeDir(probe.rotationDeg, probe.matrix, probe.hasMatrix)
+	}
 	decision := job.Decision
 	if rotated {
 		decision = "transcode"       // never stream-copy: that drops the rotation
@@ -697,8 +753,9 @@ func (w *Worker) runJob(ctx context.Context, job TranscodeJob) (err error) {
 				job.BitrateKbps = 8000
 			}
 		}
-		w.logger.Info("rotated source — forcing software re-encode to bake orientation",
-			"session_id", job.SessionID, "rotation_deg", probe.rotationDeg, "bitrate_kbps", job.BitrateKbps)
+		w.logger.Info("rotated source — re-encoding to bake orientation",
+			"session_id", job.SessionID, "rotation_deg", probe.rotationDeg, "transpose", rotateDir,
+			"bitrate_kbps", job.BitrateKbps)
 	}
 	switch decision {
 	case "directStream":
@@ -743,12 +800,23 @@ func (w *Worker) runJob(ctx context.Context, job TranscodeJob) (err error) {
 			}
 		}
 
-		// Rotated source: force the pure-software encoder so the whole pipeline
-		// (decode + encode) runs on the CPU and ffmpeg's autorotate applies. A
-		// hardware decode keeps frames in VRAM where autorotate can't run, so the
-		// rotation would still be lost. libx264 on a 1080p phone clip is cheap.
-		if rotated {
-			enc = EncoderSoftware
+		// A rotated source keeps its hardware encoder: the frames reach the
+		// encoder already turned, by transpose_cuda on the CUDA chain or by
+		// ffmpeg's autorotate in system memory (rotationArgs, rotation.go). It
+		// used to fall to libx264 — the whole 4K clip, HDR tone-map included,
+		// on the CPU even on a GPU worker.
+		//
+		// rotateOnGPU is the transpose_cuda direction while a CUDA chain is in
+		// play (read at each build, so a retry that drops the CUDA chain also
+		// drops the GPU turn and falls back to autorotate).
+		rotateOnGPU := func() string {
+			if !rotated || rotateDir == "" || !w.transposeCuda || !IsNVENCEncoder(enc) {
+				return ""
+			}
+			if !cudaVRAMUsable && !cudaTonemapUsable && !cudaHDRUsable {
+				return ""
+			}
+			return rotateDir
 		}
 
 		bitrate := job.BitrateKbps
@@ -800,6 +868,8 @@ func (w *Worker) runJob(ctx context.Context, job TranscodeJob) (err error) {
 				DVReshape:            dvReshape,
 				HEVCParamSetsInBand:  probe.paramSetsInBand,
 				BurnSubtitle:         job.BurnSubtitle,
+				Rotated:              rotated,
+				RotateOnGPU:          rotateOnGPU(),
 				TSSegments:           job.TSSegments,
 				AudioRate:            job.AudioRate,
 				HasLibfdkAAC:         w.hasLibfdkAAC,

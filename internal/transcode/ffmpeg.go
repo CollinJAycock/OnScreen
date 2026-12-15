@@ -262,6 +262,14 @@ type BuildArgs struct {
 	// burnInArgs), because the overlay is a CPU filter.
 	BurnSubtitle *SubtitleBurn
 
+	// Rotated marks a source with a display rotation (a portrait phone clip);
+	// see rotation.go. Alone it keeps the frames in system memory, where
+	// ffmpeg's autorotate turns them (rotationArgs); with RotateOnGPU — the
+	// transpose_cuda direction (transposeDir) — the CUDA chain turns them in
+	// VRAM and the input's display matrix is zeroed.
+	Rotated     bool
+	RotateOnGPU string
+
 	// Subtitles
 	//
 	// INDEX CONVENTION (important): these use the RELATIVE subtitle-stream
@@ -360,6 +368,7 @@ func BuildHLS(a BuildArgs) []string {
 	videoCopy := IsVideoCopy(a.Encoder)
 	a = burnInArgs(a)
 	a = dvReshapeArgs(a, videoCopy)
+	a = rotationArgs(a)
 	burn := a.BurnSubtitle != nil
 
 	args := []string{
@@ -464,6 +473,7 @@ func BuildHLS(a BuildArgs) []string {
 	// AV1 has always been reliable enough to take it unconditionally — except
 	// under a subtitle burn-in, whose CPU overlay needs system-memory frames.
 	useCUDADecode := IsNVENCEncoder(a.Encoder) && !a.NeedsToneMap && !burn &&
+		(!a.Rotated || a.RotateOnGPU != "") &&
 		(a.IsAV1 || ((a.IsHEVC || a.IsH264) && a.CudaVRAM))
 
 	if !videoCopy && !a.AudioOnly {
@@ -628,6 +638,13 @@ func BuildHLS(a BuildArgs) []string {
 	// source gets file-family only; the HTTP source additionally gets the http
 	// stack. See internal/ffsafe.
 	args = append(args, inputArgs(a.InputPath, a.ConcatParts)...)
+
+	// A rotated source turned on the GPU (transpose_cuda in the chain): zero
+	// the input's display matrix, or ffmpeg copies it to the output and a
+	// player that honours it turns the picture a second time (rotation.go).
+	if gpuRotation(a) != "" {
+		args = append(args, "-display_rotation:v:0", "0")
+	}
 
 	args = append(args, "-i", a.InputPath)
 
@@ -1372,6 +1389,7 @@ func videoFilterChain(a BuildArgs) (filters, tail []string) {
 	// the input decodes into CUDA memory, the scale filter must be scale_cuda so
 	// frames stay in VRAM. AV1 always; HEVC/H.264 SDR only when CudaVRAM is set.
 	useCUDADecode := IsNVENCEncoder(a.Encoder) && !a.NeedsToneMap && !burn &&
+		(!a.Rotated || a.RotateOnGPU != "") &&
 		(a.IsAV1 || ((a.IsHEVC || a.IsH264) && a.CudaVRAM))
 	// Intel full-VRAM scale paths — must stay in lockstep with the decode-side
 	// QSVVRAM/VAAPIVRAM branches in BuildHLS. When the input decodes into QSV/VA
@@ -1454,6 +1472,16 @@ func videoFilterChain(a BuildArgs) (filters, tail []string) {
 	// frame to the same zscale tonemap the software path uses.
 	cudaHDRTonemap := a.CudaHDRTonemap && a.NeedsToneMap && a.HasZscale &&
 		!cudaTonemap && !lpTonemap && !a.IsVAAPI && (a.IsHEVC || a.IsH264)
+
+	// A rotated source on a CUDA chain is turned first, in VRAM, so the scale
+	// box and the tone-map see the upright picture (rotation.go). With no
+	// target size the SDR chain still needs scale_cuda for its 8-bit nv12.
+	if dir := gpuRotation(a); dir != "" {
+		filters = append(filters, "transpose_cuda=dir="+dir)
+		if useCUDADecode && (a.Width <= 0 || a.Height <= 0) {
+			filters = append(filters, "scale_cuda=format=nv12")
+		}
+	}
 
 	switch {
 	case cudaTonemap:
