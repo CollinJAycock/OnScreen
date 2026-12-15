@@ -78,6 +78,19 @@ API change lands only when every first-party client moves with it — see
 
 ### Fixed
 
+- **The Docker image transcodes on Intel and AMD GPUs.** The standard image
+  had ffmpeg's VA-API and Quick Sync encoders but none of the drivers behind
+  them. With `/dev/dri` passed in, the worker's probe still found no driver,
+  and every Intel or AMD host transcoded on the CPU. Only the NVIDIA GPU
+  image used its GPU. The image now carries Mesa's AMD driver (`radeonsi`)
+  and, on amd64, Intel's `iHD` driver and the Quick Sync runtime. That makes
+  it about 380 MB larger on disk (0.94 → 1.32 GB), most of it the LLVM that
+  the AMD driver needs. To
+  use them on a Linux host, pass the render node in and add the host's
+  `render` group: `docker/docker-compose.vaapi.yml` does both, and
+  docs/deployment.md ("GPU-Accelerated Deployment (Intel and AMD)") covers
+  `docker run` and hosts with more than one GPU. CI now fails if the drivers
+  go missing from the image.
 - **Portrait phone videos transcode on the GPU.** A rotated clip (a phone
   video shot upright) was re-encoded entirely on the CPU, even on a GPU
   worker, because ffmpeg only applies a rotation to frames in system

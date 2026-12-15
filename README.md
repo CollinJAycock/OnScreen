@@ -140,7 +140,7 @@ docker exec <container> sh -c 'goose -dir /migrations postgres "$DATABASE_URL" u
 # recommended for single-container deploys with no separate migrate step.
 ```
 
-For GPU transcoding, see [docker/Dockerfile.gpu](docker/Dockerfile.gpu) and the multi-worker example in [docs/deployment.md](docs/deployment.md).
+For GPU transcoding: on Intel and AMD the standard image needs only the GPU device passed in ([docker/docker-compose.vaapi.yml](docker/docker-compose.vaapi.yml)); NVIDIA uses [docker/Dockerfile.gpu](docker/Dockerfile.gpu). Both, and the multi-worker example, are in [docs/deployment.md](docs/deployment.md).
 
 ### Dev setup
 
