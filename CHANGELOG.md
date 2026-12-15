@@ -78,6 +78,16 @@ API change lands only when every first-party client moves with it — see
 
 ### Fixed
 
+- **A file that fails to play is checked for damage at once.** The
+  integrity probe that marks a damaged file (so viewers see "this file is
+  damaged" instead of a spinner) only ran as the nightly sweep, which is off
+  by default, so a broken file kept failing for everyone. Now a transcode
+  that fails on its own after every retry, or a hardware decode that puts
+  out green (dead-chroma) frames, queues its file, and the server
+  spot-decodes it within about a minute and marks it damaged or ok. Only
+  files that already failed are decoded, one at a time, on one server, and
+  a file already checked is left alone. Workers need this release to queue
+  files; an older worker simply doesn't.
 - **Web: subtitle and audio tracks read as languages.** A track without a
   title showed its raw code ("eng", "spa"), and a file with several untitled
   tracks in one language listed them identically ("eng (burned in)" twice on

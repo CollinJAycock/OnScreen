@@ -1676,16 +1676,18 @@ func run() error {
 	// damaged" verdict instead of users retrying an unplayable title.
 	// Seeded DISABLED below — opt-in via the Tasks UI, since spot-decoding
 	// costs real CPU+I/O per file on large libraries.
-	schedRegistry.Register("integrity_probe", scheduler.NewIntegrityProbeHandler(
-		mediaSvc,
-		func(ctx context.Context, path string, durationMS int64) (string, *string, error) {
-			rep, err := scanner.CheckIntegrity(ctx, path, durationMS)
-			if err != nil {
-				return "", nil, err
-			}
-			return rep.Status, rep.Detail, nil
-		},
-		logger))
+	integrityProbe := func(ctx context.Context, path string, durationMS int64) (string, *string, error) {
+		rep, err := scanner.CheckIntegrity(ctx, path, durationMS)
+		if err != nil {
+			return "", nil, err
+		}
+		return rep.Status, rep.Detail, nil
+	}
+	schedRegistry.Register("integrity_probe", scheduler.NewIntegrityProbeHandler(mediaSvc, integrityProbe, logger))
+	// The same probe, on by default but only for files a failed play flagged
+	// (the transcode worker queues them: ffmpeg failed after every retry, or
+	// the hardware pipeline put out dead chroma). Run on the master below.
+	integritySuspects := scheduler.NewIntegritySuspectDrainer(sessionStore, mediaSvc, integrityProbe, logger)
 	// Loudness analysis for music without ReplayGain tags: measures EBU
 	// R128 loudness + true peak with ffmpeg and writes ReplayGain 2.0 track
 	// and album values, marked 'analyzed' (tag values are never touched).
@@ -2190,6 +2192,12 @@ func run() error {
 
 	g.Go(func() error {
 		masterLock.RunIfMaster(gCtx, sched.Run)
+		return nil
+	})
+
+	// Integrity probes for files a failed play flagged.
+	g.Go(func() error {
+		masterLock.RunIfMaster(gCtx, integritySuspects.Run)
 		return nil
 	})
 

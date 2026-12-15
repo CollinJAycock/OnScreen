@@ -915,6 +915,9 @@ func (w *Worker) runJob(ctx context.Context, job TranscodeJob) (err error) {
 	// retry below re-encodes with software decode.
 	garbageOutput := false
 	garbageRetried := false
+	// sawDeadChroma survives the retry: the file is flagged for an integrity
+	// probe whether or not the software retry recovers (see below).
+	sawDeadChroma := false
 
 	// runFFmpeg execs ffmpeg with the given args and monitors it until exit or
 	// kill. Returns the exit error and whether ffmpeg exited on its own
@@ -1077,6 +1080,7 @@ func (w *Worker) runJob(ctx context.Context, job TranscodeJob) (err error) {
 	if garbageOutput {
 		garbageOutput = false
 		garbageRetried = true
+		sawDeadChroma = true
 		w.logger.Warn("hardware pipeline produced dead-chroma output; retrying with software decode",
 			"session_id", job.SessionID, "qsv", qsvDecodeUsable, "qsv_vram", qsvVRAMUsable,
 			"vaapi_vram", vaapiVRAMUsable, "vaapi_tonemap", vaapiTonemapUsable,
@@ -1163,6 +1167,15 @@ func (w *Worker) runJob(ctx context.Context, job TranscodeJob) (err error) {
 		actualHEVC, actualAV1 = vout.HEVC, vout.AV1
 		segExt = vout.SegExt()
 		exitErr, selfExited = rerun()
+	}
+
+	// A run that still failed on its own after every retry, or a hardware
+	// pipeline that put out dead chroma, is what a damaged file does: queue
+	// the file for an integrity probe, which spot-decodes it on the server and
+	// marks it damaged or ok. A kill (stop, supersede, idle) clears
+	// selfExited, so a stopped session is never flagged.
+	if suspectIntegrity(job.AudioOnly, selfExited, exitErr, sawDeadChroma) {
+		w.flagIntegritySuspect(job, sawDeadChroma, exitErr)
 	}
 
 	// Auto-continue: a clean ffmpeg exit (code 0) that stops short of the
