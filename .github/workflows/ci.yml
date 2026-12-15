@@ -164,8 +164,26 @@ jobs:
           context: .
           file: docker/Dockerfile
           push: false
+          load: true
+          tags: onscreen:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # The VA-API and Quick Sync drivers behind ffmpeg's hardware encoders.
+      # They load only when a GPU is passed in, so nothing else here would
+      # notice them gone, and every Intel or AMD host would silently transcode
+      # in software (the image shipped that way until v3.1).
+      - name: Image carries the GPU drivers
+        run: |
+          docker run --rm --entrypoint sh onscreen:ci -c '
+            set -e
+            for d in radeonsi iHD; do
+              f=/usr/lib/dri/${d}_drv_video.so
+              test -f "$f" || { echo "missing $f"; exit 1; }
+              if ldd "$f" 2>&1 | grep -i -m3 "error"; then echo "$f does not resolve"; exit 1; fi
+            done
+            ls /usr/lib/libmfx-gen.so.* >/dev/null 2>&1 || { echo "missing the Intel Quick Sync runtime (libmfx-gen)"; exit 1; }
+            echo "GPU drivers present"'
 
   govulncheck:
     name: govulncheck (Go)

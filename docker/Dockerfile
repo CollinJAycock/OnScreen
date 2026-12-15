@@ -85,6 +85,20 @@ RUN --mount=type=bind,from=ffmpeg-apks,source=/apks,target=/tmp/ffmpeg-apks \
       tesseract-ocr-data-chi_tra tesseract-ocr-data-kor tesseract-ocr-data-rus \
       tesseract-ocr-data-ara
 
+# GPU drivers for the hardware encoders ffmpeg already has. Without them the
+# worker's probe finds no VA-API or Quick Sync driver behind /dev/dri and every
+# Intel or AMD host transcodes in software:
+#   mesa-va-gallium     AMD (Mesa radeonsi) VA-API, both architectures
+#   intel-media-driver  Intel iHD VA-API, Broadwell and newer (x86_64 only)
+#   onevpl-intel-gpu    Intel Quick Sync runtime behind libvpl (x86_64 only)
+# They load only when a /dev/dri render node is passed in (docs/deployment.md,
+# docker/docker-compose.vaapi.yml); CI checks they are present and resolve.
+ARG TARGETARCH
+RUN apk add --no-cache mesa-va-gallium && \
+    if [ "$TARGETARCH" = "amd64" ]; then \
+      apk add --no-cache intel-media-driver onevpl-intel-gpu; \
+    fi
+
 # Non-root user. Pin CACHE_PATH to /var/cache/onscreen rather than relying on
 # the user's home directory: alpine's `adduser -S` historically created
 # /home/<user> and made it writable for the user, but the behaviour drifted

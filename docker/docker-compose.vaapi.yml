@@ -1,0 +1,32 @@
+# Intel / AMD GPU override (VA-API and Intel Quick Sync) for a Linux host —
+# layer on top of docker-compose.yml:
+#
+#   RENDER_GID=$(getent group render | cut -d: -f3) \
+#     docker compose -f docker/docker-compose.yml -f docker/docker-compose.vaapi.yml up -d
+#
+# The standard image carries the drivers (Mesa radeonsi for AMD; Intel iHD and
+# the Quick Sync runtime on amd64). The containers need the host's render node
+# and permission to open it: the app runs as the non-root onscreen user, so it
+# joins the host's render group by number (group names differ between hosts).
+#
+# The worker opens /dev/dri/renderD128. On a host with more than one GPU, check
+# which node is the Intel or AMD one (ls -l /dev/dri/by-path, or the vendor in
+# /sys/class/drm/renderD*/device/vendor: 0x8086 Intel, 0x1002 AMD) and map that
+# node to renderD128 instead of the whole directory, e.g.
+#   - /dev/dri/renderD129:/dev/dri/renderD128
+#
+# Not for NVIDIA (use docker-compose.gpu.yml) and not for Docker Desktop on
+# Windows or macOS, which have no /dev/dri to pass in.
+
+services:
+  server:
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${RENDER_GID:?set RENDER_GID to the host's render group id (getent group render)}"
+
+  worker:
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${RENDER_GID:?set RENDER_GID to the host's render group id (getent group render)}"

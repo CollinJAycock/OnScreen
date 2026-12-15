@@ -517,6 +517,31 @@ MSYS_NO_PATHCONV=1 docker run --rm --gpus all \
 
 ---
 
+## GPU-Accelerated Deployment (Intel and AMD)
+
+The standard image transcodes on Intel and AMD GPUs through VA-API, and on Intel also through Quick Sync. It carries the drivers. They are new in v3.1 and not yet tested on Intel or AMD hardware, so check the worker's `ready` line as described below. On amd64 that is Mesa `radeonsi` for AMD, plus Intel's `iHD` driver (Broadwell / 5th-gen Core and newer) and the Quick Sync runtime. On arm64 it carries the AMD driver only. The container only needs the host's GPU device and permission to open it. This works on a Linux host. Docker Desktop on Windows and macOS has no `/dev/dri` to pass in: on Windows, AMD GPUs encode through AMF in the [native Windows server](#bare-metal-deployment).
+
+Pass the render node in, and add the host's `render` group by number. The app runs as the non-root `onscreen` user, and group names differ between hosts. With compose, layer [`docker/docker-compose.vaapi.yml`](../docker/docker-compose.vaapi.yml):
+
+```bash
+RENDER_GID=$(getent group render | cut -d: -f3) \
+  docker compose -f docker/docker-compose.yml -f docker/docker-compose.vaapi.yml up -d
+```
+
+Or run directly:
+
+```bash
+docker run --device /dev/dri:/dev/dri --group-add "$(getent group render | cut -d: -f3)" … ghcr.io/collinjaycock/onscreen:3
+```
+
+On a host without a `render` group (older distributions), use the group that owns `/dev/dri/renderD128` (`stat -c %g /dev/dri/renderD128`).
+
+**More than one GPU:** the worker uses `/dev/dri/renderD128`. If the Intel or AMD GPU is a different node, map that node to `renderD128` instead of passing the whole directory (`--device /dev/dri/renderD129:/dev/dri/renderD128`). Find it with `ls -l /dev/dri/by-path`, or read the vendor in `/sys/class/drm/renderD*/device/vendor` (`0x8086` Intel, `0x1002` AMD).
+
+**Check it:** the worker's `transcode worker ready` line ([Verifying GPU acceleration](#verifying-gpu-acceleration)) lists the encoders it found. Expect `h264_vaapi` and `hevc_vaapi`, plus `av1_vaapi` where the GPU encodes AV1. Intel also shows `h264_qsv` and `hevc_qsv`. `tonemap_vaapi=true` means HDR→SDR runs on the GPU too. With only `libx264` listed, the device or group didn't reach the container. Check that `ls -l /dev/dri` inside it shows the node, owned by the group you added. `TRANSCODE_ENCODERS` (e.g. `vaapi,software`) pins the choice, and `TRANSCODE_VAAPI_VRAM` and `TRANSCODE_QSV_VRAM` keep decode, scale and encode in GPU memory ([Worker](#worker)).
+
+---
+
 ## Bare Metal Deployment
 
 ### 1. Install dependencies
