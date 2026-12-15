@@ -835,8 +835,15 @@
     label: s.title || languageName(s.language, uiLocale) || t('player.trackN', { n: s.index }),
     shown: String(s.channels ?? ''), format: formatName(s.codec),
   })));
-  // Tracks still without a text version: the "Convert to text (OCR)" action.
-  $: imageSubsToOCR = imageSubOptions.filter((o) => !o.textVersion).map((o) => o.stream);
+  // Tracks still without a text version: the "Convert to text (OCR)" action,
+  // named and ordered like their rows above, so four Spanish tracks offer
+  // "Convert Spanish 2 to text" and on rather than the same line four times.
+  $: ocrOptions = menuImageSubOptions.filter((o) => !o.textVersion);
+  // A track with only a number reads lowercase mid-sentence ("Convert track 3
+  // to text").
+  function ocrTrackName(o: ImageSubtitleOption): string {
+    return o.stream.title || o.stream.language ? o.label : t('player.subtitles.trackLower', { n: o.stream.index });
+  }
   $: burnedOption = burnedStreamIndex === null
     ? undefined
     : imageSubOptions.find((o) => o.stream.index === burnedStreamIndex);
@@ -4635,16 +4642,16 @@
                         {#if opt.textVersion} · {$i18n('player.subtitles.text')}{:else} {$i18n('player.subtitles.burnedIn')}{/if}
                       </button>
                     {/each}
-                    {#each imageSubsToOCR as imgSub (imgSub.index)}
+                    {#each ocrOptions as opt (opt.stream.index)}
                       <button
                         class="quality-option search-online-option"
-                        on:click|stopPropagation={() => ocrSubtitle(imgSub.index, imgSub.language || 'en')}
+                        on:click|stopPropagation={() => ocrSubtitle(opt.stream.index, opt.stream.language || 'en')}
                         disabled={ocrInFlight !== null}
                         role="menuitem"
                       >
-                        {ocrInFlight === imgSub.index
-                          ? (imgSub.language ? $i18n('player.subtitles.ocrRunning', { language: languageName(imgSub.language, uiLocale) }) : $i18n('player.subtitles.ocrRunningGeneric'))
-                          : $i18n('player.subtitles.ocrConvert', { track: imgSub.title || languageName(imgSub.language, uiLocale) || $i18n('player.subtitles.trackLower', { n: imgSub.index }) })}
+                        {ocrInFlight === opt.stream.index
+                          ? (opt.stream.language ? $i18n('player.subtitles.ocrRunning', { language: languageName(opt.stream.language, uiLocale) }) : $i18n('player.subtitles.ocrRunningGeneric'))
+                          : $i18n('player.subtitles.ocrConvert', { track: ocrTrackName(opt) })}
                       </button>
                     {/each}
                     {#if ocrError}

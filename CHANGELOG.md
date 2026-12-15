@@ -103,7 +103,9 @@ API change lands only when every first-party client moves with it — see
   a 4K Blu-ray). The menus now name the language in the app's language
   ("English", "Inglés"), tell clashing tracks apart by format and then by
   number ("English", "English 2"), and list your subtitle language first and
-  commentary tracks last. The subtitle button shows the language name too.
+  commentary tracks last. The subtitle button shows the language name too,
+  and the "Convert … to text (OCR)" actions use the same names, so a file
+  with four Spanish tracks offers "Convert Spanish 2 to text" and on.
 - **Web: the clock stays put while a seek restarts the stream.** Seeking
   outside what a transcode had encoded showed 0:00 on the clock and the
   bar for the whole restart (about 4.5 s on a 4K HDR title), and a progress
