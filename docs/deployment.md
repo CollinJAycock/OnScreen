@@ -519,7 +519,7 @@ MSYS_NO_PATHCONV=1 docker run --rm --gpus all \
 
 ## GPU-Accelerated Deployment (Intel and AMD)
 
-The standard image transcodes on Intel and AMD GPUs through VA-API, and on Intel also through Quick Sync. It carries the drivers. On amd64 that is Mesa `radeonsi` for AMD, plus Intel's `iHD` driver (Broadwell / 5th-gen Core and newer) and the Quick Sync runtime. On arm64 it carries the AMD driver only. The container only needs the host's GPU device and permission to open it. This works on a Linux host. Docker Desktop on Windows and macOS has no `/dev/dri` to pass in: on Windows, AMD GPUs encode through AMF in the [native Windows server](#bare-metal-deployment).
+The standard image transcodes on Intel and AMD GPUs through VA-API, and on Intel also through Quick Sync. It carries the drivers. They are new in v3.1 and not yet tested on Intel or AMD hardware, so check the worker's `ready` line as described below. On amd64 that is Mesa `radeonsi` for AMD, plus Intel's `iHD` driver (Broadwell / 5th-gen Core and newer) and the Quick Sync runtime. On arm64 it carries the AMD driver only. The container only needs the host's GPU device and permission to open it. This works on a Linux host. Docker Desktop on Windows and macOS has no `/dev/dri` to pass in: on Windows, AMD GPUs encode through AMF in the [native Windows server](#bare-metal-deployment).
 
 Pass the render node in, and add the host's `render` group by number. The app runs as the non-root `onscreen` user, and group names differ between hosts. With compose, layer [`docker/docker-compose.vaapi.yml`](../docker/docker-compose.vaapi.yml):
 

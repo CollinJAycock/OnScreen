@@ -90,7 +90,12 @@ API change lands only when every first-party client moves with it — see
   `render` group: `docker/docker-compose.vaapi.yml` does both, and
   docs/deployment.md ("GPU-Accelerated Deployment (Intel and AMD)") covers
   `docker run` and hosts with more than one GPU. CI now fails if the drivers
-  go missing from the image.
+  go missing from the image. **Not yet tested on Intel or AMD hardware:**
+  the drivers are checked in the image, and hosts without a GPU behave as
+  before. At startup the worker test-encodes on the GPU and falls back to
+  software if that fails, so the worst case is the old behaviour. Its
+  `transcode worker ready` line lists the encoders it found (`h264_vaapi`,
+  `hevc_vaapi`, `h264_qsv` …); please report what yours shows.
 - **Portrait phone videos transcode on the GPU.** A rotated clip (a phone
   video shot upright) was re-encoded entirely on the CPU, even on a GPU
   worker, because ffmpeg only applies a rotation to frames in system
