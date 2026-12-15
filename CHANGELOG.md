@@ -67,6 +67,23 @@ API change lands only when every first-party client moves with it — see
 
 ### Fixed
 
+- **Web: subtitle and audio tracks read as languages.** A track without a
+  title showed its raw code ("eng", "spa"), and a file with several untitled
+  tracks in one language listed them identically ("eng (burned in)" twice on
+  a 4K Blu-ray). The menus now name the language in the app's language
+  ("English", "Inglés"), tell clashing tracks apart by format and then by
+  number ("English", "English 2"), and list your subtitle language first and
+  commentary tracks last. The subtitle button shows the language name too.
+- **Web: the clock stays put while a seek restarts the stream.** Seeking
+  outside what a transcode had encoded showed 0:00 on the clock and the
+  bar for the whole restart (about 4.5 s on a 4K HDR title), and a progress
+  report in that gap could save 0 as the resume point. The target position
+  now holds until the new stream plays.
+- **Web: MP4 and MOV files with their index at the end play directly.** They
+  went through a remux, which held a transcode slot and restarted on every
+  long seek. The browser reads the index with one range request to the end
+  of the file: on QA a 1.7 GB HEVC MOV started in 0.43 s (0.88 s as a remux)
+  and seeked to its middle in 0.10 s. 45 of QA's 52 MOV files are like this.
 - **Burned-in Blu-ray subtitles play on ffmpeg 9.1.** On a cropped video
   (1920x1040, 1920x800…), picking a PGS track "(burned in)" ended the
   session on the new images: no picture at all from a resume or a seek

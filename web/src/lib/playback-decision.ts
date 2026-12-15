@@ -35,7 +35,7 @@ const maxBrowserAudioChannels = 6;
 function defaultAudioChannels(file: ItemFile): number {
   return file.audio_streams?.[0]?.channels ?? 0;
 }
-// Containers browsers handle reliably for direct play (faststart MP4/MOV/WebM).
+// Containers browsers handle reliably for direct play (MP4/MOV/WebM).
 const browserContainers = new Set(['mp4', 'webm', 'mov']);
 
 // Video codecs browsers decode natively. HEVC is added when the client
@@ -81,7 +81,7 @@ export function videoBitDepthOK(file: ItemFile | undefined, caps: ClientCaps): b
 }
 
 /** True when the browser can play this file directly — compatible container +
- *  codecs + bit depth + faststart, and not HDR-on-SDR. */
+ *  codecs + bit depth, and not HDR-on-SDR. */
 export function canDirectPlay(file: ItemFile | undefined, caps: ClientCaps): boolean {
   if (!file) return false;
   // Damaged bitstream (integrity probe verdict) — nothing can play it; the
@@ -104,9 +104,11 @@ export function canDirectPlay(file: ItemFile | undefined, caps: ClientCaps): boo
   // Channel layouts above the ceiling we declare to the server can't be
   // decoded locally either — the downmix has to happen server-side.
   if (defaultAudioChannels(file) > maxBrowserAudioChannels) return false;
-  // Non-faststart MP4/MOV files have moov at the end — the browser must fetch
-  // the tail before playback can begin. Route these through the remux path.
-  if (!file.faststart) return false;
+  // An MP4/MOV with its index (moov) at the end plays directly too: the
+  // browser fetches the index with one range request to the file's tail.
+  // Measured on QA (200 Cigarettes, 1.7 GB HEVC MOV, moov last): playing in
+  // 0.43 s, a seek to the middle in 0.10 s; the remux it used to take started
+  // in 0.88 s and held a transcode slot.
   return true;
 }
 
