@@ -13,6 +13,17 @@ API change lands only when every first-party client moves with it — see
 
 ### Upgrade notes
 
+- **A few seconds of a film no longer parks it in Continue Watching.** Any
+  position past 0 counted as started, so checking the audio or a mis-click
+  put the title (and its show) in progress with "Resume from 0:10".
+  Migration 00067 sets a floor for films, episodes and home videos: a title
+  counts as started (in progress, in Continue Watching, with a resume
+  point) after 2 minutes, or 5% of anything shorter than 40 minutes. Below
+  it the title reads as it did before the play. Audiobook chapters, podcast
+  episodes and music still resume from any position. The watch history,
+  stats and scrobbles are unchanged, and the floor applies at once to
+  existing progress (a title at 0:30 leaves Continue Watching). Down
+  restores "any position counts".
 - **English audio and subtitles by default, and subtitles "when the audio
   isn't in my language".** Migration 00066 sets English as the preferred
   audio and subtitle language for every account that hadn't chosen one

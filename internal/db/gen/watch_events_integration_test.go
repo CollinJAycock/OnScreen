@@ -195,11 +195,23 @@ func TestWatchEvents_Integration_StickyWatchedSurvivesRewatchFromStart(t *testin
 	if state.Status != "watched" {
 		t.Errorf("status = %q, want watched (sticky after past completion)", state.Status)
 	}
-	// Resume position still reflects the latest event so a user
-	// rewatching from the start picks up where they're sitting now,
-	// not where they finished the prior session.
-	if state.PositionMs != 15_000 {
-		t.Errorf("position_ms = %d, want 15000 (latest event)", state.PositionMs)
+	// 15 seconds is under the resume floor (migration 00067: 5% of a
+	// 10-minute film, 30 s), so there's no resume point: the rewatch starts
+	// over, never from where the prior session finished.
+	if state.PositionMs != 0 || state.Resumable {
+		t.Errorf("position_ms = %d resumable = %v, want 0 and not resumable (under the floor)", state.PositionMs, state.Resumable)
+	}
+
+	// Past the floor the resume position reflects the latest event, so the
+	// rewatch picks up where the viewer is sitting now; still watched.
+	insertWatchWithDuration(t, q, user, item, "play", 60_000, 600_000, now)
+	state, err = q.GetWatchState(ctx, gen.GetWatchStateParams{UserID: user, MediaID: item})
+	if err != nil {
+		t.Fatalf("GetWatchState: %v", err)
+	}
+	if state.Status != "watched" || state.PositionMs != 60_000 || !state.Resumable {
+		t.Errorf("rewatch past the floor: status %q position %d resumable %v, want watched, 60000, resumable",
+			state.Status, state.PositionMs, state.Resumable)
 	}
 }
 

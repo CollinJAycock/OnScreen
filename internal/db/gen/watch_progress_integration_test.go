@@ -162,16 +162,17 @@ func TestWatchProgress_Integration_MarksOverrideHistory(t *testing.T) {
 		t.Errorf("finished again: %s, want watched", got)
 	}
 
-	// Sticky: a rewatch from the start keeps "watched" but is resumable.
-	play(ctx, t, q, user, finished, "play", 20_000, 600_000, after.Add(4*time.Millisecond))
+	// Sticky: a rewatch from the start keeps "watched" but is resumable
+	// (60 s is past the 30 s resume floor of a 10-minute film, 00067).
+	play(ctx, t, q, user, finished, "play", 60_000, 600_000, after.Add(4*time.Millisecond))
 	s = state(ctx, t, q, user, finished)
-	if s.Status != "watched" || s.PositionMs != 20_000 || !s.Resumable {
+	if s.Status != "watched" || s.PositionMs != 60_000 || !s.Resumable {
 		t.Errorf("rewatch: %+v", s)
 	}
 
 	// An out-of-order (older) event must not replace the latest position.
 	play(ctx, t, q, user, finished, "play", 450_000, 600_000, after.Add(3*time.Millisecond))
-	if got := state(ctx, t, q, user, finished).PositionMs; got != 20_000 {
+	if got := state(ctx, t, q, user, finished).PositionMs; got != 60_000 {
 		t.Errorf("late older event moved position to %d", got)
 	}
 
