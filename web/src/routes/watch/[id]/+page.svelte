@@ -26,7 +26,7 @@
     type SleepTimerMode,
   } from '$lib/stores/sleepTimer';
   import { toast } from '$lib/stores/toast';
-  import { t, tn, i18n, type MessageKey } from '$lib/i18n/index.svelte';
+  import { t, tn, i18n, locale, type MessageKey } from '$lib/i18n/index.svelte';
   import {
     pollForItemChange, updatedSince, matchApplied, matchAppliedMsg,
     refreshUpdatedMsg, refreshNoChangeMsg, matchPendingMsg,
@@ -61,6 +61,7 @@
     type SubtitleOutline,
   } from './subtitle-style';
   import { pickPreferredSubtitle, subtitleModeOf, langMatches, type SubtitleMode } from './subtitle-select';
+  import { distinctLabels, formatName, languageName, orderTracks } from './track-labels';
   import { watchForPicture } from './picture-check';
   // Image subtitles (PGS / VobSub): OCR text version if there is one, else
   // burned into a transcode. Decisions tested in $lib/subtitleBurn.test.ts.
@@ -163,6 +164,9 @@
 
   // Seeking via drag
   let seeking = false;
+  // The content position (seconds) shown while switchToTranscode replaces the
+  // stream, or null: the old stream's clock is meaningless once it's torn down.
+  let restartHoldSec: number | null = null;
   let seekBarEl: HTMLDivElement;
 
   // Trickplay (seekbar thumbnail previews). Cues come from a WebVTT index
@@ -693,7 +697,7 @@
       const picked = (fresh.files?.[0]?.external_subtitles ?? [])
         .find(e => e.id === ext.id);
       showSubtitleSearch = false;
-      if (picked) void pickSubtitle({ kind: 'text', sub: externalToPicked(picked) });
+      if (picked) void pickSubtitle({ kind: 'text', sub: externalToPicked(picked, uiLocale) });
     } catch (e: unknown) {
       subtitleSearchError = e instanceof Error ? e.message : t('player.subsearch.downloadFailed');
     } finally {
@@ -738,10 +742,16 @@
     }
   }
 
-  function embeddedToPicked(file: ItemFile, s: SubtitleStream): PickedSubtitle {
+  // The UI language, re-read when it changes ($i18n), for track names.
+  $: uiLocale = localeOf($i18n);
+  function localeOf(_store: unknown): string {
+    return locale();
+  }
+
+  function embeddedToPicked(file: ItemFile, s: SubtitleStream, loc: string): PickedSubtitle {
     return {
       key: `e:${s.index}`,
-      label: s.title || s.language || t('player.trackN', { n: s.index }),
+      label: s.title || languageName(s.language, loc) || t('player.trackN', { n: s.index }),
       language: s.language || '',
       forced: s.forced,
       sdh: s.sdh ?? false,
@@ -753,10 +763,10 @@
       offsetMs: s.offset_ms ?? 0,
     };
   }
-  function externalToPicked(ext: ExternalSubtitle): PickedSubtitle {
+  function externalToPicked(ext: ExternalSubtitle, loc: string): PickedSubtitle {
     return {
       key: `x:${ext.id}`,
-      label: ext.title || ext.language || 'External',
+      label: ext.title || languageName(ext.language, loc) || 'External',
       language: ext.language || '',
       forced: ext.forced,
       sdh: ext.sdh ?? false,
@@ -775,11 +785,19 @@
   $: textSubtitles = (() => {
     const file = item?.files?.[0];
     if (!file) return [] as PickedSubtitle[];
-    const embedded = (file.subtitle_streams ?? [])
-      .filter(s => textSubCodecs.has(s.codec.toLowerCase()))
-      .map(s => embeddedToPicked(file, s));
-    const external = (file.external_subtitles ?? []).map(externalToPicked);
-    return [...embedded, ...external];
+    const loc = uiLocale;
+    const streams = (file.subtitle_streams ?? []).filter(s => textSubCodecs.has(s.codec.toLowerCase()));
+    const externals = file.external_subtitles ?? [];
+    const picked = [
+      ...streams.map(s => embeddedToPicked(file, s, loc)),
+      ...externals.map(e => externalToPicked(e, loc)),
+    ];
+    // Tracks that would read the same are told apart (format, then a number).
+    const formats = [...streams.map(s => formatName(s.codec)), ...externals.map(() => '')];
+    const labels = distinctLabels(picked.map((s, i) => ({
+      label: s.label, shown: `${s.forced}|${s.sdh}|${s.origin}`, format: formats[i],
+    })));
+    return picked.map((s, i) => ({ ...s, label: labels[i] }));
   })();
 
   // Image-based subtitle tracks (PGS, VOBSUB, DVB) the player can't render.
@@ -787,12 +805,36 @@
   // version, one without is burned into a transcode. Their OCR'd external
   // rows are folded into the image row instead of listed twice.
   $: imageSubOptions = imageSubtitleOptions(item?.files?.[0]);
+  // The menus list the viewer's subtitle language first and commentary last
+  // (file order otherwise); the auto-pick keeps reading textSubtitles in file
+  // order.
   $: menuTextSubtitles = (() => {
     const folded = new Set(
       imageSubOptions.flatMap((o) => (o.textVersion ? [`x:${o.textVersion.id}`] : [])),
     );
-    return textSubtitles.filter((s) => !folded.has(s.key));
+    return orderTracks(
+      textSubtitles.filter((s) => !folded.has(s.key)),
+      (s) => s.language, (s) => s.label, subtitlePref?.lang ?? null,
+    );
   })();
+  $: menuImageSubOptions = (() => {
+    const loc = uiLocale;
+    const named = imageSubOptions.map((o) => ({
+      ...o,
+      label: o.stream.title || languageName(o.stream.language, loc) || t('player.trackN', { n: o.stream.index }),
+    }));
+    const labels = distinctLabels(named.map((o) => ({
+      label: o.label, shown: `${o.stream.forced}|${o.textVersion ? 'text' : 'burn'}`, format: formatName(o.stream.codec),
+    })));
+    return orderTracks(
+      named.map((o, i) => ({ ...o, label: labels[i] })),
+      (o) => o.stream.language, (o) => o.stream.title, subtitlePref?.lang ?? null,
+    );
+  })();
+  $: audioLabels = distinctLabels(audioStreams.map((s) => ({
+    label: s.title || languageName(s.language, uiLocale) || t('player.trackN', { n: s.index }),
+    shown: String(s.channels ?? ''), format: formatName(s.codec),
+  })));
   // Tracks still without a text version: the "Convert to text (OCR)" action.
   $: imageSubsToOCR = imageSubOptions.filter((o) => !o.textVersion).map((o) => o.stream);
   $: burnedOption = burnedStreamIndex === null
@@ -801,9 +843,9 @@
   // The picker button's label: the text subtitle's language, else the burned
   // track's, else Off.
   $: subtitleButtonLabel = selectedSubtitle
-    ? (selectedSubtitle.language || $i18n('player.subtitles.short'))
+    ? (languageName(selectedSubtitle.language, uiLocale) || $i18n('player.subtitles.short'))
     : burnedOption
-      ? (burnedOption.stream.language || $i18n('player.subtitles.short'))
+      ? (languageName(burnedOption.stream.language, uiLocale) || $i18n('player.subtitles.short'))
       : $i18n('player.off');
 
   function imageOptionActive(o: ImageSubtitleOption, sel: PickedSubtitle | null, burned: number | null): boolean {
@@ -838,7 +880,7 @@
       return;
     }
     const text = plan.text;
-    selectedSubtitle = text === null ? null : 'sub' in text ? text.sub : externalToPicked(text.external);
+    selectedSubtitle = text === null ? null : 'sub' in text ? text.sub : externalToPicked(text.external, uiLocale);
     if (plan.unburn) {
       burnedStreamIndex = null;
       skipAutoSeek = true;
@@ -900,7 +942,7 @@
             .find((e) => e.id === status.subtitle!.id);
           showSubtitleMenu = false;
           // Through pickSubtitle: a burned copy of this track comes off.
-          if (picked) void pickSubtitle({ kind: 'text', sub: externalToPicked(picked) });
+          if (picked) void pickSubtitle({ kind: 'text', sub: externalToPicked(picked, uiLocale) });
           break;
         }
         // status === 'running' — keep polling
@@ -1015,9 +1057,10 @@
   }
   // Play-decision wrappers. The server's capability-profile decision
   // (POST /items/{id}/playback-decision, from the X-Client-Capabilities header)
-  // is authoritative for codec / container / audio / HDR / bit-depth. We refine
-  // it locally only for faststart — a progressive-download concern the server
-  // can't see (it isn't on media.File). Falls back to the local heuristic when
+  // is authoritative for codec / container / audio / HDR / bit-depth, and the
+  // page follows it as is: an MP4/MOV whose index (moov) sits at the end plays
+  // directly too — the browser reads the index with one range request to the
+  // file's tail before it starts. Falls back to the local heuristic when
   // the server verdict isn't available (fetch failed, slower than
   // VERDICT_WAIT_MS, or a non-source file) — the initial start waits for it
   // (awaitServerVerdict), so the heuristic is a fallback, not a head start.
@@ -1043,7 +1086,7 @@
   }
   function canDirectPlay(file: ItemFile | undefined): boolean {
     const d = serverDecisionFor(file);
-    if (d !== null) return d === 'directPlay' && (file?.faststart ?? true);
+    if (d !== null) return d === 'directPlay';
     return canDirectPlayDecision(file, clientCaps); // fallback: no server verdict
   }
   /** The optimized version the server chose for this file in place of a
@@ -1062,11 +1105,7 @@
   function canRemuxVideo(file: ItemFile | undefined): boolean {
     const d = serverDecisionFor(file);
     if (d !== null) {
-      if (d === 'directStream') return true;
-      // A direct-playable file that isn't faststart can't be progressive-played
-      // (tail moov) → remux it, but only if the video codec is HLS-muxable.
-      if (d === 'directPlay' && !(file?.faststart ?? true)) return canRemuxVideoDecision(file, clientCaps);
-      return false;
+      return d === 'directStream';
     }
     return canRemuxVideoDecision(file, clientCaps); // fallback
   }
@@ -1629,6 +1668,7 @@
     // Whatever is still in flight for the previous title is stale now.
     pageGen++;
     switchingTranscode = false;
+    restartHoldSec = null;
     ocrInFlight = null;
     ocrError = '';
     musicScanning = false;
@@ -2863,6 +2903,13 @@
     const wasPlaying = videoEl && !videoEl.paused;
     codecEscalationArmed = true; // re-arm: new pipeline gets one decode attempt
     switchingTranscode = true; // gate codec-escalation during the destroy→attach gap
+    // Hold the position on screen through the restart. destroyHls below zeroes
+    // hlsOffsetSec, so until the new stream attaches every timeupdate read the
+    // dead element's clock: the bar and the clock showed 0:00 for the whole
+    // API wait (~4.5 s on a 4K HDR seek on QA), and a progress report in that
+    // gap saved 0 as the resume point.
+    restartHoldSec = posMs / 1000;
+    currentTime = restartHoldSec;
     // Surface a spinner during the API wait. The transcode start call
     // can block for several seconds while the server waits for seg 0 to
     // be finalized and probes its audio gap — without this flag the
@@ -2943,7 +2990,10 @@
         buffering = false;
       }
     } finally {
-      if (gen === pageGen) switchingTranscode = false;
+      if (gen === pageGen) {
+        switchingTranscode = false;
+        restartHoldSec = null;
+      }
     }
     if (burnRefused) {
       toast.error(burnRefused);
@@ -3375,7 +3425,7 @@
   }
 
   function onTimeUpdate() {
-    if (!seeking) currentTime = videoEl.currentTime + hlsOffsetSec;
+    if (!seeking && restartHoldSec === null) currentTime = videoEl.currentTime + hlsOffsetSec;
     if (videoEl.buffered.length > 0 && duration > 0) {
       buffered = Math.min(1, (videoEl.buffered.end(videoEl.buffered.length - 1) + hlsOffsetSec) / duration);
     }
@@ -4573,7 +4623,7 @@
                     {/each}
                     <!-- Image tracks: the OCR text version when there is one,
                          else burned into a transcode. -->
-                    {#each imageSubOptions as opt (opt.stream.index)}
+                    {#each menuImageSubOptions as opt (opt.stream.index)}
                       <button
                         class="quality-option"
                         class:active={imageOptionActive(opt, selectedSubtitle, burnedStreamIndex)}
@@ -4593,8 +4643,8 @@
                         role="menuitem"
                       >
                         {ocrInFlight === imgSub.index
-                          ? (imgSub.language ? $i18n('player.subtitles.ocrRunning', { language: imgSub.language }) : $i18n('player.subtitles.ocrRunningGeneric'))
-                          : $i18n('player.subtitles.ocrConvert', { track: imgSub.title || imgSub.language || $i18n('player.subtitles.trackLower', { n: imgSub.index }) })}
+                          ? (imgSub.language ? $i18n('player.subtitles.ocrRunning', { language: languageName(imgSub.language, uiLocale) }) : $i18n('player.subtitles.ocrRunningGeneric'))
+                          : $i18n('player.subtitles.ocrConvert', { track: imgSub.title || languageName(imgSub.language, uiLocale) || $i18n('player.subtitles.trackLower', { n: imgSub.index }) })}
                       </button>
                     {/each}
                     {#if ocrError}
@@ -4705,8 +4755,8 @@
                         on:click={() => selectAudioTrack(i)}
                         role="menuitem"
                       >
-                        {stream.title || stream.language || $i18n('player.trackN', { n: stream.index })}
-                        {#if stream.language && stream.title} — {stream.language}{/if}
+                        {audioLabels[i] ?? ''}
+                        {#if stream.language && stream.title} — {languageName(stream.language, uiLocale)}{/if}
                         {#if stream.channels} ({stream.channels}ch){/if}
                       </button>
                     {/each}
@@ -4996,7 +5046,7 @@
                 {#if sub.origin === 'external'} · {$i18n('player.subtitles.online')}{/if}
               </button>
             {/each}
-            {#each imageSubOptions as opt (opt.stream.index)}
+            {#each menuImageSubOptions as opt (opt.stream.index)}
               <button
                 class="bottom-sheet-option"
                 class:active={imageOptionActive(opt, selectedSubtitle, burnedStreamIndex)}
@@ -5087,8 +5137,8 @@
                 class:active={(selectedAudioIndex < 0 && i === 0) || selectedAudioIndex === i}
                 on:click={() => { selectAudioTrack(i); showBottomSheet = ''; }}
               >
-                {stream.title || stream.language || $i18n('player.trackN', { n: stream.index })}
-                {#if stream.language && stream.title} — {stream.language}{/if}
+                {audioLabels[i] ?? ''}
+                {#if stream.language && stream.title} — {languageName(stream.language, uiLocale)}{/if}
                 {#if stream.channels} ({stream.channels}ch){/if}
               </button>
             {/each}

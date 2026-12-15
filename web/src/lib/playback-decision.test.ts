@@ -60,8 +60,10 @@ describe('canDirectPlay', () => {
   it('mkv container → false (remux territory)', () => {
     expect(canDirectPlay(f({ container: 'matroska', video_codec: 'h264', audio_codec: 'aac' }), BASIC)).toBe(false);
   });
-  it('non-faststart mp4 → false', () => {
-    expect(canDirectPlay(f({ container: 'mp4', video_codec: 'h264', audio_codec: 'aac', faststart: false }), BASIC)).toBe(false);
+  it('non-faststart mp4/mov → true (the browser range-reads the tail moov)', () => {
+    expect(canDirectPlay(f({ container: 'mp4', video_codec: 'h264', audio_codec: 'aac', faststart: false }), BASIC)).toBe(true);
+    expect(canDirectPlay(f({ container: 'mov', video_codec: 'hevc', audio_codec: 'aac', faststart: false, video_bit_depth: 10 }),
+      { ...BASIC, hevc: true, hevc10bit: true })).toBe(true);
   });
   it('eac3 audio → false', () => {
     expect(canDirectPlay(f({ container: 'mp4', video_codec: 'h264', audio_codec: 'eac3' }), BASIC)).toBe(false);
