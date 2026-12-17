@@ -139,9 +139,10 @@ pub fn hand_over(page: &Url, local: &Url) -> bool {
 /// few seconds at most: call it off the main thread.
 pub fn tvapp_answers(url: &Url) -> bool {
     let agent = crate::tls::agent_builder()
-        .timeout_connect(std::time::Duration::from_secs(3))
-        .timeout(std::time::Duration::from_secs(6))
-        .build();
+        .timeout_connect(Some(std::time::Duration::from_secs(3)))
+        .timeout_global(Some(std::time::Duration::from_secs(6)))
+        .build()
+        .new_agent();
     match agent.get(url.as_str()).call() {
         Ok(r) => r.status() == 200,
         Err(_) => false,

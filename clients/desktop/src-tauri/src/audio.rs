@@ -282,25 +282,26 @@ fn stopped_error() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::Other, "audio: stream stopped")
 }
 
-/// A socket read that hit its (short) timeout rather than failing.
-/// Windows reports TimedOut; Unix reports WouldBlock (ureq normalises
-/// most of those, but not every layer goes through it).
+/// A body read that hit its (short) per-read timeout rather than failing.
+/// ureq hands that back as an io::Error of kind Other carrying
+/// `ureq::Error::Timeout(PerRead)`; a raw socket reports TimedOut on
+/// Windows and WouldBlock on Unix.
 fn is_timeout(e: &std::io::Error) -> bool {
     matches!(
         e.kind(),
         std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-    )
+    ) || e
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<ureq::Error>())
+        .is_some_and(is_read_timeout)
 }
 
-/// A request that failed because the response headers didn't arrive
-/// within the read timeout (ureq wraps the socket's io::Error).
+/// A request (or body read) that ran out its per-read timeout: the
+/// server is slow, not gone. A connect timeout is not one of these.
 fn is_read_timeout(e: &ureq::Error) -> bool {
     match e {
-        ureq::Error::Transport(t) if t.kind() == ureq::ErrorKind::Io => {
-            std::error::Error::source(t)
-                .and_then(|s| s.downcast_ref::<std::io::Error>())
-                .is_some_and(is_timeout)
-        }
+        ureq::Error::Timeout(ureq::Timeout::PerRead) => true,
+        ureq::Error::Io(io) => is_timeout(io),
         _ => false,
     }
 }
@@ -321,16 +322,20 @@ fn sleep_unless_stopped(total: Duration, stop: &AtomicBool) {
 /// STREAM_READ_POLL) and no redirects.
 fn stream_agent(read_poll: Duration) -> ureq::Agent {
     crate::tls::agent_builder()
-        .timeout_connect(Duration::from_secs(10))
-        .timeout_read(read_poll)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        // Each socket read (headers, body, TLS handshake) gets one
+        // poll; no total body budget, since a track streams for as
+        // long as it plays.
+        .timeout_per_read(Some(read_poll))
         // Disable HTTP redirects: enforce_url_origin already pinned
         // the URL to the configured server, but a malicious or
         // misconfigured server could 30x to a different origin and
-        // we'd silently follow. ureq strips the Authorization header
+        // we'd silently follow. ureq drops the Authorization header
         // across redirects by default — but no reason to make the
         // request at all. Audio bodies should be served direct.
-        .redirects(0)
+        .max_redirects(0)
         .build()
+        .new_agent()
 }
 
 /// GET `url`, from byte `range_from` on when given. Each attempt's
@@ -343,7 +348,7 @@ fn get_stream(
     bearer: Option<&str>,
     range_from: Option<u64>,
     stop: &AtomicBool,
-) -> Result<ureq::Response, ureq::Error> {
+) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
     let started = Instant::now();
     loop {
         if stop.load(Ordering::Acquire) {
@@ -351,10 +356,10 @@ fn get_stream(
         }
         let mut req = agent.get(url);
         if let Some(t) = bearer {
-            req = req.set("Authorization", &format!("Bearer {t}"));
+            req = req.header("Authorization", format!("Bearer {t}"));
         }
         if let Some(offset) = range_from {
-            req = req.set("Range", &format!("bytes={offset}-"));
+            req = req.header("Range", format!("bytes={offset}-"));
         }
         match req.call() {
             Err(e) if is_read_timeout(&e) && started.elapsed() < STREAM_STALL_BUDGET => {
@@ -1731,13 +1736,15 @@ impl HttpSeekableSource {
         if resp.status() != 200 {
             return Err(format!(
                 "audio: GET {url}: HTTP {} — bearer rejected or not found",
-                resp.status()
+                resp.status().as_u16()
             ));
         }
         let file_size = resp
-            .header("Content-Length")
+            .headers()
+            .get("Content-Length")
+            .and_then(|v| v.to_str().ok())
             .and_then(|s| s.parse::<u64>().ok());
-        let body: Box<dyn Read + Send + Sync> = Box::new(resp.into_reader());
+        let body: Box<dyn Read + Send + Sync> = Box::new(resp.into_body().into_reader());
         Ok(Self {
             url,
             bearer,
@@ -1764,14 +1771,14 @@ impl HttpSeekableSource {
         .map_err(|e| {
             std::io::Error::new(std::io::ErrorKind::Other, format!("Range GET: {e}"))
         })?;
-        let status = resp.status();
+        let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Other,
                 format!("Range GET returned HTTP {status}"),
             ));
         }
-        self.body = Some(Box::new(resp.into_reader()));
+        self.body = Some(Box::new(resp.into_body().into_reader()));
         Ok(())
     }
 }
@@ -3563,7 +3570,7 @@ mod tests {
         let stop = AtomicBool::new(false);
         let resp = get_stream(&stream_agent(Duration::from_millis(100)), &url, None, None, &stop)
             .expect("retried after the slow first response");
-        assert_eq!(resp.into_string().unwrap(), "ok");
+        assert_eq!(resp.into_body().read_to_string().unwrap(), "ok");
     }
 
     #[test]
@@ -3571,8 +3578,14 @@ mod tests {
         use std::io::{Error, ErrorKind};
         assert!(is_read_timeout(&Error::new(ErrorKind::TimedOut, "slow").into()));
         assert!(is_read_timeout(&Error::new(ErrorKind::WouldBlock, "slow").into()));
+        assert!(is_read_timeout(&ureq::Error::Timeout(ureq::Timeout::PerRead)));
+        assert!(!is_read_timeout(&ureq::Error::Timeout(ureq::Timeout::Connect)));
         assert!(!is_read_timeout(&Error::new(ErrorKind::ConnectionRefused, "down").into()));
         assert!(!is_read_timeout(&stopped_error().into()));
+        // What a body read returns once its per-read timeout passes.
+        assert!(is_timeout(&ureq::Error::Timeout(ureq::Timeout::PerRead).into_io()));
+        assert!(!is_timeout(&ureq::Error::ConnectionFailed.into_io()));
+        assert!(!is_timeout(&stopped_error()));
     }
 
     // ── DSD pipeline ───────────────────────────────────────────────

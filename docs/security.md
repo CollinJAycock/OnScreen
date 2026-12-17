@@ -1005,9 +1005,10 @@ What a large quantum computer would break, and where OnScreen stands
   go.mod turns `tlsmlkem` off. Outbound connections (metadata providers,
   webhooks, SMTP, LDAP, OIDC, Postgres and Valkey over TLS) are Go clients
   with the same default, so they use it wherever the far end supports it.
-  The desktop app's Rust HTTP client uses rustls on aws-lc-rs
-  (`clients/desktop/src-tauri/src/tls.rs`), because ureq's own default (ring)
-  has no ML-KEM. A test fails if an agent bypasses `tls::agent_builder()`.
+  The desktop app's Rust HTTP client (ureq 3) uses rustls on aws-lc-rs
+  (`clients/desktop/src-tauri/src/tls.rs`). ureq is built without a crypto
+  provider of its own, so an agent that bypasses `tls::agent_builder()` has
+  none and fails rather than going classical, and a test fails if one does.
   Reverse proxies and the TV and phone platforms' TLS are outside our
   control.
 - **Symmetric cryptography: no change needed.** A quantum computer roughly

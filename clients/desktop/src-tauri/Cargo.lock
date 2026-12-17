@@ -2752,7 +2752,6 @@ dependencies = [
  "ureq",
  "url",
  "wasapi",
- "webpki-roots",
  "windows-sys 0.61.2",
 ]
 
