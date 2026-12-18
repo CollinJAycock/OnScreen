@@ -62,6 +62,7 @@ updates:
       - /clients/roku
       - /clients/tizen
       - /clients/webos
+      - /clients/xbox
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
@@ -72,7 +73,7 @@ updates:
           - patch
     ignore:
       # Same reason as /web above: svelte-check and @sveltejs/kit (webos,
-      # tizen) don't support TypeScript 7 yet. Revisit together with /web.
+      # tizen, xbox) don't support TypeScript 7 yet. Revisit together with /web.
       - dependency-name: "typescript"
         versions: ["7.x"]
 
