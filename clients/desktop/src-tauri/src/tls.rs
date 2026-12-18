@@ -1,52 +1,56 @@
-//! The TLS client config behind every HTTP request the Rust side makes.
+//! The TLS settings behind every HTTP request the Rust side makes.
 //!
-//! ureq 2 builds its default config on rustls' *ring* provider, and ring has no
-//! ML-KEM, so audio streams, downloads, now-playing art and the server probes
-//! all negotiated a classical X25519 key exchange. Traffic recorded today could
-//! then be decrypted once a large quantum computer exists ("harvest now,
-//! decrypt later"). This config uses the aws-lc-rs provider instead. It offers
-//! the hybrid X25519MLKEM768 group first and still falls back to X25519, P-256
-//! and P-384 for servers and proxies that don't support it, so nothing that
-//! connects today stops connecting.
+//! Audio streams, downloads, now-playing art and the server probes all go
+//! through ureq on rustls with the aws-lc-rs provider. It offers the hybrid
+//! post-quantum X25519MLKEM768 group first, so traffic recorded today can't be
+//! decrypted once a large quantum computer exists ("harvest now, decrypt
+//! later"), and still falls back to X25519, P-256 and P-384 for servers and
+//! proxies that don't support it, so nothing that connects today stops
+//! connecting. (ureq 2 built its config on rustls' *ring* provider, which has
+//! no ML-KEM.)
 //!
-//! Trust is unchanged from ureq's default: the same webpki-roots bundle (ureq's
-//! webpki-roots 0.26 re-exports 1.x) and the same TLS 1.2 + 1.3.
+//! Trust is ureq's default: Mozilla's webpki-roots bundle, TLS 1.2 + 1.3.
 //!
 //! The webview's own requests go through Chromium (WebView2) or WebKitGTK and
 //! are not affected by anything here.
 //!
-//! Build every agent with [`agent_builder`]. A bare `ureq::AgentBuilder::new()`
-//! or `ureq::get(..)` silently goes back to the ring default, and the
-//! `every_agent_uses_the_post_quantum_config` test fails if one appears.
+//! Build every agent with [`agent_builder`]. ureq is built without a provider
+//! of its own (`rustls-no-provider`), so an agent configured any other way has
+//! no crypto to fall back on and panics on its first https:// request instead
+//! of quietly going classical. The `every_agent_uses_the_post_quantum_config`
+//! test catches one before it ships.
 
 use std::sync::{Arc, LazyLock};
 
-static CLIENT_CONFIG: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
-    let roots = rustls::RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-    };
-    // builder_with_provider, not builder(): ureq turns on rustls' `ring`
-    // feature and we turn on `aws_lc_rs`, so there is no unambiguous
-    // process-wide default provider and builder() would panic.
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
-    .expect("the aws-lc-rs default provider supports TLS 1.2 and 1.3")
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    Arc::new(config)
-});
+use rustls::crypto::CryptoProvider;
+use ureq::config::ConfigBuilder;
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::typestate::AgentScope;
 
-/// The shared client config. It is built once, and every agent reuses it, so
-/// they share rustls' session-resumption cache too.
-pub fn client_config() -> Arc<rustls::ClientConfig> {
-    CLIENT_CONFIG.clone()
+static CRYPTO_PROVIDER: LazyLock<Arc<CryptoProvider>> =
+    LazyLock::new(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+
+/// The shared crypto provider: aws-lc-rs with rustls' `prefer-post-quantum`
+/// group order.
+pub fn crypto_provider() -> Arc<CryptoProvider> {
+    CRYPTO_PROVIDER.clone()
 }
 
-/// Every ureq agent in the app starts here.
-pub fn agent_builder() -> ureq::AgentBuilder {
-    ureq::AgentBuilder::new().tls_config(client_config())
+/// rustls with [`crypto_provider`] and the webpki-roots bundle. Each agent
+/// builds its rustls client config from this once, on its first https://
+/// request, and reuses it (and its session-resumption cache) after that.
+pub fn tls_config() -> TlsConfig {
+    TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .root_certs(RootCerts::WebPki)
+        .unversioned_rustls_crypto_provider(crypto_provider())
+        .build()
+}
+
+/// Every ureq agent in the app starts here; finish it with
+/// `.build().new_agent()`.
+pub fn agent_builder() -> ConfigBuilder<AgentScope> {
+    ureq::Agent::config_builder().tls_config(tls_config())
 }
 
 #[cfg(test)]
@@ -55,12 +59,7 @@ mod tests {
     use rustls::NamedGroup;
 
     fn offered_groups() -> Vec<NamedGroup> {
-        client_config()
-            .crypto_provider()
-            .kx_groups
-            .iter()
-            .map(|g| g.name())
-            .collect()
+        crypto_provider().kx_groups.iter().map(|g| g.name()).collect()
     }
 
     #[test]
@@ -83,22 +82,41 @@ mod tests {
         }
     }
 
-    /// Fails when an agent is built outside [`agent_builder`]: ureq's own
-    /// default config would quietly put that request back on classical-only
-    /// key exchange.
+    #[test]
+    fn agents_get_the_shared_provider_and_the_default_roots() {
+        let config = agent_builder().build();
+        let tls = config.tls_config();
+        assert_eq!(tls.provider(), TlsProvider::Rustls);
+        assert!(matches!(tls.root_certs(), RootCerts::WebPki));
+        assert!(!tls.disable_verification());
+        let provider = tls
+            .unversioned_rustls_crypto_provider()
+            .as_ref()
+            .expect("the agent carries our crypto provider");
+        assert!(Arc::ptr_eq(provider, &crypto_provider()));
+    }
+
+    /// Fails when an agent is built outside [`agent_builder`]: with no
+    /// provider of ureq's own, its first https:// request would panic.
     #[test]
     fn every_agent_uses_the_post_quantum_config() {
         const BYPASSES: &[&str] = &[
-            "AgentBuilder::new(",
+            "Agent::config_builder(",
+            "Agent::new_with_defaults(",
+            "Agent::new_with_config(",
+            "Config::builder(",
+            "TlsConfig::builder(",
             "ureq::agent(",
-            "ureq::request(",
-            "ureq::request_url(",
             "ureq::get(",
             "ureq::post(",
             "ureq::put(",
             "ureq::patch(",
             "ureq::delete(",
             "ureq::head(",
+            "ureq::options(",
+            "ureq::trace(",
+            "ureq::connect(",
+            "ureq::run(",
         ];
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut offenders = Vec::new();
@@ -137,10 +155,12 @@ mod tests {
     fn negotiates_ml_kem_with_a_real_server() {
         let body = agent_builder()
             .build()
+            .new_agent()
             .get("https://cloudflare.com/cdn-cgi/trace")
             .call()
             .expect("request")
-            .into_string()
+            .into_body()
+            .read_to_string()
             .expect("body");
         assert!(body.lines().any(|l| l == "kex=X25519MLKEM768"), "trace:\n{body}");
     }

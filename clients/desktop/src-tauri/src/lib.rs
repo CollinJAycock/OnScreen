@@ -402,28 +402,34 @@ async fn probe_server_url(url: String) -> Result<ServerProbe, String> {
 fn probe_server_blocking(base: &str, allow_upgrade: bool) -> Result<ServerProbe, String> {
     use std::time::Duration;
     let agent = tls::agent_builder()
-        .redirects(0)
-        .timeout_connect(Duration::from_secs(5))
-        .timeout(Duration::from_secs(10))
-        .build();
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .new_agent();
     let endpoint = format!("{base}/api/v1/system/capabilities");
     let resp = match agent.get(&endpoint).call() {
         Ok(r) => r,
-        Err(ureq::Error::Status(code, _)) => {
+        Err(ureq::Error::StatusCode(code)) => {
             return Err(format!(
                 "{base} answered with HTTP {code} — is this an OnScreen server's address?"
             ))
         }
-        Err(ureq::Error::Transport(t)) => {
+        Err(e) => {
             let loopback = url::Url::parse(base)
                 .ok()
                 .and_then(|u| u.host().map(|h| is_loopback_host(&h)))
                 .unwrap_or(false);
-            return Err(format!("{base}: {}", describe_transport(&t, loopback)));
+            return Err(format!("{base}: {}", describe_request_error(&e, loopback)));
         }
     };
-    if (300..400).contains(&resp.status()) {
-        let location = resp.header("Location").unwrap_or("").to_string();
+    if resp.status().is_redirection() {
+        let location = resp
+            .headers()
+            .get("Location")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
         if allow_upgrade {
             if let Some(upgraded) = https_upgrade_of(&endpoint, &location) {
                 return probe_server_blocking(&upgraded, false);
@@ -432,7 +438,8 @@ fn probe_server_blocking(base: &str, allow_upgrade: bool) -> Result<ServerProbe,
         return Err(format!("{base} redirected to {location:?} — enter that address instead."));
     }
     let body = resp
-        .into_string()
+        .into_body()
+        .read_to_string()
         .map_err(|e| format!("{base}: reading the reply failed: {e}"))?;
     let json: serde_json::Value = serde_json::from_str(&body).map_err(|_| {
         format!("{base} answered, but not like an OnScreen server — check the address and port.")
@@ -487,55 +494,90 @@ fn is_loopback_host(host: &url::Host<&str>) -> bool {
     }
 }
 
-fn describe_transport(t: &ureq::Transport, loopback: bool) -> String {
-    let detail = {
-        let mut parts = Vec::new();
-        if let Some(m) = t.message() {
-            parts.push(m.to_string());
-        }
-        if let Some(src) = std::error::Error::source(t) {
-            parts.push(src.to_string());
-        }
-        parts.join(": ")
-    };
-    describe_transport_error(t.kind(), &detail, loopback)
+/// Why a request got no HTTP answer, in the terms the setup screen explains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unreached {
+    Dns,
+    Tls,
+    Refused,
+    ConnectTimedOut,
+    NoAnswerInTime,
+    Closed,
+    Other,
 }
 
-/// `describe_transport` on a kind and its message + source text, split out
-/// because tests can't build a `ureq::Transport`. `loopback` is whether the
-/// address is this machine.
-fn describe_transport_error(kind: ureq::ErrorKind, detail: &str, loopback: bool) -> String {
-    use ureq::ErrorKind;
-    let lower = detail.to_ascii_lowercase();
-    // ureq reports a failed TLS handshake (bad or expired certificate,
-    // https:// to a plain-HTTP port) as ConnectionFailed "tls connection
-    // init failed", so this is checked before the ConnectionFailed arms.
-    let tls = lower.contains("certificate") || lower.contains("tls") || lower.contains("corrupt message");
-    match kind {
-        ErrorKind::Dns => "the host name couldn't be found (DNS lookup failed).".into(),
-        _ if tls => format!("a secure (https://) connection couldn't be set up ({detail})."),
+fn classify_request_error(e: &ureq::Error) -> Unreached {
+    use ureq::{Error, Timeout};
+    match e {
+        Error::HostNotFound => Unreached::Dns,
+        Error::Tls(_) | Error::Pem(_) | Error::Rustls(_) => Unreached::Tls,
+        Error::ConnectionFailed => Unreached::Refused,
+        Error::Timeout(Timeout::Resolve | Timeout::Connect) => Unreached::ConnectTimedOut,
+        Error::Timeout(_) => Unreached::NoAnswerInTime,
+        Error::Io(io) => classify_io_error(io),
+        _ => Unreached::Other,
+    }
+}
+
+fn classify_io_error(io: &std::io::Error) -> Unreached {
+    use std::io::ErrorKind;
+    // A failed TLS handshake (bad or expired certificate, https:// to a
+    // plain-HTTP port) comes out of rustls as an io::Error carrying the
+    // rustls::Error.
+    if io.get_ref().is_some_and(|inner| inner.is::<rustls::Error>()) {
+        return Unreached::Tls;
+    }
+    if is_dns_failure(io) {
+        return Unreached::Dns;
+    }
+    match io.kind() {
+        ErrorKind::ConnectionRefused => Unreached::Refused,
+        ErrorKind::TimedOut => Unreached::NoAnswerInTime,
+        // Something accepted the connection and closed it without a reply:
+        // e.g. a stopped container's port mapping, or a proxy whose
+        // upstream is down.
+        ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted => {
+            Unreached::Closed
+        }
+        _ => Unreached::Other,
+    }
+}
+
+/// ureq hands a failed host-name lookup back as the system resolver's own
+/// io::Error: Winsock's WSAHOST_NOT_FOUND family on Windows, and std's
+/// "failed to lookup address information" (getaddrinfo) elsewhere.
+fn is_dns_failure(io: &std::io::Error) -> bool {
+    // WSAHOST_NOT_FOUND, WSATRY_AGAIN, WSANO_RECOVERY, WSANO_DATA.
+    if cfg!(windows) && matches!(io.raw_os_error(), Some(11001..=11004)) {
+        return true;
+    }
+    io.to_string().contains("failed to lookup address information")
+}
+
+/// The setup screen's text for a server check that got no HTTP answer.
+/// `loopback` is whether the address is this machine.
+fn describe_request_error(e: &ureq::Error, loopback: bool) -> String {
+    match classify_request_error(e) {
+        Unreached::Dns => "the host name couldn't be found (DNS lookup failed).".into(),
+        Unreached::Tls => format!("a secure (https://) connection couldn't be set up ({e})."),
         // A failed connect to this machine means nothing listens on the
         // port. It can surface as a time-out: `localhost` is both ::1 and
         // 127.0.0.1, Windows takes about 2 s to report each one refused,
-        // and the two together outlast the connect time-out.
-        ErrorKind::ConnectionFailed if loopback => {
+        // and the two together can outlast the connect time-out.
+        Unreached::Refused | Unreached::ConnectTimedOut if loopback => {
             "nothing is listening on that port on this computer — is the server running, and is the port right?".into()
         }
-        ErrorKind::ConnectionFailed if lower.contains("timed out") => {
+        Unreached::ConnectTimedOut => {
             "the connection timed out — is the server running, and is the port right?".into()
         }
-        ErrorKind::ConnectionFailed => {
+        Unreached::Refused => {
             "the connection was refused — is the server running, and is the port right?".into()
         }
-        _ if lower.contains("timed out") => "the server didn't answer in time.".into(),
-        // Something accepted the connection and closed it without a reply:
-        // e.g. a stopped container's port mapping, or a proxy whose
-        // upstream is down. Raw, this read "Unexpected EOF".
-        _ if lower.contains("eof") || lower.contains("connection reset") || lower.contains("forcibly closed") => {
+        Unreached::NoAnswerInTime => "the server didn't answer in time.".into(),
+        Unreached::Closed => {
             "the connection closed before the server answered — is the server running, and is the port right?".into()
         }
-        _ if detail.is_empty() => kind.to_string(),
-        _ => detail.to_string(),
+        Unreached::Other => e.to_string(),
     }
 }
 
@@ -851,18 +893,20 @@ async fn download_to_file(
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         // No redirects: the URL was origin-checked above, but a 30x could bounce
         // the request (and its bearer) to another host. Fail fast instead.
-        let agent = tls::agent_builder().redirects(0).build();
+        let agent = tls::agent_builder().max_redirects(0).build().new_agent();
         let mut req = agent.get(&url);
         if let Some(token) = bearer_token.as_ref() {
             if !token.is_empty() {
-                req = req.set("Authorization", &format!("Bearer {token}"));
+                req = req.header("Authorization", format!("Bearer {token}"));
             }
         }
         let resp = req.call().map_err(|e| format!("download request failed: {e}"))?;
         if resp.status() != 200 {
-            return Err(format!("download HTTP status {}", resp.status()));
+            return Err(format!("download HTTP status {}", resp.status().as_u16()));
         }
-        let mut reader = resp.into_reader();
+        // into_reader has no size cap (read_to_string's is 10 MB); a film
+        // is many GB.
+        let mut reader = resp.into_body().into_reader();
         let f = std::fs::File::create(&dst_clone)
             .map_err(|e| format!("create {}: {e}", dst_clone.display()))?;
         let mut writer = BufWriter::new(f);
@@ -1431,45 +1475,75 @@ mod server_url_tests {
         );
     }
 
+    fn io_err(kind: std::io::ErrorKind, inner: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> ureq::Error {
+        ureq::Error::Io(std::io::Error::new(kind, inner))
+    }
+
     #[test]
     fn a_failed_tls_handshake_is_not_reported_as_refused() {
-        use ureq::ErrorKind::{ConnectionFailed, Dns};
-        // The texts ureq 2.12 gives for a failed handshake (rtls.rs): https://
-        // to a plain-HTTP port, and a bad or expired certificate.
-        for detail in [
-            "tls connection init failed: received corrupt message of type InvalidContentType",
-            "tls connection init failed: invalid peer certificate: Expired",
-            "tls connection init failed: invalid peer certificate: UnknownIssuer",
+        use rustls::{CertificateError, InvalidMessage};
+        use std::io::ErrorKind;
+        // A failed handshake: https:// to a plain-HTTP port, and a bad or
+        // expired certificate, as rustls' stream hands them to ureq and as
+        // ureq's own error.
+        for e in [
+            io_err(
+                ErrorKind::InvalidData,
+                rustls::Error::InvalidMessage(InvalidMessage::InvalidContentType),
+            ),
+            io_err(
+                ErrorKind::InvalidData,
+                rustls::Error::InvalidCertificate(CertificateError::Expired),
+            ),
+            ureq::Error::Rustls(rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer)),
         ] {
-            let m = describe_transport_error(ConnectionFailed, detail, false);
-            assert!(m.contains("secure (https://)"), "{detail}: {m}");
-            assert!(m.contains(detail), "{detail}: {m}");
+            let m = describe_request_error(&e, false);
+            assert!(m.contains("secure (https://)"), "{e:?}: {m}");
+            assert!(m.contains(&e.to_string()), "{e:?}: {m}");
         }
-        let refused = describe_transport_error(
-            ConnectionFailed,
-            "Connect error: No connection could be made because the target machine actively refused it. (os error 10061)",
-            false,
-        );
+        let refused = describe_request_error(&io_err(ErrorKind::ConnectionRefused, "refused"), false);
         assert!(refused.contains("refused"), "{refused}");
-        let timed_out = describe_transport_error(ConnectionFailed, "Connect error: connection timed out", false);
+        let timed_out = describe_request_error(&ureq::Error::Timeout(ureq::Timeout::Connect), false);
         assert!(timed_out.contains("timed out"), "{timed_out}");
-        let dns = describe_transport_error(Dns, "No ip address for nas.local", false);
-        assert!(dns.contains("DNS"), "{dns}");
+        let slow = describe_request_error(&ureq::Error::Timeout(ureq::Timeout::Global), false);
+        assert!(slow.contains("didn't answer in time"), "{slow}");
+    }
+
+    #[test]
+    fn a_failed_host_name_lookup_is_reported_as_dns() {
+        let mut lookups = vec![
+            ureq::Error::HostNotFound,
+            // What std's getaddrinfo lookup returns off Windows.
+            io_err(
+                std::io::ErrorKind::Other,
+                "failed to lookup address information: Name or service not known",
+            ),
+        ];
+        if cfg!(windows) {
+            // WSAHOST_NOT_FOUND: "No such host is known."
+            lookups.push(ureq::Error::Io(std::io::Error::from_raw_os_error(11001)));
+        }
+        for e in lookups {
+            let m = describe_request_error(&e, false);
+            assert!(m.contains("DNS"), "{e:?}: {m}");
+        }
+        let other = io_err(std::io::ErrorKind::Other, "something else");
+        assert_eq!(describe_request_error(&other, false), other.to_string());
     }
 
     #[test]
     fn a_closed_port_on_this_computer_is_not_reported_as_a_time_out() {
-        use ureq::ErrorKind::ConnectionFailed;
         // What ureq gives for http://localhost:<closed port> on Windows: both
-        // ::1 and 127.0.0.1 are refused after ~2 s each, which outlasts the
-        // connect time-out.
-        for detail in [
-            "Connect error: connection timed out",
-            "Connect error: No connection could be made because the target machine actively refused it. (os error 10061)",
+        // ::1 and 127.0.0.1 are refused after ~2 s each, which can outlast
+        // the connect time-out.
+        for e in [
+            ureq::Error::Timeout(ureq::Timeout::Connect),
+            io_err(std::io::ErrorKind::ConnectionRefused, "refused"),
+            ureq::Error::ConnectionFailed,
         ] {
-            let m = describe_transport_error(ConnectionFailed, detail, true);
-            assert!(m.contains("nothing is listening"), "{detail}: {m}");
-            assert!(!m.contains("timed out"), "{detail}: {m}");
+            let m = describe_request_error(&e, true);
+            assert!(m.contains("nothing is listening"), "{e:?}: {m}");
+            assert!(!m.contains("timed out"), "{e:?}: {m}");
         }
         for (host, loopback) in [
             ("localhost", true),
@@ -1489,13 +1563,87 @@ mod server_url_tests {
 
     #[test]
     fn a_connection_closed_without_a_reply_is_explained() {
-        use ureq::ErrorKind::Io;
+        use std::io::ErrorKind;
         // A stopped container behind Docker's port proxy: the connection is
         // accepted, then closed.
-        for detail in ["Unexpected EOF", "Connection reset by peer (os error 104)"] {
-            let m = describe_transport_error(Io, detail, false);
-            assert!(m.contains("closed before the server answered"), "{detail}: {m}");
+        for kind in [ErrorKind::UnexpectedEof, ErrorKind::ConnectionReset, ErrorKind::ConnectionAborted] {
+            let m = describe_request_error(&io_err(kind, "closed"), false);
+            assert!(m.contains("closed before the server answered"), "{kind:?}: {m}");
         }
+    }
+
+    /// A one-connection server on 127.0.0.1 that reads the request head (or
+    /// whatever the client sends first) and answers with `reply`; an empty
+    /// reply closes the connection without a word.
+    fn serve_probe_once(reply: &'static [u8]) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            conn.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = conn.read(&mut buf);
+            if !reply.is_empty() {
+                let _ = conn.write_all(reply);
+            }
+        });
+        addr.to_string()
+    }
+
+    // The server check end to end, through ureq, against local servers: the
+    // error texts above are only as good as the errors ureq really gives.
+    #[test]
+    fn the_server_check_explains_real_failures() {
+        // https:// to a plain-HTTP port.
+        let addr = serve_probe_once(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+        let m = probe_server_blocking(&format!("https://{addr}"), false).unwrap_err();
+        assert!(m.contains("secure (https://)"), "{m}");
+
+        // Accepted, then closed without a reply.
+        let addr = serve_probe_once(b"");
+        let m = probe_server_blocking(&format!("http://{addr}"), false).unwrap_err();
+        assert!(m.contains("closed before the server answered"), "{m}");
+
+        // Nothing listening: bind a port, then free it.
+        let addr = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let m = probe_server_blocking(&format!("http://{addr}"), false).unwrap_err();
+        assert!(m.contains("nothing is listening"), "{m}");
+
+        // An HTTP error status.
+        let addr = serve_probe_once(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+        let m = probe_server_blocking(&format!("http://{addr}"), false).unwrap_err();
+        assert!(m.contains("answered with HTTP 404"), "{m}");
+    }
+
+    /// The resolver's real answer for a name that can't exist (`.invalid` is
+    /// reserved). Needs a DNS server, so run by hand after a ureq bump:
+    ///   cargo test --locked server_url_tests::a_missing_host_name_is_reported_as_dns -- --ignored
+    #[test]
+    #[ignore = "network"]
+    fn a_missing_host_name_is_reported_as_dns() {
+        let m = probe_server_blocking("http://onscreen-probe.invalid:7070", false).unwrap_err();
+        assert!(m.contains("DNS"), "{m}");
+    }
+
+    #[test]
+    fn the_server_check_reports_a_redirect_instead_of_following_it() {
+        let addr = serve_probe_once(
+            b"HTTP/1.1 301 Moved Permanently\r\nLocation: https://elsewhere.example/\r\nContent-Length: 0\r\n\r\n",
+        );
+        let m = probe_server_blocking(&format!("http://{addr}"), true).unwrap_err();
+        assert!(m.contains("redirected to \"https://elsewhere.example/\""), "{m}");
+    }
+
+    #[test]
+    fn the_server_check_reads_an_onscreen_server() {
+        let addr = serve_probe_once(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 56\r\n\r\n\
+              {\"data\":{\"server\":{\"name\":\"Den NAS\",\"version\":\"3.1.0\"}}}",
+        );
+        let probe = probe_server_blocking(&format!("http://{addr}"), false).unwrap();
+        assert_eq!(probe.name, "Den NAS");
+        assert_eq!(probe.version, "3.1.0");
     }
 }
 

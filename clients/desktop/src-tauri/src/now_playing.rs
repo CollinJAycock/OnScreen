@@ -210,24 +210,26 @@ fn cache_art_to_temp<R: Runtime>(
     // server before fetching with the Authorization header.
     crate::audio::enforce_url_origin(app, url)?;
     let agent = crate::tls::agent_builder()
-        .timeout_connect(Duration::from_secs(5))
-        .timeout_read(Duration::from_secs(15))
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_per_read(Some(Duration::from_secs(15)))
         // No redirects — same reasoning as the audio engine. The art
         // URL was constructed by the frontend against the configured
         // server origin; a 30x to anywhere else is suspicious and
         // we'd rather fail fast than silently follow.
-        .redirects(0)
-        .build();
+        .max_redirects(0)
+        .build()
+        .new_agent();
     let mut req = agent.get(url);
     if let Some(t) = bearer {
-        req = req.set("Authorization", &format!("Bearer {t}"));
+        req = req.header("Authorization", format!("Bearer {t}"));
     }
     let resp = req.call().map_err(|e| format!("art fetch: {e}"))?;
-    if resp.status() < 200 || resp.status() >= 300 {
-        return Err(format!("art fetch: HTTP {}", resp.status()));
+    if !resp.status().is_success() {
+        return Err(format!("art fetch: HTTP {}", resp.status().as_u16()));
     }
     let mut bytes = Vec::with_capacity(64 * 1024);
-    resp.into_reader()
+    resp.into_body()
+        .into_reader()
         .read_to_end(&mut bytes)
         .map_err(|e| format!("art fetch read: {e}"))?;
 
