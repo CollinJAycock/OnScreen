@@ -23,7 +23,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/jackpal/gateway v1.2.2
 	github.com/jackpal/go-nat-pmp v1.1.0
-	github.com/mark3labs/mcp-go v1.9.0
+	github.com/mark3labs/mcp-go v1.10.0
 	github.com/minio/minio-go/v7 v7.4.1
 	github.com/nwaples/rardecode/v2 v2.4.6
 	github.com/pquerna/otp v1.5.0
