@@ -18,7 +18,7 @@
   "devDependencies": {
     "@rokucommunity/brs": "^0.47.6",
     "archiver": "^8.0.0",
-    "brighterscript": "^0.73.9"
+    "brighterscript": "^0.73.10"
   },
   "overrides": {
     "decode-uri-component": "^0.5.1",
