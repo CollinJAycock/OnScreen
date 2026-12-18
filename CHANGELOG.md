@@ -9,6 +9,19 @@ The v2.2.0 server lock was lifted after v2.3.0. Since v2.4, a breaking
 API change lands only when every first-party client moves with it — see
 [docs/server-lock.md](docs/server-lock.md).
 
+## [Unreleased]
+
+### Fixed
+
+- **A first `docker compose up` no longer fails now and then with
+  "mkdir …/floppy: file exists".** On a new `media_data` volume, Docker
+  copied the image's `/media` (Alpine's empty `cdrom`, `floppy` and `usb`
+  folders) into it, and when the server and worker started together both
+  copied at once and one failed to start. The HA stack's API and worker
+  replicas did the same. Every `media_data` mount in the compose files
+  now sets `nocopy`, so a new volume starts empty. It is owned by root
+  either way, and an existing volume keeps what it has.
+
 ## [v3.1.0] — 2026-12-18
 
 ### Upgrade notes
