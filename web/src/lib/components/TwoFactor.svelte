@@ -4,10 +4,10 @@
   // heading and body; the Account page (everyone) and Settings ▸ Security
   // (admins) wrap it in their card.
   import { onMount } from 'svelte';
-  import { authApi } from '$lib/api';
-  import { saveBlob } from '$lib/fileDownload';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { authApi } from '#lib/api.ts';
+  import { saveBlob } from '#lib/fileDownload.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   type View = 'loading' | 'disabled' | 'enrolling' | 'recovery' | 'enabled';
 

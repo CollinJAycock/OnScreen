@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
-  import { libraryApi, studiosApi, type Library, type Studio } from '$lib/api';
-  import { libraryStudioKind, studioHref } from '$lib/studios';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { page } from '#lib/stores/page.svelte.ts';
+  import { libraryApi, studiosApi, type Library, type Studio } from '#lib/api.ts';
+  import { libraryStudioKind, studioHref } from '#lib/studios.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   let library: Library | null = null;
   let studios: Studio[] = [];

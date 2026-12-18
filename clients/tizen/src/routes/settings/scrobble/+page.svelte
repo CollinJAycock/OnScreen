@@ -17,13 +17,13 @@
     type LastFMLinkStart,
     type ScrobbleStatus,
     type TraktLinkStart
-  } from '$lib/api';
-  import { focusable, focusScope } from '$lib/focus/focusable';
-  import { focusManager } from '$lib/focus/manager';
-  import OnScreenKeyboard from '$lib/components/OnScreenKeyboard.svelte';
-  import QrCode from '$lib/components/QrCode.svelte';
-  import TopNav from '$lib/components/TopNav.svelte';
-  import { i18n, t } from '$lib/i18n/index.svelte';
+  } from '#lib/api/index.ts';
+  import { focusable, focusScope } from '#lib/focus/focusable.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import OnScreenKeyboard from '#lib/components/OnScreenKeyboard.svelte';
+  import QrCode from '#lib/components/QrCode.svelte';
+  import TopNav from '#lib/components/TopNav.svelte';
+  import { i18n, t } from '#lib/i18n/index.svelte.ts';
   import {
     LASTFM_POLL_MS,
     LASTFM_TIMEOUT_MS,
@@ -32,7 +32,7 @@
     outcomeMessage,
     pollLink,
     type LinkOutcome
-  } from '$lib/scrobbleLink';
+  } from '#lib/scrobbleLink.ts';
 
   type View = 'loading' | 'unlinked' | 'linked';
   type Service = 'lastfm' | 'trakt';

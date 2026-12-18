@@ -6,7 +6,7 @@
 // re-renders when the language changes; it defaults to the current one.
 
 import { get } from 'svelte/store';
-import { i18n, type MessageKey, type PluralKey, type Translator } from '$lib/i18n/index.svelte';
+import { i18n, type MessageKey, type PluralKey, type Translator } from '#lib/i18n/index.svelte.ts';
 import type {
   ImportAccount,
   ImportAccountMapping,

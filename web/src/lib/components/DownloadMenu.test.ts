@@ -9,9 +9,9 @@ const mockStart = vi.hoisted(() => vi.fn());
 const mockIsTauri = vi.hoisted(() => vi.fn(() => false));
 const mockNativeDownload = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', async (orig) => ({
+vi.mock('#lib/api.ts', async (orig) => ({
   assetUrl: (p: string) => p,
-  filenameFromDisposition: (await orig<typeof import('$lib/api')>()).filenameFromDisposition,
+  filenameFromDisposition: (await orig<typeof import('#lib/api.ts')>()).filenameFromDisposition,
   downloadsApi: { options: mockOptions, create: mockCreate, get: mockGet },
   ApiRequestError: class extends Error {
     constructor(message: string, readonly status: number, readonly code: string) {
@@ -19,10 +19,10 @@ vi.mock('$lib/api', async (orig) => ({
     }
   },
 }));
-vi.mock('$lib/stores/toast', () => ({ toast: mockToast }));
-vi.mock('$lib/native', () => ({ isTauri: mockIsTauri, nativeDownload: mockNativeDownload }));
-vi.mock('$lib/downloads', async (orig) => ({
-  ...(await orig<typeof import('$lib/downloads')>()),
+vi.mock('#lib/stores/toast.ts', () => ({ toast: mockToast }));
+vi.mock('#lib/native.ts', () => ({ isTauri: mockIsTauri, nativeDownload: mockNativeDownload }));
+vi.mock('#lib/downloads.ts', async (orig) => ({
+  ...(await orig<typeof import('#lib/downloads.ts')>()),
   DOWNLOAD_POLL_MS: 5,
   startBrowserDownload: mockStart,
 }));

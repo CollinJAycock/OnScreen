@@ -5,12 +5,12 @@
   // (GET /playback/devices, last 30 days) and hands the current item +
   // playhead to the chosen one (POST /playback/transfer). The receiving
   // client — TV apps, phones, another browser — filters the resulting SSE
-  // event by its own client name and starts playback. See $lib/play-on
+  // event by its own client name and starts playback. See #lib/play-on
   // for the server contract.
   import { onDestroy } from 'svelte';
-  import { itemApi, getClientName } from '$lib/api';
-  import { formatLastSeen, otherDevices, transferPositionMs, type PlaybackDevice } from '$lib/play-on';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { itemApi, getClientName } from '#lib/api.ts';
+  import { formatLastSeen, otherDevices, transferPositionMs, type PlaybackDevice } from '#lib/play-on.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     itemId: string;

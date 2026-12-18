@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { Bookmark, Chapter } from '$lib/api';
+import type { Bookmark, Chapter } from '#lib/api.ts';
 import {
   RATE_PRESETS,
   chapterAt,

@@ -4,7 +4,7 @@ import PlayOnButton from './PlayOnButton.svelte';
 const mockListDevices = vi.hoisted(() => vi.fn());
 const mockTransfer = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   itemApi: { listDevices: mockListDevices, transfer: mockTransfer },
   getClientName: () => 'Web — Chrome on Windows',
 }));

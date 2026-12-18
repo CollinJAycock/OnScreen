@@ -2,14 +2,14 @@
   // Desktop client: the "server address" field used by the first-run screen,
   // the can't-reach-the-server screen and /native/server. It takes what
   // people actually type — "10.0.0.66:7070", "nas.local:7070",
-  // "https://media.example.com" — tests it (see $lib/serverConnect) and hands
+  // "https://media.example.com" — tests it (see #lib/serverConnect) and hands
   // the working URL to `onConnected`, which saves it and reloads the app.
   //
   // A plain text field, not type="url": the browser's URL validation blocked
   // every bare host with a terse "Please enter a URL." before this code ran.
   import { tick } from 'svelte';
-  import { connectToServer, errorText, type ConnectResult } from '$lib/serverConnect';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { connectToServer, errorText, type ConnectResult } from '#lib/serverConnect.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     /** Pre-filled address (the current server when changing it). */

@@ -13,10 +13,10 @@
     type DamagedFile,
     type IssueStatus,
     type LibraryHealth,
-  } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n, type Translator } from '$lib/i18n/index.svelte';
-  import { issueKindLabel, relativeAge } from '$lib/reportProblem';
+  } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n, type Translator } from '#lib/i18n/index.svelte.ts';
+  import { issueKindLabel, relativeAge } from '#lib/reportProblem.ts';
   import {
     ISSUE_FILTERS,
     canRegrab,

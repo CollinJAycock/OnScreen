@@ -8,8 +8,8 @@
 // and a legacy template passes $i18n so the text follows a language change.
 
 import { get } from 'svelte/store';
-import type { MediaRequest, RequestDownload } from '$lib/api';
-import { i18n, type Translator } from '$lib/i18n/index.svelte';
+import type { MediaRequest, RequestDownload } from '#lib/api.ts';
+import { i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
 /** How often a list with an in-flight download is re-read while visible. */
 export const POLL_INTERVAL_MS = 30_000;

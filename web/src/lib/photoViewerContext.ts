@@ -11,7 +11,7 @@
 // A library or person grid also passes where the photo sits in its listing
 // (?pos=, and for a library the sort and filters: sort, sort_dir, genre,
 // year_min, year_max, rating_min), so the viewer fetches a bounded window of
-// neighbours around it ($lib/photoNeighbours) instead of a whole library.
+// neighbours around it (#lib/photoNeighbours) instead of a whole library.
 //
 // The context decides what Previous / Next walk (the library's photos, the
 // album's, the photos at the map spot, the person's, the memory's) and

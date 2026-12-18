@@ -6,15 +6,15 @@
   // leaves, through the page's own back handler).
 
   import { onMount } from 'svelte';
-  import { focusable } from '$lib/focus/focusable';
-  import { focusManager } from '$lib/focus/manager';
-  import { toRemoteKey } from '$lib/focus/keys';
-  import { scrollPageToTop } from '$lib/focus/memory';
-  import { goBack } from '$lib/nav';
-  import { clientCapabilitiesHeader } from '$lib/api/capabilities';
-  import { collectDiagnostics, liveDiagEnv, type DiagSection } from '$lib/diagnostics';
-  import { shellParams } from '$lib/shell';
-  import { APP_VERSION } from '$lib/version';
+  import { focusable } from '#lib/focus/focusable.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import { toRemoteKey } from '#lib/focus/keys.ts';
+  import { scrollPageToTop } from '#lib/focus/memory.ts';
+  import { goBack } from '#lib/nav.ts';
+  import { clientCapabilitiesHeader } from '#lib/api/capabilities.ts';
+  import { collectDiagnostics, liveDiagEnv, type DiagSection } from '#lib/diagnostics.ts';
+  import { shellParams } from '#lib/shell.ts';
+  import { APP_VERSION } from '#lib/version.ts';
 
   let sections = $state<DiagSection[]>([]);
   let keyLog = $state<string[]>([]);

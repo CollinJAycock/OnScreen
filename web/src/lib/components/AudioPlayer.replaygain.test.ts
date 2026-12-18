@@ -6,12 +6,12 @@
 import { render, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import AudioPlayer from './AudioPlayer.svelte';
-import { audio } from '$lib/stores/audio';
+import { audio } from '#lib/stores/audio.ts';
 
 const mockProgress = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const mockItemGet = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   itemApi: { progress: mockProgress, get: mockItemGet },
   getApiBase: () => '',
   getBearerToken: () => null,

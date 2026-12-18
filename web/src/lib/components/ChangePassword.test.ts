@@ -4,8 +4,8 @@ import ChangePassword from './ChangePassword.svelte';
 const mockChange = vi.hoisted(() => vi.fn());
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 
-vi.mock('$lib/api', () => ({ userApi: { changePassword: mockChange } }));
-vi.mock('$lib/stores/toast', () => ({ toast }));
+vi.mock('#lib/api.ts', () => ({ userApi: { changePassword: mockChange } }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast }));
 
 beforeEach(() => {
   vi.clearAllMocks();

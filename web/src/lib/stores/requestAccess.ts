@@ -8,7 +8,7 @@
 // reports the viewed user's allowance.
 
 import { get, writable, type Writable } from 'svelte/store';
-import { requestsApi, type RequestQuota } from '$lib/api';
+import { requestsApi, type RequestQuota } from '#lib/api.ts';
 
 /** undefined = not loaded yet; null = the load failed (feature gates read
  *  both as "not allowed" for non-admins). */

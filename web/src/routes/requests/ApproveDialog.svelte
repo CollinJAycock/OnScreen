@@ -5,14 +5,14 @@
   // the common case is Approve → Enter. The page owns the API call; this
   // component only gathers the selection.
   import { onMount, tick } from 'svelte';
-  import type { ApproveRequestBody, ArrService, MediaRequest } from '$lib/api';
+  import type { ApproveRequestBody, ArrService, MediaRequest } from '#lib/api.ts';
   import {
     arrKindFor, arrKindLabel, buildApproveBody, candidateInstances, initialInstance,
     instanceLabel, pickProfileId, pickRootFolder, preferredFor,
     type ArrInstanceOptions, type ArrOptionsLoader,
   } from './approveOptions';
   import { formatBytes, seasonsLabel } from './requestRows';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     request: MediaRequest;

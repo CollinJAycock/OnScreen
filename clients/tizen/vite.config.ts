@@ -34,8 +34,8 @@ export default defineConfig({
     // longer read (Kit 3 errors if one exists).
     sveltekit({
       preprocess: vitePreprocess(),
-      // Kit 3 renamed `$lib` to `#lib`; keep `$lib`, used across the app.
-      alias: { $lib: 'src/lib' },
+      // `#lib/…` resolves through package.json "imports" (Kit 3's replacement
+      // for `$lib` and the deprecated `alias` option).
       adapter: adapter({
         pages: 'build',
         assets: 'build',

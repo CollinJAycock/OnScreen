@@ -14,11 +14,11 @@
     type WatchlistItem,
     type WatchlistSort,
     type WatchStatusValue,
-  } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
-  import { itemHref } from '$lib/itemHref';
-  import CardMenu from '$lib/components/CardMenu.svelte';
-  import WatchBadge from '$lib/components/WatchBadge.svelte';
+  } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { itemHref } from '#lib/itemHref.ts';
+  import CardMenu from '#lib/components/CardMenu.svelte';
+  import WatchBadge from '#lib/components/WatchBadge.svelte';
   import {
     WATCHLIST_STATUSES,
     applyStatusChange,
@@ -27,8 +27,8 @@
     statusLabel,
     tabCount,
     typeOptions,
-  } from '$lib/watchlist';
-  import { t, i18n, type Translator } from '$lib/i18n/index.svelte';
+  } from '#lib/watchlist.ts';
+  import { t, i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
   const PAGE_SIZE = 60;
 

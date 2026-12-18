@@ -1,6 +1,6 @@
 import { describeRules, emptyRulesForm, formToRules, rulesToForm } from './collectionRules';
 import { fitWithin } from './coverImage';
-import { setLocale } from '$lib/i18n/index.svelte';
+import { setLocale } from '#lib/i18n/index.svelte.ts';
 
 describe('collection rules form', () => {
   it('round-trips rules through the form', () => {

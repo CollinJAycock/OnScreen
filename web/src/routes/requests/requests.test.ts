@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import type { ArrService, MediaRequest } from '$lib/api';
+import type { ArrService, MediaRequest } from '#lib/api.ts';
 import Page from './+page.svelte';
 
 const mockGoto = vi.hoisted(() => vi.fn());
@@ -15,30 +15,30 @@ const mockProbe = vi.hoisted(() => vi.fn());
 const mockToast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   api: { getUser: mockGetUser },
   upcomingApi: { get: vi.fn().mockResolvedValue({ from: '', to: '', items: [], services: [] }) },
   requestsApi: { list: mockMine, cancel: vi.fn() },
   requestsAdminApi: { list: mockQueue, approve: mockApprove, decline: mockDecline, del: mockDelete },
   arrServicesApi: { list: mockArrList, probe: mockProbe },
 }));
-vi.mock('$lib/stores/pendingRequests', () => ({ refreshPendingRequests: mockRefreshPending }));
-vi.mock('$lib/stores/toast', () => ({ toast: mockToast }));
+vi.mock('#lib/stores/pendingRequests.ts', () => ({ refreshPendingRequests: mockRefreshPending }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast: mockToast }));
 const mockConfirm = vi.hoisted(() => vi.fn());
-vi.mock('$lib/native', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('$lib/native')>()),
+vi.mock('#lib/native.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('#lib/native.ts')>()),
   confirmAction: mockConfirm,
 }));
 // Requests on, and the account may request (the gates themselves are
 // covered in upcoming.test.ts).
-vi.mock('$lib/stores/capabilities', async () => {
+vi.mock('#lib/stores/capabilities.ts', async () => {
   const { writable } = await import('svelte/store');
   return {
     capabilities: writable({ features: { requests: true, upcoming: true } }),
     ensureCapabilities: vi.fn().mockResolvedValue(undefined),
   };
 });
-vi.mock('$lib/stores/requestAccess', async () => {
+vi.mock('#lib/stores/requestAccess.ts', async () => {
   const { writable } = await import('svelte/store');
   return {
     requestQuota: writable({ can_request: true, window_days: 7, movies: { limit: 0, used: 0, remaining: null }, tv: { limit: 0, used: 0, remaining: null } }),

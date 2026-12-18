@@ -6,8 +6,8 @@
 //
 // Pure module — no DOM, no Svelte store dependencies.
 
-import type { DayStreamTypes, StreamTotals } from '$lib/api';
-import { t, tn, type MessageKey, type PluralKey } from '$lib/i18n/index.svelte';
+import type { DayStreamTypes, StreamTotals } from '#lib/api.ts';
+import { t, tn, type MessageKey, type PluralKey } from '#lib/i18n/index.svelte.ts';
 
 export interface StreamCounts {
   direct_play: number;

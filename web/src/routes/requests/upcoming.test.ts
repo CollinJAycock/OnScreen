@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import type { UpcomingItem, UpcomingResponse, UpcomingService } from '$lib/api';
+import type { UpcomingItem, UpcomingResponse, UpcomingService } from '#lib/api.ts';
 import Page from './+page.svelte';
 import Upcoming from './Upcoming.svelte';
 import {
@@ -15,7 +15,7 @@ const mockMine = vi.hoisted(() => vi.fn());
 const mockQueue = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   api: { getUser: mockGetUser },
   upcomingApi: { get: mockUpcoming },
   requestsApi: { list: mockMine, cancel: vi.fn() },
@@ -23,13 +23,13 @@ vi.mock('$lib/api', () => ({
 }));
 // What the server advertises and the account may do; tests flip them.
 const gates = vi.hoisted(() => ({}) as { caps: (v: unknown) => void; quota: (v: unknown) => void });
-vi.mock('$lib/stores/capabilities', async () => {
+vi.mock('#lib/stores/capabilities.ts', async () => {
   const { writable } = await import('svelte/store');
   const capabilities = writable<unknown>(null);
   gates.caps = capabilities.set;
   return { capabilities, ensureCapabilities: vi.fn().mockResolvedValue(undefined) };
 });
-vi.mock('$lib/stores/requestAccess', async () => {
+vi.mock('#lib/stores/requestAccess.ts', async () => {
   const { writable } = await import('svelte/store');
   const requestQuota = writable<unknown>(undefined);
   gates.quota = requestQuota.set;

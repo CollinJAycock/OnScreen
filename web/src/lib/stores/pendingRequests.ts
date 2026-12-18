@@ -1,5 +1,5 @@
 import { writable } from 'svelte/store';
-import { requestsAdminApi } from '$lib/api';
+import { requestsAdminApi } from '#lib/api.ts';
 
 /** Number of media requests waiting for approval — the admin nav badge.
  *  Only meaningful for admins; stays 0 for everyone else. */

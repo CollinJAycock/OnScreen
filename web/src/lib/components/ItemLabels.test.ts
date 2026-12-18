@@ -6,8 +6,8 @@ const mockList = vi.hoisted(() => vi.fn());
 const mockSetItem = vi.hoisted(() => vi.fn());
 const mockApply = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('$lib/api')>()),
+vi.mock('#lib/api.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('#lib/api.ts')>()),
   labelApi: { list: mockList, setItem: mockSetItem, apply: mockApply },
 }));
 

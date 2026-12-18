@@ -1,10 +1,10 @@
 // Receiver side of "Play on…" (playback.transfer SSE event, see
-// $lib/play-on for the sender). Pure — the layout subscription only fetches
+// #lib/play-on for the sender). Pure — the layout subscription only fetches
 // the item and executes the action returned here, so the routing and the
 // start-position handling are unit-tested directly.
 
-import type { Chapter } from '$lib/api';
-import type { AudioTrack } from '$lib/stores/audio';
+import type { Chapter } from '#lib/api.ts';
+import type { AudioTrack } from '#lib/stores/audio.ts';
 
 /** Item types the receiver starts in the audio player; everything else
  *  opens the watch page. */

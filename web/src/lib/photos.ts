@@ -3,7 +3,7 @@
 // resize endpoint), face crops, the original-download file of a RAW + JPEG
 // pair, and the memories selection the viewer walks.
 
-import { assetUrl, type ItemFile } from '$lib/api';
+import { assetUrl, type ItemFile } from '#lib/api.ts';
 
 /** Camera RAW extensions the server recognises (internal/rawpreview). */
 export const RAW_EXTENSIONS = ['cr2', 'cr3', 'nef', 'arw', 'dng', 'raf', 'orf', 'rw2', 'pef'] as const;

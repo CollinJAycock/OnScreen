@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { unreadCount } from '$lib/stores/notifications';
+  import { unreadCount } from '#lib/stores/notifications.ts';
   import { createEventDispatcher } from 'svelte';
-  import { i18n } from '$lib/i18n/index.svelte';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
 
   const dispatch = createEventDispatcher();
 

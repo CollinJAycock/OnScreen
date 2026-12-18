@@ -9,10 +9,10 @@
   // internet limit) are shown disabled, so the menu explains why 1080p is
   // missing instead of just not offering it.
   import { onDestroy } from 'svelte';
-  import { assetUrl, downloadsApi, type DownloadJob, type DownloadQuality } from '$lib/api';
-  import { isTauri, nativeDownload } from '$lib/native';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { assetUrl, downloadsApi, type DownloadJob, type DownloadQuality } from '#lib/api.ts';
+  import { isTauri, nativeDownload } from '#lib/native.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
   import {
     DOWNLOAD_POLL_MS,
     convertedFilename,
@@ -21,7 +21,7 @@
     originalFilename,
     progressPercent,
     startBrowserDownload,
-  } from '$lib/downloads';
+  } from '#lib/downloads.ts';
 
   interface Props {
     itemId: string;

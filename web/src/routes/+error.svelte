@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { page } from '$lib/stores/page.svelte';
-  import { i18n } from '$lib/i18n/index.svelte';
+  import { page } from '#lib/stores/page.svelte.ts';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
 </script>
 
 <svelte:head><title>{$i18n('error.pageTitle', { status: $page.status })}</title></svelte:head>

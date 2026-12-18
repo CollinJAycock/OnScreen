@@ -6,8 +6,8 @@
 // text re-renders when the language changes; it defaults to the current one.
 
 import { get } from 'svelte/store';
-import type { LibraryTrickplayStatus } from '$lib/api';
-import { i18n, type Translator } from '$lib/i18n/index.svelte';
+import type { LibraryTrickplayStatus } from '#lib/api.ts';
+import { i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
 // Library types whose items are videos the server can build seek-bar
 // thumbnails for. Mirrors library.DefaultTrickplayEnabled on the server (the

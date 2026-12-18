@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { i18n } from '$lib/i18n/index.svelte';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
 
   const site = 'onscreen.wolverscreen.com';
   const email = 'collin.j.aycock@gmail.com';

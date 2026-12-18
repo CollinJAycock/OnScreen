@@ -15,14 +15,14 @@
   import { onMount, onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { api, endpoints, Unauthorized, type ItemDetail, type ChildItem, type MediaItem } from '$lib/api';
-  import { focusManager } from '$lib/focus/manager';
-  import { toRemoteKey } from '$lib/focus/keys';
-  import { goBack } from '$lib/nav';
-  import { SLIDESHOW_HINT_MS, Slideshow, photoCommand } from '$lib/slideshow';
-  import { PhotoWindow, libraryListings, takePhotoSource, type PhotoPager } from '$lib/photoWindow';
-  import { defaultSortFor } from '$lib/librarySort';
-  import { i18n, t } from '$lib/i18n/index.svelte';
+  import { api, endpoints, Unauthorized, type ItemDetail, type ChildItem, type MediaItem } from '#lib/api/index.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import { toRemoteKey } from '#lib/focus/keys.ts';
+  import { goBack } from '#lib/nav.ts';
+  import { SLIDESHOW_HINT_MS, Slideshow, photoCommand } from '#lib/slideshow.ts';
+  import { PhotoWindow, libraryListings, takePhotoSource, type PhotoPager } from '#lib/photoWindow.ts';
+  import { defaultSortFor } from '#lib/librarySort.ts';
+  import { i18n, t } from '#lib/i18n/index.svelte.ts';
 
   const initialId = $derived(page.params.id!);
 

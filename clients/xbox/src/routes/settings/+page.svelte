@@ -10,18 +10,18 @@
 
   import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
-  import { afterForgetServer } from '$lib/shell';
-  import { api, endpoints, Unauthorized } from '$lib/api';
-  import { focusable, focusScope } from '$lib/focus/focusable';
-  import { focusManager } from '$lib/focus/manager';
-  import { focusFirstOf, restoreAgain, restoreGuard, restoreKeyed, takeFocusMemo } from '$lib/focus/memory';
-  import QrCode from '$lib/components/QrCode.svelte';
-  import TopNav from '$lib/components/TopNav.svelte';
-  import { PRIVACY_POLICY_URL } from '$lib/legal';
-  import { pushTo } from '$lib/nav';
-  import { APP_VERSION } from '$lib/version';
-  import { hasExtraScrobblers, scrobbleSummary } from '$lib/scrobbleLink';
-  import OptionsDialog from '$lib/components/OptionsDialog.svelte';
+  import { afterForgetServer } from '#lib/shell.ts';
+  import { api, endpoints, Unauthorized } from '#lib/api/index.ts';
+  import { focusable, focusScope } from '#lib/focus/focusable.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import { focusFirstOf, restoreAgain, restoreGuard, restoreKeyed, takeFocusMemo } from '#lib/focus/memory.ts';
+  import QrCode from '#lib/components/QrCode.svelte';
+  import TopNav from '#lib/components/TopNav.svelte';
+  import { PRIVACY_POLICY_URL } from '#lib/legal.ts';
+  import { pushTo } from '#lib/nav.ts';
+  import { APP_VERSION } from '#lib/version.ts';
+  import { hasExtraScrobblers, scrobbleSummary } from '#lib/scrobbleLink.ts';
+  import OptionsDialog from '#lib/components/OptionsDialog.svelte';
   import {
     LANGUAGE_OPTIONS,
     QUALITY_ROWS,
@@ -38,12 +38,12 @@
     subtitleModeLabel,
     type QualityField,
     type QualityRow,
-  } from '$lib/settingsPrefs';
-  import { subtitleModeOf, type SubtitleMode } from '$lib/subtitleSelect';
-  import type { ScrobbleStatus } from '$lib/api';
-  import { LOCALES, LOCALE_NAMES, i18n, locale, storedLocale, t, type Locale } from '$lib/i18n/index.svelte';
-  import { chooseLocale } from '$lib/i18n/account';
-  import type { QualityProfileUpdate, UserPreferences } from '$lib/api/endpoints';
+  } from '#lib/settingsPrefs.ts';
+  import { subtitleModeOf, type SubtitleMode } from '#lib/subtitleSelect.ts';
+  import type { ScrobbleStatus } from '#lib/api/index.ts';
+  import { LOCALES, LOCALE_NAMES, i18n, locale, storedLocale, t, type Locale } from '#lib/i18n/index.svelte.ts';
+  import { chooseLocale } from '#lib/i18n/account.ts';
+  import type { QualityProfileUpdate, UserPreferences } from '#lib/api/endpoints.ts';
 
   const username = $derived(api.getUser()?.username ?? '');
   const serverUrl = $derived(api.getOrigin() ?? '');

@@ -7,9 +7,9 @@
 // translator as an optional last argument: Svelte callers pass $i18n so the
 // text re-renders when the language changes; it defaults to the current one.
 import { get } from 'svelte/store';
-import type { HubItem, MediaItem, UpNext, WatchFilter } from '$lib/api';
-import { episodeShortCode } from '$lib/episodeRange';
-import { i18n, type MessageKey, type Translator } from '$lib/i18n/index.svelte';
+import type { HubItem, MediaItem, UpNext, WatchFilter } from '#lib/api.ts';
+import { episodeShortCode } from '#lib/episodeRange.ts';
+import { i18n, type MessageKey, type Translator } from '#lib/i18n/index.svelte.ts';
 
 /**
  * "S2 · E5", or "S1 · E1–E2" for a multi-episode file (episodeEnd past

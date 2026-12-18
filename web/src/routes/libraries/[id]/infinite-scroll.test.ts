@@ -1,5 +1,5 @@
 import { render, waitFor } from '@testing-library/svelte';
-import type { MediaItem } from '$lib/api';
+import type { MediaItem } from '#lib/api.ts';
 
 const mockListItems = vi.hoisted(() => vi.fn());
 const mockLibraryGet = vi.hoisted(() => vi.fn());
@@ -19,8 +19,8 @@ const route = vi.hoisted(() => {
 });
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), replaceState: vi.fn() }));
-vi.mock('$lib/stores/page.svelte', () => ({ page: { subscribe: route.subscribe } }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/stores/page.svelte.ts', () => ({ page: { subscribe: route.subscribe } }));
+vi.mock('#lib/api.ts', () => ({
   libraryApi: { get: mockLibraryGet, scan: vi.fn() },
   mediaApi: {
     listItems: mockListItems,
@@ -33,7 +33,7 @@ vi.mock('$lib/api', () => ({
   playlistApi: { list: vi.fn().mockResolvedValue([]) },
   assetUrl: (p: string) => p,
 }));
-vi.mock('$lib/stores/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 import Page from './+page.svelte';
 

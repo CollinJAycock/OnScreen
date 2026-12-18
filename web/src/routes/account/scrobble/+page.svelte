@@ -3,10 +3,10 @@
   // Last.fm and Trakt. Lived under /settings/scrobble, which only admins can
   // open; that address now redirects here.
   import { onMount, onDestroy } from 'svelte';
-  import { scrobbleApi, type ScrobbleStatus, type LastFMLinkStart, type TraktLinkStart } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n } from '$lib/i18n/index.svelte';
-  import { pollLink, type LinkOutcome } from '$lib/scrobbleLink';
+  import { scrobbleApi, type ScrobbleStatus, type LastFMLinkStart, type TraktLinkStart } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
+  import { pollLink, type LinkOutcome } from '#lib/scrobbleLink.ts';
 
   type View = 'loading' | 'unlinked' | 'linked';
 

@@ -8,8 +8,8 @@
 // read from the files' tags — so genre/year browsing on a music library
 // always lands on albums.
 
-import type { SortField } from '$lib/api';
-import type { MessageKey } from '$lib/i18n/index.svelte';
+import type { SortField } from '#lib/api.ts';
+import type { MessageKey } from '#lib/i18n/index.svelte.ts';
 
 export type MusicView = 'artists' | 'albums';
 

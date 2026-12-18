@@ -3,7 +3,7 @@
 // Trakt's code), so the settings page can't be told when that happens — it
 // asks the server's "complete" endpoint until the link settles.
 
-import type { ScrobbleLinkResult } from '$lib/api';
+import type { ScrobbleLinkResult } from '#lib/api.ts';
 
 /** How a poll ended. 'expired' also covers giving up at the deadline. */
 export type LinkOutcome = Exclude<ScrobbleLinkResult['status'], 'pending' | 'slow_down'>;

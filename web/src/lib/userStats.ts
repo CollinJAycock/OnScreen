@@ -8,7 +8,7 @@
 // Dates and numbers use the interface language.
 import { get } from 'svelte/store';
 import { api, assetUrl } from './api';
-import { formatNumber, locale, i18n, type MessageKey, type Translator } from '$lib/i18n/index.svelte';
+import { formatNumber, locale, i18n, type MessageKey, type Translator } from '#lib/i18n/index.svelte.ts';
 
 export type StatsRange = '30d' | '90d' | '365d' | 'all' | `year:${number}`;
 

@@ -4,7 +4,7 @@ import ReportProblemButton from './ReportProblemButton.svelte';
 const mockListMine = vi.hoisted(() => vi.fn());
 const mockCreate = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   issuesApi: { listMine: mockListMine, create: mockCreate },
 }));
 

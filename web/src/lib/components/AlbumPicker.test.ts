@@ -7,10 +7,10 @@ const mockAddItem = vi.hoisted(() => vi.fn());
 const mockToastSuccess = vi.hoisted(() => vi.fn());
 const mockToastError = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   photoAlbumApi: { list: mockList, create: mockCreate, addItem: mockAddItem },
 }));
-vi.mock('$lib/stores/toast', () => ({
+vi.mock('#lib/stores/toast.ts', () => ({
   toast: { success: mockToastSuccess, error: mockToastError },
 }));
 

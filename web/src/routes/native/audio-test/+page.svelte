@@ -4,8 +4,8 @@
     isTauri, listAudioDevices, playTestTone, stopAudio,
     audioPlayUrl, audioState, audioPause, audioResume,
     type AudioDevice, type PlaybackStatus,
-  } from '$lib/native';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  } from '#lib/native.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   let loading = true;
   let devices: AudioDevice[] = [];

@@ -12,13 +12,13 @@
   // that was opened takes focus again.
   import { onMount, tick, untrack } from 'svelte';
   import { goto } from '$app/navigation';
-  import { endpoints, Unauthorized } from '$lib/api';
-  import { focusScope } from '$lib/focus/focusable';
-  import { focusManager } from '$lib/focus/manager';
-  import { focusFirstOf, restoreGuard, restoreKeyed, type FocusMemo } from '$lib/focus/memory';
-  import { i18n } from '$lib/i18n/index.svelte';
-  import { LibrarySearch, MIN_QUERY, resultTypeLabel, searchResultKey, type SearchState } from '$lib/librarySearch';
-  import { openItem } from '$lib/nav';
+  import { endpoints, Unauthorized } from '#lib/api/index.ts';
+  import { focusScope } from '#lib/focus/focusable.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import { focusFirstOf, restoreGuard, restoreKeyed, type FocusMemo } from '#lib/focus/memory.ts';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
+  import { LibrarySearch, MIN_QUERY, resultTypeLabel, searchResultKey, type SearchState } from '#lib/librarySearch.ts';
+  import { openItem } from '#lib/nav.ts';
   import OnScreenKeyboard from './OnScreenKeyboard.svelte';
   import PosterCard from './PosterCard.svelte';
 

@@ -11,10 +11,10 @@
   // antimeridian, which the server's filter can't cross).
   import { onMount, tick } from 'svelte';
   import { goto, replaceState } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
+  import { page } from '#lib/stores/page.svelte.ts';
   import { get } from 'svelte/store';
-  import { libraryApi, photoApi, assetUrl, type Library, type PhotoMapPoint } from '$lib/api';
-  import { createPhotoMap, type PhotoMapHandle } from '$lib/photoMapLeaflet';
+  import { libraryApi, photoApi, assetUrl, type Library, type PhotoMapPoint } from '#lib/api.ts';
+  import { createPhotoMap, type PhotoMapHandle } from '#lib/photoMapLeaflet.ts';
   import {
     MAP_POINT_LIMIT,
     bboxQueries,
@@ -33,10 +33,10 @@
     saveMapView,
     takenRangeLabel,
     type Cluster,
-  } from '$lib/photoMap';
-  import { photoViewerHref } from '$lib/photoViewerContext';
-  import { isBrowserImage, photoImageUrl } from '$lib/photos';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  } from '#lib/photoMap.ts';
+  import { photoViewerHref } from '#lib/photoViewerContext.ts';
+  import { isBrowserImage, photoImageUrl } from '#lib/photos.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   // Thumbnails listed for one marker; a world-zoom cluster can hold
   // thousands, and zooming in splits it up.

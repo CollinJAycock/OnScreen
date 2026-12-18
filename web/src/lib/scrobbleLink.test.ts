@@ -1,5 +1,5 @@
 import { pollLink, SLOW_DOWN_STEP_MS } from './scrobbleLink';
-import type { ScrobbleLinkResult } from '$lib/api';
+import type { ScrobbleLinkResult } from '#lib/api.ts';
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());

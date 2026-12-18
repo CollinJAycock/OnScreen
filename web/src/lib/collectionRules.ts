@@ -5,7 +5,7 @@
 // translator (a template passes $i18n so the text follows a language change).
 import { get } from 'svelte/store';
 import type { CollectionRules } from './api';
-import { i18n, type Translator } from '$lib/i18n/index.svelte';
+import { i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
 export interface RulesForm {
   movies: boolean;

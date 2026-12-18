@@ -7,7 +7,7 @@
 // that's fine for our use case (toggle-and-refresh).
 
 import { get, writable, type Writable } from 'svelte/store';
-import { capabilitiesApi, type CapabilitiesResponse } from '$lib/api';
+import { capabilitiesApi, type CapabilitiesResponse } from '#lib/api.ts';
 
 export const capabilities: Writable<CapabilitiesResponse | null> = writable(null);
 

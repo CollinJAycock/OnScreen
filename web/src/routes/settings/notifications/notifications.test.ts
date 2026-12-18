@@ -14,7 +14,7 @@ import {
   updatePayload,
   validateForm,
 } from './notifications';
-import type { NotificationAgent, NotificationAgentEvent } from '$lib/api';
+import type { NotificationAgent, NotificationAgentEvent } from '#lib/api.ts';
 
 const mockList = vi.hoisted(() => vi.fn());
 const mockEvents = vi.hoisted(() => vi.fn());
@@ -25,7 +25,7 @@ const mockTest = vi.hoisted(() => vi.fn());
 const toastSuccess = vi.hoisted(() => vi.fn());
 const toastError = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   notificationAgentApi: {
     list: mockList,
     events: mockEvents,
@@ -36,7 +36,7 @@ vi.mock('$lib/api', () => ({
   },
 }));
 
-vi.mock('$lib/stores/toast', () => ({
+vi.mock('#lib/stores/toast.ts', () => ({
   toast: { success: toastSuccess, error: toastError, info: vi.fn() },
 }));
 

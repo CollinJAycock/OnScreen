@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  import { liveTvApi, type LiveTVTuner, type LiveTVEPGSource, type LiveTVChannel, type LiveTVBroadcast } from '$lib/api';
-  import { confirmAction } from '$lib/native';
-  import { toast } from '$lib/stores/toast';
-  import DVRPostProcessing from '$lib/components/DVRPostProcessing.svelte';
-  import { t, tn, i18n, type MessageKey, type Translator } from '$lib/i18n/index.svelte';
+  import { liveTvApi, type LiveTVTuner, type LiveTVEPGSource, type LiveTVChannel, type LiveTVBroadcast } from '#lib/api.ts';
+  import { confirmAction } from '#lib/native.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import DVRPostProcessing from '#lib/components/DVRPostProcessing.svelte';
+  import { t, tn, i18n, type MessageKey, type Translator } from '#lib/i18n/index.svelte.ts';
 
   let tuners: LiveTVTuner[] = [];
   let epgSources: LiveTVEPGSource[] = [];

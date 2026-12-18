@@ -9,10 +9,10 @@
     type MediaItem,
     type Library,
     type WatchFilter,
-  } from '$lib/api';
-  import { focusable } from '$lib/focus/focusable';
-  import type { RemoteKey } from '$lib/focus/keys';
-  import { focusManager } from '$lib/focus/manager';
+  } from '#lib/api/index.ts';
+  import { focusable } from '#lib/focus/focusable.ts';
+  import type { RemoteKey } from '#lib/focus/keys.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
   import {
     focusFirstOf,
     restoreFocusTo,
@@ -21,18 +21,18 @@
     takeFocusMemo,
     type FocusMemo,
     type RestoreGuard,
-  } from '$lib/focus/memory';
-  import LibrarySearch from '$lib/components/LibrarySearch.svelte';
-  import OptionsDialog from '$lib/components/OptionsDialog.svelte';
-  import PosterCard from '$lib/components/PosterCard.svelte';
-  import Spinner from '$lib/components/Spinner.svelte';
-  import TopNav from '$lib/components/TopNav.svelte';
-  import { i18n, t } from '$lib/i18n/index.svelte';
-  import { latestOnly } from '$lib/latest';
-  import { letterAt, loadLetters, planJump, railSort } from '$lib/letterRail';
-  import { openItem, goBack } from '$lib/nav';
-  import { offerPhotoSource } from '$lib/photoWindow';
-  import { Pager, nearEnd, restoreStart, storedCardRow, uniqueBy } from '$lib/paging';
+  } from '#lib/focus/memory.ts';
+  import LibrarySearch from '#lib/components/LibrarySearch.svelte';
+  import OptionsDialog from '#lib/components/OptionsDialog.svelte';
+  import PosterCard from '#lib/components/PosterCard.svelte';
+  import Spinner from '#lib/components/Spinner.svelte';
+  import TopNav from '#lib/components/TopNav.svelte';
+  import { i18n, t } from '#lib/i18n/index.svelte.ts';
+  import { latestOnly } from '#lib/latest.ts';
+  import { letterAt, loadLetters, planJump, railSort } from '#lib/letterRail.ts';
+  import { openItem, goBack } from '#lib/nav.ts';
+  import { offerPhotoSource } from '#lib/photoWindow.ts';
+  import { Pager, nearEnd, restoreStart, storedCardRow, uniqueBy } from '#lib/paging.ts';
   import {
     SORT_OPTIONS,
     defaultSortFor,
@@ -41,7 +41,7 @@
     sortKey,
     sortLabel,
     type LibrarySort,
-  } from '$lib/librarySort';
+  } from '#lib/librarySort.ts';
   import {
     WATCH_FILTER_OPTIONS,
     cardWatchBadge,
@@ -50,7 +50,7 @@
     hasWatchFields,
     parseWatchFilter,
     supportsWatchState,
-  } from '$lib/watchState';
+  } from '#lib/watchState.ts';
 
   // Six posters a row (see .grid). The grid pages 100 at a time and asks for
   // the next page once focus reaches the last two rows, so a big library
@@ -97,7 +97,7 @@
   // refills and the card the user opened takes focus again.
   let restoring = $state(false);
 
-  // The A–Z rail beside the grid ($lib/letterRail), in title order on a
+  // The A–Z rail beside the grid (#lib/letterRail), in title order on a
   // server with the index. A letter opens the grid at its first item
   // (Pager.startAt) instead of paging through every row before it, so the
   // grid can start part way down the listing: `windowStart` is the row its

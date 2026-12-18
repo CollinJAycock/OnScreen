@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { api, analyticsApi, sessionsApi, assetUrl, type AnalyticsData, type DayCount, type DayBytes, type DayStreamTypes, type ActiveSession } from '$lib/api';
+  import { api, analyticsApi, sessionsApi, assetUrl, type AnalyticsData, type DayCount, type DayBytes, type DayStreamTypes, type ActiveSession } from '#lib/api.ts';
   import {
     STREAM_SEGMENTS, REPORTED_SEGMENTS, NOT_REPORTED_NOTE, emptyCounts, normalizeStreamDay, countTotal,
     resolveTotals, reportedShares, fmtShare, segmentWidth, streamBreakdown, type StreamDay
   } from './stream-types';
-  import { locale, t, i18n, type Translator } from '$lib/i18n/index.svelte';
+  import { locale, t, i18n, type Translator } from '#lib/i18n/index.svelte.ts';
   import NowPlayingCard from './NowPlayingCard.svelte';
   import StopStreamDialog from './StopStreamDialog.svelte';
 

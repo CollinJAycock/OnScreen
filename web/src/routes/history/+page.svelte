@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { historyApi, assetUrl, type WatchHistoryItem } from '$lib/api';
-  import { itemHref } from '$lib/itemHref';
-  import { t, i18n, type MessageKey, type Translator } from '$lib/i18n/index.svelte';
+  import { historyApi, assetUrl, type WatchHistoryItem } from '#lib/api.ts';
+  import { itemHref } from '#lib/itemHref.ts';
+  import { t, i18n, type MessageKey, type Translator } from '#lib/i18n/index.svelte.ts';
 
   let items: WatchHistoryItem[] = [];
   let loading = true;

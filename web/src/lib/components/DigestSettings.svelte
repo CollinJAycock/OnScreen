@@ -3,9 +3,9 @@
   // and "Send me a test digest now". Users opt in themselves on their
   // Account page; nothing goes out until this is on and SMTP is configured.
   import { onMount } from 'svelte';
-  import { digestApi, type DigestSettings } from '$lib/userStats';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n, type MessageKey } from '$lib/i18n/index.svelte';
+  import { digestApi, type DigestSettings } from '#lib/userStats.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n, type MessageKey } from '#lib/i18n/index.svelte.ts';
 
   let cfg: DigestSettings | null = null;
   let loading = true;

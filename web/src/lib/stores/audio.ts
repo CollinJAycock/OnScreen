@@ -1,6 +1,6 @@
 import { writable, derived, get } from 'svelte/store';
-import type { Chapter } from '$lib/api';
-import type { ReplayGainInfo } from '$lib/replaygain';
+import type { Chapter } from '#lib/api.ts';
+import type { ReplayGainInfo } from '#lib/replaygain.ts';
 
 export interface AudioTrack {
   id: string;          // media_item id (track)

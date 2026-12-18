@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { api } from '$lib/api';
+  import { api } from '#lib/api/index.ts';
 
   // In place of the splash, not on top of it: no history entry leads back
   // to a screen that only redirects (Back itself is the app's, lib/appExit).

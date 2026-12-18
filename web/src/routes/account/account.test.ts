@@ -8,23 +8,23 @@ import Page from './+page.svelte';
 const mockGetPrefs = vi.hoisted(() => vi.fn());
 const Stub = vi.hoisted(() => () => {});
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   getApiBase: () => '/api/v1',
   userApi: { getPreferences: mockGetPrefs, exportMyData: vi.fn() },
 }));
-vi.mock('$lib/stores/capabilities', async () => {
+vi.mock('#lib/stores/capabilities.ts', async () => {
   const { writable } = await import('svelte/store');
   return { capabilities: writable(null), ensureCapabilities: vi.fn() };
 });
-vi.mock('$lib/stores/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
-vi.mock('$lib/components/SignedInDevices.svelte', () => ({ default: Stub }));
-vi.mock('$lib/components/MyDownloads.svelte', () => ({ default: Stub }));
-vi.mock('$lib/components/ApiKeys.svelte', () => ({ default: Stub }));
-vi.mock('$lib/components/PlaybackQuality.svelte', () => ({ default: Stub }));
-vi.mock('$lib/components/DigestOptIn.svelte', () => ({ default: Stub }));
-vi.mock('$lib/components/ChangePassword.svelte', () => ({ default: Stub }));
-vi.mock('$lib/components/TwoFactor.svelte', () => ({ default: Stub }));
-vi.mock('$lib/components/LanguagePrefs.svelte', () => ({ default: Stub }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('#lib/components/SignedInDevices.svelte', () => ({ default: Stub }));
+vi.mock('#lib/components/MyDownloads.svelte', () => ({ default: Stub }));
+vi.mock('#lib/components/ApiKeys.svelte', () => ({ default: Stub }));
+vi.mock('#lib/components/PlaybackQuality.svelte', () => ({ default: Stub }));
+vi.mock('#lib/components/DigestOptIn.svelte', () => ({ default: Stub }));
+vi.mock('#lib/components/ChangePassword.svelte', () => ({ default: Stub }));
+vi.mock('#lib/components/TwoFactor.svelte', () => ({ default: Stub }));
+vi.mock('#lib/components/LanguagePrefs.svelte', () => ({ default: Stub }));
 
 beforeEach(() => {
   vi.clearAllMocks();

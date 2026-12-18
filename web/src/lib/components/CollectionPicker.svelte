@@ -1,7 +1,7 @@
 <script lang="ts">
   import { createEventDispatcher } from 'svelte';
-  import { collectionApi, type Collection } from '$lib/api';
-  import { t, tn, i18n } from '$lib/i18n/index.svelte';
+  import { collectionApi, type Collection } from '#lib/api.ts';
+  import { t, tn, i18n } from '#lib/i18n/index.svelte.ts';
 
   /** The movies / shows to add (one from an item page, several from a
    *  library selection). */

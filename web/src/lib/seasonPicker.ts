@@ -3,8 +3,8 @@
 // in the request body. Pure module so the rules are unit-tested without
 // mounting SeasonPicker.svelte.
 
-import type { SeasonInfo } from '$lib/api';
-import { t as translate, tn, type MessageKey } from '$lib/i18n/index.svelte';
+import type { SeasonInfo } from '#lib/api.ts';
+import { t as translate, tn, type MessageKey } from '#lib/i18n/index.svelte.ts';
 
 /** Where a season stands for this user:
  *  owned     — every aired episode is in the library ("In library")

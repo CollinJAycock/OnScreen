@@ -1,14 +1,14 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
-  import { libraryApi, hubApi, userApi, itemApi, assetUrl, waitForAuthBootstrap, type Library, type HubItem, type HubData, type HubLibraryRow, type HubRowPref, type HubCollectionRow } from '$lib/api';
-  import { itemHref } from '$lib/itemHref';
-  import { toast } from '$lib/stores/toast';
-  import { nextUpSubtitle, removeById, restoreAt } from '$lib/watchState';
-  import { libraryGridHref } from '$lib/musicBrowse';
-  import { memoriesApi, type MemoryGroup } from '$lib/api';
-  import { isBrowserImage, localISODate, photoImageUrl } from '$lib/photos';
-  import { t, i18n, type MessageKey } from '$lib/i18n/index.svelte';
+  import { libraryApi, hubApi, userApi, itemApi, assetUrl, waitForAuthBootstrap, type Library, type HubItem, type HubData, type HubLibraryRow, type HubRowPref, type HubCollectionRow } from '#lib/api.ts';
+  import { itemHref } from '#lib/itemHref.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { nextUpSubtitle, removeById, restoreAt } from '#lib/watchState.ts';
+  import { libraryGridHref } from '#lib/musicBrowse.ts';
+  import { memoriesApi, type MemoryGroup } from '#lib/api.ts';
+  import { isBrowserImage, localISODate, photoImageUrl } from '#lib/photos.ts';
+  import { t, i18n, type MessageKey } from '#lib/i18n/index.svelte.ts';
 
   // Memories ("3 years ago today") — only fetched when the user can open a
   // photo library, and only shown when there's something to show.

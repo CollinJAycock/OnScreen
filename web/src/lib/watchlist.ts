@@ -6,9 +6,9 @@
 // current one; Svelte callers pass $i18n so the text follows a language
 // change).
 import { get } from 'svelte/store';
-import type { WatchlistCounts, WatchlistItem, WatchStatusValue } from '$lib/api';
-import { episodeCode } from '$lib/watchState';
-import { i18n, type MessageKey, type Translator } from '$lib/i18n/index.svelte';
+import type { WatchlistCounts, WatchlistItem, WatchStatusValue } from '#lib/api.ts';
+import { episodeCode } from '#lib/watchState.ts';
+import { i18n, type MessageKey, type Translator } from '#lib/i18n/index.svelte.ts';
 
 /** Tab order: Plan to Watch first, then the tracker progression. */
 export const WATCHLIST_STATUSES: WatchStatusValue[] = [

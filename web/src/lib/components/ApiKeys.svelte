@@ -6,11 +6,11 @@
   // The create dialog is a native <dialog> opened with showModal(), like
   // ReportProblemButton: top layer, focus trap and Escape for free.
   import { onMount } from 'svelte';
-  import { apiKeyApi, type ApiKey, type CreatedApiKey } from '$lib/api';
-  import { confirmAction } from '$lib/native';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n } from '$lib/i18n/index.svelte';
-  import { relativeTime } from '$lib/signedInDevices';
+  import { apiKeyApi, type ApiKey, type CreatedApiKey } from '#lib/api.ts';
+  import { confirmAction } from '#lib/native.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
+  import { relativeTime } from '#lib/signedInDevices.ts';
   import {
     EXPIRY_OPTIONS,
     expiryFromDays,
@@ -18,7 +18,7 @@
     scopeLabel,
     sortKeys,
     validKeyName,
-  } from '$lib/apiKeys';
+  } from '#lib/apiKeys.ts';
 
   interface Props {
     admin?: boolean;

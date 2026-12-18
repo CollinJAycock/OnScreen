@@ -3,7 +3,7 @@
 // where this one left off, with a localStorage copy as the fallback when the
 // server can't be reached. Pure helpers, so they are unit-tested without
 // mounting the reader.
-import type { ReadingProgress } from '$lib/api';
+import type { ReadingProgress } from '#lib/api.ts';
 
 /** A position as this browser saw it. */
 export interface LocalPosition {

@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n, tn } from '$lib/i18n/index.svelte';
-  import { libraryApi, maintenanceApi, type Library, type ReprobeResult } from '$lib/api';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n, tn } from '#lib/i18n/index.svelte.ts';
+  import { libraryApi, maintenanceApi, type Library, type ReprobeResult } from '#lib/api.ts';
 
   let libraries: Library[] = [];
   let scope = ''; // '' = all libraries; otherwise a library id

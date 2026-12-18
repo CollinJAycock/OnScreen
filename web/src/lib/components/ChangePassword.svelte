@@ -4,9 +4,9 @@
   // this browser stays signed in (its next request renews its sign-in). The
   // rare old sign-in that can't be told apart from the others is signed out
   // too, and is sent to the sign-in page.
-  import { userApi } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { userApi } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   // Matches the server's password policy (MinPasswordLength).
   const MIN_LENGTH = 12;

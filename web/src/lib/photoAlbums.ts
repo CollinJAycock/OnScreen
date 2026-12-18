@@ -9,7 +9,7 @@
 
 import { get } from 'svelte/store';
 import type { PhotoAlbum } from './api';
-import { t, i18n, type Translator } from '$lib/i18n/index.svelte';
+import { t, i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
 /** How many photos GET /photo-albums/{id}/items returns at most (the
  *  server's photoAlbumPageDefault). */

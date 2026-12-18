@@ -4,7 +4,7 @@
 // next season or album). Pure so the ordering rules are checkable without
 // mounting the player.
 
-import { stableSort } from '$lib/stableSort';
+import { stableSort } from '#lib/stableSort.ts';
 import type { ChildItem } from '../api/types';
 
 /** Play order within a container: disc, then index. No disc_number means

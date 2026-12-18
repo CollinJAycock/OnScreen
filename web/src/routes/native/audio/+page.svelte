@@ -13,10 +13,10 @@
     type ReplayGainMode,
     type ActiveBackend,
     type PlaybackStatus,
-  } from '$lib/native';
-  import { nativeEngine } from '$lib/stores/nativeEngine';
-  import { replayGainSettings, setReplayGainMode, setReplayGainPreamp } from '$lib/stores/replayGain';
-  import { i18n, type MessageKey } from '$lib/i18n/index.svelte';
+  } from '#lib/native.ts';
+  import { nativeEngine } from '#lib/stores/nativeEngine.ts';
+  import { replayGainSettings, setReplayGainMode, setReplayGainPreamp } from '#lib/stores/replayGain.ts';
+  import { i18n, type MessageKey } from '#lib/i18n/index.svelte.ts';
 
   // Defaults match the Rust-side atomics: off + 0 dB preamp. Stored
   // in localStorage so reopening the desktop app picks up the user's

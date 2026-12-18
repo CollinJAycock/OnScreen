@@ -16,7 +16,7 @@ const mockGetServerUrl = vi.hoisted(() => vi.fn());
 const mockGetStoredTokens = vi.hoisted(() => vi.fn());
 const mockReloadApp = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/native', () => ({
+vi.mock('#lib/native.ts', () => ({
   isTauri: () => true,
   getServerUrl: mockGetServerUrl,
   setServerUrl: mockSetServerUrl,
@@ -25,13 +25,13 @@ vi.mock('$lib/native', () => ({
   clearStoredTokens: mockClearTokens,
   reloadApp: mockReloadApp,
 }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   api: { setUser: mockSetUser, getUser: mockGetUser },
   authApi: { logout: mockLogout },
 }));
-// The probing itself is covered by $lib/serverConnect's own suite.
-vi.mock('$lib/serverConnect', async () => {
-  const actual = await vi.importActual<typeof import('$lib/serverConnect')>('$lib/serverConnect');
+// The probing itself is covered by #lib/serverConnect's own suite.
+vi.mock('#lib/serverConnect.ts', async () => {
+  const actual = await vi.importActual<typeof import('#lib/serverConnect.ts')>('#lib/serverConnect.ts');
   return { ...actual, connectToServer: mockConnect };
 });
 

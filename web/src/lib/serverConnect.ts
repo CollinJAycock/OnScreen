@@ -18,7 +18,7 @@
  */
 
 import { get } from 'svelte/store';
-import { i18n, type Translator } from '$lib/i18n/index.svelte';
+import { i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
 export type ServerCandidate = { url: string; cleartext: boolean; local: boolean };
 export type ServerProbe = { url: string; name: string; version: string };

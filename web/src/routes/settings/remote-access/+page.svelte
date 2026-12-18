@@ -4,16 +4,16 @@
   // default — a mapping makes the server reachable from the whole internet,
   // so the page says so plainly and points at HTTPS and two-factor sign-in.
   import { onDestroy, onMount } from 'svelte';
-  import { authApi, settingsApi, type RemoteAccess } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { authApi, settingsApi, type RemoteAccess } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
   import {
     externalPortError,
     publicAddress,
     remoteAccessMethodLabel,
     remoteAccessStateLabel,
     remoteAccessTone,
-  } from '$lib/remoteAccess';
+  } from '#lib/remoteAccess.ts';
 
   let loading = $state(true);
   let error = $state('');

@@ -1,4 +1,4 @@
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   notificationApi: { list: vi.fn().mockResolvedValue([]) },
   assetUrl: (p: string) => p,
 }));

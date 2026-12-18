@@ -12,7 +12,7 @@ const mockSettingsUpdate = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   authApi: { register: mockRegister, login: mockLogin, setupStatus: mockSetupStatus },
   settingsApi: { update: mockSettingsUpdate },
   api: { setUser: mockSetUser }

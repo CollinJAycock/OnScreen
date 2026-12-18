@@ -9,14 +9,14 @@ const mockLibraryGet = vi.hoisted(() => vi.fn());
 const pageState = vi.hoisted(() => ({ href: 'http://localhost/studios/s-1?library_id=lib-1', id: 's-1' }));
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/stores/page.svelte', () => ({
+vi.mock('#lib/stores/page.svelte.ts', () => ({
   page: readable({
     get url() { return new URL(pageState.href); },
     get params() { return { id: pageState.id }; },
     state: {},
   }),
 }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   studiosApi: { get: mockStudioGet, items: mockStudioItems, list: mockStudioList },
   libraryApi: { get: mockLibraryGet },
   assetUrl: (p: string) => p,

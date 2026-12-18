@@ -7,8 +7,8 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$app/state', () => ({ page: { url: new URL('http://tv.local/') } }));
 
 import SettingsPage from './+page.svelte';
-import { encodeQr, qrPath } from '$lib/qr';
-import { PRIVACY_POLICY_URL } from '$lib/legal';
+import { encodeQr, qrPath } from '#lib/qr.ts';
+import { PRIVACY_POLICY_URL } from '#lib/legal.ts';
 
 // Settings > About rendered on the server (no DOM: no focusable action, no
 // onMount), signed out, every request answered 404.

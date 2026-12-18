@@ -11,8 +11,8 @@
   // for date-only payloads.
 
   import { createEventDispatcher } from 'svelte';
-  import { itemApi } from '$lib/api';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { itemApi } from '#lib/api.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   export let itemId: string;
   export let initialTitle = '';

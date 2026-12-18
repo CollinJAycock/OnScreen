@@ -1,10 +1,10 @@
 <script lang="ts">
   // A QR code for a URL the user opens on their phone (the TV can't open
   // Trakt's / Last.fm's approval pages itself). Encoded by the in-tree
-  // encoder ($lib/qr) and drawn as one SVG path on a white quiet zone —
+  // encoder (#lib/qr) and drawn as one SVG path on a white quiet zone —
   // no canvas, no dependency. Renders nothing if the text doesn't fit.
-  import { i18n } from '$lib/i18n/index.svelte';
-  import { encodeQr, qrPath } from '$lib/qr';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
+  import { encodeQr, qrPath } from '#lib/qr.ts';
 
   interface Props {
     text: string;

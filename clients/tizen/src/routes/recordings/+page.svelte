@@ -15,14 +15,14 @@
 
   import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
-  import { endpoints, Unauthorized, type Recording } from '$lib/api';
-  import { focusable } from '$lib/focus/focusable';
-  import { focusManager } from '$lib/focus/manager';
-  import { focusFirstOf, restoreGuard, restoreKeyed, takeFocusMemo } from '$lib/focus/memory';
-  import Spinner from '$lib/components/Spinner.svelte';
-  import TopNav from '$lib/components/TopNav.svelte';
-  import { pushTo } from '$lib/nav';
-  import { i18n, locale, t, type MessageKey } from '$lib/i18n/index.svelte';
+  import { endpoints, Unauthorized, type Recording } from '#lib/api/index.ts';
+  import { focusable } from '#lib/focus/focusable.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import { focusFirstOf, restoreGuard, restoreKeyed, takeFocusMemo } from '#lib/focus/memory.ts';
+  import Spinner from '#lib/components/Spinner.svelte';
+  import TopNav from '#lib/components/TopNav.svelte';
+  import { pushTo } from '#lib/nav.ts';
+  import { i18n, locale, t, type MessageKey } from '#lib/i18n/index.svelte.ts';
 
   let recordings = $state<Recording[]>([]);
   let loading = $state(true);

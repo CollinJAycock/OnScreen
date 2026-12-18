@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/svelte';
-import type { ActiveSession } from '$lib/api';
+import type { ActiveSession } from '#lib/api.ts';
 import NowPlayingCard from './NowPlayingCard.svelte';
 import StopStreamDialog from './StopStreamDialog.svelte';
 import {
@@ -7,7 +7,7 @@ import {
   optimizedLabel, passthroughChip, resolutionLabel, sourceOutput, stopMessageError, viewerInitial, viewerLabel, STOP_MESSAGE_MAX,
 } from './now-playing';
 
-vi.mock('$lib/api', () => ({ assetUrl: (p: string) => p }));
+vi.mock('#lib/api.ts', () => ({ assetUrl: (p: string) => p }));
 
 const base: ActiveSession = {
   id: '10.0.0.5|item|user',

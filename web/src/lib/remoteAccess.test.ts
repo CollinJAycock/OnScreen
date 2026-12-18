@@ -6,7 +6,7 @@ import {
   remoteAccessStateLabel,
   remoteAccessTone,
 } from './remoteAccess';
-import { setLocale } from '$lib/i18n/index.svelte';
+import { setLocale } from '#lib/i18n/index.svelte.ts';
 
 describe('remote access helpers', () => {
   it('labels and tones each state', () => {

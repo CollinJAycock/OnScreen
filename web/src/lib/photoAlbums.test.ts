@@ -9,7 +9,7 @@ import {
   withRenamed,
   withoutAlbum,
 } from './photoAlbums';
-import { setLocale } from '$lib/i18n/index.svelte';
+import { setLocale } from '#lib/i18n/index.svelte.ts';
 
 const album = (id: string, name: string, item_count = 0): PhotoAlbum => ({
   id, name, item_count, created_at: '2024-01-01T00:00:00Z', updated_at: '2024-01-01T00:00:00Z',

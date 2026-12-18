@@ -12,17 +12,17 @@
 
   import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
-  import { endpoints, type DiscoverItem, Unauthorized } from '$lib/api';
-  import OnScreenKeyboard from '$lib/components/OnScreenKeyboard.svelte';
-  import { focusable } from '$lib/focus/focusable';
-  import { focusManager } from '$lib/focus/manager';
-  import { focusFirstOf, restoreGuard } from '$lib/focus/memory';
-  import Spinner from '$lib/components/Spinner.svelte';
-  import TopNav from '$lib/components/TopNav.svelte';
-  import { i18n, t, type MessageKey } from '$lib/i18n/index.svelte';
-  import { formatDecimal } from '$lib/i18n/format';
-  import { resultTypeLabel } from '$lib/librarySearch';
-  import { pushTo } from '$lib/nav';
+  import { endpoints, type DiscoverItem, Unauthorized } from '#lib/api/index.ts';
+  import OnScreenKeyboard from '#lib/components/OnScreenKeyboard.svelte';
+  import { focusable } from '#lib/focus/focusable.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import { focusFirstOf, restoreGuard } from '#lib/focus/memory.ts';
+  import Spinner from '#lib/components/Spinner.svelte';
+  import TopNav from '#lib/components/TopNav.svelte';
+  import { i18n, t, type MessageKey } from '#lib/i18n/index.svelte.ts';
+  import { formatDecimal } from '#lib/i18n/format.ts';
+  import { resultTypeLabel } from '#lib/librarySearch.ts';
+  import { pushTo } from '#lib/nav.ts';
 
   let query = $state('');
   let results = $state<DiscoverItem[]>([]);

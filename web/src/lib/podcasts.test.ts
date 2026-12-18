@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { ChildItem, PodcastEpisode } from './api';
 import { sortPodcastEpisodes, canDownload, episodeStatusLabel, formatBytes } from './podcasts';
-import { setLocale } from '$lib/i18n/index.svelte';
+import { setLocale } from '#lib/i18n/index.svelte.ts';
 
 function child(over: Partial<ChildItem>): ChildItem {
   return { id: over.title ?? 'x', title: 'x', type: 'podcast_episode', created_at: '', updated_at: 0, ...over };

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { auditApi, type AuditLogEntry } from '$lib/api';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { auditApi, type AuditLogEntry } from '#lib/api.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   let loading = true;
   let error = '';

@@ -1,9 +1,9 @@
 <script lang="ts">
   // Confirm an admin stop, with an optional note the viewer sees:
   // "Playback was stopped by the server admin: <message>".
-  import type { ActiveSession } from '$lib/api';
+  import type { ActiveSession } from '#lib/api.ts';
   import { STOP_MESSAGE_MAX, decisionLabel, stopMessageError, viewerLabel } from './now-playing';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     session: ActiveSession;

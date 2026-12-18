@@ -8,7 +8,7 @@
   //
   // Render it when the picker should be open ({#if …}<SeasonPicker …/>) — it
   // opens itself as a native modal <dialog> and calls onclose when dismissed.
-  import { discoverApi, type SeasonInfo } from '$lib/api';
+  import { discoverApi, type SeasonInfo } from '#lib/api.ts';
   import {
     allState,
     defaultSelection,
@@ -19,8 +19,8 @@
     seasonTitle,
     submitLabel,
     toggleAll,
-  } from '$lib/seasonPicker';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  } from '#lib/seasonPicker.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     tmdbId: number;

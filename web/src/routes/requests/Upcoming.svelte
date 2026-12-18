@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { upcomingApi, type UpcomingItem, type UpcomingResponse } from '$lib/api';
-  import { itemHref } from '$lib/itemHref';
+  import { upcomingApi, type UpcomingItem, type UpcomingResponse } from '#lib/api.ts';
+  import { itemHref } from '#lib/itemHref.ts';
   import {
     FILTERS, STATUSES, addDays, agendaDays, buildMonthGrid, dateLocale, entryText,
     fetchRange, filterItems, formatDayKey, formatTime, formatWhen, groupByDay,
@@ -9,7 +9,7 @@
     safePosterUrl, shiftMonth, statusLabel, visibleRange, weekdays,
     type UpcomingFilter, type UpcomingView,
   } from './upcoming';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   // What Radarr / Sonarr expect to arrive, as a month grid or a 30-day agenda.
   // Everyone can see it; the server already drops what a restricted profile

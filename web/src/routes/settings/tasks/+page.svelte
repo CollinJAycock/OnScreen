@@ -6,10 +6,10 @@
     type ScheduledTask,
     type TaskRun,
     type Library
-  } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
+  } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
   // Aliased: `t` is the loop/param name for a task all over this file.
-  import { t as translate, i18n, type MessageKey, type Translator } from '$lib/i18n/index.svelte';
+  import { t as translate, i18n, type MessageKey, type Translator } from '#lib/i18n/index.svelte.ts';
 
   type CronPreset = { label: MessageKey; value: string };
   const CRON_PRESETS: CronPreset[] = [

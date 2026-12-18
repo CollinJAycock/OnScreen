@@ -1,8 +1,8 @@
 // Pure helpers for the arr-services health panel (GET
 // /admin/arr-services/{id}/health). Kept out of the component so the
 // summary / low-space rules are unit-tested directly.
-import type { ArrDisk, ArrServiceHealth } from '$lib/api';
-import { t, tn } from '$lib/i18n/index.svelte';
+import type { ArrDisk, ArrServiceHealth } from '#lib/api.ts';
+import { t, tn } from '#lib/i18n/index.svelte.ts';
 
 /** A disk with less than this fraction free is flagged low. */
 export const LOW_SPACE_FRACTION = 0.1;

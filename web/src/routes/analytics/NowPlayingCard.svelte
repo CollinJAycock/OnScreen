@@ -2,12 +2,12 @@
   // One Now Playing card: what's playing, who is watching on which device,
   // LAN or remote, how it's delivered (direct play … transcode) with the
   // source → output shape and, for a remux/transcode, why.
-  import { assetUrl, type ActiveSession } from '$lib/api';
+  import { assetUrl, type ActiveSession } from '#lib/api.ts';
   import {
     canStop, decisionLabel, decisionTone, fmtClock, locationLabel, optimizedLabel, passthroughChip,
     sourceOutput, viewerInitial, viewerLabel,
   } from './now-playing';
-  import { i18n } from '$lib/i18n/index.svelte';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     session: ActiveSession;

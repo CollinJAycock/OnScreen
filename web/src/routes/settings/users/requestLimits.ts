@@ -7,8 +7,8 @@
 // text re-renders when the language changes; it defaults to the current one.
 
 import { get } from 'svelte/store';
-import type { User } from '$lib/api';
-import { t, i18n, type Translator } from '$lib/i18n/index.svelte';
+import type { User } from '#lib/api.ts';
+import { t, i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
 /** Largest per-window quota the server accepts (settings.MaxRequestQuota). */
 export const MAX_REQUEST_QUOTA = 1000;

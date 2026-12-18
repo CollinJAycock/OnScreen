@@ -1,11 +1,11 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import type { ArrServiceHealth } from '$lib/api';
+import type { ArrServiceHealth } from '#lib/api.ts';
 import ArrHealthPanel from './ArrHealthPanel.svelte';
 import { formatBytes, isLowSpace, safeLink, summarizeHealth, usedPercent } from './health';
 
 const mockHealth = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   arrServicesApi: { health: mockHealth },
 }));
 

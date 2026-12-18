@@ -6,19 +6,19 @@
   // show the same language and 2FA controls to admins. PINs belong to managed
   // profiles and are set on the Profiles page.
   import { onMount } from 'svelte';
-  import { getApiBase, userApi } from '$lib/api';
-  import ChangePassword from '$lib/components/ChangePassword.svelte';
-  import TwoFactor from '$lib/components/TwoFactor.svelte';
-  import LanguagePrefs from '$lib/components/LanguagePrefs.svelte';
-  import LanguagePicker from '$lib/components/LanguagePicker.svelte';
-  import SignedInDevices from '$lib/components/SignedInDevices.svelte';
-  import MyDownloads from '$lib/components/MyDownloads.svelte';
-  import ApiKeys from '$lib/components/ApiKeys.svelte';
-  import PlaybackQuality from '$lib/components/PlaybackQuality.svelte';
-  import { capabilities, ensureCapabilities } from '$lib/stores/capabilities';
-  import { opdsCatalogUrl, saveBlob } from '$lib/fileDownload';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { getApiBase, userApi } from '#lib/api.ts';
+  import ChangePassword from '#lib/components/ChangePassword.svelte';
+  import TwoFactor from '#lib/components/TwoFactor.svelte';
+  import LanguagePrefs from '#lib/components/LanguagePrefs.svelte';
+  import LanguagePicker from '#lib/components/LanguagePicker.svelte';
+  import SignedInDevices from '#lib/components/SignedInDevices.svelte';
+  import MyDownloads from '#lib/components/MyDownloads.svelte';
+  import ApiKeys from '#lib/components/ApiKeys.svelte';
+  import PlaybackQuality from '#lib/components/PlaybackQuality.svelte';
+  import { capabilities, ensureCapabilities } from '#lib/stores/capabilities.ts';
+  import { opdsCatalogUrl, saveBlob } from '#lib/fileDownload.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   // The OPDS catalog address for e-reader apps (KOReader, Moon+ Reader,
   // Panels, Chunky). Set once mounted: it needs window.location.
@@ -60,7 +60,7 @@
       exporting = false;
     }
   }
-  import DigestOptIn from '$lib/components/DigestOptIn.svelte';
+  import DigestOptIn from '#lib/components/DigestOptIn.svelte';
 </script>
 
 <svelte:head><title>{$i18n('account.pageTitle')}</title></svelte:head>

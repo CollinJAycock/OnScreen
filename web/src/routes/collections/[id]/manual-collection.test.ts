@@ -14,16 +14,16 @@ const mockDeletePoster = vi.hoisted(() => vi.fn());
 const mockLibraries = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/stores/page.svelte', () => ({
+vi.mock('#lib/stores/page.svelte.ts', () => ({
   page: {
     subscribe: (fn: (v: unknown) => void) =>
       readable({ url: new URL('http://localhost/collections/c-1'), params: { id: 'c-1' } }).subscribe(fn),
   },
 }));
-vi.mock('$lib/native', () => ({ confirmAction: mockConfirm }));
+vi.mock('#lib/native.ts', () => ({ confirmAction: mockConfirm }));
 // jsdom can't decode images: the picked file goes up as it is.
-vi.mock('$lib/coverImage', () => ({ fitCoverImage: async (f: Blob) => f }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/coverImage.ts', () => ({ fitCoverImage: async (f: Blob) => f }));
+vi.mock('#lib/api.ts', () => ({
   collectionApi: {
     get: mockGet,
     items: mockItems,

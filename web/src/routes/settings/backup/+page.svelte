@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n } from '$lib/i18n/index.svelte';
-  import { getApiBase, getBearerToken } from '$lib/api';
-  import { saveBlob } from '$lib/fileDownload';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
+  import { getApiBase, getBearerToken } from '#lib/api.ts';
+  import { saveBlob } from '#lib/fileDownload.ts';
 
   // Build the request shape api.ts would use for an admin endpoint:
   // bearer header for native, same-origin cookie for browser. The

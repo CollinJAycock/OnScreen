@@ -1,7 +1,7 @@
 // Pure formatting for the Now Playing cards (who / where / why). Every field
 // the server added is optional — an older server simply renders less.
-import type { ActiveSession, StreamFormat } from '$lib/api';
-import { t } from '$lib/i18n/index.svelte';
+import type { ActiveSession, StreamFormat } from '#lib/api.ts';
+import { t } from '#lib/i18n/index.svelte.ts';
 
 // Labels come from t(): the Now Playing card and stop dialog are runes
 // components, so a $derived or template call follows a language change.

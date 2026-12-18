@@ -9,7 +9,7 @@
   // open: "play on this TV" of the item playing here, at another position,
   // is the same URL (see playItem in nav.ts).
   import { page } from '$app/state';
-  import { playerEpoch } from '$lib/nav';
+  import { playerEpoch } from '#lib/nav.ts';
 
   let { children } = $props();
 </script>

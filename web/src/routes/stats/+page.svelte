@@ -5,12 +5,12 @@
   // CSS grid heatmap, like the Analytics page — no chart library.
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { itemHref } from '$lib/itemHref';
+  import { itemHref } from '#lib/itemHref.ts';
   import {
     userStatsApi, fmtDuration, fmtHours, monthLabel, weekdayLabels, heatGrid, foldTypes, reviewYears,
     artworkSrc, type UserStats, type StatsRange, type StatsTitle,
-  } from '$lib/userStats';
-  import { t, i18n, type MessageKey, type PluralKey, type Translator } from '$lib/i18n/index.svelte';
+  } from '#lib/userStats.ts';
+  import { t, i18n, type MessageKey, type PluralKey, type Translator } from '#lib/i18n/index.svelte.ts';
 
   const RANGES: { key: StatsRange; labelKey: MessageKey }[] = [
     { key: '30d', labelKey: 'stats.range30d' },

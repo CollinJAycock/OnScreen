@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { settingsApi, subtitleAutoApi, type HearingImpairedPref } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
-  import LanguagePrefs from '$lib/components/LanguagePrefs.svelte';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { settingsApi, subtitleAutoApi, type HearingImpairedPref } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import LanguagePrefs from '#lib/components/LanguagePrefs.svelte';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   let loading = true;
   let saving = false;

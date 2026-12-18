@@ -1,6 +1,6 @@
 import { get } from 'svelte/store';
-import type { ChildItem, PodcastEpisode } from '$lib/api';
-import { i18n, type Translator } from '$lib/i18n/index.svelte';
+import type { ChildItem, PodcastEpisode } from '#lib/api.ts';
+import { i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
 /**
  * Orders a podcast's episodes newest first: by release date (a subscribed

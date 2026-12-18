@@ -1,41 +1,41 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
-  import { api, authApi, userApi, setApiBase, setBearerToken, trackAuthBootstrap } from '$lib/api';
-  import type { SwitchableUser } from '$lib/api';
+  import { page } from '#lib/stores/page.svelte.ts';
+  import { api, authApi, userApi, setApiBase, setBearerToken, trackAuthBootstrap } from '#lib/api.ts';
+  import type { SwitchableUser } from '#lib/api.ts';
   import {
     isTauri, getServerUrl, setServerUrl, getStoredTokens, reloadApp, onOpenServerSettings,
     onCloseToTray, pauseVisibleVideos,
-  } from '$lib/native';
-  import { connectToServer, errorText, originOf, type ConnectResult } from '$lib/serverConnect';
-  import { rememberSetupDone, setupKnownDone } from '$lib/setupStatusCache';
-  import ServerConnectForm from '$lib/components/ServerConnectForm.svelte';
+  } from '#lib/native.ts';
+  import { connectToServer, errorText, originOf, type ConnectResult } from '#lib/serverConnect.ts';
+  import { rememberSetupDone, setupKnownDone } from '#lib/setupStatusCache.ts';
+  import ServerConnectForm from '#lib/components/ServerConnectForm.svelte';
   import { derived } from 'svelte/store';
-  import Logo from '$lib/components/Logo.svelte';
-  import ToastContainer from '$lib/components/ToastContainer.svelte';
-  import NotificationBell from '$lib/components/NotificationBell.svelte';
-  import NotificationPanel from '$lib/components/NotificationPanel.svelte';
-  import AudioPlayer from '$lib/components/AudioPlayer.svelte';
-  import { theme } from '$lib/stores/theme';
-  import { playbackTransfers, liveNotifications } from '$lib/stores/notifications';
-  import { liveSessionUser, syncLiveSession } from '$lib/stores/liveSession';
+  import Logo from '#lib/components/Logo.svelte';
+  import ToastContainer from '#lib/components/ToastContainer.svelte';
+  import NotificationBell from '#lib/components/NotificationBell.svelte';
+  import NotificationPanel from '#lib/components/NotificationPanel.svelte';
+  import AudioPlayer from '#lib/components/AudioPlayer.svelte';
+  import { theme } from '#lib/stores/theme.ts';
+  import { playbackTransfers, liveNotifications } from '#lib/stores/notifications.ts';
+  import { liveSessionUser, syncLiveSession } from '#lib/stores/liveSession.ts';
   import {
     pendingRequestCount,
     refreshPendingRequests,
     resetPendingRequests,
     changesPendingQueue,
     pendingBadgeText,
-  } from '$lib/stores/pendingRequests';
-  import { capabilities, loadCapabilities } from '$lib/stores/capabilities';
-  import { requestQuota, loadRequestQuota, resetRequestQuota } from '$lib/stores/requestAccess';
-  import { liveTVNavVisible, requestsNavVisible } from '$lib/featureGates';
-  import JobsBanner from '$lib/components/JobsBanner.svelte';
-  import { itemApi, getClientName } from '$lib/api';
-  import { audio } from '$lib/stores/audio';
-  import { currentTrack } from '$lib/stores/audio';
-  import { transferAction } from '$lib/playback-transfer';
-  import { applyAccountLocale, initLocale, t, i18n } from '$lib/i18n/index.svelte';
+  } from '#lib/stores/pendingRequests.ts';
+  import { capabilities, loadCapabilities } from '#lib/stores/capabilities.ts';
+  import { requestQuota, loadRequestQuota, resetRequestQuota } from '#lib/stores/requestAccess.ts';
+  import { liveTVNavVisible, requestsNavVisible } from '#lib/featureGates.ts';
+  import JobsBanner from '#lib/components/JobsBanner.svelte';
+  import { itemApi, getClientName } from '#lib/api.ts';
+  import { audio } from '#lib/stores/audio.ts';
+  import { currentTrack } from '#lib/stores/audio.ts';
+  import { transferAction } from '#lib/playback-transfer.ts';
+  import { applyAccountLocale, initLocale, t, i18n } from '#lib/i18n/index.svelte.ts';
 
   $: hasAudio = $currentTrack !== null;
 
@@ -224,7 +224,7 @@
 
   // GET /setup/status: false when the page has gone to /setup or to the
   // desktop's can't-connect screen, so startup stops there. Remembers the
-  // answer for the next load ($lib/setupStatusCache).
+  // answer for the next load (#lib/setupStatusCache).
   async function checkSetup(server: string): Promise<boolean> {
     try {
       const status = await authApi.setupStatus();
@@ -387,7 +387,7 @@
   $: path = $page.url.pathname;
 
   // The notifications stream and the jobs poll follow the signed-in user
-  // ($lib/stores/liveSession), synced on every navigation below: a sign-in
+  // (#lib/stores/liveSession), synced on every navigation below: a sign-in
   // (an in-app goto from /login, which doesn't remount this layout) starts
   // them, a sign-out stops them, a different user restarts them. Not before
   // onMount has set the API base (desktop) and stored any SSO landing's user,

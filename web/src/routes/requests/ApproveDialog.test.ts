@@ -1,9 +1,9 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import type { ArrService, MediaRequest } from '$lib/api';
+import type { ArrService, MediaRequest } from '#lib/api.ts';
 import type { ArrInstanceOptions, ArrOptionsLoader } from './approveOptions';
 import ApproveDialog from './ApproveDialog.svelte';
 
-vi.mock('$lib/api', () => ({ arrServicesApi: { list: vi.fn(), probe: vi.fn() } }));
+vi.mock('#lib/api.ts', () => ({ arrServicesApi: { list: vi.fn(), probe: vi.fn() } }));
 
 function svc(over: Partial<ArrService> & Pick<ArrService, 'id' | 'name'>): ArrService {
   return {

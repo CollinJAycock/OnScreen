@@ -3,9 +3,9 @@
   // franchise collections (TMDB collections the server holds at least two
   // films of) and admin-made collections, each with at least one title in
   // this library the viewer can see.
-  import { collectionApi, assetUrl, type LibraryCollection } from '$lib/api';
-  import { collectionCover } from '$lib/franchise';
-  import { t, tn, i18n } from '$lib/i18n/index.svelte';
+  import { collectionApi, assetUrl, type LibraryCollection } from '#lib/api.ts';
+  import { collectionCover } from '#lib/franchise.ts';
+  import { t, tn, i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     libraryId: string;

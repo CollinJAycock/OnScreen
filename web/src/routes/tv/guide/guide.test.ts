@@ -5,8 +5,8 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
 const guide = vi.hoisted(() => vi.fn());
 const channels = vi.hoisted(() => vi.fn());
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
-vi.mock('$lib/stores/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/stores/toast.ts', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('#lib/api.ts', () => ({
   liveTvApi: { channels, guide, createSchedule: vi.fn() },
 }));
 

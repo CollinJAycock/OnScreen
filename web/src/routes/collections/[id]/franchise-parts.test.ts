@@ -1,16 +1,16 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import type { CollectionItem, FranchisePart } from '$lib/api';
+import type { CollectionItem, FranchisePart } from '#lib/api.ts';
 import FranchiseParts from './FranchiseParts.svelte';
 
 const mockCreate = vi.hoisted(() => vi.fn());
 const mockQuota = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   requestsApi: { create: mockCreate, quota: mockQuota },
   assetUrl: (p: string) => `http://srv${p}`,
 }));
 const capsStore = vi.hoisted(() => ({}) as { set: (v: unknown) => void });
-vi.mock('$lib/stores/capabilities', async () => {
+vi.mock('#lib/stores/capabilities.ts', async () => {
   const { writable } = await import('svelte/store');
   const capabilities = writable<unknown>(null);
   capsStore.set = capabilities.set;

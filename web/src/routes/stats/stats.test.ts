@@ -1,6 +1,6 @@
 import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
 import Page from './+page.svelte';
-import Digest from '$lib/components/DigestOptIn.svelte';
+import Digest from '#lib/components/DigestOptIn.svelte';
 
 const mockGoto = vi.hoisted(() => vi.fn());
 const mockStats = vi.hoisted(() => vi.fn());
@@ -8,10 +8,10 @@ const mockGetMine = vi.hoisted(() => vi.fn());
 const mockSetMine = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/api', () => ({ api: {}, assetUrl: (p: string) => p }));
-vi.mock('$lib/stores/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
-vi.mock('$lib/userStats', async (orig) => {
-  const real = await orig<typeof import('$lib/userStats')>();
+vi.mock('#lib/api.ts', () => ({ api: {}, assetUrl: (p: string) => p }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('#lib/userStats.ts', async (orig) => {
+  const real = await orig<typeof import('#lib/userStats.ts')>();
   return {
     ...real,
     userStatsApi: { get: mockStats, yearInReview: vi.fn() },

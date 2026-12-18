@@ -1,29 +1,29 @@
 <script lang="ts">
   import { onMount, onDestroy, tick } from 'svelte';
   import { goto, replaceState } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
+  import { page } from '#lib/stores/page.svelte.ts';
   import type { Snapshot } from './$types';
-  import { libraryApi, mediaApi, itemApi, searchApi, assetUrl, type Library, type MediaItem, type SortField, type ListItemsParams, type GenreCount, type EventCollection, type WatchFilter, type SearchResult, type ItemLetter } from '$lib/api';
-  import { itemHref as resolveItemHref } from '$lib/itemHref';
-  import { photoViewerHref } from '$lib/photoViewerContext';
-  import { libraryStudioKind } from '$lib/studios';
-  import PlaylistPicker from '$lib/components/PlaylistPicker.svelte';
-  import MetadataEditor from '$lib/components/MetadataEditor.svelte';
-  import WatchBadge from '$lib/components/WatchBadge.svelte';
-  import CardMenu from '$lib/components/CardMenu.svelte';
-  import CollectionsTab from '$lib/components/CollectionsTab.svelte';
-  import PodcastSubscriptions from '$lib/components/PodcastSubscriptions.svelte';
-  import AlbumPicker from '$lib/components/AlbumPicker.svelte';
-  import CollectionPicker from '$lib/components/CollectionPicker.svelte';
-  import LabelPicker from '$lib/components/LabelPicker.svelte';
-  import BulkMetadataEditor from '$lib/components/BulkMetadataEditor.svelte';
-  import { selectRange, toggleAll, allSelected, runLimited } from '$lib/gridSelection';
-  import OptimizeDialog from '$lib/components/OptimizeDialog.svelte';
-  import { OPTIMIZABLE_LIBRARY_TYPES } from '$lib/optimize';
-  import { toast } from '$lib/stores/toast';
-  import { t, tn, i18n, type MessageKey, type Translator } from '$lib/i18n/index.svelte';
-  import { toggleSelected } from '$lib/photoAlbums';
-  import { isBrowserImage, photoImageUrl } from '$lib/photos';
+  import { libraryApi, mediaApi, itemApi, searchApi, assetUrl, type Library, type MediaItem, type SortField, type ListItemsParams, type GenreCount, type EventCollection, type WatchFilter, type SearchResult, type ItemLetter } from '#lib/api.ts';
+  import { itemHref as resolveItemHref } from '#lib/itemHref.ts';
+  import { photoViewerHref } from '#lib/photoViewerContext.ts';
+  import { libraryStudioKind } from '#lib/studios.ts';
+  import PlaylistPicker from '#lib/components/PlaylistPicker.svelte';
+  import MetadataEditor from '#lib/components/MetadataEditor.svelte';
+  import WatchBadge from '#lib/components/WatchBadge.svelte';
+  import CardMenu from '#lib/components/CardMenu.svelte';
+  import CollectionsTab from '#lib/components/CollectionsTab.svelte';
+  import PodcastSubscriptions from '#lib/components/PodcastSubscriptions.svelte';
+  import AlbumPicker from '#lib/components/AlbumPicker.svelte';
+  import CollectionPicker from '#lib/components/CollectionPicker.svelte';
+  import LabelPicker from '#lib/components/LabelPicker.svelte';
+  import BulkMetadataEditor from '#lib/components/BulkMetadataEditor.svelte';
+  import { selectRange, toggleAll, allSelected, runLimited } from '#lib/gridSelection.ts';
+  import OptimizeDialog from '#lib/components/OptimizeDialog.svelte';
+  import { OPTIMIZABLE_LIBRARY_TYPES } from '#lib/optimize.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, tn, i18n, type MessageKey, type Translator } from '#lib/i18n/index.svelte.ts';
+  import { toggleSelected } from '#lib/photoAlbums.ts';
+  import { isBrowserImage, photoImageUrl } from '#lib/photos.ts';
   import {
     WATCH_FILTER_OPTIONS,
     parseWatchFilter,
@@ -33,7 +33,7 @@
     watchMenuActions,
     applyWatchedMark,
     isNotFound,
-  } from '$lib/watchState';
+  } from '#lib/watchState.ts';
   import {
     MUSIC_SORTS,
     defaultSortAsc,
@@ -41,7 +41,7 @@
     musicViewFromURL,
     musicBrowseURL,
     type MusicView,
-  } from '$lib/musicBrowse';
+  } from '#lib/musicBrowse.ts';
 
   let playlistPickerItemId = '';
   let showPlaylistPicker = false;
@@ -249,7 +249,7 @@
   let watchFilter: WatchFilter | '' = '';
 
   // Music libraries browse either their artists (the top-level rows) or
-  // every album in the library (?view=albums). See $lib/musicBrowse.
+  // every album in the library (?view=albums). See #lib/musicBrowse.
   let musicView: MusicView = 'artists';
 
   // Hydrate filters from URL on first load (?genre=Drama, ?year_min=, ?year_max=)

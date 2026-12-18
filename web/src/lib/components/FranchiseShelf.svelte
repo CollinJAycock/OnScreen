@@ -2,9 +2,9 @@
   // "Part of the <Name>" shelf on a movie page: the franchise's other films,
   // owned first. Owned films link to their page; missing ones are greyed and
   // point at the collection page, where they can be requested.
-  import { collectionApi, type FranchisePart, type ItemCollectionRef } from '$lib/api';
-  import { partOfHeading, partState, requestStatusLabel, shelfParts } from '$lib/franchise';
-  import { i18n } from '$lib/i18n/index.svelte';
+  import { collectionApi, type FranchisePart, type ItemCollectionRef } from '#lib/api.ts';
+  import { partOfHeading, partState, requestStatusLabel, shelfParts } from '#lib/franchise.ts';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     collection: ItemCollectionRef;

@@ -1,4 +1,4 @@
-import type { MediaRequest, RequestDownload } from '$lib/api';
+import type { MediaRequest, RequestDownload } from '#lib/api.ts';
 import {
   POLL_INTERVAL_MS,
   createPoller,

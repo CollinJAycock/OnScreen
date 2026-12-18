@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { pluginApi, type Plugin, type PluginRole } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n, type MessageKey } from '$lib/i18n/index.svelte';
+  import { pluginApi, type Plugin, type PluginRole } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n, type MessageKey } from '#lib/i18n/index.svelte.ts';
 
   // Each role's contract in brief: the tool the plugin must advertise and
   // what OnScreen does with it. docs/plugins.md has the full JSON.

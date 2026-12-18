@@ -1,5 +1,5 @@
 import { createdRequestToast, wasAutoApproved } from './requestToast';
-import { setLocale } from '$lib/i18n/index.svelte';
+import { setLocale } from '#lib/i18n/index.svelte.ts';
 
 describe('createdRequestToast', () => {
   it('reports over-quota requests as info', () => {

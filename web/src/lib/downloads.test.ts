@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ApiRequestError } from '$lib/api';
+import { ApiRequestError } from '#lib/api.ts';
 import {
   convertedFilename,
   downloadErrorMessage,

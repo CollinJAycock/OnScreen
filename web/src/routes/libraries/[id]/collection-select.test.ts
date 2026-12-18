@@ -8,13 +8,13 @@ const mockAddItems = vi.hoisted(() => vi.fn());
 const mockCreateManual = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), replaceState: vi.fn() }));
-vi.mock('$lib/stores/page.svelte', () => ({
+vi.mock('#lib/stores/page.svelte.ts', () => ({
   page: {
     subscribe: (fn: (v: unknown) => void) =>
       readable({ url: new URL('http://localhost/libraries/lib-1'), params: { id: 'lib-1' }, state: {} }).subscribe(fn),
   },
 }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   libraryApi: { get: mockLibraryGet, scan: vi.fn() },
   mediaApi: {
     listItems: mockListItems,
@@ -34,7 +34,7 @@ vi.mock('$lib/api', () => ({
   },
   assetUrl: (p: string) => p,
 }));
-vi.mock('$lib/stores/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 import Page from './+page.svelte';
 

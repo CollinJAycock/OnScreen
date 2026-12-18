@@ -2,9 +2,9 @@
   // Settings ▸ Library ▸ Optimized: every optimized version on the server and
   // the jobs still producing them. New ones are queued from a title's page or
   // a library's "Optimize…".
-  import type { OptimizeStatus } from '$lib/api';
-  import OptimizedVersionsList from '$lib/components/OptimizedVersionsList.svelte';
-  import { i18n, type MessageKey } from '$lib/i18n/index.svelte';
+  import type { OptimizeStatus } from '#lib/api.ts';
+  import OptimizedVersionsList from '#lib/components/OptimizedVersionsList.svelte';
+  import { i18n, type MessageKey } from '#lib/i18n/index.svelte.ts';
 
   let status = $state<OptimizeStatus | ''>('');
   const filters: { value: OptimizeStatus | ''; label: MessageKey }[] = [

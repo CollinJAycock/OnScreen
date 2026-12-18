@@ -6,8 +6,8 @@
   // in the result) unless the dialog unlocks it too.
   //
   // Native <dialog> + showModal(), like ItemMetadataEditor.
-  import { itemApi, labelApi, type BulkEditResult } from '$lib/api';
-  import { CONTENT_RATING_SUGGESTIONS, METADATA_FIELDS, editErrorMessage, type LockableField } from '$lib/metadataEdit';
+  import { itemApi, labelApi, type BulkEditResult } from '#lib/api.ts';
+  import { CONTENT_RATING_SUGGESTIONS, METADATA_FIELDS, editErrorMessage, type LockableField } from '#lib/metadataEdit.ts';
   import {
     MAX_BULK_ITEMS,
     applicableCount,
@@ -20,9 +20,9 @@
     type GenreMode,
     type LockChoice,
     type RatingMode,
-  } from '$lib/bulkEdit';
+  } from '#lib/bulkEdit.ts';
   import LabelEditor from './LabelEditor.svelte';
-  import { i18n } from '$lib/i18n/index.svelte';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     /** The selection: ids with their type and title (for the result list). */

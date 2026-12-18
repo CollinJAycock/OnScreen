@@ -19,12 +19,12 @@
 
   import { onMount, onDestroy, tick } from 'svelte';
   import { goto } from '$app/navigation';
-  import { api, endpoints, Unauthorized, type Channel, type NowNext } from '$lib/api';
-  import { focusable } from '$lib/focus/focusable';
-  import { focusManager } from '$lib/focus/manager';
-  import { findKeyed, focusFirstOf, restoreFocusTo } from '$lib/focus/memory';
-  import type { RemoteKey } from '$lib/focus/keys';
-  import { loadHls } from '$lib/player/hls-loader';
+  import { api, endpoints, Unauthorized, type Channel, type NowNext } from '#lib/api/index.ts';
+  import { focusable } from '#lib/focus/focusable.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import { findKeyed, focusFirstOf, restoreFocusTo } from '#lib/focus/memory.ts';
+  import type { RemoteKey } from '#lib/focus/keys.ts';
+  import { loadHls } from '#lib/player/hls-loader.ts';
   import {
     TUNE_WATCHDOG_MS,
     describeTuneFailure,
@@ -39,10 +39,10 @@
     type TuneBudget,
     type TuneFailure,
     type TuneFailureCause,
-  } from '$lib/liveTune';
-  import Spinner from '$lib/components/Spinner.svelte';
-  import TopNav from '$lib/components/TopNav.svelte';
-  import { i18n, locale, t } from '$lib/i18n/index.svelte';
+  } from '#lib/liveTune.ts';
+  import Spinner from '#lib/components/Spinner.svelte';
+  import TopNav from '#lib/components/TopNav.svelte';
+  import { i18n, locale, t } from '#lib/i18n/index.svelte.ts';
 
   let channels = $state<Channel[]>([]);
   // Map of channel_id → [current, next] from the now-next response.

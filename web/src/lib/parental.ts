@@ -4,7 +4,7 @@
 // transcode start, a 'playing' heartbeat) and puts a reason code in the
 // message: `outside_allowed_hours`, `daily_limit_reached`, … The players turn
 // that code into a sentence; the cast path used to show the code itself.
-import { t } from '$lib/i18n/index.svelte';
+import { t } from '#lib/i18n/index.svelte.ts';
 
 export const PARENTAL_LIMIT_CODE = 'PARENTAL_LIMIT';
 

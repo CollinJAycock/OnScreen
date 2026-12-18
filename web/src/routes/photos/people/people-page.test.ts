@@ -11,10 +11,10 @@ const mockDeleteFace = vi.hoisted(() => vi.fn());
 const mockToastError = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/stores/page.svelte', () => ({
+vi.mock('#lib/stores/page.svelte.ts', () => ({
   page: readable({ url: new URL('http://localhost/photos/people?library=lib-1'), params: {} }),
 }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   libraryApi: { list: mockLibs },
   photoPeopleApi: {
     people: mockPeople, unnamedFaces: mockUnnamed, itemFaces: mockItemFaces,
@@ -22,7 +22,7 @@ vi.mock('$lib/api', () => ({
   },
   assetUrl: (p: string) => p,
 }));
-vi.mock('$lib/stores/toast', () => ({ toast: { success: vi.fn(), error: mockToastError } }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast: { success: vi.fn(), error: mockToastError } }));
 
 import Page from './+page.svelte';
 

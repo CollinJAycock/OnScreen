@@ -6,14 +6,14 @@
 
   import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
-  import { endpoints, Unauthorized, type FavoriteItem } from '$lib/api';
-  import { focusManager } from '$lib/focus/manager';
-  import { focusFirstOf, restoreGuard, restoreKeyed, takeFocusMemo } from '$lib/focus/memory';
-  import PosterCard from '$lib/components/PosterCard.svelte';
-  import Spinner from '$lib/components/Spinner.svelte';
-  import TopNav from '$lib/components/TopNav.svelte';
-  import { i18n } from '$lib/i18n/index.svelte';
-  import { openItem } from '$lib/nav';
+  import { endpoints, Unauthorized, type FavoriteItem } from '#lib/api/index.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import { focusFirstOf, restoreGuard, restoreKeyed, takeFocusMemo } from '#lib/focus/memory.ts';
+  import PosterCard from '#lib/components/PosterCard.svelte';
+  import Spinner from '#lib/components/Spinner.svelte';
+  import TopNav from '#lib/components/TopNav.svelte';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
+  import { openItem } from '#lib/nav.ts';
 
   let items = $state<FavoriteItem[] | null>(null);
   let error = $state('');

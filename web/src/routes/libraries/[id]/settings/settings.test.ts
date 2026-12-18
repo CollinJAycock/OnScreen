@@ -8,7 +8,7 @@ const mockTpGenerate = vi.hoisted(() => vi.fn());
 const mockSubAutoGetLib = vi.hoisted(() => vi.fn());
 const mockSubAutoUpdateLib = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   libraryApi: {
     get: mockGet,
     update: mockUpdate,
@@ -23,7 +23,7 @@ vi.mock('$lib/api', () => ({
   },
 }));
 
-vi.mock('$lib/stores/page.svelte', async () => {
+vi.mock('#lib/stores/page.svelte.ts', async () => {
   const { readable } = await import('svelte/store');
   return {
     page: readable({ url: new URL('http://localhost/libraries/lib-1/settings'), params: { id: 'lib-1' } }),

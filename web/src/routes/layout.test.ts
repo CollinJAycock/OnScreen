@@ -1,12 +1,12 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { writable, type Writable } from 'svelte/store';
-import { page } from '$lib/stores/page.svelte';
-import { api, authApi, type CapabilitiesResponse, type RequestQuota, type UserMeta } from '$lib/api';
-import { audio } from '$lib/stores/audio';
-import { initNotifications, playbackTransfers, stopNotifications } from '$lib/stores/notifications';
-import { startJobsPolling, stopJobsPolling } from '$lib/stores/jobs';
-import { syncLiveSession } from '$lib/stores/liveSession';
+import { page } from '#lib/stores/page.svelte.ts';
+import { api, authApi, type CapabilitiesResponse, type RequestQuota, type UserMeta } from '#lib/api.ts';
+import { audio } from '#lib/stores/audio.ts';
+import { initNotifications, playbackTransfers, stopNotifications } from '#lib/stores/notifications.ts';
+import { startJobsPolling, stopJobsPolling } from '#lib/stores/jobs.ts';
+import { syncLiveSession } from '#lib/stores/liveSession.ts';
 import Layout from './+layout.svelte';
 
 const ALICE: UserMeta = { user_id: 'u1', username: 'alice', is_admin: false };
@@ -32,7 +32,7 @@ const Stub = vi.hoisted(() => () => {});
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
 // Writable, so a test can land the layout on an SSO-callback URL.
-vi.mock('$lib/stores/page.svelte', async () => {
+vi.mock('#lib/stores/page.svelte.ts', async () => {
   const { writable } = await import('svelte/store');
   return {
     page: writable({ url: new URL('http://localhost/'), params: {}, route: { id: null }, status: 200, error: null, data: {}, form: null, state: {} }),
@@ -40,7 +40,7 @@ vi.mock('$lib/stores/page.svelte', async () => {
     updated: { subscribe: writable(false).subscribe, check: () => Promise.resolve(false) },
   };
 });
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   api: {
     getUser: mockGetUser,
     setUser: vi.fn(),
@@ -56,7 +56,7 @@ vi.mock('$lib/api', () => ({
   itemApi: { get: mockItemGet },
   getClientName: () => 'This Browser',
 }));
-vi.mock('$lib/native', () => ({
+vi.mock('#lib/native.ts', () => ({
   isTauri: mockIsTauri,
   getServerUrl: mockGetServerUrl,
   setServerUrl: mockSetServerUrl,
@@ -66,45 +66,45 @@ vi.mock('$lib/native', () => ({
   onCloseToTray: mockOnCloseToTray,
   pauseVisibleVideos: mockPauseVisibleVideos,
 }));
-// The probing itself is covered by $lib/serverConnect's own suite.
-vi.mock('$lib/serverConnect', async () => {
-  const actual = await vi.importActual<typeof import('$lib/serverConnect')>('$lib/serverConnect');
+// The probing itself is covered by #lib/serverConnect's own suite.
+vi.mock('#lib/serverConnect.ts', async () => {
+  const actual = await vi.importActual<typeof import('#lib/serverConnect.ts')>('#lib/serverConnect.ts');
   return { ...actual, connectToServer: mockConnect };
 });
-vi.mock('$lib/stores/notifications', () => ({
+vi.mock('#lib/stores/notifications.ts', () => ({
   initNotifications: vi.fn(),
   stopNotifications: vi.fn(),
   playbackTransfers: writable(null),
   liveNotifications: writable(null),
 }));
-vi.mock('$lib/stores/pendingRequests', () => ({
+vi.mock('#lib/stores/pendingRequests.ts', () => ({
   pendingRequestCount: writable(0),
   refreshPendingRequests: vi.fn(),
   resetPendingRequests: vi.fn(),
   changesPendingQueue: () => false,
   pendingBadgeText: (n: number) => String(n),
 }));
-vi.mock('$lib/stores/jobs', () => ({ startJobsPolling: vi.fn(), stopJobsPolling: vi.fn() }));
+vi.mock('#lib/stores/jobs.ts', () => ({ startJobsPolling: vi.fn(), stopJobsPolling: vi.fn() }));
 // Writable, so a test can set what the server advertises / allows.
 const gateStores = vi.hoisted(() => ({}) as {
   capabilities: Writable<CapabilitiesResponse | null>;
   requestQuota: Writable<RequestQuota | null | undefined>;
 });
-vi.mock('$lib/stores/capabilities', async () => {
+vi.mock('#lib/stores/capabilities.ts', async () => {
   const { writable } = await import('svelte/store');
   gateStores.capabilities = writable(null);
   return { capabilities: gateStores.capabilities, loadCapabilities: vi.fn().mockResolvedValue(undefined) };
 });
 const mockLoadQuota = vi.hoisted(() => vi.fn());
-vi.mock('$lib/stores/requestAccess', async () => {
+vi.mock('#lib/stores/requestAccess.ts', async () => {
   const { writable } = await import('svelte/store');
   gateStores.requestQuota = writable(undefined);
   return { requestQuota: gateStores.requestQuota, loadRequestQuota: mockLoadQuota, resetRequestQuota: vi.fn() };
 });
-vi.mock('$lib/components/AudioPlayer.svelte', () => ({ default: Stub }));
-vi.mock('$lib/components/NotificationBell.svelte', () => ({ default: Stub }));
-vi.mock('$lib/components/NotificationPanel.svelte', () => ({ default: Stub }));
-vi.mock('$lib/components/JobsBanner.svelte', () => ({ default: Stub }));
+vi.mock('#lib/components/AudioPlayer.svelte', () => ({ default: Stub }));
+vi.mock('#lib/components/NotificationBell.svelte', () => ({ default: Stub }));
+vi.mock('#lib/components/NotificationPanel.svelte', () => ({ default: Stub }));
+vi.mock('#lib/components/JobsBanner.svelte', () => ({ default: Stub }));
 
 beforeEach(() => {
   // The live feeds' owner is module state: each test starts signed out.

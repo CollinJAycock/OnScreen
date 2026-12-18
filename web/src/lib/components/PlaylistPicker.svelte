@@ -1,7 +1,7 @@
 <script lang="ts">
   import { createEventDispatcher } from 'svelte';
-  import { playlistApi, type Playlist } from '$lib/api';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { playlistApi, type Playlist } from '#lib/api.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   export let mediaItemId: string;
   export let open = false;

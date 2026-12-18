@@ -4,8 +4,8 @@
   // more on Enter or comma. Purely presentational — the parent saves on
   // `change`. Labels are shown as the server stores them (normalizeLabel).
   import { createEventDispatcher } from 'svelte';
-  import { normalizeLabel } from '$lib/api';
-  import { i18n } from '$lib/i18n/index.svelte';
+  import { normalizeLabel } from '#lib/api.ts';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
 
   export let labels: string[] = [];
   export let suggestions: string[] = [];

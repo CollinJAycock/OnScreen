@@ -5,16 +5,16 @@ const mockGoto = vi.hoisted(() => vi.fn());
 const mockMemories = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/stores/page.svelte', () => ({
+vi.mock('#lib/stores/page.svelte.ts', () => ({
   page: readable({ url: new URL('http://localhost/photos/memories?date=2026-10-14'), params: {} }),
 }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   memoriesApi: { get: mockMemories },
   assetUrl: (p: string) => p,
 }));
 
 import Page from './+page.svelte';
-import { loadMemorySelection } from '$lib/photos';
+import { loadMemorySelection } from '#lib/photos.ts';
 
 const photo = (id: string, poster = `2023/${id}.jpg`) => ({
   id, library_id: 'lib-1', title: id, poster_path: poster, taken_at: '2023-10-14T10:00:00Z', updated_at: '1',

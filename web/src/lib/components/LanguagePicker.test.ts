@@ -1,9 +1,9 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import LanguagePicker from './LanguagePicker.svelte';
-import { locale, setLocale, storedLocale } from '$lib/i18n/index.svelte';
+import { locale, setLocale, storedLocale } from '#lib/i18n/index.svelte.ts';
 
 const { mockSetUILanguage } = vi.hoisted(() => ({ mockSetUILanguage: vi.fn() }));
-vi.mock('$lib/api', () => ({ userApi: { setUILanguage: mockSetUILanguage } }));
+vi.mock('#lib/api.ts', () => ({ userApi: { setUILanguage: mockSetUILanguage } }));
 
 beforeEach(async () => {
   localStorage.clear();

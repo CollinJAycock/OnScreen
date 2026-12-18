@@ -4,7 +4,7 @@ import Page from './+page.svelte';
 // Resolves to the mocked module below, which re-exports the REAL class via
 // importActual — so `new ApiRequestError(...)` here is the same constructor
 // the page checks with `instanceof`.
-import { ApiRequestError } from '$lib/api';
+import { ApiRequestError } from '#lib/api.ts';
 
 // vi.mock is hoisted to top of file — use vi.hoisted() so vars are ready.
 const mockGoto = vi.hoisted(() => vi.fn());
@@ -18,11 +18,11 @@ const mockLdapEnabled = vi.hoisted(() => vi.fn());
 const mockSamlEnabled = vi.hoisted(() => vi.fn());
 const mockForgotEnabled = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', async () => {
+vi.mock('#lib/api.ts', async () => {
   // Pull the real module so we can re-export the genuine ApiRequestError
   // class — the page's 401 branch does `e instanceof ApiRequestError`, which
   // would throw on an undefined import if the mock omitted it.
-  const actual = await vi.importActual<typeof import('$lib/api')>('$lib/api');
+  const actual = await vi.importActual<typeof import('#lib/api.ts')>('#lib/api.ts');
   return {
     ApiRequestError: actual.ApiRequestError,
     userApi: { getPreferences: vi.fn().mockResolvedValue({ ui_language: null }), setUILanguage: vi.fn() },
@@ -63,7 +63,7 @@ describe('Login page', () => {
   // The page is a legacy (non-runes) component: a bare {t('…')} would render
   // once and never follow a language change. Templates use $i18n for this.
   it('re-renders in the new language when it changes', async () => {
-    const { setLocale } = await import('$lib/i18n/index.svelte');
+    const { setLocale } = await import('#lib/i18n/index.svelte.ts');
     render(Page);
     expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
     await setLocale('es');

@@ -15,13 +15,13 @@ const mockToastError = vi.hoisted(() => vi.fn());
 const pageId = vi.hoisted(() => ({ id: 'show-1', search: '' }));
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/stores/page.svelte', () => ({
+vi.mock('#lib/stores/page.svelte.ts', () => ({
   page: {
     subscribe: (fn: (v: unknown) => void) =>
       readable({ url: new URL(`http://localhost/watch/${pageId.id}${pageId.search}`), params: { id: pageId.id }, state: {} }).subscribe(fn),
   },
 }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   itemApi: {
     get: mockGet,
     children: mockChildren,
@@ -44,12 +44,12 @@ vi.mock('$lib/api', () => ({
   apiBeacon: vi.fn(),
   ApiRequestError: class extends Error {},
 }));
-vi.mock('$lib/stores/toast', () => ({
+vi.mock('#lib/stores/toast.ts', () => ({
   toast: { success: vi.fn(), error: mockToastError },
 }));
 const mockConfirm = vi.hoisted(() => vi.fn());
-vi.mock('$lib/native', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('$lib/native')>()),
+vi.mock('#lib/native.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('#lib/native.ts')>()),
   confirmAction: mockConfirm,
 }));
 

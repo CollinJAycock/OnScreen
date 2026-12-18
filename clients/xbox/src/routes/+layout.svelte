@@ -3,11 +3,11 @@
   import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { focusManager } from '$lib/focus/manager';
-  import { api, type NotificationEvent, type SignOutReason } from '$lib/api';
-  import { closeApp, isEntryRoute, rootBackHandler } from '$lib/appExit';
-  import ExitPopup from '$lib/components/ExitPopup.svelte';
-  import { clientName } from '$lib/device';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import { api, type NotificationEvent, type SignOutReason } from '#lib/api/index.ts';
+  import { closeApp, isEntryRoute, rootBackHandler } from '#lib/appExit.ts';
+  import ExitPopup from '#lib/components/ExitPopup.svelte';
+  import { clientName } from '#lib/device.ts';
   import {
     PLAYBACK_TRANSFER_EVENT,
     events,
@@ -15,14 +15,14 @@
     parseTransfer,
     shouldRedialAfterHidden,
     streamWanted,
-  } from '$lib/events';
-  import { forgetHistory, goBack, playItem, resetStack } from '$lib/nav';
-  import { ensureNavGates } from '$lib/navGates';
-  import { forgetSearch } from '$lib/searchMemory';
-  import { ensureFreshAssetToken, type AssetTokenDeps } from '$lib/assetToken';
-  import { startGamepadKeys } from '$lib/gamepad';
-  import { listenToShell } from '$lib/shell';
-  import { initLocale } from '$lib/i18n/index.svelte';
+  } from '#lib/events.ts';
+  import { forgetHistory, goBack, playItem, resetStack } from '#lib/nav.ts';
+  import { ensureNavGates } from '#lib/navGates.ts';
+  import { forgetSearch } from '#lib/searchMemory.ts';
+  import { ensureFreshAssetToken, type AssetTokenDeps } from '#lib/assetToken.ts';
+  import { startGamepadKeys } from '#lib/gamepad.ts';
+  import { listenToShell } from '#lib/shell.ts';
+  import { initLocale } from '#lib/i18n/index.svelte.ts';
 
   let { children } = $props();
 
@@ -90,7 +90,7 @@
     }
   });
 
-  // The app's one event stream ($lib/events) follows the route: open on every
+  // The app's one event stream (#lib/events) follows the route: open on every
   // signed-in screen, closed on login / setup / pairing, where sign-out,
   // forgetting the server and every Unauthorized in the app end up. It used
   // to be the player's, so "play on this TV" sent to a TV on the hub (the

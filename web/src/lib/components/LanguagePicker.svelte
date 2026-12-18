@@ -4,10 +4,10 @@
   // to the account (PUT /users/me/ui-language) so the user's other devices
   // follow. "Device language" clears the choice: the browser's language
   // decides again. Language names are shown in their own language.
-  import { userApi } from '$lib/api';
+  import { userApi } from '#lib/api.ts';
   import {
     LOCALES, LOCALE_NAMES, isLocale, locale, setLocale, storedLocale, t, i18n, useDeviceLocale,
-  } from '$lib/i18n/index.svelte';
+  } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     /** Also save the choice to the signed-in account. */

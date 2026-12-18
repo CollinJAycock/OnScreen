@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CapabilitiesResponse, RequestQuota } from '$lib/api';
+import type { CapabilitiesResponse, RequestQuota } from '#lib/api.ts';
 import {
   liveTVNavVisible,
   onlineSubtitlesVisible,

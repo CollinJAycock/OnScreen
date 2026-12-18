@@ -6,8 +6,8 @@
 // translator as an optional last argument: Svelte callers pass $i18n so the
 // text re-renders when the language changes; it defaults to the current one.
 import { get } from 'svelte/store';
-import { collectionPosterUrl, type CollectionItem, type FranchisePart, type LibraryCollection } from '$lib/api';
-import { i18n, type Translator } from '$lib/i18n/index.svelte';
+import { collectionPosterUrl, type CollectionItem, type FranchisePart, type LibraryCollection } from '#lib/api.ts';
+import { i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
 export type PartState = 'owned' | 'requested' | 'missing';
 

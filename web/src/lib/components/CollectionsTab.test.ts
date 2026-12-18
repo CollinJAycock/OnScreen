@@ -3,7 +3,7 @@ import CollectionsTab from './CollectionsTab.svelte';
 
 const mockForLibrary = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   collectionApi: { forLibrary: mockForLibrary },
   assetUrl: (p: string) => `http://srv${p}`,
 }));

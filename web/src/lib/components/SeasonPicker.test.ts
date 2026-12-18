@@ -3,7 +3,7 @@ import SeasonPicker from './SeasonPicker.svelte';
 
 const mockSeasons = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   discoverApi: { seasons: mockSeasons },
 }));
 

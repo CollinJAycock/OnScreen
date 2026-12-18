@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ExternalSubtitle, ItemFile, SubtitleStream } from '$lib/api';
+import type { ExternalSubtitle, ItemFile, SubtitleStream } from '#lib/api.ts';
 import {
   BURN_ERROR_CODES,
   applyBurn,

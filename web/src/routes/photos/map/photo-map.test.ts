@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { readable } from 'svelte/store';
-import type { PhotoMapPoint } from '$lib/api';
-import type { Cluster } from '$lib/photoMap';
+import type { PhotoMapPoint } from '#lib/api.ts';
+import type { Cluster } from '#lib/photoMap.ts';
 
 const mockGoto = vi.hoisted(() => vi.fn());
 const mockReplaceState = vi.hoisted(() => vi.fn());
@@ -34,18 +34,18 @@ const fake = vi.hoisted(() => {
 });
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto, replaceState: mockReplaceState }));
-vi.mock('$lib/stores/page.svelte', () => ({
+vi.mock('#lib/stores/page.svelte.ts', () => ({
   page: {
     subscribe: (fn: (v: unknown) => void) =>
       readable({ url: new URL(pageUrl.href), params: {}, state: {} }).subscribe(fn),
   },
 }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   libraryApi: { list: mockLibraries },
   photoApi: { map: mockMap },
   assetUrl: (p: string) => `http://srv${p}`,
 }));
-vi.mock('$lib/photoMapLeaflet', () => ({
+vi.mock('#lib/photoMapLeaflet.ts', () => ({
   createPhotoMap: vi.fn(async (_el: HTMLElement, opts: typeof fake.state.opts) => {
     fake.state.opts = opts;
     return fake.handle;

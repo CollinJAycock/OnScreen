@@ -40,11 +40,11 @@ import type {
   UpNext,
   WatchFilter
 } from './types';
-import { watchQuery } from '$lib/watchState';
-import type { PageResult } from '$lib/paging';
-import type { SubtitleMode } from '$lib/subtitleSelect';
-import { parseWatchlistCounts, watchlistPage, watchlistQueryString } from '$lib/watchlist';
-import { accountLocaleReader } from '$lib/i18n/account';
+import { watchQuery } from '#lib/watchState.ts';
+import type { PageResult } from '#lib/paging.ts';
+import type { SubtitleMode } from '#lib/subtitleSelect.ts';
+import { parseWatchlistCounts, watchlistPage, watchlistQueryString } from '#lib/watchlist.ts';
+import { accountLocaleReader } from '#lib/i18n/account.ts';
 
 // Response shape for list endpoints that wrap data in { data, meta }.
 // The client unwraps `data` already, so these pull the array directly.

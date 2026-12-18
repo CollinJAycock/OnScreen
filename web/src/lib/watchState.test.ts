@@ -18,7 +18,7 @@ import {
   restoreAt,
 } from './watchState';
 import type { MediaItem, UpNext } from './api';
-import { setLocale } from '$lib/i18n/index.svelte';
+import { setLocale } from '#lib/i18n/index.svelte.ts';
 
 const ep = (season: number, episode: number, extra: Partial<NonNullable<UpNext['episode']>> = {}) => ({
   id: 'e1', title: 'Pilot', season_id: 's1', season_number: season, episode_number: episode, ...extra,

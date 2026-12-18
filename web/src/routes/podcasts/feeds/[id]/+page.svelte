@@ -3,12 +3,12 @@
   // download state, auto-download and retention, refresh and unsubscribe.
   import { onMount, onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
-  import { podcastApi, type PodcastFeed, type PodcastEpisode } from '$lib/api';
-  import { episodeStatusLabel, canDownload, formatBytes } from '$lib/podcasts';
-  import { toast } from '$lib/stores/toast';
-  import { confirmAction } from '$lib/native';
-  import { t, tn, i18n, type Translator } from '$lib/i18n/index.svelte';
+  import { page } from '#lib/stores/page.svelte.ts';
+  import { podcastApi, type PodcastFeed, type PodcastEpisode } from '#lib/api.ts';
+  import { episodeStatusLabel, canDownload, formatBytes } from '#lib/podcasts.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { confirmAction } from '#lib/native.ts';
+  import { t, tn, i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
   const PAGE = 50;
 

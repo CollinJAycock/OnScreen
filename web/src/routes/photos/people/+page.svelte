@@ -6,18 +6,18 @@
   // that person. The server shows only people and faces on photos this
   // account may see.
   import { goto } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
+  import { page } from '#lib/stores/page.svelte.ts';
   import {
     libraryApi,
     photoPeopleApi,
     type Library,
     type PhotoFaceThumb,
     type PhotoPerson,
-  } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
-  import { faceCropStyle, serverImageUrl } from '$lib/photos';
-  import { photoViewerHref } from '$lib/photoViewerContext';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { faceCropStyle, serverImageUrl } from '#lib/photos.ts';
+  import { photoViewerHref } from '#lib/photoViewerContext.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   const UNNAMED_PAGE = 60;
 

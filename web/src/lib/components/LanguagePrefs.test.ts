@@ -8,8 +8,8 @@ const api = vi.hoisted(() => ({
 }));
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 
-vi.mock('$lib/api', () => ({ userApi: api }));
-vi.mock('$lib/stores/toast', () => ({ toast }));
+vi.mock('#lib/api.ts', () => ({ userApi: api }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast }));
 
 // What a new account reads after migration 00066, plus stream limits set on
 // the Playback page, which the quality-profile PUT must not wipe.

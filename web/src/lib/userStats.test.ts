@@ -10,7 +10,7 @@ import {
   userStatsApi, digestApi, fmtDuration, fmtHours, heatGrid, pctChange, foldTypes,
   reviewYears, parseYearParam, artworkSrc, monthLabel, typeLabel, weekdayLabels,
 } from './userStats';
-import { setLocale } from '$lib/i18n/index.svelte';
+import { setLocale } from '#lib/i18n/index.svelte.ts';
 
 describe('userStatsApi', () => {
   beforeEach(() => { get.mockReset(); put.mockReset(); post.mockReset(); });

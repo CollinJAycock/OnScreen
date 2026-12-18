@@ -3,7 +3,7 @@
 // than one disc heads each disc's run of tracks ("Disc 2") so its numbering
 // reads right. A track without a disc number is on disc 1.
 
-import type { ChildItem } from '$lib/api';
+import type { ChildItem } from '#lib/api.ts';
 
 type Ordered = Pick<ChildItem, 'disc_number' | 'index'>;
 

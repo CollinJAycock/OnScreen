@@ -11,10 +11,10 @@
     type IssueKind,
     type SimilarArtist,
     type UpNext
-  } from '$lib/api';
-  import type { WatchStatusValue } from '$lib/api/endpoints';
-  import { focusable } from '$lib/focus/focusable';
-  import { focusManager } from '$lib/focus/manager';
+  } from '#lib/api/index.ts';
+  import type { WatchStatusValue } from '#lib/api/endpoints.ts';
+  import { focusable } from '#lib/focus/focusable.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
   import {
     episodeFocusKey,
     focusFirstOf,
@@ -24,13 +24,13 @@
     takeFocusMemo,
     type FocusMemo,
     type RestoreGuard,
-  } from '$lib/focus/memory';
-  import Spinner from '$lib/components/Spinner.svelte';
-  import PosterCard from '$lib/components/PosterCard.svelte';
-  import OptionsDialog from '$lib/components/OptionsDialog.svelte';
-  import ReportProblemDialog from '$lib/components/ReportProblemDialog.svelte';
-  import { goBack, openChild as openChildNav, playItem, playQueue } from '$lib/nav';
-  import { appearsOnAlbums, appearsOnSubtitle, canMix, mixQueue, type AppearsOnAlbum } from '$lib/music';
+  } from '#lib/focus/memory.ts';
+  import Spinner from '#lib/components/Spinner.svelte';
+  import PosterCard from '#lib/components/PosterCard.svelte';
+  import OptionsDialog from '#lib/components/OptionsDialog.svelte';
+  import ReportProblemDialog from '#lib/components/ReportProblemDialog.svelte';
+  import { goBack, openChild as openChildNav, playItem, playQueue } from '#lib/nav.ts';
+  import { appearsOnAlbums, appearsOnSubtitle, canMix, mixQueue, type AppearsOnAlbum } from '#lib/music.ts';
   import {
     childWatchBadge,
     endpointMissing,
@@ -39,13 +39,13 @@
     markAllOptions,
     upNextLabel,
     watchWriteError
-  } from '$lib/watchState';
-  import { canReportProblem, openKinds } from '$lib/reportProblem';
-  import { pickContainerStart, resolvePlayAll, resolveShuffle } from '$lib/playPick';
-  import { formatRuntime, genreLine, numberedTitle, resumeLabel, studioLine } from '$lib/detailText';
-  import { logoArtworkPath, showsLogo } from '$lib/artwork';
-  import { groupVersions } from '$lib/player/versions';
-  import { latestOnly } from '$lib/latest';
+  } from '#lib/watchState.ts';
+  import { canReportProblem, openKinds } from '#lib/reportProblem.ts';
+  import { pickContainerStart, resolvePlayAll, resolveShuffle } from '#lib/playPick.ts';
+  import { formatRuntime, genreLine, numberedTitle, resumeLabel, studioLine } from '#lib/detailText.ts';
+  import { logoArtworkPath, showsLogo } from '#lib/artwork.ts';
+  import { groupVersions } from '#lib/player/versions.ts';
+  import { latestOnly } from '#lib/latest.ts';
   import {
     offersStatus,
     readItemStatus,
@@ -56,8 +56,8 @@
     statusMenuMessage,
     writeItemStatus,
     type ItemStatus,
-  } from '$lib/watchlist';
-  import { i18n, locale, t } from '$lib/i18n/index.svelte';
+  } from '#lib/watchlist.ts';
+  import { i18n, locale, t } from '#lib/i18n/index.svelte.ts';
 
   // Back from the player: how long to wait before reading the item again
   // (see afterNavigate below).

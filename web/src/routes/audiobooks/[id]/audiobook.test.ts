@@ -3,8 +3,8 @@
 // playing in the global player from their chapter-snapped resume point.
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 import { readable, get } from 'svelte/store';
-import { audio } from '$lib/stores/audio';
-import { bookmarkAdded } from '$lib/stores/bookmarks';
+import { audio } from '#lib/stores/audio.ts';
+import { bookmarkAdded } from '#lib/stores/bookmarks.ts';
 
 const mockGet = vi.hoisted(() => vi.fn());
 const mockChildren = vi.hoisted(() => vi.fn());
@@ -13,10 +13,10 @@ const mockUpdateBookmark = vi.hoisted(() => vi.fn());
 const mockDeleteBookmark = vi.hoisted(() => vi.fn());
 const mockToast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
 
-vi.mock('$lib/stores/page.svelte', () => ({
+vi.mock('#lib/stores/page.svelte.ts', () => ({
   page: readable({ url: new URL('http://localhost/audiobooks/b1'), params: { id: 'b1' }, state: {} }),
 }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   itemApi: {
     get: mockGet,
     children: mockChildren,
@@ -26,7 +26,7 @@ vi.mock('$lib/api', () => ({
   },
   assetUrl: (p: string) => p,
 }));
-vi.mock('$lib/stores/toast', () => ({ toast: mockToast }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast: mockToast }));
 
 import Page from './+page.svelte';
 

@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { liveTvApi, type LiveTVChannel, type LiveTVNowNext } from '$lib/api';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { liveTvApi, type LiveTVChannel, type LiveTVNowNext } from '#lib/api.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   let channels: LiveTVChannel[] = [];
   // Map channel_id -> at most two now/next entries (program order ASC).

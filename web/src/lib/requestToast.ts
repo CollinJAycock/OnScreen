@@ -4,8 +4,8 @@
 // own (search.toast*), so the two can't drift apart.
 
 import { get } from 'svelte/store';
-import type { CreatedRequest, MediaRequest } from '$lib/api';
-import { i18n, type Translator } from '$lib/i18n/index.svelte';
+import type { CreatedRequest, MediaRequest } from '#lib/api.ts';
+import { i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
 /** The server approves a request on the spot when the requester has
  *  auto-approve for the type (or is an admin) and the hand-off to

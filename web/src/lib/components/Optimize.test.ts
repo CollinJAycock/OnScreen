@@ -9,7 +9,7 @@ const mockRemove = vi.hoisted(() => vi.fn());
 const mockToast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 const mockConfirm = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   optimizeApi: { profiles: mockProfiles, create: mockCreate, list: mockList, remove: mockRemove },
   ApiRequestError: class extends Error {
     constructor(message: string, readonly status: number, readonly code: string) {
@@ -17,8 +17,8 @@ vi.mock('$lib/api', () => ({
     }
   },
 }));
-vi.mock('$lib/stores/toast', () => ({ toast: mockToast }));
-vi.mock('$lib/native', () => ({ confirmAction: mockConfirm }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast: mockToast }));
+vi.mock('#lib/native.ts', () => ({ confirmAction: mockConfirm }));
 
 const profiles = [
   { id: 'mobile_720p', label: 'Mobile · 720p 4 Mbps', max_height: 720, bitrate_kbps: 4000 },

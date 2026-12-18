@@ -1,5 +1,5 @@
 import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
-import { trackAuthBootstrap, resetAuthBootstrap } from '$lib/api';
+import { trackAuthBootstrap, resetAuthBootstrap } from '#lib/api.ts';
 import Page from './+page.svelte';
 
 const mockGoto = vi.hoisted(() => vi.fn());
@@ -15,10 +15,10 @@ const mockDismissCW = vi.hoisted(() => vi.fn());
 const mockMemories = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/api', async (importOriginal) => {
+vi.mock('#lib/api.ts', async (importOriginal) => {
   // The SSO-bootstrap handshake between layout and gate is the real one.
   const { trackAuthBootstrap, waitForAuthBootstrap, resetAuthBootstrap } =
-    await importOriginal<typeof import('$lib/api')>();
+    await importOriginal<typeof import('#lib/api.ts')>();
   return {
     libraryApi: {
       list: mockListLibraries,
@@ -35,7 +35,7 @@ vi.mock('$lib/api', async (importOriginal) => {
     resetAuthBootstrap,
   };
 });
-vi.mock('$lib/stores/toast', () => ({
+vi.mock('#lib/stores/toast.ts', () => ({
   toast: { success: mockToastSuccess, error: mockToastError },
 }));
 

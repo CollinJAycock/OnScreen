@@ -1,13 +1,13 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
+  import { page } from '#lib/stores/page.svelte.ts';
   import {
     itemApi, assetUrl, getBearerToken, getClientName, readingProgressApi,
     type ItemDetail, type ReadingProgress, type ReadingProgressSave,
-  } from '$lib/api';
-  import { confirmAction } from '$lib/native';
-  import { toast } from '$lib/stores/toast';
+  } from '#lib/api.ts';
+  import { confirmAction } from '#lib/native.ts';
+  import { toast } from '#lib/stores/toast.ts';
   import {
     effectiveLayout as computeEffectiveLayout,
     pageStep as computePageStep,
@@ -25,7 +25,7 @@
     pageProgression,
     debounce,
   } from './reading-sync';
-  import { t, i18n, type Translator } from '$lib/i18n/index.svelte';
+  import { t, i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
   // v2.1 reader for CBZ / CBR / EPUB.
   //

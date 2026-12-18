@@ -1,7 +1,7 @@
 // Converted (lower-quality) downloads: shared helpers for the Download menu
 // on a title's page and the Downloads list on the Account page.
-import { ApiRequestError, filenameFromDisposition, type DownloadJob } from '$lib/api';
-import { t } from '$lib/i18n/index.svelte';
+import { ApiRequestError, filenameFromDisposition, type DownloadJob } from '#lib/api.ts';
+import { t } from '#lib/i18n/index.svelte.ts';
 
 /** How often a page polls a job that is still being prepared. */
 export const DOWNLOAD_POLL_MS = 2000;
