@@ -6,12 +6,12 @@
   import {
     isTauri, getServerUrl, setServerUrl, clearServerUrl,
     getStoredTokens, clearStoredTokens, reloadApp,
-  } from '$lib/native';
-  import { nativeEngine } from '$lib/stores/nativeEngine';
-  import { api, authApi } from '$lib/api';
-  import { cleartextWarning, errorText, originOf, type ConnectResult } from '$lib/serverConnect';
-  import ServerConnectForm from '$lib/components/ServerConnectForm.svelte';
-  import { i18n } from '$lib/i18n/index.svelte';
+  } from '#lib/native.ts';
+  import { nativeEngine } from '#lib/stores/nativeEngine.ts';
+  import { api, authApi } from '#lib/api.ts';
+  import { cleartextWarning, errorText, originOf, type ConnectResult } from '#lib/serverConnect.ts';
+  import ServerConnectForm from '#lib/components/ServerConnectForm.svelte';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
 
   let loading = true;
   let currentUrl: string | null = null;

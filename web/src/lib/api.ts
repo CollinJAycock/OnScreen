@@ -4921,7 +4921,7 @@ export const transcodeApi = {
     api.post<PlaybackDecision>(`/items/${itemId}/playback-decision`, fileId ? { file_id: fileId } : {}),
   // The same two calls made on another device's behalf: `caps` is that
   // device's X-Client-Capabilities profile (a Chromecast's, see
-  // $lib/cast), sent instead of this browser's for these calls only.
+  // #lib/cast), sent instead of this browser's for these calls only.
   decideFor: (itemId: string, caps: string, fileId?: string) =>
     api.postWithHeaders<PlaybackDecision>(`/items/${itemId}/playback-decision`,
       fileId ? { file_id: fileId } : {}, { 'X-Client-Capabilities': caps }),

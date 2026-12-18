@@ -7,7 +7,7 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$app/state', () => ({ page: { url: new URL('http://tv.local/') } }));
 
 import LegalPage from './+page.svelte';
-import { BSD_3_LICENCE, MIT_LICENCE, NOTICES, TERMS, apacheTerms } from '$lib/legal';
+import { BSD_3_LICENCE, MIT_LICENCE, NOTICES, TERMS, apacheTerms } from '#lib/legal.ts';
 
 // The Licence & terms screen rendered on the server (no DOM: no focusable
 // action, no onMount), signed out, every request answered 404.

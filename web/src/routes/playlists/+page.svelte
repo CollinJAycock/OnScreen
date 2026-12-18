@@ -1,16 +1,16 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { playlistApi, type M3UImportResult, type Playlist, type SmartPlaylistRules } from '$lib/api';
-  import { confirmAction } from '$lib/native';
+  import { playlistApi, type M3UImportResult, type Playlist, type SmartPlaylistRules } from '#lib/api.ts';
+  import { confirmAction } from '#lib/native.ts';
   import {
     MAX_PLAYLIST_BYTES,
     importSummary,
     isPlaylistFileName,
     playlistNameFromFile,
     unmatchedReason,
-  } from '$lib/playlistM3U';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  } from '#lib/playlistM3U.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   let playlists: Playlist[] = [];
   let loading = true;

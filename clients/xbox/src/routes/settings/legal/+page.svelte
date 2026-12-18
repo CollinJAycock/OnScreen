@@ -11,12 +11,12 @@
   // opened this page (lib/nav's back stack, lib/focus/memory).
 
   import { onMount } from 'svelte';
-  import { focusable } from '$lib/focus/focusable';
-  import { focusManager } from '$lib/focus/manager';
-  import TopNav from '$lib/components/TopNav.svelte';
-  import { i18n, locale, type MessageKey } from '$lib/i18n/index.svelte';
-  import { scrollPageToTop } from '$lib/focus/memory';
-  import { goBack } from '$lib/nav';
+  import { focusable } from '#lib/focus/focusable.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import TopNav from '#lib/components/TopNav.svelte';
+  import { i18n, locale, type MessageKey } from '#lib/i18n/index.svelte.ts';
+  import { scrollPageToTop } from '#lib/focus/memory.ts';
+  import { goBack } from '#lib/nav.ts';
   import {
     APP_LICENCE,
     BSD_3_LICENCE,
@@ -26,7 +26,7 @@
     TERMS,
     apacheTerms,
     usedUnder,
-  } from '$lib/legal';
+  } from '#lib/legal.ts';
 
   // The headings follow the app's language; the terms, the licences and the
   // notices stay in English, the language they are written in (a machine

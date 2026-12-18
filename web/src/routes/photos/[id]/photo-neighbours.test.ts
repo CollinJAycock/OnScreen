@@ -13,11 +13,11 @@ const mockItemPosition = vi.hoisted(() => vi.fn());
 const mockAlbumItems = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/stores/page.svelte', async () => {
+vi.mock('#lib/stores/page.svelte.ts', async () => {
   const { writable } = await import('svelte/store');
   return { page: writable({ url: new URL('http://localhost/photos/p1'), params: { id: 'p1' }, state: {} }) };
 });
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   itemApi: { get: mockItemGet, exif: vi.fn().mockRejectedValue(new Error('no exif')) },
   mediaApi: { listItems: mockListItems, itemPosition: mockItemPosition },
   photoAlbumApi: { items: mockAlbumItems, list: vi.fn().mockResolvedValue([]) },
@@ -28,12 +28,12 @@ vi.mock('$lib/api', () => ({
   },
   assetUrl: (p: string) => p,
 }));
-vi.mock('$lib/stores/capabilities', () => ({
+vi.mock('#lib/stores/capabilities.ts', () => ({
   capabilities: { subscribe: (fn: (v: unknown) => void) => readable(null).subscribe(fn) },
 }));
-vi.mock('$lib/stores/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
-import { page } from '$lib/stores/page.svelte';
+import { page } from '#lib/stores/page.svelte.ts';
 import Page from './+page.svelte';
 
 const pageStore = page as unknown as Writable<{ url: URL; params: { id: string }; state: object }>;

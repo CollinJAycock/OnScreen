@@ -41,13 +41,13 @@ vi.mock('hls.js', () => {
   return { default: FakeHls };
 });
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
-vi.mock('$lib/stores/page.svelte', () => ({
+vi.mock('#lib/stores/page.svelte.ts', () => ({
   page: {
     subscribe: (fn: (v: unknown) => void) =>
       readable({ url: new URL('http://tauri.localhost/watch/ep-1'), params: { id: 'ep-1' }, state: {} }).subscribe(fn),
   },
 }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   itemApi: {
     get: mockGet,
     children: vi.fn().mockResolvedValue([]),
@@ -64,14 +64,14 @@ vi.mock('$lib/api', () => ({
   libraryApi: {},
   transcodeApi: { decide: mockDecide, start: mockStart, stop: vi.fn().mockResolvedValue(undefined) },
   subtitleApi: {},
-  // What $lib/api's assetUrl does in the desktop app: the server's origin in
+  // What #lib/api's assetUrl does in the desktop app: the server's origin in
   // front, and the asset token unless the URL carries a token of its own.
   assetUrl: (p: string) =>
     SERVER + p + (/[?&]token=/.test(p) ? '' : (p.includes('?') ? '&' : '?') + 'token=asset'),
   apiBeacon: vi.fn(),
   ApiRequestError: class extends Error {},
 }));
-vi.mock('$lib/stores/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
 import Page from './+page.svelte';
 

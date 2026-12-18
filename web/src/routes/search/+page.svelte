@@ -12,14 +12,14 @@
     type DiscoverItem,
     type MediaRequest,
     type RequestQuota,
-  } from '$lib/api';
-  import { itemHref } from '$lib/itemHref';
-  import { toast } from '$lib/stores/toast';
-  import { capabilities, ensureCapabilities } from '$lib/stores/capabilities';
-  import { requestsUsable } from '$lib/featureGates';
-  import SeasonPicker from '$lib/components/SeasonPicker.svelte';
+  } from '#lib/api.ts';
+  import { itemHref } from '#lib/itemHref.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { capabilities, ensureCapabilities } from '#lib/stores/capabilities.ts';
+  import { requestsUsable } from '#lib/featureGates.ts';
+  import SeasonPicker from '#lib/components/SeasonPicker.svelte';
   import { requestsDisabledMessage, quotaLines, isRequestsDisabledError } from './quota';
-  import { t, i18n, type MessageKey } from '$lib/i18n/index.svelte';
+  import { t, i18n, type MessageKey } from '#lib/i18n/index.svelte.ts';
 
   let query = '';
 

@@ -1,5 +1,5 @@
 import { render, screen, waitFor } from '@testing-library/svelte';
-import type { MediaRequest } from '$lib/api';
+import type { MediaRequest } from '#lib/api.ts';
 import Page from './+page.svelte';
 
 // Season-level TV requests on the Requests page: the season progress line
@@ -9,24 +9,24 @@ const mockGetUser = vi.hoisted(() => vi.fn());
 const mockMine = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   api: { getUser: mockGetUser },
   upcomingApi: { get: vi.fn().mockResolvedValue({ from: '', to: '', items: [], services: [] }) },
   requestsApi: { list: mockMine, cancel: vi.fn() },
   requestsAdminApi: { list: vi.fn().mockResolvedValue({ items: [], total: 0 }) },
   arrServicesApi: { list: vi.fn().mockResolvedValue({ items: [], total: 0 }), probe: vi.fn() },
 }));
-vi.mock('$lib/stores/pendingRequests', () => ({ refreshPendingRequests: vi.fn() }));
-vi.mock('$lib/stores/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('#lib/stores/pendingRequests.ts', () => ({ refreshPendingRequests: vi.fn() }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 // Requests on, and the account may request.
-vi.mock('$lib/stores/capabilities', async () => {
+vi.mock('#lib/stores/capabilities.ts', async () => {
   const { writable } = await import('svelte/store');
   return {
     capabilities: writable({ features: { requests: true, upcoming: true } }),
     ensureCapabilities: vi.fn().mockResolvedValue(undefined),
   };
 });
-vi.mock('$lib/stores/requestAccess', async () => {
+vi.mock('#lib/stores/requestAccess.ts', async () => {
   const { writable } = await import('svelte/store');
   return {
     requestQuota: writable({ can_request: true, window_days: 7, movies: { limit: 0, used: 0, remaining: null }, tv: { limit: 0, used: 0, remaining: null } }),

@@ -5,10 +5,10 @@ const mockList = vi.hoisted(() => vi.fn());
 const mockSubscribe = vi.hoisted(() => vi.fn());
 const mockToast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   podcastApi: { listFeeds: mockList, subscribe: mockSubscribe },
 }));
-vi.mock('$lib/stores/toast', () => ({ toast: mockToast }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast: mockToast }));
 
 beforeEach(() => {
   vi.clearAllMocks();

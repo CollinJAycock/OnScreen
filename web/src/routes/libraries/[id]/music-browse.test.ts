@@ -1,6 +1,6 @@
 import { render, screen, waitFor, fireEvent, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
-import type { MediaItem } from '$lib/api';
+import type { MediaItem } from '#lib/api.ts';
 
 const mockLibraryGet = vi.hoisted(() => vi.fn());
 const mockListItems = vi.hoisted(() => vi.fn());
@@ -12,7 +12,7 @@ const mockGoto = vi.hoisted(() => vi.fn());
 const mockSearch = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto, replaceState: vi.fn() }));
-vi.mock('$lib/stores/page.svelte', async () => {
+vi.mock('#lib/stores/page.svelte.ts', async () => {
   const { writable } = await import('svelte/store');
   const page = writable({ url: new URL('http://localhost/libraries/lib-1'), params: { id: 'lib-1' }, state: {} });
   nav.set = (href) => {
@@ -21,7 +21,7 @@ vi.mock('$lib/stores/page.svelte', async () => {
   };
   return { page: { subscribe: page.subscribe } };
 });
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   libraryApi: { get: mockLibraryGet, scan: vi.fn() },
   mediaApi: {
     listItems: mockListItems,
@@ -35,7 +35,7 @@ vi.mock('$lib/api', () => ({
   playlistApi: { list: vi.fn().mockResolvedValue([]) },
   assetUrl: (p: string) => p,
 }));
-vi.mock('$lib/stores/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 import Page from './+page.svelte';
 

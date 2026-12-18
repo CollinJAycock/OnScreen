@@ -9,7 +9,7 @@ import {
   debounce,
   type LocalPosition,
 } from './reading-sync';
-import type { ReadingProgress } from '$lib/api';
+import type { ReadingProgress } from '#lib/api.ts';
 
 const local = (locator: string, progression: number, updated_at: string): LocalPosition => ({
   locator, progression, updated_at,

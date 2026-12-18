@@ -12,7 +12,7 @@ const mockSessions = vi.hoisted(() => vi.fn());
 const mockAdminStop = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   api: { getUser: mockGetUser },
   analyticsApi: { get: mockAnalytics },
   sessionsApi: { list: mockSessions, adminStop: mockAdminStop },

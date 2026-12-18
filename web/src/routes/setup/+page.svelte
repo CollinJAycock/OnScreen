@@ -1,8 +1,8 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { onMount } from 'svelte';
-  import { authApi, settingsApi, api } from '$lib/api';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { authApi, settingsApi, api } from '#lib/api.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   let ready = false; // false until we confirm setup is still needed
   let step = 1; // 1 = create account, 2 = enrichment keys (optional), 3 = done

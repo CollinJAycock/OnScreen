@@ -11,13 +11,13 @@ const mockToastSuccess = vi.hoisted(() => vi.fn());
 const mockToastError = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/stores/page.svelte', () => ({
+vi.mock('#lib/stores/page.svelte.ts', () => ({
   page: {
     subscribe: (fn: (v: unknown) => void) =>
       readable({ url: new URL('http://localhost/photos/albums/a-1'), params: { id: 'a-1' }, state: {} }).subscribe(fn),
   },
 }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   photoAlbumApi: {
     list: mockList,
     items: mockItems,
@@ -27,12 +27,12 @@ vi.mock('$lib/api', () => ({
   },
   assetUrl: (p: string) => `http://srv${p}`,
 }));
-vi.mock('$lib/stores/toast', () => ({
+vi.mock('#lib/stores/toast.ts', () => ({
   toast: { success: mockToastSuccess, error: mockToastError },
 }));
 const mockConfirm = vi.hoisted(() => vi.fn());
-vi.mock('$lib/native', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('$lib/native')>()),
+vi.mock('#lib/native.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('#lib/native.ts')>()),
   confirmAction: mockConfirm,
 }));
 

@@ -10,7 +10,7 @@
 //    `0:<index>`; not the subtitle ordinal). Image tracks (PGS, VobSub, DVB,
 //    XSUB) can't become WebVTT (the server answers 415): one with an OCR'd
 //    text version shows that, one without is burned into the picture by a
-//    transcode ($lib/player/burnIn). Servers that don't say which tracks
+//    transcode (#lib/player/burnIn). Servers that don't say which tracks
 //    are image-based (no image_based) can't burn: their image tracks aren't
 //    offered.
 //  - downloaded / OCR'd tracks: files[].external_subtitles, at their `url`.
@@ -22,7 +22,7 @@
 // Pure (types and labels only) so the parser, the option building and the
 // timing are unit-tested.
 
-import { stableSort } from '$lib/stableSort';
+import { stableSort } from '#lib/stableSort.ts';
 import type { ItemFile, SubtitleStream } from '../api/types';
 import { t } from '../i18n/index.svelte';
 import { subtitleLabel } from '../langName';

@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { liveTvApi, type LiveTVRecording, type LiveTVSchedule } from '$lib/api';
-  import { confirmAction } from '$lib/native';
-  import { toast } from '$lib/stores/toast';
-  import CardMenu from '$lib/components/CardMenu.svelte';
-  import { t, i18n, type MessageKey, type Translator } from '$lib/i18n/index.svelte';
+  import { liveTvApi, type LiveTVRecording, type LiveTVSchedule } from '#lib/api.ts';
+  import { confirmAction } from '#lib/native.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import CardMenu from '#lib/components/CardMenu.svelte';
+  import { t, i18n, type MessageKey, type Translator } from '#lib/i18n/index.svelte.ts';
 
   let recordings: LiveTVRecording[] = [];
   let schedules: LiveTVSchedule[] = [];

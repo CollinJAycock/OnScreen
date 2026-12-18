@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { page } from '$lib/stores/page.svelte';
+  import { page } from '#lib/stores/page.svelte.ts';
   import { goto } from '$app/navigation';
-  import { playlistApi, assetUrl, type Playlist, type PlaylistItem } from '$lib/api';
-  import { confirmAction } from '$lib/native';
-  import { saveBlob } from '$lib/fileDownload';
-  import { itemHref } from '$lib/itemHref';
-  import { t, i18n, type Translator } from '$lib/i18n/index.svelte';
+  import { playlistApi, assetUrl, type Playlist, type PlaylistItem } from '#lib/api.ts';
+  import { confirmAction } from '#lib/native.ts';
+  import { saveBlob } from '#lib/fileDownload.ts';
+  import { itemHref } from '#lib/itemHref.ts';
+  import { t, i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
   let playlist: Playlist | null = null;
   let items: PlaylistItem[] = [];

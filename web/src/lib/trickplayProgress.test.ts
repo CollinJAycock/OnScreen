@@ -1,5 +1,5 @@
 import { isVideoLibraryType, formatTrickplayProgress, trickplayQueuedMessage } from './trickplayProgress';
-import { setLocale } from '$lib/i18n/index.svelte';
+import { setLocale } from '#lib/i18n/index.svelte.ts';
 
 describe('isVideoLibraryType', () => {
   it('accepts the video library types', () => {

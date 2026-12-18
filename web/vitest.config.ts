@@ -14,8 +14,8 @@ export default defineConfig(async () => {
       environment: 'happy-dom',
       globals: true,
       setupFiles: ['src/test-setup.ts'],
+      // `#lib/…` resolves through package.json "imports", as in the app.
       alias: {
-        $lib: root + 'src/lib',
         '$app/navigation': root + 'src/__mocks__/app-navigation.ts',
         '$app/stores': root + 'src/__mocks__/app-stores.ts',
         '$app/state': root + 'src/__mocks__/app-state.ts'

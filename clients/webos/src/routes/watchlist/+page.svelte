@@ -12,10 +12,10 @@
 
   import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
-  import { endpoints, Unauthorized } from '$lib/api';
-  import type { WatchlistCounts, WatchlistItem, WatchStatusValue } from '$lib/api/endpoints';
-  import type { RemoteKey } from '$lib/focus/keys';
-  import { focusManager } from '$lib/focus/manager';
+  import { endpoints, Unauthorized } from '#lib/api/index.ts';
+  import type { WatchlistCounts, WatchlistItem, WatchStatusValue } from '#lib/api/endpoints.ts';
+  import type { RemoteKey } from '#lib/focus/keys.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
   import {
     focusFirstOf,
     restoreFocusTo,
@@ -24,16 +24,16 @@
     takeFocusMemo,
     type FocusMemo,
     type RestoreGuard,
-  } from '$lib/focus/memory';
-  import HubRow from '$lib/components/HubRow.svelte';
-  import OptionsDialog from '$lib/components/OptionsDialog.svelte';
-  import PosterCard from '$lib/components/PosterCard.svelte';
-  import Spinner from '$lib/components/Spinner.svelte';
-  import TopNav from '$lib/components/TopNav.svelte';
-  import { i18n, t } from '$lib/i18n/index.svelte';
-  import { openItem } from '$lib/nav';
-  import { nearEnd, openAtRow, refill, restoreStart, storedCardRow } from '$lib/paging';
-  import { endpointMissing, watchWriteError } from '$lib/watchState';
+  } from '#lib/focus/memory.ts';
+  import HubRow from '#lib/components/HubRow.svelte';
+  import OptionsDialog from '#lib/components/OptionsDialog.svelte';
+  import PosterCard from '#lib/components/PosterCard.svelte';
+  import Spinner from '#lib/components/Spinner.svelte';
+  import TopNav from '#lib/components/TopNav.svelte';
+  import { i18n, t } from '#lib/i18n/index.svelte.ts';
+  import { openItem } from '#lib/nav.ts';
+  import { nearEnd, openAtRow, refill, restoreStart, storedCardRow } from '#lib/paging.ts';
+  import { endpointMissing, watchWriteError } from '#lib/watchState.ts';
   import {
     STATUS_LABELS,
     WATCHLIST_EMPTY,
@@ -46,8 +46,8 @@
     visibleRows,
     watchlistCardText,
     withStatus,
-  } from '$lib/watchlist';
-  import { toLayoutPx } from '$lib/canvasScale';
+  } from '#lib/watchlist.ts';
+  import { toLayoutPx } from '#lib/canvasScale.ts';
 
   // The rows' state lives in WatchlistRow instances (not reactive);
   // `rows` is what the template draws, recomputed by redraw() after each

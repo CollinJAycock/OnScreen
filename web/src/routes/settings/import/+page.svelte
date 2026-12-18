@@ -11,7 +11,7 @@
     type ImportKind,
     type ImportOptions,
     type User
-  } from '$lib/api';
+  } from '#lib/api.ts';
   import {
     importKinds,
     kindLabel,
@@ -23,9 +23,9 @@
     matchSummary,
     statusLabel,
     tokenField
-  } from '$lib/importer';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  } from '#lib/importer.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   let kind = $state<ImportKind>('plex');
   let url = $state('');

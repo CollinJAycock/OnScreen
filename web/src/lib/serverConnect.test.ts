@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { connectToServer, cleartextWarning, errorText, type ServerCandidate } from './serverConnect';
-import { setLocale } from '$lib/i18n/index.svelte';
+import { setLocale } from '#lib/i18n/index.svelte.ts';
 
 // The Rust side (resolve_server_input / probe_server_url) is faked here with
 // the candidates its own unit tests pin down (clients/desktop/src-tauri

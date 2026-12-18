@@ -2,7 +2,7 @@ import { get } from 'svelte/store';
 import { loadRequestQuota, requestQuota, resetRequestQuota } from './requestAccess';
 
 const mockQuota = vi.hoisted(() => vi.fn());
-vi.mock('$lib/api', () => ({ requestsApi: { quota: mockQuota } }));
+vi.mock('#lib/api.ts', () => ({ requestsApi: { quota: mockQuota } }));
 
 const allowance = { can_request: false, window_days: 7, movies: { limit: 0, used: 0, remaining: null }, tv: { limit: 0, used: 0, remaining: null } };
 

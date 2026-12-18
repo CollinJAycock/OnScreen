@@ -1,5 +1,5 @@
 import { writable } from 'svelte/store';
-import type { Bookmark } from '$lib/api';
+import type { Bookmark } from '#lib/api.ts';
 
 // The bookmark the audio player added last, with its book, so an open
 // audiobook page can list it without re-reading the book's bookmarks. The

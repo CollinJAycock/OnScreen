@@ -3,10 +3,10 @@
   // pill buttons; the current route lights up with the accent color
   // and the focus manager picks each pill up via use:focusable so
   // D-pad navigates the bar.
-  import { focusable } from '$lib/focus/focusable';
+  import { focusable } from '#lib/focus/focusable.ts';
   import { page } from '$app/state';
-  import { ensureNavGates, navGates, type NavGates } from '$lib/navGates';
-  import { i18n, type MessageKey } from '$lib/i18n/index.svelte';
+  import { ensureNavGates, navGates, type NavGates } from '#lib/navGates.ts';
+  import { i18n, type MessageKey } from '#lib/i18n/index.svelte.ts';
 
   interface Item {
     href: string;

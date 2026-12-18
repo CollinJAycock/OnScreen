@@ -7,15 +7,15 @@ const mockQuota = vi.hoisted(() => vi.fn());
 const mockToastSuccess = vi.hoisted(() => vi.fn());
 const mockToastInfo = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   discoverApi: { seasons: mockSeasons },
   requestsApi: { create: mockCreate, quota: mockQuota },
 }));
-vi.mock('$lib/stores/toast', () => ({
+vi.mock('#lib/stores/toast.ts', () => ({
   toast: { success: mockToastSuccess, info: mockToastInfo, error: vi.fn() },
 }));
 const capsStore = vi.hoisted(() => ({}) as { set: (v: unknown) => void });
-vi.mock('$lib/stores/capabilities', async () => {
+vi.mock('#lib/stores/capabilities.ts', async () => {
   const { writable } = await import('svelte/store');
   const capabilities = writable<unknown>(null);
   capsStore.set = capabilities.set;

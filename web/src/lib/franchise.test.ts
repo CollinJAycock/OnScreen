@@ -1,4 +1,4 @@
-import type { CollectionItem, FranchisePart } from '$lib/api';
+import type { CollectionItem, FranchisePart } from '#lib/api.ts';
 import {
   applyRequestResult,
   collectionCover,
@@ -12,7 +12,7 @@ import {
   shelfParts,
   type FranchisePartCopies,
 } from './franchise';
-import { setLocale } from '$lib/i18n/index.svelte';
+import { setLocale } from '#lib/i18n/index.svelte.ts';
 
 const part = (tmdb_id: number, title: string, item_id: string | null = null, request_status: FranchisePart['request_status'] = null): FranchisePart => ({
   tmdb_id,

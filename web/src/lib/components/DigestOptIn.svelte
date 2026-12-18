@@ -4,9 +4,9 @@
   // address or the server isn't sending digests, so a choice that won't
   // send anything isn't a silent no-op.
   import { onMount } from 'svelte';
-  import { digestApi, type DigestFrequency, type MyDigest } from '$lib/userStats';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n, type MessageKey } from '$lib/i18n/index.svelte';
+  import { digestApi, type DigestFrequency, type MyDigest } from '#lib/userStats.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n, type MessageKey } from '#lib/i18n/index.svelte.ts';
 
   let state: MyDigest | null = null;
   let loading = true;

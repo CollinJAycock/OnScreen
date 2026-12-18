@@ -2,9 +2,9 @@
   // "Add label…" for a library selection (admin): add or remove one or more
   // labels on every selected item at once (POST /labels/apply, up to 500).
   import { createEventDispatcher } from 'svelte';
-  import { labelApi, type LabelInUse } from '$lib/api';
+  import { labelApi, type LabelInUse } from '#lib/api.ts';
   import LabelEditor from './LabelEditor.svelte';
-  import { t, tn, i18n } from '$lib/i18n/index.svelte';
+  import { t, tn, i18n } from '#lib/i18n/index.svelte.ts';
 
   export let mediaItemIds: string[] = [];
   export let open = false;

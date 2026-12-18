@@ -15,8 +15,8 @@ import {
   type ArrService,
   type ArrServiceKind,
   type MediaRequest,
-} from '$lib/api';
-import { t } from '$lib/i18n/index.svelte';
+} from '#lib/api.ts';
+import { t } from '#lib/i18n/index.svelte.ts';
 
 export type ArrInstanceOptions = Pick<ArrProbeResult, 'quality_profiles' | 'root_folders'>;
 

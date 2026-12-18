@@ -8,7 +8,7 @@
 // flashes up and disappears. Admins keep their surfaces regardless: they
 // configure these features and manage what's already there.
 
-import type { CapabilitiesResponse, RequestQuota } from '$lib/api';
+import type { CapabilitiesResponse, RequestQuota } from '#lib/api.ts';
 
 type Caps = CapabilitiesResponse | null | undefined;
 /** undefined = not loaded yet, null = the load failed. */

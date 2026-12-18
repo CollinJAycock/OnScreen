@@ -5,8 +5,8 @@
 import { render } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import AudioPlayer from './AudioPlayer.svelte';
-import { audio } from '$lib/stores/audio';
-import { nativeEngine } from '$lib/stores/nativeEngine';
+import { audio } from '#lib/stores/audio.ts';
+import { nativeEngine } from '#lib/stores/nativeEngine.ts';
 
 const native = vi.hoisted(() => ({
   isTauri: () => true,
@@ -30,8 +30,8 @@ const native = vi.hoisted(() => ({
 }));
 const mockGetRate = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/native', () => native);
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/native.ts', () => native);
+vi.mock('#lib/api.ts', () => ({
   itemApi: { progress: vi.fn().mockResolvedValue(undefined), getPlaybackRate: mockGetRate },
   notificationApi: { list: vi.fn().mockResolvedValue([]) },
   getApiBase: () => '',

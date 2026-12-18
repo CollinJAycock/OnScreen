@@ -1,13 +1,13 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { writable } from 'svelte/store';
-import type { Notification } from '$lib/api';
+import type { Notification } from '#lib/api.ts';
 
 const mockGoto = vi.hoisted(() => vi.fn());
 const mockMarkRead = vi.hoisted(() => vi.fn());
 const store = vi.hoisted(() => ({ list: null as unknown }));
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/stores/notifications', async () => {
+vi.mock('#lib/stores/notifications.ts', async () => {
   const { writable: w } = await import('svelte/store');
   const notifications = w<Notification[]>([]);
   store.list = notifications;

@@ -4,13 +4,13 @@
   // suggested faces — unnamed faces taken around the same time as their
   // photos. Matching is manual; suggestions only narrow the search.
   import { goto } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
-  import { photoPeopleApi, type PhotoFaceThumb, type PhotoListItem, type PhotoPerson } from '$lib/api';
-  import { confirmAction } from '$lib/native';
-  import { toast } from '$lib/stores/toast';
-  import { faceCropStyle, photoImageUrl, serverImageUrl } from '$lib/photos';
-  import { photoViewerHref } from '$lib/photoViewerContext';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { page } from '#lib/stores/page.svelte.ts';
+  import { photoPeopleApi, type PhotoFaceThumb, type PhotoListItem, type PhotoPerson } from '#lib/api.ts';
+  import { confirmAction } from '#lib/native.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { faceCropStyle, photoImageUrl, serverImageUrl } from '#lib/photos.ts';
+  import { photoViewerHref } from '#lib/photoViewerContext.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   const PAGE = 200;
 

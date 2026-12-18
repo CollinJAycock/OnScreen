@@ -18,10 +18,10 @@
 
   import { onMount, onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
-  import { api, endpoints, type EnabledProvider } from '$lib/api';
-  import { focusable } from '$lib/focus/focusable';
-  import { focusManager } from '$lib/focus/manager';
-  import { i18n, t } from '$lib/i18n/index.svelte';
+  import { api, endpoints, type EnabledProvider } from '#lib/api/index.ts';
+  import { focusable } from '#lib/focus/focusable.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import { i18n, t } from '#lib/i18n/index.svelte.ts';
 
   type Phase = 'creating' | 'waiting' | 'expired_recycling' | 'failed';
 

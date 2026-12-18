@@ -3,8 +3,8 @@
   // something the user might want to know about (a scan running or
   // matched-but-artless items). Reads the polling store; the store
   // owns the fetch cadence so multiple mounts don't multiply traffic.
-  import { jobsStatus } from '$lib/stores/jobs';
-  import { i18n } from '$lib/i18n/index.svelte';
+  import { jobsStatus } from '#lib/stores/jobs.ts';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
 
   $: status = $jobsStatus;
   $: scans = status?.scans ?? [];

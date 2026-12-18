@@ -12,13 +12,13 @@ const mockStop = vi.hoisted(() => vi.fn());
 const mockBeacon = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
-vi.mock('$lib/stores/page.svelte', async () => {
+vi.mock('#lib/stores/page.svelte.ts', async () => {
   const { writable } = await import('svelte/store');
   return {
     page: writable({ url: new URL('http://localhost/watch/ep-1'), params: { id: 'ep-1' }, state: {} }),
   };
 });
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   itemApi: {
     get: mockGet,
     children: vi.fn().mockResolvedValue({ items: [], total: 0 }),
@@ -43,9 +43,9 @@ vi.mock('$lib/api', () => ({
     }
   },
 }));
-vi.mock('$lib/stores/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
-import { page } from '$lib/stores/page.svelte';
+import { page } from '#lib/stores/page.svelte.ts';
 import Page from './+page.svelte';
 
 const pageStore = page as unknown as Writable<{ url: URL; params: { id: string }; state: object }>;

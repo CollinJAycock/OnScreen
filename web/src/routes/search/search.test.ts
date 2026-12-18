@@ -12,18 +12,18 @@ const mockToastInfo = vi.hoisted(() => vi.fn());
 const mockToastError = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   api: { getUser: () => JSON.parse(localStorage.getItem('onscreen_user') ?? 'null') },
   searchApi: { search: mockSearch },
   discoverApi: { search: mockDiscover, seasons: mockSeasons },
   requestsApi: { create: mockCreate, quota: mockQuota },
 }));
-vi.mock('$lib/stores/toast', () => ({
+vi.mock('#lib/stores/toast.ts', () => ({
   toast: { success: mockToastSuccess, error: mockToastError, info: mockToastInfo },
 }));
 // What the server advertises; a test flips features.requests.
 const capsStore = vi.hoisted(() => ({}) as { set: (v: unknown) => void });
-vi.mock('$lib/stores/capabilities', async () => {
+vi.mock('#lib/stores/capabilities.ts', async () => {
   const { writable } = await import('svelte/store');
   const capabilities = writable<unknown>(null);
   capsStore.set = capabilities.set;

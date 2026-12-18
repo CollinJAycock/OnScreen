@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { api, isCleartextRemote } from '$lib/api';
-  import OnScreenKeyboard from '$lib/components/OnScreenKeyboard.svelte';
-  import { pushTo } from '$lib/nav';
-  import { i18n, t } from '$lib/i18n/index.svelte';
+  import { api, isCleartextRemote } from '#lib/api/index.ts';
+  import OnScreenKeyboard from '#lib/components/OnScreenKeyboard.svelte';
+  import { pushTo } from '#lib/nav.ts';
+  import { i18n, t } from '#lib/i18n/index.svelte.ts';
 
   // Empty by default: a bare host is tried over https:// first (see submit).
   let url = $state('');

@@ -3,6 +3,9 @@
   "version": "1.1.3",
   "private": true,
   "type": "module",
+  "imports": {
+    "#lib/*": "./src/lib/*"
+  },
   "scripts": {
     "dev": "vite dev --host 0.0.0.0 --port 5175",
     "build": "vite build && node scripts/rewrite-file-paths.mjs && node scripts/csp-hashes.mjs index.html && node scripts/assemble-package.mjs && node scripts/csp-hashes.mjs config.xml",

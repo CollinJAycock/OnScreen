@@ -4,9 +4,9 @@
   // the play decision transcodes anything above it, at home or away — so it
   // lives on the Account page rather than in one player's settings.
   import { onMount } from 'svelte';
-  import { userApi } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { userApi } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   type Opt = [value: string, label: string];
 

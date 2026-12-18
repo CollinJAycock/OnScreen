@@ -13,7 +13,7 @@ const mockUnlinkTrakt = vi.hoisted(() => vi.fn());
 // the onDone / onError the page handed it.
 const mockPoll = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   scrobbleApi: {
     status: mockStatus,
     setListenBrainz: mockSet,
@@ -26,9 +26,9 @@ vi.mock('$lib/api', () => ({
   },
 }));
 
-vi.mock('$lib/scrobbleLink', () => ({ pollLink: mockPoll }));
+vi.mock('#lib/scrobbleLink.ts', () => ({ pollLink: mockPoll }));
 
-vi.mock('$lib/stores/toast', () => ({
+vi.mock('#lib/stores/toast.ts', () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
 

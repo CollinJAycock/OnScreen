@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation'; // navigation to pairing screen
-  import { api, ApiError } from '$lib/api';
-  import OnScreenKeyboard from '$lib/components/OnScreenKeyboard.svelte';
-  import { focusable } from '$lib/focus/focusable';
-  import { focusManager } from '$lib/focus/manager';
-  import { backTarget, goBack } from '$lib/nav';
-  import { i18n, t } from '$lib/i18n/index.svelte';
+  import { api, ApiError } from '#lib/api/index.ts';
+  import OnScreenKeyboard from '#lib/components/OnScreenKeyboard.svelte';
+  import { focusable } from '#lib/focus/focusable.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import { backTarget, goBack } from '#lib/nav.ts';
+  import { i18n, t } from '#lib/i18n/index.svelte.ts';
 
   let step = $state<'username' | 'password' | 'totp'>('username');
   let username = $state('');

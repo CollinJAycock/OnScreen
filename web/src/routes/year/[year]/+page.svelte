@@ -4,13 +4,13 @@
   // Only ever the signed-in user's own year (GET /users/me/year-in-review).
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
-  import { itemHref } from '$lib/itemHref';
+  import { page } from '#lib/stores/page.svelte.ts';
+  import { itemHref } from '#lib/itemHref.ts';
   import {
     userStatsApi, fmtHours, dayLabel, monthLabel, pctChange, reviewYears, parseYearParam,
     artworkSrc, type YearInReview, type StatsTitle,
-  } from '$lib/userStats';
-  import { t, i18n, type MessageKey } from '$lib/i18n/index.svelte';
+  } from '#lib/userStats.ts';
+  import { t, i18n, type MessageKey } from '#lib/i18n/index.svelte.ts';
 
   let data: YearInReview | null = null;
   let loading = true;

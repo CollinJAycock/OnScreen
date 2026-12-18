@@ -3,7 +3,7 @@
 
 import { get } from 'svelte/store';
 import type { ItemDetail, StudioRef } from './api';
-import { i18n, type Translator } from '$lib/i18n/index.svelte';
+import { i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
 /** Where a studio's titles are listed; scoped to one library when given. */
 export function studioHref(s: Pick<StudioRef, 'id'>, libraryId?: string): string {

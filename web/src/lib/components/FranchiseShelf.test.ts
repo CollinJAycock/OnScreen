@@ -3,7 +3,7 @@ import FranchiseShelf from './FranchiseShelf.svelte';
 
 const mockGet = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   collectionApi: { get: mockGet },
 }));
 

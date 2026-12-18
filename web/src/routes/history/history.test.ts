@@ -5,7 +5,7 @@ const mockGoto = vi.hoisted(() => vi.fn());
 const mockHistoryList = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   historyApi: { list: mockHistoryList },
 }));
 

@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { focusable } from '$lib/focus/focusable';
+  import { focusable } from '#lib/focus/focusable.ts';
   import { onDestroy } from 'svelte';
-  import { api } from '$lib/api';
-  import { posterPlaceholder } from '$lib/detailText';
-  import { i18n } from '$lib/i18n/index.svelte';
-  import { lazySrc } from '$lib/lazyImage';
+  import { api } from '#lib/api/index.ts';
+  import { posterPlaceholder } from '#lib/detailText.ts';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
+  import { lazySrc } from '#lib/lazyImage.ts';
 
   interface Props {
     title: string;

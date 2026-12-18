@@ -7,16 +7,16 @@ import { render } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import AudioPlayer from './AudioPlayer.svelte';
-import { audio, currentTrack } from '$lib/stores/audio';
-import { playbackStops } from '$lib/stores/notifications';
-import { toast } from '$lib/stores/toast';
+import { audio, currentTrack } from '#lib/stores/audio.ts';
+import { playbackStops } from '#lib/stores/notifications.ts';
+import { toast } from '#lib/stores/toast.ts';
 
 const CLIENT = 'Web — Chrome on Windows';
 const STOP_TEXT = 'Playback was stopped by the server admin: bedtime';
 
 const mockProgress = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   itemApi: { progress: mockProgress },
   notificationApi: { list: vi.fn().mockResolvedValue([]) },
   getApiBase: () => '',

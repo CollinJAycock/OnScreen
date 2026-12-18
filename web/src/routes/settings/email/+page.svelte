@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { settingsApi } from '$lib/api';
-  import type { SMTPSettings } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n } from '$lib/i18n/index.svelte';
-  import DigestSettings from '$lib/components/DigestSettings.svelte';
+  import { settingsApi } from '#lib/api.ts';
+  import type { SMTPSettings } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
+  import DigestSettings from '#lib/components/DigestSettings.svelte';
 
   let loading = true;
   let saving = false;

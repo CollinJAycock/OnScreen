@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { authApi, api } from '$lib/api';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { authApi, api } from '#lib/api.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   let pin = '';
   let deviceName = '';

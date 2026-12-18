@@ -5,8 +5,8 @@
 // (clients parse the status strictly), so this reads seasons_available.
 
 import { get } from 'svelte/store';
-import type { MediaRequest } from '$lib/api';
-import { i18n, type Translator } from '$lib/i18n/index.svelte';
+import type { MediaRequest } from '#lib/api.ts';
+import { i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 import { seasonsLabel } from './requestRows';
 
 type SeasonReq = Pick<MediaRequest, 'type' | 'status' | 'seasons' | 'seasons_available'>;

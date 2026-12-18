@@ -1,4 +1,4 @@
-import type { MediaRequest } from '$lib/api';
+import type { MediaRequest } from '#lib/api.ts';
 import { isPartiallyAvailable, seasonsProgressLabel } from './seasonProgress';
 
 type R = Pick<MediaRequest, 'type' | 'status' | 'seasons' | 'seasons_available'>;

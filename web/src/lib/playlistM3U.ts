@@ -6,7 +6,7 @@
 // text re-renders when the language changes; it defaults to the current one.
 import { get } from 'svelte/store';
 import type { M3UImportResult, M3UMatchMethod } from './api';
-import { i18n, type MessageKey, type Translator } from '$lib/i18n/index.svelte';
+import { i18n, type MessageKey, type Translator } from '#lib/i18n/index.svelte.ts';
 
 /** Largest playlist file the server takes (1 MB). */
 export const MAX_PLAYLIST_BYTES = 1 << 20;

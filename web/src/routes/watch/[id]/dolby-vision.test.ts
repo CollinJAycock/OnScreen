@@ -9,13 +9,13 @@ const mockGet = vi.hoisted(() => vi.fn());
 const mockDecide = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
-vi.mock('$lib/stores/page.svelte', () => ({
+vi.mock('#lib/stores/page.svelte.ts', () => ({
   page: {
     subscribe: (fn: (v: unknown) => void) =>
       readable({ url: new URL('http://localhost/watch/ep-1'), params: { id: 'ep-1' }, state: {} }).subscribe(fn),
   },
 }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   itemApi: {
     get: mockGet,
     children: vi.fn().mockResolvedValue([]),
@@ -36,7 +36,7 @@ vi.mock('$lib/api', () => ({
   apiBeacon: vi.fn(),
   ApiRequestError: class extends Error {},
 }));
-vi.mock('$lib/stores/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 import Page from './+page.svelte';
 

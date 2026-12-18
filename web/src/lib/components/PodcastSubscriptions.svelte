@@ -3,9 +3,9 @@
   // library to an RSS feed, and list its feeds. Episodes download into the
   // library's folder and appear in the Library tab once scanned; each feed's
   // page lists its episodes and settings.
-  import { podcastApi, type PodcastFeed } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
-  import { t, tn, i18n } from '$lib/i18n/index.svelte';
+  import { podcastApi, type PodcastFeed } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, tn, i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     libraryId: string;

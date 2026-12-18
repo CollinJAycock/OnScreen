@@ -1,5 +1,5 @@
 import { writable } from 'svelte/store';
-import { clampPreamp, type ReplayGainMode } from '$lib/replaygain';
+import { clampPreamp, type ReplayGainMode } from '#lib/replaygain.ts';
 
 /** Per-device ReplayGain preference. Shared by the browser audio path
  *  (Web Audio gain in AudioPlayer) and the desktop native engine: the

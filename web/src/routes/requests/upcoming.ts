@@ -13,8 +13,8 @@
 // viewer's timezone or a DST change.
 
 import { get } from 'svelte/store';
-import type { UpcomingItem, UpcomingReleaseType, UpcomingStatus } from '$lib/api';
-import { locale, i18n, type MessageKey, type Translator } from '$lib/i18n/index.svelte';
+import type { UpcomingItem, UpcomingReleaseType, UpcomingStatus } from '#lib/api.ts';
+import { locale, i18n, type MessageKey, type Translator } from '#lib/i18n/index.svelte.ts';
 
 export type UpcomingView = 'month' | 'agenda';
 export type UpcomingFilter = 'all' | 'movie' | 'episode';

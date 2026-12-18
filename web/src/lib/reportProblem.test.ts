@@ -11,7 +11,7 @@ import {
   reportErrorMessage,
   visibleHistory,
 } from './reportProblem';
-import { setLocale } from '$lib/i18n/index.svelte';
+import { setLocale } from '#lib/i18n/index.svelte.ts';
 
 const NOW = Date.parse('2026-09-28T12:00:00Z');
 const ago = (ms: number) => new Date(NOW - ms).toISOString();

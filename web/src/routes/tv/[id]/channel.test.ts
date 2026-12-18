@@ -25,14 +25,14 @@ const fake = vi.hoisted(() => {
 
 vi.mock('hls.js', () => ({ default: fake.FakeHls }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
-vi.mock('$lib/stores/page.svelte', () => ({
+vi.mock('#lib/stores/page.svelte.ts', () => ({
   page: {
     subscribe: (fn: (v: unknown) => void) =>
       readable({ url: new URL('http://localhost/tv/ch-1'), params: { id: 'ch-1' }, state: {} }).subscribe(fn),
   },
 }));
 const nowNext = vi.hoisted(() => vi.fn());
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   liveTvApi: {
     channels: vi.fn().mockResolvedValue({ items: [{ id: 'ch-1', number: '2.1', name: 'News', tuner_type: 'hdhomerun' }], total: 1 }),
     nowNext,

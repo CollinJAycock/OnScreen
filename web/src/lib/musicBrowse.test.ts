@@ -9,7 +9,7 @@ import {
   libraryGridHref,
   type MusicBrowseState,
 } from './musicBrowse';
-import { setLocale, t } from '$lib/i18n/index.svelte';
+import { setLocale, t } from '#lib/i18n/index.svelte.ts';
 
 const u = (qs: string) => new URL(`http://localhost/libraries/lib-1${qs}`);
 

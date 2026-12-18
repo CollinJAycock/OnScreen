@@ -8,7 +8,7 @@ const mockPhotoUpdate = vi.hoisted(() => vi.fn());
 const mockDeleteFaceData = vi.hoisted(() => vi.fn());
 const mockConfirm = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   libraryApi: {
     get: mockGet,
     update: mockUpdate,
@@ -21,9 +21,9 @@ vi.mock('$lib/api', () => ({
   photoSettingsApi: { get: mockPhotoGet, update: mockPhotoUpdate },
   photoPeopleApi: { deleteFaceData: mockDeleteFaceData },
 }));
-vi.mock('$lib/native', () => ({ confirmAction: mockConfirm }));
+vi.mock('#lib/native.ts', () => ({ confirmAction: mockConfirm }));
 
-vi.mock('$lib/stores/page.svelte', async () => {
+vi.mock('#lib/stores/page.svelte.ts', async () => {
   const { readable } = await import('svelte/store');
   return {
     page: readable({ url: new URL('http://localhost/libraries/lib-1/settings'), params: { id: 'lib-1' } }),

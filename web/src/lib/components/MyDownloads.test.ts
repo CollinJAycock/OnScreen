@@ -4,14 +4,14 @@ import MyDownloads from './MyDownloads.svelte';
 const mockList = vi.hoisted(() => vi.fn());
 const mockRemove = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   assetUrl: (p: string) => p,
   downloadsApi: { listMine: mockList, remove: mockRemove },
   ApiRequestError: class extends Error {},
 }));
-vi.mock('$lib/stores/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
-vi.mock('$lib/downloads', async (orig) => ({
-  ...(await orig<typeof import('$lib/downloads')>()),
+vi.mock('#lib/stores/toast.ts', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('#lib/downloads.ts', async (orig) => ({
+  ...(await orig<typeof import('#lib/downloads.ts')>()),
   DOWNLOAD_POLL_MS: 5,
 }));
 

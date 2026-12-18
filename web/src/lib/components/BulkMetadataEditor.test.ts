@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 
 const mockBulkEdit = vi.hoisted(() => vi.fn());
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   itemApi: { bulkEdit: mockBulkEdit },
   labelApi: { list: vi.fn().mockResolvedValue([{ label: 'kids', item_count: 3 }]) },
   normalizeLabel: (s: string) => s.trim().split(/\s+/).join(' ').toLowerCase(),

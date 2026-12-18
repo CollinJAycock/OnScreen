@@ -9,16 +9,16 @@ const mockToastSuccess = vi.hoisted(() => vi.fn());
 const mockToastError = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   photoAlbumApi: { list: mockList, create: mockCreate, rename: mockRename, delete: mockDelete },
   assetUrl: (p: string) => `http://srv${p}`,
 }));
-vi.mock('$lib/stores/toast', () => ({
+vi.mock('#lib/stores/toast.ts', () => ({
   toast: { success: mockToastSuccess, error: mockToastError },
 }));
 const mockConfirm = vi.hoisted(() => vi.fn());
-vi.mock('$lib/native', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('$lib/native')>()),
+vi.mock('#lib/native.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('#lib/native.ts')>()),
   confirmAction: mockConfirm,
 }));
 

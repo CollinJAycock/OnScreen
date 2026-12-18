@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { get } from 'svelte/store';
 import { page as statePage } from '$app/state';
-import { page } from '$lib/stores/page.svelte';
+import { page } from '#lib/stores/page.svelte.ts';
 
 // $app/state is the test stand-in (src/__mocks__/app-state.ts): a plain
 // object, so changing it does not run the store's effect. That is exactly

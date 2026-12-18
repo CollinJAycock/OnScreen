@@ -2,10 +2,10 @@
   // "Optimize…" (admin): pick a profile and queue optimized versions — a
   // pre-made MP4 (H.264 + AAC) the player direct-plays instead of a live
   // transcode — for an item, a library, a collection or a selection.
-  import { optimizeApi, type OptimizeProfile, type OptimizeProfileId, type OptimizeResult, type OptimizeSelection } from '$lib/api';
-  import { optimizeErrorMessage, optimizeResultMessage } from '$lib/optimize';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { optimizeApi, type OptimizeProfile, type OptimizeProfileId, type OptimizeResult, type OptimizeSelection } from '#lib/api.ts';
+  import { optimizeErrorMessage, optimizeResultMessage } from '#lib/optimize.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     open: boolean;

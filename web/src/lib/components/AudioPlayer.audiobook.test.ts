@@ -7,8 +7,8 @@ import { render, screen, fireEvent } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import AudioPlayer from './AudioPlayer.svelte';
-import { audio, type AudioTrack } from '$lib/stores/audio';
-import { bookmarkAdded } from '$lib/stores/bookmarks';
+import { audio, type AudioTrack } from '#lib/stores/audio.ts';
+import { bookmarkAdded } from '#lib/stores/bookmarks.ts';
 
 const mockProgress = vi.hoisted(() => vi.fn());
 const mockGetRate = vi.hoisted(() => vi.fn());
@@ -16,7 +16,7 @@ const mockSetRate = vi.hoisted(() => vi.fn());
 const mockAddBookmark = vi.hoisted(() => vi.fn());
 const mockToast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   itemApi: {
     progress: mockProgress,
     getPlaybackRate: mockGetRate,
@@ -30,7 +30,7 @@ vi.mock('$lib/api', () => ({
   getClientName: () => 'Web — Test',
 }));
 
-vi.mock('$lib/stores/toast', () => ({ toast: mockToast }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast: mockToast }));
 
 beforeAll(() => {
   HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);

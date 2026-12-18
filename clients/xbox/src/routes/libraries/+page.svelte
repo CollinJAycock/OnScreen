@@ -4,14 +4,14 @@
   // listing.
   import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
-  import { endpoints, Unauthorized, type Library } from '$lib/api';
-  import { focusable } from '$lib/focus/focusable';
-  import { focusManager } from '$lib/focus/manager';
-  import { focusFirstOf, restoreGuard, restoreKeyed, takeFocusMemo } from '$lib/focus/memory';
-  import Spinner from '$lib/components/Spinner.svelte';
-  import TopNav from '$lib/components/TopNav.svelte';
-  import { i18n, t } from '$lib/i18n/index.svelte';
-  import { pushTo } from '$lib/nav';
+  import { endpoints, Unauthorized, type Library } from '#lib/api/index.ts';
+  import { focusable } from '#lib/focus/focusable.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import { focusFirstOf, restoreGuard, restoreKeyed, takeFocusMemo } from '#lib/focus/memory.ts';
+  import Spinner from '#lib/components/Spinner.svelte';
+  import TopNav from '#lib/components/TopNav.svelte';
+  import { i18n, t } from '#lib/i18n/index.svelte.ts';
+  import { pushTo } from '#lib/nav.ts';
 
   let libraries = $state<Library[] | null>(null);
   let error = $state('');

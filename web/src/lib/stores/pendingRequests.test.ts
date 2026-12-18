@@ -1,7 +1,7 @@
 import { get } from 'svelte/store';
 
 const mockPendingCount = vi.hoisted(() => vi.fn());
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   requestsAdminApi: { pendingCount: mockPendingCount },
 }));
 

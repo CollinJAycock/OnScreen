@@ -6,20 +6,20 @@
   // album GET, so the name and count come from the caller's album list; an
   // album that isn't theirs is simply not found (the server 404s it too).
   import { goto } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
-  import { photoAlbumApi, type PhotoAlbum, type PhotoAlbumItem } from '$lib/api';
-  import { confirmAction } from '$lib/native';
-  import { toast } from '$lib/stores/toast';
+  import { page } from '#lib/stores/page.svelte.ts';
+  import { photoAlbumApi, type PhotoAlbum, type PhotoAlbumItem } from '#lib/api.ts';
+  import { confirmAction } from '#lib/native.ts';
+  import { toast } from '#lib/stores/toast.ts';
   import {
     ALBUM_PAGE_LIMIT,
     bulkMessage,
     normalizeAlbumName,
     runBulk,
     toggleSelected,
-  } from '$lib/photoAlbums';
-  import { photoViewerHref } from '$lib/photoViewerContext';
-  import { photoImageUrl } from '$lib/photos';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  } from '#lib/photoAlbums.ts';
+  import { photoViewerHref } from '#lib/photoViewerContext.ts';
+  import { photoImageUrl } from '#lib/photos.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   const albumId = $derived($page.params.id ?? '');
 

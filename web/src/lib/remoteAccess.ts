@@ -2,8 +2,8 @@
 // Wording comes from the i18n catalog; the page passes $i18n as tx so the
 // text re-renders when the language changes (it defaults to the current one).
 import { get } from 'svelte/store';
-import type { RemoteAccessStatus } from '$lib/api';
-import { i18n, type Translator } from '$lib/i18n/index.svelte';
+import type { RemoteAccessStatus } from '#lib/api.ts';
+import { i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
 /** A short label for the mapping state. */
 export function remoteAccessStateLabel(s: Pick<RemoteAccessStatus, 'state'>, tx: Translator = get(i18n)): string {

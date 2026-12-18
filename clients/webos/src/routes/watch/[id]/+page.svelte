@@ -19,14 +19,14 @@
     type OptimizedVersion,
     type PlaybackDecision,
     type TranscodeSession
-  } from '$lib/api';
-  import type { UserPreferences } from '$lib/api/endpoints';
-  import { focusManager, type KeyEventLike } from '$lib/focus/manager';
-  import { toRemoteKey, type RemoteKey } from '$lib/focus/keys';
-  import { eventTime } from '$lib/focus/hold';
-  import Spinner from '$lib/components/Spinner.svelte';
-  import { i18n, t } from '$lib/i18n/index.svelte';
-  import { loadHls } from '$lib/player/hls-loader';
+  } from '#lib/api/index.ts';
+  import type { UserPreferences } from '#lib/api/endpoints.ts';
+  import { focusManager, type KeyEventLike } from '#lib/focus/manager.ts';
+  import { toRemoteKey, type RemoteKey } from '#lib/focus/keys.ts';
+  import { eventTime } from '#lib/focus/hold.ts';
+  import Spinner from '#lib/components/Spinner.svelte';
+  import { i18n, t } from '#lib/i18n/index.svelte.ts';
+  import { loadHls } from '#lib/player/hls-loader.ts';
   import type HlsType from 'hls.js';
   import {
     contentRevokedText,
@@ -34,9 +34,9 @@
     settleWithin,
     type HeartbeatRefusal,
     type HeartbeatState
-  } from '$lib/player/progress-reporter';
-  import { parseVtt, findCue, type TrickplayCue } from '$lib/player/trickplay';
-  import { findSiblings, resolveNext } from '$lib/player/siblings';
+  } from '#lib/player/progress-reporter.ts';
+  import { parseVtt, findCue, type TrickplayCue } from '#lib/player/trickplay.ts';
+  import { findSiblings, resolveNext } from '#lib/player/siblings.ts';
   import {
     contentDurationMs,
     firstLoadPositionSec,
@@ -53,28 +53,28 @@
     toContentMs,
     validAudioOrdinal,
     type StreamWindow
-  } from '$lib/player/session';
-  import { armFirstLoad } from '$lib/player/first-load';
-  import { PendingScrub } from '$lib/player/scrub';
-  import { SeekHold } from '$lib/player/seekHold';
+  } from '#lib/player/session.ts';
+  import { armFirstLoad } from '#lib/player/first-load.ts';
+  import { PendingScrub } from '#lib/player/scrub.ts';
+  import { SeekHold } from '#lib/player/seekHold.ts';
   import {
     PlayIntent,
     SessionController,
     type OpenOutcome,
     type OpenRequest
-  } from '$lib/player/session-controller';
+  } from '#lib/player/session-controller.ts';
   import {
     applyPlan,
     freshRecovery,
     planFatal,
     type FatalKind,
     type RecoveryState
-  } from '$lib/player/recovery';
-  import { codecToDemote, type DemotableCodec } from '$lib/player/demotion';
-  import { recentChildren, recentItems } from '$lib/player/recent';
-  import type { OnlineSubtitle } from '$lib/api';
-  import { pickPreferredAudio, pickPreferredSubtitle, subtitleModeOf, type SubtitleMode } from '$lib/subtitleSelect';
-  import { audioTrackLabel } from '$lib/langName';
+  } from '#lib/player/recovery.ts';
+  import { codecToDemote, type DemotableCodec } from '#lib/player/demotion.ts';
+  import { recentChildren, recentItems } from '#lib/player/recent.ts';
+  import type { OnlineSubtitle } from '#lib/api/index.ts';
+  import { pickPreferredAudio, pickPreferredSubtitle, subtitleModeOf, type SubtitleMode } from '#lib/subtitleSelect.ts';
+  import { audioTrackLabel } from '#lib/langName.ts';
   import {
     SUBTITLE_FETCH_TIMEOUT_MS,
     activeCues,
@@ -86,14 +86,14 @@
     subtitleClockMs,
     subtitleFetchError,
     type Cue
-  } from '$lib/player/subtitles';
+  } from '#lib/player/subtitles.ts';
   import {
     burnIndexOfKey,
     burnInRefusal,
     keyAfterBurnRefused,
     planSubtitlePick,
     streamVideoFields
-  } from '$lib/player/burnIn';
+  } from '#lib/player/burnIn.ts';
   import {
     ACTION_LABELS,
     TRANSPORT_SKIP_MS,
@@ -111,9 +111,9 @@
     type PickerRow,
     type PlayerAction,
     type TransportButton
-  } from '$lib/player/actions';
-  import { POINTER_ECHO_MS, pointerShown } from '$lib/focus/pointer';
-  import { ensureNavGates, onlineSubtitlesGate } from '$lib/navGates';
+  } from '#lib/player/actions.ts';
+  import { POINTER_ECHO_MS, pointerShown } from '#lib/focus/pointer.ts';
+  import { ensureNavGates, onlineSubtitlesGate } from '#lib/navGates.ts';
   import {
     clearsSpinnerOnFragBuffered,
     directAudioFailure,
@@ -121,7 +121,7 @@
     navigatesAfterWait,
     probeOutcome,
     PlayheadWatch
-  } from '$lib/player/gates';
+  } from '#lib/player/gates.ts';
   import {
     channelStep,
     controlsHideDelayMs,
@@ -133,20 +133,20 @@
     upNextKey,
     usesParentCover,
     type UpNextButton
-  } from '$lib/player/chrome';
-  import { PROGRESS_UPDATED_EVENT, events } from '$lib/events';
-  import { goBack, replaceTo, takeFileOverride, takeStartOverride } from '$lib/nav';
-  import { isStackPart, playableFile } from '$lib/player/versions';
-  import { queueNeighbours } from '$lib/player/queue';
+  } from '#lib/player/chrome.ts';
+  import { PROGRESS_UPDATED_EVENT, events } from '#lib/events.ts';
+  import { goBack, replaceTo, takeFileOverride, takeStartOverride } from '#lib/nav.ts';
+  import { isStackPart, playableFile } from '#lib/player/versions.ts';
+  import { queueNeighbours } from '#lib/player/queue.ts';
   import {
     tooManyStreamsTitle,
     optimizedVersionOf,
     playsOptimized,
     sourceVerdict,
     tooManyStreamsMessage
-  } from '$lib/player/playDecision';
-  import { logoArtworkPath, showsLogo } from '$lib/artwork';
-  import { clientName } from '$lib/device';
+  } from '#lib/player/playDecision.ts';
+  import { logoArtworkPath, showsLogo } from '#lib/artwork.ts';
+  import { clientName } from '#lib/device.ts';
   import {
     PLAYBACK_STOP_EVENT,
     adminStopText,
@@ -155,7 +155,7 @@
     parsePlaybackStop,
     probePlaybackStopped,
     stoppedTextFromServer
-  } from '$lib/playbackStop';
+  } from '#lib/playbackStop.ts';
   import {
     RATE_PRESETS,
     RateCheck,
@@ -165,7 +165,7 @@
     hasListeningSpeed,
     presetIndex,
     sameRate
-  } from '$lib/audiobookSpeed';
+  } from '#lib/audiobookSpeed.ts';
 
   const itemID = page.params.id!;
   // "Watch again" / the show's up-next episode asked for a start point (see
@@ -231,7 +231,7 @@
   // trickplay lookup, Up Next and cross-device sync. A server session opened
   // at a resume point starts its own clock at 0, so on one
   //   position = video.currentTime * 1000 + offsetMs
-  // (see $lib/player/session.ts). Reading the raw currentTime as the
+  // (see #lib/player/session.ts). Reading the raw currentTime as the
   // position (and seeking the stream to the resume point on top of the
   // session's own offset) showed a film resumed at 45:00 near 0:00, and the
   // heartbeat saved that over the user's real resume point.
@@ -262,7 +262,7 @@
   // ignores it and seeks wait.
   let streamReady = false;
   // What onEnded needs to tell the end of the item from a stream that only
-  // stopped (endedAction, $lib/player/gates): an 'ended' on a track that
+  // stopped (endedAction, #lib/player/gates): an 'ended' on a track that
   // never got going reported it watched at its full length and skipped it.
   // The element's own clock can't say where it was (Chromium reports
   // currentTime = duration once a stream has ended, early or not), so
@@ -285,7 +285,7 @@
 
   // ←/→/◀◀/▶▶ build one pending scrub target (shown on the bar and in the
   // trickplay preview) that commits after a short idle or on OK; Back drops
-  // it. See $lib/player/scrub.ts. A target from the keys is relative: a
+  // it. See #lib/player/scrub.ts. A target from the keys is relative: a
   // little past a fresh session's edge it clamps there instead of re-issuing.
   let scrubTargetMs = $state<number | null>(null);
   const scrub = new PendingScrub({
@@ -294,7 +294,7 @@
     changed: (t) => (scrubTargetMs = t),
   });
   // A held seek key scrubs, faster the longer it's held, and its keyup
-  // lands the scrub at once (onSeekKeyUp). See $lib/player/seekHold.ts.
+  // lands the scrub at once (onSeekKeyUp). See #lib/player/seekHold.ts.
   const seekHold = new SeekHold();
 
   // The server ended playback: an admin "stop this stream" (the
@@ -368,12 +368,12 @@
   // text tracks were always empty and subtitles never showed. The chosen
   // track is fetched as WebVTT (embedded: by its absolute stream index;
   // downloaded: from files[].external_subtitles), parsed, and its cues drawn
-  // in .subtitle-overlay against the CONTENT clock ($lib/player/subtitles).
+  // in .subtitle-overlay against the CONTENT clock (#lib/player/subtitles).
   const subtitleOptions = $derived(buildSubtitleOptions(playFile));
   // The chosen row by key ('emb:<index>' / 'ext:<id>' / 'burn:<index>'),
   // null = Off. Keyed, not by position, so it survives every re-issue and an
   // item refresh. A burn row's key is also what every start burns in
-  // (startStream reads it when the start runs, see $lib/player/burnIn).
+  // (startStream reads it when the start runs, see #lib/player/burnIn).
   let activeSubtitleKey = $state<string | null>(null);
   // The image track the live session burns in (null = none), and the row
   // chosen before the last burn pick: where a refused burn goes back to.
@@ -413,7 +413,7 @@
 
   // ── On-screen actions ──────────────────────────────────────────────
   //
-  // The row of buttons under the bar ($lib/player/actions): the focused
+  // The row of buttons under the bar (#lib/player/actions): the focused
   // one's index, -1 when the row doesn't have focus. Kept while a picker it
   // opened is up, so focus returns to the button when the picker closes.
   let actionFocus = $state(-1);
@@ -476,7 +476,7 @@
   // track can wait for it rather than leave.
   let nextLoad: Promise<ChildItem | null> | null = null;
 
-  // The app's event stream ($lib/events, opened by the root layout) carries
+  // The app's event stream (#lib/events, opened by the root layout) carries
   // cross-device resume sync (progress.updated: another device's position
   // while this player is paused) and the admin stop (playback.stop). The
   // player subscribes for this item's life; these unsubscribe.
@@ -719,7 +719,7 @@
   // forward): right after a (re)start the playlist lists a few segments while
   // ffmpeg's burst is seconds from writing the rest. Cross-device sync uses
   // the local-only syncSeekStreamSec instead. The decision is
-  // planContentSeek ($lib/player/session), tested as the page runs it.
+  // planContentSeek (#lib/player/session), tested as the page runs it.
   function seekToContent(targetMs: number, relative = false) {
     if (!video || error || refused || leaving) return;
     showControls();
@@ -922,7 +922,7 @@
   // Fatal-error recovery for an hls.js instance: createHls wires it onto
   // every session (first start, re-issues, audio switches, resume, the
   // fallback), so each is equally hardened. The ladder itself is
-  // $lib/player/recovery.ts: bounded load retries with backoff, a probe of a
+  // #lib/player/recovery.ts: bounded load retries with backoff, a probe of a
   // dead session, the codec demotion, one decoder recovery, one remux →
   // transcode fallback, one re-init; then the error overlay.
   //
@@ -1145,7 +1145,7 @@
   // user and the item, not the stream), but the generic error is only for
   // the stream that died. Nothing is probed before the first frame (the
   // reporter sends no 'playing' then): that is the generic error. The
-  // decision is probeOutcome ($lib/player/gates), tested.
+  // decision is probeOutcome (#lib/player/gates), tested.
   async function probeDeadStream(details: string) {
     const at = position;
     const gen = attachGen;
@@ -1170,7 +1170,7 @@
 
   // ── Opening streams ────────────────────────────────────────────────
   //
-  // Every open goes through `controller` ($lib/player/session-controller):
+  // Every open goes through `controller` (#lib/player/session-controller):
   // the first start, a seek outside the produced window (reissueAt), an
   // audio-track switch, the codec-demotion restart, the remux → transcode
   // fallback, the re-open after an app resume and the retry after an error.
@@ -1261,7 +1261,7 @@
       req.audioOrdinal !== null && validAudioOrdinal(req.audioOrdinal, audioStreams.length) ? req.audioOrdinal : null;
     // An image subtitle chosen to be burned in (read now, so a seek, an
     // audio switch or a resume made while it is chosen keeps it): a full
-    // re-encode of the source with it ($lib/player/burnIn).
+    // re-encode of the source with it (#lib/player/burnIn).
     const fields = streamVideoFields(req.videoCopy, isAudioOnly ? null : activeSubtitleKey);
     const burnIndex = fields.burnSubtitleStreamIndex ?? null;
     // The optimized version the decision handed out, on its default audio
@@ -1403,7 +1403,7 @@
     // playlist begins at the start of the segment it falls in instead of
     // waiting a whole live reload with nothing on screen (~27 s to the first
     // frame resuming a 4K remux). How that start is made to stick against
-    // hls.js's own autostart is armFirstLoad's ($lib/player/first-load,
+    // hls.js's own autostart is armFirstLoad's (#lib/player/first-load,
     // tested against the real hls.js). A replay is only taken under
     // "Starting playback…" (`loading`: the first start, a retry, the codec
     // demotion): the bar isn't on screen, so moving the playhead back to
@@ -2330,7 +2330,7 @@
   // its WebVTT; an image track without a text version is burned in, which
   // re-opens the stream at the current position as a re-encode with it; a
   // pick that takes a burn off (Off, a text row) re-opens it without, in the
-  // verdict's own mode ($lib/player/burnIn).
+  // verdict's own mode (#lib/player/burnIn).
   function pickSubtitle(key: string | null) {
     const plan = planSubtitlePick(key, activeSubtitleKey);
     if (plan.reissue && burnIndexOfKey(plan.key) !== null) {
@@ -2591,7 +2591,7 @@
   const NEXT_LOOKUP_WAIT_MS = 3_000;
 
   // Look up what plays after this item (resolveNext in
-  // $lib/player/siblings): the next episode, rolling into the next season;
+  // #lib/player/siblings): the next episode, rolling into the next season;
   // the next track, rolling into the artist's next album; the next chapter
   // of the book, numbered or not. Movies, standalone tracks and single-file
   // books have none. The parent's listing also gives the previous track and
@@ -2785,7 +2785,7 @@
   // And only a real end: an 'ended' from a stream that stopped short (a
   // track that started, never got going and "ended" ~30 s later) is
   // re-opened once from where it really was, then the error overlay; it is
-  // never reported watched or chained past (endedAction, $lib/player/gates).
+  // never reported watched or chained past (endedAction, #lib/player/gates).
   async function onEnded() {
     // A finished session's own end, in content time (see endedAction).
     const w = serverStream ? streamWindow() : null;
@@ -2897,7 +2897,7 @@
 
   // ── Cross-device sync and the admin stop ───────────────────────────
   //
-  // Both arrive on the app's event stream ($lib/events), which the root
+  // Both arrive on the app's event stream (#lib/events), which the root
   // layout keeps open (reconnecting with backoff, refreshing its token only
   // when the stored one looks spent). The player only subscribes, for as
   // long as it plays this item.

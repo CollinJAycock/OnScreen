@@ -1,15 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { page } from '$lib/stores/page.svelte';
+  import { page } from '#lib/stores/page.svelte.ts';
   import { goto } from '$app/navigation';
-  import { collectionApi, assetUrl, collectionPosterUrl, type Collection, type CollectionItem, type CollectionItemOrder, type CollectionRules } from '$lib/api';
-  import { confirmAction } from '$lib/native';
-  import { describeRules } from '$lib/collectionRules';
-  import { itemHref } from '$lib/itemHref';
-  import { fitCoverImage } from '$lib/coverImage';
-  import CollectionRulesEditor from '$lib/components/CollectionRulesEditor.svelte';
+  import { collectionApi, assetUrl, collectionPosterUrl, type Collection, type CollectionItem, type CollectionItemOrder, type CollectionRules } from '#lib/api.ts';
+  import { confirmAction } from '#lib/native.ts';
+  import { describeRules } from '#lib/collectionRules.ts';
+  import { itemHref } from '#lib/itemHref.ts';
+  import { fitCoverImage } from '#lib/coverImage.ts';
+  import CollectionRulesEditor from '#lib/components/CollectionRulesEditor.svelte';
   import FranchiseParts from './FranchiseParts.svelte';
-  import { t, i18n, type MessageKey } from '$lib/i18n/index.svelte';
+  import { t, i18n, type MessageKey } from '#lib/i18n/index.svelte.ts';
 
   let collection: Collection | null = null;
   let items: CollectionItem[] = [];

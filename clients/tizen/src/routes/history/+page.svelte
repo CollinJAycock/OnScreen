@@ -6,15 +6,15 @@
 
   import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
-  import { endpoints, Unauthorized, type HistoryItem } from '$lib/api';
-  import { focusManager } from '$lib/focus/manager';
-  import { focusFirstOf, restoreGuard, restoreKeyed, takeFocusMemo } from '$lib/focus/memory';
-  import PosterCard from '$lib/components/PosterCard.svelte';
-  import Spinner from '$lib/components/Spinner.svelte';
-  import TopNav from '$lib/components/TopNav.svelte';
-  import { i18n, locale, t } from '$lib/i18n/index.svelte';
-  import { openItem } from '$lib/nav';
-  import { uniqueBy } from '$lib/paging';
+  import { endpoints, Unauthorized, type HistoryItem } from '#lib/api/index.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import { focusFirstOf, restoreGuard, restoreKeyed, takeFocusMemo } from '#lib/focus/memory.ts';
+  import PosterCard from '#lib/components/PosterCard.svelte';
+  import Spinner from '#lib/components/Spinner.svelte';
+  import TopNav from '#lib/components/TopNav.svelte';
+  import { i18n, locale, t } from '#lib/i18n/index.svelte.ts';
+  import { openItem } from '#lib/nav.ts';
+  import { uniqueBy } from '#lib/paging.ts';
 
   // The last 100 plays, one card per title (Android parity): a show binged
   // over a weekend is one tile at its latest play, not a wall of repeats.

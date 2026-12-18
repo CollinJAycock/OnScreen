@@ -4,9 +4,9 @@
   // edge when part-way through. Renders nothing when the item carries no
   // watch fields, so it's safe to drop into any card. The parent must be
   // position: relative (the poster box).
-  import type { MediaItem } from '$lib/api';
-  import { cardWatchBadge } from '$lib/watchState';
-  import { i18n } from '$lib/i18n/index.svelte';
+  import type { MediaItem } from '#lib/api.ts';
+  import { cardWatchBadge } from '#lib/watchState.ts';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
 
   export let item: Pick<MediaItem, 'watch_state' | 'view_offset_ms' | 'duration_ms' | 'leaf_count' | 'unwatched_count'>;
 

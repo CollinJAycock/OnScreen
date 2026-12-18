@@ -5,10 +5,10 @@
   // has an open report for are marked (the server refuses a second one).
   // Back steps out of the keyboard, then back to the kinds, then closes.
   import { onMount, tick } from 'svelte';
-  import { endpoints, type IssueKind } from '$lib/api';
-  import { focusable, focusScope } from '$lib/focus/focusable';
-  import { focusManager } from '$lib/focus/manager';
-  import OnScreenKeyboard from '$lib/components/OnScreenKeyboard.svelte';
+  import { endpoints, type IssueKind } from '#lib/api/index.ts';
+  import { focusable, focusScope } from '#lib/focus/focusable.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import OnScreenKeyboard from '#lib/components/OnScreenKeyboard.svelte';
   import {
     ALREADY_REPORTED_TEXT,
     ISSUE_KIND_OPTIONS,
@@ -17,8 +17,8 @@
     issueKindLabel,
     noteRemaining,
     reportErrorMessage,
-  } from '$lib/reportProblem';
-  import { i18n, t } from '$lib/i18n/index.svelte';
+  } from '#lib/reportProblem.ts';
+  import { i18n, t } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     itemId: string;

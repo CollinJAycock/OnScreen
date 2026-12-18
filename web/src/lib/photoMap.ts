@@ -7,7 +7,7 @@
 // and dates use the interface language.
 
 import { get } from 'svelte/store';
-import { locale, i18n, type Translator } from '$lib/i18n/index.svelte';
+import { locale, i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
 /** Anything with a position and an id: a PhotoMapPoint, or a test stub. */
 export interface GeoPoint {

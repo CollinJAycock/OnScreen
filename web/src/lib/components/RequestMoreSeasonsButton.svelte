@@ -4,14 +4,14 @@
   // yet, and the user may request. Opens the season picker; the request goes
   // through POST /requests with the picked seasons like any other.
   import { get } from 'svelte/store';
-  import { discoverApi, requestsApi, type SeasonInfo } from '$lib/api';
-  import { capabilities, ensureCapabilities } from '$lib/stores/capabilities';
-  import { toast } from '$lib/stores/toast';
-  import { hasRequestableMissing } from '$lib/seasonPicker';
-  import { createdRequestToast } from '$lib/requestToast';
+  import { discoverApi, requestsApi, type SeasonInfo } from '#lib/api.ts';
+  import { capabilities, ensureCapabilities } from '#lib/stores/capabilities.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { hasRequestableMissing } from '#lib/seasonPicker.ts';
+  import { createdRequestToast } from '#lib/requestToast.ts';
   import { isRequestsDisabledError, requestsDisabledMessage } from '../../routes/search/quota';
   import SeasonPicker from './SeasonPicker.svelte';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     tmdbId: number;

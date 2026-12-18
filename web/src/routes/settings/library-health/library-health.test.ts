@@ -7,7 +7,7 @@ import {
   regrabResolutionNote,
   regrabSummary,
 } from './library-health';
-import type { AdminMediaIssue, LibraryHealth, RegrabResult } from '$lib/api';
+import type { AdminMediaIssue, LibraryHealth, RegrabResult } from '#lib/api.ts';
 
 const mockHealth = vi.hoisted(() => vi.fn());
 const mockAdminList = vi.hoisted(() => vi.fn());
@@ -16,12 +16,12 @@ const mockRegrab = vi.hoisted(() => vi.fn());
 const toastSuccess = vi.hoisted(() => vi.fn());
 const toastError = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   assetUrl: (p: string) => p,
   issuesApi: { libraryHealth: mockHealth, adminList: mockAdminList, close: mockClose, regrab: mockRegrab },
 }));
 
-vi.mock('$lib/stores/toast', () => ({
+vi.mock('#lib/stores/toast.ts', () => ({
   toast: { success: toastSuccess, error: toastError },
 }));
 

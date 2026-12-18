@@ -4,10 +4,10 @@
   // given photos to the one picked, or to a new album named here. Used by
   // the photo viewer (one photo) and photo-grid multi-select (several).
   // Results are reported as toasts; the dialog closes once the add is done.
-  import { photoAlbumApi, type PhotoAlbum } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n } from '$lib/i18n/index.svelte';
-  import { bulkMessage, normalizeAlbumName, runBulk } from '$lib/photoAlbums';
+  import { photoAlbumApi, type PhotoAlbum } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
+  import { bulkMessage, normalizeAlbumName, runBulk } from '#lib/photoAlbums.ts';
 
   interface Props {
     open: boolean;

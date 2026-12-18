@@ -10,8 +10,8 @@
 // else. The watch page owns the playback switching; this module owns the
 // decisions so they can be tested without a <video>.
 
-import type { ExternalSubtitle, ItemFile, SubtitleStream } from '$lib/api';
-import { t } from '$lib/i18n/index.svelte';
+import type { ExternalSubtitle, ItemFile, SubtitleStream } from '#lib/api.ts';
+import { t } from '#lib/i18n/index.svelte.ts';
 
 // Server errors that mean "this burn request can't happen": the three 400s,
 // and 503 BURN_IN_UNAVAILABLE when no transcode worker can burn subtitles.

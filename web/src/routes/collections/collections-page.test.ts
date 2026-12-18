@@ -7,7 +7,7 @@ const mockCreateManual = vi.hoisted(() => vi.fn());
 const mockGoto = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   collectionApi: { list: mockList, create: mockCreate, createManual: mockCreateManual, delete: vi.fn() },
   assetUrl: (p: string) => `http://srv${p}`,
   collectionPosterUrl: (c: { id: string; poster_version?: number }) =>

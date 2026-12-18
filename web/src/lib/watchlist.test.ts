@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { WatchlistCounts, WatchlistItem } from './api';
 import { applyStatusChange, cardSubtitle, parseStatus, statusLabel, tabCount, typeLabel, typeOptions } from './watchlist';
-import { setLocale } from '$lib/i18n/index.svelte';
+import { setLocale } from '#lib/i18n/index.svelte.ts';
 
 function item(over: Partial<WatchlistItem> = {}): WatchlistItem {
   return {

@@ -5,9 +5,9 @@
   // cancels (pushed on the back stack while open). The caller owns focus
   // after close — typically it re-focuses the card that opened it.
   import { onMount } from 'svelte';
-  import { focusable, focusScope } from '$lib/focus/focusable';
-  import { focusManager } from '$lib/focus/manager';
-  import { i18n } from '$lib/i18n/index.svelte';
+  import { focusable, focusScope } from '#lib/focus/focusable.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Option {
     label: string;

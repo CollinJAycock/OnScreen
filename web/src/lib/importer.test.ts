@@ -11,7 +11,7 @@ import {
   kindLabel,
   tokenField
 } from './importer';
-import { setLocale } from '$lib/i18n/index.svelte';
+import { setLocale } from '#lib/i18n/index.svelte.ts';
 
 function job(over: Partial<ImportJob> = {}): ImportJob {
   return {

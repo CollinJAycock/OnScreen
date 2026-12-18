@@ -8,7 +8,7 @@
   // The dialog is a native <dialog> opened with showModal(): it renders in
   // the top layer, so it stays visible over a fullscreen player, and traps
   // focus / closes on Escape natively.
-  import { issuesApi, type IssueKind, type MediaIssue } from '$lib/api';
+  import { issuesApi, type IssueKind, type MediaIssue } from '#lib/api.ts';
   import {
     ISSUE_KIND_OPTIONS,
     ISSUE_NOTE_MAX,
@@ -17,8 +17,8 @@
     openKinds,
     reportErrorMessage,
     visibleHistory,
-  } from '$lib/reportProblem';
-  import { i18n } from '$lib/i18n/index.svelte';
+  } from '#lib/reportProblem.ts';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     itemId: string;

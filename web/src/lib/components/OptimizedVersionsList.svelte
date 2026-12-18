@@ -4,10 +4,10 @@
   // Settings ▸ Library ▸ Optimized, every one (optionally by status). Polls
   // while anything is queued or encoding.
   import { onDestroy } from 'svelte';
-  import { optimizeApi, type OptimizeJob, type OptimizeStatus } from '$lib/api';
-  import { confirmAction } from '$lib/native';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { optimizeApi, type OptimizeJob, type OptimizeStatus } from '#lib/api.ts';
+  import { confirmAction } from '#lib/native.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
   import {
     OPTIMIZE_POLL_MS,
     isOptimizing,
@@ -15,7 +15,7 @@
     optimizeJobTitle,
     optimizeProgress,
     optimizeStatusText,
-  } from '$lib/optimize';
+  } from '#lib/optimize.ts';
 
   interface Props {
     itemId?: string;

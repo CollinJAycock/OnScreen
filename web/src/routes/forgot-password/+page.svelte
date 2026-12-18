@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { authApi } from '$lib/api';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { authApi } from '#lib/api.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   let email = '';
   let sending = false;

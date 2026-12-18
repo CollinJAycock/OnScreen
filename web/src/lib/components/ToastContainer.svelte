@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { toast } from '$lib/stores/toast';
+  import { toast } from '#lib/stores/toast.ts';
   import { fly, fade } from 'svelte/transition';
-  import { i18n } from '$lib/i18n/index.svelte';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
 </script>
 
 {#if $toast.length > 0}

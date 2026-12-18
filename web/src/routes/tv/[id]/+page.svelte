@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount, onDestroy, tick } from 'svelte';
   import { goto } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
+  import { page } from '#lib/stores/page.svelte.ts';
   import Hls from 'hls.js';
-  import { hlsWorkerUrl } from '$lib/hlsWorker';
-  import { liveTvApi, type LiveTVChannel, type LiveTVNowNext } from '$lib/api';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { hlsWorkerUrl } from '#lib/hlsWorker.ts';
+  import { liveTvApi, type LiveTVChannel, type LiveTVNowNext } from '#lib/api.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   $: id = $page.params.id!;
 
@@ -101,7 +101,7 @@
     const isBroadcast = channel?.tuner_type === 'rtmp';
     if (Hls.isSupported()) {
       hls = new Hls({
-        // Transmux in a Web Worker, off the UI thread ($lib/hlsWorker).
+        // Transmux in a Web Worker, off the UI thread (#lib/hlsWorker).
         workerPath: hlsWorkerUrl,
         liveDurationInfinity: true,
         lowLatencyMode: false,

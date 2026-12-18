@@ -1,5 +1,5 @@
 const get = vi.hoisted(() => vi.fn());
-vi.mock('$lib/api', () => ({ jobsApi: { get } }));
+vi.mock('#lib/api.ts', () => ({ jobsApi: { get } }));
 
 import { startJobsPolling, stopJobsPolling } from './jobs';
 

@@ -7,7 +7,7 @@
   //
   // Native <dialog> + showModal(), like ReportProblemButton: it renders in
   // the top layer and closes on Escape. Controlled by the bindable `open`.
-  import { itemApi, type ItemDetail, type MetadataEditResult } from '$lib/api';
+  import { itemApi, type ItemDetail, type MetadataEditResult } from '#lib/api.ts';
   import {
     CONTENT_RATING_SUGGESTIONS,
     METADATA_FIELDS,
@@ -20,8 +20,8 @@
     validateForm,
     type LockableField,
     type MetadataForm,
-  } from '$lib/metadataEdit';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  } from '#lib/metadataEdit.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     itemId: string;

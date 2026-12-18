@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { inviteApi } from '$lib/api';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { inviteApi } from '#lib/api.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   let username = '';
   let password = '';

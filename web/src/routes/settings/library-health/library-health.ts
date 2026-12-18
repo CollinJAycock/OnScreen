@@ -2,8 +2,8 @@
 // Library health). Server contract: internal/api/v1/issues.go and
 // items_regrab.go.
 
-import type { AdminMediaIssue, DamagedFile, IssueStatus, RegrabResult } from '$lib/api';
-import { t, type MessageKey } from '$lib/i18n/index.svelte';
+import type { AdminMediaIssue, DamagedFile, IssueStatus, RegrabResult } from '#lib/api.ts';
+import { t, type MessageKey } from '#lib/i18n/index.svelte.ts';
 
 /** label is a catalog key. */
 export const ISSUE_FILTERS: readonly { value: IssueStatus | 'all'; label: MessageKey }[] = [

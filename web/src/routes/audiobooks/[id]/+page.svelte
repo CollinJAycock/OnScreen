@@ -1,15 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
-  import { itemApi, assetUrl, type ItemDetail, type ChildItem, type Bookmark } from '$lib/api';
-  import { confirmAction } from '$lib/native';
-  import { audio, currentTrack, type AudioTrack } from '$lib/stores/audio';
-  import { bookmarkAdded } from '$lib/stores/bookmarks';
-  import { toast } from '$lib/stores/toast';
-  import { replayGainFromFile } from '$lib/replaygain';
-  import { chapterAt, formatPosition, insertBookmark, listeningUnavailable, resumeStartMS } from '$lib/audiobook';
-  import { t, i18n, type Translator } from '$lib/i18n/index.svelte';
+  import { page } from '#lib/stores/page.svelte.ts';
+  import { itemApi, assetUrl, type ItemDetail, type ChildItem, type Bookmark } from '#lib/api.ts';
+  import { confirmAction } from '#lib/native.ts';
+  import { audio, currentTrack, type AudioTrack } from '#lib/stores/audio.ts';
+  import { bookmarkAdded } from '#lib/stores/bookmarks.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { replayGainFromFile } from '#lib/replaygain.ts';
+  import { chapterAt, formatPosition, insertBookmark, listeningUnavailable, resumeStartMS } from '#lib/audiobook.ts';
+  import { t, i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
   // Audiobook detail page: shows the book + lists its chapters (when the
   // book is multi-file, each audiobook_chapter is its own row with its

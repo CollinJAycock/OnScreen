@@ -12,7 +12,7 @@ import tv.onscreen.mobile.i18n.UiText
  * Pure helpers behind the phone's watch-state UI: the hub's Next Up tiles,
  * the show / season primary button, the library-grid badges and which
  * mark actions an item offers. No Compose, no network — unit-tested in
- * WatchStateUiTest. Ported from the web client's $lib/watchState.ts so the
+ * WatchStateUiTest. Ported from the web client's #lib/watchState.ts so the
  * labels read the same on every client. Labels are [UiText] (string
  * resources) the screen resolves; episode codes ("S2 · E5") are never
  * translated.

@@ -14,7 +14,7 @@
 //    as its request took to time out.
 //  - Any 403 on a 'playing' heartbeat ends playback (classifyHeartbeatError).
 //
-// Pure (no $lib imports): the page injects the sender, so the ordering and the
+// Pure (no #lib imports): the page injects the sender, so the ordering and the
 // latch are tested with a fake one and fake timers.
 
 import { t } from '../i18n/index.svelte';

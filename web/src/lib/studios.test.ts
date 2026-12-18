@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { heroLogoPath, libraryStudioKind, studioHref, studioKindLabel } from './studios';
-import { setLocale } from '$lib/i18n/index.svelte';
+import { setLocale } from '#lib/i18n/index.svelte.ts';
 
 describe('studios helpers', () => {
   it('links a studio, optionally within one library', () => {

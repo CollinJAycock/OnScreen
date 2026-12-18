@@ -5,11 +5,11 @@
   // photo viewer. ?date=YYYY-MM-DD picks another day (the home row links
   // here with the viewer's own date).
   import { goto } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
-  import { memoriesApi, type MemoryGroup } from '$lib/api';
-  import { localISODate, photoImageUrl, saveMemorySelection } from '$lib/photos';
-  import { memoryKey, photoViewerHref } from '$lib/photoViewerContext';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { page } from '#lib/stores/page.svelte.ts';
+  import { memoriesApi, type MemoryGroup } from '#lib/api.ts';
+  import { localISODate, photoImageUrl, saveMemorySelection } from '#lib/photos.ts';
+  import { memoryKey, photoViewerHref } from '#lib/photoViewerContext.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 

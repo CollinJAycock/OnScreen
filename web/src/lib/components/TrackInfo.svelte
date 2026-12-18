@@ -1,9 +1,9 @@
 <script lang="ts">
   import { createEventDispatcher, onMount } from 'svelte';
-  import { lyricsApi, type ItemDetail, type ItemFile } from '$lib/api';
-  import { replayGainSourceLabel, startInstantMix } from '$lib/instantMix';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n, type MessageKey } from '$lib/i18n/index.svelte';
+  import { lyricsApi, type ItemDetail, type ItemFile } from '#lib/api.ts';
+  import { replayGainSourceLabel, startInstantMix } from '#lib/instantMix.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n, type MessageKey } from '#lib/i18n/index.svelte.ts';
 
   export let track: ItemDetail;
   export let album: ItemDetail | null = null;

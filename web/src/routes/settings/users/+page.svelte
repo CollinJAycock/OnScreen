@@ -1,15 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import LabelEditor from '$lib/components/LabelEditor.svelte';
+  import LabelEditor from '#lib/components/LabelEditor.svelte';
   import {
     api, userApi, inviteApi, profileApi, settingsApi, labelApi,
     type User, type UserMeta, type UserLibraryAccess, type WatchLimitInfo,
     type RequestPermissions, type RequestSettings
-  } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
-  import SignedInDevices from '$lib/components/SignedInDevices.svelte';
+  } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import SignedInDevices from '#lib/components/SignedInDevices.svelte';
   // Aliased: `t` is a local name in a few functions below.
-  import { t as translate, i18n } from '$lib/i18n/index.svelte';
+  import { t as translate, i18n } from '#lib/i18n/index.svelte.ts';
   import {
     parseUserQuota, parseDefaultQuota, parseWindowDays, quotaDefaultsFrom,
     quotaPlaceholder, quotaInputValue, limitsSummary, windowHint,

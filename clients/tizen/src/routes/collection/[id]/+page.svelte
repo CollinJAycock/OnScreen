@@ -17,10 +17,10 @@
     Unauthorized,
     type CollectionItem,
     type MediaCollection
-  } from '$lib/api';
-  import { focusable } from '$lib/focus/focusable';
-  import type { RemoteKey } from '$lib/focus/keys';
-  import { focusManager } from '$lib/focus/manager';
+  } from '#lib/api/index.ts';
+  import { focusable } from '#lib/focus/focusable.ts';
+  import type { RemoteKey } from '#lib/focus/keys.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
   import {
     focusFirstOf,
     restoreGuard,
@@ -28,12 +28,12 @@
     takeFocusMemo,
     type FocusMemo,
     type RestoreGuard,
-  } from '$lib/focus/memory';
-  import PosterCard from '$lib/components/PosterCard.svelte';
-  import Spinner from '$lib/components/Spinner.svelte';
-  import { i18n } from '$lib/i18n/index.svelte';
-  import { openItem, goBack } from '$lib/nav';
-  import { Pager, nearEnd, openAtRow, refill, restoreStart, storedCardRow } from '$lib/paging';
+  } from '#lib/focus/memory.ts';
+  import PosterCard from '#lib/components/PosterCard.svelte';
+  import Spinner from '#lib/components/Spinner.svelte';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
+  import { openItem, goBack } from '#lib/nav.ts';
+  import { Pager, nearEnd, openAtRow, refill, restoreStart, storedCardRow } from '#lib/paging.ts';
 
   // Six posters a row (see .grid).
   const COLUMNS = 6;

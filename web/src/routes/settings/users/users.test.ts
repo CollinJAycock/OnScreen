@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import type { User } from '$lib/api';
+import type { User } from '#lib/api.ts';
 import Page from './+page.svelte';
 
 const mockGetUser = vi.hoisted(() => vi.fn());
@@ -11,14 +11,14 @@ const mockSettingsUpdate = vi.hoisted(() => vi.fn());
 const mockToastSuccess = vi.hoisted(() => vi.fn());
 const mockToastError = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   api: { getUser: mockGetUser, setViewAs: vi.fn() },
   userApi: { list: mockUserList, setRequestPermissions: mockSetPerms },
   inviteApi: { list: vi.fn().mockResolvedValue([]) },
   profileApi: { list: mockProfiles },
   settingsApi: { get: mockSettingsGet, update: mockSettingsUpdate },
 }));
-vi.mock('$lib/stores/toast', () => ({
+vi.mock('#lib/stores/toast.ts', () => ({
   toast: { success: mockToastSuccess, error: mockToastError },
 }));
 

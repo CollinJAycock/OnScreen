@@ -12,7 +12,7 @@ const mockGetUser = vi.hoisted(() => vi.fn());
 const mockSubAutoGet = vi.hoisted(() => vi.fn());
 const mockSubAutoUpdate = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   settingsApi: { get: mockSettingsGet, update: mockSettingsUpdate },
   subtitleAutoApi: { get: mockSubAutoGet, update: mockSubAutoUpdate },
   userApi: {
@@ -24,7 +24,7 @@ vi.mock('$lib/api', () => ({
   api: { getUser: mockGetUser },
 }));
 
-vi.mock('$lib/stores/toast', () => ({
+vi.mock('#lib/stores/toast.ts', () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
 

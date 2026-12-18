@@ -1,17 +1,17 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { get } from 'svelte/store';
-  import { audio, currentTrack, nextTrack, type AudioTrack } from '$lib/stores/audio';
-  import { itemApi, getApiBase, getBearerToken, assetUrl, getClientName } from '$lib/api';
-  import { playbackStops } from '$lib/stores/notifications';
-  import { toast } from '$lib/stores/toast';
-  import { t as translate, i18n, type MessageKey } from '$lib/i18n/index.svelte';
+  import { audio, currentTrack, nextTrack, type AudioTrack } from '#lib/stores/audio.ts';
+  import { itemApi, getApiBase, getBearerToken, assetUrl, getClientName } from '#lib/api.ts';
+  import { playbackStops } from '#lib/stores/notifications.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t as translate, i18n, type MessageKey } from '#lib/i18n/index.svelte.ts';
   import {
     adminStopText,
     isPlaybackStoppedError,
     isStopForPlayer,
     probePlaybackStopped,
-  } from '$lib/playback-stop';
+  } from '#lib/playback-stop.ts';
   import {
     isTauri,
     audioPlayUrl,
@@ -32,9 +32,9 @@
     audioSetDsdDop,
     audioSetVolume,
     type ReplayGainMode,
-  } from '$lib/native';
-  import { nativeEngine } from '$lib/stores/nativeEngine';
-  import { replayGainSettings, setReplayGainMode, setReplayGainPreamp } from '$lib/stores/replayGain';
+  } from '#lib/native.ts';
+  import { nativeEngine } from '#lib/stores/nativeEngine.ts';
+  import { replayGainSettings, setReplayGainMode, setReplayGainPreamp } from '#lib/stores/replayGain.ts';
   import {
     replayGainFromFile,
     replayGainLinear,
@@ -42,10 +42,10 @@
     PREAMP_MIN_DB,
     PREAMP_MAX_DB,
     type ReplayGainInfo,
-  } from '$lib/replaygain';
-  import { MediaGainRouter, webAudioSupported } from '$lib/webAudioGain';
-  import { createSleepTimer, formatRemaining, type SleepTimerMode } from '$lib/stores/sleepTimer';
-  import { bookmarkAdded } from '$lib/stores/bookmarks';
+  } from '#lib/replaygain.ts';
+  import { MediaGainRouter, webAudioSupported } from '#lib/webAudioGain.ts';
+  import { createSleepTimer, formatRemaining, type SleepTimerMode } from '#lib/stores/sleepTimer.ts';
+  import { bookmarkAdded } from '#lib/stores/bookmarks.ts';
   import {
     RATE_PRESETS,
     chapterAt,
@@ -56,7 +56,7 @@
     nextChapterBoundary,
     nextChapterStart,
     prevChapterStart,
-  } from '$lib/audiobook';
+  } from '#lib/audiobook.ts';
 
   // Two audio elements rotated for gapless playback. `audioElA` and
   // `audioElB` swap roles every track: when one is "active" (playing
@@ -144,7 +144,7 @@
   // Desktop builds apply ReplayGain inside the native engine (the
   // replayGainSet* IPC in onMount) and never enter this path — rgRouter
   // is null under Tauri. In a browser, each <audio> element is tapped
-  // into its own GainNode on one shared AudioContext ($lib/webAudioGain)
+  // into its own GainNode on one shared AudioContext (#lib/webAudioGain)
   // — but only once the user has switched ReplayGain on. With it off
   // (the default) nothing is tapped and playback is exactly as before.
   let rgMode: ReplayGainMode = 'off';

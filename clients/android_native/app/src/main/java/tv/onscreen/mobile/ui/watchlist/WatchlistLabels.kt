@@ -12,7 +12,7 @@ import tv.onscreen.mobile.i18n.UiText
  * Pure helpers behind the Watchlist screen: tab + type-filter labels, card
  * subtitles and the local list update after a status change. No Compose, no
  * network — unit-tested in WatchlistLabelsTest. Ported from the web client's
- * $lib/watchlist.ts so the labels read the same on every client. Labels are
+ * #lib/watchlist.ts so the labels read the same on every client. Labels are
  * string resources ([UiText]); the screen resolves them.
  */
 

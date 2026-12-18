@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { libraryApi } from '$lib/api';
-  import DirPicker from '$lib/DirPicker.svelte';
-  import { t, i18n, type MessageKey } from '$lib/i18n/index.svelte';
+  import { libraryApi } from '#lib/api.ts';
+  import DirPicker from '#lib/DirPicker.svelte';
+  import { t, i18n, type MessageKey } from '#lib/i18n/index.svelte.ts';
 
   const TYPE_OPTIONS: [string, string, MessageKey][] = [
     ['movie', '🎬', 'library.typeMovie'], ['show', '📺', 'library.typeShow'], ['anime', '🌸', 'library.typeAnime'],

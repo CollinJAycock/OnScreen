@@ -4,7 +4,7 @@ import ItemMetadataEditor from './ItemMetadataEditor.svelte';
 const mockGet = vi.hoisted(() => vi.fn());
 const mockEdit = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   itemApi: { get: mockGet, editMetadata: mockEdit },
 }));
 

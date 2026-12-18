@@ -10,7 +10,7 @@
 //    `0:<index>`; not the subtitle ordinal). Image tracks (PGS, VobSub, DVB,
 //    XSUB) can't become WebVTT (the server answers 415): one with an OCR'd
 //    text version shows that, one without is burned into the picture by a
-//    transcode ($lib/player/burnIn). Servers that don't say which tracks
+//    transcode (#lib/player/burnIn). Servers that don't say which tracks
 //    are image-based (no image_based) can't burn: their image tracks aren't
 //    offered.
 //  - downloaded / OCR'd tracks: files[].external_subtitles, at their `url`.

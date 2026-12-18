@@ -8,8 +8,8 @@ export default defineConfig({
     // SvelteKit 3 takes its configuration here; svelte.config.js is no longer read.
     sveltekit({
       preprocess: vitePreprocess(),
-      // Kit 3 replaced `$lib` with `#lib`; keep `$lib` (used across the app) as an alias.
-      alias: { $lib: 'src/lib' },
+      // `#lib/…` resolves through package.json "imports" (Kit 3's replacement
+      // for `$lib` and the deprecated `alias` option).
       // Static adapter — SPA mode, no SSR (ADR-012).
       adapter: adapter({
         pages: 'dist',

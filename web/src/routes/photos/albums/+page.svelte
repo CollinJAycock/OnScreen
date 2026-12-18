@@ -6,17 +6,17 @@
   // and removed on the album's page.
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { photoAlbumApi, assetUrl, type PhotoAlbum } from '$lib/api';
-  import { confirmAction } from '$lib/native';
-  import { toast } from '$lib/stores/toast';
-  import CardMenu from '$lib/components/CardMenu.svelte';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { photoAlbumApi, assetUrl, type PhotoAlbum } from '#lib/api.ts';
+  import { confirmAction } from '#lib/native.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import CardMenu from '#lib/components/CardMenu.svelte';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
   import {
     normalizeAlbumName,
     withCreated,
     withRenamed,
     withoutAlbum,
-  } from '$lib/photoAlbums';
+  } from '#lib/photoAlbums.ts';
 
   let albums = $state<PhotoAlbum[]>([]);
   let loading = $state(true);

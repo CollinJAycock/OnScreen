@@ -1,6 +1,6 @@
 import { writable, derived } from 'svelte/store';
-import { notificationApi, assetUrl, type Notification } from '$lib/api';
-import { PLAYBACK_STOP_EVENT, parsePlaybackStop, type PlaybackStopEvent } from '$lib/playback-stop';
+import { notificationApi, assetUrl, type Notification } from '#lib/api.ts';
+import { PLAYBACK_STOP_EVENT, parsePlaybackStop, type PlaybackStopEvent } from '#lib/playback-stop.ts';
 
 export const notifications = writable<Notification[]>([]);
 export const unreadCount = derived(notifications, ($n) => $n.filter((x) => !x.read).length);
@@ -40,7 +40,7 @@ export const playbackTransfers = writable<PlaybackTransfer | null>(null);
 
 /** Admin "stop this stream" (`playback.stop`). Discrete like the stores
  *  above; the watch page decides whether it targets its own player — see
- *  $lib/playback-stop. */
+ *  #lib/playback-stop. */
 export const playbackStops = writable<PlaybackStopEvent | null>(null);
 
 /** Each persisted notification as it arrives over SSE (not the initial

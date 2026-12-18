@@ -3,12 +3,12 @@
   import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { focusManager } from '$lib/focus/manager';
-  import { api, type NotificationEvent, type SignOutReason } from '$lib/api';
-  import { closeApp, isEntryRoute, liveWebosVersion, platformBackFn, rootBackHandler } from '$lib/appExit';
-  import { fitScale, setCanvasScale } from '$lib/canvasScale';
-  import ExitPopup from '$lib/components/ExitPopup.svelte';
-  import { clientName } from '$lib/device';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import { api, type NotificationEvent, type SignOutReason } from '#lib/api/index.ts';
+  import { closeApp, isEntryRoute, liveWebosVersion, platformBackFn, rootBackHandler } from '#lib/appExit.ts';
+  import { fitScale, setCanvasScale } from '#lib/canvasScale.ts';
+  import ExitPopup from '#lib/components/ExitPopup.svelte';
+  import { clientName } from '#lib/device.ts';
   import {
     PLAYBACK_TRANSFER_EVENT,
     events,
@@ -16,12 +16,12 @@
     parseTransfer,
     shouldRedialAfterHidden,
     streamWanted,
-  } from '$lib/events';
-  import { forgetHistory, goBack, playItem, resetStack } from '$lib/nav';
-  import { ensureNavGates } from '$lib/navGates';
-  import { forgetSearch } from '$lib/searchMemory';
-  import { ensureFreshAssetToken, type AssetTokenDeps } from '$lib/assetToken';
-  import { initLocale } from '$lib/i18n/index.svelte';
+  } from '#lib/events.ts';
+  import { forgetHistory, goBack, playItem, resetStack } from '#lib/nav.ts';
+  import { ensureNavGates } from '#lib/navGates.ts';
+  import { forgetSearch } from '#lib/searchMemory.ts';
+  import { ensureFreshAssetToken, type AssetTokenDeps } from '#lib/assetToken.ts';
+  import { initLocale } from '#lib/i18n/index.svelte.ts';
 
   let { children } = $props();
 
@@ -92,7 +92,7 @@
     }
   });
 
-  // The app's one event stream ($lib/events) follows the route: open on every
+  // The app's one event stream (#lib/events) follows the route: open on every
   // signed-in screen, closed on login / setup / pairing, where sign-out,
   // forgetting the server and every Unauthorized in the app end up. It used
   // to be the player's, so "play on this TV" sent to a TV on the hub (the
@@ -169,7 +169,7 @@
 
   // The 1920x1080 canvas scaled to the window: two thirds on the 1280x720
   // graphics plane LG gives Full HD models, 1 on UHD ones. A transform, not
-  // a resize (see $lib/canvasScale).
+  // a resize (see #lib/canvasScale).
   const initialScale = fitScale(window.innerWidth, window.innerHeight);
   let scale = $state(initialScale);
   setCanvasScale(initialScale);
@@ -218,7 +218,7 @@
 
 <style>
   /* Always the 1920x1080 canvas; a smaller window scales it (style:transform
-     above, $lib/canvasScale) instead of re-laying it out. The transform also
+     above, #lib/canvasScale) instead of re-laying it out. The transform also
      makes this the containing block for fixed-position overlays, so they
      scale with it. */
   .tv-root {

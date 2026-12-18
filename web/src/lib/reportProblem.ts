@@ -8,7 +8,7 @@
 
 import { get } from 'svelte/store';
 import type { IssueKind, MediaIssue } from './api';
-import { i18n, type MessageKey, type Translator } from '$lib/i18n/index.svelte';
+import { i18n, type MessageKey, type Translator } from '#lib/i18n/index.svelte.ts';
 
 export interface IssueKindOption {
   value: IssueKind;

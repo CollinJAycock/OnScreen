@@ -3,9 +3,9 @@
   // (PUT /items/{id}/labels). Labels drive per-user label restrictions, so
   // the hint says what they're for. Suggestions (labels already in use) load
   // the first time the box gets focus.
-  import { labelApi } from '$lib/api';
+  import { labelApi } from '#lib/api.ts';
   import LabelEditor from './LabelEditor.svelte';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   export let itemId: string;
   export let labels: string[] = [];

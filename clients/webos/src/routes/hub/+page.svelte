@@ -8,10 +8,10 @@
     type HubItem,
     type HubRowPref,
     type MediaCollection,
-  } from '$lib/api';
-  import { Unauthorized, collectionCoverPath } from '$lib/api';
-  import { focusable } from '$lib/focus/focusable';
-  import { focusManager } from '$lib/focus/manager';
+  } from '#lib/api/index.ts';
+  import { Unauthorized, collectionCoverPath } from '#lib/api/index.ts';
+  import { focusable } from '#lib/focus/focusable.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
   import {
     focusFirstOf,
     restoreFocusTo,
@@ -20,16 +20,16 @@
     takeFocusMemo,
     type FocusMemo,
     type RestoreGuard,
-  } from '$lib/focus/memory';
-  import HubRow from '$lib/components/HubRow.svelte';
-  import OptionsDialog from '$lib/components/OptionsDialog.svelte';
-  import PosterCard from '$lib/components/PosterCard.svelte';
-  import Spinner from '$lib/components/Spinner.svelte';
-  import TopNav from '$lib/components/TopNav.svelte';
-  import { i18n, t } from '$lib/i18n/index.svelte';
-  import { openItem } from '$lib/nav';
-  import { ensureNavGates } from '$lib/navGates';
-  import { orderRows } from '$lib/hubLayout';
+  } from '#lib/focus/memory.ts';
+  import HubRow from '#lib/components/HubRow.svelte';
+  import OptionsDialog from '#lib/components/OptionsDialog.svelte';
+  import PosterCard from '#lib/components/PosterCard.svelte';
+  import Spinner from '#lib/components/Spinner.svelte';
+  import TopNav from '#lib/components/TopNav.svelte';
+  import { i18n, t } from '#lib/i18n/index.svelte.ts';
+  import { openItem } from '#lib/nav.ts';
+  import { ensureNavGates } from '#lib/navGates.ts';
+  import { orderRows } from '#lib/hubLayout.ts';
   import {
     endpointMissing,
     hubTileText,
@@ -37,7 +37,7 @@
     restoreContinueWatching,
     watchWriteError,
     withoutContinueWatching,
-  } from '$lib/watchState';
+  } from '#lib/watchState.ts';
 
   let data = $state<HubData | null>(null);
   // The Collections row (GET /collections) and the saved row layout

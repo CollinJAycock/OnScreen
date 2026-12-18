@@ -5,10 +5,10 @@ const mockGet = vi.hoisted(() => vi.fn());
 const mockUpdate = vi.hoisted(() => vi.fn());
 const mockToast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   settingsApi: { getDVR: mockGet, updateDVR: mockUpdate },
 }));
-vi.mock('$lib/stores/toast', () => ({ toast: mockToast }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast: mockToast }));
 
 const defaults = {
   remux: false, remux_container: 'mkv', transcode: false, transcode_codec: 'h264',

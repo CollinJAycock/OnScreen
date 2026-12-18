@@ -19,7 +19,7 @@ import {
   takenRangeLabel,
   wrapLon,
 } from './photoMap';
-import { setLocale } from '$lib/i18n/index.svelte';
+import { setLocale } from '#lib/i18n/index.svelte.ts';
 
 const pt = (id: string, lat: number, lon: number) => ({ id, lat, lon });
 

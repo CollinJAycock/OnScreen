@@ -20,7 +20,7 @@ const caps = vi.hoisted(() => ({ value: null as unknown }));
 const pageUrl = vi.hoisted(() => ({ href: 'http://localhost/photos/p-2' }));
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/stores/page.svelte', () => ({
+vi.mock('#lib/stores/page.svelte.ts', () => ({
   page: {
     subscribe: (fn: (v: unknown) => void) => {
       const url = new URL(pageUrl.href);
@@ -29,7 +29,7 @@ vi.mock('$lib/stores/page.svelte', () => ({
     },
   },
 }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   itemApi: { get: mockItemGet, exif: mockExif },
   mediaApi: { listItems: mockListItems },
   photoAlbumApi: { items: mockAlbumItems, list: mockAlbumList, addItem: mockAddItem, removeItem: mockRemoveItem },
@@ -39,10 +39,10 @@ vi.mock('$lib/api', () => ({
   },
   assetUrl: (p: string) => p,
 }));
-vi.mock('$lib/stores/capabilities', () => ({
+vi.mock('#lib/stores/capabilities.ts', () => ({
   capabilities: { subscribe: (fn: (v: unknown) => void) => readable(caps.value).subscribe(fn) },
 }));
-vi.mock('$lib/stores/toast', () => ({
+vi.mock('#lib/stores/toast.ts', () => ({
   toast: { success: mockToastSuccess, error: mockToastError },
 }));
 

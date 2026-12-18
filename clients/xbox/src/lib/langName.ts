@@ -12,7 +12,7 @@
 // catalogs (lib/i18n, languages.json: lang.<code>, region.<code>). Anything
 // the table doesn't know shows as the code itself, never as a wrong language.
 //
-// No $lib imports: unit-tested in langName.test.ts.
+// No #lib imports: unit-tested in langName.test.ts.
 
 import { t, type MessageKey } from './i18n/index.svelte';
 

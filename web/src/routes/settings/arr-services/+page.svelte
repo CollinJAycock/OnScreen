@@ -7,10 +7,10 @@
     type ArrProbeResult,
     type ArrQualityProfile,
     type ArrRootFolder,
-  } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
+  } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
   import ArrHealthPanel from './ArrHealthPanel.svelte';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   let loading = true;
   let error = '';

@@ -4,9 +4,9 @@
   // file is ready, and a remove button (which also stops a conversion nobody
   // else is waiting for). Refreshes itself while anything is being prepared.
   import { onDestroy, onMount } from 'svelte';
-  import { assetUrl, downloadsApi, type DownloadJob } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
-  import { i18n } from '$lib/i18n/index.svelte';
+  import { assetUrl, downloadsApi, type DownloadJob } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
   import {
     DOWNLOAD_POLL_MS,
     downloadErrorMessage,
@@ -14,7 +14,7 @@
     formatBytes,
     isPreparing,
     progressPercent,
-  } from '$lib/downloads';
+  } from '#lib/downloads.ts';
 
   let jobs = $state<DownloadJob[]>([]);
   let loading = $state(true);

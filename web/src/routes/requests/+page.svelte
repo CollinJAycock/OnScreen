@@ -8,13 +8,13 @@
     type ApproveRequestBody,
     type MediaRequest,
     type RequestStatus,
-  } from '$lib/api';
-  import { confirmAction } from '$lib/native';
-  import { toast } from '$lib/stores/toast';
-  import { refreshPendingRequests } from '$lib/stores/pendingRequests';
-  import { capabilities, ensureCapabilities } from '$lib/stores/capabilities';
-  import { requestQuota, loadRequestQuota } from '$lib/stores/requestAccess';
-  import { requestsUsable, upcomingTabVisible } from '$lib/featureGates';
+  } from '#lib/api.ts';
+  import { confirmAction } from '#lib/native.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { refreshPendingRequests } from '#lib/stores/pendingRequests.ts';
+  import { capabilities, ensureCapabilities } from '#lib/stores/capabilities.ts';
+  import { requestQuota, loadRequestQuota } from '#lib/stores/requestAccess.ts';
+  import { requestsUsable, upcomingTabVisible } from '#lib/featureGates.ts';
   import Upcoming from './Upcoming.svelte';
   import ApproveDialog from './ApproveDialog.svelte';
   import DownloadStatus from './DownloadStatus.svelte';
@@ -23,7 +23,7 @@
     createPoller, failureReason, hasActiveRequests, showsDownload, timeAgo,
   } from './requestRows';
   import { isPartiallyAvailable, seasonsProgressLabel } from './seasonProgress';
-  import { t, i18n, type MessageKey, type Translator } from '$lib/i18n/index.svelte';
+  import { t, i18n, type MessageKey, type Translator } from '#lib/i18n/index.svelte.ts';
 
   // Discover used to live here as a third tab; it's now folded into /search
   // (search results show library hits + a "Request" section for TMDB

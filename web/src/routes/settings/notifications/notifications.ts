@@ -8,9 +8,9 @@ import type {
   NotificationAgentEvent,
   NotificationAgentKind,
   NotificationAgentUpdateInput,
-} from '$lib/api';
-import { relativeAge } from '$lib/reportProblem';
-import { t, type MessageKey } from '$lib/i18n/index.svelte';
+} from '#lib/api.ts';
+import { relativeAge } from '#lib/reportProblem.ts';
+import { t, type MessageKey } from '#lib/i18n/index.svelte.ts';
 
 export interface KindInfo {
   kind: NotificationAgentKind;

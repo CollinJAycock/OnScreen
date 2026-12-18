@@ -2,9 +2,9 @@
   // Live Radarr / Sonarr state for one request row: a chip ("Downloading
   // 42% · ~25 min"), a thin progress bar, and — for stalled / failed — the
   // reason the arr sync reported.
-  import type { RequestDownload } from '$lib/api';
+  import type { RequestDownload } from '#lib/api.ts';
   import { downloadChip, formatBytes, timeAgo } from './requestRows';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     download: RequestDownload;

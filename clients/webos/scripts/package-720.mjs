@@ -4,7 +4,7 @@
 // LG's App Resolution spec: Full HD models give an app a 1280x720 graphics
 // plane, UHD models 1920x1080, and LG recommends submitting two packages,
 // one at each resolution. The web build is the same for both: the layout
-// scales its 1920x1080 canvas to whatever plane it gets ($lib/canvasScale).
+// scales its 1920x1080 canvas to whatever plane it gets (#lib/canvasScale).
 // Only appinfo.json's "resolution" differs, so this copies build/ to a
 // staging folder, changes that one field and runs ares-package there.
 //

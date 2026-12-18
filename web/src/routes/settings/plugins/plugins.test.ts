@@ -4,11 +4,11 @@ import Page from './+page.svelte';
 const mockList = vi.hoisted(() => vi.fn());
 const mockTest = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   pluginApi: { list: mockList, create: vi.fn(), update: vi.fn(), del: vi.fn(), test: mockTest },
 }));
 
-vi.mock('$lib/stores/toast', () => ({
+vi.mock('#lib/stores/toast.ts', () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
 

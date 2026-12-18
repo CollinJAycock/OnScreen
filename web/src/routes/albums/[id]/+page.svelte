@@ -1,15 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
-  import { itemApi, assetUrl, type ItemDetail, type ItemFile, type ChildItem } from '$lib/api';
-  import { audio, currentTrack, type AudioTrack } from '$lib/stores/audio';
-  import TrackInfo from '$lib/components/TrackInfo.svelte';
-  import { replayGainFromFile } from '$lib/replaygain';
-  import { albumTrackOrder, discGroups } from '$lib/albumDiscs';
-  import { startInstantMix } from '$lib/instantMix';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n, type MessageKey, type Translator } from '$lib/i18n/index.svelte';
+  import { page } from '#lib/stores/page.svelte.ts';
+  import { itemApi, assetUrl, type ItemDetail, type ItemFile, type ChildItem } from '#lib/api.ts';
+  import { audio, currentTrack, type AudioTrack } from '#lib/stores/audio.ts';
+  import TrackInfo from '#lib/components/TrackInfo.svelte';
+  import { replayGainFromFile } from '#lib/replaygain.ts';
+  import { albumTrackOrder, discGroups } from '#lib/albumDiscs.ts';
+  import { startInstantMix } from '#lib/instantMix.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n, type MessageKey, type Translator } from '#lib/i18n/index.svelte.ts';
 
   let album: ItemDetail | null = null;
   // Keyed by album so navigating to another album retries its own disc.

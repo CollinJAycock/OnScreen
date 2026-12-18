@@ -7,7 +7,7 @@ import {
 } from './playlistM3U';
 import { opdsCatalogUrl, saveBlob } from './fileDownload';
 import { filenameFromDisposition } from './api';
-import { setLocale } from '$lib/i18n/index.svelte';
+import { setLocale } from '#lib/i18n/index.svelte.ts';
 
 describe('playlist import helpers', () => {
   it('accepts .m3u and .m3u8 only', () => {

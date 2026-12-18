@@ -1,10 +1,10 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { notifications, markRead, markAllRead } from '$lib/stores/notifications';
-  import type { Notification } from '$lib/api';
+  import { notifications, markRead, markAllRead } from '#lib/stores/notifications.ts';
+  import type { Notification } from '#lib/api.ts';
   import { createEventDispatcher } from 'svelte';
-  import { notificationKind, notificationHref, NOTIFICATION_ICONS } from '$lib/notificationDisplay';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { notificationKind, notificationHref, NOTIFICATION_ICONS } from '#lib/notificationDisplay.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   const dispatch = createEventDispatcher();
 

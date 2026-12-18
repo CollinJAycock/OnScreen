@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
-  import { itemApi, assetUrl, type ItemDetail, type ChildItem } from '$lib/api';
-  import { confirmAction } from '$lib/native';
-  import { toast } from '$lib/stores/toast';
-  import { t, tn, i18n } from '$lib/i18n/index.svelte';
+  import { page } from '#lib/stores/page.svelte.ts';
+  import { itemApi, assetUrl, type ItemDetail, type ChildItem } from '#lib/api.ts';
+  import { confirmAction } from '#lib/native.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, tn, i18n } from '#lib/i18n/index.svelte.ts';
 
   let author: ItemDetail | null = null;
   let series: ChildItem[] = [];

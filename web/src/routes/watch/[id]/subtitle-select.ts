@@ -48,8 +48,8 @@ export interface SelectableSubtitle {
   isDefault?: boolean;
 }
 
-export { subtitleModeOf, type SubtitleMode } from '$lib/subtitleMode';
-import type { SubtitleMode } from '$lib/subtitleMode';
+export { subtitleModeOf, type SubtitleMode } from '#lib/subtitleMode.ts';
+import type { SubtitleMode } from '#lib/subtitleMode.ts';
 
 // Tags that name no single language: an untagged or mixed audio track is
 // not "foreign" (most untagged files are in the viewer's own language).

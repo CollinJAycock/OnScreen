@@ -10,23 +10,23 @@
   // A "Search in" chip ahead of them narrows the search to one library
   // (Android's scope chip; the server's library_id). Like Android's, the
   // choice lasts as long as the screen (including a trip into a result and
-  // Back, see $lib/searchMemory).
+  // Back, see #lib/searchMemory).
 
   import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
-  import { endpoints, type Library, type SearchResult, Unauthorized } from '$lib/api';
-  import OnScreenKeyboard from '$lib/components/OnScreenKeyboard.svelte';
-  import OptionsDialog from '$lib/components/OptionsDialog.svelte';
-  import PosterCard from '$lib/components/PosterCard.svelte';
-  import TopNav from '$lib/components/TopNav.svelte';
-  import { focusable } from '$lib/focus/focusable';
-  import { focusManager } from '$lib/focus/manager';
-  import { focusFirstOf, restoreGuard, restoreKeyed, takeFocusMemo } from '$lib/focus/memory';
-  import { i18n, t } from '$lib/i18n/index.svelte';
-  import { latestOnly } from '$lib/latest';
-  import { resultTypeLabel } from '$lib/librarySearch';
-  import { openItem } from '$lib/nav';
-  import { lastSearch, rememberSearch } from '$lib/searchMemory';
+  import { endpoints, type Library, type SearchResult, Unauthorized } from '#lib/api/index.ts';
+  import OnScreenKeyboard from '#lib/components/OnScreenKeyboard.svelte';
+  import OptionsDialog from '#lib/components/OptionsDialog.svelte';
+  import PosterCard from '#lib/components/PosterCard.svelte';
+  import TopNav from '#lib/components/TopNav.svelte';
+  import { focusable } from '#lib/focus/focusable.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import { focusFirstOf, restoreGuard, restoreKeyed, takeFocusMemo } from '#lib/focus/memory.ts';
+  import { i18n, t } from '#lib/i18n/index.svelte.ts';
+  import { latestOnly } from '#lib/latest.ts';
+  import { resultTypeLabel } from '#lib/librarySearch.ts';
+  import { openItem } from '#lib/nav.ts';
+  import { lastSearch, rememberSearch } from '#lib/searchMemory.ts';
 
   type Filters = { movie: boolean; show: boolean; episode: boolean; track: boolean };
   const FILTER_KEY = 'onscreen_search_filters';
@@ -51,7 +51,7 @@
   // answer is shown, so a slow answer for "Dre" can't replace "Dream"'s.
   const searches = latestOnly();
 
-  // What Back should bring back ($lib/searchMemory). The previous one is
+  // What Back should bring back (#lib/searchMemory). The previous one is
   // read here, at creation, before this effect's first run overwrites it.
   const previousSearch = lastSearch();
   $effect(() => {

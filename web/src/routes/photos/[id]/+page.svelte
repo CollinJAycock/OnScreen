@@ -1,15 +1,15 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
-  import { itemApi, mediaApi, photoAlbumApi, photoPeopleApi, assetUrl, type ItemDetail, type ListItemsParams, type PhotoEXIF, type PhotoFace } from '$lib/api';
-  import MetadataEditor from '$lib/components/MetadataEditor.svelte';
-  import AlbumPicker from '$lib/components/AlbumPicker.svelte';
-  import { toast } from '$lib/stores/toast';
-  import { capabilities } from '$lib/stores/capabilities';
-  import { t, i18n } from '$lib/i18n/index.svelte';
-  import { loadMapSelection } from '$lib/photoMap';
-  import { loadMemorySelection, originalFile, photoImageUrl, isRawPath } from '$lib/photos';
+  import { page } from '#lib/stores/page.svelte.ts';
+  import { itemApi, mediaApi, photoAlbumApi, photoPeopleApi, assetUrl, type ItemDetail, type ListItemsParams, type PhotoEXIF, type PhotoFace } from '#lib/api.ts';
+  import MetadataEditor from '#lib/components/MetadataEditor.svelte';
+  import AlbumPicker from '#lib/components/AlbumPicker.svelte';
+  import { toast } from '#lib/stores/toast.ts';
+  import { capabilities } from '#lib/stores/capabilities.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
+  import { loadMapSelection } from '#lib/photoMap.ts';
+  import { loadMemorySelection, originalFile, photoImageUrl, isRawPath } from '#lib/photos.ts';
   import {
     contextKey,
     photoViewerHref,
@@ -17,8 +17,8 @@
     viewerContextFromURL,
     withListPosition,
     type PhotoViewerContext,
-  } from '$lib/photoViewerContext';
-  import { edgeFetch, mergeEdge, windowForPhoto, type ListWindow, type PageFetcher } from '$lib/photoNeighbours';
+  } from '#lib/photoViewerContext.ts';
+  import { edgeFetch, mergeEdge, windowForPhoto, type ListWindow, type PageFetcher } from '#lib/photoNeighbours.ts';
 
   let item: ItemDetail | null = null;
   let exif: PhotoEXIF | null = null;
@@ -44,9 +44,9 @@
 
   // Sibling photos for prev/next nav: the library's photos, or the album's /
   // the map spot's when the viewer was opened from there (?album= / ?map=,
-  // see $lib/photoViewerContext). siblingsKey names the list loaded. A
+  // see #lib/photoViewerContext). siblingsKey names the list loaded. A
   // library or a person is a paged listing: siblings is then a bounded
-  // window of it around the photo (listWindow, $lib/photoNeighbours).
+  // window of it around the photo (listWindow, #lib/photoNeighbours).
   let siblings: { id: string }[] = [];
   let siblingsKey = '';
   let siblingIdx = -1;

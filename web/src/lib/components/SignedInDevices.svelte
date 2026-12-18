@@ -5,11 +5,11 @@
   // marked and has no per-row button — the sidebar's Sign out is the way to
   // end this browser's own session, which also runs the cross-tab logout.
   import { onMount } from 'svelte';
-  import type { SignedInSession } from '$lib/api';
-  import { confirmAction } from '$lib/native';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n } from '$lib/i18n/index.svelte';
-  import { deviceName, relativeTime, sortSessions } from '$lib/signedInDevices';
+  import type { SignedInSession } from '#lib/api.ts';
+  import { confirmAction } from '#lib/native.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
+  import { deviceName, relativeTime, sortSessions } from '#lib/signedInDevices.ts';
 
   interface Props {
     load: () => Promise<SignedInSession[]>;

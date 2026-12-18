@@ -1,13 +1,13 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
-  import { photoPeopleApi, photoSettingsApi } from '$lib/api';
-  import { confirmAction } from '$lib/native';
-  import { libraryApi, subtitleAutoApi, type Library, type LibraryTrickplayStatus, type NFOCollectionsMode, type EpisodeOrder } from '$lib/api';
-  import DirPicker from '$lib/DirPicker.svelte';
-  import { t, i18n } from '$lib/i18n/index.svelte';
-  import { isVideoLibraryType, formatTrickplayProgress, trickplayQueuedMessage } from '$lib/trickplayProgress';
+  import { page } from '#lib/stores/page.svelte.ts';
+  import { photoPeopleApi, photoSettingsApi } from '#lib/api.ts';
+  import { confirmAction } from '#lib/native.ts';
+  import { libraryApi, subtitleAutoApi, type Library, type LibraryTrickplayStatus, type NFOCollectionsMode, type EpisodeOrder } from '#lib/api.ts';
+  import DirPicker from '#lib/DirPicker.svelte';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
+  import { isVideoLibraryType, formatTrickplayProgress, trickplayQueuedMessage } from '#lib/trickplayProgress.ts';
 
   let pickerOpen = false;
   let activePathIndex = 0;

@@ -6,8 +6,8 @@
   // takes the ring while it's up. Starts on Cancel, so a second stray Back
   // or OK doesn't end the app; Back, then ↑ and OK, does.
   import OptionsDialog from './OptionsDialog.svelte';
-  import { focusModal } from '$lib/focus/focusable';
-  import { i18n } from '$lib/i18n/index.svelte';
+  import { focusModal } from '#lib/focus/focusable.ts';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     onexit: () => void;

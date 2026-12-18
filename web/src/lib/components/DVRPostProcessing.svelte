@@ -3,9 +3,9 @@
   // off by default: a recording stays exactly as the tuner wrote it. The
   // script and comskip are executables, so the server only takes them from
   // its environment — this panel shows them read-only.
-  import { settingsApi, type DVRSettings } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { settingsApi, type DVRSettings } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   let cfg = $state<DVRSettings | null>(null);
   let loading = $state(true);

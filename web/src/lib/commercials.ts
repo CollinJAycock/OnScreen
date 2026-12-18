@@ -1,7 +1,7 @@
 // DVR commercial breaks in the web player. The server lists them per file
 // (`files[].commercials`, from DVR commercial detection); the watch page asks
 // which break, if any, the playhead is inside, to show "Skip Ad".
-import type { CommercialMarker, ItemFile } from '$lib/api';
+import type { CommercialMarker, ItemFile } from '#lib/api.ts';
 
 /** localStorage key for the per-browser "always skip ads" preference. */
 export const AUTO_SKIP_ADS_KEY = 'onscreen_auto_skip_ads';

@@ -1,4 +1,4 @@
-import type { SeasonInfo } from '$lib/api';
+import type { SeasonInfo } from '#lib/api.ts';
 import {
   allState,
   defaultSelection,

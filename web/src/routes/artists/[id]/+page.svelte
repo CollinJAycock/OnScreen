@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
-  import { itemApi, musicApi, assetUrl, type ItemDetail, type ChildItem, type SimilarArtist } from '$lib/api';
-  import { groupAppearances, startInstantMix, type AppearanceGroup } from '$lib/instantMix';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { page } from '#lib/stores/page.svelte.ts';
+  import { itemApi, musicApi, assetUrl, type ItemDetail, type ChildItem, type SimilarArtist } from '#lib/api.ts';
+  import { groupAppearances, startInstantMix, type AppearanceGroup } from '#lib/instantMix.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   let artist: ItemDetail | null = null;
   let albums: ChildItem[] = [];

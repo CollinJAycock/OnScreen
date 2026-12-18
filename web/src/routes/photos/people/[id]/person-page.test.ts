@@ -9,17 +9,17 @@ const mockAssign = vi.hoisted(() => vi.fn());
 const mockRename = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/stores/page.svelte', () => ({
+vi.mock('#lib/stores/page.svelte.ts', () => ({
   page: readable({ url: new URL('http://localhost/photos/people/per-1'), params: { id: 'per-1' } }),
 }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   photoPeopleApi: {
     person: mockPerson, personItems: mockItems, suggestions: mockSuggestions,
     assignFace: mockAssign, renamePerson: mockRename, deletePerson: vi.fn(),
   },
   assetUrl: (p: string) => p,
 }));
-vi.mock('$lib/stores/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 import Page from './+page.svelte';
 

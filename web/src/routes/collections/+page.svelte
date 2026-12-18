@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { collectionApi, assetUrl, collectionPosterUrl, type Collection } from '$lib/api';
-  import { confirmAction } from '$lib/native';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { collectionApi, assetUrl, collectionPosterUrl, type Collection } from '#lib/api.ts';
+  import { confirmAction } from '#lib/native.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   let collections: Collection[] = [];
   let loading = true;

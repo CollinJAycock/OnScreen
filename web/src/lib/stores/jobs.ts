@@ -8,7 +8,7 @@
 // polls once as soon as it is shown again.
 
 import { writable, type Writable } from 'svelte/store';
-import { jobsApi, type JobsStatus } from '$lib/api';
+import { jobsApi, type JobsStatus } from '#lib/api.ts';
 
 const POLL_MS = 30_000;
 

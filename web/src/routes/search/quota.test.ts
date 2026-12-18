@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { RequestQuota } from '$lib/api';
+import type { RequestQuota } from '#lib/api.ts';
 import { isRequestsDisabledError, overQuotaMessage, quotaLines, requestsDisabledMessage, windowPhrase } from './quota';
 
 const q = (over: Partial<RequestQuota> = {}): RequestQuota => ({

@@ -8,7 +8,7 @@ const mockSet = vi.hoisted(() => vi.fn());
 const mockClear = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   watchlistApi: { list: mockList, counts: mockCounts },
   itemApi: { setWatchStatus: mockSet, clearWatchStatus: mockClear },
   assetUrl: (p: string) => p,

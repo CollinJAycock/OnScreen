@@ -5,9 +5,9 @@
 // translator as an optional last argument: Svelte callers pass $i18n so the
 // text re-renders when the language changes; it defaults to the current one.
 import { get } from 'svelte/store';
-import { ApiRequestError, type OptimizeJob, type OptimizeResult } from '$lib/api';
-import { formatBytes } from '$lib/downloads';
-import { i18n, type Translator } from '$lib/i18n/index.svelte';
+import { ApiRequestError, type OptimizeJob, type OptimizeResult } from '#lib/api.ts';
+import { formatBytes } from '#lib/downloads.ts';
+import { i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
 /** How often a list polls while a job is queued or encoding. */
 export const OPTIMIZE_POLL_MS = 3000;

@@ -7,10 +7,10 @@
   // and the "foreign" mode (migration 00066).
   // Shown on the Account page for everyone and on Settings ▸ General for admins.
   import { onMount } from 'svelte';
-  import { userApi } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n, type MessageKey } from '$lib/i18n/index.svelte';
-  import { subtitleModeOf, type SubtitleMode } from '$lib/subtitleMode';
+  import { userApi } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n, type MessageKey } from '#lib/i18n/index.svelte.ts';
+  import { subtitleModeOf, type SubtitleMode } from '#lib/subtitleMode.ts';
 
   const SUBTITLE_MODES: [SubtitleMode, MessageKey][] = [
     ['foreign', 'ui.langPrefs.modeForeign'],

@@ -1,7 +1,7 @@
 // Previous / Next for the photo viewer in a paged listing (a photo library,
 // a person's photos): a bounded window of the listing around the photo,
 // never the whole library. The grid passes the photo's position
-// ($lib/photoViewerContext ?pos=), so the first fetch is the window around
+// (#lib/photoViewerContext ?pos=), so the first fetch is the window around
 // it; walking towards an edge fetches the next page there, and the far side
 // is trimmed so the window stays bounded however far the viewer walks.
 // Opened with no known position from a library (a hub row, search, the

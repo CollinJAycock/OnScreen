@@ -16,9 +16,9 @@
     type UnmatchedItem,
     type Library,
     type MatchCandidate,
-  } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   let loading = true;
   let error = '';

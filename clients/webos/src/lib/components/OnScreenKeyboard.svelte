@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { focusable, focusScope } from '$lib/focus/focusable';
-  import { focusManager } from '$lib/focus/manager';
-  import type { RemoteKey } from '$lib/focus/keys';
-  import { isDirection, verticalExit } from '$lib/focus/spatial';
-  import { maskText } from '$lib/textMask';
-  import { i18n } from '$lib/i18n/index.svelte';
+  import { focusable, focusScope } from '#lib/focus/focusable.ts';
+  import { focusManager } from '#lib/focus/manager.ts';
+  import type { RemoteKey } from '#lib/focus/keys.ts';
+  import { isDirection, verticalExit } from '#lib/focus/spatial.ts';
+  import { maskText } from '#lib/textMask.ts';
+  import { i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     value: string;

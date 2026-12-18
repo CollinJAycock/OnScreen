@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import ApiKeys from './ApiKeys.svelte';
-import { expiryFromDays, expiryLabel, scopeLabel, sortKeys, validKeyName } from '$lib/apiKeys';
-import type { ApiKey } from '$lib/api';
+import { expiryFromDays, expiryLabel, scopeLabel, sortKeys, validKeyName } from '#lib/apiKeys.ts';
+import type { ApiKey } from '#lib/api.ts';
 
 const mockListMine = vi.hoisted(() => vi.fn());
 const mockCreate = vi.hoisted(() => vi.fn());
@@ -10,7 +10,7 @@ const mockAdminList = vi.hoisted(() => vi.fn());
 const mockAdminRevoke = vi.hoisted(() => vi.fn());
 const mockConfirm = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   apiKeyApi: {
     listMine: mockListMine,
     create: mockCreate,
@@ -19,8 +19,8 @@ vi.mock('$lib/api', () => ({
     adminRevoke: mockAdminRevoke,
   },
 }));
-vi.mock('$lib/native', () => ({ confirmAction: mockConfirm }));
-vi.mock('$lib/stores/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('#lib/native.ts', () => ({ confirmAction: mockConfirm }));
+vi.mock('#lib/stores/toast.ts', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const key = (over: Partial<ApiKey> = {}): ApiKey => ({
   id: 'k1',

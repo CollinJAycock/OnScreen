@@ -1,5 +1,5 @@
-import type { RequestQuota, RequestQuotaUsage } from '$lib/api';
-import { t, tn } from '$lib/i18n/index.svelte';
+import type { RequestQuota, RequestQuotaUsage } from '#lib/api.ts';
+import { t, tn } from '#lib/i18n/index.svelte.ts';
 
 /** Message shown when a created request went over the requester's quota:
  *  it exists, but waits for an admin instead of being auto-approved. In the

@@ -2,9 +2,9 @@
   // The smart-collection rules form. The parent owns saving: it gets the
   // validated rules from `save` (or the error message to show).
   import { createEventDispatcher, onMount } from 'svelte';
-  import { libraryApi, type CollectionRules, type Library } from '$lib/api';
-  import { formToRules, rulesToForm, type RulesForm } from '$lib/collectionRules';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { libraryApi, type CollectionRules, type Library } from '#lib/api.ts';
+  import { formToRules, rulesToForm, type RulesForm } from '#lib/collectionRules.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   export let rules: CollectionRules | null | undefined = undefined;
   export let busy = false;

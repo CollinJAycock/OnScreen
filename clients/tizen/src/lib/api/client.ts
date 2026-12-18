@@ -15,7 +15,7 @@ const REFRESH_KEY = 'onscreen.refresh_token';
 // general access token — the server rejects a general token in a URL.
 const ASSET_KEY = 'onscreen.asset_token';
 // When the stored asset token was minted, by this TV's clock (ms). The event
-// stream ($lib/events) refreshes ahead of the token's expiry by it.
+// stream (#lib/events) refreshes ahead of the token's expiry by it.
 const ASSET_AT_KEY = 'onscreen.asset_token_at';
 const USER_KEY = 'onscreen.user';
 // Wall-clock ceiling on a single API request. Long enough for a cold
@@ -264,7 +264,7 @@ export class ApiClient {
 
   /** Told when the stored sign-in is cleared (sign-out, forget server, or a
    *  refresh rejected by the server): app-wide connections that authenticate
-   *  as the user, like the event stream ($lib/events), close then rather
+   *  as the user, like the event stream (#lib/events), close then rather
    *  than outlive it, and a rejection sends the app to sign-in even when the
    *  caller that found out (a heartbeat mid-film) has no way to. Returns the
    *  unsubscribe. */

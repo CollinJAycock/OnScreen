@@ -1,6 +1,6 @@
 // Chromecast sender: the SDK glue for one cast to Google's Default Media
 // Receiver. The decisions (which profile, direct or HLS, the LOAD payload,
-// timeline math, how a seek lands) are the pure helpers in $lib/cast; this
+// timeline math, how a seek lands) are the pure helpers in #lib/cast; this
 // class sequences the server calls and the Cast SDK around them:
 //
 //   1. playback-decision with the Chromecast's capability profile (not this

@@ -7,10 +7,10 @@ const mockGenres = vi.hoisted(() => vi.fn());
 const mockYears = vi.hoisted(() => vi.fn());
 
 vi.mock('$app/navigation', () => ({ goto: mockGoto }));
-vi.mock('$lib/stores/page.svelte', () => ({
+vi.mock('#lib/stores/page.svelte.ts', () => ({
   page: readable({ url: new URL('http://localhost/libraries/lib-1/genres'), params: { id: 'lib-1' }, state: {} }),
 }));
-vi.mock('$lib/api', () => ({
+vi.mock('#lib/api.ts', () => ({
   libraryApi: { get: mockLibraryGet },
   mediaApi: { genres: mockGenres, years: mockYears },
 }));

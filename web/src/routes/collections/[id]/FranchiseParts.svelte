@@ -6,23 +6,23 @@
   // The Request button itself only shows to an account that may request on
   // a server with requests on; otherwise missing films are just greyed out.
   import { onMount } from 'svelte';
-  import { capabilities } from '$lib/stores/capabilities';
+  import { capabilities } from '#lib/stores/capabilities.ts';
   import {
     requestsApi,
     assetUrl,
     type CollectionItem,
     type FranchisePart,
     type RequestQuota,
-  } from '$lib/api';
+  } from '#lib/api.ts';
   import {
     applyRequestResult,
     collectionRows,
     ownedPosterPath,
     partState,
     requestStatusLabel,
-  } from '$lib/franchise';
+  } from '#lib/franchise.ts';
   import { isRequestsDisabledError } from '../../search/quota';
-  import { t, tn, i18n } from '$lib/i18n/index.svelte';
+  import { t, tn, i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     parts: FranchisePart[] | undefined;

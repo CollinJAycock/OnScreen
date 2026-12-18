@@ -4,9 +4,9 @@
   // behind its root folders (under 10% free is highlighted), queue size.
   // Compact by default; expands to the checks and disk bars.
   import { untrack } from 'svelte';
-  import { arrServicesApi, type ArrServiceHealth } from '$lib/api';
+  import { arrServicesApi, type ArrServiceHealth } from '#lib/api.ts';
   import { formatBytes, isLowSpace, safeLink, summarizeHealth, usedPercent } from './health';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   interface Props {
     serviceId: string;

@@ -1,49 +1,49 @@
 <script lang="ts">
   import { onMount, onDestroy, tick } from 'svelte';
   import { goto } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
-  import { itemApi, mediaApi, libraryApi, peopleApi, transcodeApi, userApi, subtitleApi, assetUrl, apiBeacon, ApiRequestError, type ItemDetail, type ChildItem, type ItemFile, type MediaItem, type MatchCandidate, type PosterCandidate, type AudioStream, type SubtitleStream, type ExternalSubtitle, type SubtitleSearchResult, type Credit, type EpisodeOrder, type MetadataEditResult, type OptimizedVersion } from '$lib/api';
-  import { externalRatingChips } from '$lib/externalRatings';
-  import { heroLogoPath, studioKindLabel } from '$lib/studios';
-  import { cssUrl } from '$lib/cssurl';
-  import { progressUpdates } from '$lib/stores/notifications';
+  import { page } from '#lib/stores/page.svelte.ts';
+  import { itemApi, mediaApi, libraryApi, peopleApi, transcodeApi, userApi, subtitleApi, assetUrl, apiBeacon, ApiRequestError, type ItemDetail, type ChildItem, type ItemFile, type MediaItem, type MatchCandidate, type PosterCandidate, type AudioStream, type SubtitleStream, type ExternalSubtitle, type SubtitleSearchResult, type Credit, type EpisodeOrder, type MetadataEditResult, type OptimizedVersion } from '#lib/api.ts';
+  import { externalRatingChips } from '#lib/externalRatings.ts';
+  import { heroLogoPath, studioKindLabel } from '#lib/studios.ts';
+  import { cssUrl } from '#lib/cssurl.ts';
+  import { progressUpdates } from '#lib/stores/notifications.ts';
   // Admin stop (Now Playing): playback.stop SSE + PLAYBACK_STOPPED refusals.
-  import { playbackStops } from '$lib/stores/notifications';
-  import { getClientName, getRemoteAssetToken } from '$lib/api';
-  import { isStopForPlayer, adminStopText, PLAYBACK_STOPPED_CODE } from '$lib/playback-stop';
-  import { parentalBlockMessage, isParentalLimitError } from '$lib/parental';
-  import { parseAtParam } from '$lib/playback-transfer';
-  import { detectClientCaps, demoteCodec, isCodecDemoted, canDirectPlay as canDirectPlayDecision, canRemuxVideo as canRemuxVideoDecision, settleWithin, VERDICT_WAIT_MS } from '$lib/playback-decision';
-  import { groupVersions, keepPlayingVersion, playableDurationMs, promoteVersion, versionLabel } from '$lib/fileVersions';
-  import { capabilities } from '$lib/stores/capabilities';
-  import { onlineSubtitlesVisible } from '$lib/featureGates';
-  import { confirmAction } from '$lib/native';
+  import { playbackStops } from '#lib/stores/notifications.ts';
+  import { getClientName, getRemoteAssetToken } from '#lib/api.ts';
+  import { isStopForPlayer, adminStopText, PLAYBACK_STOPPED_CODE } from '#lib/playback-stop.ts';
+  import { parentalBlockMessage, isParentalLimitError } from '#lib/parental.ts';
+  import { parseAtParam } from '#lib/playback-transfer.ts';
+  import { detectClientCaps, demoteCodec, isCodecDemoted, canDirectPlay as canDirectPlayDecision, canRemuxVideo as canRemuxVideoDecision, settleWithin, VERDICT_WAIT_MS } from '#lib/playback-decision.ts';
+  import { groupVersions, keepPlayingVersion, playableDurationMs, promoteVersion, versionLabel } from '#lib/fileVersions.ts';
+  import { capabilities } from '#lib/stores/capabilities.ts';
+  import { onlineSubtitlesVisible } from '#lib/featureGates.ts';
+  import { confirmAction } from '#lib/native.ts';
   import {
     sleepTimer,
     startSleepTimer,
     cancelSleepTimer,
     formatRemaining,
     type SleepTimerMode,
-  } from '$lib/stores/sleepTimer';
-  import { toast } from '$lib/stores/toast';
-  import { t, tn, i18n, locale, type MessageKey } from '$lib/i18n/index.svelte';
+  } from '#lib/stores/sleepTimer.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, tn, i18n, locale, type MessageKey } from '#lib/i18n/index.svelte.ts';
   import {
     pollForItemChange, updatedSince, matchApplied, matchAppliedMsg,
     refreshUpdatedMsg, refreshNoChangeMsg, matchPendingMsg,
-  } from '$lib/itemRefresh';
+  } from '#lib/itemRefresh.ts';
   import Hls from 'hls.js';
-  import { hlsWorkerUrl } from '$lib/hlsWorker';
-  import PlaylistPicker from '$lib/components/PlaylistPicker.svelte';
-  import CollectionPicker from '$lib/components/CollectionPicker.svelte';
-  import ItemLabels from '$lib/components/ItemLabels.svelte';
-  import PlayOnButton from '$lib/components/PlayOnButton.svelte';
-  import FranchiseShelf from '$lib/components/FranchiseShelf.svelte';
-  import ReportProblemButton from '$lib/components/ReportProblemButton.svelte';
-  import DownloadMenu from '$lib/components/DownloadMenu.svelte';
-  import OptimizePanel from '$lib/components/OptimizePanel.svelte';
-  import RequestMoreSeasonsButton from '$lib/components/RequestMoreSeasonsButton.svelte';
-  import MetadataEditor from '$lib/components/MetadataEditor.svelte';
-  import ItemMetadataEditor from '$lib/components/ItemMetadataEditor.svelte';
+  import { hlsWorkerUrl } from '#lib/hlsWorker.ts';
+  import PlaylistPicker from '#lib/components/PlaylistPicker.svelte';
+  import CollectionPicker from '#lib/components/CollectionPicker.svelte';
+  import ItemLabels from '#lib/components/ItemLabels.svelte';
+  import PlayOnButton from '#lib/components/PlayOnButton.svelte';
+  import FranchiseShelf from '#lib/components/FranchiseShelf.svelte';
+  import ReportProblemButton from '#lib/components/ReportProblemButton.svelte';
+  import DownloadMenu from '#lib/components/DownloadMenu.svelte';
+  import OptimizePanel from '#lib/components/OptimizePanel.svelte';
+  import RequestMoreSeasonsButton from '#lib/components/RequestMoreSeasonsButton.svelte';
+  import MetadataEditor from '#lib/components/MetadataEditor.svelte';
+  import ItemMetadataEditor from '#lib/components/ItemMetadataEditor.svelte';
   // Subtitle styling: full preference set (size, color, background,
   // outline) lives in ./subtitle-style. Helper handles localStorage
   // load / save, schema migration from the v1 size-only key, and the
@@ -64,7 +64,7 @@
   import { distinctLabels, formatName, languageName, orderTracks } from './track-labels';
   import { watchForPicture } from './picture-check';
   // Image subtitles (PGS / VobSub): OCR text version if there is one, else
-  // burned into a transcode. Decisions tested in $lib/subtitleBurn.test.ts.
+  // burned into a transcode. Decisions tested in #lib/subtitleBurn.test.ts.
   import {
     BURN_ERROR_CODES,
     applyBurn,
@@ -72,27 +72,27 @@
     planSubtitlePick,
     type ImageSubtitleOption,
     type SubtitlePick,
-  } from '$lib/subtitleBurn';
+  } from '#lib/subtitleBurn.ts';
   // Subtitle sync: the session-only adjustment and the admin's
   // "Save for everyone" server offset. Tested in subtitle-offset.test.ts.
   import { OFFSET_STEPS_MS, stepDelay, formatOffset, offsetToSave } from './subtitle-offset';
   // Watched marks + the show / season Play target. Pure helpers, tested
-  // in $lib/watchState.test.ts.
-  import type { UpNext } from '$lib/api';
-  import { upNextLabel, markAllOptions, detailWatched } from '$lib/watchState';
+  // in #lib/watchState.test.ts.
+  import type { UpNext } from '#lib/api.ts';
+  import { upNextLabel, markAllOptions, detailWatched } from '#lib/watchState.ts';
   import {
     nextEpisode as nextEpisodeAfter,
     previousEpisode as previousEpisodeBefore,
     episodeHeading,
     episodeNumberLabel
-  } from '$lib/episodeRange';
+  } from '#lib/episodeRange.ts';
   // Chromecast / Google Cast sender. Pure helpers (profiles, plan, LOAD
-  // payloads, timeline math) live in $lib/cast and the per-cast SDK glue in
-  // $lib/castSession, both unit-tested; this page connects the device and
+  // payloads, timeline math) live in #lib/cast and the per-cast SDK glue in
+  // #lib/castSession, both unit-tested; this page connects the device and
   // routes its controls to the cast while one runs.
-  import { canCastFile, type CastSubtitleChoice } from '$lib/cast';
-  import { CastController, type CastState } from '$lib/castSession';
-  import { AUTO_SKIP_ADS_KEY, commercialAt, commercialId, fileCommercials } from '$lib/commercials';
+  import { canCastFile, type CastSubtitleChoice } from '#lib/cast.ts';
+  import { CastController, type CastState } from '#lib/castSession.ts';
+  import { AUTO_SKIP_ADS_KEY, commercialAt, commercialId, fileCommercials } from '#lib/commercials.ts';
 
   let showPlaylistPicker = false;
   let showCollectionPicker = false;
@@ -131,7 +131,7 @@
 
   // Admin stop from Now Playing: set when a playback.stop event targets this
   // player, or the server refuses the stream with 403 PLAYBACK_STOPPED. The
-  // video is torn down and replaced by this message ($lib/playback-stop).
+  // video is torn down and replaced by this message (#lib/playback-stop).
   let adminStopMessage = '';
   // Set when the server refuses playback because the account is at its
   // concurrent-stream limit (429 TOO_MANY_SESSIONS) — from the play decision
@@ -435,7 +435,7 @@
 
   // castStart casts the current item: opens the device picker when no
   // receiver is connected yet, hands the local playhead over, and lets the
-  // CastController ($lib/castSession) pick direct cast or an HLS session
+  // CastController (#lib/castSession) pick direct cast or an HLS session
   // from the server's decision for the Chromecast's profile.
   async function castStart() {
     if (!castAvailable || !item || !item.files?.length || castCtl) return;
@@ -1015,7 +1015,7 @@
   const STALL_COOLDOWN_MS = 15000;  // min gap between stall-triggered restarts
 
   // Browser decode capabilities (probed once) + the play-decision helpers,
-  // extracted to $lib/playback-decision so they're unit-testable. Thin local
+  // extracted to #lib/playback-decision so they're unit-testable. Thin local
   // wrappers keep every call site (canDirectPlay(file) / canRemuxVideo(file))
   // unchanged. clientSupportsHEVC / clientSupportsAV1 are still reported to the
   // server when starting a transcode (output-codec selection).
@@ -2403,7 +2403,7 @@
       const fresh = await itemApi.get(want);
       if (stale()) return;
       item = fresh;
-      // "Play on…" transfer (/watch/{id}?at=<ms>, see $lib/playback-transfer):
+      // "Play on…" transfer (/watch/{id}?at=<ms>, see #lib/playback-transfer):
       // start at the sender's position rather than the saved resume point.
       const transferAt = parseAtParam($page.url.searchParams.get('at'));
       if (transferAt !== null) item.view_offset_ms = transferAt;
@@ -3071,7 +3071,7 @@
 
     if (Hls.isSupported()) {
       hlsInstance = new Hls({
-        // Transmux in a Web Worker, off the UI thread ($lib/hlsWorker).
+        // Transmux in a Web Worker, off the UI thread (#lib/hlsWorker).
         workerPath: hlsWorkerUrl,
         // Cap the forward buffer to 60 s and lock maxMaxBufferLength to match.
         // If maxMaxBufferLength > maxBufferLength, HLS.js can expand its target
@@ -4799,7 +4799,7 @@
             <!-- Cast / Chromecast. Only renders once the SDK reports a
                  receiver reachable. Any playable file: one the receiver
                  can't play itself goes over as an HLS session (see
-                 $lib/cast planCast). With a device connected but nothing
+                 #lib/cast planCast). With a device connected but nothing
                  of ours playing on it, a click casts this title there. -->
             {#if castAvailable && item?.files?.[0] && canCastFile(item.files[0])}
               <button

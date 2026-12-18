@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { page } from '$lib/stores/page.svelte';
-  import { itemApi, podcastApi, assetUrl, type ItemDetail, type ChildItem } from '$lib/api';
-  import { sortPodcastEpisodes } from '$lib/podcasts';
-  import { t, i18n, type Translator } from '$lib/i18n/index.svelte';
+  import { page } from '#lib/stores/page.svelte.ts';
+  import { itemApi, podcastApi, assetUrl, type ItemDetail, type ChildItem } from '#lib/api.ts';
+  import { sortPodcastEpisodes } from '#lib/podcasts.ts';
+  import { t, i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
   let show: ItemDetail | null = null;
   let episodes: ChildItem[] = [];

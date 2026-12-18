@@ -1,11 +1,11 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { onMount } from 'svelte';
-  import { authApi, api, userApi, ApiRequestError } from '$lib/api';
-  import { applyAccountLocale, t, i18n } from '$lib/i18n/index.svelte';
-  import LanguagePicker from '$lib/components/LanguagePicker.svelte';
-  import { isTauri, getServerUrl } from '$lib/native';
-  import { cleartextWarning } from '$lib/serverConnect';
+  import { authApi, api, userApi, ApiRequestError } from '#lib/api.ts';
+  import { applyAccountLocale, t, i18n } from '#lib/i18n/index.svelte.ts';
+  import LanguagePicker from '#lib/components/LanguagePicker.svelte';
+  import { isTauri, getServerUrl } from '#lib/native.ts';
+  import { cleartextWarning } from '#lib/serverConnect.ts';
 
   let username = '';
   let password = '';

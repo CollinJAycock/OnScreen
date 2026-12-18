@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { settingsApi, userApi } from '$lib/api';
-  import SignedInDevices from '$lib/components/SignedInDevices.svelte';
-  import ApiKeys from '$lib/components/ApiKeys.svelte';
-  import TwoFactor from '$lib/components/TwoFactor.svelte';
-  import type { TLSStatus } from '$lib/api';
-  import { toast } from '$lib/stores/toast';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { settingsApi, userApi } from '#lib/api.ts';
+  import SignedInDevices from '#lib/components/SignedInDevices.svelte';
+  import ApiKeys from '#lib/components/ApiKeys.svelte';
+  import TwoFactor from '#lib/components/TwoFactor.svelte';
+  import type { TLSStatus } from '#lib/api.ts';
+  import { toast } from '#lib/stores/toast.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   // HTTPS / TLS state. Admin-uploaded certificate served from an in-memory
   // tls.Config (no file on disk); env TLS_CERT_FILE / TLS_KEY_FILE still win

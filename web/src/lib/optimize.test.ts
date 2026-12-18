@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ApiRequestError, type OptimizeJob } from '$lib/api';
+import { ApiRequestError, type OptimizeJob } from '#lib/api.ts';
 import {
   isOptimizing,
   optimizeErrorMessage,
@@ -8,7 +8,7 @@ import {
   optimizeResultMessage,
   optimizeStatusText,
 } from './optimize';
-import { setLocale } from '$lib/i18n/index.svelte';
+import { setLocale } from '#lib/i18n/index.svelte.ts';
 
 function job(over: Partial<OptimizeJob> = {}): OptimizeJob {
   return {

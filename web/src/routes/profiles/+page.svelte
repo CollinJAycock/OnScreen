@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { api, profileApi, userApi, libraryApi, type ManagedProfile, type Library } from '$lib/api';
-  import { confirmAction } from '$lib/native';
-  import { t, i18n } from '$lib/i18n/index.svelte';
+  import { api, profileApi, userApi, libraryApi, type ManagedProfile, type Library } from '#lib/api.ts';
+  import { confirmAction } from '#lib/native.ts';
+  import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   let profiles: ManagedProfile[] = [];
   let loading = true;

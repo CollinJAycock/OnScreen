@@ -4,7 +4,7 @@
 // resume), position labels and bookmark order. Pure, so they're
 // unit-tested directly.
 
-import type { Bookmark, Chapter } from '$lib/api';
+import type { Bookmark, Chapter } from '#lib/api.ts';
 
 /** Speeds the player offers. The server takes any rate from MIN_RATE to MAX_RATE. */
 export const RATE_PRESETS: readonly number[] = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
