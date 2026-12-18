@@ -95,7 +95,15 @@ services:
       - "${SERVER_PORT:-7070}:7070"
       - "127.0.0.1:${DEBUG_PORT:-7071}:7071"
     volumes:
-      - media_data:/media
+      # nocopy: a new volume otherwise gets a copy of the image's /media
+      # (Alpine's empty cdrom/floppy/usb folders), and when the server and
+      # worker start together both copy at once and one fails to start with
+      # "mkdir …/floppy: file exists". The volume is root-owned either way.
+      - type: volume
+        source: media_data
+        target: /media
+        volume:
+          nocopy: true
       # Scheduled database backups (the default backup task writes here).
       # A named volume so dumps survive the container being recreated; copy
       # them off this host too — see docs/restore-drill.md.
@@ -142,7 +150,12 @@ services:
       timeout: 3s
       retries: 5
     volumes:
-      - media_data:/media
+      # nocopy: see the server's media_data mount.
+      - type: volume
+        source: media_data
+        target: /media
+        volume:
+          nocopy: true
 
 volumes:
   postgres_data:

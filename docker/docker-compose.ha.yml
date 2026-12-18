@@ -99,7 +99,16 @@ services:
       # replica would be proxied to ITS loopback and never find the session.
       DISABLE_EMBEDDED_WORKER: "true"
     volumes:
-      - media_data:/media:ro
+      # nocopy: three replicas (plus the workers) starting on a new volume
+      # would otherwise all copy the image's /media (Alpine's empty
+      # cdrom/floppy/usb folders) into it at once, and the losers fail with
+      # "mkdir …/floppy: file exists".
+      - type: volume
+        source: media_data
+        target: /media
+        read_only: true
+        volume:
+          nocopy: true
     # Least privilege for the app container (it already runs as the non-root
     # onscreen user): no setuid escalation, empty capability bounding set.
     security_opt:
@@ -134,7 +143,12 @@ services:
       VALKEY_URL: redis://valkey:6379
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY required}
     volumes:
-      - media_data:/media
+      # nocopy: see the onscreen service's media_data mount.
+      - type: volume
+        source: media_data
+        target: /media
+        volume:
+          nocopy: true
     # Least privilege for the app container (it already runs as the non-root
     # onscreen user): no setuid escalation, empty capability bounding set.
     security_opt:

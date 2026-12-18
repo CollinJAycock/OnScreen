@@ -67,7 +67,12 @@ services:
       timeout: 3s
       retries: 5
     volumes:
-      - media_data:/media
+      # nocopy: see the server's media_data mount in docker-compose.yml.
+      - type: volume
+        source: media_data
+        target: /media
+        volume:
+          nocopy: true
     deploy:
       resources:
         reservations:
