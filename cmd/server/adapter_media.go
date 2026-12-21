@@ -955,7 +955,7 @@ func (a *mediaAdapter) ListMissingFilesOlderThan(ctx context.Context, before tim
 
 // filteredListing names the generated query ListMediaItemsFiltered pages
 // through for f's sort and direction; an unknown sort lists by title.
-// MediaItemPositionFiltered numbers the rows of the same query, so the two
+// MediaItemPositionFiltered counts the rows of the same query, so the two
 // can't disagree on which listing a sort means.
 func filteredListing(f media.FilterParams) string {
 	sort := f.Sort
@@ -1115,27 +1115,40 @@ func (a *mediaAdapter) ListMediaItemsFiltered(ctx context.Context, libraryID uui
 }
 
 // MediaItemPosition is itemID's row in ListMediaItems (the unfiltered
-// title listing) and that listing's total.
+// title listing) and that listing's total, CountMediaItems: the total the
+// listing's own pages report.
 func (a *mediaAdapter) MediaItemPosition(ctx context.Context, libraryID uuid.UUID, itemType string, itemID uuid.UUID) (media.ListPosition, error) {
-	p, err := a.q.PositionInListMediaItems(ctx, libraryID, itemType, itemID)
-	return listPosition(p, err)
-}
-
-// MediaItemPositionFiltered is itemID's row in what ListMediaItemsFiltered
-// lists for f (the same query, filters and sort), and that listing's total.
-func (a *mediaAdapter) MediaItemPositionFiltered(ctx context.Context, libraryID uuid.UUID, itemType string, itemID uuid.UUID, f media.FilterParams) (media.ListPosition, error) {
-	p, err := a.q.PositionInFilteredListing(ctx, filteredListing(f), filteredListingParams(libraryID, itemType, 0, 0, f), itemID)
-	return listPosition(p, err)
-}
-
-func listPosition(p gen.ListingPosition, err error) (media.ListPosition, error) {
-	if errors.Is(err, pgx.ErrNoRows) {
-		return media.ListPosition{}, media.ErrNotFound
+	off, err := a.q.PositionInListMediaItems(ctx, libraryID, itemType, itemID)
+	if err != nil {
+		return media.ListPosition{}, positionErr(err)
 	}
+	total, err := a.CountMediaItems(ctx, libraryID, itemType)
 	if err != nil {
 		return media.ListPosition{}, err
 	}
-	return media.ListPosition{Offset: p.Offset, Total: p.Total}, nil
+	return media.ListPosition{Offset: off, Total: total}, nil
+}
+
+// MediaItemPositionFiltered is itemID's row in what ListMediaItemsFiltered
+// lists for f (the same query, filters and sort), and that listing's total,
+// CountMediaItemsFiltered: the total the listing's own pages report.
+func (a *mediaAdapter) MediaItemPositionFiltered(ctx context.Context, libraryID uuid.UUID, itemType string, itemID uuid.UUID, f media.FilterParams) (media.ListPosition, error) {
+	off, err := a.q.PositionInFilteredListing(ctx, filteredListing(f), filteredListingParams(libraryID, itemType, 0, 0, f), itemID)
+	if err != nil {
+		return media.ListPosition{}, positionErr(err)
+	}
+	total, err := a.CountMediaItemsFiltered(ctx, libraryID, itemType, f)
+	if err != nil {
+		return media.ListPosition{}, err
+	}
+	return media.ListPosition{Offset: off, Total: total}, nil
+}
+
+func positionErr(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return media.ErrNotFound
+	}
+	return err
 }
 
 func boolDir(asc bool) string {

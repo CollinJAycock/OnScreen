@@ -38,7 +38,8 @@ func explain(ctx context.Context, t *testing.T, pool *pgxpool.Pool, sql string, 
 // seedPlanLibrary creates a library of n items of itemType, one in seven with
 // no originally_available_at and a few deleted, among a second library's
 // rows of other types so the listing has a real range to pick from, then
-// ANALYZEs so the planner sees the real row counts.
+// VACUUM ANALYZEs, as autovacuum would have, so the planner sees the real
+// row counts and a visibility map that makes index-only scans index-only.
 func seedPlanLibrary(ctx context.Context, t *testing.T, pool *pgxpool.Pool, libType, itemType string, n int) uuid.UUID {
 	t.Helper()
 	var lib, other uuid.UUID
@@ -65,8 +66,8 @@ func seedPlanLibrary(ctx context.Context, t *testing.T, pool *pgxpool.Pool, libT
 		SELECT $1, 'movie', 'Movie ' || g, 'movie ' || g FROM generate_series(1, $2) g`, other, n); err != nil {
 		t.Fatalf("seed other items: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `ANALYZE media_items`); err != nil {
-		t.Fatalf("analyze: %v", err)
+	if _, err := pool.Exec(ctx, `VACUUM ANALYZE media_items`); err != nil {
+		t.Fatalf("vacuum analyze: %v", err)
 	}
 	return lib
 }
