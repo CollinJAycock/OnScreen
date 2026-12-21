@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -304,10 +305,15 @@ func (h *NativeTranscodeHandler) ABRVariantPlaylist(w http.ResponseWriter, r *ht
 		return
 	}
 
-	playlist := buildPredictedVariantPlaylist(sess.DurationMS, sess.FrameRate, sessionID, rungLabel, token, abrIsFMP4(&sess.Session), h.segBase())
 	w.Header().Set("Content-Type", "application/x-mpegURL")
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-	_, _ = w.Write([]byte(playlist))
+	// Streamed, not built: even capped at maxPredictedSegments a playlist is
+	// ~13 MB, and building it as a string (then copying it to []byte) held
+	// two copies per concurrent GET.
+	bw := bufio.NewWriterSize(w, 32<<10)
+	if err := writePredictedVariantPlaylist(bw, sess.DurationMS, sess.FrameRate, sessionID, rungLabel, token, abrIsFMP4(&sess.Session), h.segBase()); err == nil {
+		_ = bw.Flush()
+	}
 }
 
 // abrIsFMP4 reports whether the ladder uses fMP4 (.m4s + init.mp4) segments.
@@ -343,74 +349,86 @@ func abrSegmentBoundarySec(segIdx int, fps float64) float64 {
 	return math.Ceil(float64(segIdx)*segDur*fps) / fps
 }
 
-// buildPredictedVariantPlaylist renders a VOD media playlist covering the
-// whole source. Segment boundaries are frame-quantized to match what ffmpeg
-// will actually cut (see abrSegmentBoundarySec); the last segment carries the
-// remainder. Segment URIs are global indices the segment handler maps to
-// on-demand transcode offsets.
 // predictedSegmentCount returns how many segments the predicted variant
 // playlist advertises for this session, i.e. the exclusive upper bound on a
 // legitimate global segment index. Returns 0 when the duration is unknown, in
 // which case the caller must not bound (a 0 duration is a probe failure, not
 // an empty file, and refusing everything would break playback).
 //
-// Shares abrSegmentBoundarySec with buildPredictedVariantPlaylist so the
-// ceiling can never drift from the playlist the client was handed.
+// The playlist writer loops over exactly this count, so the ceiling can never
+// drift from the playlist the client was handed.
 func predictedSegmentCount(sess *transcode.Session) int {
-	if sess == nil || sess.DurationMS <= 0 {
+	if sess == nil {
 		return 0
 	}
-	total := float64(sess.DurationMS) / 1000.0
-	for i := 0; ; i++ {
-		start := abrSegmentBoundarySec(i, sess.FrameRate)
-		if i > 0 && start >= total {
-			return i
-		}
-		// Hard stop so a nonsense duration can't spin here.
-		if i > maxPredictedSegments {
+	return predictedSegmentCountFor(sess.DurationMS, sess.FrameRate)
+}
+
+// predictedSegmentCountFor is the number of segments covering durationMS,
+// capped at maxPredictedSegments; 0 for an unknown (<=0) duration. Segment i
+// is advertised while it starts before the end (segment 0 always) and has a
+// positive length: a frame rate under 1/SegmentDuration can quantize two
+// boundaries onto one frame, which ends the list, as it always has.
+func predictedSegmentCountFor(durationMS int64, fps float64) int {
+	if durationMS <= 0 {
+		return 0
+	}
+	total := float64(durationMS) / 1000.0
+	for i := range maxPredictedSegments {
+		start := abrSegmentBoundarySec(i, fps)
+		if i > 0 && start >= total || abrSegmentBoundarySec(i+1, fps) <= start {
 			return i
 		}
 	}
+	return maxPredictedSegments
 }
 
-// maxPredictedSegments bounds the loop above: at the 4 s segment duration this
-// is well over 24 hours of content, far past any real media file.
+// maxPredictedSegments caps the predicted playlist and the segment indices
+// the segment handler accepts: at the 4 s segment duration this is over 55
+// hours of content, far past any real media file. The duration comes from
+// the file's own (scan-time clamped) header, so this cap is what bounds a
+// forged one: about 13 MB of playlist at most. It used to bound only the
+// count; the playlist builder itself looped until the duration was covered.
 const maxPredictedSegments = 50_000
 
+// buildPredictedVariantPlaylist is writePredictedVariantPlaylist into a
+// string.
 func buildPredictedVariantPlaylist(durationMS int64, fps float64, sid, rung, token string, fmp4 bool, baseURL string) string {
+	var b strings.Builder
+	_ = writePredictedVariantPlaylist(&b, durationMS, fps, sid, rung, token, fmp4, baseURL)
+	return b.String()
+}
+
+// writePredictedVariantPlaylist writes a VOD media playlist covering the
+// whole source (up to maxPredictedSegments). Segment boundaries are
+// frame-quantized to match what ffmpeg will actually cut (see
+// abrSegmentBoundarySec); the last segment carries the remainder. Segment
+// URIs are global indices the segment handler maps to on-demand transcode
+// offsets.
+func writePredictedVariantPlaylist(w io.Writer, durationMS int64, fps float64, sid, rung, token string, fmp4 bool, baseURL string) error {
 	segDur := transcode.SegmentDuration
 	total := float64(durationMS) / 1000.0
 	ext := abrSegExt(fmp4)
 
-	var b strings.Builder
-	b.WriteString("#EXTM3U\n#EXT-X-VERSION:6\n")
-	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", segDur)
-	b.WriteString("#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n")
+	if _, err := fmt.Fprintf(w, "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n", segDur); err != nil {
+		return err
+	}
 	// fMP4 (HEVC) segments need the shared init segment up front.
 	if fmp4 {
-		fmt.Fprintf(&b, "#EXT-X-MAP:URI=\"%s\"\n", publicSeg(baseURL, fmt.Sprintf("/api/v1/transcode/sessions/%s/abr/%s/seg/init.mp4?token=%s", sid, rung, token)))
+		if _, err := fmt.Fprintf(w, "#EXT-X-MAP:URI=\"%s\"\n", publicSeg(baseURL, fmt.Sprintf("/api/v1/transcode/sessions/%s/abr/%s/seg/init.mp4?token=%s", sid, rung, token))); err != nil {
+			return err
+		}
 	}
-	for i := 0; ; i++ {
+	for i := range predictedSegmentCountFor(durationMS, fps) {
 		start := abrSegmentBoundarySec(i, fps)
-		if i > 0 && start >= total {
-			break // boundary at/after EOF — previous segment was the last
-		}
-		end := abrSegmentBoundarySec(i+1, fps)
-		if end > total {
-			end = total
-		}
-		dur := end - start
-		if dur <= 0 {
-			break
-		}
-		fmt.Fprintf(&b, "#EXTINF:%.3f,\n", dur)
-		fmt.Fprintf(&b, "%s\n", publicSeg(baseURL, fmt.Sprintf("/api/v1/transcode/sessions/%s/abr/%s/seg/%d%s?token=%s", sid, rung, i, ext, token)))
-		if end >= total {
-			break // this segment reached EOF
+		end := min(abrSegmentBoundarySec(i+1, fps), total)
+		if _, err := fmt.Fprintf(w, "#EXTINF:%.3f,\n%s\n", end-start,
+			publicSeg(baseURL, fmt.Sprintf("/api/v1/transcode/sessions/%s/abr/%s/seg/%d%s?token=%s", sid, rung, i, ext, token))); err != nil {
+			return err
 		}
 	}
-	b.WriteString("#EXT-X-ENDLIST\n")
-	return b.String()
+	_, err := io.WriteString(w, "#EXT-X-ENDLIST\n")
+	return err
 }
 
 // ABRVariantSegment serves one segment of one rung, transcoding it on

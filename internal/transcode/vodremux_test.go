@@ -272,3 +272,34 @@ func TestJobNeeds_VODRemux(t *testing.T) {
 		t.Error("this build's workers must advertise vod_remux")
 	}
 }
+
+// TestPlanRemux_RefusesTooManySegments: the plan's segment count comes from
+// the file's own Cues (up to a million) and its probed duration, both the
+// file's word. A plan past maxRemuxSegments would serve a playlist of tens of
+// MB per GET, so the file stays on the EVENT remux instead.
+func TestPlanRemux_RefusesTooManySegments(t *testing.T) {
+	kf := make([]float64, 0, maxRemuxSegments+10)
+	for i := range maxRemuxSegments + 10 {
+		kf = append(kf, float64(i)*5)
+	}
+	dur := kf[len(kf)-1] + 5
+	if p, ok := PlanRemux(kf, dur); ok {
+		t.Fatalf("planned %d segments, want a refusal past %d", p.Count(), maxRemuxSegments)
+	}
+	// At the cap it still plans.
+	if p, ok := PlanRemux(kf[:maxRemuxSegments], float64(maxRemuxSegments)*5); !ok || p.Count() != maxRemuxSegments {
+		t.Fatalf("plan at the cap: ok=%v count=%d", ok, p.Count())
+	}
+}
+
+func TestRemuxPlan_WritePlaylistMatchesPlaylist(t *testing.T) {
+	p, _ := PlanRemux([]float64{0, 4.5, 9, 13.5}, 15)
+	seg := func(i int) string { return fmt.Sprintf("seg/%d.ts?token=x", i) }
+	var b strings.Builder
+	if err := p.WritePlaylist(&b, seg, "init.mp4"); err != nil {
+		t.Fatal(err)
+	}
+	if b.String() != p.Playlist(seg, "init.mp4") {
+		t.Fatalf("streamed playlist differs:\n%s", b.String())
+	}
+}

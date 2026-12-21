@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -113,8 +114,19 @@ func PlanRemux(keyframes []float64, durationSec float64) (RemuxPlan, bool) {
 	if len(starts) < 2 && durationSec > 2*RemuxSegmentTarget {
 		return RemuxPlan{}, false
 	}
+	// Nor does one whose index would make a playlist of tens of MB.
+	if len(starts) > maxRemuxSegments {
+		return RemuxPlan{}, false
+	}
 	return RemuxPlan{Starts: starts, Duration: durationSec}, true
 }
+
+// maxRemuxSegments bounds a plan (and so its playlist, rebuilt on every
+// playlist GET). The keyframe times come from the file's own Cues (up to
+// mkvMaxCuePoints) and the duration from its header, so a crafted file could
+// otherwise plan hundreds of thousands of segments. At the 4 s target this is
+// over 55 hours; a longer file is served by the EVENT remux.
+const maxRemuxSegments = 50_000
 
 // Count is the number of segments.
 func (p RemuxPlan) Count() int { return len(p.Starts) }
@@ -165,18 +177,30 @@ func (p RemuxPlan) TargetDuration() int {
 // initURL (fMP4 only, "" for MPEG-TS) is the EXT-X-MAP.
 func (p RemuxPlan) Playlist(segURL func(i int) string, initURL string) string {
 	var b strings.Builder
-	b.WriteString("#EXTM3U\n#EXT-X-VERSION:6\n")
-	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", p.TargetDuration())
-	b.WriteString("#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-INDEPENDENT-SEGMENTS\n")
+	_ = p.WritePlaylist(&b, segURL, initURL)
+	return b.String()
+}
+
+// WritePlaylist streams Playlist's output to w, so serving it doesn't hold
+// the whole playlist in memory.
+func (p RemuxPlan) WritePlaylist(w io.Writer, segURL func(i int) string, initURL string) error {
+	if _, err := fmt.Fprintf(w, "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:%d\n"+
+		"#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-INDEPENDENT-SEGMENTS\n", p.TargetDuration()); err != nil {
+		return err
+	}
 	if initURL != "" {
-		fmt.Fprintf(&b, "#EXT-X-MAP:URI=%q\n", initURL)
+		if _, err := fmt.Fprintf(w, "#EXT-X-MAP:URI=%q\n", initURL); err != nil {
+			return err
+		}
 	}
 	for i := range p.Starts {
 		s, e := p.Span(i)
-		fmt.Fprintf(&b, "#EXTINF:%.3f,\n%s\n", e-s, segURL(i))
+		if _, err := fmt.Fprintf(w, "#EXTINF:%.3f,\n%s\n", e-s, segURL(i)); err != nil {
+			return err
+		}
 	}
-	b.WriteString("#EXT-X-ENDLIST\n")
-	return b.String()
+	_, err := io.WriteString(w, "#EXT-X-ENDLIST\n")
+	return err
 }
 
 // RemuxTSOffset is the constant -output_ts_offset every run of a file gets:

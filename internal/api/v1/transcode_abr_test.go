@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -173,5 +174,54 @@ func TestBuildPredictedVariantPlaylist_FMP4(t *testing.T) {
 	}
 	if strings.Contains(pl, ".ts?token=") {
 		t.Errorf("fMP4 playlist must not reference .ts segments:\n%s", pl)
+	}
+}
+
+// TestBuildPredictedVariantPlaylist_CapsSegments: the builder used to loop
+// until the (probed, untrusted) duration was covered, with no cap, so a
+// file claiming 1e8 s built ~25M lines (~6.7 GB) per index.m3u8 GET. It now
+// stops at maxPredictedSegments, the same ceiling predictedSegmentCount (and
+// so the segment handler's range check) uses.
+func TestBuildPredictedVariantPlaylist_CapsSegments(t *testing.T) {
+	const durationMS = 800_000_000 // 800,000 s = 200k segments uncapped
+	var b strings.Builder
+	if err := writePredictedVariantPlaylist(&b, durationMS, 0, "sid", "720p", "tok", false, ""); err != nil {
+		t.Fatal(err)
+	}
+	pl := b.String()
+	if n := strings.Count(pl, "#EXTINF:"); n != maxPredictedSegments {
+		t.Fatalf("got %d segments, want the %d cap", n, maxPredictedSegments)
+	}
+	if !strings.HasSuffix(pl, "#EXT-X-ENDLIST\n") {
+		t.Fatal("capped playlist must still end with #EXT-X-ENDLIST")
+	}
+	last := fmt.Sprintf("/seg/%d.ts?", maxPredictedSegments-1)
+	if !strings.Contains(pl, last) || strings.Contains(pl, fmt.Sprintf("/seg/%d.ts?", maxPredictedSegments)) {
+		t.Fatalf("last segment should be %d", maxPredictedSegments-1)
+	}
+	sess := &transcode.Session{DurationMS: durationMS}
+	if got := predictedSegmentCount(sess); got != maxPredictedSegments {
+		t.Fatalf("predictedSegmentCount = %d, want %d (must match the playlist)", got, maxPredictedSegments)
+	}
+	if buildPredictedVariantPlaylist(durationMS, 0, "sid", "720p", "tok", false, "") != pl {
+		t.Fatal("string and streaming builders disagree")
+	}
+}
+
+// TestPredictedSegmentCount_MatchesPlaylist pins that the segment handler's
+// ceiling is exactly the number of segments the playlist advertises.
+func TestPredictedSegmentCount_MatchesPlaylist(t *testing.T) {
+	for _, tc := range []struct {
+		ms  int64
+		fps float64
+	}{{10_000, 0}, {8_000, 0}, {10_000, 24000.0 / 1001.0}, {7_203_456, 23.976}, {1, 0}, {3_999, 30}, {60_000, 0.1}} {
+		pl := buildPredictedVariantPlaylist(tc.ms, tc.fps, "s", "r", "t", false, "")
+		sess := &transcode.Session{DurationMS: tc.ms, FrameRate: tc.fps}
+		if got, want := predictedSegmentCount(sess), strings.Count(pl, "#EXTINF:"); got != want {
+			t.Errorf("%d ms @ %v fps: predictedSegmentCount %d, playlist has %d", tc.ms, tc.fps, got, want)
+		}
+		if strings.Contains(pl, "#EXTINF:0.000,") || strings.Contains(pl, "#EXTINF:-") {
+			t.Errorf("%d ms @ %v fps: empty segment advertised:\n%s", tc.ms, tc.fps, pl)
+		}
 	}
 }
