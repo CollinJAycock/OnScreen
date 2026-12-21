@@ -3,6 +3,7 @@ package v1
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -185,5 +186,119 @@ func TestStart_RefusesObjectStorageManifestBeforeProbe(t *testing.T) {
 				t.Errorf("got %d %s, want 415 UNSUPPORTED_CONTAINER", rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+// flakyObjectStore is an object-storage source whose reads can fail and whose
+// opens are counted.
+type flakyObjectStore struct {
+	body     string
+	mtime    time.Time
+	openErrs int // the next openErrs opens fail
+	opens    int
+	statErr  error
+}
+
+func (s *flakyObjectStore) Open(context.Context, string) (io.ReadSeekCloser, error) {
+	s.opens++
+	if s.openErrs > 0 {
+		s.openErrs--
+		return nil, errors.New("connection reset by peer")
+	}
+	return staticNopCloser{strings.NewReader(s.body)}, nil
+}
+func (s *flakyObjectStore) Stat(context.Context, string) (mediastore.FileInfo, error) {
+	if s.statErr != nil {
+		return mediastore.FileInfo{}, s.statErr
+	}
+	return mediastore.FileInfo{Size: int64(len(s.body)), ModTime: s.mtime}, nil
+}
+func (s *flakyObjectStore) SignedURL(context.Context, string, time.Duration) (string, error) {
+	return "https://bucket.example/movie.mkv?X-Amz-Signature=x", nil
+}
+
+func objectSourceFile() *media.File {
+	w, h := 1920, 1080
+	return &media.File{
+		ID: uuid.New(), FilePath: "/media/Movies/movie.mkv", Container: strPtr("matroska,webm"),
+		VideoCodec: strPtr("h264"), ResolutionW: &w, ResolutionH: &h,
+	}
+}
+
+const mkvBytes = "\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01matroska"
+
+// A22 follow-up: the object-storage sniff ignored its read error and let the
+// source through (fail-open), although the worker then opens the signed URL
+// with the network stack on. A read that fails twice now refuses the source
+// with a retryable 503; a single failure is retried.
+func TestRefuseReferenceContainer_ObjectReadErrorFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	store := &flakyObjectStore{body: mkvBytes, openErrs: 2}
+	h := (&NativeTranscodeHandler{logger: slog.Default()}).WithMediaStore(store)
+	f := objectSourceFile()
+	err := h.refuseReferenceContainer(ctx, f)
+	if !errors.Is(err, errSourceUnchecked) {
+		t.Fatalf("unreadable object: err = %v, want errSourceUnchecked", err)
+	}
+	if store.opens != 2 {
+		t.Errorf("opens = %d, want 2 (one retry)", store.opens)
+	}
+	rec := httptest.NewRecorder()
+	h.failSourceCheck(rec, httptest.NewRequest(http.MethodPost, "/", nil), f, err)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("unreadable object answered %d %s, want 503", rec.Code, rec.Body.String())
+	}
+
+	// One transient failure: the retry reads it.
+	store = &flakyObjectStore{body: mkvBytes, openErrs: 1}
+	h = (&NativeTranscodeHandler{logger: slog.Default()}).WithMediaStore(store)
+	if err := h.refuseReferenceContainer(ctx, f); err != nil {
+		t.Errorf("one failed read: err = %v, want the retry to pass it", err)
+	}
+
+	// A missing object is SOURCE_MISSING, not a retry.
+	store = &flakyObjectStore{statErr: mediastore.ErrNotFound}
+	h = (&NativeTranscodeHandler{logger: slog.Default()}).WithMediaStore(store)
+	err = h.refuseReferenceContainer(ctx, f)
+	rec = httptest.NewRecorder()
+	h.failSourceCheck(rec, httptest.NewRequest(http.MethodPost, "/", nil), f, err)
+	if rec.Code != http.StatusUnprocessableEntity || !bodyHas(rec, "SOURCE_MISSING") {
+		t.Errorf("missing object answered %d %s, want 422 SOURCE_MISSING", rec.Code, rec.Body.String())
+	}
+}
+
+// Every Decision and Start used to GET each part's object to sniff it. The
+// verdict is now remembered per file and object version: a repeat costs a
+// HEAD, and an object replaced in place (new size / modtime) is read again.
+func TestRefuseReferenceContainer_CachesVerdictPerObjectVersion(t *testing.T) {
+	ctx := context.Background()
+	store := &flakyObjectStore{body: mkvBytes, mtime: time.Unix(1700000000, 0)}
+	h := (&NativeTranscodeHandler{logger: slog.Default()}).WithMediaStore(store)
+	f := objectSourceFile()
+	for i := 0; i < 3; i++ {
+		if err := h.refuseReferenceContainer(ctx, f); err != nil {
+			t.Fatalf("media object refused: %v", err)
+		}
+	}
+	if store.opens != 1 {
+		t.Errorf("opens = %d over three checks, want 1", store.opens)
+	}
+
+	// Replaced in the bucket by a manifest: a new version, sniffed again.
+	store.body = "#EXTM3U\n#EXTINF:10,\nhttp://169.254.169.254/latest/meta-data/?x.ts\n"
+	store.mtime = store.mtime.Add(time.Minute)
+	if err := h.refuseReferenceContainer(ctx, f); !errors.Is(err, scanner.ErrUnsafeContainer) {
+		t.Errorf("swapped manifest: err = %v, want ErrUnsafeContainer", err)
+	}
+	if err := h.refuseReferenceContainer(ctx, f); !errors.Is(err, scanner.ErrUnsafeContainer) {
+		t.Errorf("swapped manifest (cached): err = %v, want ErrUnsafeContainer", err)
+	}
+	if store.opens != 2 {
+		t.Errorf("opens = %d, want 2 (one per object version)", store.opens)
+	}
+
+	// Another file at the same size and modtime is its own entry.
+	if err := h.refuseReferenceContainer(ctx, objectSourceFile()); !errors.Is(err, scanner.ErrUnsafeContainer) || store.opens != 3 {
+		t.Errorf("other file: err = %v opens = %d, want ErrUnsafeContainer after its own read", err, store.opens)
 	}
 }

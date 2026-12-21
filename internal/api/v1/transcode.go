@@ -123,6 +123,11 @@ type NativeTranscodeHandler struct {
 	// worker reads source from directly, off the app tier (HA roadmap §3).
 	store mediastore.Store
 
+	// refVerdicts remembers refuseReferenceContainer's sniff of an
+	// object-storage source per file and object version (see
+	// sniffObjectReference).
+	refVerdicts referenceVerdicts
+
 	// verifySource is the pre-flight source-readability check called from
 	// Start before the session is dispatched. Defaults to
 	// scanner.VerifySource; tests inject a no-op so they can exercise the
@@ -648,9 +653,7 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 		// the file as SOURCE_UNREADABLE (422) instead of the documented 415.
 		// Stored container name plus a 512-byte sniff: no ffprobe involved.
 		if err := h.refuseReferenceContainer(ctx, src); err != nil {
-			h.logger.WarnContext(ctx, "transcode: refusing playlist/reference container",
-				"file_id", src.ID, "path", src.FilePath)
-			respond.Fail(w, r, http.StatusUnsupportedMediaType, "UNSUPPORTED_CONTAINER", "error.playback.unsupportedContainer", nil)
+			h.failSourceCheck(w, r, src, err)
 			return
 		}
 
@@ -749,9 +752,7 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 	// for healthy files (probe completes in <500 ms) and only fires when
 	// the row is actually missing data.
 	if err := h.lazyReprobe(ctx, file); err != nil {
-		h.logger.WarnContext(ctx, "transcode: refusing playlist/reference container",
-			"file_id", file.ID, "path", file.FilePath)
-		respond.Fail(w, r, http.StatusUnsupportedMediaType, "UNSUPPORTED_CONTAINER", "error.playback.unsupportedContainer", nil)
+		h.failSourceCheck(w, r, file, err)
 		return
 	}
 
@@ -1664,8 +1665,13 @@ func (h *NativeTranscodeHandler) lazyReprobe(ctx context.Context, file *media.Fi
 // (mediastore.SniffReference): the worker is handed a signed URL, and ffmpeg
 // runs an http input with the network stack on, so a manifest object would
 // have it fetch every URL the manifest names. Start runs this for every part
-// before buildSourceURL signs one. An unreadable object is left to the
-// worker's own open to fail, as an unreadable local file is.
+// before buildSourceURL signs one. The verdict is remembered per file and
+// object version (size + modtime), so a repeat costs a HEAD rather than a GET.
+// An object that can't be read (after one retry) is refused with
+// errSourceUnchecked, and a missing one with mediastore.ErrNotFound: unlike a
+// local file, which ffmpeg opens without the network stack, the worker would
+// open the signed URL with it, so an unchecked object must not reach it.
+// failSourceCheck writes the response for each.
 func (h *NativeTranscodeHandler) refuseReferenceContainer(ctx context.Context, file *media.File) error {
 	if file.Container != nil && scanner.IsReferenceDemuxer(*file.Container) {
 		return scanner.ErrUnsafeContainer
@@ -1677,7 +1683,11 @@ func (h *NativeTranscodeHandler) refuseReferenceContainer(ctx context.Context, f
 		}
 		return nil
 	}
-	if ref, _ := mediastore.SniffReference(ctx, store, file.FilePath); ref {
+	ref, err := h.sniffObjectReference(ctx, store, file)
+	if err != nil {
+		return uncheckedSource(err)
+	}
+	if ref {
 		return scanner.ErrUnsafeContainer
 	}
 	return nil
