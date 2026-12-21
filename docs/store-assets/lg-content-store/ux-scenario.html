@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- LG Seller Lounge "UX Scenario File" for OnScreen Media Player for LG webOS TV.
+<!-- LG Seller Lounge "UX Scenario File" for OnScreen for LG webOS TV (com.onscreen.tv).
      Rendered to PDF for upload (A4). The test account's password is the
      placeholder below, filled in only in the uploaded PDF; it is never
      committed (render-pdf.mjs takes it from REVIEWER_PASSWORD). The
@@ -9,7 +9,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>OnScreen Media Player for LG webOS TV - UX Scenario</title>
+<title>OnScreen for LG webOS TV - UX Scenario</title>
 <style>
   @page { size: A4; margin: 13mm 14mm; }
   body { font-family: "Segoe UI", "DejaVu Sans", Arial, sans-serif; font-size: 10pt; line-height: 1.4; color: #111; }
@@ -37,14 +37,15 @@
 </head>
 <body>
 
-<h1>OnScreen Media Player for LG webOS TV</h1>
-<p class="sub">UX scenario &middot; app ID <code>tv.onscreen.webos</code> &middot; version 1.0.0 &middot; developer: Collin Aycock (collin.j.aycock@gmail.com)</p>
+<h1>OnScreen for LG webOS TV</h1>
+<p class="sub">UX scenario &middot; app ID <code>com.onscreen.tv</code> &middot; version 1.0.0 &middot; developer: Collin Aycock (collin.j.aycock@gmail.com)</p>
 
 <h2>1. What the app is</h2>
-<p>The app is listed as <b>OnScreen Media Player</b>, the title on the TV&rsquo;s Home screen. On its own screens it calls itself OnScreen, the name of the server it connects to.</p>
+<p>The app is listed as <b>OnScreen</b>, the title on the TV&rsquo;s Home screen and on its own screens.</p>
 <p>OnScreen is the TV client for <b>OnScreen Media Server</b>, free open-source software that people install on their own computer or NAS. The app plays the movies, TV shows, music, audiobooks and photos the user has added to <b>their own</b> server. The app itself contains no content and does not provide, sell or link to any. It has no web browser, no add-ons and no way to open stream links or playlists.</p>
 <table>
-  <tr><th style="width:32%">Log-in function</th><td><b>Yes.</b> The user enters their server's address, then signs in with that server's username and password. A test account is given below.</td></tr>
+  <tr><th style="width:32%">Supported TVs</th><td><b>webOS 6.0 (2021 models) and later</b>, UHD and FHD. Not webOS 5.0 or earlier: the app needs the web engine of webOS 6.0 (Chromium 79).</td></tr>
+  <tr><th>Log-in function</th><td><b>Yes.</b> The user enters their server's address, then signs in with that server's username and password. A test account is given below.</td></tr>
   <tr><th>In-app purchase</th><td><b>None.</b> The app is free and sells nothing.</td></tr>
   <tr><th>In-app advertising</th><td><b>None.</b> No ads, no analytics, no tracking.</td></tr>
   <tr><th>Privacy policy / terms</th><td>Shown in the app under Settings &gt; About (text and QR code) and Settings &gt; About &gt; Licence &amp; terms. Online: https://onscreen.wolverscreen.com/privacy</td></tr>
@@ -178,7 +179,7 @@ Home ── top menu: Home · Libraries · Search · Favorites · Watchlist · H
   <tr><td>9</td><td>Audiobooks &gt; a book &gt; Play, press &uarr; / &darr;.</td><td>The book plays; the speed picker changes the playback speed.</td></tr>
   <tr><td>10</td><td>Photos &gt; open a photo; &larr; / &rarr; move between photos; press OK.</td><td>OK starts a slideshow (&#9654; Slideshow shows in the corner); OK again stops it; Back leaves.</td></tr>
   <tr><td>11</td><td>Search &gt; type <code>Sintel</code>.</td><td>Sintel is found. A title not in the test libraries finds nothing.</td></tr>
-  <tr><td>11a</td><td>Open <b>Sintel</b>, select <b>Add to Watchlist</b>, pick <b>Plan to Watch</b>; then open <b>Watchlist</b> in the top menu and hold OK on the card.</td><td>The button reads Status: Plan to Watch; Sintel is in the Plan to Watch row; holding OK offers Open, Move to&hellip; and Remove from Watchlist (figures 8&ndash;12).</td></tr>
+  <tr><td>11a</td><td>Open <b>Watchlist</b> in the top menu (between Favorites and History). Then open <b>Tears of Steel</b>, select <b>Add to Watchlist</b>, pick <b>Plan to Watch</b>; open <b>Watchlist</b> again and hold OK on its card.</td><td>The Watchlist screen opens: a row per status that has titles, or, while nothing has a status, a note on how to add one. The button reads Status: Plan to Watch; Tears of Steel joins the Plan to Watch row; holding OK offers Open, Move to&hellip; and Remove from Watchlist (figures 8&ndash;12). Every movie, show, season and episode page has Add to Watchlist, or Status: &hellip; once a status is set.</td></tr>
   <tr><td>11b</td><td>Libraries &gt; Movies: press &larr; to reach the A&ndash;Z list, pick <b>S</b>. Then &uarr; to the <b>Search</b> chip, OK, type <code>tears</code>.</td><td>The grid opens at the S titles with the first one highlighted. The search panel (&ldquo;Search Movies&rdquo;) finds Tears of Steel; Back closes the panel.</td></tr>
   <tr><td>12</td><td>Settings &gt; About &gt; Privacy policy, then Licence &amp; terms.</td><td>The policy address and a QR code; the terms of use, licence and third-party notices. Back returns to Settings.</td></tr>
   <tr><td>13</td><td>Settings &gt; Sign out, confirm.</td><td>The Sign in screen opens; sign in again to continue.</td></tr>

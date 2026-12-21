@@ -17,11 +17,11 @@
     "package": "npm run build && ares-package build",
     "package:720": "node scripts/package-720.mjs",
     "install-tv": "node scripts/install.mjs --tv",
-    "launch-tv": "ares-launch --device tv tv.onscreen.webos",
-    "inspect-tv": "ares-inspect --device tv --app tv.onscreen.webos",
+    "launch-tv": "ares-launch --device tv com.onscreen.tv",
+    "inspect-tv": "ares-inspect --device tv --app com.onscreen.tv",
     "install-emu": "node scripts/install.mjs --emu",
-    "launch-emu": "ares-launch --device emulator tv.onscreen.webos",
-    "inspect-emu": "ares-inspect --device emulator --app tv.onscreen.webos",
+    "launch-emu": "ares-launch --device emulator com.onscreen.tv",
+    "inspect-emu": "ares-inspect --device emulator --app com.onscreen.tv",
     "dev:emu": "npm run package && npm run install-emu && npm run launch-emu && npm run inspect-emu"
   },
   "dependencies": {
