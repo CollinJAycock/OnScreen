@@ -970,6 +970,74 @@ area, each finding verified against the code before it was fixed).
 - **`rotate-key -revoke-sessions`** bumps every session epoch and deletes
   all sessions and API keys in the rotation transaction.
 
+### Object storage, library files and data exposure
+
+- **Clients are only redirected to URLs the bucket authenticates.** A CDN
+  base is `cdnBase/objectKey` with no signature and no expiry, so it serves
+  only transcode workers' source reads. With a CDN base set, client bytes
+  (direct play, downloads, artwork, OPDS covers, static-ABR segments)
+  stream through the server unless `S3_CLIENT_PRESIGN=true`; without one,
+  clients get S3 presigned GETs (`mediastore.ClientURL`). A presigned URL is
+  checked by the bucket, not OnScreen, so viewers with a rating ceiling,
+  label restriction, watch limit or admin stream limit (or whose policy read
+  fails) are proxied (`offloadTTL` = 0); others get a URL valid for the
+  title's runtime plus 2 h (24 h cap). Redirects to presigned URLs, and
+  static-ABR rung playlists holding them, are `Cache-Control: no-store`.
+- **Object-storage sources are sniffed before ffmpeg.** An http(s) input
+  gets the http stack without `file`. Before any ffprobe or ffmpeg run on a
+  signed URL (scan probe, Dolby Vision heal, loudness, pre-encode, transcode
+  start/decision), the object's first 2 MiB are read through the store and
+  refused if they are playlist or reference text (`ffsafe.SniffReference`,
+  `mediastore.SourceURL`, the same rule as `LooksLikeReferenceFile`). A read
+  error is retried once, then refused (503); the verdict is cached per file
+  and object size/mtime.
+- **Library links.** Links that leave a library root are allowed, because
+  debrid and rclone libraries depend on them. The scanner follows a link
+  only to a regular file. `mediastore.Local` opens, streams and reads only
+  regular files (a directory, device, FIFO or socket is `ErrNotRegular`, a
+  404); its `Stat` still answers for a directory, and every caller that reads
+  bytes stats through `mediastore.StatFile`. `/media/stream` and
+  `/media/download` refuse a linked file unless its row records a successful
+  probe. An `/artwork/*` original linked outside the library's folders and
+  `LIBRARY_LINK_ROOTS` is served only decoded and re-encoded (a non-image is
+  a 404, as is such an OPDS cover), and `.lrc`, `.nfo` and folder art are read
+  through a link only inside those folders.
+- **Scheduled tasks refuse personal API keys** on create, change and run,
+  and a `backup_database` task refuses an `output_dir` that is a UNC share or
+  a `\\?\` / `\\.\` / `\??\` device path unless the env-only
+  `BACKUP_ALLOWED_DIRS` lists it or a directory above it: a dump holds every
+  credential hash, and on Windows writing to a share also sends the service
+  account's NTLM sign-in to that host.
+- **Legacy settings ciphertext.** An `encv1:` value (no associated data) is
+  decrypted only under a key in the secret-bearing allow-list; elsewhere it
+  reads as empty, and plain settings refuse values with an `encv1:`/`encv2:`
+  prefix. `rotate-key` leaves such a value alone.
+- **`/media/optimized/{id}`** also applies the direct-play gate to the
+  version itself (bitrate and picture size against the quality profile, and
+  the internet limit for a remote client): 409 `TRANSCODE_REQUIRED`. Item
+  detail lists, and mints tokens for, only versions that gate admits.
+- **`GET /fs/browse`** refuses a cookie-authenticated request whose
+  `Sec-Fetch-Site` is same-site or cross-site
+  (`middleware.SameOriginCookieRead`); UNC paths stay browsable from the web
+  UI.
+- **Trending and labels.** Cached Trending rows are re-checked against the
+  items' current labels for a label-restricted viewer on every hub fetch,
+  and label edits drop the cache, so a newly blocked title leaves the row at
+  once on every HA node.
+- **Event folders** are listed or opened for a rating- or label-restricted
+  viewer only when they hold a clip that viewer may see; the Events shelf
+  fails closed if its visibility query isn't wired.
+- **Live TV errors.** `recordings.error` holds a fixed reason, never the
+  upstream error, and `livetv.RedactURLError` rebuilds `*url.Error` text from
+  its parts with the URL cut to `scheme://host` (M3U stream and playlist
+  errors, `Service.OpenChannelStream`), so Xtream-style credentials in a
+  stream URL reach neither a recording's owner nor the log.
+- **UPnP port mapping** stays LAN-only (RFC1918, ULA, link-local, CGNAT;
+  never loopback) and refuses the cloud metadata addresses 169.254.169.254,
+  169.254.170.2, 169.254.170.23, 169.254.0.23, 100.100.100.200,
+  fd00:ec2::254 and fd00:ec2::23; the rest of 169.254/16 stays allowed for
+  routers on an AutoIP address.
+
 ## Deployment, packaging & supply-chain hardening
 
 Changes to the shipped compose files, reverse-proxy sample, installers and CI.
@@ -1339,6 +1407,22 @@ What a large quantum computer would break, and where OnScreen stands
 - **The backup ticket appears in the request URL** and may reach access
   logs. It is single-use, valid 60 s and useless without that admin's
   session.
+- **An unrestricted viewer's object-storage stream outlives an admin
+  stop.** Their presigned URL stays valid for the runtime plus 2 h, so an
+  admin stop, sign-out or demotion doesn't end a direct play already in
+  progress until it expires (the web player honours the stop event).
+  Restricted viewers are proxied and re-checked on every request.
+- **Planted links to media are still served.** A link in a library folder
+  to probe-able media elsewhere (any audio or video the server account can
+  read) is indexed and served to that library's viewers, and a real image
+  linked from outside is served re-encoded. Planting one needs write access
+  to a library folder. Windows junctions aren't resolved by `EvalSymlinks`,
+  so the link checks treat one as part of the library (creating one needs
+  local access), and hard links look like ordinary files.
+- **TOTP, webhook and ListenBrainz secrets are still sealed without
+  associated data.** Binding them to their row needs a re-encrypt migration
+  (and a matching `rotate-key` change); the settings oracle that could
+  decrypt them is closed.
 
 ## Operator checklist
 
