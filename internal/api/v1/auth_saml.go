@@ -600,6 +600,9 @@ func buildSAMLProfile(assertion *saml.Assertion, cfg settings.SAMLConfig) SAMLPr
 			p.Username = p.Subject
 		}
 	}
+	// Only the JIT create uses it (sign-in finds accounts by issuer +
+	// subject, then by email), so sanitising never orphans an account.
+	p.Username = ssoUsername(p.Username, p.Subject)
 	return p
 }
 

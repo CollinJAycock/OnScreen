@@ -3,9 +3,12 @@ package v1
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"regexp"
+	"strings"
 
 	"github.com/onscreen/onscreen/internal/db/gen"
 )
@@ -25,6 +28,32 @@ var ErrSSOAccountConflict = errors.New("an existing local account uses this iden
 // (anything outside [A-Za-z0-9_]). Used by OIDC and LDAP when minting a local
 // account name from upstream profile fields.
 var sanitizeUsername = regexp.MustCompile(`[^a-zA-Z0-9_]`)
+
+// maxSSOUsernameLen caps a username minted from IdP data (the same 32 the
+// local username rules allow).
+const maxSSOUsernameLen = 32
+
+// ssoUsername turns an IdP-supplied name (an attribute or claim, an email's
+// local part, a NameID / subject) into the username of a just-in-time
+// account: characters outside [A-Za-z0-9_] become "_", surrounding
+// underscores are trimmed and it is cut to 32. So spaces, control characters
+// and look-alike Unicode never reach the users table: an IdP attribute can't
+// mint an account named "Admin " or a Cyrillic "аdmin" that shows up as
+// the real admin in Now Playing, the user list and the audit log. A name with
+// fewer than 2 characters left falls back to user_<16 hex of SHA-256(subject)>,
+// stable per identity. Used by the OIDC and SAML JIT paths; LDAP keeps its own
+// sanitising, because it also finds existing accounts by that name.
+func ssoUsername(raw, subject string) string {
+	u := strings.Trim(sanitizeUsername.ReplaceAllString(raw, "_"), "_")
+	if len(u) > maxSSOUsernameLen {
+		u = strings.TrimRight(u[:maxSSOUsernameLen], "_")
+	}
+	if len(u) >= 2 {
+		return u
+	}
+	sum := sha256.Sum256([]byte(subject))
+	return "user_" + hex.EncodeToString(sum[:8])
+}
 
 // randomState returns a base64url-encoded 256-bit random string suitable for
 // the OAuth state cookie / nonce parameter.

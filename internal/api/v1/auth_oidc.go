@@ -406,17 +406,7 @@ func buildProfile(cfg settings.OIDCConfig, subject, issuer string, claims map[st
 	if username == "" {
 		username = "user_" + subject
 	}
-	username = sanitizeUsername.ReplaceAllString(username, "_")
-	username = strings.Trim(username, "_")
-	if len(username) > 32 {
-		username = username[:32]
-	}
-	if len(username) < 2 {
-		username = "user_" + subject
-		if len(username) > 32 {
-			username = username[:32]
-		}
-	}
+	username = ssoUsername(username, subject)
 
 	// Group → admin mapping.
 	isAdmin, groupSync := false, cfg.AdminGroup != ""

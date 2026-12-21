@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -431,5 +432,53 @@ func TestBuildSAMLProfile_NoGroupConfigLeavesAdminAlone(t *testing.T) {
 			t.Errorf("GroupSync=true with incomplete config %+v — admin state would "+
 				"be overwritten from an IdP that was never configured to drive it", cfg)
 		}
+	}
+}
+
+// A JIT account's username comes from the IdP (an attribute, the email local
+// part or the NameID). SAML stored it verbatim, so an editable attribute (or
+// one that simply had spaces or Unicode) made an account named "Admin " or a
+// Cyrillic look-alike of a real admin, shown as that person in Now Playing,
+// the user list and the audit log, and of any length. It now gets the OIDC
+// path's treatment: [A-Za-z0-9_] only, trimmed, at most 32, with a safe
+// fallback.
+func TestBuildSAMLProfile_SanitisesUsername(t *testing.T) {
+	mk := func(nameID string, attrs ...saml.Attribute) *saml.Assertion {
+		return &saml.Assertion{
+			Issuer:              saml.Issuer{Value: "idp"},
+			Subject:             &saml.Subject{NameID: &saml.NameID{Value: nameID}},
+			AttributeStatements: []saml.AttributeStatement{{Attributes: attrs}},
+		}
+	}
+	uid := func(v string) saml.Attribute {
+		return saml.Attribute{Name: "uid", Values: []saml.AttributeValue{{Value: v}}}
+	}
+	long := strings.Repeat("a", 200)
+	cases := []struct {
+		name string
+		a    *saml.Assertion
+		want string
+	}{
+		{"trailing space", mk("s1", uid("Admin ")), "Admin"},
+		{"cyrillic look-alike", mk("s2", uid("аdmin")), "dmin"},
+		{"spaces and dots", mk("s3", uid("jane.q public")), "jane_q_public"},
+		{"capped at 32", mk("s4", uid(long)), long[:32]},
+		{"email local part", mk("first.last@example.com"), "first_last"},
+		{"opaque NameID", mk("urn:oid:1.2.3"), "urn_oid_1_2_3"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := buildSAMLProfile(c.a, settings.SAMLConfig{UsernameAttribute: "uid"})
+			if p.Username != c.want {
+				t.Errorf("username = %q, want %q", p.Username, c.want)
+			}
+		})
+	}
+
+	// Nothing usable left: a stable, safe name derived from the subject.
+	a := buildSAMLProfile(mk("subject-a", uid("АБ")), settings.SAMLConfig{UsernameAttribute: "uid"})
+	b := buildSAMLProfile(mk("subject-a", uid("!!")), settings.SAMLConfig{UsernameAttribute: "uid"})
+	if !regexp.MustCompile(`^user_[0-9a-f]{16}$`).MatchString(a.Username) || a.Username != b.Username {
+		t.Errorf("fallback usernames %q / %q, want one stable user_<hex>", a.Username, b.Username)
 	}
 }
