@@ -432,9 +432,13 @@ func (c ctxReader) Read(p []byte) (int, error) {
 //
 // The caller is responsible for any auth/ACL checks and for response headers it
 // wants set before calling (Content-Disposition, write-deadline reset, etc.).
+// A redirect is always sent with Cache-Control: no-store, whatever the caller
+// set for the bytes: its target expires with ttl, and a cached redirect would
+// send a browser or shared cache to a URL the bucket has started to refuse.
 func Serve(w http.ResponseWriter, r *http.Request, store Store, key, name string, ttl time.Duration) error {
 	if ttl > 0 {
 		if signed, err := ClientURL(r.Context(), store, key, ttl); err == nil && signed != "" {
+			w.Header().Set("Cache-Control", "no-store")
 			http.Redirect(w, r, signed, http.StatusFound)
 			return nil
 		}

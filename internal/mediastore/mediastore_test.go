@@ -401,6 +401,36 @@ func TestServe_OffloadsViaRedirect(t *testing.T) {
 	}
 }
 
+// The artwork route sets a day-long (and, with PUBLIC_ASSET_CACHE, public)
+// Cache-Control before calling Serve, for the bytes it expects to stream. A
+// redirect to a presigned URL valid for minutes kept that header, so a
+// browser or shared cache replayed the redirect long after its target had
+// expired (403). A redirect must never be stored.
+func TestServe_RedirectIsNeverCached(t *testing.T) {
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Cache-Control", "public, max-age=86400, must-revalidate")
+	req := httptest.NewRequest(http.MethodGet, "/artwork/Movies/x/poster.jpg", nil)
+	if err := Serve(rec, req, presignStore{offloadStore{url: "https://bucket.example/p.jpg?X-Amz-Signature=x"}}, "key", "poster.jpg", 15*time.Minute); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302", rec.Code)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("Cache-Control on the redirect = %q, want no-store", cc)
+	}
+
+	// Streamed bytes keep the caller's header.
+	rec = httptest.NewRecorder()
+	rec.Header().Set("Cache-Control", "private, max-age=86400")
+	if err := Serve(rec, req, Local{}, writeTemp(t, "img"), "poster.jpg", 15*time.Minute); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if cc := rec.Header().Get("Cache-Control"); rec.Code != http.StatusOK || cc != "private, max-age=86400" {
+		t.Errorf("streamed: status %d Cache-Control %q, want 200 with the caller's header", rec.Code, cc)
+	}
+}
+
 func TestServe_ZeroTTLStreamsInsteadOfRedirecting(t *testing.T) {
 	// ttl <= 0 is the caller saying "this viewer's every Range request must
 	// come back to me" (A13): Serve must stream even from a store that
