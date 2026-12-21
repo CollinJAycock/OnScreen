@@ -250,10 +250,11 @@ type PairCodeLimits struct {
 	Window        time.Duration
 }
 
-// DefaultPairCodeLimits: a household pairs a handful of devices at a time and
-// a TV asks for a fresh code when one expires, so 20 per prefix per 10 minutes
-// is far above real use. The global budget is 5% of the 10⁶ PIN space, which
-// keeps collision retries rare and bounds Valkey memory.
+// DefaultPairCodeLimits are the production caps. A household pairs a handful
+// of devices at a time and a TV asks for a fresh code when one expires, so 20
+// per prefix per 10 minutes is far above real use. The global budget is 5% of
+// the 10⁶ PIN space, which keeps collision retries rare and bounds Valkey
+// memory.
 var DefaultPairCodeLimits = PairCodeLimits{
 	PerPrefix:     20,
 	PerSite:       60,

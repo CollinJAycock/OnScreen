@@ -125,7 +125,7 @@ func (a *Authenticator) admit(r *http.Request, allowQuery bool) (*auth.Claims, e
 // revoked (epoch moved, session signed out, key deleted).
 var errRevoked = errors.New("auth: credential revoked")
 
-// ErrDuplicateAuthCookie: the request carried an OnScreen auth cookie
+// ErrDuplicateAuthCookie means the request carried an OnScreen auth cookie
 // (onscreen_at / onscreen_rt) more than once.
 //
 // Cookies ignore ports, and a sibling subdomain can set one for the parent
