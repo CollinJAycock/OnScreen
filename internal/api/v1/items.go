@@ -244,8 +244,12 @@ type ItemHandler struct {
 	// DISTINCT (file, stream) keys (singleflight only dedupes same-key). Sized
 	// in WithSubtitleCache; nil disables caching/extraction-throttling.
 	subtitleExtractSem chan struct{}
-	logger             *slog.Logger
-	labels             ItemLabelReader // admin-only labels on detail; nil = omitted
+	// subtitleShiftSem bounds the requests holding a large track in memory
+	// to shift it by an offset (holdShiftSlot). Sized in WithSubtitleCache;
+	// nil = unbounded (no cache: the uncached path is tests / minimal setups).
+	subtitleShiftSem chan struct{}
+	logger           *slog.Logger
+	labels           ItemLabelReader // admin-only labels on detail; nil = omitted
 	// chapterThumbs reports which file's chapters have thumbnails next to
 	// the item's trickplay sprites; nil = chapters carry no thumb_url.
 	chapterThumbs ChapterThumbLookup
@@ -357,6 +361,7 @@ func (h *ItemHandler) WithSubtitleCache(dir string) *ItemHandler {
 		n = 2
 	}
 	h.subtitleExtractSem = make(chan struct{}, n)
+	h.subtitleShiftSem = make(chan struct{}, subtitleShiftSlots)
 	return h
 }
 
@@ -3000,7 +3005,7 @@ func (h *ItemHandler) ServeSubtitle(w http.ResponseWriter, r *http.Request) {
 	// nothing so the next request starts over. Cache once → every later request
 	// (and the proxy's own retry of a slow first one) is instant.
 	cachePath := filepath.Join(h.subtitleCacheDir, "embedded", fileID.String(), strconv.Itoa(streamIdx)+".vtt")
-	if serveCachedSubtitle(w, r, cachePath, offset) {
+	if h.serveCachedSubtitle(w, r, cachePath, offset) {
 		return
 	}
 
@@ -3036,7 +3041,17 @@ func (h *ItemHandler) ServeSubtitle(w http.ResponseWriter, r *http.Request) {
 			respond.Fail(w, r, http.StatusInternalServerError, "SUBTITLE_PREPARING", "error.subtitle.preparing", nil)
 			return
 		}
-		serveVTT(w, r, res.Val.([]byte), offset)
+		data := res.Val.([]byte)
+		if offset != 0 {
+			// Every waiter on this extraction shares data, but each shift
+			// is its own copy: bound those as for a cached track.
+			release, ok := h.holdShiftSlot(r, int64(len(data)))
+			if !ok {
+				return
+			}
+			defer release()
+		}
+		serveVTT(w, r, data, offset)
 	}
 }
 
@@ -3074,9 +3089,7 @@ func extractEmbeddedSubtitleToCache(srcPath string, streamIdx int, cachePath str
 		_ = os.Remove(tmp)
 		// Remember it, so the next request doesn't demux the whole source
 		// again only to hit the same cap.
-		if f, err := os.Create(cachePath + subtitleTooLargeSuffix); err == nil {
-			_ = f.Close()
-		}
+		markSubtitleTooLarge(cachePath)
 		return nil, errSubtitleTooLarge
 	}
 	if runErr != nil {

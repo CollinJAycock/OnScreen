@@ -2,6 +2,7 @@ package v1
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -62,11 +64,87 @@ func TestServeSubtitle_CachedTrackPastCapIsRefused(t *testing.T) {
 	if err := os.WriteFile(cachePath, []byte(big), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{"", "?start_ms=1000"} {
+	t.Setenv("PATH", t.TempDir()) // no ffmpeg: an extraction attempt would 500
+	for i, q := range []string{"", "?start_ms=1000"} {
 		rec := serveSubtitleReq(h, fileID, q, nil)
 		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "SUBTITLE_TOO_LARGE") {
 			t.Fatalf("query %q: status %d body %.80q; want 422 SUBTITLE_TOO_LARGE", q, rec.Code, rec.Body.String())
 		}
+		if i == 0 {
+			// The oversized cache file is replaced by the marker, so later
+			// requests don't stat (or keep) it again.
+			if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
+				t.Fatalf("oversized cache file still there (stat err %v)", err)
+			}
+			if _, err := os.Stat(cachePath + subtitleTooLargeSuffix); err != nil {
+				t.Fatalf("no too-large marker: %v", err)
+			}
+		}
+	}
+}
+
+// Shifting a large cached track holds it (twice) in memory for as long as
+// the client reads, so those requests take one of a few slots; a small
+// track or no offset doesn't wait.
+func TestServeSubtitle_LargeShiftWaitsForASlot(t *testing.T) {
+	old := subtitleShiftFreeBytes
+	subtitleShiftFreeBytes = 64
+	t.Cleanup(func() { subtitleShiftFreeBytes = old })
+	h, cachePath, fileID := subtitleCapFixture(t)
+	if cap(h.subtitleShiftSem) != subtitleShiftSlots {
+		t.Fatalf("shift semaphore has %d slots, want %d", cap(h.subtitleShiftSem), subtitleShiftSlots)
+	}
+	big := "WEBVTT\n\n" + strings.Repeat("00:00:01.000 --> 00:00:02.000\nline\n\n", 10)
+	if err := os.WriteFile(cachePath, []byte(big), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Every slot busy.
+	for range cap(h.subtitleShiftSem) {
+		h.subtitleShiftSem <- struct{}{}
+	}
+
+	// No offset: streamed from the file, no slot needed.
+	if rec := serveSubtitleReq(h, fileID, "", nil); rec.Code != http.StatusOK || rec.Body.String() != big {
+		t.Fatalf("no offset: status %d body %.60q", rec.Code, rec.Body.String())
+	}
+
+	// An offset waits for a slot...
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- serveSubtitleReq(h, fileID, "?start_ms=500", nil) }()
+	select {
+	case rec := <-done:
+		t.Fatalf("shifted a large track with every slot busy: status %d", rec.Code)
+	case <-time.After(200 * time.Millisecond):
+	}
+	// ...and is served once one frees.
+	<-h.subtitleShiftSem
+	select {
+	case rec := <-done:
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "00:00:00.500 --> 00:00:01.500") {
+			t.Fatalf("after a slot freed: status %d body %.80q", rec.Code, rec.Body.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still waiting after a slot freed")
+	}
+	if n := len(h.subtitleShiftSem); n != cap(h.subtitleShiftSem)-1 {
+		t.Fatalf("%d slots taken after the request, want %d (its slot given back)", n, cap(h.subtitleShiftSem)-1)
+	}
+
+	// A client that gives up while waiting gets nothing and takes no slot.
+	h.subtitleShiftSem <- struct{}{}
+	ctx, cancel := context.WithCancel(context.Background())
+	req := withChiParams(httptest.NewRequest("GET", "/x?start_ms=500", nil).WithContext(ctx), "fileId", fileID.String(), "streamIndex", "3")
+	rec := httptest.NewRecorder()
+	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
+	h.ServeSubtitle(rec, withViewer(req))
+	if rec.Body.Len() != 0 {
+		t.Fatalf("wrote %d bytes to a client that went away", rec.Body.Len())
+	}
+
+	// A small track is shifted without a slot.
+	subtitleShiftFreeBytes = int64(len(big))
+	if rec := serveSubtitleReq(h, fileID, "?start_ms=500", nil); rec.Code != http.StatusOK {
+		t.Fatalf("small track with every slot busy: status %d", rec.Code)
 	}
 }
 

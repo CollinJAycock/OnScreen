@@ -28,6 +28,42 @@ const subtitleTooLargeSuffix = ".toolarge"
 // errSubtitleTooLarge is the extraction result for a track past the cap.
 var errSubtitleTooLarge = errors.New("subtitle track exceeds the size limit")
 
+// subtitleShiftSlots is how many requests at once may hold a large track in
+// memory to shift its cues by an offset (subtitleShiftSem). Each holds up to
+// two copies of a track of up to maxEmbeddedSubtitleBytes (read, then
+// shifted) for as long as its client takes to read the response.
+const subtitleShiftSlots = 4
+
+// subtitleShiftFreeBytes is the track size up to which shifting doesn't wait
+// for a subtitleShiftSem slot: nearly every real track is under it, and a few
+// slow clients holding the slots shouldn't stall ordinary subtitles. A var so
+// tests can lower it.
+var subtitleShiftFreeBytes int64 = 1 << 20
+
+// holdShiftSlot waits for a subtitleShiftSem slot before a track of size
+// bytes is held in memory to be shifted, and returns its release. A track up
+// to subtitleShiftFreeBytes doesn't wait. ok is false if the request ended
+// while waiting; nothing has been written then.
+func (h *ItemHandler) holdShiftSlot(r *http.Request, size int64) (release func(), ok bool) {
+	if size <= subtitleShiftFreeBytes || h.subtitleShiftSem == nil {
+		return func() {}, true
+	}
+	select {
+	case h.subtitleShiftSem <- struct{}{}:
+		return func() { <-h.subtitleShiftSem }, true
+	case <-r.Context().Done():
+		return nil, false
+	}
+}
+
+// markSubtitleTooLarge leaves the marker beside cachePath that answers later
+// requests for the track as too large without extracting it again.
+func markSubtitleTooLarge(cachePath string) {
+	if f, err := os.Create(cachePath + subtitleTooLargeSuffix); err == nil {
+		_ = f.Close()
+	}
+}
+
 // subtitleCapWriter passes writes through until limit bytes have been
 // written, then fails every write. ffmpeg's stdout is copied through it, so
 // the copy stops at the cap and ffmpeg exits on the closed pipe.
@@ -62,11 +98,14 @@ func respondSubtitleTooLarge(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveCachedSubtitle answers from the extraction cache when it can and
-// reports whether it did. A cached track past the cap (one cached before the
-// cap existed) or a too-large marker is refused without reading it. With no
-// offset the file is streamed as it is (http.ServeContent, no buffering);
-// with one it is read, bounded by the cap, and shifted.
-func serveCachedSubtitle(w http.ResponseWriter, r *http.Request, cachePath string, offsetMS int) bool {
+// reports whether it did. A too-large marker is refused without reading
+// anything. A cached track past the cap (one cached before the cap existed)
+// is refused too, and replaced by the marker so the check isn't repeated
+// on every request. With no offset the file is streamed as it is
+// (http.ServeContent, no buffering); with one it is read, bounded by the
+// cap, and shifted, which for a large track waits for a subtitleShiftSem
+// slot.
+func (h *ItemHandler) serveCachedSubtitle(w http.ResponseWriter, r *http.Request, cachePath string, offsetMS int) bool {
 	f, err := os.Open(cachePath)
 	if err != nil {
 		if _, merr := os.Stat(cachePath + subtitleTooLargeSuffix); merr == nil {
@@ -81,10 +120,21 @@ func serveCachedSubtitle(w http.ResponseWriter, r *http.Request, cachePath strin
 		return false
 	}
 	if fi.Size() > maxEmbeddedSubtitleBytes {
+		// Marker first, so a request racing this one sees one or the
+		// other and never starts a fresh extraction; closed before the
+		// remove, which Windows refuses on an open file.
+		markSubtitleTooLarge(cachePath)
+		_ = f.Close()
+		_ = os.Remove(cachePath)
 		respondSubtitleTooLarge(w, r)
 		return true
 	}
 	if offsetMS != 0 {
+		release, ok := h.holdShiftSlot(r, fi.Size())
+		if !ok {
+			return true // the client went away while waiting
+		}
+		defer release()
 		data, err := io.ReadAll(io.LimitReader(f, maxEmbeddedSubtitleBytes))
 		if err != nil {
 			return false
