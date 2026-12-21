@@ -3,10 +3,12 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"math"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/onscreen/onscreen/internal/loudness"
+	"github.com/onscreen/onscreen/internal/mediastore"
 )
 
 type stubLoudnessStore struct {
@@ -115,46 +118,114 @@ func TestLoudnessAnalysis_WritesTrackAndAlbumGainNeverTags(t *testing.T) {
 	}
 }
 
-// A tool that can't run at all (ffmpeg missing) would fail every file the
-// same way: nothing is recorded against the file, what was measured keeps
-// its track gain, the album gain waits, and the run stops with the error
-// instead of churning through every queued album.
+// ffmpeg that can't be started at all (missing binary, exec failure) would
+// fail every file the same way: nothing is recorded against the file, what
+// was measured keeps its track gain, the album gain waits, and the run stops
+// with the error instead of churning through every queued album.
 func TestLoudnessAnalysis_ToolFailureHoldsAlbumGainAndStopsRun(t *testing.T) {
+	for name, toolErr := range map[string]error{
+		"ErrToolUnavailable": fmt.Errorf("%w: fork/exec ffmpeg: ffmpeg missing", loudness.ErrToolUnavailable),
+		// A measure func that doesn't wrap the sentinel: exec's own error.
+		"exec.ErrNotFound": &exec.Error{Name: "ffmpeg missing", Err: exec.ErrNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newLoudnessStore()
+			album, next := uuid.New(), uuid.New()
+			ok := LoudnessFile{ID: uuid.New(), TrackID: uuid.New(), Path: "/m/ok.flac", DurationMS: i64(1000)}
+			broken := LoudnessFile{ID: uuid.New(), TrackID: uuid.New(), Path: "/m/tool.flac", DurationMS: i64(1000)}
+			store.albums = []uuid.UUID{album, next}
+			store.files[album] = []LoudnessFile{ok, broken}
+			store.files[next] = []LoudnessFile{{ID: uuid.New(), TrackID: uuid.New(), Path: "/m/next.flac", DurationMS: i64(1000)}}
+			var measured []string
+			measure := func(_ context.Context, path string) (loudness.Measurement, error) {
+				measured = append(measured, path)
+				if path == broken.Path {
+					return loudness.Measurement{}, toolErr
+				}
+				return loudness.Measurement{IntegratedLUFS: f64(-14), TruePeak: f64(0.8)}, nil
+			}
+			h := NewLoudnessAnalysisHandler(store, measure, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			summary, err := h.Run(context.Background(), nil)
+			if err == nil || !strings.Contains(err.Error(), "ffmpeg missing") {
+				t.Fatalf("Run err = %v, want the tool failure", err)
+			}
+			if !strings.Contains(summary, "measured=1") {
+				t.Errorf("summary %q", summary)
+			}
+			if _, rec := store.recorded[broken.ID]; rec {
+				t.Error("a tool failure must not be recorded against the file")
+			}
+			rg := store.written[ok.ID]
+			if rg.TrackGain == nil || *rg.TrackGain != -4 {
+				t.Errorf("measured file still gets its track gain: %+v", rg)
+			}
+			if rg.AlbumGain != nil {
+				t.Error("album gain must wait until every track is measured")
+			}
+			if len(measured) != 2 {
+				t.Errorf("measured %v, want the run stopped after the failing album", measured)
+			}
+		})
+	}
+}
+
+// A file whose source can't be resolved or read (on object storage: a
+// missing object, a transient 5xx in the reference sniff) is that file's
+// problem, not the tool's. It is recorded as a tool failure (retried after
+// ToolFailureRetryAfter) and the run moves on to the next file and album;
+// stopping the run there left the same album at the head of every run, so
+// the sweep never progressed. A playlist stored where media should be is the
+// file's own verdict, recorded like an ffmpeg one.
+func TestLoudnessAnalysis_SourceErrorsArePerFile(t *testing.T) {
 	store := newLoudnessStore()
 	album, next := uuid.New(), uuid.New()
-	ok := LoudnessFile{ID: uuid.New(), TrackID: uuid.New(), Path: "/m/ok.flac", DurationMS: i64(1000)}
-	broken := LoudnessFile{ID: uuid.New(), TrackID: uuid.New(), Path: "/m/tool.flac", DurationMS: i64(1000)}
+	missing := LoudnessFile{ID: uuid.New(), TrackID: uuid.New(), Path: "s3/missing.flac", DurationMS: i64(1000)}
+	flaky := LoudnessFile{ID: uuid.New(), TrackID: uuid.New(), Path: "s3/flaky.flac", DurationMS: i64(1000)}
+	manifest := LoudnessFile{ID: uuid.New(), TrackID: uuid.New(), Path: "s3/list.flac", DurationMS: i64(1000)}
+	ok := LoudnessFile{ID: uuid.New(), TrackID: uuid.New(), Path: "s3/ok.flac", DurationMS: i64(1000)}
+	later := LoudnessFile{ID: uuid.New(), TrackID: uuid.New(), Path: "s3/next.flac", DurationMS: i64(1000)}
 	store.albums = []uuid.UUID{album, next}
-	store.files[album] = []LoudnessFile{ok, broken}
-	store.files[next] = []LoudnessFile{{ID: uuid.New(), TrackID: uuid.New(), Path: "/m/next.flac", DurationMS: i64(1000)}}
+	store.files[album] = []LoudnessFile{missing, flaky, manifest, ok}
+	store.files[next] = []LoudnessFile{later}
+	srcErr := map[string]error{
+		missing.Path:  fmt.Errorf("mediastore: read source before probing: %w", mediastore.ErrNotFound),
+		flaky.Path:    errors.New("mediastore: read source before probing: s3: 503 Service Unavailable"),
+		manifest.Path: mediastore.ErrReferenceObject,
+	}
 	var measured []string
 	measure := func(_ context.Context, path string) (loudness.Measurement, error) {
 		measured = append(measured, path)
-		if path == broken.Path {
-			return loudness.Measurement{}, fmt.Errorf("%w: ffmpeg missing", loudness.ErrToolFailed)
+		if err := srcErr[path]; err != nil {
+			return loudness.Measurement{}, err
 		}
 		return loudness.Measurement{IntegratedLUFS: f64(-14), TruePeak: f64(0.8)}, nil
 	}
 	h := NewLoudnessAnalysisHandler(store, measure, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	summary, err := h.Run(context.Background(), nil)
-	if err == nil || !strings.Contains(err.Error(), "ffmpeg missing") {
-		t.Fatalf("Run err = %v, want the tool failure", err)
+	if err != nil {
+		t.Fatalf("Run err = %v, want per-file errors not to stop the run", err)
 	}
-	if !strings.Contains(summary, "measured=1") {
-		t.Errorf("summary %q", summary)
+	if len(measured) != 5 {
+		t.Errorf("measured %v, want every file of both albums attempted", measured)
 	}
-	if _, rec := store.recorded[broken.ID]; rec {
-		t.Error("a tool failure must not be recorded against the file")
+	for _, f := range []LoudnessFile{missing, flaky} {
+		if rec, ok := store.recorded[f.ID]; !ok || !loudness.IsToolFailure(rec.Error) {
+			t.Errorf("%s recorded as %+v (recorded=%v), want a tool failure (retried later)", f.Path, rec, ok)
+		}
 	}
-	rg := store.written[ok.ID]
-	if rg.TrackGain == nil || *rg.TrackGain != -4 {
-		t.Errorf("measured file still gets its track gain: %+v", rg)
+	if rec, ok := store.recorded[manifest.ID]; !ok || rec.Error == "" || loudness.IsToolFailure(rec.Error) {
+		t.Errorf("reference object recorded as %+v (recorded=%v), want a file verdict", rec, ok)
 	}
-	if rg.AlbumGain != nil {
-		t.Error("album gain must wait until every track is measured")
+	if rg := store.written[ok.ID]; rg.TrackGain == nil || rg.AlbumGain == nil {
+		t.Errorf("readable file = %+v, want track and album gain (the album is finished without the rest)", rg)
 	}
-	if len(measured) != 2 {
-		t.Errorf("measured %v, want the run stopped after the failing album", measured)
+	if rg := store.written[later.ID]; rg.TrackGain == nil {
+		t.Errorf("next album's file = %+v, want it measured", rg)
+	}
+	for _, want := range []string{"unreadable=2", "unmeasurable=1", "timed_out=0"} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("summary %q missing %s", summary, want)
+		}
 	}
 }
 

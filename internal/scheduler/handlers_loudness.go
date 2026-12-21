@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os/exec"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/onscreen/onscreen/internal/loudness"
+	"github.com/onscreen/onscreen/internal/mediastore"
 )
 
 // LoudnessFile is one active track file of an album, as the loudness
@@ -44,10 +46,14 @@ type LoudnessStore interface {
 
 // LoudnessMeasure measures one file. Wired to loudness.Measure in main
 // (behind the media store's signed URL for object storage); a func type so
-// tests can stand in for ffmpeg. An error wrapping context.DeadlineExceeded
-// is the per-file timeout: recorded as a tool failure (retried after
-// loudness.ToolFailureRetryAfter). Any other error means the tool can't run
-// at all: nothing is recorded and the run stops.
+// tests can stand in for ffmpeg. An error wrapping loudness.ErrToolUnavailable
+// or exec.ErrNotFound means ffmpeg can't be started at all: nothing is
+// recorded and the run stops. mediastore.ErrReferenceObject (the object is a
+// playlist, not media) is the file's own verdict, recorded until its bytes
+// change. Any other error is this file's: the per-file timeout, or its
+// source couldn't be resolved or read (a missing object, a transient object
+// store error). It is recorded as a tool failure, retried after
+// loudness.ToolFailureRetryAfter, and the run moves on.
 type LoudnessMeasure func(ctx context.Context, path string) (loudness.Measurement, error)
 
 // LoudnessAnalysisConfig is the optional JSON payload for the
@@ -159,8 +165,8 @@ func (h *LoudnessAnalysisHandler) Run(ctx context.Context, rawCfg json.RawMessag
 	if err != nil {
 		remaining = -1
 	}
-	summary := fmt.Sprintf("albums=%d measured=%d written=%d silent=%d unmeasurable=%d timed_out=%d failed=%d remaining_albums=%d",
-		st.albums, st.measured, st.written, st.silent, st.unmeasurable, st.timedOut, st.failed, remaining)
+	summary := fmt.Sprintf("albums=%d measured=%d written=%d silent=%d unmeasurable=%d timed_out=%d unreadable=%d failed=%d remaining_albums=%d",
+		st.albums, st.measured, st.written, st.silent, st.unmeasurable, st.timedOut, st.unreadable, st.failed, remaining)
 	if st.outOfTime {
 		summary += " out_of_time=true"
 	}
@@ -174,23 +180,33 @@ func (h *LoudnessAnalysisHandler) Run(ctx context.Context, rawCfg json.RawMessag
 
 type loudnessStats struct {
 	albums, measured, written, silent, unmeasurable, timedOut, failed int
+	// unreadable counts files whose source couldn't be resolved or read
+	// (recorded as tool failures, like timeouts).
+	unreadable int
 	// attempted counts measurements started, failed ones included: the
 	// MaxFiles cap. A run of stalls used to never reach it.
 	attempted int
 	deadline  time.Time // the run's time budget
 	outOfTime bool      // stopped by the budget
-	// toolErr is a measurement that couldn't run at all (not a per-file
-	// timeout); it stops the run.
+	// toolErr is ffmpeg failing to start at all (not anything one file
+	// did); it stops the run.
 	toolErr error
+}
+
+// loudnessToolUnavailable reports whether a measure error means ffmpeg
+// can't be started at all, so every other file would fail the same way.
+func loudnessToolUnavailable(err error) bool {
+	return errors.Is(err, loudness.ErrToolUnavailable) || errors.Is(err, exec.ErrNotFound)
 }
 
 // analyzeAlbum measures the album's files that have no current measurement,
 // then writes track and album gain to every file whose values aren't tags.
 // The album gain is written only when every file of the album has been
 // measured: a file left for a later run (the tool couldn't run, the time
-// budget ran out) holds it back. A file that timed out is recorded as a
-// tool failure and counts as measured-without-a-value, like a file ffmpeg
-// could not read, until that record expires.
+// budget ran out) holds it back. A file that timed out, or whose source
+// couldn't be resolved or read, is recorded as a tool failure and counts as
+// measured-without-a-value, like a file ffmpeg could not decode, until that
+// record expires.
 func (h *LoudnessAnalysisHandler) analyzeAlbum(ctx context.Context, albumID uuid.UUID, st *loudnessStats) error {
 	files, err := h.store.ListAlbumLoudnessFiles(ctx, albumID)
 	if err != nil {
@@ -213,29 +229,44 @@ func (h *LoudnessAnalysisHandler) analyzeAlbum(ctx context.Context, albumID uuid
 		}
 		st.attempted++
 		m, err := h.measure(ctx, f.Path)
+		timedOut := false
 		if err != nil {
 			if ctx.Err() != nil {
 				// Shutdown or a cancelled run: not the file's doing.
 				return nil
 			}
-			if !errors.Is(err, context.DeadlineExceeded) {
-				// The tool can't run at all (ffmpeg missing, can't start):
+			switch {
+			case loudnessToolUnavailable(err):
+				// ffmpeg can't be started at all (missing, exec failed):
 				// every other file would fail the same way. Nothing is
 				// recorded against the file; what this album has measured
 				// still gets its track gain, and the run stops.
-				h.logger.WarnContext(ctx, "loudness_analysis: measure failed",
+				h.logger.WarnContext(ctx, "loudness_analysis: ffmpeg could not be started",
 					"file_id", f.ID, "path", f.Path, "err", err)
 				st.failed++
 				st.toolErr = err
 				complete = false
+			case errors.Is(err, mediastore.ErrReferenceObject):
+				// The stored object is a playlist or reference file, not
+				// media: a verdict on the file, held until its bytes change
+				// like an ffmpeg one.
+				m = loudness.Measurement{Error: err.Error()}
+			default:
+				// This file's problem, not the tool's: the per-file timeout
+				// (a stalled read on a slow share or signed URL), or its
+				// source couldn't be resolved or read (a missing object, a
+				// transient object-store error). Recorded, so the next run
+				// moves past it instead of stopping on it or spending
+				// another ten minutes on it first; the record expires after
+				// ToolFailureRetryAfter.
+				timedOut = errors.Is(err, context.DeadlineExceeded)
+				h.logger.WarnContext(ctx, "loudness_analysis: file could not be read, will retry later",
+					"file_id", f.ID, "path", f.Path, "timed_out", timedOut, "err", err)
+				m = loudness.Measurement{Error: loudness.ToolFailurePrefix + err.Error()}
+			}
+			if st.toolErr != nil {
 				break
 			}
-			// The per-file timeout: a stalled read (slow share, signed URL).
-			// Recorded, so the next run doesn't spend another ten minutes
-			// on it first; the record expires after ToolFailureRetryAfter.
-			h.logger.WarnContext(ctx, "loudness_analysis: measurement timed out",
-				"file_id", f.ID, "path", f.Path, "err", err)
-			m = loudness.Measurement{Error: loudness.ToolFailurePrefix + err.Error()}
 		}
 		if err := h.store.RecordLoudness(ctx, *f, m); err != nil {
 			h.logger.WarnContext(ctx, "loudness_analysis: record failed", "file_id", f.ID, "err", err)
@@ -244,8 +275,10 @@ func (h *LoudnessAnalysisHandler) analyzeAlbum(ctx context.Context, albumID uuid
 			continue
 		}
 		switch {
-		case loudness.IsToolFailure(m.Error):
+		case loudness.IsToolFailure(m.Error) && timedOut:
 			st.timedOut++
+		case loudness.IsToolFailure(m.Error):
+			st.unreadable++
 		case m.Error != "":
 			st.measured++
 			st.unmeasurable++

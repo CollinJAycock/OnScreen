@@ -2,6 +2,7 @@ package loudness
 
 import (
 	"context"
+	"errors"
 	"math"
 	"os"
 	"os/exec"
@@ -202,5 +203,16 @@ func TestIsToolFailure(t *testing.T) {
 	}
 	if IsToolFailure("Invalid data found when processing input") || IsToolFailure("") {
 		t.Error("an ffmpeg verdict on the file is not a tool failure")
+	}
+}
+
+// ffmpeg that can't be started at all is ErrToolUnavailable (and still an
+// ErrToolFailed), carrying exec.ErrNotFound when the binary is missing: the
+// loudness task stops on it instead of recording every file as unreadable.
+func TestMeasureWithoutFFmpegIsToolUnavailable(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	_, err := Measure(context.Background(), filepath.Join(t.TempDir(), "a.flac"))
+	if !errors.Is(err, ErrToolUnavailable) || !errors.Is(err, ErrToolFailed) || !errors.Is(err, exec.ErrNotFound) {
+		t.Errorf("Measure with no ffmpeg on PATH: err = %v, want ErrToolUnavailable wrapping exec.ErrNotFound", err)
 	}
 }
