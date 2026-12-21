@@ -885,7 +885,9 @@ func run() error {
 		logger.Warn("media store init from settings failed; using local FS", "err", err)
 		initialStore = mediastore.Local{}
 	}
-	mediaStoreProvider := mediastore.NewProvider(initialStore)
+	// Behind a CDN base, clients stream through the app unless the operator
+	// opted in to presigned bucket URLs (see mediastore.ClientPresigns).
+	mediaStoreProvider := mediastore.NewProvider(initialStore).WithClientPresignBehindCDN(cfg.S3ClientPresign)
 	settingsHandler.SetMediaStoreProvider(mediaStoreProvider)
 	settingsHandler.SetStorageLibraryRoots(storageLibraryRootsAdapter{libs: libSvc})
 	// Read source artwork through the same backend (resize cache stays local).

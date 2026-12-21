@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -21,6 +22,10 @@ import (
 type Provider struct {
 	mu  sync.RWMutex
 	cur Store
+
+	// presignBehindCDN lets ClientURL presign client URLs for a backend
+	// that has a CDN base (see ClientPresigns); env S3_CLIENT_PRESIGN.
+	presignBehindCDN atomic.Bool
 }
 
 var (
@@ -39,6 +44,17 @@ func NewProvider(s Store) *Provider {
 		s = Local{}
 	}
 	return &Provider{cur: s}
+}
+
+// WithClientPresignBehindCDN sets whether a backend with a CDN base still
+// redirects clients to presigned bucket URLs (true) or streams their bytes
+// through the app (false, the default). A backend with no CDN base always
+// presigns. The operator opts in (S3_CLIENT_PRESIGN=true) once the bucket
+// endpoint is reachable from every client and allows the web app's origin in
+// its CORS rule. Returns p for chaining.
+func (p *Provider) WithClientPresignBehindCDN(on bool) *Provider {
+	p.presignBehindCDN.Store(on)
+	return p
 }
 
 // Set replaces the active backend. A nil backend resets to Local (the safe
@@ -87,9 +103,10 @@ func (p *Provider) SignedURL(ctx context.Context, key string, ttl time.Duration)
 }
 
 // PresignedURL implements Presigner by delegating to the active backend when it
-// can presign; otherwise "" (stream through the app), never its SignedURL.
+// may presign for clients (ClientPresigns); otherwise "" (stream through the
+// app), never its SignedURL.
 func (p *Provider) PresignedURL(ctx context.Context, key string, ttl time.Duration) (string, error) {
-	return ClientURL(ctx, p.current(), key, ttl)
+	return ClientURL(ctx, p, key, ttl)
 }
 
 // Walk implements Lister by delegating to the active backend when it supports

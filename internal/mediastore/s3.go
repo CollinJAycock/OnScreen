@@ -237,6 +237,11 @@ func (s *S3) SignedURL(ctx context.Context, key string, ttl time.Duration) (stri
 	return s.PresignedURL(ctx, key, ttl)
 }
 
+// HasCDNBase reports whether a CDN base is configured. ClientURL then streams
+// client bytes through the app unless the operator opted in to presigned
+// bucket URLs (see ClientPresigns).
+func (s *S3) HasCDNBase() bool { return s.cdnBase != "" }
+
 // PresignedURL implements Presigner: a time-limited presigned GET valid against
 // the bucket directly (works with private buckets), whatever the CDN base.
 func (s *S3) PresignedURL(ctx context.Context, key string, ttl time.Duration) (string, error) {

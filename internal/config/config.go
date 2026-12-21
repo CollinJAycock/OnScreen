@@ -253,6 +253,15 @@ type Config struct {
 	// since the resized bytes are identical for every user). Object-storage
 	// deployments don't need this — those bytes already offload via signed URLs.
 	PublicAssetCache bool `env:"PUBLIC_ASSET_CACHE" envDefault:"false"`
+	// S3ClientPresign lets an object-storage backend that has a CDN base set
+	// still 302 clients (direct play, download, artwork, OPDS cover, static
+	// ABR) to time-limited presigned bucket URLs. Off by default: with a CDN
+	// base those bytes stream through this server, because such a deployment's
+	// bucket endpoint is often reachable only from the LAN or the CDN and has
+	// no CORS rule for the web app. Set true once the bucket endpoint is
+	// reachable from every client (and allows the web app's origin in CORS).
+	// Without a CDN base clients are always sent to presigned URLs.
+	S3ClientPresign bool `env:"S3_CLIENT_PRESIGN" envDefault:"false"`
 	// StaticABREnabled turns on the static-ABR pre-encode background task: it
 	// pre-encodes the ABR ladder for the most-played titles to the media store so
 	// their segments serve from object storage / CDN instead of the live-transcode

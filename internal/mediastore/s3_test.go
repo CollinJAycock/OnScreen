@@ -194,33 +194,62 @@ func TestServe_CDNBaseNeverReachesAClient(t *testing.T) {
 	// is the library-relative path, so it is guessable. Serve runs behind the
 	// ACL-checked routes (stream, download, artwork, OPDS cover, static ABR), and
 	// redirecting them there handed a capped or revoked viewer a permanent,
-	// unauthenticated URL for every file in the bucket. Serve must redirect to a
-	// URL the bucket itself checks (a presigned GET) instead.
+	// unauthenticated URL for every file in the bucket. When the operator opted
+	// in to client presigning behind a CDN (S3_CLIENT_PRESIGN), Serve must
+	// redirect to a URL the bucket itself checks (a presigned GET) instead.
 	s := cdnS3(t)
-	for _, store := range []Store{s, NewProvider(s)} {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/media/stream/x", nil)
-		if err := Serve(rec, req, store, "/mnt/media/Movies/x.mkv", "x.mkv", 10*time.Minute); err != nil {
-			t.Fatalf("%T: Serve: %v", store, err)
-		}
-		if rec.Code != http.StatusFound {
-			t.Fatalf("%T: status = %d, want 302", store, rec.Code)
-		}
-		loc := rec.Header().Get("Location")
-		if strings.Contains(loc, "cdn.example.com") {
-			t.Errorf("%T: redirected to the unauthenticated CDN URL %q", store, loc)
-		}
-		for _, want := range []string{"s3.example.com", "Movies/x.mkv", "X-Amz-Signature"} {
-			if !strings.Contains(loc, want) {
-				t.Errorf("%T: Location %q missing %q (want a presigned bucket URL)", store, loc, want)
-			}
+	store := NewProvider(s).WithClientPresignBehindCDN(true)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/media/stream/x", nil)
+	if err := Serve(rec, req, store, "/mnt/media/Movies/x.mkv", "x.mkv", 10*time.Minute); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302", rec.Code)
+	}
+	loc := rec.Header().Get("Location")
+	if strings.Contains(loc, "cdn.example.com") {
+		t.Errorf("redirected to the unauthenticated CDN URL %q", loc)
+	}
+	for _, want := range []string{"s3.example.com", "Movies/x.mkv", "X-Amz-Signature"} {
+		if !strings.Contains(loc, want) {
+			t.Errorf("Location %q missing %q (want a presigned bucket URL)", loc, want)
 		}
 	}
 }
 
-func TestClientURL_PresignsAndIgnoresCDN(t *testing.T) {
+// A deployment with a CDN base used to send clients to the CDN, so its bucket
+// endpoint is often reachable only from the LAN or the CDN (a self-hosted
+// MinIO behind a tunnel, plain http) and has no CORS rule for the web app's
+// static-ABR requests. Redirecting those clients to presigned bucket URLs
+// broke playback on upgrade: by default they stream through the app.
+func TestClientURL_CDNBaseStreamsUnlessOptedIn(t *testing.T) {
+	ctx := context.Background()
 	s := cdnS3(t)
-	got, err := ClientURL(context.Background(), s, "/mnt/media/Movies/x.mkv", time.Minute)
+	for name, store := range map[string]Store{
+		"bare S3":           s,
+		"provider":          NewProvider(s),
+		"provider, opt-out": NewProvider(s).WithClientPresignBehindCDN(false),
+	} {
+		if ClientPresigns(store) {
+			t.Errorf("%s: ClientPresigns = true behind a CDN base without the opt-in", name)
+		}
+		if got, err := ClientURL(ctx, store, "/mnt/media/Movies/x.mkv", time.Minute); err != nil || got != "" {
+			t.Errorf("%s: ClientURL = (%q, %v), want (\"\", nil): stream through the app", name, got, err)
+		}
+	}
+	if p := NewProvider(s); func() bool {
+		u, _ := p.PresignedURL(ctx, "/mnt/media/Movies/x.mkv", time.Minute)
+		return u != ""
+	}() {
+		t.Error("Provider.PresignedURL presigned behind a CDN base without the opt-in")
+	}
+
+	opted := NewProvider(s).WithClientPresignBehindCDN(true)
+	if !ClientPresigns(opted) {
+		t.Error("ClientPresigns = false with S3_CLIENT_PRESIGN")
+	}
+	got, err := ClientURL(ctx, opted, "/mnt/media/Movies/x.mkv", time.Minute)
 	if err != nil {
 		t.Fatalf("ClientURL: %v", err)
 	}
@@ -228,8 +257,32 @@ func TestClientURL_PresignsAndIgnoresCDN(t *testing.T) {
 		t.Errorf("ClientURL = %q, want a presigned bucket URL", got)
 	}
 	// Server-side reads (transcode workers) keep the CDN.
-	if u, _ := s.SignedURL(context.Background(), "/mnt/media/Movies/x.mkv", time.Minute); !strings.HasPrefix(u, "https://cdn.example.com/") {
+	if u, _ := s.SignedURL(ctx, "/mnt/media/Movies/x.mkv", time.Minute); !strings.HasPrefix(u, "https://cdn.example.com/") {
 		t.Errorf("SignedURL = %q, want the CDN URL for server-side reads", u)
+	}
+}
+
+// Without a CDN base, clients are redirected to presigned URLs as before,
+// with or without the opt-in.
+func TestClientURL_PresignsWithoutCDNBase(t *testing.T) {
+	s, err := NewS3(S3Config{
+		Endpoint: "s3.example.com", Region: "us-east-1", Bucket: "media",
+		AccessKey: "AKIAEXAMPLE", SecretKey: "secret", MediaRoot: "/mnt/media", UseSSL: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, store := range []Store{s, NewProvider(s)} {
+		if !ClientPresigns(store) {
+			t.Errorf("%T: ClientPresigns = false with no CDN base", store)
+		}
+		got, err := ClientURL(context.Background(), store, "/mnt/media/Movies/x.mkv", time.Minute)
+		if err != nil || !strings.Contains(got, "X-Amz-Signature") {
+			t.Errorf("%T: ClientURL = (%q, %v), want a presigned bucket URL", store, got, err)
+		}
+	}
+	if ClientPresigns(Local{}) || ClientPresigns(NewProvider(Local{})) {
+		t.Error("ClientPresigns = true for local disk")
 	}
 }
 

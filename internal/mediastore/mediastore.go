@@ -74,7 +74,8 @@ type Presigner interface {
 
 // ClientURL returns a URL a client may be redirected to for key: the
 // backend's presigned URL, valid for ttl. "" (nil error) when the backend
-// can't presign, and the bytes must stream through the app.
+// can't presign for clients (see ClientPresigns), and the bytes must stream
+// through the app.
 //
 // A CDN base URL is deliberately never returned. It is cdnBase/objectKey with
 // no signature and no expiry, and the key is the library-relative path, so
@@ -82,11 +83,49 @@ type Presigner interface {
 // library ACL, rating ceiling, labels and watch limit, for ever. Until a CDN
 // URL signer exists, a CDN base serves only server-side reads.
 func ClientURL(ctx context.Context, s Store, key string, ttl time.Duration) (string, error) {
-	p, ok := s.(Presigner)
+	p, ok := clientPresigner(s)
 	if !ok {
 		return "", nil
 	}
 	return p.PresignedURL(ctx, key, ttl)
+}
+
+// ClientPresigns reports whether ClientURL hands clients presigned URLs for
+// s's objects: the backend (behind a Provider, the active one) can presign,
+// and either has no CDN base or the operator opted in to presigning behind
+// one (Provider.WithClientPresignBehindCDN, env S3_CLIENT_PRESIGN). Callers
+// use it to skip work that only matters for a redirect.
+//
+// Behind a CDN base, clients stream through the app unless opted in. Such a
+// deployment used to send clients to the CDN, so its bucket endpoint is often
+// reachable only from the LAN or the CDN (a self-hosted MinIO behind a tunnel,
+// plain http), and carries no CORS rule for the web app's static-ABR XHRs: a
+// redirect there would break playback after an upgrade.
+func ClientPresigns(s Store) bool {
+	_, ok := clientPresigner(s)
+	return ok
+}
+
+// cdnFronted is implemented by a backend that can have a CDN base (S3).
+type cdnFronted interface {
+	HasCDNBase() bool
+}
+
+// clientPresigner resolves s (through a Provider, to its active backend) to
+// the Presigner whose URLs a client may be sent to; false when there is none.
+func clientPresigner(s Store) (Presigner, bool) {
+	behindCDN := false
+	if p, ok := s.(*Provider); ok {
+		s, behindCDN = p.current(), p.presignBehindCDN.Load()
+	}
+	ps, ok := s.(Presigner)
+	if !ok {
+		return nil, false
+	}
+	if c, ok := s.(cdnFronted); ok && c.HasCDNBase() && !behindCDN {
+		return nil, false
+	}
+	return ps, true
 }
 
 // ErrReferenceObject is SourceURL's refusal: the object's bytes are a playlist
