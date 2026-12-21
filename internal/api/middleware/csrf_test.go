@@ -278,3 +278,44 @@ func TestCSRF_NativeAppOriginsGetNoExemption(t *testing.T) {
 		}
 	}
 }
+
+// SameOriginCookieRead refuses only a cookie-carried request a browser marked
+// same-site or cross-site; a key or Bearer request (no ambient credential)
+// and a request with no cookie pass whatever Sec-Fetch-Site says.
+func TestSameOriginCookieRead(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	h := SameOriginCookieRead(ok)
+	cases := []struct {
+		name   string
+		cookie bool
+		header [2]string
+		site   string
+		want   int
+	}{
+		{"cookie cross-site", true, [2]string{}, "cross-site", http.StatusForbidden},
+		{"cookie same-site", true, [2]string{}, "same-site", http.StatusForbidden},
+		{"cookie same-origin", true, [2]string{}, "same-origin", http.StatusOK},
+		{"cookie none", true, [2]string{}, "none", http.StatusOK},
+		{"cookie absent header", true, [2]string{}, "", http.StatusOK},
+		{"no cookie cross-site", false, [2]string{}, "cross-site", http.StatusOK},
+		{"bearer + cookie cross-site", true, [2]string{"Authorization", "Bearer v4.local.x"}, "cross-site", http.StatusOK},
+		{"api key + cookie cross-site", true, [2]string{"X-Api-Key", "osk_x"}, "cross-site", http.StatusOK},
+	}
+	for _, c := range cases {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/fs/browse?path=x", nil)
+		if c.cookie {
+			req.AddCookie(&http.Cookie{Name: "onscreen_at", Value: "tok"})
+		}
+		if c.header[0] != "" {
+			req.Header.Set(c.header[0], c.header[1])
+		}
+		if c.site != "" {
+			req.Header.Set("Sec-Fetch-Site", c.site)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != c.want {
+			t.Errorf("%s: status %d, want %d", c.name, w.Code, c.want)
+		}
+	}
+}

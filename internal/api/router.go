@@ -1074,6 +1074,10 @@ func NewRouter(h *Handlers) http.Handler {
 			// Filesystem browser — admin only (exposes server directory structure).
 			if h.FS != nil {
 				r.Group(func(r chi.Router) {
+					// Browsing opens the path, and a UNC path makes a Windows
+					// server authenticate to that host: a cross-site link
+					// must not be able to drive it with an admin's cookie.
+					r.Use(middleware.SameOriginCookieRead)
 					r.Use(h.Auth_mw.AdminRequired)
 					r.Get("/fs/browse", h.FS.Browse)
 				})
