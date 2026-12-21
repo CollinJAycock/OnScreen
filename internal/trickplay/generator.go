@@ -39,6 +39,25 @@ var ErrNoFile = errors.New("trickplay: item has no playable file")
 // marks the item skipped instead of retrying it.
 var ErrZeroDuration = errors.New("trickplay: item has zero duration")
 
+// ErrImplausibleDuration is returned for an item whose stored duration is past
+// anything real (maxDurationSec) or would need more sprite sheets than the
+// output naming can order (maxSprites). The duration comes from the file's own
+// header, and spriteFilter pads the video with clones of its last keyframe out
+// to it: a 5 s MKV claiming 1e8 s rendered ~56 GB of sprites on the single
+// trickplay slot. Like ErrZeroDuration it is a property of the item, so the
+// queue marks it skipped instead of retrying.
+var ErrImplausibleDuration = errors.New("trickplay: item duration is implausible")
+
+const (
+	// maxDurationSec matches the scanner's ceiling on a probed duration
+	// (scanner.maxPlausibleDurationSec). New scans never store more, but rows
+	// probed before that clamp existed still can.
+	maxDurationSec = 7 * 24 * 60 * 60
+	// maxSprites is the last sheet number sprite_%03d.jpg (ffmpeg's image2
+	// numbering starts at 1) can give while still sorting in order.
+	maxSprites = 999
+)
+
 // Generator renders trickplay sprite sheets + WebVTT indexes for media items
 // and records state in the trickplay_status table.
 //
@@ -94,6 +113,9 @@ func (g *Generator) Generate(ctx context.Context, itemID uuid.UUID) error {
 	// zero-duration item rather than recorded as a failure.
 	if duration <= 0 || duration < g.spec.IntervalSec {
 		return fmt.Errorf("%w: %s", ErrZeroDuration, itemID)
+	}
+	if duration > maxDurationSec || g.spec.SpriteCount(duration) > maxSprites {
+		return fmt.Errorf("%w: %s claims %ds", ErrImplausibleDuration, itemID, duration)
 	}
 
 	if err := g.store.UpsertPending(ctx, itemID, fileID, g.spec); err != nil {
