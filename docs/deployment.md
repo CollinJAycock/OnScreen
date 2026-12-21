@@ -1228,6 +1228,15 @@ Restart the process after any change.
 
 The `RETAIN_MONTHS` variable (default: 24) controls how long watch history is kept. Older records are purged automatically.
 
+Watch events are stored in one partition per month. At startup and on the 1st
+of each month, partitions that end before the retention horizon are dropped.
+The drop needs a brief exclusive lock on `watch_events`, so each attempt waits
+at most 2 seconds for it and is retried a few times; if a long-running query
+(a backup, an analytics export) holds the table the whole time, the log shows
+`failed to drop old partition` and the next run (the next restart or the 1st
+of next month) tries again. Events that fell into `watch_events_default` (a
+month with no partition when they were written) are not removed by retention.
+
 ---
 
 ## Troubleshooting

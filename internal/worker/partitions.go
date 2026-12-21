@@ -4,11 +4,13 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -25,18 +27,33 @@ type RetainMonthsProvider interface {
 }
 
 // PartitionWorker ensures watch_events has partitions for the current and next
-// 2 months, and detaches partitions older than the retention horizon (ADR-002).
+// 2 months, and drops partitions older than the retention horizon (ADR-002).
 // No pg_partman extension required — keeps deployment dependencies minimal.
 type PartitionWorker struct {
 	pool   *pgxpool.Pool
 	retain RetainMonthsProvider
 	logger *slog.Logger
+
+	// Dropping a partition takes ACCESS EXCLUSIVE on watch_events. While
+	// it waits for that lock every new reader and writer of watch_events
+	// queues behind it, so each attempt gives up after lockTimeout and the
+	// drop is retried dropAttempts times, retryDelay apart.
+	lockTimeout  time.Duration
+	retryDelay   time.Duration
+	dropAttempts int
 }
 
 // NewPartitionWorker creates a PartitionWorker that reads the retention horizon
 // live from the provider on every run.
 func NewPartitionWorker(pool *pgxpool.Pool, retain RetainMonthsProvider, logger *slog.Logger) *PartitionWorker {
-	return &PartitionWorker{pool: pool, retain: retain, logger: logger}
+	return &PartitionWorker{
+		pool:         pool,
+		retain:       retain,
+		logger:       logger,
+		lockTimeout:  2 * time.Second,
+		retryDelay:   10 * time.Second,
+		dropAttempts: 6,
+	}
 }
 
 // Run calls EnsurePartitions on startup, then re-runs on the 1st of each month.
@@ -64,7 +81,7 @@ func (w *PartitionWorker) Run(ctx context.Context) {
 }
 
 // EnsurePartitions creates partitions for the current month + 2 future months
-// and detaches partitions older than the retention horizon. This function is
+// and drops partitions older than the retention horizon. This function is
 // idempotent. RetainMonths() is read fresh on each call so an admin-UI bump
 // of System ▸ Watch History Retention takes effect on the next monthly run.
 func (w *PartitionWorker) EnsurePartitions(ctx context.Context) error {
@@ -79,10 +96,10 @@ func (w *PartitionWorker) EnsurePartitions(ctx context.Context) error {
 		}
 	}
 
-	// Detach old partitions beyond the retention horizon.
+	// Drop old partitions beyond the retention horizon.
 	cutoff := now.AddDate(0, -retainMonths, 0)
-	if err := w.detachOldPartitions(ctx, cutoff); err != nil {
-		return fmt.Errorf("detach old partitions: %w", err)
+	if err := w.dropOldPartitions(ctx, cutoff); err != nil {
+		return fmt.Errorf("drop old partitions: %w", err)
 	}
 
 	w.logger.InfoContext(ctx, "partition worker: partitions ensured",
@@ -125,9 +142,18 @@ func EnsureWatchEventsPartition(ctx context.Context, pool *pgxpool.Pool, month t
 	return err
 }
 
-func (w *PartitionWorker) detachOldPartitions(ctx context.Context, cutoff time.Time) error {
-	// List partitions older than cutoff and detach them.
-	// DETACH PARTITION is instant (no row-level locking).
+// dropOldPartitions drops the monthly partitions that end before cutoff's
+// month.
+//
+// DETACH PARTITION ... CONCURRENTLY can't be used here: PostgreSQL refuses it
+// while a DEFAULT partition exists, and watch_events_default always does. A
+// plain DROP of the partition removes it from watch_events and reclaims the
+// storage in one statement; it needs a brief ACCESS EXCLUSIVE lock on the
+// parent, so each attempt runs under lock_timeout (a long reader makes the
+// attempt give up instead of stalling every heartbeat insert behind the
+// queued lock) and is retried a few times. DROP ... IF EXISTS keeps a second
+// runner (the standalone worker, another replica) harmless.
+func (w *PartitionWorker) dropOldPartitions(ctx context.Context, cutoff time.Time) error {
 	qCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
@@ -157,35 +183,74 @@ func (w *PartitionWorker) detachOldPartitions(ctx context.Context, cutoff time.T
 		return err
 	}
 
+	var errs []error
 	for _, table := range tables {
 		if !validPartitionName.MatchString(table) {
 			w.logger.WarnContext(ctx, "skipping partition with invalid name", "table", table)
 			continue
 		}
-		detachCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		_, err := w.pool.Exec(detachCtx,
-			fmt.Sprintf("ALTER TABLE watch_events DETACH PARTITION %s CONCURRENTLY", table))
-		cancel()
-		if err != nil {
-			w.logger.WarnContext(ctx, "failed to detach old partition",
+		if err := w.dropPartition(ctx, table); err != nil {
+			w.logger.WarnContext(ctx, "failed to drop old partition",
 				"table", table, "err", err)
+			errs = append(errs, fmt.Errorf("%s: %w", table, err))
 			continue
 		}
-		w.logger.InfoContext(ctx, "old partition detached", "table", table)
-
-		// Drop the now-detached table to reclaim storage.
-		dropCtx, dropCancel := context.WithTimeout(ctx, 10*time.Second)
-		_, dropErr := w.pool.Exec(dropCtx,
-			fmt.Sprintf("DROP TABLE IF EXISTS %s", table))
-		dropCancel()
-		if dropErr != nil {
-			w.logger.WarnContext(ctx, "failed to drop detached partition",
-				"table", table, "err", dropErr)
-			continue
-		}
-		w.logger.InfoContext(ctx, "detached partition dropped", "table", table)
+		w.logger.InfoContext(ctx, "old partition dropped", "table", table)
 	}
-	return nil
+	return errors.Join(errs...)
+}
+
+// dropPartition drops one partition, retrying when the parent lock can't be
+// taken within lockTimeout.
+func (w *PartitionWorker) dropPartition(ctx context.Context, table string) error {
+	attempts := max(w.dropAttempts, 1)
+	var err error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		if err = w.dropPartitionOnce(ctx, table); err == nil || !isLockNotAvailable(err) {
+			return err
+		}
+		if attempt == attempts {
+			break
+		}
+		w.logger.DebugContext(ctx, "partition drop: parent table busy, retrying",
+			"table", table, "attempt", attempt)
+		t := time.NewTimer(w.retryDelay)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+	return err
+}
+
+func (w *PartitionWorker) dropPartitionOnce(ctx context.Context, table string) error {
+	dropCtx, cancel := context.WithTimeout(ctx, w.lockTimeout+10*time.Second)
+	defer cancel()
+
+	tx, err := w.pool.Begin(dropCtx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(dropCtx)) }()
+
+	// SET LOCAL takes no bind parameters; the value is a formatted integer.
+	if _, err := tx.Exec(dropCtx,
+		fmt.Sprintf("SET LOCAL lock_timeout = %d", max(w.lockTimeout.Milliseconds(), 1))); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(dropCtx, fmt.Sprintf("DROP TABLE IF EXISTS %s", table)); err != nil {
+		return err
+	}
+	return tx.Commit(dropCtx)
+}
+
+// isLockNotAvailable reports whether err is PostgreSQL's lock_timeout
+// failure (SQLSTATE 55P03).
+func isLockNotAvailable(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
 }
 
 func nextMonthStart() time.Time {
