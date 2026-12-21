@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,6 +14,7 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"github.com/onscreen/onscreen/internal/db/migrations"
+	"github.com/onscreen/onscreen/internal/dbtools"
 )
 
 const (
@@ -97,18 +97,28 @@ func Migrate(dsn string, fsys fs.FS, logger *slog.Logger) error {
 	return nil
 }
 
-// openMigrateDB opens a database/sql handle on dsn for goose, tagged with
-// migrateAppName unless the DSN names the application itself. pgxpool's own
-// pool_* settings (which the server's pools honour from the same DSN) are
-// dropped: through database/sql they would reach Postgres as unknown
-// startup parameters and fail the connection.
+// openMigrateDB opens a database/sql handle on dsn for goose (see
+// migrateConnConfig).
 func openMigrateDB(dsn string) (*sql.DB, string, error) {
+	cfg, app, err := migrateConnConfig(dsn)
+	if err != nil {
+		return nil, "", err
+	}
+	return stdlib.OpenDB(*cfg), app, nil
+}
+
+// migrateConnConfig parses dsn for the migrate connections, tagged with
+// migrateAppName unless the DSN names the application itself. pgxpool's own
+// pool_* settings (dbtools.IsPoolParam), which the server's pools honour
+// from the same DSN, are dropped: through database/sql they would reach
+// Postgres as unknown startup parameters and fail the connection.
+func migrateConnConfig(dsn string) (*pgx.ConnConfig, string, error) {
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return nil, "", fmt.Errorf("parse db config: %w", err)
 	}
 	for k := range cfg.RuntimeParams {
-		if strings.HasPrefix(k, "pool_") {
+		if dbtools.IsPoolParam(k) {
 			delete(cfg.RuntimeParams, k)
 		}
 	}
@@ -117,7 +127,7 @@ func openMigrateDB(dsn string) (*sql.DB, string, error) {
 		app = migrateAppName
 		cfg.RuntimeParams["application_name"] = app
 	}
-	return stdlib.OpenDB(*cfg), app, nil
+	return cfg, app, nil
 }
 
 // migrationWait is one running migrate statement and, when something holds

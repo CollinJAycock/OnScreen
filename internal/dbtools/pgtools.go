@@ -1,6 +1,8 @@
 // Package dbtools resolves PostgreSQL client binaries (pg_dump, pg_restore,
 // psql, …) the server shells out to for backup, restore, and migration
-// helpers.
+// helpers, and prepares DATABASE_URL for consumers other than the server's
+// pgxpool (dsn.go): libpq tools, and one-shot pgx or database/sql
+// connections.
 //
 // Why a dedicated resolver instead of plain exec.LookPath:
 //

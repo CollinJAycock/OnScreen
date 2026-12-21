@@ -696,9 +696,11 @@ func parseGooseVersion(out []byte) (int64, error) {
 // runGooseUp opens a one-shot stdlib connection and runs goose up against
 // the embedded migrations. We can't use the existing pgxpool because this
 // runs after a destructive --clean restore that may have invalidated the
-// pool's prepared statements; a fresh connection is the safe choice.
+// pool's prepared statements; a fresh connection is the safe choice. The
+// DSN loses its pool_* sizing first: through database/sql it would reach
+// Postgres as unknown startup parameters and fail the connection.
 func runGooseUp(ctx context.Context, dsn string, migFS fs.FS) error {
-	db, err := goose.OpenDBWithDriver("pgx", dsn)
+	db, err := goose.OpenDBWithDriver("pgx", dbtools.StripPoolParams(dsn))
 	if err != nil {
 		return fmt.Errorf("open db for migrate: %w", err)
 	}
