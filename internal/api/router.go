@@ -475,7 +475,27 @@ func NewRouter(h *Handlers) http.Handler {
 						shareable := !rated && !root.IsPrivate &&
 							h.PublicAssetCache != nil && h.PublicAssetCache()
 						// Serve resized variant if dimensions requested.
-						if (wParam > 0 || hParam > 0) && h.Artwork != nil {
+						resize := (wParam > 0 || hParam > 0) && h.Artwork != nil
+						// A symbolic link planted under a library root can
+						// point at any file the server can read, and the
+						// extension check says nothing about its target:
+						// Movies/X/fanart.jpg → /opt/onscreen/.env was
+						// served verbatim as the "original". The original
+						// goes out as it is only when the link stays inside
+						// this library's roots or LIBRARY_LINK_ROOTS;
+						// otherwise the file is decoded and re-encoded at
+						// its own size, so anything but a real image is a
+						// 404. (The resize path decodes anyway.)
+						if !resize && !mediastore.StaysInRoots(artStore, abs, root.Paths) {
+							h.Logger.Warn("artwork: link leaves the library roots; serving it re-encoded only",
+								"path", abs)
+							if h.Artwork == nil {
+								http.NotFound(w, req)
+								return
+							}
+							resize = true
+						}
+						if resize {
 							resizedCC := "private, max-age=604800, immutable"
 							if shareable {
 								resizedCC = "public, max-age=604800, immutable"

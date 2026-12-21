@@ -143,6 +143,17 @@ type Config struct {
 	// host of its choosing.
 	BackupAllowedDirs []string `env:"BACKUP_ALLOWED_DIRS" envSeparator:","`
 
+	// LibraryLinkRoots lists absolute directories, besides each library's own
+	// roots, that a symbolic link in a library folder may resolve into for
+	// the files OnScreen reads from it other than media: artwork served as is
+	// and the sidecars a scan reads (.lrc, .nfo, folder / cover art). A link
+	// resolving anywhere else is not read (artwork is then decoded and
+	// re-encoded, so only a real image is served). Media files themselves may
+	// link anywhere (debrid / rclone mounts) and are served only when the scan
+	// probed media in them. Env-only: an admin session must not be able to
+	// widen what a planted link can read.
+	LibraryLinkRoots []string `env:"LIBRARY_LINK_ROOTS" envSeparator:","`
+
 	// ── Scanning (hot-reloadable via SIGHUP) ─────────────────────────────────
 	// ScanFileConcurrency defaults to runtime.NumCPU()*2 (I/O-bound).
 	ScanFileConcurrency    int           `env:"SCAN_FILE_CONCURRENCY"`

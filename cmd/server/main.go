@@ -885,6 +885,11 @@ func run() error {
 		logger.Warn("media store init from settings failed; using local FS", "err", err)
 		initialStore = mediastore.Local{}
 	}
+	// Where a symbolic link in a library folder may resolve for its artwork
+	// and sidecars to be read (see mediastore.WithinRoots).
+	if ignored := mediastore.SetLinkRoots(cfg.LibraryLinkRoots); len(ignored) > 0 {
+		logger.Warn("LIBRARY_LINK_ROOTS: ignoring entries that are not absolute paths", "entries", ignored)
+	}
 	// Behind a CDN base, clients stream through the app unless the operator
 	// opted in to presigned bucket URLs (see mediastore.ClientPresigns).
 	mediaStoreProvider := mediastore.NewProvider(initialStore).WithClientPresignBehindCDN(cfg.S3ClientPresign)

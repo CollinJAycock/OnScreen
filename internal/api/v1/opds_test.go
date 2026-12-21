@@ -283,6 +283,22 @@ func TestOPDS_Cover(t *testing.T) {
 	if rec := get(map[uuid.UUID]struct{}{lib: {}}, &auth.Claims{UserID: uuid.New()}); rec.Code != http.StatusNotFound {
 		t.Errorf("non-image path: %d", rec.Code)
 	}
+
+	// B2: a cover replaced by a link to a file outside the library (the
+	// server's .env) is not served as is.
+	secret := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(secret, []byte("SECRET_KEY=x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(root, "A", "c-poster.jpg")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	linked := "A/c-poster.jpg"
+	it.PosterPath = &linked
+	db.items[itemID] = it
+	if rec := get(map[uuid.UUID]struct{}{lib: {}}, &auth.Claims{UserID: uuid.New()}); rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "SECRET") {
+		t.Errorf("cover linked outside the library: %d %q, want 404", rec.Code, rec.Body.String())
+	}
 }
 
 func TestBookMIMEType(t *testing.T) {
