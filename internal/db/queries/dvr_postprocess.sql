@@ -61,15 +61,17 @@ WHERE recording_id = $1;
 
 -- name: FailInterruptedDVRPostProcess :execrows
 -- A job left 'processing' by a process that died mid-run: its heartbeat is
--- older than @stale_before (or was never written, a job from before
+-- more than @stale_after_secs old (or was never written, a job from before
 -- migration 00069). A job another server is still running keeps a fresh
 -- heartbeat and is left alone. Its temporary output is abandoned and the
 -- capture was never touched (the swap is the last step), so failing it is
--- safe.
+-- safe. The cutoff uses the database clock, which stamped the heartbeats,
+-- so a replica with a skewed clock can't fail a running job.
 UPDATE dvr_postprocess_jobs
 SET status = 'failed', message = 'interrupted by server restart', updated_at = NOW()
 WHERE status = 'processing'
-  AND (heartbeat_at IS NULL OR heartbeat_at < @stale_before::timestamptz);
+  AND (heartbeat_at IS NULL
+       OR heartbeat_at < NOW() - make_interval(secs => @stale_after_secs::double precision));
 
 -- name: HeartbeatDVRPostProcess :exec
 -- The server running a job stamps it while it works.

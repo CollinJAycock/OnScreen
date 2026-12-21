@@ -176,9 +176,10 @@ type DVRQuerier interface {
 	// this server is capturing or finalizing.
 	HeartbeatRecordings(ctx context.Context, ids []uuid.UUID) error
 	// FailStaleRecordings fails the 'recording' rows whose capture heartbeat
-	// is older than staleBefore (their server stopped), skipping exclude
-	// (this server's own captures). Returns the IDs it failed.
-	FailStaleRecordings(ctx context.Context, staleBefore time.Time, exclude []uuid.UUID) ([]uuid.UUID, error)
+	// is more than staleAfter old by the database clock (their server
+	// stopped), skipping exclude (this server's own captures). Returns the
+	// IDs it failed.
+	FailStaleRecordings(ctx context.Context, staleAfter time.Duration, exclude []uuid.UUID) ([]uuid.UUID, error)
 	SetRecordingCompleted(ctx context.Context, id uuid.UUID, itemID uuid.UUID) error
 	SetRecordingFailed(ctx context.Context, id uuid.UUID, errMsg string) error
 	DeleteRecording(ctx context.Context, id uuid.UUID) error

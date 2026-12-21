@@ -118,8 +118,9 @@ type PostProcessStore interface {
 	SetPostProcessMessage(ctx context.Context, recordingID uuid.UUID, msg string) error
 	FinishPostProcess(ctx context.Context, recordingID uuid.UUID, status PostProcessStatus, msg string) error
 	// FailInterruptedPostProcess fails 'processing' jobs whose heartbeat is
-	// older than staleBefore (their server died mid-run).
-	FailInterruptedPostProcess(ctx context.Context, staleBefore time.Time) (int64, error)
+	// more than staleAfter old by the database clock (their server died
+	// mid-run).
+	FailInterruptedPostProcess(ctx context.Context, staleAfter time.Duration) (int64, error)
 	// HeartbeatPostProcess stamps a running job.
 	HeartbeatPostProcess(ctx context.Context, recordingID uuid.UUID) error
 	// FindMediaFileID returns uuid.Nil when no media_files row has path.
@@ -294,7 +295,9 @@ func (p *PostProcessor) Run(ctx context.Context) error {
 }
 
 func (p *PostProcessor) failInterrupted(ctx context.Context) {
-	n, err := p.store.FailInterruptedPostProcess(ctx, time.Now().Add(-p.cfg.StaleAfter))
+	// The cutoff is computed in SQL from the database clock, never this
+	// host's (see FailInterruptedDVRPostProcess).
+	n, err := p.store.FailInterruptedPostProcess(ctx, p.cfg.StaleAfter)
 	if err != nil {
 		p.logger.WarnContext(ctx, "dvr post-process: reconcile interrupted jobs", "err", err)
 	} else if n > 0 {

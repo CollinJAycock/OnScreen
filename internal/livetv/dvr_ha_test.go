@@ -43,11 +43,14 @@ func TestDVR_ReconcileSparesLiveCapturesOnOtherReplicas(t *testing.T) {
 	if got := q.status(own.ID); got != RecordingStatusRecording {
 		t.Errorf("this worker's own capture was marked %q", got)
 	}
+	// The worker passes the stale window, not a cutoff from its own clock:
+	// the database applies it to its own NOW(), the clock that stamped the
+	// heartbeats, so a replica with a skewed clock can't fail live captures.
 	q.mu.Lock()
-	staleBefore := q.staleCalls[len(q.staleCalls)-1]
+	window := q.staleCalls[len(q.staleCalls)-1]
 	q.mu.Unlock()
-	if d := time.Since(staleBefore); d < dvrCaptureStaleAfter-time.Second || d > dvrCaptureStaleAfter+time.Minute {
-		t.Errorf("stale cutoff %s ago, want about %s", d.Round(time.Second), dvrCaptureStaleAfter)
+	if window != dvrCaptureStaleAfter {
+		t.Errorf("stale window = %s, want %s", window, dvrCaptureStaleAfter)
 	}
 }
 

@@ -122,7 +122,7 @@ type dvrFakeQuerier struct {
 	nodes      map[uuid.UUID]string
 	beats      map[uuid.UUID]time.Time
 	beatCalls  [][]uuid.UUID
-	staleCalls []time.Time
+	staleCalls []time.Duration
 }
 
 func newDVRFakeQuerier() *dvrFakeQuerier {
@@ -206,11 +206,12 @@ func (q *dvrFakeQuerier) HeartbeatRecordings(_ context.Context, ids []uuid.UUID)
 }
 
 // FailStaleRecordings mirrors the SQL: 'recording' rows whose heartbeat is
-// missing or older than staleBefore, minus exclude.
-func (q *dvrFakeQuerier) FailStaleRecordings(_ context.Context, staleBefore time.Time, exclude []uuid.UUID) ([]uuid.UUID, error) {
+// missing or more than staleAfter old, minus exclude.
+func (q *dvrFakeQuerier) FailStaleRecordings(_ context.Context, staleAfter time.Duration, exclude []uuid.UUID) ([]uuid.UUID, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.staleCalls = append(q.staleCalls, staleBefore)
+	q.staleCalls = append(q.staleCalls, staleAfter)
+	staleBefore := time.Now().Add(-staleAfter)
 	skip := map[uuid.UUID]bool{}
 	for _, id := range exclude {
 		skip[id] = true

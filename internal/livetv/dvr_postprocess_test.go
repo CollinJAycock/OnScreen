@@ -69,7 +69,7 @@ type ppFakeStore struct {
 
 	owners map[uuid.UUID]string    // job owner_node ("" = any)
 	beats  map[uuid.UUID]time.Time // job heartbeat_at
-	stales []time.Time             // FailInterruptedPostProcess calls
+	stales []time.Duration         // FailInterruptedPostProcess calls
 }
 
 func newPPFakeStore() *ppFakeStore {
@@ -144,11 +144,12 @@ func (s *ppFakeStore) FinishPostProcess(_ context.Context, id uuid.UUID, st Post
 }
 
 // FailInterruptedPostProcess mirrors the SQL: 'processing' jobs whose
-// heartbeat is missing or older than staleBefore.
-func (s *ppFakeStore) FailInterruptedPostProcess(_ context.Context, staleBefore time.Time) (int64, error) {
+// heartbeat is missing or more than staleAfter old.
+func (s *ppFakeStore) FailInterruptedPostProcess(_ context.Context, staleAfter time.Duration) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.stales = append(s.stales, staleBefore)
+	s.stales = append(s.stales, staleAfter)
+	staleBefore := time.Now().Add(-staleAfter)
 	var n int64
 	for id, j := range s.jobs {
 		beat, ok := s.beats[id]

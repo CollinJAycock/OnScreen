@@ -241,13 +241,13 @@ func (a *dvrAdapter) HeartbeatRecordings(ctx context.Context, ids []uuid.UUID) e
 	return a.q.HeartbeatRecordings(ctx, ids)
 }
 
-func (a *dvrAdapter) FailStaleRecordings(ctx context.Context, staleBefore time.Time, exclude []uuid.UUID) ([]uuid.UUID, error) {
+func (a *dvrAdapter) FailStaleRecordings(ctx context.Context, staleAfter time.Duration, exclude []uuid.UUID) ([]uuid.UUID, error) {
 	if exclude == nil {
 		exclude = []uuid.UUID{} // NOT (id = ANY(NULL)) is NULL: it would match nothing
 	}
 	rows, err := a.q.FailStaleRecordings(ctx, gen.FailStaleRecordingsParams{
-		StaleBefore: pgtype.Timestamptz{Time: staleBefore, Valid: true},
-		Exclude:     exclude,
+		StaleAfterSecs: staleAfter.Seconds(),
+		Exclude:        exclude,
 	})
 	if err != nil {
 		return nil, err

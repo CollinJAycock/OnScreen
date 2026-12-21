@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	v1 "github.com/onscreen/onscreen/internal/api/v1"
@@ -93,8 +92,8 @@ func (a *dvrPostProcessAdapter) FinishPostProcess(ctx context.Context, recording
 	})
 }
 
-func (a *dvrPostProcessAdapter) FailInterruptedPostProcess(ctx context.Context, staleBefore time.Time) (int64, error) {
-	return a.q.FailInterruptedDVRPostProcess(ctx, pgtype.Timestamptz{Time: staleBefore, Valid: true})
+func (a *dvrPostProcessAdapter) FailInterruptedPostProcess(ctx context.Context, staleAfter time.Duration) (int64, error) {
+	return a.q.FailInterruptedDVRPostProcess(ctx, staleAfter.Seconds())
 }
 
 func (a *dvrPostProcessAdapter) HeartbeatPostProcess(ctx context.Context, recordingID uuid.UUID) error {

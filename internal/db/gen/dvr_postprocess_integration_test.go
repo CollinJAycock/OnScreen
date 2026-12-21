@@ -95,11 +95,24 @@ func TestDVRPostProcess_Integration_QueueLifecycle(t *testing.T) {
 		t.Fatalf("second claim = %+v, %v; want recB", job, err)
 	}
 	// A job still heartbeating (another replica is running it) is left alone.
-	if n, err := q.FailInterruptedDVRPostProcess(ctx, pgtype.Timestamptz{Time: time.Now().Add(-3 * time.Minute), Valid: true}); err != nil || n != 0 {
+	staleSecs := (3 * time.Minute).Seconds()
+	if n, err := q.FailInterruptedDVRPostProcess(ctx, staleSecs); err != nil || n != 0 {
 		t.Fatalf("fail interrupted with a fresh heartbeat: n=%d err=%v, want 0", n, err)
 	}
-	// Once its heartbeat is stale (the server died mid-run), it is failed.
-	if n, err := q.FailInterruptedDVRPostProcess(ctx, pgtype.Timestamptz{Time: time.Now().Add(time.Second), Valid: true}); err != nil || n != 1 {
+	// Two minutes old by the database clock is still inside the window...
+	if _, err := pool.Exec(ctx,
+		`UPDATE dvr_postprocess_jobs SET heartbeat_at = now() - interval '2 minutes' WHERE recording_id = $1`, recB); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := q.FailInterruptedDVRPostProcess(ctx, staleSecs); err != nil || n != 0 {
+		t.Fatalf("fail interrupted inside the stale window: n=%d err=%v, want 0", n, err)
+	}
+	// ... and once it is past it (the server died mid-run), the job is failed.
+	if _, err := pool.Exec(ctx,
+		`UPDATE dvr_postprocess_jobs SET heartbeat_at = now() - interval '4 minutes' WHERE recording_id = $1`, recB); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := q.FailInterruptedDVRPostProcess(ctx, staleSecs); err != nil || n != 1 {
 		t.Fatalf("fail interrupted: n=%d err=%v", n, err)
 	}
 	b, _ := q.GetDVRPostProcessJob(ctx, recB)
@@ -231,13 +244,15 @@ func TestDVROwnership_Integration(t *testing.T) {
 			t.Fatalf("backdate: %v", err)
 		}
 	}
-	staleCutoff := pgtype.Timestamptz{Time: time.Now().Add(-3 * time.Minute), Valid: true}
+	// The stale window is applied to the database's NOW() (the clock that
+	// stamps heartbeats), not to a cutoff from the caller's clock.
+	staleSecs := (3 * time.Minute).Seconds()
 	failStale := func(exclude ...uuid.UUID) []uuid.UUID {
 		t.Helper()
 		if exclude == nil {
 			exclude = []uuid.UUID{}
 		}
-		rows, err := q.FailStaleRecordings(ctx, gen.FailStaleRecordingsParams{StaleBefore: staleCutoff, Exclude: exclude})
+		rows, err := q.FailStaleRecordings(ctx, gen.FailStaleRecordingsParams{StaleAfterSecs: staleSecs, Exclude: exclude})
 		if err != nil {
 			t.Fatalf("FailStaleRecordings: %v", err)
 		}
@@ -272,6 +287,14 @@ func TestDVROwnership_Integration(t *testing.T) {
 	}
 	if ids := failStale(); len(ids) != 0 {
 		t.Fatalf("a heartbeated capture was failed: %v", ids)
+	}
+	// Two minutes old by the database clock is inside the three-minute window.
+	if _, err := pool.Exec(ctx,
+		`UPDATE recordings SET capture_heartbeat_at = now() - interval '2 minutes' WHERE id = $1`, rec); err != nil {
+		t.Fatal(err)
+	}
+	if ids := failStale(); len(ids) != 0 {
+		t.Fatalf("a capture inside the stale window was failed: %v", ids)
 	}
 	// Stale, but the caller's own capture: excluded.
 	backdate(rec)
@@ -344,7 +367,7 @@ func TestDVROwnership_Integration(t *testing.T) {
 	if err := q.HeartbeatDVRPostProcess(ctx, done); err != nil {
 		t.Fatalf("HeartbeatDVRPostProcess: %v", err)
 	}
-	if n, err := q.FailInterruptedDVRPostProcess(ctx, staleCutoff); err != nil || n != 0 {
+	if n, err := q.FailInterruptedDVRPostProcess(ctx, staleSecs); err != nil || n != 0 {
 		t.Errorf("a heartbeated job was failed as interrupted: n=%d err=%v", n, err)
 	}
 }

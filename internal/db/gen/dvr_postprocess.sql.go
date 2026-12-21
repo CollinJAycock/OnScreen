@@ -9,7 +9,6 @@ import (
 	"context"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const claimNextDVRPostProcess = `-- name: ClaimNextDVRPostProcess :one
@@ -103,17 +102,19 @@ const failInterruptedDVRPostProcess = `-- name: FailInterruptedDVRPostProcess :e
 UPDATE dvr_postprocess_jobs
 SET status = 'failed', message = 'interrupted by server restart', updated_at = NOW()
 WHERE status = 'processing'
-  AND (heartbeat_at IS NULL OR heartbeat_at < $1::timestamptz)
+  AND (heartbeat_at IS NULL
+       OR heartbeat_at < NOW() - make_interval(secs => $1::double precision))
 `
 
 // A job left 'processing' by a process that died mid-run: its heartbeat is
-// older than @stale_before (or was never written, a job from before
+// more than @stale_after_secs old (or was never written, a job from before
 // migration 00069). A job another server is still running keeps a fresh
 // heartbeat and is left alone. Its temporary output is abandoned and the
 // capture was never touched (the swap is the last step), so failing it is
-// safe.
-func (q *Queries) FailInterruptedDVRPostProcess(ctx context.Context, staleBefore pgtype.Timestamptz) (int64, error) {
-	result, err := q.db.Exec(ctx, failInterruptedDVRPostProcess, staleBefore)
+// safe. The cutoff uses the database clock, which stamped the heartbeats,
+// so a replica with a skewed clock can't fail a running job.
+func (q *Queries) FailInterruptedDVRPostProcess(ctx context.Context, staleAfterSecs float64) (int64, error) {
+	result, err := q.db.Exec(ctx, failInterruptedDVRPostProcess, staleAfterSecs)
 	if err != nil {
 		return 0, err
 	}

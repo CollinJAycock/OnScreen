@@ -151,14 +151,15 @@ const failStaleRecordings = `-- name: FailStaleRecordings :many
 UPDATE recordings
 SET status = 'failed', error = 'interrupted by server restart', updated_at = NOW()
 WHERE status = 'recording'
-  AND (capture_heartbeat_at IS NULL OR capture_heartbeat_at < $1::timestamptz)
+  AND (capture_heartbeat_at IS NULL
+       OR capture_heartbeat_at < NOW() - make_interval(secs => $1::double precision))
   AND NOT (id = ANY($2::uuid[]))
 RETURNING id, title
 `
 
 type FailStaleRecordingsParams struct {
-	StaleBefore pgtype.Timestamptz `json:"stale_before"`
-	Exclude     []uuid.UUID        `json:"exclude"`
+	StaleAfterSecs float64     `json:"stale_after_secs"`
+	Exclude        []uuid.UUID `json:"exclude"`
 }
 
 type FailStaleRecordingsRow struct {
@@ -167,12 +168,16 @@ type FailStaleRecordingsRow struct {
 }
 
 // Recordings left 'recording' by a server that stopped capturing them: the
-// capture heartbeat is older than @stale_before, or was never written (a
-// row from before migration 00069). A healthy server's captures keep a
-// fresh heartbeat and are never touched, and the calling server's own
-// captures (@exclude) are skipped even if its heartbeat writes failed.
+// capture heartbeat is more than @stale_after_secs old, or was never
+// written (a row from before migration 00069). A healthy server's captures
+// keep a fresh heartbeat and are never touched, and the calling server's
+// own captures (@exclude) are skipped even if its heartbeat writes failed.
+//
+// The cutoff is computed from the database clock, the same clock that
+// stamped the heartbeats: a cutoff from the caller's clock let a replica
+// whose clock ran fast fail every live capture.
 func (q *Queries) FailStaleRecordings(ctx context.Context, arg FailStaleRecordingsParams) ([]FailStaleRecordingsRow, error) {
-	rows, err := q.db.Query(ctx, failStaleRecordings, arg.StaleBefore, arg.Exclude)
+	rows, err := q.db.Query(ctx, failStaleRecordings, arg.StaleAfterSecs, arg.Exclude)
 	if err != nil {
 		return nil, err
 	}

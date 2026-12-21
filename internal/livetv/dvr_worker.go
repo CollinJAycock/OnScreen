@@ -649,7 +649,10 @@ func (w *DVRWorker) markCompleted(ctx context.Context, recID, itemID uuid.UUID) 
 // writes have been failing.
 func (w *DVRWorker) reconcileInterrupted(ctx context.Context) {
 	w.lastReconcile = time.Now()
-	failed, err := w.q.FailStaleRecordings(ctx, time.Now().Add(-w.staleAfter), w.activeIDs())
+	// The cutoff is computed in SQL from the database clock (which stamped
+	// the heartbeats), never from this host's: a fast clock here would fail
+	// every live capture on the other replicas.
+	failed, err := w.q.FailStaleRecordings(ctx, w.staleAfter, w.activeIDs())
 	if err != nil {
 		w.logger.WarnContext(ctx, "dvr: reconcile interrupted recordings", "err", err)
 		return
