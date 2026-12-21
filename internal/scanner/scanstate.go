@@ -43,6 +43,16 @@ type scanState struct {
 	// directory scan limits its empty-item cleanup and its dedupe to these
 	// items and their ancestors (scopeIDs) instead of the whole library.
 	touched sync.Map // uuid.UUID -> struct{}
+
+	// artLookups holds the books and authors (by item ID) whose external
+	// art lookup — OpenLibrary cover, Wikipedia portrait — this scan has
+	// already made or started. A multi-file book reaches that lookup once
+	// per chapter file and an author once per book; without this, a book
+	// with no cover asked OpenLibrary and Wikipedia again for every chapter
+	// (40 chapters, 40 searches each, run in parallel by the scan workers).
+	// A miss is remembered for the rest of the scan; the next scan asks
+	// again. Values are struct{}.
+	artLookups sync.Map
 }
 
 // touch records ids as touched by this run; uuid.Nil is ignored.
@@ -65,6 +75,19 @@ func (st *scanState) scopeIDs() []uuid.UUID {
 		return true
 	})
 	return out
+}
+
+// claimExternalArtLookup reports whether the caller should make the
+// external art lookup for item id: true the first time in a scan, false
+// after (LoadOrStore makes concurrent chapter workers agree on one).
+// Outside a scan every call is true, as before.
+func claimExternalArtLookup(ctx context.Context, id uuid.UUID) bool {
+	st := scanStateFrom(ctx)
+	if st == nil {
+		return true
+	}
+	_, done := st.artLookups.LoadOrStore(id, struct{}{})
+	return !done
 }
 
 type scanStateKey struct{}

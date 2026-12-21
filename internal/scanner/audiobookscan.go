@@ -387,10 +387,15 @@ var externalArtHTTPClient = safehttp.NewClient(safehttp.DialPolicy{}, 15*time.Se
 // on the next pass via syncAudiobookPosterPaths). The actual
 // HTTP fetches only happen on the first scan that lands an empty
 // poster_path; once a row has art, we never re-query.
+//
+// Within a scan each book and each author is looked up at most once
+// (claimExternalArtLookup): a multi-file book calls this for every chapter
+// file, and a miss stores nothing, so without the claim every chapter of a
+// coverless book searched OpenLibrary and Wikipedia again.
 func (s *Scanner) fetchExternalAudiobookArt(ctx context.Context, book, author *media.Item, filePath string, roots []string, parsedAuthor string) {
 	bookDir := filepath.Dir(filePath)
 
-	if book != nil && (book.PosterPath == nil || *book.PosterPath == "") {
+	if book != nil && (book.PosterPath == nil || *book.PosterPath == "") && claimExternalArtLookup(ctx, book.ID) {
 		olAuthor := parsedAuthor
 		if olAuthor == "" && book.OriginalTitle != nil {
 			olAuthor = *book.OriginalTitle
@@ -416,7 +421,7 @@ func (s *Scanner) fetchExternalAudiobookArt(ctx context.Context, book, author *m
 	// Author portrait. Skip if author already has art (either from
 	// cascading book cover via syncAudiobookPosterPaths above, or from
 	// an earlier scan, or from Fix Match).
-	if author != nil && (author.PosterPath == nil || *author.PosterPath == "") {
+	if author != nil && (author.PosterPath == nil || *author.PosterPath == "") && claimExternalArtLookup(ctx, author.ID) {
 		// Authors live in their own directory at <root>/<Author>/...; we
 		// store the portrait there so the /artwork/* route can resolve
 		// {author.id}-poster.jpg the same way book covers resolve
