@@ -11,9 +11,13 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
+import retrofit2.HttpException
+import retrofit2.Response
 import tv.onscreen.mobile.R
 import tv.onscreen.mobile.data.model.PairCodeResponse
 import tv.onscreen.mobile.data.model.TokenPair
@@ -127,6 +131,38 @@ class PairViewModelTest {
         assertThat(s).isInstanceOf(PairState.ServerReady::class.java)
         // The server's message is shown as it was sent, never translated.
         assertThat((s as PairState.ServerReady).loginError).isEqualTo(UiText.raw("bad credentials"))
+    }
+
+    // Past the server's daily 2FA cap the right code is refused too; the code
+    // step says to use a recovery code or ask an admin instead of "HTTP 401".
+    @Test
+    fun `verifyTotp past the daily cap says to use a recovery code`() = runTest(dispatcher) {
+        val auth = mockk<AuthRepository>()
+        coEvery { auth.verifyTotp("c", "123456") } throws HttpException(
+            Response.error<Any>(
+                401,
+                """{"error":{"code":"TOTP_LOCKED","message":"locked"}}"""
+                    .toResponseBody("application/json".toMediaTypeOrNull()),
+            ),
+        )
+        coEvery { auth.verifyTotp("c", "000000") } throws HttpException(
+            Response.error<Any>(
+                401,
+                """{"error":{"code":"UNAUTHORIZED","message":"invalid code"}}"""
+                    .toResponseBody("application/json".toMediaTypeOrNull()),
+            ),
+        )
+
+        val vm = vm(auth)
+        vm.verifyTotp("c", "123456")
+        advanceUntilIdle()
+        assertThat(vm.state.value)
+            .isEqualTo(PairState.TotpRequired("c", UiText.res(R.string.pair_error_totp_locked)))
+
+        vm.verifyTotp("c", "000000")
+        advanceUntilIdle()
+        val other = (vm.state.value as PairState.TotpRequired).error
+        assertThat(other).isNotEqualTo(UiText.res(R.string.pair_error_totp_locked))
     }
 
     @Test

@@ -137,7 +137,15 @@
       syncAccountLanguage();
       goto(nextRedirect ?? '/');
     } catch (e: unknown) {
-      error = e instanceof Error ? e.message : t('login.verificationFailed');
+      if (e instanceof ApiRequestError && e.code === 'TOTP_LOCKED') {
+        // Too many wrong codes today: the server refuses every authenticator
+        // code now, the right one included, so retyping it can't work. A
+        // recovery code still does (or an admin's reset): switch to it.
+        useRecoveryCode = true;
+        error = t('login.totpLocked');
+      } else {
+        error = e instanceof Error ? e.message : t('login.verificationFailed');
+      }
       totpCode = '';
     } finally {
       loading = false;

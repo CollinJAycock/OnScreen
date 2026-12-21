@@ -147,6 +147,33 @@ func TestTOTP_Verify_BadCode401(t *testing.T) {
 	}
 }
 
+// Past the daily cap the owner's RIGHT code got the same 401 "invalid code"
+// as a wrong guess, so they kept retyping it. The cap now has its own code
+// (still 401) telling them a recovery code or an admin reset still works;
+// every other refusal keeps the generic one.
+func TestTOTP_Verify_DailyCapSaysSo(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		code string
+	}{
+		{"daily cap", &TOTPFailedError{UserID: uuid.New(), Username: "alice", Locked: true, DailyCap: true}, "TOTP_LOCKED"},
+		{"15-minute cap", &TOTPFailedError{UserID: uuid.New(), Username: "alice", Locked: true}, "UNAUTHORIZED"},
+		{"wrong code", &TOTPFailedError{UserID: uuid.New(), Username: "alice"}, "UNAUTHORIZED"},
+		{"bad challenge", ErrInvalidTOTPChallenge, "UNAUTHORIZED"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newTOTPHandler(&mockTOTPService{verifyErr: c.err})
+			rec := httptest.NewRecorder()
+			h.Verify(rec, totpReq("POST", "/auth/totp/verify", `{"login_challenge_token":"t","code":"123456"}`, false))
+			if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), `"code":"`+c.code+`"`) {
+				t.Errorf("got %d %s, want 401 %s", rec.Code, rec.Body.String(), c.code)
+			}
+		})
+	}
+}
+
 func TestTOTP_Verify_InvalidChallenge401(t *testing.T) {
 	h := newTOTPHandler(&mockTOTPService{verifyErr: ErrInvalidTOTPChallenge})
 	rec := httptest.NewRecorder()

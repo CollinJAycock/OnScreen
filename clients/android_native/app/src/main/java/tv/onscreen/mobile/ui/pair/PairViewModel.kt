@@ -10,7 +10,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import retrofit2.HttpException
 import tv.onscreen.mobile.R
+import tv.onscreen.mobile.data.api.apiError
 import tv.onscreen.mobile.data.model.AuthProviders
 import tv.onscreen.mobile.data.model.PairCodeResponse
 import tv.onscreen.mobile.data.repository.AuthRepository
@@ -138,7 +140,7 @@ class PairViewModel @Inject constructor(
                 authRepo.verifyTotp(challengeToken, code)
                 _state.value = PairState.Done
             } catch (e: Exception) {
-                _state.value = PairState.TotpRequired(challengeToken, e.message.orRes(R.string.pair_error_verify))
+                _state.value = PairState.TotpRequired(challengeToken, totpVerifyError(e))
             }
         }
     }
@@ -283,6 +285,20 @@ class PairViewModel @Inject constructor(
         }
     }
 }
+
+/** What the code step shows for a refused code. Past the server's daily cap
+ *  (401 TOTP_LOCKED) every authenticator code is refused, the right one
+ *  included, so it says what still works: a recovery code, or an admin's
+ *  reset. Anything else: the server's message, else the generic line. */
+internal fun totpVerifyError(e: Exception): UiText {
+    if (e is HttpException && e.code() == 401 && e.apiError()?.code == TOTP_LOCKED) {
+        return UiText.res(R.string.pair_error_totp_locked)
+    }
+    return e.message.orRes(R.string.pair_error_verify)
+}
+
+/** The server's error code for the daily second-factor cap. */
+internal const val TOTP_LOCKED = "TOTP_LOCKED"
 
 /** The server's own message when there is one (shown as sent), else
  *  [fallback] in the app's language. */

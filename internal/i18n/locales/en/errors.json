@@ -43,6 +43,7 @@
   "error.totp.notPending": "start setup before activating",
   "error.totp.badCodeStillOn": "that code didn't match — 2FA is still on",
   "error.totp.invalidCode": "invalid code",
+  "error.totp.locked": "too many wrong codes today, so authenticator codes are turned off for this account for now; sign in with a recovery code, or ask an admin to reset your two-factor sign-in",
   "error.totp.passwordRequired": "enter your current password to set up two-factor auth",
   "error.totp.resetSelf": "turn your own two-factor auth off in Settings → Security",
   "error.reauth.passwordIncorrect": "password incorrect",

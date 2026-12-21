@@ -1017,7 +1017,7 @@ func (s *authService) VerifyTOTPLogin(ctx context.Context, challengeToken, code 
 	if s.rateLimiter != nil {
 		if allowed, _ := s.rateLimiter.CheckFailures(ctx, loginTOTPDailyKey(user.ID), MaxTOTPFailuresPerDay); !allowed && !recoveryCode {
 			s.logger.WarnContext(ctx, "daily TOTP login cap hit; recovery code or admin reset required", "user_id", user.ID)
-			return nil, failed(true)
+			return nil, &v1.TOTPFailedError{UserID: user.ID, Username: user.Username, Locked: true, DailyCap: true}
 		}
 	}
 

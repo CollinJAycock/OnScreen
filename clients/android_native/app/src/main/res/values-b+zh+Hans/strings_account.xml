@@ -36,6 +36,7 @@
     <string name="pair_error_start">无法开始配对</string>
     <string name="pair_error_login">登录失败</string>
     <string name="pair_error_verify">验证失败</string>
+    <string name="pair_error_totp_locked">今天输错代码的次数过多，此账户暂时不接受身份验证器代码。请输入你的恢复码，或请管理员重置你的双重验证。</string>
     <string name="pair_error_ldap">LDAP 登录失败</string>
     <string name="pair_error_no_server">未设置服务器网址，请检查连接</string>
     <string name="pair_error_sso">无法开始 SSO 登录</string>

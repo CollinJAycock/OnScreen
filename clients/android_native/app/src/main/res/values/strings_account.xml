@@ -42,6 +42,7 @@
     <string name="pair_error_start">couldn\'t start pairing</string>
     <string name="pair_error_login">login failed</string>
     <string name="pair_error_verify">verification failed</string>
+    <string name="pair_error_totp_locked">Too many wrong codes today, so authenticator codes are turned off for this account for now. Enter one of your recovery codes, or ask an admin to reset your two-factor sign-in.</string>
     <string name="pair_error_ldap">LDAP login failed</string>
     <string name="pair_error_no_server">server URL not set — check connection</string>
     <string name="pair_error_sso">couldn\'t start SSO sign-in</string>

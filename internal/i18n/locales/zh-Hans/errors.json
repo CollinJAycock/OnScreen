@@ -43,6 +43,7 @@
   "error.totp.notPending": "请先开始设置，再启用",
   "error.totp.badCodeStillOn": "代码不匹配，双重验证仍处于开启状态",
   "error.totp.invalidCode": "代码无效",
+  "error.totp.locked": "今天输错代码的次数过多，此账户暂时不接受身份验证器代码；请使用恢复码登录，或请管理员重置你的双重验证",
   "error.totp.passwordRequired": "请输入当前密码以设置双重验证",
   "error.totp.resetSelf": "请在“设置 → 安全”中关闭你自己的双重验证",
   "error.reauth.passwordIncorrect": "密码不正确",

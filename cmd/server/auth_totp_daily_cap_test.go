@@ -37,8 +37,8 @@ func TestVerifyTOTPLogin_DailyCapLocksTOTPButNotRecoveryCodes(t *testing.T) {
 	// right code is refused, and the refusal says so (for the audit row).
 	_, err := f.svc.VerifyTOTPLogin(ctx, challenge, f.code(t))
 	var fe *v1.TOTPFailedError
-	if !errors.As(err, &fe) || !fe.Locked {
-		t.Fatalf("correct code after %d misses: got %v, want a locked refusal", MaxTOTPFailuresPerDay, err)
+	if !errors.As(err, &fe) || !fe.Locked || !fe.DailyCap {
+		t.Fatalf("correct code after %d misses: got %v, want a daily-cap refusal", MaxTOTPFailuresPerDay, err)
 	}
 	// A recovery code still gets the owner in.
 	if _, err := f.svc.VerifyTOTPLogin(ctx, challenge, challengeRecoveryCode); err != nil {
@@ -58,5 +58,10 @@ func TestVerifyTOTPLogin_RecoveryGuessesCount(t *testing.T) {
 	var fe *v1.TOTPFailedError
 	if !errors.As(err, &fe) || !fe.Locked {
 		t.Fatalf("after %d wrong recovery codes: got %v, want a locked refusal", MaxTOTPFailuresPerUser, err)
+	}
+	// The 15-minute cap, not the daily one: a recovery code doesn't help
+	// there either, so it isn't reported as TOTP_LOCKED.
+	if fe.DailyCap {
+		t.Error("15-minute lock reported as the daily cap")
 	}
 }

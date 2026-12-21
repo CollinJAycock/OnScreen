@@ -43,6 +43,7 @@
   "error.totp.notPending": "inicia la configuración antes de activarla",
   "error.totp.badCodeStillOn": "ese código no coincide; la verificación en dos pasos sigue activada",
   "error.totp.invalidCode": "el código no es válido",
+  "error.totp.locked": "demasiados códigos incorrectos hoy, así que los códigos de la app de autenticación están desactivados por ahora en esta cuenta; inicia sesión con un código de recuperación o pide a un administrador que restablezca tu verificación en dos pasos",
   "error.totp.passwordRequired": "introduce tu contraseña actual para configurar la verificación en dos pasos",
   "error.totp.resetSelf": "desactiva tu propia verificación en dos pasos en Ajustes → Seguridad",
   "error.reauth.passwordIncorrect": "la contraseña no es correcta",

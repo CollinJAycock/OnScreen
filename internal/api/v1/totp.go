@@ -43,11 +43,15 @@ var (
 // TOTPFailedError is a refused login second factor for a known account (the
 // challenge was valid). It matches ErrBadTOTPCode, and carries who it was
 // for so the handler can audit it; Locked means a guess cap refused the
-// attempt before the code was checked.
+// attempt before the code was checked. DailyCap means the long-horizon cap
+// did: no authenticator code is accepted now, the right one included, until
+// a day passes without a miss; a recovery code or an admin's reset still
+// gets the owner in, and the handler says so (TOTP_LOCKED).
 type TOTPFailedError struct {
 	UserID   uuid.UUID
 	Username string
 	Locked   bool
+	DailyCap bool
 }
 
 func (e *TOTPFailedError) Error() string { return ErrBadTOTPCode.Error() }
@@ -415,9 +419,22 @@ func (h *TOTPHandler) Verify(w http.ResponseWriter, r *http.Request) {
 		// whoever is guessing already has the password. A bad challenge names
 		// nobody and stays out of the log.
 		var fe *TOTPFailedError
-		if errors.As(err, &fe) && h.audit != nil {
-			h.audit.Log(r.Context(), &fe.UserID, audit.ActionTOTPFailed, fe.Username,
-				map[string]any{"locked": fe.Locked}, audit.ClientIP(r))
+		isFailed := errors.As(err, &fe)
+		if isFailed && h.audit != nil {
+			detail := map[string]any{"locked": fe.Locked}
+			if fe.DailyCap {
+				detail["daily_cap"] = true
+			}
+			h.audit.Log(r.Context(), &fe.UserID, audit.ActionTOTPFailed, fe.Username, detail, audit.ClientIP(r))
+		}
+		// Past the daily cap the owner's RIGHT code is refused too, so
+		// "invalid code" would have them retyping it forever. Say what
+		// still works. Only someone who got past the password step with a
+		// live challenge sees this, and the lock is no secret from them:
+		// it is what stops their guessing.
+		if isFailed && fe.DailyCap {
+			respond.Fail(w, r, http.StatusUnauthorized, "TOTP_LOCKED", "error.totp.locked", nil)
+			return
 		}
 		// Both bad-code and bad-challenge collapse to 401 — the client
 		// only needs "try again / restart login", and distinguishing them

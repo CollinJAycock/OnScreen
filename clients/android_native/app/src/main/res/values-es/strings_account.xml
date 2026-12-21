@@ -36,6 +36,7 @@
     <string name="pair_error_start">no se pudo iniciar la vinculación</string>
     <string name="pair_error_login">no se pudo iniciar sesión</string>
     <string name="pair_error_verify">no se pudo verificar</string>
+    <string name="pair_error_totp_locked">Demasiados códigos incorrectos hoy, así que los códigos de la app de autenticación están desactivados por ahora en esta cuenta. Escribe uno de tus códigos de recuperación o pide a un administrador que restablezca tu verificación en dos pasos.</string>
     <string name="pair_error_ldap">no se pudo iniciar sesión con LDAP</string>
     <string name="pair_error_no_server">no hay ninguna URL de servidor: comprueba la conexión</string>
     <string name="pair_error_sso">no se pudo iniciar el inicio de sesión SSO</string>
