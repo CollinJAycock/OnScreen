@@ -164,6 +164,11 @@ type DownloadJob struct {
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 }
 
+type DvrNodeHeartbeat struct {
+	NodeID      string             `json:"node_id"`
+	HeartbeatAt pgtype.Timestamptz `json:"heartbeat_at"`
+}
+
 type DvrPostprocessJob struct {
 	RecordingID      uuid.UUID          `json:"recording_id"`
 	Kind             string             `json:"kind"`

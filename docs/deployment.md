@@ -73,7 +73,7 @@ General ▸ Server** (restart-required).
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `NODE_ID` | host name | Stable identity used to key this node's row in `node_settings` (Settings ▸ Nodes). |
+| `NODE_ID` | host name | Identity used to key this node's row in `node_settings` (Settings ▸ Nodes) and to route DVR post-processing. A container's host name changes every time it is recreated (an upgrade), so set a fixed value on a single-server install; the shipped `docker-compose.yml`, TrueNAS compose file and Unraid template set `onscreen`. Leave it unset on replicas that share one configuration (the HA stack), where each needs its own value. |
 | `IGNORE_NODE_DB_CONFIG` | `false` | Break-glass: boot from env/defaults only, ignoring the `node_settings` row. Recovers a node locked out by a bad bind address. |
 | `LISTEN_ADDR` | `:7070` | Address the HTTP server binds to (per-node UI override). |
 | `METRICS_ADDR` | `127.0.0.1:7071` | Address for the Prometheus metrics endpoint and `/debug/pprof` (per-node UI override). In a container, set `0.0.0.0:7071` and keep the published port loopback-only. |
@@ -132,10 +132,19 @@ recording is captured by the replica that claims it first (only that one tunes
 the channel), into its own `CACHE_PATH/dvr`, and that replica heartbeats it.
 Another replica marks a recording "interrupted" only once that heartbeat is
 three minutes old, so restarting one replica no longer stops the recordings the
-others are capturing. Post-processing runs on the replica that captured the
-recording, keyed by its `NODE_ID`: keep each replica's `NODE_ID` unique and
-stable (the host name default is unique per container), or a job may land on a
-replica that can't see the capture.
+others are capturing. The capture limits (8 at once, 3 per user) count every
+replica's captures and are checked inside the claim, so replicas starting
+recordings at the same moment can't exceed them.
+
+Post-processing is queued for the replica that captured the recording, keyed by
+its `NODE_ID`, because the capture sits in that replica's own `CACHE_PATH/dvr`.
+Keep each replica's `NODE_ID` unique. It need not be stable: the host name
+default changes whenever a container is recreated, so the old name stops
+heartbeating, and three minutes later any server that can see the capture file
+(Docker Compose gives a recreated container the previous one's cache volume)
+takes the job over. A job that no server can see is failed after 15 minutes
+with "the server that captured this recording is no longer running", and can be
+queued again from a server that has the file.
 
 ### Worker
 

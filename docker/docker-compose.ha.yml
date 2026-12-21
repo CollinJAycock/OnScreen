@@ -98,6 +98,10 @@ services:
       # replica can reach — a playlist request nginx routes to a different
       # replica would be proxied to ITS loopback and never find the session.
       DISABLE_EMBEDDED_WORKER: "true"
+      # No NODE_ID here: the replicas share this environment and each needs
+      # its own, so they keep the container host name. It changes when a
+      # replica is recreated; DVR post-processing queued for the old name is
+      # taken over by a replica that can see the recording (docs/deployment.md).
     volumes:
       # nocopy: three replicas (plus the workers) starting on a new volume
       # would otherwise all copy the image's /media (Alpine's empty

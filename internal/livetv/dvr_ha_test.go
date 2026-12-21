@@ -5,6 +5,9 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -314,19 +317,39 @@ func TestDVR_ShutdownKeepsCancelledCaptureCancelled(t *testing.T) {
 // ── post-processing ──────────────────────────────────────────────────────────
 
 func newHAPostProcessor(store PostProcessStore, node string) *PostProcessor {
-	return NewPostProcessor(PostProcessConfig{NodeID: node}, store,
-		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	// No real ffmpeg/ffprobe: these tests are about which server runs a job,
+	// and a job that runs fails fast at its first probe.
+	return NewPostProcessor(PostProcessConfig{
+		NodeID: node, FFmpegBin: "onscreen-test-no-ffmpeg", FFprobeBin: "onscreen-test-no-ffprobe",
+	}, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+// ppCapture gives recording id a completed capture file on disk and queues
+// a job for it owned by owner.
+func ppCapture(t *testing.T, store *ppFakeStore, owner string) (uuid.UUID, string) {
+	t.Helper()
+	id := uuid.New()
+	path := filepath.Join(t.TempDir(), "Show ["+id.String()[:8]+"].mp4")
+	if err := os.WriteFile(path, []byte("capture"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store.recs[id] = Recording{ID: id, Status: RecordingStatusCompleted, FilePath: &path}
+	if _, err := store.EnqueuePostProcess(context.Background(), id, PostProcessDetect); err != nil {
+		t.Fatal(err)
+	}
+	store.owners[id] = owner
+	return id, path
 }
 
 // A job runs on the server that captured the recording: the capture sits in
-// that server's own record directory.
+// that server's own record directory. While that server is alive, another
+// one never takes the job, even one that can see the file.
 func TestPostProcess_ClaimsOnlyOwnNodesJobs(t *testing.T) {
 	store := newPPFakeStore()
-	id := uuid.New()
-	if _, err := store.EnqueuePostProcess(context.Background(), id, PostProcessFull); err != nil {
+	id, _ := ppCapture(t, store, "node-b")
+	if err := store.HeartbeatNode(context.Background(), "node-b"); err != nil {
 		t.Fatal(err)
 	}
-	store.owners[id] = "node-b"
 
 	if newHAPostProcessor(store, "node-a").runOne(context.Background()) {
 		t.Fatal("node-a ran a job for a recording captured on node-b")
@@ -337,6 +360,114 @@ func TestPostProcess_ClaimsOnlyOwnNodesJobs(t *testing.T) {
 	if !newHAPostProcessor(store, "node-b").runOne(context.Background()) {
 		t.Fatal("the capturing node did not claim its own job")
 	}
+}
+
+// NODE_ID defaults to the container host name, which changes when the
+// container is recreated (an upgrade). A job queued for the old name, or a
+// "Detect commercials" on an older recording (queued for the server that
+// captured it), must be taken over by a server that can see the capture
+// instead of staying queued for ever.
+func TestPostProcess_TakesOverJobOfGoneServer(t *testing.T) {
+	store := newPPFakeStore()
+	id, _ := ppCapture(t, store, "old-container") // never stamped: gone
+
+	if !newHAPostProcessor(store, "new-container").runOne(context.Background()) {
+		t.Fatal("a job queued for a server that is gone was never claimed")
+	}
+	if got := store.owners[id]; got != "new-container" {
+		t.Errorf("job owner = %q, want the server that took it over", got)
+	}
+	if got := store.jobs[id].Status; got == PostProcessQueued {
+		t.Errorf("job still %q after being taken over", got)
+	}
+}
+
+// A server that can't see the capture (the gone server's own cache
+// directory) leaves the job alone.
+func TestPostProcess_TakeOverNeedsTheCaptureFile(t *testing.T) {
+	store := newPPFakeStore()
+	id, path := ppCapture(t, store, "old-container")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	if newHAPostProcessor(store, "new-container").runOne(context.Background()) {
+		t.Fatal("ran a job whose capture this server can't see")
+	}
+	if got := store.jobs[id].Status; got != PostProcessQueued {
+		t.Errorf("job status = %q, want left queued for a server that can see the file", got)
+	}
+}
+
+// A queued job whose server is gone and that no server could take over is
+// failed with a reason once it has waited OrphanAfter, unless a job is
+// processing somewhere (that server may be the one able to take it).
+func TestPostProcess_FailsOrphanedJobs(t *testing.T) {
+	ctx := context.Background()
+	store := newPPFakeStore()
+	orphan, path := ppCapture(t, store, "old-container")
+	_ = os.Remove(path)
+	alive, _ := ppCapture(t, store, "node-b")
+	if err := store.HeartbeatNode(ctx, "node-b"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []uuid.UUID{orphan, alive} {
+		store.queuedAt[id] = time.Now().Add(-time.Hour)
+	}
+	busy := uuid.New()
+	store.jobs[busy] = &PostProcessJob{RecordingID: busy, Status: PostProcessProcessing}
+	store.beats[busy] = time.Now()
+	p := newHAPostProcessor(store, "node-a")
+
+	p.failInterrupted(ctx)
+	if got := store.jobs[orphan].Status; got != PostProcessQueued {
+		t.Fatalf("orphan failed while a job was processing (status %q)", got)
+	}
+
+	store.jobs[busy].Status = PostProcessProcessed
+	p.failInterrupted(ctx)
+	if got := store.jobs[orphan].Status; got != PostProcessFailed {
+		t.Fatalf("orphaned job = %q, want failed", got)
+	}
+	if msg := store.msgs[orphan]; !strings.Contains(msg, "no longer running") {
+		t.Errorf("orphaned job message = %q, want the reason", msg)
+	}
+	if got := store.jobs[alive].Status; got != PostProcessQueued {
+		t.Errorf("job of a live server = %q, want queued", got)
+	}
+	// Failed, the recording can be queued again.
+	if ok, _ := store.EnqueuePostProcess(ctx, orphan, PostProcessDetect); !ok {
+		t.Error("an orphaned job, once failed, still refuses a re-queue")
+	}
+}
+
+// Run stamps this server's liveness so the others know its jobs are owned.
+func TestPostProcess_RunStampsNodeLiveness(t *testing.T) {
+	store := newPPFakeStore()
+	p := NewPostProcessor(PostProcessConfig{NodeID: "node-a", HeartbeatInterval: 10 * time.Millisecond},
+		store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = p.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	var first time.Time
+	dvrWaitFor(t, 3*time.Second, func() bool {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		first = store.nodeBeats["node-a"]
+		return !first.IsZero()
+	}, "Run never stamped the node's liveness")
+	dvrWaitFor(t, 3*time.Second, func() bool {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		return store.nodeBeats["node-a"].After(first)
+	}, "the node's liveness was stamped only once")
 }
 
 // The interrupted-job reconcile fails only jobs whose server stopped

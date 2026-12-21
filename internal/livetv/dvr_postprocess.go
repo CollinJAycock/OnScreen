@@ -91,6 +91,13 @@ type PostProcessJob struct {
 	OriginalFilePath *string
 }
 
+// AdoptableJob is a queued job whose owning server is gone.
+type AdoptableJob struct {
+	RecordingID uuid.UUID
+	OwnerNode   string
+	FilePath    string // the recording's capture; "" when it has none
+}
+
 // SwapFileParams commits a processed file. FileID is uuid.Nil when the
 // recording has no library item (no DVR library configured).
 type SwapFileParams struct {
@@ -115,6 +122,20 @@ type PostProcessStore interface {
 	// ClaimNextPostProcess claims the oldest queued job node may run (its
 	// own, or one with no owner). ok=false when there is none.
 	ClaimNextPostProcess(ctx context.Context, node string) (PostProcessJob, bool, error)
+	// HeartbeatNode stamps node's liveness (dvr_node_heartbeats) and prunes
+	// servers not seen for a week.
+	HeartbeatNode(ctx context.Context, node string) error
+	// ListAdoptablePostProcess lists queued jobs, oldest first, whose owner
+	// (not node) has not stamped its liveness in ownerGoneAfter: the server is
+	// gone. The caller runs one only if it can see the capture.
+	ListAdoptablePostProcess(ctx context.Context, node string, ownerGoneAfter time.Duration) ([]AdoptableJob, error)
+	// AdoptPostProcess claims such a job for node, re-checking that it is
+	// still queued and its owner still gone. ok=false when it is not.
+	AdoptPostProcess(ctx context.Context, recordingID uuid.UUID, node string, ownerGoneAfter time.Duration) (PostProcessJob, bool, error)
+	// FailOrphanedPostProcess fails queued jobs queued longer than orphanAfter
+	// whose owner has been gone as long (no server could see the capture to
+	// take them over), unless a job is processing anywhere.
+	FailOrphanedPostProcess(ctx context.Context, orphanAfter time.Duration) (int64, error)
 	SetPostProcessMessage(ctx context.Context, recordingID uuid.UUID, msg string) error
 	FinishPostProcess(ctx context.Context, recordingID uuid.UUID, status PostProcessStatus, msg string) error
 	// FailInterruptedPostProcess fails 'processing' jobs whose heartbeat is
@@ -157,15 +178,22 @@ type PostProcessConfig struct {
 	// PollInterval is how often an idle runner re-checks the queue (it is
 	// also woken directly by Enqueue).
 	PollInterval time.Duration
-	// NodeID is this server (NODE_ID). It runs only the jobs for its own
-	// captures (plus unowned ones): the capture sits in this server's
-	// record directory, which other replicas can't see.
+	// NodeID is this server (NODE_ID). It runs the jobs for its own captures
+	// (plus unowned ones): the capture sits in this server's record
+	// directory, which other replicas usually can't see. It also takes over
+	// a queued job whose owner is gone when it can see that job's capture.
 	NodeID string
-	// HeartbeatInterval / StaleAfter: a running job is stamped every
-	// HeartbeatInterval, and a 'processing' job whose stamp is older than
-	// StaleAfter is failed as interrupted. Defaults 30 s / 3 min.
+	// HeartbeatInterval / StaleAfter: a running job, and this server's
+	// liveness, are stamped every HeartbeatInterval; a 'processing' job
+	// whose stamp is older than StaleAfter is failed as interrupted, and a
+	// server that has not stamped its liveness for StaleAfter is gone (its
+	// queued jobs can be taken over). Defaults 30 s / 3 min.
 	HeartbeatInterval time.Duration
 	StaleAfter        time.Duration
+	// OrphanAfter: a queued job whose owner has been gone this long, and
+	// that no server has taken over (none can see the capture), is failed.
+	// Default 15 min.
+	OrphanAfter time.Duration
 }
 
 // OriginalsDirName is the folder, beside a recording, that kept captures move
@@ -206,6 +234,9 @@ func NewPostProcessor(cfg PostProcessConfig, store PostProcessStore, logger stru
 	}
 	if cfg.StaleAfter <= 0 {
 		cfg.StaleAfter = 3 * time.Minute
+	}
+	if cfg.OrphanAfter <= 0 {
+		cfg.OrphanAfter = 15 * time.Minute
 	}
 	if cfg.Settings == nil {
 		cfg.Settings = func(context.Context) PostProcessSettings { return PostProcessSettings{} }
@@ -275,7 +306,12 @@ func (p *PostProcessor) poke() {
 // another replica is still running keeps a fresh heartbeat and is left alone;
 // failing every 'processing' job at startup used to fail the jobs the other
 // replicas were running.
+//
+// While it runs it also stamps this server's liveness, so the other servers
+// can tell when the owner of a queued job is gone and take the job over.
 func (p *PostProcessor) Run(ctx context.Context) error {
+	stopNodeBeat := p.keepNodeAlive(ctx)
+	defer stopNodeBeat()
 	ticker := time.NewTicker(p.cfg.PollInterval)
 	defer ticker.Stop()
 	for {
@@ -303,10 +339,58 @@ func (p *PostProcessor) failInterrupted(ctx context.Context) {
 	} else if n > 0 {
 		p.logger.WarnContext(ctx, "dvr post-process: failed jobs whose server stopped mid-run", "count", n)
 	}
+	// Queued jobs whose server is gone and that no server could take over
+	// would otherwise stay 'queued' for ever, and every later re-queue of the
+	// recording would be refused as already queued.
+	n, err = p.store.FailOrphanedPostProcess(ctx, p.cfg.OrphanAfter)
+	if err != nil {
+		p.logger.WarnContext(ctx, "dvr post-process: reconcile orphaned jobs", "err", err)
+	} else if n > 0 {
+		p.logger.WarnContext(ctx, "dvr post-process: failed queued jobs whose server is gone (no server can see their recordings)", "count", n)
+	}
 }
 
-// runOne claims and runs one job. Returns true when a job was run, so Run
-// keeps draining.
+// keepNodeAlive stamps this server's liveness now and every
+// HeartbeatInterval until the returned stop is called or ctx ends. A server
+// with no NodeID (tests) stamps nothing.
+func (p *PostProcessor) keepNodeAlive(ctx context.Context) (stop func()) {
+	if p.cfg.NodeID == "" {
+		return func() {}
+	}
+	beat := func() {
+		bctx, cancel := context.WithTimeout(ctx, p.cfg.HeartbeatInterval)
+		defer cancel()
+		if err := p.store.HeartbeatNode(bctx, p.cfg.NodeID); err != nil && ctx.Err() == nil {
+			p.logger.WarnContext(ctx, "dvr post-process: node heartbeat", "node", p.cfg.NodeID, "err", err)
+		}
+	}
+	beat()
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		t := time.NewTicker(p.cfg.HeartbeatInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				beat()
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-finished
+	}
+}
+
+// runOne claims and runs one job: this server's own (or an unowned one)
+// first, else one whose server is gone and whose capture this server can
+// see. Returns true when a job was run, so Run keeps draining.
 func (p *PostProcessor) runOne(ctx context.Context) bool {
 	job, ok, err := p.store.ClaimNextPostProcess(ctx, p.cfg.NodeID)
 	if err != nil {
@@ -314,7 +398,9 @@ func (p *PostProcessor) runOne(ctx context.Context) bool {
 		return false
 	}
 	if !ok {
-		return false
+		if job, ok = p.adopt(ctx); !ok {
+			return false
+		}
 	}
 	p.logger.InfoContext(ctx, "dvr post-process: start", "recording_id", job.RecordingID, "kind", job.Kind)
 	started := time.Now()
@@ -327,6 +413,40 @@ func (p *PostProcessor) runOne(ctx context.Context) bool {
 	p.logger.InfoContext(ctx, "dvr post-process: done", "recording_id", job.RecordingID,
 		"status", status, "message", msg, "elapsed", time.Since(started).Round(time.Second))
 	return true
+}
+
+// adopt takes over the oldest queued job whose owning server is gone and
+// whose capture this server can see. NODE_ID defaults to the container host
+// name, which changes every time a container is recreated (an upgrade), so
+// without this the jobs queued for the old name were never claimed, and a
+// "Detect commercials" or re-process of an older recording queued to a name
+// that would never come back. A job whose capture this server can't see is
+// left for a server that can, or for the orphan sweep.
+func (p *PostProcessor) adopt(ctx context.Context) (PostProcessJob, bool) {
+	cands, err := p.store.ListAdoptablePostProcess(ctx, p.cfg.NodeID, p.cfg.StaleAfter)
+	if err != nil {
+		p.logger.WarnContext(ctx, "dvr post-process: list jobs of gone servers", "err", err)
+		return PostProcessJob{}, false
+	}
+	for _, c := range cands {
+		if c.FilePath == "" {
+			continue
+		}
+		if fi, err := os.Stat(c.FilePath); err != nil || fi.IsDir() {
+			continue
+		}
+		job, ok, err := p.store.AdoptPostProcess(ctx, c.RecordingID, p.cfg.NodeID, p.cfg.StaleAfter)
+		if err != nil {
+			p.logger.WarnContext(ctx, "dvr post-process: take over job", "recording_id", c.RecordingID, "err", err)
+			continue
+		}
+		if ok {
+			p.logger.InfoContext(ctx, "dvr post-process: took over a job queued for a server that is gone",
+				"recording_id", c.RecordingID, "previous_owner", c.OwnerNode)
+			return job, true
+		}
+	}
+	return PostProcessJob{}, false
 }
 
 // keepAlive stamps the job's heartbeat until the returned stop is called, so
