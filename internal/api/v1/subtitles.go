@@ -489,7 +489,9 @@ func (h *SubtitleHandler) OCR(w http.ResponseWriter, r *http.Request) {
 		})
 	})
 
-	respond.Accepted(w, r, toOCRJobJSON(*job))
+	// job is Create's snapshot, not the stored record the goroutine above
+	// may already be finishing, so rendering it here does not race.
+	respond.Accepted(w, r, toOCRJobJSON(job))
 }
 
 // runOCRJob is the goroutine that actually runs tesseract and writes
