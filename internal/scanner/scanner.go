@@ -1149,12 +1149,20 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// ffprobe accepts an http(s) URL as -i just like a path, so when the
 		// source lives in object storage hand it a short-lived signed URL;
 		// otherwise probe the local path. Local FS returns "" → path is used.
+		// SourceURL reads the object first and refuses a manifest: ffprobe
+		// runs an http input with the network stack on, so a manifest object
+		// would have it fetch every URL it names before the format check below.
 		probeSource := path
-		if u, uerr := s.mediaStore().SignedURL(ctx, path, probeURLTTL); uerr == nil && u != "" {
+		u, uerr := mediastore.SourceURL(ctx, s.mediaStore(), path, probeURLTTL)
+		if uerr == nil && u != "" {
 			probeSource = u
 		}
 		var probeErr error
-		probe, probeErr = ProbeFile(ctx, probeSource)
+		if errors.Is(uerr, mediastore.ErrReferenceObject) {
+			probeErr = fmt.Errorf("%w: %w", ErrUnsafeContainer, uerr)
+		} else {
+			probe, probeErr = ProbeFile(ctx, probeSource)
+		}
 		if errors.Is(probeErr, ErrUnsafeContainer) {
 			// A playlist/reference file wearing a media extension. Unlike an
 			// ordinary probe failure (indexed with minimal metadata so a

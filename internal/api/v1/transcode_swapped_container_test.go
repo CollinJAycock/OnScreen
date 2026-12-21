@@ -3,17 +3,21 @@ package v1
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/onscreen/onscreen/internal/config"
 	"github.com/onscreen/onscreen/internal/domain/media"
+	"github.com/onscreen/onscreen/internal/mediastore"
 	"github.com/onscreen/onscreen/internal/scanner"
 	"github.com/onscreen/onscreen/internal/testvalkey"
 	"github.com/onscreen/onscreen/internal/transcode"
@@ -136,5 +140,50 @@ func TestDecision_BinaryMediaStillPlays(t *testing.T) {
 	h.Decision(rec, decisionRequest(t, "videoDecoder=h264,audioDecoder=aac,protocols=mkv:mp4", true))
 	if rec.Code != http.StatusOK {
 		t.Errorf("binary media refused: got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// objectSourceStore is an object-storage-shaped Store holding the source: a
+// transcode worker would be handed its signed URL.
+type objectSourceStore struct{ body string }
+
+func (s objectSourceStore) Open(context.Context, string) (io.ReadSeekCloser, error) {
+	return staticNopCloser{strings.NewReader(s.body)}, nil
+}
+func (s objectSourceStore) Stat(context.Context, string) (mediastore.FileInfo, error) {
+	return mediastore.FileInfo{Size: int64(len(s.body))}, nil
+}
+func (s objectSourceStore) SignedURL(context.Context, string, time.Duration) (string, error) {
+	return "https://bucket.example/movie.mkv?X-Amz-Signature=x", nil
+}
+
+// A22: with object storage the swapped-file sniff used to be skipped ("the
+// scan-time ffprobe format check is the guard"), so a source replaced in the
+// bucket by a manifest reached ffprobe / the worker's ffmpeg as a signed URL,
+// with the network stack on. Start now reads the object through the store.
+func TestStart_RefusesObjectStorageManifestBeforeProbe(t *testing.T) {
+	for name, payload := range map[string]string{
+		"hls":  "#EXTM3U\n#EXTINF:10,\nhttp://169.254.169.254/latest/meta-data/?x.ts\n",
+		"dash": `<?xml version="1.0"?><MPD><Period><BaseURL>http://10.0.0.1/admin</BaseURL></Period></MPD>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := swappedFile(t, "\x1a\x45\xdf\xa3binary") // the local bytes are not what's served
+			f.FilePath = "/media/Movies/movie.mkv"
+			v := testvalkey.New(t)
+			h := NewNativeTranscodeHandler(transcode.NewSessionStore(v), transcode.NewSegmentTokenManager(v),
+				&mockTranscodeMedia{
+					item:  &media.Item{ID: uuid.New(), Type: "movie", Title: "Test"},
+					files: []media.File{f},
+				}, &config.Config{TranscodeMaxHeight: 2160}, slog.Default()).WithLibraryAccess(allowAllLibraries{}).
+				WithVerifySource(verifyMustNotRun(t)).WithMediaStore(objectSourceStore{body: payload})
+			req := httptest.NewRequest("POST", "/api/v1/items/"+uuid.New().String()+"/transcode",
+				bytes.NewReader([]byte(`{"height":720}`)))
+			req = withClaims(withChiParam(req, "id", uuid.New().String()))
+			rec := httptest.NewRecorder()
+			h.Start(rec, req)
+			if rec.Code != http.StatusUnsupportedMediaType || !bodyHas(rec, "UNSUPPORTED_CONTAINER") {
+				t.Errorf("got %d %s, want 415 UNSUPPORTED_CONTAINER", rec.Code, rec.Body.String())
+			}
+		})
 	}
 }

@@ -423,3 +423,50 @@ type localPresigner struct{ Local }
 func (localPresigner) PresignedURL(context.Context, string, time.Duration) (string, error) {
 	return "https://bucket.example/x?X-Amz-Signature=x", nil
 }
+
+// memObjectStore is an object-storage-shaped Store holding one object: it
+// signs URLs and serves the object's bytes through Open, counting opens.
+type memObjectStore struct {
+	data  []byte
+	opens int
+}
+
+func (m *memObjectStore) Open(context.Context, string) (io.ReadSeekCloser, error) {
+	m.opens++
+	return nopSeekCloser{strings.NewReader(string(m.data))}, nil
+}
+func (m *memObjectStore) Stat(context.Context, string) (FileInfo, error) {
+	return FileInfo{Size: int64(len(m.data))}, nil
+}
+func (m *memObjectStore) SignedURL(context.Context, string, time.Duration) (string, error) {
+	return "https://bucket.example/k?X-Amz-Signature=x", nil
+}
+
+type nopSeekCloser struct{ io.ReadSeeker }
+
+func (nopSeekCloser) Close() error { return nil }
+
+// A22: ffprobe / ffmpeg given a signed URL run with the http stack enabled, and
+// the post-probe format check came too late: a DASH or HLS manifest stored
+// under a media name made them fetch every URL it names (cloud metadata,
+// internal admin endpoints). SourceURL reads the object first.
+func TestSourceURL_RefusesManifestObjects(t *testing.T) {
+	ctx := context.Background()
+	for name, body := range map[string]string{
+		"dash": `<?xml version="1.0"?><MPD><Period><AdaptationSet><Representation><BaseURL>http://169.254.169.254/latest/meta-data/</BaseURL></Representation></AdaptationSet></Period></MPD>`,
+		"hls":  "#EXTM3U\n#EXTINF:10,\nhttp://10.0.0.1/admin?x.ts\n",
+	} {
+		u, err := SourceURL(ctx, &memObjectStore{data: []byte(body)}, "/media/Movies/x.mkv", time.Minute)
+		if !errors.Is(err, ErrReferenceObject) || u != "" {
+			t.Errorf("%s: SourceURL = (%q, %v), want (\"\", ErrReferenceObject)", name, u, err)
+		}
+	}
+	media := &memObjectStore{data: []byte{0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81, 0x01, 0x00, '<', 'M', 'P', 'D'}}
+	if u, err := SourceURL(ctx, media, "/media/Movies/x.mkv", time.Minute); err != nil || u == "" {
+		t.Errorf("matroska: SourceURL = (%q, %v), want the signed URL", u, err)
+	}
+	// Local can't offload: "" and no read (ffsafe sniffs the local path itself).
+	if u, err := SourceURL(ctx, Local{}, filepath.Join(t.TempDir(), "x.mkv"), time.Minute); err != nil || u != "" {
+		t.Errorf("Local: SourceURL = (%q, %v), want (\"\", nil)", u, err)
+	}
+}

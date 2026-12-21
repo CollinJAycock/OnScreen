@@ -647,7 +647,7 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 		// whitelisted for real media); the failed probe then also misreported
 		// the file as SOURCE_UNREADABLE (422) instead of the documented 415.
 		// Stored container name plus a 512-byte sniff: no ffprobe involved.
-		if err := h.refuseReferenceContainer(src); err != nil {
+		if err := h.refuseReferenceContainer(ctx, src); err != nil {
 			h.logger.WarnContext(ctx, "transcode: refusing playlist/reference container",
 				"file_id", src.ID, "path", src.FilePath)
 			respond.Fail(w, r, http.StatusUnsupportedMediaType, "UNSUPPORTED_CONTAINER", "error.playback.unsupportedContainer", nil)
@@ -1600,7 +1600,7 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 // their container name or failed to probe them and kept minimal metadata. Every
 // other probe failure is logged and swallowed, as before.
 func (h *NativeTranscodeHandler) lazyReprobe(ctx context.Context, file *media.File) error {
-	if err := h.refuseReferenceContainer(file); err != nil {
+	if err := h.refuseReferenceContainer(ctx, file); err != nil {
 		return err
 	}
 	if file.VideoCodec != nil && file.ResolutionW != nil && file.ResolutionH != nil {
@@ -1655,17 +1655,29 @@ func (h *NativeTranscodeHandler) lazyReprobe(ctx context.Context, file *media.Fi
 // The stored row only describes the file as it was when last scanned. A real
 // movie.mkv later replaced at the same path by an #EXTM3U / ffconcat file keeps
 // its old row (Container=matroska, full codec info) until a rescan notices. So
-// sniff the actual first bytes on every Start/Decide — one open + a 512-byte
-// read. Local backend only: with object storage FilePath is a store key this
-// process can't open, so there the scan-time ffprobe format check (and the
-// rescan that marks a swapped file missing) is the guard. Fleet workers pulling
+// sniff the actual first bytes on every Start/Decide — one open + a read that
+// stops at the first NUL (a few bytes for real media). Fleet workers pulling
 // source over HTTP read this same server-local file, so the sniff here covers
 // them too.
-func (h *NativeTranscodeHandler) refuseReferenceContainer(file *media.File) error {
+//
+// With object storage the same check reads the object through the store
+// (mediastore.SniffReference): the worker is handed a signed URL, and ffmpeg
+// runs an http input with the network stack on, so a manifest object would
+// have it fetch every URL the manifest names. Start runs this for every part
+// before buildSourceURL signs one. An unreadable object is left to the
+// worker's own open to fail, as an unreadable local file is.
+func (h *NativeTranscodeHandler) refuseReferenceContainer(ctx context.Context, file *media.File) error {
 	if file.Container != nil && scanner.IsReferenceDemuxer(*file.Container) {
 		return scanner.ErrUnsafeContainer
 	}
-	if mediastore.IsLocal(h.mediaStore()) && scanner.LooksLikeReferenceContainer(file.FilePath) {
+	store := h.mediaStore()
+	if mediastore.IsLocal(store) {
+		if scanner.LooksLikeReferenceContainer(file.FilePath) {
+			return scanner.ErrUnsafeContainer
+		}
+		return nil
+	}
+	if ref, _ := mediastore.SniffReference(ctx, store, file.FilePath); ref {
 		return scanner.ErrUnsafeContainer
 	}
 	return nil

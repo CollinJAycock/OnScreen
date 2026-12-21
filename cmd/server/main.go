@@ -1698,9 +1698,14 @@ func run() error {
 	schedRegistry.Register("loudness_analysis", scheduler.NewLoudnessAnalysisHandler(
 		loudnessStore{q: gen.New(rwPool)},
 		func(ctx context.Context, path string) (loudness.Measurement, error) {
-			src := path
-			if u, err := mediaStoreProvider.SignedURL(ctx, path, time.Hour); err == nil && u != "" {
-				src = u
+			// SourceURL reads the object first and refuses a manifest, which
+			// ffmpeg would otherwise follow over the network.
+			src, err := mediastore.SourceURL(ctx, mediaStoreProvider, path, time.Hour)
+			if err != nil {
+				return loudness.Measurement{}, err
+			}
+			if src == "" {
+				src = path
 			}
 			return loudness.Measure(ctx, src)
 		},

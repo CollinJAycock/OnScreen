@@ -18,6 +18,7 @@ package mediastore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -25,6 +26,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/onscreen/onscreen/internal/ffsafe"
 )
 
 // ErrNotFound is returned by a backend when the key does not exist, so callers
@@ -84,6 +87,49 @@ func ClientURL(ctx context.Context, s Store, key string, ttl time.Duration) (str
 		return "", nil
 	}
 	return p.PresignedURL(ctx, key, ttl)
+}
+
+// ErrReferenceObject is SourceURL's refusal: the object's bytes are a playlist
+// or reference document (HLS, DASH, ffconcat, SDP, IMF), not media.
+var ErrReferenceObject = errors.New("mediastore: object is a playlist or reference file, not media")
+
+// SniffReference reads the first bytes of key through s and reports whether
+// they are a playlist or reference document ffmpeg would pick by content —
+// ffsafe.LooksLikeReferenceFile's check, for any backend. A read error is
+// returned.
+func SniffReference(ctx context.Context, s Store, key string) (bool, error) {
+	f, err := s.Open(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	return ffsafe.SniffReference(f)
+}
+
+// SourceURL is SignedURL for handing to ffprobe or ffmpeg. "" (nil error) when
+// the backend can't offload: the caller passes the local path, which ffsafe
+// sniffs itself. Otherwise it first reads the object through the store and
+// refuses a playlist or reference document with ErrReferenceObject.
+//
+// ffmpeg runs an http(s) input with the network stack enabled, and picks its
+// demuxer from content. A DASH or HLS manifest stored under a media name
+// (Movie.mkv) made ffprobe fetch every URL it lists — cloud metadata, internal
+// admin endpoints — before the post-probe format check could refuse it, and it
+// did so again on every scan, loudness pass and pre-encode. A read error is
+// returned too: the caller must not hand ffmpeg a source it couldn't check.
+func SourceURL(ctx context.Context, s Store, key string, ttl time.Duration) (string, error) {
+	u, err := s.SignedURL(ctx, key, ttl)
+	if err != nil || u == "" {
+		return "", err
+	}
+	ref, err := SniffReference(ctx, s, key)
+	if err != nil {
+		return "", fmt.Errorf("mediastore: read source before probing: %w", err)
+	}
+	if ref {
+		return "", ErrReferenceObject
+	}
+	return u, nil
 }
 
 // ObjectInfo identifies one stored object during a Walk: a Store key plus its

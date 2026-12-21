@@ -68,9 +68,15 @@ func (e *Encoder) Encode(ctx context.Context, src staticabr.Source) error {
 	}
 
 	// ffmpeg input: a signed URL when the source is in object storage, else the
-	// local path (Local.SignedURL returns "").
+	// local path (Local.SignedURL returns ""). SourceURL reads the object first
+	// and refuses a manifest, which ffmpeg would otherwise follow over the
+	// network (see mediastore.SourceURL).
 	input := src.FilePath
-	if u, err := e.store.SignedURL(ctx, src.FilePath, time.Hour); err == nil && u != "" {
+	u, err := mediastore.SourceURL(ctx, e.store, src.FilePath, time.Hour)
+	if err != nil {
+		return fmt.Errorf("preencode: source %s: %w", src.FileID, err)
+	}
+	if u != "" {
 		input = u
 	}
 

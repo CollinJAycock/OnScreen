@@ -94,7 +94,7 @@ func (h *NativeTranscodeHandler) Decision(w http.ResponseWriter, r *http.Request
 	// the movie.
 	damagedPart := false
 	for _, p := range sessionSources(file, parts) {
-		if err := h.refuseReferenceContainer(p); err != nil {
+		if err := h.refuseReferenceContainer(ctx, p); err != nil {
 			respond.Fail(w, r, http.StatusUnsupportedMediaType, "UNSUPPORTED_CONTAINER", "error.playback.unsupportedContainer", nil)
 			return
 		}
