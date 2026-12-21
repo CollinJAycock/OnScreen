@@ -64,6 +64,14 @@ func (h *MusicHandler) WithLibraryAccess(a LibraryAccessChecker) *MusicHandler {
 // checker fails open; see api.Handlers.ValidateLibraryAccess).
 func (h *MusicHandler) LibraryAccessWired() bool { return h.access != nil }
 
+// LibraryScanned drops the library's cached artist statistics, so artists,
+// albums and tracks a scan on this instance just added or removed count on
+// the next similar-artists or mix call. Called after each finished scan
+// (full or directory); other instances catch up within artistProfileTTL.
+func (h *MusicHandler) LibraryScanned(libraryID uuid.UUID) {
+	h.profiles.drop(libraryID)
+}
+
 // SimilarArtistResponse is one entry of GET /music/artists/{id}/similar.
 type SimilarArtistResponse struct {
 	ID         string  `json:"id"`
@@ -217,10 +225,11 @@ func (h *MusicHandler) Similar(w http.ResponseWriter, r *http.Request) {
 // similarArtists ranks the artists of the seed artist's library against it.
 // Only artists the caller may see (rating ceiling, labels) are candidates,
 // read per call; what they are ranked on comes from the library's cached
-// statistics (artistProfileCache). An artist newer than the cache ranks on
-// no genres, year or tracks until it refreshes. The profiles of every
-// visible artist are returned too, by id, for the response and the mix's
-// genre pool.
+// statistics (artistProfileCache). A candidate newer than the cache ranks on
+// no genres, year or tracks until it refreshes; a seed newer than the cache
+// ranks the others on its own genres (normalizeGenres; its albums' genres
+// join once the cache refreshes). The profiles of every visible artist are
+// returned too, by id, for the response and the mix's genre pool.
 func (h *MusicHandler) similarArtists(ctx context.Context, r *http.Request, artist gen.GetMediaItemRow, limit int) ([]musicrec.SimilarArtist, map[uuid.UUID]artistProfile, error) {
 	labels := callerLabels(r)
 	rows, err := h.db.ListVisibleArtists(ctx, gen.ListVisibleArtistsParams{
@@ -238,17 +247,18 @@ func (h *MusicHandler) similarArtists(ctx context.Context, r *http.Request, arti
 	}
 	profiles := make(map[uuid.UUID]artistProfile, len(rows))
 	candidates := make([]musicrec.ArtistProfile, 0, len(rows))
-	seed := musicrec.ArtistProfile{ID: artist.ID, Genres: artist.Genres}
+	seed := musicrec.ArtistProfile{ID: artist.ID, Genres: normalizeGenres(artist.Genres)}
 	for _, row := range rows {
 		st, known := stats[row.ID]
-		profiles[row.ID] = artistProfile{ListVisibleArtistsRow: row, Genres: st.genres}
 		p := musicrec.ArtistProfile{ID: row.ID, Genres: st.genres, MedianYear: st.medianYear, TrackCount: st.trackCount}
 		if row.ID == artist.ID {
 			if known {
 				seed = p
 			}
+			profiles[row.ID] = artistProfile{ListVisibleArtistsRow: row, Genres: seed.Genres}
 			continue
 		}
+		profiles[row.ID] = artistProfile{ListVisibleArtistsRow: row, Genres: st.genres}
 		candidates = append(candidates, p)
 	}
 	co, err := h.db.ListArtistCoListens(ctx, gen.ListArtistCoListensParams{ArtistID: artist.ID, LibraryID: artist.LibraryID})

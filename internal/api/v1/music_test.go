@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -40,6 +41,8 @@ type fakeMusicDB struct {
 	statsLibs  []uuid.UUID // every ListArtistProfileStats call, by library
 	statsErr   error
 	statsDelay time.Duration
+	// statsHook, if set, runs at the start of each statistics read.
+	statsHook func()
 }
 
 func (f *fakeMusicDB) GetMediaItem(_ context.Context, id uuid.UUID) (gen.GetMediaItemRow, error) {
@@ -67,6 +70,9 @@ func (f *fakeMusicDB) ListVisibleArtists(_ context.Context, arg gen.ListVisibleA
 }
 
 func (f *fakeMusicDB) ListArtistProfileStats(_ context.Context, lib uuid.UUID) ([]gen.ListArtistProfileStatsRow, error) {
+	if f.statsHook != nil {
+		f.statsHook()
+	}
 	time.Sleep(f.statsDelay)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -324,6 +330,102 @@ func TestMusicSimilar_ProfilesCachedPerLibrary(t *testing.T) {
 	similar(user, nil)
 	if n := f.db.statsCalls(); n != 5 {
 		t.Errorf("%d statistics reads, want 5 (the failure retried)", n)
+	}
+}
+
+// TestMusicMix_SeedNewerThanCachedProfiles: an artist added after its
+// library's statistics were cached isn't in them. Its mix still gets a
+// genre pool, from the artist's own genres normalised as the statistics
+// query does (lower-cased, trimmed, de-duplicated, blanks dropped), and its
+// similar artists still rank on those genres.
+func TestMusicMix_SeedNewerThanCachedProfiles(t *testing.T) {
+	f := newMusicFixture()
+	f.db.stats = f.db.stats[1:] // only Other: the seed artist is newer than the cache
+	seed := f.db.items[f.artist]
+	seed.Genres = []string{" Rock ", "rock", "Indie Pop", "  "}
+	f.db.items[f.artist] = seed
+	h := f.handler(true)
+	user := &auth.Claims{UserID: uuid.New()}
+
+	rec := httptest.NewRecorder()
+	h.Mix(rec, musicRequest(user, "/music/mix?seed="+f.artist.String(), "", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mix: %d %s", rec.Code, rec.Body.String())
+	}
+	if got, want := f.db.genreArgs.Genres, []string{"indie pop", "rock"}; !slices.Equal(got, want) {
+		t.Errorf("mix genre pool for an uncached seed = %q, want %q", got, want)
+	}
+
+	rec = httptest.NewRecorder()
+	h.Similar(rec, musicRequest(user, "/", f.artist.String(), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("similar: %d %s", rec.Code, rec.Body.String())
+	}
+	got := decodeList[SimilarArtistResponse](t, rec)
+	if len(got) != 1 || got[0].Title != "Other" || !slices.Equal(got[0].SharedGenres, []string{"rock"}) {
+		t.Errorf("similar for an uncached seed = %+v, want Other sharing rock", got)
+	}
+}
+
+// TestMusicProfiles_LibraryScannedDropsCache: a finished scan of a library
+// drops its cached statistics (other libraries keep theirs), so a new
+// artist, album or track ranks on the next call rather than up to
+// artistProfileTTL later. A read already running when the scan finished is
+// not stored over the drop.
+func TestMusicProfiles_LibraryScannedDropsCache(t *testing.T) {
+	f := newMusicFixture()
+	h := f.handler(true)
+	user := &auth.Claims{UserID: uuid.New()}
+	similar := func() {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.Similar(rec, musicRequest(user, "/", f.artist.String(), nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("similar: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	similar()
+	similar()
+	if n := f.db.statsCalls(); n != 1 {
+		t.Fatalf("%d statistics reads before the scan, want 1", n)
+	}
+	h.LibraryScanned(uuid.New()) // another library: this one's entry stays
+	similar()
+	if n := f.db.statsCalls(); n != 1 {
+		t.Fatalf("%d statistics reads after another library's scan, want 1", n)
+	}
+	h.LibraryScanned(f.lib)
+	similar()
+	if n := f.db.statsCalls(); n != 2 {
+		t.Fatalf("%d statistics reads after the library's scan, want 2", n)
+	}
+
+	// A scan finishing while a read is running: that read's result predates
+	// the scan, so the next call reads again.
+	h.LibraryScanned(f.lib)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	f.db.statsHook = func() {
+		close(started)
+		<-release
+	}
+	done := make(chan struct{})
+	overlapping := httptest.NewRecorder()
+	go func() {
+		defer close(done)
+		h.Similar(overlapping, musicRequest(user, "/", f.artist.String(), nil))
+	}()
+	<-started
+	f.db.statsHook = nil
+	h.LibraryScanned(f.lib)
+	close(release)
+	<-done
+	if overlapping.Code != http.StatusOK {
+		t.Fatalf("similar overlapping the scan: %d", overlapping.Code)
+	}
+	similar()
+	if n := f.db.statsCalls(); n != 4 {
+		t.Fatalf("%d statistics reads, want 4 (the read overlapping the scan not kept)", n)
 	}
 }
 

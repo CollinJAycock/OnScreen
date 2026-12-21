@@ -1625,9 +1625,14 @@ func run() error {
 	// download state right away (between arr_request_sync runs).
 	arrHandler.WithDownloadSyncer(requestsSvc)
 
+	// Similar artists and instant mixes cache each music library's artist
+	// statistics; a finished scan drops that library's copy.
+	musicHandler := v1.NewMusicHandler(gen.New(roPool), logger).WithLibraryAccess(libSvc)
+	libEnqueuer.scanned = musicHandler
+
 	// Start watching all libraries that already exist (from a previous run).
 	// Deliberately AFTER every late-bound libEnqueuer field (webhookDispatcher,
-	// trickplay, newContent, requestsSvc) is assigned: a watcher's directory
+	// trickplay, newContent, requestsSvc, scanned) is assigned: a watcher's directory
 	// scan goroutine reads those fields without a lock, so starting watchers
 	// earlier raced those writes (TestLibraryWatchersStartAfterEnqueuerWiring).
 	if existingLibs, err := libSvc.List(ctx); err == nil {
@@ -1901,7 +1906,7 @@ func run() error {
 		Items:           itemHandler,
 		ItemsAdmin:      v1.NewItemBulkAdminHandler(gen.New(rwPool), logger),
 		Labels:          v1.NewLabelHandler(gen.New(rwPool), logger).WithAudit(auditLogger).WithCacheInvalidator(hubHandler),
-		Music:           v1.NewMusicHandler(gen.New(roPool), logger).WithLibraryAccess(libSvc),
+		Music:           musicHandler,
 		WatchStatus:     v1.NewWatchStatusHandler(watchStatusSvc, logger).WithItemGate(gen.New(rwPool), libSvc).WithWatchlist(gen.New(rwPool)),
 		Audiobook:       v1.NewAudiobookHandler(gen.New(rwPool), libSvc, logger),
 		WatchState:      watchStateHandler,
@@ -2424,6 +2429,10 @@ type scanEnqueuer struct {
 	// newContent hears about libraries a scan added items to, for the
 	// notification agents' batched new_content message. Optional.
 	newContent interface{ LibraryHasNewContent(libraryID uuid.UUID) }
+	// scanned hears about every finished scan (full or directory), to drop
+	// read caches built from the library's items (the music handler's artist
+	// statistics). Optional.
+	scanned interface{ LibraryScanned(libraryID uuid.UUID) }
 
 	watchMu      sync.Mutex
 	watchers     map[uuid.UUID]*scanner.Watcher // one watcher per library
@@ -2502,6 +2511,9 @@ func (e *scanEnqueuer) EnqueueScan(ctx context.Context, libraryID uuid.UUID) err
 			"new", result.New,
 			"duration_ms", result.Duration.Milliseconds(),
 		)
+		if e.scanned != nil {
+			e.scanned.LibraryScanned(libraryID)
+		}
 		// Reset the scan interval timer so periodic scans don't re-trigger immediately.
 		if err := e.libSvc.MarkScanCompleted(context.WithoutCancel(e.serverCtx), libraryID); err != nil {
 			e.logger.Warn("mark scan completed", "library_id", libraryID, "err", err)
@@ -2615,6 +2627,9 @@ func (e *scanEnqueuer) TriggerDirectoryScan(_ context.Context, libraryID uuid.UU
 			e.logger.Error("directory scan failed",
 				"library_id", libraryID, "dir", dirPath, "err", err)
 			return
+		}
+		if e.scanned != nil {
+			e.scanned.LibraryScanned(libraryID)
 		}
 		if result.New > 0 {
 			e.logger.Info("directory scan found new files",
