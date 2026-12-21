@@ -105,22 +105,15 @@ type authService struct {
 	// reqDefaults seeds a new account's media-request auto-approval toggles
 	// from Settings ▸ Requests. Optional — nil creates accounts with both off.
 	reqDefaults v1.RequestDefaultsReader
+	// loginSleep replaces the login throttle's per-account delay (tests);
+	// nil = a real, context-aware wait.
+	loginSleep func(context.Context, time.Duration)
 }
 
 // segmentTokenRevoker is satisfied by *transcode.SegmentTokenManager.
 type segmentTokenRevoker interface {
 	RevokeAllForUser(ctx context.Context, userID uuid.UUID) error
 }
-
-// MaxLoginFailuresPerUsername / loginFailureWindow set the per-username
-// brute-force cap. After this many failures within the window, further
-// attempts are rejected with "too many failed logins, try again later"
-// regardless of source IP. Cleared automatically when the window
-// elapses (sliding window in Valkey).
-const (
-	MaxLoginFailuresPerUsername = 10
-	loginFailureWindow          = 15 * time.Minute
-)
 
 // MaxTOTPFailuresPerUser / totpFailureWindow cap second-factor (TOTP /
 // recovery-code) guesses per user. The per-IP AuthLimit alone is defeated by a
@@ -345,24 +338,31 @@ func (s *authService) CreateUser(ctx context.Context, username, email, password 
 // Value is constant so we don't burn 150 ms at process start.
 var dummyBcryptHash = []byte("$2a$12$L6uF.4eJ4MCJ.5J3rYY.X.D6CzQ/uCqgQRdWJq3.2Ey0Wc5DQ4XwS")
 
+// loginThrottle is the brute-force guard for local password sign-in: a hard
+// cap per (username, source network) and a higher per-username cap with a
+// growing delay (see v1.LoginThrottle). nil rateLimiter = no throttle.
+func (s *authService) loginThrottle() *v1.LoginThrottle {
+	var counter v1.LoginFailureCounter
+	if s.rateLimiter != nil {
+		counter = s.rateLimiter
+	}
+	return v1.NewLoginThrottle(counter, "ratelimit:auth_user", s.logger).WithSleep(s.loginSleep)
+}
+
 func (s *authService) LoginLocal(ctx context.Context, username, password string) (*v1.TokenPair, error) {
-	// Per-username brute-force throttle. Per-IP rate-limit (10/min)
-	// already wraps the route, but a botnet or CGNAT pool defeats
-	// per-IP — credential stuffing one account from many IPs sails
-	// past it. Per-username caps total *failures* regardless of source.
+	// Brute-force throttle on top of the per-IP route limit, which a botnet
+	// or CGNAT pool defeats. Failure-only: CheckFailures atomically compares
+	// AND reserves a slot (so a concurrent burst can't all pass before any
+	// failure is recorded), Failed commits it, Succeeded clears it — so
+	// successes never count toward a lockout.
 	//
-	// Failure-only counter: CheckFailures atomically compares AND reserves
-	// a slot for this attempt (so a concurrent burst can't all pass the
-	// check before any failure is recorded); IncrFailure turns the
-	// reservation into a committed failure on a confirmed bad login;
-	// ResetFailures clears everything on success. Successes therefore
-	// still never count toward the lockout (the earlier sliding-window
-	// form counted them, so `limit` legitimate logins locked a user out).
+	// The hard cap used to be per username alone, which let any anonymous
+	// client keep a known account locked out; it is now per (username,
+	// source /24 or /64), with a higher all-sources cap behind it.
 	//
-	// Counter is keyed by the username the caller is *trying*, not by
-	// whether it exists. An enumerator probing usernames burns through
-	// the same cap and gets the same response either way, so the throttle
-	// itself doesn't leak existence.
+	// Keyed by the username the caller is *trying*, not by whether it
+	// exists: an enumerator gets the same response either way. The key is
+	// the peppered hash, so neither Valkey nor the logs carry raw names.
 	uHash := ""
 	if s.usernamePepper != nil {
 		uHash = auth.HashUsernameForLog(s.usernamePepper, username)
@@ -370,25 +370,15 @@ func (s *authService) LoginLocal(ctx context.Context, username, password string)
 		// No pepper configured (test path): fall back to lowercased username.
 		uHash = strings.ToLower(strings.TrimSpace(username))
 	}
-	rlKey := "ratelimit:auth_user:" + uHash
-	if s.rateLimiter != nil && username != "" {
-		allowed, _ := s.rateLimiter.CheckFailures(ctx, rlKey, MaxLoginFailuresPerUsername)
-		if !allowed {
-			// Log the hash, not the username — operator logs and any retained
-			// archive shouldn't accumulate raw attempted usernames. The hash
-			// is enough to correlate against the Valkey counter for ops
-			// triage. (See auth.HashUsernameForLog.)
-			s.logger.WarnContext(ctx, "per-username login throttle hit",
-				"username_hash", uHash)
-			return nil, fmt.Errorf("too many failed logins; try again in 15 minutes")
+	var attempt *v1.LoginAttempt
+	if username != "" {
+		a, err := s.loginThrottle().Begin(ctx, uHash)
+		if err != nil {
+			return nil, err
 		}
+		attempt = a
 	}
-
-	recordFailure := func() {
-		if s.rateLimiter != nil && username != "" {
-			s.rateLimiter.IncrFailure(ctx, rlKey, loginFailureWindow)
-		}
-	}
+	recordFailure := func() { attempt.Failed(ctx) }
 
 	user, err := s.db.GetUserByUsername(ctx, username)
 	if err != nil {
@@ -414,11 +404,9 @@ func (s *authService) LoginLocal(ctx context.Context, username, password string)
 		recordFailure()
 		return nil, fmt.Errorf("invalid credentials")
 	}
-	// Success: clear the failure counter so a user who eventually got
+	// Success: clear the failure counters so a user who eventually got
 	// their password right starts fresh next time.
-	if s.rateLimiter != nil && username != "" {
-		s.rateLimiter.ResetFailures(ctx, rlKey)
-	}
+	attempt.Succeeded(ctx)
 	// Second-factor gate: a TOTP-enabled local account doesn't get a
 	// session from the password alone. Mint a short-lived challenge token
 	// and tell the client to collect a code; /auth/totp/verify completes

@@ -50,8 +50,14 @@ const (
 	ActionInviteCreate     = "invite.create"
 	ActionLoginSuccess     = "auth.login_success"
 	ActionLoginFailed      = "auth.login_failed"
-	ActionItemEnrich       = "item.enrich"
-	ActionItemMatchApply   = "item.match_apply"
+	// ActionLoginThrottled: a password sign-in (local or LDAP) refused by the
+	// brute-force throttle before the password was checked. target is the
+	// attempted name; detail.scope is "source" (this name from this /24 or
+	// /64) or "account" (this name from everywhere), detail.method "ldap"
+	// for LDAP.
+	ActionLoginThrottled = "auth.login_throttled"
+	ActionItemEnrich     = "item.enrich"
+	ActionItemMatchApply = "item.match_apply"
 	// ActionItemDelete is the soft-delete-subtree admin action on
 	// /items/{id}. Earlier code labelled this as item.match_apply, which
 	// is the wrong action — match_apply is the metadata re-match action

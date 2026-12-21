@@ -325,7 +325,12 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	pair, err := h.svc.LoginLocal(r.Context(), body.Username, body.Password)
 	if err != nil {
-		if h.audit != nil {
+		if errors.Is(err, ErrLoginThrottled) {
+			// A lockout, not one more wrong password: its own action so an
+			// operator can see the account is under attack. Same answer on
+			// the wire as a wrong password.
+			auditLoginThrottled(r, h.audit, body.Username, err, "")
+		} else if h.audit != nil {
 			// The attempted name, bounded. Operator logs carry only its peppered
 			// hash (auth.HashUsernameForLog, in the login throttle); the audit
 			// log is the admin-facing record of who was tried, so it keeps the
