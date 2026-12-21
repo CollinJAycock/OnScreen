@@ -83,6 +83,12 @@ API change lands only when every first-party client moves with it — see
   tasks and runs still accepts a key.
 - With object storage, a transcode or playback decision for a source object
   the server can't read answers 503, and a missing one 422 `SOURCE_MISSING`.
+- **Linked media is checked against its scan.** A linked media file whose
+  row has no content hash, or whose link target changed since the last
+  scan, is a 404 until the next scan re-reads it. The first play of a linked
+  title after a server restart reads 12 MiB of it (three 4 MiB samples)
+  before the first byte; the verdict is then cached, so debrid/rclone users
+  may see a short delay once per title.
 
 ### Security
 
@@ -187,11 +193,15 @@ API change lands only when every first-party client moves with it — see
   protocol.
 - **Planted symlinks can't serve server files.** The scanner doesn't follow
   links to directories, devices or FIFOs; the local media store reads only
-  regular files; `/media/stream` and `/media/download` refuse a linked file
-  the scan found no media in; an `/artwork/*` original linked from outside
+  regular files; `/media/stream` and `/media/download` serve a linked file
+  only while it is still the file the scan probed (the file behind the link
+  must have the size and content hash recorded with that probe, checked on
+  the handle being served), so swapping a scanned film for a link to `.env`
+  no longer serves it; an `/artwork/*` original linked from outside
   the library (and `LIBRARY_LINK_ROOTS`) is served only re-encoded as JPEG,
   so a link to `.env` named `poster.jpg` is a 404; and `.lrc`, `.nfo` and
-  folder art are read through a link only inside the library's folders.
+  folder art (the NFO-collections sweep included) are read through a link
+  only inside the library's folders.
   Links to real media outside the root (debrid, rclone) still work.
 - **Scheduled tasks refuse personal API keys** on create, change and run
   (a `backup_database` task writes the same dump as `/admin/backup`), and

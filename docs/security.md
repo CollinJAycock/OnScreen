@@ -998,10 +998,16 @@ area, each finding verified against the code before it was fixed).
   404); its `Stat` still answers for a directory, and every caller that reads
   bytes stats through `mediastore.StatFile`. `/media/stream` and
   `/media/download` refuse a linked file unless its row records a successful
-  probe. An `/artwork/*` original linked outside the library's folders and
-  `LIBRARY_LINK_ROOTS` is served only decoded and re-encoded (a non-image is
-  a 404, as is such an OPDS cover), and `.lrc`, `.nfo` and folder art are read
-  through a link only inside those folders.
+  probe and the file behind the link, checked on the handle being served,
+  has the size and `file_hash` the scan recorded with that probe
+  (`mediastore.ServeWithLinkCheck`; verdicts cached per file and inode
+  identity). The scanner doesn't fast-skip a link whose ctime (Linux), or
+  own timestamps elsewhere, is not before `scanned_at`. An `/artwork/*`
+  original linked outside the library's folders and `LIBRARY_LINK_ROOTS` is
+  served only decoded and re-encoded (a non-image is a 404, as is such an
+  OPDS cover), and `.lrc`, `.nfo` and folder art, the NFO-collections sweep
+  included, open through `mediastore.OpenInLibrary`, which applies that
+  policy to the file actually opened.
 - **Scheduled tasks refuse personal API keys** on create, change and run,
   and a `backup_database` task refuses an `output_dir` that is a UNC share or
   a `\\?\` / `\\.\` / `\??\` device path unless the env-only
@@ -1418,7 +1424,14 @@ What a large quantum computer would break, and where OnScreen stands
   linked from outside is served re-encoded. Planting one needs write access
   to a library folder. Windows junctions aren't resolved by `EvalSymlinks`,
   so the link checks treat one as part of the library (creating one needs
-  local access), and hard links look like ordinary files.
+  local access), and hard links look like ordinary files. A scan-time race
+  can still pair one file's probe with another's hash (a link flipped
+  between the scan's hash read and its ffprobe). Off Linux a link's own
+  timestamps can be backdated, so a swapped link can stay fast-skipped; the
+  serve check then refuses it (404, not exposure) until its row is processed
+  again. Only the last path element is checked at serve time: a directory
+  inside a library swapped for a link after the scan reaches a file only if
+  it has the indexed file's name.
 - **TOTP, webhook and ListenBrainz secrets are still sealed without
   associated data.** Binding them to their row needs a re-encrypt migration
   (and a matching `rotate-key` change); the settings oracle that could
