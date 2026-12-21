@@ -1078,13 +1078,18 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	// MarkFileActive per healed file — before falling through again.
 	//
 	// A linked file whose last probe failed is the exception (see
-	// linkAwaitsProbe): it is probed again rather than skipped.
+	// linkAwaitsProbe): it is probed again rather than skipped. So is a
+	// link made or re-pointed since the row was last processed: the
+	// target's mtime and size say nothing about which file the link now
+	// leads to, and a scanned file replaced by a link to an older file of
+	// the same size would otherwise keep the old file's probe data for good.
 	healing := false
 	if haveExisting &&
 		existing.FileHash != nil &&
 		existing.FileSize == info.Size &&
 		info.ModTime.Before(existing.ScannedAt) &&
-		!s.linkAwaitsProbe(ctx, path, existing, fromSnapshot) {
+		!s.linkAwaitsProbe(ctx, path, existing, fromSnapshot) &&
+		!mediastore.LinkChangedSince(s.mediaStore(), path, existing.ScannedAt) {
 		if existing.Status != "active" {
 			if err := s.media.MarkFileActive(ctx, existing.ID); err != nil {
 				s.logger.WarnContext(ctx, "mark file active failed", "path", path, "err", err)

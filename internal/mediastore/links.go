@@ -11,7 +11,8 @@ import (
 // A symbolic link planted in a library folder can point at any file the server
 // can read: its .env, a TLS key. Media files may still be links that leave
 // the library root (debrid and rclone libraries are built from them); they
-// are served only when the scan probed media in them (see the stream route).
+// are served only when the scan probed media in them and the file behind the
+// link is still the one it probed (see the stream route and LinkCheck).
 // Everything else read from a library folder (artwork served as is, and the
 // sidecars a scan copies into the database or the poster cache: .lrc lyrics,
 // .nfo metadata, folder / cover art) is read through a link only when the
@@ -81,10 +82,7 @@ func WithinRoots(path string, roots []string) bool {
 // Local, directly or behind a Provider, key and roots are first mapped to
 // their on-disk paths (Local.Remap, a DR standby's mount points).
 func StaysInRoots(s Store, key string, roots []string) bool {
-	if p, ok := s.(*Provider); ok {
-		s = p.current()
-	}
-	l, ok := s.(Local)
+	l, ok := localBackend(s)
 	if !ok {
 		return true
 	}

@@ -2569,9 +2569,13 @@ func (h *ItemHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	// (the basename is only a content-type hint and is ignored here). The local
 	// store streams from disk; an object-storage backend 302s to a presigned
 	// bucket URL, except for a viewer the gates above must see on every Range
-	// request of a resumed download (see offloadTTL).
+	// request of a resumed download (see offloadTTL). A file opened through
+	// a link must be the one the scan probed (see linkedFileCheck).
 	ttl := offloadTTL(r.Context(), h.mediaStore(), middleware.ClaimsFromContext(r.Context()), h.watchLimit, h.streamLimit, file.DurationMS)
-	if err := mediastore.Serve(w, r, h.mediaStore(), file.FilePath, filepath.Base(file.FilePath), ttl); err != nil {
+	if err := mediastore.ServeWithLinkCheck(w, r, h.mediaStore(), file.FilePath, filepath.Base(file.FilePath), ttl,
+		linkedFileCheck(h.logger, file, item)); err != nil {
+		// Nothing was written: the error is a JSON body, not an attachment.
+		w.Header().Del("Content-Disposition")
 		if errors.Is(err, mediastore.ErrNotFound) {
 			respond.NotFound(w, r)
 			return
@@ -2748,9 +2752,12 @@ func (h *ItemHandler) StreamFile(w http.ResponseWriter, r *http.Request) {
 	// backend 302s the client to a presigned bucket URL, taking the bytes off
 	// the app tier (HA roadmap §3). Not for a viewer the gates above must see on
 	// every Range request: the bucket would serve the rest of the title without
-	// them (see offloadTTL), so those bytes stream through here.
+	// them (see offloadTTL), so those bytes stream through here. A file
+	// opened through a link must be the one the scan probed (see
+	// linkedFileCheck).
 	ttl := offloadTTL(r.Context(), h.mediaStore(), middleware.ClaimsFromContext(r.Context()), h.watchLimit, h.streamLimit, file.DurationMS)
-	if err := mediastore.Serve(w, r, h.mediaStore(), file.FilePath, filepath.Base(file.FilePath), ttl); err != nil {
+	if err := mediastore.ServeWithLinkCheck(w, r, h.mediaStore(), file.FilePath, filepath.Base(file.FilePath), ttl,
+		linkedFileCheck(h.logger, file, item)); err != nil {
 		if errors.Is(err, mediastore.ErrNotFound) {
 			respond.NotFound(w, r)
 			return

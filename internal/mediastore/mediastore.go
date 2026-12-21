@@ -373,10 +373,7 @@ func regularStat(p string) (fs.FileInfo, error) {
 // directly or as the active backend behind a Provider. false for object
 // storage, which has no links, and when key can't be read.
 func IsSymlink(s Store, key string) bool {
-	if p, ok := s.(*Provider); ok {
-		s = p.current()
-	}
-	l, ok := s.(Local)
+	l, ok := localBackend(s)
 	if !ok {
 		return false
 	}
@@ -514,6 +511,13 @@ func (c ctxReader) Read(p []byte) (int, error) {
 // set for the bytes: its target expires with ttl, and a cached redirect would
 // send a browser or shared cache to a URL the bucket has started to refuse.
 func Serve(w http.ResponseWriter, r *http.Request, store Store, key, name string, ttl time.Duration) error {
+	return ServeWithLinkCheck(w, r, store, key, name, ttl, nil)
+}
+
+// ServeWithLinkCheck is Serve with check run on a local file that it opened
+// through a symbolic link (see LinkCheck), before any byte is written. A nil
+// check serves as Serve does.
+func ServeWithLinkCheck(w http.ResponseWriter, r *http.Request, store Store, key, name string, ttl time.Duration, check LinkCheck) error {
 	if ttl > 0 {
 		if signed, err := ClientURL(r.Context(), store, key, ttl); err == nil && signed != "" {
 			w.Header().Set("Cache-Control", "no-store")
@@ -533,6 +537,12 @@ func Serve(w http.ResponseWriter, r *http.Request, store Store, key, name string
 		return err
 	}
 	defer f.Close()
+
+	if check != nil {
+		if err := checkLinked(r.Context(), store, key, f, check); err != nil {
+			return err
+		}
+	}
 
 	http.ServeContent(w, r, name, info.ModTime, f)
 	return nil
