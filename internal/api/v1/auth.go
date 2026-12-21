@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -72,14 +73,66 @@ var cgnatRange = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 
 // IsLoopback covers). IPv4 is deliberately excluded: a VPS's public IPv4
 // subnet is routinely shared with other tenants, whereas an IPv6 /64 is a
 // single site-owned segment.
+//
+// The host's prefixes come from onLinkPrefixes, which re-reads the
+// interfaces at most every onLinkPrefixTTL: this runs on every direct-play
+// request (Range continuations included) from a global IPv6 client, and
+// enumerating every interface and its addresses per request cost a netlink
+// dump per interface (~30 ms on a host with a dozen).
 func onLinkPeer(ip net.IP) bool {
 	if ip.To4() != nil {
 		return false
 	}
+	for _, n := range hostPrefixes.get() {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// onLinkPrefixTTL is how long the host's on-link IPv6 prefixes are reused.
+// Prefixes change only when the network is reconfigured (a new router
+// advertisement, an interface coming up); a client in a new prefix reads as
+// remote for at most this long.
+const onLinkPrefixTTL = 30 * time.Second
+
+// hostPrefixes caches the host's on-link IPv6 prefixes for onLinkPeer.
+var hostPrefixes = &prefixCache{read: readOnLinkPrefixes, ttl: onLinkPrefixTTL}
+
+// prefixCache memoises a prefix list for ttl. A failed read keeps serving
+// the previous list and is retried on the next call.
+type prefixCache struct {
+	read func() ([]*net.IPNet, error)
+	ttl  time.Duration
+
+	mu   sync.Mutex
+	nets []*net.IPNet
+	at   time.Time // zero = never read successfully
+}
+
+func (c *prefixCache) get() []*net.IPNet {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.at.IsZero() && time.Since(c.at) < c.ttl {
+		return c.nets
+	}
+	nets, err := c.read()
+	if err != nil {
+		return c.nets
+	}
+	c.nets, c.at = nets, time.Now()
+	return nets
+}
+
+// readOnLinkPrefixes lists the /64-or-longer IPv6 prefixes on this host's
+// up, non-loopback interfaces.
+func readOnLinkPrefixes() ([]*net.IPNet, error) {
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return false
+		return nil, err
 	}
+	var out []*net.IPNet
 	for _, ifc := range ifaces {
 		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
 			continue
@@ -93,12 +146,12 @@ func onLinkPeer(ip net.IP) bool {
 			if !ok || n.IP.To4() != nil {
 				continue
 			}
-			if ones, bits := n.Mask.Size(); bits == 128 && ones >= 64 && n.Contains(ip) {
-				return true
+			if ones, bits := n.Mask.Size(); bits == 128 && ones >= 64 {
+				out = append(out, n)
 			}
 		}
 	}
-	return false
+	return out, nil
 }
 
 // usernameRe matches valid usernames: 2-32 alphanumeric characters or underscores.
