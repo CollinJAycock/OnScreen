@@ -172,3 +172,35 @@ func TestMeasureWithFFmpeg(t *testing.T) {
 		t.Errorf("junk input: measurement %+v err %v, want a file-level error", j, err)
 	}
 }
+
+// The measurement is background work: ffmpeg gets lowprio's thread caps
+// before the input (and is reniced by lowprio.Run), so a long nightly run
+// yields to playback.
+func TestMeasureArgsAreLowPriority(t *testing.T) {
+	args := measureArgs("/m/a.flac")
+	in := -1
+	for i, a := range args {
+		if a == "-i" {
+			in = i
+			break
+		}
+	}
+	if in < 0 || args[in+1] != "/m/a.flac" {
+		t.Fatalf("args = %v, want -i /m/a.flac", args)
+	}
+	before := strings.Join(args[:in], " ")
+	for _, want := range []string{"-threads 2", "-filter_threads 2"} {
+		if !strings.Contains(before, want) {
+			t.Errorf("args before -i = %q, missing %q", before, want)
+		}
+	}
+}
+
+func TestIsToolFailure(t *testing.T) {
+	if !IsToolFailure(ToolFailurePrefix + "timed out") {
+		t.Error("prefixed error not recognised")
+	}
+	if IsToolFailure("Invalid data found when processing input") || IsToolFailure("") {
+		t.Error("an ffmpeg verdict on the file is not a tool failure")
+	}
+}

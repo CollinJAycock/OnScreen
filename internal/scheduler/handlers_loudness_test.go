@@ -9,6 +9,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -114,22 +115,33 @@ func TestLoudnessAnalysis_WritesTrackAndAlbumGainNeverTags(t *testing.T) {
 	}
 }
 
-func TestLoudnessAnalysis_ToolFailureHoldsAlbumGain(t *testing.T) {
+// A tool that can't run at all (ffmpeg missing) would fail every file the
+// same way: nothing is recorded against the file, what was measured keeps
+// its track gain, the album gain waits, and the run stops with the error
+// instead of churning through every queued album.
+func TestLoudnessAnalysis_ToolFailureHoldsAlbumGainAndStopsRun(t *testing.T) {
 	store := newLoudnessStore()
-	album := uuid.New()
+	album, next := uuid.New(), uuid.New()
 	ok := LoudnessFile{ID: uuid.New(), TrackID: uuid.New(), Path: "/m/ok.flac", DurationMS: i64(1000)}
 	broken := LoudnessFile{ID: uuid.New(), TrackID: uuid.New(), Path: "/m/tool.flac", DurationMS: i64(1000)}
-	store.albums = []uuid.UUID{album}
+	store.albums = []uuid.UUID{album, next}
 	store.files[album] = []LoudnessFile{ok, broken}
+	store.files[next] = []LoudnessFile{{ID: uuid.New(), TrackID: uuid.New(), Path: "/m/next.flac", DurationMS: i64(1000)}}
+	var measured []string
 	measure := func(_ context.Context, path string) (loudness.Measurement, error) {
+		measured = append(measured, path)
 		if path == broken.Path {
 			return loudness.Measurement{}, fmt.Errorf("%w: ffmpeg missing", loudness.ErrToolFailed)
 		}
 		return loudness.Measurement{IntegratedLUFS: f64(-14), TruePeak: f64(0.8)}, nil
 	}
 	h := NewLoudnessAnalysisHandler(store, measure, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if _, err := h.Run(context.Background(), nil); err != nil {
-		t.Fatal(err)
+	summary, err := h.Run(context.Background(), nil)
+	if err == nil || !strings.Contains(err.Error(), "ffmpeg missing") {
+		t.Fatalf("Run err = %v, want the tool failure", err)
+	}
+	if !strings.Contains(summary, "measured=1") {
+		t.Errorf("summary %q", summary)
 	}
 	if _, rec := store.recorded[broken.ID]; rec {
 		t.Error("a tool failure must not be recorded against the file")
@@ -140,6 +152,106 @@ func TestLoudnessAnalysis_ToolFailureHoldsAlbumGain(t *testing.T) {
 	}
 	if rg.AlbumGain != nil {
 		t.Error("album gain must wait until every track is measured")
+	}
+	if len(measured) != 2 {
+		t.Errorf("measured %v, want the run stopped after the failing album", measured)
+	}
+}
+
+// A file that hits the per-file timeout (a stalled read) is recorded as a
+// tool failure, so the next run doesn't decode it first again; its album is
+// finished without it, like an unmeasurable file.
+func TestLoudnessAnalysis_TimeoutRecordedAsToolFailure(t *testing.T) {
+	store := newLoudnessStore()
+	album := uuid.New()
+	ok := LoudnessFile{ID: uuid.New(), TrackID: uuid.New(), Path: "/m/ok.flac", DurationMS: i64(1000)}
+	slow := LoudnessFile{ID: uuid.New(), TrackID: uuid.New(), Path: "/m/slow.dsf", DurationMS: i64(1000)}
+	store.albums = []uuid.UUID{album}
+	store.files[album] = []LoudnessFile{slow, ok}
+	measure := func(_ context.Context, path string) (loudness.Measurement, error) {
+		if path == slow.Path {
+			return loudness.Measurement{}, fmt.Errorf("%w: %w", loudness.ErrToolFailed, context.DeadlineExceeded)
+		}
+		return loudness.Measurement{IntegratedLUFS: f64(-14), TruePeak: f64(0.8)}, nil
+	}
+	h := NewLoudnessAnalysisHandler(store, measure, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	summary, err := h.Run(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, ok2 := store.recorded[slow.ID]
+	if !ok2 || !loudness.IsToolFailure(rec.Error) {
+		t.Fatalf("timed-out file recorded as %+v (recorded=%v), want a tool failure", rec, ok2)
+	}
+	if _, w := store.written[slow.ID]; w {
+		t.Error("a timed-out file gets no gain")
+	}
+	if rg := store.written[ok.ID]; rg.TrackGain == nil || rg.AlbumGain == nil || *rg.AlbumGain != -4 {
+		t.Errorf("rest of the album = %+v, want track and album gain without the timed-out file", rg)
+	}
+	if !strings.Contains(summary, "timed_out=1") {
+		t.Errorf("summary %q missing timed_out=1", summary)
+	}
+}
+
+// Failed measurements count towards MaxFiles: a run full of stalls stops
+// at the cap like a run of good files does.
+func TestLoudnessAnalysis_TimeoutsCountTowardMaxFiles(t *testing.T) {
+	store := newLoudnessStore()
+	for i := 0; i < 3; i++ {
+		a := uuid.New()
+		store.albums = append(store.albums, a)
+		store.files[a] = []LoudnessFile{
+			{ID: uuid.New(), TrackID: uuid.New(), Path: fmt.Sprintf("/m/%d-a", i), DurationMS: i64(1000)},
+			{ID: uuid.New(), TrackID: uuid.New(), Path: fmt.Sprintf("/m/%d-b", i), DurationMS: i64(1000)},
+		}
+	}
+	n := 0
+	measure := func(context.Context, string) (loudness.Measurement, error) {
+		n++
+		return loudness.Measurement{}, fmt.Errorf("%w: %w", loudness.ErrToolFailed, context.DeadlineExceeded)
+	}
+	h := NewLoudnessAnalysisHandler(store, measure, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if _, err := h.Run(context.Background(), json.RawMessage(`{"max_files":3}`)); err != nil {
+		t.Fatal(err)
+	}
+	if n != 4 {
+		t.Errorf("attempted %d files, want 4 (two albums, the cap counts failures)", n)
+	}
+}
+
+// The run stops when its time budget is spent, between files; what was
+// measured keeps its track gain and the rest waits for the next run.
+func TestLoudnessAnalysis_TimeBudget(t *testing.T) {
+	store := newLoudnessStore()
+	album := uuid.New()
+	var files []LoudnessFile
+	for i := 0; i < 5; i++ {
+		files = append(files, LoudnessFile{ID: uuid.New(), TrackID: uuid.New(), Path: fmt.Sprintf("/m/%d", i), DurationMS: i64(1000)})
+	}
+	store.albums = []uuid.UUID{album, uuid.New()}
+	store.files[album] = files
+	clock := time.Date(2026, 1, 1, 4, 13, 0, 0, time.UTC)
+	n := 0
+	measure := func(context.Context, string) (loudness.Measurement, error) {
+		n++
+		clock = clock.Add(25 * time.Minute) // a slow share
+		return loudness.Measurement{IntegratedLUFS: f64(-18)}, nil
+	}
+	h := NewLoudnessAnalysisHandler(store, measure, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h.now = func() time.Time { return clock }
+	summary, err := h.Run(context.Background(), json.RawMessage(`{"budget_minutes":60}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 3 {
+		t.Errorf("measured %d files within a 60-minute budget at 25 min each, want 3", n)
+	}
+	if rg := store.written[files[0].ID]; rg.TrackGain == nil || rg.AlbumGain != nil {
+		t.Errorf("first file = %+v, want track gain only (album unfinished)", rg)
+	}
+	if !strings.Contains(summary, "out_of_time=true") {
+		t.Errorf("summary %q missing out_of_time=true", summary)
 	}
 }
 

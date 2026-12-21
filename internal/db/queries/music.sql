@@ -7,8 +7,11 @@
 -- size or content hash has changed since). The album is the unit of work
 -- because album gain needs every track's loudness. A measurement that failed
 -- or found silence is current too, so such a file isn't retried until it
--- changes. Newest files first, like the integrity probe. library_id scopes
--- an admin-triggered run; NULL sweeps every library.
+-- changes — except a tool failure (the per-file timeout: error starts with
+-- loudness.ToolFailurePrefix, matched by tool_failure_pattern), which holds
+-- for tool_retry_hours (loudness.ToolFailureRetryAfter) and then lets the
+-- file be measured again. Newest files first, like the integrity probe.
+-- library_id scopes an admin-triggered run; NULL sweeps every library.
 SELECT al.id
 FROM media_files mf
 JOIN media_items t  ON t.id = mf.media_item_id AND t.type = 'track' AND t.deleted_at IS NULL
@@ -20,6 +23,9 @@ WHERE mf.status = 'active'
       WHERE l.file_id = mf.id
         AND l.file_size = mf.file_size
         AND l.file_hash IS NOT DISTINCT FROM mf.file_hash
+        AND (l.error IS NULL
+             OR l.error NOT LIKE sqlc.arg('tool_failure_pattern')::text
+             OR l.analyzed_at >= NOW() - make_interval(hours => sqlc.arg('tool_retry_hours')::int))
   )
   AND (sqlc.narg('library_id')::uuid IS NULL OR t.library_id = sqlc.narg('library_id')::uuid)
 GROUP BY al.id
@@ -39,25 +45,33 @@ WHERE mf.status = 'active'
       WHERE l.file_id = mf.id
         AND l.file_size = mf.file_size
         AND l.file_hash IS NOT DISTINCT FROM mf.file_hash
+        AND (l.error IS NULL
+             OR l.error NOT LIKE sqlc.arg('tool_failure_pattern')::text
+             OR l.analyzed_at >= NOW() - make_interval(hours => sqlc.arg('tool_retry_hours')::int))
   )
   AND (sqlc.narg('library_id')::uuid IS NULL OR t.library_id = sqlc.narg('library_id')::uuid);
 
 -- name: ListAlbumLoudnessFiles :many
 -- Every active track file of one album, with its stored measurement (if
--- any) and whether that measurement is of the file's current bytes. Files
--- with ReplayGain tags are listed too: their loudness counts towards the
--- album gain of the album's analysed files, though their own values are
--- never touched.
+-- any) and whether that measurement is of the file's current bytes (and,
+-- for a tool failure, still inside its retry window: the same rule as
+-- ListAlbumsNeedingLoudness, so a queued album always has a file to
+-- measure). Files with ReplayGain tags are listed too: their loudness
+-- counts towards the album gain of the album's analysed files, though
+-- their own values are never touched.
 SELECT mf.id, mf.media_item_id, mf.file_path, mf.file_size, mf.file_hash,
        mf.duration_ms, mf.replaygain_source,
        l.integrated_lufs, l.true_peak, l.error AS loudness_error,
        (l.file_id IS NOT NULL
         AND l.file_size = mf.file_size
-        AND l.file_hash IS NOT DISTINCT FROM mf.file_hash)::boolean AS measured
+        AND l.file_hash IS NOT DISTINCT FROM mf.file_hash
+        AND (l.error IS NULL
+             OR l.error NOT LIKE sqlc.arg('tool_failure_pattern')::text
+             OR l.analyzed_at >= NOW() - make_interval(hours => sqlc.arg('tool_retry_hours')::int)))::boolean AS measured
 FROM media_files mf
 JOIN media_items t ON t.id = mf.media_item_id AND t.type = 'track' AND t.deleted_at IS NULL
 LEFT JOIN media_file_loudness l ON l.file_id = mf.id
-WHERE t.parent_id = $1
+WHERE t.parent_id = sqlc.arg('album_id')
   AND mf.status = 'active'
 ORDER BY t.disc_number NULLS FIRST, t.index NULLS LAST, mf.created_at;
 

@@ -192,9 +192,11 @@ var requiredSystemTasks = []systemTask{
 		// ReplayGain tags — a full decode per file, a few seconds each — and
 		// writes ReplayGain 2.0 track and album gain, so normalisation works
 		// for them too. Each run measures a bounded batch (default 500
-		// files) and continues the next night. Seeded DISABLED per the
-		// integrity-probe precedent: a heavy opt-in sweep, one click to
-		// enable in the Tasks UI.
+		// files, failed attempts included, within a 120-minute budget;
+		// ffmpeg runs niced) and continues the next night. A file that
+		// times out is set aside for a week instead of heading every
+		// run. Seeded DISABLED per the integrity-probe precedent: a heavy
+		// opt-in sweep, one click to enable in the Tasks UI.
 		cronExpr: "13 4 * * *",
 		enabled:  false,
 	},

@@ -24,13 +24,22 @@ WHERE mf.status = 'active'
       WHERE l.file_id = mf.id
         AND l.file_size = mf.file_size
         AND l.file_hash IS NOT DISTINCT FROM mf.file_hash
+        AND (l.error IS NULL
+             OR l.error NOT LIKE $1::text
+             OR l.analyzed_at >= NOW() - make_interval(hours => $2::int))
   )
-  AND ($1::uuid IS NULL OR t.library_id = $1::uuid)
+  AND ($3::uuid IS NULL OR t.library_id = $3::uuid)
 `
 
+type CountAlbumsNeedingLoudnessParams struct {
+	ToolFailurePattern string      `json:"tool_failure_pattern"`
+	ToolRetryHours     int32       `json:"tool_retry_hours"`
+	LibraryID          pgtype.UUID `json:"library_id"`
+}
+
 // Same filter as ListAlbumsNeedingLoudness; backs the task's progress line.
-func (q *Queries) CountAlbumsNeedingLoudness(ctx context.Context, libraryID pgtype.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countAlbumsNeedingLoudness, libraryID)
+func (q *Queries) CountAlbumsNeedingLoudness(ctx context.Context, arg CountAlbumsNeedingLoudnessParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countAlbumsNeedingLoudness, arg.ToolFailurePattern, arg.ToolRetryHours, arg.LibraryID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -94,14 +103,23 @@ SELECT mf.id, mf.media_item_id, mf.file_path, mf.file_size, mf.file_hash,
        l.integrated_lufs, l.true_peak, l.error AS loudness_error,
        (l.file_id IS NOT NULL
         AND l.file_size = mf.file_size
-        AND l.file_hash IS NOT DISTINCT FROM mf.file_hash)::boolean AS measured
+        AND l.file_hash IS NOT DISTINCT FROM mf.file_hash
+        AND (l.error IS NULL
+             OR l.error NOT LIKE $1::text
+             OR l.analyzed_at >= NOW() - make_interval(hours => $2::int)))::boolean AS measured
 FROM media_files mf
 JOIN media_items t ON t.id = mf.media_item_id AND t.type = 'track' AND t.deleted_at IS NULL
 LEFT JOIN media_file_loudness l ON l.file_id = mf.id
-WHERE t.parent_id = $1
+WHERE t.parent_id = $3
   AND mf.status = 'active'
 ORDER BY t.disc_number NULLS FIRST, t.index NULLS LAST, mf.created_at
 `
+
+type ListAlbumLoudnessFilesParams struct {
+	ToolFailurePattern string      `json:"tool_failure_pattern"`
+	ToolRetryHours     int32       `json:"tool_retry_hours"`
+	AlbumID            pgtype.UUID `json:"album_id"`
+}
 
 type ListAlbumLoudnessFilesRow struct {
 	ID               uuid.UUID      `json:"id"`
@@ -118,12 +136,14 @@ type ListAlbumLoudnessFilesRow struct {
 }
 
 // Every active track file of one album, with its stored measurement (if
-// any) and whether that measurement is of the file's current bytes. Files
-// with ReplayGain tags are listed too: their loudness counts towards the
-// album gain of the album's analysed files, though their own values are
-// never touched.
-func (q *Queries) ListAlbumLoudnessFiles(ctx context.Context, parentID pgtype.UUID) ([]ListAlbumLoudnessFilesRow, error) {
-	rows, err := q.db.Query(ctx, listAlbumLoudnessFiles, parentID)
+// any) and whether that measurement is of the file's current bytes (and,
+// for a tool failure, still inside its retry window: the same rule as
+// ListAlbumsNeedingLoudness, so a queued album always has a file to
+// measure). Files with ReplayGain tags are listed too: their loudness
+// counts towards the album gain of the album's analysed files, though
+// their own values are never touched.
+func (q *Queries) ListAlbumLoudnessFiles(ctx context.Context, arg ListAlbumLoudnessFilesParams) ([]ListAlbumLoudnessFilesRow, error) {
+	rows, err := q.db.Query(ctx, listAlbumLoudnessFiles, arg.ToolFailurePattern, arg.ToolRetryHours, arg.AlbumID)
 	if err != nil {
 		return nil, err
 	}
@@ -167,16 +187,21 @@ WHERE mf.status = 'active'
       WHERE l.file_id = mf.id
         AND l.file_size = mf.file_size
         AND l.file_hash IS NOT DISTINCT FROM mf.file_hash
+        AND (l.error IS NULL
+             OR l.error NOT LIKE $1::text
+             OR l.analyzed_at >= NOW() - make_interval(hours => $2::int))
   )
-  AND ($1::uuid IS NULL OR t.library_id = $1::uuid)
+  AND ($3::uuid IS NULL OR t.library_id = $3::uuid)
 GROUP BY al.id
 ORDER BY MAX(mf.created_at) DESC
-LIMIT $2::int
+LIMIT $4::int
 `
 
 type ListAlbumsNeedingLoudnessParams struct {
-	LibraryID pgtype.UUID `json:"library_id"`
-	Lim       int32       `json:"lim"`
+	ToolFailurePattern string      `json:"tool_failure_pattern"`
+	ToolRetryHours     int32       `json:"tool_retry_hours"`
+	LibraryID          pgtype.UUID `json:"library_id"`
+	Lim                int32       `json:"lim"`
 }
 
 // ── Loudness analysis (migration 00048) ──────────────────────────────────────
@@ -186,10 +211,18 @@ type ListAlbumsNeedingLoudnessParams struct {
 // size or content hash has changed since). The album is the unit of work
 // because album gain needs every track's loudness. A measurement that failed
 // or found silence is current too, so such a file isn't retried until it
-// changes. Newest files first, like the integrity probe. library_id scopes
-// an admin-triggered run; NULL sweeps every library.
+// changes — except a tool failure (the per-file timeout: error starts with
+// loudness.ToolFailurePrefix, matched by tool_failure_pattern), which holds
+// for tool_retry_hours (loudness.ToolFailureRetryAfter) and then lets the
+// file be measured again. Newest files first, like the integrity probe.
+// library_id scopes an admin-triggered run; NULL sweeps every library.
 func (q *Queries) ListAlbumsNeedingLoudness(ctx context.Context, arg ListAlbumsNeedingLoudnessParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listAlbumsNeedingLoudness, arg.LibraryID, arg.Lim)
+	rows, err := q.db.Query(ctx, listAlbumsNeedingLoudness,
+		arg.ToolFailurePattern,
+		arg.ToolRetryHours,
+		arg.LibraryID,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
