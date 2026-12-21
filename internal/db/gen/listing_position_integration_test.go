@@ -17,8 +17,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-
-	"github.com/onscreen/onscreen/internal/testdb"
 )
 
 // TestIntegration_ListingPosition_MatchesListing: for every listing query,
@@ -27,7 +25,11 @@ import (
 // position is its row in the listing; an item the listing leaves out is
 // ErrNoRows.
 func TestIntegration_ListingPosition_MatchesListing(t *testing.T) {
-	pool := testdb.New(t)
+	// Its own small database, not the plan one: with only the fixture in
+	// the table, Postgres settles on a generic plan for each position query
+	// after five runs, and the thousands of calls here take a third of the
+	// time they take re-planned against the big plan libraries.
+	pool := newClusterDB(t)
 	ctx := context.Background()
 	q := New(pool)
 	f := seedWatchFixture(ctx, t, pool)
@@ -119,17 +121,19 @@ func TestIntegration_ListingPosition_MatchesListing(t *testing.T) {
 }
 
 // TestIntegration_ListingPlan_PositionReadsARange: the position of an item
-// deep in a 20k-photo "Date taken" listing, and in a title listing, is
-// counted off the sort's index with no window over, and no sort of, the
-// whole library.
+// deep in a big photo library's "Date taken" listing, and in a title
+// listing, is counted off the sort's index with no window over, and no sort
+// of, the whole library.
 func TestIntegration_ListingPlan_PositionReadsARange(t *testing.T) {
-	pool := testdb.New(t)
+	f := sharedPlanDB(t)
+	pool := f.pool
 	ctx := context.Background()
-	lib := seedPlanLibrary(ctx, t, pool, "photo", "photo", 20000)
+	lib := f.photos
 
 	var mid uuid.UUID
 	if err := pool.QueryRow(ctx, `SELECT id FROM media_items WHERE library_id = $1 AND type = 'photo'
-		AND deleted_at IS NULL AND originally_available_at IS NOT NULL ORDER BY id LIMIT 1 OFFSET 9000`, lib).Scan(&mid); err != nil {
+		AND deleted_at IS NULL AND originally_available_at IS NOT NULL ORDER BY id LIMIT 1 OFFSET $2`,
+		lib, planLibrarySize*9/20).Scan(&mid); err != nil {
 		t.Fatal(err)
 	}
 	args := func(name string) []any {
@@ -149,7 +153,9 @@ func TestIntegration_ListingPlan_PositionReadsARange(t *testing.T) {
 		"ListMediaItems":             "idx_media_items_lib_type_title",
 	} {
 		plan := explain(ctx, t, pool, listingPositionQueries[name].sql, args(name)...)
-		if strings.Contains(plan, "WindowAgg") || strings.Contains(plan, "Sort") || strings.Contains(plan, "Seq Scan") ||
+		// The watch filter's CTE shows in the plan though nothing reads it
+		// here (no ?watch=); its tiny watch_progress may well be a seq scan.
+		if strings.Contains(plan, "WindowAgg") || strings.Contains(plan, "Sort") || strings.Contains(plan, "Seq Scan on media_items") ||
 			!strings.Contains(plan, "Index Only Scan using "+index) {
 			t.Errorf("%s: want counts off %s*, no window, no sort, no seq scan; plan:\n%s", name, index, plan)
 		}

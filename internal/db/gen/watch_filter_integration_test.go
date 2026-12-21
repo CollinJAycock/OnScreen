@@ -21,8 +21,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/onscreen/onscreen/internal/testdb"
 )
 
 // watchFixture is a show library and a movie library with every shape of
@@ -277,7 +275,7 @@ func sortedIDs(ids []uuid.UUID) []uuid.UUID {
 // media_watch_bucket is the asked-for bucket, for shows, seasons, episodes
 // and movies, with and without a rating ceiling.
 func TestIntegration_WatchFilter_MatchesBucket(t *testing.T) {
-	pool := testdb.New(t)
+	pool := newClusterDB(t)
 	ctx := context.Background()
 	q := New(pool)
 	f := seedWatchFixture(ctx, t, pool)
@@ -360,25 +358,15 @@ func TestIntegration_WatchFilter_MatchesBucket(t *testing.T) {
 // listing's watch test is one hashed subplan built once per query, not a
 // media_watch_bucket rollup per row; the page and the COUNT alike.
 func TestIntegration_ListingPlan_WatchFilterHashed(t *testing.T) {
-	pool := testdb.New(t)
+	shared := sharedPlanDB(t)
+	pool := shared.pool
 	ctx := context.Background()
-	f := seedWatchFixture(ctx, t, pool)
-	// Enough shows that a per-row plan is a real choice for the planner.
-	if _, err := pool.Exec(ctx, `
-		WITH sh AS (
-			INSERT INTO media_items (library_id, type, title, sort_title)
-			SELECT $1, 'show', 'Bulk ' || g, 'bulk ' || lpad(g::text, 4, '0') FROM generate_series(1, 400) g
-			RETURNING id)
-		INSERT INTO media_items (library_id, parent_id, type, title, sort_title, index)
-		SELECT $1, sh.id, 'episode', 'E' || e, 'e' || e, e FROM sh, generate_series(1, 5) e`, f.showLib); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `ANALYZE media_items`); err != nil {
-		t.Fatal(err)
-	}
+	// The bulk library's 400 shows: enough that a per-row plan is a real
+	// choice for the planner; the user has started shows elsewhere.
+	f := shared.watch
 	for _, watch := range []string{"unwatched", "watched"} {
 		w := watch
-		p := ListMediaItemsByTitleParams{LibraryID: f.showLib, Type: "show", Limit: 50, Watch: &w, WatchUserID: f.user}
+		p := ListMediaItemsByTitleParams{LibraryID: shared.bulkShows, Type: "show", Limit: 50, Watch: &w, WatchUserID: f.user}
 		count := []any{p.LibraryID, p.Type, p.Genre, p.YearMin, p.YearMax, p.RatingMin, p.MaxRatingRank,
 			p.BlockedLabels, p.AllowedLabels, p.Watch, p.WatchUserID}
 		for name, plan := range map[string]string{

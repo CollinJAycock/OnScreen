@@ -13,8 +13,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
-
-	"github.com/onscreen/onscreen/internal/testdb"
 )
 
 // oldListPhotoPersonSuggestions is the face-driven shape the anchor-driven
@@ -56,7 +54,7 @@ LIMIT $6::int
 // idx_photo_faces_unnamed_area in order instead of sorting every unnamed
 // face in the library.
 func TestPhotoFaceQueries_Integration(t *testing.T) {
-	pool := testdb.New(t)
+	pool := newClusterDB(t)
 	ctx := context.Background()
 	q := New(pool)
 	lib, err := q.CreateLibrary(ctx, CreateLibraryParams{

@@ -14,8 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-
-	"github.com/onscreen/onscreen/internal/testdb"
 )
 
 // oldArtistProfiles is ListArtistProfiles as it was before the profiles
@@ -137,7 +135,7 @@ func seedMusicProfiles(ctx context.Context, t *testing.T, q *Queries) musicFixtu
 // plus the per-library statistics say exactly what the old one-query
 // profiles said, artist by artist, under every gate.
 func TestIntegration_Music_ArtistProfilesMatchCorrelated(t *testing.T) {
-	pool := testdb.New(t)
+	pool := newClusterDB(t)
 	ctx := context.Background()
 	q := New(pool)
 	f := seedMusicProfiles(ctx, t, q)
@@ -236,7 +234,7 @@ func compareUUID(a, b uuid.UUID) int {
 // caller's rating for those rows only, not for every genre match; every
 // row it returns has a file to play and passes the filters.
 func TestIntegration_Music_GenreMixSamplesFirst(t *testing.T) {
-	pool := testdb.New(t)
+	pool := newClusterDB(t)
 	ctx := context.Background()
 	q := New(pool)
 	f := seedMusicProfiles(ctx, t, q)

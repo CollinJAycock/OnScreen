@@ -12,8 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-
-	"github.com/onscreen/onscreen/internal/testdb"
 )
 
 // explainPlans returns the custom plan Postgres picks for query with args,
@@ -50,7 +48,7 @@ func explainPlans(t *testing.T, conn *pgx.Conn, query string, args ...any) strin
 // are index probes (00073), not a regexp / lower() pass over every file and
 // track per import.
 func TestM3ULookupIndexes_Integration(t *testing.T) {
-	pool := testdb.New(t)
+	pool := newClusterDB(t)
 	ctx := context.Background()
 	q := New(pool)
 	lib := createLookupTestLibrary(t, ctx, q)

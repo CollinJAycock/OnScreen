@@ -8,8 +8,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-
-	"github.com/onscreen/onscreen/internal/testdb"
 )
 
 // TestGetNowAndNextForChannels_Integration: the channels page's now/next
@@ -19,7 +17,7 @@ import (
 // idx_epg_programs_channel_starts with a per-channel LIMIT instead of
 // window-sorting every future program on every channel.
 func TestGetNowAndNextForChannels_Integration(t *testing.T) {
-	pool := testdb.New(t)
+	pool := newClusterDB(t)
 	ctx := context.Background()
 	q := New(pool)
 
