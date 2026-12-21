@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -51,8 +52,37 @@ func ssoUsername(raw, subject string) string {
 	if len(u) >= 2 {
 		return u
 	}
+	return ssoSubjectUsername(subject)
+}
+
+// ssoSubjectUsername is user_<16 hex of SHA-256(subject)>: a safe name that
+// is stable per identity.
+func ssoSubjectUsername(subject string) string {
 	sum := sha256.Sum256([]byte(subject))
 	return "user_" + hex.EncodeToString(sum[:8])
+}
+
+// maxSSOUsernameTries bounds the names a just-in-time create tries.
+const maxSSOUsernameTries = 10
+
+// ssoUsernameCandidates lists the names a just-in-time account is created
+// with, in order, each tried when the one before is taken: the sanitised name,
+// then the subject-derived one, then that with _2, _3, ... (at most
+// maxSSOUsernameTries in all). Sanitising maps distinct IdP names onto one
+// ("first.last" and "first_last"), so the first name can belong to someone
+// else; failing the sign-in on the UNIQUE constraint, as it did, locked that
+// user out of SSO.
+func ssoUsernameCandidates(username, subject string) []string {
+	base := ssoSubjectUsername(subject)
+	out := make([]string, 0, maxSSOUsernameTries)
+	if username != "" && username != base {
+		out = append(out, username)
+	}
+	out = append(out, base)
+	for i := 2; len(out) < maxSSOUsernameTries; i++ {
+		out = append(out, fmt.Sprintf("%s_%d", base, i))
+	}
+	return out
 }
 
 // randomState returns a base64url-encoded 256-bit random string suitable for

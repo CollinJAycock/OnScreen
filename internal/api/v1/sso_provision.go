@@ -30,14 +30,20 @@ type ssoLogin struct {
 	email     string // the IdP's (verified) email; "" = none
 	isAdmin   bool   // the IdP says the user is in the admin group
 	groupSync bool   // admin follows the IdP's groups (see syncAdminFromIdP)
+	// username is the sanitised name a new account is created with
+	// (ssoUsername), subject the IdP's identifier for the user: when username
+	// is taken, the account is named after the subject instead
+	// (ssoUsernameCandidates).
+	username string
+	subject  string
 
 	// findLinked returns the account already linked to this identity
 	// (issuer + subject), pgx.ErrNoRows when none is.
 	findLinked func(ctx context.Context) (gen.User, error)
 	// link attaches the identity to the stub account userID.
 	link func(ctx context.Context, userID uuid.UUID, email *string) error
-	// create provisions a new account for the identity.
-	create func(ctx context.Context, isAdmin bool, email *string, autoMovies, autoTV bool) (gen.User, error)
+	// create provisions a new account for the identity, named username.
+	create func(ctx context.Context, username string, isAdmin bool, email *string, autoMovies, autoTV bool) (gen.User, error)
 }
 
 // loginOrCreateSSOUser is the sign-in both OIDC and SAML complete with, in
@@ -51,7 +57,9 @@ type ssoLogin struct {
 //     trusting the match would let an IdP user take it over;
 //  3. otherwise a new account is created. The first account on the server is
 //     an admin (parity with local registration); a new non-admin gets the
-//     libraries flagged for new users.
+//     libraries flagged for new users. When the name is taken (sanitising
+//     maps "first.last" to "first_last", which may exist) it is named after
+//     the subject instead, then with a numeric suffix.
 //
 // The two protocols ran byte-for-byte copies of this; one function means a
 // fix to one can't miss the other.
@@ -98,7 +106,13 @@ func loginOrCreateSSOUser(ctx context.Context, db ssoProvisionDB, logger *slog.L
 		emailPtr = &e
 	}
 	autoMovies, autoTV := NewAccountRequestDefaults(ctx, reqDefaults)
-	user, err = l.create(ctx, isAdmin, emailPtr, autoMovies, autoTV)
+	for _, name := range ssoUsernameCandidates(l.username, l.subject) {
+		user, err = l.create(ctx, name, isAdmin, emailPtr, autoMovies, autoTV)
+		if !isUsernameTaken(err) {
+			break
+		}
+		logger.InfoContext(ctx, l.protocol+": username taken; trying another for the new account")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("create %s user: %w", l.protocol, err)
 	}
