@@ -50,6 +50,7 @@ type mockQuerier struct {
 	unmapped         []Channel
 	epgIDSets        []epgIDSet
 	upsertedPrograms []UpsertEPGProgramParams
+	epgWrites        int // UpsertEPGPrograms calls (one per refresh)
 	knownEPGIDs      []string
 	sortOrderSets    []sortOrderSet
 }
@@ -259,9 +260,10 @@ func (m *mockQuerier) GetChannelByEPGID(_ context.Context, epg string) (Channel,
 	}
 	return Channel{}, errors.New("not found")
 }
-func (m *mockQuerier) UpsertEPGProgram(_ context.Context, p UpsertEPGProgramParams) error {
-	m.upsertedPrograms = append(m.upsertedPrograms, p)
-	return nil
+func (m *mockQuerier) UpsertEPGPrograms(_ context.Context, ps []UpsertEPGProgramParams, onRowErr func(UpsertEPGProgramParams, error)) (int, error) {
+	m.epgWrites++
+	m.upsertedPrograms = append(m.upsertedPrograms, ps...)
+	return len(ps), nil
 }
 func (m *mockQuerier) TrimOldEPGPrograms(_ context.Context) error { return nil }
 func (m *mockQuerier) ListAllKnownEPGChannelIDs(_ context.Context) ([]string, error) {
@@ -597,6 +599,11 @@ func TestRefreshEPGSource_AutoMatchesAndIngests(t *testing.T) {
 	}
 	if len(q.upsertedPrograms) != 2 {
 		t.Errorf("upserted programs: got %d, want 2", len(q.upsertedPrograms))
+	}
+	// The whole grid goes in one write (one transaction), not a statement
+	// per programme.
+	if q.epgWrites != 1 {
+		t.Errorf("EPG writes: got %d, want 1 per refresh", q.epgWrites)
 	}
 	// auto-match should have written 2 SetChannelEPGID calls (one per
 	// initially-unmapped channel; both matched on lcn).

@@ -1134,7 +1134,7 @@ func run() error {
 		liveTVRegistry.Register(livetv.TunerTypeRTMP, livetv.RTMPFactory(rtmpServer))
 	}
 
-	liveTVSvc := livetv.NewService(newLiveTVAdapter(gen.New(rwPool)), liveTVRegistry, logger)
+	liveTVSvc := livetv.NewService(newLiveTVAdapter(gen.New(rwPool), rwPool), liveTVRegistry, logger)
 
 	if rtmpServer != nil {
 		rtmpServer.SetAuthorizer(liveTVSvc.AuthorizeRTMPKey)
@@ -1201,7 +1201,7 @@ func run() error {
 	// DVR: matcher + recording worker. Recordings land in
 	// {CachePath}/dvr by default — users should point a "dvr" library
 	// at that path so the scanner surfaces finalized captures.
-	dvrQueries := newDVRAdapter(rwPool, newLiveTVAdapter(gen.New(rwPool)))
+	dvrQueries := newDVRAdapter(rwPool, newLiveTVAdapter(gen.New(rwPool), rwPool))
 	dvrSvc := livetv.NewDVRService(dvrQueries, liveTVSvc,
 		cfg.CacheSubdir("dvr"), logger)
 	dvrWorker := livetv.NewDVRWorker(livetv.DVRWorkerConfig{
