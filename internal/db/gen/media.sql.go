@@ -2312,7 +2312,9 @@ const listFileScanSnapshotsForLibrary = `-- name: ListFileScanSnapshotsForLibrar
 SELECT mf.id, mf.media_item_id, mf.file_path, mf.file_size, mf.file_hash,
        mf.status, mf.scanned_at, mf.duration_ms, mf.hdr_type, mf.dv_profile,
        mf.edition, mf.part_index,
-       (tcs.file_id IS NOT NULL)::boolean AS credits_scanned
+       (tcs.file_id IS NOT NULL)::boolean AS credits_scanned,
+       (mf.video_codec IS NOT NULL OR mf.audio_codec IS NOT NULL
+        OR mf.resolution_w IS NOT NULL)::boolean AS probed
 FROM media_files mf
 JOIN media_items mi ON mi.id = mf.media_item_id
 LEFT JOIN track_credit_scans tcs ON tcs.file_id = mf.id
@@ -2333,6 +2335,7 @@ type ListFileScanSnapshotsForLibraryRow struct {
 	Edition        *string            `json:"edition"`
 	PartIndex      *int16             `json:"part_index"`
 	CreditsScanned bool               `json:"credits_scanned"`
+	Probed         bool               `json:"probed"`
 }
 
 // The scanner's per-scan view of a library's file rows, read once when a
@@ -2347,7 +2350,9 @@ type ListFileScanSnapshotsForLibraryRow struct {
 // is healed by the fast paths. The credits flag is a LEFT JOIN on
 // track_credit_scans' primary key rather than EXISTS: the planner costed
 // the EXISTS form high enough to JIT-compile it, which on a 200k-row library
-// took longer than the query itself.
+// took longer than the query itself. probed: the scan's probe recorded a
+// stream or a picture size, so a linked file whose probe failed (minimal
+// metadata) is not fast-skipped but probed again.
 func (q *Queries) ListFileScanSnapshotsForLibrary(ctx context.Context, libraryID uuid.UUID) ([]ListFileScanSnapshotsForLibraryRow, error) {
 	rows, err := q.db.Query(ctx, listFileScanSnapshotsForLibrary, libraryID)
 	if err != nil {
@@ -2371,6 +2376,7 @@ func (q *Queries) ListFileScanSnapshotsForLibrary(ctx context.Context, libraryID
 			&i.Edition,
 			&i.PartIndex,
 			&i.CreditsScanned,
+			&i.Probed,
 		); err != nil {
 			return nil, err
 		}

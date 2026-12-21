@@ -100,6 +100,21 @@ func (s *Scanner) enrichFile(ctx context.Context, path string, file *media.File,
 	return file
 }
 
+// snapshotProbed reports whether the scan's snapshot says fileID's probe
+// recorded a stream or picture size (known=false when there is no snapshot
+// row for it, and the caller reads the File's own fields).
+func snapshotProbed(ctx context.Context, path string, fileID uuid.UUID) (probed, known bool) {
+	st := scanStateFrom(ctx)
+	if st == nil || st.files == nil {
+		return false, false
+	}
+	snap, ok := st.files[path]
+	if !ok || snap.ID != fileID {
+		return false, false
+	}
+	return snap.Probed, true
+}
+
 // snapshotCreditsScanned reports whether the scan's snapshot already says
 // fileID's credits were read (known=false when there is no snapshot row for
 // it, and the caller asks the database).

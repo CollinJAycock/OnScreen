@@ -1073,11 +1073,15 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	// hash fast path below would otherwise run the same gate a second
 	// time — a duplicate Info line, a second GetItem and a redundant
 	// MarkFileActive per healed file — before falling through again.
+	//
+	// A linked file whose last probe failed is the exception (see
+	// linkAwaitsProbe): it is probed again rather than skipped.
 	healing := false
 	if haveExisting &&
 		existing.FileHash != nil &&
 		existing.FileSize == info.Size &&
-		info.ModTime.Before(existing.ScannedAt) {
+		info.ModTime.Before(existing.ScannedAt) &&
+		!s.linkAwaitsProbe(ctx, path, existing, fromSnapshot) {
 		if existing.Status != "active" {
 			if err := s.media.MarkFileActive(ctx, existing.ID); err != nil {
 				s.logger.WarnContext(ctx, "mark file active failed", "path", path, "err", err)
@@ -1963,6 +1967,29 @@ func (s *Scanner) isAllowedPath(path string, roots []string) bool {
 		}
 	}
 	return false
+}
+
+// linkAwaitsProbe reports whether f, the indexed row for path, is a file
+// reached through a symbolic link whose last probe recorded nothing (no
+// stream, no picture size): the minimal-metadata row a failed ffprobe
+// leaves. The stream and download routes refuse such a linked file (a
+// planted link to a non-media file looks exactly like it), so for a
+// debrid / rclone mount that was briefly unreadable at scan time the mtime
+// fast skip would leave a real title unplayable for good. processFile
+// probes it again instead. Only ffprobe's kinds of file count (images and
+// books are judged another way), and the link check, an lstat, runs only
+// for an unprobed row.
+func (s *Scanner) linkAwaitsProbe(ctx context.Context, path string, f *media.File, fromSnapshot bool) bool {
+	if f == nil || !validExtensions[strings.ToLower(filepath.Ext(path))] {
+		return false
+	}
+	probed := f.VideoCodec != nil || f.AudioCodec != nil || f.ResolutionW != nil
+	if fromSnapshot {
+		if p, known := snapshotProbed(ctx, path, f.ID); known {
+			probed = p
+		}
+	}
+	return !probed && mediastore.IsSymlink(s.mediaStore(), path)
 }
 
 // numericNameRE matches filenames that are purely digits (e.g. Blu-ray stream "00000").

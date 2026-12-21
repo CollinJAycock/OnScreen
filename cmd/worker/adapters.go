@@ -731,6 +731,7 @@ func (a *mediaAdapter) ListFileScanSnapshotsForLibrary(ctx context.Context, libr
 			Edition:        r.Edition,
 			PartIndex:      snapshotSmallInt(r.PartIndex),
 			CreditsScanned: r.CreditsScanned,
+			Probed:         r.Probed,
 		}
 	}
 	return out, nil
