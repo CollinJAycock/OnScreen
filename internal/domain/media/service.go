@@ -370,12 +370,22 @@ type ArtPathsItem struct {
 	FanartPath *string
 }
 
+// ArtBackfillItem is one entry in the scheduled missing-art backfill's pool.
+type ArtBackfillItem struct {
+	ID    uuid.UUID
+	Title string
+}
+
 // Querier defines the DB operations this service needs.
 type Querier interface {
 	GetMediaItem(ctx context.Context, id uuid.UUID) (Item, error)
 	GetMediaItemByTMDBID(ctx context.Context, libraryID uuid.UUID, tmdbID int) (Item, error)
 	ListMediaItems(ctx context.Context, libraryID uuid.UUID, itemType string, limit, offset int32) ([]Item, error)
 	ListMediaItemsMissingArt(ctx context.Context, limit int32) ([]Item, error)
+	// ListMediaItemsMissingArtDue is the scheduled backfill's pool: no
+	// poster, last enrichment attempt older than retryAfter (or never),
+	// least recently attempted first.
+	ListMediaItemsMissingArtDue(ctx context.Context, limit int32, retryAfter time.Duration) ([]ArtBackfillItem, error)
 	CountMediaItemsMissingArt(ctx context.Context) (int32, error)
 	ListTopLevelItemsWithArt(ctx context.Context, afterID uuid.UUID, limit int32) ([]ArtPathsItem, error)
 	ClearMediaItemArtPaths(ctx context.Context, id uuid.UUID, clearPoster, clearFanart bool) error
@@ -849,6 +859,18 @@ func (s *Service) ListItemsMissingArt(ctx context.Context, limit int32) ([]Item,
 	items, err := s.ro.ListMediaItemsMissingArt(ctx, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list media items missing art: %w", err)
+	}
+	return items, nil
+}
+
+// ListItemsMissingArtDue returns the scheduled refresh_missing_art pool:
+// poster-less movies and shows whose last enrichment attempt is older than
+// retryAfter (or was never made), least recently attempted first, capped
+// to limit.
+func (s *Service) ListItemsMissingArtDue(ctx context.Context, limit int32, retryAfter time.Duration) ([]ArtBackfillItem, error) {
+	items, err := s.ro.ListMediaItemsMissingArtDue(ctx, limit, retryAfter)
+	if err != nil {
+		return nil, fmt.Errorf("list media items missing art (due): %w", err)
 	}
 	return items, nil
 }

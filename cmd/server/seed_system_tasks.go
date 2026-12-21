@@ -67,7 +67,8 @@ var requiredSystemTasks = []systemTask{
 		// configured" case, transient TMDB outages, and any other
 		// path that leaves a top-level item with no poster. The
 		// enrich loop is scoped (only items with poster_path IS
-		// NULL), so its cost is proportional to the actual gap. Each
+		// NULL, each retried at most once a day, longest-waiting
+		// first), so its cost is proportional to the actual gap. Each
 		// run also verifies that claimed artwork still exists on
 		// disk — one stat per stored poster/fanart path across the
 		// library's movies + shows, cheap enough at this cadence —

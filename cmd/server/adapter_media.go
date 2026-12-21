@@ -67,6 +67,22 @@ func (a *mediaAdapter) ListMediaItemsMissingArt(ctx context.Context, limit int32
 	return out, nil
 }
 
+// ListMediaItemsMissingArtDue backs the scheduled missing-art backfill's pool.
+func (a *mediaAdapter) ListMediaItemsMissingArtDue(ctx context.Context, limit int32, retryAfter time.Duration) ([]media.ArtBackfillItem, error) {
+	rows, err := a.q.ListMediaItemsMissingArtDue(ctx, gen.ListMediaItemsMissingArtDueParams{
+		RetryAfterHours: int32(retryAfter / time.Hour),
+		BatchLimit:      limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.ArtBackfillItem, len(rows))
+	for i, r := range rows {
+		out[i] = media.ArtBackfillItem{ID: r.ID, Title: r.Title}
+	}
+	return out, nil
+}
+
 func (a *mediaAdapter) CountMediaItemsMissingArt(ctx context.Context) (int32, error) {
 	return a.q.CountMediaItemsMissingArt(ctx)
 }

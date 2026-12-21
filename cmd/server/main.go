@@ -1675,7 +1675,10 @@ func run() error {
 	// that scanned before the operator added a TMDB key, after the
 	// agent recovered from a transient outage, etc. Runs every couple
 	// of hours so the recovery window is "by morning" not "operator
-	// goes hunting for an admin endpoint".
+	// goes hunting for an admin endpoint". Each poster-less item rests a
+	// day after an attempt (the task's retry_after_hours), longest-waiting
+	// first, so a large backlog rotates instead of the newest 200 titles
+	// being re-run every tick.
 	//
 	// WithArtVerification adds the dangling-reference sweep: a stored
 	// poster_path whose file has since vanished (release upgrade rewrote

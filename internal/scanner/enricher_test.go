@@ -1423,6 +1423,60 @@ func TestEnrichItem_Success(t *testing.T) {
 	}
 }
 
+// TestBackfillItem_DoesNotForceCascade: the scheduled missing-art backfill
+// enriches the show without re-running seasons that already have their art
+// (the scan-time skip); the manual EnrichItem refresh still forces them.
+func TestBackfillItem_DoesNotForceCascade(t *testing.T) {
+	setup := func() (*mockUpdater, *Enricher, uuid.UUID, uuid.UUID) {
+		agent := &mockAgent{
+			searchTVResult:  &metadata.TVShowResult{TMDBID: 1396, Title: "Breaking Bad"},
+			getSeasonResult: &metadata.SeasonResult{Number: 1, Name: "Season 1", Summary: "First."},
+		}
+		updater := newMockUpdater()
+		showID, seasonID, episodeID := uuid.New(), uuid.New(), uuid.New()
+		idx := 1
+		poster := "shows/BB/Season 1/poster.jpg"
+		updater.items[showID] = &media.Item{ID: showID, Type: "show", Title: "Breaking Bad"}
+		updater.items[seasonID] = &media.Item{ID: seasonID, Type: "season", Title: "Season 1",
+			ParentID: &showID, Index: &idx, PosterPath: &poster}
+		updater.items[episodeID] = &media.Item{ID: episodeID, Type: "episode", Title: "Episode 1",
+			ParentID: &seasonID, Index: &idx}
+		updater.children[showID] = []media.Item{*updater.items[seasonID]}
+		updater.children[seasonID] = []media.Item{*updater.items[episodeID]}
+		updater.files[episodeID] = []media.File{
+			{ID: uuid.New(), MediaItemID: episodeID, FilePath: "/tv/Breaking Bad/Season 01/S01E01.mkv", Status: "active"},
+		}
+		return updater, newTestEnricher(agent, updater, nil), showID, seasonID
+	}
+	updated := func(u *mockUpdater, id uuid.UUID) bool {
+		for _, c := range u.updateCalls {
+			if c.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	u, e, showID, seasonID := setup()
+	if err := e.BackfillItem(context.Background(), showID); err != nil {
+		t.Fatalf("BackfillItem: %v", err)
+	}
+	if !updated(u, showID) {
+		t.Fatal("BackfillItem did not enrich the show itself")
+	}
+	if updated(u, seasonID) {
+		t.Error("BackfillItem re-enriched a season that already has a poster (forced cascade)")
+	}
+
+	u, e, showID, seasonID = setup()
+	if err := e.EnrichItem(context.Background(), showID); err != nil {
+		t.Fatalf("EnrichItem: %v", err)
+	}
+	if !updated(u, seasonID) {
+		t.Error("manual EnrichItem no longer forces the season cascade")
+	}
+}
+
 // ── MatchItem (Fix Match) ────────────────────────────────────────────────────
 
 // TestMatchItem_Show_MergesWhenCanonicalAlreadyExists guards the v2.1

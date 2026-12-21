@@ -90,6 +90,9 @@ func (m *mockQuerier) ListMediaItems(_ context.Context, libID uuid.UUID, _ strin
 func (m *mockQuerier) ListMediaItemsMissingArt(_ context.Context, _ int32) ([]Item, error) {
 	return nil, nil
 }
+func (m *mockQuerier) ListMediaItemsMissingArtDue(_ context.Context, _ int32, _ time.Duration) ([]ArtBackfillItem, error) {
+	return nil, nil
+}
 func (m *mockQuerier) CountMediaItemsMissingArt(_ context.Context) (int32, error) {
 	return 0, nil
 }

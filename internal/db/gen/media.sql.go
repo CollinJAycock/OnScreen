@@ -5119,6 +5119,53 @@ func (q *Queries) ListMediaItemsMissingArt(ctx context.Context, limit int32) ([]
 	return items, nil
 }
 
+const listMediaItemsMissingArtDue = `-- name: ListMediaItemsMissingArtDue :many
+SELECT id, title
+FROM media_items
+WHERE type IN ('movie', 'show')
+  AND poster_path IS NULL
+  AND deleted_at IS NULL
+  AND (last_enrich_attempted_at IS NULL
+       OR last_enrich_attempted_at < NOW() - make_interval(hours => $1::int))
+ORDER BY last_enrich_attempted_at ASC NULLS FIRST, created_at DESC
+LIMIT $2
+`
+
+type ListMediaItemsMissingArtDueParams struct {
+	RetryAfterHours int32 `json:"retry_after_hours"`
+	BatchLimit      int32 `json:"batch_limit"`
+}
+
+type ListMediaItemsMissingArtDueRow struct {
+	ID    uuid.UUID `json:"id"`
+	Title string    `json:"title"`
+}
+
+// The scheduled refresh_missing_art backfill's pool: poster-less top-level
+// items whose last enrichment attempt is older than the retry interval (or
+// was never made), least recently attempted first. The backfill stamps
+// last_enrich_attempted_at on every attempt, so the same newest titles are
+// no longer re-run every 2 h while older ones never get a turn.
+func (q *Queries) ListMediaItemsMissingArtDue(ctx context.Context, arg ListMediaItemsMissingArtDueParams) ([]ListMediaItemsMissingArtDueRow, error) {
+	rows, err := q.db.Query(ctx, listMediaItemsMissingArtDue, arg.RetryAfterHours, arg.BatchLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMediaItemsMissingArtDueRow{}
+	for rows.Next() {
+		var i ListMediaItemsMissingArtDueRow
+		if err := rows.Scan(&i.ID, &i.Title); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMissingFilesOlderThan = `-- name: ListMissingFilesOlderThan :many
 SELECT id, media_item_id, file_path, file_size, container, video_codec,
        audio_codec, resolution_w, resolution_h, bitrate, hdr_type, frame_rate,

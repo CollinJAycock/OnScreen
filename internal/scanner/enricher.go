@@ -2332,6 +2332,19 @@ func (e *Enricher) enrichAlbum(ctx context.Context, agent metadata.MusicAgent, i
 // EnrichItem re-runs metadata enrichment for a single item by ID.
 // Implements the v1.ItemEnricher interface for on-demand metadata refresh.
 func (e *Enricher) EnrichItem(ctx context.Context, itemID uuid.UUID) error {
+	return e.enrichItemByID(ctx, itemID, true)
+}
+
+// BackfillItem is EnrichItem without the forced child cascade, for the
+// scheduled missing-art backfill: the item is looked up and its art fetched
+// as on a scan, and seasons/episodes that already have their metadata are
+// left alone (the scan-time skip). Forcing that cascade on every automatic
+// retry re-wrote every episode of a poster-less show each run.
+func (e *Enricher) BackfillItem(ctx context.Context, itemID uuid.UUID) error {
+	return e.enrichItemByID(ctx, itemID, false)
+}
+
+func (e *Enricher) enrichItemByID(ctx context.Context, itemID uuid.UUID, force bool) error {
 	item, err := e.updater.GetItem(ctx, itemID)
 	if err != nil {
 		return fmt.Errorf("get item %s: %w", itemID, err)
@@ -2365,7 +2378,10 @@ func (e *Enricher) EnrichItem(ctx context.Context, itemID uuid.UUID) error {
 	// just got fixed, the show was re-matched, the franchise walk
 	// just landed correct per-season anilist_ids, etc. Mark the ctx
 	// and let the cascade-level skip honour it.
-	return e.Enrich(withForceReenrich(ctx), item, file)
+	if force {
+		ctx = withForceReenrich(ctx)
+	}
+	return e.Enrich(ctx, item, file)
 }
 
 // MatchItem applies a specific TMDB ID to a show or movie, re-enriches it with

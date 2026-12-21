@@ -583,6 +583,22 @@ WHERE type IN ('movie', 'show')
 ORDER BY created_at DESC
 LIMIT $1;
 
+-- name: ListMediaItemsMissingArtDue :many
+-- The scheduled refresh_missing_art backfill's pool: poster-less top-level
+-- items whose last enrichment attempt is older than the retry interval (or
+-- was never made), least recently attempted first. The backfill stamps
+-- last_enrich_attempted_at on every attempt, so the same newest titles are
+-- no longer re-run every 2 h while older ones never get a turn.
+SELECT id, title
+FROM media_items
+WHERE type IN ('movie', 'show')
+  AND poster_path IS NULL
+  AND deleted_at IS NULL
+  AND (last_enrich_attempted_at IS NULL
+       OR last_enrich_attempted_at < NOW() - make_interval(hours => sqlc.arg(retry_after_hours)::int))
+ORDER BY last_enrich_attempted_at ASC NULLS FIRST, created_at DESC
+LIMIT sqlc.arg(batch_limit);
+
 -- name: CountMediaItemsMissingArt :one
 -- Snapshot count for the /api/v1/jobs status surface. Same predicate as
 -- ListMediaItemsMissingArt above so the count and the list always agree.
