@@ -257,6 +257,9 @@ WHERE library_id = sqlc.arg('library_id')::uuid
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, sqlc.arg('item_type')::text, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, sqlc.arg('item_type')::text, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY random()
 LIMIT 1;

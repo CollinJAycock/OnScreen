@@ -1080,7 +1080,10 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY sort_title ASC, id
 LIMIT $3 OFFSET $4;
 
@@ -1100,7 +1103,10 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY sort_title DESC, id
 LIMIT $3 OFFSET $4;
 
@@ -1120,7 +1126,10 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY year ASC NULLS LAST, sort_title ASC, id
 LIMIT $3 OFFSET $4;
 
@@ -1140,7 +1149,10 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY year DESC NULLS LAST, sort_title ASC, id
 LIMIT $3 OFFSET $4;
 
@@ -1160,7 +1172,10 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY rating DESC NULLS LAST, sort_title ASC, id
 LIMIT $3 OFFSET $4;
 
@@ -1180,7 +1195,10 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY rating ASC NULLS LAST, sort_title ASC, id
 LIMIT $3 OFFSET $4;
 
@@ -1200,7 +1218,10 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY created_at DESC, id
 LIMIT $3 OFFSET $4;
 
@@ -1220,7 +1241,10 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY created_at ASC, id
 LIMIT $3 OFFSET $4;
 
@@ -1244,7 +1268,10 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY originally_available_at DESC NULLS LAST, created_at DESC, id
 LIMIT $3 OFFSET $4;
 
@@ -1264,7 +1291,10 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY originally_available_at ASC NULLS LAST, created_at ASC, id
 LIMIT $3 OFFSET $4;
 
@@ -1290,7 +1320,10 @@ WHERE m.library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR m.rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(m.content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(m.labels, m.parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, m.id, m.type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN m.id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE m.id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY p.sort_title ASC NULLS LAST, p.id, m.year ASC NULLS LAST, m.sort_title ASC, m.id
 LIMIT $3 OFFSET $4;
 
@@ -1312,7 +1345,10 @@ WHERE m.library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR m.rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(m.content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(m.labels, m.parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, m.id, m.type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN m.id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE m.id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY p.sort_title DESC NULLS LAST, p.id, m.year ASC NULLS LAST, m.sort_title ASC, m.id
 LIMIT $3 OFFSET $4;
 
@@ -1329,6 +1365,11 @@ WHERE id = ANY(@ids::uuid[])
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[]);
 
 -- name: CountMediaItemsFiltered :one
+-- The total of a filtered listing: ListMediaItemsBy*'s filters, copied.
+-- The watch filter here and in every listing is a membership test against
+-- media_watch_started (00072), the set of items the user has started with
+-- their bucket, built once per query as a hashed subplan: an uncorrelated
+-- IN / NOT IN, so the listed type is passed as $2, never the row's own.
 SELECT COUNT(*) FROM media_items
 WHERE library_id = $1 AND type = $2 AND deleted_at IS NULL
   AND (sqlc.narg('genre')::text IS NULL OR sqlc.narg('genre') = ANY(genres))
@@ -1337,7 +1378,10 @@ WHERE library_id = $1 AND type = $2 AND deleted_at IS NULL
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text);
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END);
 
 -- name: ListMediaItemLetters :many
 -- The A-Z jump index for a library's title-sorted listing: for each first
@@ -1365,7 +1409,10 @@ FROM (
           AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
           AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
           AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-          AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+          AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+               THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+               ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                              WHERE w.bucket = sqlc.narg('watch')::text) END)
     ) items
 ) numbered
 GROUP BY letter
