@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/onscreen/onscreen/internal/livetv/schedulesdirect"
 )
@@ -273,11 +275,16 @@ type Service struct {
 	drivers map[uuid.UUID]Driver
 
 	// nowNext caches NowAndNext's result (the same for every viewer) until
-	// nowNextUntil; see NowAndNext. Guarded by nowNextMu, which is held
-	// across the query so concurrent misses share one.
-	nowNextMu    sync.Mutex
-	nowNext      []NowNextEntry
-	nowNextUntil time.Time
+	// nowNextUntil; see NowAndNext. nowNextMu guards these fields and is
+	// held only to read or write them, never across the query: concurrent
+	// misses share one query through nowNextFlight instead. nowNextEpoch
+	// counts invalidations; it is part of the flight key, and a query
+	// stores its result only if no invalidation came while it ran.
+	nowNextMu     sync.Mutex
+	nowNext       []NowNextEntry
+	nowNextUntil  time.Time
+	nowNextEpoch  uint64
+	nowNextFlight singleflight.Group
 }
 
 // nowNextTTL is the longest one now/next result is reused. The channels
@@ -285,13 +292,30 @@ type Service struct {
 // it; the result isn't per user, so one global copy serves them all.
 const nowNextTTL = 60 * time.Second
 
+// nowNextQueryTimeout bounds the shared now/next query, which runs detached
+// from the request that started it (so that request ending can't fail the
+// others waiting on it).
+const nowNextQueryTimeout = 30 * time.Second
+
 // invalidateNowNext drops the cached now/next result after a change to the
 // channels, tuners or guide data it was built from (on this instance;
 // another instance's change shows within nowNextTTL).
 func (s *Service) invalidateNowNext() {
 	s.nowNextMu.Lock()
 	s.nowNext, s.nowNextUntil = nil, time.Time{}
+	s.nowNextEpoch++
 	s.nowNextMu.Unlock()
+}
+
+// cachedNowNext returns the cached now/next result if it is still good,
+// and the current epoch.
+func (s *Service) cachedNowNext() ([]NowNextEntry, uint64, bool) {
+	s.nowNextMu.Lock()
+	defer s.nowNextMu.Unlock()
+	if time.Now().Before(s.nowNextUntil) {
+		return s.nowNext, s.nowNextEpoch, true
+	}
+	return nil, s.nowNextEpoch, false
 }
 
 // NewService wires the dependencies. Drivers are built lazily on first
@@ -487,25 +511,51 @@ func (s *Service) ReorderChannels(ctx context.Context, orderedIDs []uuid.UUID) e
 // earliest end time among its programs, because that is when the current
 // program of some channel changes. So the page doesn't show a finished
 // program as "now". Callers must not modify the returned slice.
+//
+// Concurrent misses share one query. A caller stops waiting when its own
+// context ends; the query carries on (up to nowNextQueryTimeout) for the
+// others, so a stalled database doesn't queue every Live TV page behind it.
 func (s *Service) NowAndNext(ctx context.Context) ([]NowNextEntry, error) {
-	s.nowNextMu.Lock()
-	defer s.nowNextMu.Unlock()
-	now := time.Now()
-	if now.Before(s.nowNextUntil) {
-		return s.nowNext, nil
+	cached, epoch, ok := s.cachedNowNext()
+	if ok {
+		return cached, nil
 	}
-	rows, err := s.q.GetNowAndNextForChannels(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("now and next: %w", err)
-	}
-	until := now.Add(nowNextTTL)
-	for _, r := range rows {
-		if r.EndsAt.Before(until) {
-			until = r.EndsAt
+	ch := s.nowNextFlight.DoChan(strconv.FormatUint(epoch, 10), func() (any, error) {
+		// A caller that missed just before the previous flight stored its
+		// result lands here: serve that result rather than query again.
+		if rows, _, ok := s.cachedNowNext(); ok {
+			return rows, nil
 		}
+		qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nowNextQueryTimeout)
+		defer cancel()
+		now := time.Now()
+		rows, err := s.q.GetNowAndNextForChannels(qctx)
+		if err != nil {
+			return nil, err
+		}
+		until := now.Add(nowNextTTL)
+		for _, r := range rows {
+			if r.EndsAt.Before(until) {
+				until = r.EndsAt
+			}
+		}
+		s.nowNextMu.Lock()
+		if s.nowNextEpoch == epoch {
+			s.nowNext, s.nowNextUntil = rows, until
+		}
+		s.nowNextMu.Unlock()
+		return rows, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, fmt.Errorf("now and next: %w", res.Err)
+		}
+		rows, _ := res.Val.([]NowNextEntry)
+		return rows, nil
 	}
-	s.nowNext, s.nowNextUntil = rows, until
-	return rows, nil
 }
 
 // Guide returns every program across visible channels overlapping the
@@ -1186,6 +1236,7 @@ func (s *Service) SetChannelEPGID(ctx context.Context, id uuid.UUID, epgChannelI
 	if err := s.q.SetChannelEPGID(ctx, id, epgChannelID); err != nil {
 		return fmt.Errorf("set channel epg id: %w", err)
 	}
+	s.invalidateNowNext()
 	return nil
 }
 
@@ -1235,6 +1286,9 @@ func (s *Service) discoverAndPersist(ctx context.Context, tuner TunerDevice) (in
 	if err != nil {
 		return 0, fmt.Errorf("discover: %w", err)
 	}
+	// New or renamed channels (CreateTuner, RescanTuner): the cached
+	// now/next is out of date however the upserts end.
+	defer s.invalidateNowNext()
 	for _, c := range chans {
 		callsign := nullIfEmpty(c.Callsign)
 		logo := nullIfEmpty(c.LogoURL)
