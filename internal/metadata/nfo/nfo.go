@@ -457,7 +457,12 @@ func firstNonEmpty(ss ...string) string {
 	return ""
 }
 
+// exists reports whether path is a regular file (a symlink to one counts).
+// Not just "not a directory": callers open what it finds, and opening a FIFO
+// named movie.nfo or tvshow.nfo blocks until a writer appears, which would
+// wedge the scan or enrichment goroutine forever. Device files and sockets
+// are no NFO either.
 func exists(path string) bool {
 	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
+	return err == nil && info.Mode().IsRegular()
 }
