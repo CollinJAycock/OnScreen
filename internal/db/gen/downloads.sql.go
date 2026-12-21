@@ -66,7 +66,8 @@ WHERE j.user_id = $1 AND dc.status IN ('queued', 'running')
 `
 
 // The user's jobs still waiting on an encode (queued or running): capped so
-// one account can't fill the queue.
+// one account can't fill the queue. Read inside Request's transaction,
+// after LockUserDownloadJobs, so the cap holds under parallel requests.
 func (q *Queries) CountActiveDownloadJobsForUser(ctx context.Context, userID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countActiveDownloadJobsForUser, userID)
 	var count int64
@@ -530,6 +531,19 @@ func (q *Queries) ListReadyDownloadConversionsLRU(ctx context.Context) ([]Downlo
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockUserDownloadJobs = `-- name: LockUserDownloadJobs :exec
+SELECT pg_advisory_xact_lock(hashtext('onscreen:download_jobs:' || $1::uuid::text))
+`
+
+// Serialises one user's job creation until the transaction ends. Taken
+// before CountActiveDownloadJobsForUser so two parallel requests can't both
+// count under the cap and both insert: the second waits here, and its count
+// (a new statement, so a new READ COMMITTED snapshot) sees the first's job.
+func (q *Queries) LockUserDownloadJobs(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockUserDownloadJobs, userID)
+	return err
 }
 
 const markDownloadConversionExpired = `-- name: MarkDownloadConversionExpired :exec
