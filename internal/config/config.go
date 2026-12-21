@@ -113,7 +113,12 @@ type Config struct {
 	// the server still starts. RTMPPublicHost is the hostname shown in the
 	// broadcast admin UI's ingest URL (rtmp://<host>:<port>/live/<key>); when
 	// empty the UI falls back to the request host.
-	RTMPEnabled    bool   `env:"RTMP_ENABLED"     envDefault:"true"`
+	//
+	// Off by default: the listener parses a peer's RTMP messages before any
+	// stream key is checked, so it is attack surface every install would
+	// otherwise expose whether or not it ever broadcasts. Operators who use
+	// "go live" set RTMP_ENABLED=true (and publish the port).
+	RTMPEnabled    bool   `env:"RTMP_ENABLED"     envDefault:"false"`
 	RTMPListenAddr string `env:"RTMP_LISTEN_ADDR" envDefault:":1935"`
 	RTMPPublicHost string `env:"RTMP_PUBLIC_HOST"`
 

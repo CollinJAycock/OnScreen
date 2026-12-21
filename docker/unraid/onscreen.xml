@@ -26,6 +26,7 @@
   <Config Name="AUTO_MIGRATE" Target="AUTO_MIGRATE" Default="true" Mode="" Description="Apply database migrations at startup. Leave on for a single-container setup." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
   <Config Name="TMDB_API_KEY" Target="TMDB_API_KEY" Default="" Mode="" Description="Optional TMDB v3 key for movie and TV metadata; can also be set later in Settings." Type="Variable" Display="advanced" Required="false" Mask="true"/>
   <Config Name="TRUSTED_PROXIES" Target="TRUSTED_PROXIES" Default="" Mode="" Description="Optional: your reverse proxy's IP or CIDR, so OnScreen trusts its X-Forwarded-* headers." Type="Variable" Display="advanced" Required="false" Mask="false"/>
-  <Config Name="RTMP ingest port" Target="1935" Default="1935" Mode="tcp" Description="Optional: OBS / ffmpeg go-live broadcasts into Live TV." Type="Port" Display="advanced" Required="false" Mask="false">1935</Config>
+  <Config Name="RTMP_ENABLED" Target="RTMP_ENABLED" Default="false" Mode="" Description="Optional: set true to accept OBS / ffmpeg go-live broadcasts into Live TV on the RTMP ingest port. Leave false if you don't broadcast." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
+  <Config Name="RTMP ingest port" Target="1935" Default="1935" Mode="tcp" Description="Optional: OBS / ffmpeg go-live broadcasts into Live TV. Only used when RTMP_ENABLED is true." Type="Port" Display="advanced" Required="false" Mask="false">1935</Config>
   <Config Name="LAN discovery port" Target="7368" Default="7368" Mode="udp" Description="Optional: lets apps on your network find the server without typing its address." Type="Port" Display="advanced" Required="false" Mask="false">7368</Config>
 </Container>

@@ -644,7 +644,7 @@ WantedBy=multi-user.target</code></pre>
 <h3>RTMP ingest ("go live")</h3>
 <table class="keep env">
   <thead><tr><th>Variable</th><th>Default</th><th>Meaning</th></tr></thead>
-  <tr><td><code>RTMP_ENABLED</code></td><td><code>true</code></td><td>Embedded RTMP server that turns OBS/ffmpeg pushes into Live TV channels. A bind failure is logged and the rest of the server still starts.</td></tr>
+  <tr><td><code>RTMP_ENABLED</code></td><td><code>false</code></td><td>Embedded RTMP server that turns OBS/ffmpeg pushes into Live TV channels. Off by default; set it to <code>true</code> (and publish the port) only if you broadcast. A bind failure is logged and the rest of the server still starts.</td></tr>
   <tr><td><code>RTMP_LISTEN_ADDR</code></td><td><code>:1935</code></td><td>RTMP listen address; must be reachable by broadcasters.</td></tr>
   <tr><td><code>RTMP_PUBLIC_HOST</code></td><td>(none)</td><td>Host name shown in the ingest URL in the admin UI; empty uses the request's host.</td></tr>
 </table>
@@ -1193,7 +1193,7 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
 <ul>
   <li><strong>HDHomeRun</strong>: enter the device's IP or URL; discovery runs immediately.</li>
   <li><strong>M3U / IPTV</strong>: a playlist URL.</li>
-  <li><strong>Live broadcasts (RTMP)</strong>: create a broadcast, point OBS, ffmpeg or any RTMP encoder at the ingest URL (<code>rtmp://&lt;host&gt;:1935/live/&lt;key&gt;</code>) with its stream key, and it appears as a Live TV channel that can be watched and recorded. Set <code>RTMP_PUBLIC_HOST</code> if the URL shown should use a different host name.</li>
+  <li><strong>Live broadcasts (RTMP)</strong>: create a broadcast, point OBS, ffmpeg or any RTMP encoder at the ingest URL (<code>rtmp://&lt;host&gt;:1935/live/&lt;key&gt;</code>) with its stream key, and it appears as a Live TV channel that can be watched and recorded. The RTMP server is off by default: set <code>RTMP_ENABLED=true</code> first. Set <code>RTMP_PUBLIC_HOST</code> if the URL shown should use a different host name.</li>
 </ul>
 <p>Each tuner is scanned when added and can be rescanned or disabled. The page also lists unmapped channels and all channels.</p>
 <figure class="short"><img src="img/settings-tv.jpg" alt="Live TV settings page"><figcaption><b>Figure 8-1.</b> Settings &#9656; Live TV: live broadcasts, tuners and the add-tuner form.</figcaption></figure>

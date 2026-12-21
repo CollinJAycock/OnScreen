@@ -42,6 +42,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	rtmp "github.com/yutopp/go-rtmp"
@@ -56,7 +57,57 @@ const (
 	// rtmpHandshakeTimeout drops a connection that hasn't authenticated
 	// (reached OnPublish) within this window.
 	rtmpHandshakeTimeout = 15 * time.Second
+	// rtmpPreAuthMaxBytes is how much a peer may send before its publish is
+	// authorized: the handshake (~3 KB), connect, createStream, publish and
+	// the odd control message come to well under 8 KB from OBS or ffmpeg.
+	// go-rtmp buffers and AMF0-decodes whole messages of up to 16 MiB before
+	// OnPublish sees a key, and never enforces its own MaxMessageSize, so this
+	// cap is what bounds what an unauthenticated peer can make it parse.
+	rtmpPreAuthMaxBytes = 64 << 10
 )
+
+// errRTMPPreAuthLimit ends a connection that sent more than
+// rtmpPreAuthMaxBytes without being authorized to publish.
+var errRTMPPreAuthLimit = errors.New("livetv: rtmp peer sent too much before publishing")
+
+// rtmpConn is the net.Conn handed to go-rtmp. Until authenticated is called
+// (from OnPublish, once the stream key checks out) reads are capped at
+// rtmpPreAuthMaxBytes in total.
+//
+// Read runs only on go-rtmp's per-connection read goroutine, which is also
+// where OnPublish runs, so remaining needs no lock; authed is atomic anyway
+// so a stray reader elsewhere can't race it.
+type rtmpConn struct {
+	net.Conn
+	authed    atomic.Bool
+	remaining int
+}
+
+func newRTMPConn(c net.Conn) *rtmpConn {
+	return &rtmpConn{Conn: c, remaining: rtmpPreAuthMaxBytes}
+}
+
+func (c *rtmpConn) Read(p []byte) (int, error) {
+	if c.authed.Load() {
+		return c.Conn.Read(p)
+	}
+	if c.remaining <= 0 {
+		return 0, errRTMPPreAuthLimit
+	}
+	if len(p) > c.remaining {
+		p = p[:c.remaining]
+	}
+	n, err := c.Conn.Read(p)
+	c.remaining -= n
+	return n, err
+}
+
+// authenticated lifts the pre-auth read cap and the handshake deadline: the
+// publish is authorized and the long-lived media stream may flow.
+func (c *rtmpConn) authenticated() {
+	c.authed.Store(true)
+	_ = c.SetReadDeadline(time.Time{})
+}
 
 const (
 	// TunerTypeRTMP is the backend type for an RTMP live-broadcast device.
@@ -162,11 +213,15 @@ func (s *RTMPServer) Start() error {
 		OnConnect: func(conn net.Conn) (io.ReadWriteCloser, *rtmp.ConnConfig) {
 			// Drop a connection that doesn't authenticate (reach OnPublish)
 			// within the handshake window so an idle/unauthenticated peer
-			// can't pin a goroutine + buffers; cleared once a publish is
-			// accepted (the session is then long-lived). ConnConfig defaults
-			// (4KB buffers, 16MB max chunk, discarded logger) are appropriate.
+			// can't pin a goroutine + buffers, and cap what it may send
+			// meanwhile (rtmpConn); both are lifted once a publish is
+			// accepted (the session is then long-lived). The remaining
+			// ConnConfig defaults (4KB buffers, discarded logger) are fine;
+			// its MaxMessageSize is not enforced by go-rtmp v0.0.7, which is
+			// why the cap lives in the conn.
 			_ = conn.SetReadDeadline(time.Now().Add(rtmpHandshakeTimeout))
-			return conn, &rtmp.ConnConfig{Handler: &rtmpHandler{server: s, rawConn: conn}}
+			rc := newRTMPConn(conn)
+			return rc, &rtmp.ConnConfig{Handler: &rtmpHandler{server: s, rawConn: rc}}
 		},
 	})
 	go func() {
@@ -258,7 +313,7 @@ type rtmpHandler struct {
 	rtmp.DefaultHandler
 	server  *RTMPServer
 	conn    *rtmp.Conn
-	rawConn net.Conn // underlying TCP conn — used to clear the handshake deadline on publish
+	rawConn *rtmpConn // the capped TCP conn: OnPublish lifts its pre-auth limits
 	key     string
 	pub     *rtmpPublish
 
@@ -281,10 +336,10 @@ func (h *rtmpHandler) OnPublish(_ *rtmp.StreamContext, _ uint32, cmd *rtmpmsg.Ne
 	}
 	h.key = cmd.PublishingName
 	h.pub = pub
-	// Authenticated: clear the handshake read deadline so the long-lived
-	// publish stream isn't torn down mid-broadcast.
+	// Authenticated: clear the handshake read deadline and the pre-auth byte
+	// cap so the long-lived publish stream isn't torn down mid-broadcast.
 	if h.rawConn != nil {
-		_ = h.rawConn.SetReadDeadline(time.Time{})
+		h.rawConn.authenticated()
 	}
 	return nil
 }

@@ -21,7 +21,16 @@ import (
 // Decoder Read from the reader and decode them into objects in Golang
 type Decoder struct {
 	r io.Reader
+
+	depth int // OnScreen patch: values currently being decoded (see maxDepth)
 }
+
+// maxDepth bounds how deeply values may nest (OnScreen patch). decode
+// recurses once per level, so without a bound a peer could send millions of
+// nested objects and overflow the goroutine stack, a fatal error that
+// recover() can't catch. Real RTMP command and metadata objects nest a few
+// levels.
+const maxDepth = 64
 
 // NewDecoder Create a new instance of Decoder
 func NewDecoder(r io.Reader) *Decoder {
@@ -42,6 +51,12 @@ func (dec *Decoder) Reset(r io.Reader) {
 }
 
 func (dec *Decoder) decode(rv reflect.Value) error {
+	dec.depth++
+	defer func() { dec.depth-- }()
+	if dec.depth > maxDepth {
+		return &DecodeError{Message: fmt.Sprintf("values nested deeper than %d", maxDepth)}
+	}
+
 	marker, err := dec.readU8()
 	if err != nil {
 		return err
@@ -421,13 +436,30 @@ func (dec *Decoder) decodeStrictArray(rv reflect.Value) error {
 
 	if rv.Kind() == reflect.Interface || rv.Kind() == reflect.Slice {
 		if rv.IsNil() {
-			switch rv.Kind() {
-			case reflect.Interface:
-				rv.Set(reflect.ValueOf(make([]interface{}, int(length))))
-				rv = rv.Elem()
-			case reflect.Slice:
-				rv.Set(reflect.MakeSlice(rv.Type(), int(length), int(length)))
+			// OnScreen patch: never size an allocation from the wire. This
+			// used to make() all length elements up front, so a 5-byte
+			// header declaring 2^31-1 elements allocated 32 GiB before the
+			// first element was read. Grow the slice as elements actually
+			// decode instead: a short body ends in an error after a few
+			// bytes.
+			sliceTy := rv.Type()
+			if rv.Kind() == reflect.Interface {
+				sliceTy = reflect.TypeOf([]interface{}{})
 			}
+			capacity := 64
+			if length < uint32(capacity) {
+				capacity = int(length)
+			}
+			s := reflect.MakeSlice(sliceTy, 0, capacity)
+			for i := uint32(0); i < length; i++ {
+				ev := reflect.New(sliceTy.Elem())
+				if err := dec.decode(ev); err != nil {
+					return err
+				}
+				s = reflect.Append(s, ev.Elem())
+			}
+			rv.Set(s)
+			return nil
 		}
 	}
 

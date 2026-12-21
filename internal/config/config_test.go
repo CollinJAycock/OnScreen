@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
+
+	"github.com/caarlos0/env/v11"
 )
 
 // ── validateSecretKey ───────────────────────────────────────────────────────
@@ -245,5 +247,25 @@ func TestDisableEmbeddedWorker_SetTrue(t *testing.T) {
 	}
 	if !cfg.DisableEmbeddedWorker {
 		t.Error("DisableEmbeddedWorker: want true when explicitly set")
+	}
+}
+
+// TestRTMPIngestDefaultsOff pins RTMP_ENABLED's default. The embedded RTMP
+// server parses a peer's messages before any stream key is checked, and most
+// installs never broadcast, so port 1935 stays closed unless an operator
+// turns "go live" on.
+func TestRTMPIngestDefaultsOff(t *testing.T) {
+	var cfg Config
+	err := env.ParseWithOptions(&cfg, env.Options{Environment: map[string]string{
+		"DATABASE_URL": "postgres://x", "VALKEY_URL": "redis://x", "SECRET_KEY": "x",
+	}})
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if cfg.RTMPEnabled {
+		t.Fatal("RTMP_ENABLED must default to false")
+	}
+	if cfg.RTMPListenAddr != ":1935" {
+		t.Fatalf("RTMP_LISTEN_ADDR default = %q", cfg.RTMPListenAddr)
 	}
 }
