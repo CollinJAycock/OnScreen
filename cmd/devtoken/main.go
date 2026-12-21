@@ -22,6 +22,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib" // pgx driver for database/sql
 
 	"github.com/onscreen/onscreen/internal/auth"
+	"github.com/onscreen/onscreen/internal/dbtools"
 )
 
 func main() {
@@ -95,9 +96,11 @@ func resolveSessionEpoch(userID string) int64 {
 // fetchSessionEpoch opens a short-lived connection to read users.session_epoch.
 // Uses database/sql + the pgx driver to keep this tiny CLI's import surface
 // small (no pool, no migrations dependency). Bounded by a 5-second timeout
-// so a wedged DB doesn't hang the dev workflow.
+// so a wedged DB doesn't hang the dev workflow. The server pools' pool_*
+// sizing is dropped from DATABASE_URL: Postgres refuses it as a startup
+// parameter.
 func fetchSessionEpoch(dsn, userID string) (int64, error) {
-	db, err := sql.Open("pgx", dsn)
+	db, err := sql.Open("pgx", dbtools.StripPoolParams(dsn))
 	if err != nil {
 		return 0, fmt.Errorf("open db: %w", err)
 	}

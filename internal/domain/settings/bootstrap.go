@@ -7,7 +7,19 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/onscreen/onscreen/internal/dbtools"
 )
+
+// connectOnce opens the one-shot connection of the boot-time reads below on
+// DATABASE_URL. That DSN may carry the server pools' pool_* sizing, which
+// only pgxpool understands: pgx.Connect would send it to PostgreSQL as
+// startup parameters, the connection would be refused, and the server would
+// boot, without a word, on the default base URL, log level, CORS origins
+// and tracing.
+func connectOnce(ctx context.Context, connStr string) (*pgx.Conn, error) {
+	return pgx.Connect(ctx, dbtools.StripPoolParams(connStr))
+}
 
 // LoadOTelConfig reads the OTel tracing config directly from the DB using a
 // one-shot pgx.Conn — no pool, no instrumentation. The TracerProvider must be
@@ -18,7 +30,7 @@ import (
 // other error degrades to OTelConfig{} (disabled). Tracing is opt-in, so a
 // degraded read should never block startup.
 func LoadOTelConfig(ctx context.Context, connStr string) OTelConfig {
-	conn, err := pgx.Connect(ctx, connStr)
+	conn, err := connectOnce(ctx, connStr)
 	if err != nil {
 		return OTelConfig{}
 	}
@@ -57,7 +69,7 @@ func LoadOTelConfig(ctx context.Context, connStr string) OTelConfig {
 // other error degrades to GeneralConfig{} so callers fall back to built-in
 // defaults rather than blocking startup.
 func LoadGeneralConfig(ctx context.Context, connStr string) GeneralConfig {
-	conn, err := pgx.Connect(ctx, connStr)
+	conn, err := connectOnce(ctx, connStr)
 	if err != nil {
 		return GeneralConfig{}
 	}
