@@ -878,9 +878,10 @@ area, each finding verified against the code before it was fixed).
   30 s response-header timeout (the body stays untimed); a silent upstream
   fails the tune and releases its tuner slot.
 - **DVR post-processing steps are time-limited.** ffprobe gets 10 minutes;
-  remux and cut 30 min plus 1x the recording length, detection 3x,
-  transcode 8x (12 h when the length is unknown, at most 48 h). Detection
-  runs with `-nostats` and drains its stderr.
+  remux and cut get 30 min plus 1x the recording length, detection 3x and
+  transcode 8x. The length is taken as 12 h when unknown and capped at 48 h
+  before the multiplier. Detection runs with `-nostats` and drains its
+  stderr.
 
 ## Deployment, packaging & supply-chain hardening
 

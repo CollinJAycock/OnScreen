@@ -83,6 +83,10 @@ API change lands only when every first-party client moves with it — see
   has a time limit derived from the recording's length, so one stuck job no
   longer stalls every later recording.
 - `make fmt` and `golangci-lint fmt` no longer rewrite `third_party/`.
+- **Subtitle OCR's 202 response is built from a snapshot of the new job.**
+  The handler read the job record while the background OCR run could
+  already be marking it failed or complete (a data race that could mix
+  running and finished fields); keep polling the job for the outcome.
 - **A first `docker compose up` no longer fails now and then with
   "mkdir …/floppy: file exists".** On a new `media_data` volume, Docker
   copied the image's `/media` (Alpine's empty `cdrom`, `floppy` and `usb`
