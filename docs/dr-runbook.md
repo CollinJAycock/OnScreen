@@ -159,8 +159,13 @@ cover write paths route through the store.
 
 - **Object storage:** the client serve paths (direct play, download, artwork,
   OPDS cover, static-ABR segments) 302-redirect to a time-limited presigned
-  bucket URL, so the bytes never touch the app tier. No extra config beyond the
-  Storage settings.
+  bucket URL, so the bytes never touch the app tier. A direct-play or download
+  URL lives for the title's runtime plus 2 h (24 h when the runtime is unknown).
+  The bucket, not OnScreen, checks every later Range request, so viewers whose
+  access is checked per request (a rating ceiling or label restriction, a
+  parental watch limit, an admin-set stream limit) get direct play, downloads
+  and static-ABR segments streamed through the server instead. No extra config
+  beyond the Storage settings.
 - **CDN base URL:** a CDN base is `cdnBase/objectKey` with no signature and no
   expiry, so anyone who knows an object's path can fetch it. OnScreen never
   redirects a client there; it serves only the transcode workers' source reads.

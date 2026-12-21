@@ -2562,9 +2562,12 @@ func (h *ItemHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	w = middleware.StreamIdleDeadline(w, streamIdleTimeout)
 
 	// Content-Type is already set above, so ServeContent keeps it
-	// (the basename is only a content-type hint and is ignored here). The store
-	// streams from disk today; an object-storage backend would 302 to a CDN.
-	if err := mediastore.Serve(w, r, h.mediaStore(), file.FilePath, filepath.Base(file.FilePath), auth.StreamTokenTTL); err != nil {
+	// (the basename is only a content-type hint and is ignored here). The local
+	// store streams from disk; an object-storage backend 302s to a presigned
+	// bucket URL, except for a viewer the gates above must see on every Range
+	// request of a resumed download (see offloadTTL).
+	ttl := offloadTTL(r.Context(), middleware.ClaimsFromContext(r.Context()), h.watchLimit, h.streamLimit, file.DurationMS)
+	if err := mediastore.Serve(w, r, h.mediaStore(), file.FilePath, filepath.Base(file.FilePath), ttl); err != nil {
 		if errors.Is(err, mediastore.ErrNotFound) {
 			respond.NotFound(w, r)
 			return
@@ -2732,9 +2735,12 @@ func (h *ItemHandler) StreamFile(w http.ResponseWriter, r *http.Request) {
 
 	// Serve via the media store: the local backend streams from FilePath with
 	// full Range support (as the previous http.ServeFile did); an object-storage
-	// backend would hand back a signed URL and 302 the client to a CDN, taking
-	// the bytes off the app tier (HA roadmap §3).
-	if err := mediastore.Serve(w, r, h.mediaStore(), file.FilePath, filepath.Base(file.FilePath), auth.StreamTokenTTL); err != nil {
+	// backend 302s the client to a presigned bucket URL, taking the bytes off
+	// the app tier (HA roadmap §3). Not for a viewer the gates above must see on
+	// every Range request: the bucket would serve the rest of the title without
+	// them (see offloadTTL), so those bytes stream through here.
+	ttl := offloadTTL(r.Context(), middleware.ClaimsFromContext(r.Context()), h.watchLimit, h.streamLimit, file.DurationMS)
+	if err := mediastore.Serve(w, r, h.mediaStore(), file.FilePath, filepath.Base(file.FilePath), ttl); err != nil {
 		if errors.Is(err, mediastore.ErrNotFound) {
 			respond.NotFound(w, r)
 			return

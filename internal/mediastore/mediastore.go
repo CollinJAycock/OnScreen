@@ -331,14 +331,19 @@ func (c ctxReader) Read(p []byte) (int, error) {
 // redirects to a CDN base URL (see ClientURL).
 //
 // name is used only for content-type detection and should be the basename of the
-// key. ttl bounds the presigned URL's validity when offloading.
+// key. ttl bounds the presigned URL's validity when offloading. A ttl <= 0
+// never offloads: the bytes stream through the app, so every Range request
+// comes back to the caller's per-request checks (the bucket checks a presigned
+// URL, not this server, for as long as it is valid).
 //
 // The caller is responsible for any auth/ACL checks and for response headers it
 // wants set before calling (Content-Disposition, write-deadline reset, etc.).
 func Serve(w http.ResponseWriter, r *http.Request, store Store, key, name string, ttl time.Duration) error {
-	if signed, err := ClientURL(r.Context(), store, key, ttl); err == nil && signed != "" {
-		http.Redirect(w, r, signed, http.StatusFound)
-		return nil
+	if ttl > 0 {
+		if signed, err := ClientURL(r.Context(), store, key, ttl); err == nil && signed != "" {
+			http.Redirect(w, r, signed, http.StatusFound)
+			return nil
+		}
 	}
 
 	info, err := store.Stat(r.Context(), key)

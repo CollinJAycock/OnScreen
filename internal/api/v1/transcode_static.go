@@ -9,13 +9,13 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/onscreen/onscreen/internal/api/middleware"
 	"github.com/onscreen/onscreen/internal/api/respond"
-	"github.com/onscreen/onscreen/internal/auth"
 	"github.com/onscreen/onscreen/internal/domain/media"
 	"github.com/onscreen/onscreen/internal/mediastore"
 	"github.com/onscreen/onscreen/internal/staticabr"
@@ -87,6 +87,13 @@ func (h *NativeTranscodeHandler) staticFileAccess(w http.ResponseWriter, r *http
 	return file, true
 }
 
+// staticOffloadTTL is offloadTTL for a static-ABR request: how long a presigned
+// segment URL may live for this viewer, 0 when segments must stream through
+// this server.
+func (h *NativeTranscodeHandler) staticOffloadTTL(r *http.Request, file *media.File) time.Duration {
+	return offloadTTL(r.Context(), middleware.ClaimsFromContext(r.Context()), h.watchLimit, h.streamLimit, file.DurationMS)
+}
+
 // validRung guards the {rung} path param, which is interpolated into an
 // object-store key — same posture as the segment-name check: non-empty, no
 // path separators, no "..".
@@ -148,10 +155,15 @@ func (h *NativeTranscodeHandler) StaticRung(w http.ResponseWriter, r *http.Reque
 	}
 	token := r.URL.Query().Get("token")
 	base := publicSeg(h.segBase(), fmt.Sprintf("/api/v1/transcode/static/%s/%s", file.ID, rung))
+	// A viewer whose gates must run per request keeps every segment on this
+	// server's route, where staticFileAccess re-checks them (see offloadTTL).
+	ttl := h.staticOffloadTTL(r, file)
 	out := rewritePlaylistURIs(playlist, func(seg string) string {
 		key := h.staticKey(staticabr.SegmentKey(file.ID, rung, seg))
-		if signed, serr := mediastore.ClientURL(ctx, h.mediaStore(), key, auth.StreamTokenTTL); serr == nil && signed != "" {
-			return signed // presigned bucket URL — bytes never touch the app tier
+		if ttl > 0 {
+			if signed, serr := mediastore.ClientURL(ctx, h.mediaStore(), key, ttl); serr == nil && signed != "" {
+				return signed // presigned bucket URL — bytes never touch the app tier
+			}
 		}
 		return base + "/seg/" + seg + tokenQuery(token)
 	})
@@ -177,7 +189,7 @@ func (h *NativeTranscodeHandler) StaticSegment(w http.ResponseWriter, r *http.Re
 		return
 	}
 	key := h.staticKey(staticabr.SegmentKey(file.ID, rung, name))
-	if err := mediastore.Serve(w, r, h.mediaStore(), key, name, auth.StreamTokenTTL); err != nil {
+	if err := mediastore.Serve(w, r, h.mediaStore(), key, name, h.staticOffloadTTL(r, file)); err != nil {
 		if errors.Is(err, mediastore.ErrNotFound) {
 			respond.NotFound(w, r)
 			return

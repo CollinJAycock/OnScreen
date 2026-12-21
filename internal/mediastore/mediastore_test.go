@@ -400,3 +400,26 @@ func TestServe_OffloadsViaRedirect(t *testing.T) {
 		t.Errorf("Location = %q, want %q", loc, signed)
 	}
 }
+
+func TestServe_ZeroTTLStreamsInsteadOfRedirecting(t *testing.T) {
+	// ttl <= 0 is the caller saying "this viewer's every Range request must
+	// come back to me" (A13): Serve must stream even from a store that
+	// could presign.
+	p := writeTemp(t, "0123456789")
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/media/stream/x", nil)
+	if err := Serve(rec, req, localPresigner{}, p, "clip.mp4", 0); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if rec.Code != http.StatusOK || rec.Body.String() != "0123456789" {
+		t.Errorf("status %d body %q (Location %q), want 200 streamed",
+			rec.Code, rec.Body.String(), rec.Header().Get("Location"))
+	}
+}
+
+// localPresigner serves from disk but can also presign.
+type localPresigner struct{ Local }
+
+func (localPresigner) PresignedURL(context.Context, string, time.Duration) (string, error) {
+	return "https://bucket.example/x?X-Amz-Signature=x", nil
+}
