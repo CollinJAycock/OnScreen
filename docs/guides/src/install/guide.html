@@ -624,6 +624,7 @@ WantedBy=multi-user.target</code></pre>
   <tr><td><code>NODE_ID</code></td><td>host name</td><td>Stable identity that keys this node's row under Settings &#9656; Nodes.</td></tr>
   <tr><td><code>IGNORE_NODE_DB_CONFIG</code></td><td><code>false</code></td><td>Break-glass: ignore this node's saved Nodes settings.</td></tr>
   <tr><td><code>AUTO_MIGRATE</code></td><td><code>false</code></td><td>Apply pending migrations at startup, before serving. For installs without a separate migrate step.</td></tr>
+  <tr><td><code>BACKUP_ALLOWED_DIRS</code></td><td>(none)</td><td>Comma-separated network shares (<code>\\nas\backups</code>) or <code>\\?\</code> device paths the scheduled <code>backup_database</code> task may write to. Any local absolute directory needs no entry; a network or device output directory outside this list is refused (<a href="#s10-2">10.2</a>).</td></tr>
 </table>
 
 <h3>Server and network</h3>
@@ -698,6 +699,7 @@ WantedBy=multi-user.target</code></pre>
   <tr><td><code>TMDB_API_KEY</code></td><td>(none)</td><td>TMDB v3 key; seeded into Settings on first run.</td></tr>
   <tr><td><code>TMDB_RATE_LIMIT</code></td><td><code>5</code></td><td>TMDB requests per second.</td></tr>
   <tr><td><code>TVDB_API_KEY</code></td><td>(none)</td><td>TheTVDB v4 key; seeded into Settings on first run.</td></tr>
+  <tr><td><code>LIBRARY_LINK_ROOTS</code></td><td>(none)</td><td>Comma-separated absolute directories, besides each library's own folders, that a symbolic link in a library folder may point into for OnScreen to read it as artwork or a sidecar (<code>.lrc</code> lyrics, <code>.nfo</code> metadata, folder / cover art). A link that resolves anywhere else is not read: its artwork is served only re-encoded (a link to a non-image is a 404) and its sidecars are skipped. Media files may still link anywhere (debrid / rclone mounts); they are served only when the scan found media in them and the file the link leads to still has the size and content hash the scan recorded.</td></tr>
 </table>
 
 <h3>Rate limits</h3>
@@ -718,8 +720,9 @@ WantedBy=multi-user.target</code></pre>
   <tr><td><code>STATIC_ABR_ENABLED</code></td><td><code>false</code></td><td>Pre-encode the ABR ladder of the most-played titles to the media store.</td></tr>
   <tr><td><code>STATIC_ABR_ROOT</code></td><td>(none)</td><td>Key prefix (object storage) or directory for static-ABR output.</td></tr>
   <tr><td><code>SITE_ID</code></td><td>(none)</td><td>This deployment's site name, reported on <code>/health/cluster</code>.</td></tr>
+  <tr><td><code>S3_CLIENT_PRESIGN</code></td><td><code>false</code></td><td>With object storage <strong>and a CDN base</strong> set in Storage settings, redirect clients (direct play, download, artwork, OPDS cover, static-ABR segments) to time-limited presigned bucket URLs instead of streaming those bytes through the server. Set it only when the bucket endpoint is reachable from every client and allows the web app's origin in its CORS rule. Without a CDN base clients always get presigned URLs (<a href="#s9-9">9.9</a>).</td></tr>
 </table>
-<p>There are no environment variables for the public URL, log level, CORS list, SSO, SMTP, object storage or tracing; they live in the Settings pages. <code>DEV_FRONTEND_URL</code> exists for development builds only and is ignored in production.</p>
+<p>There are no environment variables for the public URL, log level, CORS list, SSO, SMTP, object storage (apart from <code>S3_CLIENT_PRESIGN</code>) or tracing; they live in the Settings pages. <code>DEV_FRONTEND_URL</code> exists for development builds only and is ignored in production.</p>
 
 <h2 id="s3-3"><span class="num">3.3</span>Secrets and key rotation</h2>
 <h3><code>SECRET_KEY</code></h3>
@@ -1278,7 +1281,11 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
 <figure class="short"><img src="img/settings-email.jpg" alt="Email settings page"><figcaption><b>Figure 9-4.</b> Settings &#9656; Users &#9656; Email.</figcaption></figure>
 
 <h2 id="s9-9"><span class="num">9.9</span>Object storage</h2>
-<p>Integrations &#9656; <strong>Storage</strong> switches media storage from local disk to S3-compatible object storage (AWS S3, MinIO, Backblaze B2, Wasabi, Cloudflare R2). Every read and write path then goes through it, and with a CDN base URL set, cacheable bytes are served by signed URLs. There is no environment variable for it. NFO writing is not available with object storage.</p>
+<p>Integrations &#9656; <strong>Storage</strong> switches media storage from local disk to S3-compatible object storage (AWS S3, MinIO, Backblaze B2, Wasabi, Cloudflare R2). Every read and write path then goes through it. It is configured on that page; the one environment variable is <code>S3_CLIENT_PRESIGN</code> (<a href="#s3-2">3.2</a>). NFO writing is not available with object storage.</p>
+<ul>
+  <li><strong>Without a CDN base URL</strong>, clients (direct play, downloads, artwork, OPDS covers, static-ABR segments) are redirected to time-limited presigned bucket URLs, which the bucket itself checks; a direct-play or download URL lives for the title's runtime plus 2 hours (at most 24 hours). Viewers with a rating ceiling or label restriction, a parental watch limit or an admin-set stream limit get their bytes streamed through the server instead, so OnScreen's checks run on every request; plan bandwidth for them.</li>
+  <li><strong>A CDN base URL is unauthenticated</strong>: its URLs are the base plus the object's path, with no signature and no expiry, so OnScreen never hands one to a client and uses it only for its transcode workers' reads. With a CDN base set, <strong>client bytes stream through the server</strong> by default. Set <code>S3_CLIENT_PRESIGN=true</code> to redirect clients to presigned bucket URLs instead, once the bucket endpoint is reachable from every client over a scheme they accept (https for a browser on an https page) and its CORS rule allows the web app's origin (<code>GET</code>, <code>HEAD</code>, the <code>Range</code> header).</li>
+</ul>
 
 <!-- ═══════════════════════════ 10 TASKS & MAINTENANCE ═══════════════════════════ -->
 <h1 class="chapter" id="ch10"><span class="num">10</span>Tasks and maintenance</h1>
@@ -1324,6 +1331,7 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
 <figure class="short"><img src="img/settings-backup.jpg" alt="Backup page"><figcaption><b>Figure 10-2.</b> Settings &#9656; Observability &#9656; Backup.</figcaption></figure>
 <h3>Scheduled backups</h3>
 <p>Add a <code>backup_database</code> task on the Tasks page with an <em>Output directory</em> and <em>Keep last N backups</em>. It needs <code>pg_dump</code> (looked for in <code>&lt;exe dir&gt;/pgsql/bin</code>, then <code>PATH</code>; the Docker image includes the PostgreSQL 17 client and a <code>/var/backups/onscreen</code> directory). Dumps are written owner-only. Mount the output directory on persistent storage.</p>
+<p>An output directory that is a network share (<code>\\nas\backups</code>, <code>//nas/backups</code>) or a <code>\\?\</code> / <code>\\.\</code> device path is refused unless the server's <code>BACKUP_ALLOWED_DIRS</code> lists it (or a directory above it): a dump holds every credential hash, and on Windows writing to a share also sends the service account's sign-in to that host, so only whoever controls the server's environment can name one. Local directories need no entry. Saving such a task is refused (422), and an existing one fails its runs with that reason (and sends the <em>backup failed</em> notification) until the directory is changed or allowed. Personal API keys can't create, change or run scheduled tasks (403 <code>API_KEY_NOT_ALLOWED</code>).</p>
 <h3>From the command line</h3>
 <pre><code>pg_dump -U onscreen -Fc onscreen &gt; onscreen_$(date +%Y%m%d).dump
 pg_restore -U onscreen -d onscreen --clean onscreen_20261015.dump
