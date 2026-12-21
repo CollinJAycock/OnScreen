@@ -152,3 +152,67 @@ func TestClaimExternalArtLookup_OneWinnerAcrossGoroutines(t *testing.T) {
 		t.Error("outside a scan the lookup must not be suppressed")
 	}
 }
+
+// flakyArtTransport fails the first failures lookups to each service with
+// 503 (an outage, a rate limit), then answers like missArtTransport.
+type flakyArtTransport struct {
+	missArtTransport
+	failures int
+}
+
+func (f *flakyArtTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	kind := "wikipedia"
+	if strings.Contains(r.URL.Host, "openlibrary") {
+		kind = "openlibrary"
+	}
+	if f.count(kind) < f.failures {
+		f.mu.Lock()
+		f.hits[r.URL.Host]++
+		f.mu.Unlock()
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader("")),
+			Header: http.Header{}, Request: r}, nil
+	}
+	return f.missArtTransport.RoundTrip(r)
+}
+
+// A lookup that fails (timeout, 5xx, rate limit) gives its claim back, so
+// the next chapter file of the same scan tries again: keeping it left the
+// book or author without art until a new file landed, because later scans
+// skip unchanged chapter files. A clean miss still holds the claim.
+func TestProcessAudiobook_FailedExternalArtLookupRetriedNextChapter(t *testing.T) {
+	tr := &flakyArtTransport{missArtTransport: missArtTransport{hits: map[string]int{}}, failures: 1}
+	prev := externalArtHTTPClient
+	externalArtHTTPClient = &http.Client{Transport: tr}
+	t.Cleanup(func() { externalArtHTTPClient = prev })
+
+	root := t.TempDir()
+	const chapters = 4
+	var paths []string
+	for i := 1; i <= chapters; i++ {
+		p := filepath.Join(root, "Some Author", "Some Book", string(rune('0'+i))+" Chapter.flac")
+		writeTaggedFLAC(t, p, "TITLE=Chapter "+string(rune('0'+i)))
+		paths = append(paths, p)
+	}
+	authorID := uuid.New()
+	svc := &stableAudiobookMedia{
+		mockMediaService: newMockMediaService(),
+		author:           media.Item{ID: authorID, Type: "book_author", Title: "Some Author"},
+		book:             media.Item{ID: uuid.New(), Type: "audiobook", Title: "Some Book", ParentID: &authorID},
+	}
+	s := New(svc, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	ctx := withScanState(context.Background(), &scanState{})
+	for _, p := range paths {
+		if _, err := s.processAudiobook(ctx, uuid.New(), p, []string{root}); err != nil {
+			t.Fatalf("processAudiobook(%s): %v", p, err)
+		}
+	}
+	// Chapter 1's lookups fail, chapter 2 asks again and gets a clean miss,
+	// chapters 3 and 4 ask nothing.
+	if got := tr.count("openlibrary"); got != 2 {
+		t.Errorf("OpenLibrary requests = %d, want 2 (the failed one retried once)", got)
+	}
+	if got := tr.count("wikipedia"); got != 2 {
+		t.Errorf("Wikipedia requests = %d, want 2 (the failed one retried once)", got)
+	}
+}

@@ -50,8 +50,9 @@ type scanState struct {
 	// per chapter file and an author once per book; without this, a book
 	// with no cover asked OpenLibrary and Wikipedia again for every chapter
 	// (40 chapters, 40 searches each, run in parallel by the scan workers).
-	// A miss is remembered for the rest of the scan; the next scan asks
-	// again. Values are struct{}.
+	// A clean miss is remembered for the rest of the scan; a failed lookup
+	// gives the claim back (releaseExternalArtLookup) so the next chapter
+	// file tries again. The next scan asks again. Values are struct{}.
 	artLookups sync.Map
 }
 
@@ -88,6 +89,17 @@ func claimExternalArtLookup(ctx context.Context, id uuid.UUID) bool {
 	}
 	_, done := st.artLookups.LoadOrStore(id, struct{}{})
 	return !done
+}
+
+// releaseExternalArtLookup gives up item id's claim after a lookup that
+// failed (timeout, 5xx, rate limit) rather than came back empty, so a later
+// file of the same scan tries again. Keeping it would leave the book or
+// author without art until a new file lands: later scans skip the unchanged
+// chapter files that reach the lookup. A no-op outside a scan.
+func releaseExternalArtLookup(ctx context.Context, id uuid.UUID) {
+	if st := scanStateFrom(ctx); st != nil {
+		st.artLookups.Delete(id)
+	}
 }
 
 type scanStateKey struct{}
