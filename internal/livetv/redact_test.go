@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"strings"
@@ -54,6 +55,35 @@ func TestRedactURLError(t *testing.T) {
 	}
 	bad := &url.Error{Op: "parse", URL: "http://[::1/live/USERNAME/PASSWORD", Err: errors.New("missing ']'")}
 	assertNoStreamSecrets(t, "unparseable URL", RedactURLError(bad).Error())
+}
+
+// url.Error prints its URL with %q, so a URL holding a quote or a backslash
+// appears escaped in err.Error(): searching the message for the raw URL found
+// nothing and the whole thing was logged and stored as it was.
+func TestRedactURLError_QuotedURL(t *testing.T) {
+	for _, tc := range []struct{ raw, short string }{
+		{`http://127.0.0.1:1/live/USERNAME/PASSWORD/123.ts?token="SECRETTOKEN"`, "http://127.0.0.1:1"},
+		{`http://127.0.0.1:1/live/USERNAME/PASSWORD/123.ts?token=SECRET\TOKEN`, "http://127.0.0.1:1"},
+		// A control character fails url.Parse: the placeholder, never the URL.
+		{"http://127.0.0.1:1/live/USERNAME/PASSWORD/123.ts?token=SECRETTOKEN\x01", "<url>"},
+	} {
+		ue := &url.Error{Op: "Get", URL: tc.raw, Err: errors.New("dial tcp 127.0.0.1:1: connection refused")}
+		err := fmt.Errorf("open channel stream: %w", fmt.Errorf("m3u open stream: %w", ue))
+		got := RedactURLError(err)
+		msg := got.Error()
+		assertNoStreamSecrets(t, "quoted URL", msg)
+		if strings.Contains(msg, "SECRET") {
+			t.Errorf("quoted URL leaks its token: %s", msg)
+		}
+		want := `open channel stream: m3u open stream: Get "` + tc.short + `": dial tcp 127.0.0.1:1: connection refused`
+		if msg != want {
+			t.Errorf("RedactURLError = %q, want %q", msg, want)
+		}
+		var back *url.Error
+		if !errors.As(got, &back) || back != ue {
+			t.Errorf("redaction broke the error chain: %v", got)
+		}
+	}
 }
 
 // A recording that fails to start after its programme ended stores a fixed

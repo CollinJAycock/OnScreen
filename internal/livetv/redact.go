@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 )
@@ -13,16 +14,32 @@ import (
 // *url.Error keeps both — it masks only a userinfo password. The chain is
 // kept (errors.Is / errors.As still see every wrapped error); only the text
 // changes. nil and errors without a URL come back unchanged.
+//
+// The url.Error's text is rebuilt from its parts (Op, scheme://host, Err) in
+// url.Error's own format, never found by searching the message for the raw
+// URL: url.Error prints the URL with %q, so one whose query holds a quote, a
+// backslash or a control character appears escaped, a raw search misses it,
+// and the whole URL was logged and stored as it was.
 func RedactURLError(err error) error {
 	var ue *url.Error
 	if err == nil || !errors.As(err, &ue) || ue.URL == "" {
 		return err
 	}
 	short := urlSchemeHost(ue.URL)
-	if short == ue.URL {
-		return err
+	// Err is redacted too, in case it is itself a URL error (a redirect).
+	inner := fmt.Sprintf("%s %q: %s", ue.Op, short, RedactURLError(ue.Err))
+	msg := err.Error()
+	if full := ue.Error(); strings.Contains(msg, full) {
+		// Keep the wrappers' context ("m3u open stream: …").
+		msg = strings.ReplaceAll(msg, full, inner)
+	} else {
+		// A wrapper reworded the url.Error's text, so its URL can't be
+		// located in the message: report only what was rebuilt.
+		msg = inner
 	}
-	return &redactedURLError{msg: strings.ReplaceAll(err.Error(), ue.URL, short), err: err}
+	// A wrapper may also have printed the URL itself.
+	msg = strings.ReplaceAll(msg, ue.URL, short)
+	return &redactedURLError{msg: msg, err: err}
 }
 
 // urlSchemeHost is raw cut to scheme://host, or a placeholder when raw
