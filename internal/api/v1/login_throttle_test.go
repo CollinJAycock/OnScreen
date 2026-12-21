@@ -72,6 +72,36 @@ func TestLDAPLogin_StrangerCannotLockOwnerOut(t *testing.T) {
 	}
 }
 
+// The LDAP throttle was keyed by the raw lowercased name, and its WARN lines
+// logged that key: what people type in the username box is now and then
+// their password. It is keyed by the peppered hash now, as local sign-in is.
+func TestLDAPLogin_ThrottleNeverLogsTheName(t *testing.T) {
+	dn := "uid=alice,ou=people,dc=ex,dc=com"
+	conn := &passwordLDAPConn{fakeLDAPConn{searchOut: &ldap.SearchResult{Entries: []*ldap.Entry{
+		userEntry(dn, "alice", "a@ex.com"),
+	}}}}
+	var logs strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	db := &mockLDAPDB{dnUser: gen.User{ID: uuid.New(), Username: "alice"}}
+	svc := NewLDAPAuthService(&fakeLDAPSettings{cfg: validLDAPCfg()}, &fakeLDAPDialer{conn: conn}, db, fakeIssueTokens, logger).
+		WithThrottle(newTestFailureCounter(t)).
+		WithUsernamePepper([]byte("pepper"))
+	svc.sleep = func(context.Context, time.Duration) {}
+
+	const typed = "Correct-Horse-Battery"
+	src := withLoginSource(t, "198.51.100.4")
+	for i := 0; i <= MaxLoginFailuresPerSource; i++ {
+		_, _ = svc.LoginLDAP(src, typed, "wrong")
+	}
+	out := logs.String()
+	if !strings.Contains(out, "login throttle hit") {
+		t.Fatalf("expected a throttle log line, got:\n%s", out)
+	}
+	if strings.Contains(strings.ToLower(out), strings.ToLower(typed)) {
+		t.Errorf("the attempted name reached the log:\n%s", out)
+	}
+}
+
 func TestLoginDelay_GrowsAndIsBounded(t *testing.T) {
 	if d := loginDelay(loginDelayFreeFailures); d != 0 {
 		t.Errorf("delay for %d failures = %v, want none", loginDelayFreeFailures, d)

@@ -1485,6 +1485,7 @@ func run() error {
 		WithAudit(auditLogger)
 	ldapSvc := v1.NewLDAPAuthService(settingsSvc, v1.DefaultLDAPDialer{}, gen.New(rwPool), authSvc.issueTokenPair, logger).
 		WithThrottle(rateLimiter).
+		WithUsernamePepper(secretKey).
 		WithRequestDefaults(settingsSvc)
 	ldapAuthHandler := v1.NewLDAPHandler(settingsSvc, ldapSvc, logger).WithAudit(auditLogger)
 
