@@ -148,4 +148,7 @@ require (
 
 // Patched copies of dependencies that decode untrusted input; each directory's
 // README.onscreen.md lists the patch and why it is needed.
-replace github.com/yutopp/go-amf0 => ./third_party/go-amf0
+replace (
+	github.com/dhowden/tag => ./third_party/tag
+	github.com/yutopp/go-amf0 => ./third_party/go-amf0
+)

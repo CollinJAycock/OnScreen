@@ -76,7 +76,9 @@ func (m *metadataFLAC) readFLACMetadataBlock(r io.ReadSeeker) (last bool, err er
 		err = m.readVorbisComment(r)
 
 	case pictureBlock:
-		err = m.readPictureBlock(r)
+		// OnScreen patch: the picture's own lengths can't run past its
+		// block (blockLen is 24 bits, so at most 16 MiB).
+		err = m.readPictureBlock(io.LimitReader(r, int64(blockLen)))
 
 	default:
 		_, err = r.Seek(int64(blockLen), io.SeekCurrent)

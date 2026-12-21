@@ -129,8 +129,12 @@ func (m *metadataVorbis) readPictureBlock(r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	data := make([]byte, dataLen)
-	_, err = io.ReadFull(r, data)
+	// OnScreen patch: this was make([]byte, dataLen) before reading a byte,
+	// so a 4-byte length of 0xFFFFFFFF in a ~60-byte file allocated 4 GiB.
+	// readBytes allocates at most readBytesMaxUpfront ahead of the data and
+	// otherwise grows with what is actually read; r is bounded by the FLAC
+	// block (see readFLACMetadataBlock) or the decoded Ogg comment.
+	data, err := readBytes(r, uint(dataLen))
 	if err != nil {
 		return err
 	}
