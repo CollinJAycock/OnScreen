@@ -4019,6 +4019,8 @@ type ListMediaItemsByTakenAtRow struct {
 
 // Sort by originally_available_at DESC. Photos mirror EXIF DateTimeOriginal
 // onto this column at scan time, so this is the natural "Date taken" sort.
+// idx_media_items_lib_type_taken_desc (00070) matches this ORDER BY for
+// photos and home videos; ListMediaItemsByTakenAtAsc has its own _asc index.
 func (q *Queries) ListMediaItemsByTakenAt(ctx context.Context, arg ListMediaItemsByTakenAtParams) ([]ListMediaItemsByTakenAtRow, error) {
 	rows, err := q.db.Query(ctx, listMediaItemsByTakenAt,
 		arg.LibraryID,

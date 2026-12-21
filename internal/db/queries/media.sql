@@ -1227,6 +1227,8 @@ LIMIT $3 OFFSET $4;
 -- name: ListMediaItemsByTakenAt :many
 -- Sort by originally_available_at DESC. Photos mirror EXIF DateTimeOriginal
 -- onto this column at scan time, so this is the natural "Date taken" sort.
+-- idx_media_items_lib_type_taken_desc (00070) matches this ORDER BY for
+-- photos and home videos; ListMediaItemsByTakenAtAsc has its own _asc index.
 SELECT id, library_id, type, title, sort_title, original_title, year,
        summary, tagline, rating, audience_rating, content_rating, duration_ms,
        genres, tags, tmdb_id, tvdb_id, imdb_id, musicbrainz_id,
