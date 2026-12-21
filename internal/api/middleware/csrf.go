@@ -102,12 +102,22 @@ func CSRFGuard(allowedOrigins []string) func(http.Handler) http.Handler {
 
 // credentialPaths are the unauthenticated endpoints that establish a session
 // (or, for register on a fresh install, the admin account).
+//
+// /auth/refresh belongs here: it accepts a refresh token in the body and sets
+// the session cookies from it. A cross-site POST carries neither auth cookie
+// (onscreen_at is Lax, onscreen_rt Strict), so the cookie gate never ran, and a
+// text/plain form holding the ATTACKER's refresh token signed the victim's
+// browser into the attacker's account — their watch history, requests and
+// linked scrobbler accounts then landed where the attacker could read them.
+// Every web-view client (web, desktop, webOS, Tizen, Xbox) refreshes with an
+// application/json body; native clients send no Origin / Sec-Fetch-Site.
 var credentialPaths = map[string]bool{
 	"/api/v1/auth/login":       true,
 	"/api/v1/auth/ldap/login":  true,
 	"/api/v1/auth/totp/verify": true,
 	"/api/v1/auth/register":    true,
 	"/api/v1/invites/accept":   true,
+	"/api/v1/auth/refresh":     true,
 }
 
 // crossOriginRequest reports whether a browser marked the request as coming
