@@ -269,9 +269,9 @@ func (h *PairHandler) Poll(w http.ResponseWriter, r *http.Request) {
 // Returns ONLY descriptive facts about the device that requested a pending
 // code, so the confirmation page can tell the user what they are about to
 // authorise instead of showing them a bare six-digit number. Authenticated and
-// on the same throttle as Claim, because it answers "does this PIN exist" —
-// which is not free information even though the PIN space is already
-// rate-limited.
+// throttled per account like Claim (its own bucket of the same size), because
+// it answers "does this PIN exist" — which is not free information even
+// though the PIN space is already rate-limited.
 //
 // Deliberately returns NO token, no user id, and nothing that advances the
 // pairing: it is a read for the human in the loop.

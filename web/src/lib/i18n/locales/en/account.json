@@ -69,6 +69,9 @@
   "pair.device": "Device",
   "pair.warn": "If you did not start this on a device you own, do not continue — whoever requested this code gets access to your account.",
   "pair.notRecognised": "That code isn't recognised. Check the code on your TV; it may have expired.",
+  "pair.lookupRateLimited": "Too many codes checked in a short time. Wait a minute, then check again.",
+  "pair.lookupFailed": "Couldn't check that code just now. Check again in a moment.",
+  "pair.checkAgain": "Check again",
   "pair.authorising": "Authorising…",
   "pair.authorise": "Authorise device",
 

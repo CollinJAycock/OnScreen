@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { authApi, api } from '#lib/api.ts';
+  import { authApi, api, ApiRequestError } from '#lib/api.ts';
   import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   let pin = '';
@@ -21,6 +21,11 @@
   let pending: { ip?: string; user_agent?: string; requested_at?: string } | null = null;
   // The PIN that /auth/pair/pending answered 404 for, so the page can say so.
   let unknownPin = '';
+  // The PIN whose lookup failed for any other reason (rate limited, server
+  // trouble), and what to tell the user: the code may be fine, so it is not
+  // "not recognised", and checking again can work.
+  let lookupFailedPin = '';
+  let lookupErrorKey: 'pair.lookupRateLimited' | 'pair.lookupFailed' = 'pair.lookupFailed';
 
   // Pre-fill the PIN from a query param so a TV-app QR code can deep-link
   // straight to the pre-filled form.
@@ -70,22 +75,30 @@
     if (error) error = '';
     pending = null;
     unknownPin = '';
+    lookupFailedPin = '';
     if (v.length === 6) void loadPending(v);
   }
 
   /** Fetch what the server knows about the device that requested this PIN, so
    *  the user is approving something described rather than a bare number.
-   *  Authorise needs this to have succeeded; a 404 means the code is wrong,
-   *  spent or expired. */
+   *  Authorise needs this to have succeeded. Only a 404 means the code is
+   *  wrong, spent or expired; a 429 (too many lookups) or a server failure
+   *  says nothing about the code, so the page says to wait and check again
+   *  instead of calling a good code unrecognised. */
   async function loadPending(code: string) {
+    lookupFailedPin = '';
     try {
       const p = await authApi.pendingPair(code);
       if (pin === code) pending = p;
-    } catch {
-      if (pin === code) {
-        pending = null;
+    } catch (e: unknown) {
+      if (pin !== code) return;
+      pending = null;
+      if (e instanceof ApiRequestError && e.status === 404) {
         unknownPin = code;
+        return;
       }
+      lookupFailedPin = code;
+      lookupErrorKey = e instanceof ApiRequestError && e.status === 429 ? 'pair.lookupRateLimited' : 'pair.lookupFailed';
     }
   }
 
@@ -176,6 +189,14 @@
         {/if}
         {#if unknownPin && unknownPin === pin}
           <div class="error-banner">{$i18n('pair.notRecognised')}</div>
+        {/if}
+        {#if lookupFailedPin && lookupFailedPin === pin}
+          <div class="error-banner">
+            {$i18n(lookupErrorKey)}
+            <button type="button" class="btn-link" on:click={() => loadPending(pin)}>
+              {$i18n('pair.checkAgain')}
+            </button>
+          </div>
         {/if}
         {#if error}
           <div class="error-banner">{error}</div>
@@ -295,6 +316,18 @@
   .btn-primary:disabled {
     opacity: 0.55;
     cursor: not-allowed;
+  }
+
+  .btn-link {
+    display: inline;
+    margin-left: 0.35rem;
+    padding: 0;
+    background: none;
+    border: none;
+    color: inherit;
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
   }
 
   .btn-secondary {

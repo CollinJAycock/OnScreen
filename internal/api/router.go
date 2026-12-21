@@ -1013,10 +1013,15 @@ func NewRouter(h *Handlers) http.Handler {
 					middleware.RateLimit(h.RateLimiter, middleware.AuthLimit, middleware.SessionKey("pairclaim"))).
 					Post("/auth/pair/claim", h.Pair.Claim)
 				// Attestation read for the confirmation screen: what device
-				// asked for this PIN. Same bucket as the claim itself, since it
-				// also answers "does this PIN exist".
+				// asked for this PIN. Its own bucket of the same size: the pair
+				// page looks the code up before every Authorise, so sharing the
+				// claim's bucket spent it twice per pairing and a user who
+				// mistyped a few codes was refused the claim itself. The lookup
+				// also answers "does this PIN exist", so per-session guessing
+				// is bounded at twice the claim rate, still far below what
+				// covering the 10^6-PIN space would take.
 				r.With(middleware.RefuseAPIKey,
-					middleware.RateLimit(h.RateLimiter, middleware.AuthLimit, middleware.SessionKey("pairclaim"))).
+					middleware.RateLimit(h.RateLimiter, middleware.AuthLimit, middleware.SessionKey("pairpending"))).
 					Get("/auth/pair/pending", h.Pair.Pending)
 			}
 
