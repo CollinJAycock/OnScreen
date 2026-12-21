@@ -27,6 +27,12 @@ Environment="PATH=${INSTALL_DIR}/ffmpeg:/usr/local/sbin:/usr/local/bin:/usr/sbin
 # runs what's missing. EnvironmentFile above already populated
 # DATABASE_URL, so migrate.sh just consumes it.
 ExecStartPre=${INSTALL_DIR}/migrate.sh
+# The start timeout covers ExecStartPre. systemd's 90 s default can kill a
+# long migration on a big library (a CREATE INDEX CONCURRENTLY that waits
+# for an open transaction, or a table backfill), and Restart=on-failure
+# then retries it in a loop. Give migrations room; the server itself
+# starts in seconds.
+TimeoutStartSec=20min
 ExecStart=${INSTALL_DIR}/server
 # Graceful shutdown: SIGTERM lets Go run its signal handler (close DB
 # pool, drain in-flight transcodes, etc.). 30 s is generous; bump if
