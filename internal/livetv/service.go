@@ -271,6 +271,27 @@ type Service struct {
 
 	mu      sync.RWMutex
 	drivers map[uuid.UUID]Driver
+
+	// nowNext caches NowAndNext's result (the same for every viewer) until
+	// nowNextUntil; see NowAndNext. Guarded by nowNextMu, which is held
+	// across the query so concurrent misses share one.
+	nowNextMu    sync.Mutex
+	nowNext      []NowNextEntry
+	nowNextUntil time.Time
+}
+
+// nowNextTTL is the longest one now/next result is reused. The channels
+// page, every channel switch in the web player and the TV clients ask for
+// it; the result isn't per user, so one global copy serves them all.
+const nowNextTTL = 60 * time.Second
+
+// invalidateNowNext drops the cached now/next result after a change to the
+// channels, tuners or guide data it was built from (on this instance;
+// another instance's change shows within nowNextTTL).
+func (s *Service) invalidateNowNext() {
+	s.nowNextMu.Lock()
+	s.nowNext, s.nowNextUntil = nil, time.Time{}
+	s.nowNextMu.Unlock()
 }
 
 // NewService wires the dependencies. Drivers are built lazily on first
@@ -348,6 +369,7 @@ func (s *Service) SetTunerEnabled(ctx context.Context, id uuid.UUID, enabled boo
 	if err := s.q.SetTunerEnabled(ctx, id, enabled); err != nil {
 		return fmt.Errorf("set tuner enabled: %w", err)
 	}
+	s.invalidateNowNext()
 	if !enabled {
 		s.invalidateDriver(id)
 	}
@@ -360,6 +382,7 @@ func (s *Service) DeleteTuner(ctx context.Context, id uuid.UUID) error {
 	if err := s.q.DeleteTunerDevice(ctx, id); err != nil {
 		return fmt.Errorf("delete tuner: %w", err)
 	}
+	s.invalidateNowNext()
 	s.invalidateDriver(id)
 	return nil
 }
@@ -435,6 +458,7 @@ func (s *Service) SetChannelEnabled(ctx context.Context, id uuid.UUID, enabled b
 	if err := s.q.SetChannelEnabled(ctx, id, enabled); err != nil {
 		return fmt.Errorf("set channel enabled: %w", err)
 	}
+	s.invalidateNowNext()
 	return nil
 }
 
@@ -458,11 +482,29 @@ func (s *Service) ReorderChannels(ctx context.Context, orderedIDs []uuid.UUID) e
 // NowAndNext returns current + next program per enabled channel, suitable
 // for direct rendering in the channels page. Programs may be nil when EPG
 // data hasn't been ingested yet.
+//
+// The result is shared and cached: for nowNextTTL, but never past the
+// earliest end time among its programs, because that is when the current
+// program of some channel changes. So the page doesn't show a finished
+// program as "now". Callers must not modify the returned slice.
 func (s *Service) NowAndNext(ctx context.Context) ([]NowNextEntry, error) {
+	s.nowNextMu.Lock()
+	defer s.nowNextMu.Unlock()
+	now := time.Now()
+	if now.Before(s.nowNextUntil) {
+		return s.nowNext, nil
+	}
 	rows, err := s.q.GetNowAndNextForChannels(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("now and next: %w", err)
 	}
+	until := now.Add(nowNextTTL)
+	for _, r := range rows {
+		if r.EndsAt.Before(until) {
+			until = r.EndsAt
+		}
+	}
+	s.nowNext, s.nowNextUntil = rows, until
 	return rows, nil
 }
 
@@ -589,6 +631,7 @@ func (s *Service) DeleteEPGSource(ctx context.Context, id uuid.UUID) error {
 	if err := s.q.DeleteEPGSource(ctx, id); err != nil {
 		return fmt.Errorf("delete epg source: %w", err)
 	}
+	s.invalidateNowNext()
 	return nil
 }
 
@@ -622,6 +665,10 @@ func (s *Service) RefreshEPGSource(ctx context.Context, id uuid.UUID) (RefreshRe
 	if err != nil {
 		return RefreshResult{}, fmt.Errorf("get epg source: %w", err)
 	}
+
+	// New or replaced programs: the cached now/next is out of date however
+	// the pull ends (a failed pull may have upserted some of them).
+	defer s.invalidateNowNext()
 
 	var result RefreshResult
 	switch src.Type {

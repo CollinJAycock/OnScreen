@@ -42,6 +42,9 @@ type mockQuerier struct {
 
 	guideRows []EPGProgram
 
+	nowNextRows  []NowNextEntry
+	nowNextCalls int
+
 	epgSources       []EPGSource
 	unmapped         []Channel
 	epgIDSets        []epgIDSet
@@ -190,7 +193,10 @@ func (m *mockQuerier) SetChannelSortOrder(_ context.Context, id uuid.UUID, sortO
 }
 
 func (m *mockQuerier) GetNowAndNextForChannels(_ context.Context) ([]NowNextEntry, error) {
-	return nil, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.nowNextCalls++
+	return m.nowNextRows, nil
 }
 
 func (m *mockQuerier) ListEPGProgramsInWindow(_ context.Context, _, _ time.Time) ([]EPGProgram, error) {
@@ -652,5 +658,58 @@ func TestAutoMatchChannels_LCNTakesPrecedenceOverDisplayName(t *testing.T) {
 	_, _ = svc.autoMatchChannels(context.Background(), xchans)
 	if len(q.epgIDSets) != 1 || *q.epgIDSets[0].EPGID != "by-lcn" {
 		t.Errorf("expected lcn match to win; got %v", q.epgIDSets)
+	}
+}
+
+// The now/next result is the same for every viewer, so one copy serves the
+// channels page, channel switches and the TV clients: reused for up to
+// nowNextTTL, shared by concurrent callers, dropped when a channel changes.
+func TestNowAndNext_CachedAndInvalidated(t *testing.T) {
+	svc, q := newService(t)
+	q.nowNextRows = []NowNextEntry{{ChannelID: uuid.New(), Title: "News", EndsAt: time.Now().Add(10 * time.Minute)}}
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rows, err := svc.NowAndNext(context.Background())
+			if err != nil || len(rows) != 1 {
+				t.Errorf("rows %v, err %v", rows, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if q.nowNextCalls != 1 {
+		t.Fatalf("20 now/next reads ran %d queries, want 1", q.nowNextCalls)
+	}
+	if err := svc.SetChannelEnabled(context.Background(), uuid.New(), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.NowAndNext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if q.nowNextCalls != 2 {
+		t.Fatalf("after a channel change: %d queries, want a fresh one (2)", q.nowNextCalls)
+	}
+}
+
+// The cache never outlives the earliest end among its programs: that is
+// when some channel's "now" changes, so it must not show the finished
+// program as current.
+func TestNowAndNext_ExpiresWhenAProgramEnds(t *testing.T) {
+	svc, q := newService(t)
+	q.nowNextRows = []NowNextEntry{
+		{Title: "long", EndsAt: time.Now().Add(time.Hour)},
+		{Title: "ending", EndsAt: time.Now().Add(50 * time.Millisecond)},
+	}
+	_, _ = svc.NowAndNext(context.Background())
+	_, _ = svc.NowAndNext(context.Background())
+	if q.nowNextCalls != 1 {
+		t.Fatalf("queries before the first end = %d, want 1", q.nowNextCalls)
+	}
+	time.Sleep(80 * time.Millisecond)
+	_, _ = svc.NowAndNext(context.Background())
+	if q.nowNextCalls != 2 {
+		t.Fatalf("queries after a program ended = %d, want 2 (refetched)", q.nowNextCalls)
 	}
 }
