@@ -115,6 +115,7 @@ func (g *DirectPlayGate) Blocks(w http.ResponseWriter, r *http.Request, user uui
 	case gateOverLimit:
 		respond.Fail(w, r, http.StatusConflict, codeTranscodeRequired, "error.playback.transcodeRequired", nil)
 		return true
+	case gateServe:
 	}
 	return false
 }
