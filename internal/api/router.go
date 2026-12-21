@@ -631,7 +631,11 @@ func NewRouter(h *Handlers) http.Handler {
 		// — and so is the M3U import, whose 1 MB file plus multipart framing
 		// would not fit; it caps its own body.
 		r.Use(middleware.MaxBytesBody(1<<20, "/admin/restore", "/playlists/import"))
-		// Public status endpoints — no rate limit (read-only, cheap).
+		// Public status endpoints — no rate limit, so each must stay cheap
+		// without one: the settings they read come from settings.Service's
+		// short in-process cache (publicReadKeys) and /setup/status reuses
+		// a "users exist" answer (setupDoneTTL), so a flood costs no
+		// primary-pool query or decrypt per request.
 		r.Group(func(r chi.Router) {
 			r.Get("/setup/status", h.Auth.SetupStatus)
 			r.Get("/email/enabled", h.Email.Enabled)

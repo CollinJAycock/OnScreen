@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -286,7 +287,19 @@ type AuthHandler struct {
 	logger           *slog.Logger
 	audit            *audit.Logger
 	allowPublicSetup bool
+
+	// usersSeenAt is when SetupStatus last counted at least one user (unix
+	// nanoseconds, 0 = never); see setupDoneTTL.
+	usersSeenAt atomic.Int64
 }
+
+// setupDoneTTL is how long SetupStatus reuses a "users exist" answer. The
+// endpoint is anonymous and unthrottled (the login page and every native
+// client ask it), and once an account exists the answer only changes back
+// if every user is deleted, so a flood costs one count per TTL. An empty
+// users table is never cached: the first account must flip the answer at
+// once, or the web app would send its creator back to the setup page.
+const setupDoneTTL = 2 * time.Second
 
 // WithSetupPolicy sets whether first-run admin creation may come from a
 // non-local client. Default (false) confines the empty-users-table window to
@@ -771,10 +784,17 @@ func clearAuthCookies(w http.ResponseWriter, r *http.Request) {
 
 // SetupStatus handles GET /api/v1/setup/status — returns whether setup is required.
 func (h *AuthHandler) SetupStatus(w http.ResponseWriter, r *http.Request) {
+	if seen := h.usersSeenAt.Load(); seen != 0 && time.Since(time.Unix(0, seen)) < setupDoneTTL {
+		respond.Success(w, r, map[string]bool{"setup_required": false})
+		return
+	}
 	count, err := h.svc.UserCount(r.Context())
 	if err != nil {
 		respond.InternalError(w, r)
 		return
+	}
+	if count > 0 {
+		h.usersSeenAt.Store(time.Now().UnixNano())
 	}
 	respond.Success(w, r, map[string]bool{"setup_required": count == 0})
 }
