@@ -1,6 +1,6 @@
 -- +goose Up
 -- +goose StatementBegin
--- Lookup indexes for request paths that used to read a whole table per call.
+-- Indexes for request paths that used to read or sort a whole table per call.
 -- Plain CREATE INDEX inside goose's transaction, like 00064: the builds take
 -- seconds at self-hosted scale and hold off writes only for that long.
 --
@@ -32,8 +32,24 @@ CREATE STATISTICS public.media_items_title_lower_stats
     ON (lower(title)) FROM public.media_items;
 -- +goose StatementEnd
 
+-- +goose StatementBegin
+-- 2. The People tab's "Who is this?" strip (ListUnnamedPhotoFaces) pages
+--    through a library's unnamed faces ORDER BY w * h DESC, score DESC, id.
+--    Only idx_photo_faces_library_unnamed (library_id) matched, so every
+--    page read and sorted all of them (150k on a big library with face
+--    detection on). This index holds exactly that order under the query's
+--    predicate, so a page reads from the top of it and stops after
+--    LIMIT + OFFSET visible faces. (Person suggestions, the other query
+--    that read every unnamed face, now starts from the person's photo
+--    times instead and needs no new index.)
+CREATE INDEX idx_photo_faces_unnamed_area ON public.photo_faces
+    USING btree (library_id, (w * h) DESC, score DESC, id)
+    WHERE person_id IS NULL;
+-- +goose StatementEnd
+
 -- +goose Down
 -- +goose StatementBegin
+DROP INDEX IF EXISTS public.idx_photo_faces_unnamed_area;
 DROP STATISTICS IF EXISTS public.media_items_title_lower_stats;
 DROP INDEX IF EXISTS public.idx_media_items_track_title_lower;
 DROP STATISTICS IF EXISTS public.media_files_basename_stats;
