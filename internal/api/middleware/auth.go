@@ -125,11 +125,65 @@ func (a *Authenticator) admit(r *http.Request, allowQuery bool) (*auth.Claims, e
 // revoked (epoch moved, session signed out, key deleted).
 var errRevoked = errors.New("auth: credential revoked")
 
+// ErrDuplicateAuthCookie: the request carried an OnScreen auth cookie
+// (onscreen_at / onscreen_rt) more than once.
+//
+// Cookies ignore ports, and a sibling subdomain can set one for the parent
+// domain, so another app on the same host can plant a second cookie of the
+// same name — with a longer Path, which browsers send first. r.Cookie takes
+// the first, so the planted session silently won (on a same-origin request
+// CSRFGuard can't see). OnScreen only ever sets each cookie once (host-only,
+// one Path), so a second copy is never ours: refuse rather than guess.
+var ErrDuplicateAuthCookie = errors.New("auth: auth cookie sent more than once")
+
+// AuthCookie returns the value of the named auth cookie ("" when absent or
+// empty), or ErrDuplicateAuthCookie when the request carries it more than
+// once. Every read of onscreen_at / onscreen_rt goes through here.
+func AuthCookie(r *http.Request, name string) (string, error) {
+	var value string
+	seen := 0
+	for _, c := range r.Cookies() {
+		if c.Name != name {
+			continue
+		}
+		seen++
+		value = c.Value
+	}
+	if seen > 1 {
+		return "", ErrDuplicateAuthCookie
+	}
+	return value, nil
+}
+
+// AuthCookieValues returns every value of the named cookie the request
+// carries (sign-out revokes each one).
+func AuthCookieValues(r *http.Request, name string) []string {
+	var out []string
+	for _, c := range r.Cookies() {
+		if c.Name == name && c.Value != "" {
+			out = append(out, c.Value)
+		}
+	}
+	return out
+}
+
+// WriteAuthCookieConflict answers a request refused for ErrDuplicateAuthCookie:
+// 400 AUTH_COOKIE_CONFLICT, so the client shows the message instead of
+// looping through refresh.
+func WriteAuthCookieConflict(w http.ResponseWriter, r *http.Request) {
+	respond.Fail(w, r, http.StatusBadRequest, "AUTH_COOKIE_CONFLICT", "error.auth.cookieConflict", nil)
+}
+
 // writeAdmitError maps an admit failure onto the response: a read-only key
-// on a write is a 403 the caller can act on, everything else a plain 401.
+// on a write is a 403 the caller can act on, a duplicated auth cookie a 400,
+// everything else a plain 401.
 func writeAdmitError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, errAPIKeyReadOnly) {
 		respond.Fail(w, r, http.StatusForbidden, "API_KEY_READ_ONLY", "error.apiKey.readOnly", nil)
+		return
+	}
+	if errors.Is(err, ErrDuplicateAuthCookie) {
+		WriteAuthCookieConflict(w, r)
 		return
 	}
 	respond.Unauthorized(w, r)
@@ -534,8 +588,13 @@ func (a *Authenticator) extractClaims(r *http.Request) (*auth.Claims, error) {
 	}
 
 	// Browser cookie fallback: httpOnly access-token cookie set by auth handlers.
-	if c, err := r.Cookie("onscreen_at"); err == nil && c.Value != "" {
-		return a.validateGeneralPurposeToken(c.Value)
+	// Sent twice, it isn't read at all (see ErrDuplicateAuthCookie).
+	v, err := AuthCookie(r, "onscreen_at")
+	if err != nil {
+		return nil, err
+	}
+	if v != "" {
+		return a.validateGeneralPurposeToken(v)
 	}
 
 	return nil, nil

@@ -369,8 +369,15 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err == nil && body.RefreshToken != "" {
 		refreshToken = body.RefreshToken
-	} else if c, err := r.Cookie(cookieRefreshToken); err == nil {
-		refreshToken = c.Value
+	} else if v, err := middleware.AuthCookie(r, cookieRefreshToken); err != nil {
+		// Sent twice: one copy was planted by another app on this host (see
+		// middleware.ErrDuplicateAuthCookie). Spending either could switch
+		// this browser to someone else's account, so neither is read and
+		// the cookies are left alone.
+		middleware.WriteAuthCookieConflict(w, r)
+		return
+	} else {
+		refreshToken = v
 	}
 	if refreshToken == "" {
 		respond.Unauthorized(w, r)
@@ -479,14 +486,31 @@ func (h *AuthHandler) auditRefreshReuseTolerated(r *http.Request, e *RefreshReus
 	h.audit.Log(r.Context(), &uid, audit.ActionRefreshReuseTolerated, uid.String(), detail, audit.ClientIP(r))
 }
 
+// maxLogoutCookieTokens bounds how many copies of the refresh cookie one
+// sign-out revokes (each is a DB lookup); a browser holds one, or two when
+// another app planted a second.
+const maxLogoutCookieTokens = 4
+
 // Logout handles POST /api/v1/auth/logout.
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	// Browser logout always takes the cookie path — SameSite=Strict on
 	// the refresh cookie means it's only attached to first-party POST
 	// /auth/logout calls, which is the intended use.
+	//
+	// Every copy of the cookie is revoked: with a second one planted by
+	// another app on the host (middleware.ErrDuplicateAuthCookie) we can't
+	// tell which is the user's, and ending the planted session costs nobody
+	// but whoever planted it.
 	var refreshToken string
-	if c, err := r.Cookie(cookieRefreshToken); err == nil {
-		refreshToken = c.Value
+	cookieTokens := middleware.AuthCookieValues(r, cookieRefreshToken)
+	if len(cookieTokens) > maxLogoutCookieTokens {
+		cookieTokens = cookieTokens[:maxLogoutCookieTokens]
+	}
+	if len(cookieTokens) > 0 {
+		refreshToken = cookieTokens[0] // revoked below, with the body path
+		for _, tok := range cookieTokens[1:] {
+			_ = h.svc.Logout(r.Context(), tok)
+		}
 	}
 	// JSON-body path is for native clients (Tauri / TV / Android) that don't
 	// have cookies. It does NOT require a valid access token: sign-out is

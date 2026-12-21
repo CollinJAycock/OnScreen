@@ -14,6 +14,7 @@
   "error.auth.credentialsRequired": "el nombre de usuario y la contraseña son obligatorios",
   "error.auth.invalidCredentials": "nombre de usuario o contraseña incorrectos",
   "error.auth.usernameTooLong": "el nombre de usuario es demasiado largo",
+  "error.auth.cookieConflict": "Tu navegador envió dos cookies de inicio de sesión de OnScreen, así que otro sitio de este dominio ha puesto una. Borra las cookies de este sitio y vuelve a iniciar sesión.",
   "error.setup.localOnly": "la configuración inicial debe hacerse desde la red local; para permitirla desde fuera, define ALLOW_PUBLIC_SETUP=true",
   "error.setup.localHostOnly": "la configuración inicial debe abrirse desde la dirección IP del servidor o un nombre de host local; para permitirla de otra forma, define ALLOW_PUBLIC_SETUP=true",
   "error.setup.crossOrigin": "la configuración inicial debe completarse desde la propia página de configuración del servidor, no desde otro sitio",
