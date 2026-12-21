@@ -45,6 +45,10 @@ rest of the network posture.
 |----------|---------|-------------|
 | `DATABASE_RO_URL` | Falls back to `DATABASE_URL` | Read-replica connection string. Set this if you run a read replica for query offloading. |
 
+Each of the two connection pools (read-write and read) holds 2 connections per CPU, at least 4 and at most 20. To size them yourself, add `pool_max_conns` (and optionally `pool_min_conns`) to the connection string, e.g. `...?sslmode=disable&pool_max_conns=10`; a value there wins over the default. Keep both pools together under PostgreSQL's `max_connections` (default 100).
+
+The read pool cancels any statement that runs longer than 30 seconds (`statement_timeout`, set with a `SET` after each connection opens, which works through pgBouncer in session mode). The read-write pool, which also runs refreshes, backups and purges, has no limit. To change the read pool's limit when it connects straight to PostgreSQL, add `statement_timeout` to `DATABASE_RO_URL` (e.g. `&statement_timeout=60s`, or `0` for none). pgBouncer refuses that parameter in a connection string, so don't add it to a URL that points at pgBouncer; the 30-second limit applies there.
+
 ### Cache
 
 | Variable | Default | Description |

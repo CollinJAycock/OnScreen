@@ -326,7 +326,12 @@ func run() error {
 	}
 	defer rwPool.Close()
 
-	roPool, err := db.NewPool(ctx, cfg.DatabaseROURL, dbObserver)
+	// The read pool serves request-path reads (plus a few short background
+	// reads), so it gets a statement_timeout (db.WithStatementTimeout): a few
+	// runaway reads can't hold every connection while other requests wait
+	// in Acquire. The rw pool runs matview refreshes, backups and purges and
+	// keeps no limit.
+	roPool, err := db.NewPool(ctx, cfg.DatabaseROURL, dbObserver, db.WithStatementTimeout(db.ReadStatementTimeout))
 	if err != nil {
 		return fmt.Errorf("ro db pool: %w", err)
 	}
