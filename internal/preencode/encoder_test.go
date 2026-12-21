@@ -115,3 +115,42 @@ func TestEncode_RefusesManifestSourceObject(t *testing.T) {
 		t.Errorf("Encode = %v, want ErrReferenceObject before any ffmpeg run", err)
 	}
 }
+
+// The planner decides what to encode by asking a checker whether a ladder
+// exists. With a local STATIC_ABR_ROOT the encoder writes under that root, so a
+// checker without the same prefix never finds the output and the same titles
+// re-encode every night. Encoder.Checker is the one the planner must use.
+func TestChecker_FindsEncoderOutputUnderPrefix(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	store := mediastore.Local{}
+	e := New(store, root, "ffmpeg", 6, 0, discardLogger())
+
+	id := uuid.New()
+	// The two keys Encode writes last, through the same key function.
+	if err := store.Put(ctx, e.key(staticabr.MasterKey(id)), []byte("#EXTM3U\n")); err != nil {
+		t.Fatalf("put master: %v", err)
+	}
+	if err := store.Put(ctx, e.key(staticabr.HashKey(id)), []byte("hash-1")); err != nil {
+		t.Fatalf("put hash: %v", err)
+	}
+
+	ok, err := e.Checker().IsEncoded(ctx, id, "hash-1")
+	if err != nil {
+		t.Fatalf("IsEncoded: %v", err)
+	}
+	if !ok {
+		t.Fatal("Checker does not see a ladder the encoder wrote under a non-empty prefix")
+	}
+	if ok, _ := e.Checker().IsEncoded(ctx, id, "hash-2"); ok {
+		t.Error("a changed source hash must read as not encoded")
+	}
+
+	plan, err := staticabr.Plan(ctx, []staticabr.Title{{FileID: id, SourceHash: "hash-1", PlayCount: 10}}, e.Checker(), 3, 10)
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if len(plan) != 0 {
+		t.Errorf("Plan re-selected an already-encoded title: %+v", plan)
+	}
+}

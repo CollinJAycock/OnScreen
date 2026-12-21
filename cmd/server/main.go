@@ -1803,11 +1803,14 @@ func run() error {
 	// hottest titles' ABR ladders to the media store so their segments serve
 	// statically instead of from the live-transcode fleet.
 	if cfg.StaticABREnabled {
+		staticEnc := preencode.New(mediaStoreProvider, cfg.StaticABRRoot, "ffmpeg", 6 /*seg sec*/, 0 /*no height cap*/, logger)
 		staticSvc := staticabr.NewService(
 			staticPopularity{q: gen.New(roPool)},
 			staticResolver{media: mediaSvc},
-			staticabr.StoreChecker{Store: mediaStoreProvider},
-			preencode.New(mediaStoreProvider, cfg.StaticABRRoot, "ffmpeg", 6 /*seg sec*/, 0 /*no height cap*/, logger),
+			// The encoder's own checker: same store and STATIC_ABR_ROOT
+			// prefix it writes under, so finished ladders are seen.
+			staticEnc.Checker(),
+			staticEnc,
 			3 /*min plays*/, 10 /*titles per run*/, logger,
 		)
 		schedRegistry.Register("static_abr_preencode", scheduler.NewStaticABRPreencodeHandler(staticSvc))

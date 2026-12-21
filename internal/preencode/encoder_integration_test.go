@@ -69,6 +69,11 @@ func TestEncoder_Integration_FFmpeg(t *testing.T) {
 	if h := strings.TrimSpace(read(staticabr.HashKey(fileID))); h != "abc123" {
 		t.Errorf("hash sidecar = %q, want abc123", h)
 	}
+	// The planner's checker (the encoder's own) sees the ladder under the
+	// local root, so the next run doesn't re-encode it.
+	if ok, err := enc.Checker().IsEncoded(ctx, fileID, "abc123"); err != nil || !ok {
+		t.Errorf("Checker().IsEncoded = %v, %v; want true (output under root %s)", ok, err, root)
+	}
 
 	// At least one rung playlist + one segment landed.
 	var segs, playlists int
