@@ -536,6 +536,86 @@ func (q *Queries) ListEPGProgramsByChannel(ctx context.Context, arg ListEPGProgr
 	return items, nil
 }
 
+const listEPGProgramsForMatch = `-- name: ListEPGProgramsForMatch :many
+SELECT
+    p.id, p.channel_id, p.title, p.subtitle, p.season_num, p.episode_num,
+    p.original_air_date, p.starts_at, p.ends_at
+FROM epg_programs p
+JOIN channels c ON c.id = p.channel_id
+JOIN tuner_devices t ON t.id = c.tuner_id
+WHERE c.enabled = TRUE
+  AND t.enabled = TRUE
+  AND p.ends_at > $1
+  AND p.starts_at < $2
+  AND ($3::bool
+       OR p.channel_id = ANY($4::uuid[])
+       OR p.id = ANY($5::uuid[]))
+ORDER BY p.channel_id, p.starts_at
+`
+
+type ListEPGProgramsForMatchParams struct {
+	WindowFrom  pgtype.Timestamptz `json:"window_from"`
+	WindowTo    pgtype.Timestamptz `json:"window_to"`
+	AllChannels bool               `json:"all_channels"`
+	ChannelIds  []uuid.UUID        `json:"channel_ids"`
+	ProgramIds  []uuid.UUID        `json:"program_ids"`
+}
+
+type ListEPGProgramsForMatchRow struct {
+	ID              uuid.UUID          `json:"id"`
+	ChannelID       uuid.UUID          `json:"channel_id"`
+	Title           string             `json:"title"`
+	Subtitle        *string            `json:"subtitle"`
+	SeasonNum       *int32             `json:"season_num"`
+	EpisodeNum      *int32             `json:"episode_num"`
+	OriginalAirDate pgtype.Date        `json:"original_air_date"`
+	StartsAt        pgtype.Timestamptz `json:"starts_at"`
+	EndsAt          pgtype.Timestamptz `json:"ends_at"`
+}
+
+// The DVR matcher's read (every minute). Only the columns matching needs
+// (no description, category or rating), and only the programmes the
+// enabled rules can match: those on a channel a rule names, plus each
+// 'once' rule's programme. all_channels widens it to every enabled channel
+// for a rule with no channel scope. Same window and enabled-channel rules
+// as ListEPGProgramsInWindow, so no new recording lands on a disabled
+// channel. channel_id = ANY uses idx_epg_programs_channel_starts.
+func (q *Queries) ListEPGProgramsForMatch(ctx context.Context, arg ListEPGProgramsForMatchParams) ([]ListEPGProgramsForMatchRow, error) {
+	rows, err := q.db.Query(ctx, listEPGProgramsForMatch,
+		arg.WindowFrom,
+		arg.WindowTo,
+		arg.AllChannels,
+		arg.ChannelIds,
+		arg.ProgramIds,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListEPGProgramsForMatchRow{}
+	for rows.Next() {
+		var i ListEPGProgramsForMatchRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ChannelID,
+			&i.Title,
+			&i.Subtitle,
+			&i.SeasonNum,
+			&i.EpisodeNum,
+			&i.OriginalAirDate,
+			&i.StartsAt,
+			&i.EndsAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listEPGProgramsInWindow = `-- name: ListEPGProgramsInWindow :many
 SELECT
     p.id, p.channel_id, p.title, p.subtitle, p.description,

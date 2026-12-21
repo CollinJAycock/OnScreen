@@ -294,6 +294,29 @@ WHERE c.enabled = TRUE
   AND p.starts_at < $2
 ORDER BY p.channel_id, p.starts_at;
 
+-- name: ListEPGProgramsForMatch :many
+-- The DVR matcher's read (every minute). Only the columns matching needs
+-- (no description, category or rating), and only the programmes the
+-- enabled rules can match: those on a channel a rule names, plus each
+-- 'once' rule's programme. all_channels widens it to every enabled channel
+-- for a rule with no channel scope. Same window and enabled-channel rules
+-- as ListEPGProgramsInWindow, so no new recording lands on a disabled
+-- channel. channel_id = ANY uses idx_epg_programs_channel_starts.
+SELECT
+    p.id, p.channel_id, p.title, p.subtitle, p.season_num, p.episode_num,
+    p.original_air_date, p.starts_at, p.ends_at
+FROM epg_programs p
+JOIN channels c ON c.id = p.channel_id
+JOIN tuner_devices t ON t.id = c.tuner_id
+WHERE c.enabled = TRUE
+  AND t.enabled = TRUE
+  AND p.ends_at > sqlc.arg(window_from)
+  AND p.starts_at < sqlc.arg(window_to)
+  AND (sqlc.arg(all_channels)::bool
+       OR p.channel_id = ANY(sqlc.arg(channel_ids)::uuid[])
+       OR p.id = ANY(sqlc.arg(program_ids)::uuid[]))
+ORDER BY p.channel_id, p.starts_at;
+
 -- name: TrimOldEPGPrograms :exec
 -- Run by the EPG refresh job to keep the table bounded. One day past the
 -- current time is enough headroom for "what just aired" UI.
