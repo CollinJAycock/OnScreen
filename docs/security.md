@@ -1051,7 +1051,12 @@ area, each finding verified against the code before it was fixed).
 - The Go toolchain is pinned to go1.26.12 (`go.mod` `toolchain` line), which
   fixes the standard-library advisories GO-2026-7052, GO-2026-7051,
   GO-2026-7049, GO-2026-7039 and GO-2026-7037 that govulncheck reported
-  against go1.26.11 (net/http, mime/multipart).
+  against go1.26.11 (net/http, mime/multipart). The Docker images build
+  with the newest Go 1.27.x.
+- No advisories are allow-listed any more: GO-2026-6909 (crewjam/saml) and
+  GO-2026-6911 (mark3labs/mcp-go) now record fixed versions older than
+  `go.mod`'s. The SAML response-shape guard (`auth_saml_guard.go`) and the
+  plugin client's no-redirect `CheckRedirect` stay as defence in depth.
 
 ## Deployment, packaging & supply-chain hardening
 

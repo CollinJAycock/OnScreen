@@ -16,23 +16,30 @@ API change lands only when every first-party client moves with it — see
 - **Watch-history retention now actually runs, and its first run can
   delete a lot.** Expired monthly `watch_events` partitions were never
   removed (see Fixed), so after upgrading, the first startup or monthly run
-  drops every month older than Watch History Retention (`RETAIN_MONTHS`,
-  default 24). That includes old native history and Plex/Jellyfin imports.
-  **If you want to keep older history, raise Watch History Retention before
-  upgrading.**
+  drops every monthly partition older than Watch History Retention
+  (`RETAIN_MONTHS`, default 24), with whatever native history or
+  Plex/Jellyfin imports they hold. Rows that sit in the catch-all default
+  partition are kept. **If you want to keep older history, raise Watch
+  History Retention before upgrading.**
 - **The shipped compose files and the Unraid template now set
   `NODE_ID=onscreen`** (override it in `.env`). It used to default to the
   container's host name, which changes on every recreate. Settings ▸ Nodes
   then shows the server as "onscreen", and per-node settings saved under an
   old container name no longer apply (they were already lost on each
-  recreate unless `hostname:` was set). The HA stack's API replicas keep
-  their host names; keep each replica's `NODE_ID` unique.
+  recreate unless `hostname:` was set). **If your install pinned
+  `hostname:` or runs with host networking,** its per-node settings are
+  saved under that stable host name (still listed under Settings ▸ Nodes):
+  set `NODE_ID` to it before upgrading with the new compose file or template
+  (on Unraid, in the template variable). The HA stack leaves `NODE_ID`
+  unset so each replica keeps its own host name; keep it unique per replica.
 - Migration 00069 adds DVR capture and post-process ownership
   (`recordings.capture_node`/`capture_heartbeat_at`,
   `dvr_postprocess_jobs.owner_node`/`heartbeat_at`, `dvr_node_heartbeats`).
   A recording left "recording" by a crash is marked failed within about 3
   minutes instead of at the next startup.
-- The Go toolchain is go1.26.12.
+- `go.mod`, CI and release builds use Go 1.26.12; the Docker images build
+  with the newest Go 1.27.x. `.github/govulncheck-allow.txt` is now empty:
+  the two advisories it listed record fixed versions older than `go.mod`'s.
 - **RTMP "go live" ingest is now off by default.** `RTMP_ENABLED`
   defaults to `false`. If you broadcast into Live TV from OBS or ffmpeg,
   set `RTMP_ENABLED=true` and publish port 1935 (the Unraid template has a
