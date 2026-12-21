@@ -146,14 +146,17 @@ const (
 	totpFailureWindow      = 15 * time.Minute
 )
 
-// MaxTOTPFailuresPerDay / totpDailyWindow are the long-horizon cap on the
-// login second factor. The 15-minute cap alone re-armed forever: someone with
-// the password could spend ~960 guesses a day against 3 live codes (~65% odds
-// within a year) with nothing but a WARN line to show for it. Past this cap a
-// TOTP code is refused until a day passes without a miss; a recovery code
-// (~49 bits, not guessable) is still accepted, and an admin can reset 2FA.
-// Only someone who already has the password can trip it. Wrong recovery codes
-// count too.
+// MaxTOTPFailuresPerDay / totpDailyWindow are the long-horizon cap on
+// second-factor codes, one budget per account for sign-in (VerifyTOTPLogin)
+// and step-up (VerifyReauth) together. The 15-minute caps alone re-armed
+// forever: someone with the password could spend ~960 guesses a day against 3
+// live codes (~65% odds within a year) on each path with nothing but a WARN
+// line to show for it. Past this cap a TOTP code is refused until a day
+// passes without a miss; a recovery code (~49 bits, not guessable) is still
+// accepted, and an admin can reset 2FA. Only someone who already has the
+// password can trip it: step-up counts a code only after the password
+// matched, so a session alone can't spend it. Wrong recovery codes count too.
+// DisableTOTP (code only, no password) stays on the 15-minute step-up cap.
 const (
 	MaxTOTPFailuresPerDay = 30
 	totpDailyWindow       = 24 * time.Hour
@@ -168,8 +171,9 @@ func loginTOTPFailureKey(userID uuid.UUID) string {
 	return "ratelimit:totp_verify:" + userID.String()
 }
 
-// loginTOTPDailyKey is the per-user long-horizon counter (MaxTOTPFailuresPerDay).
-func loginTOTPDailyKey(userID uuid.UUID) string {
+// totpDailyKey is the per-user long-horizon counter (MaxTOTPFailuresPerDay)
+// that sign-in and step-up share.
+func totpDailyKey(userID uuid.UUID) string {
 	return "ratelimit:totp_verify_day:" + userID.String()
 }
 
@@ -184,6 +188,12 @@ func stepUpFailureKey(userID uuid.UUID) string {
 // Callers already collapse every reauth failure into one REAUTH_FAILED
 // response, so it is not distinguishable from a wrong password on the wire.
 var errStepUpLocked = errors.New("too many failed verification attempts; try again in 15 minutes")
+
+// errTOTPDailyLocked is returned by VerifyReauth when the account's daily
+// second-factor budget (MaxTOTPFailuresPerDay, shared with sign-in) is spent
+// and the code given is an authenticator code. Callers collapse it into
+// REAUTH_FAILED like every other step-up failure.
+var errTOTPDailyLocked = errors.New("too many wrong 2FA codes today; use a recovery code")
 
 // reserveStepUp atomically takes one slot under the per-user cap held at key
 // (see valkey.RateLimiter.CheckFailures). false = locked out.
@@ -207,6 +217,31 @@ func (s *authService) recordStepUpFailure(ctx context.Context, key string) {
 func (s *authService) resetStepUpFailures(ctx context.Context, key string) {
 	if s.rateLimiter != nil {
 		s.rateLimiter.ResetFailures(ctx, key)
+	}
+}
+
+// reserveTOTPDaily takes a slot under the account's daily second-factor
+// budget (MaxTOTPFailuresPerDay, totpDailyKey). false = the day's misses are
+// spent and code is an authenticator code: refuse it unchecked. A recovery
+// code still goes through, so the owner keeps a way in. Callers check the
+// password first, and pair it with recordTOTPDailyFailure on a miss and
+// resetStepUpFailures(totpDailyKey) on a success.
+func (s *authService) reserveTOTPDaily(ctx context.Context, userID uuid.UUID, code string) bool {
+	if s.rateLimiter == nil {
+		return true
+	}
+	allowed, _ := s.rateLimiter.CheckFailures(ctx, totpDailyKey(userID), MaxTOTPFailuresPerDay)
+	if allowed || len(auth.NormalizeRecoveryCode(code)) > totpCodeDigits {
+		return true
+	}
+	s.logger.WarnContext(ctx, "daily TOTP cap hit; recovery code or admin reset required", "user_id", userID)
+	return false
+}
+
+// recordTOTPDailyFailure counts one wrong code against the daily budget.
+func (s *authService) recordTOTPDailyFailure(ctx context.Context, userID uuid.UUID) {
+	if s.rateLimiter != nil {
+		s.rateLimiter.IncrFailure(ctx, totpDailyKey(userID), totpDailyWindow)
 	}
 }
 
@@ -1012,13 +1047,10 @@ func (s *authService) VerifyTOTPLogin(ctx context.Context, challengeToken, code 
 	if !s.reserveStepUp(ctx, loginTOTPFailureKey(claims.UserID), claims.UserID) {
 		return nil, failed(true)
 	}
-	// Long-horizon cap: past it only a recovery code is checked.
-	recoveryCode := len(auth.NormalizeRecoveryCode(code)) > totpCodeDigits
-	if s.rateLimiter != nil {
-		if allowed, _ := s.rateLimiter.CheckFailures(ctx, loginTOTPDailyKey(user.ID), MaxTOTPFailuresPerDay); !allowed && !recoveryCode {
-			s.logger.WarnContext(ctx, "daily TOTP login cap hit; recovery code or admin reset required", "user_id", user.ID)
-			return nil, &v1.TOTPFailedError{UserID: user.ID, Username: user.Username, Locked: true, DailyCap: true}
-		}
+	// Long-horizon cap, shared with step-up: past it only a recovery code is
+	// checked.
+	if !s.reserveTOTPDaily(ctx, user.ID, code) {
+		return nil, &v1.TOTPFailedError{UserID: user.ID, Username: user.Username, Locked: true, DailyCap: true}
 	}
 
 	ok, err := s.validateSecondFactor(ctx, user, code)
@@ -1027,13 +1059,11 @@ func (s *authService) VerifyTOTPLogin(ctx context.Context, challengeToken, code 
 	}
 	if !ok {
 		s.recordStepUpFailure(ctx, loginTOTPFailureKey(claims.UserID))
-		if s.rateLimiter != nil {
-			s.rateLimiter.IncrFailure(ctx, loginTOTPDailyKey(user.ID), totpDailyWindow)
-		}
+		s.recordTOTPDailyFailure(ctx, user.ID)
 		return nil, failed(false)
 	}
 	s.resetStepUpFailures(ctx, loginTOTPFailureKey(claims.UserID))
-	s.resetStepUpFailures(ctx, loginTOTPDailyKey(user.ID))
+	s.resetStepUpFailures(ctx, totpDailyKey(user.ID))
 	// Burn the challenge only now: a wrong code must leave it usable (the
 	// per-user failure cap above bounds guessing), but a redeemed one must
 	// never mint a second session, even with a fresh code. Atomic, so two
@@ -1075,11 +1105,12 @@ func (s *authService) VerifyReauth(ctx context.Context, userID uuid.UUID, passwo
 		// password".
 		return v1.ErrReauthNoLocalPassword
 	}
-	// Per-user failure cap, shared with the TOTP verify/disable paths. Step-up
-	// guards the SECRET_KEY / DATABASE_URL reveal and backup restore, so a
-	// stolen admin session must not get to grind the password (or code) here
-	// under nothing but the general per-session API limit. Wrong password and
-	// wrong code both count.
+	// Per-user failure cap, shared with TOTP disable (not with sign-in: see
+	// MaxTOTPFailuresPerUser). Step-up guards the SECRET_KEY / DATABASE_URL
+	// reveal, backup download and restore, 2FA enrolment and an admin's 2FA
+	// reset, so a stolen session must not get to grind the password (or code)
+	// here under nothing but the general per-session API limit. Wrong password
+	// and wrong code both count.
 	if !s.reserveStepUp(ctx, stepUpFailureKey(userID), userID) {
 		return errStepUpLocked
 	}
@@ -1088,14 +1119,24 @@ func (s *authService) VerifyReauth(ctx context.Context, userID uuid.UUID, passwo
 		return fmt.Errorf("invalid password")
 	}
 	if user.TotpEnabled {
+		// The code also spends the account's daily second-factor budget, the
+		// one sign-in uses: the 15-minute cap above re-arms forever, so with
+		// the password and a live session it alone allowed ~960 code guesses
+		// a day. Only reached once the password matched, so a stolen session
+		// without it can't spend the budget and lock the owner's sign-in.
+		if !s.reserveTOTPDaily(ctx, userID, totpCode) {
+			return errTOTPDailyLocked
+		}
 		ok, err := s.validateSecondFactor(ctx, user, totpCode)
 		if err != nil {
 			return err
 		}
 		if !ok {
 			s.recordStepUpFailure(ctx, stepUpFailureKey(userID))
+			s.recordTOTPDailyFailure(ctx, userID)
 			return fmt.Errorf("invalid 2FA code")
 		}
+		s.resetStepUpFailures(ctx, totpDailyKey(userID))
 	}
 	s.resetStepUpFailures(ctx, stepUpFailureKey(userID))
 	return nil
