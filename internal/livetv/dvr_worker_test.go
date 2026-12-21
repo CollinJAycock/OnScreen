@@ -34,6 +34,15 @@ func TestMain(m *testing.M) {
 		fakeComskipMain()
 		return
 	}
+	// Step-limit test doubles (dvr_step_limits_test.go).
+	if os.Getenv("DVR_FAKE_DETECT") != "" {
+		fakeDetectMain()
+		return
+	}
+	if os.Getenv("DVR_FAKE_HANG") != "" {
+		fakeHangMain()
+		return
+	}
 	os.Exit(m.Run())
 }
 

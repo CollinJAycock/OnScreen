@@ -454,7 +454,7 @@ func (p *PostProcessor) rewrite(ctx context.Context, recID uuid.UUID, src, out s
 	label := containerLabel(set.Container)
 	if !set.Transcode {
 		p.progress(ctx, recID, "Remuxing to "+label)
-		if err := p.runFFmpeg(ctx, remuxArgs(src, out, set.Container)); err != nil {
+		if err := p.runFFmpeg(ctx, stepTimeout(srcInfo.DurationSec, copySpeedFactor), remuxArgs(src, out, set.Container)); err != nil {
 			return "", fmt.Errorf("remux failed: %w", err)
 		}
 		return "remuxed to " + label, nil
@@ -473,7 +473,10 @@ func (p *PostProcessor) rewrite(ctx context.Context, recID uuid.UUID, src, out s
 	var lastErr error
 	for _, enc := range encoderCandidates(codec, active) {
 		p.progress(ctx, recID, "Transcoding to "+codecLabel(codec)+" ("+enc+")")
-		err := p.runFFmpeg(ctx, transcodeArgs(src, out, set.Container, enc, codec, set.Quality))
+		// A timed-out encoder (a hung hardware device) falls through to the
+		// next candidate like a failed one.
+		err := p.runFFmpeg(ctx, stepTimeout(srcInfo.DurationSec, transcodeSpeedFactor),
+			transcodeArgs(src, out, set.Container, enc, codec, set.Quality))
 		if err == nil {
 			return fmt.Sprintf("transcoded to %s %s with %s", codecLabel(codec), label, enc), nil
 		}
@@ -507,7 +510,7 @@ func (p *PostProcessor) cut(ctx context.Context, recID uuid.UUID, src, work stri
 	}
 	defer cleanup()
 	out := tempPath(src, "cut", container)
-	if err := p.runFFmpeg(ctx, cutArgs(parts, listPath, out, container)); err != nil {
+	if err := p.runFFmpeg(ctx, stepTimeout(info.DurationSec, copySpeedFactor), cutArgs(parts, listPath, out, container)); err != nil {
 		return out, mediaInfo{}, 0, fmt.Errorf("cut failed: %w", err)
 	}
 	outInfo, err := p.probeMedia(ctx, out)
