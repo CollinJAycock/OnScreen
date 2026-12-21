@@ -883,6 +883,87 @@ area, each finding verified against the code before it was fixed).
   before the multiplier. Detection runs with `-nostats` and drains its
   stderr.
 
+### Sign-in, sessions and two-factor
+
+- **Client IP from every `X-Forwarded-For` line.** OnScreen reads every
+  XFF header line, in order, as one list and takes the right-most address
+  that is not a trusted proxy. Some proxies (HAProxy `option forwardfor`)
+  add their own line instead of appending to the client's, and reading only
+  the first line handed the choice back to the client. `X-Real-IP` is still
+  the fallback when every XFF address is a trusted hop, so a proxy that
+  doesn't set it must strip or overwrite it.
+- **Rate limits per IPv6 /64.** Per-client limits key IPv4 on the address
+  and IPv6 on its /64; the sign-in and pairing groups add a /48 tier at four
+  times the limit. `POST /auth/pair/code` is capped at 20 outstanding codes
+  per IPv4 address or /64 and 60 per /48 within the 10-minute code life;
+  past a server-wide budget of 50,000 (5% of the PIN space) only prefixes
+  already holding more than 3 codes are refused (503 `PAIR_BUSY`), because a
+  plain global cap would let whoever fills it lock everyone out. The PIN is
+  reserved with `SET NX`. `/auth/pair/pending` has its own bucket, and the
+  web claim page shows the server-attested requester address and client
+  before Authorise works.
+- **Password lockout without locking the owner out.** Local and LDAP sign-in
+  share one throttle: a hard cap of 10 failures in 15 minutes per
+  (username, source IPv4 /24 or IPv6 /48), and an account-wide cap of 50
+  failures in 15 minutes with a growing delay (250 ms per recent failure
+  past the fifth, up to 4 s). Networks that signed in to the account in the
+  last 30 days (a per-account set of hashed prefixes in Valkey, at most 32)
+  skip the account-wide cap. Refusals look like a wrong password on the wire
+  and are audited as `auth.login_throttled`. LDAP throttle keys and logs use
+  a peppered hash of the attempted name.
+- **Two-factor guess caps.** 10 misses per user in 15 minutes, and 30 per
+  user with a counter that lasts 24 h after the last miss. Past the daily
+  cap a TOTP code is refused unchecked with 401 `TOTP_LOCKED`; a recovery
+  code is still accepted, and wrong recovery codes count against both caps.
+  Failed second factors are audited (`auth.totp_failed`), and so is a
+  correct password waiting on 2FA (`auth.login_totp_pending`).
+- **2FA enrolment takes the current password; admins can reset 2FA.**
+  `POST /auth/totp/setup` requires `{"password"}` and runs the shared
+  step-up (400 `PASSWORD_REQUIRED` without one, 403 `REAUTH_FAILED` and
+  `auth.totp_setup_denied` for a wrong one). `POST /users/{id}/totp/reset`
+  (admin, API keys refused) asks for the acting admin's password and code,
+  clears the secret and recovery codes, deletes every sign-in, bumps the
+  epoch and wipes segment tokens; it is audited as `auth.totp_reset`. An
+  admin can't reset their own 2FA this way (400 `TOTP_RESET_SELF`), and the
+  reset keeps the user's API keys ("sign out everywhere" removes them).
+- **Refresh-token reuse revokes the keys the stolen sign-in minted.**
+  `api_keys.created_session_id` and `created_session_paired_by` (migration
+  00068) record which sign-in made each key and that sign-in's pairing
+  chain (`sessions.paired_by_session_ids`), so both reuse branches of
+  `Refresh` also delete keys minted by the burned session or by any device
+  it paired, directly or through further pairings (chains deeper than 8 are
+  refused). A pairing whose claiming session is gone no longer signs the
+  device in (410 `PAIR_EXPIRED`). Keys from the owner's other sign-ins, and
+  keys from before 00068, are kept, because most reuse wipes are the owner's
+  own clients.
+- **Backup download needs a step-up ticket.** `POST /admin/backup/ticket`
+  runs the restore step-up and returns a one-time ticket (32 random bytes,
+  valid 60 s, bound to that admin, stored under its SHA-256 and spent with
+  `GETDEL`). Without a live ticket `GET /admin/backup` answers 403
+  `BACKUP_TICKET_REQUIRED` before pg_dump runs.
+- **Login CSRF on refresh.** `/api/v1/auth/refresh` is a credential path: a
+  cross-origin refresh must carry a JSON body. It reads a refresh token from
+  the body and sets the session cookies, and a cross-site POST carries
+  neither auth cookie, so the cookie gate never applied.
+- **Duplicate auth cookies are refused.** OnScreen sets `onscreen_at` and
+  `onscreen_rt` once each (host-only, one Path), so a second copy was planted
+  by another app on the host. Such requests get 400 `AUTH_COOKIE_CONFLICT`;
+  sign-in routes treat them as anonymous, refresh refuses unless the token
+  is in the body, logout revokes every copy, and the web app signs the tab
+  out. The cookies were not renamed to `__Host-`: that would sign every
+  browser out, needs HTTPS, and doesn't stop another port on the same host.
+- **Logout ends only that device.** Every token since v2.6.0 carries the
+  session ID, so deleting the session ends the device's access, asset and
+  stream tokens; the epoch is bumped only for a pre-sid token.
+- **SSO usernames are sanitised.** `ssoUsername` keeps `[A-Za-z0-9_]`,
+  trims underscores, caps at 32 characters and falls back to
+  `user_<sha256(subject)>`; a taken name retries with that fallback, then
+  `_2`… `_9`. SAML and OIDC share it.
+- **onscreen-cli keeps the bearer out of argv**, passing the file-bound
+  `stream_token` as `?token=` and refusing when the server issues none.
+- **`rotate-key -revoke-sessions`** bumps every session epoch and deletes
+  all sessions and API keys in the rotation transaction.
+
 ## Deployment, packaging & supply-chain hardening
 
 Changes to the shipped compose files, reverse-proxy sample, installers and CI.
@@ -1234,6 +1315,18 @@ What a large quantum computer would break, and where OnScreen stands
 - **Subtitle shift slots can be held.** Four slow clients can hold the 4
   slots for shifting a cached track over 1 MiB until the WriteTimeout. Only
   offset requests for such tracks wait.
+- **The account-wide sign-in cap can still refuse an unknown network.**
+  While an attacker holds it, the owner is refused from a network that never
+  signed in to the account; an attacker on the owner's own /24 or /48 is
+  exempt too, bounded only by the per-source cap.
+- **`TOTP_LOCKED` tells someone who has the password that the daily cap is
+  reached.** That is intended: they already passed the password.
+- **A pair poll racing a reuse burn** within milliseconds can leave the new
+  device session alive. `/auth/pair/pending` allows 10 lookups a minute on
+  top of the claim's 10, so a session can probe about 20 PINs a minute.
+- **The backup ticket appears in the request URL** and may reach access
+  logs. It is single-use, valid 60 s and useless without that admin's
+  session.
 
 ## Operator checklist
 
@@ -1242,6 +1335,12 @@ What a large quantum computer would break, and where OnScreen stands
 - [ ] Serve the API over TLS (reverse proxy or built-in `TLS_CERT_FILE`/`TLS_KEY_FILE`).
 - [ ] Rotate `SECRET_KEY` (`cmd/rotate-key`) if it was ever a placeholder or the
       old `make dev` default — the server now refuses to boot with either.
+      If the old key may have leaked, pass `-revoke-sessions` (sign-ins and
+      API keys are unkeyed hashes and otherwise survive the rotation), then
+      review the audit log for accounts, admins, plugins, webhooks and
+      invites made with it (`docs/key-rotation.md`).
+- [ ] Behind HAProxy or another proxy that doesn't set `X-Real-IP`, overwrite
+      it (`http-request set-header X-Real-IP %[src]`).
 - [ ] Keep `METRICS_ADDR` on loopback or firewall `:7071`.
 - [ ] Set the same `SECRET_KEY` on every fleet worker; never use a dev placeholder.
 - [ ] Use a TLS SMTP relay (port 465 or STARTTLS); cleartext to a remote relay is refused.
