@@ -1235,7 +1235,10 @@ The server also refuses a key that looks like a placeholder (one containing
 `change-me`, `example`, `your-secret` and similar). If an existing install used
 one, rotate it with `cmd/rotate-key` (built from source; a dry run unless you
 pass `-apply`) rather than just replacing it, so the secrets encrypted under the
-old key are re-encrypted instead of lost.
+old key are re-encrypted instead of lost. A placeholder key is a leaked key:
+add `-revoke-sessions` so the sign-ins and API keys anyone could have minted
+with it end too (everyone signs in again), and review the audit log, as
+[Rotating SECRET_KEY](key-rotation.md#if-the-old-key-leaked) describes.
 
 ### Server won't start: "DATABASE_URL is required"
 
