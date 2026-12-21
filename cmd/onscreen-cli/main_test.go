@@ -106,3 +106,97 @@ func TestPlay_NoStreamTokenRefusesDirectPlay(t *testing.T) {
 		t.Fatalf("the access token was printed:\n%s", out)
 	}
 }
+
+// totpServer answers the two steps of a 2FA sign-in the way the server does:
+// /auth/login owes a second factor, and /auth/totp/verify reads the challenge
+// from login_challenge_token (internal/api/v1/totp.go Verify). verify is what
+// the code step answers when the challenge matched.
+func totpServer(t *testing.T, verify func(w http.ResponseWriter, code string)) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/auth/login":
+			_, _ = io.WriteString(w, `{"data":{"totp_required":true,"login_challenge_token":"challenge-1"}}`)
+		case "/api/v1/auth/totp/verify":
+			var body struct {
+				LoginChallengeToken string `json:"login_challenge_token"`
+				Code                string `json:"code"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.LoginChallengeToken != "challenge-1" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, `{"error":{"code":"UNAUTHORIZED","message":"invalid code"}}`)
+				return
+			}
+			verify(w, body.Code)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// loginWithCode runs `onscreen-cli login` against srv with the credentials in
+// the environment and code typed at the 2FA prompt.
+func loginWithCode(t *testing.T, srv *httptest.Server, code string) (string, error) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("ONSCREEN_USERNAME", "alice")
+	t.Setenv("ONSCREEN_PASSWORD", "correct horse")
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(w, code+"\n")
+	_ = w.Close()
+	old := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() { os.Stdin = old; _ = r.Close() })
+	return captureStdout(t, func() error { return cmdLogin([]string{srv.URL}) })
+}
+
+// The 2FA step posted {"challenge_token"}, a field the server never read, so
+// every 2FA sign-in from the CLI failed with 401 whatever code was typed.
+func TestLogin_TwoFactorSendsTheLoginChallengeToken(t *testing.T) {
+	srv := totpServer(t, func(w http.ResponseWriter, code string) {
+		if code != "123456" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":{"code":"UNAUTHORIZED","message":"invalid code"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":{"access_token":"at-1","refresh_token":"rt-1"}}`)
+	})
+	out, err := loginWithCode(t, srv, "123456")
+	if err != nil {
+		t.Fatalf("login: %v (output %q)", err, out)
+	}
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AccessToken != "at-1" || cfg.RefreshToken != "rt-1" {
+		t.Fatalf("saved tokens %q/%q, want at-1/rt-1", cfg.AccessToken, cfg.RefreshToken)
+	}
+}
+
+// Past the daily 2FA cap the server refuses even the right code with 401
+// TOTP_LOCKED; its message says to use a recovery code, and the CLI has to
+// show it rather than a bare status.
+func TestLogin_TwoFactorLockShowsTheServersMessage(t *testing.T) {
+	const msg = "too many wrong codes today; sign in with a recovery code"
+	srv := totpServer(t, func(w http.ResponseWriter, _ string) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"error":{"code":"TOTP_LOCKED","message":"`+msg+`"}}`)
+	})
+	_, err := loginWithCode(t, srv, "123456")
+	if err == nil || !strings.Contains(err.Error(), msg) {
+		t.Fatalf("err = %v, want the server's TOTP_LOCKED message", err)
+	}
+	if _, cerr := loadConfig(); cerr == nil {
+		t.Fatal("a refused sign-in saved a config")
+	}
+}

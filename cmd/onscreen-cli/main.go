@@ -321,14 +321,17 @@ func cmdLogin(args []string) error {
 		return fmt.Errorf("login: %w", err)
 	}
 	if pair.TotpRequired {
-		fmt.Print("2FA code: ")
+		fmt.Print("2FA code (or a recovery code): ")
 		line, err := rd.ReadString('\n')
 		if err != nil {
 			return err
 		}
 		code := strings.TrimSpace(line)
+		// login_challenge_token is the field /auth/totp/verify reads. The
+		// error carries the server's message: past the daily 2FA cap
+		// (TOTP_LOCKED) it says to use a recovery code instead.
 		if err := c.do("POST", "/api/v1/auth/totp/verify",
-			map[string]string{"challenge_token": pair.LoginChallengeToken, "code": code}, &pair, false); err != nil {
+			map[string]string{"login_challenge_token": pair.LoginChallengeToken, "code": code}, &pair, false); err != nil {
 			return fmt.Errorf("2fa verify: %w", err)
 		}
 	}
