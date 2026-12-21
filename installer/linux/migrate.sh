@@ -37,7 +37,49 @@ if [ ! -d ./migrations ]; then
     exit 1
 fi
 
+# without_pool_params DSN: DSN without pgxpool's pool_* parameters
+# (pool_max_conns, pool_min_conns, ...). They size the server's connection
+# pools from the same DATABASE_URL (docs/deployment.md), but goose's pgx
+# driver would send them to PostgreSQL, which refuses the connection, and the
+# service would never start. A copy of scripts/dsn-without-pool-params.sh in
+# the repository (the tarball has no scripts/): keep the two in step.
+without_pool_params() {
+    case $1 in
+    postgres://* | postgresql://*)
+        # libpq's grammar: the user info runs to the first '@' ahead of any
+        # '/' (a password may hold '?' or '&'), the query starts at the next
+        # '?', and libpq refuses an empty pair. Only the query is touched.
+        local prefix rest query
+        prefix=${1%%://*}://
+        rest=${1#*://}
+        case ${rest%%/*} in
+        *@*)
+            prefix=$prefix${rest%%@*}@
+            rest=${rest#*@}
+            ;;
+        esac
+        case $rest in
+        *\?*) ;;
+        *)
+            printf '%s' "$1"
+            return
+            ;;
+        esac
+        query=$(printf '%s\n' "${rest#*\?}" | tr '&' '\n' | sed '/^pool_/d; /^$/d' | paste -sd '&' -)
+        printf '%s%s' "$prefix" "${rest%%\?*}"
+        if [ -n "$query" ]; then
+            printf '?%s' "$query"
+        fi
+        ;;
+    *)
+        # keyword/value: drop each pool_*=value pair, the value bare or quoted.
+        printf '%s' "$1" |
+            sed -E "s/(^|[[:space:]])pool_[A-Za-z0-9_]+[[:space:]]*=[[:space:]]*('[^']*'|[^[:space:]]*)//g"
+        ;;
+    esac
+}
+
 # Hand goose the DSN via GOOSE_DBSTRING (env) rather than argv: arguments are
 # world-readable through ps / /proc/<pid>/cmdline, and this runs as the unit's
 # ExecStartPre on every service start. goose v3 slots it in after the driver.
-GOOSE_DBSTRING="$DATABASE_URL" exec ./goose -dir migrations postgres up
+GOOSE_DBSTRING="$(without_pool_params "$DATABASE_URL")" exec ./goose -dir migrations postgres up

@@ -47,6 +47,8 @@ rest of the network posture.
 
 Each of the two connection pools (read-write and read) holds 2 connections per CPU, at least 4 and at most 20. To size them yourself, add `pool_max_conns` (and optionally `pool_min_conns`) to the connection string, e.g. `...?sslmode=disable&pool_max_conns=10`; a value there wins over the default. Keep both pools together under PostgreSQL's `max_connections` (default 100).
 
+Only the server's pools read the `pool_*` parameters. PostgreSQL refuses them as connection settings, so the `goose` CLI, which passes them on, fails to connect, and `psql`, `pg_dump` and `pg_restore` refuse the whole connection string. OnScreen drops them wherever it hands the URL on: backups and restores (`pg_dump`, `pg_restore`), migrations (`server migrate`, `AUTO_MIGRATE`, and the goose runs in `make migrate`, the Linux package's `migrate.sh` and `docker/deploy-gpu.sh`) and the settings it reads at boot. For backups and restores it also drops pgx's own `default_query_exec_mode`, which the HA compose sets and libpq refuses too. A tool you run on the URL yourself needs a copy without them; for the `pool_*` ones, `printf '%s' "$DATABASE_URL" | sh scripts/dsn-without-pool-params.sh` prints it.
+
 The read pool cancels any statement that runs longer than 30 seconds (`statement_timeout`, set with a `SET` after each connection opens, which works through pgBouncer in session mode). The read-write pool, which also runs refreshes, backups and purges, has no limit. To change the read pool's limit when it connects straight to PostgreSQL, add `statement_timeout` to `DATABASE_RO_URL` (e.g. `&statement_timeout=60s`, or `0` for none). pgBouncer refuses that parameter in a connection string, so don't add it to a URL that points at pgBouncer; the 30-second limit applies there.
 
 ### Cache
@@ -610,7 +612,7 @@ Or place these in an environment file and load with your init system (see system
 
 ```bash
 make migrate DATABASE_URL="$DATABASE_URL"
-# or directly:
+# or directly (goose refuses pool_* parameters; make migrate drops them):
 goose -dir internal/db/migrations postgres "$DATABASE_URL" up
 ```
 
@@ -715,7 +717,7 @@ DATABASE_URL="postgres://onscreen:pass@localhost:5432/onscreen?sslmode=disable" 
 
 ```bash
 make migrate-status DATABASE_URL="$DATABASE_URL"
-# or
+# or (goose refuses pool_* parameters; make migrate-status drops them)
 goose -dir internal/db/migrations postgres "$DATABASE_URL" status
 ```
 

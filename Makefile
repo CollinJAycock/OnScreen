@@ -83,13 +83,18 @@ generate:
 ## environment variable, not argv: a command-line argument is readable by
 ## every local user through `ps` / /proc/<pid>/cmdline while goose runs.
 ## (goose v3 merges GOOSE_DBSTRING in after the driver argument.)
+# pool_* parameters (pool_max_conns, ...) are dropped from it first: they size
+# the server's connection pools (docs/deployment.md), and goose's pgx driver
+# would send them to PostgreSQL, which refuses the connection. The DSN reaches
+# the helper on stdin, so it stays out of argv there too.
 migrate migrate-status: export GOOSE_DBSTRING = $(DATABASE_URL)
+GOOSE_WITHOUT_POOL_PARAMS = GOOSE_DBSTRING="$$(printf '%s' "$$GOOSE_DBSTRING" | sh scripts/dsn-without-pool-params.sh)"
 migrate:
-	goose -dir internal/db/migrations postgres up
+	$(GOOSE_WITHOUT_POOL_PARAMS) goose -dir internal/db/migrations postgres up
 
 ## migrate-status: show migration status
 migrate-status:
-	goose -dir internal/db/migrations postgres status
+	$(GOOSE_WITHOUT_POOL_PARAMS) goose -dir internal/db/migrations postgres status
 
 ## test-unit: run unit tests only (no external deps, <10s)
 test-unit:

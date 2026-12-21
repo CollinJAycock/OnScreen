@@ -135,7 +135,8 @@ docker run -p 7070:7070 \
 
 # Migrations are bundled. Either run them once per release:
 docker exec <container> sh -c 'goose -dir /migrations postgres "$DATABASE_URL" up'
-# (equivalently: docker exec <container> /usr/local/bin/server migrate)
+# (equivalently: docker exec <container> /usr/local/bin/server migrate, which
+#  also copes with pool_* parameters in DATABASE_URL; goose refuses them)
 # …or set AUTO_MIGRATE=true on the container to apply them on startup —
 # recommended for single-container deploys with no separate migrate step.
 ```
