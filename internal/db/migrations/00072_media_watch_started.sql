@@ -26,7 +26,10 @@
 --     unwatched   nothing started (or no episodes)
 -- A container with a started episode has at least one episode, so it is
 -- watched exactly when its watched count equals its episode count, and in
--- progress otherwise; the count runs only for those containers.
+-- progress otherwise; the count runs only for those containers, and only for
+-- the listed type's: episode_ancestry files an episode under its season and
+-- its show, so a show listing would otherwise count every started season's
+-- episodes too (about double the work) for rows no listing row can match.
 --
 -- p_type is the listed type (every row of a listing has it), not the row's:
 -- a column reference would make the subquery correlated, re-run per row.
@@ -62,6 +65,7 @@ CREATE FUNCTION public.media_watch_started(p_user_id uuid, p_type text, p_max_ra
                OR public.content_rating_rank(ea.content_rating) <= p_max_rating_rank)
         GROUP BY ea.container_id
     ) st
+    JOIN public.media_items c ON c.id = st.container_id AND c.type = p_type
 $$;
 -- +goose StatementEnd
 

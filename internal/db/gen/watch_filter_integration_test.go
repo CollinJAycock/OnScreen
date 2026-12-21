@@ -326,6 +326,26 @@ func TestIntegration_WatchFilter_MatchesBucket(t *testing.T) {
 			t.Errorf("PickRandomLibraryItem %s = %v (err %v), want one of %v", c, pick.ID, err, want)
 		}
 	}
+	// The show and season sets hold only containers of the listed type: an
+	// episode is filed under both its season and its show, and counting the
+	// other type's containers is work no listed row can use.
+	tv14 := int32(2)
+	for _, typ := range []string{"show", "season"} {
+		for _, rank := range []*int32{nil, &tv14} {
+			var listed, stray int
+			if err := pool.QueryRow(ctx, `
+				SELECT count(*) FILTER (WHERE mi.type = $2), count(*) FILTER (WHERE mi.type IS DISTINCT FROM $2)
+				FROM media_watch_started($1, $2, $3) w
+				LEFT JOIN media_items mi ON mi.id = w.item_id`, f.user, typ, rank).Scan(&listed, &stray); err != nil {
+				t.Fatal(err)
+			}
+			if listed == 0 || stray != 0 {
+				t.Errorf("media_watch_started(%s, ceiling %t): %d %ss, %d of another type; want some and none",
+					typ, rank != nil, listed, typ, stray)
+			}
+		}
+	}
+
 	// The fixture is only a test if every bucket of every type has members.
 	for _, typ := range []string{"show", "season", "episode", "movie"} {
 		for _, w := range []string{"unwatched", "in_progress", "watched"} {

@@ -220,6 +220,22 @@ func listingPositionSQL(listing string, wantParams int) (string, error) {
 	}
 	itemParam := params - 2 + 1
 
+	// The watch filter's set of started items (media_watch_started) is the
+	// same in every part: build it once, in a CTE the parts read, rather
+	// than once per part. MATERIALIZED, so it is computed at most once, and
+	// only if a part evaluates the filter (with no watch filter, none does).
+	var with string
+	if calls := watchStartedCall.FindAllString(from+"\n"+where, -1); len(calls) > 0 {
+		for _, c := range calls[1:] {
+			if c != calls[0] {
+				return "", fmt.Errorf("calls media_watch_started with different arguments: %s, %s", calls[0], c)
+			}
+		}
+		from = strings.ReplaceAll(from, calls[0], positionWatchStarted)
+		where = strings.ReplaceAll(where, calls[0], positionWatchStarted)
+		with = fmt.Sprintf("WITH %s AS MATERIALIZED (SELECT * FROM %s)\n", positionWatchStarted, calls[0])
+	}
+
 	keys, err := parseOrderBy(orderBy)
 	if err != nil {
 		return "", err
@@ -254,9 +270,17 @@ func listingPositionSQL(listing string, wantParams int) (string, error) {
 			listed(fmt.Sprintf("%s = %s AND %s", first.expr, t1, rest)),
 			listed(fmt.Sprintf("%s IS NULL AND %s IS NULL AND %s", first.expr, t1, rest)))
 	}
-	return fmt.Sprintf("SELECT (%s) AS pos\nFROM (SELECT %s\nFROM %s\nWHERE (%s)\n  AND %s = $%d) position_target",
-		strings.Join(parts, ")\n + ("), strings.Join(sel, ", "), from, where, idCol, itemParam), nil
+	return fmt.Sprintf("%sSELECT (%s) AS pos\nFROM (SELECT %s\nFROM %s\nWHERE (%s)\n  AND %s = $%d) position_target",
+		with, strings.Join(parts, ")\n + ("), strings.Join(sel, ", "), from, where, idCol, itemParam), nil
 }
+
+// watchStartedCall is a call of the watch filter's set-returning function,
+// arguments and all (they are parameters and casts, no parentheses).
+var watchStartedCall = regexp.MustCompile(`media_watch_started\([^()]*\)`)
+
+// positionWatchStarted names the CTE a position query reads the watch
+// filter's started set from.
+const positionWatchStarted = "position_watch_started"
 
 func (q *Queries) listingPosition(ctx context.Context, listing string, args ...any) (int64, error) {
 	pq, ok := listingPositionQueries[listing]

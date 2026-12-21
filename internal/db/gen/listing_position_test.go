@@ -44,6 +44,17 @@ func TestListingPositionQueries(t *testing.T) {
 			return p
 		})
 		fromPart, where, _ := strings.Cut(from, "\nWHERE ")
+		// The watch filter's started set is built once, in a CTE every part
+		// reads, not once per part.
+		if calls := watchStartedCall.FindAllString(where, -1); len(calls) > 0 {
+			where = strings.ReplaceAll(where, calls[0], positionWatchStarted)
+			if !strings.HasPrefix(pq.sql, "WITH "+positionWatchStarted+" AS MATERIALIZED (SELECT * FROM "+calls[0]+")\nSELECT ") ||
+				strings.Count(pq.sql, "media_watch_started(") != 1 {
+				t.Errorf("%s: want media_watch_started once, in a leading MATERIALIZED CTE:\n%s", name, pq.sql)
+			}
+		} else if name != "ListMediaItems" {
+			t.Errorf("%s: filtered listing has no watch filter", name)
+		}
 		if n := strings.Count(pq.sql, "FROM "+fromPart+"\nWHERE ("+where+")\n  AND "); n != 5 {
 			t.Errorf("%s: listing's FROM and WHERE appear %d times, want 5 (item + 4 parts):\n%s", name, n, pq.sql)
 		}
