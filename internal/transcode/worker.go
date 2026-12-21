@@ -448,7 +448,18 @@ func (w *Worker) Start(ctx context.Context) error {
 		return fmt.Errorf("worker register: %w", err)
 	}
 
-	go w.heartbeatLoop(ctx)
+	hbDone := make(chan struct{})
+	go func() {
+		defer close(hbDone)
+		w.heartbeatLoop(ctx)
+	}()
+	// On the way out, once the heartbeat can no longer re-register, drop
+	// the registration so dispatchers stop routing to this worker now
+	// rather than when its key expires.
+	defer func() {
+		<-hbDone
+		w.deregister()
+	}()
 	go w.startSegmentServer(ctx)
 
 	openclSummary := make([]string, 0, len(w.openclDevices))
@@ -500,6 +511,61 @@ func (w *Worker) register(ctx context.Context) error {
 	})
 }
 
+// deregister removes this worker's registration on a graceful stop. It runs
+// after ctx is cancelled, so it uses its own short deadline.
+func (w *Worker) deregister() {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := w.store.DeregisterWorker(ctx, w.id); err != nil {
+		w.logger.Warn("worker deregister failed; registration expires on its own",
+			"id", w.id, "err", err)
+		return
+	}
+	w.logger.Info("transcode worker deregistered", "id", w.id, "addr", w.addr)
+}
+
+// queuedJobVerdict decides whether a job just popped from the queue is still
+// wanted, before any probe or ffmpeg spawn. A job outlives its session when
+// the client gave up or stopped while it sat in the queue (a worker restart,
+// a fleet outage that piled retries onto the global queue), or when the
+// session was restarted (an ABR rung seek bumps the incarnation) and a newer
+// job replaced this one. Running such a job holds a slot and ffprobes the
+// source until the watchdog's first check kills it, delaying real starts.
+//
+// Only a definitive answer drops the job: a store error keeps it, as in
+// watchdogVerdict, since an unreachable store proves nothing.
+func queuedJobVerdict(sess *Session, getErr error, jobIncarnation int) watchdogDecision {
+	if getErr != nil {
+		if errors.Is(getErr, valkey.ErrNotFound) {
+			return watchdogGone
+		}
+		return watchdogStoreError
+	}
+	if sess.Incarnation != jobIncarnation {
+		return watchdogSuperseded
+	}
+	return watchdogKeep
+}
+
+// admitQueuedJob looks up the job's session and reports whether to run it.
+func (w *Worker) admitQueuedJob(ctx context.Context, job TranscodeJob) bool {
+	gctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	sess, err := w.store.Get(gctx, job.SessionID)
+	switch verdict := queuedJobVerdict(sess, err, job.Incarnation); verdict {
+	case watchdogGone, watchdogSuperseded:
+		w.logger.Info("dropping queued transcode job",
+			"session_id", job.SessionID, "reason", string(verdict),
+			"job_incarnation", job.Incarnation,
+			"queued_for", time.Since(job.EnqueuedAt).Round(time.Millisecond))
+		return false
+	case watchdogStoreError:
+		w.logger.Warn("queued job: session lookup failed; running it anyway",
+			"session_id", job.SessionID, "err", err)
+	}
+	return true
+}
+
 // heartbeatLoop refreshes the worker Valkey key every workerRefresh seconds.
 func (w *Worker) heartbeatLoop(ctx context.Context) {
 	t := time.NewTicker(workerRefresh)
@@ -549,6 +615,11 @@ func (w *Worker) jobLoop(ctx context.Context) error {
 		// the cost here to keep load accounting honest either way.
 		if job.CostCenti == 0 {
 			job.CostCenti = JobCostCenti(job.Width, job.Height, job.Decision)
+		}
+		if !w.admitQueuedJob(ctx, *job) {
+			// Still release the dispatcher's in-flight count for it.
+			w.store.AckDispatch(ctx, w.addr, job.CostCenti)
+			continue
 		}
 		w.activeSessions.Add(1)
 		w.activeCostCenti.Add(int64(job.CostCenti))

@@ -1108,6 +1108,19 @@ func (s *SessionStore) RegisterWorker(ctx context.Context, reg WorkerRegistratio
 	return nil
 }
 
+// DeregisterWorker removes a worker's registration and its index entry. A
+// stopping worker calls it so DispatchJob stops routing to it at once;
+// otherwise the registration lives out its workerTTL and every job dispatched
+// meanwhile lands on a queue nobody pops (an HA replica comes back under a
+// new hostname, so a new address).
+func (s *SessionStore) DeregisterWorker(ctx context.Context, id string) error {
+	pipe := s.v.Raw().TxPipeline()
+	pipe.Del(ctx, workerKey(id))
+	pipe.SRem(ctx, workerIndexKey, id)
+	_, err := pipe.Exec(ctx)
+	return err
+}
+
 // ListWorkers returns all registered workers.
 func (s *SessionStore) ListWorkers(ctx context.Context) ([]WorkerRegistration, error) {
 	ids, err := s.v.Raw().SMembers(ctx, workerIndexKey).Result()
