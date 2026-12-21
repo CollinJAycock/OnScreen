@@ -1163,8 +1163,10 @@ notification.
 Copy dumps off the host regularly; a dump on the same disk as the database
 doesn't survive losing that disk.
 
-**On demand.** **Settings ▸ Backup ▸ Download backup** (or
-`GET /api/v1/admin/backup`) streams a dump named with its schema version;
+**On demand.** **Settings ▸ Backup ▸ Download backup** streams a dump named
+with its schema version. It asks for the admin's password (and 2FA code) first:
+the step-up (`POST /api/v1/admin/backup/ticket`) mints a one-time ticket, valid
+for a minute, that `GET /api/v1/admin/backup?ticket=…` spends;
 **Restore database** (`POST /api/v1/admin/restore`) replaces the database with
 one and migrates an older dump forward.
 

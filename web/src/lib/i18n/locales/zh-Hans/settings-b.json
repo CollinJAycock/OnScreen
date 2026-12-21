@@ -419,6 +419,7 @@
   "settings.backup.backupHint": "下载 OnScreen 所记录全部内容的 Postgres 自定义格式转储：用户、媒体库、项目、观看历史、演职员、播放列表。媒体文件和图片存放在磁盘上，不包含在内；它们会从扫描源重建。文件名包含当前架构版本（{suffix}），以便日后恢复时判断转储是否与运行中的版本兼容。",
   "settings.backup.preparing": "正在准备…",
   "settings.backup.download": "下载备份",
+  "settings.backup.downloadStepUp": "备份包含每个账户的密码哈希和服务器的加密密钥，因此下载前需要再次输入你的密码（以及双重验证码）。",
   "settings.backup.lastDownload": "上次下载的架构版本：{version}",
   "settings.backup.restoreTitle": "恢复数据库",
   "settings.backup.restoreHint": "上传由此页面生成的备份。现有数据库将被{wiped}并替换。如果转储来自较旧的架构，服务器会在恢复后运行迁移，使其与当前版本一致。来自{newer}服务器的转储会被拒绝，除非你明确强制恢复。",

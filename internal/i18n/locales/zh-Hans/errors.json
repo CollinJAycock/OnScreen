@@ -171,6 +171,8 @@
   "error.reauth.incorrect": "密码或双重验证码不正确",
   "error.backup.pgDumpMissing": "服务器上未安装 pg_dump。请安装 Postgres 客户端工具（postgresql-client）后重启。",
   "error.backup.pgDumpFailed": "pg_dump 失败：{detail}",
+  "error.backup.ticketRequired": "请确认密码后再下载备份（下载链接已过期或已被使用）",
+  "error.backup.stepUpUnavailable": "无法下载备份：服务器未配置密码二次验证",
   "error.backup.pgRestoreMissing": "服务器上未安装 pg_restore。请安装 Postgres 客户端工具（postgresql-client）后重启。",
   "error.backup.dumpNewer": "该备份来自更新版本的服务器（架构 v{dump}），高于此程序预期的版本（v{server}）。请先升级服务器再恢复，或使用 ?force=true 重试以强制尝试。",
   "error.reauth.incorrectParens": "密码（或双重验证码）不正确",

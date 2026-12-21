@@ -59,11 +59,12 @@ func (h *DownloadsHandler) SecurityDepsMissing() []string {
 	return m
 }
 
-// SecurityDepsMissing reports a restore built without its password / TOTP
-// step-up: without it an admin session alone could replace the database.
+// SecurityDepsMissing reports backup / restore built without the password /
+// TOTP step-up: without it an admin session alone could replace the database
+// (and no download ticket could be minted).
 func (h *BackupHandler) SecurityDepsMissing() []string {
 	if h.reauth == nil {
-		return []string{"restore re-authentication (WithReauth)"}
+		return []string{"backup / restore re-authentication (WithReauth)"}
 	}
 	return nil
 }

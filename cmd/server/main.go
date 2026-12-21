@@ -1547,7 +1547,7 @@ func run() error {
 		os.Exit(1)
 	}
 	backupHandler := v1.NewBackupHandler(cfg.DatabaseURL, expectedSchemaVersion, dbmigrations.FS, logger).
-		WithAudit(auditLogger).WithReauth(authSvc)
+		WithAudit(auditLogger).WithReauth(authSvc).WithDownloadTickets(valkeyClient)
 
 	// ── Media-request workflow + arr-services admin ──────────────────────────
 	// Requests fan out to the arr instances configured in the arr_services

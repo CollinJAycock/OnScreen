@@ -174,6 +174,8 @@
   "error.reauth.incorrect": "password or 2FA code incorrect",
   "error.backup.pgDumpMissing": "pg_dump is not installed on the server. Install the Postgres client tools (postgresql-client) and restart.",
   "error.backup.pgDumpFailed": "pg_dump failed: {detail}",
+  "error.backup.ticketRequired": "confirm your password to download a backup (the download link expired or was already used)",
+  "error.backup.stepUpUnavailable": "backup download is unavailable: the server has no password step-up configured",
   "error.backup.pgRestoreMissing": "pg_restore is not installed on the server. Install the Postgres client tools (postgresql-client) and restart.",
   "error.backup.dumpNewer": "dump is from a newer server (schema v{dump}) than this binary expects (v{server}). Upgrade the server before restoring, or retry with ?force=true to attempt anyway.",
   "error.reauth.incorrectParens": "password (or 2FA code) incorrect",

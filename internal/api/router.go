@@ -1199,6 +1199,9 @@ func NewRouter(h *Handlers) http.Handler {
 					// A backup holds every credential hash on the server.
 					r.Use(middleware.RefuseAPIKey)
 					r.Use(h.Auth_mw.AdminRequired)
+					// The download takes a one-time ticket from the
+					// password step-up (POST /admin/backup/ticket).
+					r.Post("/admin/backup/ticket", h.Backup.DownloadTicket)
 					r.Get("/admin/backup", h.Backup.Download)
 					r.Post("/admin/restore", h.Backup.Restore)
 				})

@@ -7009,15 +7009,54 @@ paths:
               schema: { type: object, additionalProperties: true }
 
   # ── Backup (admin) ─────────────────────────────────────────────────────────
+  /api/v1/admin/backup/ticket:
+    post:
+      summary: Step up for a backup download (admin)
+      description: >-
+        Re-checks the admin's password (and 2FA code when enrolled) and mints a
+        one-time download ticket, valid for one minute and only for this admin.
+        A federated admin with no local password is let through (logged).
+      tags: [Backup]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password: { type: string }
+                totp_code: { type: string }
+      responses:
+        '200':
+          description: Ticket.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      ticket: { type: string }
+                      expires_at: { type: string, format: date-time }
+        '403': { description: 'REAUTH_FAILED: wrong password or code (audited).' }
+
   /api/v1/admin/backup:
     get:
       summary: Download a backup archive (admin)
       tags: [Backup]
+      parameters:
+        - name: ticket
+          in: query
+          required: true
+          description: One-time ticket from POST /api/v1/admin/backup/ticket.
+          schema: { type: string }
       responses:
         '200':
-          description: tar.gz archive.
+          description: pg_dump custom-format archive.
           content:
-            application/gzip: {}
+            application/octet-stream: {}
+        '403': { description: 'BACKUP_TICKET_REQUIRED: no live ticket (missing, spent, expired or minted for another admin).' }
 
   /api/v1/admin/restore:
     post:
