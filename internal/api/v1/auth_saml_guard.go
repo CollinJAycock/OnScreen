@@ -23,8 +23,8 @@ var errSAMLShape = errors.New("saml response refused by shape check")
 
 // checkSAMLResponseShape inspects the raw SAML response for shapes that
 // github.com/crewjam/saml before v0.6 mishandled (GO-2026-6909), and refuses
-// them before ParseResponse runs. v0.6.3 fixes both library bugs, but the
-// advisory lists no fixed version yet and the check is cheap, so it stays as
+// them before ParseResponse runs. v0.6.3 fixes both library bugs (the
+// advisory now records the fix), but the check is cheap, so it stays as
 // defence in depth: every case below still needs an assertion signed by the
 // configured IdP, and the library still verifies the signature afterwards.
 //
