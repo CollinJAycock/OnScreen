@@ -562,6 +562,8 @@ func (w *Worker) admitQueuedJob(ctx context.Context, job TranscodeJob) bool {
 	case watchdogStoreError:
 		w.logger.Warn("queued job: session lookup failed; running it anyway",
 			"session_id", job.SessionID, "err", err)
+	case watchdogKeep, watchdogIdle:
+		// Current job; idleness is the running watchdog's call.
 	}
 	return true
 }
