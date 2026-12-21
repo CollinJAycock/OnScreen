@@ -2939,15 +2939,22 @@ func (h *ItemHandler) ServeSubtitle(w http.ResponseWriter, r *http.Request) {
 
 	// Uncached fallback (no cache dir wired — tests / minimal deployments):
 	// stream ffmpeg straight to the client, the original behaviour. With an
-	// offset the output is buffered so the cues can be shifted.
+	// offset the output is buffered so the cues can be shifted. Both are
+	// capped at maxEmbeddedSubtitleBytes, as the cached extraction is.
 	if h.subtitleCacheDir == "" && offset != 0 {
 		var buf bytes.Buffer
+		capped := newSubtitleCapWriter(&buf)
 		cmd := exec.CommandContext(r.Context(), "ffmpeg",
 			append(ffsafe.InputProtocolArgs(file.FilePath),
 				"-i", file.FilePath, "-map", fmt.Sprintf("0:%d", streamIdx),
 				"-f", "webvtt", "-v", "quiet", "pipe:1")...)
-		cmd.Stdout = &buf
-		if err := cmd.Run(); err != nil {
+		cmd.Stdout = capped
+		err := cmd.Run()
+		if capped.exceeded {
+			respondSubtitleTooLarge(w, r)
+			return
+		}
+		if err != nil {
 			h.logger.WarnContext(r.Context(), "subtitle extraction failed",
 				"file_id", fileID, "stream", streamIdx, "err", err)
 			respond.InternalError(w, r)
@@ -2971,10 +2978,12 @@ func (h *ItemHandler) ServeSubtitle(w http.ResponseWriter, r *http.Request) {
 			append(ffsafe.InputProtocolArgs(file.FilePath),
 				"-i", file.FilePath, "-map", fmt.Sprintf("0:%d", streamIdx),
 				"-f", "webvtt", "-v", "quiet", "pipe:1")...)
-		cmd.Stdout = w
-		if err := cmd.Run(); err != nil {
+		// Headers are already out, so a track past the cap is cut short.
+		capped := newSubtitleCapWriter(w)
+		cmd.Stdout = capped
+		if err := cmd.Run(); err != nil || capped.exceeded {
 			h.logger.WarnContext(r.Context(), "subtitle extraction failed",
-				"file_id", fileID, "stream", streamIdx, "err", err)
+				"file_id", fileID, "stream", streamIdx, "err", err, "too_large", capped.exceeded)
 		}
 		return
 	}
@@ -2986,8 +2995,7 @@ func (h *ItemHandler) ServeSubtitle(w http.ResponseWriter, r *http.Request) {
 	// nothing so the next request starts over. Cache once → every later request
 	// (and the proxy's own retry of a slow first one) is instant.
 	cachePath := filepath.Join(h.subtitleCacheDir, "embedded", fileID.String(), strconv.Itoa(streamIdx)+".vtt")
-	if data, rerr := os.ReadFile(cachePath); rerr == nil {
-		serveVTT(w, r, data, offset)
+	if serveCachedSubtitle(w, r, cachePath, offset) {
 		return
 	}
 
@@ -3013,6 +3021,10 @@ func (h *ItemHandler) ServeSubtitle(w http.ResponseWriter, r *http.Request) {
 		// inevitable retry. Don't write — the connection is gone.
 		return
 	case res := <-ch:
+		if errors.Is(res.Err, errSubtitleTooLarge) {
+			respondSubtitleTooLarge(w, r)
+			return
+		}
 		if res.Err != nil {
 			h.logger.WarnContext(r.Context(), "subtitle extraction failed",
 				"file_id", fileID, "stream", streamIdx, "err", res.Err)
@@ -3028,7 +3040,9 @@ func (h *ItemHandler) ServeSubtitle(w http.ResponseWriter, r *http.Request) {
 // The ffmpeg runs on a DETACHED context (not the HTTP request's) so a client
 // or reverse-proxy timeout doesn't kill a long 4K demux mid-flight — it
 // finishes and populates the cache for the retry. Bounded at 5 min so a
-// pathological input can't pin a process forever.
+// pathological input can't pin a process forever, and at
+// maxEmbeddedSubtitleBytes of output: a track past it leaves a too-large
+// marker instead of a cache file and returns errSubtitleTooLarge.
 func extractEmbeddedSubtitleToCache(srcPath string, streamIdx int, cachePath string) ([]byte, error) {
 	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
 		return nil, fmt.Errorf("mkdir subtitle cache: %w", err)
@@ -3047,14 +3061,24 @@ func extractEmbeddedSubtitleToCache(srcPath string, streamIdx int, cachePath str
 		append(ffsafe.InputProtocolArgs(srcPath),
 			"-i", srcPath, "-map", fmt.Sprintf("0:%d", streamIdx),
 			"-f", "webvtt", "-v", "quiet", "pipe:1")...)
-	cmd.Stdout = out
+	capped := newSubtitleCapWriter(out)
+	cmd.Stdout = capped
 	runErr := cmd.Run()
 	_ = out.Close()
+	if capped.exceeded {
+		_ = os.Remove(tmp)
+		// Remember it, so the next request doesn't demux the whole source
+		// again only to hit the same cap.
+		if f, err := os.Create(cachePath + subtitleTooLargeSuffix); err == nil {
+			_ = f.Close()
+		}
+		return nil, errSubtitleTooLarge
+	}
 	if runErr != nil {
 		_ = os.Remove(tmp)
 		return nil, runErr
 	}
-	data, err := os.ReadFile(tmp)
+	data, err := os.ReadFile(tmp) // at most maxEmbeddedSubtitleBytes: capped above
 	if err != nil {
 		_ = os.Remove(tmp)
 		return nil, err
