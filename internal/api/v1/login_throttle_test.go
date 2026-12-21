@@ -112,6 +112,52 @@ func TestLogin_ThrottleIsAudited(t *testing.T) {
 	}
 }
 
+// A failed second factor used to leave no audit row at all; neither did a
+// correct password that stopped at the TOTP step. Both are now recorded.
+func TestTOTPVerify_FailureIsAudited(t *testing.T) {
+	uid := uuid.New()
+	svc := &mockTOTPService{verifyErr: &TOTPFailedError{UserID: uid, Username: "alice", Locked: true}}
+	capture := &auditCapture{ch: make(chan gen.InsertAuditLogParams, 4)}
+	h := newTOTPHandler(svc).WithAudit(audit.New(capture, slog.Default()))
+
+	rec := httptest.NewRecorder()
+	req := totpReq("POST", "/auth/totp/verify", `{"login_challenge_token":"c","code":"123456"}`, false)
+	req.RemoteAddr = "203.0.113.7:4000"
+	h.Verify(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", rec.Code)
+	}
+	p, detail := awaitAudit(t, capture.ch)
+	if p.Action != audit.ActionTOTPFailed {
+		t.Errorf("action = %q, want %q", p.Action, audit.ActionTOTPFailed)
+	}
+	if !p.UserID.Valid || uuid.UUID(p.UserID.Bytes) != uid || p.Target == nil || *p.Target != "alice" {
+		t.Errorf("user/target = %v/%v, want alice", p.UserID, p.Target)
+	}
+	if detail["locked"] != true {
+		t.Errorf("detail.locked = %v, want true", detail["locked"])
+	}
+
+	// A bad challenge names nobody, so it isn't audited.
+	svc.verifyErr = ErrInvalidTOTPChallenge
+	h.Verify(httptest.NewRecorder(), totpReq("POST", "/auth/totp/verify", `{"login_challenge_token":"c","code":"1"}`, false))
+	assertNoAudit(t, capture.ch)
+}
+
+func TestLogin_PasswordStepBeforeTOTPIsAudited(t *testing.T) {
+	uid := uuid.New()
+	svc := &mockAuthService{loginResult: &TokenPair{TOTPRequired: true, LoginChallengeToken: "c", UserID: uid, Username: "alice"}}
+	capture := &auditCapture{ch: make(chan gen.InsertAuditLogParams, 4)}
+	h := newAuthHandler(svc).WithAudit(audit.New(capture, slog.Default()))
+
+	req := httptest.NewRequest("POST", "/api/v1/auth/login", strings.NewReader(`{"username":"alice","password":"pw"}`))
+	h.Login(httptest.NewRecorder(), req)
+	p, _ := awaitAudit(t, capture.ch)
+	if p.Action != audit.ActionLoginTOTPPending || !p.UserID.Valid || uuid.UUID(p.UserID.Bytes) != uid {
+		t.Errorf("audit = %q for %v, want %q for alice", p.Action, p.UserID, audit.ActionLoginTOTPPending)
+	}
+}
+
 func TestLDAPLogin_ThrottleIsAudited(t *testing.T) {
 	svc := &stubLDAPAuthSvc{err: errors.Join(ErrLDAPInvalidCredentials, &LoginThrottledError{Scope: "source"})}
 	capture := &auditCapture{ch: make(chan gen.InsertAuditLogParams, 4)}

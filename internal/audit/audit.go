@@ -56,6 +56,12 @@ const (
 	// /64) or "account" (this name from everywhere), detail.method "ldap"
 	// for LDAP.
 	ActionLoginThrottled = "auth.login_throttled"
+	// ActionLoginTOTPPending: a correct password for a 2FA account; the
+	// session waits on /auth/totp/verify. user_id/target are the account.
+	ActionLoginTOTPPending = "auth.login_totp_pending"
+	// ActionTOTPFailed: a wrong (or capped) second factor at sign-in for a
+	// valid challenge. detail.locked is true when a guess cap refused it.
+	ActionTOTPFailed     = "auth.totp_failed"
 	ActionItemEnrich     = "item.enrich"
 	ActionItemMatchApply = "item.match_apply"
 	// ActionItemDelete is the soft-delete-subtree admin action on

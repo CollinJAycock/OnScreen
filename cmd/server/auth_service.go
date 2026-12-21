@@ -134,11 +134,31 @@ const (
 	totpFailureWindow      = 15 * time.Minute
 )
 
+// MaxTOTPFailuresPerDay / totpDailyWindow are the long-horizon cap on the
+// login second factor. The 15-minute cap alone re-armed forever: someone with
+// the password could spend ~960 guesses a day against 3 live codes (~65% odds
+// within a year) with nothing but a WARN line to show for it. Past this cap a
+// TOTP code is refused until a day passes without a miss; a recovery code
+// (~49 bits, not guessable) is still accepted, and an admin can reset 2FA.
+// Only someone who already has the password can trip it. Wrong recovery codes
+// count too.
+const (
+	MaxTOTPFailuresPerDay = 30
+	totpDailyWindow       = 24 * time.Hour
+	// totpCodeDigits: anything longer, once normalised, is a recovery code.
+	totpCodeDigits = 6
+)
+
 // loginTOTPFailureKey is the per-user counter for the pre-session second-factor
 // step of login (TOTP or recovery code). The key name predates this split, so
 // counters already in Valkey carry over.
 func loginTOTPFailureKey(userID uuid.UUID) string {
 	return "ratelimit:totp_verify:" + userID.String()
+}
+
+// loginTOTPDailyKey is the per-user long-horizon counter (MaxTOTPFailuresPerDay).
+func loginTOTPDailyKey(userID uuid.UUID) string {
+	return "ratelimit:totp_verify_day:" + userID.String()
 }
 
 // stepUpFailureKey is the per-user counter for in-session re-proofs: TOTP
@@ -908,9 +928,20 @@ func (s *authService) VerifyTOTPLogin(ctx context.Context, challengeToken, code 
 	// Per-user second-factor brute-force throttle. Keyed by user ID (not
 	// username, not IP) so neither a distributed IP pool nor re-minting fresh
 	// challenge tokens lets an attacker exceed the cap on TOTP/recovery-code
-	// guesses for a single account. Shared with DisableTOTP / VerifyReauth.
+	// guesses for a single account.
+	failed := func(locked bool) error {
+		return &v1.TOTPFailedError{UserID: user.ID, Username: user.Username, Locked: locked}
+	}
 	if !s.reserveStepUp(ctx, loginTOTPFailureKey(claims.UserID), claims.UserID) {
-		return nil, v1.ErrBadTOTPCode
+		return nil, failed(true)
+	}
+	// Long-horizon cap: past it only a recovery code is checked.
+	recoveryCode := len(auth.NormalizeRecoveryCode(code)) > totpCodeDigits
+	if s.rateLimiter != nil {
+		if allowed, _ := s.rateLimiter.CheckFailures(ctx, loginTOTPDailyKey(user.ID), MaxTOTPFailuresPerDay); !allowed && !recoveryCode {
+			s.logger.WarnContext(ctx, "daily TOTP login cap hit; recovery code or admin reset required", "user_id", user.ID)
+			return nil, failed(true)
+		}
 	}
 
 	ok, err := s.validateSecondFactor(ctx, user, code)
@@ -919,9 +950,13 @@ func (s *authService) VerifyTOTPLogin(ctx context.Context, challengeToken, code 
 	}
 	if !ok {
 		s.recordStepUpFailure(ctx, loginTOTPFailureKey(claims.UserID))
-		return nil, v1.ErrBadTOTPCode
+		if s.rateLimiter != nil {
+			s.rateLimiter.IncrFailure(ctx, loginTOTPDailyKey(user.ID), totpDailyWindow)
+		}
+		return nil, failed(false)
 	}
 	s.resetStepUpFailures(ctx, loginTOTPFailureKey(claims.UserID))
+	s.resetStepUpFailures(ctx, loginTOTPDailyKey(user.ID))
 	// Burn the challenge only now: a wrong code must leave it usable (the
 	// per-user failure cap above bounds guessing), but a redeemed one must
 	// never mint a second session, even with a fresh code. Atomic, so two

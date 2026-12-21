@@ -38,6 +38,21 @@ var (
 	ErrTOTPLocalOnly = errors.New("totp: local password accounts only")
 )
 
+// TOTPFailedError is a refused login second factor for a known account (the
+// challenge was valid). It matches ErrBadTOTPCode, and carries who it was
+// for so the handler can audit it; Locked means a guess cap refused the
+// attempt before the code was checked.
+type TOTPFailedError struct {
+	UserID   uuid.UUID
+	Username string
+	Locked   bool
+}
+
+func (e *TOTPFailedError) Error() string { return ErrBadTOTPCode.Error() }
+
+// Is makes errors.Is(err, ErrBadTOTPCode) hold.
+func (e *TOTPFailedError) Is(target error) bool { return target == ErrBadTOTPCode }
+
 // TOTPService is the domain surface for two-factor auth. Implemented by
 // the cmd/server authService (it already holds the DB, token maker, and
 // encryptor the TOTP flow needs).
@@ -224,6 +239,14 @@ func (h *TOTPHandler) Verify(w http.ResponseWriter, r *http.Request) {
 	}
 	pair, err := h.svc.VerifyTOTPLogin(r.Context(), body.LoginChallengeToken, body.Code)
 	if err != nil {
+		// A wrong (or capped) second factor for a real account is audited:
+		// whoever is guessing already has the password. A bad challenge names
+		// nobody and stays out of the log.
+		var fe *TOTPFailedError
+		if errors.As(err, &fe) && h.audit != nil {
+			h.audit.Log(r.Context(), &fe.UserID, audit.ActionTOTPFailed, fe.Username,
+				map[string]any{"locked": fe.Locked}, audit.ClientIP(r))
+		}
 		// Both bad-code and bad-challenge collapse to 401 — the client
 		// only needs "try again / restart login", and distinguishing them
 		// would tell an attacker holding a challenge token whether their

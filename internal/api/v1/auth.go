@@ -344,7 +344,12 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	if pair.TOTPRequired {
 		// Password verified but 2FA owed — no session exists yet, so no
 		// cookies and no success audit. The /auth/totp/verify step logs
-		// the login once the second factor lands.
+		// the login once the second factor lands. The password step is
+		// recorded on its own: a run of these with no success after them is
+		// someone who has the password and not the code.
+		if h.audit != nil {
+			h.audit.Log(r.Context(), &pair.UserID, audit.ActionLoginTOTPPending, pair.Username, nil, audit.ClientIP(r))
+		}
 		respond.Success(w, r, pair)
 		return
 	}
