@@ -516,6 +516,10 @@ func (s *Service) OpenChannelStream(ctx context.Context, channelID uuid.UUID) (S
 	}
 	stream, err := driver.OpenStream(ctx, ch.Number)
 	if err != nil {
+		// Any driver's transport error may name a credential-bearing
+		// stream URL; every caller (the HLS proxy's log, the DVR worker)
+		// gets it cut to scheme://host.
+		err = RedactURLError(err)
 		s.logger.WarnContext(ctx, "open channel stream: driver OpenStream failed",
 			"channel_id", channelID, "channel_number", ch.Number,
 			"tuner_id", tuner.ID, "err", err)
