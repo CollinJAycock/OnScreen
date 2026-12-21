@@ -203,3 +203,119 @@ func TestTrendingCache_FetchErrorNotCached(t *testing.T) {
 		t.Fatalf("expected refetch after error, got %d calls", calls)
 	}
 }
+
+// Home pages that open while trending is being fetched for the same key
+// wait for that one query instead of each running its own copy.
+func TestTrendingCache_ConcurrentMissesShareOneFetch(t *testing.T) {
+	c := newTrendingCache(time.Minute)
+	var calls atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	fetch := func(context.Context) ([]gen.ListTrendingRow, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+		}
+		<-release
+		return []gen.ListTrendingRow{{Title: "A"}}, nil
+	}
+	const n = 8
+	errs := make(chan error, n)
+	go func() {
+		_, err := c.get(context.Background(), nil, itemlabel.Filter{}, fetch)
+		errs <- err
+	}()
+	<-started
+	for range n - 1 {
+		go func() {
+			rows, err := c.get(context.Background(), nil, itemlabel.Filter{}, fetch)
+			if err == nil && (len(rows) != 1 || rows[0].Title != "A") {
+				err = errors.New("wrong rows")
+			}
+			errs <- err
+		}()
+	}
+	time.Sleep(20 * time.Millisecond) // let the others join the flight
+	close(release)
+	for range n {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("concurrent misses ran %d fetches, want 1", got)
+	}
+}
+
+// A miss that arrives after invalidate must not join a fetch that started
+// before it: that fetch's rows predate the edit (a re-rated item could
+// leak), so it gets a fresh one.
+func TestTrendingCache_MissAfterInvalidateDoesNotJoinOlderFetch(t *testing.T) {
+	c := newTrendingCache(time.Minute)
+	var calls atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	fetch := func(context.Context) ([]gen.ListTrendingRow, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+			return []gen.ListTrendingRow{{Title: "pre-edit"}}, nil
+		}
+		return []gen.ListTrendingRow{{Title: "post-edit"}}, nil
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = c.get(context.Background(), nil, itemlabel.Filter{}, fetch)
+	}()
+	<-started
+	c.invalidate()
+	rows, err := c.get(context.Background(), nil, itemlabel.Filter{}, fetch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Title != "post-edit" {
+		t.Fatalf("miss after invalidate got %+v, want a fresh post-edit fetch", rows)
+	}
+	close(release)
+	<-done
+	// The pre-edit fetch finished last but must not have overwritten it.
+	rows, _ = c.get(context.Background(), nil, itemlabel.Filter{}, fetch)
+	if len(rows) != 1 || rows[0].Title != "post-edit" {
+		t.Fatalf("cached rows after the old fetch finished = %+v, want post-edit", rows)
+	}
+}
+
+// A waiter whose request goes away returns at once; the shared fetch
+// carries on for the others.
+func TestTrendingCache_WaiterHonoursItsContext(t *testing.T) {
+	c := newTrendingCache(time.Minute)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once atomic.Bool
+	fetch := func(ctx context.Context) ([]gen.ListTrendingRow, error) {
+		if once.CompareAndSwap(false, true) {
+			close(started)
+		}
+		<-release
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return []gen.ListTrendingRow{{Title: "A"}}, nil
+	}
+	first := make(chan error, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		_, err := c.get(ctx, nil, itemlabel.Filter{}, fetch)
+		first <- err
+	}()
+	<-started
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled waiter err = %v, want context.Canceled", err)
+	}
+	close(release)
+	waitFor(t, func() bool {
+		rows, err := c.get(context.Background(), nil, itemlabel.Filter{}, fetch)
+		return err == nil && len(rows) == 1
+	})
+}

@@ -2,8 +2,11 @@ package v1
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"github.com/onscreen/onscreen/internal/db/gen"
 	"github.com/onscreen/onscreen/internal/itemlabel"
@@ -30,11 +33,16 @@ import (
 // refreshes them. Expiring outright made whoever loaded the home page
 // after each TTL wait out the whole query (5s+ on QA, where watch_events
 // holds a heartbeat row every 10s of playback). Only a missing, invalidated
-// or very old entry is fetched on the request path.
+// or very old entry is fetched on the request path, and concurrent misses
+// for one key share that fetch (misses: see get).
 type trendingCache struct {
 	mu         sync.Mutex
 	entries    map[trendingCacheKey]trendingCacheEntry
 	refreshing map[trendingCacheKey]bool
+	// misses runs one request-path fetch per key and epoch: every home
+	// page that opens while it runs waits for it instead of starting its
+	// own copy of the multi-second query.
+	misses singleflight.Group
 	// epoch bumps on invalidate, so a fetch that started before an item edit
 	// can't write its pre-edit rows back afterwards.
 	epoch uint64
@@ -87,10 +95,12 @@ func trendingKeyFor(maxRank *int32, labels itemlabel.Filter) trendingCacheKey {
 // Errors are not cached — a failed fetch retries on the next call.
 //
 // Lock is held only for the read and the write, not across fetch.
-// That admits a small thundering-herd window on simultaneous
-// cache-miss requests (each may fire its own query), but the hub
-// endpoint is rarely concurrent for a single user, and the second
-// caller still benefits from the first one's eventual cache write.
+// Concurrent misses for one key share a single fetch (singleflight keyed
+// by the key and the cache epoch). The epoch is part of the flight key so
+// a miss that arrives after invalidate starts a new fetch instead of
+// joining one that began before the edit: invalidate exists so a re-rated
+// item can't be served from pre-edit rows, and joining the old flight
+// would do exactly that.
 func (c *trendingCache) get(
 	ctx context.Context,
 	maxRank *int32,
@@ -119,12 +129,29 @@ func (c *trendingCache) get(
 	}
 	c.mu.Unlock()
 
-	rows, err := fetch(ctx)
-	if err != nil {
-		return nil, err
+	flight := fmt.Sprintf("%d|%t|%d|%s", k.rank, k.has, epoch, k.labels)
+	ch := c.misses.DoChan(flight, func() (any, error) {
+		// Detached from the request that started it: the others waiting on
+		// this flight must not fail because that one client went away.
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), trendingRefreshTimeout)
+		defer cancel()
+		rows, err := fetch(fctx)
+		if err != nil {
+			return nil, err
+		}
+		c.store(k, epoch, rows)
+		return rows, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		rows, _ := res.Val.([]gen.ListTrendingRow)
+		return rows, nil
 	}
-	c.store(k, epoch, rows)
-	return rows, nil
 }
 
 func (c *trendingCache) refresh(
