@@ -5,9 +5,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/onscreen/onscreen/internal/api/middleware"
@@ -53,10 +55,27 @@ func (e *TOTPFailedError) Error() string { return ErrBadTOTPCode.Error() }
 // Is makes errors.Is(err, ErrBadTOTPCode) hold.
 func (e *TOTPFailedError) Is(target error) bool { return target == ErrBadTOTPCode }
 
+// TOTPResetResult is what AdminResetTOTP did: UserExists false means no such
+// user (nothing changed); WasEnabled whether 2FA was on before the reset;
+// SessionsRevoked how many sign-ins it ended.
+type TOTPResetResult struct {
+	UserExists      bool
+	WasEnabled      bool
+	SessionsRevoked int64
+}
+
 // TOTPService is the domain surface for two-factor auth. Implemented by
 // the cmd/server authService (it already holds the DB, token maker, and
 // encryptor the TOTP flow needs).
 type TOTPService interface {
+	// ReauthVerifier is the current-password (plus second factor when one is
+	// enrolled) step-up: enrolment asks the account's own password, and an
+	// admin's two-factor reset asks the acting admin's.
+	ReauthVerifier
+	// AdminResetTOTP turns another account's 2FA off for an admin: clears the
+	// secret and recovery codes, ends every sign-in and bumps the session
+	// epoch, atomically.
+	AdminResetTOTP(ctx context.Context, userID uuid.UUID) (TOTPResetResult, error)
 	// SetupTOTP stages a fresh secret (totp_enabled stays false) and
 	// returns the otpauth:// URI + base32 secret for the client to render
 	// as a QR / manual-entry string. Returns ErrTOTPAlreadyEnabled if 2FA
@@ -115,8 +134,41 @@ func (h *TOTPHandler) Status(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// maxStepUpBody bounds the JSON body of the password step-up endpoints
+// (2FA setup, admin 2FA reset): a password and a code.
+const maxStepUpBody = 8 << 10
+
+// stepUpBody is the step-up credential a request carries: the current
+// password and, when 2FA is enrolled, a code (TOTP or recovery code).
+type stepUpBody struct {
+	Password string `json:"password"`
+	TOTPCode string `json:"totp_code"`
+}
+
+// decodeStepUpBody reads an optional step-up body. An empty body (clients
+// that predate the step-up post none) decodes to empty fields, which the
+// caller answers with PASSWORD_REQUIRED; malformed JSON is a 400.
+func decodeStepUpBody(w http.ResponseWriter, r *http.Request) (stepUpBody, bool) {
+	var body stepUpBody
+	r.Body = http.MaxBytesReader(w, r.Body, maxStepUpBody)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		respond.BadRequest(w, r, "invalid request body")
+		return body, false
+	}
+	return body, true
+}
+
 // Setup — POST /auth/totp/setup (authenticated). Stages a secret and
 // returns the provisioning details; does not enable 2FA yet.
+//
+// Body: {"password": "<current password>"}. Enrolment decides how the account
+// signs in from here on, so it takes the account password, not just a
+// session: otherwise anyone holding a session for a moment (a stolen cookie
+// or bearer, an XSS fetch, an unlocked device) could enrol their own
+// authenticator, keep the recovery codes and sign the owner out everywhere,
+// leaving an account whose password no longer works without a code the owner
+// never had. Activate needs no password: it only confirms the secret this
+// step returned to the caller.
 func (h *TOTPHandler) Setup(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.ClaimsFromContext(r.Context())
 	if claims == nil {
@@ -129,7 +181,45 @@ func (h *TOTPHandler) Setup(w http.ResponseWriter, r *http.Request) {
 	if blockSwitchedSession(w, r, "error.pinSession.setUpTwoFactor") {
 		return
 	}
-	url, secret, err := h.svc.SetupTOTP(r.Context(), claims.UserID, claims.Username)
+	body, ok := decodeStepUpBody(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	// Already on: answer 409 before the step-up, which would otherwise ask
+	// for (and count a failure against) a second factor nobody meant to give.
+	enabled, _, err := h.svc.TOTPStatus(ctx, claims.UserID)
+	if err != nil {
+		h.logErr(r, "totp setup: status", err)
+		respond.InternalError(w, r)
+		return
+	}
+	if enabled {
+		respond.Fail(w, r, http.StatusConflict, "TOTP_ALREADY_ENABLED", "error.totp.alreadyEnabled", nil)
+		return
+	}
+	if body.Password == "" {
+		// Not counted as a failed step-up: an outdated client sends no
+		// password at all, and must not burn the user's step-up budget.
+		respond.Fail(w, r, http.StatusBadRequest, "PASSWORD_REQUIRED", "error.totp.passwordRequired", nil)
+		return
+	}
+	switch err := h.svc.VerifyReauth(ctx, claims.UserID, body.Password, ""); {
+	case err == nil:
+	case errors.Is(err, ErrReauthNoLocalPassword):
+		respond.Fail(w, r, http.StatusBadRequest, "TOTP_LOCAL_ONLY", "error.totp.localOnly", nil)
+		return
+	default:
+		if h.audit != nil {
+			uid := claims.UserID
+			h.audit.Log(ctx, &uid, audit.ActionTOTPSetupDenied, uid.String(), nil, audit.ClientIP(r))
+		}
+		// 403, not 401: a wrong password is not a dead session, and a 401
+		// sends clients into their refresh-and-retry path.
+		respond.Fail(w, r, http.StatusForbidden, "REAUTH_FAILED", "error.reauth.passwordIncorrect", nil)
+		return
+	}
+	url, secret, err := h.svc.SetupTOTP(ctx, claims.UserID, claims.Username)
 	if err != nil {
 		if errors.Is(err, ErrTOTPAlreadyEnabled) {
 			respond.Fail(w, r, http.StatusConflict, "TOTP_ALREADY_ENABLED", "error.totp.alreadyEnabled", nil)
@@ -190,6 +280,10 @@ func (h *TOTPHandler) Activate(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if h.audit != nil {
+		uid := claims.UserID
+		h.audit.Log(r.Context(), &uid, audit.ActionTOTPEnable, uid.String(), nil, audit.ClientIP(r))
+	}
 	respond.Success(w, r, map[string]any{"recovery_codes": codes})
 }
 
@@ -223,7 +317,85 @@ func (h *TOTPHandler) Disable(w http.ResponseWriter, r *http.Request) {
 		respond.InternalError(w, r)
 		return
 	}
+	if h.audit != nil {
+		uid := claims.UserID
+		h.audit.Log(r.Context(), &uid, audit.ActionTOTPDisable, uid.String(), nil, audit.ClientIP(r))
+	}
 	respond.Success(w, r, map[string]any{"enabled": false})
+}
+
+// AdminReset — POST /users/{id}/totp/reset (admin). Turns another account's
+// two-factor off so its owner can sign in with the password alone, and ends
+// every sign-in the account has: the recovery for an owner who lost their
+// authenticator, and for an account a hijacked session enrolled its own
+// authenticator on and then signed the owner out of (only the hijacker's
+// session would survive otherwise). The secret, recovery codes, sign-ins and
+// epoch change in one statement.
+//
+// Body: {"password", "totp_code"}: the ACTING admin's step-up. With an
+// admin's password reset, this reset takes over any account, so an admin
+// session alone (a stolen cookie, an XSS request) must not be enough. A
+// federated admin, who has no local password, proceeds like a restore does
+// (recorded). An admin's own 2FA is changed from Settings > Security instead,
+// which asks for a code.
+func (h *TOTPHandler) AdminReset(w http.ResponseWriter, r *http.Request) {
+	claims := middleware.ClaimsFromContext(r.Context())
+	if claims == nil || !claims.IsAdmin {
+		respond.Forbidden(w, r)
+		return
+	}
+	targetID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		respond.BadRequest(w, r, "invalid user id")
+		return
+	}
+	if targetID == claims.UserID {
+		respond.Fail(w, r, http.StatusBadRequest, "TOTP_RESET_SELF", "error.totp.resetSelf", nil)
+		return
+	}
+	body, ok := decodeStepUpBody(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	actor := claims.UserID
+	stepUp := "verified"
+	switch err := h.svc.VerifyReauth(ctx, actor, body.Password, body.TOTPCode); {
+	case err == nil:
+	case errors.Is(err, ErrReauthNoLocalPassword):
+		stepUp = "skipped_federated_admin"
+		if h.logger != nil {
+			h.logger.WarnContext(ctx, "totp reset: step-up skipped for federated admin (no local password)",
+				"user_id", actor)
+		}
+	default:
+		if h.audit != nil {
+			h.audit.Log(ctx, &actor, audit.ActionTOTPResetDenied, targetID.String(), nil, audit.ClientIP(r))
+		}
+		respond.Fail(w, r, http.StatusForbidden, "REAUTH_FAILED", "error.reauth.incorrectParens", nil)
+		return
+	}
+	res, err := h.svc.AdminResetTOTP(ctx, targetID)
+	if err != nil {
+		h.logErr(r, "totp admin reset", err)
+		respond.InternalError(w, r)
+		return
+	}
+	if !res.UserExists {
+		respond.NotFound(w, r)
+		return
+	}
+	if h.audit != nil {
+		h.audit.Log(ctx, &actor, audit.ActionTOTPReset, targetID.String(), map[string]any{
+			"was_enabled":      res.WasEnabled,
+			"sessions_revoked": res.SessionsRevoked,
+			"step_up":          stepUp,
+		}, audit.ClientIP(r))
+	}
+	respond.Success(w, r, map[string]any{
+		"was_enabled":      res.WasEnabled,
+		"sessions_revoked": res.SessionsRevoked,
+	})
 }
 
 // Verify — POST /auth/totp/verify (public). Second step of a two-step

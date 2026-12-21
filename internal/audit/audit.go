@@ -190,6 +190,21 @@ const (
 	ActionAPIKeyCreate = "api_key.create"
 	ActionAPIKeyDelete = "api_key.delete"
 
+	// Two-factor (TOTP) changes. ActionTOTPEnable / ActionTOTPDisable record a
+	// user turning their own 2FA on (activate) or off (with a code);
+	// ActionTOTPSetupDenied a 2FA enrolment refused because the current
+	// password was wrong (what a hijacked session trying to lock the owner out
+	// looks like). user_id and target are the user. ActionTOTPReset records an
+	// admin's "reset two-factor" on another account: user_id is the admin,
+	// target the account; detail says whether 2FA was on and how many sign-ins
+	// were ended. ActionTOTPResetDenied is that reset refused at the admin's
+	// own password step-up.
+	ActionTOTPEnable      = "auth.totp_enable"
+	ActionTOTPDisable     = "auth.totp_disable"
+	ActionTOTPSetupDenied = "auth.totp_setup_denied"
+	ActionTOTPReset       = "auth.totp_reset"
+	ActionTOTPResetDenied = "auth.totp_reset_denied"
+
 	// ActionUserDataExport records a "Download my data" archive being made.
 	// user_id is the actor, target the account exported (the same user, or
 	// another one when an admin answers a data request — detail.by_admin).

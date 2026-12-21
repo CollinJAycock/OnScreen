@@ -3,6 +3,7 @@ package v1
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -26,9 +27,28 @@ type mockTOTPService struct {
 	statusEnabled         bool
 	statusRemaining       int
 	statusErr             error
+	// Step-up: reauthErr is what VerifyReauth answers; reauthCalls records
+	// each call's password.
+	reauthErr   error
+	reauthCalls []string
+	setupCalls  int
+	// Admin reset.
+	resetResult TOTPResetResult
+	resetErr    error
+	resetCalls  []uuid.UUID
+}
+
+func (m *mockTOTPService) VerifyReauth(_ context.Context, _ uuid.UUID, password, _ string) error {
+	m.reauthCalls = append(m.reauthCalls, password)
+	return m.reauthErr
+}
+func (m *mockTOTPService) AdminResetTOTP(_ context.Context, id uuid.UUID) (TOTPResetResult, error) {
+	m.resetCalls = append(m.resetCalls, id)
+	return m.resetResult, m.resetErr
 }
 
 func (m *mockTOTPService) SetupTOTP(_ context.Context, _ uuid.UUID, _ string) (string, string, error) {
+	m.setupCalls++
 	return m.setupURL, m.setupSecret, m.setupErr
 }
 func (m *mockTOTPService) ActivateTOTP(_ context.Context, _ uuid.UUID, _ string) ([]string, error) {
@@ -63,7 +83,7 @@ func newTOTPHandler(svc TOTPService) *TOTPHandler {
 func TestTOTP_Setup_AlreadyEnabled409(t *testing.T) {
 	h := newTOTPHandler(&mockTOTPService{setupErr: ErrTOTPAlreadyEnabled})
 	rec := httptest.NewRecorder()
-	h.Setup(rec, totpReq("POST", "/auth/totp/setup", "{}", true))
+	h.Setup(rec, totpReq("POST", "/auth/totp/setup", `{"password":"pw"}`, true))
 	if rec.Code != http.StatusConflict {
 		t.Errorf("status = %d, want 409", rec.Code)
 	}
@@ -72,7 +92,7 @@ func TestTOTP_Setup_AlreadyEnabled409(t *testing.T) {
 func TestTOTP_Setup_Success(t *testing.T) {
 	h := newTOTPHandler(&mockTOTPService{setupURL: "otpauth://totp/x", setupSecret: "SECRET"})
 	rec := httptest.NewRecorder()
-	h.Setup(rec, totpReq("POST", "/auth/totp/setup", "{}", true))
+	h.Setup(rec, totpReq("POST", "/auth/totp/setup", `{"password":"pw"}`, true))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -173,4 +193,134 @@ func TestTOTP_Status_ReportsEnabledAndRemaining(t *testing.T) {
 	if !strings.Contains(body, `"enabled":true`) || !strings.Contains(body, `"recovery_codes_remaining":7`) {
 		t.Errorf("unexpected status body: %s", body)
 	}
+}
+
+// Enrolment takes the account password: a session alone (a stolen cookie or
+// bearer, an XSS fetch, an unlocked device) must not be able to enrol its own
+// authenticator and lock the owner out. A missing password is refused without
+// counting against the step-up budget (old clients post no body), a wrong one
+// is refused and audited, and nothing is staged in either case.
+func TestTOTP_Setup_RequiresCurrentPassword(t *testing.T) {
+	cases := []struct {
+		name      string
+		body      string
+		reauthErr error
+		want      int
+		wantCode  string
+		wantCalls int // VerifyReauth calls
+	}{
+		{"no body", "", nil, http.StatusBadRequest, "PASSWORD_REQUIRED", 0},
+		{"empty password", `{"password":""}`, nil, http.StatusBadRequest, "PASSWORD_REQUIRED", 0},
+		{"wrong password", `{"password":"guess"}`, errors.New("invalid password"), http.StatusForbidden, "REAUTH_FAILED", 1},
+		{"federated account", `{"password":"x"}`, ErrReauthNoLocalPassword, http.StatusBadRequest, "TOTP_LOCAL_ONLY", 1},
+		{"malformed body", `{"password":`, nil, http.StatusBadRequest, "", 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			svc := &mockTOTPService{reauthErr: c.reauthErr, setupURL: "otpauth://totp/x", setupSecret: "S"}
+			h := newTOTPHandler(svc)
+			rec := httptest.NewRecorder()
+			h.Setup(rec, totpReq("POST", "/auth/totp/setup", c.body, true))
+			if rec.Code != c.want {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, c.want, rec.Body.String())
+			}
+			if c.wantCode != "" && !strings.Contains(rec.Body.String(), `"code":"`+c.wantCode+`"`) {
+				t.Errorf("body %s lacks code %s", rec.Body.String(), c.wantCode)
+			}
+			if len(svc.reauthCalls) != c.wantCalls {
+				t.Errorf("VerifyReauth called %d times, want %d", len(svc.reauthCalls), c.wantCalls)
+			}
+			if svc.setupCalls != 0 {
+				t.Error("a secret was staged without the password")
+			}
+		})
+	}
+
+	// The right password stages the secret, and is what was verified.
+	svc := &mockTOTPService{setupURL: "otpauth://totp/x", setupSecret: "S"}
+	rec := httptest.NewRecorder()
+	newTOTPHandler(svc).Setup(rec, totpReq("POST", "/auth/totp/setup", `{"password":"correct horse"}`, true))
+	if rec.Code != http.StatusOK || svc.setupCalls != 1 {
+		t.Fatalf("status = %d, setup calls = %d; want 200, 1", rec.Code, svc.setupCalls)
+	}
+	if len(svc.reauthCalls) != 1 || svc.reauthCalls[0] != "correct horse" {
+		t.Errorf("VerifyReauth got %v", svc.reauthCalls)
+	}
+
+	// Already enabled: 409 before any step-up (which would otherwise demand,
+	// and count a failure against, a second factor).
+	svc = &mockTOTPService{statusEnabled: true}
+	rec = httptest.NewRecorder()
+	newTOTPHandler(svc).Setup(rec, totpReq("POST", "/auth/totp/setup", `{"password":"pw"}`, true))
+	if rec.Code != http.StatusConflict || len(svc.reauthCalls) != 0 {
+		t.Errorf("status = %d, reauth calls = %d; want 409, 0", rec.Code, len(svc.reauthCalls))
+	}
+}
+
+func totpAdminReq(t *testing.T, actor uuid.UUID, isAdmin bool, target, body string) *http.Request {
+	t.Helper()
+	req := httptest.NewRequest("POST", "/users/"+target+"/totp/reset", strings.NewReader(body))
+	req = withChiParam(req, "id", target)
+	return req.WithContext(middleware.WithClaims(req.Context(), &auth.Claims{UserID: actor, Username: "admin", IsAdmin: isAdmin}))
+}
+
+// An admin can reset another account's 2FA (there was no way back before but
+// editing the database), behind the acting admin's own step-up.
+func TestTOTP_AdminReset(t *testing.T) {
+	admin, target := uuid.New(), uuid.New()
+
+	t.Run("resets after step-up", func(t *testing.T) {
+		svc := &mockTOTPService{resetResult: TOTPResetResult{UserExists: true, WasEnabled: true, SessionsRevoked: 3}}
+		rec := httptest.NewRecorder()
+		newTOTPHandler(svc).AdminReset(rec, totpAdminReq(t, admin, true, target.String(), `{"password":"pw","totp_code":"123456"}`))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+		}
+		if len(svc.resetCalls) != 1 || svc.resetCalls[0] != target {
+			t.Errorf("reset calls = %v, want [%s]", svc.resetCalls, target)
+		}
+		if !strings.Contains(rec.Body.String(), `"sessions_revoked":3`) || !strings.Contains(rec.Body.String(), `"was_enabled":true`) {
+			t.Errorf("body = %s", rec.Body.String())
+		}
+	})
+	t.Run("wrong step-up refused", func(t *testing.T) {
+		svc := &mockTOTPService{reauthErr: errors.New("invalid password")}
+		rec := httptest.NewRecorder()
+		newTOTPHandler(svc).AdminReset(rec, totpAdminReq(t, admin, true, target.String(), `{"password":"guess"}`))
+		if rec.Code != http.StatusForbidden || len(svc.resetCalls) != 0 {
+			t.Errorf("status = %d, reset calls = %d; want 403, 0", rec.Code, len(svc.resetCalls))
+		}
+	})
+	t.Run("federated admin proceeds", func(t *testing.T) {
+		svc := &mockTOTPService{reauthErr: ErrReauthNoLocalPassword, resetResult: TOTPResetResult{UserExists: true}}
+		rec := httptest.NewRecorder()
+		newTOTPHandler(svc).AdminReset(rec, totpAdminReq(t, admin, true, target.String(), `{}`))
+		if rec.Code != http.StatusOK || len(svc.resetCalls) != 1 {
+			t.Errorf("status = %d, reset calls = %d; want 200, 1", rec.Code, len(svc.resetCalls))
+		}
+	})
+	t.Run("own account refused", func(t *testing.T) {
+		svc := &mockTOTPService{}
+		rec := httptest.NewRecorder()
+		newTOTPHandler(svc).AdminReset(rec, totpAdminReq(t, admin, true, admin.String(), `{"password":"pw"}`))
+		if rec.Code != http.StatusBadRequest || len(svc.resetCalls) != 0 || len(svc.reauthCalls) != 0 {
+			t.Errorf("status = %d, reset calls = %d; want 400, 0", rec.Code, len(svc.resetCalls))
+		}
+	})
+	t.Run("non-admin refused", func(t *testing.T) {
+		svc := &mockTOTPService{}
+		rec := httptest.NewRecorder()
+		newTOTPHandler(svc).AdminReset(rec, totpAdminReq(t, admin, false, target.String(), `{"password":"pw"}`))
+		if rec.Code != http.StatusForbidden || len(svc.resetCalls) != 0 {
+			t.Errorf("status = %d, reset calls = %d; want 403, 0", rec.Code, len(svc.resetCalls))
+		}
+	})
+	t.Run("unknown user", func(t *testing.T) {
+		svc := &mockTOTPService{resetResult: TOTPResetResult{UserExists: false}}
+		rec := httptest.NewRecorder()
+		newTOTPHandler(svc).AdminReset(rec, totpAdminReq(t, admin, true, target.String(), `{"password":"pw"}`))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("status = %d, want 404", rec.Code)
+		}
+	})
 }

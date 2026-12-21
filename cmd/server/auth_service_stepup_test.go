@@ -126,6 +126,18 @@ func (f *stepUpFakeDB) BumpSessionEpoch(_ context.Context, id uuid.UUID) error {
 	f.epochBumps = append(f.epochBumps, id)
 	return f.bumpErr
 }
+func (f *stepUpFakeDB) AdminResetUserTOTP(_ context.Context, id uuid.UUID) (gen.AdminResetUserTOTPRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[id]
+	if !ok {
+		return gen.AdminResetUserTOTPRow{}, nil
+	}
+	was := u.TotpEnabled
+	u.TotpEnabled, u.TotpSecret = false, nil
+	f.users[id] = u
+	return gen.AdminResetUserTOTPRow{UserExists: true, WasEnabled: was, SessionsRevoked: 2}, nil
+}
 func (f *stepUpFakeDB) DeleteAPIKeysForSession(_ context.Context, arg gen.DeleteAPIKeysForSessionParams) (int64, error) {
 	f.keyRevokes = append(f.keyRevokes, arg)
 	return f.keysRevoked, f.keyRevokeErr
@@ -833,5 +845,36 @@ func TestLogout_DoesNotRevokeOtherDevicesSegmentTokens(t *testing.T) {
 	}
 	if len(rev.revoked) != 0 {
 		t.Fatalf("single-device logout revoked all segment tokens: %v", rev.revoked)
+	}
+}
+
+// An admin's two-factor reset reports what the statement did and, like every
+// other full sign-out, revokes the account's HLS segment tokens. An unknown
+// user changes nothing and revokes nothing.
+func TestAdminResetTOTP_ReportsAndRevokesSegmentTokens(t *testing.T) {
+	f := newStepUpFixture(t)
+	rev := &fakeSegRevoker{}
+	f.svc.segTokens = rev
+
+	res, err := f.svc.AdminResetTOTP(context.Background(), f.userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.UserExists || !res.WasEnabled || res.SessionsRevoked != 2 {
+		t.Errorf("result = %+v", res)
+	}
+	if f.db.users[f.userID].TotpEnabled {
+		t.Error("2FA still on after the reset")
+	}
+	if len(rev.revoked) != 1 || rev.revoked[0] != f.userID {
+		t.Errorf("segment tokens revoked for %v, want [%s]", rev.revoked, f.userID)
+	}
+
+	res, err = f.svc.AdminResetTOTP(context.Background(), uuid.New())
+	if err != nil || res.UserExists {
+		t.Errorf("unknown user: %+v, %v", res, err)
+	}
+	if len(rev.revoked) != 1 {
+		t.Errorf("segment tokens revoked for an unknown user: %v", rev.revoked)
 	}
 }

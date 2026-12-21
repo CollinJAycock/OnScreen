@@ -1057,6 +1057,11 @@ func NewRouter(h *Handlers) http.Handler {
 					}
 					r.Get("/users/{id}/libraries", h.User.GetUserLibraries)
 					r.Put("/users/{id}/libraries", h.User.SetUserLibraries)
+					// Reset another account's two-factor (with the acting
+					// admin's password step-up).
+					if h.TOTP != nil {
+						r.Post("/users/{id}/totp/reset", h.TOTP.AdminReset)
+					}
 				})
 			}
 

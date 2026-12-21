@@ -10,10 +10,11 @@ const mockSettingsGet = vi.hoisted(() => vi.fn());
 const mockSettingsUpdate = vi.hoisted(() => vi.fn());
 const mockToastSuccess = vi.hoisted(() => vi.fn());
 const mockToastError = vi.hoisted(() => vi.fn());
+const mockResetTwoFactor = vi.hoisted(() => vi.fn());
 
 vi.mock('#lib/api.ts', () => ({
   api: { getUser: mockGetUser, setViewAs: vi.fn() },
-  userApi: { list: mockUserList, setRequestPermissions: mockSetPerms },
+  userApi: { list: mockUserList, setRequestPermissions: mockSetPerms, resetTwoFactor: mockResetTwoFactor },
   inviteApi: { list: vi.fn().mockResolvedValue([]) },
   profileApi: { list: mockProfiles },
   settingsApi: { get: mockSettingsGet, update: mockSettingsUpdate },
@@ -302,5 +303,62 @@ describe('Users page — request limits', () => {
     await fireEvent.click(limitsBtn('alice'));
     expect(sw('Can request for alice').getAttribute('aria-checked')).toBe('true');
     expect(input('Request limit window in days').value).toBe('7');
+  });
+});
+
+describe('Users page — reset two-factor', () => {
+  const kebab = (name: string) => screen.getByRole('button', { name: `Actions for ${name}` });
+
+  beforeEach(() => {
+    mockUserList.mockResolvedValue({
+      items: [
+        user({ id: 'admin', username: 'boss', is_admin: true, totp_enabled: true }),
+        user({ id: 'u1', username: 'alice', totp_enabled: true }),
+        user({ id: 'u2', username: 'bob' }),
+      ],
+      total: 3,
+    });
+    mockResetTwoFactor.mockResolvedValue({ was_enabled: true, sessions_revoked: 2 });
+  });
+
+  it('offers the reset only for other users who have 2FA on', async () => {
+    render(Page);
+    await waitFor(() => expect(screen.getByText('alice')).toBeTruthy());
+    await fireEvent.click(kebab('bob'));
+    expect(screen.queryByRole('menuitem', { name: /reset two-factor/i })).toBeNull();
+    await fireEvent.click(kebab('boss'));
+    expect(screen.queryByRole('menuitem', { name: /reset two-factor/i })).toBeNull();
+    await fireEvent.click(kebab('alice'));
+    expect(screen.getByRole('menuitem', { name: /reset two-factor/i })).toBeTruthy();
+  });
+
+  it("sends the acting admin's password and code, then reloads the list", async () => {
+    render(Page);
+    await waitFor(() => expect(screen.getByText('alice')).toBeTruthy());
+    await fireEvent.click(kebab('alice'));
+    await fireEvent.click(screen.getByRole('menuitem', { name: /reset two-factor/i }));
+
+    const submit = screen.getByRole('button', { name: 'Reset two-factor' }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    await fireEvent.input(screen.getByLabelText('Your password'), { target: { value: 'admin-pw' } });
+    await fireEvent.input(screen.getByLabelText('Your 2FA code (if you use 2FA)'), { target: { value: ' 123456 ' } });
+    await fireEvent.click(submit);
+
+    await waitFor(() => expect(mockResetTwoFactor).toHaveBeenCalledWith('u1', 'admin-pw', '123456'));
+    await waitFor(() => expect(mockToastSuccess).toHaveBeenCalledWith('Two-factor turned off for "alice"'));
+    expect(mockUserList).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the server's error when the admin's step-up fails", async () => {
+    mockResetTwoFactor.mockRejectedValue(new Error('password (or 2FA code) incorrect'));
+    render(Page);
+    await waitFor(() => expect(screen.getByText('alice')).toBeTruthy());
+    await fireEvent.click(kebab('alice'));
+    await fireEvent.click(screen.getByRole('menuitem', { name: /reset two-factor/i }));
+    await fireEvent.input(screen.getByLabelText('Your password'), { target: { value: 'guess' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Reset two-factor' }));
+
+    await waitFor(() => expect(mockToastError).toHaveBeenCalledWith('password (or 2FA code) incorrect'));
+    expect(mockToastSuccess).not.toHaveBeenCalled();
   });
 });

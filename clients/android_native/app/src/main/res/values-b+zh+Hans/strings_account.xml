@@ -73,6 +73,8 @@
     <string name="security_two_factor">双重验证</string>
     <string name="security_intro">使用身份验证器应用生成的验证码保护密码登录。</string>
     <string name="security_enable">开启双重验证</string>
+    <string name="security_current_password">当前密码</string>
+    <string name="security_password_hint">设置双重验证需要输入你的当前密码。</string>
     <string name="security_step1">1. 在身份验证器应用中扫描此二维码，或手动输入密钥。</string>
     <string name="security_qr_code">双重验证二维码</string>
     <string name="security_step2">2. 输入 6 位验证码以确认。</string>

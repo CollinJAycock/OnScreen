@@ -44,6 +44,15 @@
   let resetPassword = '';
   let resetting = false;
 
+  // Two-factor reset: turns another user's 2FA off and signs them out
+  // everywhere. The server asks for the ACTING admin's password (and 2FA
+  // code, when the admin has 2FA on): an admin session alone must not be
+  // able to strip someone's second factor.
+  let tfaTarget: User | null = null;
+  let tfaPassword = '';
+  let tfaCode = '';
+  let tfaResetting = false;
+
   // Library access
   let librariesTarget: User | null = null;
   let libraryAccess: UserLibraryAccess[] = [];
@@ -391,6 +400,31 @@
       toast.error(e instanceof Error ? e.message : translate('settings.users.resetFailed'));
     } finally {
       resetting = false;
+    }
+  }
+
+  function openTwoFactorReset(user: User) {
+    tfaTarget = user;
+    tfaPassword = '';
+    tfaCode = '';
+  }
+
+  async function handleTwoFactorReset() {
+    if (!tfaTarget || !tfaPassword) return;
+    tfaResetting = true;
+    try {
+      const name = tfaTarget.username;
+      await userApi.resetTwoFactor(tfaTarget.id, tfaPassword, tfaCode.trim());
+      toast.success(translate('settings.users.twoFactorReset', { name }));
+      tfaTarget = null;
+      tfaPassword = '';
+      tfaCode = '';
+      await loadUsers();
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : translate('settings.users.twoFactorResetFailed'));
+      tfaCode = '';
+    } finally {
+      tfaResetting = false;
     }
   }
 
@@ -859,6 +893,9 @@
         {/if}
         <button class="menu-item" role="menuitem" on:click={() => runRowAction((u) => { devicesTarget = u; }, mu)}>{$i18n('settings.users.menuDevices')}</button>
         <button class="menu-item" role="menuitem" on:click={() => runRowAction((u) => { resetTarget = u; resetPassword = ''; }, mu)}>{$i18n('settings.users.menuReset')}</button>
+        {#if mu.totp_enabled && !isSelf(mu)}
+          <button class="menu-item" role="menuitem" on:click={() => runRowAction(openTwoFactorReset, mu)}>{$i18n('settings.users.menuResetTwoFactor')}</button>
+        {/if}
         {#if !isSelf(mu)}
           <div class="menu-sep"></div>
           <button class="menu-item danger" role="menuitem" on:click={() => runRowAction((u) => { deleteTarget = u; }, mu)}>{$i18n('settings.users.menuDelete')}</button>
@@ -1202,6 +1239,44 @@
         <div class="dialog-actions">
           <button class="btn-cancel" on:click={() => devicesTarget = null}>{$i18n('common.close')}</button>
         </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Reset two-factor dialog -->
+  {#if tfaTarget}
+    <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+    <div class="overlay" on:click={() => tfaTarget = null}>
+      <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+      <div class="dialog" on:click|stopPropagation>
+        <h2>{$i18n('settings.users.resetTwoFactorTitle')}</h2>
+        <p>{#each $i18n.rich('settings.users.resetTwoFactorBody', { name: tfaTarget.username }) as seg}{#if seg.param === 'name'}<strong>{seg.text}</strong>{:else}{seg.text}{/if}{/each}</p>
+        <form on:submit|preventDefault={handleTwoFactorReset}>
+          <input
+            type="password"
+            bind:value={tfaPassword}
+            aria-label={$i18n('settings.users.yourPassword')}
+            placeholder={$i18n('settings.users.yourPassword')}
+            autocomplete="current-password"
+            required
+            style="width:100%;padding:0.5rem 0.7rem;border:1px solid #333;border-radius:6px;background:#0d0d14;color:#eee;font-size:0.9rem;margin:0.75rem 0 0.5rem;"
+          />
+          <input
+            type="text"
+            bind:value={tfaCode}
+            aria-label={$i18n('settings.users.yourTwoFactorCode')}
+            placeholder={$i18n('settings.users.yourTwoFactorCode')}
+            autocomplete="one-time-code"
+            inputmode="text"
+            style="width:100%;padding:0.5rem 0.7rem;border:1px solid #333;border-radius:6px;background:#0d0d14;color:#eee;font-size:0.9rem;margin:0 0 0.75rem;"
+          />
+          <div class="dialog-actions">
+            <button type="button" class="btn-cancel" on:click={() => tfaTarget = null}>{$i18n('settings.users.cancel')}</button>
+            <button type="submit" class="btn-save" disabled={tfaResetting || !tfaPassword}>
+              {tfaResetting ? $i18n('settings.users.resetting') : $i18n('settings.users.resetTwoFactorButton')}
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   {/if}

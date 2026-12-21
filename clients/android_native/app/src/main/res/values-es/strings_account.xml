@@ -73,6 +73,8 @@
     <string name="security_two_factor">Verificación en dos pasos</string>
     <string name="security_intro">Protege el inicio de sesión con contraseña con un código de una app de autenticación.</string>
     <string name="security_enable">Activar 2FA</string>
+    <string name="security_current_password">Contraseña actual</string>
+    <string name="security_password_hint">Para configurar la verificación en dos pasos se pide tu contraseña actual.</string>
     <string name="security_step1">1. Escanea este código QR con tu app de autenticación o escribe la clave a mano.</string>
     <string name="security_qr_code">Código QR de 2FA</string>
     <string name="security_step2">2. Escribe el código de 6 dígitos para confirmar.</string>

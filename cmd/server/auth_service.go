@@ -68,6 +68,9 @@ type authQuerier interface {
 	DeleteTOTPRecoveryCodes(ctx context.Context, userID uuid.UUID) error
 	ConsumeTOTPRecoveryCode(ctx context.Context, arg gen.ConsumeTOTPRecoveryCodeParams) (int64, error)
 	CountUnusedTOTPRecoveryCodes(ctx context.Context, userID uuid.UUID) (int64, error)
+	// AdminResetUserTOTP is an admin's two-factor reset: secret, recovery
+	// codes, sign-ins and epoch in one statement.
+	AdminResetUserTOTP(ctx context.Context, id uuid.UUID) (gen.AdminResetUserTOTPRow, error)
 }
 
 type authService struct {
@@ -937,6 +940,26 @@ func (s *authService) DisableTOTP(ctx context.Context, userID uuid.UUID, code st
 		return fmt.Errorf("disable totp: clear codes: %w", err)
 	}
 	return nil
+}
+
+// AdminResetTOTP is an admin's "reset two-factor" for another account: one
+// statement clears the secret and recovery codes, ends every sign-in and bumps
+// the session epoch (AdminResetUserTOTP). The account's HLS segment tokens go
+// too, as on every other full sign-out. The handler does the acting admin's
+// step-up and the audit entry.
+func (s *authService) AdminResetTOTP(ctx context.Context, userID uuid.UUID) (v1.TOTPResetResult, error) {
+	row, err := s.db.AdminResetUserTOTP(ctx, userID)
+	if err != nil {
+		return v1.TOTPResetResult{}, fmt.Errorf("admin reset totp: %w", err)
+	}
+	if row.UserExists {
+		s.revokeSegmentTokens(ctx, userID)
+	}
+	return v1.TOTPResetResult{
+		UserExists:      row.UserExists,
+		WasEnabled:      row.WasEnabled,
+		SessionsRevoked: row.SessionsRevoked,
+	}, nil
 }
 
 // VerifyTOTPLogin validates the login challenge token + second factor and

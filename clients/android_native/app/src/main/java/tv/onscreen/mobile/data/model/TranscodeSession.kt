@@ -112,6 +112,14 @@ data class TotpCodeRequest(
     val code: String,
 )
 
+/** Body of POST /auth/totp/setup: the account's current password. The
+ *  server refuses enrolment without it, so a session alone (a stolen token,
+ *  an unlocked phone) can't enrol its own authenticator on the account. */
+@JsonClass(generateAdapter = true)
+data class TotpSetupRequest(
+    val password: String,
+)
+
 @JsonClass(generateAdapter = true)
 data class TotpSetupResponse(
     val otpauth_url: String,

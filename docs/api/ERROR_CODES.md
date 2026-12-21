@@ -38,6 +38,9 @@ releases.
 | `INVALID_CREDENTIALS` | 403 | `PUT /users/me/password`: the current password is wrong. Five wrong tries in 15 minutes lock the change out (`RATE_LIMITED`, 429). |
 | `NO_LOCAL_PASSWORD` | 409 | `PUT /users/me/password` on an account with no OnScreen password: it signs in through single sign-on or LDAP, or it's a managed profile. Change the password with the identity provider. |
 | `PIN_SESSION_FORBIDDEN` | 403 | A session reached by switching profile with a PIN tried to change a PIN or password, create a profile or an API key, set up two-factor auth or delete the account. Sign in with the account password first. |
+| `PASSWORD_REQUIRED` | 400 | `POST /auth/totp/setup` without `{"password"}`: two-factor enrolment takes the account's current password. Not counted as a failed attempt. |
+| `REAUTH_FAILED` | 403 | A step-up check failed: the current password (or, where 2FA is on, the code) was wrong, or the per-user step-up limit (10 misses per 15 minutes, shared with 2FA disable) was hit. Returned by `POST /auth/totp/setup`, `POST /users/{id}/totp/reset` and backup restore (the worker-credentials reveal answers 401). |
+| `TOTP_RESET_SELF` | 400 | `POST /users/{id}/totp/reset` on the caller's own account. Turn your own 2FA off with a code (`POST /auth/totp/disable`). |
 | `PROFILE_LIMIT` | 409 | `POST /profiles`: the account already owns 20 managed profiles. |
 | `PATH_MAPPING_INVALID` | 422 | `PUT /settings/storage`: a multi-site path mapping isn't folder-to-folder, isn't absolute, contains `..`, maps from the filesystem root, or maps from a path that isn't a library folder (or a folder inside or above one). The message names the mapping; nothing is saved. |
 

@@ -1235,7 +1235,10 @@ export const authApi = {
    *  (Settings → Security); verify is the public login second step. */
   totp: {
     status: () => api.get<{ enabled: boolean; recovery_codes_remaining: number }>('/auth/totp/status'),
-    setup: () => api.post<{ otpauth_url: string; secret: string }>('/auth/totp/setup'),
+    /** Enrolment takes the account's current password (the server refuses a
+     *  setup without it, so a stolen session can't enrol its own app). */
+    setup: (password: string) =>
+      api.post<{ otpauth_url: string; secret: string }>('/auth/totp/setup', { password }),
     activate: (code: string) => api.post<{ recovery_codes: string[] }>('/auth/totp/activate', { code }),
     disable: (code: string) => api.post<{ enabled: boolean }>('/auth/totp/disable', { code }),
     verify: async (loginChallengeToken: string, code: string) =>
@@ -1699,6 +1702,9 @@ export interface User {
   // Older servers omit both — treat absent as [].
   blocked_labels?: string[];
   allowed_labels?: string[];
+  // The user signs in with a second factor (admins can reset it). Older
+  // servers omit it.
+  totp_enabled?: boolean;
 }
 
 /** Body and response of PUT /users/{id}/label-restrictions. An omitted list
@@ -1803,6 +1809,15 @@ export const userApi = {
   /** Admin: sign a user out on every device. */
   revokeAllSessions: (userId: string) =>
     api.del(`/users/${userId}/sessions`),
+  /** Admin: turn another user's two-factor off (and sign them out on every
+   *  device), so they can sign in with their password alone. Takes the
+   *  ACTING admin's current password, plus their own 2FA code when they
+   *  have 2FA on. */
+  resetTwoFactor: (userId: string, password: string, totpCode: string) =>
+    api.post<{ was_enabled: boolean; sessions_revoked: number }>(`/users/${userId}/totp/reset`, {
+      password,
+      totp_code: totpCode,
+    }),
   /** Whether the target user's movie / TV requests skip the admin queue. */
   setRequestPermissions: (userId: string, perms: RequestPermissions) =>
     api.put<void>(`/users/${userId}/request-permissions`, perms),
