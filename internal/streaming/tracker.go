@@ -8,7 +8,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,6 +19,15 @@ import (
 )
 
 const entryTTL = 45 * time.Second
+
+// listCacheTTL is how long the Valkey-mode List result is reused. List SCANs
+// the whole keyspace (rate-limit buckets, sessions, segments: tens of
+// thousands of keys on a busy server) plus one GET per stream, and runs on
+// every /sessions poll and every playback start by a user with a stream
+// limit. A new or removed stream on this instance drops the cached list at
+// once; another instance's shows within listCacheTTL, well inside the lag
+// a stream already has before its first byte or heartbeat registers it.
+const listCacheTTL = 2 * time.Second
 
 // Entry represents one active direct-play stream. It is populated one of two
 // ways: from raw file-server traffic (Touch — FilePath set, MediaItemID zero)
@@ -64,6 +75,16 @@ type Tracker struct {
 	entries        map[string]*Entry
 	posMu          sync.Mutex
 	positionByItem map[uuid.UUID]itemPlayState
+
+	// Valkey-mode List cache (see listCacheTTL). listMu is held across a
+	// refresh so concurrent callers share one SCAN. gen counts new and
+	// removed entries on this instance; a list read under an older gen is
+	// not reused.
+	listMu    sync.Mutex
+	listAt    time.Time // zero = nothing cached
+	listGen   uint64
+	listCache []Entry
+	gen       atomic.Uint64
 }
 
 type itemPlayState struct {
@@ -131,7 +152,8 @@ func (t *Tracker) upsert(key string, init Entry, refresh func(*Entry)) {
 		if raw, err := t.v.Get(context.Background(), streamKey(key)); err == nil {
 			_ = json.Unmarshal([]byte(raw), &e)
 		}
-		if e.FirstSeen.IsZero() {
+		isNew := e.FirstSeen.IsZero()
+		if isNew {
 			e = init
 			e.FirstSeen = now
 		}
@@ -139,6 +161,11 @@ func (t *Tracker) upsert(key string, init Entry, refresh func(*Entry)) {
 		e.LastSeen = now
 		if b, err := json.Marshal(e); err == nil {
 			_ = t.v.Set(context.Background(), streamKey(key), string(b), entryTTL)
+		}
+		if isNew {
+			// A stream starting here must count at once (the stream limit
+			// reads List), not after the cached list expires.
+			t.gen.Add(1)
 		}
 		return
 	}
@@ -226,6 +253,7 @@ func (t *Tracker) remove(keys ...string) {
 			full[i] = streamKey(k)
 		}
 		_ = t.v.Del(context.Background(), full...)
+		t.gen.Add(1)
 		return
 	}
 	t.mu.Lock()
@@ -261,25 +289,24 @@ func (t *Tracker) HasStream(userID uuid.UUID, clientIP string, mediaItemID uuid.
 }
 
 // List returns all entries seen within entryTTL. Expired in-memory entries
-// are pruned on each call; Valkey entries expire automatically via TTL.
+// are pruned on each call; Valkey entries expire automatically via TTL, and
+// the Valkey listing is reused for listCacheTTL (see there). The returned
+// slice is the caller's own.
 func (t *Tracker) List() []Entry {
 	if t.v != nil {
-		keys, err := t.v.Scan(context.Background(), "stream:entry:*")
-		if err != nil || len(keys) == 0 {
-			return nil
+		t.listMu.Lock()
+		defer t.listMu.Unlock()
+		gen := t.gen.Load()
+		if !t.listAt.IsZero() && t.listGen == gen && time.Since(t.listAt) < listCacheTTL {
+			return slices.Clone(t.listCache)
 		}
-		var live []Entry
-		for _, k := range keys {
-			raw, err := t.v.Get(context.Background(), k)
-			if err != nil {
-				continue
-			}
-			var e Entry
-			if err := json.Unmarshal([]byte(raw), &e); err == nil {
-				live = append(live, e)
-			}
+		live, ok := t.listValkey()
+		if ok {
+			t.listCache, t.listAt, t.listGen = live, time.Now(), gen
+		} else {
+			t.listAt = time.Time{} // a failed SCAN is retried by the next call
 		}
-		return live
+		return slices.Clone(live)
 	}
 
 	cutoff := time.Now().Add(-entryTTL)
@@ -294,6 +321,26 @@ func (t *Tracker) List() []Entry {
 		live = append(live, *e)
 	}
 	return live
+}
+
+// listValkey reads every stream entry from Valkey. ok is false when the SCAN
+// failed (nothing to cache).
+func (t *Tracker) listValkey() (live []Entry, ok bool) {
+	keys, err := t.v.Scan(context.Background(), "stream:entry:*")
+	if err != nil {
+		return nil, false
+	}
+	for _, k := range keys {
+		raw, err := t.v.Get(context.Background(), k)
+		if err != nil {
+			continue
+		}
+		var e Entry
+		if err := json.Unmarshal([]byte(raw), &e); err == nil {
+			live = append(live, e)
+		}
+	}
+	return live, true
 }
 
 func streamKey(entryKey string) string { return "stream:entry:" + entryKey }

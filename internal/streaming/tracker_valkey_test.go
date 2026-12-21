@@ -2,8 +2,10 @@ package streaming
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/google/uuid"
@@ -116,5 +118,63 @@ func TestTracker_Valkey_GetItemState_MissingReturnsZero(t *testing.T) {
 	pos, dur := tr.GetItemState(uuid.New())
 	if pos != 0 || dur != 0 {
 		t.Errorf("missing item: got pos=%d dur=%d, want 0,0", pos, dur)
+	}
+}
+
+// List SCANs the whole Valkey keyspace, so its result is reused for
+// listCacheTTL: another instance's new stream shows once the cache ages out,
+// while a stream started or stopped on this instance shows at once (the
+// stream limit counts List).
+func TestTracker_Valkey_ListCached(t *testing.T) {
+	tr := newValkeyTracker(t)
+	ctx := context.Background()
+	user, item := uuid.New(), uuid.New()
+	tr.HeartbeatUser(user, "10.0.0.5", item, "TV", "")
+	if got := len(tr.List()); got != 1 {
+		t.Fatalf("entries = %d, want 1", got)
+	}
+
+	// Another instance's stream, written straight to Valkey.
+	other := Entry{UserID: uuid.New(), MediaItemID: uuid.New(), ClientIP: "10.0.0.9", LastSeen: time.Now()}
+	b, _ := json.Marshal(other)
+	if err := tr.v.Set(ctx, streamKey("elsewhere"), string(b), entryTTL); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(tr.List()); got != 1 {
+		t.Fatalf("entries within the cache TTL = %d, want the cached 1", got)
+	}
+
+	// A stream starting here invalidates the cache.
+	tr.HeartbeatUser(uuid.New(), "10.0.0.6", item, "Phone", "")
+	if got := len(tr.List()); got != 3 {
+		t.Fatalf("entries after a local start = %d, want 3", got)
+	}
+	// Refreshing an existing stream does not (it changes no count).
+	tr.HeartbeatUser(user, "10.0.0.5", item, "TV", "")
+	// A stop here does.
+	tr.RemoveHeartbeatUser(user, "10.0.0.5", item)
+	if got := len(tr.List()); got != 2 {
+		t.Fatalf("entries after a local stop = %d, want 2", got)
+	}
+
+	// Another instance's stop shows once the cache ages out.
+	if err := tr.v.Del(ctx, streamKey("elsewhere")); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(tr.List()); got != 2 {
+		t.Fatalf("entries within the cache TTL = %d, want the cached 2", got)
+	}
+	tr.listMu.Lock()
+	tr.listAt = tr.listAt.Add(-listCacheTTL)
+	tr.listMu.Unlock()
+	if got := len(tr.List()); got != 1 {
+		t.Fatalf("entries after the cache TTL = %d, want 1", got)
+	}
+
+	// Callers get their own copy.
+	l := tr.List()
+	l[0].ClientName = "mutated"
+	if tr.List()[0].ClientName == "mutated" {
+		t.Error("List returned the cached slice itself")
 	}
 }
