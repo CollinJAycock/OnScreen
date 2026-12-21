@@ -1876,7 +1876,7 @@ func run() error {
 		Digest:          digestHandler,
 		Items:           itemHandler,
 		ItemsAdmin:      v1.NewItemBulkAdminHandler(gen.New(rwPool), logger),
-		Labels:          v1.NewLabelHandler(gen.New(rwPool), logger).WithAudit(auditLogger),
+		Labels:          v1.NewLabelHandler(gen.New(rwPool), logger).WithAudit(auditLogger).WithCacheInvalidator(hubHandler),
 		Music:           v1.NewMusicHandler(gen.New(roPool), logger).WithLibraryAccess(libSvc),
 		WatchStatus:     v1.NewWatchStatusHandler(watchStatusSvc, logger).WithItemGate(gen.New(rwPool), libSvc).WithWatchlist(gen.New(rwPool)),
 		Audiobook:       v1.NewAudiobookHandler(gen.New(rwPool), libSvc, logger),

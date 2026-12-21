@@ -251,6 +251,44 @@ func TestLabelHandler_Apply(t *testing.T) {
 	}
 }
 
+type countingInvalidator struct{ n int }
+
+func (c *countingInvalidator) InvalidateItemCaches() { c.n++ }
+
+// A label edit changes what restricted profiles may see, so it drops the
+// cached trending rows like a metadata edit does. A request that changed
+// nothing (missing item, no rows touched) leaves the cache alone.
+func TestLabelHandler_EditsInvalidateItemCaches(t *testing.T) {
+	id := uuid.New()
+	inv := &countingInvalidator{}
+	h := NewLabelHandler(&mockLabelsDB{setRows: 1}, slog.Default()).WithCacheInvalidator(inv)
+	h.SetItem(httptest.NewRecorder(), labelReq("PUT", "/", `{"labels":["scary"]}`, true, map[string]string{"id": id.String()}))
+	if inv.n != 1 {
+		t.Fatalf("SetItem: %d invalidations, want 1", inv.n)
+	}
+
+	inv = &countingInvalidator{}
+	h = NewLabelHandler(&mockLabelsDB{setRows: 0}, slog.Default()).WithCacheInvalidator(inv)
+	h.SetItem(httptest.NewRecorder(), labelReq("PUT", "/", `{"labels":["scary"]}`, true, map[string]string{"id": id.String()}))
+	if inv.n != 0 {
+		t.Fatalf("SetItem on a missing item: %d invalidations, want 0", inv.n)
+	}
+
+	body := `{"item_ids":["` + id.String() + `"],"add":["scary"]}`
+	inv = &countingInvalidator{}
+	h = NewLabelHandler(&mockLabelsDB{addRows: 1}, slog.Default()).WithCacheInvalidator(inv)
+	h.Apply(httptest.NewRecorder(), labelReq("POST", "/", body, true, nil))
+	if inv.n != 1 {
+		t.Fatalf("Apply: %d invalidations, want 1", inv.n)
+	}
+	inv = &countingInvalidator{}
+	h = NewLabelHandler(&mockLabelsDB{}, slog.Default()).WithCacheInvalidator(inv)
+	h.Apply(httptest.NewRecorder(), labelReq("POST", "/", body, true, nil))
+	if inv.n != 0 {
+		t.Fatalf("Apply that changed no rows: %d invalidations, want 0", inv.n)
+	}
+}
+
 func TestLabelHandler_GetItemAndList(t *testing.T) {
 	db := &mockLabelsDB{labels: nil, inUse: []gen.ListLabelsInUseRow{{Label: "kids", ItemCount: 3}}}
 	h := NewLabelHandler(db, slog.Default())
