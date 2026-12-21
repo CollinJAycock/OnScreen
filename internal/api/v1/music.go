@@ -29,7 +29,8 @@ type MusicDB interface {
 	GetMediaItem(ctx context.Context, id uuid.UUID) (gen.GetMediaItemRow, error)
 	ListArtistAppearances(ctx context.Context, arg gen.ListArtistAppearancesParams) ([]gen.ListArtistAppearancesRow, error)
 	ListArtistCoListens(ctx context.Context, arg gen.ListArtistCoListensParams) ([]gen.ListArtistCoListensRow, error)
-	ListArtistProfiles(ctx context.Context, arg gen.ListArtistProfilesParams) ([]gen.ListArtistProfilesRow, error)
+	ListVisibleArtists(ctx context.Context, arg gen.ListVisibleArtistsParams) ([]gen.ListVisibleArtistsRow, error)
+	ListArtistProfileStats(ctx context.Context, libraryID uuid.UUID) ([]gen.ListArtistProfileStatsRow, error)
 	ListMixTracksForArtists(ctx context.Context, arg gen.ListMixTracksForArtistsParams) ([]gen.ListMixTracksForArtistsRow, error)
 	ListMixTracksInAlbum(ctx context.Context, arg gen.ListMixTracksInAlbumParams) ([]gen.ListMixTracksInAlbumRow, error)
 	ListMixTracksByGenres(ctx context.Context, arg gen.ListMixTracksByGenresParams) ([]gen.ListMixTracksByGenresRow, error)
@@ -42,13 +43,15 @@ type MusicHandler struct {
 	logger *slog.Logger
 	// rnd seeds each mix's shuffle; tests replace it for determinism.
 	rnd func() *rand.Rand
+	// profiles caches each library's artist statistics (similar artists).
+	profiles *artistProfileCache
 }
 
 // NewMusicHandler creates a MusicHandler.
 func NewMusicHandler(db MusicDB, logger *slog.Logger) *MusicHandler {
 	return &MusicHandler{db: db, logger: logger, rnd: func() *rand.Rand {
 		return rand.New(rand.NewSource(time.Now().UnixNano()))
-	}}
+	}, profiles: newArtistProfileCache()}
 }
 
 // WithLibraryAccess attaches the library-access checker.
@@ -212,12 +215,15 @@ func (h *MusicHandler) Similar(w http.ResponseWriter, r *http.Request) {
 }
 
 // similarArtists ranks the artists of the seed artist's library against it.
-// Only artists the caller may see (rating ceiling, labels) are candidates.
-// The profiles of every visible artist are returned too, by id, for the
-// response and the mix's genre pool.
-func (h *MusicHandler) similarArtists(ctx context.Context, r *http.Request, artist gen.GetMediaItemRow, limit int) ([]musicrec.SimilarArtist, map[uuid.UUID]gen.ListArtistProfilesRow, error) {
+// Only artists the caller may see (rating ceiling, labels) are candidates,
+// read per call; what they are ranked on comes from the library's cached
+// statistics (artistProfileCache). An artist newer than the cache ranks on
+// no genres, year or tracks until it refreshes. The profiles of every
+// visible artist are returned too, by id, for the response and the mix's
+// genre pool.
+func (h *MusicHandler) similarArtists(ctx context.Context, r *http.Request, artist gen.GetMediaItemRow, limit int) ([]musicrec.SimilarArtist, map[uuid.UUID]artistProfile, error) {
 	labels := callerLabels(r)
-	rows, err := h.db.ListArtistProfiles(ctx, gen.ListArtistProfilesParams{
+	rows, err := h.db.ListVisibleArtists(ctx, gen.ListVisibleArtistsParams{
 		LibraryID:     artist.LibraryID,
 		MaxRatingRank: dbconv.IntPtrToInt32Ptr(callerRatingRank(r)),
 		BlockedLabels: labels.BlockedArg(),
@@ -226,14 +232,21 @@ func (h *MusicHandler) similarArtists(ctx context.Context, r *http.Request, arti
 	if err != nil {
 		return nil, nil, err
 	}
-	profiles := make(map[uuid.UUID]gen.ListArtistProfilesRow, len(rows))
+	stats, err := h.profiles.get(ctx, h.db, artist.LibraryID)
+	if err != nil {
+		return nil, nil, err
+	}
+	profiles := make(map[uuid.UUID]artistProfile, len(rows))
 	candidates := make([]musicrec.ArtistProfile, 0, len(rows))
 	seed := musicrec.ArtistProfile{ID: artist.ID, Genres: artist.Genres}
 	for _, row := range rows {
-		profiles[row.ID] = row
-		p := musicrec.ArtistProfile{ID: row.ID, Genres: row.Genres, MedianYear: int(row.MedianYear), TrackCount: row.TrackCount}
+		st, known := stats[row.ID]
+		profiles[row.ID] = artistProfile{ListVisibleArtistsRow: row, Genres: st.genres}
+		p := musicrec.ArtistProfile{ID: row.ID, Genres: st.genres, MedianYear: st.medianYear, TrackCount: st.trackCount}
 		if row.ID == artist.ID {
-			seed = p
+			if known {
+				seed = p
+			}
 			continue
 		}
 		candidates = append(candidates, p)
