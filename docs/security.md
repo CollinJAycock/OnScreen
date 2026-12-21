@@ -1080,7 +1080,12 @@ area, each finding verified against the code before it was fixed).
   detached from the caller.
 - **The read-only pool cancels statements after 30 s** (`statement_timeout`
   set after connect, which pgBouncer accepts), so a few slow reads can't hold
-  every read connection.
+  every read connection. Background reads with a longer budget of their own
+  (Trending 2 min, static-ABR popularity 10 min) go through `db.LongReads`:
+  one READ ONLY transaction per query with `SET LOCAL statement_timeout`.
+  Every other read keeps the 30 s, and `cmd/server`'s read-replica test
+  requires exactly those two sites to use it. A failed Trending fetch is
+  cached for 30 s, so a failing query isn't re-run on every home load.
 - **Live TV now/next** misses share one query, detached from the request
   and bounded at 30 s; each caller waits only as long as its own request.
 - **Migration waits are logged.** While a `CONCURRENTLY` migration waits on

@@ -48,6 +48,12 @@ API change lands only when every first-party client moves with it — see
   session they are waiting on. If the run times out the boot fails, and the
   next start drops the invalid index and builds it again. A container health
   check with a short start period may report unhealthy during a long build.
+  The shipped compose `migrate` service (and `make migrate`, `migrate.sh`,
+  `docker/deploy-gpu.sh`) runs plain goose, which waits with no time limit
+  and no log lines; `docs/deployment.md` shows how to list the blocking
+  sessions and how to run `server migrate` instead. The Linux package's
+  systemd unit now gives its migrate step 20 minutes (`TimeoutStartSec`), so
+  a long build is no longer killed and retried in a loop.
 - Migration 00071 adds `watch_progress.media_type` and backfills it in one
   UPDATE; playback heartbeats wait until it finishes. Migration 00073 builds
   four lookup indexes, each a few seconds at self-hosted scale.
@@ -57,9 +63,15 @@ API change lands only when every first-party client moves with it — see
   handing the URL to pg_dump, pg_restore, goose or its own boot-time reads.
   If you run psql, pg_dump or goose by hand, use a copy without them:
   `printf '%s' "$DATABASE_URL" | sh scripts/dsn-without-pool-params.sh`.
-- The read-only pool cancels statements after 30 s. On a direct PostgreSQL
-  connection set `statement_timeout` in `DATABASE_RO_URL` to change it;
-  behind pgBouncer the 30 s applies.
+- **The read-only pool cancels statements after 30 s**, except two
+  background reads that run in their own read-only transaction with their
+  own limit: Trending (2 min) and the static-ABR popularity pass (10 min).
+  To change the limit on a direct PostgreSQL connection, set
+  `DATABASE_RO_URL` to a copy of `DATABASE_URL` with `statement_timeout`
+  added, on single-node installs too. **Never put `statement_timeout` in
+  `DATABASE_URL`:** psql, pg_dump and pg_restore refuse it (backups fail),
+  and migrations and refreshes would get the limit. Behind pgBouncer the
+  30 s applies.
 - `POST /playlists/import` answers 429 `RATE_LIMITED` past 5 imports a
   minute per user. Asking again for a converted download you already have
   returns that job (200) even at the 3-job cap.
@@ -307,7 +319,10 @@ API change lands only when every first-party client moves with it — see
 - **M3U import** matches names with index probes in batches of 1,000
   instead of a regexp scan of every file and track (migration 00073).
 - **Home:** concurrent Trending cache misses share one query; rows from
-  before a metadata edit are still never served after it.
+  before a metadata edit are still never served after it. A failed Trending
+  fetch is remembered for 30 s, so home pages in that window show no
+  Trending row instead of re-running the query, and the error is logged
+  once.
 - **Live TV now/next** reads two programmes per channel off an index and
   caches the result for up to 60 s (never past the end of a programme it
   shows); creating a tuner, rescanning channels or mapping an EPG id
