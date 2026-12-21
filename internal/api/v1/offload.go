@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/onscreen/onscreen/internal/auth"
+	"github.com/onscreen/onscreen/internal/mediastore"
 )
 
 // Object-storage offload policy for the media-byte routes (direct play,
@@ -38,8 +39,13 @@ const offloadSlack = 2 * time.Hour
 // a content-rating ceiling or label restriction, a parental watch-limit
 // policy, or an admin-set concurrent-stream limit. A failed policy read counts
 // as restricted: proxying only costs bandwidth, offloading loses the gate.
-func offloadTTL(ctx context.Context, claims *auth.Claims, wl ItemWatchLimit, sl *StreamLimit, durationMS *int64) time.Duration {
-	if claims == nil {
+//
+// It runs on every Range request, so when store won't presign for clients
+// (local disk, which is most installs, or a CDN base without
+// S3_CLIENT_PRESIGN; see mediastore.ClientPresigns) it answers 0 before any
+// policy read: there is no URL whose lifetime the reads could decide.
+func offloadTTL(ctx context.Context, store mediastore.Store, claims *auth.Claims, wl ItemWatchLimit, sl *StreamLimit, durationMS *int64) time.Duration {
+	if claims == nil || !mediastore.ClientPresigns(store) {
 		return 0
 	}
 	if claims.MaxContentRating != "" || claims.LabelFilter().Active() {

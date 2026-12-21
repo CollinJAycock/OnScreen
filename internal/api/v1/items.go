@@ -2570,7 +2570,7 @@ func (h *ItemHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	// store streams from disk; an object-storage backend 302s to a presigned
 	// bucket URL, except for a viewer the gates above must see on every Range
 	// request of a resumed download (see offloadTTL).
-	ttl := offloadTTL(r.Context(), middleware.ClaimsFromContext(r.Context()), h.watchLimit, h.streamLimit, file.DurationMS)
+	ttl := offloadTTL(r.Context(), h.mediaStore(), middleware.ClaimsFromContext(r.Context()), h.watchLimit, h.streamLimit, file.DurationMS)
 	if err := mediastore.Serve(w, r, h.mediaStore(), file.FilePath, filepath.Base(file.FilePath), ttl); err != nil {
 		if errors.Is(err, mediastore.ErrNotFound) {
 			respond.NotFound(w, r)
@@ -2749,7 +2749,7 @@ func (h *ItemHandler) StreamFile(w http.ResponseWriter, r *http.Request) {
 	// the app tier (HA roadmap §3). Not for a viewer the gates above must see on
 	// every Range request: the bucket would serve the rest of the title without
 	// them (see offloadTTL), so those bytes stream through here.
-	ttl := offloadTTL(r.Context(), middleware.ClaimsFromContext(r.Context()), h.watchLimit, h.streamLimit, file.DurationMS)
+	ttl := offloadTTL(r.Context(), h.mediaStore(), middleware.ClaimsFromContext(r.Context()), h.watchLimit, h.streamLimit, file.DurationMS)
 	if err := mediastore.Serve(w, r, h.mediaStore(), file.FilePath, filepath.Base(file.FilePath), ttl); err != nil {
 		if errors.Is(err, mediastore.ErrNotFound) {
 			respond.NotFound(w, r)

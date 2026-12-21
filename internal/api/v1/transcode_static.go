@@ -91,7 +91,7 @@ func (h *NativeTranscodeHandler) staticFileAccess(w http.ResponseWriter, r *http
 // segment URL may live for this viewer, 0 when segments must stream through
 // this server.
 func (h *NativeTranscodeHandler) staticOffloadTTL(r *http.Request, file *media.File) time.Duration {
-	return offloadTTL(r.Context(), middleware.ClaimsFromContext(r.Context()), h.watchLimit, h.streamLimit, file.DurationMS)
+	return offloadTTL(r.Context(), h.mediaStore(), middleware.ClaimsFromContext(r.Context()), h.watchLimit, h.streamLimit, file.DurationMS)
 }
 
 // validRung guards the {rung} path param, which is interpolated into an

@@ -139,7 +139,7 @@ func TestDownloadFile_RestrictedViewerIsProxied(t *testing.T) {
 func TestOffloadTTL_RestrictionsProxy(t *testing.T) {
 	ctx := context.Background()
 	two := ms(2 * time.Hour)
-	if got := offloadTTL(ctx, &auth.Claims{UserID: uuid.New()}, nil, nil, two); got != 2*time.Hour+offloadSlack {
+	if got := offloadTTL(ctx, &presignRecorder{}, &auth.Claims{UserID: uuid.New()}, nil, nil, two); got != 2*time.Hour+offloadSlack {
 		t.Errorf("unrestricted: %v, want runtime + slack", got)
 	}
 	for name, claims := range map[string]*auth.Claims{
@@ -148,17 +148,75 @@ func TestOffloadTTL_RestrictionsProxy(t *testing.T) {
 		"blocked labels": {UserID: uuid.New(), BlockedLabels: []string{"horror"}},
 		"allowed labels": {UserID: uuid.New(), AllowedLabels: []string{"kids"}},
 	} {
-		if got := offloadTTL(ctx, claims, nil, nil, two); got != 0 {
+		if got := offloadTTL(ctx, &presignRecorder{}, claims, nil, nil, two); got != 0 {
 			t.Errorf("%s: %v, want 0 (proxy)", name, got)
 		}
 	}
 	u := &auth.Claims{UserID: uuid.New()}
-	if got := offloadTTL(ctx, u, &mockItemWatchLimit{policyErr: context.DeadlineExceeded}, nil, two); got != 0 {
+	if got := offloadTTL(ctx, &presignRecorder{}, u, &mockItemWatchLimit{policyErr: context.DeadlineExceeded}, nil, two); got != 0 {
 		t.Errorf("watch-limit read error: %v, want 0 (proxy)", got)
 	}
-	if got := offloadTTL(ctx, u, nil, NewStreamLimit(fixedCaps{}, nil, nil), two); got == 0 {
+	if got := offloadTTL(ctx, &presignRecorder{}, u, nil, NewStreamLimit(fixedCaps{}, nil, nil), two); got == 0 {
 		t.Errorf("no stream limit set: proxied, want offload")
 	}
+}
+
+// policyReadCounter and capsReadCounter count the policy reads offloadTTL makes.
+type policyReadCounter struct {
+	mockItemWatchLimit
+	reads int
+}
+
+func (c *policyReadCounter) GetPolicy(ctx context.Context, u uuid.UUID) (watchlimit.Policy, error) {
+	c.reads++
+	return c.mockItemWatchLimit.GetPolicy(ctx, u)
+}
+
+type capsReadCounter struct {
+	fixedCaps
+	reads int
+}
+
+func (c *capsReadCounter) GetStreamCaps(ctx context.Context, u uuid.UUID) (StreamCaps, error) {
+	c.reads++
+	return c.fixedCaps.GetStreamCaps(ctx, u)
+}
+
+// offloadTTL runs on every Range request of every direct play and download.
+// Its policy reads (the watch limit, the stream caps) only decide how long a
+// presigned URL may live, so a store that won't presign for clients — local
+// disk on most installs, or object storage behind a CDN base without
+// S3_CLIENT_PRESIGN — must not pay for them.
+func TestOffloadTTL_SkipsPolicyReadsWhenStoreCannotPresign(t *testing.T) {
+	ctx := context.Background()
+	for name, store := range map[string]mediastore.Store{
+		"local":          mediastore.Local{},
+		"provider/local": mediastore.NewProvider(mediastore.Local{}),
+		"signs only":     staticNopSigner{},
+	} {
+		wl := &policyReadCounter{}
+		caps := &capsReadCounter{}
+		got := offloadTTL(ctx, store, &auth.Claims{UserID: uuid.New()}, wl, NewStreamLimit(caps, nil, nil), ms(time.Hour))
+		if got != 0 {
+			t.Errorf("%s: offloadTTL = %v, want 0 (nothing to presign)", name, got)
+		}
+		if wl.reads != 0 || caps.reads != 0 {
+			t.Errorf("%s: %d watch-limit and %d stream-caps reads, want none", name, wl.reads, caps.reads)
+		}
+	}
+	// A store that presigns still reads both.
+	wl := &policyReadCounter{}
+	caps := &capsReadCounter{}
+	if got := offloadTTL(ctx, &presignRecorder{}, &auth.Claims{UserID: uuid.New()}, wl, NewStreamLimit(caps, nil, nil), ms(time.Hour)); got == 0 || wl.reads != 1 || caps.reads != 1 {
+		t.Errorf("presigning store: ttl %v, %d / %d reads, want an offload after one read each", got, wl.reads, caps.reads)
+	}
+}
+
+// staticNopSigner can SignedURL (server-side reads) but not presign for clients.
+type staticNopSigner struct{ mediastore.Local }
+
+func (staticNopSigner) SignedURL(context.Context, string, time.Duration) (string, error) {
+	return "https://cdn.example/x", nil
 }
 
 func TestRuntimeTTL(t *testing.T) {
