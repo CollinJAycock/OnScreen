@@ -39,8 +39,13 @@ API change lands only when every first-party client moves with it — see
   answers 403 `BACKUP_TICKET_REQUIRED`. `docs/restore-drill.md` has the curl
   commands.
 - **`POST /auth/totp/setup` now needs `{"password": …}`.** The web app and
-  the updated Android phone app ask for it; older phone builds show "enter
-  your current password to set up two-factor auth" until they update.
+  the updated Android phone app ask for it. Older phone builds have no
+  password field, so they can't enable 2FA (they show a generic "HTTP 400")
+  until they update.
+- **Update the desktop app with the server.** It bundles the web UI, so
+  desktop builds from before this release can't download backups (no
+  password step-up) or enable 2FA against this server until they are
+  updated; use the browser meanwhile.
 - Migration 00068 adds `api_keys.created_session_id`,
   `api_keys.created_session_paired_by` and `sessions.paired_by_session_ids`
   (nullable, no backfill): keys and sessions from before it have no
@@ -49,7 +54,12 @@ API change lands only when every first-party client moves with it — see
   `auth.login_totp_pending`, `auth.totp_setup_denied`, `auth.totp_enable`,
   `auth.totp_disable`, `auth.totp_reset`, `auth.totp_reset_denied`,
   `backup.download.denied`. New error codes: `AUTH_COOKIE_CONFLICT`,
-  `TOTP_LOCKED`, `BACKUP_TICKET_REQUIRED`, `TOTP_RESET_SELF`, `PAIR_BUSY`.
+  `TOTP_LOCKED`, `PASSWORD_REQUIRED`, `BACKUP_TICKET_REQUIRED`,
+  `TOTP_RESET_SELF`, `PAIR_EXPIRED` and `NOT_CONFIGURED` (501 on
+  `POST /admin/backup/ticket`); `PAIR_BUSY` is also returned by the new
+  pairing-code caps. `docs/api/ERROR_CODES.md` and `openapi.yaml` now
+  document the pairing codes, the `/auth/totp` family,
+  `/users/{id}/totp/reset` and `/auth/pair/pending`.
 
 ### Security
 
@@ -97,10 +107,13 @@ API change lands only when every first-party client moves with it — see
   per-username cap with a growing delay sits behind it, and networks that
   signed in to the account in the last 30 days skip that account-wide cap.
   Applies to local and LDAP sign-in; lockouts are audited.
-- **Two-factor guesses have a daily cap** (30 misses per user). Past it a
-  code is refused with `TOTP_LOCKED` and only a recovery code works; the
-  web and Android phone verify screens say so. Failed second factors are
-  audited.
+- **Two-factor guesses have a daily cap** (30 misses per user), shared by
+  sign-in and the password step-ups (backup ticket, admin 2FA reset,
+  restore, worker-credentials reveal; a step-up code counts only after the
+  right password). Past it a code is refused (`TOTP_LOCKED` at sign-in) and
+  only a recovery code works; every sign-in screen says so (web, Android
+  phone and TV, Roku, webOS, Tizen, Xbox; Kodi and onscreen-cli show the
+  server's message). Failed second factors are audited.
 - **Setting up two-factor now asks for the current password**, so a
   hijacked session can't enrol its own authenticator and lock the owner
   out, and **admins can reset another user's two-factor** (Settings ▸ Users
@@ -122,8 +135,8 @@ API change lands only when every first-party client moves with it — see
   account.
 - **A request carrying an auth cookie twice is refused** (400
   `AUTH_COOKIE_CONFLICT`) instead of using the first copy, which another
-  app on the same host could plant; the web app signs that tab out and
-  explains how to clear the site's cookies.
+  app on the same host could plant; the web app signs that tab out on this
+  answer from any request and explains how to clear the site's cookies.
 - **SSO usernames are sanitised.** SAML just-in-time accounts get the same
   cleaning as OIDC (letters, digits and `_`, at most 32 characters), and a
   taken name falls back to `user_<hash of subject>`. LDAP throttle keys and
@@ -150,6 +163,9 @@ API change lands only when every first-party client moves with it — see
   running and finished fields); keep polling the job for the outcome.
 - **Signing out on one device no longer ends playback on the user's other
   devices.** Logout ends only that device's session.
+- **onscreen-cli can sign in to a 2FA account again.** It sent
+  `challenge_token` instead of `login_challenge_token`, so every 2FA sign-in
+  failed with 401.
 - **The web Pair page** keeps Authorise disabled until it shows the
   requesting device's address and client, says "not recognised" only for an
   unknown code, and its code lookup has its own rate limit.

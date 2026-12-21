@@ -915,8 +915,13 @@ area, each finding verified against the code before it was fixed).
   user with a counter that lasts 24 h after the last miss. Past the daily
   cap a TOTP code is refused unchecked with 401 `TOTP_LOCKED`; a recovery
   code is still accepted, and wrong recovery codes count against both caps.
-  Failed second factors are audited (`auth.totp_failed`), and so is a
-  correct password waiting on 2FA (`auth.login_totp_pending`).
+  The daily counter is shared by `/auth/totp/verify` and the password
+  step-ups (`VerifyReauth`), which count a code only after the password
+  matched, so a session without the password can't spend it and lock the
+  owner out; a step-up past the cap answers `REAUTH_FAILED`. Turning 2FA off
+  (code only) stays on the 15-minute cap. Failed second factors are audited
+  (`auth.totp_failed`), and so is a correct password waiting on 2FA
+  (`auth.login_totp_pending`).
 - **2FA enrolment takes the current password; admins can reset 2FA.**
   `POST /auth/totp/setup` requires `{"password"}` and runs the shared
   step-up (400 `PASSWORD_REQUIRED` without one, 403 `REAUTH_FAILED` and
@@ -950,8 +955,9 @@ area, each finding verified against the code before it was fixed).
   by another app on the host. Such requests get 400 `AUTH_COOKIE_CONFLICT`;
   sign-in routes treat them as anonymous, refresh refuses unless the token
   is in the body, logout revokes every copy, and the web app signs the tab
-  out. The cookies were not renamed to `__Host-`: that would sign every
-  browser out, needs HTTPS, and doesn't stop another port on the same host.
+  out on this answer from any request. The cookies were not renamed to
+  `__Host-`: that would sign every browser out, needs HTTPS, and doesn't
+  stop another port on the same host.
 - **Logout ends only that device.** Every token since v2.6.0 carries the
   session ID, so deleting the session ends the device's access, asset and
   stream tokens; the epoch is bumped only for a pre-sid token.
@@ -1320,7 +1326,13 @@ What a large quantum computer would break, and where OnScreen stands
   signed in to the account; an attacker on the owner's own /24 or /48 is
   exempt too, bounded only by the per-source cap.
 - **`TOTP_LOCKED` tells someone who has the password that the daily cap is
-  reached.** That is intended: they already passed the password.
+  reached.** That is intended: they already passed the password. A step-up
+  past the cap reads as `REAUTH_FAILED` ("incorrect password or code").
+- **Turning 2FA off has only the 15-minute cap.** `POST /auth/totp/disable`
+  needs a session and a code, and its cap re-arms, so a stolen session
+  alone can try about 960 codes a day to turn 2FA off. It stays off the
+  daily budget on purpose: otherwise a stolen session could spend that
+  budget and lock the owner's authenticator sign-in.
 - **A pair poll racing a reuse burn** within milliseconds can leave the new
   device session alive. `/auth/pair/pending` allows 10 lookups a minute on
   top of the claim's 10, so a session can probe about 20 PINs a minute.
