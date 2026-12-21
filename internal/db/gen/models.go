@@ -264,6 +264,20 @@ type ImportJob struct {
 	FinishedAt pgtype.Timestamptz `json:"finished_at"`
 }
 
+type IntroDetectionEpisodeAttempt struct {
+	EpisodeID   uuid.UUID          `json:"episode_id"`
+	FileID      uuid.UUID          `json:"file_id"`
+	FileSize    int64              `json:"file_size"`
+	FileHash    string             `json:"file_hash"`
+	AttemptedAt pgtype.Timestamptz `json:"attempted_at"`
+}
+
+type IntroDetectionSeasonAttempt struct {
+	SeasonID    uuid.UUID          `json:"season_id"`
+	FileSet     string             `json:"file_set"`
+	AttemptedAt pgtype.Timestamptz `json:"attempted_at"`
+}
+
 type IntroMarker struct {
 	ID          uuid.UUID          `json:"id"`
 	MediaItemID uuid.UUID          `json:"media_item_id"`
