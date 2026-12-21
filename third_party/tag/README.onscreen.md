@@ -26,7 +26,9 @@ container OOM-killed, or to fail Windows' commit charge with Go's fatal
 Everything else is byte-for-byte upstream (the commit before the patch is the
 pristine copy). Upstream's `cmd/`, `mbz/`, tests and fixtures are left out, and
 so are the requirements only `cmd/` needs. The regression tests live in
-`internal/scanner/tag_bounds_test.go`.
+`internal/scanner/tag_bounds_test.go`. Upstream's `id3v2.go` and `tag.go` are
+not gofmt-clean, so `make fmt` and `golangci-lint fmt` skip `third_party/`;
+don't run a formatter over it by hand either.
 
 ## Updating
 

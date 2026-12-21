@@ -28,6 +28,8 @@ checked.
 Everything else is byte-for-byte upstream (the commit before the patch is the
 pristine copy). The upstream tests and the testify requirement they need are
 left out. The regression tests live in `internal/livetv/rtmp_bomb_test.go`.
+`make fmt` and `golangci-lint fmt` skip `third_party/` so the copy stays
+diffable against upstream; don't run a formatter over it by hand either.
 
 ## Updating
 
