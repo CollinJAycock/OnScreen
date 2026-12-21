@@ -2550,11 +2550,10 @@ func (h *ItemHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	// PDF, CBZ, CBR…); anything else stays the opaque octet-stream.
 	w.Header().Set("Content-Type", bookMIMEType(file.FilePath))
 
-	// Same WriteTimeout reset as StreamFile — large downloads shouldn't
-	// be capped by the JSON-handler 60 s ceiling.
-	if rc := http.NewResponseController(w); rc != nil {
-		_ = rc.SetWriteDeadline(time.Time{})
-	}
+	// Same rolling deadline as StreamFile — large downloads shouldn't be
+	// capped by the JSON-handler 60 s ceiling, nor held open forever by a
+	// client that stopped reading.
+	w = middleware.StreamIdleDeadline(w, streamIdleTimeout)
 
 	// Content-Type is already set above, so ServeContent keeps it
 	// (the basename is only a content-type hint and is ignored here). The store
@@ -2605,6 +2604,11 @@ func downloadFilename(title, sourcePath string) string {
 	}
 	return base + ext
 }
+
+// streamIdleTimeout is how long a direct-play, download or optimized-version
+// body may make no progress before its connection is closed (see
+// middleware.StreamIdleDeadline). A var so tests can shorten it.
+var streamIdleTimeout = middleware.DefaultStreamIdleTimeout
 
 // StreamFile handles GET /media/stream/{id}.
 // Looks up the file in the DB and serves it directly using the stored absolute
@@ -2706,18 +2710,19 @@ func (h *ItemHandler) StreamFile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Clear the per-request WriteTimeout for streaming responses.
+	// Replace the per-request WriteTimeout for streaming responses.
 	// The API server sets a 60 s WriteTimeout to bound regular JSON
 	// handlers, but a streamed media body legitimately holds the
 	// response open for the duration of playback. Browsers don't
 	// trip this — they download the whole body at LAN speed in
 	// well under a second — but the desktop native engine reads
 	// at decode rate (~600 KB/s for a 24/192 FLAC), so the server
-	// would close the connection at 60 s mid-track. Setting the
-	// deadline to the zero value disables it for this response only.
-	if rc := http.NewResponseController(w); rc != nil {
-		_ = rc.SetWriteDeadline(time.Time{})
-	}
+	// would close the connection at 60 s mid-track. The deadline
+	// used to be cleared outright, which let a client that stopped
+	// reading hold the goroutine, file and socket forever; it now
+	// rolls forward while the client makes progress and closes the
+	// connection after streamIdleTimeout without any.
+	w = middleware.StreamIdleDeadline(w, streamIdleTimeout)
 
 	// Serve via the media store: the local backend streams from FilePath with
 	// full Range support (as the previous http.ServeFile did); an object-storage
