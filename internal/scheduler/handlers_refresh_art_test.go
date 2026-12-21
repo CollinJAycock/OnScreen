@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/onscreen/onscreen/internal/domain/media"
+	"github.com/onscreen/onscreen/internal/mediastore"
 )
 
 type stubMissingArtLister struct {
@@ -146,14 +147,19 @@ func (s *stubArtVerifier) ClearItemArtPaths(_ context.Context, id uuid.UUID, cle
 }
 
 // statFor returns a stat func that reports only the given absolute paths as
-// existing. Keys must be built with filepath.Join so separators match the
-// handler's resolution on every OS.
-func statFor(existing map[string]bool) func(context.Context, string) error {
-	return func(_ context.Context, abs string) error {
-		if existing[abs] {
-			return nil
+// existing, each a directory when its value is true and a file otherwise
+// (mediastore.Store.Stat's shape). Keys must be built with filepath.Join so
+// separators match the handler's resolution on every OS.
+func statFor(existing map[string]bool) ArtStatFunc {
+	return func(_ context.Context, abs string) (mediastore.FileInfo, error) {
+		isDir, ok := existing[abs]
+		if !ok {
+			return mediastore.FileInfo{}, errors.New("not found")
 		}
-		return errors.New("not found")
+		if isDir {
+			return mediastore.FileInfo{IsDir: true}, nil
+		}
+		return mediastore.FileInfo{Size: 1}, nil
 	}
 }
 
@@ -198,7 +204,7 @@ func TestRefreshMissingArtHandler_PresentArtUntouched(t *testing.T) {
 	id := seqID(1)
 	root := filepath.FromSlash("/lib")
 	poster := "His Girl Friday (1940)tt0032599/poster.jpg"
-	exists := map[string]bool{filepath.Join(root, "His Girl Friday (1940)tt0032599", "poster.jpg"): true}
+	exists := map[string]bool{filepath.Join(root, "His Girl Friday (1940)tt0032599", "poster.jpg"): false}
 
 	ver := &stubArtVerifier{items: []media.ArtPathsItem{{ID: id, Type: "movie", PosterPath: &poster}}}
 	enr := &stubMissingArtEnricher{}
@@ -254,7 +260,7 @@ func TestRefreshMissingArtHandler_FanartOnlyDanglingClearsJustFanart(t *testing.
 	fanart := "Show/fanart.jpg"
 	exists := map[string]bool{
 		filepath.Join(root, "Show"):               true,
-		filepath.Join(root, "Show", "poster.jpg"): true,
+		filepath.Join(root, "Show", "poster.jpg"): false,
 	}
 
 	ver := &stubArtVerifier{items: []media.ArtPathsItem{
@@ -308,7 +314,7 @@ func TestRefreshMissingArtHandler_HealedItemAlsoInMissingListEnrichedOnce(t *tes
 func TestRefreshMissingArtHandler_VerifyWalksAllKeysetPages(t *testing.T) {
 	root := filepath.FromSlash("/lib")
 	poster := "Movie/poster.jpg" // present for everyone — sweep only counts
-	exists := map[string]bool{filepath.Join(root, "Movie", "poster.jpg"): true}
+	exists := map[string]bool{filepath.Join(root, "Movie", "poster.jpg"): false}
 
 	items := make([]media.ArtPathsItem, 5)
 	for i := range items {

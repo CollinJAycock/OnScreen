@@ -576,7 +576,7 @@ func (h *OPDSHandler) Cover(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, root := range lib.ScanPaths {
 		abs := filepath.Join(root, rel)
-		if _, err := store.Stat(r.Context(), abs); err != nil {
+		if _, err := mediastore.StatFile(r.Context(), store, abs); err != nil {
 			continue
 		}
 		// A cover replaced by a link to a file outside the library (its

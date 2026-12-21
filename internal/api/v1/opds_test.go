@@ -284,6 +284,18 @@ func TestOPDS_Cover(t *testing.T) {
 		t.Errorf("non-image path: %d", rec.Code)
 	}
 
+	// A directory named like a cover is a 404, not an empty 200: Local.Stat
+	// answers for a directory (IsDir), so the route stats through StatFile.
+	if err := os.MkdirAll(filepath.Join(root, "A", "d-poster.jpg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dirCover := "A/d-poster.jpg"
+	it.PosterPath = &dirCover
+	db.items[itemID] = it
+	if rec := get(map[uuid.UUID]struct{}{lib: {}}, &auth.Claims{UserID: uuid.New()}); rec.Code != http.StatusNotFound {
+		t.Errorf("directory as cover: %d (%d body bytes), want 404", rec.Code, rec.Body.Len())
+	}
+
 	// B2: a cover replaced by a link to a file outside the library (the
 	// server's .env) is not served as is.
 	secret := filepath.Join(t.TempDir(), ".env")

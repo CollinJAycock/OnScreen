@@ -40,6 +40,11 @@ var ErrNotFound = errors.New("mediastore: not found")
 type FileInfo struct {
 	Size    int64
 	ModTime time.Time
+	// IsDir is set when the key names a directory (Local only: object
+	// storage has no directory keys); Size is then 0. A directory has no
+	// bytes to read, so Open refuses it, and a caller that wants a file
+	// stats through StatFile, which refuses it too.
+	IsDir bool
 }
 
 // Store abstracts media-byte storage. Implementations must be safe for
@@ -51,6 +56,9 @@ type Store interface {
 	Open(ctx context.Context, key string) (io.ReadSeekCloser, error)
 
 	// Stat returns size + modtime. Returns ErrNotFound when key is absent.
+	// Local also answers for a directory (FileInfo.IsDir); a caller that is
+	// about to read the bytes, or takes a hit to mean "the file exists",
+	// uses StatFile instead.
 	Stat(ctx context.Context, key string) (FileInfo, error)
 
 	// SignedURL returns a URL this server's own readers (ffprobe, ffmpeg, a
@@ -274,9 +282,10 @@ func (l Local) resolve(key string) string {
 	return key
 }
 
-// ErrNotRegular is Local's refusal of a key that names something other than a
+// ErrNotRegular is the refusal of a key that names something other than a
 // regular file — a directory, device, FIFO or socket — directly or through a
-// symbolic link. It is an ErrNotFound, so handlers 404.
+// symbolic link: from Local.Open, Serve and StatFile for any of them, and from
+// Local.Stat for all but a directory. It is an ErrNotFound, so handlers 404.
 //
 // A link planted in a library folder can point anywhere the server can read.
 // Links to regular files stay allowed (debrid and rclone libraries are built
@@ -306,13 +315,42 @@ func (l Local) Open(_ context.Context, key string) (io.ReadSeekCloser, error) {
 	return f, nil
 }
 
-// Stat implements Store. Like Open, it refuses anything but a regular file.
+// Stat implements Store, following links. It answers for a regular file and
+// for a directory (FileInfo.IsDir): the refresh-art sweep tells a deleted
+// poster from an unmounted folder by statting the folder, and a podcast
+// download must see a directory already holding its file name. Anything else
+// (a device, FIFO or socket) is ErrNotRegular. Stat never opens the target;
+// a caller that wants a file uses StatFile, and Open refuses a directory.
 func (l Local) Stat(_ context.Context, key string) (FileInfo, error) {
-	fi, err := regularStat(l.resolve(key))
+	fi, err := os.Stat(l.resolve(key))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return FileInfo{}, ErrNotFound
+		}
+		return FileInfo{}, err
+	}
+	switch {
+	case fi.IsDir():
+		return FileInfo{ModTime: fi.ModTime(), IsDir: true}, nil
+	case !fi.Mode().IsRegular():
+		return FileInfo{}, ErrNotRegular
+	}
+	return FileInfo{Size: fi.Size(), ModTime: fi.ModTime()}, nil
+}
+
+// StatFile is s.Stat for a caller that wants a file: one about to read the
+// bytes, or one that takes a hit to mean "the file is there". A key naming a
+// directory is ErrNotRegular (an ErrNotFound), as a device or FIFO already is
+// from Local.Stat.
+func StatFile(ctx context.Context, s Store, key string) (FileInfo, error) {
+	info, err := s.Stat(ctx, key)
 	if err != nil {
 		return FileInfo{}, err
 	}
-	return FileInfo{Size: fi.Size(), ModTime: fi.ModTime()}, nil
+	if info.IsDir {
+		return FileInfo{}, ErrNotRegular
+	}
+	return info, nil
 }
 
 // regularStat stats p, following links, and refuses a non-regular target.
@@ -461,7 +499,8 @@ func (c ctxReader) Read(p []byte) (int, error) {
 // semantics as http.ServeFile. If the store can presign (object storage), it
 // 302-redirects the client to the presigned URL and takes the bytes off the app
 // tier; otherwise it streams through the app via http.ServeContent. It never
-// redirects to a CDN base URL (see ClientURL).
+// redirects to a CDN base URL (see ClientURL). Only a regular file streams: a
+// directory, device or FIFO is ErrNotRegular before anything opens it.
 //
 // name is used only for content-type detection and should be the basename of the
 // key. ttl bounds the presigned URL's validity when offloading. A ttl <= 0
@@ -483,7 +522,9 @@ func Serve(w http.ResponseWriter, r *http.Request, store Store, key, name string
 		}
 	}
 
-	info, err := store.Stat(r.Context(), key)
+	// A directory, device or FIFO is refused here, before anything opens it
+	// (ErrNotRegular, an ErrNotFound); Local.Open checks again.
+	info, err := StatFile(r.Context(), store, key)
 	if err != nil {
 		return err
 	}

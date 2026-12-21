@@ -88,3 +88,27 @@ func TestRouter_ArtworkLinkOutsideRootsIsReencodedOnly(t *testing.T) {
 		t.Errorf("allowlisted link: status %d body %q, want the file as is", rec.Code, rec.Body.String())
 	}
 }
+
+// Local.Stat answers for a directory again (the refresh-art sweep's folder
+// probe needs it), so the route stats through mediastore.StatFile: a
+// directory named like artwork, or a link to one, is still a 404 rather than
+// an empty 200 from a Serve that refused it.
+func TestRouter_ArtworkDirectoryIsNotServed(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "Movies", "X")
+	if err := os.MkdirAll(filepath.Join(dir, "poster.jpg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	router, _, tok := newTestRouter(t, root)
+	paths := []string{"/artwork/Movies/X/poster.jpg", "/artwork/Movies/X/poster.jpg?w=200"}
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "fanart.jpg")); err == nil {
+		paths = append(paths, "/artwork/Movies/X/fanart.jpg", "/artwork/Movies/X/fanart.jpg?w=200")
+	} else {
+		t.Logf("symlinks unavailable, link case skipped: %v", err)
+	}
+	for _, path := range paths {
+		if rec := artworkGet(t, router, tok, path); rec.Code != http.StatusNotFound {
+			t.Errorf("%s: status %d (%d body bytes), want 404", path, rec.Code, rec.Body.Len())
+		}
+	}
+}

@@ -389,7 +389,8 @@ func NewRouter(h *Handlers) http.Handler {
 				for _, root := range h.ArtworkRoots() {
 					for _, path := range root.Paths {
 						abs := filepath.Join(path, clean)
-						if _, err := artStore.Stat(req.Context(), abs); err != nil {
+						// A file, not a directory named poster.jpg.
+						if _, err := mediastore.StatFile(req.Context(), artStore, abs); err != nil {
 							continue
 						}
 						// File exists; check whether the caller can see the

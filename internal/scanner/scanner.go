@@ -318,10 +318,11 @@ func (s *Scanner) findArt(ctx context.Context, dir string, candidates, roots []s
 	return findArtViaStore(ctx, s.mediaStore(), dir, candidates)
 }
 
-// posterExists reports whether a poster already exists in the store — the
-// idempotent-rescan short-circuit (was os.Stat).
+// posterExists reports whether a poster file already exists in the store —
+// the idempotent-rescan short-circuit (was os.Stat). A directory there is
+// not a poster.
 func (s *Scanner) posterExists(ctx context.Context, key string) bool {
-	_, err := s.mediaStore().Stat(ctx, key)
+	_, err := mediastore.StatFile(ctx, s.mediaStore(), key)
 	return err == nil
 }
 
@@ -1028,7 +1029,9 @@ func (s *Scanner) dedupeMusicLibrary(ctx context.Context, libraryID uuid.UUID) {
 // Enrichment is NOT run here — callers collect the returned item+file and
 // run enrichment after all file I/O is done (see ScanLibrary).
 func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryType string, path string, roots []string) (*media.Item, *media.File, bool, error) {
-	info, err := s.mediaStore().Stat(ctx, path)
+	// Only a regular file is media: a directory (a link to one the walk
+	// collected) is refused like a device or FIFO, before any read.
+	info, err := mediastore.StatFile(ctx, s.mediaStore(), path)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("stat %s: %w", path, err)
 	}

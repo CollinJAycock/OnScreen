@@ -1448,7 +1448,7 @@ func run() error {
 				return lib.Paths
 			},
 			Exists: func(ctx context.Context, absPath string) bool {
-				_, err := artworkMgr.Store().Stat(ctx, absPath)
+				_, err := mediastore.StatFile(ctx, artworkMgr.Store(), absPath)
 				return err == nil
 			},
 			Resizer: artworkMgr,
@@ -1673,11 +1673,12 @@ func run() error {
 	// scanner's enrich gate (poster set ⇒ enriched) can see it. The stat
 	// goes through the artwork manager's media store so object-storage
 	// installs resolve the same backend the /artwork/* route serves from.
+	// It is the store's plain Stat, not StatFile: the sweep also stats the
+	// poster's folder, and Local reports a directory as IsDir.
 	schedRegistry.Register("refresh_missing_art",
 		scheduler.NewRefreshMissingArtHandler(mediaSvc, metaAgent, logger).
-			WithArtVerification(mediaSvc, scanPathsFn, func(ctx context.Context, absPath string) error {
-				_, err := artworkMgr.Store().Stat(ctx, absPath)
-				return err
+			WithArtVerification(mediaSvc, scanPathsFn, func(ctx context.Context, absPath string) (mediastore.FileInfo, error) {
+				return artworkMgr.Store().Stat(ctx, absPath)
 			}))
 	// Deep-decode integrity probe: spot-decodes a few frames at several
 	// offsets of each video file with the software decoder and marks the

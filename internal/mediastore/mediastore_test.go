@@ -510,27 +510,48 @@ func symlinkOrSkip(t *testing.T, target, link string) {
 }
 
 // B2: a link planted in a library folder can point anywhere the server can
-// read. Local refuses to open or stat anything that isn't a regular file — a
+// read. Local refuses to open anything that isn't a regular file — a
 // directory, a device, a FIFO (whose open would block), directly or through a
-// link — so the serve paths 404 instead of streaming it.
+// link — and Serve and StatFile refuse it before any open, so the serve paths
+// 404 instead of streaming it. Local.Stat still answers for a directory
+// (IsDir), which the refresh-art folder probe and podcast downloads need.
 func TestLocal_RefusesNonRegularTargets(t *testing.T) {
 	dir := t.TempDir()
-	linkToDir := filepath.Join(dir, "Movie (2024).mkv")
-	symlinkOrSkip(t, t.TempDir(), linkToDir)
-	for name, key := range map[string]string{
-		"directory":         dir,
-		"link to directory": linkToDir,
-	} {
-		if _, err := (Local{}).Stat(context.Background(), key); !errors.Is(err, ErrNotRegular) || !errors.Is(err, ErrNotFound) {
-			t.Errorf("%s: Stat err = %v, want ErrNotRegular (an ErrNotFound)", name, err)
-		}
-		if f, err := (Local{}).Open(context.Background(), key); !errors.Is(err, ErrNotRegular) {
-			if f != nil {
-				f.Close()
+	assertDirRefused := func(name, key string) {
+		t.Helper()
+		ctx := context.Background()
+		for _, s := range []Store{Local{}, NewProvider(Local{})} {
+			info, err := s.Stat(ctx, key)
+			if err != nil || !info.IsDir || info.Size != 0 {
+				t.Errorf("%s: %T.Stat = (%+v, %v), want IsDir and no error", name, s, info, err)
 			}
-			t.Errorf("%s: Open err = %v, want ErrNotRegular", name, err)
+			if _, err := StatFile(ctx, s, key); !errors.Is(err, ErrNotRegular) || !errors.Is(err, ErrNotFound) {
+				t.Errorf("%s: StatFile(%T) err = %v, want ErrNotRegular (an ErrNotFound)", name, s, err)
+			}
+			if f, err := s.Open(ctx, key); !errors.Is(err, ErrNotRegular) {
+				if f != nil {
+					f.Close()
+				}
+				t.Errorf("%s: %T.Open err = %v, want ErrNotRegular", name, s, err)
+			}
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/media/stream/x", nil)
+			if err := Serve(rec, req, s, key, "Movie (2024).mkv", 0); !errors.Is(err, ErrNotRegular) || rec.Body.Len() != 0 {
+				t.Errorf("%s: Serve(%T) = %v with %d body bytes, want ErrNotRegular and nothing written",
+					name, s, err, rec.Body.Len())
+			}
 		}
 	}
+	assertDirRefused("directory", dir)
+	// A regular file still stats as a file.
+	if info, err := (Local{}).Stat(context.Background(), writeTemp(t, "abc")); err != nil || info.IsDir || info.Size != 3 {
+		t.Errorf("regular file: Stat = (%+v, %v), want a 3-byte file", info, err)
+	}
+
+	linkToDir := filepath.Join(dir, "Movie (2024).mkv")
+	symlinkOrSkip(t, t.TempDir(), linkToDir)
+	assertDirRefused("link to directory", linkToDir)
+
 	// A link to a regular file still opens: debrid / rclone libraries are
 	// built from links that leave the library root.
 	target := writeTemp(t, "media-bytes")

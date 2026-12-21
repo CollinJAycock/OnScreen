@@ -73,7 +73,7 @@ func (h *NativeTranscodeHandler) sniffObjectReference(ctx context.Context, store
 }
 
 func (h *NativeTranscodeHandler) sniffObjectReferenceOnce(ctx context.Context, store mediastore.Store, file *media.File) (bool, error) {
-	before, err := store.Stat(ctx, file.FilePath)
+	before, err := mediastore.StatFile(ctx, store, file.FilePath)
 	if err != nil {
 		return false, err
 	}
@@ -87,7 +87,7 @@ func (h *NativeTranscodeHandler) sniffObjectReferenceOnce(ctx context.Context, s
 	}
 	// Remember the verdict only for the version that was read: an object
 	// replaced between the HEAD and the GET is judged again next time.
-	if after, err := store.Stat(ctx, file.FilePath); err == nil &&
+	if after, err := mediastore.StatFile(ctx, store, file.FilePath); err == nil &&
 		after.Size == before.Size && after.ModTime.Equal(before.ModTime) {
 		h.refVerdicts.put(key, ref)
 	}
