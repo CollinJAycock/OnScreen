@@ -520,28 +520,43 @@ func TestRefreshMissingArtHandler_UnknownLibraryUnverifiable(t *testing.T) {
 }
 
 // On object storage directory keys never exist, so the folder probe that
-// tells "file deleted" from "folder unreachable" is skipped: a missing file
-// costs one HEAD and is left alone, as it always was there.
-func TestRefreshMissingArtHandler_ObjectStoreSkipsDirectoryProbe(t *testing.T) {
+// tells "file deleted" from "folder unreachable" can't see anything and a
+// missing file could never be cleared. The sweep is skipped outright rather
+// than spend a HEAD per stored poster and fanart every run for nothing; the
+// missing-art backfill still runs.
+func TestRefreshMissingArtHandler_ObjectStoreSkipsVerification(t *testing.T) {
 	root := filepath.FromSlash("/lib")
-	poster := "Movie/poster.jpg"
+	poster, fanart := "Movie/poster.jpg", "Movie/fanart.jpg"
 	rs := &recordingStat{existing: map[string]bool{filepath.Join(root, "Movie"): true}}
-	ver := &stubArtVerifier{items: []media.ArtPathsItem{{ID: seqID(1), Type: "movie", PosterPath: &poster}}}
-	h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, &stubMissingArtEnricher{}, slog.Default()).
-		WithArtVerification(ver, oneLib(root), rs.stat, func() bool { return false })
+	ver := &stubArtVerifier{items: []media.ArtPathsItem{
+		{ID: seqID(1), Type: "movie", PosterPath: &poster, FanartPath: &fanart},
+	}}
+	lister := &stubMissingArtLister{items: []media.ArtBackfillItem{{ID: seqID(9), Title: "No Poster"}}}
+	enr := &stubMissingArtEnricher{}
+	rootCalls := 0
+	roots := func() map[uuid.UUID][]string {
+		rootCalls++
+		return oneLib(root)()
+	}
+	h := NewRefreshMissingArtHandler(lister, enr, slog.Default()).
+		WithArtVerification(ver, roots, rs.stat, func() bool { return false })
 
 	out, err := h.Run(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
-	if len(rs.probed) != 1 || rs.probed[0] != filepath.Join(root, "Movie", "poster.jpg") {
-		t.Errorf("probed %v, want only the file itself", rs.probed)
+	if len(rs.probed) != 0 || ver.listCalls != 0 || rootCalls != 0 {
+		t.Errorf("probed %v, list calls %d, root lookups %d; want none on object storage",
+			rs.probed, ver.listCalls, rootCalls)
 	}
 	if len(ver.cleared) != 0 {
-		t.Errorf("cleared %v, want none (unverifiable on object storage)", ver.cleared)
+		t.Errorf("cleared %v, want none", ver.cleared)
 	}
-	if !strings.Contains(out, "unverifiable=1") {
-		t.Errorf("output %q missing unverifiable=1", out)
+	if !strings.Contains(out, "art_check=skipped (object storage)") || strings.Contains(out, "art_checked=") {
+		t.Errorf("output %q: want the skipped note and no art_checked count", out)
+	}
+	if len(enr.called) != 1 || enr.called[0] != seqID(9) || enr.forced[seqID(9)] {
+		t.Errorf("enriched %v (forced %v), want the missing-art pool still backfilled", enr.called, enr.forced)
 	}
 }
 

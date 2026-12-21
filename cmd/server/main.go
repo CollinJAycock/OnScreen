@@ -1690,9 +1690,10 @@ func run() error {
 	// It is the store's plain Stat, not StatFile: the sweep also stats the
 	// poster's folder, and Local reports a directory as IsDir.
 	//
-	// Each item's paths resolve against its own library's roots only, and
-	// the folder probe is skipped on object storage (directory keys never
-	// exist there, so it was one wasted HEAD per missing file).
+	// Each item's paths resolve against its own library's roots only. The
+	// sweep is skipped on object storage: directory keys never exist there,
+	// so a missing poster can't be told from an unreachable folder and the
+	// walk was one wasted HEAD per stored poster and fanart every run.
 	artLibraryRoots := func() map[uuid.UUID][]string {
 		libs, err := libList.Libraries(context.WithoutCancel(ctx))
 		if err != nil {
