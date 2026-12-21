@@ -74,7 +74,9 @@ These differ from prior behavior; operators upgrading should be aware:
 14. **Live TV quotas.** At most 6 concurrent live sessions (`HLSConfig`),
     8 concurrent DVR captures (3 per user), 100 schedules per user, bounded
     padding, 12 h max recording; non-admins cannot list or tune disabled
-    channels. Media requests are capped at 25 pending per user.
+    channels. Media requests are capped at 25 pending per user. The DVR
+    capture limits hold across every replica: they are checked inside the
+    claim (an advisory lock plus a count in the claiming transaction).
 15. **Unsafe library files are skipped.** A "media" file that is really an HLS
     / DASH / concat / SDP playlist is refused at scan and at playback (415
     `UNSUPPORTED_CONTAINER`), closing ffmpeg reference-following. The one
@@ -1044,6 +1046,13 @@ area, each finding verified against the code before it was fixed).
   fd00:ec2::254 and fd00:ec2::23; the rest of 169.254/16 stays allowed for
   routers on an AutoIP address.
 
+### Toolchain
+
+- The Go toolchain is pinned to go1.26.12 (`go.mod` `toolchain` line), which
+  fixes the standard-library advisories GO-2026-7052, GO-2026-7051,
+  GO-2026-7049, GO-2026-7039 and GO-2026-7037 that govulncheck reported
+  against go1.26.11 (net/http, mime/multipart).
+
 ## Deployment, packaging & supply-chain hardening
 
 Changes to the shipped compose files, reverse-proxy sample, installers and CI.
@@ -1436,6 +1445,11 @@ What a large quantum computer would break, and where OnScreen stands
   associated data.** Binding them to their row needs a re-encrypt migration
   (and a matching `rotate-key` change); the settings oracle that could
   decrypt them is closed.
+- **DVR job takeover trusts the recording's file path.** A server taking
+  over a post-process job whose owner is gone checks that
+  `recordings.file_path` exists on its disk; the path comes from the
+  server's own `CACHE_PATH`, never from users. Replicas sharing one
+  `NODE_ID` can claim each other's jobs and fail them with "file missing".
 
 ## Operator checklist
 

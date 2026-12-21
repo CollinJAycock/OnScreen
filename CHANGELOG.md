@@ -13,6 +13,26 @@ API change lands only when every first-party client moves with it — see
 
 ### Upgrade notes
 
+- **Watch-history retention now actually runs, and its first run can
+  delete a lot.** Expired monthly `watch_events` partitions were never
+  removed (see Fixed), so after upgrading, the first startup or monthly run
+  drops every month older than Watch History Retention (`RETAIN_MONTHS`,
+  default 24). That includes old native history and Plex/Jellyfin imports.
+  **If you want to keep older history, raise Watch History Retention before
+  upgrading.**
+- **The shipped compose files and the Unraid template now set
+  `NODE_ID=onscreen`** (override it in `.env`). It used to default to the
+  container's host name, which changes on every recreate. Settings ▸ Nodes
+  then shows the server as "onscreen", and per-node settings saved under an
+  old container name no longer apply (they were already lost on each
+  recreate unless `hostname:` was set). The HA stack's API replicas keep
+  their host names; keep each replica's `NODE_ID` unique.
+- Migration 00069 adds DVR capture and post-process ownership
+  (`recordings.capture_node`/`capture_heartbeat_at`,
+  `dvr_postprocess_jobs.owner_node`/`heartbeat_at`, `dvr_node_heartbeats`).
+  A recording left "recording" by a crash is marked failed within about 3
+  minutes instead of at the next startup.
+- The Go toolchain is go1.26.12.
 - **RTMP "go live" ingest is now off by default.** `RTMP_ENABLED`
   defaults to `false`. If you broadcast into Live TV from OBS or ffmpeg,
   set `RTMP_ENABLED=true` and publish port 1935 (the Unraid template has a
@@ -252,6 +272,31 @@ API change lands only when every first-party client moves with it — see
 - **The web Pair page** keeps Authorise disabled until it shows the
   requesting device's address and client, says "not recognised" only for an
   unknown code, and its code lookup has its own rate limit.
+- **Watch-history retention removes old months again.** PostgreSQL refuses
+  `DETACH … CONCURRENTLY` while the default partition exists, and the error
+  was only logged, so expired partitions were never removed. They are now
+  dropped under a 2-second lock timeout, with retries.
+- **DVR with several replicas:** restarting one replica no longer fails the
+  recordings, or the post-processing jobs, running on the others. Each
+  capture is claimed and heartbeated by its server, and only a recording
+  whose heartbeat is 3 minutes old (by the database clock) is marked
+  interrupted; only the replica that wins the claim tunes the channel. The
+  8-total / 3-per-user capture limits hold across the whole deployment.
+  Post-processing runs where the recording was captured, and a job queued
+  for a server that no longer exists is taken over by one that can see the
+  file (or fails after 15 minutes with a clear reason) instead of staying
+  queued for ever. A recording cancelled just before a restart stays
+  cancelled.
+- **Static-ABR pre-encode with a local `STATIC_ABR_ROOT` sees its finished
+  ladders**, so it stops re-encoding the same most-played titles every
+  night.
+- **Stopping transcode workers leave the fleet at once.** New playbacks are
+  no longer sent to a worker that is going away, the jobs already waiting on
+  its queue are handed to a running worker, and workers drop queued jobs
+  whose playback session ended or restarted.
+- **Podcast refresh no longer rewrites every episode row each hour**, and a
+  download interrupted by a crash or restart is reset and retried (the
+  hourly rewrite used to keep it looking fresh).
 - **Linked media whose scan probe failed is probed again** on the next scan
   instead of staying unplayable.
 - **Local-disk installs skip the object-storage policy reads** that ran on
