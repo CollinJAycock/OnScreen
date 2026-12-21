@@ -344,10 +344,16 @@ func (s *Service) storeEpisodes(ctx context.Context, feedID uuid.UUID, eps []Epi
 			Episode:         ep.Episode,
 			ImageUrl:        nonEmpty(ep.ImageURL),
 		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Already listed with these exact details: the upsert
+			// skips the rewrite and returns no row.
+			continue
+		}
 		if err != nil {
 			return added, fmt.Errorf("store episode %q: %w", ep.GUID, err)
 		}
 		if !seen[ep.GUID] {
+			seen[ep.GUID] = true
 			added = append(added, row)
 		}
 	}
