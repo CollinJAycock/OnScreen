@@ -32,6 +32,13 @@ type Decoder struct {
 // levels.
 const maxDepth = 64
 
+// maxElements bounds the elements of one strict array and the properties of
+// one object or ECMA array (OnScreen patch). Each costs the decoder far more
+// memory than its wire size (a 1-byte null becomes a 16-byte interface in a
+// growing slice), and an unauthenticated RTMP peer's connect is decoded in
+// full. Real command and metadata objects hold tens of entries.
+const maxElements = 4096
+
 // NewDecoder Create a new instance of Decoder
 func NewDecoder(r io.Reader) *Decoder {
 	return &Decoder{
@@ -229,7 +236,7 @@ func (dec *Decoder) decodeObject(rv reflect.Value) error {
 		}
 	}
 
-	for {
+	for n := 0; ; n++ {
 		key, err := dec.readUTF8()
 		if err != nil {
 			return wrapEOF(err)
@@ -246,6 +253,10 @@ func (dec *Decoder) decodeObject(rv reflect.Value) error {
 				}
 			}
 			break
+		}
+		if n >= maxElements {
+			// OnScreen patch: see maxElements.
+			return &DecodeError{Message: fmt.Sprintf("object has more than %d properties", maxElements)}
 		}
 
 		switch rv.Kind() {
@@ -393,13 +404,18 @@ func (dec *Decoder) decodeECMAArray(rv reflect.Value) error {
 	var key string
 	value := reflect.New(rv.Type().Elem())
 
-	for {
+	for n := 0; ; n++ {
 		isEnd, err := dec.decodeObjectProperty(&key, value)
 		if err != nil {
 			return err
 		}
 		if isEnd {
 			break
+		}
+		if n >= maxElements {
+			// OnScreen patch: see maxElements. numElems above is only a
+			// hint (unused), so count what actually decodes.
+			return &DecodeError{Message: fmt.Sprintf("ECMA array has more than %d properties", maxElements)}
 		}
 
 		rv.SetMapIndex(reflect.ValueOf(key), value.Elem())
@@ -432,6 +448,10 @@ func (dec *Decoder) decodeStrictArray(rv reflect.Value) error {
 		// The specification said "maximum 4294967295", however we cannot support that...
 		// TODO: Support if possible
 		return fmt.Errorf("unsupported array length: Expected <= %d, Actual = %d", math.MaxInt32, length)
+	}
+	if length > maxElements {
+		// OnScreen patch: see maxElements.
+		return &DecodeError{Message: fmt.Sprintf("strict array of %d elements is over the limit of %d", length, maxElements)}
 	}
 
 	if rv.Kind() == reflect.Interface || rv.Kind() == reflect.Slice {

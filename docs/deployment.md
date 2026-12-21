@@ -19,7 +19,7 @@
 |---|---|---|---|
 | `:7070` | `LISTEN_ADDR` | HTTP/S API + web UI | Public (front with TLS / reverse proxy) |
 | `127.0.0.1:7071` | `METRICS_ADDR` | Prometheus `/metrics` **and unauthenticated `/debug/pprof`** | Loopback by default — keep private. pprof leaks heap/goroutine memory (live tokens), cmdline, and webhook URLs. Only widen behind a firewall. |
-| `:1935` | `RTMP_LISTEN_ADDR` (only with `RTMP_ENABLED=true`; off by default) | RTMP "go live" ingest | Reachable by broadcasters; publishes require a valid stream key. Until a publish is authorized a peer may send at most 64 KiB. |
+| `:1935` | `RTMP_LISTEN_ADDR` (only with `RTMP_ENABLED=true`; off by default) | RTMP "go live" ingest | Reachable by broadcasters; publishes require a valid stream key. Until a publish is authorized a peer may send at most 64 KiB, and at most 64 such unauthenticated connections are open at once (8 per source IP, or per IPv6 /64); more are hung up on. |
 | `:7073` | `WORKER_ADDR` (standalone `cmd/worker`) | Transcode-fleet HLS segment server | Requires a `SECRET_KEY`-derived bearer, so every fleet node needs the same `SECRET_KEY`. The embedded worker binds loopback. |
 | `:7368/udp` | `DISCOVERY_PORT` | LAN auto-discovery | Unauthenticated; answers only loopback / private / link-local senders with server name / machine-id / version. Set `DISCOVERY_ENABLED=false` on untrusted L2 segments. |
 

@@ -18,6 +18,12 @@ checked.
    `make([]interface{}, length)` straight from the wire, so a 5-byte header
    declaring 2^31-1 elements allocated 32 GiB (`fatal error: out of memory`
    or an OOM kill). The slice now grows as elements actually decode.
+3. **Element count cap.** A strict array may hold at most 4096 elements, and
+   an object or ECMA array at most 4096 properties (`maxElements`); more is a
+   `DecodeError`. Each element costs far more memory decoded than on the wire
+   (a 1-byte null becomes a 16-byte interface in a slice that grows by
+   doubling), so a 64 KiB `connect` of one huge array still cost megabytes per
+   connection. Real command and metadata objects hold tens of entries.
 
 Everything else is byte-for-byte upstream (the commit before the patch is the
 pristine copy). The upstream tests and the testify requirement they need are
@@ -27,4 +33,4 @@ left out. The regression tests live in `internal/livetv/rtmp_bomb_test.go`.
 
 If upstream ships a release with equivalent bounds, drop this directory and the
 `replace` line. Otherwise copy the new release's non-test `.go` files here and
-re-apply the two hunks above.
+re-apply the hunks above.
