@@ -30,6 +30,7 @@ var (
 
 	_ StreamPutter = (*Provider)(nil)
 	_ Deleter      = (*Provider)(nil)
+	_ Presigner    = (*Provider)(nil)
 )
 
 // NewProvider returns a Provider serving from s, or from Local when s is nil.
@@ -83,6 +84,12 @@ func (p *Provider) Stat(ctx context.Context, key string) (FileInfo, error) {
 // SignedURL implements Store.
 func (p *Provider) SignedURL(ctx context.Context, key string, ttl time.Duration) (string, error) {
 	return p.current().SignedURL(ctx, key, ttl)
+}
+
+// PresignedURL implements Presigner by delegating to the active backend when it
+// can presign; otherwise "" (stream through the app), never its SignedURL.
+func (p *Provider) PresignedURL(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	return ClientURL(ctx, p.current(), key, ttl)
 }
 
 // Walk implements Lister by delegating to the active backend when it supports

@@ -50,11 +50,40 @@ type Store interface {
 	// Stat returns size + modtime. Returns ErrNotFound when key is absent.
 	Stat(ctx context.Context, key string) (FileInfo, error)
 
-	// SignedURL returns a short-lived URL a CDN or client can fetch directly,
-	// bypassing the app tier. Returns "" (nil error) when the backend can't
-	// offload — e.g. local FS — so the caller falls back to streaming through
-	// the app via Serve.
+	// SignedURL returns a URL this server's own readers (ffprobe, ffmpeg, a
+	// transcode worker) can fetch directly, bypassing the app tier. Returns ""
+	// (nil error) when the backend can't offload — e.g. local FS — so the
+	// caller reads through Open instead.
+	//
+	// It may be a CDN URL with no signature and no expiry (see S3), so it must
+	// never be handed to a client: Serve and every other client-facing redirect
+	// use ClientURL.
 	SignedURL(ctx context.Context, key string, ttl time.Duration) (string, error)
+}
+
+// Presigner is an optional Store capability: a time-limited URL that the
+// storage backend itself authenticates (an S3 presigned GET). Unlike
+// SignedURL it never returns an unauthenticated URL, so it is the only kind
+// of URL a client is redirected to (see ClientURL).
+type Presigner interface {
+	PresignedURL(ctx context.Context, key string, ttl time.Duration) (string, error)
+}
+
+// ClientURL returns a URL a client may be redirected to for key: the
+// backend's presigned URL, valid for ttl. "" (nil error) when the backend
+// can't presign, and the bytes must stream through the app.
+//
+// A CDN base URL is deliberately never returned. It is cdnBase/objectKey with
+// no signature and no expiry, and the key is the library-relative path, so
+// anyone who got one URL could guess the rest and fetch any title, past the
+// library ACL, rating ceiling, labels and watch limit, for ever. Until a CDN
+// URL signer exists, a CDN base serves only server-side reads.
+func ClientURL(ctx context.Context, s Store, key string, ttl time.Duration) (string, error) {
+	p, ok := s.(Presigner)
+	if !ok {
+		return "", nil
+	}
+	return p.PresignedURL(ctx, key, ttl)
 }
 
 // ObjectInfo identifies one stored object during a Walk: a Store key plus its
@@ -296,17 +325,18 @@ func (c ctxReader) Read(p []byte) (int, error) {
 
 // Serve writes the media identified by key to w, honouring HTTP Range,
 // If-Modified-Since, and content-type sniffing (via name's extension) — the same
-// semantics as http.ServeFile. If the store can hand back a signed URL (object
-// storage / CDN), it 302-redirects the client there and takes the bytes off the
-// app tier; otherwise it streams through the app via http.ServeContent.
+// semantics as http.ServeFile. If the store can presign (object storage), it
+// 302-redirects the client to the presigned URL and takes the bytes off the app
+// tier; otherwise it streams through the app via http.ServeContent. It never
+// redirects to a CDN base URL (see ClientURL).
 //
 // name is used only for content-type detection and should be the basename of the
-// key. ttl bounds the signed URL's validity when offloading.
+// key. ttl bounds the presigned URL's validity when offloading.
 //
 // The caller is responsible for any auth/ACL checks and for response headers it
 // wants set before calling (Content-Disposition, write-deadline reset, etc.).
 func Serve(w http.ResponseWriter, r *http.Request, store Store, key, name string, ttl time.Duration) error {
-	if signed, err := store.SignedURL(r.Context(), key, ttl); err == nil && signed != "" {
+	if signed, err := ClientURL(r.Context(), store, key, ttl); err == nil && signed != "" {
 		http.Redirect(w, r, signed, http.StatusFound)
 		return nil
 	}

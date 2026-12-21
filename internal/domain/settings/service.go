@@ -857,9 +857,10 @@ func (s *Service) SetOTel(ctx context.Context, cfg OTelConfig) error {
 // https. MediaRoot is the local path prefix stripped from a file's absolute
 // FilePath to derive its object key, and PathPrefix is prepended inside the
 // bucket — together they map FilePath → object key until content addressing
-// lands. CDNBaseURL, when set, is the origin SignedURL builds against (so a
-// CDN in front of the bucket serves the bytes); empty signs against the bucket
-// endpoint directly.
+// lands. CDNBaseURL, when set, is the origin SignedURL builds against for this
+// server's own readers (a transcode worker's source). A CDN URL carries no
+// signature and no expiry, so clients are never sent there: they get presigned
+// bucket URLs (mediastore.ClientURL) or bytes streamed through the server.
 type StorageConfig struct {
 	Enabled    bool   `json:"enabled"`
 	Backend    string `json:"backend"` // "local" | "s3"

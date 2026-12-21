@@ -374,13 +374,21 @@ func (o offloadStore) SignedURL(context.Context, string, time.Duration) (string,
 	return o.url, nil
 }
 
+// presignStore is an offloadStore that can also presign, the only kind of
+// backend Serve redirects a client to.
+type presignStore struct{ offloadStore }
+
+func (o presignStore) PresignedURL(context.Context, string, time.Duration) (string, error) {
+	return o.url, nil
+}
+
 func TestServe_OffloadsViaRedirect(t *testing.T) {
 	// When a backend can offload, Serve must 302 to the signed URL and NOT touch
 	// Open/Stat (the byte path stays off the app tier).
 	const signed = "https://cdn.example/clip.mp4?sig=abc"
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/media/stream/x", nil)
-	if err := Serve(rec, req, offloadStore{url: signed}, "key", "clip.mp4", time.Minute); err != nil {
+	if err := Serve(rec, req, presignStore{offloadStore{url: signed}}, "key", "clip.mp4", time.Minute); err != nil {
 		t.Fatalf("Serve: %v", err)
 	}
 

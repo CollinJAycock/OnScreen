@@ -518,8 +518,9 @@ func NewRouter(h *Handlers) http.Handler {
 							_ = rc.SetWriteDeadline(time.Now().Add(artworkWriteTimeout))
 						}
 						// Serve through the media store (full Range support; 302 to
-						// a CDN when the backend offloads). 15 min bounds any signed
-						// URL — ample for an immediate client/CDN fetch.
+						// a presigned bucket URL when the backend can presign, never
+						// to the unauthenticated CDN base). 15 min bounds that URL —
+						// ample for an immediate client fetch.
 						if err := mediastore.Serve(w, req, artStore, abs, filepath.Base(abs), 15*time.Minute); err != nil {
 							if respond.IsClientGone(err) {
 								h.Logger.Debug("artwork serve: client gone", "path", abs, "error", err)

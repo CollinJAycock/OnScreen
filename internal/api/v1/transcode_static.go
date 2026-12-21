@@ -126,8 +126,10 @@ func (h *NativeTranscodeHandler) StaticMaster(w http.ResponseWriter, r *http.Req
 }
 
 // StaticRung serves a rung's media playlist, rewriting each segment URI to a
-// signed object-storage/CDN URL when the backend can offload, else to this
-// server's static segment endpoint. GET /transcode/static/{fileID}/{rung}/index.m3u8
+// presigned object-storage URL when the backend can presign, else to this
+// server's static segment endpoint. Never to a CDN base URL: that has no
+// signature and no expiry (see mediastore.ClientURL).
+// GET /transcode/static/{fileID}/{rung}/index.m3u8
 func (h *NativeTranscodeHandler) StaticRung(w http.ResponseWriter, r *http.Request) {
 	file, ok := h.staticFileAccess(w, r)
 	if !ok {
@@ -148,8 +150,8 @@ func (h *NativeTranscodeHandler) StaticRung(w http.ResponseWriter, r *http.Reque
 	base := publicSeg(h.segBase(), fmt.Sprintf("/api/v1/transcode/static/%s/%s", file.ID, rung))
 	out := rewritePlaylistURIs(playlist, func(seg string) string {
 		key := h.staticKey(staticabr.SegmentKey(file.ID, rung, seg))
-		if signed, serr := h.mediaStore().SignedURL(ctx, key, auth.StreamTokenTTL); serr == nil && signed != "" {
-			return signed // CDN / presigned bucket — bytes never touch the app tier
+		if signed, serr := mediastore.ClientURL(ctx, h.mediaStore(), key, auth.StreamTokenTTL); serr == nil && signed != "" {
+			return signed // presigned bucket URL — bytes never touch the app tier
 		}
 		return base + "/seg/" + seg + tokenQuery(token)
 	})
@@ -157,8 +159,8 @@ func (h *NativeTranscodeHandler) StaticRung(w http.ResponseWriter, r *http.Reque
 }
 
 // StaticSegment serves one pre-encoded segment (the local / no-offload path —
-// when SignedURL can offload, StaticRung points segments straight at it and this
-// is never hit). GET /transcode/static/{fileID}/{rung}/seg/{name}
+// when the store can presign, StaticRung points segments straight at it and
+// this is never hit). GET /transcode/static/{fileID}/{rung}/seg/{name}
 func (h *NativeTranscodeHandler) StaticSegment(w http.ResponseWriter, r *http.Request) {
 	file, ok := h.staticFileAccess(w, r)
 	if !ok {

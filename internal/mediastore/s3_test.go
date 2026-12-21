@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -166,5 +167,77 @@ func TestS3_SignedURL_PresignsWhenNoCDN(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("presigned URL %q missing %q", got, want)
 		}
+	}
+}
+
+// cdnS3 is an S3 backend with a CDN base, the A2 configuration.
+func cdnS3(t *testing.T) *S3 {
+	t.Helper()
+	s, err := NewS3(S3Config{
+		Endpoint:   "s3.example.com",
+		Region:     "us-east-1",
+		Bucket:     "media",
+		AccessKey:  "AKIAEXAMPLE",
+		SecretKey:  "secret",
+		MediaRoot:  "/mnt/media",
+		UseSSL:     true,
+		CDNBaseURL: "https://cdn.example.com",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestServe_CDNBaseNeverReachesAClient(t *testing.T) {
+	// A CDN base URL is cdnBase/objectKey: no signature, no expiry, and the key
+	// is the library-relative path, so it is guessable. Serve runs behind the
+	// ACL-checked routes (stream, download, artwork, OPDS cover, static ABR), and
+	// redirecting them there handed a capped or revoked viewer a permanent,
+	// unauthenticated URL for every file in the bucket. Serve must redirect to a
+	// URL the bucket itself checks (a presigned GET) instead.
+	s := cdnS3(t)
+	for _, store := range []Store{s, NewProvider(s)} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/media/stream/x", nil)
+		if err := Serve(rec, req, store, "/mnt/media/Movies/x.mkv", "x.mkv", 10*time.Minute); err != nil {
+			t.Fatalf("%T: Serve: %v", store, err)
+		}
+		if rec.Code != http.StatusFound {
+			t.Fatalf("%T: status = %d, want 302", store, rec.Code)
+		}
+		loc := rec.Header().Get("Location")
+		if strings.Contains(loc, "cdn.example.com") {
+			t.Errorf("%T: redirected to the unauthenticated CDN URL %q", store, loc)
+		}
+		for _, want := range []string{"s3.example.com", "Movies/x.mkv", "X-Amz-Signature"} {
+			if !strings.Contains(loc, want) {
+				t.Errorf("%T: Location %q missing %q (want a presigned bucket URL)", store, loc, want)
+			}
+		}
+	}
+}
+
+func TestClientURL_PresignsAndIgnoresCDN(t *testing.T) {
+	s := cdnS3(t)
+	got, err := ClientURL(context.Background(), s, "/mnt/media/Movies/x.mkv", time.Minute)
+	if err != nil {
+		t.Fatalf("ClientURL: %v", err)
+	}
+	if strings.Contains(got, "cdn.example.com") || !strings.Contains(got, "X-Amz-Signature") {
+		t.Errorf("ClientURL = %q, want a presigned bucket URL", got)
+	}
+	// Server-side reads (transcode workers) keep the CDN.
+	if u, _ := s.SignedURL(context.Background(), "/mnt/media/Movies/x.mkv", time.Minute); !strings.HasPrefix(u, "https://cdn.example.com/") {
+		t.Errorf("SignedURL = %q, want the CDN URL for server-side reads", u)
+	}
+}
+
+func TestClientURL_StoreWithoutPresignerStreams(t *testing.T) {
+	// A backend that can only hand back SignedURL (which may be a CDN URL) is
+	// never offloaded to a client: ClientURL answers "" and Serve streams.
+	got, err := ClientURL(context.Background(), offloadStore{url: "https://cdn.example/x"}, "k", time.Minute)
+	if err != nil || got != "" {
+		t.Errorf("ClientURL = (%q, %v), want (\"\", nil)", got, err)
 	}
 }

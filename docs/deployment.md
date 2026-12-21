@@ -1388,8 +1388,8 @@ Every HA/scale feature is **opt-in and off by default** — the deployment above
 - **Object storage** (remove the local-disk SPOF; enable CDN offload): configure S3 / MinIO / Backblaze B2 / Wasabi / Cloudflare R2 from **Settings ▸ Integrations ▸ Storage** (no env var — it hot-swaps live). Every read and write path then routes through it.
 - **Valkey Sentinel** (HA lock/session/cache): deploy `docker/docker-compose.valkey-ha.yml`, set `VALKEY_SENTINEL_ADDRS`.
 - **PostgreSQL failover**: deploy `docker/docker-compose.postgres-ha.yml`, point `DATABASE_URL` at a multi-host failover DSN; add a promotion orchestrator (managed Multi-AZ / Patroni).
-- **CDN offload**: object-storage bytes offload via signed URLs automatically once a CDN base is set in Storage settings; for local-disk artwork set `PUBLIC_ASSET_CACHE=true`.
-- **Static-ABR** (`STATIC_ABR_ENABLED=true`): pre-encodes popular titles' ABR ladders to the store so hot-title playback serves from the CDN, not the live fleet.
+- **CDN offload**: with object storage, clients are redirected to time-limited presigned bucket URLs, which the bucket itself checks. A **CDN base** set in Storage settings is **unauthenticated**: its URLs are `cdnBase/objectKey`, with no signature and no expiry, so anyone who knows an object's path can fetch it. OnScreen therefore never hands a CDN URL to a client (stream, download, artwork, OPDS cover, static ABR); it uses the CDN base only for its transcode workers' source reads. Signed CDN URLs are not supported yet. For local-disk artwork set `PUBLIC_ASSET_CACHE=true`.
+- **Static-ABR** (`STATIC_ABR_ENABLED=true`): pre-encodes popular titles' ABR ladders to the store so hot-title playback serves from the bucket (presigned segment URLs), not the live fleet.
 - **Multi-site DR**: set `SITE_ID`, monitor `GET /health/cluster` (`{site_id, role, replication_lag_seconds}`), and follow the failover/fail-back procedures.
 
 ### Split segment access (bypass a CDN/tunnel for video)

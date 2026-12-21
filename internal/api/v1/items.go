@@ -494,7 +494,8 @@ func (h *ItemHandler) WithDirectPlayGate(g *DirectPlayGate) *ItemHandler {
 // WithMediaStore attaches the media-byte backend used by StreamFile and Download
 // (HA roadmap §3). When nil, mediaStore() falls back to mediastore.Local, which
 // serves from the on-disk FilePath exactly as before — so wiring this is opt-in
-// and non-breaking. An object-storage backend can offload to a CDN via SignedURL.
+// and non-breaking. An object-storage backend can offload to a presigned bucket
+// URL (mediastore.ClientURL); never to a CDN base, which is unauthenticated.
 func (h *ItemHandler) WithMediaStore(s mediastore.Store) *ItemHandler {
 	h.store = s
 	return h
