@@ -634,7 +634,8 @@ export const REFRESH_UNAVAILABLE_CODE = 'REFRESH_UNAVAILABLE';
 /** Server error code (status 400) for a request that carried an OnScreen
  *  sign-in cookie twice: another app on this host (another port) or a
  *  sibling domain set one. The server reads neither until the user clears
- *  this site's cookies. */
+ *  this site's cookies. On /auth/refresh or any other request, the tab is
+ *  signed out and the sign-in page says why (takeAuthNotice). */
 export const AUTH_COOKIE_CONFLICT_CODE = 'AUTH_COOKIE_CONFLICT';
 
 /** sessionStorage key holding why this tab was signed out, for the sign-in
@@ -667,6 +668,18 @@ async function errorCodeOf(resp: Response): Promise<string> {
   } catch {
     return '';
   }
+}
+
+/** errorCodeOf without spending the body, which the caller still parses:
+ *  reads a clone where the response can make one. */
+async function peekErrorCode(resp: Response): Promise<string> {
+  let copy = resp;
+  try {
+    if (typeof resp.clone === 'function') copy = resp.clone();
+  } catch {
+    return '';
+  }
+  return errorCodeOf(copy);
 }
 
 export interface UserMeta {
@@ -715,7 +728,9 @@ export class ApiClient {
    * Shared 401-retry wrapper.  Calls `doFetch` to get the response, then
    * `parseResponse` to turn it into the caller's desired shape.  On a 401
    * it attempts a single silent token refresh; only a refresh the server
-   * rejected redirects to login.
+   * rejected redirects to login, or a 400 AUTH_COOKIE_CONFLICT on any
+   * request (the sign-in cookie sent twice: no request can succeed until
+   * the user clears this site's cookies).
    */
   private async requestWithRetry<T>(
     path: string,
@@ -724,6 +739,19 @@ export class ApiClient {
     retry = true
   ): Promise<T> {
     const resp = await doFetch();
+
+    if (resp.status === 400 && (await peekErrorCode(resp)) === AUTH_COOKIE_CONFLICT_CODE) {
+      // The browser sent the access cookie twice: another app on this host
+      // or a sibling domain planted one, and the server reads neither. Every
+      // request gets this same 400 until the user clears this site's cookies
+      // (no refresh can help: the 401 path below never runs), so the tab sat
+      // signed in with every page failing. It is the verdict a refused
+      // refresh gives (postRefresh): sign out here, and leave the sign-in
+      // page the reason.
+      setAuthNotice('cookie_conflict');
+      this.signOutHere();
+      return undefined as T;
+    }
 
     if (resp.status === 401 && retry) {
       let refreshed: boolean;
@@ -749,33 +777,37 @@ export class ApiClient {
       // Refresh rejected → tokens are dead (server-side session purge,
       // logout-on-another-device bumped session_epoch, refresh token
       // expiry, or the keychain hydrated with values from a server
-      // that no longer recognises them). Tear everything down so the
-      // user lands at a clean /login:
-      //   1. Clear in-memory bearer cache so subsequent calls don't
-      //      retry with the dead token.
-      //   2. Wipe localStorage user metadata so the layout doesn't
-      //      flash a "logged in" UI before the redirect.
-      //   3. Native (Tauri) path: drop the stored refresh + access
-      //      tokens from the keychain. Without this, the next app
-      //      launch re-hydrates the dead tokens and lands the user
-      //      right back here — the bug that motivated this commit.
-      setBearerToken(null, null);
-      this.setUser(null);
-      if (typeof window !== 'undefined') {
-        // Fire-and-forget — `clearStoredTokens` is a native-only IPC
-        // and the import is dynamic so the browser bundle doesn't
-        // pull in the Tauri shim. Failures (no Tauri / IPC denied)
-        // are non-fatal: the in-memory + localStorage clear above
-        // is enough to break the retry loop in this session.
-        import('./native').then(({ isTauri, clearStoredTokens }) => {
-          if (isTauri()) void clearStoredTokens();
-        }).catch(() => {});
-      }
-      window.location.href = '/login';
+      // that no longer recognises them).
+      this.signOutHere();
       return undefined as T;
     }
 
     return parseResponse(resp);
+  }
+
+  /** Tear the sign-in down after a verdict that the tokens are dead (or
+   *  unreadable), so the user lands at a clean /login:
+   *    1. Clear in-memory bearer cache so subsequent calls don't retry with
+   *       the dead token.
+   *    2. Wipe localStorage user metadata so the layout doesn't flash a
+   *       "logged in" UI before the redirect.
+   *    3. Native (Tauri) path: drop the stored refresh + access tokens from
+   *       the keychain. Without this, the next app launch re-hydrates the
+   *       dead tokens and lands the user right back here. */
+  private signOutHere(): void {
+    setBearerToken(null, null);
+    this.setUser(null);
+    if (typeof window !== 'undefined') {
+      // Fire-and-forget — `clearStoredTokens` is a native-only IPC
+      // and the import is dynamic so the browser bundle doesn't
+      // pull in the Tauri shim. Failures (no Tauri / IPC denied)
+      // are non-fatal: the in-memory + localStorage clear above
+      // is enough to break the retry loop in this session.
+      import('./native').then(({ isTauri, clearStoredTokens }) => {
+        if (isTauri()) void clearStoredTokens();
+      }).catch(() => {});
+    }
+    window.location.href = '/login';
   }
 
   private async request<T>(
