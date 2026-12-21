@@ -2975,8 +2975,20 @@ paths:
                         description: The source file's own reason (e.g. `remote_bitrate_limit`), when an optimized version replaced it (v2.6).
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '415':
+          description: '`UNSUPPORTED_CONTAINER`: the source (or a part of a stacked movie) is a playlist / reference container, not media.'
+        '422':
+          description: |
+            `SOURCE_MISSING`: with object storage, the source object (or a
+            part of a stacked movie) is gone from the bucket. The endpoint
+            reads it first to check it isn't a playlist.
         '429':
           description: The caller is at its admin-set concurrent-stream limit (`code TOO_MANY_SESSIONS`, v2.6).
+        '503':
+          description: |
+            `service_unavailable`: with object storage, the source object
+            couldn't be read (two tries) to check it isn't a playlist, so no
+            verdict is given for an unchecked source. Transient; retry.
 
   /api/v1/items/{id}/transcode:
     parameters: [{ $ref: '#/components/parameters/UUID' }]
@@ -3034,7 +3046,9 @@ paths:
             was dispatched. `code` is one of:
 
             * `SOURCE_MISSING` — the file path doesn't resolve on disk
-              (drive unmounted, file moved/deleted since scan, share offline).
+              (drive unmounted, file moved/deleted since scan, share offline),
+              or, with object storage, the source object (or a part of a
+              stacked movie) is gone from the bucket.
             * `SOURCE_UNREADABLE` — ffprobe couldn't demux the file within
               the 5 s pre-flight budget (corrupt container, zero-byte file,
               unsupported codec at the header level).
@@ -3075,6 +3089,11 @@ paths:
           description: |
             v2.6: `BURN_IN_UNAVAILABLE` when a burn-in was asked for and no
             transcode worker can do one yet (every worker predates it).
+
+            `service_unavailable`: with object storage, the source object
+            (or a part of a stacked movie) couldn't be read (two tries) to
+            check it isn't a playlist before a worker opens its URL, so no
+            session starts on an unchecked source. Transient; retry.
 
             Returned by the playlist sub-endpoint
             (`/api/v1/transcode/sessions/{sid}/playlist.m3u8`) when seg 0
@@ -3173,7 +3192,7 @@ paths:
           description: Partial content (range request).
         '401': { description: 'Bad or missing auth.' }
         '403': { description: "Caller's content-rating ceiling forbids this item, or per-library ACL denies access." }
-        '404': { description: 'File not found, soft-deleted, or item lookup failed.' }
+        '404': { description: 'File not found, soft-deleted, or item lookup failed. Also a file reached through a symbolic link that the scan found no media in, or that is no longer the file the scan probed (another size or content hash): the next scan re-reads it.' }
         '409':
           description: |
             `TRANSCODE_REQUIRED`: the play decision would convert this video for
@@ -3235,7 +3254,7 @@ paths:
             `code = DOWNLOADS_DISABLED`. Mirrored to the public
             `features.web_downloads` capabilities flag so clients hide
             the UI without needing to probe with a real download.
-        '404': { description: File not found or soft-deleted. }
+        '404': { description: 'File not found or soft-deleted, or reached through a symbolic link the scan doesn''t vouch for (as `/media/stream/{id}`).' }
 
   # ── Converted downloads ────────────────────────────────────────────────────
   /api/v1/items/{id}/downloads:
@@ -3393,15 +3412,27 @@ paths:
         The optimized version's MP4 (H.264 + AAC, faststart) with `Range`
         support. Same gates as `/media/stream/{id}` on the item: library
         ACL, rating ceiling, label restriction, parental watch limit, admin
-        playback stop. 404 once the version is deleted, or its source file
-        was deleted or replaced in place. Shows on Now Playing as a direct
-        play with `optimized_version` set (v2.6).
+        playback stop, the admin-set concurrent-stream limit, and the
+        direct-play gate, judged on the version's own bitrate and picture
+        size (the viewer's quality profile, and the internet streaming limit
+        from outside the home network). 404 once the version is deleted, or
+        its source file was deleted or replaced in place. Shows on Now
+        Playing as a direct play with `optimized_version` set (v2.6).
       tags: [Optimize, Items]
       responses:
         '200': { description: The file., content: { video/mp4: {} } }
         '206': { description: Partial content (range request). }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: |
+            `TRANSCODE_REQUIRED`: the version is over the viewer's quality
+            profile (video bitrate or resolution), or over the internet
+            streaming limit for a client outside the home network. The item's
+            `optimized_versions` leave such a version out, so a client normally
+            never meets this; play through `POST /api/v1/items/{id}/transcode`
+            instead. (Never `FILE_DAMAGED`: a version has no integrity verdict.)
+        '429': { description: '`TOO_MANY_SESSIONS`: over the admin-set concurrent-stream limit.' }
 
   /api/v1/optimize/profiles:
     get:
@@ -7451,6 +7482,10 @@ paths:
                   data: { type: array, items: { $ref: '#/components/schemas/ScheduledTask' } }
     post:
       summary: Create a scheduled task (admin)
+      description: |
+        Refused to personal API keys (403 `API_KEY_NOT_ALLOWED`), even an
+        admin's: a `backup_database` task writes the same dump
+        `/admin/backup` refuses a key, to a directory the caller picks.
       tags: [Tasks]
       requestBody:
         required: true
@@ -7466,6 +7501,8 @@ paths:
                 type: object
                 properties:
                   data: { $ref: '#/components/schemas/ScheduledTask' }
+        '403': { $ref: '#/components/responses/TaskAPIKeyRefused' }
+        '422': { $ref: '#/components/responses/TaskConfigRefused' }
 
   /api/v1/admin/tasks/types:
     get:
@@ -7508,6 +7545,11 @@ paths:
         '404': { description: No such task. }
     patch:
       summary: Update a scheduled task (admin)
+      description: |
+        Refused to personal API keys (403 `API_KEY_NOT_ALLOWED`). The task's
+        config is checked again only when `config` or `task_type` changes,
+        so a task whose stored config a newer server refuses can still be
+        renamed or disabled.
       tags: [Tasks]
       requestBody:
         required: true
@@ -7523,6 +7565,8 @@ paths:
                 type: object
                 properties:
                   data: { $ref: '#/components/schemas/ScheduledTask' }
+        '403': { $ref: '#/components/responses/TaskAPIKeyRefused' }
+        '422': { $ref: '#/components/responses/TaskConfigRefused' }
     delete:
       summary: Delete a scheduled task (admin)
       tags: [Tasks]
@@ -7533,6 +7577,11 @@ paths:
     parameters: [{ $ref: '#/components/parameters/UUID' }]
     post:
       summary: Run a scheduled task on the next tick (admin)
+      description: |
+        Refused to personal API keys (403 `API_KEY_NOT_ALLOWED`). A
+        `backup_database` task saved before its `output_dir` was refused
+        (a network or device path outside `BACKUP_ALLOWED_DIRS`) is still
+        queued, and its run fails with that reason.
       tags: [Tasks]
       responses:
         '200':
@@ -7546,6 +7595,7 @@ paths:
                     type: object
                     properties:
                       queued: { type: boolean }
+        '403': { $ref: '#/components/responses/TaskAPIKeyRefused' }
 
   /api/v1/admin/tasks/{id}/runs:
     parameters:
@@ -7865,7 +7915,14 @@ paths:
   /api/v1/fs/browse:
     get:
       summary: Browse server filesystem (admin)
-      description: Used by the library wizard to pick scan paths.
+      description: |
+        Used by the library wizard to pick scan paths. Browsing opens the
+        path, and on Windows a network path (`\\host\share`) makes the
+        server sign in to that host, so a cookie-authenticated request that
+        the browser marks `Sec-Fetch-Site: same-site` or `cross-site` (a link
+        or navigation from another site) is refused with 403 `CSRF_BLOCKED`,
+        although it is a GET. `Sec-Fetch-Site` `same-origin`, `none` or
+        absent, and Bearer or API-key requests, are not affected.
       tags: [Settings]
       parameters:
         - { in: query, name: path, schema: { type: string }, description: 'Absolute path; empty lists volume roots.' }
@@ -7889,6 +7946,13 @@ paths:
                             name:  { type: string }
                             path:  { type: string }
                             is_dir: { type: boolean }
+        '403':
+          description: |
+            `CSRF_BLOCKED`: a cookie-authenticated request from another site
+            (see above). `FORBIDDEN`: the caller isn't an admin.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
 
   /api/v1/arr/webhook:
     post:
@@ -8580,6 +8644,27 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    TaskAPIKeyRefused:
+      description: |
+        `API_KEY_NOT_ALLOWED`: the request was made with a personal API key.
+        Creating, changing or running a scheduled task needs a signed-in
+        admin session, whatever the key's owner (`FORBIDDEN` for a caller
+        who isn't an admin).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    TaskConfigRefused:
+      description: |
+        `VALIDATION`: the task's `config` was refused, and nothing was saved.
+        For `backup_database`: `output_dir` isn't absolute, or is a network
+        share (`\\nas\backups`, `//nas/backups`) or a `\\?\` / `\\.\` /
+        `\??\` device path that the server's `BACKUP_ALLOWED_DIRS` doesn't
+        list (a dump holds every credential hash, and on Windows writing to
+        a share sends the service account's sign-in to that host).
+        `message` says which.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
 
   schemas:
     AudiobookBookmark:
@@ -9212,7 +9297,7 @@ components:
         optimized_versions:
           type: array
           items: { $ref: '#/components/schemas/OptimizedVersion' }
-          description: Pre-made MP4 copies (admin "Optimize…"), highest bitrate first. Never part of `files`. Omitted when none (v2.6).
+          description: Pre-made MP4 copies (admin "Optimize…"), highest bitrate first. Never part of `files`. Only the versions the caller may direct-play from this client address (within their quality profile and, outside the home network, the internet streaming limit); the others are left out, with no stream token minted. Omitted when none (v2.6).
         musicbrainz_id:               { type: string, format: uuid, nullable: true, description: 'Primary MBID for the row''s type (recording for tracks, release-group for albums, artist for artists).' }
         musicbrainz_release_id:       { type: string, format: uuid, nullable: true }
         musicbrainz_release_group_id: { type: string, format: uuid, nullable: true }
