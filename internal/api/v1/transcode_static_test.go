@@ -189,6 +189,9 @@ func TestStaticRung_SegmentsToAppEndpointWhenNoOffload(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), want) {
 		t.Errorf("segment not rewritten to app endpoint %q:\n%s", want, rec.Body.String())
 	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "private, max-age=86400" {
+		t.Errorf("rung playlist on the app route: Cache-Control %q, want the day-long private cache", cc)
+	}
 }
 
 func TestStaticRung_SegmentsToSignedURLWhenOffloadable(t *testing.T) {
@@ -211,6 +214,11 @@ func TestStaticRung_SegmentsToSignedURLWhenOffloadable(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "cdn.example") {
 		t.Errorf("rung playlist hands out the unauthenticated CDN URL:\n%s", rec.Body.String())
+	}
+	// The presigned URLs inside expire; a day-long cached playlist would keep
+	// pointing the player at segments the bucket has started to refuse.
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("rung playlist with presigned segment URLs: Cache-Control %q, want no-store", cc)
 	}
 }
 

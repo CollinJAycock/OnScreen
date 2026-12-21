@@ -158,15 +158,23 @@ func (h *NativeTranscodeHandler) StaticRung(w http.ResponseWriter, r *http.Reque
 	// A viewer whose gates must run per request keeps every segment on this
 	// server's route, where staticFileAccess re-checks them (see offloadTTL).
 	ttl := h.staticOffloadTTL(r, file)
+	presigned := false
 	out := rewritePlaylistURIs(playlist, func(seg string) string {
 		key := h.staticKey(staticabr.SegmentKey(file.ID, rung, seg))
 		if ttl > 0 {
 			if signed, serr := mediastore.ClientURL(ctx, h.mediaStore(), key, ttl); serr == nil && signed != "" {
+				presigned = true
 				return signed // presigned bucket URL — bytes never touch the app tier
 			}
 		}
 		return base + "/seg/" + seg + tokenQuery(token)
 	})
+	if presigned {
+		// The presigned URLs expire with ttl, so the playlist must not be
+		// kept for the day writeM3U8 allows: a cached copy would point the
+		// player at segments the bucket has started to refuse (403).
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	writeM3U8(w, out)
 }
 
@@ -227,8 +235,11 @@ func writeM3U8(w http.ResponseWriter, body string) {
 	// per-library ACL and the caller's content-rating ceiling) AND the rewritten
 	// URIs inside carry the caller's own asset token. A shared cache would
 	// store one user's authorized playlist — token and all — and hand it to the
-	// next requester.
-	w.Header().Set("Cache-Control", "private, max-age=86400")
+	// next requester. A caller that set its own (StaticRung, for a playlist of
+	// expiring presigned URLs) keeps it.
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+	}
 	_, _ = w.Write([]byte(body))
 }
 
