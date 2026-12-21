@@ -11,6 +11,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,6 +80,7 @@ type ffprobeStream struct {
 	PixFmt           string            `json:"pix_fmt"`
 	Tags             map[string]string `json:"tags"`
 	Disposition      map[string]int    `json:"disposition"`
+	Duration         string            `json:"duration"` // seconds; absent for most MKV streams (see Tags DURATION)
 	ColorTransfer    string            `json:"color_transfer"`
 	ColorPrimaries   string            `json:"color_primaries"`
 	SideDataList     []ffprobeSideData `json:"side_data_list"`
@@ -99,6 +101,7 @@ type ffprobeFormat struct {
 	FormatName string `json:"format_name"`
 	Duration   string `json:"duration"`
 	BitRate    string `json:"bit_rate"`
+	Size       string `json:"size"` // bytes; absent when the source can't say
 }
 
 type ffprobeChapter struct {
@@ -355,11 +358,9 @@ func ProbeFile(ctx context.Context, path string) (*ProbeResult, error) {
 			result.Bitrate = &br
 		}
 	}
-	if probe.Format.Duration != "" {
-		if dur, err := strconv.ParseFloat(probe.Format.Duration, 64); err == nil && dur > 0 {
-			ms := int64(dur * 1000)
-			result.DurationMs = &ms
-		}
+	if dur := plausibleDurationSec(&probe); dur > 0 {
+		ms := int64(dur * 1000)
+		result.DurationMs = &ms
 	}
 
 	var audioStreams []map[string]any
@@ -551,6 +552,93 @@ func parseFrameRate(s string) float64 {
 	}
 	f, _ := strconv.ParseFloat(s, 64)
 	return f
+}
+
+// Bounds on a probed duration. The container's duration header is whatever
+// the file says: a 5 s MKV whose Segment Duration claims 1e8 s probes as
+// 1e8 s, and the ABR playlist, the VOD remux plan and trickplay all size
+// their work from media_files.duration_ms.
+const (
+	// maxPlausibleDurationSec caps every probed duration at a week. The
+	// longest real single files (multi-day audiobooks, long DVR captures)
+	// are far shorter.
+	maxPlausibleDurationSec = 7 * 24 * 60 * 60
+	// minPlausibleBitrate (bit/s) ties a duration to the bytes behind it:
+	// N seconds of anything real take at least N*minPlausibleBitrate/8
+	// bytes. Speech codecs bottom out around 6 kbit/s, so 1 kbit/s is far
+	// below any real file and only clamps forged headers.
+	minPlausibleBitrate = 1000
+)
+
+// plausibleDurationSec returns the probed duration in seconds, clamped to
+// what the file can back, or 0 when there is none:
+//
+//  1. When every audio/video stream reports its own duration (a stream
+//     duration, or the DURATION statistics tag Matroska muxers write) and the
+//     container claims more than twice the longest of them, and over five
+//     minutes more, the streams win. Real files agree to within a frame or
+//     two, so this only catches a forged container header.
+//  2. A duration that would leave the file under minPlausibleBitrate is
+//     capped at what its size allows (skipped when the size is unknown).
+//  3. Nothing exceeds maxPlausibleDurationSec.
+//
+// Packet timestamps are no better evidence than headers (a forged file can
+// put its last packet at any time), so the file's size is the bound a forger
+// can't fake without paying for it in bytes.
+func plausibleDurationSec(probe *ffprobeOutput) float64 {
+	dur, err := strconv.ParseFloat(probe.Format.Duration, 64)
+	if err != nil || !(dur > 0) || math.IsInf(dur, 0) {
+		return 0
+	}
+	if longest := longestStreamDurationSec(probe.Streams); longest > 0 && dur > 2*longest && dur-longest > 300 {
+		dur = longest
+	}
+	if size, err := strconv.ParseInt(probe.Format.Size, 10, 64); err == nil && size > 0 {
+		if bySize := float64(size) * 8 / minPlausibleBitrate; dur > bySize {
+			dur = bySize
+		}
+	}
+	return math.Min(dur, maxPlausibleDurationSec)
+}
+
+// longestStreamDurationSec is the longest audio/video stream's own duration,
+// or 0 when any of those streams doesn't report one (the stream that doesn't
+// could be the long one). Cover art (attached_pic) doesn't count.
+func longestStreamDurationSec(streams []ffprobeStream) float64 {
+	longest := 0.0
+	for i := range streams {
+		s := &streams[i]
+		if (s.CodecType != "video" && s.CodecType != "audio") || s.Disposition["attached_pic"] == 1 {
+			continue
+		}
+		d := streamDurationSec(s)
+		if d <= 0 {
+			return 0
+		}
+		longest = math.Max(longest, d)
+	}
+	return longest
+}
+
+// streamDurationSec reads a stream's duration: ffprobe's own field, else the
+// Matroska statistics tag ("DURATION" or "DURATION-<lang>", HH:MM:SS.fffffffff).
+func streamDurationSec(s *ffprobeStream) float64 {
+	if d, err := strconv.ParseFloat(s.Duration, 64); err == nil && d > 0 && !math.IsInf(d, 0) {
+		return d
+	}
+	for k, v := range s.Tags {
+		if u := strings.ToUpper(k); u != "DURATION" && !strings.HasPrefix(u, "DURATION-") {
+			continue
+		}
+		var h, m int
+		var sec float64
+		if n, _ := fmt.Sscanf(v, "%d:%d:%f", &h, &m, &sec); n == 3 && h >= 0 && m >= 0 && sec >= 0 {
+			if d := float64(h)*3600 + float64(m)*60 + sec; d > 0 && !math.IsInf(d, 0) {
+				return d
+			}
+		}
+	}
+	return 0
 }
 
 func parseTimeToMS(s string) int64 {
