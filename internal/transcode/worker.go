@@ -448,17 +448,24 @@ func (w *Worker) Start(ctx context.Context) error {
 		return fmt.Errorf("worker register: %w", err)
 	}
 
+	// The heartbeat goroutine also takes the worker out of the fleet the
+	// moment ctx is cancelled (deregister + hand its queue on), without
+	// waiting for jobLoop, whose in-flight BLPOP can take another 5 s.
 	hbDone := make(chan struct{})
+	var left bool
 	go func() {
 		defer close(hbDone)
-		w.heartbeatLoop(ctx)
+		left = w.heartbeatLoop(ctx)
 	}()
-	// On the way out, once the heartbeat can no longer re-register, drop
-	// the registration so dispatchers stop routing to this worker now
-	// rather than when its key expires.
 	defer func() {
 		<-hbDone
-		w.deregister()
+		// A dispatcher that listed the workers just before the
+		// deregistration may have pushed one more job onto this worker's
+		// queue since: hand that on too (it also clears the dispatch
+		// counters again).
+		if left {
+			w.handOnQueue()
+		}
 	}()
 	go w.startSegmentServer(ctx)
 
@@ -512,16 +519,61 @@ func (w *Worker) register(ctx context.Context) error {
 }
 
 // deregister removes this worker's registration on a graceful stop. It runs
-// after ctx is cancelled, so it uses its own short deadline.
-func (w *Worker) deregister() {
+// after ctx is cancelled, so it uses its own short deadline. Reports whether
+// the registration is gone.
+func (w *Worker) deregister() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := w.store.DeregisterWorker(ctx, w.id); err != nil {
 		w.logger.Warn("worker deregister failed; registration expires on its own",
 			"id", w.id, "err", err)
-		return
+		return false
 	}
 	w.logger.Info("transcode worker deregistered", "id", w.id, "addr", w.addr)
+	return true
+}
+
+// leave takes a stopping worker out of the fleet: it deregisters, so
+// DispatchJob stops routing to it, then hands the jobs already waiting on
+// its own queue to a running worker (or the global queue). Without the
+// hand-on they waited for this address to come back, which an HA replica
+// (advertising its container host name) never does. Reports whether the
+// worker was deregistered; if not, its queue is left alone, since a
+// re-dispatch could route straight back to it.
+func (w *Worker) leave() bool {
+	if !w.deregister() {
+		return false
+	}
+	w.handOnQueue()
+	return true
+}
+
+// handOnQueue re-dispatches the jobs on this (deregistered) worker's queue.
+func (w *Worker) handOnQueue() {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	n, err := w.store.RequeueWorkerJobs(ctx, w.addr)
+	if err != nil {
+		w.logger.Warn("stopping worker: hand on queued jobs", "addr", w.addr, "moved", n, "err", err)
+		return
+	}
+	if n > 0 {
+		w.logger.Info("stopping worker: handed queued jobs to the fleet", "addr", w.addr, "jobs", n)
+	}
+}
+
+// handBack re-dispatches a job this worker popped while stopping.
+func (w *Worker) handBack(job TranscodeJob) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	addr, err := w.store.DispatchJob(ctx, job)
+	if err != nil {
+		w.logger.Warn("stopping worker: could not hand back a queued job",
+			"session_id", job.SessionID, "err", err)
+		return
+	}
+	w.logger.Info("stopping worker: handed back a queued job",
+		"session_id", job.SessionID, "to", addr)
 }
 
 // queuedJobVerdict decides whether a job just popped from the queue is still
@@ -569,13 +621,16 @@ func (w *Worker) admitQueuedJob(ctx context.Context, job TranscodeJob) bool {
 }
 
 // heartbeatLoop refreshes the worker Valkey key every workerRefresh seconds.
-func (w *Worker) heartbeatLoop(ctx context.Context) {
+// When ctx is cancelled it takes the worker out of the fleet at once (leave);
+// it is the only writer of the registration, so nothing re-registers after.
+// Reports whether the worker was deregistered.
+func (w *Worker) heartbeatLoop(ctx context.Context) bool {
 	t := time.NewTicker(workerRefresh)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return w.leave()
 		case <-t.C:
 			if err := w.register(ctx); err != nil {
 				w.logger.Warn("worker heartbeat failed", "err", err)
@@ -605,11 +660,22 @@ func (w *Worker) jobLoop(ctx context.Context) error {
 
 		job, err := w.store.DequeueJob(ctx, w.addr, 5*time.Second)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
 			w.logger.Warn("dequeue error", "err", err)
 			continue
 		}
 		if job == nil {
 			continue // timeout, loop again
+		}
+		if ctx.Err() != nil {
+			// The BLPOP in flight when the worker began stopping returned a
+			// job (a dispatcher that listed the workers just before the
+			// deregistration): hand it to a running worker instead of
+			// starting it here, where the stop would kill it.
+			w.handBack(*job)
+			return nil
 		}
 
 		// Jobs routed via DispatchJob arrive pre-stamped; those pushed onto the

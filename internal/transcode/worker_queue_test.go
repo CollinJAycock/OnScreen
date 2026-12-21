@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"testing"
@@ -153,5 +154,158 @@ func TestJobLoop_DropsJobsForEndedSessions(t *testing.T) {
 	}
 	if n, err := store.v.Raw().Exists(context.Background(), dispatchCounterKey(w.addr)).Result(); err != nil || n != 0 {
 		t.Errorf("dispatch counter not released for the dropped job (exists=%d, err=%v)", n, err)
+	}
+}
+
+// ── stopping worker: deregister at once, hand its queue on ─────────────────
+
+func queuedJobs(t *testing.T, store *SessionStore, key string) []TranscodeJob {
+	t.Helper()
+	raws, err := store.v.Raw().LRange(context.Background(), key, 0, -1).Result()
+	if err != nil {
+		t.Fatalf("LRange %s: %v", key, err)
+	}
+	jobs := make([]TranscodeJob, 0, len(raws))
+	for _, r := range raws {
+		var j TranscodeJob
+		if err := json.Unmarshal([]byte(r), &j); err != nil {
+			t.Fatalf("unmarshal queued job: %v", err)
+		}
+		jobs = append(jobs, j)
+	}
+	return jobs
+}
+
+func registeredWorkers(t *testing.T, store *SessionStore, workers ...*Worker) {
+	t.Helper()
+	for _, w := range workers {
+		w.maxSessions.Store(4)
+		if err := w.register(context.Background()); err != nil {
+			t.Fatalf("register %s: %v", w.id, err)
+		}
+	}
+}
+
+// Deregistration ran in Start's defer, after jobLoop returned, which first
+// waits out its in-flight 5 s BLPOP, and DispatchJob kept routing new jobs
+// to the stopping worker meanwhile. The heartbeat goroutine now deregisters
+// as soon as ctx is cancelled, and moves the jobs still waiting on the
+// worker's own queue to a worker that is still running.
+func TestWorkerStop_DeregistersAtOnceAndHandsOnItsQueue(t *testing.T) {
+	ctx := context.Background()
+	store := NewSessionStore(testvalkey.New(t))
+	old := &Worker{id: "w-old", addr: "old-host:7073", store: store, logger: nopLogger()}
+	next := &Worker{id: "w-next", addr: "next-host:7073", store: store, logger: nopLogger()}
+	registeredWorkers(t, store, old, next)
+	// Two jobs already dispatched to the old worker, not yet popped.
+	for _, sid := range []string{"s1", "s2"} {
+		b, _ := json.Marshal(TranscodeJob{SessionID: sid, Decision: "transcode", Width: 1280, Height: 720, CostCenti: 100})
+		if err := store.v.Raw().RPush(ctx, workerQueueKey(old.addr), string(b)).Err(); err != nil {
+			t.Fatal(err)
+		}
+		store.v.Raw().Incr(ctx, dispatchCounterKey(old.addr))
+		store.v.Raw().IncrBy(ctx, dispatchCostKey(old.addr), 100)
+	}
+
+	wctx, cancel := context.WithCancel(ctx)
+	hbDone := make(chan struct{})
+	go func() {
+		defer close(hbDone)
+		old.heartbeatLoop(wctx)
+	}()
+	cancel()
+	select {
+	case <-hbDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("heartbeat loop did not return after cancel")
+	}
+
+	workers, err := store.ListWorkers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(workers) != 1 || workers[0].ID != next.id {
+		t.Fatalf("workers after the stop = %+v, want only %s", workers, next.id)
+	}
+	if left := queuedJobs(t, store, workerQueueKey(old.addr)); len(left) != 0 {
+		t.Errorf("%d job(s) left on the departed worker's queue", len(left))
+	}
+	moved := queuedJobs(t, store, workerQueueKey(next.addr))
+	if len(moved) != 2 || moved[0].SessionID != "s1" || moved[1].SessionID != "s2" {
+		t.Errorf("jobs on the running worker's queue = %+v, want s1 then s2", moved)
+	}
+	for _, k := range []string{dispatchCounterKey(old.addr), dispatchCostKey(old.addr)} {
+		if n, _ := store.v.Raw().Exists(ctx, k).Result(); n != 0 {
+			t.Errorf("the departed worker's %s was left behind", k)
+		}
+	}
+	// New dispatches go to the running worker.
+	if addr, err := store.DispatchJob(ctx, TranscodeJob{SessionID: "s3", Decision: "transcode", Width: 1280, Height: 720}); err != nil || addr != next.addr {
+		t.Errorf("DispatchJob after the stop = %q, %v; want %q", addr, err, next.addr)
+	}
+}
+
+// With no other worker running, the departed worker's jobs go to the global
+// queue, which the next worker to start pops.
+func TestWorkerStop_HandsQueueToGlobalWhenAlone(t *testing.T) {
+	ctx := context.Background()
+	store := NewSessionStore(testvalkey.New(t))
+	old := &Worker{id: "w-old", addr: "old-host:7073", store: store, logger: nopLogger()}
+	registeredWorkers(t, store, old)
+	b, _ := json.Marshal(TranscodeJob{SessionID: "s1", Decision: "transcode", Width: 1280, Height: 720})
+	if err := store.v.Raw().RPush(ctx, workerQueueKey(old.addr), string(b)).Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	old.leave()
+
+	if left := queuedJobs(t, store, workerQueueKey(old.addr)); len(left) != 0 {
+		t.Errorf("%d job(s) left on the departed worker's queue", len(left))
+	}
+	if global := queuedJobs(t, store, "transcode:queue"); len(global) != 1 || global[0].SessionID != "s1" {
+		t.Errorf("global queue = %+v, want the departed worker's job", global)
+	}
+}
+
+// A job the in-flight BLPOP returns after the worker began stopping is handed
+// to a running worker instead of being started (and lost) here.
+func TestJobLoop_HandsBackJobPoppedWhileStopping(t *testing.T) {
+	base := withSegmentDir(t)
+	ctx := context.Background()
+	store := NewSessionStore(testvalkey.New(t))
+	old := &Worker{id: "w-old", addr: "old-host:7073", store: store, logger: nopLogger()}
+	next := &Worker{id: "w-next", addr: "next-host:7073", store: store, logger: nopLogger()}
+	registeredWorkers(t, store, old, next)
+	if err := store.Create(ctx, Session{
+		ID: "live", UserID: uuid.New(), MediaItemID: uuid.New(), FileID: uuid.New(), CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	wctx, cancel := context.WithCancel(ctx)
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		_ = old.jobLoop(wctx)
+	}()
+	time.Sleep(300 * time.Millisecond) // jobLoop is now blocked in BLPOP
+	cancel()
+	// A dispatcher that listed workers just before the stop pushes a job.
+	job := TranscodeJob{SessionID: "live", Decision: "transcode", FilePath: "/nonexistent/src.mkv", Width: 1280, Height: 720}
+	b, _ := json.Marshal(job)
+	if err := store.v.Raw().RPush(ctx, workerQueueKey(old.addr), string(b)).Err(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-loopDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("jobLoop did not return after cancel")
+	}
+
+	if _, err := os.Stat(SessionDirFor(job.SessionID, job.Incarnation)); err == nil {
+		t.Errorf("the stopping worker started the job (session dir under %s)", base)
+	}
+	if moved := queuedJobs(t, store, workerQueueKey(next.addr)); len(moved) != 1 || moved[0].SessionID != "live" {
+		t.Errorf("running worker's queue = %+v, want the handed-back job", moved)
 	}
 }
