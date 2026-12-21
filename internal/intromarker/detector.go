@@ -36,7 +36,25 @@ type Detector struct {
 	logger      *slog.Logger
 	fingerprint FingerprintFunc
 	blackdetect BlackdetectFunc
+	// toolCheck reports whether the external tools can run at all (nil:
+	// don't check, the WithTools fakes need no binaries).
+	toolCheck func() error
 }
+
+// requireTools checks that the binaries detection shells out to are on
+// PATH: ffmpeg (decode, blackdetect) and fpcalc (fingerprint).
+func requireTools() error {
+	for _, bin := range []string{"ffmpeg", "fpcalc"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// errToolMissing marks a detection pass stopped because ffmpeg or fpcalc
+// isn't there: every other episode would fail the same way.
+var errToolMissing = errors.New("intro detection: ffmpeg or fpcalc not found")
 
 // FingerprintFunc returns the raw chromaprint frames of durationSec seconds of
 // path's audio from startSec (fpcalc through ffmpeg in production).
@@ -50,13 +68,14 @@ type BlackdetectFunc func(ctx context.Context, path string, fileDurationSec, tai
 // New returns a Detector wired to the given DB and media service.
 func New(pool *pgxpool.Pool, mediaSvc *media.Service, logger *slog.Logger) *Detector {
 	return &Detector{pool: pool, mediaSvc: mediaSvc, logger: logger,
-		fingerprint: fingerprint, blackdetect: blackdetect}
+		fingerprint: fingerprint, blackdetect: blackdetect, toolCheck: requireTools}
 }
 
 // WithTools replaces the external tools (tests: no ffmpeg or fpcalc, and a
-// count of what each pass decodes).
+// count of what each pass decodes). The PATH check for the real binaries
+// goes with them.
 func (d *Detector) WithTools(fp FingerprintFunc, bd BlackdetectFunc) *Detector {
-	d.fingerprint, d.blackdetect = fp, bd
+	d.fingerprint, d.blackdetect, d.toolCheck = fp, bd, nil
 	return d
 }
 
@@ -76,8 +95,8 @@ const alignNeighbours = 6
 //
 // Episodes with an existing manual marker are skipped — manual always wins.
 // Errors on individual episodes are logged and skipped; the method returns
-// an error only for setup failures that block the whole season (e.g. the
-// season isn't found).
+// an error only for failures that block the whole season (e.g. the season
+// isn't found, or ffmpeg or fpcalc is missing).
 func (d *Detector) DetectSeason(ctx context.Context, seasonID uuid.UUID) error {
 	fileSet, err := gen.New(d.pool).GetIntroSeasonFileSet(ctx, seasonID)
 	if err != nil {
@@ -220,6 +239,12 @@ func (d *Detector) detectSeason(ctx context.Context, seasonID uuid.UUID, fileSet
 			}
 			fp, ferr := d.fingerprint(ctx, ep.path, 0, introFingerprintSeconds)
 			if ferr != nil {
+				if errors.Is(ferr, exec.ErrNotFound) {
+					// fpcalc or ffmpeg isn't there: every other episode
+					// would decode its audio and then fail the same way.
+					// Nothing is recorded; the next pass tries again.
+					return fmt.Errorf("%w: %w", errToolMissing, ferr)
+				}
 				d.logger.WarnContext(ctx, "fingerprint failed",
 					"episode_id", ep.item.ID, "path", ep.path, "err", ferr)
 				if retryable(ctx, ferr) {
@@ -268,9 +293,14 @@ func (d *Detector) detectSeason(ctx context.Context, seasonID uuid.UUID, fileSet
 		}
 		done := !fpRetry[i]
 		if full || !ep.credits {
-			if cerr := d.detectCreditsForItem(ctx, ep.item, ep.path); cerr != nil && retryable(ctx, cerr) {
-				retry = true
-				done = false
+			if cerr := d.detectCreditsForItem(ctx, ep.item, ep.path); cerr != nil {
+				if errors.Is(cerr, exec.ErrNotFound) {
+					return fmt.Errorf("%w: %w", errToolMissing, cerr)
+				}
+				if retryable(ctx, cerr) {
+					retry = true
+					done = false
+				}
 			}
 		}
 		if !done {
@@ -322,7 +352,10 @@ func countTrue(ok func(int) bool, n int) int {
 // that still have unmarked episodes and whose episode files changed since the
 // last attempt (the automatic pass after a scan). Errors on individual
 // seasons are logged and skipped; this is a best-effort background pass, not
-// a transactional operation.
+// a transactional operation. Besides a failed season listing, the error
+// returned is a missing ffmpeg or fpcalc (checked on PATH before any season
+// is listed, and on the first exec.ErrNotFound from either), which stops the
+// pass with nothing more recorded.
 //
 // Scoping to seasons-needing-work matters: this fires after every full
 // library scan (periodic, or arr-webhook-triggered), and an unconditional
@@ -344,6 +377,14 @@ func (d *Detector) RedetectLibrary(ctx context.Context, libraryID uuid.UUID) err
 }
 
 func (d *Detector) detectLibrary(ctx context.Context, libraryID uuid.UUID, force bool) error {
+	// Without ffmpeg or fpcalc every episode would decode 10 minutes of
+	// audio (or fail to) and then fail: check once, before any season is
+	// listed, and stop with one error for the caller to log.
+	if d.toolCheck != nil {
+		if err := d.toolCheck(); err != nil {
+			return fmt.Errorf("%w: %w", errToolMissing, err)
+		}
+	}
 	seasons, err := gen.New(d.pool).ListSeasonsNeedingIntroDetection(ctx, gen.ListSeasonsNeedingIntroDetectionParams{
 		LibraryID: libraryID, Force: force,
 	})
@@ -362,6 +403,11 @@ func (d *Detector) detectLibrary(ctx context.Context, libraryID uuid.UUID, force
 			break
 		}
 		if err := d.detectSeason(ctx, s.ID, s.FileSet, force); err != nil {
+			if errors.Is(err, errToolMissing) {
+				// A tool went missing mid-pass: the rest of the seasons
+				// would fail the same way.
+				return err
+			}
 			d.logger.WarnContext(ctx, "detect season",
 				"season_id", s.ID, "err", err)
 		}

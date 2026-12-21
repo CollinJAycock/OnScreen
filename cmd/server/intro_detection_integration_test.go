@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -262,31 +263,36 @@ func TestIntegration_IntroDetection_IntroSeasonMarkedOnce(t *testing.T) {
 }
 
 // A missing tool is not the file's fault: nothing is recorded, and the next
-// pass tries again.
+// pass tries again. The first exec.ErrNotFound stops the whole pass, rather
+// than decode every remaining episode's audio only for the tool to fail on
+// each, and the pass returns it for the caller to log once.
 func TestIntegration_IntroDetection_ToolMissingRetries(t *testing.T) {
 	f := newIntroFixture(t)
 	ctx := context.Background()
 	det := f.detector()
-	s := f.season(1)
 	var paths []string
-	for i := 1; i <= 2; i++ {
-		_, p := f.episode(s, i, randomFrames(uint64(i), 300))
-		f.fails[p] = fmt.Errorf("fpcalc %s: %w", p, &exec.Error{Name: "fpcalc", Err: exec.ErrNotFound})
-		paths = append(paths, p)
+	for sn := 1; sn <= 2; sn++ {
+		s := f.season(sn)
+		for i := 1; i <= 2; i++ {
+			_, p := f.episode(s, i, randomFrames(uint64(10*sn+i), 300))
+			f.fails[p] = fmt.Errorf("fpcalc %s: %w", p, &exec.Error{Name: "fpcalc", Err: exec.ErrNotFound})
+			paths = append(paths, p)
+		}
+	}
+	if err := det.DetectLibrary(ctx, f.lib); !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("pass with fpcalc missing: err = %v, want exec.ErrNotFound", err)
+	}
+	if fp, bd := f.calls(); fp != 1 || bd != 0 {
+		t.Fatalf("first pass: %d fingerprints, %d blackdetects; want 1, 0 (stopped at the first missing tool)", fp, bd)
+	}
+	for _, p := range paths {
+		delete(f.fails, p)
 	}
 	if err := det.DetectLibrary(ctx, f.lib); err != nil {
 		t.Fatal(err)
 	}
-	if fp, _ := f.calls(); fp != 2 {
-		t.Fatalf("first pass fingerprinted %d, want 2", fp)
-	}
-	delete(f.fails, paths[0])
-	delete(f.fails, paths[1])
-	if err := det.DetectLibrary(ctx, f.lib); err != nil {
-		t.Fatal(err)
-	}
-	if fp, _ := f.calls(); fp != 2 {
-		t.Errorf("pass after the tool came back fingerprinted %d, want 2 (retry)", fp)
+	if fp, _ := f.calls(); fp != 4 {
+		t.Errorf("pass after the tool came back fingerprinted %d, want 4 (retry)", fp)
 	}
 	if err := det.DetectLibrary(ctx, f.lib); err != nil {
 		t.Fatal(err)

@@ -2,7 +2,11 @@ package intromarker
 
 import (
 	"context"
+	"errors"
+	"io"
+	"log/slog"
 	"math/rand/v2"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -334,5 +338,42 @@ func TestDetectIntrosFor_OnlyTargets(t *testing.T) {
 	}
 	if out[1].lengthFrames != 0 || out[2].lengthFrames != 0 || out[3].lengthFrames != 0 {
 		t.Errorf("non-targets or unfingerprinted targets were computed: %+v", out)
+	}
+}
+
+// ----- missing tools -----
+
+// Without fpcalc or ffmpeg on PATH the library pass stops before listing a
+// single season (the detector here has no database: reaching the listing
+// would panic), with one error for the caller to log, instead of decoding
+// 10 minutes of audio per episode only for fpcalc to fail on each.
+func TestDetectLibrary_MissingToolStopsBeforeListingSeasons(t *testing.T) {
+	missing := &exec.Error{Name: "fpcalc", Err: exec.ErrNotFound}
+	d := &Detector{logger: slog.New(slog.NewTextHandler(io.Discard, nil)), toolCheck: func() error { return missing }}
+	for name, run := range map[string]func(context.Context, uuid.UUID) error{
+		"DetectLibrary": d.DetectLibrary, "RedetectLibrary": d.RedetectLibrary,
+	} {
+		err := run(context.Background(), uuid.New())
+		if !errors.Is(err, exec.ErrNotFound) || !errors.Is(err, errToolMissing) {
+			t.Errorf("%s err = %v, want the missing tool", name, err)
+		}
+	}
+}
+
+// Production detectors check PATH; the WithTools fakes need no binaries.
+func TestDetector_ToolCheckWiring(t *testing.T) {
+	d := New(nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if d.toolCheck == nil {
+		t.Fatal("New: no PATH check for ffmpeg and fpcalc")
+	}
+	d.WithTools(
+		func(context.Context, string, int, int) ([]uint32, error) { return nil, nil },
+		func(context.Context, string, int, int) (int64, error) { return 0, nil })
+	if d.toolCheck != nil {
+		t.Error("WithTools kept the PATH check for the real binaries")
+	}
+	t.Setenv("PATH", t.TempDir())
+	if err := requireTools(); !errors.Is(err, exec.ErrNotFound) {
+		t.Errorf("requireTools with an empty PATH = %v, want exec.ErrNotFound", err)
 	}
 }
