@@ -27,17 +27,23 @@ const maxCBRDictBytes = 256 << 20
 // before every name seen so far, so peak memory is at most two entries (the
 // best and the one being read). api/v1/books.go bounds its page reads the
 // same way.
+//
+// An archive stored in descending name order still made every entry a new
+// best, each read in full: up to 100 MB apiece. At most maxCBRCoverReads
+// entries are read on the walk; past that the smallest name is only noted,
+// and read in a second walk that stops at it.
 func readFirstCBRPage(cbrPath string) ([]byte, bool) {
 	r, closeFn, ok := openCBR(cbrPath)
 	if !ok {
 		return nil, false
 	}
-	defer closeFn()
 
 	var (
 		bestName string
 		best     []byte
 		found    bool
+		reads    int
+		pending  string // smallest page name seen after the reads ran out
 	)
 	for {
 		header, err := r.Next()
@@ -45,22 +51,64 @@ func readFirstCBRPage(cbrPath string) ([]byte, bool) {
 			break
 		}
 		if err != nil {
+			closeFn()
 			return nil, false
 		}
 		if header == nil {
 			break
 		}
-		if !isCBZPageEntry(header.Name) || (found && header.Name >= bestName) {
+		name := header.Name
+		if !isCBZPageEntry(name) || (found && name >= bestName) || (pending != "" && name >= pending) {
 			continue
 		}
+		if reads >= maxCBRCoverReads {
+			pending = name
+			continue
+		}
+		reads++
 		// Cap per-entry decompression — see comment in api/v1/books.go.
 		data, rerr := io.ReadAll(io.LimitReader(r, maxBookEntryBytes))
 		if rerr != nil {
 			continue
 		}
-		bestName, best, found = header.Name, data, true
+		bestName, best, found = name, data, true
+	}
+	closeFn()
+	if pending != "" {
+		if data, ok := readCBREntry(cbrPath, pending); ok {
+			return data, true
+		}
 	}
 	return best, found
+}
+
+// maxCBRCoverReads bounds how many entries readFirstCBRPage reads in full on
+// its walk. In name order (nearly every archive) that is one; in no order at
+// all a new smallest name turns up about ln(pages) times.
+const maxCBRCoverReads = 8
+
+// readCBREntry returns the bytes of the first entry named name (capped at
+// maxBookEntryBytes).
+func readCBREntry(cbrPath, name string) ([]byte, bool) {
+	r, closeFn, ok := openCBR(cbrPath)
+	if !ok {
+		return nil, false
+	}
+	defer closeFn()
+	for {
+		header, err := r.Next()
+		if err != nil || header == nil {
+			return nil, false
+		}
+		if header.Name != name {
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(r, maxBookEntryBytes))
+		if err != nil {
+			return nil, false
+		}
+		return data, true
+	}
 }
 
 // countCBRPages counts image entries in a CBR archive. Returns 0 on
