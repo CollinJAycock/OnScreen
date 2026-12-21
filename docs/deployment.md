@@ -43,13 +43,15 @@ rest of the network posture.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `DATABASE_RO_URL` | Falls back to `DATABASE_URL` | Read-replica connection string. Set this if you run a read replica for query offloading. |
+| `DATABASE_RO_URL` | Falls back to `DATABASE_URL` | Read-replica connection string. Set this if you run a read replica for query offloading, or to change the read pool's 30-second statement timeout (see below). |
 
 Each of the two connection pools (read-write and read) holds 2 connections per CPU, at least 4 and at most 20. To size them yourself, add `pool_max_conns` (and optionally `pool_min_conns`) to the connection string, e.g. `...?sslmode=disable&pool_max_conns=10`; a value there wins over the default. Keep both pools together under PostgreSQL's `max_connections` (default 100).
 
 Only the server's pools read the `pool_*` parameters. PostgreSQL refuses them as connection settings, so the `goose` CLI, which passes them on, fails to connect, and `psql`, `pg_dump` and `pg_restore` refuse the whole connection string. OnScreen drops them wherever it hands the URL on: backups and restores (`pg_dump`, `pg_restore`), migrations (`server migrate`, `AUTO_MIGRATE`, and the goose runs in `make migrate`, the Linux package's `migrate.sh` and `docker/deploy-gpu.sh`) and the settings it reads at boot. For backups and restores it also drops pgx's own `default_query_exec_mode`, which the HA compose sets and libpq refuses too. A tool you run on the URL yourself needs a copy without them; for the `pool_*` ones, `printf '%s' "$DATABASE_URL" | sh scripts/dsn-without-pool-params.sh` prints it.
 
-The read pool cancels any statement that runs longer than 30 seconds (`statement_timeout`, set with a `SET` after each connection opens, which works through pgBouncer in session mode). The read-write pool, which also runs refreshes, backups and purges, has no limit. To change the read pool's limit when it connects straight to PostgreSQL, add `statement_timeout` to `DATABASE_RO_URL` (e.g. `&statement_timeout=60s`, or `0` for none). pgBouncer refuses that parameter in a connection string, so don't add it to a URL that points at pgBouncer; the 30-second limit applies there.
+The read pool cancels any statement that runs longer than 30 seconds (`statement_timeout`, set with a `SET` after each connection opens, which works through pgBouncer in session mode). A few background reads on it have a longer budget of their own and run in their own read-only transaction with that limit instead: the home page's Trending row (2 minutes; it is fetched in the background and cached) and the static-ABR pre-encode's popularity pass (10 minutes). The read-write pool, which also runs migrations, refreshes, backups and purges, has no limit.
+
+To change the read pool's limit when it connects straight to PostgreSQL, set `DATABASE_RO_URL` to a copy of `DATABASE_URL` with `statement_timeout` added (e.g. `...?sslmode=disable&statement_timeout=60s`, or `0` for none). Do this on a single-node install too: there `DATABASE_RO_URL` is normally unset and falls back to `DATABASE_URL`. **Never add `statement_timeout` to `DATABASE_URL`.** `psql`, `pg_dump` and `pg_restore` refuse it in a connection string, so backups and restores fail, and every connection the server opens from `DATABASE_URL` (the read-write pool, `server migrate`, `AUTO_MIGRATE`) would get the limit, cancelling any migration, matview refresh or purge that runs longer. pgBouncer refuses the parameter as well, so don't add it to a URL that points at pgBouncer; the 30-second limit applies there.
 
 ### Cache
 
@@ -382,6 +384,38 @@ If you'd rather not run a separate `migrate` service, drop it (and the
 `depends_on: migrate` entries) and set `AUTO_MIGRATE: "true"` on the server: it
 then applies pending migrations at startup, before serving.
 
+The `migrate` service, here and in the compose files in `docker/`, runs plain
+`goose`. A migration that builds an index `CONCURRENTLY` (00070) first waits
+for every transaction already open on the database to end: a scheduled
+backup's `pg_dump`, or a long refresh or scan on the old server if it is still
+running. `goose` waits for as long as that takes, with no time limit and
+nothing in its log, and the server doesn't start until it is done; `server
+migrate` and `AUTO_MIGRATE` give the run 15 minutes and log every 30 seconds
+which session they are waiting on. If `migrate` sits at 00070, list the
+sessions it waits for, then let them finish or end one with
+`SELECT pg_terminate_backend(<pid>)`:
+
+```bash
+docker compose exec postgres psql -U onscreen -d onscreen -c "
+  SELECT b.pid, now() - b.xact_start AS open_for, b.application_name, left(b.query, 80) AS query
+  FROM pg_stat_activity w
+  CROSS JOIN LATERAL unnest(pg_blocking_pids(w.pid)) AS bp(pid)
+  JOIN pg_stat_activity b ON b.pid = bp.pid
+  WHERE w.query ILIKE '%INDEX CONCURRENTLY%'"
+```
+
+To get the server's time limit and log lines instead, have the `migrate`
+service run the server's migrate step: keep its `depends_on` and `restart`,
+give it the OnScreen image (the HA compose's `migrate` uses goose's own), and
+replace `entrypoint` and `command` with
+
+```yaml
+  migrate:
+    entrypoint: ["/usr/local/bin/server", "migrate"]
+    environment:
+      DATABASE_URL: postgres://onscreen:${DB_PASS:?DB_PASS is required}@postgres:5432/onscreen?sslmode=disable
+```
+
 ### 4. Start everything
 
 ```bash
@@ -712,6 +746,14 @@ docker run --rm --network host --entrypoint /usr/local/bin/goose \
 # Using the server binary (it embeds the migrations and reads DATABASE_URL)
 DATABASE_URL="postgres://onscreen:pass@localhost:5432/onscreen?sslmode=disable" ./bin/server migrate
 ```
+
+Only `server migrate` (and `AUTO_MIGRATE`) bounds a run and reports what a
+`CONCURRENTLY` index build (00070) is waiting on. `make migrate`, the Linux
+package's `migrate.sh`, `docker/deploy-gpu.sh` and the `goose` commands above
+wait silently for as long as an open transaction holds the build up. The
+`migrate` service note under
+[Docker Compose Deployment](#docker-compose-deployment-recommended) shows how
+to find the session it waits on.
 
 ### Check migration status
 
