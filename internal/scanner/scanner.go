@@ -311,9 +311,9 @@ func (s *Scanner) readEmbeddedArt(ctx context.Context, filePath string) ([]byte,
 // findArt locates folder/cover art among candidate filenames in dir, through the
 // store. A local backend uses the fast os.ReadDir scan; a remote backend lists
 // the dir's immediate children via store.Walk.
-func (s *Scanner) findArt(ctx context.Context, dir string, candidates []string) ([]byte, bool) {
+func (s *Scanner) findArt(ctx context.Context, dir string, candidates, roots []string) ([]byte, bool) {
 	if mediastore.IsLocal(s.mediaStore()) {
-		return findArtOnDisk(dir, candidates)
+		return findArtOnDisk(dir, candidates, roots)
 	}
 	return findArtViaStore(ctx, s.mediaStore(), dir, candidates)
 }

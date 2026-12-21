@@ -279,7 +279,7 @@ func (s *Scanner) extractAudiobookArt(ctx context.Context, book *media.Item, aut
 	// Look in the book's own directory first; if nothing there and the
 	// layout is "single-file at <Author>/<file>", the cover may be in
 	// the author dir alongside other books. We don't walk further up.
-	artData, ok := s.findArt(ctx, bookDir, audiobookArtFilenames)
+	artData, ok := s.findArt(ctx, bookDir, audiobookArtFilenames, roots)
 	if !ok {
 		// Embedded picture tag from the audio file itself.
 		if data, err := s.readEmbeddedArt(ctx, filePath); err == nil && len(data) > 0 {

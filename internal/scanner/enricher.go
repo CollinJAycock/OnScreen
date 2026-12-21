@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -1039,7 +1038,7 @@ func (e *Enricher) enrichShow(ctx context.Context, agent metadata.Agent, item *m
 	showDir := showDirFromFile(file.FilePath)
 	if showDir != "" {
 		if nfoPath, err := nfo.FindShowNFO(showDir); err == nil {
-			if f, err := os.Open(nfoPath); err == nil {
+			if f, err := e.openNFO(ctx, nfoPath, file.FilePath); err == nil {
 				parsed, perr := nfo.ParseShow(f)
 				_ = f.Close()
 				if perr == nil {
@@ -1594,7 +1593,7 @@ func (e *Enricher) enrichEpisodeWith(ctx context.Context, agent metadata.Agent, 
 	// lookup can't find the episode.
 	var nfoEpisode *nfo.Episode
 	if nfoPath, err := nfo.FindEpisodeNFO(file.FilePath); err == nil {
-		if f, ferr := os.Open(nfoPath); ferr == nil {
+		if f, ferr := e.openNFO(ctx, nfoPath, file.FilePath); ferr == nil {
 			parsed, perr := nfo.ParseEpisode(f)
 			_ = f.Close()
 			// An episode NFO OnScreen wrote is the database's own record
