@@ -87,11 +87,11 @@ type DVRWorker struct {
 	mu     sync.Mutex
 	active map[uuid.UUID]*captureSession
 
-	// Heartbeat / stale-capture reconcile bookkeeping (tick goroutine only).
+	// Capture heartbeat period (its own goroutine, see keepCapturesAlive)
+	// and the stale-capture reconcile bookkeeping (tick goroutine only).
 	heartbeatEvery time.Duration
 	staleAfter     time.Duration
 	reconcileEvery time.Duration
-	lastHeartbeat  time.Time
 	lastReconcile  time.Time
 }
 
@@ -207,11 +207,13 @@ func (w *DVRWorker) Run(ctx context.Context, tickInterval time.Duration) error {
 	// and failing it made that replica stop the capture. Repeated every
 	// reconcileEvery from tick, since a peer can die at any time.
 	w.reconcileInterrupted(ctx)
+	beatDone := w.keepCapturesAlive(ctx)
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
+			<-beatDone
 			w.shutdownActive()
 			return ctx.Err()
 		case <-ticker.C:
@@ -223,7 +225,6 @@ func (w *DVRWorker) Run(ctx context.Context, tickInterval time.Duration) error {
 // tick handles one iteration. Errors within tick are logged but don't
 // stop the worker — a transient DB blip shouldn't kill DVR.
 func (w *DVRWorker) tick(ctx context.Context) {
-	w.heartbeat(ctx)
 	w.startDueRecordings(ctx)
 	w.reapFinishedCaptures(ctx)
 	w.honorCancellations(ctx)
@@ -243,22 +244,43 @@ func (w *DVRWorker) activeIDs() []uuid.UUID {
 	return ids
 }
 
+// keepCapturesAlive stamps this worker's captures every heartbeatEvery until
+// ctx is cancelled; the returned channel closes when it has stopped. It runs
+// on its own goroutine, not from tick: tick starts captures one after another
+// and each tune can hang for 30 s (an unreachable tuner), so a few of them
+// pushed the heartbeat gap past the stale window and a peer failed this
+// worker's live captures.
+func (w *DVRWorker) keepCapturesAlive(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(w.heartbeatEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				w.heartbeat(ctx)
+			}
+		}
+	}()
+	return done
+}
+
 // heartbeat stamps this worker's captures so other replicas know they are
-// alive. Every heartbeatEvery; a failed write is retried next tick.
+// alive. A failed write is retried on the next beat. The write is bounded by
+// one heartbeat period so a stuck database can't stall the loop.
 func (w *DVRWorker) heartbeat(ctx context.Context) {
-	if time.Since(w.lastHeartbeat) < w.heartbeatEvery {
-		return
-	}
 	ids := w.activeIDs()
 	if len(ids) == 0 {
-		w.lastHeartbeat = time.Now()
 		return
 	}
-	if err := w.q.HeartbeatRecordings(ctx, ids); err != nil {
+	bctx, cancel := context.WithTimeout(ctx, w.heartbeatEvery)
+	defer cancel()
+	if err := w.q.HeartbeatRecordings(bctx, ids); err != nil {
 		w.logger.WarnContext(ctx, "dvr: capture heartbeat", "count", len(ids), "err", err)
-		return
 	}
-	w.lastHeartbeat = time.Now()
 }
 
 func (w *DVRWorker) startDueRecordings(ctx context.Context) {

@@ -2,8 +2,10 @@ package livetv
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -95,15 +97,70 @@ func TestDVR_HeartbeatStampsOwnCaptures(t *testing.T) {
 	if calls != 1 || time.Since(beat) > time.Minute {
 		t.Fatalf("heartbeat calls = %d, last beat %s ago; want the capture stamped", calls, time.Since(beat).Round(time.Second))
 	}
+}
 
-	// Rate-limited: an immediate second tick writes nothing.
-	w.heartbeat(context.Background())
-	q.mu.Lock()
-	calls = len(q.beatCalls)
-	q.mu.Unlock()
-	if calls != 1 {
-		t.Errorf("heartbeat wrote %d times within heartbeatEvery, want 1", calls)
+// hangingSource is a tuner whose OpenChannelStream hangs (an unreachable
+// HDHomeRun can take 30 s per attempt) until released.
+type hangingSource struct {
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (h *hangingSource) OpenChannelStream(context.Context, uuid.UUID) (Stream, error) {
+	h.once.Do(func() { close(h.entered) })
+	<-h.release
+	return nil, errors.New("tuner unreachable")
+}
+
+// The tick goroutine starts captures serially, and each tune can hang. The
+// capture heartbeat must not wait behind it: several hanging tunes pushed the
+// heartbeat gap past the stale window and a peer failed this worker's live
+// captures.
+func TestDVR_HeartbeatNotBlockedByHangingTune(t *testing.T) {
+	q := newDVRFakeQuerier()
+	src := &hangingSource{entered: make(chan struct{}), release: make(chan struct{})}
+	w := newTestDVRWorker(t, q, src, nil, nil)
+	w.heartbeatEvery = 20 * time.Millisecond
+
+	own := Recording{ID: uuid.New(), Title: "Live game", EndsAt: time.Now().Add(time.Hour)}
+	q.capturing(own, "node-a", time.Now().Add(-time.Hour))
+	w.active[own.ID] = &captureSession{
+		recID: own.ID, cancel: func() {}, endTimer: time.NewTimer(time.Hour),
+		upstream: &onceCloser{Stream: newDVRFakeStream()},
 	}
+	q.add(Recording{
+		ID: uuid.New(), ChannelID: uuid.New(), Title: "Tuner hangs",
+		Status:   RecordingStatusScheduled,
+		StartsAt: time.Now().Add(-time.Second), EndsAt: time.Now().Add(time.Hour),
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		_ = w.Run(ctx, 10*time.Millisecond)
+	}()
+	defer func() {
+		cancel()
+		<-runDone
+	}()
+	select {
+	case <-src.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the due recording was never tuned")
+	}
+	defer close(src.release)
+
+	// The tick goroutine is now stuck in OpenChannelStream.
+	q.mu.Lock()
+	before := len(q.beatCalls)
+	q.mu.Unlock()
+	dvrWaitFor(t, 3*time.Second, func() bool {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		return len(q.beatCalls) >= before+2 && time.Since(q.beats[own.ID]) < time.Second
+	}, "no capture heartbeat while the tick was blocked tuning another channel")
 }
 
 // Only the replica that wins the claim opens a tuner: a recording another
