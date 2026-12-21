@@ -79,6 +79,9 @@ func (f *frCollectionDB) ListItemsByGenre(context.Context, gen.ListItemsByGenreP
 func (f *frCollectionDB) CountItemsByGenre(context.Context, gen.CountItemsByGenreParams) (int64, error) {
 	return 0, nil
 }
+func (f *frCollectionDB) ListVisibleEventCollectionIDs(context.Context, gen.ListVisibleEventCollectionIDsParams) ([]uuid.UUID, error) {
+	return nil, nil
+}
 func (f *frCollectionDB) ListDistinctGenres(context.Context, uuid.UUID) ([]string, error) {
 	return nil, nil
 }

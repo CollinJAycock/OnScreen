@@ -17,6 +17,7 @@ import (
 	"github.com/onscreen/onscreen/internal/api/middleware"
 	"github.com/onscreen/onscreen/internal/auth"
 	"github.com/onscreen/onscreen/internal/contentrating"
+	"github.com/onscreen/onscreen/internal/db/gen"
 	"github.com/onscreen/onscreen/internal/domain/library"
 	"github.com/onscreen/onscreen/internal/domain/media"
 	"github.com/onscreen/onscreen/internal/itemlabel"
@@ -126,6 +127,8 @@ type mockMediaLister struct {
 	gotFacetRankSet bool
 	// gotFacetType is the item type the genre/year facet counted.
 	gotFacetType string
+	// events answers ListEventCollectionsForLibrary.
+	events []media.EventCollection
 }
 
 func (m *mockMediaLister) ListItems(_ context.Context, _ uuid.UUID, t string, _, _ int32) ([]media.Item, error) {
@@ -172,7 +175,67 @@ func (m *mockMediaLister) ListYearsWithCounts(_ context.Context, _ uuid.UUID, t 
 	return nil, nil
 }
 func (m *mockMediaLister) ListEventCollectionsForLibrary(_ context.Context, _ uuid.UUID) ([]media.EventCollection, error) {
-	return nil, nil
+	return m.events, nil
+}
+
+// eventVisibility answers ListVisibleEventCollectionIDs with visible.
+type eventVisibility struct {
+	visible []uuid.UUID
+	args    []gen.ListVisibleEventCollectionIDsParams
+}
+
+func (e *eventVisibility) ListVisibleEventCollectionIDs(_ context.Context, a gen.ListVisibleEventCollectionIDsParams) ([]uuid.UUID, error) {
+	e.args = append(e.args, a)
+	return e.visible, nil
+}
+
+// The home_video library's Events shelf lists event folders by their verbatim
+// folder names. A rating- or label-restricted profile sees only the folders
+// holding a clip it may watch; an unrestricted one sees them all, with no
+// visibility query. Not wired: restricted viewers see none (fail closed).
+func TestLibrary_EventCollectionsHideFoldersWithNoVisibleClip(t *testing.T) {
+	libID := uuid.New()
+	shown, hidden := uuid.New(), uuid.New()
+	ml := &mockMediaLister{events: []media.EventCollection{
+		{ID: hidden, LibraryID: libID, Name: "2024-03 Mom surgery"},
+		{ID: shown, LibraryID: libID, Name: "2024-07 Beach"},
+	}}
+	call := func(h *LibraryHandler, claims *auth.Claims) []EventCollectionResponse {
+		req := withChiParam(httptest.NewRequest("GET", "/", nil), "id", libID.String())
+		req = req.WithContext(middleware.WithClaims(req.Context(), claims))
+		rec := httptest.NewRecorder()
+		h.EventCollections(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body)
+		}
+		var env struct {
+			Data []EventCollectionResponse `json:"data"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &env)
+		return env.Data
+	}
+	vis := &eventVisibility{visible: []uuid.UUID{shown}}
+	h := NewLibraryHandler(&mockLibraryService{}, slog.Default()).WithMedia(ml).WithEventFolderVisibility(vis)
+
+	kid := &auth.Claims{UserID: uuid.New(), MaxContentRating: "PG"}
+	if got := call(h, kid); len(got) != 1 || got[0].ID != shown.String() {
+		t.Fatalf("restricted viewer got %+v, want only %s", got, shown)
+	}
+	if len(vis.args) != 1 || !vis.args[0].LibraryID.Valid || uuid.UUID(vis.args[0].LibraryID.Bytes) != libID {
+		t.Fatalf("visibility args = %+v, want this library", vis.args)
+	}
+	labelled := &auth.Claims{UserID: uuid.New(), AllowedLabels: []string{"kids"}}
+	if got := call(h, labelled); len(got) != 1 {
+		t.Fatalf("label-restricted viewer got %d folders, want 1", len(got))
+	}
+	vis.args = nil
+	if got := call(h, &auth.Claims{UserID: uuid.New()}); len(got) != 2 || len(vis.args) != 0 {
+		t.Fatalf("unrestricted viewer got %d folders with %d queries, want 2 and 0", len(got), len(vis.args))
+	}
+	unwired := NewLibraryHandler(&mockLibraryService{}, slog.Default()).WithMedia(ml)
+	if got := call(unwired, kid); len(got) != 0 {
+		t.Fatalf("not wired: restricted viewer got %d folders, want 0", len(got))
+	}
 }
 
 func newLibHandler(svc *mockLibraryService) *LibraryHandler {

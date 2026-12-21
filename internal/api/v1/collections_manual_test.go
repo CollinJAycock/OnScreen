@@ -37,6 +37,9 @@ type mcStore struct {
 	reorders    []gen.ReorderPlaylistItemsParams
 	created     []gen.CreateCollectionParams
 	posters     map[uuid.UUID]gen.GetCollectionPosterRow
+	// ListVisibleEventCollectionIDs returns visibleEvents and records its args.
+	visibleEvents []uuid.UUID
+	eventArgs     []gen.ListVisibleEventCollectionIDsParams
 }
 
 func newMCStore() *mcStore {
@@ -129,6 +132,10 @@ func (s *mcStore) CountItemsByGenre(context.Context, gen.CountItemsByGenreParams
 	return 0, nil
 }
 func (s *mcStore) ListDistinctGenres(context.Context, uuid.UUID) ([]string, error) { return nil, nil }
+func (s *mcStore) ListVisibleEventCollectionIDs(_ context.Context, p gen.ListVisibleEventCollectionIDsParams) ([]uuid.UUID, error) {
+	s.eventArgs = append(s.eventArgs, p)
+	return s.visibleEvents, nil
+}
 
 // CollectionManualDB.
 func (s *mcStore) CreateManualCollection(_ context.Context, p gen.CreateManualCollectionParams) (gen.Collection, error) {
@@ -657,5 +664,77 @@ func TestManualCollection_ItemDetailRefs(t *testing.T) {
 	}
 	if refs := h.manualCollectionRefs(context.Background(), uuid.New()); refs != nil {
 		t.Fatalf("refs for a non-member = %v, want nil", refs)
+	}
+}
+
+// An event folder is named verbatim after a home-video directory ("2024-03 Mom
+// surgery"). A profile with a rating ceiling (home videos are unrated, the
+// most restrictive rank) or a label restriction hiding every clip in it must
+// not learn the folder from the collection list or by opening it, as for
+// manual collections. Unrestricted viewers are unaffected and cost no query.
+func TestEventFolder_HiddenFromRestrictedViewerWithNoVisibleClip(t *testing.T) {
+	f := newMCFixture(t, true)
+	ev := gen.Collection{ID: uuid.New(), Name: "2024-03 Mom surgery", Type: "event_folder",
+		LibraryID: pgtype.UUID{Bytes: mcLibKids, Valid: true}}
+	f.s.cols[ev.ID] = ev
+	kid := &auth.Claims{UserID: uuid.New(), MaxContentRating: "PG"}
+
+	names := func(claims *auth.Claims) []string {
+		rec := f.do(t, http.MethodGet, "/collections", claims, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("list: %d %s", rec.Code, rec.Body)
+		}
+		var out []collectionResponse
+		mcDecode(t, rec, &out)
+		var n []string
+		for _, c := range out {
+			n = append(n, c.Name)
+		}
+		return n
+	}
+	has := func(list []string) bool {
+		for _, n := range list {
+			if n == ev.Name {
+				return true
+			}
+		}
+		return false
+	}
+
+	if has(names(kid)) {
+		t.Error("restricted viewer with no visible clip listed the event folder")
+	}
+	if len(f.s.eventArgs) == 0 || f.s.eventArgs[0].MaxRatingRank == nil {
+		t.Fatalf("visibility query args = %+v, want the caller's ceiling", f.s.eventArgs)
+	}
+	for _, path := range []string{"/collections/" + ev.ID.String(), "/collections/" + ev.ID.String() + "/items"} {
+		if rec := f.do(t, http.MethodGet, path, kid, nil); rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s as restricted viewer: %d, want 404", path, rec.Code)
+		}
+	}
+	labelled := &auth.Claims{UserID: uuid.New(), BlockedLabels: []string{"private"}}
+	if has(names(labelled)) {
+		t.Error("label-restricted viewer with no visible clip listed the event folder")
+	}
+
+	// Unrestricted: listed and opened, with no visibility query.
+	f.s.eventArgs = nil
+	if !has(names(f.user)) {
+		t.Error("unrestricted viewer lost the event folder")
+	}
+	if rec := f.do(t, http.MethodGet, "/collections/"+ev.ID.String(), f.user, nil); rec.Code != http.StatusOK {
+		t.Errorf("unrestricted GET: %d", rec.Code)
+	}
+	if len(f.s.eventArgs) != 0 {
+		t.Errorf("unrestricted viewer ran %d visibility queries", len(f.s.eventArgs))
+	}
+
+	// A restricted viewer who can see a clip in the folder keeps it.
+	f.s.visibleEvents = []uuid.UUID{ev.ID}
+	if !has(names(kid)) {
+		t.Error("restricted viewer with a visible clip lost the event folder")
+	}
+	if rec := f.do(t, http.MethodGet, "/collections/"+ev.ID.String(), kid, nil); rec.Code != http.StatusOK {
+		t.Errorf("restricted viewer with a visible clip: GET %d", rec.Code)
 	}
 }

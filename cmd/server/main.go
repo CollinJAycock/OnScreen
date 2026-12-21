@@ -762,7 +762,8 @@ func run() error {
 		WithWatchState(gen.New(roPool)).
 		WithParentTitles(gen.New(roPool)).
 		WithNFOSweeper(nfoCollections).
-		WithEpisodeOrderReenrich(mediaSvc, metaAgent)
+		WithEpisodeOrderReenrich(mediaSvc, metaAgent).
+		WithEventFolderVisibility(gen.New(roPool))
 	webhookSvc := newWebhookService(gen.New(rwPool), encryptor, logger)
 	webhookHandler := v1.NewWebhookHandler(webhookSvc, logger).WithAudit(auditLogger)
 
