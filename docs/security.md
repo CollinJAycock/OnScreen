@@ -13,7 +13,7 @@ under [v2.5.0 additions](#v250-additions) and
 |---|---|---|---|
 | `:7070` | `LISTEN_ADDR` | HTTP/S API + web UI | Public (front with TLS / reverse proxy) |
 | `127.0.0.1:7071` | `METRICS_ADDR` | Prometheus `/metrics` **and unauthenticated `/debug/pprof`** | Loopback by default — keep private. pprof leaks heap/goroutine memory (live tokens), cmdline, and webhook URLs. Only widen behind a firewall. |
-| `:1935` | `RTMP_LISTEN_ADDR` (if `RTMP_ENABLED`) | RTMP "go live" ingest | Reachable by broadcasters; publishes require a valid stream key. |
+| `:1935` | `RTMP_LISTEN_ADDR` (only with `RTMP_ENABLED=true`; off by default) | RTMP "go live" ingest | Reachable by broadcasters; publishes require a valid stream key. Until a publish is authorized a peer may send at most 64 KiB, and at most 64 unauthorized connections are open at once (8 per source IP or IPv6 /64); more are hung up on. |
 | `:7073` | `WORKER_ADDR` (standalone `cmd/worker`) | Transcode-fleet HLS segment server | **Now requires a `SECRET_KEY`-derived bearer** (see below). The embedded worker binds loopback. |
 | `:7368/udp` | `DISCOVERY_PORT` | LAN auto-discovery | Unauthenticated; answers only loopback / private / link-local senders with server name / machine-id / version. Set `DISCOVERY_ENABLED=false` on untrusted L2 segments. |
 
@@ -825,6 +825,63 @@ re-read the real admin's session.
 - The play decision offers a version only to clients that declare
   `optimized=1` and only within the viewer's bitrate cap and internet limit.
 
+## 2026-12 server scan
+
+A whole-server security and performance scan (two rounds of reviewers by
+area, each finding verified against the code before it was fixed).
+
+### Untrusted input and resource bounds
+
+- **RTMP ingest is off by default, and its decoders are bounded.**
+  `RTMP_ENABLED` defaults to `false`. go-rtmp AMF0-decodes a peer's
+  `connect` before the stream key is checked and does not enforce its own
+  `MaxMessageSize`, so the connection handed to it (`livetv.rtmpConn`) caps
+  pre-authorization input at 64 KiB, and `OnConnect` admits at most 64
+  unauthorized connections (8 per source IP or IPv6 /64). The listener's
+  backstop is 128. `github.com/yutopp/go-amf0` is replaced by
+  `third_party/go-amf0`, which caps nesting at 64 levels and arrays and
+  objects at 4096 entries and never sizes a strict array from its declared
+  length. `github.com/dhowden/tag` is replaced by `third_party/tag`, which
+  bounds the FLAC/Ogg embedded-picture read. Each folder's
+  `README.onscreen.md` lists its patch; they are re-vendored by hand, and
+  the formatters skip `third_party/`.
+- **A file's declared duration is not trusted.** `scanner.ProbeFile`
+  clamps it to the streams' own durations when the header claims more than
+  twice as much, to what the file size allows at 1 kbit/s, and to one week.
+  ABR predicted playlists and VOD-remux plans stop at 50,000 segments and
+  are streamed. Trickplay skips items over a week or past 999 sprite
+  sheets, and its ffmpeg runs under a timeout of 30 min plus half the
+  duration.
+- **Archive covers are bounded.** EPUB cover search opens each entry once,
+  peeks 1 KiB before a full read, and stops at 16 entries or 200 MB. CBR
+  cover search reads at most 8 entries in full, plus one in a second pass.
+- **Embedded subtitle output is capped.** Extracting an embedded text
+  subtitle to WebVTT is capped at 32 MiB on every path. A track past the
+  cap is not cached: a `<stream>.vtt.toolarge` marker answers later requests
+  with 422 `SUBTITLE_TOO_LARGE` without demuxing the source again (delete it
+  to retry after replacing the file in place), and a cached file over the
+  cap is replaced by the marker. Hits without an offset are streamed;
+  shifting a track over 1 MiB waits for one of 4 slots.
+- **Sidecar reads are bounded.** Scans, enrichment and the NFO-collections
+  import read `.lrc` up to 1 MiB, folder/cover art up to 64 MiB (local and
+  object storage) and NFO up to 8 MiB; local sidecars, NFO included, must
+  be regular files. Anything larger is skipped with a warning.
+- **Playback transfers are bounded.** `target_client_name` is limited to
+  128 bytes (400 past it), and at most 16 transfers per user wait in process
+  memory (oldest dropped). The Valkey copies keep their 2-minute TTL.
+- **Media streams have a rolling idle deadline.** Direct play, downloads,
+  offline-download files and optimized versions replace the 60 s
+  WriteTimeout with a deadline that moves forward while the client takes
+  data (per 1 MiB on the sendfile path). A connection idle for 10 minutes is
+  closed.
+- **Live TV upstreams must answer.** HDHomeRun and M3U stream opens get a
+  30 s response-header timeout (the body stays untimed); a silent upstream
+  fails the tune and releases its tuner slot.
+- **DVR post-processing steps are time-limited.** ffprobe gets 10 minutes;
+  remux and cut 30 min plus 1x the recording length, detection 3x,
+  transcode 8x (12 h when the length is unknown, at most 48 h). Detection
+  runs with `-nostats` and drains its stderr.
+
 ## Deployment, packaging & supply-chain hardening
 
 Changes to the shipped compose files, reverse-proxy sample, installers and CI.
@@ -1161,8 +1218,26 @@ What a large quantum computer would break, and where OnScreen stands
   part, so a mapping can reach only files whose path below To matches a path
   the database recorded below From.
 
+- **RTMP pre-authorization slots can be held.** An attacker with 8 or more
+  source addresses can fill all 64 unauthorized RTMP slots, refreshing them
+  every 15 s, and keep broadcasters out while it does. Behind a TCP proxy
+  every peer shares the proxy's address and so the 8-per-address cap
+  (harmless in practice: publishers authenticate in under a second).
+  Firewall 1935 to known broadcaster addresses if that matters. The
+  4096-entry AMF0 cap also applies after authorization; ffmpeg and OBS stay
+  well under it.
+- **There is no per-user cap on concurrent media responses.** A client
+  that opens many Range requests and stops reading holds each until the
+  10-minute idle deadline closes it. A reverse proxy's own idle timeout
+  closes them sooner.
+- **Subtitle shift slots can be held.** Four slow clients can hold the 4
+  slots for shifting a cached track over 1 MiB until the WriteTimeout. Only
+  offset requests for such tracks wait.
+
 ## Operator checklist
 
+- [ ] Leave `RTMP_ENABLED` off (and port 1935 unpublished) unless you
+      broadcast into Live TV.
 - [ ] Serve the API over TLS (reverse proxy or built-in `TLS_CERT_FILE`/`TLS_KEY_FILE`).
 - [ ] Rotate `SECRET_KEY` (`cmd/rotate-key`) if it was ever a placeholder or the
       old `make dev` default — the server now refuses to boot with either.
