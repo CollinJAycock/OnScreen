@@ -47,6 +47,7 @@ var roConsumers = map[string]roConsumer{
 	"watchEventAdapter.q":             {adapter: "watchEventAdapter", roCallsIn: []string{"internal/domain/watchevent"}},
 	"WithWatchState/0":                {iface: ifaceOf[v1.LibraryWatchDB]()},
 	"WithParentTitles/0":              {iface: ifaceOf[v1.LibraryParentDB]()},
+	"WithEventFolderVisibility/0":     {iface: ifaceOf[v1.EventFolderVisibilityDB]()},
 	"userLibraryAccessAdapter.q":      {adapter: "userLibraryAccessAdapter"},
 	"NewAuditHandler/0":               {iface: reflect.TypeOf(v1.NewAuditHandler).In(0)},
 	"NewAnalyticsHandler/0":           {iface: reflect.TypeOf(v1.NewAnalyticsHandler).In(0)},
