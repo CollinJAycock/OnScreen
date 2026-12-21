@@ -295,3 +295,34 @@ func TestIntegration_IntroDetection_ToolMissingRetries(t *testing.T) {
 		t.Errorf("third pass fingerprinted %d, want 0", fp)
 	}
 }
+
+// A new episode whose file isn't on disk can't be fingerprinted, so its
+// neighbours aren't fingerprinted for it either: they used to be (10 minutes
+// of audio each), on every pass while the file stayed missing, since the
+// season is left unrecorded for a retry.
+func TestIntegration_IntroDetection_MissingTargetFileSkipsNeighbours(t *testing.T) {
+	f := newIntroFixture(t)
+	ctx := context.Background()
+	det := f.detector()
+	s := f.season(1)
+	for i := 1; i <= 3; i++ {
+		f.episode(s, i, randomFrames(uint64(i), 300))
+	}
+	if err := det.DetectLibrary(ctx, f.lib); err != nil {
+		t.Fatal(err)
+	}
+	f.calls()
+
+	_, path := f.episode(s, 4, randomFrames(4, 300))
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	for pass := 1; pass <= 2; pass++ {
+		if err := det.DetectLibrary(ctx, f.lib); err != nil {
+			t.Fatal(err)
+		}
+		if fp, bd := f.calls(); fp != 0 || bd != 0 {
+			t.Errorf("pass %d with the new episode's file missing: %d fingerprints, %d blackdetects; want none", pass, fp, bd)
+		}
+	}
+}

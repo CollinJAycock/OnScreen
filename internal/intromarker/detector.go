@@ -173,11 +173,15 @@ func (d *Detector) detectSeason(ctx context.Context, seasonID uuid.UUID, fileSet
 	}
 
 	// The intro work: every episode lacking an intro (full) or the changed
-	// ones lacking one, and their neighbours to align against.
+	// ones lacking one, and their neighbours to align against. A target
+	// whose file isn't on disk (path still "" after the stat pass) can't be
+	// fingerprinted, so it is left out: keeping it fingerprinted up to
+	// alignNeighbours neighbours (10 minutes of audio each) for nothing, on
+	// every pass while the file stays missing.
 	hasFile := func(j int) bool { return eps[j].file != nil }
 	var targets []int
 	for i := range eps {
-		if eps[i].file == nil {
+		if eps[i].file == nil || eps[i].path == "" {
 			continue
 		}
 		if full || (eps[i].changed && !eps[i].intro) {
