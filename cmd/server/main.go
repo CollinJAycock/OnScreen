@@ -94,8 +94,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
-	_ "github.com/jackc/pgx/v5/stdlib" // database/sql "pgx" driver for goose migrate
-	"github.com/pressly/goose/v3"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 )
@@ -130,7 +128,7 @@ func main() {
 	// service starts. The exception is AUTO_MIGRATE=true (see run()), for
 	// single-container deploys with no separate migrate step.
 	if len(os.Args) > 1 && os.Args[1] == "migrate" {
-		if err := runMigrate(); err != nil {
+		if err := runMigrate(slog.New(slog.NewTextHandler(os.Stderr, nil))); err != nil {
 			fmt.Fprintf(os.Stderr, "migrate: %v\n", err)
 			os.Exit(1)
 		}
@@ -143,27 +141,17 @@ func main() {
 }
 
 // runMigrate applies all pending embedded migrations to DATABASE_URL using
-// goose, then returns. Idempotent — goose only runs what's missing.
-func runMigrate() error {
+// goose, then returns. Idempotent — goose only runs what's missing. See
+// db.Migrate for the time it allows (longer when a pending migration builds
+// an index CONCURRENTLY) and the waiting-on log lines.
+func runMigrate(logger *slog.Logger) error {
 	loadDotEnv()
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		return errors.New("DATABASE_URL not set")
 	}
-	db, err := goose.OpenDBWithDriver("pgx", dsn)
-	if err != nil {
-		return fmt.Errorf("open db: %w", err)
-	}
-	defer db.Close()
-
-	goose.SetBaseFS(dbmigrations.FS)
-	if err := goose.SetDialect("postgres"); err != nil {
-		return fmt.Errorf("set dialect: %w", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	if err := goose.UpContext(ctx, db, "."); err != nil {
-		return fmt.Errorf("goose up: %w", err)
+	if err := db.Migrate(dsn, dbmigrations.FS, logger); err != nil {
+		return err
 	}
 	fmt.Println("migrations applied")
 	return nil
@@ -256,7 +244,7 @@ func run() error {
 	// better to not boot than to serve broken auth that looks like bad passwords.
 	if cfg.AutoMigrate {
 		logger.Info("AUTO_MIGRATE set — applying pending DB migrations")
-		if err := runMigrate(); err != nil {
+		if err := runMigrate(logger); err != nil {
 			return fmt.Errorf("auto-migrate: %w", err)
 		}
 	}
