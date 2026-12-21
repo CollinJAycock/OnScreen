@@ -90,3 +90,12 @@ describe('Pair (sign in with another device)', () => {
     expect(source('../pair/+page.svelte')).toMatch(/await api\.forgetServer\(\);\s*goto\('#\/setup'\);/);
   });
 });
+
+describe('Two-factor step', () => {
+  // Past the server's daily 2FA cap (401 TOTP_LOCKED) the right code is
+  // refused too; the page says to use a recovery code instead of showing the
+  // generic 401 text.
+  it('says what still works past the daily cap', () => {
+    expect(source('./+page.svelte')).toMatch(/e\.code === 'TOTP_LOCKED'\s*\?\s*t\('login\.totpLocked'\)/);
+  });
+});

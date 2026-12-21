@@ -44,6 +44,7 @@
   "login.changeUser": "cambiar de usuario",
   "login.signingIn": "Iniciando sesión…",
   "login.verificationFailed": "No se pudo verificar",
+  "login.totpLocked": "Demasiados códigos incorrectos hoy, así que los códigos de la app de autenticación están desactivados por ahora en esta cuenta. Escribe uno de tus códigos de recuperación o pide a un administrador que restablezca tu verificación en dos pasos.",
   "login.failed": "No se pudo iniciar sesión",
   "login.otherDevice": "Iniciar sesión con otro dispositivo",
 

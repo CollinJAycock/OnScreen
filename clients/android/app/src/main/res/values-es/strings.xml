@@ -213,6 +213,7 @@
 
     <string name="login_enter_credentials">Escribe un nombre de usuario y una contraseña</string>
     <string name="totp_enter_code">Escribe tu código</string>
+    <string name="totp_error_locked">Demasiados códigos incorrectos hoy. Escribe un código de recuperación o pide a un administrador que restablezca tu verificación en dos pasos.</string>
 
     <string name="error_failed_to_load">No se pudo cargar</string>
     <string name="error_load_failed">error al cargar</string>

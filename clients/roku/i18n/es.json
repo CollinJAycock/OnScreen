@@ -41,6 +41,7 @@
   "login.needCode": "Escribe tu código de autenticación",
   "login.verifying": "Verificando…",
   "login.codeMismatch": "Ese código no coincide — vuelve a intentarlo",
+  "login.totpLocked": "Demasiados códigos incorrectos hoy, así que los códigos de la app de autenticación están desactivados por ahora — escribe un código de recuperación o pide a un administrador que restablezca tu verificación en dos pasos",
   "login.verifyIncomplete": "No se pudo verificar — el servidor envió una respuesta incompleta",
 
   "pair.openUrl": "Abre esta URL en un teléfono o un ordenador:",

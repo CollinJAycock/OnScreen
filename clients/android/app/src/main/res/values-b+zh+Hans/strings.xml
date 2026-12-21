@@ -212,6 +212,7 @@
 
     <string name="login_enter_credentials">请输入用户名和密码</string>
     <string name="totp_enter_code">请输入验证码</string>
+    <string name="totp_error_locked">今天输错验证码的次数过多。请输入恢复码，或请管理员重置你的双重验证。</string>
 
     <string name="error_failed_to_load">加载失败</string>
     <string name="error_load_failed">加载失败</string>
