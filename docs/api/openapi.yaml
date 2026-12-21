@@ -37,8 +37,9 @@ info:
     may only make GET/HEAD requests (403 `API_KEY_READ_ONLY` otherwise).
     Keys are refused with 403 `API_KEY_NOT_ALLOWED` on sign-in, refresh,
     2FA, PIN, profile, signed-in device and API key management, device
-    pairing, user administration, invites, server settings, backups and
-    account data export. The `/opds/` catalog also takes a key as the
+    pairing, user administration, invites, server settings, backups,
+    creating, changing or running a scheduled task, and account data
+    export. The `/opds/` catalog also takes a key as the
     password of HTTP Basic (and nowhere else accepts Basic). See
     [docs/api/api-keys.md](api-keys.md).
   license:

@@ -15,6 +15,7 @@ import (
 	"github.com/onscreen/onscreen/internal/api/middleware"
 	v1 "github.com/onscreen/onscreen/internal/api/v1"
 	"github.com/onscreen/onscreen/internal/auth"
+	"github.com/onscreen/onscreen/internal/scheduler"
 )
 
 // routerKeyStore resolves every key it holds to the same admin user.
@@ -56,6 +57,7 @@ func TestRouter_APIKeyRefusedOnAccountSecurityRoutes(t *testing.T) {
 		h.Pair = v1.NewPairHandler(nil, nil, logger)
 		h.Invite = v1.NewInviteHandler(nil, nil, "", logger)
 		h.Webhook = v1.NewWebhookHandler(nil, logger)
+		h.Tasks = v1.NewTasksHandler(nil, scheduler.NewRegistry(), logger)
 	})
 	uid := uuid.NewString()
 	refused := []struct{ method, path string }{
@@ -84,6 +86,11 @@ func TestRouter_APIKeyRefusedOnAccountSecurityRoutes(t *testing.T) {
 		{http.MethodPost, "/api/v1/invites"},
 		{http.MethodPatch, "/api/v1/settings"},
 		{http.MethodGet, "/api/v1/admin/backup"},
+		// A backup_database task writes the same dump the backup route
+		// refuses a key, to a directory of the caller's choosing.
+		{http.MethodPost, "/api/v1/admin/tasks"},
+		{http.MethodPatch, "/api/v1/admin/tasks/" + uid},
+		{http.MethodPost, "/api/v1/admin/tasks/" + uid + "/run"},
 	}
 	for _, c := range refused {
 		for _, header := range []string{"Authorization", "X-Api-Key"} {

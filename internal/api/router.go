@@ -1260,12 +1260,16 @@ func NewRouter(h *Handlers) http.Handler {
 				r.Group(func(r chi.Router) {
 					r.Use(h.Auth_mw.AdminRequired)
 					r.Get("/admin/tasks", h.Tasks.List)
-					r.Post("/admin/tasks", h.Tasks.Create)
+					// Creating, changing or running a task is refused a
+					// personal API key: a backup_database task writes the
+					// same dump /admin/backup refuses a key, to a directory
+					// the caller picks.
+					r.With(middleware.RefuseAPIKey).Post("/admin/tasks", h.Tasks.Create)
 					r.Get("/admin/tasks/types", h.Tasks.ListTypes)
 					r.Get("/admin/tasks/{id}", h.Tasks.Get)
-					r.Patch("/admin/tasks/{id}", h.Tasks.Update)
+					r.With(middleware.RefuseAPIKey).Patch("/admin/tasks/{id}", h.Tasks.Update)
 					r.Delete("/admin/tasks/{id}", h.Tasks.Delete)
-					r.Post("/admin/tasks/{id}/run", h.Tasks.RunNow)
+					r.With(middleware.RefuseAPIKey).Post("/admin/tasks/{id}/run", h.Tasks.RunNow)
 					r.Get("/admin/tasks/{id}/runs", h.Tasks.Runs)
 				})
 			}
