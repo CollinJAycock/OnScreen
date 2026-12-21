@@ -154,24 +154,33 @@ func parseMatrixRow(line string) (int, [3]int64, bool) {
 // landscape frame plus a "rotate 90°" matrix; a stream-copy remux into MPEG-TS
 // drops that matrix and the clip plays sideways, so the worker re-encodes it
 // with the rotation baked in (rotation.go) when rotationDeg != 0. Returns a
-// zero value on any probe error/timeout so a flaky probe never blocks playback.
-func probeSource(ctx context.Context, input string) sourceProbe {
+// zero value with ok=false on any probe error/timeout so a flaky probe never
+// blocks playback (and is never cached; see sourceProbeCache).
+func probeSource(ctx context.Context, input string) (sourceProbe, bool) {
 	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(pctx, "ffprobe",
+	out, err := exec.CommandContext(pctx, "ffprobe", sourceProbeArgs(input)...).Output()
+	if err != nil {
+		return sourceProbe{}, false
+	}
+	return parseSourceProbe(string(out)), true
+}
+
+// sourceProbeArgs is probeSource's ffprobe argv. It carries the same probe
+// caps as the ffmpeg run that follows (probeCapArgs): without them a Blu-ray
+// rip with many PGS tracks spends ffprobe's default analyzeduration per
+// subtitle stream before the encode can even start.
+func sourceProbeArgs(input string) []string {
+	args := []string{
 		"-v", "error",
 		"-select_streams", "v:0",
 		"-show_entries", "stream=extradata_size:stream_side_data=rotation,displaymatrix:stream_tags=rotate:format=bit_rate",
 		"-of", "default=nw=1",
-		// Confine the demuxer to protocols this input needs, so a crafted
-		// source can't turn a probe into an SSRF. Must precede the input.
-		"-protocol_whitelist", ffsafe.Whitelist(input),
-		input,
-	).Output()
-	if err != nil {
-		return sourceProbe{}
 	}
-	return parseSourceProbe(string(out))
+	args = append(args, probeCapArgs...)
+	// Confine the demuxer to protocols this input needs, so a crafted
+	// source can't turn a probe into an SSRF. Must precede the input.
+	return append(args, "-protocol_whitelist", ffsafe.Whitelist(input), input)
 }
 
 const heartbeatInterval = 2 * time.Second
@@ -210,6 +219,7 @@ type Worker struct {
 	mu               sync.Mutex
 	activeJobs       map[string]*os.Process // session_id → ffmpeg PID
 	segAuthToken     string                 // bearer required on the segment server (SECRET_KEY-derived); empty = open (tests / no SECRET_KEY)
+	probeCache       sourceProbeCache       // probeSource results per source identity (path, size, mtime)
 }
 
 // SetMaxSessions adjusts the worker's concurrent-session cap at runtime. Takes
@@ -873,7 +883,7 @@ func (w *Worker) runJob(ctx context.Context, job TranscodeJob) (err error) {
 	// applies (rotation.go); either way on the hardware encoder. Encode at
 	// native (turned) resolution — no scale/pad, so no pillarbox. Probe
 	// failures return 0 (treated as upright).
-	probe := probeSource(ctx, probeInput)
+	probe := w.probeCache.probe(ctx, probeInput)
 	rotated := probe.rotationDeg != 0
 	rotateDir := ""
 	if rotated {

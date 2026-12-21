@@ -343,6 +343,14 @@ func isHTTPURL(p string) bool {
 	return strings.HasPrefix(p, "http://") || strings.HasPrefix(p, "https://")
 }
 
+// probeCapArgs caps input probing for every encode and for the worker's
+// pre-probe (sourceProbeArgs). Files with many streams (e.g. Blu-ray rips
+// with 10+ PGS subtitle tracks) otherwise burn up to analyzeduration per
+// subtitle stream finding codec parameters it can't determine; only the
+// video and audio parameters matter here. Input options: they must precede
+// the input.
+var probeCapArgs = []string{"-analyzeduration", "3000000", "-probesize", "5000000"}
+
 // BuildHLS constructs the FFmpeg argv for an HLS transcode session.
 // The caller is responsible for creating SessionDir before executing.
 //
@@ -630,7 +638,7 @@ func BuildHLS(a BuildArgs) []string {
 	// rips with 10+ PGS subtitle tracks). FFmpeg wastes up to analyzeduration
 	// per subtitle stream trying to find codec parameters it can't determine.
 	// Keep both values low — we only need video+audio params, not subtitles.
-	args = append(args, "-analyzeduration", "3000000", "-probesize", "5000000")
+	args = append(args, probeCapArgs...)
 
 	// Confine the demuxer to the protocols this input legitimately needs, so a
 	// crafted "media" file that is really a playlist cannot make ffmpeg open
@@ -1324,7 +1332,7 @@ func burnInSubtitleInput(a BuildArgs) []string {
 			"-multiple_requests", "1",
 		)
 	}
-	args = append(args, "-analyzeduration", "3000000", "-probesize", "5000000")
+	args = append(args, probeCapArgs...)
 	if b := a.BurnSubtitle; b != nil && b.CanvasWidth > 0 && b.CanvasHeight > 0 {
 		args = append(args, "-canvas_size", fmt.Sprintf("%dx%d", b.CanvasWidth, b.CanvasHeight))
 	}
