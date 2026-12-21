@@ -727,7 +727,12 @@ re-read the real admin's session.
   see.
 - The upload is capped at 1 MB and 10,000 entries (exempt from the general
   1 MB body cap only so the multipart framing fits; the handler caps its
-  own body). Candidate queries are bounded.
+  own body). Imports have their own per-user limit of 5 a minute on top of
+  SessionLimit. The suffix and tag lookups are index probes (expression
+  indexes from migration 00073 repeating the queries' exact expressions and
+  predicates), run in statements of at most 1,000 names with a 50,000-row
+  candidate budget shared across them, so one import never regexp-scans
+  every file.
 - Export leaves out items the caller can't see. Its absolute-path option
   reveals server file paths, but only for the caller's own visible items.
 
@@ -1045,6 +1050,43 @@ area, each finding verified against the code before it was fixed).
   169.254.170.2, 169.254.170.23, 169.254.0.23, 100.100.100.200,
   fd00:ec2::254 and fd00:ec2::23; the rest of 169.254/16 stays allowed for
   routers on an AutoIP address.
+
+### Expensive read paths
+
+- **`/items/position` reads, it doesn't sort.** It used to sort and number
+  the caller's whole filtered listing on every call (and with `?watch=` run
+  an episode rollup per show), so any signed-in user could loop it to hold
+  read connections. It now reads the item's sort keys and counts the rows
+  before it off the sort's index; the rows-before test is derived from the
+  listing query's own ORDER BY at startup, never hand-copied, and the total
+  comes from the listing's Count. An item the caller can't list is still a
+  404.
+- **The library watch filter** (list, count, letters, position, random
+  pick) builds the caller's started-items set once per query
+  (`media_watch_started`, a hashed subplan over the listed type's
+  containers) instead of once per row.
+- **Similar-artist statistics** (genres, median year, track count) are
+  cached per library for 5 minutes. The cache holds only data that is the
+  same for every caller; who may see which artist is still decided per
+  request (`ListVisibleArtists` and the seed checks).
+- **Anonymous status endpoints.** `/api/v1/system/capabilities`,
+  `/auth/{oidc,saml,ldap}/enabled`, `/email/enabled`,
+  `/auth/forgot-password/enabled`, `/setup/status` and the bare-mux
+  `/health/ready` have no rate limit, so none may cost a database query per
+  request: the settings keys they read come from a 2 s in-process cache
+  (a write through the settings service invalidates it), `/setup/status`
+  reuses a "users exist" answer for 2 s (an empty users table is never
+  cached), and `/health/ready` reuses its result for 2 s with its checks
+  detached from the caller.
+- **The read-only pool cancels statements after 30 s** (`statement_timeout`
+  set after connect, which pgBouncer accepts), so a few slow reads can't hold
+  every read connection.
+- **Live TV now/next** misses share one query, detached from the request
+  and bounded at 30 s; each caller waits only as long as its own request.
+- **Migration waits are logged.** While a `CONCURRENTLY` migration waits on
+  another session, the server logs (WARN) that session's pid, user, client
+  address, transaction age and the first 200 characters of its SQL, as
+  `pg_stat_activity` shows them to the migrate role.
 
 ### Toolchain
 
