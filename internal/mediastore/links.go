@@ -1,6 +1,8 @@
 package mediastore
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -57,24 +59,76 @@ func LinkRoots() []string {
 // allowed (it is where the caller found it), and one that doesn't resolve (a
 // dangling link, a missing file) never is.
 func WithinRoots(path string, roots []string) bool {
+	_, ok := resolveWithinRoots(path, roots)
+	return ok
+}
+
+// resolveWithinRoots is WithinRoots, also returning path with every link
+// resolved.
+func resolveWithinRoots(path string, roots []string) (string, bool) {
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return false
+		return "", false
 	}
 	if resolved == filepath.Clean(path) {
-		return true
+		return resolved, true
 	}
 	for _, r := range roots {
 		if insideRoot(resolved, r) {
-			return true
+			return resolved, true
 		}
 	}
 	for _, r := range LinkRoots() {
 		if insideRoot(resolved, r) {
-			return true
+			return resolved, true
 		}
 	}
-	return false
+	return "", false
+}
+
+// ErrOutsideLibrary is OpenInLibrary's refusal of a file reached through a
+// symbolic link that resolves outside the library's roots and
+// LIBRARY_LINK_ROOTS.
+var ErrOutsideLibrary = errors.New("mediastore: file links outside the library")
+
+// OpenInLibrary opens path, a file in a library folder read for what it says
+// rather than served as media (an .nfo, .lrc lyrics, folder art), with the
+// library link policy applied: refused with ErrOutsideLibrary when it is
+// reached through a symbolic link that resolves outside roots (the library's
+// scan paths) and LIBRARY_LINK_ROOTS (see WithinRoots), and with
+// ErrNotRegular when it isn't a regular file (a FIFO's open would block). The
+// policy is checked against the file actually opened, so a link re-pointed
+// while it is being opened is refused rather than read.
+//
+// Every sidecar read goes through here: the scan's .nfo, .lrc and folder art
+// reads, and the nfo_collections sweep.
+func OpenInLibrary(path string, roots []string) (*os.File, error) {
+	if _, err := regularStat(path); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !opened.Mode().IsRegular() {
+		f.Close()
+		return nil, ErrNotRegular
+	}
+	resolved, ok := resolveWithinRoots(path, roots)
+	if !ok {
+		f.Close()
+		return nil, ErrOutsideLibrary
+	}
+	if now, err := os.Stat(resolved); err != nil || !os.SameFile(now, opened) {
+		f.Close()
+		return nil, ErrOutsideLibrary
+	}
+	return f, nil
 }
 
 // StaysInRoots is WithinRoots for key and roots in s's namespace. A backend

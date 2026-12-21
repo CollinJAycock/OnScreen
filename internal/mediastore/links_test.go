@@ -1,6 +1,7 @@
 package mediastore
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -96,4 +97,50 @@ func TestStaysInRoots(t *testing.T) {
 	if !StaysInRoots(offloadStore{}, "/media/Movies/X/fanart.jpg", roots) {
 		t.Error("object storage: StaysInRoots = false")
 	}
+}
+
+// OpenInLibrary, the one open every sidecar read goes through, applies the
+// link policy and opens only regular files.
+func TestOpenInLibrary(t *testing.T) {
+	t.Cleanup(func() { SetLinkRoots(nil) })
+	root := t.TempDir()
+	outside := t.TempDir()
+	secret := writeAt(t, filepath.Join(outside, ".env"), "SECRET_KEY=x")
+	shared := writeAt(t, filepath.Join(root, "Shared", "movie.nfo"), "<movie/>")
+	plain := writeAt(t, filepath.Join(root, "Movies", "X", "X.nfo"), "<movie/>")
+	toSecret := filepath.Join(root, "Movies", "X", "movie.nfo")
+	symlinkOrSkip(t, secret, toSecret)
+	toShared := filepath.Join(root, "Movies", "Y", "movie.nfo")
+	if err := os.MkdirAll(filepath.Dir(toShared), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symlinkOrSkip(t, shared, toShared)
+
+	SetLinkRoots(nil)
+	for _, c := range []struct {
+		name string
+		path string
+		want error
+	}{
+		{"regular file", plain, nil},
+		{"link inside the library", toShared, nil},
+		{"link outside the library", toSecret, ErrOutsideLibrary},
+		{"directory", filepath.Join(root, "Movies"), ErrNotRegular},
+		{"missing file", filepath.Join(root, "gone.nfo"), ErrNotFound},
+	} {
+		f, err := OpenInLibrary(c.path, []string{root})
+		if f != nil {
+			f.Close()
+		}
+		if (c.want == nil) != (err == nil) || (c.want != nil && !errors.Is(err, c.want)) {
+			t.Errorf("%s: err %v, want %v", c.name, err, c.want)
+		}
+	}
+
+	SetLinkRoots([]string{outside})
+	f, err := OpenInLibrary(toSecret, []string{root})
+	if err != nil {
+		t.Fatalf("link into LIBRARY_LINK_ROOTS: %v", err)
+	}
+	f.Close()
 }

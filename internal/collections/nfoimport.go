@@ -5,13 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/onscreen/onscreen/internal/db/gen"
+	"github.com/onscreen/onscreen/internal/mediastore"
 	"github.com/onscreen/onscreen/internal/metadata/nfo"
 )
 
@@ -156,8 +156,15 @@ func (n *NFOImporter) sweep(ctx context.Context, lib gen.Library) (string, error
 		if err != nil {
 			continue
 		}
-		fh, err := os.Open(path)
+		// The scan's own NFO reads apply the library link policy, and so
+		// does this sweep: a movie.nfo planted as a link to any XML the
+		// server can read would otherwise name the collections every
+		// viewer of the library sees.
+		fh, err := mediastore.OpenInLibrary(path, lib.ScanPaths)
 		if err != nil {
+			if errors.Is(err, mediastore.ErrOutsideLibrary) {
+				n.logger.WarnContext(ctx, "nfo collections: skipping an NFO that links outside the library", "path", path)
+			}
 			continue
 		}
 		m, perr := nfo.ParseMovie(fh)

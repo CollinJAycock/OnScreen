@@ -2,10 +2,8 @@ package scanner
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
-	"os"
 
 	"github.com/onscreen/onscreen/internal/mediastore"
 )
@@ -40,10 +38,6 @@ func readCapped(r io.Reader, limit int64) ([]byte, error) {
 	return data, nil
 }
 
-// errSidecarOutsideLibrary is returned for a sidecar reached through a
-// symbolic link that resolves outside the library (see readSidecarFile).
-var errSidecarOutsideLibrary = errors.New("sidecar file links outside the library")
-
 // readSidecarFile reads a regular file of at most limit bytes. Anything
 // else (a directory, a FIFO that would block the open, a device) or a file
 // past the cap is an error, and a file past the cap is logged so an operator
@@ -51,31 +45,27 @@ var errSidecarOutsideLibrary = errors.New("sidecar file links outside the librar
 //
 // roots are the library's roots. A sidecar reached through a symbolic link
 // is read only when the link resolves inside them or LIBRARY_LINK_ROOTS
-// (mediastore.WithinRoots): a planted Track.lrc → the server's .env was
+// (mediastore.OpenInLibrary): a planted Track.lrc → the server's .env was
 // stored as the track's lyrics, which the lyrics API hands to every viewer
 // of the library, and a folder.jpg link was copied into a poster the
 // artwork route serves.
 func readSidecarFile(path string, limit int64, roots []string) ([]byte, error) {
-	if !mediastore.WithinRoots(path, roots) {
-		slog.Warn("scanner: skipping a sidecar file that links outside the library", "path", path)
-		return nil, errSidecarOutsideLibrary
-	}
-	fi, err := os.Stat(path)
+	f, err := mediastore.OpenInLibrary(path, roots)
 	if err != nil {
+		if errors.Is(err, mediastore.ErrOutsideLibrary) {
+			slog.Warn("scanner: skipping a sidecar file that links outside the library", "path", path)
+		}
 		return nil, err
 	}
-	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s: not a regular file", path)
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
 	}
 	if fi.Size() > limit {
 		slog.Warn("scanner: skipping oversized sidecar file", "path", path, "size", fi.Size(), "limit", limit)
 		return nil, errSidecarTooLarge
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
 	data, err := readCapped(f, limit) // the file may have grown since the stat
 	if errors.Is(err, errSidecarTooLarge) {
 		slog.Warn("scanner: skipping oversized sidecar file", "path", path, "limit", limit)

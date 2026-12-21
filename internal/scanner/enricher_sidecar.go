@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,15 +12,16 @@ import (
 
 // openNFO opens an .nfo sidecar found next to anchor (a media file, or a
 // show's folder), unless it is a symbolic link resolving outside the library
-// roots that hold anchor and outside LIBRARY_LINK_ROOTS. A planted
-// movie.nfo → any XML the server can read would otherwise have its fields
-// imported as the title's metadata, which every viewer of the library sees.
+// roots that hold anchor and outside LIBRARY_LINK_ROOTS
+// (mediastore.OpenInLibrary). A planted movie.nfo → any XML the server can
+// read would otherwise have its fields imported as the title's metadata,
+// which every viewer of the library sees.
 func (e *Enricher) openNFO(ctx context.Context, path, anchor string) (*os.File, error) {
-	if !mediastore.WithinRoots(path, e.rootsHolding(anchor)) {
+	f, err := mediastore.OpenInLibrary(path, e.rootsHolding(anchor))
+	if errors.Is(err, mediastore.ErrOutsideLibrary) {
 		e.logger.WarnContext(ctx, "skipping an NFO that links outside the library", "path", path)
-		return nil, errSidecarOutsideLibrary
 	}
-	return os.Open(path)
+	return f, err
 }
 
 // rootsHolding returns the library scan paths path lies in (by name; a
