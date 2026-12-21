@@ -318,7 +318,9 @@ func run() error {
 	// reads), so it gets a statement_timeout (db.WithStatementTimeout): a few
 	// runaway reads can't hold every connection while other requests wait
 	// in Acquire. The rw pool runs matview refreshes, backups and purges and
-	// keeps no limit.
+	// keeps no limit. A background read on the read pool with a longer budget
+	// of its own (trending, static-ABR popularity) goes through
+	// db.LongReads(roPool, …), which lifts the limit for that query only.
 	roPool, err := db.NewPool(ctx, cfg.DatabaseROURL, dbObserver, db.WithStatementTimeout(db.ReadStatementTimeout))
 	if err != nil {
 		return fmt.Errorf("ro db pool: %w", err)
@@ -812,7 +814,11 @@ func run() error {
 		WithLibraries(libSvc).
 		WithEpisodePoster(gen.New(roPool)).
 		WithWatchRows(gen.New(roPool)).
-		WithCollections(gen.New(roPool))
+		WithCollections(gen.New(roPool)).
+		// Trending is fetched detached from the request with 2 minutes to
+		// finish (5 s+ on a busy install), so it reads past the read pool's
+		// 30 s statement_timeout (db.LongReads, its own read-only transaction).
+		WithTrendingDB(gen.New(db.LongReads(roPool, db.BackgroundReadTimeout)))
 	searchHandler := v1.NewSearchHandler(gen.New(roPool), logger).WithLibraryAccess(libSvc).WithEpisodePoster(gen.New(roPool))
 	historyHandler := v1.NewHistoryHandler(gen.New(roPool), logger).WithLibraryAccess(libSvc).WithEpisodePoster(gen.New(roPool))
 	// Internet streaming limit + extra home networks (Settings ▸ Transcode),
@@ -1810,7 +1816,9 @@ func run() error {
 	if cfg.StaticABREnabled {
 		staticEnc := preencode.New(mediaStoreProvider, cfg.StaticABRRoot, "ffmpeg", 6 /*seg sec*/, 0 /*no height cap*/, logger)
 		staticSvc := staticabr.NewService(
-			staticPopularity{q: gen.New(roPool)},
+			// A nightly 90-day aggregate: not held to the read pool's 30 s
+			// statement_timeout, which is for request reads (db.LongReads).
+			staticPopularity{q: gen.New(db.LongReads(roPool, db.BackgroundReadTimeout))},
 			staticResolver{media: mediaSvc},
 			// The encoder's own checker: same store and STATIC_ABR_ROOT
 			// prefix it writes under, so finished ladders are seen.

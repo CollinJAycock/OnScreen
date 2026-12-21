@@ -184,23 +184,111 @@ func TestTrendingCache_LabelRestrictionSeparatesEntries(t *testing.T) {
 	}
 }
 
-func TestTrendingCache_FetchErrorNotCached(t *testing.T) {
+// A failed fetch is remembered for failBackoff: the misses in between get the
+// failure back without re-running a query that just failed (or timed out
+// after 2 minutes), and the first miss after it tries again.
+func TestTrendingCache_FailedFetchBacksOff(t *testing.T) {
 	c := newTrendingCache(time.Minute)
+	if c.failBackoff != trendingFailureBackoff {
+		t.Fatalf("failBackoff = %v, want %v", c.failBackoff, trendingFailureBackoff)
+	}
+	c.failBackoff = 50 * time.Millisecond
+	boom := errors.New("boom")
+	calls := 0
+	fail := true
+	fetch := func(context.Context) ([]gen.ListTrendingRow, error) {
+		calls++
+		if fail {
+			return nil, boom
+		}
+		return []gen.ListTrendingRow{{Title: "A"}}, nil
+	}
+	_, err := c.get(context.Background(), nil, itemlabel.Filter{}, fetch)
+	if !errors.Is(err, boom) || errors.Is(err, errTrendingBackoff) {
+		t.Fatalf("first call err = %v, want the fetch's own error", err)
+	}
+	for range 3 {
+		_, err = c.get(context.Background(), nil, itemlabel.Filter{}, fetch)
+		if !errors.Is(err, errTrendingBackoff) || !errors.Is(err, boom) {
+			t.Fatalf("call within the backoff err = %v, want errTrendingBackoff wrapping boom", err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("fetches within the backoff = %d, want 1", calls)
+	}
+	// Another key is not held back by this one's failure.
+	zero := int32(0)
+	if _, err := c.get(context.Background(), &zero, itemlabel.Filter{}, fetch); errors.Is(err, errTrendingBackoff) {
+		t.Fatal("a different key was answered from this key's failure")
+	}
+	if calls != 2 {
+		t.Fatalf("fetches = %d, want the other key's own (2)", calls)
+	}
+
+	time.Sleep(60 * time.Millisecond)
+	fail = false
+	rows, err := c.get(context.Background(), nil, itemlabel.Filter{}, fetch)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("after the backoff: rows %+v, err %v; want a fresh fetch", rows, err)
+	}
+	c.mu.Lock()
+	_, still := c.failed[trendingKeyFor(nil, itemlabel.Filter{})]
+	c.mu.Unlock()
+	if still {
+		t.Fatal("a successful fetch left the failure behind")
+	}
+}
+
+// A failed background refresh keeps serving the stale rows without starting
+// a new refresh on every stale hit until the backoff has passed.
+func TestTrendingCache_FailedRefreshBacksOff(t *testing.T) {
+	c := newTrendingCache(50 * time.Millisecond)
+	c.failBackoff = 150 * time.Millisecond
+	var calls atomic.Int32
+	fetch := func(context.Context) ([]gen.ListTrendingRow, error) {
+		if calls.Add(1) == 1 {
+			return []gen.ListTrendingRow{{Title: "old"}}, nil
+		}
+		return nil, errors.New("boom")
+	}
+	_, _ = c.get(context.Background(), nil, itemlabel.Filter{}, fetch)
+	time.Sleep(60 * time.Millisecond)
+	_, _ = c.get(context.Background(), nil, itemlabel.Filter{}, fetch) // starts the refresh
+	waitFor(t, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		_, failed := c.failed[trendingKeyFor(nil, itemlabel.Filter{})]
+		return failed && !c.refreshing[trendingKeyFor(nil, itemlabel.Filter{})]
+	})
+	for i := range 3 {
+		rows, err := c.get(context.Background(), nil, itemlabel.Filter{}, fetch)
+		if err != nil || len(rows) != 1 || rows[0].Title != "old" {
+			t.Fatalf("stale hit %d after a failed refresh: rows %+v, err %v; want the old rows", i, rows, err)
+		}
+	}
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("fetches = %d, want 2 (no refresh within the backoff)", n)
+	}
+	time.Sleep(160 * time.Millisecond)
+	_, _ = c.get(context.Background(), nil, itemlabel.Filter{}, fetch)
+	waitFor(t, func() bool { return calls.Load() == 3 })
+}
+
+// With a zero TTL (caching off) failures aren't remembered either.
+func TestTrendingCache_ZeroTTLRetriesFailedFetch(t *testing.T) {
+	c := newTrendingCache(0)
 	calls := 0
 	fetch := func(context.Context) ([]gen.ListTrendingRow, error) {
 		calls++
 		return nil, errors.New("boom")
 	}
+	_, _ = c.get(context.Background(), nil, itemlabel.Filter{}, fetch)
 	_, err := c.get(context.Background(), nil, itemlabel.Filter{}, fetch)
-	if err == nil {
-		t.Fatal("expected error on first call")
-	}
-	_, err = c.get(context.Background(), nil, itemlabel.Filter{}, fetch)
-	if err == nil {
-		t.Fatal("expected error on second call (failed fetch should not have been cached)")
+	if err == nil || errors.Is(err, errTrendingBackoff) {
+		t.Fatalf("second call err = %v, want a fresh failure", err)
 	}
 	if calls != 2 {
-		t.Fatalf("expected refetch after error, got %d calls", calls)
+		t.Fatalf("expected refetch after error with TTL 0, got %d calls", calls)
 	}
 }
 
