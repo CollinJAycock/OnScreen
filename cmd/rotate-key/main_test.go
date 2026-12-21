@@ -71,6 +71,20 @@ func TestReEncryptSetting_UpgradesV1ToV2(t *testing.T) {
 	}
 }
 
+// A v1 value on a key that is not secret-bearing is not a real settings
+// secret: it can only be a no-AAD ciphertext (a TOTP or webhook secret) pasted
+// into a plain setting. Upgrading it would bind it to that key as v2, which
+// the server then decrypts and echoes back. It must be skipped.
+func TestReEncryptSetting_V1OnPlainKeySkips(t *testing.T) {
+	old := mustEnc(t, strings.Repeat("a", 32))
+	nw := mustEnc(t, strings.Repeat("b", 32))
+
+	ct, _ := old.Encrypt("JBSWY3DPEHPK3PXP")
+	if _, ok := reEncryptSetting(old, nw, "transcode_encoders", encPrefix+ct); ok {
+		t.Fatal("a v1 value on a plain settings key must skip, not be upgraded to v2")
+	}
+}
+
 // An already-v2 value re-keys and stays v2, decrypting only under its own key.
 func TestReEncryptSetting_V2RoundTrips(t *testing.T) {
 	old := mustEnc(t, strings.Repeat("a", 32))

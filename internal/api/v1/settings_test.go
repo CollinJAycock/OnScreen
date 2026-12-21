@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -109,8 +110,14 @@ func (m *mockSettingsService) ArrPathMappings(_ context.Context) map[string]stri
 func (m *mockSettingsService) SetArrPathMappings(_ context.Context, _ map[string]string) error {
 	return nil
 }
-func (m *mockSettingsService) TranscodeEncoders(_ context.Context) string             { return "" }
-func (m *mockSettingsService) SetTranscodeEncoders(_ context.Context, _ string) error { return nil }
+func (m *mockSettingsService) TranscodeEncoders(_ context.Context) string { return "" }
+func (m *mockSettingsService) SetTranscodeEncoders(_ context.Context, v string) error {
+	// Mirrors settings.Service: a plain key refuses an encryption sentinel.
+	if strings.HasPrefix(v, "encv1:") || strings.HasPrefix(v, "encv2:") {
+		return fmt.Errorf("%w: transcode_encoders", settings.ErrInvalidSetting)
+	}
+	return nil
+}
 func (m *mockSettingsService) TranscodeConfigGet(_ context.Context) settings.TranscodeConfig {
 	return m.transcodeCfg
 }
@@ -1115,5 +1122,23 @@ func TestSettings_OMDbDailyLimit(t *testing.T) {
 		if rec.Code != http.StatusUnprocessableEntity || svc.omdbLimit != 100000 {
 			t.Errorf("limit %s: status %d, limit %d; want 422 and unchanged", bad, rec.Code, svc.omdbLimit)
 		}
+	}
+}
+
+// A ciphertext pasted into transcode_encoders (whose value GET /settings
+// echoes) is refused with 422, not stored and not a 500.
+func TestSettings_TranscodeEncodersRefusesCiphertext(t *testing.T) {
+	h := newSettingsHandler(&mockSettingsService{})
+	rec := httptest.NewRecorder()
+	h.Update(rec, httptest.NewRequest(http.MethodPatch, "/api/v1/settings",
+		strings.NewReader(`{"transcode_encoders":"encv1:AAAA"}`)))
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status %d, want 422 (body=%s)", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.Update(rec, httptest.NewRequest(http.MethodPatch, "/api/v1/settings",
+		strings.NewReader(`{"transcode_encoders":"h264_nvenc"}`)))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("plain encoder list: status %d (body=%s)", rec.Code, rec.Body.String())
 	}
 }

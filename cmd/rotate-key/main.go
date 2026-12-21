@@ -47,6 +47,7 @@ import (
 
 	"github.com/onscreen/onscreen/internal/arrcrypt"
 	"github.com/onscreen/onscreen/internal/auth"
+	"github.com/onscreen/onscreen/internal/domain/settings"
 	"github.com/onscreen/onscreen/internal/notifyagents"
 	"github.com/onscreen/onscreen/internal/scrobble"
 )
@@ -198,6 +199,13 @@ func reEncryptSetting(oldEnc, newEnc *auth.Encryptor, key, stored string) (out s
 	case strings.HasPrefix(stored, encPrefixV2):
 		plain, err = oldEnc.DecryptContext(strings.TrimPrefix(stored, encPrefixV2), key)
 	case strings.HasPrefix(stored, encPrefix):
+		// A v1 value is only genuine on a secret-bearing key. On any other
+		// key it is a no-AAD ciphertext (TOTP, webhook secret) pasted into a
+		// plain setting; upgrading it would bind it to that key as v2, which
+		// the server decrypts and echoes back.
+		if !settings.IsSecretKey(key) {
+			return "", false
+		}
 		plain, err = oldEnc.Decrypt(strings.TrimPrefix(stored, encPrefix))
 	default:
 		return "", false
