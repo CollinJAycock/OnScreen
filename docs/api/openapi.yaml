@@ -3248,6 +3248,20 @@ paths:
           content:
             text/vtt: {}
         '304': { description: 'If-None-Match matched the current ETag.' }
+        '422':
+          description: |
+            `SUBTITLE_TOO_LARGE`: the track converts to more than 32 MiB of
+            WebVTT, past what the server will extract, cache or serve. A real
+            track is far smaller; this is a malformed or hostile file. With
+            the subtitle cache in use the refusal is remembered, so a retry
+            gets the same answer at once without the source being read
+            again. On a server with no subtitle cache directory and no
+            offset to apply, the track is streamed as it is converted, so
+            the response is cut off at the limit instead (a 200 with a
+            truncated body). Not retryable: the track is the problem.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
         '500':
           description: |
             `SUBTITLE_PREPARING`: extracting the track failed (the code's name
@@ -3468,12 +3482,20 @@ paths:
               type: object
               required: [target_client_name, item_id]
               properties:
-                target_client_name: { type: string, description: 'Last-seen device label, e.g. "Living Room TV".' }
+                target_client_name:
+                  type: string
+                  maxLength: 128
+                  description: |
+                    Last-seen device label, e.g. "Living Room TV". At most 128
+                    bytes of UTF-8 (so fewer than 128 characters for non-ASCII
+                    names); a longer name is refused with 400. Names from
+                    `/playback/devices` always fit: progress reports keep 64
+                    bytes of client_name.
                 item_id:             { type: string, format: uuid }
                 position_ms:         { type: integer, format: int64, description: 'Where to resume; defaults to the user''s saved progress on the item.' }
       responses:
         '204': { description: 'Published to the user''s notifications stream (whether or not the target is listening) and kept for a claim.' }
-        '400': { description: 'Missing or malformed item_id or target_client_name.' }
+        '400': { description: 'Missing or malformed item_id, or target_client_name missing or longer than 128 bytes (`BAD_REQUEST`).' }
 
   /api/v1/playback/transfer/claim:
     post:

@@ -58,6 +58,7 @@ releases.
 |---|---|---|
 | `IMAGE_SERVER_UNAVAILABLE` | 503 | On-demand image resizer not configured. |
 | `SUBTITLE_PREPARING` | 500 | `GET /media/subtitles/{fileId}/{streamIndex}`: extracting the embedded track failed (the name predates this meaning); a retry runs the extraction again. Servers up to v3.0.0 answered 504. |
+| `SUBTITLE_TOO_LARGE` | 422 | `GET /media/subtitles/{fileId}/{streamIndex}`: the embedded track converts to more than 32 MiB of WebVTT, so the server won't extract, cache or serve it. Real tracks are far smaller; the file is malformed or hostile. Don't retry: with the subtitle cache in use the refusal is remembered and answered at once. (With no cache directory and no offset the track is streamed as it converts and is cut off at the limit instead.) |
 | `SUBTITLE_PROVIDER_ERROR` | 503 | Subtitle search or download: OpenSubtitles couldn't be reached or failed. |
 
 ## Backup / restore
