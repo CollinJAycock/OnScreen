@@ -156,6 +156,11 @@ func (h *PlaybackHandler) Transfer(w http.ResponseWriter, r *http.Request) {
 		respond.BadRequest(w, r, "target_client_name required")
 		return
 	}
+	if len(body.TargetClientName) > maxTransferTargetNameBytes {
+		// Held in memory, in Valkey and in the SSE event for the TTL.
+		respond.BadRequest(w, r, "target_client_name too long")
+		return
+	}
 	if body.PositionMS < 0 {
 		body.PositionMS = 0
 	}
