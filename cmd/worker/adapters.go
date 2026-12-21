@@ -783,6 +783,46 @@ func (a *mediaAdapter) SoftDeleteEmptyContainerItems(ctx context.Context, librar
 	return a.q.SoftDeleteEmptyContainerItems(ctx, libraryID)
 }
 
+func (a *mediaAdapter) SoftDeleteItemsWithNoActiveFilesIn(ctx context.Context, libraryID uuid.UUID, itemIDs []uuid.UUID) error {
+	return a.q.SoftDeleteItemsWithNoActiveFilesIn(ctx, gen.SoftDeleteItemsWithNoActiveFilesInParams{LibraryID: libraryID, ItemIds: itemIDs})
+}
+
+func (a *mediaAdapter) SoftDeleteEmptyContainerItemsIn(ctx context.Context, libraryID uuid.UUID, itemIDs []uuid.UUID) error {
+	return a.q.SoftDeleteEmptyContainerItemsIn(ctx, gen.SoftDeleteEmptyContainerItemsInParams{LibraryID: libraryID, ItemIds: itemIDs})
+}
+
+func (a *mediaAdapter) ListDuplicateTopLevelItemsIn(ctx context.Context, itemType string, libraryID uuid.UUID, itemIDs []uuid.UUID) ([]media.DuplicatePair, error) {
+	rows, err := a.q.ListDuplicateTopLevelItemsIn(ctx, gen.ListDuplicateTopLevelItemsInParams{
+		ItemType: itemType, LibraryID: libraryID, ItemIds: itemIDs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.DuplicatePair, len(rows))
+	for i, r := range rows {
+		out[i] = media.DuplicatePair{LoserID: r.LoserID, SurvivorID: r.SurvivorID}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListPrefixDuplicateTopLevelItemsIn(ctx context.Context, itemType string, libraryID uuid.UUID, itemIDs []uuid.UUID) ([]media.DuplicatePair, error) {
+	rows, err := a.q.ListPrefixDuplicateTopLevelItemsIn(ctx, gen.ListPrefixDuplicateTopLevelItemsInParams{
+		ItemType: itemType, LibraryID: libraryID, ItemIds: itemIDs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.DuplicatePair, len(rows))
+	for i, r := range rows {
+		out[i] = media.DuplicatePair{LoserID: r.LoserID, SurvivorID: r.SurvivorID}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListScopeAncestors(ctx context.Context, libraryID uuid.UUID, itemType string, itemIDs []uuid.UUID) ([]uuid.UUID, error) {
+	return a.q.ListScopeAncestors(ctx, gen.ListScopeAncestorsParams{LibraryID: libraryID, ItemType: itemType, ItemIds: itemIDs})
+}
+
 func (a *mediaAdapter) UpsertEventCollection(ctx context.Context, libraryID uuid.UUID, name string) (uuid.UUID, error) {
 	row, err := a.q.UpsertEventCollection(ctx, gen.UpsertEventCollectionParams{
 		LibraryID: pgtype.UUID{Bytes: [16]byte(libraryID), Valid: true},

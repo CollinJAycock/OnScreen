@@ -2441,15 +2441,15 @@ type scanEnqueuer struct {
 	// parallel — burning CPU and writing competing intro_markers
 	// rows for the same episode.
 	detectInFlight sync.Map // uuid.UUID → struct{}
-	// dirScanInFlight collapses concurrent watcher-triggered scans of the
-	// same directory. A file being copied in (sonarr import) re-fires the
-	// debounced fsnotify trigger every window for the duration of the copy;
-	// without this dedup each trigger spawns its own ScanDirectory goroutine
-	// and the same season folder gets parsed by several scans at once —
-	// wasted I/O and a duplicate-row race on item attach. Skipping is safe:
-	// writes still in progress fire the watcher again after the running scan
-	// ends, and the periodic full scan backstops anything missed.
-	dirScanInFlight sync.Map // "libraryID|dir" → struct{}
+	// dirScans coalesces directory-scan triggers per library: one runner
+	// per library scans the queued directories in batches (see
+	// dirScanQueue). A file being copied in (sonarr import) re-fires the
+	// debounced fsnotify trigger every window for the duration of the copy,
+	// and an arr import posts one folder per album; each trigger used to
+	// spawn its own ScanDirectory goroutine, so one folder was parsed by
+	// several scans at once (a duplicate-row race on item attach) and every
+	// scan ran its own cleanup and dedupe pass.
+	dirScans dirScanQueue
 	// scanGate bounds how many full library scans run at once (System ▸
 	// library scan concurrency). Nil runs every scan at once.
 	scanGate *scanGate
@@ -2596,40 +2596,66 @@ func (e *scanEnqueuer) runIntroDetection(libraryID uuid.UUID) {
 // TriggerDirectoryScan implements scanner.WatchTrigger.
 // Called by the per-library Watcher when fsnotify detects a change.
 func (e *scanEnqueuer) TriggerDirectoryScan(_ context.Context, libraryID uuid.UUID, dirPath string) error {
-	lib, err := e.libSvc.Get(e.serverCtx, libraryID)
-	if err != nil {
+	if _, err := e.libSvc.Get(e.serverCtx, libraryID); err != nil {
 		return fmt.Errorf("get library: %w", err)
 	}
-	inFlightKey := libraryID.String() + "|" + dirPath
-	if _, loaded := e.dirScanInFlight.LoadOrStore(inFlightKey, struct{}{}); loaded {
-		return nil // this directory is already being scanned; watcher re-fires on further writes
+	if !e.dirScans.add(libraryID, dirPath) {
+		// The library's runner is up; the directory joins its next batch.
+		e.logger.Debug("fs change detected, directory queued",
+			"library_id", libraryID, "dir", dirPath)
+		return nil
 	}
 	e.logger.Info("fs change detected, scanning directory",
 		"library_id", libraryID, "dir", dirPath)
-	go func() {
-		defer e.dirScanInFlight.Delete(inFlightKey)
-		scanCtx := context.WithoutCancel(e.serverCtx)
-		// ScanDirectory walks just dirPath but parses each file against
-		// the library's configured scan_paths. Calling ScanLibrary with
-		// [dirPath] as paths confuses parseAudiobookPath /
-		// parseMusicPath: they decide which ancestor is the library
-		// root from the slice we pass in, so a watcher event on
-		// `<lib>/<author>/<book>/` re-classified each file as a
-		// "loose at root" file with no author folder above it. Result:
-		// a totally different hierarchy than the manual scan, racing
-		// to attach files to fresh audiobook rows.
-		result, err := e.scanner.ScanDirectory(scanCtx, libraryID, lib.Type, dirPath, lib.Paths)
+	go e.runDirectoryScans(libraryID)
+	return nil
+}
+
+// runDirectoryScans is a library's directory-scan runner: it scans the
+// queued directories in batches, one scan per batch, until none are left.
+func (e *scanEnqueuer) runDirectoryScans(libraryID uuid.UUID) {
+	scanCtx := context.WithoutCancel(e.serverCtx)
+	for {
+		// Let a burst land before taking the batch. At shutdown, drop the
+		// queue: the periodic full scan picks the changes up after restart.
+		select {
+		case <-time.After(dirScanSettle):
+		case <-e.serverCtx.Done():
+			for e.dirScans.take(libraryID) != nil {
+			}
+			return
+		}
+		dirs := e.dirScans.take(libraryID)
+		if dirs == nil {
+			return
+		}
+		lib, err := e.libSvc.Get(scanCtx, libraryID)
+		if err != nil {
+			e.logger.Error("directory scan: get library failed",
+				"library_id", libraryID, "dirs", dirs, "err", err)
+			continue
+		}
+		// ScanDirectories walks just these dirs but parses each file
+		// against the library's configured scan_paths. Calling ScanLibrary
+		// with the dirs as paths confuses parseAudiobookPath /
+		// parseMusicPath: they decide which ancestor is the library root
+		// from the slice we pass in, so a watcher event on
+		// `<lib>/<author>/<book>/` re-classified each file as a "loose at
+		// root" file with no author folder above it. Result: a totally
+		// different hierarchy than the manual scan, racing to attach files
+		// to fresh audiobook rows.
+		result, err := e.scanner.ScanDirectories(scanCtx, libraryID, lib.Type, dirs, lib.Paths)
 		if err != nil {
 			e.logger.Error("directory scan failed",
-				"library_id", libraryID, "dir", dirPath, "err", err)
-			return
+				"library_id", libraryID, "dirs", dirs, "err", err)
+			continue
 		}
 		if e.scanned != nil {
 			e.scanned.LibraryScanned(libraryID)
 		}
 		if result.New > 0 {
 			e.logger.Info("directory scan found new files",
-				"library_id", libraryID, "dir", dirPath,
+				"library_id", libraryID, "dirs", dirs,
 				"new", result.New, "duration_ms", result.Duration.Milliseconds())
 			if e.newContent != nil {
 				e.newContent.LibraryHasNewContent(libraryID)
@@ -2638,12 +2664,11 @@ func (e *scanEnqueuer) TriggerDirectoryScan(_ context.Context, libraryID uuid.UU
 			// webhook also fires this directly, but a watcher-driven scan
 			// (no webhook) needs its own trigger.
 			if e.requestsSvc != nil {
-				e.requestsSvc.ReconcileFulfillments(context.WithoutCancel(e.serverCtx))
+				e.requestsSvc.ReconcileFulfillments(scanCtx)
 			}
 			e.queueTrickplay(libraryID)
 		}
-	}()
-	return nil
+	}
 }
 
 // watchLibrary starts a watcher for a library if one isn't already running.

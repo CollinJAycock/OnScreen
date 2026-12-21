@@ -1806,24 +1806,35 @@ WITH collabs AS (
       AND c.deleted_at IS NULL
       AND c.title ~* '(\s*,\s*|\s*/\s*|\s+(&|and|feat\.?|ft\.?|featuring|with)\s+|\s+-\s+)'
       AND ($1::uuid IS NULL OR c.library_id = $1)
+),
+matches AS (
+    SELECT c.collab_id, p.id AS survivor_id, 0 AS side
+    FROM collabs c
+    JOIN media_items p
+      ON p.title_fold = lower(c.left_primary)
+     AND p.type = 'artist'
+     AND p.parent_id IS NULL
+     AND p.deleted_at IS NULL
+     AND p.library_id = c.library_id
+     AND p.id <> c.collab_id
+    UNION ALL
+    SELECT c.collab_id, p.id AS survivor_id, 1 AS side
+    FROM collabs c
+    JOIN media_items p
+      ON p.title_fold = lower(c.right_primary)
+     AND p.type = 'artist'
+     AND p.parent_id IS NULL
+     AND p.deleted_at IS NULL
+     AND p.library_id = c.library_id
+     AND p.id <> c.collab_id
 )
-SELECT DISTINCT ON (c.collab_id)
-       c.collab_id AS loser_id,
-       p.id::uuid  AS survivor_id
-FROM collabs c
-JOIN media_items p
-  ON p.type = 'artist'
- AND p.parent_id IS NULL
- AND p.deleted_at IS NULL
- AND p.library_id = c.library_id
- AND p.id <> c.collab_id
- AND (
-     lower(unaccent(p.title)) = lower(c.left_primary)
-     OR lower(unaccent(p.title)) = lower(c.right_primary)
- )
-ORDER BY c.collab_id,
-         -- left-match first (TRUE sorts before FALSE under DESC).
-         (lower(unaccent(p.title)) = lower(c.left_primary)) DESC
+SELECT DISTINCT ON (matches.collab_id)
+       matches.collab_id AS loser_id,
+       matches.survivor_id::uuid AS survivor_id
+FROM matches
+ORDER BY matches.collab_id,
+         -- left-match first.
+         matches.side ASC
 `
 
 type ListCollabArtistMergesRow struct {
@@ -1855,6 +1866,13 @@ type ListCollabArtistMergesRow struct {
 // DISTINCT ON dedupes per-loser when both halves match an existing
 // canonical; the ORDER BY makes the left match win, matching the
 // existing precedence convention.
+//
+// Each candidate name is matched against the stored title_fold
+// (lower(unaccent(title)), migration 00062) by plain equality, one join per
+// side, so the planner can hash-join collabs against the library's
+// artists. The former "unaccent(p.title) = left OR = right" condition forced
+// a nested loop that unaccented every artist once per collab row, on every
+// music scan.
 func (q *Queries) ListCollabArtistMerges(ctx context.Context, libraryID pgtype.UUID) ([]ListCollabArtistMergesRow, error) {
 	rows, err := q.db.Query(ctx, listCollabArtistMerges, libraryID)
 	if err != nil {
@@ -2268,6 +2286,90 @@ func (q *Queries) ListDuplicateTopLevelItems(ctx context.Context, arg ListDuplic
 	items := []ListDuplicateTopLevelItemsRow{}
 	for rows.Next() {
 		var i ListDuplicateTopLevelItemsRow
+		if err := rows.Scan(&i.LoserID, &i.SurvivorID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDuplicateTopLevelItemsIn = `-- name: ListDuplicateTopLevelItemsIn :many
+WITH RECURSIVE scope AS (
+    SELECT mi.id, mi.parent_id FROM media_items mi WHERE mi.id = ANY($1::uuid[])
+    UNION
+    SELECT mi.id, mi.parent_id FROM media_items mi JOIN scope s ON mi.id = s.parent_id
+),
+scope_norms AS (
+    SELECT DISTINCT normalize_dedupe_title(mi.title) AS norm
+    FROM media_items mi
+    WHERE mi.id IN (SELECT scope.id FROM scope)
+      AND mi.type = $2
+      AND mi.parent_id IS NULL
+      AND mi.deleted_at IS NULL
+      AND mi.library_id = $3
+),
+normalized AS (
+    SELECT m.id, m.library_id, m.type, m.year, m.tmdb_id, m.tvdb_id, m.poster_path, m.created_at,
+           normalize_dedupe_title(m.title) AS norm
+    FROM media_items m
+    WHERE m.type = $2
+      AND m.parent_id IS NULL
+      AND m.deleted_at IS NULL
+      AND m.library_id = $3
+),
+ranked AS (
+    SELECT id, library_id, norm, year,
+           FIRST_VALUE(id)   OVER w AS survivor_id,
+           FIRST_VALUE(year) OVER w AS survivor_year,
+           ROW_NUMBER()      OVER w AS rn
+    FROM normalized
+    WHERE norm <> ''
+      AND norm IN (SELECT scope_norms.norm FROM scope_norms)
+    WINDOW w AS (
+        PARTITION BY library_id, norm
+        ORDER BY (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL) DESC,
+                 (poster_path IS NOT NULL) DESC,
+                 (year IS NOT NULL) DESC,
+                 created_at ASC,
+                 id ASC
+    )
+)
+SELECT id AS loser_id, survivor_id::uuid AS survivor_id
+FROM ranked
+WHERE rn > 1
+  AND (year IS NULL OR survivor_year IS NULL OR abs(year - survivor_year) <= 5)
+`
+
+type ListDuplicateTopLevelItemsInParams struct {
+	ItemIds   []uuid.UUID `json:"item_ids"`
+	ItemType  string      `json:"item_type"`
+	LibraryID uuid.UUID   `json:"library_id"`
+}
+
+type ListDuplicateTopLevelItemsInRow struct {
+	LoserID    uuid.UUID `json:"loser_id"`
+	SurvivorID uuid.UUID `json:"survivor_id"`
+}
+
+// ListDuplicateTopLevelItems for one library, limited to the duplicate
+// groups that hold a top-level item of the scope: the given items (what a
+// directory scan touched) and their ancestors. Same normalization, survivor
+// ranking and year tolerance, so a group is merged exactly as the
+// library-wide pass would merge it; groups outside the scope are left for
+// the next full scan.
+func (q *Queries) ListDuplicateTopLevelItemsIn(ctx context.Context, arg ListDuplicateTopLevelItemsInParams) ([]ListDuplicateTopLevelItemsInRow, error) {
+	rows, err := q.db.Query(ctx, listDuplicateTopLevelItemsIn, arg.ItemIds, arg.ItemType, arg.LibraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDuplicateTopLevelItemsInRow{}
+	for rows.Next() {
+		var i ListDuplicateTopLevelItemsInRow
 		if err := rows.Scan(&i.LoserID, &i.SurvivorID); err != nil {
 			return nil, err
 		}
@@ -5212,6 +5314,89 @@ func (q *Queries) ListPrefixDuplicateTopLevelItems(ctx context.Context, arg List
 	return items, nil
 }
 
+const listPrefixDuplicateTopLevelItemsIn = `-- name: ListPrefixDuplicateTopLevelItemsIn :many
+WITH RECURSIVE scope AS (
+    SELECT mi.id, mi.parent_id FROM media_items mi WHERE mi.id = ANY($1::uuid[])
+    UNION
+    SELECT mi.id, mi.parent_id FROM media_items mi JOIN scope s ON mi.id = s.parent_id
+),
+normalized AS (
+    SELECT m.id, m.library_id, m.type, m.year, m.tmdb_id, m.tvdb_id, m.poster_path, m.created_at,
+           normalize_dedupe_title(m.title) AS norm
+    FROM media_items m
+    WHERE m.type = $2
+      AND m.parent_id IS NULL
+      AND m.deleted_at IS NULL
+      AND m.library_id = $3
+),
+losers AS (
+    SELECT id, norm
+    FROM normalized
+    WHERE tmdb_id IS NULL AND tvdb_id IS NULL AND year IS NULL
+      AND norm <> ''
+),
+survivors AS (
+    SELECT id, norm, poster_path, created_at
+    FROM normalized
+    WHERE (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL)
+      AND norm <> ''
+),
+candidates AS (
+    SELECT l.id, l.norm FROM losers l WHERE l.id IN (SELECT scope.id FROM scope)
+    UNION
+    SELECT l.id, l.norm
+    FROM losers l
+    JOIN survivors s ON l.norm LIKE s.norm || ' %'
+    WHERE s.id IN (SELECT scope.id FROM scope)
+)
+SELECT DISTINCT ON (l.id)
+       l.id  AS loser_id,
+       s.id::uuid AS survivor_id
+FROM candidates l
+JOIN survivors s
+  ON l.norm LIKE s.norm || ' %'
+ORDER BY l.id,
+         length(s.norm) DESC,
+         (s.poster_path IS NOT NULL) DESC,
+         s.created_at ASC,
+         s.id ASC
+`
+
+type ListPrefixDuplicateTopLevelItemsInParams struct {
+	ItemIds   []uuid.UUID `json:"item_ids"`
+	ItemType  string      `json:"item_type"`
+	LibraryID uuid.UUID   `json:"library_id"`
+}
+
+type ListPrefixDuplicateTopLevelItemsInRow struct {
+	LoserID    uuid.UUID `json:"loser_id"`
+	SurvivorID uuid.UUID `json:"survivor_id"`
+}
+
+// ListPrefixDuplicateTopLevelItems for one library, limited to the scope
+// (the given items and their ancestors): losers in the scope, and losers
+// that extend a survivor in the scope. Each candidate loser still goes to
+// its best survivor across the whole library, as in the library-wide pass.
+func (q *Queries) ListPrefixDuplicateTopLevelItemsIn(ctx context.Context, arg ListPrefixDuplicateTopLevelItemsInParams) ([]ListPrefixDuplicateTopLevelItemsInRow, error) {
+	rows, err := q.db.Query(ctx, listPrefixDuplicateTopLevelItemsIn, arg.ItemIds, arg.ItemType, arg.LibraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPrefixDuplicateTopLevelItemsInRow{}
+	for rows.Next() {
+		var i ListPrefixDuplicateTopLevelItemsInRow
+		if err := rows.Scan(&i.LoserID, &i.SurvivorID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRecentlyAdded = `-- name: ListRecentlyAdded :many
 WITH recent_episodes AS (
     SELECT e.id, e.library_id, e.parent_id, e.created_at,
@@ -5425,6 +5610,51 @@ func (q *Queries) ListRecentlyAdded(ctx context.Context, arg ListRecentlyAddedPa
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listScopeAncestors = `-- name: ListScopeAncestors :many
+WITH RECURSIVE scope AS (
+    SELECT mi.id, mi.parent_id FROM media_items mi WHERE mi.id = ANY($3::uuid[])
+    UNION
+    SELECT mi.id, mi.parent_id FROM media_items mi JOIN scope s ON mi.id = s.parent_id
+)
+SELECT mi.id
+FROM media_items mi
+WHERE mi.id IN (SELECT scope.id FROM scope)
+  AND mi.library_id = $1
+  AND mi.type = $2
+  AND mi.deleted_at IS NULL
+ORDER BY mi.id
+`
+
+type ListScopeAncestorsParams struct {
+	LibraryID uuid.UUID   `json:"library_id"`
+	ItemType  string      `json:"item_type"`
+	ItemIds   []uuid.UUID `json:"item_ids"`
+}
+
+// The live items of one type in one library among the given items and their
+// ancestors: the artists (or authors) a directory scan touched, read after
+// that scan's merges so an album that moved to a surviving artist is found
+// under it.
+func (q *Queries) ListScopeAncestors(ctx context.Context, arg ListScopeAncestorsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listScopeAncestors, arg.LibraryID, arg.ItemType, arg.ItemIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -6594,6 +6824,41 @@ func (q *Queries) SoftDeleteEmptyContainerItems(ctx context.Context, libraryID u
 	return err
 }
 
+const softDeleteEmptyContainerItemsIn = `-- name: SoftDeleteEmptyContainerItemsIn :exec
+WITH RECURSIVE scope AS (
+    SELECT mi.id, mi.parent_id FROM media_items mi WHERE mi.id = ANY($2::uuid[])
+    UNION
+    SELECT mi.id, mi.parent_id FROM media_items mi JOIN scope s ON mi.id = s.parent_id
+)
+UPDATE media_items AS parent
+SET deleted_at = NOW(), updated_at = NOW()
+WHERE parent.library_id = $1
+  AND parent.id IN (SELECT scope.id FROM scope)
+  AND parent.deleted_at IS NULL
+  AND parent.type IN ('show', 'season', 'artist', 'album', 'podcast')
+  AND NOT EXISTS (
+      SELECT 1 FROM media_items child
+      WHERE child.parent_id = parent.id AND child.deleted_at IS NULL
+  )
+  AND NOT (parent.type = 'artist' AND EXISTS (
+      SELECT 1 FROM track_artists ta
+      JOIN media_items t ON t.id = ta.track_id AND t.deleted_at IS NULL
+      WHERE ta.artist_id = parent.id
+  ))
+`
+
+type SoftDeleteEmptyContainerItemsInParams struct {
+	LibraryID uuid.UUID   `json:"library_id"`
+	ItemIds   []uuid.UUID `json:"item_ids"`
+}
+
+// SoftDeleteEmptyContainerItems limited to the ancestors of the given items
+// (what a directory scan touched). Same rules; call twice to cascade.
+func (q *Queries) SoftDeleteEmptyContainerItemsIn(ctx context.Context, arg SoftDeleteEmptyContainerItemsInParams) error {
+	_, err := q.db.Exec(ctx, softDeleteEmptyContainerItemsIn, arg.LibraryID, arg.ItemIds)
+	return err
+}
+
 const softDeleteItemsWithNoActiveFiles = `-- name: SoftDeleteItemsWithNoActiveFiles :exec
 
 UPDATE media_items
@@ -6616,6 +6881,33 @@ WHERE library_id = $1
 // they're handled by SoftDeleteEmptyContainerItems instead.
 func (q *Queries) SoftDeleteItemsWithNoActiveFiles(ctx context.Context, libraryID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, softDeleteItemsWithNoActiveFiles, libraryID)
+	return err
+}
+
+const softDeleteItemsWithNoActiveFilesIn = `-- name: SoftDeleteItemsWithNoActiveFilesIn :exec
+UPDATE media_items
+SET deleted_at = NOW(), updated_at = NOW()
+WHERE library_id = $1
+  AND id = ANY($2::uuid[])
+  AND deleted_at IS NULL
+  AND type IN ('movie', 'episode', 'track', 'photo', 'audiobook_chapter', 'podcast_episode')
+  AND NOT EXISTS (
+      SELECT 1 FROM media_files
+      WHERE media_files.media_item_id = media_items.id AND media_files.status = 'active'
+  )
+`
+
+type SoftDeleteItemsWithNoActiveFilesInParams struct {
+	LibraryID uuid.UUID   `json:"library_id"`
+	ItemIds   []uuid.UUID `json:"item_ids"`
+}
+
+// SoftDeleteItemsWithNoActiveFiles limited to the given items: the items a
+// directory scan touched (each file's owner before and after the scan), so
+// a watcher or arr scan of one folder doesn't anti-join every file of the
+// library.
+func (q *Queries) SoftDeleteItemsWithNoActiveFilesIn(ctx context.Context, arg SoftDeleteItemsWithNoActiveFilesInParams) error {
+	_, err := q.db.Exec(ctx, softDeleteItemsWithNoActiveFilesIn, arg.LibraryID, arg.ItemIds)
 	return err
 }
 

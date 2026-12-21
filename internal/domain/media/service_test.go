@@ -17,6 +17,11 @@ import (
 
 // ── mock ──────────────────────────────────────────────────────────────────────
 
+type scopedCall struct {
+	query, itemType string
+	ids             []uuid.UUID
+}
+
 type mockQuerier struct {
 	restoredAuthors []string   // RestoreMergedAudiobooks' result
 	reimportAuthors [][]string // ForceReimportAudiobookFiles' calls
@@ -36,6 +41,7 @@ type mockQuerier struct {
 	missingFiles         []File
 	cleanupLeavesErr     error
 	cleanupContainersErr error
+	scopedCalls          []scopedCall // the *In (scoped) query calls, in order
 
 	// Photo browse / map / search return values + injected errors. Set by
 	// the service-level wrapper tests; default zero values keep the rest
@@ -560,6 +566,28 @@ func (m *mockQuerier) SoftDeleteEmptyContainerItems(_ context.Context, libID uui
 		delete(m.items, id)
 	}
 	return nil
+}
+
+// The scoped (directory-scan) variants record their calls.
+func (m *mockQuerier) SoftDeleteItemsWithNoActiveFilesIn(_ context.Context, _ uuid.UUID, ids []uuid.UUID) error {
+	m.scopedCalls = append(m.scopedCalls, scopedCall{"leaves", "", ids})
+	return m.cleanupLeavesErr
+}
+func (m *mockQuerier) SoftDeleteEmptyContainerItemsIn(_ context.Context, _ uuid.UUID, ids []uuid.UUID) error {
+	m.scopedCalls = append(m.scopedCalls, scopedCall{"containers", "", ids})
+	return m.cleanupContainersErr
+}
+func (m *mockQuerier) ListDuplicateTopLevelItemsIn(_ context.Context, itemType string, _ uuid.UUID, ids []uuid.UUID) ([]DuplicatePair, error) {
+	m.scopedCalls = append(m.scopedCalls, scopedCall{"exact", itemType, ids})
+	return nil, nil
+}
+func (m *mockQuerier) ListPrefixDuplicateTopLevelItemsIn(_ context.Context, itemType string, _ uuid.UUID, ids []uuid.UUID) ([]DuplicatePair, error) {
+	m.scopedCalls = append(m.scopedCalls, scopedCall{"prefix", itemType, ids})
+	return nil, nil
+}
+func (m *mockQuerier) ListScopeAncestors(_ context.Context, _ uuid.UUID, itemType string, ids []uuid.UUID) ([]uuid.UUID, error) {
+	m.scopedCalls = append(m.scopedCalls, scopedCall{"ancestors", itemType, ids})
+	return nil, nil
 }
 
 func (m *mockQuerier) UpsertPhotoMetadata(_ context.Context, _ PhotoMetadataParams) error {
@@ -1796,5 +1824,50 @@ func TestCountPhotoMapPoints_Error(t *testing.T) {
 	q.photoMapCountErr = errors.New("db down")
 	if _, err := svc.CountPhotoMapPoints(context.Background(), uuid.New(), nil, itemlabel.Filter{}); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+// A directory scan's cleanup and dedupe run the scoped queries only, and
+// nothing at all for an empty scope.
+func TestScopedCleanupAndDedupe(t *testing.T) {
+	svc, q := newService(t)
+	ctx := context.Background()
+	libID := uuid.New()
+
+	if err := svc.CleanupEmptyItemsIn(ctx, libID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.DedupeTopLevelItemsIn(ctx, "show", libID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := svc.ScopeAncestors(ctx, libID, "artist", nil); err != nil || ids != nil {
+		t.Fatalf("ScopeAncestors(empty) = %v, %v", ids, err)
+	}
+	if len(q.scopedCalls) != 0 {
+		t.Fatalf("empty scope ran queries: %+v", q.scopedCalls)
+	}
+
+	scope := []uuid.UUID{uuid.New()}
+	if err := svc.CleanupEmptyItemsIn(ctx, libID, scope); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.DedupeTopLevelItemsIn(ctx, "show", libID, scope); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range q.scopedCalls {
+		got = append(got, c.query)
+		if len(c.ids) != 1 || c.ids[0] != scope[0] {
+			t.Errorf("%s ran with scope %v, want %v", c.query, c.ids, scope)
+		}
+	}
+	want := []string{"leaves", "containers", "containers", "exact", "prefix"}
+	if len(got) != len(want) {
+		t.Fatalf("scoped queries = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("scoped queries = %v, want %v", got, want)
+		}
 	}
 }

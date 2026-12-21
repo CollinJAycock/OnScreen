@@ -37,6 +37,34 @@ type scanState struct {
 	// enrichment anyway, so the extra read is noise next to the lookup that
 	// follows. Values are *media.Item and are read-only.
 	parents sync.Map
+
+	// touched collects the items this run touched: each processed file's
+	// owner before the scan (the row it was found on) and after it. A
+	// directory scan limits its empty-item cleanup and its dedupe to these
+	// items and their ancestors (scopeIDs) instead of the whole library.
+	touched sync.Map // uuid.UUID -> struct{}
+}
+
+// touch records ids as touched by this run; uuid.Nil is ignored.
+func (st *scanState) touch(ids ...uuid.UUID) {
+	if st == nil {
+		return
+	}
+	for _, id := range ids {
+		if id != uuid.Nil {
+			st.touched.Store(id, struct{}{})
+		}
+	}
+}
+
+// scopeIDs returns the touched items, in no particular order.
+func (st *scanState) scopeIDs() []uuid.UUID {
+	var out []uuid.UUID
+	st.touched.Range(func(k, _ any) bool {
+		out = append(out, k.(uuid.UUID))
+		return true
+	})
+	return out
 }
 
 type scanStateKey struct{}
@@ -75,12 +103,18 @@ func (s *Scanner) loadFileSnapshots(ctx context.Context, libraryID uuid.UUID) ma
 // when it has one (fromSnapshot=true; the File carries only the snapshot's
 // fields, see media.FileScanSnapshot), otherwise from the database.
 func (s *Scanner) existingFile(ctx context.Context, path string) (file *media.File, fromSnapshot bool, err error) {
-	if st := scanStateFrom(ctx); st != nil && st.files != nil {
+	st := scanStateFrom(ctx)
+	if st != nil && st.files != nil {
 		if snap, ok := st.files[path]; ok {
-			return snap.AsFile(), true, nil
+			f := snap.AsFile()
+			st.touch(f.MediaItemID)
+			return f, true, nil
 		}
 	}
 	f, err := s.media.GetFileByPath(ctx, path)
+	if err == nil && f != nil {
+		st.touch(f.MediaItemID)
+	}
 	return f, false, err
 }
 
