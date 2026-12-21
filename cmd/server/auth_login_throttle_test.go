@@ -117,3 +117,55 @@ func TestLoginLocal_SuccessClearsFailures(t *testing.T) {
 		}
 	}
 }
+
+// The all-sources cap was still a hard refusal before the password check, so
+// failing from five networks (IPv6 sources were bucketed per /64: one /48 is
+// 65536 of those) locked the owner out just the same. A network the account
+// signed in from in the last 30 days is now exempt from that cap; unknown
+// networks still hit it, and IPv6 sources are bucketed per /48.
+func TestLoginLocal_KnownNetworkSignsInDuringAttack(t *testing.T) {
+	f := newStepUpFixture(t)
+	f.svc.loginSleep = (&recordingSleep{}).sleep
+	home := "203.0.113.7"
+	if _, err := f.svc.LoginLocal(fromIP(t, home), "alice", stepUpPassword); err != nil {
+		t.Fatalf("first sign-in from home: %v", err)
+	}
+
+	// One /48 is one source: rotating /64s inside it doesn't buy more tries.
+	for i := 0; i < v1.MaxLoginFailuresPerSource; i++ {
+		_, _ = f.svc.LoginLocal(fromIP(t, fmt.Sprintf("2001:db8:aa:%x::1", i)), "alice", "wrong")
+	}
+	var te *v1.LoginThrottledError
+	if _, err := f.svc.LoginLocal(fromIP(t, "2001:db8:aa:ffff::1"), "alice", "wrong"); !errors.As(err, &te) || te.Scope != "source" {
+		t.Fatalf("another /64 of the same /48: got %v, want a source-scope throttle", err)
+	}
+
+	// Fill the all-sources cap from many other /48s.
+	for i := v1.MaxLoginFailuresPerSource; i < v1.MaxLoginFailuresPerAccount; i++ {
+		ctx := fromIP(t, fmt.Sprintf("2001:db8:%x::1", 0x100+i))
+		if _, err := f.svc.LoginLocal(ctx, "alice", "wrong"); err == nil || errors.Is(err, v1.ErrLoginThrottled) {
+			t.Fatalf("attempt %d: got %v, want a plain failure", i, err)
+		}
+	}
+	// A network the account never signed in from is refused, right password
+	// or not...
+	if _, err := f.svc.LoginLocal(fromIP(t, "198.51.100.7"), "alice", stepUpPassword); !errors.As(err, &te) || te.Scope != "account" {
+		t.Fatalf("unknown network under attack: got %v, want an account-scope throttle", err)
+	}
+	// ...the owner's home network (another address in the same /24) is not.
+	pair, err := f.svc.LoginLocal(fromIP(t, "203.0.113.99"), "alice", stepUpPassword)
+	if err != nil {
+		t.Fatalf("owner from a known network during the attack: %v", err)
+	}
+	if !pair.TOTPRequired {
+		t.Fatalf("expected the TOTP step, got %+v", pair)
+	}
+	// A wrong password from home still counts against home's own cap.
+	if _, err := f.svc.LoginLocal(fromIP(t, home), "alice", "wrong"); err == nil || errors.Is(err, v1.ErrLoginThrottled) {
+		t.Fatalf("wrong password from home: got %v, want a plain failure", err)
+	}
+	// The owner's sign-in didn't clear the attackers' all-sources count.
+	if _, err := f.svc.LoginLocal(fromIP(t, "198.51.100.7"), "alice", stepUpPassword); !errors.As(err, &te) || te.Scope != "account" {
+		t.Fatalf("unknown network after the owner signed in: got %v, want an account-scope throttle", err)
+	}
+}

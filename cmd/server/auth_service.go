@@ -386,7 +386,9 @@ func (s *authService) LoginLocal(ctx context.Context, username, password string)
 	//
 	// The hard cap used to be per username alone, which let any anonymous
 	// client keep a known account locked out; it is now per (username,
-	// source /24 or /64), with a higher all-sources cap behind it.
+	// source /24 or /48), with a higher all-sources cap behind it that the
+	// networks the account signed in from in the last 30 days are exempt
+	// from.
 	//
 	// Keyed by the username the caller is *trying*, not by whether it
 	// exists: an enumerator gets the same response either way. The key is

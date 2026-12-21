@@ -1159,6 +1159,7 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
 <table class="keep">
   <thead><tr><th>Limit</th><th>Default</th></tr></thead>
   <tr><td>Credential endpoints (sign-in, PIN switch, pairing claims), per address</td><td>10/min (<code>OS_AUTH_RATE_LIMIT_PER_MIN</code>)</td></tr>
+  <tr><td>Wrong passwords for one account (local and LDAP)</td><td>10 within 15 minutes per network (IPv4 /24, IPv6 /48); 50 across all networks, except networks that signed in to the account in the last 30 days</td></tr>
   <tr><td>Authenticated API calls, per session</td><td>1000/min</td></tr>
   <tr><td>Device pairing (code creation and polling)</td><td>60/min</td></tr>
   <tr><td>Transcode starts</td><td>10/min (<code>OS_TRANSCODE_START_RATE_LIMIT_PER_MIN</code>)</td></tr>

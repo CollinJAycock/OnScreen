@@ -61,10 +61,10 @@ func TestLDAPLogin_StrangerCannotLockOwnerOut(t *testing.T) {
 			t.Fatalf("attempt %d: got %v, want a plain invalid-credentials failure", i, err)
 		}
 	}
-	// Another address in the attacker's /64 is refused before any bind...
-	_, err := svc.LoginLDAP(withLoginSource(t, "2001:db8:66:1::99"), "alice", "right")
+	// Another address in the attacker's /48 is refused before any bind...
+	_, err := svc.LoginLDAP(withLoginSource(t, "2001:db8:66:2::99"), "alice", "right")
 	if !errors.Is(err, ErrLoginThrottled) || !errors.Is(err, ErrLDAPInvalidCredentials) {
-		t.Fatalf("same /64 after the cap: got %v, want a throttled invalid-credentials error", err)
+		t.Fatalf("same /48 after the cap: got %v, want a throttled invalid-credentials error", err)
 	}
 	// ...while the owner, elsewhere, signs in.
 	if _, err := svc.LoginLDAP(withLoginSource(t, "203.0.113.7"), "alice", "right"); err != nil {
