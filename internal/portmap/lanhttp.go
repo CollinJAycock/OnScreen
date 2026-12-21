@@ -21,8 +21,9 @@ import (
 // control URL. Any device on the LAN can answer. So the HTTP client goupnp
 // uses only connects to private-network addresses (RFC 1918, IPv6 ULA,
 // link-local, CGNAT 100.64/10) — never the internet, never this host's
-// loopback (where the unauthenticated metrics/pprof port lives) — follows no
-// redirects, times out quickly and reads at most 1 MiB of any response.
+// loopback (where the unauthenticated metrics/pprof port lives), never a cloud
+// metadata service — follows no redirects, times out quickly and reads at
+// most 1 MiB of any response.
 
 const (
 	upnpHTTPTimeout = 5 * time.Second
@@ -31,11 +32,28 @@ const (
 
 var errNotLAN = errors.New("refusing a UPnP URL outside the local network")
 
+// cloudMetadata are the instance-metadata services of the cloud providers:
+// 169.254.169.254 (AWS, GCP, Azure, OCI, DigitalOcean …), 169.254.170.2 (AWS
+// ECS task credentials) and fd00:ec2::254 (AWS over IPv6). On a cloud VM they
+// hand out credentials to whoever asks, so a device answering SSDP must not
+// be able to point the UPnP client at them. Only these addresses are refused:
+// a router may sit on any other link-local (AutoIP) or ULA address.
+var cloudMetadata = []netip.Addr{
+	netip.MustParseAddr("169.254.169.254"),
+	netip.MustParseAddr("169.254.170.2"),
+	netip.MustParseAddr("fd00:ec2::254"),
+}
+
 // lanAddr reports whether a dial target is on the local network.
 func lanAddr(a netip.Addr) bool {
 	a = a.Unmap()
 	if a.IsLoopback() || a.IsUnspecified() || a.IsMulticast() {
 		return false
+	}
+	for _, m := range cloudMetadata {
+		if a.WithZone("") == m {
+			return false
+		}
 	}
 	return a.IsPrivate() || a.IsLinkLocalUnicast() || cgnat.Contains(a)
 }

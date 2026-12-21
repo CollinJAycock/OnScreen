@@ -23,6 +23,14 @@ func TestLANAddr(t *testing.T) {
 		"8.8.8.8":         false,
 		"203.0.113.7":     false,
 		"239.255.255.250": false,
+		// Cloud metadata services, the classic SSRF target, are refused even
+		// though they sit in ranges a router may use (AutoIP 169.254/16, ULA).
+		"169.254.169.254":        false,
+		"169.254.170.2":          false,
+		"fd00:ec2::254":          false,
+		"fd00:ec2::254%eth0":     false,
+		"::ffff:169.254.169.254": false,
+		"169.254.169.253":        true,
 	} {
 		if got := lanAddr(netip.MustParseAddr(addr)); got != want {
 			t.Errorf("lanAddr(%s) = %v, want %v", addr, got, want)
