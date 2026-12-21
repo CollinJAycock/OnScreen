@@ -163,6 +163,26 @@ func statFor(existing map[string]bool) ArtStatFunc {
 	}
 }
 
+// oneLib maps the zero library ID (what test items carry unless they set
+// LibraryID) to a single root.
+func oneLib(root string) func() map[uuid.UUID][]string {
+	return func() map[uuid.UUID][]string { return map[uuid.UUID][]string{uuid.Nil: {root}} }
+}
+
+// localDirs reports a backend with real directories (local disk / NFS).
+func localDirs() bool { return true }
+
+// recordingStat wraps statFor and records every path probed.
+type recordingStat struct {
+	existing map[string]bool
+	probed   []string
+}
+
+func (r *recordingStat) stat(ctx context.Context, abs string) (mediastore.FileInfo, error) {
+	r.probed = append(r.probed, abs)
+	return statFor(r.existing)(ctx, abs)
+}
+
 // seqID builds a deterministic UUID whose byte order matches its numeric
 // order, so keyset pagination in the stub walks items the way Postgres would.
 func seqID(n byte) uuid.UUID {
@@ -181,7 +201,7 @@ func TestRefreshMissingArtHandler_DanglingPosterClearedAndHealed(t *testing.T) {
 	ver := &stubArtVerifier{items: []media.ArtPathsItem{{ID: id, Type: "movie", PosterPath: &poster}}}
 	enr := &stubMissingArtEnricher{}
 	h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, enr, slog.Default()).
-		WithArtVerification(ver, func() []string { return []string{root} }, statFor(exists))
+		WithArtVerification(ver, oneLib(root), statFor(exists), localDirs)
 
 	out, err := h.Run(context.Background(), nil)
 	if err != nil {
@@ -209,7 +229,7 @@ func TestRefreshMissingArtHandler_PresentArtUntouched(t *testing.T) {
 	ver := &stubArtVerifier{items: []media.ArtPathsItem{{ID: id, Type: "movie", PosterPath: &poster}}}
 	enr := &stubMissingArtEnricher{}
 	h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, enr, slog.Default()).
-		WithArtVerification(ver, func() []string { return []string{root} }, statFor(exists))
+		WithArtVerification(ver, oneLib(root), statFor(exists), localDirs)
 
 	out, err := h.Run(context.Background(), nil)
 	if err != nil {
@@ -236,7 +256,7 @@ func TestRefreshMissingArtHandler_UnverifiableLeftAlone(t *testing.T) {
 	}}
 	enr := &stubMissingArtEnricher{}
 	h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, enr, slog.Default()).
-		WithArtVerification(ver, func() []string { return []string{root} }, statFor(nil))
+		WithArtVerification(ver, oneLib(root), statFor(nil), localDirs)
 
 	out, err := h.Run(context.Background(), nil)
 	if err != nil {
@@ -268,7 +288,7 @@ func TestRefreshMissingArtHandler_FanartOnlyDanglingClearsJustFanart(t *testing.
 	}}
 	enr := &stubMissingArtEnricher{}
 	h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, enr, slog.Default()).
-		WithArtVerification(ver, func() []string { return []string{root} }, statFor(exists))
+		WithArtVerification(ver, oneLib(root), statFor(exists), localDirs)
 
 	out, err := h.Run(context.Background(), nil)
 	if err != nil {
@@ -297,7 +317,7 @@ func TestRefreshMissingArtHandler_HealedItemAlsoInMissingListEnrichedOnce(t *tes
 	lister := &stubMissingArtLister{items: []media.Item{{ID: id, Title: "Movie"}}}
 	enr := &stubMissingArtEnricher{}
 	h := NewRefreshMissingArtHandler(lister, enr, slog.Default()).
-		WithArtVerification(ver, func() []string { return []string{root} }, statFor(exists))
+		WithArtVerification(ver, oneLib(root), statFor(exists), localDirs)
 
 	out, err := h.Run(context.Background(), nil)
 	if err != nil {
@@ -322,7 +342,7 @@ func TestRefreshMissingArtHandler_VerifyWalksAllKeysetPages(t *testing.T) {
 	}
 	ver := &stubArtVerifier{items: items}
 	h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, &stubMissingArtEnricher{}, slog.Default()).
-		WithArtVerification(ver, func() []string { return []string{root} }, statFor(exists))
+		WithArtVerification(ver, oneLib(root), statFor(exists), localDirs)
 	h.batchSize = 2
 
 	out, err := h.Run(context.Background(), nil)
@@ -344,7 +364,7 @@ func TestRefreshMissingArtHandler_VerifyListErrorDegradesToClassicRun(t *testing
 	ver := &stubArtVerifier{listErr: errors.New("db hiccup")}
 	enr := &stubMissingArtEnricher{}
 	h := NewRefreshMissingArtHandler(lister, enr, slog.Default()).
-		WithArtVerification(ver, func() []string { return []string{filepath.FromSlash("/lib")} }, statFor(nil))
+		WithArtVerification(ver, oneLib(filepath.FromSlash("/lib")), statFor(nil), localDirs)
 
 	out, err := h.Run(context.Background(), nil)
 	if err != nil {
@@ -358,11 +378,92 @@ func TestRefreshMissingArtHandler_VerifyListErrorDegradesToClassicRun(t *testing
 	}
 }
 
+// Each claimed path is resolved against its own library's roots only: on
+// object storage every probe against another library's root was a wasted
+// HEAD request.
+func TestRefreshMissingArtHandler_StatsOnlyTheItemsLibraryRoots(t *testing.T) {
+	libA, libB := uuid.New(), uuid.New()
+	rootA1, rootA2 := filepath.FromSlash("/a1"), filepath.FromSlash("/a2")
+	rootB := filepath.FromSlash("/b")
+	poster := "Movie/poster.jpg"
+	fanart := "Movie/fanart.jpg"
+	// statFor's map value is "is a directory": both art files are files.
+	rs := &recordingStat{existing: map[string]bool{
+		filepath.Join(rootB, "Movie", "poster.jpg"): false,
+		filepath.Join(rootB, "Movie", "fanart.jpg"): false,
+	}}
+	ver := &stubArtVerifier{items: []media.ArtPathsItem{
+		{ID: seqID(1), LibraryID: libB, Type: "movie", PosterPath: &poster, FanartPath: &fanart},
+	}}
+	roots := func() map[uuid.UUID][]string {
+		return map[uuid.UUID][]string{libA: {rootA1, rootA2}, libB: {rootB}}
+	}
+	h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, &stubMissingArtEnricher{}, slog.Default()).
+		WithArtVerification(ver, roots, rs.stat, localDirs)
+
+	if _, err := h.Run(context.Background(), nil); err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	want := []string{filepath.Join(rootB, "Movie", "poster.jpg"), filepath.Join(rootB, "Movie", "fanart.jpg")}
+	if len(rs.probed) != len(want) || rs.probed[0] != want[0] || rs.probed[1] != want[1] {
+		t.Errorf("probed %v, want exactly %v (one stat per file, own library only)", rs.probed, want)
+	}
+}
+
+// An item whose library isn't in the root map (deleted, or the lookup
+// failed) can't be resolved: nothing is probed and nothing cleared.
+func TestRefreshMissingArtHandler_UnknownLibraryUnverifiable(t *testing.T) {
+	poster := "Movie/poster.jpg"
+	rs := &recordingStat{}
+	ver := &stubArtVerifier{items: []media.ArtPathsItem{
+		{ID: seqID(1), LibraryID: uuid.New(), Type: "movie", PosterPath: &poster},
+	}}
+	h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, &stubMissingArtEnricher{}, slog.Default()).
+		WithArtVerification(ver, oneLib(filepath.FromSlash("/lib")), rs.stat, localDirs)
+
+	out, err := h.Run(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if len(rs.probed) != 0 || len(ver.cleared) != 0 {
+		t.Errorf("probed %v cleared %v, want neither", rs.probed, ver.cleared)
+	}
+	if !strings.Contains(out, "unverifiable=1") {
+		t.Errorf("output %q missing unverifiable=1", out)
+	}
+}
+
+// On object storage directory keys never exist, so the folder probe that
+// tells "file deleted" from "folder unreachable" is skipped: a missing file
+// costs one HEAD and is left alone, as it always was there.
+func TestRefreshMissingArtHandler_ObjectStoreSkipsDirectoryProbe(t *testing.T) {
+	root := filepath.FromSlash("/lib")
+	poster := "Movie/poster.jpg"
+	rs := &recordingStat{existing: map[string]bool{filepath.Join(root, "Movie"): true}}
+	ver := &stubArtVerifier{items: []media.ArtPathsItem{{ID: seqID(1), Type: "movie", PosterPath: &poster}}}
+	h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, &stubMissingArtEnricher{}, slog.Default()).
+		WithArtVerification(ver, oneLib(root), rs.stat, func() bool { return false })
+
+	out, err := h.Run(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if len(rs.probed) != 1 || rs.probed[0] != filepath.Join(root, "Movie", "poster.jpg") {
+		t.Errorf("probed %v, want only the file itself", rs.probed)
+	}
+	if len(ver.cleared) != 0 {
+		t.Errorf("cleared %v, want none (unverifiable on object storage)", ver.cleared)
+	}
+	if !strings.Contains(out, "unverifiable=1") {
+		t.Errorf("output %q missing unverifiable=1", out)
+	}
+}
+
 func TestRefreshMissingArtHandler_NoRootsSkipsVerification(t *testing.T) {
 	poster := "Movie/poster.jpg"
 	ver := &stubArtVerifier{items: []media.ArtPathsItem{{ID: seqID(1), Type: "movie", PosterPath: &poster}}}
 	h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, &stubMissingArtEnricher{}, slog.Default()).
-		WithArtVerification(ver, func() []string { return nil }, statFor(nil))
+		WithArtVerification(ver, func() map[uuid.UUID][]string { return nil }, statFor(nil), localDirs)
 
 	out, err := h.Run(context.Background(), nil)
 	if err != nil {

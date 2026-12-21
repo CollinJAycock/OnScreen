@@ -96,11 +96,15 @@ type RefreshMissingArtHandler struct {
 	enricher MissingArtEnricher
 	logger   *slog.Logger
 
-	// Dangling-artwork verification deps — all three set via
-	// WithArtVerification, all nil otherwise (verification skipped).
+	// Dangling-artwork verification deps — set via WithArtVerification,
+	// all nil otherwise (verification skipped).
 	artStore ArtVerifierStore
-	roots    func() []string
+	roots    func() map[uuid.UUID][]string
 	stat     ArtStatFunc
+	// statDirs reports whether the stat backend has real directories
+	// (local disk, NFS). Object stores don't: a directory key never exists,
+	// so probing one is a wasted HEAD request.
+	statDirs func() bool
 	// batchSize overrides artVerifyBatchSize in tests.
 	batchSize int32
 }
@@ -115,24 +119,29 @@ func NewRefreshMissingArtHandler(media MissingArtLister, enricher MissingArtEnri
 type ArtStatFunc func(ctx context.Context, absPath string) (mediastore.FileInfo, error)
 
 // WithArtVerification enables the dangling-artwork sweep. roots returns
-// every library scan path (the same set the /artwork/* route resolves
-// against); stat is the artwork media store's Stat, so object-storage
-// installs don't see every file as missing. It must answer for a directory
-// (IsDir) as well as a file: the dangling verdict rests on seeing the
-// poster's folder. Returns the handler for chaining.
+// each library's scan paths keyed by library ID: an item's stored
+// (library-relative) art path is resolved against its own library's roots
+// only. stat is the artwork media store's Stat, so object-storage installs
+// don't see every file as missing; it must answer for a directory (IsDir)
+// as well as a file, because the dangling verdict rests on seeing the
+// poster's folder. statDirs reports whether that store has real directories
+// (false on object storage, where the folder probe is skipped). Returns the
+// handler for chaining.
 func (h *RefreshMissingArtHandler) WithArtVerification(
 	store ArtVerifierStore,
-	roots func() []string,
+	roots func() map[uuid.UUID][]string,
 	stat ArtStatFunc,
+	statDirs func() bool,
 ) *RefreshMissingArtHandler {
 	h.artStore = store
 	h.roots = roots
 	h.stat = stat
+	h.statDirs = statDirs
 	return h
 }
 
 func (h *RefreshMissingArtHandler) verificationWired() bool {
-	return h.artStore != nil && h.roots != nil && h.stat != nil
+	return h.artStore != nil && h.roots != nil && h.stat != nil && h.statDirs != nil
 }
 
 // Run is the scheduler entry point.
@@ -221,7 +230,7 @@ type artVerifyStats struct {
 }
 
 // verifyArtPaths walks every art-claiming top-level item in keyset pages,
-// stats each claimed path against the library roots, and clears the ones
+// stats each claimed path against its library's roots, and clears the ones
 // confirmed dangling. Returns the sweep stats plus the IDs whose art was
 // cleared so the caller can re-enrich them this run. Best-effort: any
 // error degrades to "verify less", never blocks the classic missing-art
@@ -231,12 +240,15 @@ func (h *RefreshMissingArtHandler) verifyArtPaths(ctx context.Context) (artVerif
 	if !h.verificationWired() {
 		return stats, nil
 	}
-	roots := h.roots()
-	if len(roots) == 0 {
+	libRoots := h.roots()
+	if len(libRoots) == 0 {
 		// No libraries (or the lookup failed) — nothing is resolvable, and
 		// clearing on a guess is exactly what the unverifiable guard forbids.
 		return stats, nil
 	}
+	// Read once per run: the backend only changes on an operator's storage
+	// switch, and a run that straddles one just verifies less.
+	probeDirs := h.statDirs()
 
 	batchSize := h.batchSize
 	if batchSize <= 0 {
@@ -261,10 +273,15 @@ func (h *RefreshMissingArtHandler) verifyArtPaths(ctx context.Context) (artVerif
 				return stats, healIDs
 			}
 			stats.checked++
+			// Only the item's own library: a path is relative to one of its
+			// roots, and probing every other library's roots cost a stat (a
+			// HEAD on object storage) per root per file. An unknown library
+			// leaves roots empty, which classifies as unverifiable.
+			roots := libRoots[it.LibraryID]
 			sawUnverifiable := false
 			clearPoster := false
 			if it.PosterPath != nil {
-				switch h.classifyArtPath(ctx, roots, *it.PosterPath) {
+				switch h.classifyArtPath(ctx, roots, *it.PosterPath, probeDirs) {
 				case artPresent:
 					// File is where the DB says it is — nothing to do.
 				case artDangling:
@@ -275,7 +292,7 @@ func (h *RefreshMissingArtHandler) verifyArtPaths(ctx context.Context) (artVerif
 			}
 			clearFanart := false
 			if it.FanartPath != nil {
-				switch h.classifyArtPath(ctx, roots, *it.FanartPath) {
+				switch h.classifyArtPath(ctx, roots, *it.FanartPath, probeDirs) {
 				case artPresent:
 					// File is where the DB says it is — nothing to do.
 				case artDangling:
@@ -308,10 +325,12 @@ func (h *RefreshMissingArtHandler) verifyArtPaths(ctx context.Context) (artVerif
 }
 
 // classifyArtPath resolves one stored library-relative artwork path against
-// every library root, mirroring how the /artwork/* route serves it. The
+// the item's library roots, mirroring how the /artwork/* route serves it. The
 // dangling verdict requires positive evidence the file (and not its whole
-// folder) is what's missing — see the artPresence constants.
-func (h *RefreshMissingArtHandler) classifyArtPath(ctx context.Context, roots []string, rel string) artPresence {
+// folder) is what's missing — see the artPresence constants. Without
+// probeDirs (object storage, where directory keys never exist) that evidence
+// can't be had, so a missing file is unverifiable without the extra probe.
+func (h *RefreshMissingArtHandler) classifyArtPath(ctx context.Context, roots []string, rel string, probeDirs bool) artPresence {
 	clean := filepath.Clean(filepath.FromSlash(rel))
 	if clean == "." || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) ||
 		(len(clean) >= 2 && clean[1] == ':') {
@@ -329,7 +348,7 @@ func (h *RefreshMissingArtHandler) classifyArtPath(ctx context.Context, roots []
 		if info, err := h.stat(ctx, abs); err == nil && !info.IsDir {
 			return artPresent
 		}
-		if !dirSeen {
+		if probeDirs && !dirSeen {
 			if info, err := h.stat(ctx, filepath.Dir(abs)); err == nil && info.IsDir {
 				dirSeen = true
 			}

@@ -166,7 +166,7 @@ func (a *mediaAdapter) ListTopLevelItemsWithArt(ctx context.Context, afterID uui
 	}
 	out := make([]media.ArtPathsItem, len(rows))
 	for i, r := range rows {
-		out[i] = media.ArtPathsItem{ID: r.ID, Type: r.Type, PosterPath: r.PosterPath, FanartPath: r.FanartPath}
+		out[i] = media.ArtPathsItem{ID: r.ID, LibraryID: r.LibraryID, Type: r.Type, PosterPath: r.PosterPath, FanartPath: r.FanartPath}
 	}
 	return out, nil
 }

@@ -1686,11 +1686,26 @@ func run() error {
 	// installs resolve the same backend the /artwork/* route serves from.
 	// It is the store's plain Stat, not StatFile: the sweep also stats the
 	// poster's folder, and Local reports a directory as IsDir.
+	//
+	// Each item's paths resolve against its own library's roots only, and
+	// the folder probe is skipped on object storage (directory keys never
+	// exist there, so it was one wasted HEAD per missing file).
+	artLibraryRoots := func() map[uuid.UUID][]string {
+		libs, err := libList.Libraries(context.WithoutCancel(ctx))
+		if err != nil {
+			return nil
+		}
+		m := make(map[uuid.UUID][]string, len(libs))
+		for _, lib := range libs {
+			m[lib.ID] = lib.Paths
+		}
+		return m
+	}
 	schedRegistry.Register("refresh_missing_art",
 		scheduler.NewRefreshMissingArtHandler(mediaSvc, metaAgent, logger).
-			WithArtVerification(mediaSvc, scanPathsFn, func(ctx context.Context, absPath string) (mediastore.FileInfo, error) {
+			WithArtVerification(mediaSvc, artLibraryRoots, func(ctx context.Context, absPath string) (mediastore.FileInfo, error) {
 				return artworkMgr.Store().Stat(ctx, absPath)
-			}))
+			}, func() bool { return mediastore.IsLocal(artworkMgr.Store()) }))
 	// Deep-decode integrity probe: spot-decodes a few frames at several
 	// offsets of each video file with the software decoder and marks the
 	// media_files row ok/damaged, so fake/damaged releases (header parses,

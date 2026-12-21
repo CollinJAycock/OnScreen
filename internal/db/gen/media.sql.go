@@ -5696,7 +5696,7 @@ func (q *Queries) ListShowsFollowingLibraryEpisodeOrder(ctx context.Context, lib
 }
 
 const listTopLevelItemsWithArt = `-- name: ListTopLevelItemsWithArt :many
-SELECT id, type, poster_path, fanart_path
+SELECT id, library_id, type, poster_path, fanart_path
 FROM media_items
 WHERE type IN ('movie', 'show')
   AND deleted_at IS NULL
@@ -5713,6 +5713,7 @@ type ListTopLevelItemsWithArtParams struct {
 
 type ListTopLevelItemsWithArtRow struct {
 	ID         uuid.UUID `json:"id"`
+	LibraryID  uuid.UUID `json:"library_id"`
 	Type       string    `json:"type"`
 	PosterPath *string   `json:"poster_path"`
 	FanartPath *string   `json:"fanart_path"`
@@ -5724,6 +5725,7 @@ type ListTopLevelItemsWithArtRow struct {
 // deletes poster.jpg, a sync tool drops it) and nothing else ever re-checks —
 // the missing-art queries above only see poster_path IS NULL. Narrow
 // projection on purpose: the sweep only stats paths, it doesn't render items.
+// library_id lets it resolve each path against that library's roots only.
 func (q *Queries) ListTopLevelItemsWithArt(ctx context.Context, arg ListTopLevelItemsWithArtParams) ([]ListTopLevelItemsWithArtRow, error) {
 	rows, err := q.db.Query(ctx, listTopLevelItemsWithArt, arg.AfterID, arg.BatchLimit)
 	if err != nil {
@@ -5735,6 +5737,7 @@ func (q *Queries) ListTopLevelItemsWithArt(ctx context.Context, arg ListTopLevel
 		var i ListTopLevelItemsWithArtRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.LibraryID,
 			&i.Type,
 			&i.PosterPath,
 			&i.FanartPath,

@@ -361,7 +361,10 @@ type ListPosition struct {
 // Deliberately not a full Item — the sweep touches every art-bearing
 // movie/show row and only ever stats paths.
 type ArtPathsItem struct {
-	ID         uuid.UUID
+	ID uuid.UUID
+	// LibraryID picks the roots the stored (library-relative) paths
+	// resolve against.
+	LibraryID  uuid.UUID
 	Type       string
 	PosterPath *string
 	FanartPath *string

@@ -599,7 +599,8 @@ WHERE type IN ('movie', 'show')
 -- deletes poster.jpg, a sync tool drops it) and nothing else ever re-checks —
 -- the missing-art queries above only see poster_path IS NULL. Narrow
 -- projection on purpose: the sweep only stats paths, it doesn't render items.
-SELECT id, type, poster_path, fanart_path
+-- library_id lets it resolve each path against that library's roots only.
+SELECT id, library_id, type, poster_path, fanart_path
 FROM media_items
 WHERE type IN ('movie', 'show')
   AND deleted_at IS NULL
