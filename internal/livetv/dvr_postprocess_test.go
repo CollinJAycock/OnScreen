@@ -66,6 +66,10 @@ type ppFakeStore struct {
 	markers map[uuid.UUID][]CommercialBreak
 	sources map[uuid.UUID]string
 	swapErr error
+
+	owners map[uuid.UUID]string    // job owner_node ("" = any)
+	beats  map[uuid.UUID]time.Time // job heartbeat_at
+	stales []time.Time             // FailInterruptedPostProcess calls
 }
 
 func newPPFakeStore() *ppFakeStore {
@@ -73,6 +77,7 @@ func newPPFakeStore() *ppFakeStore {
 		recs: map[uuid.UUID]Recording{}, jobs: map[uuid.UUID]*PostProcessJob{},
 		msgs: map[uuid.UUID]string{}, files: map[string]uuid.UUID{},
 		markers: map[uuid.UUID][]CommercialBreak{}, sources: map[uuid.UUID]string{},
+		owners: map[uuid.UUID]string{}, beats: map[uuid.UUID]time.Time{},
 	}
 }
 
@@ -107,12 +112,16 @@ func (s *ppFakeStore) EnqueuePostProcess(_ context.Context, id uuid.UUID, kind P
 	return true, nil
 }
 
-func (s *ppFakeStore) ClaimNextPostProcess(context.Context) (PostProcessJob, bool, error) {
+func (s *ppFakeStore) ClaimNextPostProcess(_ context.Context, node string) (PostProcessJob, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, id := range s.order {
+		if owner := s.owners[id]; owner != "" && owner != node {
+			continue
+		}
 		if j := s.jobs[id]; j.Status == PostProcessQueued {
 			j.Status = PostProcessProcessing
+			s.beats[id] = time.Now()
 			return *j, true, nil
 		}
 	}
@@ -134,7 +143,33 @@ func (s *ppFakeStore) FinishPostProcess(_ context.Context, id uuid.UUID, st Post
 	return nil
 }
 
-func (s *ppFakeStore) FailInterruptedPostProcess(context.Context) (int64, error) { return 0, nil }
+// FailInterruptedPostProcess mirrors the SQL: 'processing' jobs whose
+// heartbeat is missing or older than staleBefore.
+func (s *ppFakeStore) FailInterruptedPostProcess(_ context.Context, staleBefore time.Time) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stales = append(s.stales, staleBefore)
+	var n int64
+	for id, j := range s.jobs {
+		beat, ok := s.beats[id]
+		if j.Status != PostProcessProcessing || (ok && !beat.Before(staleBefore)) {
+			continue
+		}
+		j.Status = PostProcessFailed
+		s.msgs[id] = "interrupted by server restart"
+		n++
+	}
+	return n, nil
+}
+
+func (s *ppFakeStore) HeartbeatPostProcess(_ context.Context, id uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j, ok := s.jobs[id]; ok && j.Status == PostProcessProcessing {
+		s.beats[id] = time.Now()
+	}
+	return nil
+}
 
 func (s *ppFakeStore) FindMediaFileID(_ context.Context, path string) (uuid.UUID, error) {
 	s.mu.Lock()

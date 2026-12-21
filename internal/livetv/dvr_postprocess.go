@@ -112,11 +112,16 @@ type PostProcessStore interface {
 	GetPostProcessJob(ctx context.Context, recordingID uuid.UUID) (PostProcessJob, bool, error)
 	// EnqueuePostProcess returns false when a job is already queued/running.
 	EnqueuePostProcess(ctx context.Context, recordingID uuid.UUID, kind PostProcessJobKind) (bool, error)
-	// ClaimNextPostProcess returns ok=false when the queue is empty.
-	ClaimNextPostProcess(ctx context.Context) (PostProcessJob, bool, error)
+	// ClaimNextPostProcess claims the oldest queued job node may run (its
+	// own, or one with no owner). ok=false when there is none.
+	ClaimNextPostProcess(ctx context.Context, node string) (PostProcessJob, bool, error)
 	SetPostProcessMessage(ctx context.Context, recordingID uuid.UUID, msg string) error
 	FinishPostProcess(ctx context.Context, recordingID uuid.UUID, status PostProcessStatus, msg string) error
-	FailInterruptedPostProcess(ctx context.Context) (int64, error)
+	// FailInterruptedPostProcess fails 'processing' jobs whose heartbeat is
+	// older than staleBefore (their server died mid-run).
+	FailInterruptedPostProcess(ctx context.Context, staleBefore time.Time) (int64, error)
+	// HeartbeatPostProcess stamps a running job.
+	HeartbeatPostProcess(ctx context.Context, recordingID uuid.UUID) error
 	// FindMediaFileID returns uuid.Nil when no media_files row has path.
 	FindMediaFileID(ctx context.Context, path string) (uuid.UUID, error)
 	// SwapRecordingFile re-points the recording, its media_files row and the
@@ -151,6 +156,15 @@ type PostProcessConfig struct {
 	// PollInterval is how often an idle runner re-checks the queue (it is
 	// also woken directly by Enqueue).
 	PollInterval time.Duration
+	// NodeID is this server (NODE_ID). It runs only the jobs for its own
+	// captures (plus unowned ones): the capture sits in this server's
+	// record directory, which other replicas can't see.
+	NodeID string
+	// HeartbeatInterval / StaleAfter: a running job is stamped every
+	// HeartbeatInterval, and a 'processing' job whose stamp is older than
+	// StaleAfter is failed as interrupted. Defaults 30 s / 3 min.
+	HeartbeatInterval time.Duration
+	StaleAfter        time.Duration
 }
 
 // OriginalsDirName is the folder, beside a recording, that kept captures move
@@ -185,6 +199,12 @@ func NewPostProcessor(cfg PostProcessConfig, store PostProcessStore, logger stru
 	}
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = 30 * time.Second
+	}
+	if cfg.HeartbeatInterval <= 0 {
+		cfg.HeartbeatInterval = 30 * time.Second
+	}
+	if cfg.StaleAfter <= 0 {
+		cfg.StaleAfter = 3 * time.Minute
 	}
 	if cfg.Settings == nil {
 		cfg.Settings = func(context.Context) PostProcessSettings { return PostProcessSettings{} }
@@ -248,18 +268,17 @@ func (p *PostProcessor) poke() {
 	}
 }
 
-// Run drains the queue until ctx is cancelled. Jobs left 'processing' by a
-// previous process are failed first (their temp output is abandoned; the
-// capture was never touched).
+// Run drains the queue until ctx is cancelled. Before each drain, jobs left
+// 'processing' by a server that died mid-run (heartbeat stale) are failed:
+// their temp output is abandoned and the capture was never touched. A job
+// another replica is still running keeps a fresh heartbeat and is left alone;
+// failing every 'processing' job at startup used to fail the jobs the other
+// replicas were running.
 func (p *PostProcessor) Run(ctx context.Context) error {
-	if n, err := p.store.FailInterruptedPostProcess(ctx); err != nil {
-		p.logger.WarnContext(ctx, "dvr post-process: reconcile interrupted jobs", "err", err)
-	} else if n > 0 {
-		p.logger.WarnContext(ctx, "dvr post-process: failed jobs interrupted by restart", "count", n)
-	}
 	ticker := time.NewTicker(p.cfg.PollInterval)
 	defer ticker.Stop()
 	for {
+		p.failInterrupted(ctx)
 		for p.runOne(ctx) {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -274,10 +293,19 @@ func (p *PostProcessor) Run(ctx context.Context) error {
 	}
 }
 
+func (p *PostProcessor) failInterrupted(ctx context.Context) {
+	n, err := p.store.FailInterruptedPostProcess(ctx, time.Now().Add(-p.cfg.StaleAfter))
+	if err != nil {
+		p.logger.WarnContext(ctx, "dvr post-process: reconcile interrupted jobs", "err", err)
+	} else if n > 0 {
+		p.logger.WarnContext(ctx, "dvr post-process: failed jobs whose server stopped mid-run", "count", n)
+	}
+}
+
 // runOne claims and runs one job. Returns true when a job was run, so Run
 // keeps draining.
 func (p *PostProcessor) runOne(ctx context.Context) bool {
-	job, ok, err := p.store.ClaimNextPostProcess(ctx)
+	job, ok, err := p.store.ClaimNextPostProcess(ctx, p.cfg.NodeID)
 	if err != nil {
 		p.logger.WarnContext(ctx, "dvr post-process: claim", "err", err)
 		return false
@@ -287,13 +315,43 @@ func (p *PostProcessor) runOne(ctx context.Context) bool {
 	}
 	p.logger.InfoContext(ctx, "dvr post-process: start", "recording_id", job.RecordingID, "kind", job.Kind)
 	started := time.Now()
+	stopBeat := p.keepAlive(ctx, job.RecordingID)
 	status, msg := p.process(ctx, job)
+	stopBeat()
 	if err := p.store.FinishPostProcess(ctx, job.RecordingID, status, msg); err != nil {
 		p.logger.WarnContext(ctx, "dvr post-process: write result", "recording_id", job.RecordingID, "err", err)
 	}
 	p.logger.InfoContext(ctx, "dvr post-process: done", "recording_id", job.RecordingID,
 		"status", status, "message", msg, "elapsed", time.Since(started).Round(time.Second))
 	return true
+}
+
+// keepAlive stamps the job's heartbeat until the returned stop is called, so
+// other replicas can tell a long transcode from a dead server.
+func (p *PostProcessor) keepAlive(ctx context.Context, recID uuid.UUID) (stop func()) {
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		t := time.NewTicker(p.cfg.HeartbeatInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if err := p.store.HeartbeatPostProcess(ctx, recID); err != nil {
+					p.logger.WarnContext(ctx, "dvr post-process: heartbeat", "recording_id", recID, "err", err)
+				}
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-finished
+	}
 }
 
 func (p *PostProcessor) progress(ctx context.Context, recID uuid.UUID, msg string) {

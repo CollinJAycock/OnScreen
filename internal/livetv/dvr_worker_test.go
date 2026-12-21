@@ -116,10 +116,32 @@ type dvrFakeQuerier struct {
 	getErrsLeft    int // GetRecording failures to inject
 	completeErLeft int // SetRecordingCompleted failures to inject
 	startedCalls   int
+
+	// Capture ownership (migration 00069): capture node and heartbeat per
+	// recording, and every HeartbeatRecordings call.
+	nodes      map[uuid.UUID]string
+	beats      map[uuid.UUID]time.Time
+	beatCalls  [][]uuid.UUID
+	staleCalls []time.Time
 }
 
 func newDVRFakeQuerier() *dvrFakeQuerier {
-	return &dvrFakeQuerier{recs: map[uuid.UUID]*Recording{}}
+	return &dvrFakeQuerier{
+		recs:  map[uuid.UUID]*Recording{},
+		nodes: map[uuid.UUID]string{}, beats: map[uuid.UUID]time.Time{},
+	}
+}
+
+// capturing puts a recording in 'recording' as if node had claimed it, with
+// its last heartbeat at beat.
+func (q *dvrFakeQuerier) capturing(r Recording, node string, beat time.Time) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	cp := r
+	cp.Status = RecordingStatusRecording
+	q.recs[r.ID] = &cp
+	q.nodes[r.ID] = node
+	q.beats[r.ID] = beat
 }
 
 func (q *dvrFakeQuerier) add(r Recording) {
@@ -148,7 +170,63 @@ func (q *dvrFakeQuerier) ListDueRecordings(_ context.Context, upTo time.Time) ([
 }
 
 func (q *dvrFakeQuerier) ListActiveRecordings(context.Context) ([]Recording, error) {
-	return nil, nil
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var out []Recording
+	for _, r := range q.recs {
+		if r.Status == RecordingStatusRecording {
+			out = append(out, *r)
+		}
+	}
+	return out, nil
+}
+
+func (q *dvrFakeQuerier) ReleaseRecordingClaim(_ context.Context, id uuid.UUID) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if r, ok := q.recs[id]; ok && r.Status == RecordingStatusRecording {
+		r.Status = RecordingStatusScheduled
+		r.FilePath = nil
+		delete(q.nodes, id)
+		delete(q.beats, id)
+	}
+	return nil
+}
+
+func (q *dvrFakeQuerier) HeartbeatRecordings(_ context.Context, ids []uuid.UUID) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.beatCalls = append(q.beatCalls, append([]uuid.UUID(nil), ids...))
+	for _, id := range ids {
+		if r, ok := q.recs[id]; ok && r.Status == RecordingStatusRecording {
+			q.beats[id] = time.Now()
+		}
+	}
+	return nil
+}
+
+// FailStaleRecordings mirrors the SQL: 'recording' rows whose heartbeat is
+// missing or older than staleBefore, minus exclude.
+func (q *dvrFakeQuerier) FailStaleRecordings(_ context.Context, staleBefore time.Time, exclude []uuid.UUID) ([]uuid.UUID, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.staleCalls = append(q.staleCalls, staleBefore)
+	skip := map[uuid.UUID]bool{}
+	for _, id := range exclude {
+		skip[id] = true
+	}
+	var failed []uuid.UUID
+	for id, r := range q.recs {
+		beat, ok := q.beats[id]
+		if r.Status != RecordingStatusRecording || skip[id] || (ok && !beat.Before(staleBefore)) {
+			continue
+		}
+		msg := "interrupted by server restart"
+		r.Status = RecordingStatusFailed
+		r.Error = &msg
+		failed = append(failed, id)
+	}
+	return failed, nil
 }
 
 func (q *dvrFakeQuerier) GetRecording(_ context.Context, id uuid.UUID) (Recording, error) {
@@ -165,7 +243,7 @@ func (q *dvrFakeQuerier) GetRecording(_ context.Context, id uuid.UUID) (Recordin
 	return *r, nil
 }
 
-func (q *dvrFakeQuerier) SetRecordingStartedFile(_ context.Context, id uuid.UUID, filePath string) (bool, error) {
+func (q *dvrFakeQuerier) SetRecordingStartedFile(_ context.Context, id uuid.UUID, filePath, node string) (bool, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.startedCalls++
@@ -175,6 +253,8 @@ func (q *dvrFakeQuerier) SetRecordingStartedFile(_ context.Context, id uuid.UUID
 	}
 	r.Status = RecordingStatusRecording
 	r.FilePath = &filePath
+	q.nodes[id] = node
+	q.beats[id] = time.Now()
 	return true, nil
 }
 
@@ -378,11 +458,13 @@ func TestDVR_CancelDuringPickupStandsDown(t *testing.T) {
 	if active {
 		t.Error("stood-down capture left in the active map")
 	}
-	dvrWaitFor(t, 3*time.Second, func() bool {
-		src.mu.Lock()
-		defer src.mu.Unlock()
-		return len(src.streams) == 1 && src.streams[0].closed()
-	}, "stood-down capture did not release its tuner stream")
+	// The claim comes before tuning, so a lost claim never opens a tuner.
+	src.mu.Lock()
+	opened := len(src.streams)
+	src.mu.Unlock()
+	if opened != 0 {
+		t.Errorf("a capture that lost its claim opened %d tuner stream(s)", opened)
+	}
 }
 
 // TestDVR_FinalizeRetriesTransientErrors: a DB blip during finalize must not

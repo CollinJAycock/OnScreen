@@ -48,7 +48,7 @@ func TestDVRPostProcess_Integration_QueueLifecycle(t *testing.T) {
 	recA := seedCompletedRecording(ctx, t, q, user, chID, "/dvr/a.mp4")
 	recB := seedCompletedRecording(ctx, t, q, user, chID, "/dvr/b.mp4")
 
-	if _, err := q.ClaimNextDVRPostProcess(ctx); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := q.ClaimNextDVRPostProcess(ctx, "node-a"); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("claim on empty queue: %v, want ErrNoRows", err)
 	}
 	for _, id := range []uuid.UUID{recA, recB} {
@@ -62,7 +62,7 @@ func TestDVRPostProcess_Integration_QueueLifecycle(t *testing.T) {
 		t.Fatalf("re-enqueue while queued: n=%d err=%v, want 0", n, err)
 	}
 
-	job, err := q.ClaimNextDVRPostProcess(ctx)
+	job, err := q.ClaimNextDVRPostProcess(ctx, "node-a")
 	if err != nil || job.RecordingID != recA || job.Status != "processing" || job.Kind != "full" {
 		t.Fatalf("claim = %+v, %v; want recA processing", job, err)
 	}
@@ -91,11 +91,15 @@ func TestDVRPostProcess_Integration_QueueLifecycle(t *testing.T) {
 		t.Fatalf("re-enqueue after finish: n=%d, want 1", n)
 	}
 	// B was queued first, so it is next.
-	if job, err := q.ClaimNextDVRPostProcess(ctx); err != nil || job.RecordingID != recB {
+	if job, err := q.ClaimNextDVRPostProcess(ctx, "node-a"); err != nil || job.RecordingID != recB {
 		t.Fatalf("second claim = %+v, %v; want recB", job, err)
 	}
-	// A server restart fails whatever was mid-run.
-	if n, err := q.FailInterruptedDVRPostProcess(ctx); err != nil || n != 1 {
+	// A job still heartbeating (another replica is running it) is left alone.
+	if n, err := q.FailInterruptedDVRPostProcess(ctx, pgtype.Timestamptz{Time: time.Now().Add(-3 * time.Minute), Valid: true}); err != nil || n != 0 {
+		t.Fatalf("fail interrupted with a fresh heartbeat: n=%d err=%v, want 0", n, err)
+	}
+	// Once its heartbeat is stale (the server died mid-run), it is failed.
+	if n, err := q.FailInterruptedDVRPostProcess(ctx, pgtype.Timestamptz{Time: time.Now().Add(time.Second), Valid: true}); err != nil || n != 1 {
 		t.Fatalf("fail interrupted: n=%d err=%v", n, err)
 	}
 	b, _ := q.GetDVRPostProcessJob(ctx, recB)
@@ -185,5 +189,162 @@ func TestDVRPostProcess_Integration_RepointAndCommercials(t *testing.T) {
 	var left int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM commercial_markers WHERE media_file_id = $1`, f.ID).Scan(&left); err != nil || left != 0 {
 		t.Errorf("markers outlived their file: %d (%v)", left, err)
+	}
+}
+
+// TestDVROwnership_Integration covers migration 00069's capture ownership:
+// the claim records the capturing node and starts its heartbeat, only a
+// recording whose heartbeat went stale is failed as interrupted (a replica's
+// own captures are excluded), a capture that can't start hands its claim
+// back, and post-processing is routed to the capturing node.
+func TestDVROwnership_Integration(t *testing.T) {
+	pool := testdb.New(t)
+	q := gen.New(pool)
+	ctx := context.Background()
+	user := seedUser(ctx, t, q, "dvr-own-"+uuid.New().String()[:8])
+	chID := seedTunerChannel(t, q, "dvr-own-tuner-"+uuid.New().String()[:6])
+
+	airing := func(title string) uuid.UUID {
+		t.Helper()
+		r, err := q.UpsertRecording(ctx, gen.UpsertRecordingParams{
+			UserID: user, ChannelID: chID, Title: title,
+			StartsAt: pgtype.Timestamptz{Time: time.Now().Add(-time.Minute), Valid: true},
+			EndsAt:   pgtype.Timestamptz{Time: time.Now().Add(time.Hour), Valid: true},
+		})
+		if err != nil {
+			t.Fatalf("UpsertRecording: %v", err)
+		}
+		return r.ID
+	}
+	claim := func(id uuid.UUID, node string) {
+		t.Helper()
+		path := "/cache/dvr/" + id.String() + ".mp4"
+		n, err := q.SetRecordingStartedFile(ctx, gen.SetRecordingStartedFileParams{ID: id, FilePath: &path, CaptureNode: &node})
+		if err != nil || n != 1 {
+			t.Fatalf("claim %s: n=%d err=%v", id, n, err)
+		}
+	}
+	backdate := func(id uuid.UUID) {
+		t.Helper()
+		if _, err := pool.Exec(ctx,
+			`UPDATE recordings SET capture_heartbeat_at = now() - interval '10 minutes' WHERE id = $1`, id); err != nil {
+			t.Fatalf("backdate: %v", err)
+		}
+	}
+	staleCutoff := pgtype.Timestamptz{Time: time.Now().Add(-3 * time.Minute), Valid: true}
+	failStale := func(exclude ...uuid.UUID) []uuid.UUID {
+		t.Helper()
+		if exclude == nil {
+			exclude = []uuid.UUID{}
+		}
+		rows, err := q.FailStaleRecordings(ctx, gen.FailStaleRecordingsParams{StaleBefore: staleCutoff, Exclude: exclude})
+		if err != nil {
+			t.Fatalf("FailStaleRecordings: %v", err)
+		}
+		var ids []uuid.UUID
+		for _, r := range rows {
+			ids = append(ids, r.ID)
+		}
+		return ids
+	}
+
+	// The claim stamps the node and the heartbeat; a second claim loses.
+	rec := airing("Game")
+	claim(rec, "node-a")
+	got, err := q.GetRecording(ctx, rec)
+	if err != nil || got.Status != "recording" || got.CaptureNode == nil || *got.CaptureNode != "node-a" || !got.CaptureHeartbeatAt.Valid {
+		t.Fatalf("after claim: %+v, %v", got, err)
+	}
+	other := "node-b"
+	path := "/elsewhere.mp4"
+	if n, _ := q.SetRecordingStartedFile(ctx, gen.SetRecordingStartedFileParams{ID: rec, FilePath: &path, CaptureNode: &other}); n != 0 {
+		t.Fatalf("a second replica's claim succeeded (n=%d)", n)
+	}
+
+	// A live capture (fresh heartbeat) is never failed by another replica.
+	if ids := failStale(); len(ids) != 0 {
+		t.Fatalf("FailStaleRecordings failed a live capture: %v", ids)
+	}
+	// A heartbeat keeps a long capture alive.
+	backdate(rec)
+	if err := q.HeartbeatRecordings(ctx, []uuid.UUID{rec}); err != nil {
+		t.Fatalf("HeartbeatRecordings: %v", err)
+	}
+	if ids := failStale(); len(ids) != 0 {
+		t.Fatalf("a heartbeated capture was failed: %v", ids)
+	}
+	// Stale, but the caller's own capture: excluded.
+	backdate(rec)
+	if ids := failStale(rec); len(ids) != 0 {
+		t.Fatalf("the caller's own capture was failed: %v", ids)
+	}
+	// Stale and not ours: its server stopped, so it is failed.
+	if ids := failStale(); len(ids) != 1 || ids[0] != rec {
+		t.Fatalf("stale capture not failed: %v", ids)
+	}
+	got, _ = q.GetRecording(ctx, rec)
+	if got.Status != "failed" || got.Error == nil || *got.Error != "interrupted by server restart" {
+		t.Errorf("stale capture = status %q error %v", got.Status, got.Error)
+	}
+	// A row from before migration 00069 (no heartbeat) counts as stale.
+	legacy := airing("Legacy")
+	if _, err := pool.Exec(ctx, `UPDATE recordings SET status = 'recording' WHERE id = $1`, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if ids := failStale(); len(ids) != 1 || ids[0] != legacy {
+		t.Errorf("legacy 'recording' row without heartbeat not swept: %v", ids)
+	}
+
+	// A capture that could not tune hands the row back to 'scheduled'.
+	retry := airing("Tuner busy")
+	claim(retry, "node-a")
+	if err := q.ReleaseRecordingClaim(ctx, retry); err != nil {
+		t.Fatalf("ReleaseRecordingClaim: %v", err)
+	}
+	got, _ = q.GetRecording(ctx, retry)
+	if got.Status != "scheduled" || got.FilePath != nil || got.CaptureNode != nil || got.CaptureHeartbeatAt.Valid {
+		t.Errorf("released row = %+v", got)
+	}
+	// ... but never un-cancels a recording the user cancelled meanwhile.
+	claim(retry, "node-a")
+	if err := q.SetRecordingStatus(ctx, gen.SetRecordingStatusParams{ID: retry, Status: "cancelled"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.ReleaseRecordingClaim(ctx, retry); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := q.GetRecording(ctx, retry); got.Status != "cancelled" {
+		t.Errorf("release overwrote a cancellation: %q", got.Status)
+	}
+
+	// Post-processing goes to the node holding the capture.
+	done := airing("Finished")
+	claim(done, "node-a")
+	if err := q.SetRecordingStatus(ctx, gen.SetRecordingStatusParams{ID: done, Status: "completed"}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := q.EnqueueDVRPostProcess(ctx, gen.EnqueueDVRPostProcessParams{RecordingID: done, Kind: "full"}); err != nil || n != 1 {
+		t.Fatalf("enqueue: n=%d err=%v", n, err)
+	}
+	job, err := q.GetDVRPostProcessJob(ctx, done)
+	if err != nil || job.OwnerNode == nil || *job.OwnerNode != "node-a" {
+		t.Fatalf("job owner = %+v, %v; want node-a", job.OwnerNode, err)
+	}
+	if _, err := q.ClaimNextDVRPostProcess(ctx, "node-b"); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("node-b claimed node-a's job: %v", err)
+	}
+	claimed, err := q.ClaimNextDVRPostProcess(ctx, "node-a")
+	if err != nil || claimed.RecordingID != done || !claimed.HeartbeatAt.Valid {
+		t.Fatalf("node-a claim = %+v, %v", claimed, err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE dvr_postprocess_jobs SET heartbeat_at = now() - interval '10 minutes' WHERE recording_id = $1`, done); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.HeartbeatDVRPostProcess(ctx, done); err != nil {
+		t.Fatalf("HeartbeatDVRPostProcess: %v", err)
+	}
+	if n, err := q.FailInterruptedDVRPostProcess(ctx, staleCutoff); err != nil || n != 0 {
+		t.Errorf("a heartbeated job was failed as interrupted: n=%d err=%v", n, err)
 	}
 }

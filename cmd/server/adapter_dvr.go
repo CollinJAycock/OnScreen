@@ -222,9 +222,41 @@ func (a *dvrAdapter) SetRecordingStatus(ctx context.Context, id uuid.UUID, statu
 	return a.q.SetRecordingStatus(ctx, gen.SetRecordingStatusParams{ID: id, Status: string(status)})
 }
 
-func (a *dvrAdapter) SetRecordingStartedFile(ctx context.Context, id uuid.UUID, filePath string) (bool, error) {
-	n, err := a.q.SetRecordingStartedFile(ctx, gen.SetRecordingStartedFileParams{ID: id, FilePath: &filePath})
+func (a *dvrAdapter) SetRecordingStartedFile(ctx context.Context, id uuid.UUID, filePath, node string) (bool, error) {
+	var capNode *string
+	if node != "" {
+		capNode = &node
+	}
+	n, err := a.q.SetRecordingStartedFile(ctx, gen.SetRecordingStartedFileParams{
+		ID: id, FilePath: &filePath, CaptureNode: capNode,
+	})
 	return n > 0, err
+}
+
+func (a *dvrAdapter) ReleaseRecordingClaim(ctx context.Context, id uuid.UUID) error {
+	return a.q.ReleaseRecordingClaim(ctx, id)
+}
+
+func (a *dvrAdapter) HeartbeatRecordings(ctx context.Context, ids []uuid.UUID) error {
+	return a.q.HeartbeatRecordings(ctx, ids)
+}
+
+func (a *dvrAdapter) FailStaleRecordings(ctx context.Context, staleBefore time.Time, exclude []uuid.UUID) ([]uuid.UUID, error) {
+	if exclude == nil {
+		exclude = []uuid.UUID{} // NOT (id = ANY(NULL)) is NULL: it would match nothing
+	}
+	rows, err := a.q.FailStaleRecordings(ctx, gen.FailStaleRecordingsParams{
+		StaleBefore: pgtype.Timestamptz{Time: staleBefore, Valid: true},
+		Exclude:     exclude,
+	})
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+	}
+	return ids, nil
 }
 
 func (a *dvrAdapter) SetRecordingCompleted(ctx context.Context, id uuid.UUID, itemID uuid.UUID) error {

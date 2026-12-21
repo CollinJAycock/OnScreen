@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	v1 "github.com/onscreen/onscreen/internal/api/v1"
@@ -64,8 +66,8 @@ func (a *dvrPostProcessAdapter) EnqueuePostProcess(ctx context.Context, recordin
 	return n > 0, err
 }
 
-func (a *dvrPostProcessAdapter) ClaimNextPostProcess(ctx context.Context) (livetv.PostProcessJob, bool, error) {
-	row, err := a.q.ClaimNextDVRPostProcess(ctx)
+func (a *dvrPostProcessAdapter) ClaimNextPostProcess(ctx context.Context, node string) (livetv.PostProcessJob, bool, error) {
+	row, err := a.q.ClaimNextDVRPostProcess(ctx, node)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return livetv.PostProcessJob{}, false, nil
 	}
@@ -91,8 +93,12 @@ func (a *dvrPostProcessAdapter) FinishPostProcess(ctx context.Context, recording
 	})
 }
 
-func (a *dvrPostProcessAdapter) FailInterruptedPostProcess(ctx context.Context) (int64, error) {
-	return a.q.FailInterruptedDVRPostProcess(ctx)
+func (a *dvrPostProcessAdapter) FailInterruptedPostProcess(ctx context.Context, staleBefore time.Time) (int64, error) {
+	return a.q.FailInterruptedDVRPostProcess(ctx, pgtype.Timestamptz{Time: staleBefore, Valid: true})
+}
+
+func (a *dvrPostProcessAdapter) HeartbeatPostProcess(ctx context.Context, recordingID uuid.UUID) error {
+	return a.q.HeartbeatDVRPostProcess(ctx, recordingID)
 }
 
 func (a *dvrPostProcessAdapter) FindMediaFileID(ctx context.Context, path string) (uuid.UUID, error) {

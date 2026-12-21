@@ -5,32 +5,46 @@
 -- already queued or running is left alone, so a double click or a finalize
 -- retry can't run the pipeline twice; zero rows affected tells the caller.
 -- original_file_path survives a re-queue: it still names the kept capture.
-INSERT INTO dvr_postprocess_jobs (recording_id, kind, status, queued_at, updated_at)
-VALUES ($1, $2, 'queued', NOW(), NOW())
+--
+-- owner_node is the recording's capture_node: the capture sits in that
+-- server's own record directory, so only it can process the file. A
+-- recording with no capture_node (captured before migration 00069) can be
+-- processed by any server.
+INSERT INTO dvr_postprocess_jobs (recording_id, kind, status, queued_at, updated_at, owner_node)
+VALUES ($1, $2, 'queued', NOW(), NOW(),
+        (SELECT r.capture_node FROM recordings r WHERE r.id = $1))
 ON CONFLICT (recording_id) DO UPDATE
 SET kind = EXCLUDED.kind,
     status = 'queued',
     message = NULL,
     queued_at = NOW(),
-    updated_at = NOW()
+    updated_at = NOW(),
+    owner_node = EXCLUDED.owner_node,
+    heartbeat_at = NULL
 WHERE dvr_postprocess_jobs.status NOT IN ('queued', 'processing');
 
 -- name: ClaimNextDVRPostProcess :one
--- Takes the oldest queued job and marks it processing. SKIP LOCKED keeps two
--- servers sharing a database from claiming the same row.
+-- Takes the oldest queued job this server may run and marks it processing.
+-- SKIP LOCKED keeps two servers sharing a database from claiming the same
+-- row; the owner_node filter keeps a job on the server that holds the
+-- capture (see EnqueueDVRPostProcess).
 UPDATE dvr_postprocess_jobs
-SET status = 'processing', updated_at = NOW()
+SET status = 'processing', updated_at = NOW(), heartbeat_at = NOW(),
+    owner_node = COALESCE(owner_node, @node::text)
 WHERE recording_id = (
     SELECT q.recording_id FROM dvr_postprocess_jobs q
     WHERE q.status = 'queued'
+      AND (q.owner_node IS NULL OR q.owner_node = @node::text)
     ORDER BY q.queued_at
     LIMIT 1
     FOR UPDATE SKIP LOCKED
 )
-RETURNING recording_id, kind, status, message, original_file_path, queued_at, updated_at;
+RETURNING recording_id, kind, status, message, original_file_path, queued_at, updated_at,
+          owner_node, heartbeat_at;
 
 -- name: GetDVRPostProcessJob :one
-SELECT recording_id, kind, status, message, original_file_path, queued_at, updated_at
+SELECT recording_id, kind, status, message, original_file_path, queued_at, updated_at,
+       owner_node, heartbeat_at
 FROM dvr_postprocess_jobs
 WHERE recording_id = $1;
 
@@ -46,12 +60,22 @@ SET status = $2, message = $3, updated_at = NOW()
 WHERE recording_id = $1;
 
 -- name: FailInterruptedDVRPostProcess :execrows
--- Startup reconcile: a job left 'processing' belongs to a process that died
--- mid-run. Its temporary output is abandoned and the capture was never
--- touched (the swap is the last step), so failing it is safe.
+-- A job left 'processing' by a process that died mid-run: its heartbeat is
+-- older than @stale_before (or was never written, a job from before
+-- migration 00069). A job another server is still running keeps a fresh
+-- heartbeat and is left alone. Its temporary output is abandoned and the
+-- capture was never touched (the swap is the last step), so failing it is
+-- safe.
 UPDATE dvr_postprocess_jobs
 SET status = 'failed', message = 'interrupted by server restart', updated_at = NOW()
-WHERE status = 'processing';
+WHERE status = 'processing'
+  AND (heartbeat_at IS NULL OR heartbeat_at < @stale_before::timestamptz);
+
+-- name: HeartbeatDVRPostProcess :exec
+-- The server running a job stamps it while it works.
+UPDATE dvr_postprocess_jobs
+SET heartbeat_at = NOW()
+WHERE recording_id = $1 AND status = 'processing';
 
 -- name: SetDVRPostProcessOriginal :exec
 UPDATE dvr_postprocess_jobs

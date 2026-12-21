@@ -1207,6 +1207,10 @@ func run() error {
 		cfg.CacheSubdir("dvr"), logger)
 	dvrWorker := livetv.NewDVRWorker(livetv.DVRWorkerConfig{
 		RecordDir: cfg.CacheSubdir("dvr"),
+		// Every replica runs this worker. A capture claims its recording
+		// under this node and heartbeats it; only a recording whose
+		// heartbeat goes stale is failed as interrupted.
+		NodeID: cfg.NodeID,
 	}, dvrQueries, liveTVSvc,
 		// Library resolver: find the first enabled library of type 'dvr'.
 		func(ctx context.Context) (uuid.UUID, error) {
@@ -1229,6 +1233,9 @@ func run() error {
 	// whether there is any work (all off by default). Executables come only
 	// from the environment.
 	dvrPost := livetv.NewPostProcessor(livetv.PostProcessConfig{
+		// Jobs run on the node that captured the recording: RecordDir is
+		// this replica's own cache directory.
+		NodeID:      cfg.NodeID,
 		ScriptPath:  cfg.DVRPostProcessScript,
 		ComskipPath: cfg.ComskipPath,
 		ComskipINI:  cfg.ComskipINI,

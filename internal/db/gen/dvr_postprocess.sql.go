@@ -9,25 +9,31 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const claimNextDVRPostProcess = `-- name: ClaimNextDVRPostProcess :one
 UPDATE dvr_postprocess_jobs
-SET status = 'processing', updated_at = NOW()
+SET status = 'processing', updated_at = NOW(), heartbeat_at = NOW(),
+    owner_node = COALESCE(owner_node, $1::text)
 WHERE recording_id = (
     SELECT q.recording_id FROM dvr_postprocess_jobs q
     WHERE q.status = 'queued'
+      AND (q.owner_node IS NULL OR q.owner_node = $1::text)
     ORDER BY q.queued_at
     LIMIT 1
     FOR UPDATE SKIP LOCKED
 )
-RETURNING recording_id, kind, status, message, original_file_path, queued_at, updated_at
+RETURNING recording_id, kind, status, message, original_file_path, queued_at, updated_at,
+          owner_node, heartbeat_at
 `
 
-// Takes the oldest queued job and marks it processing. SKIP LOCKED keeps two
-// servers sharing a database from claiming the same row.
-func (q *Queries) ClaimNextDVRPostProcess(ctx context.Context) (DvrPostprocessJob, error) {
-	row := q.db.QueryRow(ctx, claimNextDVRPostProcess)
+// Takes the oldest queued job this server may run and marks it processing.
+// SKIP LOCKED keeps two servers sharing a database from claiming the same
+// row; the owner_node filter keeps a job on the server that holds the
+// capture (see EnqueueDVRPostProcess).
+func (q *Queries) ClaimNextDVRPostProcess(ctx context.Context, node string) (DvrPostprocessJob, error) {
+	row := q.db.QueryRow(ctx, claimNextDVRPostProcess, node)
 	var i DvrPostprocessJob
 	err := row.Scan(
 		&i.RecordingID,
@@ -37,6 +43,8 @@ func (q *Queries) ClaimNextDVRPostProcess(ctx context.Context) (DvrPostprocessJo
 		&i.OriginalFilePath,
 		&i.QueuedAt,
 		&i.UpdatedAt,
+		&i.OwnerNode,
+		&i.HeartbeatAt,
 	)
 	return i, err
 }
@@ -54,14 +62,17 @@ func (q *Queries) DeleteCommercialMarkersByFile(ctx context.Context, mediaFileID
 
 const enqueueDVRPostProcess = `-- name: EnqueueDVRPostProcess :execrows
 
-INSERT INTO dvr_postprocess_jobs (recording_id, kind, status, queued_at, updated_at)
-VALUES ($1, $2, 'queued', NOW(), NOW())
+INSERT INTO dvr_postprocess_jobs (recording_id, kind, status, queued_at, updated_at, owner_node)
+VALUES ($1, $2, 'queued', NOW(), NOW(),
+        (SELECT r.capture_node FROM recordings r WHERE r.id = $1))
 ON CONFLICT (recording_id) DO UPDATE
 SET kind = EXCLUDED.kind,
     status = 'queued',
     message = NULL,
     queued_at = NOW(),
-    updated_at = NOW()
+    updated_at = NOW(),
+    owner_node = EXCLUDED.owner_node,
+    heartbeat_at = NULL
 WHERE dvr_postprocess_jobs.status NOT IN ('queued', 'processing')
 `
 
@@ -75,6 +86,11 @@ type EnqueueDVRPostProcessParams struct {
 // already queued or running is left alone, so a double click or a finalize
 // retry can't run the pipeline twice; zero rows affected tells the caller.
 // original_file_path survives a re-queue: it still names the kept capture.
+//
+// owner_node is the recording's capture_node: the capture sits in that
+// server's own record directory, so only it can process the file. A
+// recording with no capture_node (captured before migration 00069) can be
+// processed by any server.
 func (q *Queries) EnqueueDVRPostProcess(ctx context.Context, arg EnqueueDVRPostProcessParams) (int64, error) {
 	result, err := q.db.Exec(ctx, enqueueDVRPostProcess, arg.RecordingID, arg.Kind)
 	if err != nil {
@@ -87,13 +103,17 @@ const failInterruptedDVRPostProcess = `-- name: FailInterruptedDVRPostProcess :e
 UPDATE dvr_postprocess_jobs
 SET status = 'failed', message = 'interrupted by server restart', updated_at = NOW()
 WHERE status = 'processing'
+  AND (heartbeat_at IS NULL OR heartbeat_at < $1::timestamptz)
 `
 
-// Startup reconcile: a job left 'processing' belongs to a process that died
-// mid-run. Its temporary output is abandoned and the capture was never
-// touched (the swap is the last step), so failing it is safe.
-func (q *Queries) FailInterruptedDVRPostProcess(ctx context.Context) (int64, error) {
-	result, err := q.db.Exec(ctx, failInterruptedDVRPostProcess)
+// A job left 'processing' by a process that died mid-run: its heartbeat is
+// older than @stale_before (or was never written, a job from before
+// migration 00069). A job another server is still running keeps a fresh
+// heartbeat and is left alone. Its temporary output is abandoned and the
+// capture was never touched (the swap is the last step), so failing it is
+// safe.
+func (q *Queries) FailInterruptedDVRPostProcess(ctx context.Context, staleBefore pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, failInterruptedDVRPostProcess, staleBefore)
 	if err != nil {
 		return 0, err
 	}
@@ -118,7 +138,8 @@ func (q *Queries) FinishDVRPostProcess(ctx context.Context, arg FinishDVRPostPro
 }
 
 const getDVRPostProcessJob = `-- name: GetDVRPostProcessJob :one
-SELECT recording_id, kind, status, message, original_file_path, queued_at, updated_at
+SELECT recording_id, kind, status, message, original_file_path, queued_at, updated_at,
+       owner_node, heartbeat_at
 FROM dvr_postprocess_jobs
 WHERE recording_id = $1
 `
@@ -134,8 +155,22 @@ func (q *Queries) GetDVRPostProcessJob(ctx context.Context, recordingID uuid.UUI
 		&i.OriginalFilePath,
 		&i.QueuedAt,
 		&i.UpdatedAt,
+		&i.OwnerNode,
+		&i.HeartbeatAt,
 	)
 	return i, err
+}
+
+const heartbeatDVRPostProcess = `-- name: HeartbeatDVRPostProcess :exec
+UPDATE dvr_postprocess_jobs
+SET heartbeat_at = NOW()
+WHERE recording_id = $1 AND status = 'processing'
+`
+
+// The server running a job stamps it while it works.
+func (q *Queries) HeartbeatDVRPostProcess(ctx context.Context, recordingID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, heartbeatDVRPostProcess, recordingID)
+	return err
 }
 
 const insertCommercialMarker = `-- name: InsertCommercialMarker :exec

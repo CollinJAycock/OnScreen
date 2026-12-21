@@ -127,6 +127,16 @@ The rest of DVR post-processing (remux, transcode, delete original, commercials)
 | `ONSCREEN_COMSKIP_PATH` | (none) | comskip executable for commercial detection. Unset uses the built-in black-frame + silence detector. |
 | `ONSCREEN_COMSKIP_INI` | (none) | comskip `.ini` file, passed as `--ini=<file>` when set. |
 
+With several server replicas (the HA stack), every replica runs the DVR. A
+recording is captured by the replica that claims it first (only that one tunes
+the channel), into its own `CACHE_PATH/dvr`, and that replica heartbeats it.
+Another replica marks a recording "interrupted" only once that heartbeat is
+three minutes old, so restarting one replica no longer stops the recordings the
+others are capturing. Post-processing runs on the replica that captured the
+recording, keyed by its `NODE_ID`: keep each replica's `NODE_ID` unique and
+stable (the host name default is unique per container), or a job may land on a
+replica that can't see the capture.
+
 ### Worker
 
 | Variable | Default | Description |

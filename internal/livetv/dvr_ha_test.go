@@ -1,0 +1,249 @@
+package livetv
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// ── DVR across replicas (B10) ────────────────────────────────────────────────
+//
+// Every API replica runs the DVR worker and the post-processor. A replica
+// that restarted used to fail every 'recording' row and every 'processing'
+// job, killing the captures and jobs the healthy replicas were running.
+
+// A restarting replica's reconcile must fail only recordings whose capturing
+// server has stopped heartbeating, never a live capture on another replica,
+// and never this worker's own captures.
+func TestDVR_ReconcileSparesLiveCapturesOnOtherReplicas(t *testing.T) {
+	q := newDVRFakeQuerier()
+	w := newTestDVRWorker(t, q, &dvrFakeSource{}, nil, nil)
+	w.cfg.NodeID = "node-a"
+
+	live := Recording{ID: uuid.New(), Title: "Game on node B", EndsAt: time.Now().Add(3 * time.Hour)}
+	dead := Recording{ID: uuid.New(), Title: "Show on crashed node C", EndsAt: time.Now().Add(time.Hour)}
+	own := Recording{ID: uuid.New(), Title: "Ours, heartbeat writes failing", EndsAt: time.Now().Add(time.Hour)}
+	q.capturing(live, "node-b", time.Now().Add(-20*time.Second))
+	q.capturing(dead, "node-c", time.Now().Add(-10*time.Minute))
+	q.capturing(own, "node-a", time.Now().Add(-10*time.Minute))
+	w.active[own.ID] = &captureSession{recID: own.ID}
+
+	w.reconcileInterrupted(context.Background())
+
+	if got := q.status(live.ID); got != RecordingStatusRecording {
+		t.Errorf("another replica's live capture was marked %q; it must keep recording", got)
+	}
+	if got := q.status(dead.ID); got != RecordingStatusFailed {
+		t.Errorf("capture whose server stopped heartbeating = %q, want failed", got)
+	}
+	if got := q.status(own.ID); got != RecordingStatusRecording {
+		t.Errorf("this worker's own capture was marked %q", got)
+	}
+	q.mu.Lock()
+	staleBefore := q.staleCalls[len(q.staleCalls)-1]
+	q.mu.Unlock()
+	if d := time.Since(staleBefore); d < dvrCaptureStaleAfter-time.Second || d > dvrCaptureStaleAfter+time.Minute {
+		t.Errorf("stale cutoff %s ago, want about %s", d.Round(time.Second), dvrCaptureStaleAfter)
+	}
+}
+
+// The reconcile repeats from tick (a peer can die at any time), rate-limited
+// to reconcileEvery.
+func TestDVR_TickReconcilesPeriodically(t *testing.T) {
+	q := newDVRFakeQuerier()
+	w := newTestDVRWorker(t, q, &dvrFakeSource{}, nil, nil)
+	w.reconcileEvery = time.Hour
+
+	w.reconcileInterrupted(context.Background())
+	w.tick(context.Background())
+	q.mu.Lock()
+	n := len(q.staleCalls)
+	q.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("reconcile ran %d times within reconcileEvery, want 1", n)
+	}
+
+	w.lastReconcile = time.Now().Add(-2 * time.Hour)
+	w.tick(context.Background())
+	q.mu.Lock()
+	n = len(q.staleCalls)
+	q.mu.Unlock()
+	if n != 2 {
+		t.Errorf("reconcile did not repeat after reconcileEvery (calls = %d)", n)
+	}
+}
+
+// The capturing worker stamps its captures so peers don't reconcile them.
+func TestDVR_HeartbeatStampsOwnCaptures(t *testing.T) {
+	q := newDVRFakeQuerier()
+	w := newTestDVRWorker(t, q, &dvrFakeSource{}, nil, nil)
+	rec := Recording{ID: uuid.New(), Title: "Long game", EndsAt: time.Now().Add(3 * time.Hour)}
+	q.capturing(rec, "node-a", time.Now().Add(-time.Hour))
+	w.active[rec.ID] = &captureSession{recID: rec.ID}
+
+	w.heartbeat(context.Background())
+	q.mu.Lock()
+	calls, beat := len(q.beatCalls), q.beats[rec.ID]
+	q.mu.Unlock()
+	if calls != 1 || time.Since(beat) > time.Minute {
+		t.Fatalf("heartbeat calls = %d, last beat %s ago; want the capture stamped", calls, time.Since(beat).Round(time.Second))
+	}
+
+	// Rate-limited: an immediate second tick writes nothing.
+	w.heartbeat(context.Background())
+	q.mu.Lock()
+	calls = len(q.beatCalls)
+	q.mu.Unlock()
+	if calls != 1 {
+		t.Errorf("heartbeat wrote %d times within heartbeatEvery, want 1", calls)
+	}
+}
+
+// Only the replica that wins the claim opens a tuner: a recording another
+// server already claimed is skipped without tuning.
+func TestDVR_ClaimedElsewhereOpensNoTuner(t *testing.T) {
+	q := newDVRFakeQuerier()
+	src := &dvrFakeSource{}
+	w := newTestDVRWorker(t, q, src, nil, nil)
+
+	rec := Recording{
+		ID: uuid.New(), ChannelID: uuid.New(), Title: "Claimed by node B",
+		StartsAt: time.Now().Add(-time.Second), EndsAt: time.Now().Add(time.Hour),
+	}
+	q.capturing(rec, "node-b", time.Now())
+	if err := w.beginCapture(context.Background(), rec); err != nil {
+		t.Fatalf("beginCapture: %v", err)
+	}
+	src.mu.Lock()
+	opened := len(src.streams)
+	src.mu.Unlock()
+	if opened != 0 {
+		t.Errorf("opened %d tuner stream(s) for a recording another server is capturing", opened)
+	}
+	if got := q.status(rec.ID); got != RecordingStatusRecording {
+		t.Errorf("status = %q, want the other server's capture left alone", got)
+	}
+}
+
+// The capture caps count every replica's captures, not just this one's.
+func TestDVR_CapsCountOtherReplicasCaptures(t *testing.T) {
+	q := newDVRFakeQuerier()
+	src := &dvrFakeSource{}
+	w := newTestDVRWorker(t, q, src, nil, nil)
+
+	user := uuid.New()
+	for range maxCapturesPerUser {
+		q.capturing(Recording{ID: uuid.New(), UserID: user, EndsAt: time.Now().Add(time.Hour)}, "node-b", time.Now())
+	}
+	due := Recording{
+		ID: uuid.New(), UserID: user, ChannelID: uuid.New(), Title: "Fourth for this user",
+		Status:   RecordingStatusScheduled,
+		StartsAt: time.Now().Add(-time.Second), EndsAt: time.Now().Add(time.Hour),
+	}
+	q.add(due)
+
+	w.startDueRecordings(context.Background())
+	if got := q.status(due.ID); got != RecordingStatusScheduled {
+		t.Errorf("status = %q; the per-user cap must count captures on other replicas", got)
+	}
+	src.mu.Lock()
+	opened := len(src.streams)
+	src.mu.Unlock()
+	if opened != 0 {
+		t.Errorf("opened %d tuner stream(s) over the cap", opened)
+	}
+}
+
+// A graceful stop fails this worker's own killed captures at once instead of
+// leaving them 'recording' until the heartbeat goes stale.
+func TestDVR_ShutdownFailsOwnCaptures(t *testing.T) {
+	q := newDVRFakeQuerier()
+	src := &dvrFakeSource{}
+	w := newTestDVRWorker(t, q, src, nil, nil)
+	rec := Recording{
+		ID: uuid.New(), ChannelID: uuid.New(), Title: "Interrupted",
+		Status:   RecordingStatusScheduled,
+		StartsAt: time.Now().Add(-time.Second), EndsAt: time.Now().Add(time.Hour),
+	}
+	q.add(rec)
+	w.startDueRecordings(context.Background())
+	if got := q.status(rec.ID); got != RecordingStatusRecording {
+		t.Fatalf("capture did not start: %q", got)
+	}
+	w.shutdownActive()
+	if got := q.status(rec.ID); got != RecordingStatusFailed {
+		t.Errorf("status after shutdown = %q, want failed", got)
+	}
+}
+
+// ── post-processing ──────────────────────────────────────────────────────────
+
+func newHAPostProcessor(store PostProcessStore, node string) *PostProcessor {
+	return NewPostProcessor(PostProcessConfig{NodeID: node}, store,
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+// A job runs on the server that captured the recording: the capture sits in
+// that server's own record directory.
+func TestPostProcess_ClaimsOnlyOwnNodesJobs(t *testing.T) {
+	store := newPPFakeStore()
+	id := uuid.New()
+	if _, err := store.EnqueuePostProcess(context.Background(), id, PostProcessFull); err != nil {
+		t.Fatal(err)
+	}
+	store.owners[id] = "node-b"
+
+	if newHAPostProcessor(store, "node-a").runOne(context.Background()) {
+		t.Fatal("node-a ran a job for a recording captured on node-b")
+	}
+	if got := store.jobs[id].Status; got != PostProcessQueued {
+		t.Fatalf("job status = %q after another node's runner, want queued", got)
+	}
+	if !newHAPostProcessor(store, "node-b").runOne(context.Background()) {
+		t.Fatal("the capturing node did not claim its own job")
+	}
+}
+
+// The interrupted-job reconcile fails only jobs whose server stopped
+// heartbeating; a job another replica is still running is left alone.
+func TestPostProcess_ReconcileSparesRunningJobsElsewhere(t *testing.T) {
+	store := newPPFakeStore()
+	running, dead := uuid.New(), uuid.New()
+	for _, id := range []uuid.UUID{running, dead} {
+		store.jobs[id] = &PostProcessJob{RecordingID: id, Kind: PostProcessFull, Status: PostProcessProcessing}
+	}
+	store.beats[running] = time.Now().Add(-30 * time.Second)
+	store.beats[dead] = time.Now().Add(-time.Hour)
+
+	newHAPostProcessor(store, "node-a").failInterrupted(context.Background())
+
+	if got := store.jobs[running].Status; got != PostProcessProcessing {
+		t.Errorf("job running on another replica = %q, want processing", got)
+	}
+	if got := store.jobs[dead].Status; got != PostProcessFailed {
+		t.Errorf("job whose server stopped = %q, want failed", got)
+	}
+}
+
+// A running job's heartbeat is stamped until it finishes.
+func TestPostProcess_KeepAliveStampsHeartbeat(t *testing.T) {
+	store := newPPFakeStore()
+	id := uuid.New()
+	store.jobs[id] = &PostProcessJob{RecordingID: id, Status: PostProcessProcessing}
+	old := time.Now().Add(-time.Hour)
+	store.beats[id] = old
+
+	p := NewPostProcessor(PostProcessConfig{HeartbeatInterval: 10 * time.Millisecond}, store,
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	stop := p.keepAlive(context.Background(), id)
+	dvrWaitFor(t, 3*time.Second, func() bool {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		return store.beats[id].After(old)
+	}, "running job's heartbeat was never stamped")
+	stop()
+}

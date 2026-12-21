@@ -20,12 +20,27 @@ import (
 type DVRWorkerConfig struct {
 	RecordDir string
 	FFmpegBin string
+	// NodeID identifies this server (NODE_ID). A capture claims its
+	// recording under it, and the recording's post-processing is routed
+	// back to it: RecordDir is this server's own directory.
+	NodeID string
 }
 
 // Capture concurrency ceilings (see startDueRecordings).
 const (
 	maxConcurrentCaptures = 8
 	maxCapturesPerUser    = 3
+)
+
+// Capture ownership across replicas. Every API replica runs a DVRWorker. A
+// replica stamps the recordings it is capturing every dvrHeartbeatInterval;
+// any replica fails a 'recording' row whose heartbeat is older than
+// dvrCaptureStaleAfter (its server died or was stopped), checking every
+// dvrReconcileInterval. A healthy replica's captures are never touched.
+const (
+	dvrHeartbeatInterval = 30 * time.Second
+	dvrCaptureStaleAfter = 3 * time.Minute
+	dvrReconcileInterval = time.Minute
 )
 
 // DVRLibraryResolver returns the UUID of the library recordings should
@@ -71,6 +86,13 @@ type DVRWorker struct {
 
 	mu     sync.Mutex
 	active map[uuid.UUID]*captureSession
+
+	// Heartbeat / stale-capture reconcile bookkeeping (tick goroutine only).
+	heartbeatEvery time.Duration
+	staleAfter     time.Duration
+	reconcileEvery time.Duration
+	lastHeartbeat  time.Time
+	lastReconcile  time.Time
 }
 
 type captureSession struct {
@@ -140,7 +162,10 @@ func NewDVRWorker(cfg DVRWorkerConfig, q DVRQuerier, live dvrStreamSource, lib D
 	}
 	return &DVRWorker{
 		cfg: cfg, q: q, live: live, lib: lib, media: media, logger: logger,
-		active: make(map[uuid.UUID]*captureSession),
+		active:         make(map[uuid.UUID]*captureSession),
+		heartbeatEvery: dvrHeartbeatInterval,
+		staleAfter:     dvrCaptureStaleAfter,
+		reconcileEvery: dvrReconcileInterval,
 	}
 }
 
@@ -171,12 +196,16 @@ func (w *DVRWorker) Run(ctx context.Context, tickInterval time.Duration) error {
 	if tickInterval <= 0 {
 		tickInterval = 5 * time.Second
 	}
-	// Reconcile recordings left in 'recording' by a previous process (crash, or
-	// a graceful shutdown that cancelled in-flight captures without finalizing).
-	// Without this they stay wedged in 'recording' forever — never finalized,
-	// never retried — and UpsertRecording can't re-arm the slot. ffmpeg was
-	// SIGKILLed so the partial .mp4 is likely unplayable; mark them failed (the
-	// file stays on disk for manual recovery) rather than risk a corrupt item.
+	// Reconcile recordings left in 'recording' by a server that stopped (a
+	// crash, or a graceful shutdown that cancelled in-flight captures without
+	// finalizing). Without this they stay wedged in 'recording' forever —
+	// never finalized, never retried — and UpsertRecording can't re-arm the
+	// slot. ffmpeg was killed so the partial .mp4 is likely unplayable; mark
+	// them failed (the file stays on disk for manual recovery) rather than
+	// risk a corrupt item. Only rows whose capture heartbeat has gone stale
+	// are touched: another replica's live capture keeps a fresh heartbeat,
+	// and failing it made that replica stop the capture. Repeated every
+	// reconcileEvery from tick, since a peer can die at any time.
 	w.reconcileInterrupted(ctx)
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
@@ -194,9 +223,42 @@ func (w *DVRWorker) Run(ctx context.Context, tickInterval time.Duration) error {
 // tick handles one iteration. Errors within tick are logged but don't
 // stop the worker — a transient DB blip shouldn't kill DVR.
 func (w *DVRWorker) tick(ctx context.Context) {
+	w.heartbeat(ctx)
 	w.startDueRecordings(ctx)
 	w.reapFinishedCaptures(ctx)
 	w.honorCancellations(ctx)
+	if time.Since(w.lastReconcile) >= w.reconcileEvery {
+		w.reconcileInterrupted(ctx)
+	}
+}
+
+// activeIDs lists the recordings this worker is capturing or finalizing.
+func (w *DVRWorker) activeIDs() []uuid.UUID {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	ids := make([]uuid.UUID, 0, len(w.active))
+	for id := range w.active {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// heartbeat stamps this worker's captures so other replicas know they are
+// alive. Every heartbeatEvery; a failed write is retried next tick.
+func (w *DVRWorker) heartbeat(ctx context.Context) {
+	if time.Since(w.lastHeartbeat) < w.heartbeatEvery {
+		return
+	}
+	ids := w.activeIDs()
+	if len(ids) == 0 {
+		w.lastHeartbeat = time.Now()
+		return
+	}
+	if err := w.q.HeartbeatRecordings(ctx, ids); err != nil {
+		w.logger.WarnContext(ctx, "dvr: capture heartbeat", "count", len(ids), "err", err)
+		return
+	}
+	w.lastHeartbeat = time.Now()
 }
 
 func (w *DVRWorker) startDueRecordings(ctx context.Context) {
@@ -205,18 +267,36 @@ func (w *DVRWorker) startDueRecordings(ctx context.Context) {
 		w.logger.WarnContext(ctx, "list due recordings", "err", err)
 		return
 	}
+	if len(due) == 0 {
+		return
+	}
+	// The capture caps count every server's captures, not just this one's:
+	// with several replicas, per-replica counts let the deployment run
+	// replicas × the cap. The union with the local map keeps a capture
+	// still finalizing after a cancel counted.
+	capturing := map[uuid.UUID]uuid.UUID{} // recording → user
+	if rows, err := w.q.ListActiveRecordings(ctx); err != nil {
+		w.logger.WarnContext(ctx, "dvr: list active recordings for capture caps", "err", err)
+	} else {
+		for _, r := range rows {
+			capturing[r.ID] = r.UserID
+		}
+	}
 	for _, r := range due {
 		w.mu.Lock()
 		_, alreadyActive := w.active[r.ID]
-		total, perUser := len(w.active), 0
-		for _, sess := range w.active {
-			if sess.userID == r.UserID {
-				perUser++
-			}
+		for id, sess := range w.active {
+			capturing[id] = sess.userID
 		}
 		w.mu.Unlock()
 		if alreadyActive {
 			continue
+		}
+		total, perUser := len(capturing), 0
+		for _, uid := range capturing {
+			if uid == r.UserID {
+				perUser++
+			}
 		}
 		// Concurrency caps. Any signed-in user can schedule recordings, and an
 		// IPTV "tuner" has no hardware limit, so without a ceiling one account
@@ -273,11 +353,11 @@ func recordingFailureReason(err error) string {
 	}
 }
 
-// beginCapture tunes the channel, starts ffmpeg remuxing to MP4, and
-// registers the session so the reaper can finalize when ffmpeg exits.
-// The capture context is derived from a session-scoped background so
-// a tick's cancellation doesn't kill in-flight captures.
-func (w *DVRWorker) beginCapture(_ context.Context, r Recording) error {
+// beginCapture claims the recording, tunes the channel, starts ffmpeg
+// remuxing to MP4, and registers the session so the reaper can finalize when
+// ffmpeg exits. The capture context is derived from a session-scoped
+// background so a tick's cancellation doesn't kill in-flight captures.
+func (w *DVRWorker) beginCapture(ctx context.Context, r Recording) error {
 	if err := os.MkdirAll(w.cfg.RecordDir, 0o755); err != nil {
 		return fmt.Errorf("record dir: %w", err)
 	}
@@ -294,6 +374,28 @@ func (w *DVRWorker) beginCapture(_ context.Context, r Recording) error {
 	path := filepath.Join(w.cfg.RecordDir,
 		fmt.Sprintf("%s - %s [%s].mp4", safeTitle, r.StartsAt.UTC().Format("2006-01-02 1504"), r.ID.String()[:8]))
 
+	// Claim the row BEFORE tuning. Every replica sees the same due
+	// recording; tuning first made each of them open a tuner (an HDHomeRun
+	// has two to four) only for all but the claim's winner to stand down.
+	// The guarded scheduled → recording UPDATE also loses to a user who
+	// cancelled in the pickup window, without overwriting the cancellation.
+	started, err := w.q.SetRecordingStartedFile(ctx, r.ID, path, w.cfg.NodeID)
+	if err != nil {
+		return fmt.Errorf("mark recording started: %w", err)
+	}
+	if !started {
+		w.logger.InfoContext(ctx, "recording no longer scheduled (cancelled or claimed by another server); not capturing",
+			"recording_id", r.ID)
+		return nil
+	}
+	// A capture that can't start gives the row back so a later tick (on
+	// any server) retries while the programme airs.
+	release := func() {
+		if err := w.q.ReleaseRecordingClaim(context.WithoutCancel(ctx), r.ID); err != nil {
+			w.logger.WarnContext(ctx, "dvr: release recording claim", "recording_id", r.ID, "err", err)
+		}
+	}
+
 	// The deadline is a KILL BACKSTOP, not the end of the recording. The
 	// recording ends by CLOSING THE UPSTREAM (see the endTimer below): ffmpeg
 	// reads EOF, writes the moov atom, runs the +faststart rewrite, and exits
@@ -307,6 +409,7 @@ func (w *DVRWorker) beginCapture(_ context.Context, r Recording) error {
 	rawUpstream, err := w.live.OpenChannelStream(captureCtx, r.ChannelID)
 	if err != nil {
 		cancel()
+		release()
 		return fmt.Errorf("%w: %w", errOpenChannelStream, err)
 	}
 	upstream := &onceCloser{Stream: rawUpstream}
@@ -343,6 +446,7 @@ func (w *DVRWorker) beginCapture(_ context.Context, r Recording) error {
 	if err := cmd.Start(); err != nil {
 		upstream.Close()
 		cancel()
+		release()
 		return fmt.Errorf("ffmpeg start: %w", err)
 	}
 
@@ -369,27 +473,6 @@ func (w *DVRWorker) beginCapture(_ context.Context, r Recording) error {
 			"recording_id", r.ID)
 		_ = upstream.Close()
 	})
-
-	started, err := w.q.SetRecordingStartedFile(captureCtx, r.ID, path)
-	if err != nil {
-		session.endTimer.Stop()
-		cancel() // ffmpeg dies on ctx cancel; the reaper goroutine above Wait()s it
-		upstream.Close()
-		return fmt.Errorf("mark recording started: %w", err)
-	}
-	if !started {
-		// The row left 'scheduled' while we were tuning — the user cancelled
-		// (or another process claimed it). Stand down without touching the
-		// row: overwriting that transition is exactly the race the guarded
-		// UPDATE exists to close.
-		w.logger.InfoContext(captureCtx, "recording no longer scheduled; standing capture down",
-			"recording_id", r.ID)
-		session.endTimer.Stop()
-		cancel()
-		upstream.Close()
-		_ = os.Remove(path)
-		return nil
-	}
 
 	w.mu.Lock()
 	w.active[r.ID] = session
@@ -557,21 +640,23 @@ func (w *DVRWorker) markCompleted(ctx context.Context, recID, itemID uuid.UUID) 
 	return true
 }
 
-// reconcileInterrupted marks any recording still in 'recording' status at
-// startup as failed — those are orphans from a previous process that died (or
-// shut down) mid-capture, since this fresh worker holds no active captures yet.
+// reconcileInterrupted fails the recordings still in 'recording' whose
+// capturing server has stopped: their capture heartbeat is older than
+// staleAfter. It used to fail EVERY 'recording' row at startup, which with
+// several replicas meant a restarting replica killed the captures the others
+// were running (their honorCancellations saw the status change and closed the
+// tuner). This worker's own captures are excluded even if its heartbeat
+// writes have been failing.
 func (w *DVRWorker) reconcileInterrupted(ctx context.Context) {
-	active, err := w.q.ListActiveRecordings(ctx)
+	w.lastReconcile = time.Now()
+	failed, err := w.q.FailStaleRecordings(ctx, time.Now().Add(-w.staleAfter), w.activeIDs())
 	if err != nil {
-		w.logger.WarnContext(ctx, "dvr: list active recordings for startup reconcile", "err", err)
+		w.logger.WarnContext(ctx, "dvr: reconcile interrupted recordings", "err", err)
 		return
 	}
-	for _, r := range active {
-		w.logger.WarnContext(ctx, "dvr: marking interrupted recording failed (mid-capture restart)",
-			"recording_id", r.ID, "title", r.Title)
-		if err := w.q.SetRecordingFailed(ctx, r.ID, "interrupted by server restart"); err != nil {
-			w.logger.WarnContext(ctx, "dvr: reconcile set-failed", "recording_id", r.ID, "err", err)
-		}
+	for _, id := range failed {
+		w.logger.WarnContext(ctx, "dvr: marked interrupted recording failed (its server stopped mid-capture)",
+			"recording_id", id)
 	}
 }
 
@@ -619,6 +704,18 @@ func (w *DVRWorker) shutdownActive() {
 		s.endTimer.Stop()
 		s.cancel()
 		s.upstream.Close()
+	}
+	// The captures were killed, not finalized: fail them now rather than
+	// leave them 'recording' until their heartbeat goes stale. Best effort
+	// (the database may already be going away); the stale-heartbeat
+	// reconcile on any server is the backstop.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, s := range sessions {
+		if err := w.q.SetRecordingFailed(ctx, s.recID, "interrupted by server restart"); err != nil {
+			w.logger.WarnContext(ctx, "dvr: mark interrupted capture failed at shutdown",
+				"recording_id", s.recID, "err", err)
+		}
 	}
 }
 

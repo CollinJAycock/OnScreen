@@ -163,11 +163,22 @@ type DVRQuerier interface {
 	// recordings whose start has come while their channel is disabled (the
 	// worker never starts those; see ListDueRecordings). Returns how many.
 	FailDueRecordingsOnDisabledChannels(ctx context.Context) (int64, error)
-	// SetRecordingStartedFile transitions scheduled → recording and stamps the
-	// output path. Returns false when the row was NOT in 'scheduled' — i.e. the
-	// user cancelled in the pickup window — in which case the caller must stand
-	// its capture down rather than overwrite the cancellation.
-	SetRecordingStartedFile(ctx context.Context, id uuid.UUID, filePath string) (bool, error)
+	// SetRecordingStartedFile transitions scheduled → recording, stamps the
+	// output path and the capturing node, and starts the capture heartbeat.
+	// Returns false when the row was NOT in 'scheduled' — the user cancelled
+	// in the pickup window, or another server claimed it — in which case the
+	// caller must not capture.
+	SetRecordingStartedFile(ctx context.Context, id uuid.UUID, filePath, node string) (bool, error)
+	// ReleaseRecordingClaim hands a claimed recording back to 'scheduled'
+	// when its capture could not start, so a later tick retries it.
+	ReleaseRecordingClaim(ctx context.Context, id uuid.UUID) error
+	// HeartbeatRecordings stamps the capture heartbeat of the recordings
+	// this server is capturing or finalizing.
+	HeartbeatRecordings(ctx context.Context, ids []uuid.UUID) error
+	// FailStaleRecordings fails the 'recording' rows whose capture heartbeat
+	// is older than staleBefore (their server stopped), skipping exclude
+	// (this server's own captures). Returns the IDs it failed.
+	FailStaleRecordings(ctx context.Context, staleBefore time.Time, exclude []uuid.UUID) ([]uuid.UUID, error)
 	SetRecordingCompleted(ctx context.Context, id uuid.UUID, itemID uuid.UUID) error
 	SetRecordingFailed(ctx context.Context, id uuid.UUID, errMsg string) error
 	DeleteRecording(ctx context.Context, id uuid.UUID) error
