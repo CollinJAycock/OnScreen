@@ -85,12 +85,14 @@ func NewHDHomeRunDriver(name string, cfg HDHomeRunConfig) *HDHomeRunDriver {
 	// the small JSON endpoints. LocalDevice policy allows RFC1918 —
 	// HDHomeRuns live on the LAN.
 	jsonClient := safehttp.LocalDevice()
-	// No timeout: the body IS the tune session, so a Client.Timeout would
-	// cut the stream off mid-watch. Cancellation comes from the request
-	// context instead.
-	streamClient := safehttp.NewClient(safehttp.DialPolicy{
+	// No overall timeout: the body IS the tune session, so a Client.Timeout
+	// would cut the stream off mid-watch. Cancellation comes from the
+	// request context instead. The headers must still arrive within
+	// streamHeaderTimeout, so a half-dead tuner that accepts the connection
+	// and never answers can't pin the tune (and its tuner slot) forever.
+	streamClient := safehttp.NewStreamClient(safehttp.DialPolicy{
 		AllowPrivate: true, AllowLoopback: true, AllowLinkLocal: true,
-	}, 0)
+	}, streamHeaderTimeout)
 	// Both clients may dial loopback + link-local (tuner auto-config), so a
 	// redirect is as dangerous as a lineup URL: a spoofed tuner answering
 	// /auto/v5.1 or /lineup.json with a 302 to http://169.254.169.254/ or a
