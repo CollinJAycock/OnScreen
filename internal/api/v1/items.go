@@ -1173,7 +1173,7 @@ func (h *ItemHandler) Get(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	out.OptimizedVersions = h.optimizedVersionsFor(r.Context(), claims, item)
+	out.OptimizedVersions = h.optimizedVersionsFor(r, claims, item)
 
 	if item.Type == "movie" {
 		out.Collection = h.franchiseRef(r.Context(), claims, id)
