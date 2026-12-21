@@ -705,6 +705,10 @@ func NewRouter(h *Handlers) http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RateLimit(h.RateLimiter, middleware.SessionLimit,
 				middleware.IPKey("ratelimit:logout")))
+			// Optional: logout only bumps the user's session epoch (cutting
+			// every device) when the signing-out device holds a pre-sid token;
+			// otherwise deleting its session is enough. Never a 401 here.
+			r.Use(h.Auth_mw.Optional)
 			r.Post("/auth/logout", h.Auth.Logout)
 		})
 

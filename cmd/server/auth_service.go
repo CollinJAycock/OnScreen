@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/onscreen/onscreen/internal/api/middleware"
 	v1 "github.com/onscreen/onscreen/internal/api/v1"
 	"github.com/onscreen/onscreen/internal/auth"
 	"github.com/onscreen/onscreen/internal/db/gen"
@@ -52,8 +53,8 @@ type authQuerier interface {
 	UpdateSessionClient(ctx context.Context, arg gen.UpdateSessionClientParams) error
 	// BumpSessionEpoch increments the user's session_epoch so any
 	// outstanding access / stream tokens get rejected by the auth
-	// middleware. Logout calls it; admin demote and user delete
-	// already do.
+	// middleware. The refresh-theft burn calls it; Logout only for a
+	// pre-sid token. Admin demote and user delete do too.
 	BumpSessionEpoch(ctx context.Context, id uuid.UUID) error
 	// TOTP / 2FA.
 	SetUserTOTPSecret(ctx context.Context, arg gen.SetUserTOTPSecretParams) error
@@ -672,17 +673,26 @@ func (s *authService) Logout(ctx context.Context, refreshToken string) error {
 	if err := s.db.DeleteSession(ctx, session.ID); err != nil {
 		return err
 	}
-	// Bump the user's session_epoch so any outstanding access /
-	// stream tokens minted under the old epoch get rejected by the
-	// auth middleware on the next request. Without this, a 1 h
-	// access token (or 24 h stream token) keeps working after
-	// "log out" until its natural TTL elapses — the user's
-	// expectation is that logout invalidates *now*. Best-effort
-	// because session was already deleted; a transient DB error
-	// here doesn't fail the logout, but it does leave the window
-	// open until the token's TTL.
-	if err := s.db.BumpSessionEpoch(ctx, session.UserID); err != nil {
-		s.logger.WarnContext(ctx, "logout: bump session epoch", "err", err, "user_id", session.UserID)
+	// Deleting the session is what ends this device's access, asset and
+	// stream tokens: each carries the session's ID (sid), and the auth
+	// middleware refuses a token whose session is gone (GetSessionState).
+	//
+	// The user's session_epoch is NOT bumped any more. A bump revokes every
+	// token of the user, so signing out on one device killed the others' too:
+	// a direct-play stream (24 h stream token; native players can't refresh
+	// it) died mid-film, and every other device had to refresh at once into
+	// the household IP's shared 10/min auth limit.
+	//
+	// The one exception is a device still holding a token minted before
+	// tokens carried a sid (a server upgraded from before v2.6.0, within
+	// that token's 24 h TTL). Only the epoch can cut it, so when the
+	// signing-out device presents one (Optional auth on the route), the
+	// epoch is bumped as before. Best-effort: the session is already gone.
+	if c := middleware.ClaimsFromContext(ctx); c != nil && c.UserID == session.UserID &&
+		c.SessionID == uuid.Nil && c.APIKeyID == uuid.Nil && !c.Switched {
+		if err := s.db.BumpSessionEpoch(ctx, session.UserID); err != nil {
+			s.logger.WarnContext(ctx, "logout: bump session epoch", "err", err, "user_id", session.UserID)
+		}
 	}
 	// HLS segment tokens are deliberately NOT revoked here. They are indexed
 	// per user only — nothing ties a segment token to the refresh session
