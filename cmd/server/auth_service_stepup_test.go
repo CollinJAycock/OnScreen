@@ -59,6 +59,11 @@ type stepUpFakeDB struct {
 	// row went). Unset, the lookup keeps returning sessionRow.
 	racedRow *gen.GetSessionByAnyTokenHashRow
 	racedErr error
+	// keyRevokes records DeleteAPIKeysForSession calls; keysRevoked is the
+	// row count it reports and keyRevokeErr fails it.
+	keyRevokes   []gen.DeleteAPIKeysForSessionParams
+	keysRevoked  int64
+	keyRevokeErr error
 }
 
 func (f *stepUpFakeDB) GetUser(_ context.Context, id uuid.UUID) (gen.User, error) {
@@ -120,6 +125,10 @@ func (f *stepUpFakeDB) DeleteSessionsForUser(_ context.Context, id uuid.UUID) er
 func (f *stepUpFakeDB) BumpSessionEpoch(_ context.Context, id uuid.UUID) error {
 	f.epochBumps = append(f.epochBumps, id)
 	return f.bumpErr
+}
+func (f *stepUpFakeDB) DeleteAPIKeysForSession(_ context.Context, arg gen.DeleteAPIKeysForSessionParams) (int64, error) {
+	f.keyRevokes = append(f.keyRevokes, arg)
+	return f.keysRevoked, f.keyRevokeErr
 }
 
 type fakeSegRevoker struct{ revoked []uuid.UUID }
@@ -474,6 +483,61 @@ func TestRefreshReuse_ReportsFailedWipe(t *testing.T) {
 	}
 }
 
+// A thief replaying a stolen refresh token can mint a personal API key from
+// the stolen session before the owner's client trips reuse detection. A key
+// reads the user's live epoch, so the session wipe and the epoch bump never
+// reached it: the thief kept a durable credential. Both reuse branches must
+// also revoke the keys the burned session minted (and only those: keys from
+// the owner's other sign-ins survive a false-positive wipe), and report the
+// count for the audit entry.
+func TestRefreshReuse_RevokesKeysMintedByBurnedSession(t *testing.T) {
+	cases := []struct {
+		name      string
+		isCurrent bool
+	}{
+		{"superseded token", false},
+		{"rotation race", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newStepUpFixture(t)
+			f.db.keysRevoked = 2
+			sid := uuid.New()
+			f.db.sessionRow = gen.GetSessionByAnyTokenHashRow{ID: sid, UserID: f.userID, IsCurrent: c.isCurrent}
+
+			_, err := f.svc.Refresh(context.Background(), "spent-token")
+			var reuse *v1.RefreshReuseError
+			if !errors.As(err, &reuse) {
+				t.Fatalf("err = %v (%T), want *v1.RefreshReuseError", err, err)
+			}
+			want := gen.DeleteAPIKeysForSessionParams{UserID: f.userID, SessionID: sid}
+			if len(f.db.keyRevokes) != 1 || f.db.keyRevokes[0] != want {
+				t.Fatalf("key revocations = %+v, want [%+v]", f.db.keyRevokes, want)
+			}
+			if reuse.APIKeysRevoked != 2 || !reuse.APIKeysRevokeOK {
+				t.Errorf("APIKeysRevoked = %d ok=%v, want 2 ok=true", reuse.APIKeysRevoked, reuse.APIKeysRevokeOK)
+			}
+		})
+	}
+
+	// A failed key revocation is reported, and does not skip the rest of the
+	// wipe.
+	f := newStepUpFixture(t)
+	f.db.keyRevokeErr = errors.New("db down")
+	f.db.sessionRow = gen.GetSessionByAnyTokenHashRow{ID: uuid.New(), UserID: f.userID}
+	_, err := f.svc.Refresh(context.Background(), "spent-token")
+	var reuse *v1.RefreshReuseError
+	if !errors.As(err, &reuse) {
+		t.Fatalf("err = %v (%T), want *v1.RefreshReuseError", err, err)
+	}
+	if reuse.APIKeysRevokeOK {
+		t.Error("APIKeysRevokeOK = true after the delete failed")
+	}
+	if len(f.db.familyBurns) != 1 || len(f.db.epochBumps) != 1 {
+		t.Errorf("family burns = %v, epoch bumps = %v, want one each", f.db.familyBurns, f.db.epochBumps)
+	}
+}
+
 // A spent token presented moments after the rotation that retired it is one
 // of the owner's own clients far more often than a thief (two requests racing,
 // or a refresh re-sent after its response was lost). Inside refreshReuseGrace
@@ -599,9 +663,9 @@ func TestRefreshReuse_GraceWindow(t *testing.T) {
 				if strings.Contains(fmt.Sprintf("%+v", *tol), "current-hash") {
 					t.Error("the session's token hash was copied into the error")
 				}
-				if len(f.db.familyBurns) != 0 || len(f.db.epochBumps) != 0 || len(rev.revoked) != 0 {
-					t.Errorf("tolerated reuse burned: sessions=%v epochs=%v segment tokens=%v",
-						f.db.familyBurns, f.db.epochBumps, rev.revoked)
+				if len(f.db.familyBurns) != 0 || len(f.db.epochBumps) != 0 || len(rev.revoked) != 0 || len(f.db.keyRevokes) != 0 {
+					t.Errorf("tolerated reuse burned: sessions=%v epochs=%v segment tokens=%v api keys=%v",
+						f.db.familyBurns, f.db.epochBumps, rev.revoked, f.db.keyRevokes)
 				}
 			case wiped:
 				if !errors.As(err, &reuse) {

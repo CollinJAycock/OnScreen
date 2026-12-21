@@ -56,6 +56,10 @@ type authQuerier interface {
 	// middleware. The refresh-theft burn calls it; Logout only for a
 	// pre-sid token. Admin demote and user delete do too.
 	BumpSessionEpoch(ctx context.Context, id uuid.UUID) error
+	// DeleteAPIKeysForSession revokes the personal API keys one sign-in
+	// minted: the API-key leg of the refresh-reuse theft response (see
+	// revokeSessionAPIKeys).
+	DeleteAPIKeysForSession(ctx context.Context, arg gen.DeleteAPIKeysForSessionParams) (int64, error)
 	// TOTP / 2FA.
 	SetUserTOTPSecret(ctx context.Context, arg gen.SetUserTOTPSecretParams) error
 	ActivateUserTOTP(ctx context.Context, id uuid.UUID) error
@@ -494,7 +498,9 @@ func (s *authService) Refresh(ctx context.Context, refreshToken string) (*v1.Tok
 				"user_id", found.UserID, "err", berr)
 		}
 		s.revokeSegmentTokens(ctx, found.UserID)
-		return nil, s.refreshReuseError(found, v1.RefreshReuseSuperseded, derr == nil, berr == nil)
+		reuse := s.refreshReuseError(found, v1.RefreshReuseSuperseded, derr == nil, berr == nil)
+		reuse.APIKeysRevoked, reuse.APIKeysRevokeOK = s.revokeSessionAPIKeys(ctx, found.UserID, found.ID)
+		return nil, reuse
 	}
 	session := found
 	user, err := s.db.GetUser(ctx, session.UserID)
@@ -627,7 +633,9 @@ func (s *authService) Refresh(ctx context.Context, refreshToken string) (*v1.Tok
 				"user_id", session.UserID, "err", berr)
 		}
 		s.revokeSegmentTokens(ctx, session.UserID)
-		return nil, s.refreshReuseError(session, v1.RefreshReuseRotationRace, derr == nil, berr == nil)
+		reuse := s.refreshReuseError(session, v1.RefreshReuseRotationRace, derr == nil, berr == nil)
+		reuse.APIKeysRevoked, reuse.APIKeysRevokeOK = s.revokeSessionAPIKeys(ctx, session.UserID, session.ID)
+		return nil, reuse
 	}
 
 	s.recordSessionClient(ctx, session.ID)
@@ -716,6 +724,29 @@ func (s *authService) revokeSegmentTokens(ctx context.Context, userID uuid.UUID)
 		s.logger.ErrorContext(ctx, "revoke segment tokens after session family burn",
 			"user_id", userID, "err", err)
 	}
+}
+
+// revokeSessionAPIKeys is the API-key leg of a session-family burn: it deletes
+// the personal API keys the burned session minted. Whoever replayed the stolen
+// refresh token held a full access token for that session and could have
+// minted a key with it; a key reads the user's live epoch on every request, so
+// the epoch bump never reaches it and it would outlive the theft response.
+// Keys minted from the owner's other sign-ins are kept, because most reuse
+// wipes are the owner's own clients (see refreshReuseGrace). Returns how many
+// keys went and whether the delete landed; a failure is logged at ERROR like
+// the other legs and recorded in the audit entry.
+func (s *authService) revokeSessionAPIKeys(ctx context.Context, userID, sessionID uuid.UUID) (int64, bool) {
+	n, err := s.db.DeleteAPIKeysForSession(ctx, gen.DeleteAPIKeysForSessionParams{UserID: userID, SessionID: sessionID})
+	if err != nil {
+		s.logger.ErrorContext(ctx, "refresh reuse: failed to revoke API keys minted by the burned session; a thief may retain a key",
+			"user_id", userID, "session_id", sessionID, "err", err)
+		return 0, false
+	}
+	if n > 0 {
+		s.logger.WarnContext(ctx, "refresh reuse: revoked API keys minted by the burned session",
+			"user_id", userID, "session_id", sessionID, "keys_revoked", n)
+	}
+	return n, true
 }
 
 // refreshReuseGrace is how soon after a refresh token was rotated away that

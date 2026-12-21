@@ -1,8 +1,12 @@
 -- Personal API keys (migration 00050). Only the SHA-256 of a key is stored.
 
 -- name: CreateAPIKey :one
-INSERT INTO api_keys (user_id, name, key_hash, key_prefix, scope, expires_at)
-VALUES (@user_id, @name, @key_hash, @key_prefix, @scope, sqlc.narg('expires_at'))
+-- created_session_id is the sign-in (sessions.id, the token's sid claim) the
+-- key was minted from, NULL when the token carried none: refresh-token reuse
+-- detection revokes the keys its burned session minted
+-- (DeleteAPIKeysForSession).
+INSERT INTO api_keys (user_id, name, key_hash, key_prefix, scope, expires_at, created_session_id)
+VALUES (@user_id, @name, @key_hash, @key_prefix, @scope, sqlc.narg('expires_at'), sqlc.narg('created_session_id'))
 RETURNING id, user_id, name, key_prefix, scope, created_at, last_used_at, expires_at;
 
 -- name: CountAPIKeysForUser :one
@@ -44,6 +48,17 @@ RETURNING id, user_id, name, key_prefix;
 -- outlive the recovery: keys don't expire by default and carry no session.
 -- Rows affected is the number of keys revoked.
 DELETE FROM api_keys WHERE user_id = $1;
+
+-- name: DeleteAPIKeysForSession :execrows
+-- Revokes the keys one sign-in minted. Run by refresh-token reuse detection:
+-- a thief replaying a stolen refresh token can mint a personal key from the
+-- session before the owner's client trips the theft response, and a key reads
+-- the user's live epoch, so the epoch bump alone never reached it. Keys the
+-- owner made from their other sign-ins are kept: most reuse sign-outs are the
+-- user's own clients. Rows affected is the number of keys revoked.
+DELETE FROM api_keys
+WHERE user_id = @user_id
+  AND created_session_id = @session_id::uuid;
 
 -- name: GetAPIKeyAuth :one
 -- The per-request lookup behind `Authorization: Bearer osk_…` / X-Api-Key:

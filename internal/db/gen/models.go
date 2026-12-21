@@ -13,15 +13,16 @@ import (
 )
 
 type ApiKey struct {
-	ID         uuid.UUID          `json:"id"`
-	UserID     uuid.UUID          `json:"user_id"`
-	Name       string             `json:"name"`
-	KeyHash    string             `json:"key_hash"`
-	KeyPrefix  string             `json:"key_prefix"`
-	Scope      string             `json:"scope"`
-	CreatedAt  pgtype.Timestamptz `json:"created_at"`
-	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
-	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
+	ID               uuid.UUID          `json:"id"`
+	UserID           uuid.UUID          `json:"user_id"`
+	Name             string             `json:"name"`
+	KeyHash          string             `json:"key_hash"`
+	KeyPrefix        string             `json:"key_prefix"`
+	Scope            string             `json:"scope"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	LastUsedAt       pgtype.Timestamptz `json:"last_used_at"`
+	ExpiresAt        pgtype.Timestamptz `json:"expires_at"`
+	CreatedSessionID pgtype.UUID        `json:"created_session_id"`
 }
 
 type ArrService struct {

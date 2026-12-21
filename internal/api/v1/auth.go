@@ -154,6 +154,12 @@ type RefreshReuseError struct {
 	// not claim a revocation that did not happen.
 	SessionsDeleted bool
 	EpochBumped     bool
+	// APIKeysRevoked is how many personal API keys the burned session had
+	// minted and the wipe deleted (a thief holding the session could have
+	// minted one, and a key outlives the epoch bump); APIKeysRevokeOK says
+	// whether that delete landed.
+	APIKeysRevoked  int64
+	APIKeysRevokeOK bool
 	// Forensics from the session row the spent token resolved to, to help tell
 	// a benign replay (one of the user's own clients re-sending a refresh whose
 	// response it lost — seconds after the rotation) from theft (a copy
@@ -450,6 +456,8 @@ func (h *AuthHandler) auditRefreshReuse(r *http.Request, e *RefreshReuseError) {
 		"session_id":       e.SessionID.String(),
 		"sessions_deleted": e.SessionsDeleted,
 		"epoch_bumped":     e.EpochBumped,
+		"api_keys_revoked": e.APIKeysRevoked,
+		"api_keys_ok":      e.APIKeysRevokeOK,
 		"user_agent":       truncate(r.UserAgent(), 200),
 	}
 	if e.ClientName != "" {

@@ -136,6 +136,30 @@ func TestAPIKeys_CreateShowsKeyOnce(t *testing.T) {
 	}
 }
 
+// A key records the sign-in that minted it, so refresh-token reuse detection
+// can revoke a key a thief minted from a stolen session. A token without a
+// session id stores NULL (such keys are never matched by that revocation).
+func TestAPIKeys_CreateRecordsMintingSession(t *testing.T) {
+	db := &akDB{}
+	h := NewAPIKeyHandler(db, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	sid := uuid.New()
+	withSID := &auth.Claims{UserID: uuid.New(), SessionID: sid}
+	if w := akDo(h.CreateMine, withSID, http.MethodPost, "", `{"name":"script"}`); w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	if got := db.rows[0].CreatedSessionID; !got.Valid || uuid.UUID(got.Bytes) != sid {
+		t.Fatalf("created_session_id = %+v, want %s", got, sid)
+	}
+
+	legacy := &auth.Claims{UserID: uuid.New()}
+	if w := akDo(h.CreateMine, legacy, http.MethodPost, "", `{"name":"script"}`); w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	if got := db.rows[1].CreatedSessionID; got.Valid {
+		t.Fatalf("created_session_id = %+v for a token without a sid, want NULL", got)
+	}
+}
+
 func TestAPIKeys_CreateValidation(t *testing.T) {
 	db := &akDB{}
 	h := NewAPIKeyHandler(db, slog.New(slog.NewTextHandler(io.Discard, nil)))
