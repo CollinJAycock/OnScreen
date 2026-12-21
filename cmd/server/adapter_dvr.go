@@ -259,6 +259,10 @@ func (a *dvrAdapter) FailStaleRecordings(ctx context.Context, staleAfter time.Du
 	return ids, nil
 }
 
+func (a *dvrAdapter) FailInterruptedRecordings(ctx context.Context, ids []uuid.UUID) error {
+	return a.q.FailInterruptedRecordings(ctx, ids)
+}
+
 func (a *dvrAdapter) SetRecordingCompleted(ctx context.Context, id uuid.UUID, itemID uuid.UUID) error {
 	return a.q.SetRecordingCompleted(ctx, gen.SetRecordingCompletedParams{ID: id, ItemID: uuidPtrToPg(&itemID)})
 }

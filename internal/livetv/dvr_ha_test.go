@@ -183,6 +183,32 @@ func TestDVR_ShutdownFailsOwnCaptures(t *testing.T) {
 	}
 }
 
+// A capture the user cancelled just before a shutdown is still in w.active
+// (it stays there until ffmpeg finalizes). The shutdown must leave it
+// cancelled, not relabel it "failed: interrupted by server restart".
+func TestDVR_ShutdownKeepsCancelledCaptureCancelled(t *testing.T) {
+	q := newDVRFakeQuerier()
+	src := &dvrFakeSource{}
+	w := newTestDVRWorker(t, q, src, nil, nil)
+	rec := Recording{
+		ID: uuid.New(), ChannelID: uuid.New(), Title: "Cancelled",
+		Status:   RecordingStatusScheduled,
+		StartsAt: time.Now().Add(-time.Second), EndsAt: time.Now().Add(time.Hour),
+	}
+	q.add(rec)
+	w.startDueRecordings(context.Background())
+	if got := q.status(rec.ID); got != RecordingStatusRecording {
+		t.Fatalf("capture did not start: %q", got)
+	}
+	if err := q.SetRecordingStatus(context.Background(), rec.ID, RecordingStatusCancelled); err != nil {
+		t.Fatal(err)
+	}
+	w.shutdownActive()
+	if got := q.status(rec.ID); got != RecordingStatusCancelled {
+		t.Errorf("status after shutdown = %q, want the user's cancellation kept", got)
+	}
+}
+
 // ── post-processing ──────────────────────────────────────────────────────────
 
 func newHAPostProcessor(store PostProcessStore, node string) *PostProcessor {

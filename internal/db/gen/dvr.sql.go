@@ -147,6 +147,20 @@ func (q *Queries) FailDueRecordingsOnDisabledChannels(ctx context.Context) (int6
 	return result.RowsAffected(), nil
 }
 
+const failInterruptedRecordings = `-- name: FailInterruptedRecordings :exec
+UPDATE recordings
+SET status = 'failed', error = 'interrupted by server restart', updated_at = NOW()
+WHERE id = ANY($1::uuid[]) AND status = 'recording'
+`
+
+// A server stopping gracefully fails the captures it killed. Guarded on
+// status: a recording the user cancelled (or that finished) moments before
+// the stop keeps its status instead of becoming "interrupted".
+func (q *Queries) FailInterruptedRecordings(ctx context.Context, ids []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, failInterruptedRecordings, ids)
+	return err
+}
+
 const failStaleRecordings = `-- name: FailStaleRecordings :many
 UPDATE recordings
 SET status = 'failed', error = 'interrupted by server restart', updated_at = NOW()

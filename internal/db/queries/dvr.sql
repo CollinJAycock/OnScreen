@@ -249,6 +249,14 @@ WHERE status = 'recording'
   AND NOT (id = ANY(@exclude::uuid[]))
 RETURNING id, title;
 
+-- name: FailInterruptedRecordings :exec
+-- A server stopping gracefully fails the captures it killed. Guarded on
+-- status: a recording the user cancelled (or that finished) moments before
+-- the stop keeps its status instead of becoming "interrupted".
+UPDATE recordings
+SET status = 'failed', error = 'interrupted by server restart', updated_at = NOW()
+WHERE id = ANY(@ids::uuid[]) AND status = 'recording';
+
 -- name: SetRecordingCompleted :exec
 -- Worker finalize path: link media_items row, transition to completed.
 UPDATE recordings

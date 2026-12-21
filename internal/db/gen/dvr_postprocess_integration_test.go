@@ -340,6 +340,24 @@ func TestDVROwnership_Integration(t *testing.T) {
 		t.Errorf("release overwrote a cancellation: %q", got.Status)
 	}
 
+	// A graceful shutdown fails its killed captures, but a capture the user
+	// cancelled just before the stop stays cancelled.
+	killed, cancelled := airing("Killed by shutdown"), airing("Cancelled before shutdown")
+	claim(killed, "node-a")
+	claim(cancelled, "node-a")
+	if err := q.SetRecordingStatus(ctx, gen.SetRecordingStatusParams{ID: cancelled, Status: "cancelled"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.FailInterruptedRecordings(ctx, []uuid.UUID{killed, cancelled}); err != nil {
+		t.Fatalf("FailInterruptedRecordings: %v", err)
+	}
+	if got, _ := q.GetRecording(ctx, killed); got.Status != "failed" || got.Error == nil || *got.Error != "interrupted by server restart" {
+		t.Errorf("killed capture = status %q error %v, want failed as interrupted", got.Status, got.Error)
+	}
+	if got, _ := q.GetRecording(ctx, cancelled); got.Status != "cancelled" {
+		t.Errorf("shutdown relabelled a cancelled capture %q", got.Status)
+	}
+
 	// Post-processing goes to the node holding the capture.
 	done := airing("Finished")
 	claim(done, "node-a")

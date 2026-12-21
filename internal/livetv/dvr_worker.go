@@ -709,16 +709,23 @@ func (w *DVRWorker) shutdownActive() {
 		s.upstream.Close()
 	}
 	// The captures were killed, not finalized: fail them now rather than
-	// leave them 'recording' until their heartbeat goes stale. Best effort
-	// (the database may already be going away); the stale-heartbeat
-	// reconcile on any server is the backstop.
+	// leave them 'recording' until their heartbeat goes stale. Only rows
+	// still 'recording' are touched: w.active also holds captures the user
+	// cancelled (they stay in the map until ffmpeg finalizes), and those
+	// must stay cancelled. Best effort (the database may already be going
+	// away); the stale-heartbeat reconcile on any server is the backstop.
+	if len(sessions) == 0 {
+		return
+	}
+	ids := make([]uuid.UUID, len(sessions))
+	for i, s := range sessions {
+		ids[i] = s.recID
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	for _, s := range sessions {
-		if err := w.q.SetRecordingFailed(ctx, s.recID, "interrupted by server restart"); err != nil {
-			w.logger.WarnContext(ctx, "dvr: mark interrupted capture failed at shutdown",
-				"recording_id", s.recID, "err", err)
-		}
+	if err := w.q.FailInterruptedRecordings(ctx, ids); err != nil {
+		w.logger.WarnContext(ctx, "dvr: mark interrupted captures failed at shutdown",
+			"count", len(ids), "err", err)
 	}
 }
 

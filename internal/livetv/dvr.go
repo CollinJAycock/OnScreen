@@ -180,6 +180,10 @@ type DVRQuerier interface {
 	// stopped), skipping exclude (this server's own captures). Returns the
 	// IDs it failed.
 	FailStaleRecordings(ctx context.Context, staleAfter time.Duration, exclude []uuid.UUID) ([]uuid.UUID, error)
+	// FailInterruptedRecordings fails the given recordings as interrupted,
+	// but only those still 'recording': a capture the user cancelled just
+	// before a shutdown stays cancelled.
+	FailInterruptedRecordings(ctx context.Context, ids []uuid.UUID) error
 	SetRecordingCompleted(ctx context.Context, id uuid.UUID, itemID uuid.UUID) error
 	SetRecordingFailed(ctx context.Context, id uuid.UUID, errMsg string) error
 	DeleteRecording(ctx context.Context, id uuid.UUID) error

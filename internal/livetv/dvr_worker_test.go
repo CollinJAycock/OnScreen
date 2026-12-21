@@ -230,6 +230,20 @@ func (q *dvrFakeQuerier) FailStaleRecordings(_ context.Context, staleAfter time.
 	return failed, nil
 }
 
+// FailInterruptedRecordings mirrors the SQL: only rows still 'recording'.
+func (q *dvrFakeQuerier) FailInterruptedRecordings(_ context.Context, ids []uuid.UUID) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, id := range ids {
+		if r, ok := q.recs[id]; ok && r.Status == RecordingStatusRecording {
+			msg := "interrupted by server restart"
+			r.Status = RecordingStatusFailed
+			r.Error = &msg
+		}
+	}
+	return nil
+}
+
 func (q *dvrFakeQuerier) GetRecording(_ context.Context, id uuid.UUID) (Recording, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
