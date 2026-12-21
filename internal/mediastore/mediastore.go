@@ -235,28 +235,76 @@ func (l Local) resolve(key string) string {
 	return key
 }
 
-// Open implements Store.
+// ErrNotRegular is Local's refusal of a key that names something other than a
+// regular file — a directory, device, FIFO or socket — directly or through a
+// symbolic link. It is an ErrNotFound, so handlers 404.
+//
+// A link planted in a library folder can point anywhere the server can read.
+// Links to regular files stay allowed (debrid and rclone libraries are built
+// from links that leave the library root); a link to /dev/zero, a FIFO (whose
+// open blocks a request goroutine) or a directory is never media.
+var ErrNotRegular = fmt.Errorf("%w (not a regular file)", ErrNotFound)
+
+// Open implements Store. The key must resolve to a regular file (see
+// ErrNotRegular); it is checked before the open, since opening a FIFO blocks,
+// and again on the open handle.
 func (l Local) Open(_ context.Context, key string) (io.ReadSeekCloser, error) {
-	f, err := os.Open(l.resolve(key))
+	p := l.resolve(key)
+	if _, err := regularStat(p); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(p)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, ErrNotRegular
+	}
 	return f, nil
 }
 
-// Stat implements Store.
+// Stat implements Store. Like Open, it refuses anything but a regular file.
 func (l Local) Stat(_ context.Context, key string) (FileInfo, error) {
-	fi, err := os.Stat(l.resolve(key))
+	fi, err := regularStat(l.resolve(key))
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return FileInfo{}, ErrNotFound
-		}
 		return FileInfo{}, err
 	}
 	return FileInfo{Size: fi.Size(), ModTime: fi.ModTime()}, nil
+}
+
+// regularStat stats p, following links, and refuses a non-regular target.
+func regularStat(p string) (fs.FileInfo, error) {
+	fi, err := os.Stat(p)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, ErrNotRegular
+	}
+	return fi, nil
+}
+
+// IsSymlink reports whether key is a symbolic link on the local filesystem
+// (its last element, the kind of entry a library walk finds), either in Local
+// directly or as the active backend behind a Provider. false for object
+// storage, which has no links, and when key can't be read.
+func IsSymlink(s Store, key string) bool {
+	if p, ok := s.(*Provider); ok {
+		s = p.current()
+	}
+	l, ok := s.(Local)
+	if !ok {
+		return false
+	}
+	fi, err := os.Lstat(l.resolve(key))
+	return err == nil && fi.Mode()&fs.ModeSymlink != 0
 }
 
 // SignedURL implements Store. Local FS can't offload to a CDN, so it returns ""

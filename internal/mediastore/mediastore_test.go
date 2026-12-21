@@ -470,3 +470,48 @@ func TestSourceURL_RefusesManifestObjects(t *testing.T) {
 		t.Errorf("Local: SourceURL = (%q, %v), want (\"\", nil)", u, err)
 	}
 }
+
+// symlinkOrSkip creates link → target, skipping where the OS refuses links.
+func symlinkOrSkip(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+}
+
+// B2: a link planted in a library folder can point anywhere the server can
+// read. Local refuses to open or stat anything that isn't a regular file — a
+// directory, a device, a FIFO (whose open would block), directly or through a
+// link — so the serve paths 404 instead of streaming it.
+func TestLocal_RefusesNonRegularTargets(t *testing.T) {
+	dir := t.TempDir()
+	linkToDir := filepath.Join(dir, "Movie (2024).mkv")
+	symlinkOrSkip(t, t.TempDir(), linkToDir)
+	for name, key := range map[string]string{
+		"directory":         dir,
+		"link to directory": linkToDir,
+	} {
+		if _, err := (Local{}).Stat(context.Background(), key); !errors.Is(err, ErrNotRegular) || !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: Stat err = %v, want ErrNotRegular (an ErrNotFound)", name, err)
+		}
+		if f, err := (Local{}).Open(context.Background(), key); !errors.Is(err, ErrNotRegular) {
+			if f != nil {
+				f.Close()
+			}
+			t.Errorf("%s: Open err = %v, want ErrNotRegular", name, err)
+		}
+	}
+	// A link to a regular file still opens: debrid / rclone libraries are
+	// built from links that leave the library root.
+	target := writeTemp(t, "media-bytes")
+	link := filepath.Join(dir, "Linked (2024).mkv")
+	symlinkOrSkip(t, target, link)
+	f, err := (Local{}).Open(context.Background(), link)
+	if err != nil {
+		t.Fatalf("link to a regular file: Open = %v", err)
+	}
+	f.Close()
+	if !IsSymlink(Local{}, link) || !IsSymlink(NewProvider(Local{}), link) || IsSymlink(Local{}, target) {
+		t.Error("IsSymlink misreports the link / its target")
+	}
+}

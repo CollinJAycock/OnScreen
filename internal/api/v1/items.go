@@ -2519,6 +2519,10 @@ func (h *ItemHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Same as StreamFile: never hand out a linked file with no probed media.
+	if refuseUnprobedLink(w, r, h.mediaStore(), h.logger, file, item) {
+		return
+	}
 
 	// Parental watch limit. A download hands over the whole file, so a
 	// restricted profile outside its allowed hours could otherwise take the
@@ -2648,7 +2652,13 @@ func (h *ItemHandler) StreamFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Enforce per-library ACL and content rating restriction via the parent item.
-	if _, ok := loadVisibleItem(w, r, h.media, h.access, h.logger, file.MediaItemID); !ok {
+	item, ok := loadVisibleItem(w, r, h.media, h.access, h.logger, file.MediaItemID)
+	if !ok {
+		return
+	}
+	// A planted link to a non-media file (the server's .env, say) is indexed
+	// with minimal metadata; never stream it (see refuseUnprobedLink).
+	if refuseUnprobedLink(w, r, h.mediaStore(), h.logger, file, item) {
 		return
 	}
 

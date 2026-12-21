@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -471,6 +472,21 @@ func (s *Scanner) walkLibraryFiles(ctx context.Context, walkPaths, paths []strin
 					return filepath.SkipDir
 				}
 				return nil
+			}
+			// Only regular files are media. A symbolic link is followed only
+			// to a regular file: debrid / rclone libraries link out of the
+			// library root, but a planted link to a directory, device or FIFO
+			// is never media (and a FIFO's open would block the scan). A
+			// dangling link is still collected, as before, so a mount that is
+			// briefly offline doesn't read as a library of deleted files.
+			if t := d.Type(); !t.IsRegular() {
+				if t&fs.ModeSymlink == 0 {
+					return nil // device, FIFO, socket
+				}
+				if fi, serr := os.Stat(path); serr == nil && !fi.Mode().IsRegular() {
+					s.logger.WarnContext(ctx, "scan: skipping link to a non-regular file", "path", path)
+					return nil
+				}
 			}
 			collect(path)
 			return nil
