@@ -112,15 +112,26 @@ type seasonEpisode struct {
 	file    *media.File // the episode's first active file; nil = none
 	path    string      // file's path when it exists on disk
 	changed bool        // file differs from the one last examined (or never examined)
-	intro   bool        // has an intro marker (any source)
-	credits bool        // has a credits marker (any source)
+	// replaced: examined before, with a different file. Its auto-detected
+	// markers were found in that old file, so they don't count: the episode
+	// is detected again, and a stale marker nothing replaces is dropped
+	// (staleIntro, staleCredits). Manual and chapter markers still count.
+	replaced bool
+	intro    bool // has an intro marker that counts (see replaced)
+	credits  bool // has a credits marker that counts (see replaced)
+	// staleIntro, staleCredits: replaced, with an auto marker of that kind.
+	staleIntro, staleCredits bool
 }
 
 // detectSeason runs one season. full re-examines every episode (DetectSeason);
 // otherwise only episodes whose file changed since their last attempt are
 // fingerprinted (plus their neighbours, to align against) and blackdetected,
 // and credits detection skips episodes that already have a credits marker.
-// fileSet is the season's file set to record as attempted ("" = don't).
+// An episode whose file was replaced since it was examined doesn't count its
+// auto-detected markers (they describe the old file): it is detected again,
+// and a stale marker the new file doesn't show is dropped. Manual and
+// chapter markers always count. fileSet is the season's file set to record
+// as attempted ("" = don't).
 func (d *Detector) detectSeason(ctx context.Context, seasonID uuid.UUID, fileSet string, full bool) error {
 	episodes, err := d.mediaSvc.ListChildren(ctx, seasonID)
 	if err != nil {
@@ -161,23 +172,37 @@ func (d *Detector) detectSeason(ctx context.Context, seasonID uuid.UUID, fileSet
 	for i := range episodes {
 		ep := &eps[i]
 		ep.item = &episodes[i]
+		files, ferr := d.mediaSvc.GetFiles(ctx, ep.item.ID)
+		if ferr == nil && len(files) > 0 {
+			ep.file = &files[0]
+			k, examined := tried[ep.item.ID]
+			ep.changed = !examined || k != keyOf(ep.file)
+			// Only an episode examined before with another file is known
+			// to carry that file's markers. One never examined (markers
+			// from before the attempt records existed) keeps them, or
+			// every returning season would be re-detected in full once.
+			ep.replaced = examined && ep.changed
+		}
 		for _, m := range markers {
-			if m.MediaItemID == ep.item.ID {
-				ep.intro = ep.intro || m.Kind == "intro"
-				ep.credits = ep.credits || m.Kind == "credits"
+			if m.MediaItemID != ep.item.ID {
+				continue
+			}
+			stale := ep.replaced && m.Source == "auto"
+			switch m.Kind {
+			case "intro":
+				ep.intro = ep.intro || !stale
+				ep.staleIntro = ep.staleIntro || stale
+			case "credits":
+				ep.credits = ep.credits || !stale
+				ep.staleCredits = ep.staleCredits || stale
 			}
 		}
-		files, ferr := d.mediaSvc.GetFiles(ctx, ep.item.ID)
 		if ferr != nil {
 			retry = true
 			continue
 		}
-		if len(files) == 0 {
+		if ep.file == nil {
 			continue
-		}
-		ep.file = &files[0]
-		if k, ok := tried[ep.item.ID]; !ok || k != keyOf(ep.file) {
-			ep.changed = true
 		}
 		if !full && !ep.changed {
 			continue // nothing to do for it, unless a target needs it as a neighbour (below)
@@ -267,10 +292,17 @@ func (d *Detector) detectSeason(ctx context.Context, seasonID uuid.UUID, fileSet
 		}
 	}
 	intros := detectIntrosFor(fps, eval, alignNeighbours)
+	hasFP := func(j int) bool { return len(fps[j]) > 0 }
 	var intrWritten int
 	for _, i := range eval {
 		intro := intros[i]
 		if intro.lengthFrames < minIntroFrames {
+			// A replaced file's old auto intro that the new file doesn't
+			// show is dropped, as long as there was something to compare
+			// it with: with no fingerprinted neighbour nothing was learnt.
+			if eps[i].staleIntro && len(nearest(i, len(fps), 1, hasFP)) > 0 {
+				d.dropStaleMarker(ctx, q, eps[i].item.ID, "intro")
+			}
 			continue
 		}
 		startMs := framesToMs(intro.startFrame)
@@ -293,7 +325,7 @@ func (d *Detector) detectSeason(ctx context.Context, seasonID uuid.UUID, fileSet
 		}
 		done := !fpRetry[i]
 		if full || !ep.credits {
-			if cerr := d.detectCreditsForItem(ctx, ep.item, ep.path); cerr != nil {
+			if cerr := d.detectCreditsForItem(ctx, ep.item, ep.path, ep.staleCredits); cerr != nil {
 				if errors.Is(cerr, exec.ErrNotFound) {
 					return fmt.Errorf("%w: %w", errToolMissing, cerr)
 				}
@@ -429,14 +461,16 @@ func (d *Detector) DetectCredits(ctx context.Context, episodeID uuid.UUID) error
 	if !ok {
 		return nil
 	}
-	_ = d.detectCreditsForItem(ctx, item, path)
+	_ = d.detectCreditsForItem(ctx, item, path, false)
 	return nil
 }
 
 // detectCreditsForItem blackdetects the tail of path and writes the credits
 // marker. The error is blackdetect's (already logged), for the caller's
 // retry decision; nil when it ran, whether or not credits were found.
-func (d *Detector) detectCreditsForItem(ctx context.Context, ep *media.Item, path string) error {
+// dropStale removes an auto credits marker when blackdetect ran and found no
+// credits: the marker came from a file the episode no longer has.
+func (d *Detector) detectCreditsForItem(ctx context.Context, ep *media.Item, path string, dropStale bool) error {
 	if ep.DurationMS == nil || *ep.DurationMS <= 0 {
 		return nil
 	}
@@ -447,21 +481,38 @@ func (d *Detector) detectCreditsForItem(ctx context.Context, ep *media.Item, pat
 			"episode_id", ep.ID, "path", path, "err", err)
 		return err
 	}
-	if creditStartMs <= 0 {
-		return nil
-	}
+	q := gen.New(d.pool)
 	// Require the detected black region to be within the last N seconds —
 	// otherwise it's a mid-show fade, not the credits roll.
 	endMs := *ep.DurationMS
-	if creditStartMs >= endMs || endMs-creditStartMs > int64(creditsTailSeconds)*1000 {
+	if creditStartMs <= 0 || creditStartMs >= endMs || endMs-creditStartMs > int64(creditsTailSeconds)*1000 {
+		if dropStale {
+			d.dropStaleMarker(ctx, q, ep.ID, "credits")
+		}
 		return nil
 	}
-	q := gen.New(d.pool)
 	if err := d.upsertAutoMarker(ctx, q, ep.ID, "credits", creditStartMs, endMs); err != nil {
 		d.logger.WarnContext(ctx, "upsert credits marker",
 			"episode_id", ep.ID, "err", err)
 	}
 	return nil
+}
+
+// dropStaleMarker deletes the episode's auto-detected marker of kind: one
+// found in a file the episode no longer has, which detection on the new file
+// didn't find again. Manual and chapter markers are left alone (the query
+// only deletes source 'auto'). Not on a cancelled pass: that detection
+// didn't really finish.
+func (d *Detector) dropStaleMarker(ctx context.Context, q *gen.Queries, episodeID uuid.UUID, kind string) {
+	if ctx.Err() != nil {
+		return
+	}
+	if err := q.DeleteAutoIntroMarker(ctx, gen.DeleteAutoIntroMarkerParams{MediaItemID: episodeID, Kind: kind}); err != nil {
+		d.logger.WarnContext(ctx, "drop stale marker", "episode_id", episodeID, "kind", kind, "err", err)
+		return
+	}
+	d.logger.InfoContext(ctx, "dropped stale auto marker of a replaced file",
+		"episode_id", episodeID, "kind", kind)
 }
 
 // upsertAutoMarker writes an auto-sourced marker unless a manual marker of

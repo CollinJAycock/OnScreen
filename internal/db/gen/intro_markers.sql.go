@@ -12,6 +12,25 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deleteAutoIntroMarker = `-- name: DeleteAutoIntroMarker :exec
+DELETE FROM intro_markers
+WHERE media_item_id = $1 AND kind = $2 AND source = 'auto'
+`
+
+type DeleteAutoIntroMarkerParams struct {
+	MediaItemID uuid.UUID `json:"media_item_id"`
+	Kind        string    `json:"kind"`
+}
+
+// Drops an auto-detected marker that detection found stale (the episode's
+// file was replaced and the new one showed no such region). Manual and
+// chapter markers are never touched, even one set since the detector read
+// the season.
+func (q *Queries) DeleteAutoIntroMarker(ctx context.Context, arg DeleteAutoIntroMarkerParams) error {
+	_, err := q.db.Exec(ctx, deleteAutoIntroMarker, arg.MediaItemID, arg.Kind)
+	return err
+}
+
 const deleteIntroMarker = `-- name: DeleteIntroMarker :exec
 DELETE FROM intro_markers
 WHERE media_item_id = $1 AND kind = $2
@@ -194,9 +213,23 @@ WITH candidates AS (
     WHERE s.library_id = $2
       AND s.type = 'season'
       AND s.deleted_at IS NULL
-      AND NOT EXISTS (
-        SELECT 1 FROM intro_markers im
-        WHERE im.media_item_id = ep.id AND im.kind = 'intro'
+      AND (
+        NOT EXISTS (
+          SELECT 1 FROM intro_markers im
+          WHERE im.media_item_id = ep.id AND im.kind = 'intro'
+        )
+        OR (
+          EXISTS (
+            SELECT 1 FROM intro_detection_episode_attempts a
+            WHERE a.episode_id = ep.id
+              AND (a.file_id, a.file_size, a.file_hash)
+                  IS DISTINCT FROM (mf.id, mf.file_size, COALESCE(mf.file_hash, ''))
+          )
+          AND EXISTS (
+            SELECT 1 FROM intro_markers im
+            WHERE im.media_item_id = ep.id AND im.source = 'auto'
+          )
+        )
       )
 ),
 current_sets AS (
@@ -222,7 +255,9 @@ type ListSeasonsNeedingIntroDetectionRow struct {
 }
 
 // Seasons with at least one file-bearing, non-deleted episode that still
-// lacks an intro marker (any source), with their current episode file set
+// lacks an intro marker (any source), or whose file was replaced since
+// detection last examined it while it still carries auto-detected markers
+// (found in the old file, so stale), with their current episode file set
 // (intro_season_file_set, migration 00074). DetectLibrary scopes its pass to
 // these so a full-library scan doesn't re-fingerprint the tens of thousands
 // of episodes already marked.

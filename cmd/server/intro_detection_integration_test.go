@@ -9,6 +9,9 @@
 //   - a season that comes back examines only its new or changed episodes
 //     (plus a few neighbours to align against), and skips credits detection
 //     where a credits marker exists;
+//   - a replaced episode file's auto markers are re-detected (dropped when
+//     the new file doesn't show them), while manual markers stand;
+//   - a missing tool or a missing episode file costs no decoding;
 //   - the admin re-run stays unconditional.
 //
 // Run with: go test -tags "dev integration" ./cmd/server/ -run Integration_IntroDetection
@@ -28,6 +31,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/onscreen/onscreen/internal/db/gen"
@@ -43,9 +47,10 @@ type introFixture struct {
 	show uuid.UUID
 	dir  string
 
-	frames map[string][]uint32 // fingerprint per file path
-	fails  map[string]error    // fingerprint error per file path
-	fp, bd map[string]int      // tool calls per file path
+	frames  map[string][]uint32 // fingerprint per file path
+	fails   map[string]error    // fingerprint error per file path
+	credits map[string]int64    // blackdetect's credits start (ms) per file path
+	fp, bd  map[string]int      // tool calls per file path
 }
 
 func newIntroFixture(t *testing.T) *introFixture {
@@ -59,7 +64,8 @@ func newIntroFixture(t *testing.T) *introFixture {
 		t.Fatal(err)
 	}
 	f := &introFixture{t: t, pool: pool, lib: lib.ID, dir: t.TempDir(),
-		frames: map[string][]uint32{}, fails: map[string]error{}, fp: map[string]int{}, bd: map[string]int{}}
+		frames: map[string][]uint32{}, fails: map[string]error{}, credits: map[string]int64{},
+		fp: map[string]int{}, bd: map[string]int{}}
 	f.show = f.item("show", "Show "+uuid.NewString()[:6], nil, nil)
 	return f
 }
@@ -110,7 +116,7 @@ func (f *introFixture) detector() *intromarker.Detector {
 		},
 		func(_ context.Context, path string, _, _ int) (int64, error) {
 			f.bd[path]++
-			return 0, nil
+			return f.credits[path], nil
 		})
 }
 
@@ -260,6 +266,24 @@ func TestIntegration_IntroDetection_IntroSeasonMarkedOnce(t *testing.T) {
 	if fp, bd := f.calls(); fp != 0 || bd != 0 {
 		t.Errorf("fully marked season re-decoded: %d, %d", fp, bd)
 	}
+
+	// Auto markers from before the attempt records existed (an install
+	// upgraded past migration 00074) aren't taken for a replaced file's:
+	// the fully marked season still isn't decoded again.
+	if _, err := f.pool.Exec(ctx, `
+		DELETE FROM intro_detection_episode_attempts a USING media_items ep
+		WHERE ep.id = a.episode_id AND ep.parent_id = $1`, s); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(ctx, `DELETE FROM intro_detection_season_attempts WHERE season_id = $1`, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := det.DetectLibrary(ctx, f.lib); err != nil {
+		t.Fatal(err)
+	}
+	if fp, bd := f.calls(); fp != 0 || bd != 0 {
+		t.Errorf("fully marked season with no attempt records re-decoded: %d, %d", fp, bd)
+	}
 }
 
 // A missing tool is not the file's fault: nothing is recorded, and the next
@@ -330,5 +354,108 @@ func TestIntegration_IntroDetection_MissingTargetFileSkipsNeighbours(t *testing.
 		if fp, bd := f.calls(); fp != 0 || bd != 0 {
 			t.Errorf("pass %d with the new episode's file missing: %d fingerprints, %d blackdetects; want none", pass, fp, bd)
 		}
+	}
+}
+
+// marker returns the episode's marker of kind as source and start, or ok
+// false when there is none.
+func (f *introFixture) marker(ep uuid.UUID, kind string) (source string, startMs int64, ok bool) {
+	f.t.Helper()
+	err := f.pool.QueryRow(context.Background(),
+		`SELECT source, start_ms FROM intro_markers WHERE media_item_id = $1 AND kind = $2`, ep, kind).Scan(&source, &startMs)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", 0, false
+	}
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return source, startMs, true
+}
+
+// An episode whose file is replaced keeps none of the old file's auto
+// markers: they are re-detected in the new file, and dropped when it
+// doesn't show them. Manual markers still win. This holds in a fully
+// marked season too, which the automatic pass otherwise leaves alone.
+func TestIntegration_IntroDetection_ReplacedFileRedetectsAutoMarkers(t *testing.T) {
+	f := newIntroFixture(t)
+	ctx := context.Background()
+	det := f.detector()
+	s := f.season(1)
+	intro := randomFrames(4242, 80)
+	withIntroAt := func(offset int, seed uint64) []uint32 {
+		out := append([]uint32{}, randomFrames(seed, offset)...)
+		out = append(out, intro...)
+		return append(out, randomFrames(seed+1000, 200)...)
+	}
+	var eps []uuid.UUID
+	var paths []string
+	for i := 1; i <= 4; i++ {
+		id, p := f.episode(s, i, withIntroAt(0, uint64(100+i)))
+		f.credits[p] = 1450000
+		eps, paths = append(eps, id), append(paths, p)
+	}
+	if err := det.DetectLibrary(ctx, f.lib); err != nil {
+		t.Fatal(err)
+	}
+	if f.markers("intro") != 4 || f.markers("credits") != 4 {
+		t.Fatalf("first pass: %d intro, %d credits markers; want 4, 4", f.markers("intro"), f.markers("credits"))
+	}
+	f.calls()
+
+	replace := func(path string) {
+		t.Helper()
+		if _, err := f.pool.Exec(ctx, `UPDATE media_files SET file_hash = 'replaced-' || file_hash WHERE file_path = $1`, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Episode 1's new release has no intro and no credits.
+	replace(paths[0])
+	f.frames[paths[0]] = randomFrames(7, 300)
+	f.credits[paths[0]] = 0
+	// Episode 2's new release has a 40-frame cold open before the intro and
+	// shorter credits.
+	replace(paths[1])
+	f.frames[paths[1]] = withIntroAt(40, 9)
+	f.credits[paths[1]] = 1400000
+	// Episode 3's markers were set by hand before its file was replaced.
+	if _, err := f.pool.Exec(ctx, `UPDATE intro_markers SET source = 'manual', start_ms = 1234 WHERE media_item_id = $1`, eps[2]); err != nil {
+		t.Fatal(err)
+	}
+	replace(paths[2])
+
+	if err := det.DetectLibrary(ctx, f.lib); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := f.marker(eps[0], "intro"); ok {
+		t.Error("episode 1: the old file's auto intro survived a new file without one")
+	}
+	if _, _, ok := f.marker(eps[0], "credits"); ok {
+		t.Error("episode 1: the old file's auto credits survived a new file without them")
+	}
+	if src, start, ok := f.marker(eps[1], "intro"); !ok || src != "auto" || start < 3000 {
+		t.Errorf("episode 2 intro = %q at %d ms (ok=%v), want re-detected after the cold open", src, start, ok)
+	}
+	if src, start, ok := f.marker(eps[1], "credits"); !ok || src != "auto" || start != 1400000 {
+		t.Errorf("episode 2 credits = %q at %d ms (ok=%v), want re-detected at 1400000", src, start, ok)
+	}
+	for _, kind := range []string{"intro", "credits"} {
+		if src, start, ok := f.marker(eps[2], kind); !ok || src != "manual" || start != 1234 {
+			t.Errorf("episode 3 %s = %q at %d ms (ok=%v), want the manual marker untouched", kind, src, start, ok)
+		}
+	}
+	if src, start, ok := f.marker(eps[3], "intro"); !ok || src != "auto" || start != 0 {
+		t.Errorf("episode 4 (unchanged) intro = %q at %d ms (ok=%v), want its marker kept", src, start, ok)
+	}
+	if f.bd[paths[2]] != 0 || f.bd[paths[3]] != 0 {
+		t.Errorf("blackdetected %v; want neither the manual-credits episode nor the unchanged one", f.bd)
+	}
+	f.calls()
+
+	// Settled: the next pass has nothing to do.
+	if err := det.DetectLibrary(ctx, f.lib); err != nil {
+		t.Fatal(err)
+	}
+	if fp, bd := f.calls(); fp != 0 || bd != 0 {
+		t.Errorf("pass after the re-detection: %d fingerprints, %d blackdetects; want none", fp, bd)
 	}
 }
