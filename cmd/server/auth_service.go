@@ -34,6 +34,10 @@ type authQuerier interface {
 	// admin-chosen library set instead of seeing nothing.
 	GrantAutoLibrariesToUser(ctx context.Context, userID uuid.UUID) error
 	CreateSession(ctx context.Context, arg gen.CreateSessionParams) (gen.Session, error)
+	// CreatePairedSession is CreateSession for a device a pair claim signed
+	// in: it records the claiming session's chain, and makes no row when that
+	// session is gone.
+	CreatePairedSession(ctx context.Context, arg gen.CreatePairedSessionParams) (gen.Session, error)
 	GetSessionByTokenHash(ctx context.Context, tokenHash string) (gen.Session, error)
 	// Matches the current OR the immediately-previous hash, so a superseded
 	// refresh token resolves to its session instead of looking like garbage.
@@ -732,10 +736,17 @@ func (s *authService) revokeSegmentTokens(ctx context.Context, userID uuid.UUID)
 }
 
 // revokeSessionAPIKeys is the API-key leg of a session-family burn: it deletes
-// the personal API keys the burned session minted. Whoever replayed the stolen
-// refresh token held a full access token for that session and could have
-// minted a key with it; a key reads the user's live epoch on every request, so
-// the epoch bump never reaches it and it would outlive the theft response.
+// the personal API keys the burned session minted, and those minted by any
+// device it signed in through a pair claim (directly or via other paired
+// devices; the chain is on each key, so a paired device signed out first
+// doesn't hide its keys). Whoever replayed the stolen refresh token held a
+// full access token for that session and could have minted a key with it, or
+// paired a device of their own and minted one there; a key reads the user's
+// live epoch on every request, so the epoch bump never reaches it and it would
+// outlive the theft response. Devices the burned session paired lose their
+// sessions with everything else (DeleteSessionsForUser), and a claim it made
+// that a device hasn't collected yet is refused at the poll (the session is
+// gone, see issuePairedTokenPair).
 // Keys minted from the owner's other sign-ins are kept, because most reuse
 // wipes are the owner's own clients (see refreshReuseGrace). Returns how many
 // keys went and whether the delete landed; a failure is logged at ERROR like
@@ -1129,6 +1140,22 @@ func (s *authService) validateSecondFactor(ctx context.Context, user gen.User, c
 // again; the raw refresh token never left this function, so nothing could
 // have used it.
 func (s *authService) issueTokenPair(ctx context.Context, user gen.User) (*v1.TokenPair, error) {
+	return s.mintTokenPair(ctx, user, uuid.Nil)
+}
+
+// issuePairedTokenPair is issueTokenPair for a device a pair claim signed in:
+// the new session records claimedBy (the sign-in that claimed the code) and
+// that sign-in's own pairing chain, so refresh-token reuse detection on any of
+// them also revokes the API keys this device mints. v1.ErrPairClaimRevoked
+// when claimedBy can no longer refresh (signed out, revoked, burned by the
+// theft response since the claim) or the chain is too deep: no session then.
+func (s *authService) issuePairedTokenPair(ctx context.Context, user gen.User, claimedBy uuid.UUID) (*v1.TokenPair, error) {
+	return s.mintTokenPair(ctx, user, claimedBy)
+}
+
+// mintTokenPair is issueTokenPair / issuePairedTokenPair (claimedBy !=
+// uuid.Nil).
+func (s *authService) mintTokenPair(ctx context.Context, user gen.User, claimedBy uuid.UUID) (*v1.TokenPair, error) {
 	raw, hash, err := auth.IssueRefreshToken()
 	if err != nil {
 		return nil, fmt.Errorf("issue refresh token: %w", err)
@@ -1145,7 +1172,23 @@ func (s *authService) issueTokenPair(ctx context.Context, user gen.User) (*v1.To
 		params.Platform = nonEmpty(c.Platform)
 		params.IpAddr = c.IP
 	}
-	session, err := s.db.CreateSession(ctx, params)
+	var session gen.Session
+	if claimedBy == uuid.Nil {
+		session, err = s.db.CreateSession(ctx, params)
+	} else {
+		session, err = s.db.CreatePairedSession(ctx, gen.CreatePairedSessionParams{
+			TokenHash:  params.TokenHash,
+			ClientName: params.ClientName,
+			Platform:   params.Platform,
+			IpAddr:     params.IpAddr,
+			ExpiresAt:  params.ExpiresAt,
+			PairedBy:   claimedBy,
+			UserID:     user.ID,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, v1.ErrPairClaimRevoked
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("create session: %w", err)
 	}

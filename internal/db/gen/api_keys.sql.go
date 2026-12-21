@@ -25,8 +25,12 @@ func (q *Queries) CountAPIKeysForUser(ctx context.Context, userID uuid.UUID) (in
 
 const createAPIKey = `-- name: CreateAPIKey :one
 
-INSERT INTO api_keys (user_id, name, key_hash, key_prefix, scope, expires_at, created_session_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO api_keys (user_id, name, key_hash, key_prefix, scope, expires_at,
+                      created_session_id, created_session_paired_by)
+VALUES ($1, $2, $3, $4, $5, $6,
+        $7,
+        (SELECT s.paired_by_session_ids FROM sessions s
+         WHERE s.id = $7 AND s.user_id = $1))
 RETURNING id, user_id, name, key_prefix, scope, created_at, last_used_at, expires_at
 `
 
@@ -55,7 +59,9 @@ type CreateAPIKeyRow struct {
 // created_session_id is the sign-in (sessions.id, the token's sid claim) the
 // key was minted from, NULL when the token carried none: refresh-token reuse
 // detection revokes the keys its burned session minted
-// (DeleteAPIKeysForSession).
+// (DeleteAPIKeysForSession). created_session_paired_by copies that session's
+// pairing chain (sessions.paired_by_session_ids), so the keys of a device a
+// burned session paired go too, even once that device's session is gone.
 func (q *Queries) CreateAPIKey(ctx context.Context, arg CreateAPIKeyParams) (CreateAPIKeyRow, error) {
 	row := q.db.QueryRow(ctx, createAPIKey,
 		arg.UserID,
@@ -141,7 +147,8 @@ func (q *Queries) DeleteAPIKeyForUser(ctx context.Context, arg DeleteAPIKeyForUs
 const deleteAPIKeysForSession = `-- name: DeleteAPIKeysForSession :execrows
 DELETE FROM api_keys
 WHERE user_id = $1
-  AND created_session_id = $2::uuid
+  AND (created_session_id = $2::uuid
+       OR $2::uuid = ANY (created_session_paired_by))
 `
 
 type DeleteAPIKeysForSessionParams struct {
@@ -149,12 +156,14 @@ type DeleteAPIKeysForSessionParams struct {
 	SessionID uuid.UUID `json:"session_id"`
 }
 
-// Revokes the keys one sign-in minted. Run by refresh-token reuse detection:
-// a thief replaying a stolen refresh token can mint a personal key from the
-// session before the owner's client trips the theft response, and a key reads
-// the user's live epoch, so the epoch bump alone never reached it. Keys the
-// owner made from their other sign-ins are kept: most reuse sign-outs are the
-// user's own clients. Rows affected is the number of keys revoked.
+// Revokes the keys one sign-in minted, and those of every sign-in it paired
+// (a device pair claim, directly or through other paired devices). Run by
+// refresh-token reuse detection: a thief replaying a stolen refresh token can
+// mint a personal key from the session, or pair a device of their own and
+// mint one there, before the owner's client trips the theft response, and a
+// key reads the user's live epoch, so the epoch bump alone never reached it.
+// Keys the owner made from their other sign-ins are kept: most reuse sign-outs
+// are the user's own clients. Rows affected is the number of keys revoked.
 func (q *Queries) DeleteAPIKeysForSession(ctx context.Context, arg DeleteAPIKeysForSessionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteAPIKeysForSession, arg.UserID, arg.SessionID)
 	if err != nil {

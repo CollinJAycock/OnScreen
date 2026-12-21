@@ -37,7 +37,18 @@ var ErrPairNotFound = errors.New("pair: not found")
 // PairTokenIssuer issues a TokenPair for a given user id. Provided by the
 // auth service so the pair handler doesn't need to know how sessions are
 // persisted.
-type PairTokenIssuer func(ctx context.Context, userID uuid.UUID) (*TokenPair, error)
+//
+// claimedBy is the sign-in (session id) that claimed the code, uuid.Nil when
+// the claim recorded none. The issuer records it on the new session, so
+// refresh-token reuse detection on that sign-in also revokes the API keys
+// minted from the device it paired, and returns ErrPairClaimRevoked when
+// that sign-in can no longer refresh: a claim made from a session that was
+// burned or signed out before the device polled no longer stands.
+type PairTokenIssuer func(ctx context.Context, userID, claimedBy uuid.UUID) (*TokenPair, error)
+
+// ErrPairClaimRevoked is a PairTokenIssuer's refusal when the sign-in that
+// claimed the code is gone. Poll answers it like an expired code.
+var ErrPairClaimRevoked = errors.New("pair: the sign-in that claimed the code is gone")
 
 const (
 	pairCodeTTL    = 10 * time.Minute // pending code lifespan
@@ -57,6 +68,10 @@ type pairRecord struct {
 	UserID     string    `json:"user_id,omitempty"`
 	DeviceName string    `json:"device_name,omitempty"`
 	ExpiresAt  time.Time `json:"expires_at"`
+	// ClaimedBySession is the session id of the sign-in that claimed the
+	// code (empty for a claim recorded before it was kept). Poll hands it to
+	// the issuer: the device's session descends from it.
+	ClaimedBySession string `json:"claimed_by_session,omitempty"`
 	// Attestation about the device that REQUESTED the code, captured at
 	// creation from the request itself rather than supplied by the claimer.
 	//
@@ -219,8 +234,25 @@ func (h *PairHandler) Poll(w http.ResponseWriter, r *http.Request) {
 		respond.InternalError(w, r)
 		return
 	}
-	pair, err := h.issuer(r.Context(), uid)
+	var claimedBy uuid.UUID
+	if rec.ClaimedBySession != "" {
+		if claimedBy, err = uuid.Parse(rec.ClaimedBySession); err != nil {
+			respond.InternalError(w, r)
+			return
+		}
+	}
+	pair, err := h.issuer(r.Context(), uid, claimedBy)
 	if err != nil {
+		if errors.Is(err, ErrPairClaimRevoked) {
+			// The sign-in that authorised this device was signed out or burned
+			// (refresh-token theft) after the claim: no session for it. The
+			// record is spent; the device starts over.
+			h.logger.WarnContext(r.Context(), "pair: claiming session is gone; refusing to sign the device in",
+				"user_id", uid, "claimed_by_session", claimedBy)
+			_ = h.store.Del(r.Context(), pairKeyDev+deviceToken, pairKeyPIN+rec.PIN)
+			respond.Fail(w, r, http.StatusGone, "PAIR_EXPIRED", "error.pair.expiredOrUsed", nil)
+			return
+		}
 		h.logger.ErrorContext(r.Context(), "pair: issue token", "err", err)
 		respond.InternalError(w, r)
 		return
@@ -355,6 +387,11 @@ func (h *PairHandler) Claim(w http.ResponseWriter, r *http.Request) {
 
 	rec.Status = pairStatusDone
 	rec.UserID = claims.UserID.String()
+	// The device's session will descend from this sign-in: if it turns out
+	// to be stolen, the theft response reaches what the device mints too.
+	if claims.SessionID != uuid.Nil {
+		rec.ClaimedBySession = claims.SessionID.String()
+	}
 	rec.DeviceName = strings.TrimSpace(body.DeviceName)
 	rec.ExpiresAt = time.Now().Add(pairClaimTTL)
 	updated, err := json.Marshal(rec)

@@ -280,7 +280,7 @@ func TestPair_ClaimThenPoll_IssuesTokens(t *testing.T) {
 	store := newMemPairStore()
 	userID := uuid.New()
 	issued := false
-	issuer := func(_ context.Context, uid uuid.UUID) (*TokenPair, error) {
+	issuer := func(_ context.Context, uid, _ uuid.UUID) (*TokenPair, error) {
 		if uid != userID {
 			t.Errorf("issuer got uid %s, want %s", uid, userID)
 		}
@@ -471,7 +471,7 @@ func TestPair_Poll_AcceptsBearerHeader(t *testing.T) {
 
 func TestPair_Claim_AlreadyClaimedReturns409(t *testing.T) {
 	store := newMemPairStore()
-	issuer := func(_ context.Context, uid uuid.UUID) (*TokenPair, error) {
+	issuer := func(_ context.Context, uid, _ uuid.UUID) (*TokenPair, error) {
 		return &TokenPair{AccessToken: "at", UserID: uid}, nil
 	}
 	h := newPairHandler(store, issuer)
@@ -511,5 +511,63 @@ func TestPair_Claim_AlreadyClaimedReturns409(t *testing.T) {
 	h.Claim(rec, req)
 	if rec.Code != http.StatusConflict {
 		t.Errorf("repeat claim: got %d, want 409; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// A stolen session could claim a PIN from the thief's own device, whose poll
+// minted an independent session: its API keys named that session, so the
+// refresh-reuse burn of the stolen one never reached them. The claim now
+// records the claiming session and Poll hands it to the issuer, which ties
+// the device's session to it (and refuses once it is gone).
+func TestPair_ClaimRecordsTheClaimingSession(t *testing.T) {
+	store := newMemPairStore()
+	userID, claimingSession := uuid.New(), uuid.New()
+	var gotClaimedBy uuid.UUID
+	revoked := false
+	issuer := func(_ context.Context, uid, claimedBy uuid.UUID) (*TokenPair, error) {
+		gotClaimedBy = claimedBy
+		if revoked {
+			return nil, ErrPairClaimRevoked
+		}
+		return &TokenPair{AccessToken: "at", UserID: uid}, nil
+	}
+	h := newPairHandler(store, issuer)
+	claimAndPoll := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.CreateCode(rec, httptest.NewRequest("POST", "/api/v1/auth/pair/code", nil))
+		data := decodePairData(t, rec.Body.Bytes())
+		pin, _ := data["pin"].(string)
+		dev, _ := data["device_token"].(string)
+		req := httptest.NewRequest("POST", "/api/v1/auth/pair/claim", strings.NewReader(`{"pin":"`+pin+`"}`))
+		req = req.WithContext(middleware.WithClaims(req.Context(),
+			&auth.Claims{UserID: userID, Username: "alice", SessionID: claimingSession}))
+		rec = httptest.NewRecorder()
+		h.Claim(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("claim: %d %s", rec.Code, rec.Body.String())
+		}
+		rec = httptest.NewRecorder()
+		h.Poll(rec, pollRequest(dev))
+		return rec
+	}
+
+	if rec := claimAndPoll(); rec.Code != http.StatusOK {
+		t.Fatalf("poll: %d %s", rec.Code, rec.Body.String())
+	}
+	if gotClaimedBy != claimingSession {
+		t.Errorf("issuer got claimedBy %v, want the claiming session %v", gotClaimedBy, claimingSession)
+	}
+
+	// The claiming session was burned between claim and poll: no tokens, and
+	// the device is told to start over the way an expired code is.
+	revoked = true
+	rec := claimAndPoll()
+	if rec.Code != http.StatusGone || !strings.Contains(rec.Body.String(), "PAIR_EXPIRED") {
+		t.Fatalf("poll after the claiming session was burned: %d %s, want 410 PAIR_EXPIRED", rec.Code, rec.Body.String())
+	}
+	for k := range store.data {
+		if strings.HasPrefix(k, pairKeyDev) {
+			t.Errorf("refused record %s left behind", k)
+		}
 	}
 }

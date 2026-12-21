@@ -600,6 +600,8 @@ paths:
                   data:
                     $ref: '#/components/schemas/PairPollResponse'
         '404': { $ref: '#/components/responses/NotFound' }
+        '410':
+          description: '`PAIR_EXPIRED`: the code expired or was already collected, or the sign-in that claimed it has been signed out or revoked since (refresh-token theft response included). Request a new code.'
 
   /api/v1/auth/pair/claim:
     post:

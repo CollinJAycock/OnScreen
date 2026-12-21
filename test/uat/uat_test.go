@@ -1529,7 +1529,7 @@ func newPairServer(t *testing.T) (*testServer, uuid.UUID) {
 	ts := newTestServer(t)
 
 	store := newMemPairStore()
-	tokenIssuer := func(_ context.Context, uid uuid.UUID) (*v1.TokenPair, error) {
+	tokenIssuer := func(_ context.Context, uid, _ uuid.UUID) (*v1.TokenPair, error) {
 		return &v1.TokenPair{
 			AccessToken:  "issued-access",
 			RefreshToken: "issued-refresh",

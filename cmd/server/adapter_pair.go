@@ -39,12 +39,17 @@ func (s *pairStore) Del(ctx context.Context, keys ...string) error {
 // pairTokenIssuer wraps authService so the pair handler can mint tokens for a
 // given user id without depending on the full auth surface.
 func pairTokenIssuer(svc *authService, q authQuerier) v1.PairTokenIssuer {
-	return func(ctx context.Context, userID uuid.UUID) (*v1.TokenPair, error) {
+	return func(ctx context.Context, userID, claimedBy uuid.UUID) (*v1.TokenPair, error) {
 		var user gen.User
 		user, err := q.GetUser(ctx, userID)
 		if err != nil {
 			return nil, err
 		}
-		return svc.issueTokenPair(ctx, user)
+		if claimedBy == uuid.Nil {
+			// A claim recorded before claims kept their session (in flight
+			// across the upgrade): nothing to descend from.
+			return svc.issueTokenPair(ctx, user)
+		}
+		return svc.issuePairedTokenPair(ctx, user, claimedBy)
 	}
 }
