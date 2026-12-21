@@ -213,6 +213,27 @@ func IsOurs(path string) bool {
 	return bytes.Contains(head, []byte(Marker))
 }
 
+// readExistingNFO reads the file at path far enough to find Marker and to
+// tell whether it already holds exactly want bytes: at most
+// max(want, markerScanBytes)+1 bytes, so a huge file someone left at the
+// NFO path is never read whole. The result is non-nil whenever the file
+// exists (WriteFile relies on that).
+func readExistingNFO(path string, want int) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, int64(max(want, markerScanBytes))+1))
+	if err != nil {
+		return nil, err
+	}
+	if b == nil {
+		b = []byte{}
+	}
+	return b, nil
+}
+
 // WriteFile writes data (which must carry Marker) to path when path doesn't
 // exist or holds an NFO OnScreen wrote; otherwise it returns ErrNotOurs and
 // leaves the file alone. It writes a temporary file in the same directory
@@ -223,7 +244,7 @@ func WriteFile(path string, data []byte) (written bool, err error) {
 	if !bytes.Contains(data, []byte(Marker)) {
 		return false, errors.New("nfo: refusing to write an NFO without the OnScreen marker")
 	}
-	existing, err := os.ReadFile(path)
+	existing, err := readExistingNFO(path, len(data))
 	switch {
 	case err == nil:
 		if !bytes.Contains(existing[:min(len(existing), markerScanBytes)], []byte(Marker)) {

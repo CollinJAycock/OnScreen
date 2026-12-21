@@ -813,7 +813,8 @@ func (s *Scanner) extractLyrics(ctx context.Context, track *media.Item, filePath
 // readLRCSidecar looks for <basename>.lrc next to the audio file and
 // returns its contents. Case-insensitive match on the ".lrc"
 // extension — ripper tools vary. Returns "" when no sidecar exists,
-// the file is unreadable, or the content is empty.
+// the file is unreadable, over maxLRCSidecarBytes, or the content is
+// empty.
 func readLRCSidecar(audioPath string) string {
 	dir := filepath.Dir(audioPath)
 	base := strings.TrimSuffix(filepath.Base(audioPath), filepath.Ext(audioPath))
@@ -830,7 +831,7 @@ func readLRCSidecar(audioPath string) string {
 		if strings.ToLower(e.Name()) != wantBase {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		data, err := readSidecarFile(filepath.Join(dir, e.Name()), maxLRCSidecarBytes)
 		if err != nil {
 			return ""
 		}
@@ -865,7 +866,9 @@ func findArtOnDisk(dir string, candidates []string) ([]byte, bool) {
 		if !ok {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		// Bounded: a candidate past maxSidecarArtBytes is skipped like an
+		// empty one, so the next candidate still gets its turn.
+		data, err := readSidecarFile(filepath.Join(dir, e.Name()), maxSidecarArtBytes)
 		if err != nil || len(data) == 0 {
 			continue
 		}
