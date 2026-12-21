@@ -631,6 +631,44 @@ export class ApiRequestError extends Error {
  *  taking too long. The user stays signed in; retrying later can succeed. */
 export const REFRESH_UNAVAILABLE_CODE = 'REFRESH_UNAVAILABLE';
 
+/** Server error code (status 400) for a request that carried an OnScreen
+ *  sign-in cookie twice: another app on this host (another port) or a
+ *  sibling domain set one. The server reads neither until the user clears
+ *  this site's cookies. */
+export const AUTH_COOKIE_CONFLICT_CODE = 'AUTH_COOKIE_CONFLICT';
+
+/** sessionStorage key holding why this tab was signed out, for the sign-in
+ *  page to explain (takeAuthNotice). Per tab: it is the tab that redirects. */
+const AUTH_NOTICE_KEY = 'onscreen_auth_notice';
+
+/** Why this tab was just signed out, for the sign-in page to show, read once:
+ *  'cookie_conflict' (see AUTH_COOKIE_CONFLICT_CODE), or null. */
+export function takeAuthNotice(): 'cookie_conflict' | null {
+  if (typeof sessionStorage === 'undefined') return null;
+  try {
+    const v = sessionStorage.getItem(AUTH_NOTICE_KEY);
+    sessionStorage.removeItem(AUTH_NOTICE_KEY);
+    return v === 'cookie_conflict' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function setAuthNotice(notice: 'cookie_conflict'): void {
+  if (typeof sessionStorage === 'undefined') return;
+  try { sessionStorage.setItem(AUTH_NOTICE_KEY, notice); } catch { /* storage blocked: no message */ }
+}
+
+/** The error envelope's code, '' when the body isn't one. Reads the body. */
+async function errorCodeOf(resp: Response): Promise<string> {
+  try {
+    const json = (await resp.json()) as ApiError;
+    return json?.error?.code ?? '';
+  } catch {
+    return '';
+  }
+}
+
 export interface UserMeta {
   user_id: string;
   username: string;
@@ -809,7 +847,9 @@ export class ApiClient {
    *  cross-tab critical section. Resolves true once the session is fresh
    *  (refreshed here, or by another tab while this one queued — either way
    *  getUser() now holds the refreshed user), false only when the server
-   *  rejected the tokens (401/403: they are dead); throws when the refresh
+   *  rejected the tokens (401/403: they are dead) or refuses to read them
+   *  (400 AUTH_COOKIE_CONFLICT, until the user clears this site's cookies;
+   *  takeAuthNotice then says so); throws when the refresh
    *  got no verdict on them — a network error, a POST timeout, a timed-out
    *  wait for another tab, or a 5xx/429 answer. Never tears down or
    *  redirects: that is the caller's call.
@@ -839,8 +879,9 @@ export class ApiClient {
   }
 
   private async postRefresh(signal?: AbortSignal): Promise<boolean> {
-    // Only the server rejecting the tokens (401, or 403) returns false;
-    // the caller treats that as "tokens are dead" and tears down.
+    // Only the server rejecting the tokens (401, or 403) or refusing to
+    // read them (400 AUTH_COOKIE_CONFLICT) returns false; the caller
+    // treats that as "tokens are dead" and tears down.
     // Everything that says nothing about the tokens throws, so the
     // caller fails just the request at hand and keeps them for the
     // next try: a network error or abort, a 5xx (the server couldn't
@@ -881,6 +922,17 @@ export class ApiClient {
       // Refresh token rejected: tokens dead. The keychain clear in
       // the caller means the user starts clean at /login rather than
       // re-loading a stale token.
+      return false;
+    }
+    if (resp.status === 400 && (await errorCodeOf(resp)) === AUTH_COOKIE_CONFLICT_CODE) {
+      // The browser sent the refresh cookie twice: one was planted by
+      // another app on this host or a sibling domain, and the server reads
+      // neither (spending the wrong one could switch this browser to
+      // someone else's account). That is a verdict, not a hiccup: every
+      // retry gets the same answer until the user clears this site's
+      // cookies. So the tokens are dead to us (the caller signs out here),
+      // and the sign-in page is left the reason so it can say what to do.
+      setAuthNotice('cookie_conflict');
       return false;
     }
     if (!resp.ok) {

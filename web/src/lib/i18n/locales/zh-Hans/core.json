@@ -80,6 +80,7 @@
   "login.incorrect": "用户名或密码错误。",
   "login.failed": "登录失败。",
   "login.verificationFailed": "验证失败。",
+  "login.cookieConflict": "浏览器发送了两个 OnScreen 登录 Cookie，说明此域名下的另一个网站设置了其中一个。请清除此网站的 Cookie，然后重新登录。",
   "login.totpLocked": "今天输错代码的次数过多，此账户暂时不接受身份验证器代码。请使用你的恢复码登录，或请管理员重置你的两步验证。",
   "login.cancelled": "登录已取消。",
   "login.oidcDisabled": "尚未配置 OIDC 登录。",

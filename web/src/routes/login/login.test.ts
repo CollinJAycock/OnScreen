@@ -26,6 +26,7 @@ vi.mock('#lib/api.ts', async () => {
   const actual = await vi.importActual<typeof import('#lib/api.ts')>('#lib/api.ts');
   return {
     ApiRequestError: actual.ApiRequestError,
+    takeAuthNotice: actual.takeAuthNotice,
     userApi: { getPreferences: vi.fn().mockResolvedValue({ ui_language: null }), setUILanguage: vi.fn() },
     authApi: {
       login: mockLogin,
@@ -44,6 +45,7 @@ describe('Login page', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    sessionStorage.clear();
     mockSetupStatus.mockResolvedValue({ setup_required: false });
     mockOidcEnabled.mockResolvedValue({ enabled: false, display_name: '' });
     mockLdapEnabled.mockResolvedValue({ enabled: false, display_name: '' });
@@ -182,6 +184,16 @@ describe('Login page', () => {
     await fireEvent.submit(screen.getByRole('button', { name: /^verify$/i }).closest('form')!);
     await waitFor(() => expect(screen.getByText('invalid code')).toBeInTheDocument());
     expect(screen.getByLabelText(/authentication code/i)).toBeInTheDocument();
+  });
+
+  // The refresh found the sign-in cookie twice (400 AUTH_COOKIE_CONFLICT) and
+  // signed the tab out; the sign-in page says to clear the site's cookies,
+  // once.
+  it("says to clear the site's cookies after a cookie-conflict sign-out", async () => {
+    sessionStorage.setItem('onscreen_auth_notice', 'cookie_conflict');
+    render(Page);
+    expect(await screen.findByText(/clear this site.s cookies/i)).toBeInTheDocument();
+    expect(sessionStorage.getItem('onscreen_auth_notice')).toBeNull();
   });
 
   // Regression guard for the bug where SAML was configured server-side

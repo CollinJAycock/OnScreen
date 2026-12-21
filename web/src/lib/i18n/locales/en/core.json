@@ -81,6 +81,7 @@
   "login.incorrect": "Incorrect username or password.",
   "login.failed": "Sign-in failed.",
   "login.verificationFailed": "Verification failed.",
+  "login.cookieConflict": "Your browser sent two OnScreen sign-in cookies, so another site on this domain has set one. Clear this site's cookies, then sign in again.",
   "login.totpLocked": "Too many wrong codes today, so authenticator codes are turned off for this account for now. Sign in with one of your recovery codes, or ask an admin to reset your two-factor sign-in.",
   "login.cancelled": "Sign-in was cancelled.",
   "login.oidcDisabled": "OIDC sign-in is not configured.",

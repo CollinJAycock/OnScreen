@@ -22,6 +22,7 @@ releases.
 | `RATE_LIMITED` | 429 | Exceeded per-key rate limit. `Retry-After` header set. |
 | `INTERNAL` | 500 | Unexpected server-side failure. |
 | `RATE_LIMITER_UNAVAILABLE` | 503 | Rate limiter backend (Valkey) unreachable. |
+| `AUTH_COOKIE_CONFLICT` | 400 | The request carried an OnScreen sign-in cookie (`onscreen_at`, or `onscreen_rt` on `POST /auth/refresh`) twice: another app on the same host (another port) or a sibling domain set one. Neither is read, and every request gets this answer until the user clears the site's cookies, so clients must not retry: the web client signs the tab out and its sign-in page says to clear the cookies. `POST /auth/logout` still revokes every copy it was sent. |
 
 ## Setup + CSRF
 
