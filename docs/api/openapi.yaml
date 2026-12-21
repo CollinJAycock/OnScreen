@@ -4707,6 +4707,7 @@ paths:
                   data: { $ref: '#/components/schemas/M3UImportResult' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '413': { description: File over 1 MB or over 10,000 entries (`PLAYLIST_TOO_LARGE`). }
+        '429': { description: '`RATE_LIMITED`: more than 5 imports in a minute by the same user.' }
 
   # ── Users / profile ────────────────────────────────────────────────────────
   /api/v1/users/me/password:
