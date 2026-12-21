@@ -12,6 +12,27 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countCapturingRecordings = `-- name: CountCapturingRecordings :one
+SELECT COUNT(*)                                     AS total,
+       COUNT(*) FILTER (WHERE user_id = $1)  AS for_user
+FROM recordings
+WHERE status = 'recording'
+`
+
+type CountCapturingRecordingsRow struct {
+	Total   int64 `json:"total"`
+	ForUser int64 `json:"for_user"`
+}
+
+// Captures running on every server, in total and for one user (the capture
+// caps). Run after LockDVRCaptureClaims in the claiming transaction.
+func (q *Queries) CountCapturingRecordings(ctx context.Context, userID uuid.UUID) (CountCapturingRecordingsRow, error) {
+	row := q.db.QueryRow(ctx, countCapturingRecordings, userID)
+	var i CountCapturingRecordingsRow
+	err := row.Scan(&i.Total, &i.ForUser)
+	return i, err
+}
+
 const countLiveSchedulesForUser = `-- name: CountLiveSchedulesForUser :one
 SELECT COUNT(*)
 FROM schedules s
@@ -656,6 +677,19 @@ func (q *Queries) ListSchedulesForUser(ctx context.Context, userID uuid.UUID) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockDVRCaptureClaims = `-- name: LockDVRCaptureClaims :exec
+SELECT pg_advisory_xact_lock(hashtext('onscreen:dvr_capture_claim'))
+`
+
+// Serializes capture claims across every server until the transaction ends,
+// so the capture caps are counted and enforced in the same transaction that
+// claims the row. Each replica reading the count and then claiming on its
+// own let the deployment run up to (replicas - 1) captures over the caps.
+func (q *Queries) LockDVRCaptureClaims(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockDVRCaptureClaims)
+	return err
 }
 
 const releaseRecordingClaim = `-- name: ReleaseRecordingClaim :exec

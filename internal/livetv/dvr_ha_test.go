@@ -218,6 +218,51 @@ func TestDVR_CapsCountOtherReplicasCaptures(t *testing.T) {
 	}
 }
 
+// The caps are enforced in the claim, not only by the pre-check: another
+// replica can claim between this worker's count and its claim. With each
+// replica reading the count and then claiming on its own, the deployment ran
+// up to (replicas - 1) captures over a cap.
+func TestDVR_ClaimEnforcesCapsAfterPrecheck(t *testing.T) {
+	q := newDVRFakeQuerier()
+	src := &dvrFakeSource{}
+	w := newTestDVRWorker(t, q, src, nil, nil)
+
+	user := uuid.New()
+	for range maxCapturesPerUser - 1 {
+		q.capturing(Recording{ID: uuid.New(), UserID: user, EndsAt: time.Now().Add(time.Hour)}, "node-b", time.Now())
+	}
+	due := Recording{
+		ID: uuid.New(), UserID: user, ChannelID: uuid.New(), Title: "Raced",
+		Status:   RecordingStatusScheduled,
+		StartsAt: time.Now().Add(-time.Second), EndsAt: time.Now().Add(time.Hour),
+	}
+	q.add(due)
+	// Node C claims this user's last slot after our pre-check counted.
+	var once sync.Once
+	q.beforeClaim = func() {
+		once.Do(func() {
+			q.capturing(Recording{ID: uuid.New(), UserID: user, EndsAt: time.Now().Add(time.Hour)}, "node-c", time.Now())
+		})
+	}
+
+	w.startDueRecordings(context.Background())
+	if got := q.status(due.ID); got != RecordingStatusScheduled {
+		t.Errorf("status = %q; the claim must refuse a recording over the per-user cap", got)
+	}
+	src.mu.Lock()
+	opened := len(src.streams)
+	src.mu.Unlock()
+	if opened != 0 {
+		t.Errorf("opened %d tuner stream(s) over the cap", opened)
+	}
+	w.mu.Lock()
+	n := len(w.active)
+	w.mu.Unlock()
+	if n != 0 {
+		t.Errorf("%d capture(s) registered over the cap", n)
+	}
+}
+
 // A graceful stop fails this worker's own killed captures at once instead of
 // leaving them 'recording' until the heartbeat goes stale.
 func TestDVR_ShutdownFailsOwnCaptures(t *testing.T) {

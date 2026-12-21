@@ -163,12 +163,14 @@ type DVRQuerier interface {
 	// recordings whose start has come while their channel is disabled (the
 	// worker never starts those; see ListDueRecordings). Returns how many.
 	FailDueRecordingsOnDisabledChannels(ctx context.Context) (int64, error)
-	// SetRecordingStartedFile transitions scheduled → recording, stamps the
-	// output path and the capturing node, and starts the capture heartbeat.
-	// Returns false when the row was NOT in 'scheduled' — the user cancelled
-	// in the pickup window, or another server claimed it — in which case the
-	// caller must not capture.
-	SetRecordingStartedFile(ctx context.Context, id uuid.UUID, filePath, node string) (bool, error)
+	// ClaimRecordingCapture transitions scheduled → recording, stamps the
+	// output path and the capturing node, and starts the capture heartbeat,
+	// enforcing the deployment-wide capture caps in the same transaction
+	// (serialized across servers). CaptureNotScheduled: the user cancelled in
+	// the pickup window, or another server claimed it. CaptureOverLimit: the
+	// caps are full. In both cases nothing changed and the caller must not
+	// capture.
+	ClaimRecordingCapture(ctx context.Context, p ClaimCaptureParams) (CaptureClaim, error)
 	// ReleaseRecordingClaim hands a claimed recording back to 'scheduled'
 	// when its capture could not start, so a later tick retries it.
 	ReleaseRecordingClaim(ctx context.Context, id uuid.UUID) error
@@ -194,6 +196,32 @@ type DVRQuerier interface {
 	ListEPGProgramsInWindow(ctx context.Context, from, to time.Time) ([]EPGProgram, error)
 	ListTunerDevices(ctx context.Context) ([]TunerDevice, error)
 }
+
+// ClaimCaptureParams claims a due recording for capture on this server.
+type ClaimCaptureParams struct {
+	ID       uuid.UUID
+	UserID   uuid.UUID // the recording's owner, for the per-user cap
+	FilePath string
+	Node     string // NODE_ID of the capturing server; "" = unrecorded
+	// The capture caps, counted over every server's 'recording' rows
+	// including this one.
+	MaxTotal   int
+	MaxPerUser int
+}
+
+// CaptureClaim is the outcome of ClaimRecordingCapture.
+type CaptureClaim int
+
+const (
+	// CaptureClaimed: the row is now 'recording' and owned by this server.
+	CaptureClaimed CaptureClaim = iota
+	// CaptureNotScheduled: the row was no longer 'scheduled' (cancelled, or
+	// claimed by another server).
+	CaptureNotScheduled
+	// CaptureOverLimit: claiming would exceed a capture cap; the row stays
+	// 'scheduled' for a later tick.
+	CaptureOverLimit
+)
 
 // ExpiredRecording is the narrow subset of a recording the retention
 // purge needs: the row ID to delete, the file path to remove from

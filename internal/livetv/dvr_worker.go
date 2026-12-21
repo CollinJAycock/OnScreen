@@ -295,7 +295,10 @@ func (w *DVRWorker) startDueRecordings(ctx context.Context) {
 	// The capture caps count every server's captures, not just this one's:
 	// with several replicas, per-replica counts let the deployment run
 	// replicas × the cap. The union with the local map keeps a capture
-	// still finalizing after a cancel counted.
+	// still finalizing after a cancel counted. This count is only a cheap
+	// pre-check: another replica can claim between it and our claim, so the
+	// claim itself (ClaimRecordingCapture) re-counts and enforces the caps
+	// under a lock shared by every server.
 	capturing := map[uuid.UUID]uuid.UUID{} // recording → user
 	if rows, err := w.q.ListActiveRecordings(ctx); err != nil {
 		w.logger.WarnContext(ctx, "dvr: list active recordings for capture caps", "err", err)
@@ -325,15 +328,15 @@ func (w *DVRWorker) startDueRecordings(ctx context.Context) {
 		// could run unbounded simultaneous captures. Over the cap the row stays
 		// 'scheduled' and is retried next tick while the programme airs.
 		if total >= maxConcurrentCaptures || perUser >= maxCapturesPerUser {
-			if !time.Now().Before(r.EndsAt) {
-				_ = w.q.SetRecordingFailed(ctx, r.ID, "capture limit reached")
-				continue
-			}
-			w.logger.WarnContext(ctx, "dvr capture deferred: concurrency limit",
-				"recording_id", r.ID, "user_id", r.UserID, "active_total", total, "active_user", perUser)
+			w.captureLimited(ctx, r, "active_total", total, "active_user", perUser)
 			continue
 		}
 		if err := w.beginCapture(ctx, r); err != nil {
+			if errors.Is(err, errCaptureLimit) {
+				// Another server's claim filled a cap after the pre-check.
+				w.captureLimited(ctx, r, "enforced_by", "claim")
+				continue
+			}
 			// A start failure is only PERMANENT once the show is over. Tuner
 			// busy, broadcaster not yet live, a tuner mid-reboot — all clear up
 			// in seconds to minutes, and the row is still 'scheduled', so the
@@ -353,8 +356,24 @@ func (w *DVRWorker) startDueRecordings(ctx context.Context) {
 	}
 }
 
+// captureLimited handles a due recording held back by a capture cap: it
+// stays 'scheduled' and is retried next tick while the programme airs, and
+// is failed once the programme is over.
+func (w *DVRWorker) captureLimited(ctx context.Context, r Recording, attrs ...any) {
+	if !time.Now().Before(r.EndsAt) {
+		_ = w.q.SetRecordingFailed(ctx, r.ID, "capture limit reached")
+		return
+	}
+	w.logger.WarnContext(ctx, "dvr capture deferred: concurrency limit",
+		append([]any{"recording_id", r.ID, "user_id", r.UserID}, attrs...)...)
+}
+
 // errOpenChannelStream marks a capture that couldn't tune its channel.
 var errOpenChannelStream = errors.New("open channel stream")
+
+// errCaptureLimit: the claim found a capture cap full (another server
+// claimed after this tick's pre-check). Nothing was claimed.
+var errCaptureLimit = errors.New("capture limit reached")
 
 // recordingFailureReason is what a capture that never started stores in
 // recordings.error. The recording's owner — any user who may schedule —
@@ -401,11 +420,20 @@ func (w *DVRWorker) beginCapture(ctx context.Context, r Recording) error {
 	// has two to four) only for all but the claim's winner to stand down.
 	// The guarded scheduled → recording UPDATE also loses to a user who
 	// cancelled in the pickup window, without overwriting the cancellation.
-	started, err := w.q.SetRecordingStartedFile(ctx, r.ID, path, w.cfg.NodeID)
+	// The capture caps are enforced inside the claim, serialized across
+	// servers, so concurrent claims on several replicas can't overshoot them.
+	claim, err := w.q.ClaimRecordingCapture(ctx, ClaimCaptureParams{
+		ID: r.ID, UserID: r.UserID, FilePath: path, Node: w.cfg.NodeID,
+		MaxTotal: maxConcurrentCaptures, MaxPerUser: maxCapturesPerUser,
+	})
 	if err != nil {
 		return fmt.Errorf("mark recording started: %w", err)
 	}
-	if !started {
+	switch claim {
+	case CaptureClaimed:
+	case CaptureOverLimit:
+		return errCaptureLimit
+	default: // CaptureNotScheduled
 		w.logger.InfoContext(ctx, "recording no longer scheduled (cancelled or claimed by another server); not capturing",
 			"recording_id", r.ID)
 		return nil

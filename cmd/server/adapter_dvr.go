@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/onscreen/onscreen/internal/db/gen"
 	"github.com/onscreen/onscreen/internal/domain/media"
@@ -19,12 +21,14 @@ import (
 // alongside livetvAdapter at wiring time — this lets us share the
 // Queries handle without coupling the two interfaces.
 type dvrAdapter struct {
+	// pool runs the capture claim's transaction (ClaimRecordingCapture).
+	pool *pgxpool.Pool
 	q    *gen.Queries
 	live *livetvAdapter // reuse ListEPGProgramsInWindow + ListTunerDevices
 }
 
-func newDVRAdapter(q *gen.Queries, live *livetvAdapter) *dvrAdapter {
-	return &dvrAdapter{q: q, live: live}
+func newDVRAdapter(pool *pgxpool.Pool, live *livetvAdapter) *dvrAdapter {
+	return &dvrAdapter{pool: pool, q: gen.New(pool), live: live}
 }
 
 // ── Schedules ────────────────────────────────────────────────────────────────
@@ -222,15 +226,48 @@ func (a *dvrAdapter) SetRecordingStatus(ctx context.Context, id uuid.UUID, statu
 	return a.q.SetRecordingStatus(ctx, gen.SetRecordingStatusParams{ID: id, Status: string(status)})
 }
 
-func (a *dvrAdapter) SetRecordingStartedFile(ctx context.Context, id uuid.UUID, filePath, node string) (bool, error) {
-	var capNode *string
-	if node != "" {
-		capNode = &node
+// ClaimRecordingCapture claims a due recording and enforces the capture caps
+// in one transaction. The advisory lock serializes claims across every
+// server, and the count runs as its own statement after the lock is held, so
+// it sees every claim committed before ours (one statement's snapshot would
+// predate the lock wait). The claim goes first so a row another server took
+// reports CaptureNotScheduled rather than a cap; over a cap, the claim is
+// rolled back.
+func (a *dvrAdapter) ClaimRecordingCapture(ctx context.Context, p livetv.ClaimCaptureParams) (livetv.CaptureClaim, error) {
+	tx, err := a.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return livetv.CaptureNotScheduled, err
 	}
-	n, err := a.q.SetRecordingStartedFile(ctx, gen.SetRecordingStartedFileParams{
-		ID: id, FilePath: &filePath, CaptureNode: capNode,
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := a.q.WithTx(tx)
+	if err := q.LockDVRCaptureClaims(ctx); err != nil {
+		return livetv.CaptureNotScheduled, err
+	}
+	var capNode *string
+	if p.Node != "" {
+		capNode = &p.Node
+	}
+	n, err := q.SetRecordingStartedFile(ctx, gen.SetRecordingStartedFileParams{
+		ID: p.ID, FilePath: &p.FilePath, CaptureNode: capNode,
 	})
-	return n > 0, err
+	if err != nil {
+		return livetv.CaptureNotScheduled, err
+	}
+	if n == 0 {
+		return livetv.CaptureNotScheduled, nil
+	}
+	counts, err := q.CountCapturingRecordings(ctx, p.UserID)
+	if err != nil {
+		return livetv.CaptureNotScheduled, err
+	}
+	// The counts include the row just claimed.
+	if counts.Total > int64(p.MaxTotal) || counts.ForUser > int64(p.MaxPerUser) {
+		return livetv.CaptureOverLimit, nil
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return livetv.CaptureNotScheduled, err
+	}
+	return livetv.CaptureClaimed, nil
 }
 
 func (a *dvrAdapter) ReleaseRecordingClaim(ctx context.Context, id uuid.UUID) error {

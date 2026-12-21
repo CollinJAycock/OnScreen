@@ -116,6 +116,9 @@ type dvrFakeQuerier struct {
 	getErrsLeft    int // GetRecording failures to inject
 	completeErLeft int // SetRecordingCompleted failures to inject
 	startedCalls   int
+	// beforeClaim runs at the start of every ClaimRecordingCapture, outside
+	// the lock: another replica acting between the pre-check and the claim.
+	beforeClaim func()
 
 	// Capture ownership (migration 00069): capture node and heartbeat per
 	// recording, and every HeartbeatRecordings call.
@@ -258,19 +261,37 @@ func (q *dvrFakeQuerier) GetRecording(_ context.Context, id uuid.UUID) (Recordin
 	return *r, nil
 }
 
-func (q *dvrFakeQuerier) SetRecordingStartedFile(_ context.Context, id uuid.UUID, filePath, node string) (bool, error) {
+// ClaimRecordingCapture mirrors the adapter's transaction: the guarded
+// claim, then the cap count (including the claimed row) under one lock.
+func (q *dvrFakeQuerier) ClaimRecordingCapture(_ context.Context, p ClaimCaptureParams) (CaptureClaim, error) {
+	if q.beforeClaim != nil {
+		q.beforeClaim()
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.startedCalls++
-	r, ok := q.recs[id]
+	r, ok := q.recs[p.ID]
 	if !ok || r.Status != RecordingStatusScheduled {
-		return false, nil
+		return CaptureNotScheduled, nil
+	}
+	total, forUser := 1, 1 // the row being claimed
+	for _, o := range q.recs {
+		if o.Status == RecordingStatusRecording {
+			total++
+			if o.UserID == p.UserID {
+				forUser++
+			}
+		}
+	}
+	if total > p.MaxTotal || forUser > p.MaxPerUser {
+		return CaptureOverLimit, nil
 	}
 	r.Status = RecordingStatusRecording
-	r.FilePath = &filePath
-	q.nodes[id] = node
-	q.beats[id] = time.Now()
-	return true, nil
+	fp := p.FilePath
+	r.FilePath = &fp
+	q.nodes[p.ID] = p.Node
+	q.beats[p.ID] = time.Now()
+	return CaptureClaimed, nil
 }
 
 func (q *dvrFakeQuerier) SetRecordingStatus(_ context.Context, id uuid.UUID, status RecordingStatus) error {
@@ -440,8 +461,8 @@ func TestDVR_StartFailureRetriesWhileProgramAirs(t *testing.T) {
 	w.shutdownActive()
 }
 
-// TestDVR_CancelDuringPickupStandsDown: SetRecordingStartedFile returning
-// false (the row left 'scheduled' — user cancelled in the pickup window) must
+// TestDVR_CancelDuringPickupStandsDown: ClaimRecordingCapture reporting
+// CaptureNotScheduled (the user cancelled in the pickup window) must
 // stand the capture down without overwriting the cancellation.
 func TestDVR_CancelDuringPickupStandsDown(t *testing.T) {
 	q := newDVRFakeQuerier()

@@ -215,6 +215,21 @@ SET status = 'recording', file_path = $2,
     updated_at = NOW()
 WHERE id = $1 AND status = 'scheduled';
 
+-- name: LockDVRCaptureClaims :exec
+-- Serializes capture claims across every server until the transaction ends,
+-- so the capture caps are counted and enforced in the same transaction that
+-- claims the row. Each replica reading the count and then claiming on its
+-- own let the deployment run up to (replicas - 1) captures over the caps.
+SELECT pg_advisory_xact_lock(hashtext('onscreen:dvr_capture_claim'));
+
+-- name: CountCapturingRecordings :one
+-- Captures running on every server, in total and for one user (the capture
+-- caps). Run after LockDVRCaptureClaims in the claiming transaction.
+SELECT COUNT(*)                                     AS total,
+       COUNT(*) FILTER (WHERE user_id = @user_id)  AS for_user
+FROM recordings
+WHERE status = 'recording';
+
 -- name: ReleaseRecordingClaim :exec
 -- A capture that claimed its recording but could not tune or start ffmpeg
 -- hands the row back to 'scheduled', so the next tick (on any server)
