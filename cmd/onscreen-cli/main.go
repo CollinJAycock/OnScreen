@@ -490,6 +490,23 @@ func cmdSearch(args []string) error {
 type itemFile struct {
 	ID         string `json:"id"`
 	DurationMs *int64 `json:"duration_ms"`
+	// StreamToken is the file-bound token item detail hands out for native
+	// players (purpose stream, this file only), carried as ?token=.
+	StreamToken string `json:"stream_token"`
+}
+
+// directPlayURL is the URL mpv direct-plays file from. It carries the
+// file-bound stream token as ?token= (the scheme the native apps use), never
+// the CLI's general access token: mpv's command line is readable by every
+// local user (ps, /proc/<pid>/cmdline), and --print-url echoes it, so a bearer
+// there was a full 1 h credential for anyone on a shared host (enough to mint
+// an API key). A server too old to issue stream tokens gets an error instead
+// of the old bearer-in-argv fallback.
+func directPlayURL(server string, file itemFile) (string, error) {
+	if file.StreamToken == "" {
+		return "", errors.New("the server issued no stream token for this file (upgrade it, or use --transcode)")
+	}
+	return server + "/media/stream/" + url.PathEscape(file.ID) + "?token=" + url.QueryEscape(file.StreamToken), nil
 }
 
 type itemDetail struct {
@@ -628,9 +645,12 @@ func cmdPlay(args []string) error {
 		}
 		fmt.Printf("transcode session %s (%s)\n", sess.SessionID, verdict.Decision)
 	} else {
-		// Direct play: mpv fetches the source with our Bearer attached.
-		streamURL = c.cfg.Server + "/media/stream/" + file.ID
-		mpvArgs = append(mpvArgs, "--http-header-fields=Authorization: Bearer "+c.cfg.AccessToken)
+		// Direct play with the file-bound stream token, not our bearer
+		// (see directPlayURL).
+		streamURL, err = directPlayURL(c.cfg.Server, file)
+		if err != nil {
+			return err
+		}
 		fmt.Printf("direct play (%s)\n", verdict.Decision)
 	}
 	mpvArgs = append(mpvArgs, streamURL)
