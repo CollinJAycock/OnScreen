@@ -164,6 +164,10 @@ func TestDVRCaptureClaim_Integration_CapsAcrossReplicas(t *testing.T) {
 			claimed++
 		case livetv.CaptureOverLimit:
 			over++
+		case livetv.CaptureNotScheduled:
+			// Each replica claims its own scheduled row, so none of them
+			// can find it already taken.
+			t.Errorf("replica %d claim = not scheduled, want claimed or over limit", i)
 		}
 	}
 	if claimed != maxTotal || over != replicas-maxTotal {
