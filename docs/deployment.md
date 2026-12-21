@@ -92,6 +92,7 @@ General ▸ Server** (restart-required).
 | `STATIC_ABR_ENABLED` | `false` | Pre-encode the ABR ladder for the most-played titles to the media store. Worthwhile mainly with object storage and a CDN. |
 | `STATIC_ABR_ROOT` | (none) | Key prefix for static-ABR output. Leave empty for object storage; set a directory for a local static root. |
 | `SITE_ID` | (none) | This deployment's site name for multi-site DR, reported on `/health/cluster`. |
+| `BACKUP_ALLOWED_DIRS` | (none) | Comma-separated network shares (`\\nas\backups`) or `\\?\` device paths the scheduled `backup_database` task may write to. Any local absolute directory needs no entry; a network or device `output_dir` outside this list is refused. See [Database backups](#database-backups). |
 | `VALKEY_SENTINEL_ADDRS` | (none) | Comma-separated Sentinel addresses. When set, Valkey is reached through Sentinel; `VALKEY_URL` still supplies auth, db and TLS (its host is ignored). |
 | `VALKEY_SENTINEL_MASTER` | `onscreen` | Sentinel master name. |
 | `VALKEY_SENTINEL_PASSWORD` | (none) | Password for the Sentinels themselves. |
@@ -1159,6 +1160,14 @@ notification.
 - **Windows:** the path resolves to `\var\backups\onscreen` on the install
   drive; the installer creates it readable by SYSTEM and Administrators only.
   Point the task elsewhere (an absolute path) if that doesn't suit.
+- **Network shares:** an `output_dir` that is a UNC share (`\\nas\backups`,
+  `//nas/backups`) or a `\\?\` / `\\.\` device path is refused unless the
+  server's `BACKUP_ALLOWED_DIRS` lists it (or a directory above it). A dump
+  holds every credential hash, and on Windows writing to a share also sends the
+  service account's sign-in to that host, so only the operator who controls the
+  server's environment can name one. Local directories need no entry. A task
+  whose `output_dir` is refused fails its run with that reason (and sends the
+  `backup_failed` notification) until the directory is changed or allowed.
 
 Copy dumps off the host regularly; a dump on the same disk as the database
 doesn't survive losing that disk.

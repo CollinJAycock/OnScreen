@@ -1623,7 +1623,8 @@ func run() error {
 	// are registered here; future plugin-provided handlers register against
 	// the same registry.
 	schedRegistry := scheduler.NewRegistry()
-	schedRegistry.Register("backup_database", scheduler.NewBackupHandler(cfg.DatabaseURL))
+	schedRegistry.Register("backup_database",
+		scheduler.NewBackupHandler(cfg.DatabaseURL).WithAllowedDirs(cfg.BackupAllowedDirs))
 	libIDLister := scheduler.LibraryListerFunc(func(ctx context.Context) ([]uuid.UUID, error) {
 		libs, err := libSvc.List(ctx)
 		if err != nil {

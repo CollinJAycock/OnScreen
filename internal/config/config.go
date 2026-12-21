@@ -135,6 +135,14 @@ type Config struct {
 	ComskipPath string `env:"ONSCREEN_COMSKIP_PATH"`
 	ComskipINI  string `env:"ONSCREEN_COMSKIP_INI"`
 
+	// BackupAllowedDirs lists the network shares (\\host\share) and device
+	// paths (\\?\…) the backup_database task may write a dump to. Any local
+	// absolute directory needs no entry; a network output_dir outside this
+	// list is refused. Env-only for the same reason as the executables above:
+	// an admin session must not be able to send the credential dump to a
+	// host of its choosing.
+	BackupAllowedDirs []string `env:"BACKUP_ALLOWED_DIRS" envSeparator:","`
+
 	// ── Scanning (hot-reloadable via SIGHUP) ─────────────────────────────────
 	// ScanFileConcurrency defaults to runtime.NumCPU()*2 (I/O-bound).
 	ScanFileConcurrency    int           `env:"SCAN_FILE_CONCURRENCY"`

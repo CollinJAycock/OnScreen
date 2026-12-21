@@ -455,6 +455,46 @@ func TestTasksUpdateValidations(t *testing.T) {
 	}
 }
 
+// A handler that implements scheduler.ConfigValidator gets to refuse a config
+// on create and on a config change (backup_database refuses a network-share
+// output_dir), so the task is never stored only to fail every run. A change
+// that leaves the config alone (enable, rename) is not re-validated.
+func TestTasksConfigValidatorRefusesOnCreateAndUpdate(t *testing.T) {
+	reg := scheduler.NewRegistry()
+	reg.Register("backup_database", scheduler.NewBackupHandler("postgres://x"))
+	unc := `{"output_dir":"\\\\attacker.example\\share"}`
+
+	db := &fakeTasksDB{}
+	h := NewTasksHandler(db, reg, tasksLogger())
+	rec := httptest.NewRecorder()
+	h.Create(rec, httptest.NewRequest(http.MethodPost, "/api/v1/admin/tasks", bytes.NewReader([]byte(
+		`{"name":"b","task_type":"backup_database","cron_expr":"0 3 * * *","config":`+unc+`}`))))
+	if rec.Code != http.StatusUnprocessableEntity || db.createIn.Name != "" {
+		t.Fatalf("create with UNC output_dir: status %d (stored %q) body=%s", rec.Code, db.createIn.Name, rec.Body.String())
+	}
+
+	id := uuid.New()
+	existing := gen.ScheduledTask{ID: id, Name: "b", TaskType: "backup_database",
+		Config: []byte(`{"output_dir":"/var/backups/onscreen"}`), CronExpr: "0 3 * * *", Enabled: true}
+	db = &fakeTasksDB{getOut: existing, updateOut: existing}
+	h = NewTasksHandler(db, reg, tasksLogger())
+	rec = httptest.NewRecorder()
+	h.Update(rec, reqWithID(http.MethodPatch, "/", id.String(), []byte(`{"config":`+unc+`}`)))
+	if rec.Code != http.StatusUnprocessableEntity || db.updateIn.ID != uuid.Nil {
+		t.Fatalf("update to UNC output_dir: status %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// An existing task with a now-refused dir can still be disabled.
+	existing.Config = []byte(unc)
+	db = &fakeTasksDB{getOut: existing, updateOut: existing}
+	h = NewTasksHandler(db, reg, tasksLogger())
+	rec = httptest.NewRecorder()
+	h.Update(rec, reqWithID(http.MethodPatch, "/", id.String(), []byte(`{"enabled":false}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disable a task with a refused dir: status %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestTasksDelete(t *testing.T) {
 	id := uuid.New()
 	db := &fakeTasksDB{}
