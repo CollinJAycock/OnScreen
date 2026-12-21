@@ -31,6 +31,17 @@ func TestLANAddr(t *testing.T) {
 		"fd00:ec2::254%eth0":     false,
 		"::ffff:169.254.169.254": false,
 		"169.254.169.253":        true,
+		// The other providers' well-known metadata endpoints: Alibaba Cloud
+		// (inside CGNAT 100.64/10), Tencent Cloud, and EKS Pod Identity's
+		// credential agent over IPv4 and IPv6.
+		"100.100.100.200":        false,
+		"::ffff:100.100.100.200": false,
+		"169.254.0.23":           false,
+		"169.254.170.23":         false,
+		"fd00:ec2::23":           false,
+		"fd00:ec2::23%eth0":      false,
+		"100.100.100.201":        true,
+		"169.254.0.24":           true,
 	} {
 		if got := lanAddr(netip.MustParseAddr(addr)); got != want {
 			t.Errorf("lanAddr(%s) = %v, want %v", addr, got, want)

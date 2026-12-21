@@ -34,14 +34,21 @@ var errNotLAN = errors.New("refusing a UPnP URL outside the local network")
 
 // cloudMetadata are the instance-metadata services of the cloud providers:
 // 169.254.169.254 (AWS, GCP, Azure, OCI, DigitalOcean …), 169.254.170.2 (AWS
-// ECS task credentials) and fd00:ec2::254 (AWS over IPv6). On a cloud VM they
-// hand out credentials to whoever asks, so a device answering SSDP must not
-// be able to point the UPnP client at them. Only these addresses are refused:
-// a router may sit on any other link-local (AutoIP) or ULA address.
+// ECS task credentials), fd00:ec2::254 (AWS over IPv6), 100.100.100.200
+// (Alibaba Cloud, inside CGNAT 100.64/10), 169.254.0.23 (Tencent Cloud) and
+// 169.254.170.23 / fd00:ec2::23 (the EKS Pod Identity credential agent). On a
+// cloud VM they hand out credentials to whoever asks, so a device answering
+// SSDP must not be able to point the UPnP client at them. Only these
+// addresses are refused: a router may sit on any other link-local (AutoIP),
+// ULA or CGNAT address.
 var cloudMetadata = []netip.Addr{
 	netip.MustParseAddr("169.254.169.254"),
 	netip.MustParseAddr("169.254.170.2"),
 	netip.MustParseAddr("fd00:ec2::254"),
+	netip.MustParseAddr("100.100.100.200"),
+	netip.MustParseAddr("169.254.0.23"),
+	netip.MustParseAddr("169.254.170.23"),
+	netip.MustParseAddr("fd00:ec2::23"),
 }
 
 // lanAddr reports whether a dial target is on the local network.
