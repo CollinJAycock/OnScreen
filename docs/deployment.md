@@ -1062,6 +1062,20 @@ media.example.com {
 }
 ```
 
+If you use HAProxy, `option forwardfor` adds its own `X-Forwarded-For` line
+next to any the client sent; OnScreen reads every line and takes the
+right-most address that isn't a trusted proxy, so that's fine. HAProxy does
+not set `X-Real-IP`, though, so a value the client sends passes straight
+through and OnScreen falls back to it when every `X-Forwarded-For` address is
+a trusted one. Strip or overwrite it in the frontend:
+
+```
+frontend https
+    option forwardfor
+    http-request set-header X-Real-IP %[src]
+    http-request set-header X-Forwarded-Proto https
+```
+
 ---
 
 ## Post-quantum TLS
