@@ -54,6 +54,19 @@ func (m *memPairStore) Get(_ context.Context, key string) (string, error) {
 	return v, nil
 }
 
+func (m *memPairStore) SetNX(_ context.Context, key, value string, _ time.Duration) (bool, error) {
+	if m.failSet {
+		return false, errors.New("set failed")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, taken := m.data[key]; taken {
+		return false, nil
+	}
+	m.data[key] = value
+	return true, nil
+}
+
 func (m *memPairStore) Del(_ context.Context, keys ...string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -109,6 +122,47 @@ func TestPair_CreateCode_ReturnsPINAndDeviceToken(t *testing.T) {
 	}
 	if _, err := store.Get(context.Background(), pairKeyDev+dev); err != nil {
 		t.Errorf("device record not stored: %v", err)
+	}
+}
+
+// racyPairStore hides PIN reservations from Get, the way a reservation made by
+// a concurrent CreateCode between our Get and Set would be invisible.
+type racyPairStore struct{ *memPairStore }
+
+func (s racyPairStore) Get(ctx context.Context, key string) (string, error) {
+	if strings.HasPrefix(key, pairKeyPIN) {
+		return "", ErrPairNotFound
+	}
+	return s.memPairStore.Get(ctx, key)
+}
+
+// The PIN reservation must be one atomic SET NX. With Get-then-Set, a code
+// created in the gap overwrote a live PIN's reverse index, pointing the PIN
+// someone else's TV is showing at the new device token.
+func TestPair_CreateCode_NeverOverwritesALivePIN(t *testing.T) {
+	mem := newMemPairStore()
+	mem.data[pairKeyPIN+"111111"] = "token-of-the-tv-showing-111111"
+	h := newPairHandler(racyPairStore{mem}, nil)
+
+	pins := []string{"111111", "222222"}
+	orig := pinSource
+	pinSource = func() (string, error) {
+		p := pins[0]
+		pins = pins[1:]
+		return p, nil
+	}
+	t.Cleanup(func() { pinSource = orig })
+
+	rec := httptest.NewRecorder()
+	h.CreateCode(rec, httptest.NewRequest("POST", "/api/v1/auth/pair/code", nil))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status: got %d, want 201; body=%s", rec.Code, rec.Body.String())
+	}
+	if got := mem.data[pairKeyPIN+"111111"]; got != "token-of-the-tv-showing-111111" {
+		t.Fatalf("live PIN 111111 was re-pointed at %q", got)
+	}
+	if pin, _ := decodePairData(t, rec.Body.Bytes())["pin"].(string); pin != "222222" {
+		t.Errorf("pin = %q, want the next free candidate 222222", pin)
 	}
 }
 

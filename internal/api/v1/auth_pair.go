@@ -23,6 +23,8 @@ import (
 // by Valkey in production; an in-memory map in tests.
 type PairStore interface {
 	Set(ctx context.Context, key, value string, ttl time.Duration) error
+	// SetNX stores value only when key is absent and reports whether it did.
+	SetNX(ctx context.Context, key, value string, ttl time.Duration) (bool, error)
 	Get(ctx context.Context, key string) (string, error)
 	Del(ctx context.Context, keys ...string) error
 }
@@ -121,24 +123,25 @@ func (h *PairHandler) CreateCode(w http.ResponseWriter, r *http.Request) {
 		RequestedAt: time.Now(),
 	}
 	for i := 0; i < pairPINMaxTry; i++ {
-		candidate, err := randomPIN()
+		candidate, err := pinSource()
 		if err != nil {
 			h.logger.ErrorContext(r.Context(), "pair: generate pin", "err", err)
 			respond.InternalError(w, r)
 			return
 		}
-		// SET NX semantics: only store if PIN is free. We don't have SETNX on
-		// our store wrapper, so use Get-then-Set with the small race window
-		// it implies — collisions resolve on the next attempt.
-		if _, err := h.store.Get(r.Context(), pairKeyPIN+candidate); err == nil {
-			continue // taken, retry
-		} else if !errors.Is(err, ErrPairNotFound) {
-			h.logger.ErrorContext(r.Context(), "pair: store get", "err", err)
+		// Reserve the PIN in ONE atomic step. The old Get-then-Set let a code
+		// created in the gap overwrite a live PIN's reverse index, re-pointing
+		// the PIN another TV is showing at a different device token.
+		ok, err := h.store.SetNX(r.Context(), pairKeyPIN+candidate, deviceToken, pairCodeTTL)
+		if err != nil {
+			h.logger.ErrorContext(r.Context(), "pair: store reserve pin", "err", err)
 			respond.InternalError(w, r)
 			return
 		}
-		pin = candidate
-		break
+		if ok {
+			pin = candidate
+			break
+		}
 	}
 	if pin == "" {
 		h.logger.ErrorContext(r.Context(), "pair: pin space exhausted")
@@ -149,18 +152,14 @@ func (h *PairHandler) CreateCode(w http.ResponseWriter, r *http.Request) {
 	rec.PIN = pin
 	body, err := json.Marshal(rec)
 	if err != nil {
+		_ = h.store.Del(r.Context(), pairKeyPIN+pin)
 		respond.InternalError(w, r)
 		return
 	}
 	if err := h.store.Set(r.Context(), pairKeyDev+deviceToken, string(body), pairCodeTTL); err != nil {
+		// Release the PIN we reserved.
+		_ = h.store.Del(r.Context(), pairKeyPIN+pin)
 		h.logger.ErrorContext(r.Context(), "pair: store set dev", "err", err)
-		respond.InternalError(w, r)
-		return
-	}
-	if err := h.store.Set(r.Context(), pairKeyPIN+pin, deviceToken, pairCodeTTL); err != nil {
-		// Best-effort cleanup of the device record we just wrote.
-		_ = h.store.Del(r.Context(), pairKeyDev+deviceToken)
-		h.logger.ErrorContext(r.Context(), "pair: store set pin", "err", err)
 		respond.InternalError(w, r)
 		return
 	}
@@ -391,6 +390,9 @@ func (h *PairHandler) Claim(w http.ResponseWriter, r *http.Request) {
 		"device_name": rec.DeviceName,
 	})
 }
+
+// pinSource draws PIN candidates; tests replace it to force collisions.
+var pinSource = randomPIN
 
 // randomPIN returns a 6-digit zero-padded PIN drawn from crypto/rand.
 // Rejection-samples to eliminate modulo bias — without this, values

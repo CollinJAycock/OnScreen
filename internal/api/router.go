@@ -638,6 +638,10 @@ func NewRouter(h *Handlers) http.Handler {
 			r.Use(h.Auth_mw.Optional)
 			r.Use(middleware.RateLimit(h.RateLimiter, middleware.AuthLimit,
 				middleware.IPKey("ratelimit:auth")))
+			// IPKey buckets an IPv6 client on its /64; the /48 tier stops a
+			// client rotating across the subnets of its own allocation.
+			r.Use(middleware.RateLimit(h.RateLimiter, middleware.SiteTier(middleware.AuthLimit),
+				middleware.IPSiteKey("ratelimit:auth48")))
 			// Labels the sessions row a sign-in / refresh here creates or
 			// rotates with the requesting device (signed-in devices list).
 			r.Use(v1.CaptureSessionClient)
@@ -717,9 +721,14 @@ func NewRouter(h *Handlers) http.Handler {
 			r.Group(func(r chi.Router) {
 				r.Use(middleware.RateLimit(h.RateLimiter, middleware.PairLimit,
 					middleware.IPKey("ratelimit:pair")))
+				r.Use(middleware.RateLimit(h.RateLimiter, middleware.SiteTier(middleware.PairLimit),
+					middleware.IPSiteKey("ratelimit:pair48")))
 				// The poll that redeems a claimed PIN mints the TV's session.
 				r.Use(v1.CaptureSessionClient)
-				r.Post("/auth/pair/code", h.Pair.CreateCode)
+				// Each code holds a PIN for 10 minutes: cap how many one
+				// prefix (and the server) can hold, not just the request rate.
+				r.With(middleware.PairCodeGuard(h.RateLimiter, middleware.DefaultPairCodeLimits)).
+					Post("/auth/pair/code", h.Pair.CreateCode)
 				r.Get("/auth/pair/poll", h.Pair.Poll)
 			})
 		}

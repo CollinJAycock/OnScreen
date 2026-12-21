@@ -15,7 +15,12 @@
   let hintedDevice = '';
   // Server-attested facts about the device that asked for this PIN, fetched
   // from /auth/pair/pending. This is the part the user can actually trust.
+  // Authorise stays disabled until they are on screen: a mistyped PIN (or one
+  // of the codes someone else is holding) would otherwise authorise a
+  // stranger's device with nothing shown to give it away.
   let pending: { ip?: string; user_agent?: string; requested_at?: string } | null = null;
+  // The PIN that /auth/pair/pending answered 404 for, so the page can say so.
+  let unknownPin = '';
 
   // Pre-fill the PIN from a query param so a TV-app QR code can deep-link
   // straight to the pre-filled form.
@@ -32,6 +37,9 @@
     // Authorise button so the user can see what they are approving.
     const dn = (params.get('device_name') ?? '').trim();
     if (dn) hintedDevice = dn.slice(0, 64);
+    // A pre-filled code still needs its requesting device shown before the
+    // user can authorise it. Fetching is a read, not the consent.
+    if (pin.length === 6) void loadPending(pin);
     // NO AUTO-CLAIM. There used to be an `auto=1` branch here that called
     // submit() straight from onMount, on the reasoning that a signed-in user
     // with a 6-digit PIN already present had no reason to tap "Authorize".
@@ -61,19 +69,23 @@
     pin = v;
     if (error) error = '';
     pending = null;
+    unknownPin = '';
     if (v.length === 6) void loadPending(v);
   }
 
   /** Fetch what the server knows about the device that requested this PIN, so
-   *  the user is approving something described rather than a bare number. A
-   *  failure here is not an error the user needs to see — the form still
-   *  works, they just get less context. */
+   *  the user is approving something described rather than a bare number.
+   *  Authorise needs this to have succeeded; a 404 means the code is wrong,
+   *  spent or expired. */
   async function loadPending(code: string) {
     try {
       const p = await authApi.pendingPair(code);
       if (pin === code) pending = p;
     } catch {
-      if (pin === code) pending = null;
+      if (pin === code) {
+        pending = null;
+        unknownPin = code;
+      }
     }
   }
 
@@ -84,6 +96,7 @@
       error = t('pair.enterCode');
       return;
     }
+    if (!pending) return;
     loading = true;
     try {
       const res = await authApi.claimPair(pin, deviceName.trim() || undefined);
@@ -91,6 +104,7 @@
       success = true;
       pin = '';
       deviceName = '';
+      pending = null;
     } catch (e: unknown) {
       error = e instanceof Error ? e.message : t('pair.failed');
     } finally {
@@ -160,10 +174,13 @@
             <p class="attest-warn">{$i18n('pair.warn')}</p>
           </div>
         {/if}
+        {#if unknownPin && unknownPin === pin}
+          <div class="error-banner">{$i18n('pair.notRecognised')}</div>
+        {/if}
         {#if error}
           <div class="error-banner">{error}</div>
         {/if}
-        <button type="submit" disabled={loading || pin.length !== 6} class="btn-primary">
+        <button type="submit" disabled={loading || pin.length !== 6 || !pending} class="btn-primary">
           {loading ? $i18n('pair.authorising') : $i18n('pair.authorise')}
         </button>
       </form>

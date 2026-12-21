@@ -1499,6 +1499,14 @@ func (m *memPairStore) Set(_ context.Context, key, value string, _ time.Duration
 	return nil
 }
 
+func (m *memPairStore) SetNX(_ context.Context, key, value string, _ time.Duration) (bool, error) {
+	if _, taken := m.data[key]; taken {
+		return false, nil
+	}
+	m.data[key] = value
+	return true, nil
+}
+
 func (m *memPairStore) Get(_ context.Context, key string) (string, error) {
 	v, ok := m.data[key]
 	if !ok {

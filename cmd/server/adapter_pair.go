@@ -20,6 +20,10 @@ func (s *pairStore) Set(ctx context.Context, key, value string, ttl time.Duratio
 	return s.v.Set(ctx, key, value, ttl)
 }
 
+func (s *pairStore) SetNX(ctx context.Context, key, value string, ttl time.Duration) (bool, error) {
+	return s.v.SetNX(ctx, key, value, ttl)
+}
+
 func (s *pairStore) Get(ctx context.Context, key string) (string, error) {
 	out, err := s.v.Get(ctx, key)
 	if errors.Is(err, valkey.ErrNotFound) {
