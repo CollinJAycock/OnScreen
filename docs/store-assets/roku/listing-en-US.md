@@ -107,6 +107,21 @@ genkey again (a new key can't update the published channel). Minimum firmware: 8
 
 ## Release notes (max 1,500)
 
+1.3.0 (About shows 1.3.1), 716 characters. The zip was sideloaded on the
+Stick 4K on 2026-12-22 and came up signed in to QA on Home; the early-pause
+fix in it was checked on the same Stick that day (PR #388). Package it from
+that sideload.
+
+```
+What's new:
+
+• Subtitles when the audio isn't in your language. Settings › Playback has a new "Show subtitles" choice: With foreign audio (the default), Only forced, or Always. With foreign audio, full subtitles come on when a title's audio isn't in your subtitle language, and only forced subtitles when it is. That choice needs OnScreen 3.1 or newer on your server.
+• When your server converts a video, it starts in your preferred audio language.
+• The audio menu now switches the track during direct play.
+• Fixed: pausing in the first two minutes of a film or episode no longer sends it back to the start.
+• After too many wrong two-factor codes in a day, the app now says so instead of "That code didn't match".
+```
+
 1.2.0 (About shows 1.2.1). Smoke-tested on the Stick 4K before packaging (see clients/roku/todo.md):
 
 ```
