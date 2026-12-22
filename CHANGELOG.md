@@ -375,7 +375,13 @@ API change lands only when every first-party client moves with it — see
   library are coalesced into one scan (2 s settle); full scans keep the
   library-wide passes. The touched titles' duplicate groups are read off an
   index instead of normalizing every title in the library (migration 00075;
-  about 200 ms to 1 ms per scan on 20,000 shows).
+  about 200 ms to 1 ms per scan on 20,000 shows). The second, "prefix"
+  dedupe pass is gone: it was meant to fold an unenriched folder title that
+  extends an enriched one ("… With Finn And Jake"), but its key lost its
+  spaces in April 2026, so it never matched and only cost a library-wide
+  read per scan. Restoring it would merge spin-offs whose lookup failed
+  ("Law & Order Special Victims Unit" into "Law & Order"), the shape the
+  enricher already refuses and leaves for Fix Match.
 - **Transcode workers** pre-probe a source with the encode's probe caps and
   reuse the result while the file is unchanged, so seek restarts and ABR
   rung switches skip the extra ffprobe; ABR rung locks of ended sessions are

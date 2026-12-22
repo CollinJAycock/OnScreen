@@ -42,7 +42,7 @@ For the full feature comparison vs Plex / Emby / Jellyfin (12 sections, plus "Wh
 - Audiobook hierarchy: `book_author → book_series → audiobook → audiobook_chapter` with multi-file resume snapping to chapter boundary
 - Photo libraries with EXIF (camera, lens, GPS, capture time), date-grouped browsing, EXIF search, a map view of geotagged photos (web app and Android phone app), and photo albums in the web app
 - Home videos as a distinct type with on-disk metadata edits (rename file + stamp mtime so user titles travel across tools)
-- Two-pass admin dedupe for shows/movies (handles `"Title"` vs `"Title YYYY"`, apostrophes, `&` vs `and`, HTML entities, prefix-extension folder names)
+- Admin dedupe for shows/movies (handles `"Title"` vs `"Title YYYY"`, apostrophes, `&` vs `and`, HTML entities; a title that extends another, like a spin-off, is left for Fix Match)
 
 **Playback**
 - Native SvelteKit web player with direct play, remux, and full transcode fallback

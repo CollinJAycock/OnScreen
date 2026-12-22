@@ -358,25 +358,6 @@ func (a *mediaAdapter) ListDuplicateTopLevelItems(ctx context.Context, itemType 
 	return out, nil
 }
 
-func (a *mediaAdapter) ListPrefixDuplicateTopLevelItems(ctx context.Context, itemType string, libraryID *uuid.UUID) ([]media.DuplicatePair, error) {
-	var libParam pgtype.UUID
-	if libraryID != nil {
-		libParam = pgtype.UUID{Bytes: [16]byte(*libraryID), Valid: true}
-	}
-	rows, err := a.q.ListPrefixDuplicateTopLevelItems(ctx, gen.ListPrefixDuplicateTopLevelItemsParams{
-		Type:      itemType,
-		LibraryID: libParam,
-	})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]media.DuplicatePair, len(rows))
-	for i, r := range rows {
-		out[i] = media.DuplicatePair{LoserID: r.LoserID, SurvivorID: r.SurvivorID}
-	}
-	return out, nil
-}
-
 func (a *mediaAdapter) ListDuplicateChildItems(ctx context.Context, itemType string, parentID *uuid.UUID) ([]media.DuplicatePair, error) {
 	var parentParam pgtype.UUID
 	if parentID != nil {
@@ -723,20 +704,6 @@ func (a *mediaAdapter) SoftDeleteEmptyContainerItemsIn(ctx context.Context, libr
 
 func (a *mediaAdapter) ListDuplicateTopLevelItemsIn(ctx context.Context, itemType string, libraryID uuid.UUID, itemIDs []uuid.UUID) ([]media.DuplicatePair, error) {
 	rows, err := a.q.ListDuplicateTopLevelItemsIn(ctx, gen.ListDuplicateTopLevelItemsInParams{
-		ItemType: itemType, LibraryID: libraryID, ItemIds: itemIDs,
-	})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]media.DuplicatePair, len(rows))
-	for i, r := range rows {
-		out[i] = media.DuplicatePair{LoserID: r.LoserID, SurvivorID: r.SurvivorID}
-	}
-	return out, nil
-}
-
-func (a *mediaAdapter) ListPrefixDuplicateTopLevelItemsIn(ctx context.Context, itemType string, libraryID uuid.UUID, itemIDs []uuid.UUID) ([]media.DuplicatePair, error) {
-	rows, err := a.q.ListPrefixDuplicateTopLevelItemsIn(ctx, gen.ListPrefixDuplicateTopLevelItemsInParams{
 		ItemType: itemType, LibraryID: libraryID, ItemIds: itemIDs,
 	})
 	if err != nil {
