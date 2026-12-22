@@ -113,7 +113,7 @@ type CreateEPGSourceParams struct {
 	RefreshIntervalMin int32
 }
 
-// UpsertEPGProgramParams is the input to Querier.UpsertEPGProgram. Times
+// UpsertEPGProgramParams is one programme for Querier.UpsertEPGPrograms. Times
 // are normalized to UTC by the ingester before reaching this struct.
 type UpsertEPGProgramParams struct {
 	ChannelID       uuid.UUID
@@ -215,7 +215,12 @@ type Querier interface {
 	ListUnmappedChannels(ctx context.Context) ([]Channel, error)
 	SetChannelEPGID(ctx context.Context, id uuid.UUID, epgChannelID *string) error
 	GetChannelByEPGID(ctx context.Context, epgChannelID string) (Channel, error)
-	UpsertEPGProgram(ctx context.Context, p UpsertEPGProgramParams) error
+	// UpsertEPGPrograms writes one refresh's programmes in a single
+	// transaction (batched; unchanged programmes aren't rewritten) and
+	// returns how many went through. With onRowErr nil the first failing
+	// row rolls the whole write back and is returned as the error;
+	// otherwise failing rows are passed to onRowErr and skipped.
+	UpsertEPGPrograms(ctx context.Context, ps []UpsertEPGProgramParams, onRowErr func(UpsertEPGProgramParams, error)) (int, error)
 	TrimOldEPGPrograms(ctx context.Context) error
 	ListAllKnownEPGChannelIDs(ctx context.Context) ([]string, error)
 }
@@ -785,7 +790,7 @@ func (s *Service) refreshXMLTV(ctx context.Context, src EPGSource) (RefreshResul
 	// then upsert. A program whose channel has no mapping (still NULL after
 	// auto-match) is silently dropped.
 	idCache := make(map[string]uuid.UUID, len(programs))
-	ingested := 0
+	rows := make([]UpsertEPGProgramParams, 0, len(programs))
 	for _, p := range programs {
 		uid, ok := idCache[p.ChannelID]
 		if !ok {
@@ -813,7 +818,7 @@ func (s *Service) refreshXMLTV(ctx context.Context, src EPGSource) (RefreshResul
 			s := p.Rating
 			ratingPtr = &s
 		}
-		if err := s.q.UpsertEPGProgram(ctx, UpsertEPGProgramParams{
+		rows = append(rows, UpsertEPGProgramParams{
 			ChannelID:       uid,
 			SourceProgramID: p.SourceProgramID(),
 			Title:           p.Title,
@@ -826,10 +831,13 @@ func (s *Service) refreshXMLTV(ctx context.Context, src EPGSource) (RefreshResul
 			OriginalAirDate: p.OriginalAirDate,
 			StartsAt:        p.StartsAt,
 			EndsAt:          p.EndsAt,
-		}); err != nil {
-			return RefreshResult{}, fmt.Errorf("upsert program %s: %w", p.SourceProgramID(), err)
-		}
-		ingested++
+		})
+	}
+	// One transaction for the whole grid; a failing programme fails the
+	// refresh (as before) and leaves the previous grid in place.
+	ingested, err := s.q.UpsertEPGPrograms(ctx, rows, nil)
+	if err != nil {
+		return RefreshResult{}, err
 	}
 
 	// Count channels that remain unmapped after auto-match — surfaced in
@@ -1000,7 +1008,7 @@ func (s *Service) refreshSchedulesDirect(ctx context.Context, src EPGSource) (Re
 	}
 
 	// 6. Upsert each airing.
-	ingested := 0
+	var rows []UpsertEPGProgramParams
 	for stationID, airings := range allAirings {
 		channelUUID := stationToOnScreen[stationID]
 		for _, a := range airings {
@@ -1032,7 +1040,7 @@ func (s *Service) refreshSchedulesDirect(ctx context.Context, src EPGSource) (Re
 					origAir = &t
 				}
 			}
-			if err := s.q.UpsertEPGProgram(ctx, UpsertEPGProgramParams{
+			rows = append(rows, UpsertEPGProgramParams{
 				ChannelID:       channelUUID,
 				SourceProgramID: a.ProgramID,
 				Title:           title,
@@ -1046,13 +1054,17 @@ func (s *Service) refreshSchedulesDirect(ctx context.Context, src EPGSource) (Re
 				StartsAt:        startsAt,
 				EndsAt:          endsAt,
 				RawData:         nil,
-			}); err != nil {
-				s.logger.WarnContext(ctx, "schedules_direct: upsert program",
-					"program_id", a.ProgramID, "err", err)
-				continue
-			}
-			ingested++
+			})
 		}
+	}
+	// One transaction; as before, a programme that fails is logged and
+	// skipped without losing the rest of the grid.
+	ingested, err := s.q.UpsertEPGPrograms(ctx, rows, func(p UpsertEPGProgramParams, err error) {
+		s.logger.WarnContext(ctx, "schedules_direct: upsert program",
+			"program_id", p.SourceProgramID, "err", err)
+	})
+	if err != nil {
+		return RefreshResult{}, fmt.Errorf("write programs: %w", err)
 	}
 
 	return RefreshResult{

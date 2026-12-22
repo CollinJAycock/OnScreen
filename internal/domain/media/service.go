@@ -361,10 +361,19 @@ type ListPosition struct {
 // Deliberately not a full Item — the sweep touches every art-bearing
 // movie/show row and only ever stats paths.
 type ArtPathsItem struct {
-	ID         uuid.UUID
+	ID uuid.UUID
+	// LibraryID picks the roots the stored (library-relative) paths
+	// resolve against.
+	LibraryID  uuid.UUID
 	Type       string
 	PosterPath *string
 	FanartPath *string
+}
+
+// ArtBackfillItem is one entry in the scheduled missing-art backfill's pool.
+type ArtBackfillItem struct {
+	ID    uuid.UUID
+	Title string
 }
 
 // Querier defines the DB operations this service needs.
@@ -373,6 +382,10 @@ type Querier interface {
 	GetMediaItemByTMDBID(ctx context.Context, libraryID uuid.UUID, tmdbID int) (Item, error)
 	ListMediaItems(ctx context.Context, libraryID uuid.UUID, itemType string, limit, offset int32) ([]Item, error)
 	ListMediaItemsMissingArt(ctx context.Context, limit int32) ([]Item, error)
+	// ListMediaItemsMissingArtDue is the scheduled backfill's pool: no
+	// poster, last enrichment attempt older than retryAfter (or never),
+	// least recently attempted first.
+	ListMediaItemsMissingArtDue(ctx context.Context, limit int32, retryAfter time.Duration) ([]ArtBackfillItem, error)
 	CountMediaItemsMissingArt(ctx context.Context) (int32, error)
 	ListTopLevelItemsWithArt(ctx context.Context, afterID uuid.UUID, limit int32) ([]ArtPathsItem, error)
 	ClearMediaItemArtPaths(ctx context.Context, id uuid.UUID, clearPoster, clearFanart bool) error
@@ -477,6 +490,13 @@ type Querier interface {
 	TouchMediaItemEnrichAttempt(ctx context.Context, id uuid.UUID) error
 	SoftDeleteItemsWithNoActiveFiles(ctx context.Context, libraryID uuid.UUID) error
 	SoftDeleteEmptyContainerItems(ctx context.Context, libraryID uuid.UUID) error
+	// The *In variants limit a pass to a scope: the given items and their
+	// ancestors (what a directory scan touched).
+	SoftDeleteItemsWithNoActiveFilesIn(ctx context.Context, libraryID uuid.UUID, itemIDs []uuid.UUID) error
+	SoftDeleteEmptyContainerItemsIn(ctx context.Context, libraryID uuid.UUID, itemIDs []uuid.UUID) error
+	ListDuplicateTopLevelItemsIn(ctx context.Context, itemType string, libraryID uuid.UUID, itemIDs []uuid.UUID) ([]DuplicatePair, error)
+	ListPrefixDuplicateTopLevelItemsIn(ctx context.Context, itemType string, libraryID uuid.UUID, itemIDs []uuid.UUID) ([]DuplicatePair, error)
+	ListScopeAncestors(ctx context.Context, libraryID uuid.UUID, itemType string, itemIDs []uuid.UUID) ([]uuid.UUID, error)
 
 	// Event-folder collections — auto-created by the home_video scanner
 	// when files live under a non-root folder. UpsertEventCollection is
@@ -839,6 +859,18 @@ func (s *Service) ListItemsMissingArt(ctx context.Context, limit int32) ([]Item,
 	items, err := s.ro.ListMediaItemsMissingArt(ctx, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list media items missing art: %w", err)
+	}
+	return items, nil
+}
+
+// ListItemsMissingArtDue returns the scheduled refresh_missing_art pool:
+// poster-less movies and shows whose last enrichment attempt is older than
+// retryAfter (or was never made), least recently attempted first, capped
+// to limit.
+func (s *Service) ListItemsMissingArtDue(ctx context.Context, limit int32, retryAfter time.Duration) ([]ArtBackfillItem, error) {
+	items, err := s.ro.ListMediaItemsMissingArtDue(ctx, limit, retryAfter)
+	if err != nil {
+		return nil, fmt.Errorf("list media items missing art (due): %w", err)
 	}
 	return items, nil
 }
@@ -1270,6 +1302,26 @@ func (s *Service) CleanupEmptyItems(ctx context.Context, libraryID uuid.UUID) er
 		return err
 	}
 	return s.rw.SoftDeleteEmptyContainerItems(ctx, libraryID)
+}
+
+// CleanupEmptyItemsIn is CleanupEmptyItems limited to itemIDs and their
+// ancestors: the leaf items among itemIDs with no active file, then the
+// containers above them whose children are all gone. A directory scan
+// passes the items it touched (each processed file's owner before and after
+// the scan), so a watcher or arr import of one folder no longer anti-joins
+// every file in the library; anything left empty elsewhere is the next full
+// scan's to clean up. A no-op for an empty scope.
+func (s *Service) CleanupEmptyItemsIn(ctx context.Context, libraryID uuid.UUID, itemIDs []uuid.UUID) error {
+	if len(itemIDs) == 0 {
+		return nil
+	}
+	if err := s.rw.SoftDeleteItemsWithNoActiveFilesIn(ctx, libraryID, itemIDs); err != nil {
+		return err
+	}
+	if err := s.rw.SoftDeleteEmptyContainerItemsIn(ctx, libraryID, itemIDs); err != nil {
+		return err
+	}
+	return s.rw.SoftDeleteEmptyContainerItemsIn(ctx, libraryID, itemIDs)
 }
 
 // PromoteExpiredMissing finds files that have been missing longer
@@ -2061,6 +2113,43 @@ func (s *Service) DedupeTopLevelItems(ctx context.Context, itemType string, libr
 		return res, err
 	}
 	return res, nil
+}
+
+// DedupeTopLevelItemsIn is DedupeTopLevelItems for one library, limited to
+// the duplicate groups that hold a top-level item of the scope (itemIDs and
+// their ancestors). A directory scan passes the items it touched, so an arr
+// import still collapses the duplicate it just created without regrouping
+// every title of the library. A no-op for an empty scope.
+func (s *Service) DedupeTopLevelItemsIn(ctx context.Context, itemType string, libraryID uuid.UUID, itemIDs []uuid.UUID) (DedupeResult, error) {
+	var res DedupeResult
+	if len(itemIDs) == 0 {
+		return res, nil
+	}
+	exactPairs, err := s.rw.ListDuplicateTopLevelItemsIn(ctx, itemType, libraryID, itemIDs)
+	if err != nil {
+		return res, fmt.Errorf("list duplicate top-level items in scope: %w", err)
+	}
+	if err := s.applyDedupePairs(ctx, exactPairs, itemType, &res); err != nil {
+		return res, err
+	}
+	prefixPairs, err := s.rw.ListPrefixDuplicateTopLevelItemsIn(ctx, itemType, libraryID, itemIDs)
+	if err != nil {
+		return res, fmt.Errorf("list prefix duplicate top-level items in scope: %w", err)
+	}
+	if err := s.applyDedupePairs(ctx, prefixPairs, itemType, &res); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+// ScopeAncestors returns the live items of itemType in the library among
+// itemIDs and their ancestors, read now: after a merge, an album that moved
+// to a surviving artist is found under the survivor.
+func (s *Service) ScopeAncestors(ctx context.Context, libraryID uuid.UUID, itemType string, itemIDs []uuid.UUID) ([]uuid.UUID, error) {
+	if len(itemIDs) == 0 {
+		return nil, nil
+	}
+	return s.rw.ListScopeAncestors(ctx, libraryID, itemType, itemIDs)
 }
 
 // GetItemByTMDBID looks up a top-level item in the given library by its

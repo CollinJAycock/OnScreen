@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -16,27 +17,48 @@ import (
 )
 
 type stubMissingArtLister struct {
-	items []media.Item
-	err   error
-	limit int32
+	items      []media.ArtBackfillItem
+	err        error
+	limit      int32
+	retryAfter time.Duration
+	touched    []uuid.UUID
 }
 
-func (s *stubMissingArtLister) ListItemsMissingArt(_ context.Context, limit int32) ([]media.Item, error) {
+func (s *stubMissingArtLister) ListItemsMissingArtDue(_ context.Context, limit int32, retryAfter time.Duration) ([]media.ArtBackfillItem, error) {
 	s.limit = limit
+	s.retryAfter = retryAfter
 	return s.items, s.err
+}
+
+func (s *stubMissingArtLister) TouchEnrichAttempt(_ context.Context, id uuid.UUID) error {
+	s.touched = append(s.touched, id)
+	return nil
 }
 
 type stubMissingArtEnricher struct {
 	errForIDs map[uuid.UUID]error
 	called    []uuid.UUID
+	forced    map[uuid.UUID]bool // EnrichItem (forced) vs BackfillItem
 }
 
-func (s *stubMissingArtEnricher) EnrichItem(_ context.Context, id uuid.UUID) error {
+func (s *stubMissingArtEnricher) record(id uuid.UUID, force bool) error {
 	s.called = append(s.called, id)
+	if s.forced == nil {
+		s.forced = map[uuid.UUID]bool{}
+	}
+	s.forced[id] = force
 	if e, ok := s.errForIDs[id]; ok {
 		return e
 	}
 	return nil
+}
+
+func (s *stubMissingArtEnricher) EnrichItem(_ context.Context, id uuid.UUID) error {
+	return s.record(id, true)
+}
+
+func (s *stubMissingArtEnricher) BackfillItem(_ context.Context, id uuid.UUID) error {
+	return s.record(id, false)
 }
 
 func TestRefreshMissingArtHandler_NoItems(t *testing.T) {
@@ -76,7 +98,7 @@ func TestRefreshMissingArtHandler_CountsRefreshAndFailure(t *testing.T) {
 	good1 := uuid.New()
 	good2 := uuid.New()
 	bad := uuid.New()
-	lister := &stubMissingArtLister{items: []media.Item{
+	lister := &stubMissingArtLister{items: []media.ArtBackfillItem{
 		{ID: good1, Title: "Good 1"},
 		{ID: bad, Title: "Bad"},
 		{ID: good2, Title: "Good 2"},
@@ -94,6 +116,64 @@ func TestRefreshMissingArtHandler_CountsRefreshAndFailure(t *testing.T) {
 	}
 	if len(enr.called) != 3 {
 		t.Errorf("EnrichItem calls: got %d, want 3", len(enr.called))
+	}
+}
+
+// The automatic backfill asks only for items outside the retry interval,
+// stamps every attempt (failures included) so the backlog rotates, and
+// doesn't force the child cascade.
+func TestRefreshMissingArtHandler_BackfillRestsAttemptedItemsAndDoesNotForce(t *testing.T) {
+	ok, bad := uuid.New(), uuid.New()
+	lister := &stubMissingArtLister{items: []media.ArtBackfillItem{{ID: ok, Title: "A"}, {ID: bad, Title: "B"}}}
+	enr := &stubMissingArtEnricher{errForIDs: map[uuid.UUID]error{bad: errors.New("no match")}}
+	h := NewRefreshMissingArtHandler(lister, enr, slog.Default())
+	if _, err := h.Run(context.Background(), nil); err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if lister.retryAfter != 24*time.Hour {
+		t.Errorf("retryAfter = %v, want the 24h default", lister.retryAfter)
+	}
+	if len(lister.touched) != 2 || lister.touched[0] != ok || lister.touched[1] != bad {
+		t.Errorf("touched = %v, want both attempts stamped (failed one too)", lister.touched)
+	}
+	if enr.forced[ok] || enr.forced[bad] {
+		t.Errorf("automatic backfill forced the cascade: %v", enr.forced)
+	}
+}
+
+func TestRefreshMissingArtHandler_RetryAfterConfig(t *testing.T) {
+	for _, tc := range []struct {
+		cfg  string
+		want time.Duration
+	}{
+		{`{"retry_after_hours":0}`, 0},
+		{`{"retry_after_hours":6}`, 6 * time.Hour},
+		{`{"retry_after_hours":100000}`, 720 * time.Hour},
+		{`{"retry_after_hours":-5}`, 0},
+	} {
+		lister := &stubMissingArtLister{}
+		h := NewRefreshMissingArtHandler(lister, &stubMissingArtEnricher{}, slog.Default())
+		if _, err := h.Run(context.Background(), []byte(tc.cfg)); err != nil {
+			t.Fatalf("%s: %v", tc.cfg, err)
+		}
+		if lister.retryAfter != tc.want {
+			t.Errorf("%s: retryAfter = %v, want %v", tc.cfg, lister.retryAfter, tc.want)
+		}
+	}
+}
+
+// A cancelled run stops and doesn't stamp attempts it never made.
+func TestRefreshMissingArtHandler_CancelledRunDoesNotTouch(t *testing.T) {
+	lister := &stubMissingArtLister{items: []media.ArtBackfillItem{{ID: uuid.New()}, {ID: uuid.New()}}}
+	enr := &stubMissingArtEnricher{}
+	h := NewRefreshMissingArtHandler(lister, enr, slog.Default())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := h.Run(ctx, nil); err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if len(enr.called) != 0 || len(lister.touched) != 0 {
+		t.Errorf("cancelled run enriched %v / touched %v, want neither", enr.called, lister.touched)
 	}
 }
 
@@ -163,6 +243,26 @@ func statFor(existing map[string]bool) ArtStatFunc {
 	}
 }
 
+// oneLib maps the zero library ID (what test items carry unless they set
+// LibraryID) to a single root.
+func oneLib(root string) func() map[uuid.UUID][]string {
+	return func() map[uuid.UUID][]string { return map[uuid.UUID][]string{uuid.Nil: {root}} }
+}
+
+// localDirs reports a backend with real directories (local disk / NFS).
+func localDirs() bool { return true }
+
+// recordingStat wraps statFor and records every path probed.
+type recordingStat struct {
+	existing map[string]bool
+	probed   []string
+}
+
+func (r *recordingStat) stat(ctx context.Context, abs string) (mediastore.FileInfo, error) {
+	r.probed = append(r.probed, abs)
+	return statFor(r.existing)(ctx, abs)
+}
+
 // seqID builds a deterministic UUID whose byte order matches its numeric
 // order, so keyset pagination in the stub walks items the way Postgres would.
 func seqID(n byte) uuid.UUID {
@@ -181,7 +281,7 @@ func TestRefreshMissingArtHandler_DanglingPosterClearedAndHealed(t *testing.T) {
 	ver := &stubArtVerifier{items: []media.ArtPathsItem{{ID: id, Type: "movie", PosterPath: &poster}}}
 	enr := &stubMissingArtEnricher{}
 	h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, enr, slog.Default()).
-		WithArtVerification(ver, func() []string { return []string{root} }, statFor(exists))
+		WithArtVerification(ver, oneLib(root), statFor(exists), localDirs)
 
 	out, err := h.Run(context.Background(), nil)
 	if err != nil {
@@ -192,6 +292,9 @@ func TestRefreshMissingArtHandler_DanglingPosterClearedAndHealed(t *testing.T) {
 	}
 	if len(enr.called) != 1 || enr.called[0] != id {
 		t.Errorf("EnrichItem calls: got %v, want exactly [%s]", enr.called, id)
+	}
+	if !enr.forced[id] {
+		t.Error("just-cleared item not given the forced refresh")
 	}
 	for _, want := range []string{"art_checked=1", "dangling_cleared=1", "candidates=1", "refreshed=1"} {
 		if !strings.Contains(out, want) {
@@ -209,7 +312,7 @@ func TestRefreshMissingArtHandler_PresentArtUntouched(t *testing.T) {
 	ver := &stubArtVerifier{items: []media.ArtPathsItem{{ID: id, Type: "movie", PosterPath: &poster}}}
 	enr := &stubMissingArtEnricher{}
 	h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, enr, slog.Default()).
-		WithArtVerification(ver, func() []string { return []string{root} }, statFor(exists))
+		WithArtVerification(ver, oneLib(root), statFor(exists), localDirs)
 
 	out, err := h.Run(context.Background(), nil)
 	if err != nil {
@@ -236,7 +339,7 @@ func TestRefreshMissingArtHandler_UnverifiableLeftAlone(t *testing.T) {
 	}}
 	enr := &stubMissingArtEnricher{}
 	h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, enr, slog.Default()).
-		WithArtVerification(ver, func() []string { return []string{root} }, statFor(nil))
+		WithArtVerification(ver, oneLib(root), statFor(nil), localDirs)
 
 	out, err := h.Run(context.Background(), nil)
 	if err != nil {
@@ -268,7 +371,7 @@ func TestRefreshMissingArtHandler_FanartOnlyDanglingClearsJustFanart(t *testing.
 	}}
 	enr := &stubMissingArtEnricher{}
 	h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, enr, slog.Default()).
-		WithArtVerification(ver, func() []string { return []string{root} }, statFor(exists))
+		WithArtVerification(ver, oneLib(root), statFor(exists), localDirs)
 
 	out, err := h.Run(context.Background(), nil)
 	if err != nil {
@@ -294,10 +397,10 @@ func TestRefreshMissingArtHandler_HealedItemAlsoInMissingListEnrichedOnce(t *tes
 	exists := map[string]bool{filepath.Join(root, "Movie"): true}
 
 	ver := &stubArtVerifier{items: []media.ArtPathsItem{{ID: id, Type: "movie", PosterPath: &poster}}}
-	lister := &stubMissingArtLister{items: []media.Item{{ID: id, Title: "Movie"}}}
+	lister := &stubMissingArtLister{items: []media.ArtBackfillItem{{ID: id, Title: "Movie"}}}
 	enr := &stubMissingArtEnricher{}
 	h := NewRefreshMissingArtHandler(lister, enr, slog.Default()).
-		WithArtVerification(ver, func() []string { return []string{root} }, statFor(exists))
+		WithArtVerification(ver, oneLib(root), statFor(exists), localDirs)
 
 	out, err := h.Run(context.Background(), nil)
 	if err != nil {
@@ -305,6 +408,9 @@ func TestRefreshMissingArtHandler_HealedItemAlsoInMissingListEnrichedOnce(t *tes
 	}
 	if len(enr.called) != 1 {
 		t.Errorf("EnrichItem calls: got %d, want 1 (no double enrich)", len(enr.called))
+	}
+	if !enr.forced[id] {
+		t.Error("cleared item that is also in the pool lost its forced refresh")
 	}
 	if !strings.Contains(out, "candidates=1") {
 		t.Errorf("output %q missing candidates=1", out)
@@ -322,7 +428,7 @@ func TestRefreshMissingArtHandler_VerifyWalksAllKeysetPages(t *testing.T) {
 	}
 	ver := &stubArtVerifier{items: items}
 	h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, &stubMissingArtEnricher{}, slog.Default()).
-		WithArtVerification(ver, func() []string { return []string{root} }, statFor(exists))
+		WithArtVerification(ver, oneLib(root), statFor(exists), localDirs)
 	h.batchSize = 2
 
 	out, err := h.Run(context.Background(), nil)
@@ -340,11 +446,11 @@ func TestRefreshMissingArtHandler_VerifyWalksAllKeysetPages(t *testing.T) {
 
 func TestRefreshMissingArtHandler_VerifyListErrorDegradesToClassicRun(t *testing.T) {
 	id := seqID(1)
-	lister := &stubMissingArtLister{items: []media.Item{{ID: id, Title: "Movie"}}}
+	lister := &stubMissingArtLister{items: []media.ArtBackfillItem{{ID: id, Title: "Movie"}}}
 	ver := &stubArtVerifier{listErr: errors.New("db hiccup")}
 	enr := &stubMissingArtEnricher{}
 	h := NewRefreshMissingArtHandler(lister, enr, slog.Default()).
-		WithArtVerification(ver, func() []string { return []string{filepath.FromSlash("/lib")} }, statFor(nil))
+		WithArtVerification(ver, oneLib(filepath.FromSlash("/lib")), statFor(nil), localDirs)
 
 	out, err := h.Run(context.Background(), nil)
 	if err != nil {
@@ -358,11 +464,107 @@ func TestRefreshMissingArtHandler_VerifyListErrorDegradesToClassicRun(t *testing
 	}
 }
 
+// Each claimed path is resolved against its own library's roots only: on
+// object storage every probe against another library's root was a wasted
+// HEAD request.
+func TestRefreshMissingArtHandler_StatsOnlyTheItemsLibraryRoots(t *testing.T) {
+	libA, libB := uuid.New(), uuid.New()
+	rootA1, rootA2 := filepath.FromSlash("/a1"), filepath.FromSlash("/a2")
+	rootB := filepath.FromSlash("/b")
+	poster := "Movie/poster.jpg"
+	fanart := "Movie/fanart.jpg"
+	// statFor's map value is "is a directory": both art files are files.
+	rs := &recordingStat{existing: map[string]bool{
+		filepath.Join(rootB, "Movie", "poster.jpg"): false,
+		filepath.Join(rootB, "Movie", "fanart.jpg"): false,
+	}}
+	ver := &stubArtVerifier{items: []media.ArtPathsItem{
+		{ID: seqID(1), LibraryID: libB, Type: "movie", PosterPath: &poster, FanartPath: &fanart},
+	}}
+	roots := func() map[uuid.UUID][]string {
+		return map[uuid.UUID][]string{libA: {rootA1, rootA2}, libB: {rootB}}
+	}
+	h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, &stubMissingArtEnricher{}, slog.Default()).
+		WithArtVerification(ver, roots, rs.stat, localDirs)
+
+	if _, err := h.Run(context.Background(), nil); err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	want := []string{filepath.Join(rootB, "Movie", "poster.jpg"), filepath.Join(rootB, "Movie", "fanart.jpg")}
+	if len(rs.probed) != len(want) || rs.probed[0] != want[0] || rs.probed[1] != want[1] {
+		t.Errorf("probed %v, want exactly %v (one stat per file, own library only)", rs.probed, want)
+	}
+}
+
+// An item whose library isn't in the root map (deleted, or the lookup
+// failed) can't be resolved: nothing is probed and nothing cleared.
+func TestRefreshMissingArtHandler_UnknownLibraryUnverifiable(t *testing.T) {
+	poster := "Movie/poster.jpg"
+	rs := &recordingStat{}
+	ver := &stubArtVerifier{items: []media.ArtPathsItem{
+		{ID: seqID(1), LibraryID: uuid.New(), Type: "movie", PosterPath: &poster},
+	}}
+	h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, &stubMissingArtEnricher{}, slog.Default()).
+		WithArtVerification(ver, oneLib(filepath.FromSlash("/lib")), rs.stat, localDirs)
+
+	out, err := h.Run(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if len(rs.probed) != 0 || len(ver.cleared) != 0 {
+		t.Errorf("probed %v cleared %v, want neither", rs.probed, ver.cleared)
+	}
+	if !strings.Contains(out, "unverifiable=1") {
+		t.Errorf("output %q missing unverifiable=1", out)
+	}
+}
+
+// On object storage directory keys never exist, so the folder probe that
+// tells "file deleted" from "folder unreachable" can't see anything and a
+// missing file could never be cleared. The sweep is skipped outright rather
+// than spend a HEAD per stored poster and fanart every run for nothing; the
+// missing-art backfill still runs.
+func TestRefreshMissingArtHandler_ObjectStoreSkipsVerification(t *testing.T) {
+	root := filepath.FromSlash("/lib")
+	poster, fanart := "Movie/poster.jpg", "Movie/fanart.jpg"
+	rs := &recordingStat{existing: map[string]bool{filepath.Join(root, "Movie"): true}}
+	ver := &stubArtVerifier{items: []media.ArtPathsItem{
+		{ID: seqID(1), Type: "movie", PosterPath: &poster, FanartPath: &fanart},
+	}}
+	lister := &stubMissingArtLister{items: []media.ArtBackfillItem{{ID: seqID(9), Title: "No Poster"}}}
+	enr := &stubMissingArtEnricher{}
+	rootCalls := 0
+	roots := func() map[uuid.UUID][]string {
+		rootCalls++
+		return oneLib(root)()
+	}
+	h := NewRefreshMissingArtHandler(lister, enr, slog.Default()).
+		WithArtVerification(ver, roots, rs.stat, func() bool { return false })
+
+	out, err := h.Run(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if len(rs.probed) != 0 || ver.listCalls != 0 || rootCalls != 0 {
+		t.Errorf("probed %v, list calls %d, root lookups %d; want none on object storage",
+			rs.probed, ver.listCalls, rootCalls)
+	}
+	if len(ver.cleared) != 0 {
+		t.Errorf("cleared %v, want none", ver.cleared)
+	}
+	if !strings.Contains(out, "art_check=skipped (object storage)") || strings.Contains(out, "art_checked=") {
+		t.Errorf("output %q: want the skipped note and no art_checked count", out)
+	}
+	if len(enr.called) != 1 || enr.called[0] != seqID(9) || enr.forced[seqID(9)] {
+		t.Errorf("enriched %v (forced %v), want the missing-art pool still backfilled", enr.called, enr.forced)
+	}
+}
+
 func TestRefreshMissingArtHandler_NoRootsSkipsVerification(t *testing.T) {
 	poster := "Movie/poster.jpg"
 	ver := &stubArtVerifier{items: []media.ArtPathsItem{{ID: seqID(1), Type: "movie", PosterPath: &poster}}}
 	h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, &stubMissingArtEnricher{}, slog.Default()).
-		WithArtVerification(ver, func() []string { return nil }, statFor(nil))
+		WithArtVerification(ver, func() map[uuid.UUID][]string { return nil }, statFor(nil), localDirs)
 
 	out, err := h.Run(context.Background(), nil)
 	if err != nil {

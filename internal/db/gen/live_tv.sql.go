@@ -536,6 +536,86 @@ func (q *Queries) ListEPGProgramsByChannel(ctx context.Context, arg ListEPGProgr
 	return items, nil
 }
 
+const listEPGProgramsForMatch = `-- name: ListEPGProgramsForMatch :many
+SELECT
+    p.id, p.channel_id, p.title, p.subtitle, p.season_num, p.episode_num,
+    p.original_air_date, p.starts_at, p.ends_at
+FROM epg_programs p
+JOIN channels c ON c.id = p.channel_id
+JOIN tuner_devices t ON t.id = c.tuner_id
+WHERE c.enabled = TRUE
+  AND t.enabled = TRUE
+  AND p.ends_at > $1
+  AND p.starts_at < $2
+  AND ($3::bool
+       OR p.channel_id = ANY($4::uuid[])
+       OR p.id = ANY($5::uuid[]))
+ORDER BY p.channel_id, p.starts_at
+`
+
+type ListEPGProgramsForMatchParams struct {
+	WindowFrom  pgtype.Timestamptz `json:"window_from"`
+	WindowTo    pgtype.Timestamptz `json:"window_to"`
+	AllChannels bool               `json:"all_channels"`
+	ChannelIds  []uuid.UUID        `json:"channel_ids"`
+	ProgramIds  []uuid.UUID        `json:"program_ids"`
+}
+
+type ListEPGProgramsForMatchRow struct {
+	ID              uuid.UUID          `json:"id"`
+	ChannelID       uuid.UUID          `json:"channel_id"`
+	Title           string             `json:"title"`
+	Subtitle        *string            `json:"subtitle"`
+	SeasonNum       *int32             `json:"season_num"`
+	EpisodeNum      *int32             `json:"episode_num"`
+	OriginalAirDate pgtype.Date        `json:"original_air_date"`
+	StartsAt        pgtype.Timestamptz `json:"starts_at"`
+	EndsAt          pgtype.Timestamptz `json:"ends_at"`
+}
+
+// The DVR matcher's read (every minute). Only the columns matching needs
+// (no description, category or rating), and only the programmes the
+// enabled rules can match: those on a channel a rule names, plus each
+// 'once' rule's programme. all_channels widens it to every enabled channel
+// for a rule with no channel scope. Same window and enabled-channel rules
+// as ListEPGProgramsInWindow, so no new recording lands on a disabled
+// channel. channel_id = ANY uses idx_epg_programs_channel_starts.
+func (q *Queries) ListEPGProgramsForMatch(ctx context.Context, arg ListEPGProgramsForMatchParams) ([]ListEPGProgramsForMatchRow, error) {
+	rows, err := q.db.Query(ctx, listEPGProgramsForMatch,
+		arg.WindowFrom,
+		arg.WindowTo,
+		arg.AllChannels,
+		arg.ChannelIds,
+		arg.ProgramIds,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListEPGProgramsForMatchRow{}
+	for rows.Next() {
+		var i ListEPGProgramsForMatchRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ChannelID,
+			&i.Title,
+			&i.Subtitle,
+			&i.SeasonNum,
+			&i.EpisodeNum,
+			&i.OriginalAirDate,
+			&i.StartsAt,
+			&i.EndsAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listEPGProgramsInWindow = `-- name: ListEPGProgramsInWindow :many
 SELECT
     p.id, p.channel_id, p.title, p.subtitle, p.description,
@@ -987,6 +1067,15 @@ ON CONFLICT (channel_id, source_program_id) DO UPDATE SET
     starts_at = EXCLUDED.starts_at,
     ends_at = EXCLUDED.ends_at,
     raw_data = EXCLUDED.raw_data
+WHERE (epg_programs.title, epg_programs.subtitle, epg_programs.description,
+       epg_programs.category, epg_programs.rating, epg_programs.season_num,
+       epg_programs.episode_num, epg_programs.original_air_date,
+       epg_programs.starts_at, epg_programs.ends_at, epg_programs.raw_data)
+      IS DISTINCT FROM
+      (EXCLUDED.title, EXCLUDED.subtitle, EXCLUDED.description,
+       EXCLUDED.category, EXCLUDED.rating, EXCLUDED.season_num,
+       EXCLUDED.episode_num, EXCLUDED.original_air_date,
+       EXCLUDED.starts_at, EXCLUDED.ends_at, EXCLUDED.raw_data)
 `
 
 type UpsertEPGProgramParams struct {
@@ -1008,7 +1097,11 @@ type UpsertEPGProgramParams struct {
 // ── epg_programs ──────────────────────────────────────────────────────────────
 // Idempotent on (channel_id, source_program_id) so refreshing the grid
 // doesn't duplicate rows. raw_data carries source-specific fields we
-// haven't promoted to columns yet.
+// haven't promoted to columns yet. A programme whose values are unchanged
+// is not rewritten: a refresh re-sends the whole guide (170k rows for a
+// 1,000-channel week), and most of it hasn't moved since the last pull.
+// The EPG refresh sends this in pgx batches inside one transaction (see
+// livetvAdapter.UpsertEPGPrograms).
 func (q *Queries) UpsertEPGProgram(ctx context.Context, arg UpsertEPGProgramParams) error {
 	_, err := q.db.Exec(ctx, upsertEPGProgram,
 		arg.ChannelID,

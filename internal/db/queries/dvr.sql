@@ -96,7 +96,11 @@ UPDATE schedules SET enabled = $2, updated_at = NOW() WHERE id = $1;
 -- program_id) is the unique key — re-running the matcher is safe and
 -- idempotent. Existing rows in status='scheduled' get their metadata
 -- refreshed; recordings in other statuses are left alone (the matcher
--- never re-arms something it already captured).
+-- never re-arms something it already captured). A scheduled row whose
+-- values are unchanged is not rewritten either: the matcher runs every
+-- minute, and rewriting every matched row each run only made dead tuples.
+-- Either no-op returns no row (pgx.ErrNoRows), which the caller treats as
+-- "nothing written", not as a failure.
 INSERT INTO recordings (
     schedule_id, user_id, channel_id, program_id,
     title, subtitle, season_num, episode_num,
@@ -112,6 +116,13 @@ ON CONFLICT (user_id, program_id) DO UPDATE SET
     ends_at = EXCLUDED.ends_at,
     updated_at = NOW()
 WHERE recordings.status = 'scheduled'
+  AND (recordings.schedule_id, recordings.title, recordings.subtitle,
+       recordings.season_num, recordings.episode_num,
+       recordings.starts_at, recordings.ends_at)
+      IS DISTINCT FROM
+      (EXCLUDED.schedule_id, EXCLUDED.title, EXCLUDED.subtitle,
+       EXCLUDED.season_num, EXCLUDED.episode_num,
+       EXCLUDED.starts_at, EXCLUDED.ends_at)
 RETURNING id, schedule_id, user_id, channel_id, program_id,
           title, subtitle, season_num, episode_num, status,
           starts_at, ends_at, file_path, item_id, error, created_at, updated_at,

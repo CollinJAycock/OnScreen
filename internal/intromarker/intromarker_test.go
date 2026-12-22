@@ -2,7 +2,11 @@ package intromarker
 
 import (
 	"context"
+	"errors"
+	"io"
+	"log/slog"
 	"math/rand/v2"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -248,5 +252,128 @@ func TestStore_Upsert_RejectsInvalidRange(t *testing.T) {
 				t.Errorf("got %v, want invalid range error", err)
 			}
 		})
+	}
+}
+
+// ----- nearest / detectIntrosFor -----
+
+func TestNearest(t *testing.T) {
+	all := func(int) bool { return true }
+	cases := []struct {
+		i, n, k int
+		ok      func(int) bool
+		want    []int
+	}{
+		{5, 20, 4, all, []int{6, 4, 7, 3}},
+		{0, 20, 3, all, []int{1, 2, 3}},
+		{19, 20, 3, all, []int{18, 17, 16}},
+		{2, 4, 6, all, []int{3, 1, 0}},
+		{3, 10, 2, func(j int) bool { return j%2 == 1 }, []int{5, 1}},
+		{0, 1, 6, all, nil},
+	}
+	for _, c := range cases {
+		got := nearest(c.i, c.n, c.k, c.ok)
+		if len(got) != len(c.want) {
+			t.Errorf("nearest(%d,%d,%d) = %v, want %v", c.i, c.n, c.k, got, c.want)
+			continue
+		}
+		for x := range got {
+			if got[x] != c.want[x] {
+				t.Errorf("nearest(%d,%d,%d) = %v, want %v", c.i, c.n, c.k, got, c.want)
+				break
+			}
+		}
+	}
+}
+
+// A long season: each episode is aligned with a few neighbours, not all N-1,
+// and still finds the shared intro even behind a cold open.
+func TestDetectSeasonIntros_LongSeasonUsesNeighbours(t *testing.T) {
+	intro := make([]uint32, 60)
+	introRng := rand.New(rand.NewPCG(7, 11))
+	for i := range intro {
+		intro[i] = introRng.Uint32()
+	}
+	const n = 40
+	fps := make([][]uint32, n)
+	for ep := range fps {
+		rng := rand.New(rand.NewPCG(uint64(ep+1)*7919, uint64(ep+1)*104729))
+		cold := make([]uint32, (ep%3)*30) // cold opens of 0, 30 or 60 frames
+		for j := range cold {
+			cold[j] = rng.Uint32()
+		}
+		tail := make([]uint32, 120)
+		for j := range tail {
+			tail[j] = rng.Uint32()
+		}
+		fps[ep] = append(append(append([]uint32{}, cold...), intro...), tail...)
+	}
+	out := detectSeasonIntros(fps)
+	for ep, ei := range out {
+		if ei.lengthFrames < minIntroFrames {
+			t.Errorf("ep %d: no intro found (length %d)", ep, ei.lengthFrames)
+			continue
+		}
+		if want := (ep % 3) * 30; abs(ei.startFrame-want) > 2 {
+			t.Errorf("ep %d: start %d, want %d", ep, ei.startFrame, want)
+		}
+	}
+}
+
+// Only the requested targets are computed; the rest stay zero.
+func TestDetectIntrosFor_OnlyTargets(t *testing.T) {
+	intro := make([]uint32, 60)
+	rng := rand.New(rand.NewPCG(3, 5))
+	for i := range intro {
+		intro[i] = rng.Uint32()
+	}
+	fps := make([][]uint32, 4)
+	for i := range fps {
+		fps[i] = append([]uint32{}, intro...)
+	}
+	fps[1] = nil // no fingerprint: neither target nor neighbour
+	out := detectIntrosFor(fps, []int{0, 1}, alignNeighbours)
+	if out[0].lengthFrames < minIntroFrames {
+		t.Errorf("target 0 found no intro")
+	}
+	if out[1].lengthFrames != 0 || out[2].lengthFrames != 0 || out[3].lengthFrames != 0 {
+		t.Errorf("non-targets or unfingerprinted targets were computed: %+v", out)
+	}
+}
+
+// ----- missing tools -----
+
+// Without fpcalc or ffmpeg on PATH the library pass stops before listing a
+// single season (the detector here has no database: reaching the listing
+// would panic), with one error for the caller to log, instead of decoding
+// 10 minutes of audio per episode only for fpcalc to fail on each.
+func TestDetectLibrary_MissingToolStopsBeforeListingSeasons(t *testing.T) {
+	missing := &exec.Error{Name: "fpcalc", Err: exec.ErrNotFound}
+	d := &Detector{logger: slog.New(slog.NewTextHandler(io.Discard, nil)), toolCheck: func() error { return missing }}
+	for name, run := range map[string]func(context.Context, uuid.UUID) error{
+		"DetectLibrary": d.DetectLibrary, "RedetectLibrary": d.RedetectLibrary,
+	} {
+		err := run(context.Background(), uuid.New())
+		if !errors.Is(err, exec.ErrNotFound) || !errors.Is(err, errToolMissing) {
+			t.Errorf("%s err = %v, want the missing tool", name, err)
+		}
+	}
+}
+
+// Production detectors check PATH; the WithTools fakes need no binaries.
+func TestDetector_ToolCheckWiring(t *testing.T) {
+	d := New(nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if d.toolCheck == nil {
+		t.Fatal("New: no PATH check for ffmpeg and fpcalc")
+	}
+	d.WithTools(
+		func(context.Context, string, int, int) ([]uint32, error) { return nil, nil },
+		func(context.Context, string, int, int) (int64, error) { return 0, nil })
+	if d.toolCheck != nil {
+		t.Error("WithTools kept the PATH check for the real binaries")
+	}
+	t.Setenv("PATH", t.TempDir())
+	if err := requireTools(); !errors.Is(err, exec.ErrNotFound) {
+		t.Errorf("requireTools with an empty PATH = %v, want exec.ErrNotFound", err)
 	}
 }

@@ -940,7 +940,7 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
   <li>Scan a library with <strong>Scan</strong> on its page, or let its <em>Scan interval</em> run it. A <code>scan_library</code> scheduled task can also scan all or one library on a cron schedule.</li>
   <li>A file that disappears is marked unavailable after <code>MISSING_FILE_GRACE_PERIOD</code> (15 minutes).</li>
   <li>Files that are really HLS/DASH/concat/SDP playlists are refused at scan and playback (<code>UNSUPPORTED_CONTAINER</code>).</li>
-  <li>The banner at the top of the web app (&ldquo;Filling in artwork&rdquo;) reports items still waiting for artwork; the <em>Refresh missing artwork</em> task retries every two hours.</li>
+  <li>The banner at the top of the web app (&ldquo;Filling in artwork&rdquo;) reports items still waiting for artwork; the <em>Refresh missing artwork</em> task runs every two hours and retries each item at most once a day, longest-waiting first. After fixing an API key, set the task's config to <code>{"retry_after_hours": 0}</code> in Settings &#9656; Tasks, use <strong>Run now</strong>, then remove it again, to retry everything at once.</li>
 </ul>
 
 <h2 id="s5-5"><span class="num">5.5</span>Metadata agents and API keys</h2>

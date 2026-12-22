@@ -55,7 +55,7 @@ func TestRefreshMissingArtHandler_LocalStoreFolderProbe(t *testing.T) {
 			}}
 			enr := &stubMissingArtEnricher{}
 			h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, enr, slog.Default()).
-				WithArtVerification(ver, func() []string { return []string{root} }, store.Stat)
+				WithArtVerification(ver, oneLib(root), store.Stat, func() bool { return mediastore.IsLocal(store) })
 
 			if _, err := h.Run(context.Background(), nil); err != nil {
 				t.Fatalf("Run: %v", err)

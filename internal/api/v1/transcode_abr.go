@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -44,17 +45,96 @@ import (
 // Valkey round trip each. Segment requests for one session aren't pinned to
 // an instance, so a replicated API tier also needs the cross-instance lock
 // layered on top of it (WithABRLock → lockRungChild).
-var abrChildLocks sync.Map // childID -> *sync.Mutex
+//
+// Stop and the progress beacon drop a session's entries explicitly
+// (cleanupRungChildren, releaseABRChildLocks), but a session can also end
+// without either running here: it idles out of Valkey by TTL (tab or TV
+// closed, no DELETE), or another replica handles its stop. Those entries are
+// swept instead: abrChildLocks.lock drops, at most once a minute, every
+// unheld entry nobody has locked for abrLockIdleTTL, the way abrHeads ages out
+// its entries.
+var abrChildLocks abrLockMap
 
-func abrChildLock(childID string) *sync.Mutex {
-	mu, _ := abrChildLocks.LoadOrStore(childID, &sync.Mutex{})
-	return mu.(*sync.Mutex)
+// abrLockIdleTTL is how long an unheld rung lock may go unused before the
+// sweep drops it: the transcode session TTL, so a child whose session is still
+// alive in Valkey keeps its entry. Dropping one early is harmless anyway — the
+// next lock call recreates it (see abrLockMap.lock).
+const abrLockIdleTTL = 4 * time.Hour
+
+// abrLockSweepEvery bounds how often abrLockMap.lock walks the maps.
+const abrLockSweepEvery = time.Minute
+
+type abrChildMutex struct {
+	mu       sync.Mutex
+	lastUsed atomic.Int64 // UnixNano of the last lock call
+}
+
+// abrLockMap is the per-child mutex map with an idle sweep.
+type abrLockMap struct {
+	m         sync.Map // childID -> *abrChildMutex
+	lastSweep atomic.Int64
+}
+
+// lock takes childID's in-process mutex and returns its unlock.
+func (l *abrLockMap) lock(childID string, now time.Time) (unlock func()) {
+	l.sweep(now)
+	for {
+		v, _ := l.m.LoadOrStore(childID, &abrChildMutex{})
+		e := v.(*abrChildMutex)
+		e.lastUsed.Store(now.UnixNano())
+		e.mu.Lock()
+		// The sweep (or a Delete) may have dropped this entry between
+		// LoadOrStore and Lock; a later caller then gets a fresh mutex, which
+		// holding this orphan would not exclude. Retry against the map.
+		if cur, ok := l.m.Load(childID); ok && cur == v {
+			return e.mu.Unlock
+		}
+		e.mu.Unlock()
+	}
+}
+
+// Delete drops childID's entry (its session is being torn down).
+func (l *abrLockMap) Delete(childID string) { l.m.Delete(childID) }
+
+// len counts the entries (tests).
+func (l *abrLockMap) len() int {
+	n := 0
+	l.m.Range(func(_, _ any) bool { n++; return true })
+	return n
+}
+
+// sweep drops idle entries, at most once per abrLockSweepEvery. A mutex is
+// only dropped while the sweep itself holds it (TryLock), so a holder is never
+// left sharing its child with a fresh mutex. It also drops abrLastRestart
+// stamps older than abrMinRestartInterval: claimForcedRestart treats those
+// exactly like a missing stamp.
+func (l *abrLockMap) sweep(now time.Time) {
+	last := l.lastSweep.Load()
+	if now.UnixNano()-last < int64(abrLockSweepEvery) || !l.lastSweep.CompareAndSwap(last, now.UnixNano()) {
+		return
+	}
+	idleCutoff := now.Add(-abrLockIdleTTL).UnixNano()
+	l.m.Range(func(k, v any) bool {
+		e := v.(*abrChildMutex)
+		if e.lastUsed.Load() < idleCutoff && e.mu.TryLock() {
+			l.m.CompareAndDelete(k, v)
+			e.mu.Unlock()
+		}
+		return true
+	})
+	abrLastRestart.Range(func(k, v any) bool {
+		if t, ok := v.(time.Time); !ok || now.Sub(t) >= abrMinRestartInterval {
+			abrLastRestart.CompareAndDelete(k, v)
+		}
+		return true
+	})
 }
 
 // abrLastRestart stamps the last FORCED restart per child ID, so a client
 // cannot span-kill encodes by alternating segment indices. Cleared alongside
-// the child's lock in abrForget. With WithABRLock the stamp lives in Valkey
-// instead (abrRestartKey), so the floor holds across API instances.
+// the child's lock in abrForget, and stale stamps are swept with the locks.
+// With WithABRLock the stamp lives in Valkey instead (abrRestartKey), so the
+// floor holds across API instances.
 var abrLastRestart sync.Map // childID -> time.Time
 
 // Cross-instance rung lock (WithABRLock). The critical section is a few
@@ -85,10 +165,9 @@ func (h *NativeTranscodeHandler) WithABRLock(v *valkey.Client) *NativeTranscodeH
 // (logged): a rare duplicate encode beats refusing playback while Valkey is
 // degraded, and the incarnation scheme keeps a duplicate's files apart.
 func (h *NativeTranscodeHandler) lockRungChild(ctx context.Context, childID string) (unlock func(), ok bool) {
-	mu := abrChildLock(childID)
-	mu.Lock()
+	muUnlock := abrChildLocks.lock(childID, time.Now())
 	if h.abrLock == nil {
-		return mu.Unlock, true
+		return muUnlock, true
 	}
 	lease, err := h.abrLock.Lock(ctx, abrLockKey(childID), abrLockTTL, abrLockWait)
 	switch {
@@ -97,15 +176,15 @@ func (h *NativeTranscodeHandler) lockRungChild(ctx context.Context, childID stri
 			relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			_ = lease.Release(relCtx)
 			cancel()
-			mu.Unlock()
+			muUnlock()
 		}, true
 	case errors.Is(err, valkey.ErrLockTimeout), ctx.Err() != nil:
-		mu.Unlock()
+		muUnlock()
 		return nil, false
 	default:
 		h.logger.WarnContext(ctx, "abr rung lock unavailable; using in-process lock only",
 			"child", childID, "err", err)
-		return mu.Unlock, true
+		return muUnlock, true
 	}
 }
 

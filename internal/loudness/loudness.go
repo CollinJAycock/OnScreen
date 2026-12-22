@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/onscreen/onscreen/internal/ffsafe"
+	"github.com/onscreen/onscreen/internal/lowprio"
 )
 
 // ReferenceLUFS is ReplayGain 2.0's reference loudness.
@@ -109,28 +110,57 @@ const MeasureTimeout = 10 * time.Minute
 // timeout, cancellation). The file is not to blame and stays queued.
 var ErrToolFailed = errors.New("loudness: measurement could not run")
 
+// ErrToolUnavailable wraps a measurement whose ffmpeg could not be started
+// at all (the binary is missing, exec failed). Every other file would fail
+// the same way, so a caller working through a queue stops rather than move
+// on. It is an ErrToolFailed.
+var ErrToolUnavailable = fmt.Errorf("%w: ffmpeg could not be started", ErrToolFailed)
+
+// ToolFailurePrefix starts a recorded Measurement.Error that is the tool's
+// doing rather than the file's: the measurement hit MeasureTimeout (a
+// stalled read on a slow share or signed URL), or the file's source couldn't
+// be resolved or read (a missing object, a transient object-store error).
+// Recording it keeps the same file from heading every run (and costing ten
+// minutes each time); unlike an ffmpeg verdict on the file it holds only for
+// ToolFailureRetryAfter (the loudness queue queries take both as
+// parameters), so a file that stalled once is measured again.
+const ToolFailurePrefix = "tool failure: "
+
+// ToolFailureRetryAfter is how long a recorded tool failure keeps the file
+// out of the loudness queue.
+const ToolFailureRetryAfter = 7 * 24 * time.Hour
+
+// IsToolFailure reports whether a recorded Measurement.Error is a tool
+// failure (see ToolFailurePrefix).
+func IsToolFailure(errMsg string) bool {
+	return strings.HasPrefix(errMsg, ToolFailurePrefix)
+}
+
 // Measure runs ffmpeg's ebur128 filter (true peak on) over the first audio
 // stream of input — a local path or an http(s) URL; the protocol whitelist
-// from ffsafe confines it either way. An error wraps ErrToolFailed; a file
+// from ffsafe confines it either way. An error wraps ErrToolFailed, and
+// ErrToolUnavailable as well when ffmpeg could not be started; a file
 // ffmpeg ran on but could not measure comes back as Measurement.Error.
 func Measure(ctx context.Context, input string) (Measurement, error) {
 	ctx, cancel := context.WithTimeout(ctx, MeasureTimeout)
 	defer cancel()
-	args := []string{"-hide_banner", "-nostats", "-nostdin"}
-	args = append(args, ffsafe.InputProtocolArgs(input)...)
-	args = append(args,
-		"-i", input,
-		"-map", "0:a:0", "-vn", "-sn", "-dn",
-		"-af", "ebur128=peak=true",
-		"-f", "null", "-")
-	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	cmd := exec.CommandContext(ctx, "ffmpeg", measureArgs(input)...)
 	// ebur128 logs a line per 100 ms of audio before its summary; only the
 	// tail is needed.
 	stderr := &tailBuffer{max: 64 << 10}
 	cmd.Stderr = stderr
-	runErr := cmd.Run()
+	// Background work: niced and thread-capped like the other library
+	// sweeps, so a long run yields to playback (see lowprio).
+	startErr := lowprio.Start(cmd)
+	var runErr error
+	if startErr == nil {
+		runErr = cmd.Wait()
+	}
 	if ctx.Err() != nil {
 		return Measurement{}, fmt.Errorf("%w: %w", ErrToolFailed, ctx.Err())
+	}
+	if startErr != nil {
+		return Measurement{}, fmt.Errorf("%w: %w", ErrToolUnavailable, startErr)
 	}
 	if runErr != nil {
 		var exitErr *exec.ExitError
@@ -144,6 +174,20 @@ func Measure(ctx context.Context, input string) (Measurement, error) {
 		return Measurement{Error: "no loudness summary in ffmpeg output"}, nil
 	}
 	return m, nil
+}
+
+// measureArgs is Measure's ffmpeg command line: protocol whitelist and the
+// lowprio thread caps before the input, the first audio stream through
+// ebur128 (true peak on), nothing written.
+func measureArgs(input string) []string {
+	args := []string{"-hide_banner", "-nostats", "-nostdin"}
+	args = append(args, ffsafe.InputProtocolArgs(input)...)
+	args = append(args, lowprio.InputArgs()...)
+	return append(args,
+		"-i", input,
+		"-map", "0:a:0", "-vn", "-sn", "-dn",
+		"-af", "ebur128=peak=true",
+		"-f", "null", "-")
 }
 
 var (

@@ -12,6 +12,25 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deleteAutoIntroMarker = `-- name: DeleteAutoIntroMarker :exec
+DELETE FROM intro_markers
+WHERE media_item_id = $1 AND kind = $2 AND source = 'auto'
+`
+
+type DeleteAutoIntroMarkerParams struct {
+	MediaItemID uuid.UUID `json:"media_item_id"`
+	Kind        string    `json:"kind"`
+}
+
+// Drops an auto-detected marker that detection found stale (the episode's
+// file was replaced and the new one showed no such region). Manual and
+// chapter markers are never touched, even one set since the detector read
+// the season.
+func (q *Queries) DeleteAutoIntroMarker(ctx context.Context, arg DeleteAutoIntroMarkerParams) error {
+	_, err := q.db.Exec(ctx, deleteAutoIntroMarker, arg.MediaItemID, arg.Kind)
+	return err
+}
+
 const deleteIntroMarker = `-- name: DeleteIntroMarker :exec
 DELETE FROM intro_markers
 WHERE media_item_id = $1 AND kind = $2
@@ -53,6 +72,58 @@ func (q *Queries) GetIntroMarkerSource(ctx context.Context, arg GetIntroMarkerSo
 	var source string
 	err := row.Scan(&source)
 	return source, err
+}
+
+const getIntroSeasonFileSet = `-- name: GetIntroSeasonFileSet :one
+SELECT intro_season_file_set($1::uuid)::text AS file_set
+`
+
+// The season's current episode file set (see intro_season_file_set).
+func (q *Queries) GetIntroSeasonFileSet(ctx context.Context, seasonID uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, getIntroSeasonFileSet, seasonID)
+	var file_set string
+	err := row.Scan(&file_set)
+	return file_set, err
+}
+
+const listIntroEpisodeAttemptsBySeason = `-- name: ListIntroEpisodeAttemptsBySeason :many
+SELECT a.episode_id, a.file_id, a.file_size, a.file_hash
+FROM intro_detection_episode_attempts a
+JOIN media_items ep ON ep.id = a.episode_id
+WHERE ep.parent_id = $1
+`
+
+type ListIntroEpisodeAttemptsBySeasonRow struct {
+	EpisodeID uuid.UUID `json:"episode_id"`
+	FileID    uuid.UUID `json:"file_id"`
+	FileSize  int64     `json:"file_size"`
+	FileHash  string    `json:"file_hash"`
+}
+
+// The file each episode of the season was last examined with.
+func (q *Queries) ListIntroEpisodeAttemptsBySeason(ctx context.Context, seasonID pgtype.UUID) ([]ListIntroEpisodeAttemptsBySeasonRow, error) {
+	rows, err := q.db.Query(ctx, listIntroEpisodeAttemptsBySeason, seasonID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListIntroEpisodeAttemptsBySeasonRow{}
+	for rows.Next() {
+		var i ListIntroEpisodeAttemptsBySeasonRow
+		if err := rows.Scan(
+			&i.EpisodeID,
+			&i.FileID,
+			&i.FileSize,
+			&i.FileHash,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listIntroMarkersByMedia = `-- name: ListIntroMarkersByMedia :many
@@ -134,44 +205,113 @@ func (q *Queries) ListIntroMarkersBySeason(ctx context.Context, parentID pgtype.
 }
 
 const listSeasonsNeedingIntroDetection = `-- name: ListSeasonsNeedingIntroDetection :many
-SELECT DISTINCT s.id
-FROM media_items s
-JOIN media_items ep ON ep.parent_id = s.id AND ep.deleted_at IS NULL
-JOIN media_files mf ON mf.media_item_id = ep.id AND mf.status = 'active'
-WHERE s.library_id = $1
-  AND s.type = 'season'
-  AND s.deleted_at IS NULL
-  AND NOT EXISTS (
-    SELECT 1 FROM intro_markers im
-    WHERE im.media_item_id = ep.id AND im.kind = 'intro'
-  )
-ORDER BY s.id
+WITH candidates AS (
+    SELECT DISTINCT s.id
+    FROM media_items s
+    JOIN media_items ep ON ep.parent_id = s.id AND ep.deleted_at IS NULL
+    JOIN media_files mf ON mf.media_item_id = ep.id AND mf.status = 'active'
+    WHERE s.library_id = $2
+      AND s.type = 'season'
+      AND s.deleted_at IS NULL
+      AND (
+        NOT EXISTS (
+          SELECT 1 FROM intro_markers im
+          WHERE im.media_item_id = ep.id AND im.kind = 'intro'
+        )
+        OR (
+          EXISTS (
+            SELECT 1 FROM intro_detection_episode_attempts a
+            WHERE a.episode_id = ep.id
+              AND (a.file_id, a.file_size, a.file_hash)
+                  IS DISTINCT FROM (mf.id, mf.file_size, COALESCE(mf.file_hash, ''))
+          )
+          AND EXISTS (
+            SELECT 1 FROM intro_markers im
+            WHERE im.media_item_id = ep.id AND im.source = 'auto'
+          )
+        )
+      )
+),
+current_sets AS (
+    SELECT c.id, intro_season_file_set(c.id)::text AS file_set
+    FROM candidates c
+)
+SELECT cs.id, cs.file_set
+FROM current_sets cs
+LEFT JOIN intro_detection_season_attempts a ON a.season_id = cs.id
+WHERE $1::boolean
+   OR a.file_set IS DISTINCT FROM cs.file_set
+ORDER BY cs.id
 `
 
+type ListSeasonsNeedingIntroDetectionParams struct {
+	Force     bool      `json:"force"`
+	LibraryID uuid.UUID `json:"library_id"`
+}
+
+type ListSeasonsNeedingIntroDetectionRow struct {
+	ID      uuid.UUID `json:"id"`
+	FileSet string    `json:"file_set"`
+}
+
 // Seasons with at least one file-bearing, non-deleted episode that still
-// lacks an intro marker (any source). DetectLibrary scopes its pass to these
-// so a full-library scan doesn't re-fingerprint the tens of thousands of
-// episodes already marked. Seasons where detection legitimately found no
-// intro re-appear each pass (nothing was written for them) — a small tail
-// compared to the marked majority.
-func (q *Queries) ListSeasonsNeedingIntroDetection(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listSeasonsNeedingIntroDetection, libraryID)
+// lacks an intro marker (any source), or whose file was replaced since
+// detection last examined it while it still carries auto-detected markers
+// (found in the old file, so stale), with their current episode file set
+// (intro_season_file_set, migration 00074). DetectLibrary scopes its pass to
+// these so a full-library scan doesn't re-fingerprint the tens of thousands
+// of episodes already marked.
+//
+// Unless force is set, a season whose last attempt saw the same file set is
+// left out: a season where detection legitimately found no intro (or
+// Season 0, specials) is not re-decoded on every pass, only once its files
+// change. The admin re-run sets force.
+func (q *Queries) ListSeasonsNeedingIntroDetection(ctx context.Context, arg ListSeasonsNeedingIntroDetectionParams) ([]ListSeasonsNeedingIntroDetectionRow, error) {
+	rows, err := q.db.Query(ctx, listSeasonsNeedingIntroDetection, arg.Force, arg.LibraryID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []uuid.UUID{}
+	items := []ListSeasonsNeedingIntroDetectionRow{}
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i ListSeasonsNeedingIntroDetectionRow
+		if err := rows.Scan(&i.ID, &i.FileSet); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return items, nil
+}
+
+const upsertIntroEpisodeAttempt = `-- name: UpsertIntroEpisodeAttempt :exec
+INSERT INTO intro_detection_episode_attempts (episode_id, file_id, file_size, file_hash, attempted_at)
+VALUES ($1, $2, $3, $4, NOW())
+ON CONFLICT (episode_id) DO UPDATE
+SET file_id = EXCLUDED.file_id,
+    file_size = EXCLUDED.file_size,
+    file_hash = EXCLUDED.file_hash,
+    attempted_at = EXCLUDED.attempted_at
+`
+
+type UpsertIntroEpisodeAttemptParams struct {
+	EpisodeID uuid.UUID `json:"episode_id"`
+	FileID    uuid.UUID `json:"file_id"`
+	FileSize  int64     `json:"file_size"`
+	FileHash  string    `json:"file_hash"`
+}
+
+// Records that intro/credits detection examined the episode with this file.
+func (q *Queries) UpsertIntroEpisodeAttempt(ctx context.Context, arg UpsertIntroEpisodeAttemptParams) error {
+	_, err := q.db.Exec(ctx, upsertIntroEpisodeAttempt,
+		arg.EpisodeID,
+		arg.FileID,
+		arg.FileSize,
+		arg.FileHash,
+	)
+	return err
 }
 
 const upsertIntroMarker = `-- name: UpsertIntroMarker :one
@@ -215,4 +355,23 @@ func (q *Queries) UpsertIntroMarker(ctx context.Context, arg UpsertIntroMarkerPa
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const upsertIntroSeasonAttempt = `-- name: UpsertIntroSeasonAttempt :exec
+INSERT INTO intro_detection_season_attempts (season_id, file_set, attempted_at)
+VALUES ($1, $2, NOW())
+ON CONFLICT (season_id) DO UPDATE
+SET file_set = EXCLUDED.file_set,
+    attempted_at = EXCLUDED.attempted_at
+`
+
+type UpsertIntroSeasonAttemptParams struct {
+	SeasonID uuid.UUID `json:"season_id"`
+	FileSet  string    `json:"file_set"`
+}
+
+// Records that intro detection ran for the season with this file set.
+func (q *Queries) UpsertIntroSeasonAttempt(ctx context.Context, arg UpsertIntroSeasonAttemptParams) error {
+	_, err := q.db.Exec(ctx, upsertIntroSeasonAttempt, arg.SeasonID, arg.FileSet)
+	return err
 }

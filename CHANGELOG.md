@@ -72,6 +72,18 @@ API change lands only when every first-party client moves with it — see
   `DATABASE_URL`:** psql, pg_dump and pg_restore refuse it (backups fail),
   and migrations and refreshes would get the limit. Behind pgBouncer the
   30 s applies.
+- Migration 00074 adds intro-detection attempt tables
+  (`intro_detection_season_attempts`, `intro_detection_episode_attempts`,
+  `intro_season_file_set()`). The first automatic intro pass after upgrading
+  examines each season that still has an unmarked episode once more, then
+  records it; markers detected before 00074 are kept.
+- New task settings: `refresh_missing_art` `retry_after_hours` (default 24,
+  0–720; set 0 and Run now to retry every poster-less title at once after
+  fixing a metadata key) and `loudness_analysis` `budget_minutes` (default
+  120, max 480). Loudness runs stop, reported as failed with the cause, only
+  when ffmpeg can't start; their summary gains `timed_out=`, `unreadable=`
+  and `out_of_time=true`. On object storage the dangling-art check is
+  skipped (`art_check=skipped (object storage)`).
 - `POST /playlists/import` answers 429 `RATE_LIMITED` past 5 imports a
   minute per user. Asking again for a converted download you already have
   returns that job (200) even at the 3-job cap.
@@ -334,6 +346,41 @@ API change lands only when every first-party client moves with it — see
 - **Now Playing and stream limits** reuse the Valkey stream listing for
   2 s, and **LAN detection** caches the host's IPv6 prefixes for 30 s
   instead of enumerating them on every IPv6 direct-play request.
+- **Intro detection remembers what it tried** (migration 00074). The
+  automatic pass after a scan no longer re-decodes seasons where no intro was
+  found (Season 0, specials, shows without an opening) until their files
+  change; a season that comes back examines only new or changed episodes
+  (plus a few neighbours), aligns each against its six nearest episodes
+  instead of every other one, and skips credits where a marker exists. A
+  missing ffmpeg or fpcalc stops the pass with one logged error. "Detect
+  Intros Now" stays a full re-run.
+- **Watcher, arr and podcast directory scans** clean up empty items and
+  merge duplicates only for what they touched, and bursts of triggers for a
+  library are coalesced into one scan (2 s settle); full scans keep the
+  library-wide passes.
+- **Transcode workers** pre-probe a source with the encode's probe caps and
+  reuse the result while the file is unchanged, so seek restarts and ABR
+  rung switches skip the extra ffprobe; ABR rung locks of ended sessions are
+  swept.
+- **DVR's per-minute matcher** reads no guide when no rule is enabled, and
+  otherwise only the channels and programmes the rules name, without
+  descriptions; unchanged recordings are no longer rewritten every minute
+  (which also ends a spurious per-minute warning).
+- **EPG refreshes** (XMLTV and Schedules Direct) write the guide in one
+  transaction in 500-row batches and skip unchanged programmes; a failed
+  XMLTV refresh leaves the previous guide intact.
+- **The artwork check** stats each poster against its own library's folders
+  only, and is skipped on object storage, where it could never clear
+  anything but sent a HEAD per poster every 2 h.
+- **The missing-art backfill** retries each poster-less title at most once
+  a day, longest-waiting first, without force-refreshing every season and
+  episode.
+- **Audiobook scans** ask OpenLibrary and Wikipedia once per book or author
+  per scan instead of once per chapter file (a failed lookup is retried by
+  the next chapter).
+- **Loudness analysis** sets a file that times out or can't be read aside
+  for 7 days instead of retrying it first on every run, counts attempts
+  toward `max_files`, has a time budget and runs ffmpeg at low priority.
 
 ### Fixed
 
@@ -384,6 +431,9 @@ API change lands only when every first-party client moves with it — see
   hourly rewrite used to keep it looking fresh).
 - **Converted downloads' 3-active-job cap is enforced atomically**;
   parallel requests could queue unlimited encodes.
+- **Intro and credits markers follow a replaced file.** When an episode's
+  file is replaced, its auto-detected markers are detected again and dropped
+  if the new file doesn't have them; manual markers are never touched.
 - **Backups and restores work with `pool_*` parameters, and in the HA
   compose.** `pool_*` parameters in `DATABASE_URL` broke pg_dump, pg_restore
   and the post-restore migrate, reset the base URL, log level, CORS origins

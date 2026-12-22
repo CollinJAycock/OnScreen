@@ -153,7 +153,11 @@ type DVRQuerier interface {
 	DeleteSchedule(ctx context.Context, id uuid.UUID) error
 	SetScheduleEnabled(ctx context.Context, id uuid.UUID, enabled bool) error
 
-	UpsertRecording(ctx context.Context, p UpsertRecordingParams) (Recording, error)
+	// UpsertRecording inserts or refreshes the matcher's recording for
+	// (user, program). written is false when nothing was written: the row
+	// is already identical, or it has left 'scheduled' (the matcher never
+	// re-arms a capture). Neither is an error.
+	UpsertRecording(ctx context.Context, p UpsertRecordingParams) (written bool, err error)
 	GetRecording(ctx context.Context, id uuid.UUID) (Recording, error)
 	ListRecordingsForUser(ctx context.Context, userID uuid.UUID, status *string, limit, offset int32) ([]RecordingWithChannel, error)
 	ListDueRecordings(ctx context.Context, upTo time.Time) ([]Recording, error)
@@ -191,9 +195,11 @@ type DVRQuerier interface {
 	DeleteRecording(ctx context.Context, id uuid.UUID) error
 	ListExpiredRecordings(ctx context.Context) ([]ExpiredRecording, error)
 
-	// EPG access for the matcher. Reuses the main Querier's methods at
-	// runtime via interface composition in the adapter.
-	ListEPGProgramsInWindow(ctx context.Context, from, to time.Time) ([]EPGProgram, error)
+	// ListEPGProgramsForMatch is the matcher's EPG read: programmes in the
+	// window on enabled channels, narrowed by f to those the rules can
+	// match. Only the fields matches() and the recording row use are set
+	// (no Description, Category or Rating).
+	ListEPGProgramsForMatch(ctx context.Context, f MatchProgramFilter) ([]EPGProgram, error)
 	ListTunerDevices(ctx context.Context) ([]TunerDevice, error)
 }
 
@@ -222,6 +228,48 @@ const (
 	// 'scheduled' for a later tick.
 	CaptureOverLimit
 )
+
+// MatchProgramFilter scopes the matcher's EPG read. A programme is read
+// when it overlaps [From, To) and AllChannels is set, its channel is in
+// ChannelIDs, or its ID is in ProgramIDs.
+type MatchProgramFilter struct {
+	From, To    time.Time
+	AllChannels bool
+	ChannelIDs  []uuid.UUID
+	ProgramIDs  []uuid.UUID
+}
+
+// matchFilterFor derives the EPG scope the enabled schedules need. ok is
+// false when no programme could match any of them (only spent or malformed
+// rules), so the read can be skipped.
+func matchFilterFor(schedules []Schedule, from, to time.Time) (f MatchProgramFilter, ok bool) {
+	f = MatchProgramFilter{From: from, To: to, ChannelIDs: []uuid.UUID{}, ProgramIDs: []uuid.UUID{}}
+	seenCh := make(map[uuid.UUID]bool)
+	seenProg := make(map[uuid.UUID]bool)
+	for _, sc := range schedules {
+		switch sc.Type {
+		case ScheduleTypeOnce:
+			// matches() needs p.ID == ProgramID (and the channel, if set,
+			// to agree), so the programme ID alone scopes it.
+			if sc.ProgramID != nil && !seenProg[*sc.ProgramID] {
+				seenProg[*sc.ProgramID] = true
+				f.ProgramIDs = append(f.ProgramIDs, *sc.ProgramID)
+			}
+		case ScheduleTypeSeries, ScheduleTypeChannelBlock:
+			if sc.ChannelID == nil {
+				// Validation requires a channel, but a rule without one
+				// would match on every channel: read them all.
+				f.AllChannels = true
+				continue
+			}
+			if !seenCh[*sc.ChannelID] {
+				seenCh[*sc.ChannelID] = true
+				f.ChannelIDs = append(f.ChannelIDs, *sc.ChannelID)
+			}
+		}
+	}
+	return f, f.AllChannels || len(f.ChannelIDs) > 0 || len(f.ProgramIDs) > 0
+}
 
 // ExpiredRecording is the narrow subset of a recording the retention
 // purge needs: the row ID to delete, the file path to remove from
@@ -482,11 +530,20 @@ func (s *DVRService) Match(ctx context.Context) (int, int, error) {
 	if err != nil {
 		return 0, 0, fmt.Errorf("list schedules: %w", err)
 	}
-	programs, err := s.q.ListEPGProgramsInWindow(ctx, now, windowEnd)
+	// Runs every minute: with no rule there is nothing to match, so don't
+	// read the guide at all (a large IPTV guide is ~100k rows per 48 h).
+	if len(schedules) == 0 {
+		return 0, 0, nil
+	}
+	filter, ok := matchFilterFor(schedules, now, windowEnd)
+	if !ok {
+		return 0, 0, nil
+	}
+	programs, err := s.q.ListEPGProgramsForMatch(ctx, filter)
 	if err != nil {
 		return 0, 0, fmt.Errorf("list window programs: %w", err)
 	}
-	if len(schedules) == 0 || len(programs) == 0 {
+	if len(programs) == 0 {
 		return 0, 0, nil
 	}
 
@@ -525,11 +582,15 @@ func (s *DVRService) Match(ctx context.Context) (int, int, error) {
 	// dvr_test validates the core upsert path; full conflict resolution
 	// is flagged as Phase B-Round-2 polish in the service comments.
 
-	var matched, conflicts int
+	// One write per (user, program). When two of a user's rules match the
+	// same airing, upserting both made the row flip between them on every
+	// run; keep the values the run has always ended on (the last rule in
+	// ListEnabledSchedules order), so which rule owns it doesn't change.
+	type recKey struct{ user, program uuid.UUID }
+	slot := make(map[recKey]int)
+	var ups []UpsertRecordingParams
 	for _, c := range candidates {
 		_ = tuneCount // reserved for conflict resolver
-		// Upsert the recording. The SQL's ON CONFLICT guard prevents
-		// duplicates for the same (user, program) pair.
 		startsAt := c.program.StartsAt.Add(-clampPadding(c.sched.PaddingPreSec, maxPaddingPreSec))
 		endsAt := c.program.EndsAt.Add(clampPadding(c.sched.PaddingPostSec, maxPaddingPostSec))
 		if endsAt.Sub(startsAt) > maxRecordingDuration {
@@ -538,9 +599,9 @@ func (s *DVRService) Match(ctx context.Context) (int, int, error) {
 				"starts_at", startsAt, "ends_at", endsAt)
 			continue
 		}
-		schedIDPtr := &c.sched.ID
-		_, err := s.q.UpsertRecording(ctx, UpsertRecordingParams{
-			ScheduleID: schedIDPtr,
+		schedID := c.sched.ID
+		p := UpsertRecordingParams{
+			ScheduleID: &schedID,
 			UserID:     c.sched.UserID,
 			ChannelID:  c.program.ChannelID,
 			ProgramID:  c.program.ID,
@@ -550,10 +611,24 @@ func (s *DVRService) Match(ctx context.Context) (int, int, error) {
 			EpisodeNum: c.program.EpisodeNum,
 			StartsAt:   startsAt,
 			EndsAt:     endsAt,
-		})
-		if err != nil {
+		}
+		k := recKey{p.UserID, p.ProgramID}
+		if i, dup := slot[k]; dup {
+			ups[i] = p
+			continue
+		}
+		slot[k] = len(ups)
+		ups = append(ups, p)
+	}
+
+	var matched, conflicts int
+	for _, p := range ups {
+		// Upsert the recording. The SQL's ON CONFLICT guard prevents
+		// duplicates for the same (user, program) pair, and an unchanged
+		// row (or one already past 'scheduled') is left unwritten.
+		if _, err := s.q.UpsertRecording(ctx, p); err != nil {
 			s.logger.WarnContext(ctx, "upsert recording failed",
-				"schedule_id", c.sched.ID, "program_id", c.program.ID, "err", err)
+				"schedule_id", *p.ScheduleID, "program_id", p.ProgramID, "err", err)
 			conflicts++
 			continue
 		}

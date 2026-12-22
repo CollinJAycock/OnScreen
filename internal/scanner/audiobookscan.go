@@ -387,10 +387,17 @@ var externalArtHTTPClient = safehttp.NewClient(safehttp.DialPolicy{}, 15*time.Se
 // on the next pass via syncAudiobookPosterPaths). The actual
 // HTTP fetches only happen on the first scan that lands an empty
 // poster_path; once a row has art, we never re-query.
+//
+// Within a scan each book and each author is looked up at most once
+// (claimExternalArtLookup): a multi-file book calls this for every chapter
+// file, and a miss stores nothing, so without the claim every chapter of a
+// coverless book searched OpenLibrary and Wikipedia again. A lookup that
+// fails (timeout, 5xx, rate limit) gives the claim back for the next
+// chapter file: only a clean miss or a hit holds it.
 func (s *Scanner) fetchExternalAudiobookArt(ctx context.Context, book, author *media.Item, filePath string, roots []string, parsedAuthor string) {
 	bookDir := filepath.Dir(filePath)
 
-	if book != nil && (book.PosterPath == nil || *book.PosterPath == "") {
+	if book != nil && (book.PosterPath == nil || *book.PosterPath == "") && claimExternalArtLookup(ctx, book.ID) {
 		olAuthor := parsedAuthor
 		if olAuthor == "" && book.OriginalTitle != nil {
 			olAuthor = *book.OriginalTitle
@@ -404,6 +411,7 @@ func (s *Scanner) fetchExternalAudiobookArt(ctx context.Context, book, author *m
 		if err != nil {
 			s.logger.WarnContext(ctx, "OpenLibrary lookup failed",
 				"book_id", book.ID, "title", book.Title, "err", err)
+			releaseExternalArtLookup(ctx, book.ID)
 		} else if coverURL != "" {
 			if relPath, ok := s.downloadAndStorePoster(ctx, book.ID, coverURL, bookDir, roots); ok {
 				s.syncAudiobookPosterPaths(ctx, book, author, relPath)
@@ -416,7 +424,7 @@ func (s *Scanner) fetchExternalAudiobookArt(ctx context.Context, book, author *m
 	// Author portrait. Skip if author already has art (either from
 	// cascading book cover via syncAudiobookPosterPaths above, or from
 	// an earlier scan, or from Fix Match).
-	if author != nil && (author.PosterPath == nil || *author.PosterPath == "") {
+	if author != nil && (author.PosterPath == nil || *author.PosterPath == "") && claimExternalArtLookup(ctx, author.ID) {
 		// Authors live in their own directory at <root>/<Author>/...; we
 		// store the portrait there so the /artwork/* route can resolve
 		// {author.id}-poster.jpg the same way book covers resolve
@@ -433,6 +441,7 @@ func (s *Scanner) fetchExternalAudiobookArt(ctx context.Context, book, author *m
 		if err != nil {
 			s.logger.WarnContext(ctx, "Wikipedia lookup failed",
 				"author_id", author.ID, "name", author.Title, "err", err)
+			releaseExternalArtLookup(ctx, author.ID)
 		} else if portraitURL != "" {
 			if relPath, ok := s.downloadAndStorePoster(ctx, author.ID, portraitURL, authorDir, roots); ok {
 				if err := s.media.UpdateItemPosterPath(ctx, author.ID, relPath); err != nil {

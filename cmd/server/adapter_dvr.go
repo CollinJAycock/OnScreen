@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,7 +25,7 @@ type dvrAdapter struct {
 	// pool runs the capture claim's transaction (ClaimRecordingCapture).
 	pool *pgxpool.Pool
 	q    *gen.Queries
-	live *livetvAdapter // reuse ListEPGProgramsInWindow + ListTunerDevices
+	live *livetvAdapter // reuse ListTunerDevices
 }
 
 func newDVRAdapter(pool *pgxpool.Pool, live *livetvAdapter) *dvrAdapter {
@@ -124,9 +125,9 @@ func (a *dvrAdapter) SetScheduleEnabled(ctx context.Context, id uuid.UUID, enabl
 
 // ── Recordings ───────────────────────────────────────────────────────────────
 
-func (a *dvrAdapter) UpsertRecording(ctx context.Context, p livetv.UpsertRecordingParams) (livetv.Recording, error) {
+func (a *dvrAdapter) UpsertRecording(ctx context.Context, p livetv.UpsertRecordingParams) (bool, error) {
 	pid := p.ProgramID
-	row, err := a.q.UpsertRecording(ctx, gen.UpsertRecordingParams{
+	_, err := a.q.UpsertRecording(ctx, gen.UpsertRecordingParams{
 		ScheduleID: uuidPtrToPg(p.ScheduleID),
 		UserID:     p.UserID,
 		ChannelID:  p.ChannelID,
@@ -138,10 +139,15 @@ func (a *dvrAdapter) UpsertRecording(ctx context.Context, p livetv.UpsertRecordi
 		StartsAt:   pgtype.Timestamptz{Time: p.StartsAt, Valid: true},
 		EndsAt:     pgtype.Timestamptz{Time: p.EndsAt, Valid: true},
 	})
-	if err != nil {
-		return livetv.Recording{}, err
+	// No row back: the recording is unchanged or no longer 'scheduled', so
+	// the upsert wrote nothing. That is the matcher's steady state.
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
 	}
-	return recordingFromGen(row), nil
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (a *dvrAdapter) GetRecording(ctx context.Context, id uuid.UUID) (livetv.Recording, error) {
@@ -331,8 +337,45 @@ func (a *dvrAdapter) ListExpiredRecordings(ctx context.Context) ([]livetv.Expire
 
 // ── Reuse from live adapter ─────────────────────────────────────────────────
 
-func (a *dvrAdapter) ListEPGProgramsInWindow(ctx context.Context, from, to time.Time) ([]livetv.EPGProgram, error) {
-	return a.live.ListEPGProgramsInWindow(ctx, from, to)
+// ListEPGProgramsForMatch is the matcher's narrow EPG read (no
+// description/category/rating, only the rules' channels and programmes).
+func (a *dvrAdapter) ListEPGProgramsForMatch(ctx context.Context, f livetv.MatchProgramFilter) ([]livetv.EPGProgram, error) {
+	chIDs, progIDs := f.ChannelIDs, f.ProgramIDs
+	if chIDs == nil {
+		chIDs = []uuid.UUID{}
+	}
+	if progIDs == nil {
+		progIDs = []uuid.UUID{}
+	}
+	rows, err := a.q.ListEPGProgramsForMatch(ctx, gen.ListEPGProgramsForMatchParams{
+		WindowFrom:  pgtype.Timestamptz{Time: f.From, Valid: true},
+		WindowTo:    pgtype.Timestamptz{Time: f.To, Valid: true},
+		AllChannels: f.AllChannels,
+		ChannelIds:  chIDs,
+		ProgramIds:  progIDs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]livetv.EPGProgram, len(rows))
+	for i, r := range rows {
+		p := livetv.EPGProgram{
+			ID:         r.ID,
+			ChannelID:  r.ChannelID,
+			Title:      r.Title,
+			Subtitle:   r.Subtitle,
+			SeasonNum:  r.SeasonNum,
+			EpisodeNum: r.EpisodeNum,
+			StartsAt:   r.StartsAt.Time,
+			EndsAt:     r.EndsAt.Time,
+		}
+		if r.OriginalAirDate.Valid {
+			t := r.OriginalAirDate.Time
+			p.OriginalAirDate = &t
+		}
+		out[i] = p
+	}
+	return out, nil
 }
 
 func (a *dvrAdapter) ListTunerDevices(ctx context.Context) ([]livetv.TunerDevice, error) {
