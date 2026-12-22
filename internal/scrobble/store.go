@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/onscreen/onscreen/internal/auth"
+	"github.com/onscreen/onscreen/internal/secretseal"
 )
 
 // Store is the Postgres-backed settings + media-metadata source for the
@@ -21,8 +22,9 @@ import (
 //
 // The Last.fm and Trakt credentials are sealed with CredentialContext as
 // associated data, binding each ciphertext to its column and user so it
-// can't be moved into another slot and still open. The ListenBrainz token
-// predates that and stays unbound.
+// can't be moved into another slot and still open. The ListenBrainz token is
+// bound the same way through internal/secretseal (prefixed envelope; a legacy
+// unbound token still opens and is re-sealed at startup).
 type Store struct {
 	db  *pgxpool.Pool
 	enc *auth.Encryptor
@@ -75,7 +77,7 @@ func (s *Store) Get(ctx context.Context, userID uuid.UUID) (Settings, error) {
 	}
 	out := Settings{ListenBrainzEnabled: lbEnabled, LastFMUsername: deref(lfmUser)}
 	if lbToken != nil && *lbToken != "" {
-		token, derr := s.enc.Decrypt(*lbToken)
+		token, derr := secretseal.Open(s.enc, *lbToken, secretseal.ListenBrainzContext(userID))
 		if derr != nil {
 			return Settings{}, fmt.Errorf("scrobble: decrypt token: %w", derr)
 		}
@@ -114,7 +116,7 @@ func (s *Store) Get(ctx context.Context, userID uuid.UUID) (Settings, error) {
 func (s *Store) SetListenBrainz(ctx context.Context, userID uuid.UUID, token string, enabled bool) error {
 	var stored *string
 	if token != "" {
-		ct, err := s.enc.Encrypt(token)
+		ct, err := secretseal.Seal(s.enc, token, secretseal.ListenBrainzContext(userID))
 		if err != nil {
 			return fmt.Errorf("scrobble: encrypt token: %w", err)
 		}

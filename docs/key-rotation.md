@@ -7,9 +7,12 @@ tokens **and** it's the AES-256-GCM key for the secrets OnScreen stores at rest:
   keys, OIDC / SAML / LDAP / SMTP configs, object-storage credentials, and the
   uploaded TLS private key (stored with an `encv2:` prefix in `server_settings`;
   legacy `encv1:` rows are still read and are upgraded on rotation);
-- **webhook signing secrets** (`webhook_endpoints.secret`);
-- per-user **TOTP secrets** (`users.totp_secret`);
-- per-user **ListenBrainz scrobble tokens** (`user_scrobble.listenbrainz_token`);
+- **webhook signing secrets** (`webhook_endpoints.secret`), per-user **TOTP
+  secrets** (`users.totp_secret`) and per-user **ListenBrainz scrobble
+  tokens** (`user_scrobble.listenbrainz_token`), stored with an `aad1:`
+  prefix and bound to their column and row. Unprefixed rows from older
+  versions (no associated data) still open; the server re-seals them at
+  startup, and `rotate-key` writes every row it touches in the bound form;
 - per-user **Last.fm and Trakt scrobble credentials**
   (`user_scrobble.lastfm_session_key`, `trakt_access_token`,
   `trakt_refresh_token`), each bound to its column and user, so a ciphertext

@@ -32,6 +32,14 @@ API change lands only when every first-party client moves with it — see
   set `NODE_ID` to it before upgrading with the new compose file or template
   (on Unraid, in the template variable). The HA stack leaves `NODE_ID`
   unset so each replica keeps its own host name; keep it unique per replica.
+- **The first start re-seals TOTP, webhook and ListenBrainz secrets** in a
+  new format bound to their row (see Security). An older build can't read
+  them: if you roll back afterwards, users with two-factor can't sign in,
+  webhooks stop delivering and ListenBrainz scrobbling stops. Back up the
+  database before upgrading if you might need to roll back. During a rolling
+  upgrade of an HA stack the same holds for replicas still on the old build
+  (2FA sign-ins and webhook deliveries they handle fail) until they are
+  replaced.
 - Migration 00069 adds DVR capture and post-process ownership
   (`recordings.capture_node`/`capture_heartbeat_at`,
   `dvr_postprocess_jobs.owner_node`/`heartbeat_at`, `dvr_node_heartbeats`).
@@ -285,6 +293,11 @@ API change lands only when every first-party client moves with it — see
   settings refuse encrypted-looking values (`transcode_encoders` answers
   422), so a TOTP, webhook or ListenBrainz ciphertext copied from a backup no
   longer comes back decrypted through `GET /settings`.
+- **TOTP, webhook and ListenBrainz secrets are bound to their row**, like
+  the Last.fm, Trakt, *arr and notification-agent credentials: each is sealed
+  with its column and user or webhook as associated data, so a ciphertext
+  copied into another row no longer opens. Existing values are re-sealed at
+  startup, and `rotate-key` writes them in the bound form.
 - **`/media/optimized/{id}` applies the direct-play gate** to the version
   itself (quality profile and internet limit; 409 `TRANSCODE_REQUIRED`), and
   item detail lists only the versions the viewer may play.

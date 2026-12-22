@@ -351,6 +351,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("encryptor: %w", err)
 	}
+	upgradeSealedSecrets(ctx, rwPool, encryptor, logger)
 
 	// ── Rate limiter ──────────────────────────────────────────────────────────
 	rateLimiter := valkey.NewRateLimiter(valkeyClient, logger,

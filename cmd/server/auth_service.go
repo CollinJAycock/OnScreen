@@ -18,6 +18,7 @@ import (
 	v1 "github.com/onscreen/onscreen/internal/api/v1"
 	"github.com/onscreen/onscreen/internal/auth"
 	"github.com/onscreen/onscreen/internal/db/gen"
+	"github.com/onscreen/onscreen/internal/secretseal"
 	"github.com/onscreen/onscreen/internal/valkey"
 )
 
@@ -907,7 +908,7 @@ func (s *authService) SetupTOTP(ctx context.Context, userID uuid.UUID, accountNa
 	if err != nil {
 		return "", "", err
 	}
-	ciphertext, err := s.enc.Encrypt(secret)
+	ciphertext, err := secretseal.Seal(s.enc, secret, secretseal.TOTPContext(userID))
 	if err != nil {
 		return "", "", fmt.Errorf("setup totp: encrypt secret: %w", err)
 	}
@@ -927,7 +928,7 @@ func (s *authService) ActivateTOTP(ctx context.Context, userID uuid.UUID, code s
 	if user.TotpSecret == nil || *user.TotpSecret == "" {
 		return nil, v1.ErrTOTPNotPending
 	}
-	secret, err := s.enc.Decrypt(*user.TotpSecret)
+	secret, err := secretseal.Open(s.enc, *user.TotpSecret, secretseal.TOTPContext(userID))
 	if err != nil {
 		return nil, fmt.Errorf("activate totp: decrypt secret: %w", err)
 	}
@@ -1148,7 +1149,7 @@ func (s *authService) VerifyReauth(ctx context.Context, userID uuid.UUID, passwo
 // single-use and burned atomically.
 func (s *authService) validateSecondFactor(ctx context.Context, user gen.User, code string) (bool, error) {
 	if user.TotpSecret != nil && *user.TotpSecret != "" {
-		secret, err := s.enc.Decrypt(*user.TotpSecret)
+		secret, err := secretseal.Open(s.enc, *user.TotpSecret, secretseal.TOTPContext(user.ID))
 		if err != nil {
 			return false, fmt.Errorf("validate 2fa: decrypt secret: %w", err)
 		}
