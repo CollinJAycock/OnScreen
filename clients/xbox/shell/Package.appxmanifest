@@ -20,7 +20,7 @@
   <Identity
     Name="OnScreen.OnScreen"
     Publisher="CN=4F8B1511-8473-4887-9ED7-421BC42D615E"
-    Version="0.1.12.0" />
+    Version="0.1.13.0" />
 
   <mp:PhoneIdentity PhoneProductId="6b1f0a4e-3d2c-4f7a-9b8e-0c5d1e2f3a40" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 

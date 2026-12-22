@@ -19,7 +19,28 @@ No ads, no analytics and no tracking. The app talks only to the server you choos
 
 ## What's new in this version
 
-(Leave blank: first submission.)
+The first submission (0.1.12.0, 2026-11-04) left this blank. For the next
+one, Xbox 0.1.13.0 plus, if it goes in, the Windows desktop package 3.2.0.0
+(see [Windows desktop package](#windows-desktop-package)):
+
+```
+• On Xbox, the app now stays on your OnScreen server: it won't follow a link or redirect to any other site, and the console's video player plays only from your server.
+• The Xbox app's new features arrive with your OnScreen server's updates. The latest server adds subtitles that come on when the audio isn't in your language.
+```
+
+With the desktop package, add:
+
+```
+• OnScreen for Windows PCs: the desktop app, with the same library, player and settings as on the web.
+```
+
+## Windows desktop package
+
+`OnScreen-MicrosoftStore-Windows-3.2.0.0.msix` (built by
+`clients/build-packages.ps1 -Target microsoft-desktop` from the v3.2.0 desktop
+code). It goes in the same product as the Xbox app (PR #296), as a second
+package for the Windows.Desktop device family. Partner Center asks for a
+`runFullTrust` justification and PC screenshots.
 
 ## Product features
 
