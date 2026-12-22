@@ -985,6 +985,23 @@ func BuildHLS(a BuildArgs) []string {
 		args = append(args, "-tag:v", tag)
 	}
 	var bsfs []string
+	// MPEG-TS carries Annex B. A copy out of an MP4 / MOV (avcC / hvcC,
+	// length-prefixed NAL units) relies on the mpegts muxer adding
+	// h264_mp4toannexb by itself, and that muxer decides from the first
+	// packet alone: a source whose first NAL unit is one byte long (an empty
+	// SEI some encoders write) starts with 00 00 00 01, reads as Annex B
+	// already, and every frame then goes out length-prefixed with no SPS/PPS
+	// ("h264 bitstream error, startcode missing"). Roku's player buffered such
+	// a remux forever. Named here, the filter converts that source too; on
+	// Annex B input (a TS, a recording) it passes the packets through.
+	if videoCopy && !a.AudioOnly && segType == "mpegts" {
+		switch {
+		case vout.HEVC:
+			bsfs = append(bsfs, hevcAnnexBBSF)
+		case a.IsH264:
+			bsfs = append(bsfs, h264AnnexBBSF)
+		}
+	}
 	if videoCopy && !a.AudioOnly && a.DolbyVision == DVToP81 {
 		bsfs = append(bsfs, dvConvertBSF)
 	}
@@ -1711,6 +1728,14 @@ func AtempoFilter(rate float64) string {
 // set that changes mid-stream is lost that way, so it runs only for a source
 // whose record is empty — one that won't decode as hvc1 at all otherwise.
 const hevcConfigBSF = "hevc_mp4toannexb,extract_extradata"
+
+// h264AnnexBBSF and hevcAnnexBBSF turn a copied stream into the Annex B an
+// MPEG-TS segment needs (see BuildHLS: the muxer's own choice reads only the
+// first packet).
+const (
+	h264AnnexBBSF = "h264_mp4toannexb"
+	hevcAnnexBBSF = "hevc_mp4toannexb"
+)
 
 // hevcConfigEmptySize is the size of an hvcC with no parameter-set arrays:
 // the 22-byte header plus a zero numOfArrays byte.
