@@ -9,7 +9,7 @@ The v2.2.0 server lock was lifted after v2.3.0. Since v2.4, a breaking
 API change lands only when every first-party client moves with it — see
 [docs/server-lock.md](docs/server-lock.md).
 
-## [v3.2.0] — unreleased
+## [v3.2.0] — 2026-12-22
 
 ### Upgrade notes
 
