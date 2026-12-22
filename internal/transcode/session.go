@@ -1108,6 +1108,67 @@ func (s *SessionStore) RegisterWorker(ctx context.Context, reg WorkerRegistratio
 	return nil
 }
 
+// DeregisterWorker removes a worker's registration and its index entry. A
+// stopping worker calls it so DispatchJob stops routing to it at once;
+// otherwise the registration lives out its workerTTL and every job dispatched
+// meanwhile lands on a queue nobody pops (an HA replica comes back under a
+// new hostname, so a new address).
+func (s *SessionStore) DeregisterWorker(ctx context.Context, id string) error {
+	pipe := s.v.Raw().TxPipeline()
+	pipe.Del(ctx, workerKey(id))
+	pipe.SRem(ctx, workerIndexKey, id)
+	_, err := pipe.Exec(ctx)
+	return err
+}
+
+// maxRequeueJobs bounds RequeueWorkerJobs; a worker's queue never holds
+// anywhere near this many jobs.
+const maxRequeueJobs = 1000
+
+// errRequeueRoutedBack: RequeueWorkerJobs found the departed worker still
+// registered (the dispatcher routed a job straight back to it).
+var errRequeueRoutedBack = errors.New("worker still registered: job routed back to its own queue")
+
+// RequeueWorkerJobs hands on the jobs still waiting on a departed worker's
+// own queue: each is dispatched again (to a running worker, or the global
+// queue when none is registered), and the worker's in-flight dispatch
+// counters, which only counted those jobs, are cleared. Call it after
+// DeregisterWorker, so the dispatcher can't pick the worker again. A worker
+// that comes back under another address (HA replicas advertise their
+// container host name) would never pop that queue, so the jobs were lost.
+// Returns how many jobs were handed on.
+func (s *SessionStore) RequeueWorkerJobs(ctx context.Context, addr string) (int, error) {
+	key := workerQueueKey(addr)
+	moved := 0
+	for range maxRequeueJobs {
+		raw, err := s.v.Raw().LPop(ctx, key).Result()
+		if errors.Is(err, redis.Nil) {
+			break
+		}
+		if err != nil {
+			return moved, fmt.Errorf("pop departed worker queue: %w", err)
+		}
+		var job TranscodeJob
+		if err := json.Unmarshal([]byte(raw), &job); err != nil {
+			continue // unreadable; no worker could run it either
+		}
+		got, err := s.DispatchJob(ctx, job)
+		switch {
+		case errors.Is(err, ErrNoCapableWorker):
+			continue // nothing left that can run it; the client's retry will fail cleanly
+		case err != nil:
+			// Put it back at the head so it isn't lost, and stop.
+			_ = s.v.Raw().LPush(ctx, key, raw).Err()
+			return moved, fmt.Errorf("re-dispatch: %w", err)
+		case got == addr:
+			return moved, errRequeueRoutedBack
+		}
+		moved++
+	}
+	s.v.Raw().Del(ctx, dispatchCounterKey(addr), dispatchCostKey(addr))
+	return moved, nil
+}
+
 // ListWorkers returns all registered workers.
 func (s *SessionStore) ListWorkers(ctx context.Context) ([]WorkerRegistration, error) {
 	ids, err := s.v.Raw().SMembers(ctx, workerIndexKey).Result()

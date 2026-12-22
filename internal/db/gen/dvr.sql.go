@@ -12,6 +12,27 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countCapturingRecordings = `-- name: CountCapturingRecordings :one
+SELECT COUNT(*)                                     AS total,
+       COUNT(*) FILTER (WHERE user_id = $1)  AS for_user
+FROM recordings
+WHERE status = 'recording'
+`
+
+type CountCapturingRecordingsRow struct {
+	Total   int64 `json:"total"`
+	ForUser int64 `json:"for_user"`
+}
+
+// Captures running on every server, in total and for one user (the capture
+// caps). Run after LockDVRCaptureClaims in the claiming transaction.
+func (q *Queries) CountCapturingRecordings(ctx context.Context, userID uuid.UUID) (CountCapturingRecordingsRow, error) {
+	row := q.db.QueryRow(ctx, countCapturingRecordings, userID)
+	var i CountCapturingRecordingsRow
+	err := row.Scan(&i.Total, &i.ForUser)
+	return i, err
+}
+
 const countLiveSchedulesForUser = `-- name: CountLiveSchedulesForUser :one
 SELECT COUNT(*)
 FROM schedules s
@@ -147,11 +168,74 @@ func (q *Queries) FailDueRecordingsOnDisabledChannels(ctx context.Context) (int6
 	return result.RowsAffected(), nil
 }
 
+const failInterruptedRecordings = `-- name: FailInterruptedRecordings :exec
+UPDATE recordings
+SET status = 'failed', error = 'interrupted by server restart', updated_at = NOW()
+WHERE id = ANY($1::uuid[]) AND status = 'recording'
+`
+
+// A server stopping gracefully fails the captures it killed. Guarded on
+// status: a recording the user cancelled (or that finished) moments before
+// the stop keeps its status instead of becoming "interrupted".
+func (q *Queries) FailInterruptedRecordings(ctx context.Context, ids []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, failInterruptedRecordings, ids)
+	return err
+}
+
+const failStaleRecordings = `-- name: FailStaleRecordings :many
+UPDATE recordings
+SET status = 'failed', error = 'interrupted by server restart', updated_at = NOW()
+WHERE status = 'recording'
+  AND (capture_heartbeat_at IS NULL
+       OR capture_heartbeat_at < NOW() - make_interval(secs => $1::double precision))
+  AND NOT (id = ANY($2::uuid[]))
+RETURNING id, title
+`
+
+type FailStaleRecordingsParams struct {
+	StaleAfterSecs float64     `json:"stale_after_secs"`
+	Exclude        []uuid.UUID `json:"exclude"`
+}
+
+type FailStaleRecordingsRow struct {
+	ID    uuid.UUID `json:"id"`
+	Title string    `json:"title"`
+}
+
+// Recordings left 'recording' by a server that stopped capturing them: the
+// capture heartbeat is more than @stale_after_secs old, or was never
+// written (a row from before migration 00069). A healthy server's captures
+// keep a fresh heartbeat and are never touched, and the calling server's
+// own captures (@exclude) are skipped even if its heartbeat writes failed.
+//
+// The cutoff is computed from the database clock, the same clock that
+// stamped the heartbeats: a cutoff from the caller's clock let a replica
+// whose clock ran fast fail every live capture.
+func (q *Queries) FailStaleRecordings(ctx context.Context, arg FailStaleRecordingsParams) ([]FailStaleRecordingsRow, error) {
+	rows, err := q.db.Query(ctx, failStaleRecordings, arg.StaleAfterSecs, arg.Exclude)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FailStaleRecordingsRow{}
+	for rows.Next() {
+		var i FailStaleRecordingsRow
+		if err := rows.Scan(&i.ID, &i.Title); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getRecording = `-- name: GetRecording :one
 SELECT id, schedule_id, user_id, channel_id, program_id,
        title, subtitle, season_num, episode_num, status,
        starts_at, ends_at, file_path, item_id, error,
-       created_at, updated_at
+       created_at, updated_at, capture_node, capture_heartbeat_at
 FROM recordings
 WHERE id = $1
 `
@@ -177,6 +261,8 @@ func (q *Queries) GetRecording(ctx context.Context, id uuid.UUID) (Recording, er
 		&i.Error,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CaptureNode,
+		&i.CaptureHeartbeatAt,
 	)
 	return i, err
 }
@@ -213,11 +299,23 @@ func (q *Queries) GetSchedule(ctx context.Context, id uuid.UUID) (Schedule, erro
 	return i, err
 }
 
+const heartbeatRecordings = `-- name: HeartbeatRecordings :exec
+UPDATE recordings
+SET capture_heartbeat_at = NOW()
+WHERE id = ANY($1::uuid[]) AND status = 'recording'
+`
+
+// The capturing server stamps the recordings it is capturing or finalizing.
+func (q *Queries) HeartbeatRecordings(ctx context.Context, ids []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, heartbeatRecordings, ids)
+	return err
+}
+
 const listActiveRecordings = `-- name: ListActiveRecordings :many
 SELECT id, schedule_id, user_id, channel_id, program_id,
        title, subtitle, season_num, episode_num, status,
        starts_at, ends_at, file_path, item_id, error,
-       created_at, updated_at
+       created_at, updated_at, capture_node, capture_heartbeat_at
 FROM recordings
 WHERE status = 'recording'
 `
@@ -252,6 +350,8 @@ func (q *Queries) ListActiveRecordings(ctx context.Context) ([]Recording, error)
 			&i.Error,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CaptureNode,
+			&i.CaptureHeartbeatAt,
 		); err != nil {
 			return nil, err
 		}
@@ -267,7 +367,7 @@ const listDueRecordings = `-- name: ListDueRecordings :many
 SELECT id, schedule_id, user_id, channel_id, program_id,
        title, subtitle, season_num, episode_num, status,
        starts_at, ends_at, file_path, item_id, error,
-       created_at, updated_at
+       created_at, updated_at, capture_node, capture_heartbeat_at
 FROM recordings
 WHERE status = 'scheduled'
   AND starts_at <= $1
@@ -313,6 +413,8 @@ func (q *Queries) ListDueRecordings(ctx context.Context, startsAt pgtype.Timesta
 			&i.Error,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CaptureNode,
+			&i.CaptureHeartbeatAt,
 		); err != nil {
 			return nil, err
 		}
@@ -577,6 +679,35 @@ func (q *Queries) ListSchedulesForUser(ctx context.Context, userID uuid.UUID) ([
 	return items, nil
 }
 
+const lockDVRCaptureClaims = `-- name: LockDVRCaptureClaims :exec
+SELECT pg_advisory_xact_lock(hashtext('onscreen:dvr_capture_claim'))
+`
+
+// Serializes capture claims across every server until the transaction ends,
+// so the capture caps are counted and enforced in the same transaction that
+// claims the row. Each replica reading the count and then claiming on its
+// own let the deployment run up to (replicas - 1) captures over the caps.
+func (q *Queries) LockDVRCaptureClaims(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockDVRCaptureClaims)
+	return err
+}
+
+const releaseRecordingClaim = `-- name: ReleaseRecordingClaim :exec
+UPDATE recordings
+SET status = 'scheduled', file_path = NULL,
+    capture_node = NULL, capture_heartbeat_at = NULL, updated_at = NOW()
+WHERE id = $1 AND status = 'recording'
+`
+
+// A capture that claimed its recording but could not tune or start ffmpeg
+// hands the row back to 'scheduled', so the next tick (on any server)
+// retries while the programme airs. A row the user cancelled meanwhile is
+// left alone.
+func (q *Queries) ReleaseRecordingClaim(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, releaseRecordingClaim, id)
+	return err
+}
+
 const scheduleChannelsEnabled = `-- name: ScheduleChannelsEnabled :one
 SELECT (
     ($1::uuid IS NULL
@@ -642,13 +773,16 @@ func (q *Queries) SetRecordingFailed(ctx context.Context, arg SetRecordingFailed
 
 const setRecordingStartedFile = `-- name: SetRecordingStartedFile :execrows
 UPDATE recordings
-SET status = 'recording', file_path = $2, updated_at = NOW()
+SET status = 'recording', file_path = $2,
+    capture_node = $3, capture_heartbeat_at = NOW(),
+    updated_at = NOW()
 WHERE id = $1 AND status = 'scheduled'
 `
 
 type SetRecordingStartedFileParams struct {
-	ID       uuid.UUID `json:"id"`
-	FilePath *string   `json:"file_path"`
+	ID          uuid.UUID `json:"id"`
+	FilePath    *string   `json:"file_path"`
+	CaptureNode *string   `json:"capture_node"`
 }
 
 // Called when the worker starts capturing — records the on-disk path
@@ -660,8 +794,12 @@ type SetRecordingStartedFileParams struct {
 // silently overwritten — the row flipped back to 'recording' and the
 // capture ran to completion. Zero rows affected tells the worker it lost
 // that race and must stand its capture down.
+//
+// The claim also records which server is capturing (capture_node) and
+// starts its heartbeat; the worker claims BEFORE tuning, so only the one
+// replica that wins the row opens a tuner for it.
 func (q *Queries) SetRecordingStartedFile(ctx context.Context, arg SetRecordingStartedFileParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setRecordingStartedFile, arg.ID, arg.FilePath)
+	result, err := q.db.Exec(ctx, setRecordingStartedFile, arg.ID, arg.FilePath, arg.CaptureNode)
 	if err != nil {
 		return 0, err
 	}
@@ -717,7 +855,8 @@ ON CONFLICT (user_id, program_id) DO UPDATE SET
 WHERE recordings.status = 'scheduled'
 RETURNING id, schedule_id, user_id, channel_id, program_id,
           title, subtitle, season_num, episode_num, status,
-          starts_at, ends_at, file_path, item_id, error, created_at, updated_at
+          starts_at, ends_at, file_path, item_id, error, created_at, updated_at,
+          capture_node, capture_heartbeat_at
 `
 
 type UpsertRecordingParams struct {
@@ -771,6 +910,8 @@ func (q *Queries) UpsertRecording(ctx context.Context, arg UpsertRecordingParams
 		&i.Error,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CaptureNode,
+		&i.CaptureHeartbeatAt,
 	)
 	return i, err
 }

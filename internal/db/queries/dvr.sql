@@ -114,13 +114,14 @@ ON CONFLICT (user_id, program_id) DO UPDATE SET
 WHERE recordings.status = 'scheduled'
 RETURNING id, schedule_id, user_id, channel_id, program_id,
           title, subtitle, season_num, episode_num, status,
-          starts_at, ends_at, file_path, item_id, error, created_at, updated_at;
+          starts_at, ends_at, file_path, item_id, error, created_at, updated_at,
+          capture_node, capture_heartbeat_at;
 
 -- name: GetRecording :one
 SELECT id, schedule_id, user_id, channel_id, program_id,
        title, subtitle, season_num, episode_num, status,
        starts_at, ends_at, file_path, item_id, error,
-       created_at, updated_at
+       created_at, updated_at, capture_node, capture_heartbeat_at
 FROM recordings
 WHERE id = $1;
 
@@ -155,7 +156,7 @@ LIMIT $2 OFFSET $3;
 SELECT id, schedule_id, user_id, channel_id, program_id,
        title, subtitle, season_num, episode_num, status,
        starts_at, ends_at, file_path, item_id, error,
-       created_at, updated_at
+       created_at, updated_at, capture_node, capture_heartbeat_at
 FROM recordings
 WHERE status = 'scheduled'
   AND starts_at <= $1
@@ -185,7 +186,7 @@ WHERE r.status = 'scheduled'
 SELECT id, schedule_id, user_id, channel_id, program_id,
        title, subtitle, season_num, episode_num, status,
        starts_at, ends_at, file_path, item_id, error,
-       created_at, updated_at
+       created_at, updated_at, capture_node, capture_heartbeat_at
 FROM recordings
 WHERE status = 'recording';
 
@@ -204,9 +205,72 @@ WHERE id = $1;
 -- silently overwritten — the row flipped back to 'recording' and the
 -- capture ran to completion. Zero rows affected tells the worker it lost
 -- that race and must stand its capture down.
+--
+-- The claim also records which server is capturing (capture_node) and
+-- starts its heartbeat; the worker claims BEFORE tuning, so only the one
+-- replica that wins the row opens a tuner for it.
 UPDATE recordings
-SET status = 'recording', file_path = $2, updated_at = NOW()
+SET status = 'recording', file_path = $2,
+    capture_node = sqlc.narg('capture_node'), capture_heartbeat_at = NOW(),
+    updated_at = NOW()
 WHERE id = $1 AND status = 'scheduled';
+
+-- name: LockDVRCaptureClaims :exec
+-- Serializes capture claims across every server until the transaction ends,
+-- so the capture caps are counted and enforced in the same transaction that
+-- claims the row. Each replica reading the count and then claiming on its
+-- own let the deployment run up to (replicas - 1) captures over the caps.
+SELECT pg_advisory_xact_lock(hashtext('onscreen:dvr_capture_claim'));
+
+-- name: CountCapturingRecordings :one
+-- Captures running on every server, in total and for one user (the capture
+-- caps). Run after LockDVRCaptureClaims in the claiming transaction.
+SELECT COUNT(*)                                     AS total,
+       COUNT(*) FILTER (WHERE user_id = @user_id)  AS for_user
+FROM recordings
+WHERE status = 'recording';
+
+-- name: ReleaseRecordingClaim :exec
+-- A capture that claimed its recording but could not tune or start ffmpeg
+-- hands the row back to 'scheduled', so the next tick (on any server)
+-- retries while the programme airs. A row the user cancelled meanwhile is
+-- left alone.
+UPDATE recordings
+SET status = 'scheduled', file_path = NULL,
+    capture_node = NULL, capture_heartbeat_at = NULL, updated_at = NOW()
+WHERE id = $1 AND status = 'recording';
+
+-- name: HeartbeatRecordings :exec
+-- The capturing server stamps the recordings it is capturing or finalizing.
+UPDATE recordings
+SET capture_heartbeat_at = NOW()
+WHERE id = ANY(@ids::uuid[]) AND status = 'recording';
+
+-- name: FailStaleRecordings :many
+-- Recordings left 'recording' by a server that stopped capturing them: the
+-- capture heartbeat is more than @stale_after_secs old, or was never
+-- written (a row from before migration 00069). A healthy server's captures
+-- keep a fresh heartbeat and are never touched, and the calling server's
+-- own captures (@exclude) are skipped even if its heartbeat writes failed.
+--
+-- The cutoff is computed from the database clock, the same clock that
+-- stamped the heartbeats: a cutoff from the caller's clock let a replica
+-- whose clock ran fast fail every live capture.
+UPDATE recordings
+SET status = 'failed', error = 'interrupted by server restart', updated_at = NOW()
+WHERE status = 'recording'
+  AND (capture_heartbeat_at IS NULL
+       OR capture_heartbeat_at < NOW() - make_interval(secs => @stale_after_secs::double precision))
+  AND NOT (id = ANY(@exclude::uuid[]))
+RETURNING id, title;
+
+-- name: FailInterruptedRecordings :exec
+-- A server stopping gracefully fails the captures it killed. Guarded on
+-- status: a recording the user cancelled (or that finished) moments before
+-- the stop keeps its status instead of becoming "interrupted".
+UPDATE recordings
+SET status = 'failed', error = 'interrupted by server restart', updated_at = NOW()
+WHERE id = ANY(@ids::uuid[]) AND status = 'recording';
 
 -- name: SetRecordingCompleted :exec
 -- Worker finalize path: link media_items row, transition to completed.

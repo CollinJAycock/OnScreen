@@ -164,6 +164,11 @@ type DownloadJob struct {
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 }
 
+type DvrNodeHeartbeat struct {
+	NodeID      string             `json:"node_id"`
+	HeartbeatAt pgtype.Timestamptz `json:"heartbeat_at"`
+}
+
 type DvrPostprocessJob struct {
 	RecordingID      uuid.UUID          `json:"recording_id"`
 	Kind             string             `json:"kind"`
@@ -172,6 +177,8 @@ type DvrPostprocessJob struct {
 	OriginalFilePath *string            `json:"original_file_path"`
 	QueuedAt         pgtype.Timestamptz `json:"queued_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	OwnerNode        *string            `json:"owner_node"`
+	HeartbeatAt      pgtype.Timestamptz `json:"heartbeat_at"`
 }
 
 type EpgProgram struct {
@@ -683,23 +690,25 @@ type ReadingProgress struct {
 }
 
 type Recording struct {
-	ID         uuid.UUID          `json:"id"`
-	ScheduleID pgtype.UUID        `json:"schedule_id"`
-	UserID     uuid.UUID          `json:"user_id"`
-	ChannelID  uuid.UUID          `json:"channel_id"`
-	ProgramID  pgtype.UUID        `json:"program_id"`
-	Title      string             `json:"title"`
-	Subtitle   *string            `json:"subtitle"`
-	SeasonNum  *int32             `json:"season_num"`
-	EpisodeNum *int32             `json:"episode_num"`
-	Status     string             `json:"status"`
-	StartsAt   pgtype.Timestamptz `json:"starts_at"`
-	EndsAt     pgtype.Timestamptz `json:"ends_at"`
-	FilePath   *string            `json:"file_path"`
-	ItemID     pgtype.UUID        `json:"item_id"`
-	Error      *string            `json:"error"`
-	CreatedAt  pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
+	ID                 uuid.UUID          `json:"id"`
+	ScheduleID         pgtype.UUID        `json:"schedule_id"`
+	UserID             uuid.UUID          `json:"user_id"`
+	ChannelID          uuid.UUID          `json:"channel_id"`
+	ProgramID          pgtype.UUID        `json:"program_id"`
+	Title              string             `json:"title"`
+	Subtitle           *string            `json:"subtitle"`
+	SeasonNum          *int32             `json:"season_num"`
+	EpisodeNum         *int32             `json:"episode_num"`
+	Status             string             `json:"status"`
+	StartsAt           pgtype.Timestamptz `json:"starts_at"`
+	EndsAt             pgtype.Timestamptz `json:"ends_at"`
+	FilePath           *string            `json:"file_path"`
+	ItemID             pgtype.UUID        `json:"item_id"`
+	Error              *string            `json:"error"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	CaptureNode        *string            `json:"capture_node"`
+	CaptureHeartbeatAt pgtype.Timestamptz `json:"capture_heartbeat_at"`
 }
 
 type Schedule struct {

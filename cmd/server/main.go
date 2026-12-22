@@ -1202,11 +1202,15 @@ func run() error {
 	// DVR: matcher + recording worker. Recordings land in
 	// {CachePath}/dvr by default — users should point a "dvr" library
 	// at that path so the scanner surfaces finalized captures.
-	dvrQueries := newDVRAdapter(gen.New(rwPool), newLiveTVAdapter(gen.New(rwPool)))
+	dvrQueries := newDVRAdapter(rwPool, newLiveTVAdapter(gen.New(rwPool)))
 	dvrSvc := livetv.NewDVRService(dvrQueries, liveTVSvc,
 		cfg.CacheSubdir("dvr"), logger)
 	dvrWorker := livetv.NewDVRWorker(livetv.DVRWorkerConfig{
 		RecordDir: cfg.CacheSubdir("dvr"),
+		// Every replica runs this worker. A capture claims its recording
+		// under this node and heartbeats it; only a recording whose
+		// heartbeat goes stale is failed as interrupted.
+		NodeID: cfg.NodeID,
 	}, dvrQueries, liveTVSvc,
 		// Library resolver: find the first enabled library of type 'dvr'.
 		func(ctx context.Context) (uuid.UUID, error) {
@@ -1229,6 +1233,9 @@ func run() error {
 	// whether there is any work (all off by default). Executables come only
 	// from the environment.
 	dvrPost := livetv.NewPostProcessor(livetv.PostProcessConfig{
+		// Jobs run on the node that captured the recording: RecordDir is
+		// this replica's own cache directory.
+		NodeID:      cfg.NodeID,
 		ScriptPath:  cfg.DVRPostProcessScript,
 		ComskipPath: cfg.ComskipPath,
 		ComskipINI:  cfg.ComskipINI,
@@ -1803,11 +1810,14 @@ func run() error {
 	// hottest titles' ABR ladders to the media store so their segments serve
 	// statically instead of from the live-transcode fleet.
 	if cfg.StaticABREnabled {
+		staticEnc := preencode.New(mediaStoreProvider, cfg.StaticABRRoot, "ffmpeg", 6 /*seg sec*/, 0 /*no height cap*/, logger)
 		staticSvc := staticabr.NewService(
 			staticPopularity{q: gen.New(roPool)},
 			staticResolver{media: mediaSvc},
-			staticabr.StoreChecker{Store: mediaStoreProvider},
-			preencode.New(mediaStoreProvider, cfg.StaticABRRoot, "ffmpeg", 6 /*seg sec*/, 0 /*no height cap*/, logger),
+			// The encoder's own checker: same store and STATIC_ABR_ROOT
+			// prefix it writes under, so finished ladders are seen.
+			staticEnc.Checker(),
+			staticEnc,
 			3 /*min plays*/, 10 /*titles per run*/, logger,
 		)
 		schedRegistry.Register("static_abr_preencode", scheduler.NewStaticABRPreencodeHandler(staticSvc))

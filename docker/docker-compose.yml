@@ -77,6 +77,10 @@ services:
       # until Settings ▸ System ▸ Time zone sets one. Set TZ in .env.
       TZ: ${TZ:-UTC}
       TMDB_API_KEY: ${TMDB_API_KEY:-}
+      # This server's identity (Settings ▸ Nodes, DVR post-processing). The
+      # default is the container's host name, which changes every time the
+      # container is recreated (each upgrade).
+      NODE_ID: ${NODE_ID:-onscreen}
       # The default 127.0.0.1:7071 is container loopback, which Docker's port
       # publish can't reach; the host side below stays loopback-only.
       METRICS_ADDR: "0.0.0.0:7071"

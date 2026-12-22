@@ -73,7 +73,7 @@ General ▸ Server** (restart-required).
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `NODE_ID` | host name | Stable identity used to key this node's row in `node_settings` (Settings ▸ Nodes). |
+| `NODE_ID` | host name | Identity used to key this node's row in `node_settings` (Settings ▸ Nodes) and to route DVR post-processing. A container's host name changes every time it is recreated (an upgrade), so set a fixed value on a single-server install; the shipped `docker-compose.yml`, TrueNAS compose file and Unraid template set `NODE_ID=onscreen` (add it to a compose file you wrote yourself). Must be unique per replica: leave it unset on replicas that share one configuration (the HA stack), so each keeps its own host name. An install that pinned `hostname:` or uses host networking has its per-node settings saved under that host name (still listed under Settings ▸ Nodes): set `NODE_ID` to the old host name when upgrading to keep them. |
 | `IGNORE_NODE_DB_CONFIG` | `false` | Break-glass: boot from env/defaults only, ignoring the `node_settings` row. Recovers a node locked out by a bad bind address. |
 | `LISTEN_ADDR` | `:7070` | Address the HTTP server binds to (per-node UI override). |
 | `METRICS_ADDR` | `127.0.0.1:7071` | Address for the Prometheus metrics endpoint and `/debug/pprof` (per-node UI override). In a container, set `0.0.0.0:7071` and keep the published port loopback-only. |
@@ -126,6 +126,25 @@ The rest of DVR post-processing (remux, transcode, delete original, commercials)
 | `ONSCREEN_DVR_POSTPROCESS_SCRIPT` | (none) | Program run after each recording is post-processed, with the recording's path as its only argument (run directly, no shell). 30-minute timeout; its output goes to the server log. |
 | `ONSCREEN_COMSKIP_PATH` | (none) | comskip executable for commercial detection. Unset uses the built-in black-frame + silence detector. |
 | `ONSCREEN_COMSKIP_INI` | (none) | comskip `.ini` file, passed as `--ini=<file>` when set. |
+
+With several server replicas (the HA stack), every replica runs the DVR. A
+recording is captured by the replica that claims it first (only that one tunes
+the channel), into its own `CACHE_PATH/dvr`, and that replica heartbeats it.
+Another replica marks a recording "interrupted" only once that heartbeat is
+three minutes old, so restarting one replica no longer stops the recordings the
+others are capturing. The capture limits (8 at once, 3 per user) count every
+replica's captures and are checked inside the claim, so replicas starting
+recordings at the same moment can't exceed them.
+
+Post-processing is queued for the replica that captured the recording, keyed by
+its `NODE_ID`, because the capture sits in that replica's own `CACHE_PATH/dvr`.
+Keep each replica's `NODE_ID` unique. It need not be stable: the host name
+default changes whenever a container is recreated, so the old name stops
+heartbeating, and three minutes later any server that can see the capture file
+(Docker Compose gives a recreated container the previous one's cache volume)
+takes the job over. A job that no server can see is failed after 15 minutes
+with "the server that captured this recording is no longer running", and can be
+queued again from a server that has the file.
 
 ### Worker
 
@@ -1227,6 +1246,15 @@ Restart the process after any change.
 ### Watch history retention
 
 The `RETAIN_MONTHS` variable (default: 24) controls how long watch history is kept. Older records are purged automatically.
+
+Watch events are stored in one partition per month. At startup and on the 1st
+of each month, partitions that end before the retention horizon are dropped.
+The drop needs a brief exclusive lock on `watch_events`, so each attempt waits
+at most 2 seconds for it and is retried a few times; if a long-running query
+(a backup, an analytics export) holds the table the whole time, the log shows
+`failed to drop old partition` and the next run (the next restart or the 1st
+of next month) tries again. Events that fell into `watch_events_default` (a
+month with no partition when they were written) are not removed by retention.
 
 ---
 
