@@ -4,12 +4,14 @@ import com.google.common.truth.Truth.assertThat
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -74,13 +76,20 @@ class NotificationsRepositoryTest {
     @Test
     fun `signing out closes the stream and signing in dials it again`() = runBlocking {
         val stream = mockk<NotificationsStream>()
-        every { stream.subscribe(any()) } returns openStream()
+        val closed = CompletableDeferred<Unit>()
+        every { stream.subscribe(any()) } returns openStream().onCompletion { closed.complete(Unit) }
         val loggedIn = MutableStateFlow(true)
         val repo = NotificationsRepository(stream, prefs(loggedIn))
 
         val job = launch(Dispatchers.Default) { repo.subscribePlaybackTransfers().collect { } }
         verify(timeout = 5_000, exactly = 1) { stream.subscribe(any()) }
         loggedIn.value = false
+        // Signing out closes the open stream. Wait for that before the bump:
+        // combine() reads isLoggedIn and the generation in separate
+        // coroutines, so a bump right after the sign-out can be seen first
+        // and re-dial once under the old state (the flake this replaces a
+        // fixed sleep for).
+        withTimeout(5_000) { closed.await() }
         // An identity bump while signed out dials nothing.
         repo.restartForIdentityChange()
         Thread.sleep(200)
