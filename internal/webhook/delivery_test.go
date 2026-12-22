@@ -11,8 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/onscreen/onscreen/internal/auth"
 	"github.com/onscreen/onscreen/internal/db/gen"
+	"github.com/onscreen/onscreen/internal/secretseal"
 )
 
 // ── SafeTransport ────────────────────────────────────────────────────────────
@@ -132,6 +135,42 @@ func TestDeliver_HMACSignature(t *testing.T) {
 	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
 	if gotSignature != want {
 		t.Errorf("signature:\n  got  %q\n  want %q", gotSignature, want)
+	}
+}
+
+// A secret sealed bound to its endpoint (the form Create/Update write) signs;
+// the same ciphertext moved into another endpoint's row refuses to deliver.
+func TestDeliver_BoundSecret(t *testing.T) {
+	var gotSignature string
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		gotSignature = r.Header.Get("X-OnScreen-Signature")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	enc := testEncryptor(t)
+	id := uuid.New()
+	sealed, err := secretseal.Seal(enc, "my-webhook-secret", secretseal.WebhookContext(id))
+	if err != nil {
+		t.Fatalf("seal: %v", err)
+	}
+	ep := gen.WebhookEndpoint{ID: id, Url: srv.URL, Enabled: true, Secret: &sealed}
+	if err := Deliver(context.Background(), srv.Client(), enc, ep, []byte(`{}`)); err != nil {
+		t.Fatalf("Deliver: %v", err)
+	}
+	if gotSignature == "" {
+		t.Fatal("bound secret did not sign")
+	}
+
+	moved := ep
+	moved.ID = uuid.New()
+	if err := Deliver(context.Background(), srv.Client(), enc, moved, []byte(`{}`)); err == nil {
+		t.Fatal("a secret sealed for another endpoint must not open")
+	}
+	if hits != 1 {
+		t.Errorf("delivered %d times; the relocated secret must not deliver at all", hits)
 	}
 }
 

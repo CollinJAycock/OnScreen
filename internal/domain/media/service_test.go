@@ -114,9 +114,6 @@ func (m *mockQuerier) FindShowByFolderPrefix(_ context.Context, _ uuid.UUID, _ s
 func (m *mockQuerier) ListDuplicateTopLevelItems(_ context.Context, _ string, _ *uuid.UUID) ([]DuplicatePair, error) {
 	return nil, nil
 }
-func (m *mockQuerier) ListPrefixDuplicateTopLevelItems(_ context.Context, _ string, _ *uuid.UUID) ([]DuplicatePair, error) {
-	return nil, nil
-}
 func (m *mockQuerier) ListDuplicateChildItems(_ context.Context, _ string, _ *uuid.UUID) ([]DuplicatePair, error) {
 	return nil, nil
 }
@@ -582,10 +579,6 @@ func (m *mockQuerier) SoftDeleteEmptyContainerItemsIn(_ context.Context, _ uuid.
 }
 func (m *mockQuerier) ListDuplicateTopLevelItemsIn(_ context.Context, itemType string, _ uuid.UUID, ids []uuid.UUID) ([]DuplicatePair, error) {
 	m.scopedCalls = append(m.scopedCalls, scopedCall{"exact", itemType, ids})
-	return nil, nil
-}
-func (m *mockQuerier) ListPrefixDuplicateTopLevelItemsIn(_ context.Context, itemType string, _ uuid.UUID, ids []uuid.UUID) ([]DuplicatePair, error) {
-	m.scopedCalls = append(m.scopedCalls, scopedCall{"prefix", itemType, ids})
 	return nil, nil
 }
 func (m *mockQuerier) ListScopeAncestors(_ context.Context, _ uuid.UUID, itemType string, ids []uuid.UUID) ([]uuid.UUID, error) {
@@ -1864,7 +1857,7 @@ func TestScopedCleanupAndDedupe(t *testing.T) {
 			t.Errorf("%s ran with scope %v, want %v", c.query, c.ids, scope)
 		}
 	}
-	want := []string{"leaves", "containers", "containers", "exact", "prefix"}
+	want := []string{"leaves", "containers", "containers", "exact"}
 	if len(got) != len(want) {
 		t.Fatalf("scoped queries = %v, want %v", got, want)
 	}

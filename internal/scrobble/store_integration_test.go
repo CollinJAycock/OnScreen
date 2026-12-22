@@ -141,6 +141,19 @@ func TestStore_CredentialsRoundTripAndStayBound(t *testing.T) {
 	if _, err := s.Get(ctx, f.userB); err == nil {
 		t.Error("a credential moved to another user must not decrypt")
 	}
+	// The ListenBrainz token is bound the same way.
+	var lb string
+	if err := f.db.QueryRow(ctx, `SELECT listenbrainz_token FROM user_scrobble WHERE user_id = $1`,
+		f.userA).Scan(&lb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Exec(ctx, `UPDATE user_scrobble SET lastfm_session_key = NULL, listenbrainz_token = $1 WHERE user_id = $2`,
+		lb, f.userB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(ctx, f.userB); err == nil {
+		t.Error("a ListenBrainz token moved to another user must not decrypt")
+	}
 
 	// Unlinking Trakt leaves the other services alone.
 	if err := s.SetTrakt(ctx, f.userA, TraktLink{}); err != nil {

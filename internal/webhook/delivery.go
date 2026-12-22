@@ -16,6 +16,7 @@ import (
 	"github.com/onscreen/onscreen/internal/auth"
 	"github.com/onscreen/onscreen/internal/db/gen"
 	"github.com/onscreen/onscreen/internal/safehttp"
+	"github.com/onscreen/onscreen/internal/secretseal"
 )
 
 // SafeTransport returns an *http.Transport that rejects connections to
@@ -88,7 +89,7 @@ func Deliver(ctx context.Context, client *http.Client, enc *auth.Encryptor, ep g
 	req.Header.Set("Content-Type", "application/json")
 
 	if ep.Secret != nil && *ep.Secret != "" {
-		rawSecret, decErr := enc.Decrypt(*ep.Secret)
+		rawSecret, decErr := secretseal.Open(enc, *ep.Secret, secretseal.WebhookContext(ep.ID))
 		if decErr != nil {
 			// A secret IS configured but won't decrypt (e.g. SECRET_KEY was
 			// rotated without re-encrypting stored webhook secrets). Sending

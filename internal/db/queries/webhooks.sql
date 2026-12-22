@@ -14,8 +14,10 @@ FROM webhook_endpoints
 WHERE enabled = true AND $1::text = ANY(events);
 
 -- name: CreateWebhookEndpoint :one
-INSERT INTO webhook_endpoints (url, secret, events)
-VALUES ($1, $2, $3)
+-- The caller picks the id: the signing secret is sealed bound to it
+-- (secretseal.WebhookContext) before the row exists.
+INSERT INTO webhook_endpoints (id, url, secret, events)
+VALUES ($1, $2, $3, $4)
 RETURNING id, url, secret, events, enabled, created_at, updated_at;
 
 -- name: UpdateWebhookEndpoint :one

@@ -1025,6 +1025,15 @@ area, each finding verified against the code before it was fixed).
   decrypted only under a key in the secret-bearing allow-list; elsewhere it
   reads as empty, and plain settings refuse values with an `encv1:`/`encv2:`
   prefix. `rotate-key` leaves such a value alone.
+- **TOTP, webhook and ListenBrainz secrets are bound to their row.**
+  `users.totp_secret`, `webhook_endpoints.secret` and
+  `user_scrobble.listenbrainz_token` are sealed with associated data naming
+  the column and the user or webhook (`internal/secretseal`, prefix
+  `aad1:`), so a value copied into another row no longer opens. An
+  unprefixed legacy value still opens; the server re-seals those at every
+  start (compare-and-swap per row, so replicas can run it at once), and
+  `rotate-key` writes every value in the bound form. A value that doesn't
+  open with the current key is left as it is and logged.
 - **`/media/optimized/{id}`** also applies the direct-play gate to the
   version itself (bitrate and picture size against the quality profile, and
   the internet limit for a remote client): 409 `TRANSCODE_REQUIRED`. Item
@@ -1493,10 +1502,11 @@ What a large quantum computer would break, and where OnScreen stands
   again. Only the last path element is checked at serve time: a directory
   inside a library swapped for a link after the scan reaches a file only if
   it has the indexed file's name.
-- **TOTP, webhook and ListenBrainz secrets are still sealed without
-  associated data.** Binding them to their row needs a re-encrypt migration
-  (and a matching `rotate-key` change); the settings oracle that could
-  decrypt them is closed.
+- **Legacy (unbound) TOTP, webhook and ListenBrainz values still open.**
+  Rows written before binding are accepted until the next start re-seals
+  them, so someone who can write the database can plant an old no-AAD
+  ciphertext from a backup into one of those columns. None of the three
+  echoes its plaintext, and the settings oracle is closed.
 - **DVR job takeover trusts the recording's file path.** A server taking
   over a post-process job whose owner is gone checks that
   `recordings.file_path` exists on its disk; the path comes from the

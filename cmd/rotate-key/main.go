@@ -3,9 +3,10 @@
 //
 // OnScreen encrypts a handful of values at rest with AES-256-GCM derived from
 // SECRET_KEY: secret-bearing server_settings (TMDB/TVDB/arr/OpenSubtitles/OIDC/
-// SAML/LDAP/SMTP/storage/TLS — stored with an `encv1:` prefix), webhook signing
+// SAML/LDAP/SMTP/storage/TLS — stored with an `encv2:` prefix), webhook signing
 // secrets (webhook_endpoints.secret), per-user TOTP secrets
-// (users.totp_secret), *arr API keys, ListenBrainz tokens, and notification
+// (users.totp_secret), ListenBrainz tokens (those three `aad1:`-prefixed and
+// bound to their row, see internal/secretseal), *arr API keys, and notification
 // agent credentials (notification_agents.secret). Rotating SECRET_KEY without re-encrypting these orphans
 // them: the new key can't decrypt them, webhook delivery refuses to send
 // unsigned, and 2FA logins break.
@@ -50,6 +51,7 @@ import (
 	"github.com/onscreen/onscreen/internal/domain/settings"
 	"github.com/onscreen/onscreen/internal/notifyagents"
 	"github.com/onscreen/onscreen/internal/scrobble"
+	"github.com/onscreen/onscreen/internal/secretseal"
 )
 
 // encPrefix must match internal/domain/settings.encPrefix — the sentinel that
@@ -116,9 +118,9 @@ func main() {
 		fn   func(context.Context, pgx.Tx, *auth.Encryptor, *auth.Encryptor) (rotated, skipped int, err error)
 	}{
 		{"server_settings", rotateSettings},
-		{"webhook_endpoints.secret", rotateWebhookSecrets},
-		{"users.totp_secret", rotateTOTPSecrets},
-		{"user_scrobble.listenbrainz_token", rotateScrobbleTokens},
+		{"webhook_endpoints.secret", rotateSealedColumn(sealedColumn("webhook_endpoints.secret"))},
+		{"users.totp_secret", rotateSealedColumn(sealedColumn("users.totp_secret"))},
+		{"user_scrobble.listenbrainz_token", rotateSealedColumn(sealedColumn("user_scrobble.listenbrainz_token"))},
 		{"user_scrobble.lastfm_session_key", rotateScrobbleCredential(scrobble.ColumnLastFMSessionKey)},
 		{"user_scrobble.trakt_access_token", rotateScrobbleCredential(scrobble.ColumnTraktAccessToken)},
 		{"user_scrobble.trakt_refresh_token", rotateScrobbleCredential(scrobble.ColumnTraktRefreshToken)},
@@ -170,20 +172,22 @@ func main() {
 	}
 }
 
-// reEncrypt decrypts stored with oldEnc and re-encrypts with newEnc. Used for
-// the raw, prefix-less columns (webhook secrets, TOTP secrets, scrobble
-// tokens). ok=false means the old key couldn't decrypt it (wrong key, already
-// rotated, or plaintext) — the caller skips it.
-func reEncrypt(oldEnc, newEnc *auth.Encryptor, stored string) (out string, ok bool) {
-	plain, err := oldEnc.Decrypt(stored)
+// reSealColumn opens a TOTP, webhook or ListenBrainz secret with oldEnc and
+// seals it with newEnc bound to its row (internal/secretseal). A legacy
+// no-AAD value opens too, so rotation is also the upgrade path: every row it
+// rewrites comes out bound. ok=false means the old key couldn't open it
+// (wrong key, already rotated, plaintext, or sealed for another row) and the
+// caller skips it.
+func reSealColumn(oldEnc, newEnc *auth.Encryptor, context, stored string) (out string, ok bool) {
+	plain, err := secretseal.Open(oldEnc, stored, context)
 	if err != nil {
 		return "", false
 	}
-	reEnc, err := newEnc.Encrypt(plain)
+	sealed, err := secretseal.Seal(newEnc, plain, context)
 	if err != nil {
 		return "", false
 	}
-	return reEnc, true
+	return sealed, true
 }
 
 // reEncryptSetting decrypts a server_settings value under whichever envelope it
@@ -260,32 +264,40 @@ func rotateSettings(ctx context.Context, tx pgx.Tx, oldEnc, newEnc *auth.Encrypt
 	return rotated, skipped, nil
 }
 
-// rotateWebhookSecrets re-encrypts webhook_endpoints.secret (raw base64, no
-// prefix).
-func rotateWebhookSecrets(ctx context.Context, tx pgx.Tx, oldEnc, newEnc *auth.Encryptor) (int, int, error) {
-	return rotateRawColumn(ctx, tx, oldEnc, newEnc,
-		`SELECT id::text, secret FROM webhook_endpoints WHERE secret IS NOT NULL AND secret <> ''`,
-		`UPDATE webhook_endpoints SET secret = $1 WHERE id = $2::uuid`)
+// sealedColumn returns the secretseal column called name; a typo is a
+// programming error, caught by the tests.
+func sealedColumn(name string) secretseal.Column {
+	for _, c := range secretseal.Columns {
+		if c.Name() == name {
+			return c
+		}
+	}
+	panic("rotate-key: unknown sealed column " + name)
 }
 
-// rotateTOTPSecrets re-encrypts users.totp_secret (raw base64, no prefix).
-func rotateTOTPSecrets(ctx context.Context, tx pgx.Tx, oldEnc, newEnc *auth.Encryptor) (int, int, error) {
-	return rotateRawColumn(ctx, tx, oldEnc, newEnc,
-		`SELECT id::text, totp_secret FROM users WHERE totp_secret IS NOT NULL AND totp_secret <> ''`,
-		`UPDATE users SET totp_secret = $1 WHERE id = $2::uuid`)
-}
-
-// rotateScrobbleTokens re-encrypts user_scrobble.listenbrainz_token (raw
-// base64, no prefix).
-//
-// This sink was MISSING from the job list. Every other at-rest secret was
-// rotated, so a documented SECRET_KEY rotation looked completely successful
-// while silently orphaning every user's ListenBrainz token — undecryptable
-// afterwards, with no error surfaced until scrobbling quietly stopped working.
-func rotateScrobbleTokens(ctx context.Context, tx pgx.Tx, oldEnc, newEnc *auth.Encryptor) (int, int, error) {
-	return rotateRawColumn(ctx, tx, oldEnc, newEnc,
-		`SELECT user_id::text, listenbrainz_token FROM user_scrobble WHERE listenbrainz_token IS NOT NULL AND listenbrainz_token <> ''`,
-		`UPDATE user_scrobble SET listenbrainz_token = $1 WHERE user_id = $2::uuid`)
+// rotateSealedColumn re-seals one secretseal column (users.totp_secret,
+// webhook_endpoints.secret, user_scrobble.listenbrainz_token) under the new
+// key, bound to each row's id.
+func rotateSealedColumn(c secretseal.Column) func(context.Context, pgx.Tx, *auth.Encryptor, *auth.Encryptor) (int, int, error) {
+	return func(ctx context.Context, tx pgx.Tx, oldEnc, newEnc *auth.Encryptor) (int, int, error) {
+		rows, err := secretseal.ReadRows(ctx, tx, c.SelectSQL())
+		if err != nil {
+			return 0, 0, err
+		}
+		var rotated, skipped int
+		for _, r := range rows {
+			out, ok := reSealColumn(oldEnc, newEnc, c.Context(r.ID), r.Value)
+			if !ok {
+				skipped++
+				continue
+			}
+			if _, err := tx.Exec(ctx, c.SwapSQL(), out, r.ID, r.Value); err != nil {
+				return rotated, skipped, fmt.Errorf("update %s: %w", r.ID, err)
+			}
+			rotated++
+		}
+		return rotated, skipped, nil
+	}
 }
 
 // reSealScrobbleCredential re-seals one Last.fm / Trakt credential. Unlike
@@ -460,44 +472,6 @@ func rotateNotificationAgentSecrets(ctx context.Context, tx pgx.Tx, oldEnc, newE
 		if _, err := tx.Exec(ctx,
 			`UPDATE notification_agents SET secret = $1 WHERE id = $2`, sealed, r.id); err != nil {
 			return rotated, skipped, fmt.Errorf("update %s: %w", r.id, err)
-		}
-		rotated++
-	}
-	return rotated, skipped, nil
-}
-
-// rotateRawColumn rotates a (id, secret) result set where secret is a raw
-// base64 AES-GCM blob (no encv1: prefix). selectSQL must yield two text columns
-// (id, secret); updateSQL takes ($1=new secret, $2=id).
-func rotateRawColumn(ctx context.Context, tx pgx.Tx, oldEnc, newEnc *auth.Encryptor, selectSQL, updateSQL string) (int, int, error) {
-	type row struct{ id, secret string }
-	var rows []row
-	q, err := tx.Query(ctx, selectSQL)
-	if err != nil {
-		return 0, 0, fmt.Errorf("select: %w", err)
-	}
-	for q.Next() {
-		var r row
-		if err := q.Scan(&r.id, &r.secret); err != nil {
-			q.Close()
-			return 0, 0, fmt.Errorf("scan: %w", err)
-		}
-		rows = append(rows, r)
-	}
-	q.Close()
-	if err := q.Err(); err != nil {
-		return 0, 0, fmt.Errorf("iterate: %w", err)
-	}
-
-	var rotated, skipped int
-	for _, r := range rows {
-		out, ok := reEncrypt(oldEnc, newEnc, r.secret)
-		if !ok {
-			skipped++
-			continue
-		}
-		if _, err := tx.Exec(ctx, updateSQL, out, r.id); err != nil {
-			return 0, 0, fmt.Errorf("update %s: %w", r.id, err)
 		}
 		rotated++
 	}

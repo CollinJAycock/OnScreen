@@ -15,6 +15,7 @@ import (
 	v1 "github.com/onscreen/onscreen/internal/api/v1"
 	"github.com/onscreen/onscreen/internal/auth"
 	"github.com/onscreen/onscreen/internal/db/gen"
+	"github.com/onscreen/onscreen/internal/secretseal"
 	"github.com/onscreen/onscreen/internal/webhook"
 )
 
@@ -72,11 +73,16 @@ func (s *webhookService) Get(ctx context.Context, id uuid.UUID) (*v1.WebhookEndp
 }
 
 func (s *webhookService) Create(ctx context.Context, url, secret string, events []string) (*v1.WebhookEndpoint, error) {
-	secretPtr, err := encryptSecret(s.enc, secret)
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return nil, fmt.Errorf("create webhook: new id: %w", err)
+	}
+	secretPtr, err := encryptSecret(s.enc, id, secret)
 	if err != nil {
 		return nil, err
 	}
 	ep, err := s.db.CreateWebhookEndpoint(ctx, gen.CreateWebhookEndpointParams{
+		ID:     id,
 		Url:    url,
 		Secret: secretPtr,
 		Events: events,
@@ -89,7 +95,7 @@ func (s *webhookService) Create(ctx context.Context, url, secret string, events 
 }
 
 func (s *webhookService) Update(ctx context.Context, id uuid.UUID, url, secret string, events []string, enabled bool) (*v1.WebhookEndpoint, error) {
-	secretPtr, err := encryptSecret(s.enc, secret)
+	secretPtr, err := encryptSecret(s.enc, id, secret)
 	if err != nil {
 		return nil, err
 	}
@@ -148,11 +154,13 @@ func genWebhookToV1(ep gen.WebhookEndpoint) v1.WebhookEndpoint {
 	}
 }
 
-func encryptSecret(enc *auth.Encryptor, secret string) (*string, error) {
+// encryptSecret seals a signing secret bound to its endpoint id, so the
+// ciphertext only opens in that endpoint's row. "" means "no new secret".
+func encryptSecret(enc *auth.Encryptor, id uuid.UUID, secret string) (*string, error) {
 	if secret == "" {
 		return nil, nil
 	}
-	encrypted, err := enc.Encrypt(secret)
+	encrypted, err := secretseal.Seal(enc, secret, secretseal.WebhookContext(id))
 	if err != nil {
 		return nil, fmt.Errorf("encrypt webhook secret: %w", err)
 	}

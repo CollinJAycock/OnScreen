@@ -448,7 +448,6 @@ type Querier interface {
 	FindTopLevelItemsByTitleFlexible(ctx context.Context, libraryID uuid.UUID, itemType, title string) ([]Item, error)
 	FindShowByFolderPrefix(ctx context.Context, libraryID uuid.UUID, folderPrefix string) (*Item, error)
 	ListDuplicateTopLevelItems(ctx context.Context, itemType string, libraryID *uuid.UUID) ([]DuplicatePair, error)
-	ListPrefixDuplicateTopLevelItems(ctx context.Context, itemType string, libraryID *uuid.UUID) ([]DuplicatePair, error)
 	ListDuplicateChildItems(ctx context.Context, itemType string, parentID *uuid.UUID) ([]DuplicatePair, error)
 	ListLibraryAudiobookDuplicates(ctx context.Context, libraryID uuid.UUID) ([]DuplicatePair, error)
 	ListPhantomAudiobooks(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error)
@@ -495,7 +494,6 @@ type Querier interface {
 	SoftDeleteItemsWithNoActiveFilesIn(ctx context.Context, libraryID uuid.UUID, itemIDs []uuid.UUID) error
 	SoftDeleteEmptyContainerItemsIn(ctx context.Context, libraryID uuid.UUID, itemIDs []uuid.UUID) error
 	ListDuplicateTopLevelItemsIn(ctx context.Context, itemType string, libraryID uuid.UUID, itemIDs []uuid.UUID) ([]DuplicatePair, error)
-	ListPrefixDuplicateTopLevelItemsIn(ctx context.Context, itemType string, libraryID uuid.UUID, itemIDs []uuid.UUID) ([]DuplicatePair, error)
 	ListScopeAncestors(ctx context.Context, libraryID uuid.UUID, itemType string, itemIDs []uuid.UUID) ([]uuid.UUID, error)
 
 	// Event-folder collections — auto-created by the home_video scanner
@@ -2093,6 +2091,13 @@ type DedupeResult struct {
 // episodes, merging by index (collisions cause file reparenting; new
 // children are simply moved). After children are moved, losers are
 // soft-deleted. Safe to run repeatedly.
+//
+// Only identical normalized titles merge. A title that merely extends
+// another ("Adventure Time Distant Lands" beside "Adventure Time", "Law &
+// Order Special Victims Unit" beside "Law & Order") is usually a different
+// show, so it is never merged here: the enricher's mergeIsSafe refuses the
+// same shape even when TMDB returns one id for both, and Fix Match is the
+// way to fold a genuine one.
 func (s *Service) DedupeTopLevelItems(ctx context.Context, itemType string, libraryID *uuid.UUID) (DedupeResult, error) {
 	var res DedupeResult
 	exactPairs, err := s.rw.ListDuplicateTopLevelItems(ctx, itemType, libraryID)
@@ -2100,16 +2105,6 @@ func (s *Service) DedupeTopLevelItems(ctx context.Context, itemType string, libr
 		return res, fmt.Errorf("list duplicate top-level items: %w", err)
 	}
 	if err := s.applyDedupePairs(ctx, exactPairs, itemType, &res); err != nil {
-		return res, err
-	}
-	// Second pass: collapse unenriched rows whose normalized title is a
-	// word-boundary prefix-extension of an enriched survivor (e.g. folder
-	// "Adventure Time With Finn And Jake" → enriched "Adventure Time" 2010).
-	prefixPairs, err := s.rw.ListPrefixDuplicateTopLevelItems(ctx, itemType, libraryID)
-	if err != nil {
-		return res, fmt.Errorf("list prefix duplicate top-level items: %w", err)
-	}
-	if err := s.applyDedupePairs(ctx, prefixPairs, itemType, &res); err != nil {
 		return res, err
 	}
 	return res, nil
@@ -2130,13 +2125,6 @@ func (s *Service) DedupeTopLevelItemsIn(ctx context.Context, itemType string, li
 		return res, fmt.Errorf("list duplicate top-level items in scope: %w", err)
 	}
 	if err := s.applyDedupePairs(ctx, exactPairs, itemType, &res); err != nil {
-		return res, err
-	}
-	prefixPairs, err := s.rw.ListPrefixDuplicateTopLevelItemsIn(ctx, itemType, libraryID, itemIDs)
-	if err != nil {
-		return res, fmt.Errorf("list prefix duplicate top-level items in scope: %w", err)
-	}
-	if err := s.applyDedupePairs(ctx, prefixPairs, itemType, &res); err != nil {
 		return res, err
 	}
 	return res, nil

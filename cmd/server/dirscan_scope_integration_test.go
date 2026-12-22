@@ -128,9 +128,6 @@ func TestIntegration_DirScanScope_TopLevelDedupe(t *testing.T) {
 	if scoped, err = a.ListDuplicateTopLevelItemsIn(ctx, "show", f.lib, []uuid.UUID{uuid.New()}); err != nil || len(scoped) != 0 {
 		t.Errorf("unknown scope = %+v, %v; want none", scoped, err)
 	}
-	if _, err := a.ListPrefixDuplicateTopLevelItemsIn(ctx, "show", f.lib, []uuid.UUID{episode, lost}); err != nil {
-		t.Errorf("prefix pass: %v", err)
-	}
 
 	// Through the service: the scoped merge collapses the touched group only.
 	svc := media.NewService(a, a, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -140,6 +137,39 @@ func TestIntegration_DirScanScope_TopLevelDedupe(t *testing.T) {
 	}
 	if res.MergedItems != 1 || f.live(officeDup) || !f.live(lostDup) {
 		t.Errorf("scoped merge: %+v, office dup live %v, lost dup live %v", res, f.live(officeDup), f.live(lostDup))
+	}
+}
+
+// A title that only extends an enriched one is usually a different show (a
+// spin-off), so dedupe leaves it alone even when it is unenriched and has no
+// year, which is what a failed metadata lookup leaves behind. The removed
+// "prefix" pass would have merged it; the enricher's mergeIsSafe refuses the
+// same shape. Library-wide and scoped dedupe both keep it.
+func TestIntegration_DedupeKeepsTitleExtensions(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	a := &mediaAdapter{q: gen.New(pool)}
+	f := newScopeFixture(t, pool, "show")
+
+	lawOrder := f.item("show", "Law & Order", nil, 549)
+	svu := f.item("show", "Law & Order Special Victims Unit", nil, 0)
+	svuSeason := f.item("season", "Season 1", &svu, 0)
+	svuEpisode := f.item("episode", "Payback", &svuSeason, 0)
+	adventure := f.item("show", "Adventure Time", nil, 15260)
+	distantLands := f.item("show", "Adventure Time Distant Lands", nil, 0)
+
+	svc := media.NewService(a, a, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if res, err := svc.DedupeTopLevelItemsIn(ctx, "show", f.lib, []uuid.UUID{svuEpisode, distantLands}); err != nil || res.MergedItems != 0 {
+		t.Fatalf("scoped dedupe: %+v, %v; want nothing merged", res, err)
+	}
+	lib := f.lib
+	if res, err := svc.DedupeTopLevelItems(ctx, "show", &lib); err != nil || res.MergedItems != 0 {
+		t.Fatalf("library dedupe: %+v, %v; want nothing merged", res, err)
+	}
+	for name, id := range map[string]uuid.UUID{"Law & Order": lawOrder, "SVU": svu, "Adventure Time": adventure, "Distant Lands": distantLands} {
+		if !f.live(id) {
+			t.Errorf("%s was merged away", name)
+		}
 	}
 }
 

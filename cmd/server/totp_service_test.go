@@ -15,12 +15,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/pquerna/otp/totp"
 	"golang.org/x/crypto/bcrypt"
 
 	v1 "github.com/onscreen/onscreen/internal/api/v1"
 	"github.com/onscreen/onscreen/internal/auth"
 	"github.com/onscreen/onscreen/internal/db/gen"
+	"github.com/onscreen/onscreen/internal/secretseal"
 	"github.com/onscreen/onscreen/internal/testdb"
 )
 
@@ -70,8 +72,20 @@ func TestTOTP_Integration_FullFlow(t *testing.T) {
 	if secret == "" || url == "" {
 		t.Fatal("SetupTOTP returned empty secret/url")
 	}
-	if u, _ := q.GetUser(ctx, user.ID); u.TotpEnabled {
+	u, _ := q.GetUser(ctx, user.ID)
+	if u.TotpEnabled {
 		t.Fatal("totp_enabled must stay false until activation")
+	}
+	// The stored secret is sealed bound to this user: it opens here and
+	// nowhere else.
+	if u.TotpSecret == nil || !secretseal.IsSealed(*u.TotpSecret) {
+		t.Fatalf("stored TOTP secret is not in the bound form: %v", u.TotpSecret)
+	}
+	if got, err := secretseal.Open(enc, *u.TotpSecret, secretseal.TOTPContext(user.ID)); err != nil || got != secret {
+		t.Fatalf("stored TOTP secret: open got %q err %v", got, err)
+	}
+	if _, err := secretseal.Open(enc, *u.TotpSecret, secretseal.TOTPContext(uuid.New())); err == nil {
+		t.Fatal("stored TOTP secret opens for another user")
 	}
 
 	// Setup again while pending is fine; setup after enabled is rejected
@@ -150,7 +164,7 @@ func TestTOTP_Integration_FullFlow(t *testing.T) {
 	if err := svc.DisableTOTP(ctx, user.ID, code3); err != nil {
 		t.Fatalf("DisableTOTP: %v", err)
 	}
-	u, _ := q.GetUser(ctx, user.ID)
+	u, _ = q.GetUser(ctx, user.ID)
 	if u.TotpEnabled || u.TotpSecret != nil {
 		t.Errorf("after disable: enabled=%v secret=%v, want false/nil", u.TotpEnabled, u.TotpSecret)
 	}

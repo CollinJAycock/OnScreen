@@ -9,6 +9,7 @@ import (
 	"github.com/onscreen/onscreen/internal/auth"
 	"github.com/onscreen/onscreen/internal/notifyagents"
 	"github.com/onscreen/onscreen/internal/scrobble"
+	"github.com/onscreen/onscreen/internal/secretseal"
 )
 
 func mustEnc(t *testing.T, key string) *auth.Encryptor {
@@ -20,26 +21,67 @@ func mustEnc(t *testing.T, key string) *auth.Encryptor {
 	return e
 }
 
-// A raw (no-prefix) secret — webhook / TOTP shape — round-trips to the new key
-// and must NOT gain an encv1: prefix.
-func TestReEncrypt_RawRoundTrips(t *testing.T) {
+// A legacy (no-AAD, unprefixed) TOTP / webhook / ListenBrainz secret re-keys
+// AND comes out bound to its row: rotation is the upgrade path, like v1 → v2
+// for settings.
+func TestReSealColumn_LegacyUpgradesToBound(t *testing.T) {
 	old := mustEnc(t, strings.Repeat("a", 32))
 	nw := mustEnc(t, strings.Repeat("b", 32))
+	ctx := secretseal.TOTPContext(uuid.New())
 
 	stored, err := old.Encrypt("hunter2")
 	if err != nil {
 		t.Fatalf("encrypt: %v", err)
 	}
-	out, ok := reEncrypt(old, nw, stored)
+	out, ok := reSealColumn(old, nw, ctx, stored)
 	if !ok {
 		t.Fatal("expected ok")
 	}
-	if strings.HasPrefix(out, encPrefix) {
-		t.Error("raw value must not gain a prefix")
+	if !secretseal.IsSealed(out) {
+		t.Fatalf("rotated value must be in the bound form, got %q", out)
 	}
-	got, err := nw.Decrypt(out)
+	got, err := secretseal.Open(nw, out, ctx)
 	if err != nil || got != "hunter2" {
-		t.Errorf("new-key decrypt: got %q err %v", got, err)
+		t.Errorf("new-key open: got %q err %v", got, err)
+	}
+	if _, err := secretseal.Open(nw, out, secretseal.TOTPContext(uuid.New())); err == nil {
+		t.Error("rotated value opens in another user's row")
+	}
+}
+
+// A bound value re-keys under the same row, and one sealed for another row
+// (moved in the database) is skipped, never rewritten.
+func TestReSealColumn_Bound(t *testing.T) {
+	old := mustEnc(t, strings.Repeat("a", 32))
+	nw := mustEnc(t, strings.Repeat("b", 32))
+	id := uuid.New()
+
+	stored, err := secretseal.Seal(old, "whsec", secretseal.WebhookContext(id))
+	if err != nil {
+		t.Fatalf("seal: %v", err)
+	}
+	out, ok := reSealColumn(old, nw, secretseal.WebhookContext(id), stored)
+	if !ok {
+		t.Fatal("expected ok")
+	}
+	if got, err := secretseal.Open(nw, out, secretseal.WebhookContext(id)); err != nil || got != "whsec" {
+		t.Errorf("new-key open: got %q err %v", got, err)
+	}
+	if _, ok := reSealColumn(old, nw, secretseal.WebhookContext(uuid.New()), stored); ok {
+		t.Error("a value sealed for another row must skip, not rotate")
+	}
+}
+
+// Every job name rotate-key passes to sealedColumn exists.
+func TestSealedColumnNames(t *testing.T) {
+	for _, name := range []string{"webhook_endpoints.secret", "users.totp_secret", "user_scrobble.listenbrainz_token"} {
+		c := sealedColumn(name)
+		if c.Name() != name {
+			t.Errorf("sealedColumn(%q) = %q", name, c.Name())
+		}
+	}
+	if len(secretseal.Columns) != 3 {
+		t.Errorf("secretseal.Columns has %d entries; add the new one to rotate-key's job list", len(secretseal.Columns))
 	}
 }
 
@@ -127,7 +169,7 @@ func TestReEncrypt_WrongOldKeySkips(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encrypt: %v", err)
 	}
-	if _, ok := reEncrypt(old, nw, stored); ok {
+	if _, ok := reSealColumn(old, nw, secretseal.TOTPContext(uuid.New()), stored); ok {
 		t.Error("must NOT rotate a value the old key can't decrypt")
 	}
 }

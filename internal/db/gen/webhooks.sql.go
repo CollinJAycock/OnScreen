@@ -12,19 +12,27 @@ import (
 )
 
 const createWebhookEndpoint = `-- name: CreateWebhookEndpoint :one
-INSERT INTO webhook_endpoints (url, secret, events)
-VALUES ($1, $2, $3)
+INSERT INTO webhook_endpoints (id, url, secret, events)
+VALUES ($1, $2, $3, $4)
 RETURNING id, url, secret, events, enabled, created_at, updated_at
 `
 
 type CreateWebhookEndpointParams struct {
-	Url    string   `json:"url"`
-	Secret *string  `json:"secret"`
-	Events []string `json:"events"`
+	ID     uuid.UUID `json:"id"`
+	Url    string    `json:"url"`
+	Secret *string   `json:"secret"`
+	Events []string  `json:"events"`
 }
 
+// The caller picks the id: the signing secret is sealed bound to it
+// (secretseal.WebhookContext) before the row exists.
 func (q *Queries) CreateWebhookEndpoint(ctx context.Context, arg CreateWebhookEndpointParams) (WebhookEndpoint, error) {
-	row := q.db.QueryRow(ctx, createWebhookEndpoint, arg.Url, arg.Secret, arg.Events)
+	row := q.db.QueryRow(ctx, createWebhookEndpoint,
+		arg.ID,
+		arg.Url,
+		arg.Secret,
+		arg.Events,
+	)
 	var i WebhookEndpoint
 	err := row.Scan(
 		&i.ID,

@@ -32,6 +32,14 @@ API change lands only when every first-party client moves with it — see
   set `NODE_ID` to it before upgrading with the new compose file or template
   (on Unraid, in the template variable). The HA stack leaves `NODE_ID`
   unset so each replica keeps its own host name; keep it unique per replica.
+- **The first start re-seals TOTP, webhook and ListenBrainz secrets** in a
+  new format bound to their row (see Security). An older build can't read
+  them: if you roll back afterwards, users with two-factor can't sign in,
+  webhooks stop delivering and ListenBrainz scrobbling stops. Back up the
+  database before upgrading if you might need to roll back. During a rolling
+  upgrade of an HA stack the same holds for replicas still on the old build
+  (2FA sign-ins and webhook deliveries they handle fail) until they are
+  replaced.
 - Migration 00069 adds DVR capture and post-process ownership
   (`recordings.capture_node`/`capture_heartbeat_at`,
   `dvr_postprocess_jobs.owner_node`/`heartbeat_at`, `dvr_node_heartbeats`).
@@ -77,6 +85,9 @@ API change lands only when every first-party client moves with it — see
   `intro_season_file_set()`). The first automatic intro pass after upgrading
   examines each season that still has an unmarked episode once more, then
   records it; markers detected before 00074 are kept.
+- Migration 00075 builds one index `CONCURRENTLY` (the directory-scan dedupe
+  key over top-level items: movies, shows, artists, authors), with the same
+  waits and time limits as 00070; seconds at self-hosted scale.
 - New task settings: `refresh_missing_art` `retry_after_hours` (default 24,
   0–720; set 0 and Run now to retry every poster-less title at once after
   fixing a metadata key) and `loudness_analysis` `budget_minutes` (default
@@ -285,6 +296,11 @@ API change lands only when every first-party client moves with it — see
   settings refuse encrypted-looking values (`transcode_encoders` answers
   422), so a TOTP, webhook or ListenBrainz ciphertext copied from a backup no
   longer comes back decrypted through `GET /settings`.
+- **TOTP, webhook and ListenBrainz secrets are bound to their row**, like
+  the Last.fm, Trakt, *arr and notification-agent credentials: each is sealed
+  with its column and user or webhook as associated data, so a ciphertext
+  copied into another row no longer opens. Existing values are re-sealed at
+  startup, and `rotate-key` writes them in the bound form.
 - **`/media/optimized/{id}` applies the direct-play gate** to the version
   itself (quality profile and internet limit; 409 `TRANSCODE_REQUIRED`), and
   item detail lists only the versions the viewer may play.
@@ -357,7 +373,15 @@ API change lands only when every first-party client moves with it — see
 - **Watcher, arr and podcast directory scans** clean up empty items and
   merge duplicates only for what they touched, and bursts of triggers for a
   library are coalesced into one scan (2 s settle); full scans keep the
-  library-wide passes.
+  library-wide passes. The touched titles' duplicate groups are read off an
+  index instead of normalizing every title in the library (migration 00075;
+  about 200 ms to 1 ms per scan on 20,000 shows). The second, "prefix"
+  dedupe pass is gone: it was meant to fold an unenriched folder title that
+  extends an enriched one ("… With Finn And Jake"), but its key lost its
+  spaces in April 2026, so it never matched and only cost a library-wide
+  read per scan. Restoring it would merge spin-offs whose lookup failed
+  ("Law & Order Special Victims Unit" into "Law & Order"), the shape the
+  enricher already refuses and leaves for Fix Match.
 - **Transcode workers** pre-probe a source with the encode's probe caps and
   reuse the result while the file is unchanged, so seek restarts and ABR
   rung switches skip the extra ffprobe; ABR rung locks of ended sessions are

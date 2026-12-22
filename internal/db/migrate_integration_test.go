@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -176,7 +177,8 @@ func TestMigrate_Integration(t *testing.T) {
 		t.Errorf("rebuilt index is %q", def)
 	}
 	out := logs.String()
-	if !strings.Contains(out, "versions=[70]") || !strings.Contains(out, "timeout="+MigrateTimeoutConcurrent.String()) {
+	// 70 first; later CONCURRENTLY migrations (00075, …) follow it in the list.
+	if !regexp.MustCompile(`versions="?\[70( \d+)*\]`).MatchString(out) || !strings.Contains(out, "timeout="+MigrateTimeoutConcurrent.String()) {
 		t.Errorf("Migrate didn't announce the CONCURRENTLY migration and its timeout; logs:\n%s", out)
 	}
 
