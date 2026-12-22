@@ -84,10 +84,12 @@ echo "==> Applying migrations"
 # rather than argv: an argument to `docker run` / goose, password included, is
 # readable by every local user via `ps` / /proc/<pid>/cmdline. `-e VAR=value`
 # would leak the same way, and a bare `-e VAR` doesn't survive sudo's env
-# reset. The file is created 0600 and removed on exit.
+# reset. The file is created 0600 and removed on exit. The server container's
+# DATABASE_URL may size its pools with pool_* parameters, which goose's driver
+# would send to PostgreSQL and fail on; the helper drops them (DSN on stdin).
 GOOSE_ENV_FILE="$(umask 077 && mktemp)"
 trap 'rm -f "$GOOSE_ENV_FILE"' EXIT
-printf 'GOOSE_DBSTRING=%s\n' "$DATABASE_URL" > "$GOOSE_ENV_FILE"
+printf 'GOOSE_DBSTRING=%s\n' "$(printf '%s' "$DATABASE_URL" | sh scripts/dsn-without-pool-params.sh)" > "$GOOSE_ENV_FILE"
 sudo docker run --rm --network host --env-file "$GOOSE_ENV_FILE" \
     --entrypoint /usr/local/bin/goose \
     "$IMAGE" -dir /migrations postgres up

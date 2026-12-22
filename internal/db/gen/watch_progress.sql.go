@@ -566,7 +566,10 @@ WHERE library_id = $1::uuid
   AND ($6::numeric IS NULL OR rating >= $6)
   AND ($7::int IS NULL OR content_rating_rank(content_rating) <= $7)
   AND media_item_labels_permitted(labels, parent_id, $8::text[], $9::text[])
-  AND ($10::text IS NULL OR media_watch_bucket($11::uuid, id, type, $7::int) = $10::text)
+  AND ($10::text IS NULL OR CASE WHEN $10::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($11::uuid, $2::text, $7::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($11::uuid, $2::text, $7::int) w
+                      WHERE w.bucket = $10::text) END)
 ORDER BY random()
 LIMIT 1
 `

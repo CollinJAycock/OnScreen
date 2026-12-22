@@ -42,6 +42,10 @@ type mockQuerier struct {
 
 	guideRows []EPGProgram
 
+	nowNextRows  []NowNextEntry
+	nowNextCalls int
+	nowNextGate  chan struct{} // if set, each now/next query waits for it to close
+
 	epgSources       []EPGSource
 	unmapped         []Channel
 	epgIDSets        []epgIDSet
@@ -190,7 +194,20 @@ func (m *mockQuerier) SetChannelSortOrder(_ context.Context, id uuid.UUID, sortO
 }
 
 func (m *mockQuerier) GetNowAndNextForChannels(_ context.Context) ([]NowNextEntry, error) {
-	return nil, nil
+	m.mu.Lock()
+	m.nowNextCalls++
+	rows, gate := m.nowNextRows, m.nowNextGate
+	m.mu.Unlock()
+	if gate != nil {
+		<-gate // a stalled query, until the test closes the gate
+	}
+	return rows, nil
+}
+
+func (m *mockQuerier) nowNextQueries() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.nowNextCalls
 }
 
 func (m *mockQuerier) ListEPGProgramsInWindow(_ context.Context, _, _ time.Time) ([]EPGProgram, error) {
@@ -652,5 +669,179 @@ func TestAutoMatchChannels_LCNTakesPrecedenceOverDisplayName(t *testing.T) {
 	_, _ = svc.autoMatchChannels(context.Background(), xchans)
 	if len(q.epgIDSets) != 1 || *q.epgIDSets[0].EPGID != "by-lcn" {
 		t.Errorf("expected lcn match to win; got %v", q.epgIDSets)
+	}
+}
+
+// The now/next result is the same for every viewer, so one copy serves the
+// channels page, channel switches and the TV clients: reused for up to
+// nowNextTTL, shared by concurrent callers, dropped when a channel changes.
+func TestNowAndNext_CachedAndInvalidated(t *testing.T) {
+	svc, q := newService(t)
+	q.nowNextRows = []NowNextEntry{{ChannelID: uuid.New(), Title: "News", EndsAt: time.Now().Add(10 * time.Minute)}}
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rows, err := svc.NowAndNext(context.Background())
+			if err != nil || len(rows) != 1 {
+				t.Errorf("rows %v, err %v", rows, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if q.nowNextCalls != 1 {
+		t.Fatalf("20 now/next reads ran %d queries, want 1", q.nowNextCalls)
+	}
+	if err := svc.SetChannelEnabled(context.Background(), uuid.New(), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.NowAndNext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if q.nowNextCalls != 2 {
+		t.Fatalf("after a channel change: %d queries, want a fresh one (2)", q.nowNextCalls)
+	}
+}
+
+// The cache never outlives the earliest end among its programs: that is
+// when some channel's "now" changes, so it must not show the finished
+// program as current.
+func TestNowAndNext_ExpiresWhenAProgramEnds(t *testing.T) {
+	svc, q := newService(t)
+	q.nowNextRows = []NowNextEntry{
+		{Title: "long", EndsAt: time.Now().Add(time.Hour)},
+		{Title: "ending", EndsAt: time.Now().Add(50 * time.Millisecond)},
+	}
+	_, _ = svc.NowAndNext(context.Background())
+	_, _ = svc.NowAndNext(context.Background())
+	if q.nowNextCalls != 1 {
+		t.Fatalf("queries before the first end = %d, want 1", q.nowNextCalls)
+	}
+	time.Sleep(80 * time.Millisecond)
+	_, _ = svc.NowAndNext(context.Background())
+	if q.nowNextCalls != 2 {
+		t.Fatalf("queries after a program ended = %d, want 2 (refetched)", q.nowNextCalls)
+	}
+}
+
+// Discovering a tuner's channels (creating it, or "Rescan channels") and
+// mapping a channel to EPG data change what now/next shows, so each drops
+// the cached copy, like the other channel and tuner edits.
+func TestNowAndNext_InvalidatedByTunerScansAndEPGMapping(t *testing.T) {
+	drv := &fakeDriver{channels: []DiscoveredChannel{{Number: "5.1", Name: "WCBS"}}}
+	svc, q := newServiceWithFakeDriver(t, drv)
+	ctx := context.Background()
+	q.nowNextRows = []NowNextEntry{{ChannelID: uuid.New(), Title: "News", EndsAt: time.Now().Add(time.Hour)}}
+	read := func() {
+		t.Helper()
+		if _, err := svc.NowAndNext(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	read()
+	tuner, err := svc.CreateTuner(ctx, CreateTunerDeviceParams{Type: "fake", Name: "box"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read()
+	if n := q.nowNextQueries(); n != 2 {
+		t.Fatalf("after CreateTuner: %d queries, want 2", n)
+	}
+	if _, err := svc.RescanTuner(ctx, tuner.ID); err != nil {
+		t.Fatal(err)
+	}
+	read()
+	if n := q.nowNextQueries(); n != 3 {
+		t.Fatalf("after RescanTuner: %d queries, want 3", n)
+	}
+	epg := "wcbs.us"
+	if err := svc.SetChannelEPGID(ctx, uuid.New(), &epg); err != nil {
+		t.Fatal(err)
+	}
+	read()
+	if n := q.nowNextQueries(); n != 4 {
+		t.Fatalf("after SetChannelEPGID: %d queries, want 4", n)
+	}
+	read()
+	if n := q.nowNextQueries(); n != 4 {
+		t.Fatalf("an unchanged read: %d queries, want 4 (cached)", n)
+	}
+}
+
+// A stalled now/next query holds no lock: a caller whose request ends stops
+// waiting at once, and callers that arrive meanwhile share the one query
+// rather than queueing behind it.
+func TestNowAndNext_StalledQueryHonoursCallerContext(t *testing.T) {
+	svc, q := newService(t)
+	q.nowNextRows = []NowNextEntry{{ChannelID: uuid.New(), Title: "News", EndsAt: time.Now().Add(time.Hour)}}
+	gate := make(chan struct{})
+	q.nowNextGate = gate
+
+	type result struct {
+		rows []NowNextEntry
+		err  error
+	}
+	first := make(chan result, 1)
+	go func() {
+		rows, err := svc.NowAndNext(context.Background())
+		first <- result{rows, err}
+	}()
+	waitFor(t, "the first query to start", func() bool { return q.nowNextQueries() == 1 })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := svc.NowAndNext(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("caller whose context ended: err %v, want DeadlineExceeded", err)
+	}
+	if waited := time.Since(start); waited > 500*time.Millisecond {
+		t.Fatalf("caller waited %v past its deadline", waited)
+	}
+	if n := q.nowNextQueries(); n != 1 {
+		t.Fatalf("%d queries while one was running, want 1 (shared)", n)
+	}
+
+	close(gate)
+	if r := <-first; r.err != nil || len(r.rows) != 1 {
+		t.Fatalf("first caller: rows %v, err %v", r.rows, r.err)
+	}
+	if _, err := svc.NowAndNext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := q.nowNextQueries(); n != 1 {
+		t.Fatalf("%d queries after the shared one finished, want 1 (cached)", n)
+	}
+}
+
+// A change that lands while a query runs: that query's result may predate
+// it, so it is not cached; the next read queries again.
+func TestNowAndNext_ChangeDuringQueryNotCached(t *testing.T) {
+	svc, q := newService(t)
+	q.nowNextRows = []NowNextEntry{{ChannelID: uuid.New(), Title: "News", EndsAt: time.Now().Add(time.Hour)}}
+	gate := make(chan struct{})
+	q.nowNextGate = gate
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.NowAndNext(context.Background())
+		done <- err
+	}()
+	waitFor(t, "the query to start", func() bool { return q.nowNextQueries() == 1 })
+	if err := svc.SetChannelEnabled(context.Background(), uuid.New(), false); err != nil {
+		t.Fatal(err)
+	}
+	q.mu.Lock()
+	q.nowNextGate = nil
+	q.mu.Unlock()
+	close(gate)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.NowAndNext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := q.nowNextQueries(); n != 2 {
+		t.Fatalf("%d queries, want 2 (the pre-change result not cached)", n)
 	}
 }

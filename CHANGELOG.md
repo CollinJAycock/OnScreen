@@ -40,6 +40,41 @@ API change lands only when every first-party client moves with it — see
 - `go.mod`, CI and release builds use Go 1.26.12; the Docker images build
   with the newest Go 1.27.x. `.github/govulncheck-allow.txt` is now empty:
   the two advisories it listed record fixed versions older than `go.mod`'s.
+- **Migration 00070 builds two indexes `CONCURRENTLY`, outside a
+  transaction**, so a large library keeps accepting writes. It first waits
+  for every transaction already open (a running backup, a long refresh on
+  another replica). `server migrate` and `AUTO_MIGRATE` allow 15 minutes
+  when such a migration is pending (2 otherwise) and log every 30 s which
+  session they are waiting on. If the run times out the boot fails, and the
+  next start drops the invalid index and builds it again. A container health
+  check with a short start period may report unhealthy during a long build.
+  The shipped compose `migrate` service (and `make migrate`, `migrate.sh`,
+  `docker/deploy-gpu.sh`) runs plain goose, which waits with no time limit
+  and no log lines; `docs/deployment.md` shows how to list the blocking
+  sessions and how to run `server migrate` instead. The Linux package's
+  systemd unit now gives its migrate step 20 minutes (`TimeoutStartSec`), so
+  a long build is no longer killed and retried in a loop.
+- Migration 00071 adds `watch_progress.media_type` and backfills it in one
+  UPDATE; playback heartbeats wait until it finishes. Migration 00073 builds
+  four lookup indexes, each a few seconds at self-hosted scale.
+- **`pool_max_conns` / `pool_min_conns` in `DATABASE_URL` and
+  `DATABASE_RO_URL` are honoured** instead of being overwritten by the
+  2-per-CPU default, and OnScreen strips every `pool_*` parameter before
+  handing the URL to pg_dump, pg_restore, goose or its own boot-time reads.
+  If you run psql, pg_dump or goose by hand, use a copy without them:
+  `printf '%s' "$DATABASE_URL" | sh scripts/dsn-without-pool-params.sh`.
+- **The read-only pool cancels statements after 30 s**, except two
+  background reads that run in their own read-only transaction with their
+  own limit: Trending (2 min) and the static-ABR popularity pass (10 min).
+  To change the limit on a direct PostgreSQL connection, set
+  `DATABASE_RO_URL` to a copy of `DATABASE_URL` with `statement_timeout`
+  added, on single-node installs too. **Never put `statement_timeout` in
+  `DATABASE_URL`:** psql, pg_dump and pg_restore refuse it (backups fail),
+  and migrations and refreshes would get the limit. Behind pgBouncer the
+  30 s applies.
+- `POST /playlists/import` answers 429 `RATE_LIMITED` past 5 imports a
+  minute per user. Asking again for a converted download you already have
+  returns that job (200) even at the 3-job cap.
 - **RTMP "go live" ingest is now off by default.** `RTMP_ENABLED`
   defaults to `false`. If you broadcast into Live TV from OBS or ffmpeg,
   set `RTMP_ENABLED=true` and publish port 1935 (the Unraid template has a
@@ -256,6 +291,49 @@ API change lands only when every first-party client moves with it — see
 - **The UPnP client refuses cloud metadata endpoints** (169.254.169.254,
   169.254.170.2, 169.254.170.23, 169.254.0.23, 100.100.100.200,
   fd00:ec2::254, fd00:ec2::23).
+- **Anonymous status endpoints no longer cost a database query per
+  request.** `/system/capabilities`, the sign-in `*/enabled` flags,
+  `/email/enabled`, `/auth/forgot-password/enabled`, `/setup/status` and
+  `/health/ready` use 2 s in-process caches (dropped on settings writes), so
+  an anonymous flood can't hold the primary pool.
+- **`/items/position` no longer numbers the whole listing**, and the read
+  pool's 30 s statement timeout stops a few slow reads from holding every
+  read connection.
+
+### Performance
+
+- **Photo and home-video grids:** the default "Date taken" sort reads each
+  page off an index instead of sorting the whole library (migration 00070).
+- **Opening an item from a hub, Memories or search** (`/items/position`)
+  counts the rows before it off the sort's index instead of sorting and
+  numbering the whole listing; the total is the listing's own count.
+- **Watch-filtered grids** (`?watch=unwatched|in_progress|watched`) build
+  the caller's watch state once per query, for the listed type only,
+  instead of a per-show episode rollup on every page (migration 00072).
+- **Continue Watching, Next Up and grid watch badges** no longer look up the
+  media item for every watch-progress row (migration 00071).
+- **Similar artists and instant mixes** build artist profiles in one pass
+  per library and cache them for 5 minutes (a scan drops them) instead of
+  three subqueries per artist on every artist page; the mix picks tracks
+  before looking up files and ratings.
+- **M3U import** matches names with index probes in batches of 1,000
+  instead of a regexp scan of every file and track (migration 00073).
+- **Home:** concurrent Trending cache misses share one query; rows from
+  before a metadata edit are still never served after it. A failed Trending
+  fetch is remembered for 30 s, so home pages in that window show no
+  Trending row instead of re-running the query, and the error is logged
+  once.
+- **Live TV now/next** reads two programmes per channel off an index and
+  caches the result for up to 60 s (never past the end of a programme it
+  shows); creating a tuner, rescanning channels or mapping an EPG id
+  refresh it at once, and a stalled database no longer queues every Live TV
+  page behind one lock.
+- **Photos:** person suggestions start from the person's photo times, and
+  the "Who is this?" strip reads an index instead of sorting every unnamed
+  face.
+- **Now Playing and stream limits** reuse the Valkey stream listing for
+  2 s, and **LAN detection** caches the host's IPv6 prefixes for 30 s
+  instead of enumerating them on every IPv6 direct-play request.
 
 ### Fixed
 
@@ -304,6 +382,16 @@ API change lands only when every first-party client moves with it — see
 - **Podcast refresh no longer rewrites every episode row each hour**, and a
   download interrupted by a crash or restart is reset and retried (the
   hourly rewrite used to keep it looking fresh).
+- **Converted downloads' 3-active-job cap is enforced atomically**;
+  parallel requests could queue unlimited encodes.
+- **Backups and restores work with `pool_*` parameters, and in the HA
+  compose.** `pool_*` parameters in `DATABASE_URL` broke pg_dump, pg_restore
+  and the post-restore migrate, reset the base URL, log level, CORS origins
+  and tracing to defaults at boot, and stopped the Linux package's
+  `migrate.sh`, `make migrate` and `docker/deploy-gpu.sh`. In the HA compose,
+  `/admin/backup`, restore and the scheduled backup always failed, because
+  its URL sets pgx's `default_query_exec_mode`, which libpq refuses; that is
+  stripped too.
 - **Linked media whose scan probe failed is probed again** on the next scan
   instead of staying unplayable.
 - **Local-disk installs skip the object-storage policy reads** that ran on

@@ -16,9 +16,11 @@ import (
 	"github.com/onscreen/onscreen/internal/observability"
 )
 
-// capabilitiesProvider builds a CapabilitiesResponse on demand. We rebuild
-// per-request rather than caching so admins see toggles (OIDC enable, OS
-// configuration) reflected immediately.
+// capabilitiesProvider builds a CapabilitiesResponse on demand, from inputs
+// that are each cached (see Capabilities). The settings cache drops an entry
+// the moment a setting is saved through this process, so admins see toggles
+// (OIDC enable, OS configuration) reflected on the next request; another
+// API instance sees them within a couple of seconds.
 type capabilitiesProvider struct {
 	cfg       *config.Config
 	version   string
@@ -262,9 +264,14 @@ func lookPathOK(bin string) bool {
 	return err == nil
 }
 
-// Capabilities returns the current snapshot. Background context is fine —
-// the settings reads are cached in-memory and don't take long enough to
-// warrant plumbing the request context all the way through.
+// Capabilities returns the current snapshot. The endpoint is anonymous and
+// unthrottled, so nothing here may cost a query per request: the settings it
+// reads (OIDC, LDAP, OpenSubtitles, the TMDB key, web downloads) come from
+// settings.Service's short in-process cache of the public-read keys (a
+// couple of seconds, dropped on any settings write through this process),
+// and the two configuration flags from cachedFlag. A background context is
+// fine because each of those bounds its own database read
+// (settings.readCacheLoadTimeout, configFlagTimeout).
 func (p *capabilitiesProvider) Capabilities() v1.CapabilitiesResponse {
 	ctx := context.Background()
 

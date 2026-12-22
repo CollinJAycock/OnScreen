@@ -212,31 +212,61 @@ LIMIT $2 OFFSET $3;
 -- outing, the same party) are suggested, photos with fewer faces first (a
 -- lone face next to the person's photos is most often them), then larger
 -- faces. Only the person's latest 500 photos anchor the window.
+--
+-- Driven from the anchors, not the faces: the ±12 h windows are merged
+-- into disjoint ranges (two anchors at most a day apart share one), each
+-- range is an index range scan of the photo timeline
+-- (idx_media_items_photo_timeline, whose COALESCE(photo_taken_at,
+-- created_at) the photo_metadata trigger keeps equal to
+-- COALESCE(taken_at, created_at)), and only those photos' faces are read.
+-- Testing every unnamed face in the library against up to 500 windows
+-- (the first shape) was a nested loop over the whole library per person
+-- page. Disjoint ranges mean no photo is read, or suggested, twice. The
+-- LATERAL's OFFSET 0 keeps each range a separate index scan.
 WITH anchors AS (
-    SELECT COALESCE(pm.taken_at, mi.created_at) AS t
+    SELECT COALESCE(mi.photo_taken_at, mi.created_at) AS t
     FROM photo_faces pf
     JOIN media_items mi ON mi.id = pf.item_id
-    LEFT JOIN photo_metadata pm ON pm.item_id = mi.id
     WHERE pf.person_id = @person_id::uuid AND mi.deleted_at IS NULL
     ORDER BY 1 DESC
     LIMIT 500
+),
+islands AS (
+    SELECT t, SUM(opens) OVER (ORDER BY t ROWS UNBOUNDED PRECEDING) AS grp
+    FROM (
+        SELECT t,
+               CASE WHEN t - LAG(t) OVER (ORDER BY t) <= interval '24 hours' THEN 0 ELSE 1 END AS opens
+        FROM anchors
+    ) a
+),
+ranges AS (
+    SELECT MIN(t) - interval '12 hours' AS lo, MAX(t) + interval '12 hours' AS hi
+    FROM islands
+    GROUP BY grp
+),
+photos AS (
+    SELECT ph.id, ph.content_rating, ph.labels, ph.parent_id
+    FROM ranges r
+    JOIN LATERAL (
+        SELECT mi.id, mi.content_rating, mi.labels, mi.parent_id
+        FROM media_items mi
+        WHERE mi.library_id = @library_id::uuid
+          AND mi.type = 'photo'
+          AND mi.deleted_at IS NULL
+          AND COALESCE(mi.photo_taken_at, mi.created_at) BETWEEN r.lo AND r.hi
+        OFFSET 0
+    ) ph ON true
 )
 SELECT f.id, f.item_id, f.x, f.y, f.w, f.h, f.score,
        (SELECT COUNT(*) FROM photo_faces f2 WHERE f2.item_id = f.item_id)::bigint AS faces_on_photo
-FROM photo_faces f
-JOIN media_items mi ON mi.id = f.item_id
-LEFT JOIN photo_metadata pm ON pm.item_id = mi.id
+FROM photos ph
+JOIN photo_faces f ON f.item_id = ph.id
 WHERE f.library_id = @library_id::uuid
   AND f.person_id IS NULL
-  AND mi.deleted_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM photo_faces f3 WHERE f3.item_id = f.item_id AND f3.person_id = @person_id::uuid)
-  AND EXISTS (
-      SELECT 1 FROM anchors a
-      WHERE COALESCE(pm.taken_at, mi.created_at) BETWEEN a.t - interval '12 hours' AND a.t + interval '12 hours'
-  )
   AND (sqlc.narg('max_rating_rank')::int IS NULL
-       OR content_rating_rank(mi.content_rating) <= sqlc.narg('max_rating_rank')::int)
-  AND media_item_labels_permitted(mi.labels, mi.parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
+       OR content_rating_rank(ph.content_rating) <= sqlc.narg('max_rating_rank')::int)
+  AND media_item_labels_permitted(ph.labels, ph.parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
 ORDER BY faces_on_photo ASC, f.w * f.h DESC, f.id
 LIMIT @lim::int;
 

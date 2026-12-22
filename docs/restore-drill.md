@@ -161,7 +161,10 @@ docker compose -p onscreen-drill start server worker
 
 On a bare-metal install it is the same three steps: stop the service,
 `pg_restore --clean --if-exists --no-owner --no-acl -d "$DATABASE_URL" <dump>`,
-then migrate (the systemd unit's `ExecStartPre` does that on start).
+then migrate (the systemd unit's `ExecStartPre` does that on start). If
+`DATABASE_URL` sizes the pools with `pool_*` parameters, give `pg_restore` and
+`goose` a copy without them (libpq refuses them; see
+[deployment](deployment.md#database)); `server migrate` drops them itself.
 
 `pg_restore` exits non-zero and prints `cannot drop inherited constraint` once
 per partition of the partitioned tables; that is expected with `--clean` on

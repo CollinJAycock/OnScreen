@@ -1096,6 +1096,7 @@ type WatchProgress struct {
 	LastCompletedAt pgtype.Timestamptz `json:"last_completed_at"`
 	MarkState       *string            `json:"mark_state"`
 	MarkedAt        pgtype.Timestamptz `json:"marked_at"`
+	MediaType       *string            `json:"media_type"`
 }
 
 type WebhookEndpoint struct {

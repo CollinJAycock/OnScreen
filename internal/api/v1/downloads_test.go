@@ -34,13 +34,15 @@ type dlFakeService struct {
 	path     string
 }
 
-func (s *dlFakeService) Request(_ context.Context, userID, itemID, fileID uuid.UUID, quality string) (downloads.Job, bool, error) {
+func (s *dlFakeService) Request(_ context.Context, userID, itemID, fileID uuid.UUID, quality string, maxActive int) (downloads.Job, bool, error) {
+	if maxActive > 0 && s.active >= maxActive {
+		return downloads.Job{}, false, downloads.ErrTooManyActive
+	}
 	s.requested.user, s.requested.item, s.requested.file, s.requested.quality = userID, itemID, fileID, quality
 	j := downloads.Job{ID: uuid.New(), UserID: userID, ItemID: itemID, FileID: fileID, Quality: quality,
 		Status: downloads.StatusQueued, ItemTitle: "Film", ItemType: "movie", CreatedAt: time.Now()}
 	return j, !s.existing, nil
 }
-func (s *dlFakeService) ActiveCount(context.Context, uuid.UUID) (int, error) { return s.active, nil }
 func (s *dlFakeService) Get(_ context.Context, id uuid.UUID) (downloads.Job, error) {
 	j, ok := s.jobs[id]
 	if !ok {

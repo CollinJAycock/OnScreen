@@ -631,7 +631,11 @@ func NewRouter(h *Handlers) http.Handler {
 		// — and so is the M3U import, whose 1 MB file plus multipart framing
 		// would not fit; it caps its own body.
 		r.Use(middleware.MaxBytesBody(1<<20, "/admin/restore", "/playlists/import"))
-		// Public status endpoints — no rate limit (read-only, cheap).
+		// Public status endpoints — no rate limit, so each must stay cheap
+		// without one: the settings they read come from settings.Service's
+		// short in-process cache (publicReadKeys) and /setup/status reuses
+		// a "users exist" answer (setupDoneTTL), so a flood costs no
+		// primary-pool query or decrypt per request.
 		r.Group(func(r chi.Router) {
 			r.Get("/setup/status", h.Auth.SetupStatus)
 			r.Get("/email/enabled", h.Email.Enabled)
@@ -1500,9 +1504,13 @@ func NewRouter(h *Handlers) http.Handler {
 				r.Put("/playlists/{id}/items/order", h.Playlists.Reorder)
 				// M3U export (a download) and import (a multipart upload,
 				// exempt from the 1 MB body cap above; the handler caps the
-				// file itself at 1 MB and 10,000 entries).
+				// file itself at 1 MB and 10,000 entries). Each import runs
+				// up to 10,000 name lookups and creates a playlist, so it has
+				// its own small per-user bucket.
 				r.Get("/playlists/{id}/export.m3u8", h.Playlists.ExportM3U)
-				r.Post("/playlists/import", h.Playlists.ImportM3U)
+				r.With(middleware.RateLimit(h.RateLimiter, playlistImportLimit,
+					middleware.SessionKey("ratelimit:playlist_import"))).
+					Post("/playlists/import", h.Playlists.ImportM3U)
 			}
 
 			// Photo albums — ownership-checked, per-user. Items must be type='photo'.
@@ -1981,6 +1989,10 @@ func serveEmbeddedFile(fsys fs.FS, w http.ResponseWriter, req *http.Request, nam
 // single click, so 60/min is far above real use while bounding the per-episode
 // write fan-out of show and season marks.
 var watchMarkLimit = middleware.RateLimitConfig{Limit: 60, Window: time.Minute}
+
+// playlistImportLimit caps M3U playlist imports per user. Importing is a
+// click per file; each one can look up 10,000 file names and titles.
+var playlistImportLimit = middleware.RateLimitConfig{Limit: 5, Window: time.Minute}
 
 // userExportLimit caps "Download my data" archives per user. One is a click;
 // five a minute leaves room for a retry while bounding the history paging.

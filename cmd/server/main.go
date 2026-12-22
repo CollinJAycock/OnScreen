@@ -94,8 +94,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
-	_ "github.com/jackc/pgx/v5/stdlib" // database/sql "pgx" driver for goose migrate
-	"github.com/pressly/goose/v3"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 )
@@ -130,7 +128,7 @@ func main() {
 	// service starts. The exception is AUTO_MIGRATE=true (see run()), for
 	// single-container deploys with no separate migrate step.
 	if len(os.Args) > 1 && os.Args[1] == "migrate" {
-		if err := runMigrate(); err != nil {
+		if err := runMigrate(slog.New(slog.NewTextHandler(os.Stderr, nil))); err != nil {
 			fmt.Fprintf(os.Stderr, "migrate: %v\n", err)
 			os.Exit(1)
 		}
@@ -143,27 +141,17 @@ func main() {
 }
 
 // runMigrate applies all pending embedded migrations to DATABASE_URL using
-// goose, then returns. Idempotent — goose only runs what's missing.
-func runMigrate() error {
+// goose, then returns. Idempotent — goose only runs what's missing. See
+// db.Migrate for the time it allows (longer when a pending migration builds
+// an index CONCURRENTLY) and the waiting-on log lines.
+func runMigrate(logger *slog.Logger) error {
 	loadDotEnv()
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		return errors.New("DATABASE_URL not set")
 	}
-	db, err := goose.OpenDBWithDriver("pgx", dsn)
-	if err != nil {
-		return fmt.Errorf("open db: %w", err)
-	}
-	defer db.Close()
-
-	goose.SetBaseFS(dbmigrations.FS)
-	if err := goose.SetDialect("postgres"); err != nil {
-		return fmt.Errorf("set dialect: %w", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	if err := goose.UpContext(ctx, db, "."); err != nil {
-		return fmt.Errorf("goose up: %w", err)
+	if err := db.Migrate(dsn, dbmigrations.FS, logger); err != nil {
+		return err
 	}
 	fmt.Println("migrations applied")
 	return nil
@@ -256,7 +244,7 @@ func run() error {
 	// better to not boot than to serve broken auth that looks like bad passwords.
 	if cfg.AutoMigrate {
 		logger.Info("AUTO_MIGRATE set — applying pending DB migrations")
-		if err := runMigrate(); err != nil {
+		if err := runMigrate(logger); err != nil {
 			return fmt.Errorf("auto-migrate: %w", err)
 		}
 	}
@@ -326,7 +314,14 @@ func run() error {
 	}
 	defer rwPool.Close()
 
-	roPool, err := db.NewPool(ctx, cfg.DatabaseROURL, dbObserver)
+	// The read pool serves request-path reads (plus a few short background
+	// reads), so it gets a statement_timeout (db.WithStatementTimeout): a few
+	// runaway reads can't hold every connection while other requests wait
+	// in Acquire. The rw pool runs matview refreshes, backups and purges and
+	// keeps no limit. A background read on the read pool with a longer budget
+	// of its own (trending, static-ABR popularity) goes through
+	// db.LongReads(roPool, …), which lifts the limit for that query only.
+	roPool, err := db.NewPool(ctx, cfg.DatabaseROURL, dbObserver, db.WithStatementTimeout(db.ReadStatementTimeout))
 	if err != nil {
 		return fmt.Errorf("ro db pool: %w", err)
 	}
@@ -819,7 +814,11 @@ func run() error {
 		WithLibraries(libSvc).
 		WithEpisodePoster(gen.New(roPool)).
 		WithWatchRows(gen.New(roPool)).
-		WithCollections(gen.New(roPool))
+		WithCollections(gen.New(roPool)).
+		// Trending is fetched detached from the request with 2 minutes to
+		// finish (5 s+ on a busy install), so it reads past the read pool's
+		// 30 s statement_timeout (db.LongReads, its own read-only transaction).
+		WithTrendingDB(gen.New(db.LongReads(roPool, db.BackgroundReadTimeout)))
 	searchHandler := v1.NewSearchHandler(gen.New(roPool), logger).WithLibraryAccess(libSvc).WithEpisodePoster(gen.New(roPool))
 	historyHandler := v1.NewHistoryHandler(gen.New(roPool), logger).WithLibraryAccess(libSvc).WithEpisodePoster(gen.New(roPool))
 	// Internet streaming limit + extra home networks (Settings ▸ Transcode),
@@ -1620,9 +1619,14 @@ func run() error {
 	// download state right away (between arr_request_sync runs).
 	arrHandler.WithDownloadSyncer(requestsSvc)
 
+	// Similar artists and instant mixes cache each music library's artist
+	// statistics; a finished scan drops that library's copy.
+	musicHandler := v1.NewMusicHandler(gen.New(roPool), logger).WithLibraryAccess(libSvc)
+	libEnqueuer.scanned = musicHandler
+
 	// Start watching all libraries that already exist (from a previous run).
 	// Deliberately AFTER every late-bound libEnqueuer field (webhookDispatcher,
-	// trickplay, newContent, requestsSvc) is assigned: a watcher's directory
+	// trickplay, newContent, requestsSvc, scanned) is assigned: a watcher's directory
 	// scan goroutine reads those fields without a lock, so starting watchers
 	// earlier raced those writes (TestLibraryWatchersStartAfterEnqueuerWiring).
 	if existingLibs, err := libSvc.List(ctx); err == nil {
@@ -1812,7 +1816,9 @@ func run() error {
 	if cfg.StaticABREnabled {
 		staticEnc := preencode.New(mediaStoreProvider, cfg.StaticABRRoot, "ffmpeg", 6 /*seg sec*/, 0 /*no height cap*/, logger)
 		staticSvc := staticabr.NewService(
-			staticPopularity{q: gen.New(roPool)},
+			// A nightly 90-day aggregate: not held to the read pool's 30 s
+			// statement_timeout, which is for request reads (db.LongReads).
+			staticPopularity{q: gen.New(db.LongReads(roPool, db.BackgroundReadTimeout))},
 			staticResolver{media: mediaSvc},
 			// The encoder's own checker: same store and STATIC_ABR_ROOT
 			// prefix it writes under, so finished ladders are seen.
@@ -1896,7 +1902,7 @@ func run() error {
 		Items:           itemHandler,
 		ItemsAdmin:      v1.NewItemBulkAdminHandler(gen.New(rwPool), logger),
 		Labels:          v1.NewLabelHandler(gen.New(rwPool), logger).WithAudit(auditLogger).WithCacheInvalidator(hubHandler),
-		Music:           v1.NewMusicHandler(gen.New(roPool), logger).WithLibraryAccess(libSvc),
+		Music:           musicHandler,
 		WatchStatus:     v1.NewWatchStatusHandler(watchStatusSvc, logger).WithItemGate(gen.New(rwPool), libSvc).WithWatchlist(gen.New(rwPool)),
 		Audiobook:       v1.NewAudiobookHandler(gen.New(rwPool), libSvc, logger),
 		WatchState:      watchStateHandler,
@@ -2419,6 +2425,10 @@ type scanEnqueuer struct {
 	// newContent hears about libraries a scan added items to, for the
 	// notification agents' batched new_content message. Optional.
 	newContent interface{ LibraryHasNewContent(libraryID uuid.UUID) }
+	// scanned hears about every finished scan (full or directory), to drop
+	// read caches built from the library's items (the music handler's artist
+	// statistics). Optional.
+	scanned interface{ LibraryScanned(libraryID uuid.UUID) }
 
 	watchMu      sync.Mutex
 	watchers     map[uuid.UUID]*scanner.Watcher // one watcher per library
@@ -2497,6 +2507,9 @@ func (e *scanEnqueuer) EnqueueScan(ctx context.Context, libraryID uuid.UUID) err
 			"new", result.New,
 			"duration_ms", result.Duration.Milliseconds(),
 		)
+		if e.scanned != nil {
+			e.scanned.LibraryScanned(libraryID)
+		}
 		// Reset the scan interval timer so periodic scans don't re-trigger immediately.
 		if err := e.libSvc.MarkScanCompleted(context.WithoutCancel(e.serverCtx), libraryID); err != nil {
 			e.logger.Warn("mark scan completed", "library_id", libraryID, "err", err)
@@ -2610,6 +2623,9 @@ func (e *scanEnqueuer) TriggerDirectoryScan(_ context.Context, libraryID uuid.UU
 			e.logger.Error("directory scan failed",
 				"library_id", libraryID, "dir", dirPath, "err", err)
 			return
+		}
+		if e.scanned != nil {
+			e.scanned.LibraryScanned(libraryID)
 		}
 		if result.New > 0 {
 			e.logger.Info("directory scan found new files",

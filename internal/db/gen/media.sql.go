@@ -106,7 +106,10 @@ WHERE library_id = $1 AND type = $2 AND deleted_at IS NULL
   AND ($6::numeric IS NULL OR rating >= $6)
   AND ($7::int IS NULL OR content_rating_rank(content_rating) <= $7)
   AND media_item_labels_permitted(labels, parent_id, $8::text[], $9::text[])
-  AND ($10::text IS NULL OR media_watch_bucket($11::uuid, id, type, $7::int) = $10::text)
+  AND ($10::text IS NULL OR CASE WHEN $10::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($11::uuid, $2, $7::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($11::uuid, $2, $7::int) w
+                      WHERE w.bucket = $10::text) END)
 `
 
 type CountMediaItemsFilteredParams struct {
@@ -123,6 +126,11 @@ type CountMediaItemsFilteredParams struct {
 	WatchUserID   uuid.UUID      `json:"watch_user_id"`
 }
 
+// The total of a filtered listing: ListMediaItemsBy*'s filters, copied.
+// The watch filter here and in every listing is a membership test against
+// media_watch_started (00072), the set of items the user has started with
+// their bucket, built once per query as a hashed subplan: an uncorrelated
+// IN / NOT IN, so the listed type is passed as $2, never the row's own.
 func (q *Queries) CountMediaItemsFiltered(ctx context.Context, arg CountMediaItemsFilteredParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countMediaItemsFiltered,
 		arg.LibraryID,
@@ -2860,7 +2868,10 @@ FROM (
           AND ($6::numeric IS NULL OR rating >= $6)
           AND ($7::int IS NULL OR content_rating_rank(content_rating) <= $7)
           AND media_item_labels_permitted(labels, parent_id, $8::text[], $9::text[])
-          AND ($10::text IS NULL OR media_watch_bucket($11::uuid, id, type, $7::int) = $10::text)
+          AND ($10::text IS NULL OR CASE WHEN $10::text = 'unwatched'
+               THEN id NOT IN (SELECT w.item_id FROM media_watch_started($11::uuid, $2, $7::int) w)
+               ELSE id IN (SELECT w.item_id FROM media_watch_started($11::uuid, $2, $7::int) w
+                              WHERE w.bucket = $10::text) END)
     ) items
 ) numbered
 GROUP BY letter
@@ -3104,7 +3115,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY created_at DESC, id
 LIMIT $3 OFFSET $4
 `
@@ -3235,7 +3249,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY created_at ASC, id
 LIMIT $3 OFFSET $4
 `
@@ -3367,7 +3384,10 @@ WHERE m.library_id = $1
   AND ($8::numeric IS NULL OR m.rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(m.content_rating) <= $9)
   AND media_item_labels_permitted(m.labels, m.parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, m.id, m.type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN m.id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE m.id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY p.sort_title ASC NULLS LAST, p.id, m.year ASC NULLS LAST, m.sort_title ASC, m.id
 LIMIT $3 OFFSET $4
 `
@@ -3504,7 +3524,10 @@ WHERE m.library_id = $1
   AND ($8::numeric IS NULL OR m.rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(m.content_rating) <= $9)
   AND media_item_labels_permitted(m.labels, m.parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, m.id, m.type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN m.id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE m.id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY p.sort_title DESC NULLS LAST, p.id, m.year ASC NULLS LAST, m.sort_title ASC, m.id
 LIMIT $3 OFFSET $4
 `
@@ -3636,7 +3659,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY rating DESC NULLS LAST, sort_title ASC, id
 LIMIT $3 OFFSET $4
 `
@@ -3767,7 +3793,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY rating ASC NULLS LAST, sort_title ASC, id
 LIMIT $3 OFFSET $4
 `
@@ -3965,7 +3994,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY originally_available_at DESC NULLS LAST, created_at DESC, id
 LIMIT $3 OFFSET $4
 `
@@ -4019,6 +4051,8 @@ type ListMediaItemsByTakenAtRow struct {
 
 // Sort by originally_available_at DESC. Photos mirror EXIF DateTimeOriginal
 // onto this column at scan time, so this is the natural "Date taken" sort.
+// idx_media_items_lib_type_taken_desc (00070) matches this ORDER BY for
+// photos and home videos; ListMediaItemsByTakenAtAsc has its own _asc index.
 func (q *Queries) ListMediaItemsByTakenAt(ctx context.Context, arg ListMediaItemsByTakenAtParams) ([]ListMediaItemsByTakenAtRow, error) {
 	rows, err := q.db.Query(ctx, listMediaItemsByTakenAt,
 		arg.LibraryID,
@@ -4098,7 +4132,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY originally_available_at ASC NULLS LAST, created_at ASC, id
 LIMIT $3 OFFSET $4
 `
@@ -4229,7 +4266,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY sort_title ASC, id
 LIMIT $3 OFFSET $4
 `
@@ -4360,7 +4400,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY sort_title DESC, id
 LIMIT $3 OFFSET $4
 `
@@ -4491,7 +4534,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY year ASC NULLS LAST, sort_title ASC, id
 LIMIT $3 OFFSET $4
 `
@@ -4622,7 +4668,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY year DESC NULLS LAST, sort_title ASC, id
 LIMIT $3 OFFSET $4
 `

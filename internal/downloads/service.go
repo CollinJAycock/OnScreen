@@ -33,6 +33,10 @@ var ErrNotFound = errors.New("downloads: job not found")
 // failed, or expired).
 var ErrNotReady = errors.New("downloads: file not ready")
 
+// ErrTooManyActive means the user already has the maximum number of jobs
+// waiting on an encode (Request's maxActive).
+var ErrTooManyActive = errors.New("downloads: too many active jobs")
+
 // Job is one user's converted download as the API shows it.
 type Job struct {
 	ID           uuid.UUID
@@ -94,7 +98,12 @@ func partPath(root string, conversionID uuid.UUID) string {
 // false). Otherwise the job points at the file's live encode at that quality
 // — another user's ready file, a queued or running encode, or a new queued
 // one — reusing the user's earlier failed/expired job row when there is one.
-func (s *Service) Request(ctx context.Context, userID, itemID, fileID uuid.UUID, quality string) (Job, bool, error) {
+//
+// A new or re-pointed job is refused with ErrTooManyActive when the user
+// already has maxActive jobs waiting on an encode (maxActive <= 0: no cap).
+// The count and the insert share one transaction behind a per-user advisory
+// lock, so parallel requests can't all count under the cap and all queue.
+func (s *Service) Request(ctx context.Context, userID, itemID, fileID uuid.UUID, quality string, maxActive int) (Job, bool, error) {
 	prior, err := s.q.GetUserDownloadJobFor(ctx, gen.GetUserDownloadJobForParams{
 		UserID: userID, MediaFileID: fileID, Quality: quality,
 	})
@@ -124,6 +133,18 @@ func (s *Service) Request(ctx context.Context, userID, itemID, fileID uuid.UUID,
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	qtx := s.q.WithTx(tx)
+	if maxActive > 0 {
+		if err := qtx.LockUserDownloadJobs(ctx, userID); err != nil {
+			return Job{}, false, fmt.Errorf("lock user jobs: %w", err)
+		}
+		n, err := qtx.CountActiveDownloadJobsForUser(ctx, userID)
+		if err != nil {
+			return Job{}, false, fmt.Errorf("count active jobs: %w", err)
+		}
+		if n >= int64(maxActive) {
+			return Job{}, false, ErrTooManyActive
+		}
+	}
 	conv, err := qtx.GetOrCreateDownloadConversion(ctx, gen.GetOrCreateDownloadConversionParams{
 		MediaItemID: itemID, MediaFileID: fileID, Quality: quality,
 		TtlSeconds: int64(s.ttl.Seconds()),
@@ -151,12 +172,6 @@ func (s *Service) Request(ctx context.Context, userID, itemID, fileID uuid.UUID,
 	}
 	j, err := s.Get(ctx, row.ID)
 	return j, !hasPrior, err
-}
-
-// ActiveCount is how many of the user's jobs are still waiting on an encode.
-func (s *Service) ActiveCount(ctx context.Context, userID uuid.UUID) (int, error) {
-	n, err := s.q.CountActiveDownloadJobsForUser(ctx, userID)
-	return int(n), err
 }
 
 // Get reads one job (any user's; callers check ownership).

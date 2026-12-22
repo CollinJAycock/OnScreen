@@ -14,6 +14,8 @@ import (
 	"os"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/onscreen/onscreen/internal/dbtools"
 )
 
 func main() {
@@ -27,7 +29,7 @@ func main() {
 		dsn = "postgres://onscreen:onscreen@localhost:5432/onscreen?sslmode=disable"
 	}
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, dsn)
+	conn, err := pgx.Connect(ctx, dbtools.StripPoolParams(dsn))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "connect: %v\n", err)
 		os.Exit(1)

@@ -234,35 +234,39 @@ ORDER BY starts_at;
 -- appear in the result; the client merges this with the channels list
 -- and renders "no guide data" for missing channel IDs.
 --
--- Implementation note: this used to be a LEFT JOIN LATERAL on channels
--- so channels without EPG would still get one row (with NULL program
--- columns), but sqlc can't infer LEFT JOIN nullability — pgx then
--- failed to scan NULL into the non-nullable `title string` field.
--- Splitting the query is cleaner and the client-side merge is trivial.
-WITH ranked AS (
-    SELECT
-        p.id, p.channel_id, p.title, p.subtitle,
-        p.starts_at, p.ends_at, p.season_num, p.episode_num,
-        ROW_NUMBER() OVER (PARTITION BY p.channel_id ORDER BY p.starts_at) AS rn
-    FROM epg_programs p
-    JOIN channels c ON c.id = p.channel_id
-    JOIN tuner_devices t ON t.id = c.tuner_id
-    WHERE p.ends_at > NOW()
-      AND c.enabled = TRUE
-      AND t.enabled = TRUE
-)
+-- One LATERAL per enabled channel reads that channel's programs in
+-- starts_at order through idx_epg_programs_channel_starts and stops at the
+-- first two still running or upcoming, instead of window-sorting every
+-- future program on every channel (7-14 days of guide data) to keep two
+-- rows each. The scan starts at the channel's oldest row, which the EPG
+-- trim (TrimOldEPGPrograms) keeps to about a day back; there is no
+-- starts_at lower bound, so a program longer than a day still shows.
+--
+-- An inner LATERAL, not LEFT: sqlc can't infer LEFT JOIN nullability, and
+-- pgx would fail to scan a NULL program into the non-nullable title.
 SELECT
-    channel_id,
-    id AS program_id,
-    title,
-    subtitle,
-    starts_at,
-    ends_at,
-    season_num,
-    episode_num
-FROM ranked
-WHERE rn <= 2
-ORDER BY channel_id, starts_at;
+    c.id AS channel_id,
+    p.id AS program_id,
+    p.title,
+    p.subtitle,
+    p.starts_at,
+    p.ends_at,
+    p.season_num,
+    p.episode_num
+FROM channels c
+JOIN tuner_devices t ON t.id = c.tuner_id
+JOIN LATERAL (
+    SELECT ep.id, ep.title, ep.subtitle, ep.starts_at, ep.ends_at,
+           ep.season_num, ep.episode_num
+    FROM epg_programs ep
+    WHERE ep.channel_id = c.id
+      AND ep.ends_at > NOW()
+    ORDER BY ep.starts_at
+    LIMIT 2
+) p ON true
+WHERE c.enabled = TRUE
+  AND t.enabled = TRUE
+ORDER BY c.id, p.starts_at;
 
 -- name: ListEPGProgramsInWindow :many
 -- Returns every program across every visible channel that overlaps the

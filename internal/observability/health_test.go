@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -137,4 +139,47 @@ func TestHealth_ReadyMigrationStatusUnknownStillOK(t *testing.T) {
 
 func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+// countingPinger counts its pings.
+type countingPinger struct{ n *atomic.Int32 }
+
+func (c countingPinger) Ping(context.Context) error { c.n.Add(1); return nil }
+
+// /health/ready is anonymous and unthrottled, so a flood must cost one round
+// of checks (two pings and a migration-status read) per readyCacheTTL, not
+// one per request, and concurrent probes share a round.
+func TestHealth_ReadyReusesResultWithinTTL(t *testing.T) {
+	var pings, migrations atomic.Int32
+	status := func() (int64, int64, int64, bool) { migrations.Add(1); return 73, 73, 0, true }
+	_, ready := HealthHandler(countingPinger{&pings}, countingPinger{&pings}, status, discardLogger())
+
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			ready(rec, httptest.NewRequest("GET", "/health/ready", nil))
+			if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/json" {
+				t.Errorf("status %d, content type %q", rec.Code, rec.Header().Get("Content-Type"))
+			}
+		}()
+	}
+	wg.Wait()
+	if pings.Load() != 2 || migrations.Load() != 1 {
+		t.Errorf("50 probes ran %d pings and %d migration reads, want 2 and 1", pings.Load(), migrations.Load())
+	}
+}
+
+// A cached degraded result keeps its 503 for every prober in the TTL.
+func TestHealth_ReadyCachesDegradedStatus(t *testing.T) {
+	_, ready := HealthHandler(stubPinger{err: errors.New("down")}, stubPinger{}, nil, discardLogger())
+	for range 3 {
+		rec := httptest.NewRecorder()
+		ready(rec, httptest.NewRequest("GET", "/health/ready", nil))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503", rec.Code)
+		}
+	}
 }

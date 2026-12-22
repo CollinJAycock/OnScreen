@@ -9,11 +9,14 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/onscreen/onscreen/internal/auth"
 )
@@ -72,7 +75,48 @@ type Service struct {
 	db     *pgxpool.Pool
 	logger *slog.Logger
 	enc    *auth.Encryptor // optional; nil disables at-rest encryption
+
+	// Short-lived cache of the publicReadKeys (see cachedGet). gen counts
+	// this process's writes: an entry read under an older gen is never
+	// served, so a setting saved here shows on the next read.
+	cacheMu sync.Mutex
+	cache   map[string]cachedSetting
+	gen     atomic.Uint64
+	loads   singleflight.Group
 }
+
+// cachedSetting is one publicReadKeys value as last read from the table.
+type cachedSetting struct {
+	val string
+	at  time.Time
+	gen uint64
+}
+
+// publicReadKeys are the settings the anonymous, unthrottled status
+// endpoints derive their answers from: /system/capabilities (OIDC, LDAP,
+// OpenSubtitles, the TMDB key, web downloads) and the login page's
+// /auth/{oidc,saml,ldap}/enabled, /email/enabled and
+// /auth/forgot-password/enabled (SMTP). Each read was a primary-pool query
+// plus an AES-GCM decrypt per request, so a client looping those endpoints
+// kept the pool busy for everyone. get serves these keys from an
+// in-process cache for readCacheTTL; a write through this Service shows
+// at once, a write by another instance within readCacheTTL.
+var publicReadKeys = map[string]struct{}{
+	keyOIDCConfig:          {},
+	keySAMLConfig:          {},
+	keyLDAPConfig:          {},
+	keySMTPConfig:          {},
+	keyOpenSubtitlesConfig: {},
+	keyTMDBAPIKey:          {},
+	keyWebDownloadsEnabled: {},
+}
+
+// readCacheTTL is how long a publicReadKeys value is reused.
+const readCacheTTL = 2 * time.Second
+
+// readCacheLoadTimeout bounds the one shared load behind a cache miss; it
+// runs detached from the request that started it (see cachedGet).
+const readCacheLoadTimeout = 5 * time.Second
 
 // New creates a Service.
 func New(db *pgxpool.Pool, logger *slog.Logger) *Service {
@@ -1179,7 +1223,48 @@ func (s *Service) SetGeneral(ctx context.Context, cfg GeneralConfig) error {
 }
 
 func (s *Service) get(ctx context.Context, key string) string {
-	var val string
+	if _, ok := publicReadKeys[key]; ok {
+		return s.cachedGet(ctx, key)
+	}
+	val, _ := s.load(ctx, key)
+	return val
+}
+
+// cachedGet serves a publicReadKeys value from the in-process cache while
+// it is younger than readCacheTTL and no write has happened here since it
+// was read. Concurrent misses for a key share one load, which runs detached
+// from the request that started it (so the others don't fail with it). A
+// failed query is not cached: the next read retries.
+func (s *Service) cachedGet(ctx context.Context, key string) string {
+	gen := s.gen.Load()
+	s.cacheMu.Lock()
+	e, ok := s.cache[key]
+	s.cacheMu.Unlock()
+	if ok && e.gen == gen && time.Since(e.at) < readCacheTTL {
+		return e.val
+	}
+	v, _, _ := s.loads.Do(key+"\x00"+strconv.FormatUint(gen, 10), func() (any, error) {
+		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readCacheLoadTimeout)
+		defer cancel()
+		val, cacheable := s.load(lctx, key)
+		if cacheable {
+			s.cacheMu.Lock()
+			if s.cache == nil {
+				s.cache = map[string]cachedSetting{}
+			}
+			s.cache[key] = cachedSetting{val: val, at: time.Now(), gen: gen}
+			s.cacheMu.Unlock()
+		}
+		return val, nil
+	})
+	val, _ := v.(string)
+	return val
+}
+
+// load reads one setting from the table, decrypting it if needed. ok is
+// false when the query itself failed (logged; "" returned), so the caller
+// must not cache the answer.
+func (s *Service) load(ctx context.Context, key string) (val string, ok bool) {
 	err := s.db.QueryRow(ctx,
 		`SELECT value FROM server_settings WHERE key = $1`, key,
 	).Scan(&val)
@@ -1193,10 +1278,11 @@ func (s *Service) get(ctx context.Context, key string) string {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			s.logger.ErrorContext(ctx, "settings get: db query failed",
 				"key", key, "err", err)
+			return "", false
 		}
-		return ""
+		return "", true
 	}
-	return s.decodeStored(ctx, key, val)
+	return s.decodeStored(ctx, key, val), true
 }
 
 // decodeStored turns a stored server_settings value into what callers see.
@@ -1261,6 +1347,9 @@ func (s *Service) set(ctx context.Context, key, value string) error {
 		VALUES ($1, $2, NOW())
 		ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = NOW()
 	`, key, stored)
+	// After the write, failed or not: a read cached before it (or racing
+	// it) is never served again (cachedGet).
+	s.gen.Add(1)
 	if err != nil {
 		s.logger.ErrorContext(ctx, "settings set", "key", key, "err", err)
 	}
