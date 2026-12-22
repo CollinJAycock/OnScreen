@@ -81,6 +81,7 @@
   "error.download.fileDisabled": "此服务器已关闭文件下载",
   "error.subtitle.imageBasedText": "这是基于图像的字幕（PGS/VOBSUB/DVB），请使用 OCR 转换，而不要以文本形式请求",
   "error.subtitle.preparing": "正在从源文件准备字幕，请稍后重试",
+  "error.subtitle.tooLarge": "此字幕轨道过大，无法以文本形式提供",
   "error.download.notConvertibleUnavailable": "无法转换此文件：文件不可用",
   "error.download.notConvertibleNoVideo": "无法转换此文件：文件中没有视频",
   "error.download.notConvertibleDamaged": "无法转换此文件：文件已损坏",

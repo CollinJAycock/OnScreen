@@ -2,12 +2,14 @@ package trickplay
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/onscreen/onscreen/internal/ffsafe"
 	"github.com/onscreen/onscreen/internal/lowprio"
@@ -79,10 +81,19 @@ func generateSprites(ctx context.Context, inputPath string, parts []ffsafe.Conca
 	)
 	args = append(args, lowprio.OutputArgs()...)
 	args = append(args, outPattern)
-	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	// Bound the run. lowprio.Run is Start+Wait, and the queue has one slot,
+	// so a run that never ends (a stalled network share, or a padded-out
+	// forged duration) used to hold every other item's thumbnails forever.
+	budget := spriteTimeout(durationSec)
+	runCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, "ffmpeg", args...)
 	stderr := &strings.Builder{}
 	cmd.Stderr = stderr
 	if err := lowprio.Run(cmd); err != nil {
+		if ctx.Err() == nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("trickplay ffmpeg %s: no result within %s: %w", inputPath, budget, runCtx.Err())
+		}
 		return nil, fmt.Errorf("trickplay ffmpeg %s: %w (stderr: %s)", inputPath, err, strings.TrimSpace(stderr.String()))
 	}
 
@@ -105,6 +116,19 @@ func generateSprites(ctx context.Context, inputPath string, parts []ffsafe.Conca
 		return nil, fmt.Errorf("trickplay ffmpeg produced no sprites for %s", inputPath)
 	}
 	return names, nil
+}
+
+// spriteTimeoutBase is the part of a sprite run's budget that doesn't scale
+// with the item's length (ffmpeg start-up, opening the file, a slow disk).
+const spriteTimeoutBase = 30 * time.Minute
+
+// spriteTimeout bounds one sprite run: the base plus half the item's
+// duration. A run reads the whole file but decodes keyframes only, so a 2 h
+// film gets 90 minutes, enough to read an 80 GB remux at under 20 MB/s. The
+// duration it scales with is already capped (maxDurationSec, and the
+// scanner's clamp), so the budget is too. A variable so tests can shorten it.
+var spriteTimeout = func(durationSec int) time.Duration {
+	return spriteTimeoutBase + time.Duration(durationSec/2)*time.Second
 }
 
 // spriteFilter is the -vf graph for one sprite run. The decoder only hands

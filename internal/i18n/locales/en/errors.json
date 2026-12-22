@@ -81,6 +81,7 @@
   "error.download.fileDisabled": "file downloads are disabled on this server",
   "error.subtitle.imageBasedText": "this is an image-based subtitle (PGS/VOBSUB/DVB); convert it with OCR instead of requesting it as text",
   "error.subtitle.preparing": "subtitle is being prepared from the source file; retry in a moment",
+  "error.subtitle.tooLarge": "this subtitle track is too large to serve as text",
   "error.download.notConvertibleUnavailable": "this file can't be converted: the file is not available",
   "error.download.notConvertibleNoVideo": "this file can't be converted: the file has no video",
   "error.download.notConvertibleDamaged": "this file can't be converted: the file is damaged",

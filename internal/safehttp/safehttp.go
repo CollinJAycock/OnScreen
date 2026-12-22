@@ -73,6 +73,18 @@ func NewClient(p DialPolicy, timeout time.Duration) *http.Client {
 	return &http.Client{Transport: transport, Timeout: timeout}
 }
 
+// NewStreamClient returns a client for a response whose body is long-lived
+// (a live-TV tune): no overall Timeout, which would cut the body off
+// mid-stream, but the response headers must arrive within headerTimeout. A
+// peer that accepts the connection and never answers would otherwise block
+// Do forever, with whatever the caller holds while it waits (a tuner slot).
+// Once the headers are in, the body lives as long as the request context.
+func NewStreamClient(p DialPolicy, headerTimeout time.Duration) *http.Client {
+	c := NewClient(p, 0)
+	c.Transport.(*http.Transport).ResponseHeaderTimeout = headerTimeout
+	return c
+}
+
 // checkAddress parses "host:port" and enforces the policy on the IP.
 // Returns ErrBlockedAddress wrapping a human-readable reason on miss.
 //

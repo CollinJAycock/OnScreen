@@ -26,6 +26,29 @@ func newTestStore(ttl time.Duration) *OCRJobStore {
 	}
 }
 
+// The OCR handler starts the job goroutine and then renders the job Create
+// handed back into its 202 body. Create used to return the store's own
+// pointer, so a fast Fail/Complete in that goroutine wrote the fields the
+// handler was reading (a data race under -race, and a torn response without
+// it). Create must hand back a snapshot, as Get already does.
+func TestOCRJobStore_CreateReturnsSnapshot(t *testing.T) {
+	s := newTestStore(time.Hour)
+	job, err := s.Create(uuid.New(), 2)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	s.Fail(job.ID, errors.New("ocr not configured"))
+
+	if job.Status != OCRJobRunning || job.CompletedAt != nil || job.Error != "" {
+		t.Fatalf("job returned by Create changed after Fail (status %q, error %q): "+
+			"it aliases store state the OCR goroutine writes", job.Status, job.Error)
+	}
+	if got, ok := s.Get(job.ID); !ok || got.Status != OCRJobFailed {
+		t.Fatalf("store state: got %+v (ok=%v), want status %q", got, ok, OCRJobFailed)
+	}
+}
+
 // The store documents "TTL applies from job completion, not creation. A
 // long-running job won't be evicted while it's still in flight." The GC used to
 // evict on the creation-seeded expiry regardless of status, so an OCR pass that

@@ -178,7 +178,8 @@ func TestPlayback_ClaimTransfer_SharedKeyExpiresAndHidesTheName(t *testing.T) {
 	v := testvalkey.New(t)
 	h := NewPlaybackHandler(nil, notification.NewBroker(), slog.Default()).WithTransferStore(v)
 	user := uuid.New()
-	transferTo(t, h, user, uuid.New(), 0, strings.Repeat("Living Room ", 500))
+	// The longest name Transfer accepts still makes a short key.
+	transferTo(t, h, user, uuid.New(), 0, strings.Repeat("Living Room ", maxTransferTargetNameBytes/len("Living Room ")))
 	keys, err := v.Scan(context.Background(), pendingTransferKeyPrefix+"*")
 	if err != nil || len(keys) != 1 {
 		t.Fatalf("shared keys %v (err %v), want 1", keys, err)
@@ -223,4 +224,60 @@ func TestPlayback_ClaimTransfer_ValkeyDownFallsBackToMemory(t *testing.T) {
 	if got := claimedPayload(t, claim(h, user, "Roku")); got.ItemID != later.String() {
 		t.Errorf("claimed %s after the outage, want %s", got.ItemID, later)
 	}
+}
+
+// target_client_name was bounded only by the 1 MiB body cap, and each
+// transfer parks the name in memory and Valkey and sends it in an SSE event:
+// a signed-in account could hold GBs a thousand requests a minute.
+func TestPlayback_Transfer_RejectsOverlongTarget(t *testing.T) {
+	h := NewPlaybackHandler(nil, notification.NewBroker(), slog.Default())
+	user := uuid.New()
+	long := strings.Repeat("x", maxTransferTargetNameBytes+1)
+	body, _ := json.Marshal(TransferRequest{ItemID: uuid.NewString(), TargetClientName: long})
+	rec := httptest.NewRecorder()
+	h.Transfer(rec, withClaimsForUser(httptest.NewRequest("POST", "/api/v1/playback/transfer", bytes.NewReader(body)), user))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("overlong target: status %d, want 400", rec.Code)
+	}
+	if n := len(h.pending.m); n != 0 {
+		t.Fatalf("an overlong target was recorded (%d users pending)", n)
+	}
+	// At the limit it still goes through, and a claim by an overlong name
+	// finds nothing rather than failing.
+	atLimit := strings.Repeat("y", maxTransferTargetNameBytes)
+	transferTo(t, h, user, uuid.New(), 0, atLimit)
+	claimedPayload(t, claim(h, user, atLimit))
+	if rec := claim(h, user, long); rec.Code != http.StatusNoContent {
+		t.Fatalf("overlong claim: status %d, want 204", rec.Code)
+	}
+}
+
+// One user's waiting transfers are capped in memory; the oldest goes first.
+func TestPlayback_ClaimTransfer_PerUserCap(t *testing.T) {
+	h := NewPlaybackHandler(nil, notification.NewBroker(), slog.Default())
+	now := time.Now()
+	h.pending.now = func() time.Time { return now }
+	user := uuid.New()
+	total := maxPendingTransfersPerUser + 4
+	for i := 0; i < total; i++ {
+		transferTo(t, h, user, uuid.New(), 0, fmt.Sprintf("Device %d", i))
+		now = now.Add(time.Millisecond)
+	}
+	if n := len(h.pending.m[user]); n != maxPendingTransfersPerUser {
+		t.Fatalf("pending for one user: %d, want %d", n, maxPendingTransfersPerUser)
+	}
+	for i := 0; i < total; i++ {
+		rec := claim(h, user, fmt.Sprintf("Device %d", i))
+		evicted := i < total-maxPendingTransfersPerUser
+		if evicted && rec.Code != http.StatusNoContent {
+			t.Errorf("Device %d: status %d, want 204 (oldest dropped)", i, rec.Code)
+		}
+		if !evicted && rec.Code != http.StatusOK {
+			t.Errorf("Device %d: status %d, want 200", i, rec.Code)
+		}
+	}
+	// Another user is unaffected by the first one's cap.
+	other := uuid.New()
+	transferTo(t, h, other, uuid.New(), 0, "Roku")
+	claimedPayload(t, claim(h, other, "Roku"))
 }

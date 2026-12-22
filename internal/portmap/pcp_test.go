@@ -5,9 +5,31 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"sync"
 	"testing"
 	"time"
 )
+
+// requestLog collects the requests a fake server received. The server
+// goroutine writes and the test reads; the UDP round trip orders the two in
+// practice, but the race detector cannot see through a socket, so both sides
+// go through the mutex.
+type requestLog struct {
+	mu   sync.Mutex
+	reqs [][]byte
+}
+
+func (l *requestLog) add(req []byte) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.reqs = append(l.reqs, req)
+}
+
+func (l *requestLog) all() [][]byte {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([][]byte(nil), l.reqs...)
+}
 
 // fakePCPServer answers MAP requests on a loopback UDP port. reply builds
 // the answer to each request (nil = stay silent).
@@ -56,9 +78,9 @@ func testPCP(port int) *pcpGateway {
 }
 
 func TestPCP_MapEncodesRequestAndReadsGrant(t *testing.T) {
-	var got []byte
+	var seen requestLog
 	port := fakePCPServer(t, func(req []byte) []byte {
-		got = req
+		seen.add(req)
 		return pcpAnswer(req, 0, 1800, 40001, net.IPv4(198, 51, 100, 9))
 	})
 	g := testPCP(port)
@@ -77,6 +99,11 @@ func TestPCP_MapEncodesRequestAndReadsGrant(t *testing.T) {
 	}
 	// The request: version 2, MAP, an hour, the client as IPv4-mapped IPv6,
 	// TCP, internal 7070, suggested external 7070.
+	reqs := seen.all()
+	if len(reqs) == 0 {
+		t.Fatal("server saw no request")
+	}
+	got := reqs[len(reqs)-1]
 	if len(got) != 60 || got[0] != 2 || got[1] != 1 {
 		t.Fatalf("header = % x", got[:4])
 	}
@@ -92,9 +119,9 @@ func TestPCP_MapEncodesRequestAndReadsGrant(t *testing.T) {
 }
 
 func TestPCP_DeleteReusesNonceWithZeroLifetime(t *testing.T) {
-	var reqs [][]byte
+	var seen requestLog
 	port := fakePCPServer(t, func(req []byte) []byte {
-		reqs = append(reqs, req)
+		seen.add(req)
 		return pcpAnswer(req, 0, binary.BigEndian.Uint32(req[4:8]), 7070, net.IPv4(198, 51, 100, 9))
 	})
 	g := testPCP(port)
@@ -105,6 +132,7 @@ func TestPCP_DeleteReusesNonceWithZeroLifetime(t *testing.T) {
 	if err := g.DeleteMapping(context.Background(), m); err != nil {
 		t.Fatal(err)
 	}
+	reqs := seen.all()
 	if len(reqs) != 2 {
 		t.Fatalf("requests = %d", len(reqs))
 	}

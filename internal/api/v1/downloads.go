@@ -536,10 +536,8 @@ func (h *DownloadsHandler) File(w http.ResponseWriter, r *http.Request) {
 		`attachment; filename="`+name+`"; filename*=UTF-8''`+url.PathEscape(name))
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Cache-Control", "private, no-store")
-	// Large files outlive the JSON handlers' write deadline (as in
-	// DownloadFile).
-	if rc := http.NewResponseController(w); rc != nil {
-		_ = rc.SetWriteDeadline(time.Time{})
-	}
+	// Large files outlive the JSON handlers' write deadline: a rolling
+	// one instead (as in DownloadFile).
+	w = middleware.StreamIdleDeadline(w, streamIdleTimeout)
 	http.ServeContent(w, r, "", fi.ModTime(), f)
 }

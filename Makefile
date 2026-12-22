@@ -222,8 +222,13 @@ coverage:
 	@echo "Coverage report: coverage.html"
 
 ## fmt: format Go and frontend code
+# Only the repo's own Go files: third_party/ holds patched copies kept
+# byte-for-byte upstream outside the patch hunks (see each README.onscreen.md),
+# and a plain `goimports -w .` would also walk node_modules and any
+# .claude/worktrees checkouts. xargs keeps the file list under the Windows
+# command-line limit.
 fmt:
-	goimports -w .
+	git ls-files -z --cached --others --exclude-standard -- '*.go' ':!:third_party/' | xargs -0 goimports -w
 	cd web && npx prettier --write .
 
 ## check: run lint + unit tests (pre-push convenience)

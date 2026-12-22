@@ -11,8 +11,82 @@ API change lands only when every first-party client moves with it — see
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **RTMP "go live" ingest is now off by default.** `RTMP_ENABLED`
+  defaults to `false`. If you broadcast into Live TV from OBS or ffmpeg,
+  set `RTMP_ENABLED=true` and publish port 1935 (the Unraid template has a
+  new variable for it). Settings ▸ Live TV shows the same hint when ingest
+  is off.
+- **Building the image from source needs `third_party/`.** Patched copies
+  of `github.com/yutopp/go-amf0` and `github.com/dhowden/tag` replace the
+  upstream modules (see each `README.onscreen.md`); both Dockerfiles copy
+  the folder. Dependabot bumps to those two modules have no effect while
+  the `replace` lines exist.
+- Durations already stored are clamped only when the file is rescanned;
+  until then the playlist and trickplay caps bound them. Files longer than
+  about 55 hours get a 50,000-segment adaptive-bitrate playlist, and their
+  VOD remux falls back to the live-style (EVENT) remux.
+- A direct-play, download or optimized-version connection that takes no
+  data for 10 minutes is now closed. A player paused longer than that
+  re-requests the range when it resumes.
+
+### Security
+
+- **An unauthenticated RTMP peer can no longer crash the server.** go-rtmp
+  decodes a `connect` message before any stream key is checked. A 16 MB
+  connect of nested AMF0 objects overflowed the stack, and a ~40-byte one
+  declaring a 2^31-element array allocated 32 GiB; both were fatal. A peer
+  may now send at most 64 KiB before its publish is authorized, at most 64
+  unauthorized connections are open at once (8 per address, an IPv6 /64
+  counting as one), and the AMF0 decoder caps nesting at 64 levels and
+  arrays and objects at 4096 entries.
+- **A crafted FLAC or Ogg file can no longer make the scanner allocate
+  4 GiB.** The tag reader allocated an embedded picture's declared length
+  before reading any of it; the read is now bounded by the FLAC block or
+  the decoded Ogg comment.
+- **Forged media durations no longer drive unbounded work.** Probed
+  durations are clamped at scan time: against the streams' own durations,
+  to what the file size allows at 1 kbit/s, and to one week. Adaptive
+  bitrate and VOD-remux playlists stop at 50,000 segments and are streamed.
+  Trickplay skips items longer than a week and runs ffmpeg under a timeout.
+- **EPUB and CBR cover extraction is bounded.** Each archive entry is read
+  once, peeked before it is read in full, and the bytes read per book are
+  capped. A CBR stored in reverse name order no longer reads every page.
+- **Embedded subtitle extraction is capped at 32 MiB of WebVTT.** A larger
+  track answers 422 `SUBTITLE_TOO_LARGE` and is remembered, so the source
+  isn't demuxed again; a cached file over the cap from before is replaced
+  by that marker. Cached tracks are streamed instead of read whole, and
+  shifting a track over 1 MiB by an offset waits for one of 4 slots. Before,
+  a huge or compression-bomb text track could fill the cache disk and
+  crash the server.
+- **Library scans bound the sidecar files they read:** `.lrc` at 1 MiB,
+  folder and cover art at 64 MiB (local and object storage), NFO at 8 MiB.
+  Only regular files count as sidecars, so a FIFO named `movie.nfo` can no
+  longer hang a scan. An oversized file is skipped with a warning.
+- **`POST /playback/transfer` rejects a `target_client_name` over 128
+  bytes**, and each user keeps at most 16 pending transfers. Before, any
+  signed-in profile could park about 1 MB per request in server memory and
+  in Valkey.
+- **Media streams no longer clear the write deadline.** Direct play,
+  downloads, offline-download files and optimized versions close a
+  connection that takes no data for 10 minutes, so clients that stop
+  reading can't hold goroutines, files and sockets forever.
+
 ### Fixed
 
+- **Live TV: a tuner or IPTV provider that accepts a tune but never
+  answers now fails after 30 s.** Before, it held a tuner slot until a
+  restart, and six such channels made every tune `ALL_TUNERS_BUSY`.
+- **DVR post-processing can no longer wedge.** Commercial detection runs
+  with `-nostats` and drains ffmpeg's output, and every ffprobe/ffmpeg step
+  has a time limit derived from the recording's length, so one stuck job no
+  longer stalls every later recording.
+- `make fmt` and `golangci-lint fmt` no longer rewrite `third_party/`.
+- **Subtitle OCR's 202 response is built from a snapshot of the new job.**
+  The handler read the job record while the background OCR run could
+  already be marking it failed or complete (a data race that could mix
+  running and finished fields); keep polling the job for the outcome.
 - **A first `docker compose up` no longer fails now and then with
   "mkdir …/floppy: file exists".** On a new `media_data` volume, Docker
   copied the image's `/media` (Alpine's empty `cdrom`, `floppy` and `usb`

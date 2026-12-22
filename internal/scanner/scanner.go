@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -367,8 +366,11 @@ func findArtViaStore(ctx context.Context, store mediastore.Store, dir string, ca
 		return nil, false
 	}
 	defer f.Close()
-	data, err := io.ReadAll(f)
+	data, err := readCapped(f, maxSidecarArtBytes)
 	if err != nil {
+		if errors.Is(err, errSidecarTooLarge) {
+			slog.Warn("scanner: skipping oversized folder art", "key", bestKey, "limit", maxSidecarArtBytes)
+		}
 		return nil, false
 	}
 	return data, true

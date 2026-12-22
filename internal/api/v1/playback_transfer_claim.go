@@ -43,6 +43,17 @@ const (
 	// pendingTransferKeyPrefix namespaces the shared transfers in Valkey:
 	// xfer:<user>:<hash of the target name>.
 	pendingTransferKeyPrefix = "xfer:"
+	// maxTransferTargetNameBytes bounds target_client_name (and so the map
+	// key, the Valkey value and the SSE event). Device names come from the
+	// progress reports, which keep 64 bytes of client_name; the rest is
+	// slack for a name typed by hand. Without it the 1 MiB body cap was
+	// the only bound, and a signed-in account could park ~1 MB per
+	// transfer in memory and in Valkey a thousand times a minute.
+	maxTransferTargetNameBytes = 128
+	// maxPendingTransfersPerUser bounds the transfers one user has waiting
+	// in this process; past it the oldest is dropped. A household sends one
+	// at a time to one of a handful of devices.
+	maxPendingTransfersPerUser = 16
 )
 
 type pendingTransfer struct {
@@ -77,7 +88,10 @@ func pendingTransferRedisKey(user uuid.UUID, name string) string {
 	return pendingTransferKeyPrefix + user.String() + ":" + hex.EncodeToString(sum[:16])
 }
 
-// put records p for user, replacing an earlier one to the same name.
+// put records p for user, replacing an earlier one to the same name. Past
+// maxPendingTransfersPerUser waiting names, the oldest is dropped from this
+// process (its Valkey copy still lapses at its TTL, so a claim can still
+// take it there until then).
 func (s *pendingTransfers) put(ctx context.Context, user uuid.UUID, p TransferPayload) {
 	key := transferKey(p.TargetClientName)
 	shared := false
@@ -102,6 +116,22 @@ func (s *pendingTransfers) put(ctx context.Context, user uuid.UUID, p TransferPa
 		s.m[user] = byName
 	}
 	byName[key] = pendingTransfer{payload: p, expires: now.Add(pendingTransferTTL), shared: shared}
+	for len(byName) > maxPendingTransfersPerUser {
+		// Every entry has the same TTL, so the earliest expiry is the
+		// oldest transfer.
+		var oldest string
+		var oldestAt time.Time
+		found := false
+		for name, t := range byName {
+			if name != key && (!found || t.expires.Before(oldestAt)) {
+				oldest, oldestAt, found = name, t.expires, true
+			}
+		}
+		if !found {
+			break
+		}
+		delete(byName, oldest)
+	}
 }
 
 // take removes and returns the transfer for user to name, if one is
@@ -198,6 +228,11 @@ func (h *PlaybackHandler) ClaimTransfer(w http.ResponseWriter, r *http.Request) 
 	}
 	if strings.TrimSpace(body.ClientName) == "" {
 		respond.BadRequest(w, r, "client_name required")
+		return
+	}
+	if len(body.ClientName) > maxTransferTargetNameBytes {
+		// Transfer refuses such a name, so nothing can be waiting for it.
+		respond.NoContent(w)
 		return
 	}
 	p, ok := h.pending.take(r.Context(), claims.UserID, body.ClientName)

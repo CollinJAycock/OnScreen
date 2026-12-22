@@ -147,9 +147,19 @@ func readFirstEpubCover(epubPath string) ([]byte, bool) {
 	}
 	defer r.Close()
 
+	c := newEpubCoverReader(r)
 	for _, href := range candidates {
 		entry := path.Join(opfDir, href)
-		data, ok := readZipEntry(r, entry, href)
+		// The OPF-relative path, then the raw href. Distinct hrefs can name
+		// one entry ("a.jpg", "x/../a.jpg"), so each entry is tried once.
+		f := c.lookup(entry, href)
+		if f == nil || c.tried[f] {
+			continue
+		}
+		if len(c.tried) >= maxEpubCoverTries || c.budget <= 0 {
+			break
+		}
+		data, ok := c.read(f)
 		if !ok {
 			continue
 		}
@@ -159,34 +169,90 @@ func readFirstEpubCover(epubPath string) ([]byte, bool) {
 		// A Standard Ebooks "advanced" cover is an SVG: the painting as
 		// an embedded (or linked) JPEG with the title drawn over it as
 		// paths. The stdlib can't draw SVG, so take the painting.
-		if raster, ok := svgEmbeddedRaster(r, data, path.Dir(entry)); ok {
+		if raster, ok := c.svgEmbeddedRaster(data, path.Dir(entry)); ok {
 			return raster, true
 		}
 	}
 	return nil, false
 }
 
-// readZipEntry returns an entry's bytes (capped at maxBookEntryBytes),
-// trying each name in turn: the OPF-relative path, then the raw href.
-func readZipEntry(r *zip.ReadCloser, names ...string) ([]byte, bool) {
-	for _, name := range names {
-		for _, f := range r.File {
-			if f.Name != name {
-				continue
-			}
-			rc, err := f.Open()
-			if err != nil {
-				return nil, false
-			}
-			data, err := io.ReadAll(io.LimitReader(rc, maxBookEntryBytes))
-			rc.Close()
-			if err != nil {
-				return nil, false
-			}
-			return data, true
+// Bounds on one EPUB's cover search. Candidates come from the manifest (up to
+// maxEpubXMLElements items) and each names an entry of up to maxBookEntryBytes:
+// a crafted book listing one deflate-bomb entry under many distinct hrefs
+// used to inflate it once per href, ~10 TB for a 300 KB file.
+const (
+	// maxEpubCoverTries is how many distinct entries are opened. Each one is
+	// peeked (epubCoverPeekBytes) before it is read, and in a real book the
+	// first image that exists is a raster, so this is far more than needed.
+	maxEpubCoverTries = 16
+	// maxEpubCoverBytes caps the bytes inflated per book: a full cover plus
+	// a full SVG wrapper around one.
+	maxEpubCoverBytes = 2 * maxBookEntryBytes
+	// epubCoverPeekBytes is enough for isRasterImage and for looksLikeSVG,
+	// which only looks at the first 1 KiB.
+	epubCoverPeekBytes = 1024
+)
+
+// epubCoverReader reads cover candidates out of one EPUB archive: entries are
+// found through a name index (not a scan of r.File per candidate), each is
+// opened at most once, only one whose first bytes look like a raster image or
+// an SVG is read in full, and the bytes inflated are budgeted.
+type epubCoverReader struct {
+	files  map[string]*zip.File
+	tried  map[*zip.File]bool
+	budget int64
+}
+
+func newEpubCoverReader(r *zip.ReadCloser) *epubCoverReader {
+	files := make(map[string]*zip.File, len(r.File))
+	for _, f := range r.File {
+		if _, dup := files[f.Name]; !dup { // the first of a duplicate name, as a scan would find
+			files[f.Name] = f
 		}
 	}
-	return nil, false
+	return &epubCoverReader{files: files, tried: map[*zip.File]bool{}, budget: maxEpubCoverBytes}
+}
+
+// lookup returns the entry for the first of names that exists, or nil.
+func (c *epubCoverReader) lookup(names ...string) *zip.File {
+	for _, n := range names {
+		if f := c.files[n]; f != nil {
+			return f
+		}
+	}
+	return nil
+}
+
+// read returns f's bytes (capped at maxBookEntryBytes and the book's
+// remaining budget) when they start like a raster image or an SVG. Anything
+// else costs only the peek. f is marked tried either way.
+func (c *epubCoverReader) read(f *zip.File) ([]byte, bool) {
+	c.tried[f] = true
+	if c.budget <= 0 {
+		return nil, false
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return nil, false
+	}
+	defer rc.Close()
+	lr := io.LimitReader(rc, min(maxBookEntryBytes, c.budget))
+	head := make([]byte, epubCoverPeekBytes)
+	n, err := io.ReadFull(lr, head)
+	c.budget -= int64(n)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return nil, false
+	}
+	head = head[:n]
+	if !isRasterImage(head) && !looksLikeSVG(head) {
+		return nil, false
+	}
+	rest, err := io.ReadAll(lr)
+	c.budget -= int64(len(rest))
+	if err != nil {
+		return nil, false
+	}
+	return append(head, rest...), true
 }
 
 // svgImageHref finds the first <image> reference in an SVG: href or
@@ -197,7 +263,7 @@ var svgImageHref = regexp.MustCompile(`<image\b[^>]*?\b(?:xlink:)?href\s*=\s*["'
 // base64 data: URI (Standard Ebooks embeds the cover painting that
 // way) or an archive path relative to the SVG. ok=false for a pure
 // vector SVG.
-func svgEmbeddedRaster(r *zip.ReadCloser, svg []byte, svgDir string) ([]byte, bool) {
+func (c *epubCoverReader) svgEmbeddedRaster(svg []byte, svgDir string) ([]byte, bool) {
 	if !looksLikeSVG(svg) {
 		return nil, false
 	}
@@ -217,7 +283,11 @@ func svgEmbeddedRaster(r *zip.ReadCloser, svg []byte, svgDir string) ([]byte, bo
 		}
 		return data, true
 	}
-	data, ok := readZipEntry(r, path.Join(svgDir, ref))
+	f := c.lookup(path.Join(svgDir, ref))
+	if f == nil || c.tried[f] {
+		return nil, false
+	}
+	data, ok := c.read(f)
 	if !ok || !isRasterImage(data) {
 		return nil, false
 	}
@@ -364,7 +434,7 @@ func openEpubPackage(epubPath string) (epubPackage, string, bool) {
 	return pkg, opfPath, true
 }
 
-// Bounds on the XML documents read at scan time. readZipEntry's
+// Bounds on the XML documents read at scan time. epubCoverReader's
 // maxBookEntryBytes covers images; container.xml and the OPF were decoded
 // with no cap at all, so a few-KB zip entry inflating to gigabytes of
 // <item/> elements grew the manifest slice until the scanner died. A real OPF

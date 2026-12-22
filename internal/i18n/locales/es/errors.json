@@ -81,6 +81,7 @@
   "error.download.fileDisabled": "las descargas de archivos están desactivadas en este servidor",
   "error.subtitle.imageBasedText": "este subtítulo está basado en imágenes (PGS/VOBSUB/DVB); conviértelo con OCR en lugar de pedirlo como texto",
   "error.subtitle.preparing": "el subtítulo se está preparando a partir del archivo original; vuelve a intentarlo en un momento",
+  "error.subtitle.tooLarge": "esta pista de subtítulos es demasiado grande para servirla como texto",
   "error.download.notConvertibleUnavailable": "no se puede convertir este archivo: el archivo no está disponible",
   "error.download.notConvertibleNoVideo": "no se puede convertir este archivo: el archivo no tiene vídeo",
   "error.download.notConvertibleDamaged": "no se puede convertir este archivo: el archivo está dañado",

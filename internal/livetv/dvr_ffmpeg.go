@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/onscreen/onscreen/internal/ffsafe"
 )
@@ -52,9 +53,51 @@ func inputArgs(path string) []string {
 	return append(args, "-i", path)
 }
 
+// Post-processing step limits. Every ffmpeg/ffprobe step runs under a
+// deadline derived from the recording's length, so a wedged step (a hung
+// hardware encoder, a stalled network mount, a full stderr pipe) fails its
+// job instead of stopping the single runner, and with it every later
+// recording's post-processing, until a restart. They are backstops far past
+// any healthy run; vars so tests can shorten them.
+var (
+	// ppProbeTimeout bounds one ffprobe (it reads headers, not the file).
+	ppProbeTimeout = 10 * time.Minute
+	// ppStepSlack is added to every duration-derived limit.
+	ppStepSlack = 30 * time.Minute
+)
+
+const (
+	// copySpeedFactor: a stream copy (remux, cut) runs far faster than
+	// real time; one real-time length on top of the slack is plenty.
+	copySpeedFactor = 1.0
+	// detectSpeedFactor: commercial detection decodes the whole file.
+	detectSpeedFactor = 3.0
+	// transcodeSpeedFactor: a software x265 encode of broadcast 1080i on a
+	// small NAS CPU can run at a fraction of real time.
+	transcodeSpeedFactor = 8.0
+	// unknownDurationSec stands in when the probe found no duration.
+	unknownDurationSec = 12 * 60 * 60
+	// maxStepDurationSec caps the length a limit is derived from (a
+	// recording can't run longer than its guide slot; this is past any).
+	maxStepDurationSec = 48 * 60 * 60
+)
+
+// stepTimeout is the deadline for one step over a recording of durationSec
+// that runs at about 1/factor of real time at its slowest.
+func stepTimeout(durationSec, factor float64) time.Duration {
+	d := durationSec
+	if !(d > 0) || math.IsInf(d, 0) {
+		d = unknownDurationSec
+	}
+	d = math.Min(d, maxStepDurationSec)
+	return ppStepSlack + time.Duration(d*factor*float64(time.Second))
+}
+
 // probeMedia runs ffprobe for duration, container and the first video/audio
-// codecs.
+// codecs, bounded by ppProbeTimeout.
 func (p *PostProcessor) probeMedia(ctx context.Context, path string) (mediaInfo, error) {
+	pctx, cancel := context.WithTimeout(ctx, ppProbeTimeout)
+	defer cancel()
 	args := []string{"-v", "error"}
 	if f := inputFormatFor(path); f != "" {
 		args = append(args, "-f", f)
@@ -63,15 +106,23 @@ func (p *PostProcessor) probeMedia(ctx context.Context, path string) (mediaInfo,
 	args = append(args,
 		"-show_entries", "format=duration,format_name:stream=codec_type,codec_name",
 		"-of", "json", "-i", path)
-	cmd := exec.CommandContext(ctx, p.cfg.FFprobeBin, args...)
+	cmd := exec.CommandContext(pctx, p.cfg.FFprobeBin, args...)
+	cmd.WaitDelay = processWaitDelay
 	var stderr cappedBuffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
+		if ctx.Err() == nil && pctx.Err() != nil {
+			return mediaInfo{}, fmt.Errorf("ffprobe: no result after %s; stopped", fmtDuration(ppProbeTimeout.Seconds()))
+		}
 		return mediaInfo{}, fmt.Errorf("ffprobe: %w: %s", err, lastLine(stderr.String()))
 	}
 	return parseProbeJSON(out)
 }
+
+// processWaitDelay bounds how long Wait waits for a killed step's output
+// pipes to close (a child it spawned could hold them open).
+const processWaitDelay = 10 * time.Second
 
 func parseProbeJSON(b []byte) (mediaInfo, error) {
 	var raw struct {
@@ -247,15 +298,21 @@ func cutArgs(parts []ffsafe.ConcatPart, listPath, out, container string) []strin
 	return append(args, outputArgs(container, out)...)
 }
 
-// runFFmpeg runs ffmpeg with argv (never a shell) and folds the tail of its
-// stderr into the error.
-func (p *PostProcessor) runFFmpeg(ctx context.Context, args []string) error {
-	cmd := exec.CommandContext(ctx, p.cfg.FFmpegBin, args...)
+// runFFmpeg runs ffmpeg with argv (never a shell), stopping it after timeout
+// (see stepTimeout), and folds the tail of its stderr into the error.
+func (p *PostProcessor) runFFmpeg(ctx context.Context, timeout time.Duration, args []string) error {
+	sctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(sctx, p.cfg.FFmpegBin, args...)
+	cmd.WaitDelay = processWaitDelay
 	var stderr cappedBuffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if sctx.Err() != nil {
+			return fmt.Errorf("ffmpeg: no result after %s; stopped", fmtDuration(timeout.Seconds()))
 		}
 		return fmt.Errorf("ffmpeg: %w: %s", err, lastLine(stderr.String()))
 	}

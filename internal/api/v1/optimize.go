@@ -293,10 +293,9 @@ func (h *ItemHandler) StreamOptimized(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Cache-Control", "private, no-store")
-	// A streamed body outlives the JSON handlers' write deadline (StreamFile).
-	if rc := http.NewResponseController(w); rc != nil {
-		_ = rc.SetWriteDeadline(time.Time{})
-	}
+	// A streamed body outlives the JSON handlers' write deadline: a
+	// rolling one instead (StreamFile).
+	w = middleware.StreamIdleDeadline(w, streamIdleTimeout)
 	http.ServeContent(w, r, "", fi.ModTime(), f)
 }
 
