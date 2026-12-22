@@ -305,7 +305,7 @@ func (s *Scanner) processMusicHierarchy(ctx context.Context, libraryID uuid.UUID
 	// a pre-populated library doesn't wait on the internet to show
 	// lyrics. LRCLIB still runs as the fallback for tracks with
 	// nothing local.
-	s.extractLyrics(ctx, track, path, tags.Lyrics)
+	s.extractLyrics(ctx, track, path, tags.Lyrics, roots)
 
 	return track, tags, nil
 }
@@ -573,7 +573,7 @@ func (s *Scanner) extractAlbumArt(ctx context.Context, album *media.Item, filePa
 		}
 	}
 	if len(artData) == 0 {
-		if data, ok := s.findArt(ctx, absDir, albumArtFilenames); ok {
+		if data, ok := s.findArt(ctx, absDir, albumArtFilenames, roots); ok {
 			artData = data
 		}
 	}
@@ -698,7 +698,7 @@ func (s *Scanner) extractArtistArt(ctx context.Context, artist *media.Item, file
 		}
 	}
 
-	artData, ok := s.findArt(ctx, artistDir, candidates)
+	artData, ok := s.findArt(ctx, artistDir, candidates, roots)
 	if !ok {
 		return ""
 	}
@@ -786,12 +786,12 @@ func resolveArtworkPath(relPath string, roots []string) string {
 // ".lrc" extension (case-insensitive). `/Music/Artist/Album/01 - Song.flac`
 // → `/Music/Artist/Album/01 - Song.lrc`. This matches foobar2000,
 // MusicBee, and MusicBrainz Picard conventions.
-func (s *Scanner) extractLyrics(ctx context.Context, track *media.Item, filePath, embedded string) {
+func (s *Scanner) extractLyrics(ctx context.Context, track *media.Item, filePath, embedded string, roots []string) {
 	if track == nil {
 		return
 	}
 
-	synced := readLRCSidecar(filePath)
+	synced := readLRCSidecar(filePath, roots)
 	plain := strings.TrimSpace(embedded)
 	if plain == "" && synced == "" {
 		return
@@ -813,8 +813,10 @@ func (s *Scanner) extractLyrics(ctx context.Context, track *media.Item, filePath
 // readLRCSidecar looks for <basename>.lrc next to the audio file and
 // returns its contents. Case-insensitive match on the ".lrc"
 // extension — ripper tools vary. Returns "" when no sidecar exists,
-// the file is unreadable, or the content is empty.
-func readLRCSidecar(audioPath string) string {
+// the file is unreadable, over maxLRCSidecarBytes, or the content is
+// empty. roots are the library's roots: a sidecar linked outside them is
+// skipped (see readSidecarFile).
+func readLRCSidecar(audioPath string, roots []string) string {
 	dir := filepath.Dir(audioPath)
 	base := strings.TrimSuffix(filepath.Base(audioPath), filepath.Ext(audioPath))
 
@@ -830,7 +832,7 @@ func readLRCSidecar(audioPath string) string {
 		if strings.ToLower(e.Name()) != wantBase {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		data, err := readSidecarFile(filepath.Join(dir, e.Name()), maxLRCSidecarBytes, roots)
 		if err != nil {
 			return ""
 		}
@@ -844,8 +846,9 @@ func readLRCSidecar(audioPath string) string {
 // because ripped libraries are inconsistent — "Cover.jpg", "FOLDER.JPG",
 // and "folder.JPEG" all coexist in the wild. A single ReadDir beats
 // one os.Stat per candidate by an order of magnitude when the list
-// has ~15 entries.
-func findArtOnDisk(dir string, candidates []string) ([]byte, bool) {
+// has ~15 entries. A candidate linked outside roots (the library's
+// roots) is skipped like an unreadable one (see readSidecarFile).
+func findArtOnDisk(dir string, candidates, roots []string) ([]byte, bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, false
@@ -865,7 +868,9 @@ func findArtOnDisk(dir string, candidates []string) ([]byte, bool) {
 		if !ok {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		// Bounded: a candidate past maxSidecarArtBytes is skipped like an
+		// empty one, so the next candidate still gets its turn.
+		data, err := readSidecarFile(filepath.Join(dir, e.Name()), maxSidecarArtBytes, roots)
 		if err != nil || len(data) == 0 {
 			continue
 		}

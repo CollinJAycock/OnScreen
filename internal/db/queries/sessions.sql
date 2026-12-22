@@ -6,12 +6,36 @@ INSERT INTO sessions (user_id, token_hash, client_id, client_name, device_id, pl
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW() + interval '90 days')
 RETURNING id, user_id, token_hash, client_id, client_name, device_id, platform,
           ip_addr, created_at, expires_at, last_seen, prev_token_hash,
-          absolute_expires_at;
+          absolute_expires_at, paired_by_session_ids;
+
+-- name: CreatePairedSession :one
+-- The sign-in a device pair claim mints when the device polls. It records the
+-- session that claimed the code, then that session's own pairing chain
+-- (paired_by_session_ids, nearest first), so refresh-token reuse detection can
+-- revoke the API keys of every session a burned one paired
+-- (DeleteAPIKeysForSession). No row when the claiming session can no longer
+-- refresh (signed out, revoked, wiped by the theft response) or its chain is
+-- already 8 long: the claim no longer stands, and no session is created.
+INSERT INTO sessions (user_id, token_hash, client_name, platform, ip_addr,
+                      expires_at, absolute_expires_at, paired_by_session_ids)
+SELECT p.user_id, sqlc.arg('token_hash')::text, sqlc.narg('client_name')::text,
+       sqlc.narg('platform')::text, sqlc.narg('ip_addr')::inet,
+       sqlc.arg('expires_at')::timestamptz, NOW() + interval '90 days',
+       ARRAY[p.id] || COALESCE(p.paired_by_session_ids, '{}'::uuid[])
+FROM sessions p
+WHERE p.id = sqlc.arg('paired_by')::uuid
+  AND p.user_id = sqlc.arg('user_id')::uuid
+  AND p.expires_at > NOW()
+  AND (p.absolute_expires_at IS NULL OR p.absolute_expires_at > NOW())
+  AND COALESCE(cardinality(p.paired_by_session_ids), 0) < 8
+RETURNING id, user_id, token_hash, client_id, client_name, device_id, platform,
+          ip_addr, created_at, expires_at, last_seen, prev_token_hash,
+          absolute_expires_at, paired_by_session_ids;
 
 -- name: GetSessionByTokenHash :one
 SELECT id, user_id, token_hash, client_id, client_name, device_id, platform,
        ip_addr, created_at, expires_at, last_seen, prev_token_hash,
-       absolute_expires_at
+       absolute_expires_at, paired_by_session_ids
 FROM sessions
 WHERE token_hash = $1
   AND expires_at > NOW()
@@ -48,7 +72,7 @@ SET token_hash = $2,
 WHERE id = $1
 RETURNING id, user_id, token_hash, client_id, client_name, device_id, platform,
           ip_addr, created_at, expires_at, last_seen, prev_token_hash,
-          absolute_expires_at;
+          absolute_expires_at, paired_by_session_ids;
 
 -- name: RotateSessionConditional :execrows
 -- Compare-and-swap rotation: only rewrites token_hash when the row's

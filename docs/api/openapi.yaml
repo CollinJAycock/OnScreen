@@ -37,8 +37,9 @@ info:
     may only make GET/HEAD requests (403 `API_KEY_READ_ONLY` otherwise).
     Keys are refused with 403 `API_KEY_NOT_ALLOWED` on sign-in, refresh,
     2FA, PIN, profile, signed-in device and API key management, device
-    pairing, user administration, invites, server settings, backups and
-    account data export. The `/opds/` catalog also takes a key as the
+    pairing, user administration, invites, server settings, backups,
+    creating, changing or running a scheduled task, and account data
+    export. The `/opds/` catalog also takes a key as the
     password of HTTP Basic (and nowhere else accepts Basic). See
     [docs/api/api-keys.md](api-keys.md).
   license:
@@ -348,12 +349,36 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TokenPairEnvelope'
+        '400':
+          description: |
+            `AUTH_COOKIE_CONFLICT`: the request carried the `onscreen_rt`
+            cookie twice (another app on the same host, or a sibling domain,
+            set one). Neither copy is read, since spending the planted one
+            could switch the browser to someone else's account, and the
+            cookies are left alone. Every refresh gets this answer until the
+            user clears the site's cookies, so a client signs out instead of
+            retrying (the web client then tells the user to clear them).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
         '401':
           description: |
             The refresh token is invalid — unknown, expired, or already spent
             (reuse, which also signs the user out on every device unless the
             token was spent less than 2 minutes earlier). Auth cookies are
             cleared; the client should discard its tokens.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '403':
+          description: |
+            `CSRF_BLOCKED`: a cross-origin request (`Sec-Fetch-Site`
+            same-site / cross-site, or a foreign `Origin`) whose body isn't
+            JSON: a form on another site posting a refresh token of the
+            attacker's would sign the victim's browser into the attacker's
+            account. Every web-view client refreshes with an
+            `application/json` body; native clients send no `Origin` or
+            `Sec-Fetch-Site`. No `request_id` (written by middleware).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
@@ -562,6 +587,207 @@ paths:
             ~15 min) or the per-session rate limit was hit. Body carries
             `code: RATE_LIMITED`; `Retry-After` is set.
 
+  # ── Two-factor (TOTP) ──────────────────────────────────────────────────────
+  /api/v1/auth/totp/status:
+    get:
+      summary: The caller's two-factor status
+      tags: [Auth]
+      responses:
+        '200':
+          description: Whether 2FA is on, and how many unused recovery codes remain.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      enabled: { type: boolean }
+                      recovery_codes_remaining: { type: integer }
+
+  /api/v1/auth/totp/setup:
+    post:
+      summary: Start two-factor enrolment
+      description: |
+        Stages a new secret for the caller (2FA stays off until
+        `POST /auth/totp/activate` confirms a code from it) and returns it.
+        Takes the account's current password: enrolment decides how the
+        account signs in from then on, so a session alone (a stolen cookie
+        or bearer, an XSS fetch, an unlocked device) must not be able to
+        enrol its own authenticator. A wrong password counts toward the
+        per-user step-up limit (10 misses per 15 minutes, shared with the
+        other step-up checks and 2FA disable) and is audited as
+        `auth.totp_setup_denied`. Refused (403 `PIN_SESSION_FORBIDDEN`) for
+        a session reached by switching profile with a PIN.
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string, format: password, description: "The account's current password." }
+      responses:
+        '200':
+          description: The staged secret.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      otpauth_url: { type: string, description: '`otpauth://totp/…` URI for an authenticator app.' }
+                      secret:      { type: string, description: 'The base32 secret, for typing in by hand.' }
+                      qr_png:      { type: string, format: byte, description: 'The URI as a base64 PNG QR code; omitted if rendering failed.' }
+        '400':
+          description: |
+            `PASSWORD_REQUIRED`: no password in the body (an older client;
+            not counted as a failed attempt). `TOTP_LOCAL_ONLY`: the account
+            signs in through an identity provider and has no OnScreen
+            password. Malformed JSON is `BAD_REQUEST`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '403':
+          description: '`REAUTH_FAILED`: wrong password, or the step-up limit was hit. `PIN_SESSION_FORBIDDEN`: a PIN-switched session.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '409':
+          description: '`TOTP_ALREADY_ENABLED`: 2FA is already on; turn it off first. Checked before the password.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+
+  /api/v1/auth/totp/activate:
+    post:
+      summary: Confirm enrolment and turn two-factor on
+      description: Confirms the secret staged by `POST /auth/totp/setup` with a live code from it and returns single-use recovery codes, shown this once.
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+      responses:
+        '200':
+          description: 2FA is on.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      recovery_codes:
+                        type: array
+                        items: { type: string }
+        '400':
+          description: '`TOTP_BAD_CODE`: the code didn''t match. `TOTP_NOT_PENDING`: no setup was started.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+
+  /api/v1/auth/totp/disable:
+    post:
+      summary: Turn two-factor off
+      description: |
+        Takes a current authenticator code or a recovery code. Wrong codes
+        count toward the per-user step-up limit (10 misses per 15 minutes);
+        past it every code is refused as `TOTP_BAD_CODE` until the window
+        lapses.
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+      responses:
+        '200':
+          description: 2FA is off; the secret and recovery codes are deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      enabled: { type: boolean, enum: [false] }
+        '400':
+          description: '`TOTP_BAD_CODE`: the code didn''t match (2FA is still on).'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+
+  /api/v1/auth/totp/verify:
+    post:
+      summary: Second step of a password sign-in
+      description: |
+        When `POST /auth/login` answers `totp_required: true` with a
+        `login_challenge_token` (and no tokens), exchange the challenge and
+        a code (authenticator or recovery code) for a token pair and the
+        auth cookies. A challenge lasts 5 minutes, works once, and dies with
+        the account's session epoch (a password reset or forced sign-out
+        between the two steps).
+
+        Wrong codes are capped per account: 10 per 15 minutes, and 30 a day
+        shared with the step-up checks (backup download, admin 2FA reset,
+        worker-credentials reveal, restore) once their password matched.
+        Past the daily cap authenticator codes, the right one included,
+        are refused (`TOTP_LOCKED`) until a day passes without a miss; a
+        recovery code still signs in, and an admin can reset the account's
+        2FA (`POST /users/{id}/totp/reset`). Refusals for a real account
+        are audited as `auth.totp_failed`.
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [login_challenge_token, code]
+              properties:
+                login_challenge_token: { type: string }
+                code: { type: string, description: 'A 6-digit authenticator code or a recovery code.' }
+      responses:
+        '200':
+          description: Signed in. Sets `onscreen_at` and `onscreen_rt` cookies.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPairEnvelope'
+        '401':
+          description: |
+            `TOTP_LOCKED`: the daily cap above; only with a valid challenge,
+            i.e. after the right password. Use a recovery code.
+            `UNAUTHORIZED`: any other refusal (a wrong code, the 15-minute
+            cap, an invalid, spent or expired challenge); which one is not
+            said, by design.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '403':
+          description: '`CSRF_BLOCKED`: a cross-origin request whose body isn''t JSON.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+
   # ── Pairing ────────────────────────────────────────────────────────────────
   /api/v1/auth/pair/code:
     post:
@@ -569,10 +795,17 @@ paths:
       description: |
         Issued to a native client. Returns a 6-digit PIN to display to the user
         plus a `device_token` the client uses to poll. PIN expires in 10 minutes.
+
+        Each code holds a PIN for those 10 minutes, so besides the per-IP
+        request limit the server caps how many codes a network may hold: 20
+        per IPv4 address or IPv6 /64 and 60 per IPv6 /48 in any 10 minutes
+        (429), and, once the server-wide budget of outstanding codes is
+        spent, no more than 3 per address or /64 (503 `PAIR_BUSY`); a
+        household asking for its first code still gets one.
       tags: [Pairing]
       security: []
       responses:
-        '200':
+        '201':
           description: New pairing record.
           content:
             application/json:
@@ -581,25 +814,46 @@ paths:
                 properties:
                   data:
                     $ref: '#/components/schemas/PairCodeResponse'
+        '429':
+          description: '`RATE_LIMITED`: the per-IP request limit, or this network holds as many codes as it may. `Retry-After` is set.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '503':
+          description: |
+            `PAIR_BUSY`: no PIN could be reserved, or the server-wide budget
+            of outstanding codes is spent and this network already holds 3
+            or more. Try again in a few minutes. `RATE_LIMITER_UNAVAILABLE`:
+            the limiter's store (Valkey) could not be reached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
 
   /api/v1/auth/pair/poll:
     get:
       summary: Poll for pairing completion
+      description: |
+        The `device_token` from `POST /auth/pair/code` goes in
+        `Authorization: Bearer <device_token>`, never in the URL: it is the
+        one-shot credential for the session a claim mints.
       tags: [Pairing]
       security: []
-      parameters:
-        - { in: query, name: device_token, required: true, schema: { type: string } }
       responses:
         '200':
-          description: Pending or claimed status; on `claimed` includes a token pair.
+          description: Claimed. The device's token pair; the record is spent.
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  data:
-                    $ref: '#/components/schemas/PairPollResponse'
-        '404': { $ref: '#/components/responses/NotFound' }
+                $ref: '#/components/schemas/TokenPairEnvelope'
+        '202':
+          description: Not claimed yet. Bare body, no `data` envelope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PairPollResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '410':
+          description: '`PAIR_EXPIRED`: the code expired or was already collected, or the sign-in that claimed it has been signed out or revoked since (refresh-token theft response included). Request a new code.'
 
   /api/v1/auth/pair/claim:
     post:
@@ -617,10 +871,61 @@ paths:
                 pin:         { type: string, minLength: 6, maxLength: 6 }
                 device_name: { type: string }
       responses:
-        '204': { description: Claimed. The polling device now has tokens. }
-        '404': { $ref: '#/components/responses/NotFound' }
+        '200':
+          description: Claimed. The polling device collects its tokens on its next poll.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      status:      { type: string, enum: [claimed] }
+                      device_name: { type: string }
+        '403':
+          description: '`PAIR_SWITCHED`: a session reached by switching profile with a PIN can''t authorise a device.'
+        '404':
+          description: '`PAIR_INVALID`: no live code has that PIN.'
+        '409':
+          description: '`PAIR_USED`: the code was already claimed.'
+        '410':
+          description: '`PAIR_EXPIRED`: the code expired.'
         '429':
           description: 'Per-session rate limit hit while claiming PIN codes. Body carries `code: RATE_LIMITED`.'
+
+  /api/v1/auth/pair/pending:
+    get:
+      summary: Describe the device that asked for a PIN (browser-side)
+      description: |
+        For the confirmation step before a claim: what the device showing
+        this PIN looked like when it asked for it. Returns no token and no
+        user id, and advances nothing. Not available to API keys, and
+        throttled per session in a bucket of its own the size of the
+        claim's, since it also answers whether a PIN is live.
+      tags: [Pairing]
+      parameters:
+        - { in: query, name: pin, required: true, schema: { type: string, minLength: 6, maxLength: 6 } }
+      responses:
+        '200':
+          description: The requesting device.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      ip:           { type: string, description: 'The address the code was requested from.' }
+                      user_agent:   { type: string }
+                      requested_at: { type: string, format: date-time }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: No open code has that PIN (expired or claimed ones included); the caller learns nothing more.
+        '429':
+          description: 'Per-session rate limit hit. Body carries `code: RATE_LIMITED`.'
 
   # ── Libraries ──────────────────────────────────────────────────────────────
   /api/v1/libraries:
@@ -2670,8 +2975,20 @@ paths:
                         description: The source file's own reason (e.g. `remote_bitrate_limit`), when an optimized version replaced it (v2.6).
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '415':
+          description: '`UNSUPPORTED_CONTAINER`: the source (or a part of a stacked movie) is a playlist / reference container, not media.'
+        '422':
+          description: |
+            `SOURCE_MISSING`: with object storage, the source object (or a
+            part of a stacked movie) is gone from the bucket. The endpoint
+            reads it first to check it isn't a playlist.
         '429':
           description: The caller is at its admin-set concurrent-stream limit (`code TOO_MANY_SESSIONS`, v2.6).
+        '503':
+          description: |
+            `service_unavailable`: with object storage, the source object
+            couldn't be read (two tries) to check it isn't a playlist, so no
+            verdict is given for an unchecked source. Transient; retry.
 
   /api/v1/items/{id}/transcode:
     parameters: [{ $ref: '#/components/parameters/UUID' }]
@@ -2729,7 +3046,9 @@ paths:
             was dispatched. `code` is one of:
 
             * `SOURCE_MISSING` — the file path doesn't resolve on disk
-              (drive unmounted, file moved/deleted since scan, share offline).
+              (drive unmounted, file moved/deleted since scan, share offline),
+              or, with object storage, the source object (or a part of a
+              stacked movie) is gone from the bucket.
             * `SOURCE_UNREADABLE` — ffprobe couldn't demux the file within
               the 5 s pre-flight budget (corrupt container, zero-byte file,
               unsupported codec at the header level).
@@ -2770,6 +3089,11 @@ paths:
           description: |
             v2.6: `BURN_IN_UNAVAILABLE` when a burn-in was asked for and no
             transcode worker can do one yet (every worker predates it).
+
+            `service_unavailable`: with object storage, the source object
+            (or a part of a stacked movie) couldn't be read (two tries) to
+            check it isn't a playlist before a worker opens its URL, so no
+            session starts on an unchecked source. Transient; retry.
 
             Returned by the playlist sub-endpoint
             (`/api/v1/transcode/sessions/{sid}/playlist.m3u8`) when seg 0
@@ -2868,7 +3192,7 @@ paths:
           description: Partial content (range request).
         '401': { description: 'Bad or missing auth.' }
         '403': { description: "Caller's content-rating ceiling forbids this item, or per-library ACL denies access." }
-        '404': { description: 'File not found, soft-deleted, or item lookup failed.' }
+        '404': { description: 'File not found, soft-deleted, or item lookup failed. Also a file reached through a symbolic link that the scan found no media in, or that is no longer the file the scan probed (another size or content hash): the next scan re-reads it.' }
         '409':
           description: |
             `TRANSCODE_REQUIRED`: the play decision would convert this video for
@@ -2930,7 +3254,7 @@ paths:
             `code = DOWNLOADS_DISABLED`. Mirrored to the public
             `features.web_downloads` capabilities flag so clients hide
             the UI without needing to probe with a real download.
-        '404': { description: File not found or soft-deleted. }
+        '404': { description: 'File not found or soft-deleted, or reached through a symbolic link the scan doesn''t vouch for (as `/media/stream/{id}`).' }
 
   # ── Converted downloads ────────────────────────────────────────────────────
   /api/v1/items/{id}/downloads:
@@ -3088,15 +3412,27 @@ paths:
         The optimized version's MP4 (H.264 + AAC, faststart) with `Range`
         support. Same gates as `/media/stream/{id}` on the item: library
         ACL, rating ceiling, label restriction, parental watch limit, admin
-        playback stop. 404 once the version is deleted, or its source file
-        was deleted or replaced in place. Shows on Now Playing as a direct
-        play with `optimized_version` set (v2.6).
+        playback stop, the admin-set concurrent-stream limit, and the
+        direct-play gate, judged on the version's own bitrate and picture
+        size (the viewer's quality profile, and the internet streaming limit
+        from outside the home network). 404 once the version is deleted, or
+        its source file was deleted or replaced in place. Shows on Now
+        Playing as a direct play with `optimized_version` set (v2.6).
       tags: [Optimize, Items]
       responses:
         '200': { description: The file., content: { video/mp4: {} } }
         '206': { description: Partial content (range request). }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: |
+            `TRANSCODE_REQUIRED`: the version is over the viewer's quality
+            profile (video bitrate or resolution), or over the internet
+            streaming limit for a client outside the home network. The item's
+            `optimized_versions` leave such a version out, so a client normally
+            never meets this; play through `POST /api/v1/items/{id}/transcode`
+            instead. (Never `FILE_DAMAGED`: a version has no integrity verdict.)
+        '429': { description: '`TOO_MANY_SESSIONS`: over the admin-set concurrent-stream limit.' }
 
   /api/v1/optimize/profiles:
     get:
@@ -3248,6 +3584,20 @@ paths:
           content:
             text/vtt: {}
         '304': { description: 'If-None-Match matched the current ETag.' }
+        '422':
+          description: |
+            `SUBTITLE_TOO_LARGE`: the track converts to more than 32 MiB of
+            WebVTT, past what the server will extract, cache or serve. A real
+            track is far smaller; this is a malformed or hostile file. With
+            the subtitle cache in use the refusal is remembered, so a retry
+            gets the same answer at once without the source being read
+            again. On a server with no subtitle cache directory and no
+            offset to apply, the track is streamed as it is converted, so
+            the response is cut off at the limit instead (a 200 with a
+            truncated body). Not retryable: the track is the problem.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
         '500':
           description: |
             `SUBTITLE_PREPARING`: extracting the track failed (the code's name
@@ -3468,12 +3818,20 @@ paths:
               type: object
               required: [target_client_name, item_id]
               properties:
-                target_client_name: { type: string, description: 'Last-seen device label, e.g. "Living Room TV".' }
+                target_client_name:
+                  type: string
+                  maxLength: 128
+                  description: |
+                    Last-seen device label, e.g. "Living Room TV". At most 128
+                    bytes of UTF-8 (so fewer than 128 characters for non-ASCII
+                    names); a longer name is refused with 400. Names from
+                    `/playback/devices` always fit: progress reports keep 64
+                    bytes of client_name.
                 item_id:             { type: string, format: uuid }
                 position_ms:         { type: integer, format: int64, description: 'Where to resume; defaults to the user''s saved progress on the item.' }
       responses:
         '204': { description: 'Published to the user''s notifications stream (whether or not the target is listening) and kept for a claim.' }
-        '400': { description: 'Missing or malformed item_id or target_client_name.' }
+        '400': { description: 'Missing or malformed item_id, or target_client_name missing or longer than 128 bytes (`BAD_REQUEST`).' }
 
   /api/v1/playback/transfer/claim:
     post:
@@ -4349,6 +4707,7 @@ paths:
                   data: { $ref: '#/components/schemas/M3UImportResult' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '413': { description: File over 1 MB or over 10,000 entries (`PLAYLIST_TOO_LARGE`). }
+        '429': { description: '`RATE_LIMITED`: more than 5 imports in a minute by the same user.' }
 
   # ── Users / profile ────────────────────────────────────────────────────────
   /api/v1/users/me/password:
@@ -5217,6 +5576,60 @@ paths:
       responses:
         '204': { description: Revoked. }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/users/{id}/totp/reset:
+    parameters: [{ $ref: '#/components/parameters/UUID' }]
+    post:
+      summary: Reset another user's two-factor (admin)
+      description: |
+        Turns the account's 2FA off (secret and recovery codes deleted),
+        ends every sign-in it has and bumps its session epoch, in one
+        statement; its HLS segment tokens are revoked too. The recovery for
+        an owner who lost their authenticator, and for an account a hijacked
+        session enrolled its own authenticator on. The owner then signs in
+        with the password alone. Users with 2FA on show `totp_enabled` in
+        `GET /users`.
+
+        Takes the ACTING admin's step-up: their password, plus their own
+        code when they have 2FA on (a code counts toward their daily 2FA
+        budget, see `POST /auth/totp/verify`). A federated admin with no
+        local password proceeds and the audit entry says so. Audited as
+        `auth.totp_reset` (refusals `auth.totp_reset_denied`). An admin's
+        own 2FA is changed with `POST /auth/totp/disable`.
+      tags: [Users]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password:  { type: string, format: password, description: "The acting admin's password." }
+                totp_code: { type: string, description: "The acting admin's authenticator or recovery code, when they have 2FA on." }
+      responses:
+        '200':
+          description: Reset.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      was_enabled:      { type: boolean, description: 'Whether 2FA was on before the reset.' }
+                      sessions_revoked: { type: integer, description: 'How many sign-ins it ended.' }
+        '400':
+          description: '`TOTP_RESET_SELF`: the caller''s own account. Malformed JSON or id is `BAD_REQUEST`.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '403':
+          description: '`REAUTH_FAILED`: the acting admin''s password or code was wrong, or a step-up limit was hit. `FORBIDDEN`: not an admin.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
         '404': { $ref: '#/components/responses/NotFound' }
 
   /api/v1/users/{id}/streaming-limits:
@@ -6987,15 +7400,56 @@ paths:
               schema: { type: object, additionalProperties: true }
 
   # ── Backup (admin) ─────────────────────────────────────────────────────────
+  /api/v1/admin/backup/ticket:
+    post:
+      summary: Step up for a backup download (admin)
+      description: >-
+        Re-checks the admin's password (and 2FA code when enrolled) and mints a
+        one-time download ticket, valid for one minute and only for this admin.
+        A federated admin with no local password is let through (logged).
+      tags: [Backup]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password: { type: string }
+                totp_code: { type: string }
+      responses:
+        '200':
+          description: Ticket.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      ticket: { type: string }
+                      expires_at: { type: string, format: date-time }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { description: '`REAUTH_FAILED`: wrong password or code, or a step-up limit was hit (a code counts toward the daily 2FA budget, see `POST /auth/totp/verify`). Audited as `backup.download.denied`.' }
+        '501': { description: '`NOT_CONFIGURED`: the server was wired without the step-up check (a production build refuses to start that way), so no ticket is minted.' }
+
   /api/v1/admin/backup:
     get:
       summary: Download a backup archive (admin)
       tags: [Backup]
+      parameters:
+        - name: ticket
+          in: query
+          required: true
+          description: One-time ticket from POST /api/v1/admin/backup/ticket.
+          schema: { type: string }
       responses:
         '200':
-          description: tar.gz archive.
+          description: pg_dump custom-format archive.
           content:
-            application/gzip: {}
+            application/octet-stream: {}
+        '403': { description: 'BACKUP_TICKET_REQUIRED: no live ticket (missing, spent, expired or minted for another admin).' }
 
   /api/v1/admin/restore:
     post:
@@ -7029,6 +7483,10 @@ paths:
                   data: { type: array, items: { $ref: '#/components/schemas/ScheduledTask' } }
     post:
       summary: Create a scheduled task (admin)
+      description: |
+        Refused to personal API keys (403 `API_KEY_NOT_ALLOWED`), even an
+        admin's: a `backup_database` task writes the same dump
+        `/admin/backup` refuses a key, to a directory the caller picks.
       tags: [Tasks]
       requestBody:
         required: true
@@ -7044,6 +7502,8 @@ paths:
                 type: object
                 properties:
                   data: { $ref: '#/components/schemas/ScheduledTask' }
+        '403': { $ref: '#/components/responses/TaskAPIKeyRefused' }
+        '422': { $ref: '#/components/responses/TaskConfigRefused' }
 
   /api/v1/admin/tasks/types:
     get:
@@ -7086,6 +7546,11 @@ paths:
         '404': { description: No such task. }
     patch:
       summary: Update a scheduled task (admin)
+      description: |
+        Refused to personal API keys (403 `API_KEY_NOT_ALLOWED`). The task's
+        config is checked again only when `config` or `task_type` changes,
+        so a task whose stored config a newer server refuses can still be
+        renamed or disabled.
       tags: [Tasks]
       requestBody:
         required: true
@@ -7101,6 +7566,8 @@ paths:
                 type: object
                 properties:
                   data: { $ref: '#/components/schemas/ScheduledTask' }
+        '403': { $ref: '#/components/responses/TaskAPIKeyRefused' }
+        '422': { $ref: '#/components/responses/TaskConfigRefused' }
     delete:
       summary: Delete a scheduled task (admin)
       tags: [Tasks]
@@ -7111,6 +7578,11 @@ paths:
     parameters: [{ $ref: '#/components/parameters/UUID' }]
     post:
       summary: Run a scheduled task on the next tick (admin)
+      description: |
+        Refused to personal API keys (403 `API_KEY_NOT_ALLOWED`). A
+        `backup_database` task saved before its `output_dir` was refused
+        (a network or device path outside `BACKUP_ALLOWED_DIRS`) is still
+        queued, and its run fails with that reason.
       tags: [Tasks]
       responses:
         '200':
@@ -7124,6 +7596,7 @@ paths:
                     type: object
                     properties:
                       queued: { type: boolean }
+        '403': { $ref: '#/components/responses/TaskAPIKeyRefused' }
 
   /api/v1/admin/tasks/{id}/runs:
     parameters:
@@ -7443,7 +7916,14 @@ paths:
   /api/v1/fs/browse:
     get:
       summary: Browse server filesystem (admin)
-      description: Used by the library wizard to pick scan paths.
+      description: |
+        Used by the library wizard to pick scan paths. Browsing opens the
+        path, and on Windows a network path (`\\host\share`) makes the
+        server sign in to that host, so a cookie-authenticated request that
+        the browser marks `Sec-Fetch-Site: same-site` or `cross-site` (a link
+        or navigation from another site) is refused with 403 `CSRF_BLOCKED`,
+        although it is a GET. `Sec-Fetch-Site` `same-origin`, `none` or
+        absent, and Bearer or API-key requests, are not affected.
       tags: [Settings]
       parameters:
         - { in: query, name: path, schema: { type: string }, description: 'Absolute path; empty lists volume roots.' }
@@ -7467,6 +7947,13 @@ paths:
                             name:  { type: string }
                             path:  { type: string }
                             is_dir: { type: boolean }
+        '403':
+          description: |
+            `CSRF_BLOCKED`: a cookie-authenticated request from another site
+            (see above). `FORBIDDEN`: the caller isn't an admin.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
 
   /api/v1/arr/webhook:
     post:
@@ -8158,6 +8645,27 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    TaskAPIKeyRefused:
+      description: |
+        `API_KEY_NOT_ALLOWED`: the request was made with a personal API key.
+        Creating, changing or running a scheduled task needs a signed-in
+        admin session, whatever the key's owner (`FORBIDDEN` for a caller
+        who isn't an admin).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    TaskConfigRefused:
+      description: |
+        `VALIDATION`: the task's `config` was refused, and nothing was saved.
+        For `backup_database`: `output_dir` isn't absolute, or is a network
+        share (`\\nas\backups`, `//nas/backups`) or a `\\?\` / `\\.\` /
+        `\??\` device path that the server's `BACKUP_ALLOWED_DIRS` doesn't
+        list (a dump holds every credential hash, and on Windows writing to
+        a share sends the service account's sign-in to that host).
+        `message` says which.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
 
   schemas:
     AudiobookBookmark:
@@ -8277,20 +8785,23 @@ components:
           type: array
           items: { type: string }
           description: 'GET /api/v1/users only *(v2.6)*: when non-empty, the user sees only items carrying one of these labels. Always present, [] when none.'
+        totp_enabled:
+          type: boolean
+          description: 'GET /api/v1/users only: the user signs in with a second factor, so an admin can reset it (`POST /users/{id}/totp/reset`).'
 
     # ── Pairing ────────────────────────────────────────────────────────────
     PairCodeResponse:
       type: object
       properties:
-        pin:           { type: string, minLength: 6, maxLength: 6 }
-        device_token:  { type: string, format: uuid }
-        expires_in:    { type: integer, description: 'Seconds until expiry.' }
-        poll_interval: { type: integer, description: 'Suggested poll interval, seconds.' }
+        pin:          { type: string, minLength: 6, maxLength: 6 }
+        device_token: { type: string, format: uuid, description: 'Sent as the Bearer credential on `GET /auth/pair/poll`.' }
+        expires_at:   { type: string, format: date-time }
+        poll_after:   { type: integer, description: 'Suggested poll interval, seconds.' }
     PairPollResponse:
       type: object
       properties:
-        status: { type: string, enum: [pending, claimed, expired] }
-        tokens: { $ref: '#/components/schemas/TokenPair' }
+        status:     { type: string, enum: [pending] }
+        expires_at: { type: string, format: date-time }
 
     # ── System ─────────────────────────────────────────────────────────────
     SetupStatusEnvelope:
@@ -8787,7 +9298,7 @@ components:
         optimized_versions:
           type: array
           items: { $ref: '#/components/schemas/OptimizedVersion' }
-          description: Pre-made MP4 copies (admin "Optimize…"), highest bitrate first. Never part of `files`. Omitted when none (v2.6).
+          description: Pre-made MP4 copies (admin "Optimize…"), highest bitrate first. Never part of `files`. Only the versions the caller may direct-play from this client address (within their quality profile and, outside the home network, the internet streaming limit); the others are left out, with no stream token minted. Omitted when none (v2.6).
         musicbrainz_id:               { type: string, format: uuid, nullable: true, description: 'Primary MBID for the row''s type (recording for tracks, release-group for albums, artist for artists).' }
         musicbrainz_release_id:       { type: string, format: uuid, nullable: true }
         musicbrainz_release_group_id: { type: string, format: uuid, nullable: true }

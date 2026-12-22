@@ -82,6 +82,10 @@ services:
       # until Settings ▸ System ▸ Time zone sets one. Set TZ in .env.
       TZ: ${TZ:-UTC}
       TMDB_API_KEY: ${TMDB_API_KEY:-}
+      # This server's identity (Settings ▸ Nodes, DVR post-processing). The
+      # default is the container's host name, which changes every time the
+      # container is recreated (each upgrade).
+      NODE_ID: ${NODE_ID:-onscreen}
     ports:
       - "${SERVER_PORT:-7070}:7070"
     volumes:

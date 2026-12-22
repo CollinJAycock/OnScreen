@@ -112,10 +112,15 @@ func (s *OCRJobStore) gcLoop() {
 // Create registers a new running job and returns it ready for the
 // caller to spawn the OCR goroutine. ID is base64url-encoded random
 // bytes — long enough that an attacker can't brute-force a valid id.
-func (s *OCRJobStore) Create(fileID uuid.UUID, streamIndex int) (*OCRJob, error) {
+//
+// The returned job is a snapshot, like Get's: the goroutine the caller
+// spawns writes the stored record through Complete/Fail, possibly before
+// the caller has finished rendering its response, so handing back the
+// store's own pointer would let those writes race the caller's reads.
+func (s *OCRJobStore) Create(fileID uuid.UUID, streamIndex int) (OCRJob, error) {
 	id, err := randomJobID()
 	if err != nil {
-		return nil, err
+		return OCRJob{}, err
 	}
 	now := time.Now()
 	job := &OCRJob{
@@ -130,7 +135,7 @@ func (s *OCRJobStore) Create(fileID uuid.UUID, streamIndex int) (*OCRJob, error)
 	defer s.mu.Unlock()
 	s.gcLocked()
 	s.jobs[id] = job
-	return job, nil
+	return *job, nil
 }
 
 // Get returns a snapshot of the job by id, or false if unknown / expired.

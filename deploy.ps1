@@ -71,9 +71,25 @@ go build -ldflags "-X main.version=$version -X main.buildTime=$buildTime" -o bin
 if ($LASTEXITCODE -ne 0) { throw "Go build failed" }
 
 Write-Host "==> Running migrations..." -ForegroundColor Cyan
+# The DSN without pgxpool's pool_* parameters (pool_max_conns, ...): they size
+# the server's pools from the same DATABASE_URL (docs/deployment.md), and
+# goose's pgx driver would send them to PostgreSQL, which refuses the
+# connection. Same rules as scripts/dsn-without-pool-params.sh: in a URL only
+# the query is touched (the user info runs to the first '@' ahead of any '/'),
+# and libpq refuses an empty pair.
+function Remove-DsnPoolParams([string]$Dsn) {
+    if ($Dsn -match '^(postgres(?:ql)?://(?:[^@/]*@)?[^?]*)\?(.*)$') {
+        $base = $Matches[1]
+        $kept = @($Matches[2] -split '&' | Where-Object { $_ -ne '' -and $_ -cnotlike 'pool_*' })
+        if ($kept.Count -eq 0) { return $base }
+        return $base + '?' + ($kept -join '&')
+    }
+    if ($Dsn -match '^postgres(?:ql)?://') { return $Dsn }
+    return ($Dsn -creplace '(^|\s)pool_\w+\s*=\s*(''[^'']*''|\S*)', '')
+}
 # DSN goes to goose via GOOSE_DBSTRING (env), not argv, so the DB password
 # never appears in the process command line (visible to process listings).
-$env:GOOSE_DBSTRING = $env:DATABASE_URL
+$env:GOOSE_DBSTRING = Remove-DsnPoolParams $env:DATABASE_URL
 try {
     goose -dir internal\db\migrations postgres up
     if ($LASTEXITCODE -ne 0) { throw "Migration failed" }

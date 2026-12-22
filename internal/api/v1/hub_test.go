@@ -1,12 +1,15 @@
 package v1
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,8 +32,9 @@ type mockHubDB struct {
 	raErr   error
 	raCalls []gen.ListRecentlyAddedParams
 
-	trRows []gen.ListTrendingRow
-	trErr  error
+	trRows  []gen.ListTrendingRow
+	trErr   error
+	trCalls atomic.Int32
 }
 
 func (m *mockHubDB) ListContinueWatching(_ context.Context, _ gen.ListContinueWatchingParams) ([]gen.ListContinueWatchingRow, error) {
@@ -49,6 +53,7 @@ func (m *mockHubDB) ListRecentlyAdded(_ context.Context, arg gen.ListRecentlyAdd
 }
 
 func (m *mockHubDB) ListTrending(_ context.Context, _ gen.ListTrendingParams) ([]gen.ListTrendingRow, error) {
+	m.trCalls.Add(1)
 	if m.trErr != nil {
 		return nil, m.trErr
 	}
@@ -124,6 +129,43 @@ func TestHub_Get_Success(t *testing.T) {
 	}
 }
 
+// Trending rows are cached per instance for minutes and label-filtered only
+// in the SQL that filled the cache. A label an admin adds after that (on this
+// node or another HA node, whose cache this one's invalidation never reaches)
+// must still hide the title from a restricted profile, so the cached rows are
+// re-checked against the item's current labels on every hub fetch.
+func TestHub_Get_TrendingRefilteredByCurrentLabels(t *testing.T) {
+	keep, hide := uuid.New(), uuid.New()
+	db := &mockHubDB{trRows: []gen.ListTrendingRow{
+		{ID: hide, LibraryID: uuid.New(), Title: "Now Scary", Type: "movie"},
+		{ID: keep, LibraryID: uuid.New(), Title: "Still Fine", Type: "movie"},
+	}}
+	h := newHubHandler(db)
+	gate := &fakeLabelGate{kept: []uuid.UUID{keep}}
+
+	get := func(claims *auth.Claims) []HubItem {
+		req := httptest.NewRequest("GET", "/api/v1/hub", nil)
+		ctx := WithItemLabelGate(middleware.WithClaims(req.Context(), claims), gate)
+		rec := httptest.NewRecorder()
+		h.Get(rec, req.WithContext(ctx))
+		var resp struct {
+			Data HubResponse `json:"data"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		return resp.Data.Trending
+	}
+
+	kid := &auth.Claims{UserID: uuid.New(), BlockedLabels: []string{"scary"}}
+	if got := get(kid); len(got) != 1 || got[0].ID != keep.String() {
+		t.Fatalf("restricted trending = %+v, want only %s", got, keep)
+	}
+	// An unrestricted viewer gets every row, with no label query.
+	gate.calls = 0
+	if got := get(&auth.Claims{UserID: uuid.New()}); len(got) != 2 || gate.calls != 0 {
+		t.Fatalf("unrestricted trending = %d rows with %d label queries, want 2 and 0", len(got), gate.calls)
+	}
+}
+
 // TestHub_Get_Trending covers the v2.1 trending row — every-user-same
 // "what others are watching" surface aggregated from watch_events. The
 // handler's job is to (1) cap output at 12, (2) filter by library
@@ -176,6 +218,48 @@ func TestHub_Get_Trending(t *testing.T) {
 		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
 		if len(resp.Data.Trending) != 12 {
 			t.Errorf("trending cap: got %d, want 12", len(resp.Data.Trending))
+		}
+	})
+
+	t.Run("WithTrendingDB runs the trending query on its own surface", func(t *testing.T) {
+		// Production hands trending a surface without the read pool's 30 s
+		// statement_timeout (db.LongReads); the handler's HubDB, which has
+		// that limit, must not run it.
+		db := &mockHubDB{trErr: errors.New("canceling statement due to statement timeout")}
+		long := &mockHubDB{trRows: []gen.ListTrendingRow{
+			{ID: uuid.New(), LibraryID: uuid.New(), Title: "The Matrix", Type: "movie", UpdatedAt: pgtype.Timestamptz{Valid: false}},
+		}}
+		h := newHubHandler(db).WithTrendingDB(long)
+		rec := httptest.NewRecorder()
+		h.Get(rec, hubAuthedRequest(httptest.NewRequest("GET", "/api/v1/hub", nil)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status: got %d", rec.Code)
+		}
+		var resp struct {
+			Data HubResponse `json:"data"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		if len(resp.Data.Trending) != 1 || resp.Data.Trending[0].Title != "The Matrix" {
+			t.Errorf("trending = %+v, want the row from the WithTrendingDB surface", resp.Data.Trending)
+		}
+	})
+
+	t.Run("a failing trending query runs and is logged once per backoff", func(t *testing.T) {
+		db := &mockHubDB{trErr: errors.New("canceling statement due to statement timeout")}
+		var logs bytes.Buffer
+		h := NewHubHandler(db, slog.New(slog.NewTextHandler(&logs, nil)))
+		for i := range 3 {
+			rec := httptest.NewRecorder()
+			h.Get(rec, hubAuthedRequest(httptest.NewRequest("GET", "/api/v1/hub", nil)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("load %d: status %d", i, rec.Code)
+			}
+		}
+		if n := db.trCalls.Load(); n != 1 {
+			t.Errorf("trending queries over 3 home loads = %d, want 1 (the failure is remembered)", n)
+		}
+		if n := strings.Count(logs.String(), "hub: trending"); n != 1 {
+			t.Errorf("trending errors logged = %d, want 1:\n%s", n, logs.String())
 		}
 	})
 

@@ -83,13 +83,18 @@ generate:
 ## environment variable, not argv: a command-line argument is readable by
 ## every local user through `ps` / /proc/<pid>/cmdline while goose runs.
 ## (goose v3 merges GOOSE_DBSTRING in after the driver argument.)
+# pool_* parameters (pool_max_conns, ...) are dropped from it first: they size
+# the server's connection pools (docs/deployment.md), and goose's pgx driver
+# would send them to PostgreSQL, which refuses the connection. The DSN reaches
+# the helper on stdin, so it stays out of argv there too.
 migrate migrate-status: export GOOSE_DBSTRING = $(DATABASE_URL)
+GOOSE_WITHOUT_POOL_PARAMS = GOOSE_DBSTRING="$$(printf '%s' "$$GOOSE_DBSTRING" | sh scripts/dsn-without-pool-params.sh)"
 migrate:
-	goose -dir internal/db/migrations postgres up
+	$(GOOSE_WITHOUT_POOL_PARAMS) goose -dir internal/db/migrations postgres up
 
 ## migrate-status: show migration status
 migrate-status:
-	goose -dir internal/db/migrations postgres status
+	$(GOOSE_WITHOUT_POOL_PARAMS) goose -dir internal/db/migrations postgres status
 
 ## test-unit: run unit tests only (no external deps, <10s)
 test-unit:
@@ -222,8 +227,13 @@ coverage:
 	@echo "Coverage report: coverage.html"
 
 ## fmt: format Go and frontend code
+# Only the repo's own Go files: third_party/ holds patched copies kept
+# byte-for-byte upstream outside the patch hunks (see each README.onscreen.md),
+# and a plain `goimports -w .` would also walk node_modules and any
+# .claude/worktrees checkouts. xargs keeps the file list under the Windows
+# command-line limit.
 fmt:
-	goimports -w .
+	git ls-files -z --cached --others --exclude-standard -- '*.go' ':!:third_party/' | xargs -0 goimports -w
 	cd web && npx prettier --write .
 
 ## check: run lint + unit tests (pre-push convenience)

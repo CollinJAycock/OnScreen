@@ -11,6 +11,159 @@ API change lands only when every first-party client moves with it — see
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Watch-history retention now actually runs, and its first run can
+  delete a lot.** Expired monthly `watch_events` partitions were never
+  removed (see Fixed), so after upgrading, the first startup or monthly run
+  drops every monthly partition older than Watch History Retention
+  (`RETAIN_MONTHS`, default 24), with whatever native history or
+  Plex/Jellyfin imports they hold. Rows that sit in the catch-all default
+  partition are kept. **If you want to keep older history, raise Watch
+  History Retention before upgrading.**
+- **The shipped compose files and the Unraid template now set
+  `NODE_ID=onscreen`** (override it in `.env`). It used to default to the
+  container's host name, which changes on every recreate. Settings ▸ Nodes
+  then shows the server as "onscreen", and per-node settings saved under an
+  old container name no longer apply (they were already lost on each
+  recreate unless `hostname:` was set). **If your install pinned
+  `hostname:` or runs with host networking,** its per-node settings are
+  saved under that stable host name (still listed under Settings ▸ Nodes):
+  set `NODE_ID` to it before upgrading with the new compose file or template
+  (on Unraid, in the template variable). The HA stack leaves `NODE_ID`
+  unset so each replica keeps its own host name; keep it unique per replica.
+- Migration 00069 adds DVR capture and post-process ownership
+  (`recordings.capture_node`/`capture_heartbeat_at`,
+  `dvr_postprocess_jobs.owner_node`/`heartbeat_at`, `dvr_node_heartbeats`).
+  A recording left "recording" by a crash is marked failed within about 3
+  minutes instead of at the next startup.
+- `go.mod`, CI and release builds use Go 1.26.12; the Docker images build
+  with the newest Go 1.27.x. `.github/govulncheck-allow.txt` is now empty:
+  the two advisories it listed record fixed versions older than `go.mod`'s.
+- **Migration 00070 builds two indexes `CONCURRENTLY`, outside a
+  transaction**, so a large library keeps accepting writes. It first waits
+  for every transaction already open (a running backup, a long refresh on
+  another replica). `server migrate` and `AUTO_MIGRATE` allow 15 minutes
+  when such a migration is pending (2 otherwise) and log every 30 s which
+  session they are waiting on. If the run times out the boot fails, and the
+  next start drops the invalid index and builds it again. A container health
+  check with a short start period may report unhealthy during a long build.
+  The shipped compose `migrate` service (and `make migrate`, `migrate.sh`,
+  `docker/deploy-gpu.sh`) runs plain goose, which waits with no time limit
+  and no log lines; `docs/deployment.md` shows how to list the blocking
+  sessions and how to run `server migrate` instead. The Linux package's
+  systemd unit now gives its migrate step 20 minutes (`TimeoutStartSec`), so
+  a long build is no longer killed and retried in a loop.
+- Migration 00071 adds `watch_progress.media_type` and backfills it in one
+  UPDATE; playback heartbeats wait until it finishes. Migration 00073 builds
+  four lookup indexes, each a few seconds at self-hosted scale.
+- **`pool_max_conns` / `pool_min_conns` in `DATABASE_URL` and
+  `DATABASE_RO_URL` are honoured** instead of being overwritten by the
+  2-per-CPU default, and OnScreen strips every `pool_*` parameter before
+  handing the URL to pg_dump, pg_restore, goose or its own boot-time reads.
+  If you run psql, pg_dump or goose by hand, use a copy without them:
+  `printf '%s' "$DATABASE_URL" | sh scripts/dsn-without-pool-params.sh`.
+- **The read-only pool cancels statements after 30 s**, except two
+  background reads that run in their own read-only transaction with their
+  own limit: Trending (2 min) and the static-ABR popularity pass (10 min).
+  To change the limit on a direct PostgreSQL connection, set
+  `DATABASE_RO_URL` to a copy of `DATABASE_URL` with `statement_timeout`
+  added, on single-node installs too. **Never put `statement_timeout` in
+  `DATABASE_URL`:** psql, pg_dump and pg_restore refuse it (backups fail),
+  and migrations and refreshes would get the limit. Behind pgBouncer the
+  30 s applies.
+- Migration 00074 adds intro-detection attempt tables
+  (`intro_detection_season_attempts`, `intro_detection_episode_attempts`,
+  `intro_season_file_set()`). The first automatic intro pass after upgrading
+  examines each season that still has an unmarked episode once more, then
+  records it; markers detected before 00074 are kept.
+- New task settings: `refresh_missing_art` `retry_after_hours` (default 24,
+  0–720; set 0 and Run now to retry every poster-less title at once after
+  fixing a metadata key) and `loudness_analysis` `budget_minutes` (default
+  120, max 480). Loudness runs stop, reported as failed with the cause, only
+  when ffmpeg can't start; their summary gains `timed_out=`, `unreadable=`
+  and `out_of_time=true`. On object storage the dangling-art check is
+  skipped (`art_check=skipped (object storage)`).
+- `POST /playlists/import` answers 429 `RATE_LIMITED` past 5 imports a
+  minute per user. Asking again for a converted download you already have
+  returns that job (200) even at the 3-job cap.
+- **RTMP "go live" ingest is now off by default.** `RTMP_ENABLED`
+  defaults to `false`. If you broadcast into Live TV from OBS or ffmpeg,
+  set `RTMP_ENABLED=true` and publish port 1935 (the Unraid template has a
+  new variable for it). Settings ▸ Live TV shows the same hint when ingest
+  is off.
+- **Building the image from source needs `third_party/`.** Patched copies
+  of `github.com/yutopp/go-amf0` and `github.com/dhowden/tag` replace the
+  upstream modules (see each `README.onscreen.md`); both Dockerfiles copy
+  the folder. Dependabot bumps to those two modules have no effect while
+  the `replace` lines exist.
+- Durations already stored are clamped only when the file is rescanned;
+  until then the playlist and trickplay caps bound them. Files longer than
+  about 55 hours get a 50,000-segment adaptive-bitrate playlist, and their
+  VOD remux falls back to the live-style (EVENT) remux.
+- A direct-play, download or optimized-version connection that takes no
+  data for 10 minutes is now closed. A player paused longer than that
+  re-requests the range when it resumes.
+- **Behind HAProxy (or any proxy that doesn't set `X-Real-IP`)**, add
+  `http-request set-header X-Real-IP %[src]`: the client's own value would
+  otherwise pass through as a fallback.
+- **Backup downloads need a step-up ticket.** Scripts must first call
+  `POST /api/v1/admin/backup/ticket` with the admin's password (and 2FA
+  code), then `GET /api/v1/admin/backup?ticket=…`; a GET without a ticket
+  answers 403 `BACKUP_TICKET_REQUIRED`. `docs/restore-drill.md` has the curl
+  commands.
+- **`POST /auth/totp/setup` now needs `{"password": …}`.** The web app and
+  the updated Android phone app ask for it. Older phone builds have no
+  password field, so they can't enable 2FA (they show a generic "HTTP 400")
+  until they update.
+- **Update the desktop app with the server.** It bundles the web UI, so
+  desktop builds from before this release can't download backups (no
+  password step-up) or enable 2FA against this server until they are
+  updated; use the browser meanwhile.
+- Migration 00068 adds `api_keys.created_session_id`,
+  `api_keys.created_session_paired_by` and `sessions.paired_by_session_ids`
+  (nullable, no backfill): keys and sessions from before it have no
+  recorded origin.
+- New audit actions: `auth.login_throttled`, `auth.totp_failed`,
+  `auth.login_totp_pending`, `auth.totp_setup_denied`, `auth.totp_enable`,
+  `auth.totp_disable`, `auth.totp_reset`, `auth.totp_reset_denied`,
+  `backup.download.denied`. New error codes: `AUTH_COOKIE_CONFLICT`,
+  `TOTP_LOCKED`, `PASSWORD_REQUIRED`, `BACKUP_TICKET_REQUIRED`,
+  `TOTP_RESET_SELF`, `PAIR_EXPIRED` and `NOT_CONFIGURED` (501 on
+  `POST /admin/backup/ticket`); `PAIR_BUSY` is also returned by the new
+  pairing-code caps. `docs/api/ERROR_CODES.md` and `openapi.yaml` now
+  document the pairing codes, the `/auth/totp` family,
+  `/users/{id}/totp/reset` and `/auth/pair/pending`.
+- **Object storage with a CDN base: client bytes now stream through the
+  server by default.** The CDN base is unauthenticated, so clients are no
+  longer sent there for direct play, downloads, artwork, OPDS covers or
+  static-ABR segments. Plan bandwidth, or set the new `S3_CLIENT_PRESIGN=true`
+  once the bucket endpoint is reachable from every client over https and has
+  a CORS rule for the web app; clients then get presigned bucket URLs. The
+  CDN base still serves transcode workers' source reads.
+- With object storage, **restricted profiles' direct play and downloads
+  pass through the server** (rating ceiling, labels, watch limit or an
+  admin stream limit), so plan bandwidth for them.
+- **New `LIBRARY_LINK_ROOTS`** (comma-separated absolute paths). Debrid or
+  rclone users whose sidecars or posters are links into the mount should
+  list the mount; otherwise those `.lrc`/`.nfo`/art sidecars are skipped and
+  those posters are served re-encoded. Linked media keeps working.
+- **`backup_database` tasks writing to a network share** (`\\nas\backups`,
+  `//host/share`, `\\?\…`) now fail until the share, or a directory above
+  it, is listed in the new env-only `BACKUP_ALLOWED_DIRS` (comma-separated).
+  Local directories are unaffected.
+- Scripts that create, change or run scheduled tasks with a personal API
+  key now get 403 `API_KEY_NOT_ALLOWED`; use a signed-in session. Listing
+  tasks and runs still accepts a key.
+- With object storage, a transcode or playback decision for a source object
+  the server can't read answers 503, and a missing one 422 `SOURCE_MISSING`.
+- **Linked media is checked against its scan.** A linked media file whose
+  row has no content hash, or whose link target changed since the last
+  scan, is a 404 until the next scan re-reads it. The first play of a linked
+  title after a server restart reads 12 MiB of it (three 4 MiB samples)
+  before the first byte; the verdict is then cached, so debrid/rclone users
+  may see a short delay once per title.
+
 ### Changed
 
 - **The LG webOS app is `com.onscreen.tv` again, titled "OnScreen".** That
@@ -25,8 +178,289 @@ API change lands only when every first-party client moves with it — see
   `--chrome` to print with the installed Chrome. See
   `docs/store-assets/lg-content-store/registration-checklist.md`.
 
+### Security
+
+- **An unauthenticated RTMP peer can no longer crash the server.** go-rtmp
+  decodes a `connect` message before any stream key is checked. A 16 MB
+  connect of nested AMF0 objects overflowed the stack, and a ~40-byte one
+  declaring a 2^31-element array allocated 32 GiB; both were fatal. A peer
+  may now send at most 64 KiB before its publish is authorized, at most 64
+  unauthorized connections are open at once (8 per address, an IPv6 /64
+  counting as one), and the AMF0 decoder caps nesting at 64 levels and
+  arrays and objects at 4096 entries.
+- **A crafted FLAC or Ogg file can no longer make the scanner allocate
+  4 GiB.** The tag reader allocated an embedded picture's declared length
+  before reading any of it; the read is now bounded by the FLAC block or
+  the decoded Ogg comment.
+- **Forged media durations no longer drive unbounded work.** Probed
+  durations are clamped at scan time: against the streams' own durations,
+  to what the file size allows at 1 kbit/s, and to one week. Adaptive
+  bitrate and VOD-remux playlists stop at 50,000 segments and are streamed.
+  Trickplay skips items longer than a week and runs ffmpeg under a timeout.
+- **EPUB and CBR cover extraction is bounded.** Each archive entry is read
+  once, peeked before it is read in full, and the bytes read per book are
+  capped. A CBR stored in reverse name order no longer reads every page.
+- **Embedded subtitle extraction is capped at 32 MiB of WebVTT.** A larger
+  track answers 422 `SUBTITLE_TOO_LARGE` and is remembered, so the source
+  isn't demuxed again; a cached file over the cap from before is replaced
+  by that marker. Cached tracks are streamed instead of read whole, and
+  shifting a track over 1 MiB by an offset waits for one of 4 slots. Before,
+  a huge or compression-bomb text track could fill the cache disk and
+  crash the server.
+- **Library scans bound the sidecar files they read:** `.lrc` at 1 MiB,
+  folder and cover art at 64 MiB (local and object storage), NFO at 8 MiB.
+  Only regular files count as sidecars, so a FIFO named `movie.nfo` can no
+  longer hang a scan. An oversized file is skipped with a warning.
+- **`POST /playback/transfer` rejects a `target_client_name` over 128
+  bytes**, and each user keeps at most 16 pending transfers. Before, any
+  signed-in profile could park about 1 MB per request in server memory and
+  in Valkey.
+- **Media streams no longer clear the write deadline.** Direct play,
+  downloads, offline-download files and optimized versions close a
+  connection that takes no data for 10 minutes, so clients that stop
+  reading can't hold goroutines, files and sockets forever.
+- **A password attack can no longer lock the owner out.** The hard cap is
+  per username and source network (IPv4 /24, IPv6 /48); a higher
+  per-username cap with a growing delay sits behind it, and networks that
+  signed in to the account in the last 30 days skip that account-wide cap.
+  Applies to local and LDAP sign-in; lockouts are audited.
+- **Two-factor guesses have a daily cap** (30 misses per user), shared by
+  sign-in and the password step-ups (backup ticket, admin 2FA reset,
+  restore, worker-credentials reveal; a step-up code counts only after the
+  right password). Past it a code is refused (`TOTP_LOCKED` at sign-in) and
+  only a recovery code works; every sign-in screen says so (web, Android
+  phone and TV, Roku, webOS, Tizen, Xbox; Kodi and onscreen-cli show the
+  server's message). Failed second factors are audited.
+- **Setting up two-factor now asks for the current password**, so a
+  hijacked session can't enrol its own authenticator and lock the owner
+  out, and **admins can reset another user's two-factor** (Settings ▸ Users
+  ▸ Reset two-factor…, confirmed with the admin's own password and code;
+  it signs that user out everywhere and is audited).
+- **Refresh-token theft detection also revokes the API keys the stolen
+  sign-in minted**, including keys minted on devices it paired. A pairing
+  claimed by a sign-in that is later revoked no longer signs the device in.
+- **Downloading a database backup asks for the admin's password and 2FA
+  code**, like restore.
+- **The client IP behind HAProxy can no longer be spoofed.** Every
+  `X-Forwarded-For` header line is read, not just the first one the client
+  wrote.
+- **IPv6 clients are rate-limited per /64** (with a /48 tier on sign-in and
+  pairing), and pairing codes are capped per /64 and /48, so one IPv6
+  client can no longer hold the whole PIN space. PIN reservation is atomic.
+- **`/api/v1/auth/refresh` is covered by the login-CSRF check**, so a
+  cross-site form can't sign a victim's browser into the attacker's
+  account.
+- **A request carrying an auth cookie twice is refused** (400
+  `AUTH_COOKIE_CONFLICT`) instead of using the first copy, which another
+  app on the same host could plant; the web app signs that tab out on this
+  answer from any request and explains how to clear the site's cookies.
+- **SSO usernames are sanitised.** SAML just-in-time accounts get the same
+  cleaning as OIDC (letters, digits and `_`, at most 32 characters), and a
+  taken name falls back to `user_<hash of subject>`. LDAP throttle keys and
+  logs carry a hash of the attempted name, never the name.
+- **onscreen-cli no longer puts the access token on mpv's command line**;
+  direct play uses the file-bound stream token.
+- **`rotate-key -revoke-sessions`** ends every sign-in and API key in the
+  rotation transaction, for when the old `SECRET_KEY` leaked
+  (`docs/key-rotation.md`).
+- **CDN offload no longer hands out unsigned, never-expiring URLs.** With
+  object storage and a CDN base, direct play, downloads, artwork, OPDS
+  covers and static-ABR segments redirected to guessable `cdnBase/objectKey`
+  URLs that skipped the library ACL, rating ceiling, labels and watch limit.
+- **Object-storage playback re-checks restricted viewers on every
+  request.** Viewers with a rating ceiling, label restriction, watch limit
+  or admin stream limit are proxied instead of redirected to a presigned URL
+  that skipped later checks; other viewers' presigned URLs last the title's
+  runtime plus 2 h (24 h cap) instead of a flat 24 h, and redirects to them
+  are sent `Cache-Control: no-store`.
+- **Manifests in object storage are refused before ffprobe or ffmpeg opens
+  them.** A source object that is really an HLS/DASH/concat/SDP manifest was
+  probed through its signed URL, so ffmpeg fetched whatever it listed (SSRF).
+  This covers scans, the Dolby Vision heal, loudness, static-ABR pre-encode
+  and transcode start/decision; http(s) inputs no longer get ffmpeg's `file`
+  protocol.
+- **Planted symlinks can't serve server files.** The scanner doesn't follow
+  links to directories, devices or FIFOs; the local media store reads only
+  regular files; `/media/stream` and `/media/download` serve a linked file
+  only while it is still the file the scan probed (the file behind the link
+  must have the size and content hash recorded with that probe, checked on
+  the handle being served), so swapping a scanned film for a link to `.env`
+  no longer serves it; an `/artwork/*` original linked from outside
+  the library (and `LIBRARY_LINK_ROOTS`) is served only re-encoded as JPEG,
+  so a link to `.env` named `poster.jpg` is a 404; and `.lrc`, `.nfo` and
+  folder art (the NFO-collections sweep included) are read through a link
+  only inside the library's folders.
+  Links to real media outside the root (debrid, rclone) still work.
+- **Scheduled tasks refuse personal API keys** on create, change and run
+  (a `backup_database` task writes the same dump as `/admin/backup`), and
+  backups to network shares need `BACKUP_ALLOWED_DIRS`.
+- **Settings can no longer be used to decrypt other secrets.** A legacy
+  `encv1:` value is decrypted only under a secret-bearing key, and plain
+  settings refuse encrypted-looking values (`transcode_encoders` answers
+  422), so a TOTP, webhook or ListenBrainz ciphertext copied from a backup no
+  longer comes back decrypted through `GET /settings`.
+- **`/media/optimized/{id}` applies the direct-play gate** to the version
+  itself (quality profile and internet limit; 409 `TRANSCODE_REQUIRED`), and
+  item detail lists only the versions the viewer may play.
+- **`GET /fs/browse` refuses cross-site cookie requests** (403
+  `CSRF_BLOCKED`), so a link on another site can't make a Windows server open
+  a UNC path and send its NTLM sign-in.
+- **Label edits reach Trending at once.** Label changes drop the cached
+  row, and cached rows are re-checked against current labels for
+  label-restricted profiles on every node.
+- **Home-video event-folder names are hidden** from a rating- or
+  label-restricted profile that can see no clip in the folder.
+- **IPTV credentials stay out of DVR errors and logs.** A recording that
+  fails to start stores a fixed reason ("tuner unreachable", "all tuners
+  busy", "channel not available"), and stream and playlist URLs in errors are
+  cut to `scheme://host`.
+- **The UPnP client refuses cloud metadata endpoints** (169.254.169.254,
+  169.254.170.2, 169.254.170.23, 169.254.0.23, 100.100.100.200,
+  fd00:ec2::254, fd00:ec2::23).
+- **Anonymous status endpoints no longer cost a database query per
+  request.** `/system/capabilities`, the sign-in `*/enabled` flags,
+  `/email/enabled`, `/auth/forgot-password/enabled`, `/setup/status` and
+  `/health/ready` use 2 s in-process caches (dropped on settings writes), so
+  an anonymous flood can't hold the primary pool.
+- **`/items/position` no longer numbers the whole listing**, and the read
+  pool's 30 s statement timeout stops a few slow reads from holding every
+  read connection.
+
+### Performance
+
+- **Photo and home-video grids:** the default "Date taken" sort reads each
+  page off an index instead of sorting the whole library (migration 00070).
+- **Opening an item from a hub, Memories or search** (`/items/position`)
+  counts the rows before it off the sort's index instead of sorting and
+  numbering the whole listing; the total is the listing's own count.
+- **Watch-filtered grids** (`?watch=unwatched|in_progress|watched`) build
+  the caller's watch state once per query, for the listed type only,
+  instead of a per-show episode rollup on every page (migration 00072).
+- **Continue Watching, Next Up and grid watch badges** no longer look up the
+  media item for every watch-progress row (migration 00071).
+- **Similar artists and instant mixes** build artist profiles in one pass
+  per library and cache them for 5 minutes (a scan drops them) instead of
+  three subqueries per artist on every artist page; the mix picks tracks
+  before looking up files and ratings.
+- **M3U import** matches names with index probes in batches of 1,000
+  instead of a regexp scan of every file and track (migration 00073).
+- **Home:** concurrent Trending cache misses share one query; rows from
+  before a metadata edit are still never served after it. A failed Trending
+  fetch is remembered for 30 s, so home pages in that window show no
+  Trending row instead of re-running the query, and the error is logged
+  once.
+- **Live TV now/next** reads two programmes per channel off an index and
+  caches the result for up to 60 s (never past the end of a programme it
+  shows); creating a tuner, rescanning channels or mapping an EPG id
+  refresh it at once, and a stalled database no longer queues every Live TV
+  page behind one lock.
+- **Photos:** person suggestions start from the person's photo times, and
+  the "Who is this?" strip reads an index instead of sorting every unnamed
+  face.
+- **Now Playing and stream limits** reuse the Valkey stream listing for
+  2 s, and **LAN detection** caches the host's IPv6 prefixes for 30 s
+  instead of enumerating them on every IPv6 direct-play request.
+- **Intro detection remembers what it tried** (migration 00074). The
+  automatic pass after a scan no longer re-decodes seasons where no intro was
+  found (Season 0, specials, shows without an opening) until their files
+  change; a season that comes back examines only new or changed episodes
+  (plus a few neighbours), aligns each against its six nearest episodes
+  instead of every other one, and skips credits where a marker exists. A
+  missing ffmpeg or fpcalc stops the pass with one logged error. "Detect
+  Intros Now" stays a full re-run.
+- **Watcher, arr and podcast directory scans** clean up empty items and
+  merge duplicates only for what they touched, and bursts of triggers for a
+  library are coalesced into one scan (2 s settle); full scans keep the
+  library-wide passes.
+- **Transcode workers** pre-probe a source with the encode's probe caps and
+  reuse the result while the file is unchanged, so seek restarts and ABR
+  rung switches skip the extra ffprobe; ABR rung locks of ended sessions are
+  swept.
+- **DVR's per-minute matcher** reads no guide when no rule is enabled, and
+  otherwise only the channels and programmes the rules name, without
+  descriptions; unchanged recordings are no longer rewritten every minute
+  (which also ends a spurious per-minute warning).
+- **EPG refreshes** (XMLTV and Schedules Direct) write the guide in one
+  transaction in 500-row batches and skip unchanged programmes; a failed
+  XMLTV refresh leaves the previous guide intact.
+- **The artwork check** stats each poster against its own library's folders
+  only, and is skipped on object storage, where it could never clear
+  anything but sent a HEAD per poster every 2 h.
+- **The missing-art backfill** retries each poster-less title at most once
+  a day, longest-waiting first, without force-refreshing every season and
+  episode.
+- **Audiobook scans** ask OpenLibrary and Wikipedia once per book or author
+  per scan instead of once per chapter file (a failed lookup is retried by
+  the next chapter).
+- **Loudness analysis** sets a file that times out or can't be read aside
+  for 7 days instead of retrying it first on every run, counts attempts
+  toward `max_files`, has a time budget and runs ffmpeg at low priority.
+
 ### Fixed
 
+- **Live TV: a tuner or IPTV provider that accepts a tune but never
+  answers now fails after 30 s.** Before, it held a tuner slot until a
+  restart, and six such channels made every tune `ALL_TUNERS_BUSY`.
+- **DVR post-processing can no longer wedge.** Commercial detection runs
+  with `-nostats` and drains ffmpeg's output, and every ffprobe/ffmpeg step
+  has a time limit derived from the recording's length, so one stuck job no
+  longer stalls every later recording.
+- `make fmt` and `golangci-lint fmt` no longer rewrite `third_party/`.
+- **Subtitle OCR's 202 response is built from a snapshot of the new job.**
+  The handler read the job record while the background OCR run could
+  already be marking it failed or complete (a data race that could mix
+  running and finished fields); keep polling the job for the outcome.
+- **Signing out on one device no longer ends playback on the user's other
+  devices.** Logout ends only that device's session.
+- **onscreen-cli can sign in to a 2FA account again.** It sent
+  `challenge_token` instead of `login_challenge_token`, so every 2FA sign-in
+  failed with 401.
+- **The web Pair page** keeps Authorise disabled until it shows the
+  requesting device's address and client, says "not recognised" only for an
+  unknown code, and its code lookup has its own rate limit.
+- **Watch-history retention removes old months again.** PostgreSQL refuses
+  `DETACH … CONCURRENTLY` while the default partition exists, and the error
+  was only logged, so expired partitions were never removed. They are now
+  dropped under a 2-second lock timeout, with retries.
+- **DVR with several replicas:** restarting one replica no longer fails the
+  recordings, or the post-processing jobs, running on the others. Each
+  capture is claimed and heartbeated by its server, and only a recording
+  whose heartbeat is 3 minutes old (by the database clock) is marked
+  interrupted; only the replica that wins the claim tunes the channel. The
+  8-total / 3-per-user capture limits hold across the whole deployment.
+  Post-processing runs where the recording was captured, and a job queued
+  for a server that no longer exists is taken over by one that can see the
+  file (or fails after 15 minutes with a clear reason) instead of staying
+  queued for ever. A recording cancelled just before a restart stays
+  cancelled.
+- **Static-ABR pre-encode with a local `STATIC_ABR_ROOT` sees its finished
+  ladders**, so it stops re-encoding the same most-played titles every
+  night.
+- **Stopping transcode workers leave the fleet at once.** New playbacks are
+  no longer sent to a worker that is going away, the jobs already waiting on
+  its queue are handed to a running worker, and workers drop queued jobs
+  whose playback session ended or restarted.
+- **Podcast refresh no longer rewrites every episode row each hour**, and a
+  download interrupted by a crash or restart is reset and retried (the
+  hourly rewrite used to keep it looking fresh).
+- **Converted downloads' 3-active-job cap is enforced atomically**;
+  parallel requests could queue unlimited encodes.
+- **Intro and credits markers follow a replaced file.** When an episode's
+  file is replaced, its auto-detected markers are detected again and dropped
+  if the new file doesn't have them; manual markers are never touched.
+- **Backups and restores work with `pool_*` parameters, and in the HA
+  compose.** `pool_*` parameters in `DATABASE_URL` broke pg_dump, pg_restore
+  and the post-restore migrate, reset the base URL, log level, CORS origins
+  and tracing to defaults at boot, and stopped the Linux package's
+  `migrate.sh`, `make migrate` and `docker/deploy-gpu.sh`. In the HA compose,
+  `/admin/backup`, restore and the scheduled backup always failed, because
+  its URL sets pgx's `default_query_exec_mode`, which libpq refuses; that is
+  stripped too.
+- **Linked media whose scan probe failed is probed again** on the next scan
+  instead of staying unplayable.
+- **Local-disk installs skip the object-storage policy reads** that ran on
+  every Range request, and the object-storage manifest check is cached per
+  file.
 - **A first `docker compose up` no longer fails now and then with
   "mkdir …/floppy: file exists".** On a new `media_data` volume, Docker
   copied the image's `/media` (Alpine's empty `cdrom`, `floppy` and `usb`

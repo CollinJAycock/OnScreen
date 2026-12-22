@@ -16,7 +16,7 @@ func TestFindArtOnDisk_PriorityOrder(t *testing.T) {
 	write(t, filepath.Join(dir, "cover.jpg"), []byte("cover-bytes"))
 	write(t, filepath.Join(dir, "album.jpg"), []byte("album-bytes"))
 
-	got, ok := findArtOnDisk(dir, albumArtFilenames)
+	got, ok := findArtOnDisk(dir, albumArtFilenames, nil)
 	if !ok {
 		t.Fatal("expected a hit, got ok=false")
 	}
@@ -31,7 +31,7 @@ func TestFindArtOnDisk_PriorityOrder(t *testing.T) {
 func TestFindArtOnDisk_CaseInsensitive(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "Folder.JPG"), []byte("ok"))
-	got, ok := findArtOnDisk(dir, albumArtFilenames)
+	got, ok := findArtOnDisk(dir, albumArtFilenames, nil)
 	if !ok || string(got) != "ok" {
 		t.Errorf("case-insensitive match failed: ok=%v got=%q", ok, got)
 	}
@@ -42,7 +42,7 @@ func TestFindArtOnDisk_CaseInsensitive(t *testing.T) {
 func TestFindArtOnDisk_SkipsEmpty(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "cover.jpg"), []byte{})
-	_, ok := findArtOnDisk(dir, albumArtFilenames)
+	_, ok := findArtOnDisk(dir, albumArtFilenames, nil)
 	if ok {
 		t.Error("expected empty file to be skipped, got ok=true")
 	}
@@ -54,7 +54,7 @@ func TestFindArtOnDisk_NoMatch(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "track01.flac"), []byte("audio"))
 	write(t, filepath.Join(dir, "random.png"), []byte("other"))
-	if _, ok := findArtOnDisk(dir, albumArtFilenames); ok {
+	if _, ok := findArtOnDisk(dir, albumArtFilenames, nil); ok {
 		t.Error("expected no match, got ok=true")
 	}
 }
@@ -62,7 +62,7 @@ func TestFindArtOnDisk_NoMatch(t *testing.T) {
 // TestFindArtOnDisk_MissingDir is the common case on flat libraries
 // where os.ReadDir fails — must not panic, must return false.
 func TestFindArtOnDisk_MissingDir(t *testing.T) {
-	if _, ok := findArtOnDisk("/nonexistent/path", albumArtFilenames); ok {
+	if _, ok := findArtOnDisk("/nonexistent/path", albumArtFilenames, nil); ok {
 		t.Error("expected false for missing dir")
 	}
 }
@@ -126,7 +126,7 @@ func TestReadLRCSidecar_Happy(t *testing.T) {
 	lrc := "[00:10.00]Finished with my woman\n[00:15.00]Cause she couldn't help me with my mind"
 	write(t, filepath.Join(dir, "01 - Paranoid.lrc"), []byte(lrc))
 
-	got := readLRCSidecar(audio)
+	got := readLRCSidecar(audio, nil)
 	if got != lrc {
 		t.Errorf("readLRCSidecar returned %q, want %q", got, lrc)
 	}
@@ -139,7 +139,7 @@ func TestReadLRCSidecar_CaseInsensitive(t *testing.T) {
 	audio := filepath.Join(dir, "song.mp3")
 	write(t, audio, []byte("audio"))
 	write(t, filepath.Join(dir, "song.LRC"), []byte("[00:01.00]hello"))
-	if got := readLRCSidecar(audio); got == "" {
+	if got := readLRCSidecar(audio, nil); got == "" {
 		t.Error("expected case-insensitive match, got empty")
 	}
 }
@@ -151,7 +151,7 @@ func TestReadLRCSidecar_Missing(t *testing.T) {
 	dir := t.TempDir()
 	audio := filepath.Join(dir, "no-lyrics.flac")
 	write(t, audio, []byte("audio"))
-	if got := readLRCSidecar(audio); got != "" {
+	if got := readLRCSidecar(audio, nil); got != "" {
 		t.Errorf("expected empty for missing sidecar, got %q", got)
 	}
 }
@@ -166,7 +166,7 @@ func TestReadLRCSidecar_OtherExtensionIgnored(t *testing.T) {
 	write(t, audio, []byte("audio"))
 	write(t, filepath.Join(dir, "song.txt"), []byte("plain lyrics"))
 	write(t, filepath.Join(dir, "song.lyrics"), []byte("also lyrics"))
-	if got := readLRCSidecar(audio); got != "" {
+	if got := readLRCSidecar(audio, nil); got != "" {
 		t.Errorf("expected .txt/.lyrics to be ignored, got %q", got)
 	}
 }

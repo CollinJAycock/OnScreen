@@ -13,15 +13,17 @@ import (
 )
 
 type ApiKey struct {
-	ID         uuid.UUID          `json:"id"`
-	UserID     uuid.UUID          `json:"user_id"`
-	Name       string             `json:"name"`
-	KeyHash    string             `json:"key_hash"`
-	KeyPrefix  string             `json:"key_prefix"`
-	Scope      string             `json:"scope"`
-	CreatedAt  pgtype.Timestamptz `json:"created_at"`
-	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
-	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
+	ID                     uuid.UUID          `json:"id"`
+	UserID                 uuid.UUID          `json:"user_id"`
+	Name                   string             `json:"name"`
+	KeyHash                string             `json:"key_hash"`
+	KeyPrefix              string             `json:"key_prefix"`
+	Scope                  string             `json:"scope"`
+	CreatedAt              pgtype.Timestamptz `json:"created_at"`
+	LastUsedAt             pgtype.Timestamptz `json:"last_used_at"`
+	ExpiresAt              pgtype.Timestamptz `json:"expires_at"`
+	CreatedSessionID       pgtype.UUID        `json:"created_session_id"`
+	CreatedSessionPairedBy []uuid.UUID        `json:"created_session_paired_by"`
 }
 
 type ArrService struct {
@@ -162,6 +164,11 @@ type DownloadJob struct {
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 }
 
+type DvrNodeHeartbeat struct {
+	NodeID      string             `json:"node_id"`
+	HeartbeatAt pgtype.Timestamptz `json:"heartbeat_at"`
+}
+
 type DvrPostprocessJob struct {
 	RecordingID      uuid.UUID          `json:"recording_id"`
 	Kind             string             `json:"kind"`
@@ -170,6 +177,8 @@ type DvrPostprocessJob struct {
 	OriginalFilePath *string            `json:"original_file_path"`
 	QueuedAt         pgtype.Timestamptz `json:"queued_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	OwnerNode        *string            `json:"owner_node"`
+	HeartbeatAt      pgtype.Timestamptz `json:"heartbeat_at"`
 }
 
 type EpgProgram struct {
@@ -253,6 +262,20 @@ type ImportJob struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
 	FinishedAt pgtype.Timestamptz `json:"finished_at"`
+}
+
+type IntroDetectionEpisodeAttempt struct {
+	EpisodeID   uuid.UUID          `json:"episode_id"`
+	FileID      uuid.UUID          `json:"file_id"`
+	FileSize    int64              `json:"file_size"`
+	FileHash    string             `json:"file_hash"`
+	AttemptedAt pgtype.Timestamptz `json:"attempted_at"`
+}
+
+type IntroDetectionSeasonAttempt struct {
+	SeasonID    uuid.UUID          `json:"season_id"`
+	FileSet     string             `json:"file_set"`
+	AttemptedAt pgtype.Timestamptz `json:"attempted_at"`
 }
 
 type IntroMarker struct {
@@ -681,23 +704,25 @@ type ReadingProgress struct {
 }
 
 type Recording struct {
-	ID         uuid.UUID          `json:"id"`
-	ScheduleID pgtype.UUID        `json:"schedule_id"`
-	UserID     uuid.UUID          `json:"user_id"`
-	ChannelID  uuid.UUID          `json:"channel_id"`
-	ProgramID  pgtype.UUID        `json:"program_id"`
-	Title      string             `json:"title"`
-	Subtitle   *string            `json:"subtitle"`
-	SeasonNum  *int32             `json:"season_num"`
-	EpisodeNum *int32             `json:"episode_num"`
-	Status     string             `json:"status"`
-	StartsAt   pgtype.Timestamptz `json:"starts_at"`
-	EndsAt     pgtype.Timestamptz `json:"ends_at"`
-	FilePath   *string            `json:"file_path"`
-	ItemID     pgtype.UUID        `json:"item_id"`
-	Error      *string            `json:"error"`
-	CreatedAt  pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
+	ID                 uuid.UUID          `json:"id"`
+	ScheduleID         pgtype.UUID        `json:"schedule_id"`
+	UserID             uuid.UUID          `json:"user_id"`
+	ChannelID          uuid.UUID          `json:"channel_id"`
+	ProgramID          pgtype.UUID        `json:"program_id"`
+	Title              string             `json:"title"`
+	Subtitle           *string            `json:"subtitle"`
+	SeasonNum          *int32             `json:"season_num"`
+	EpisodeNum         *int32             `json:"episode_num"`
+	Status             string             `json:"status"`
+	StartsAt           pgtype.Timestamptz `json:"starts_at"`
+	EndsAt             pgtype.Timestamptz `json:"ends_at"`
+	FilePath           *string            `json:"file_path"`
+	ItemID             pgtype.UUID        `json:"item_id"`
+	Error              *string            `json:"error"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	CaptureNode        *string            `json:"capture_node"`
+	CaptureHeartbeatAt pgtype.Timestamptz `json:"capture_heartbeat_at"`
 }
 
 type Schedule struct {
@@ -741,19 +766,20 @@ type ServerSetting struct {
 }
 
 type Session struct {
-	ID                uuid.UUID          `json:"id"`
-	UserID            uuid.UUID          `json:"user_id"`
-	TokenHash         string             `json:"token_hash"`
-	ClientID          *string            `json:"client_id"`
-	ClientName        *string            `json:"client_name"`
-	DeviceID          *string            `json:"device_id"`
-	Platform          *string            `json:"platform"`
-	IpAddr            *netip.Addr        `json:"ip_addr"`
-	CreatedAt         pgtype.Timestamptz `json:"created_at"`
-	ExpiresAt         pgtype.Timestamptz `json:"expires_at"`
-	LastSeen          pgtype.Timestamptz `json:"last_seen"`
-	PrevTokenHash     *string            `json:"prev_token_hash"`
-	AbsoluteExpiresAt pgtype.Timestamptz `json:"absolute_expires_at"`
+	ID                 uuid.UUID          `json:"id"`
+	UserID             uuid.UUID          `json:"user_id"`
+	TokenHash          string             `json:"token_hash"`
+	ClientID           *string            `json:"client_id"`
+	ClientName         *string            `json:"client_name"`
+	DeviceID           *string            `json:"device_id"`
+	Platform           *string            `json:"platform"`
+	IpAddr             *netip.Addr        `json:"ip_addr"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
+	LastSeen           pgtype.Timestamptz `json:"last_seen"`
+	PrevTokenHash      *string            `json:"prev_token_hash"`
+	AbsoluteExpiresAt  pgtype.Timestamptz `json:"absolute_expires_at"`
+	PairedBySessionIds []uuid.UUID        `json:"paired_by_session_ids"`
 }
 
 type Studio struct {
@@ -1084,6 +1110,7 @@ type WatchProgress struct {
 	LastCompletedAt pgtype.Timestamptz `json:"last_completed_at"`
 	MarkState       *string            `json:"mark_state"`
 	MarkedAt        pgtype.Timestamptz `json:"marked_at"`
+	MediaType       *string            `json:"media_type"`
 }
 
 type WebhookEndpoint struct {

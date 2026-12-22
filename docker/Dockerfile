@@ -37,6 +37,9 @@ ARG TARGETOS
 ARG TARGETARCH
 
 COPY go.mod go.sum ./
+# Patched dependencies the go.mod replace directives point at; go mod
+# download needs their go.mod files.
+COPY third_party/ ./third_party/
 RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download
 

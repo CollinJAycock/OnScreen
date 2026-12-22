@@ -389,7 +389,8 @@ func NewRouter(h *Handlers) http.Handler {
 				for _, root := range h.ArtworkRoots() {
 					for _, path := range root.Paths {
 						abs := filepath.Join(path, clean)
-						if _, err := artStore.Stat(req.Context(), abs); err != nil {
+						// A file, not a directory named poster.jpg.
+						if _, err := mediastore.StatFile(req.Context(), artStore, abs); err != nil {
 							continue
 						}
 						// File exists; check whether the caller can see the
@@ -475,7 +476,27 @@ func NewRouter(h *Handlers) http.Handler {
 						shareable := !rated && !root.IsPrivate &&
 							h.PublicAssetCache != nil && h.PublicAssetCache()
 						// Serve resized variant if dimensions requested.
-						if (wParam > 0 || hParam > 0) && h.Artwork != nil {
+						resize := (wParam > 0 || hParam > 0) && h.Artwork != nil
+						// A symbolic link planted under a library root can
+						// point at any file the server can read, and the
+						// extension check says nothing about its target:
+						// Movies/X/fanart.jpg → /opt/onscreen/.env was
+						// served verbatim as the "original". The original
+						// goes out as it is only when the link stays inside
+						// this library's roots or LIBRARY_LINK_ROOTS;
+						// otherwise the file is decoded and re-encoded at
+						// its own size, so anything but a real image is a
+						// 404. (The resize path decodes anyway.)
+						if !resize && !mediastore.StaysInRoots(artStore, abs, root.Paths) {
+							h.Logger.Warn("artwork: link leaves the library roots; serving it re-encoded only",
+								"path", abs)
+							if h.Artwork == nil {
+								http.NotFound(w, req)
+								return
+							}
+							resize = true
+						}
+						if resize {
 							resizedCC := "private, max-age=604800, immutable"
 							if shareable {
 								resizedCC = "public, max-age=604800, immutable"
@@ -518,8 +539,9 @@ func NewRouter(h *Handlers) http.Handler {
 							_ = rc.SetWriteDeadline(time.Now().Add(artworkWriteTimeout))
 						}
 						// Serve through the media store (full Range support; 302 to
-						// a CDN when the backend offloads). 15 min bounds any signed
-						// URL — ample for an immediate client/CDN fetch.
+						// a presigned bucket URL when the backend can presign, never
+						// to the unauthenticated CDN base). 15 min bounds that URL —
+						// ample for an immediate client fetch.
 						if err := mediastore.Serve(w, req, artStore, abs, filepath.Base(abs), 15*time.Minute); err != nil {
 							if respond.IsClientGone(err) {
 								h.Logger.Debug("artwork serve: client gone", "path", abs, "error", err)
@@ -609,7 +631,11 @@ func NewRouter(h *Handlers) http.Handler {
 		// — and so is the M3U import, whose 1 MB file plus multipart framing
 		// would not fit; it caps its own body.
 		r.Use(middleware.MaxBytesBody(1<<20, "/admin/restore", "/playlists/import"))
-		// Public status endpoints — no rate limit (read-only, cheap).
+		// Public status endpoints — no rate limit, so each must stay cheap
+		// without one: the settings they read come from settings.Service's
+		// short in-process cache (publicReadKeys) and /setup/status reuses
+		// a "users exist" answer (setupDoneTTL), so a flood costs no
+		// primary-pool query or decrypt per request.
 		r.Group(func(r chi.Router) {
 			r.Get("/setup/status", h.Auth.SetupStatus)
 			r.Get("/email/enabled", h.Email.Enabled)
@@ -638,6 +664,10 @@ func NewRouter(h *Handlers) http.Handler {
 			r.Use(h.Auth_mw.Optional)
 			r.Use(middleware.RateLimit(h.RateLimiter, middleware.AuthLimit,
 				middleware.IPKey("ratelimit:auth")))
+			// IPKey buckets an IPv6 client on its /64; the /48 tier stops a
+			// client rotating across the subnets of its own allocation.
+			r.Use(middleware.RateLimit(h.RateLimiter, middleware.SiteTier(middleware.AuthLimit),
+				middleware.IPSiteKey("ratelimit:auth48")))
 			// Labels the sessions row a sign-in / refresh here creates or
 			// rotates with the requesting device (signed-in devices list).
 			r.Use(v1.CaptureSessionClient)
@@ -701,6 +731,10 @@ func NewRouter(h *Handlers) http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RateLimit(h.RateLimiter, middleware.SessionLimit,
 				middleware.IPKey("ratelimit:logout")))
+			// Optional: logout only bumps the user's session epoch (cutting
+			// every device) when the signing-out device holds a pre-sid token;
+			// otherwise deleting its session is enough. Never a 401 here.
+			r.Use(h.Auth_mw.Optional)
 			r.Post("/auth/logout", h.Auth.Logout)
 		})
 
@@ -717,9 +751,14 @@ func NewRouter(h *Handlers) http.Handler {
 			r.Group(func(r chi.Router) {
 				r.Use(middleware.RateLimit(h.RateLimiter, middleware.PairLimit,
 					middleware.IPKey("ratelimit:pair")))
+				r.Use(middleware.RateLimit(h.RateLimiter, middleware.SiteTier(middleware.PairLimit),
+					middleware.IPSiteKey("ratelimit:pair48")))
 				// The poll that redeems a claimed PIN mints the TV's session.
 				r.Use(v1.CaptureSessionClient)
-				r.Post("/auth/pair/code", h.Pair.CreateCode)
+				// Each code holds a PIN for 10 minutes: cap how many one
+				// prefix (and the server) can hold, not just the request rate.
+				r.With(middleware.PairCodeGuard(h.RateLimiter, middleware.DefaultPairCodeLimits)).
+					Post("/auth/pair/code", h.Pair.CreateCode)
 				r.Get("/auth/pair/poll", h.Pair.Poll)
 			})
 		}
@@ -1000,10 +1039,15 @@ func NewRouter(h *Handlers) http.Handler {
 					middleware.RateLimit(h.RateLimiter, middleware.AuthLimit, middleware.SessionKey("pairclaim"))).
 					Post("/auth/pair/claim", h.Pair.Claim)
 				// Attestation read for the confirmation screen: what device
-				// asked for this PIN. Same bucket as the claim itself, since it
-				// also answers "does this PIN exist".
+				// asked for this PIN. Its own bucket of the same size: the pair
+				// page looks the code up before every Authorise, so sharing the
+				// claim's bucket spent it twice per pairing and a user who
+				// mistyped a few codes was refused the claim itself. The lookup
+				// also answers "does this PIN exist", so per-session guessing
+				// is bounded at twice the claim rate, still far below what
+				// covering the 10^6-PIN space would take.
 				r.With(middleware.RefuseAPIKey,
-					middleware.RateLimit(h.RateLimiter, middleware.AuthLimit, middleware.SessionKey("pairclaim"))).
+					middleware.RateLimit(h.RateLimiter, middleware.AuthLimit, middleware.SessionKey("pairpending"))).
 					Get("/auth/pair/pending", h.Pair.Pending)
 			}
 
@@ -1044,12 +1088,21 @@ func NewRouter(h *Handlers) http.Handler {
 					}
 					r.Get("/users/{id}/libraries", h.User.GetUserLibraries)
 					r.Put("/users/{id}/libraries", h.User.SetUserLibraries)
+					// Reset another account's two-factor (with the acting
+					// admin's password step-up).
+					if h.TOTP != nil {
+						r.Post("/users/{id}/totp/reset", h.TOTP.AdminReset)
+					}
 				})
 			}
 
 			// Filesystem browser — admin only (exposes server directory structure).
 			if h.FS != nil {
 				r.Group(func(r chi.Router) {
+					// Browsing opens the path, and a UNC path makes a Windows
+					// server authenticate to that host: a cross-site link
+					// must not be able to drive it with an admin's cookie.
+					r.Use(middleware.SameOriginCookieRead)
 					r.Use(h.Auth_mw.AdminRequired)
 					r.Get("/fs/browse", h.FS.Browse)
 				})
@@ -1181,6 +1234,9 @@ func NewRouter(h *Handlers) http.Handler {
 					// A backup holds every credential hash on the server.
 					r.Use(middleware.RefuseAPIKey)
 					r.Use(h.Auth_mw.AdminRequired)
+					// The download takes a one-time ticket from the
+					// password step-up (POST /admin/backup/ticket).
+					r.Post("/admin/backup/ticket", h.Backup.DownloadTicket)
 					r.Get("/admin/backup", h.Backup.Download)
 					r.Post("/admin/restore", h.Backup.Restore)
 				})
@@ -1233,12 +1289,16 @@ func NewRouter(h *Handlers) http.Handler {
 				r.Group(func(r chi.Router) {
 					r.Use(h.Auth_mw.AdminRequired)
 					r.Get("/admin/tasks", h.Tasks.List)
-					r.Post("/admin/tasks", h.Tasks.Create)
+					// Creating, changing or running a task is refused a
+					// personal API key: a backup_database task writes the
+					// same dump /admin/backup refuses a key, to a directory
+					// the caller picks.
+					r.With(middleware.RefuseAPIKey).Post("/admin/tasks", h.Tasks.Create)
 					r.Get("/admin/tasks/types", h.Tasks.ListTypes)
 					r.Get("/admin/tasks/{id}", h.Tasks.Get)
-					r.Patch("/admin/tasks/{id}", h.Tasks.Update)
+					r.With(middleware.RefuseAPIKey).Patch("/admin/tasks/{id}", h.Tasks.Update)
 					r.Delete("/admin/tasks/{id}", h.Tasks.Delete)
-					r.Post("/admin/tasks/{id}/run", h.Tasks.RunNow)
+					r.With(middleware.RefuseAPIKey).Post("/admin/tasks/{id}/run", h.Tasks.RunNow)
 					r.Get("/admin/tasks/{id}/runs", h.Tasks.Runs)
 				})
 			}
@@ -1444,9 +1504,13 @@ func NewRouter(h *Handlers) http.Handler {
 				r.Put("/playlists/{id}/items/order", h.Playlists.Reorder)
 				// M3U export (a download) and import (a multipart upload,
 				// exempt from the 1 MB body cap above; the handler caps the
-				// file itself at 1 MB and 10,000 entries).
+				// file itself at 1 MB and 10,000 entries). Each import runs
+				// up to 10,000 name lookups and creates a playlist, so it has
+				// its own small per-user bucket.
 				r.Get("/playlists/{id}/export.m3u8", h.Playlists.ExportM3U)
-				r.Post("/playlists/import", h.Playlists.ImportM3U)
+				r.With(middleware.RateLimit(h.RateLimiter, playlistImportLimit,
+					middleware.SessionKey("ratelimit:playlist_import"))).
+					Post("/playlists/import", h.Playlists.ImportM3U)
 			}
 
 			// Photo albums — ownership-checked, per-user. Items must be type='photo'.
@@ -1925,6 +1989,10 @@ func serveEmbeddedFile(fsys fs.FS, w http.ResponseWriter, req *http.Request, nam
 // single click, so 60/min is far above real use while bounding the per-episode
 // write fan-out of show and season marks.
 var watchMarkLimit = middleware.RateLimitConfig{Limit: 60, Window: time.Minute}
+
+// playlistImportLimit caps M3U playlist imports per user. Importing is a
+// click per file; each one can look up 10,000 file names and titles.
+var playlistImportLimit = middleware.RateLimitConfig{Limit: 5, Window: time.Minute}
 
 // userExportLimit caps "Download my data" archives per user. One is a click;
 // five a minute leaves room for a retry while bounding the history paging.

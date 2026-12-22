@@ -287,3 +287,40 @@ describe('the app language (Accept-Language)', () => {
     expect(sent).toEqual(['en', 'zh-Hans']);
   });
 });
+
+// The 2FA step's refusals are 401s. Past the server's daily cap even the
+// right code is refused (TOTP_LOCKED), and the sign-in page has to say so;
+// every 401 used to arrive as a bare UNAUTHORIZED, so it could only show
+// "not authenticated" and the owner kept retyping a good code.
+describe('a 401 keeps the server\'s error code', () => {
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', memoryStorage());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('TOTP_LOCKED reaches the 2FA step', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      respond(401, { error: { code: 'TOTP_LOCKED', message: 'too many wrong codes today' } }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new ApiClient();
+    client.setOrigin(ORIGIN);
+    const err = await client.totpVerify('challenge', '123456').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Unauthorized);
+    expect((err as Unauthorized).code).toBe('TOTP_LOCKED');
+    expect((err as Unauthorized).message).toBe('not authenticated');
+    expect(client.getToken()).toBeNull();
+  });
+
+  it('a 401 with no envelope is a plain UNAUTHORIZED', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ...respond(401), json: async () => { throw new SyntaxError('bad'); } }));
+    const client = new ApiClient();
+    client.setOrigin(ORIGIN);
+    const err = await client.totpVerify('challenge', '123456').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Unauthorized);
+    expect((err as Unauthorized).code).toBe('UNAUTHORIZED');
+  });
+});

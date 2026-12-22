@@ -501,6 +501,8 @@
   "ui.twoFactor.on": "Activada",
   "ui.twoFactor.starting": "Iniciando…",
   "ui.twoFactor.enable": "Activar 2FA",
+  "ui.twoFactor.passwordLabel": "Contraseña actual",
+  "ui.twoFactor.passwordHint": "Para configurar la verificación en dos pasos se pide tu contraseña actual.",
   "ui.twoFactor.step1": "{scan} con tu app de autenticación o escribe la clave a mano.",
   "ui.twoFactor.step1Strong": "Escanea este código QR",
   "ui.twoFactor.qrAlt": "Código QR de 2FA",

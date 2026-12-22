@@ -497,6 +497,8 @@
   "ui.twoFactor.on": "已开启",
   "ui.twoFactor.starting": "正在开始…",
   "ui.twoFactor.enable": "开启双重验证",
+  "ui.twoFactor.passwordLabel": "当前密码",
+  "ui.twoFactor.passwordHint": "设置双重验证需要输入你的当前密码。",
   "ui.twoFactor.step1": "在身份验证器应用中{scan}，或手动输入密钥。",
   "ui.twoFactor.step1Strong": "扫描此二维码",
   "ui.twoFactor.qrAlt": "双重验证二维码",

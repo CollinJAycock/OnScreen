@@ -106,7 +106,10 @@ WHERE library_id = $1 AND type = $2 AND deleted_at IS NULL
   AND ($6::numeric IS NULL OR rating >= $6)
   AND ($7::int IS NULL OR content_rating_rank(content_rating) <= $7)
   AND media_item_labels_permitted(labels, parent_id, $8::text[], $9::text[])
-  AND ($10::text IS NULL OR media_watch_bucket($11::uuid, id, type, $7::int) = $10::text)
+  AND ($10::text IS NULL OR CASE WHEN $10::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($11::uuid, $2, $7::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($11::uuid, $2, $7::int) w
+                      WHERE w.bucket = $10::text) END)
 `
 
 type CountMediaItemsFilteredParams struct {
@@ -123,6 +126,11 @@ type CountMediaItemsFilteredParams struct {
 	WatchUserID   uuid.UUID      `json:"watch_user_id"`
 }
 
+// The total of a filtered listing: ListMediaItemsBy*'s filters, copied.
+// The watch filter here and in every listing is a membership test against
+// media_watch_started (00072), the set of items the user has started with
+// their bucket, built once per query as a hashed subplan: an uncorrelated
+// IN / NOT IN, so the listed type is passed as $2, never the row's own.
 func (q *Queries) CountMediaItemsFiltered(ctx context.Context, arg CountMediaItemsFilteredParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countMediaItemsFiltered,
 		arg.LibraryID,
@@ -1798,24 +1806,35 @@ WITH collabs AS (
       AND c.deleted_at IS NULL
       AND c.title ~* '(\s*,\s*|\s*/\s*|\s+(&|and|feat\.?|ft\.?|featuring|with)\s+|\s+-\s+)'
       AND ($1::uuid IS NULL OR c.library_id = $1)
+),
+matches AS (
+    SELECT c.collab_id, p.id AS survivor_id, 0 AS side
+    FROM collabs c
+    JOIN media_items p
+      ON p.title_fold = lower(c.left_primary)
+     AND p.type = 'artist'
+     AND p.parent_id IS NULL
+     AND p.deleted_at IS NULL
+     AND p.library_id = c.library_id
+     AND p.id <> c.collab_id
+    UNION ALL
+    SELECT c.collab_id, p.id AS survivor_id, 1 AS side
+    FROM collabs c
+    JOIN media_items p
+      ON p.title_fold = lower(c.right_primary)
+     AND p.type = 'artist'
+     AND p.parent_id IS NULL
+     AND p.deleted_at IS NULL
+     AND p.library_id = c.library_id
+     AND p.id <> c.collab_id
 )
-SELECT DISTINCT ON (c.collab_id)
-       c.collab_id AS loser_id,
-       p.id::uuid  AS survivor_id
-FROM collabs c
-JOIN media_items p
-  ON p.type = 'artist'
- AND p.parent_id IS NULL
- AND p.deleted_at IS NULL
- AND p.library_id = c.library_id
- AND p.id <> c.collab_id
- AND (
-     lower(unaccent(p.title)) = lower(c.left_primary)
-     OR lower(unaccent(p.title)) = lower(c.right_primary)
- )
-ORDER BY c.collab_id,
-         -- left-match first (TRUE sorts before FALSE under DESC).
-         (lower(unaccent(p.title)) = lower(c.left_primary)) DESC
+SELECT DISTINCT ON (matches.collab_id)
+       matches.collab_id AS loser_id,
+       matches.survivor_id::uuid AS survivor_id
+FROM matches
+ORDER BY matches.collab_id,
+         -- left-match first.
+         matches.side ASC
 `
 
 type ListCollabArtistMergesRow struct {
@@ -1847,6 +1866,13 @@ type ListCollabArtistMergesRow struct {
 // DISTINCT ON dedupes per-loser when both halves match an existing
 // canonical; the ORDER BY makes the left match win, matching the
 // existing precedence convention.
+//
+// Each candidate name is matched against the stored title_fold
+// (lower(unaccent(title)), migration 00062) by plain equality, one join per
+// side, so the planner can hash-join collabs against the library's
+// artists. The former "unaccent(p.title) = left OR = right" condition forced
+// a nested loop that unaccented every artist once per collab row, on every
+// music scan.
 func (q *Queries) ListCollabArtistMerges(ctx context.Context, libraryID pgtype.UUID) ([]ListCollabArtistMergesRow, error) {
 	rows, err := q.db.Query(ctx, listCollabArtistMerges, libraryID)
 	if err != nil {
@@ -2271,6 +2297,90 @@ func (q *Queries) ListDuplicateTopLevelItems(ctx context.Context, arg ListDuplic
 	return items, nil
 }
 
+const listDuplicateTopLevelItemsIn = `-- name: ListDuplicateTopLevelItemsIn :many
+WITH RECURSIVE scope AS (
+    SELECT mi.id, mi.parent_id FROM media_items mi WHERE mi.id = ANY($1::uuid[])
+    UNION
+    SELECT mi.id, mi.parent_id FROM media_items mi JOIN scope s ON mi.id = s.parent_id
+),
+scope_norms AS (
+    SELECT DISTINCT normalize_dedupe_title(mi.title) AS norm
+    FROM media_items mi
+    WHERE mi.id IN (SELECT scope.id FROM scope)
+      AND mi.type = $2
+      AND mi.parent_id IS NULL
+      AND mi.deleted_at IS NULL
+      AND mi.library_id = $3
+),
+normalized AS (
+    SELECT m.id, m.library_id, m.type, m.year, m.tmdb_id, m.tvdb_id, m.poster_path, m.created_at,
+           normalize_dedupe_title(m.title) AS norm
+    FROM media_items m
+    WHERE m.type = $2
+      AND m.parent_id IS NULL
+      AND m.deleted_at IS NULL
+      AND m.library_id = $3
+),
+ranked AS (
+    SELECT id, library_id, norm, year,
+           FIRST_VALUE(id)   OVER w AS survivor_id,
+           FIRST_VALUE(year) OVER w AS survivor_year,
+           ROW_NUMBER()      OVER w AS rn
+    FROM normalized
+    WHERE norm <> ''
+      AND norm IN (SELECT scope_norms.norm FROM scope_norms)
+    WINDOW w AS (
+        PARTITION BY library_id, norm
+        ORDER BY (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL) DESC,
+                 (poster_path IS NOT NULL) DESC,
+                 (year IS NOT NULL) DESC,
+                 created_at ASC,
+                 id ASC
+    )
+)
+SELECT id AS loser_id, survivor_id::uuid AS survivor_id
+FROM ranked
+WHERE rn > 1
+  AND (year IS NULL OR survivor_year IS NULL OR abs(year - survivor_year) <= 5)
+`
+
+type ListDuplicateTopLevelItemsInParams struct {
+	ItemIds   []uuid.UUID `json:"item_ids"`
+	ItemType  string      `json:"item_type"`
+	LibraryID uuid.UUID   `json:"library_id"`
+}
+
+type ListDuplicateTopLevelItemsInRow struct {
+	LoserID    uuid.UUID `json:"loser_id"`
+	SurvivorID uuid.UUID `json:"survivor_id"`
+}
+
+// ListDuplicateTopLevelItems for one library, limited to the duplicate
+// groups that hold a top-level item of the scope: the given items (what a
+// directory scan touched) and their ancestors. Same normalization, survivor
+// ranking and year tolerance, so a group is merged exactly as the
+// library-wide pass would merge it; groups outside the scope are left for
+// the next full scan.
+func (q *Queries) ListDuplicateTopLevelItemsIn(ctx context.Context, arg ListDuplicateTopLevelItemsInParams) ([]ListDuplicateTopLevelItemsInRow, error) {
+	rows, err := q.db.Query(ctx, listDuplicateTopLevelItemsIn, arg.ItemIds, arg.ItemType, arg.LibraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDuplicateTopLevelItemsInRow{}
+	for rows.Next() {
+		var i ListDuplicateTopLevelItemsInRow
+		if err := rows.Scan(&i.LoserID, &i.SurvivorID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listEmptyBookAuthors = `-- name: ListEmptyBookAuthors :many
 SELECT id
 FROM media_items mi
@@ -2312,7 +2422,9 @@ const listFileScanSnapshotsForLibrary = `-- name: ListFileScanSnapshotsForLibrar
 SELECT mf.id, mf.media_item_id, mf.file_path, mf.file_size, mf.file_hash,
        mf.status, mf.scanned_at, mf.duration_ms, mf.hdr_type, mf.dv_profile,
        mf.edition, mf.part_index,
-       (tcs.file_id IS NOT NULL)::boolean AS credits_scanned
+       (tcs.file_id IS NOT NULL)::boolean AS credits_scanned,
+       (mf.video_codec IS NOT NULL OR mf.audio_codec IS NOT NULL
+        OR mf.resolution_w IS NOT NULL)::boolean AS probed
 FROM media_files mf
 JOIN media_items mi ON mi.id = mf.media_item_id
 LEFT JOIN track_credit_scans tcs ON tcs.file_id = mf.id
@@ -2333,6 +2445,7 @@ type ListFileScanSnapshotsForLibraryRow struct {
 	Edition        *string            `json:"edition"`
 	PartIndex      *int16             `json:"part_index"`
 	CreditsScanned bool               `json:"credits_scanned"`
+	Probed         bool               `json:"probed"`
 }
 
 // The scanner's per-scan view of a library's file rows, read once when a
@@ -2347,7 +2460,9 @@ type ListFileScanSnapshotsForLibraryRow struct {
 // is healed by the fast paths. The credits flag is a LEFT JOIN on
 // track_credit_scans' primary key rather than EXISTS: the planner costed
 // the EXISTS form high enough to JIT-compile it, which on a 200k-row library
-// took longer than the query itself.
+// took longer than the query itself. probed: the scan's probe recorded a
+// stream or a picture size, so a linked file whose probe failed (minimal
+// metadata) is not fast-skipped but probed again.
 func (q *Queries) ListFileScanSnapshotsForLibrary(ctx context.Context, libraryID uuid.UUID) ([]ListFileScanSnapshotsForLibraryRow, error) {
 	rows, err := q.db.Query(ctx, listFileScanSnapshotsForLibrary, libraryID)
 	if err != nil {
@@ -2371,6 +2486,7 @@ func (q *Queries) ListFileScanSnapshotsForLibrary(ctx context.Context, libraryID
 			&i.Edition,
 			&i.PartIndex,
 			&i.CreditsScanned,
+			&i.Probed,
 		); err != nil {
 			return nil, err
 		}
@@ -2854,7 +2970,10 @@ FROM (
           AND ($6::numeric IS NULL OR rating >= $6)
           AND ($7::int IS NULL OR content_rating_rank(content_rating) <= $7)
           AND media_item_labels_permitted(labels, parent_id, $8::text[], $9::text[])
-          AND ($10::text IS NULL OR media_watch_bucket($11::uuid, id, type, $7::int) = $10::text)
+          AND ($10::text IS NULL OR CASE WHEN $10::text = 'unwatched'
+               THEN id NOT IN (SELECT w.item_id FROM media_watch_started($11::uuid, $2, $7::int) w)
+               ELSE id IN (SELECT w.item_id FROM media_watch_started($11::uuid, $2, $7::int) w
+                              WHERE w.bucket = $10::text) END)
     ) items
 ) numbered
 GROUP BY letter
@@ -3098,7 +3217,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY created_at DESC, id
 LIMIT $3 OFFSET $4
 `
@@ -3229,7 +3351,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY created_at ASC, id
 LIMIT $3 OFFSET $4
 `
@@ -3361,7 +3486,10 @@ WHERE m.library_id = $1
   AND ($8::numeric IS NULL OR m.rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(m.content_rating) <= $9)
   AND media_item_labels_permitted(m.labels, m.parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, m.id, m.type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN m.id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE m.id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY p.sort_title ASC NULLS LAST, p.id, m.year ASC NULLS LAST, m.sort_title ASC, m.id
 LIMIT $3 OFFSET $4
 `
@@ -3498,7 +3626,10 @@ WHERE m.library_id = $1
   AND ($8::numeric IS NULL OR m.rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(m.content_rating) <= $9)
   AND media_item_labels_permitted(m.labels, m.parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, m.id, m.type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN m.id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE m.id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY p.sort_title DESC NULLS LAST, p.id, m.year ASC NULLS LAST, m.sort_title ASC, m.id
 LIMIT $3 OFFSET $4
 `
@@ -3630,7 +3761,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY rating DESC NULLS LAST, sort_title ASC, id
 LIMIT $3 OFFSET $4
 `
@@ -3761,7 +3895,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY rating ASC NULLS LAST, sort_title ASC, id
 LIMIT $3 OFFSET $4
 `
@@ -3959,7 +4096,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY originally_available_at DESC NULLS LAST, created_at DESC, id
 LIMIT $3 OFFSET $4
 `
@@ -4013,6 +4153,8 @@ type ListMediaItemsByTakenAtRow struct {
 
 // Sort by originally_available_at DESC. Photos mirror EXIF DateTimeOriginal
 // onto this column at scan time, so this is the natural "Date taken" sort.
+// idx_media_items_lib_type_taken_desc (00070) matches this ORDER BY for
+// photos and home videos; ListMediaItemsByTakenAtAsc has its own _asc index.
 func (q *Queries) ListMediaItemsByTakenAt(ctx context.Context, arg ListMediaItemsByTakenAtParams) ([]ListMediaItemsByTakenAtRow, error) {
 	rows, err := q.db.Query(ctx, listMediaItemsByTakenAt,
 		arg.LibraryID,
@@ -4092,7 +4234,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY originally_available_at ASC NULLS LAST, created_at ASC, id
 LIMIT $3 OFFSET $4
 `
@@ -4223,7 +4368,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY sort_title ASC, id
 LIMIT $3 OFFSET $4
 `
@@ -4354,7 +4502,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY sort_title DESC, id
 LIMIT $3 OFFSET $4
 `
@@ -4485,7 +4636,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY year ASC NULLS LAST, sort_title ASC, id
 LIMIT $3 OFFSET $4
 `
@@ -4616,7 +4770,10 @@ WHERE library_id = $1
   AND ($8::numeric IS NULL OR rating >= $8)
   AND ($9::int IS NULL OR content_rating_rank(content_rating) <= $9)
   AND media_item_labels_permitted(labels, parent_id, $10::text[], $11::text[])
-  AND ($12::text IS NULL OR media_watch_bucket($13::uuid, id, type, $9::int) = $12::text)
+  AND ($12::text IS NULL OR CASE WHEN $12::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started($13::uuid, $2, $9::int) w
+                      WHERE w.bucket = $12::text) END)
 ORDER BY year DESC NULLS LAST, sort_title ASC, id
 LIMIT $3 OFFSET $4
 `
@@ -4962,6 +5119,53 @@ func (q *Queries) ListMediaItemsMissingArt(ctx context.Context, limit int32) ([]
 	return items, nil
 }
 
+const listMediaItemsMissingArtDue = `-- name: ListMediaItemsMissingArtDue :many
+SELECT id, title
+FROM media_items
+WHERE type IN ('movie', 'show')
+  AND poster_path IS NULL
+  AND deleted_at IS NULL
+  AND (last_enrich_attempted_at IS NULL
+       OR last_enrich_attempted_at < NOW() - make_interval(hours => $1::int))
+ORDER BY last_enrich_attempted_at ASC NULLS FIRST, created_at DESC
+LIMIT $2
+`
+
+type ListMediaItemsMissingArtDueParams struct {
+	RetryAfterHours int32 `json:"retry_after_hours"`
+	BatchLimit      int32 `json:"batch_limit"`
+}
+
+type ListMediaItemsMissingArtDueRow struct {
+	ID    uuid.UUID `json:"id"`
+	Title string    `json:"title"`
+}
+
+// The scheduled refresh_missing_art backfill's pool: poster-less top-level
+// items whose last enrichment attempt is older than the retry interval (or
+// was never made), least recently attempted first. The backfill stamps
+// last_enrich_attempted_at on every attempt, so the same newest titles are
+// no longer re-run every 2 h while older ones never get a turn.
+func (q *Queries) ListMediaItemsMissingArtDue(ctx context.Context, arg ListMediaItemsMissingArtDueParams) ([]ListMediaItemsMissingArtDueRow, error) {
+	rows, err := q.db.Query(ctx, listMediaItemsMissingArtDue, arg.RetryAfterHours, arg.BatchLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMediaItemsMissingArtDueRow{}
+	for rows.Next() {
+		var i ListMediaItemsMissingArtDueRow
+		if err := rows.Scan(&i.ID, &i.Title); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMissingFilesOlderThan = `-- name: ListMissingFilesOlderThan :many
 SELECT id, media_item_id, file_path, file_size, container, video_codec,
        audio_codec, resolution_w, resolution_h, bitrate, hdr_type, frame_rate,
@@ -5146,6 +5350,89 @@ func (q *Queries) ListPrefixDuplicateTopLevelItems(ctx context.Context, arg List
 	items := []ListPrefixDuplicateTopLevelItemsRow{}
 	for rows.Next() {
 		var i ListPrefixDuplicateTopLevelItemsRow
+		if err := rows.Scan(&i.LoserID, &i.SurvivorID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPrefixDuplicateTopLevelItemsIn = `-- name: ListPrefixDuplicateTopLevelItemsIn :many
+WITH RECURSIVE scope AS (
+    SELECT mi.id, mi.parent_id FROM media_items mi WHERE mi.id = ANY($1::uuid[])
+    UNION
+    SELECT mi.id, mi.parent_id FROM media_items mi JOIN scope s ON mi.id = s.parent_id
+),
+normalized AS (
+    SELECT m.id, m.library_id, m.type, m.year, m.tmdb_id, m.tvdb_id, m.poster_path, m.created_at,
+           normalize_dedupe_title(m.title) AS norm
+    FROM media_items m
+    WHERE m.type = $2
+      AND m.parent_id IS NULL
+      AND m.deleted_at IS NULL
+      AND m.library_id = $3
+),
+losers AS (
+    SELECT id, norm
+    FROM normalized
+    WHERE tmdb_id IS NULL AND tvdb_id IS NULL AND year IS NULL
+      AND norm <> ''
+),
+survivors AS (
+    SELECT id, norm, poster_path, created_at
+    FROM normalized
+    WHERE (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL)
+      AND norm <> ''
+),
+candidates AS (
+    SELECT l.id, l.norm FROM losers l WHERE l.id IN (SELECT scope.id FROM scope)
+    UNION
+    SELECT l.id, l.norm
+    FROM losers l
+    JOIN survivors s ON l.norm LIKE s.norm || ' %'
+    WHERE s.id IN (SELECT scope.id FROM scope)
+)
+SELECT DISTINCT ON (l.id)
+       l.id  AS loser_id,
+       s.id::uuid AS survivor_id
+FROM candidates l
+JOIN survivors s
+  ON l.norm LIKE s.norm || ' %'
+ORDER BY l.id,
+         length(s.norm) DESC,
+         (s.poster_path IS NOT NULL) DESC,
+         s.created_at ASC,
+         s.id ASC
+`
+
+type ListPrefixDuplicateTopLevelItemsInParams struct {
+	ItemIds   []uuid.UUID `json:"item_ids"`
+	ItemType  string      `json:"item_type"`
+	LibraryID uuid.UUID   `json:"library_id"`
+}
+
+type ListPrefixDuplicateTopLevelItemsInRow struct {
+	LoserID    uuid.UUID `json:"loser_id"`
+	SurvivorID uuid.UUID `json:"survivor_id"`
+}
+
+// ListPrefixDuplicateTopLevelItems for one library, limited to the scope
+// (the given items and their ancestors): losers in the scope, and losers
+// that extend a survivor in the scope. Each candidate loser still goes to
+// its best survivor across the whole library, as in the library-wide pass.
+func (q *Queries) ListPrefixDuplicateTopLevelItemsIn(ctx context.Context, arg ListPrefixDuplicateTopLevelItemsInParams) ([]ListPrefixDuplicateTopLevelItemsInRow, error) {
+	rows, err := q.db.Query(ctx, listPrefixDuplicateTopLevelItemsIn, arg.ItemIds, arg.ItemType, arg.LibraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPrefixDuplicateTopLevelItemsInRow{}
+	for rows.Next() {
+		var i ListPrefixDuplicateTopLevelItemsInRow
 		if err := rows.Scan(&i.LoserID, &i.SurvivorID); err != nil {
 			return nil, err
 		}
@@ -5377,6 +5664,51 @@ func (q *Queries) ListRecentlyAdded(ctx context.Context, arg ListRecentlyAddedPa
 	return items, nil
 }
 
+const listScopeAncestors = `-- name: ListScopeAncestors :many
+WITH RECURSIVE scope AS (
+    SELECT mi.id, mi.parent_id FROM media_items mi WHERE mi.id = ANY($3::uuid[])
+    UNION
+    SELECT mi.id, mi.parent_id FROM media_items mi JOIN scope s ON mi.id = s.parent_id
+)
+SELECT mi.id
+FROM media_items mi
+WHERE mi.id IN (SELECT scope.id FROM scope)
+  AND mi.library_id = $1
+  AND mi.type = $2
+  AND mi.deleted_at IS NULL
+ORDER BY mi.id
+`
+
+type ListScopeAncestorsParams struct {
+	LibraryID uuid.UUID   `json:"library_id"`
+	ItemType  string      `json:"item_type"`
+	ItemIds   []uuid.UUID `json:"item_ids"`
+}
+
+// The live items of one type in one library among the given items and their
+// ancestors: the artists (or authors) a directory scan touched, read after
+// that scan's merges so an album that moved to a surviving artist is found
+// under it.
+func (q *Queries) ListScopeAncestors(ctx context.Context, arg ListScopeAncestorsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listScopeAncestors, arg.LibraryID, arg.ItemType, arg.ItemIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listShowsFollowingLibraryEpisodeOrder = `-- name: ListShowsFollowingLibraryEpisodeOrder :many
 SELECT id
 FROM media_items
@@ -5411,7 +5743,7 @@ func (q *Queries) ListShowsFollowingLibraryEpisodeOrder(ctx context.Context, lib
 }
 
 const listTopLevelItemsWithArt = `-- name: ListTopLevelItemsWithArt :many
-SELECT id, type, poster_path, fanart_path
+SELECT id, library_id, type, poster_path, fanart_path
 FROM media_items
 WHERE type IN ('movie', 'show')
   AND deleted_at IS NULL
@@ -5428,6 +5760,7 @@ type ListTopLevelItemsWithArtParams struct {
 
 type ListTopLevelItemsWithArtRow struct {
 	ID         uuid.UUID `json:"id"`
+	LibraryID  uuid.UUID `json:"library_id"`
 	Type       string    `json:"type"`
 	PosterPath *string   `json:"poster_path"`
 	FanartPath *string   `json:"fanart_path"`
@@ -5439,6 +5772,7 @@ type ListTopLevelItemsWithArtRow struct {
 // deletes poster.jpg, a sync tool drops it) and nothing else ever re-checks —
 // the missing-art queries above only see poster_path IS NULL. Narrow
 // projection on purpose: the sweep only stats paths, it doesn't render items.
+// library_id lets it resolve each path against that library's roots only.
 func (q *Queries) ListTopLevelItemsWithArt(ctx context.Context, arg ListTopLevelItemsWithArtParams) ([]ListTopLevelItemsWithArtRow, error) {
 	rows, err := q.db.Query(ctx, listTopLevelItemsWithArt, arg.AfterID, arg.BatchLimit)
 	if err != nil {
@@ -5450,6 +5784,7 @@ func (q *Queries) ListTopLevelItemsWithArt(ctx context.Context, arg ListTopLevel
 		var i ListTopLevelItemsWithArtRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.LibraryID,
 			&i.Type,
 			&i.PosterPath,
 			&i.FanartPath,
@@ -6539,6 +6874,41 @@ func (q *Queries) SoftDeleteEmptyContainerItems(ctx context.Context, libraryID u
 	return err
 }
 
+const softDeleteEmptyContainerItemsIn = `-- name: SoftDeleteEmptyContainerItemsIn :exec
+WITH RECURSIVE scope AS (
+    SELECT mi.id, mi.parent_id FROM media_items mi WHERE mi.id = ANY($2::uuid[])
+    UNION
+    SELECT mi.id, mi.parent_id FROM media_items mi JOIN scope s ON mi.id = s.parent_id
+)
+UPDATE media_items AS parent
+SET deleted_at = NOW(), updated_at = NOW()
+WHERE parent.library_id = $1
+  AND parent.id IN (SELECT scope.id FROM scope)
+  AND parent.deleted_at IS NULL
+  AND parent.type IN ('show', 'season', 'artist', 'album', 'podcast')
+  AND NOT EXISTS (
+      SELECT 1 FROM media_items child
+      WHERE child.parent_id = parent.id AND child.deleted_at IS NULL
+  )
+  AND NOT (parent.type = 'artist' AND EXISTS (
+      SELECT 1 FROM track_artists ta
+      JOIN media_items t ON t.id = ta.track_id AND t.deleted_at IS NULL
+      WHERE ta.artist_id = parent.id
+  ))
+`
+
+type SoftDeleteEmptyContainerItemsInParams struct {
+	LibraryID uuid.UUID   `json:"library_id"`
+	ItemIds   []uuid.UUID `json:"item_ids"`
+}
+
+// SoftDeleteEmptyContainerItems limited to the ancestors of the given items
+// (what a directory scan touched). Same rules; call twice to cascade.
+func (q *Queries) SoftDeleteEmptyContainerItemsIn(ctx context.Context, arg SoftDeleteEmptyContainerItemsInParams) error {
+	_, err := q.db.Exec(ctx, softDeleteEmptyContainerItemsIn, arg.LibraryID, arg.ItemIds)
+	return err
+}
+
 const softDeleteItemsWithNoActiveFiles = `-- name: SoftDeleteItemsWithNoActiveFiles :exec
 
 UPDATE media_items
@@ -6561,6 +6931,33 @@ WHERE library_id = $1
 // they're handled by SoftDeleteEmptyContainerItems instead.
 func (q *Queries) SoftDeleteItemsWithNoActiveFiles(ctx context.Context, libraryID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, softDeleteItemsWithNoActiveFiles, libraryID)
+	return err
+}
+
+const softDeleteItemsWithNoActiveFilesIn = `-- name: SoftDeleteItemsWithNoActiveFilesIn :exec
+UPDATE media_items
+SET deleted_at = NOW(), updated_at = NOW()
+WHERE library_id = $1
+  AND id = ANY($2::uuid[])
+  AND deleted_at IS NULL
+  AND type IN ('movie', 'episode', 'track', 'photo', 'audiobook_chapter', 'podcast_episode')
+  AND NOT EXISTS (
+      SELECT 1 FROM media_files
+      WHERE media_files.media_item_id = media_items.id AND media_files.status = 'active'
+  )
+`
+
+type SoftDeleteItemsWithNoActiveFilesInParams struct {
+	LibraryID uuid.UUID   `json:"library_id"`
+	ItemIds   []uuid.UUID `json:"item_ids"`
+}
+
+// SoftDeleteItemsWithNoActiveFiles limited to the given items: the items a
+// directory scan touched (each file's owner before and after the scan), so
+// a watcher or arr scan of one folder doesn't anti-join every file of the
+// library.
+func (q *Queries) SoftDeleteItemsWithNoActiveFilesIn(ctx context.Context, arg SoftDeleteItemsWithNoActiveFilesInParams) error {
+	_, err := q.db.Exec(ctx, softDeleteItemsWithNoActiveFilesIn, arg.LibraryID, arg.ItemIds)
 	return err
 }
 

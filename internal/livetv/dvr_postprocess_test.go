@@ -66,6 +66,13 @@ type ppFakeStore struct {
 	markers map[uuid.UUID][]CommercialBreak
 	sources map[uuid.UUID]string
 	swapErr error
+
+	owners map[uuid.UUID]string    // job owner_node ("" = any)
+	beats  map[uuid.UUID]time.Time // job heartbeat_at
+	stales []time.Duration         // FailInterruptedPostProcess calls
+
+	queuedAt  map[uuid.UUID]time.Time // job queued_at
+	nodeBeats map[string]time.Time    // dvr_node_heartbeats
 }
 
 func newPPFakeStore() *ppFakeStore {
@@ -73,7 +80,79 @@ func newPPFakeStore() *ppFakeStore {
 		recs: map[uuid.UUID]Recording{}, jobs: map[uuid.UUID]*PostProcessJob{},
 		msgs: map[uuid.UUID]string{}, files: map[string]uuid.UUID{},
 		markers: map[uuid.UUID][]CommercialBreak{}, sources: map[uuid.UUID]string{},
+		owners: map[uuid.UUID]string{}, beats: map[uuid.UUID]time.Time{},
+		queuedAt: map[uuid.UUID]time.Time{}, nodeBeats: map[string]time.Time{},
 	}
+}
+
+// ownerGone mirrors the SQL: owner has no liveness stamp newer than d.
+// Called with s.mu held.
+func (s *ppFakeStore) ownerGone(owner string, d time.Duration) bool {
+	beat, ok := s.nodeBeats[owner]
+	return !ok || beat.Before(time.Now().Add(-d))
+}
+
+func (s *ppFakeStore) HeartbeatNode(_ context.Context, node string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nodeBeats[node] = time.Now()
+	return nil
+}
+
+func (s *ppFakeStore) ListAdoptablePostProcess(_ context.Context, node string, d time.Duration) ([]AdoptableJob, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []AdoptableJob
+	for _, id := range s.order {
+		owner := s.owners[id]
+		if s.jobs[id].Status != PostProcessQueued || owner == "" || owner == node || !s.ownerGone(owner, d) {
+			continue
+		}
+		j := AdoptableJob{RecordingID: id, OwnerNode: owner}
+		if fp := s.recs[id].FilePath; fp != nil {
+			j.FilePath = *fp
+		}
+		out = append(out, j)
+	}
+	return out, nil
+}
+
+func (s *ppFakeStore) AdoptPostProcess(_ context.Context, id uuid.UUID, node string, d time.Duration) (PostProcessJob, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j, ok := s.jobs[id]
+	owner := s.owners[id]
+	if !ok || j.Status != PostProcessQueued || owner == "" || !s.ownerGone(owner, d) {
+		return PostProcessJob{}, false, nil
+	}
+	j.Status = PostProcessProcessing
+	s.owners[id] = node
+	s.beats[id] = time.Now()
+	return *j, true, nil
+}
+
+// FailOrphanedPostProcess mirrors the SQL: queued jobs queued over d ago
+// whose owner is gone as long, unless any job is processing.
+func (s *ppFakeStore) FailOrphanedPostProcess(_ context.Context, d time.Duration) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, j := range s.jobs {
+		if j.Status == PostProcessProcessing {
+			return 0, nil
+		}
+	}
+	var n int64
+	for id, j := range s.jobs {
+		owner := s.owners[id]
+		if j.Status != PostProcessQueued || owner == "" || !s.ownerGone(owner, d) ||
+			!s.queuedAt[id].Before(time.Now().Add(-d)) {
+			continue
+		}
+		j.Status = PostProcessFailed
+		s.msgs[id] = "the server that captured this recording is no longer running, and no other server can see the recording file"
+		n++
+	}
+	return n, nil
 }
 
 func (s *ppFakeStore) GetRecording(_ context.Context, id uuid.UUID) (Recording, error) {
@@ -103,16 +182,21 @@ func (s *ppFakeStore) EnqueuePostProcess(_ context.Context, id uuid.UUID, kind P
 		return false, nil
 	}
 	s.jobs[id] = &PostProcessJob{RecordingID: id, Kind: kind, Status: PostProcessQueued}
+	s.queuedAt[id] = time.Now()
 	s.order = append(s.order, id)
 	return true, nil
 }
 
-func (s *ppFakeStore) ClaimNextPostProcess(context.Context) (PostProcessJob, bool, error) {
+func (s *ppFakeStore) ClaimNextPostProcess(_ context.Context, node string) (PostProcessJob, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, id := range s.order {
+		if owner := s.owners[id]; owner != "" && owner != node {
+			continue
+		}
 		if j := s.jobs[id]; j.Status == PostProcessQueued {
 			j.Status = PostProcessProcessing
+			s.beats[id] = time.Now()
 			return *j, true, nil
 		}
 	}
@@ -134,7 +218,34 @@ func (s *ppFakeStore) FinishPostProcess(_ context.Context, id uuid.UUID, st Post
 	return nil
 }
 
-func (s *ppFakeStore) FailInterruptedPostProcess(context.Context) (int64, error) { return 0, nil }
+// FailInterruptedPostProcess mirrors the SQL: 'processing' jobs whose
+// heartbeat is missing or more than staleAfter old.
+func (s *ppFakeStore) FailInterruptedPostProcess(_ context.Context, staleAfter time.Duration) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stales = append(s.stales, staleAfter)
+	staleBefore := time.Now().Add(-staleAfter)
+	var n int64
+	for id, j := range s.jobs {
+		beat, ok := s.beats[id]
+		if j.Status != PostProcessProcessing || (ok && !beat.Before(staleBefore)) {
+			continue
+		}
+		j.Status = PostProcessFailed
+		s.msgs[id] = "interrupted by server restart"
+		n++
+	}
+	return n, nil
+}
+
+func (s *ppFakeStore) HeartbeatPostProcess(_ context.Context, id uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j, ok := s.jobs[id]; ok && j.Status == PostProcessProcessing {
+		s.beats[id] = time.Now()
+	}
+	return nil
+}
 
 func (s *ppFakeStore) FindMediaFileID(_ context.Context, path string) (uuid.UUID, error) {
 	s.mu.Lock()

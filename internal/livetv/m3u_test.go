@@ -12,12 +12,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/onscreen/onscreen/internal/safehttp"
 )
 
 // Override the safehttp-guarded clients so httptest's loopback servers
 // are reachable in-tests. Production values block loopback.
 func init() {
-	m3uStreamClient = &http.Client{}
+	m3uStreamClient = newM3UStreamClient(safehttp.DialPolicy{AllowLoopback: true})
 	m3uPlaylistClient = &http.Client{Timeout: 30 * time.Second}
 }
 

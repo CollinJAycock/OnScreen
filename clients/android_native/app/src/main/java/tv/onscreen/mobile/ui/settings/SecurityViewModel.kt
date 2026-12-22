@@ -7,7 +7,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import retrofit2.HttpException
 import tv.onscreen.mobile.R
+import tv.onscreen.mobile.data.api.apiError
 import tv.onscreen.mobile.data.repository.AuthRepository
 import tv.onscreen.mobile.i18n.UiText
 import javax.inject.Inject
@@ -52,15 +54,18 @@ class SecurityViewModel @Inject constructor(
         }
     }
 
-    fun startEnrol() {
-        if (_busy.value) return
+    /** Starts enrolment. The server asks for the account's current password
+     *  first (a session alone must not be able to enrol an authenticator);
+     *  a wrong one comes back as the server's message. */
+    fun startEnrol(password: String) {
+        if (_busy.value || password.isEmpty()) return
         viewModelScope.launch {
             _busy.value = true
             _state.value = try {
-                val s = auth.totpSetup()
+                val s = auth.totpSetup(password)
                 SecurityUiState.Enrolling(secret = s.secret, qrPngBase64 = s.qr_png)
             } catch (e: Exception) {
-                SecurityUiState.Disabled(e.message.orRes(R.string.security_setup_failed))
+                SecurityUiState.Disabled(e.serverMessage().orRes(R.string.security_setup_failed))
             } finally {
                 _busy.value = false
             }
@@ -105,4 +110,9 @@ class SecurityViewModel @Inject constructor(
 
 /** The server's message when there is one (shown as sent), else [fallback]. */
 private fun String?.orRes(fallback: Int): UiText = this?.let(UiText::raw) ?: UiText.res(fallback)
+
+/** The message of the server's error envelope for an HTTP error (e.g.
+ *  "password incorrect"), else the exception's own message. */
+private fun Exception.serverMessage(): String? =
+    (this as? HttpException)?.apiError()?.message?.takeIf { it.isNotBlank() } ?: message
 

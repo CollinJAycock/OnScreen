@@ -7,8 +7,11 @@
 -- size or content hash has changed since). The album is the unit of work
 -- because album gain needs every track's loudness. A measurement that failed
 -- or found silence is current too, so such a file isn't retried until it
--- changes. Newest files first, like the integrity probe. library_id scopes
--- an admin-triggered run; NULL sweeps every library.
+-- changes — except a tool failure (the per-file timeout: error starts with
+-- loudness.ToolFailurePrefix, matched by tool_failure_pattern), which holds
+-- for tool_retry_hours (loudness.ToolFailureRetryAfter) and then lets the
+-- file be measured again. Newest files first, like the integrity probe.
+-- library_id scopes an admin-triggered run; NULL sweeps every library.
 SELECT al.id
 FROM media_files mf
 JOIN media_items t  ON t.id = mf.media_item_id AND t.type = 'track' AND t.deleted_at IS NULL
@@ -20,6 +23,9 @@ WHERE mf.status = 'active'
       WHERE l.file_id = mf.id
         AND l.file_size = mf.file_size
         AND l.file_hash IS NOT DISTINCT FROM mf.file_hash
+        AND (l.error IS NULL
+             OR l.error NOT LIKE sqlc.arg('tool_failure_pattern')::text
+             OR l.analyzed_at >= NOW() - make_interval(hours => sqlc.arg('tool_retry_hours')::int))
   )
   AND (sqlc.narg('library_id')::uuid IS NULL OR t.library_id = sqlc.narg('library_id')::uuid)
 GROUP BY al.id
@@ -39,25 +45,33 @@ WHERE mf.status = 'active'
       WHERE l.file_id = mf.id
         AND l.file_size = mf.file_size
         AND l.file_hash IS NOT DISTINCT FROM mf.file_hash
+        AND (l.error IS NULL
+             OR l.error NOT LIKE sqlc.arg('tool_failure_pattern')::text
+             OR l.analyzed_at >= NOW() - make_interval(hours => sqlc.arg('tool_retry_hours')::int))
   )
   AND (sqlc.narg('library_id')::uuid IS NULL OR t.library_id = sqlc.narg('library_id')::uuid);
 
 -- name: ListAlbumLoudnessFiles :many
 -- Every active track file of one album, with its stored measurement (if
--- any) and whether that measurement is of the file's current bytes. Files
--- with ReplayGain tags are listed too: their loudness counts towards the
--- album gain of the album's analysed files, though their own values are
--- never touched.
+-- any) and whether that measurement is of the file's current bytes (and,
+-- for a tool failure, still inside its retry window: the same rule as
+-- ListAlbumsNeedingLoudness, so a queued album always has a file to
+-- measure). Files with ReplayGain tags are listed too: their loudness
+-- counts towards the album gain of the album's analysed files, though
+-- their own values are never touched.
 SELECT mf.id, mf.media_item_id, mf.file_path, mf.file_size, mf.file_hash,
        mf.duration_ms, mf.replaygain_source,
        l.integrated_lufs, l.true_peak, l.error AS loudness_error,
        (l.file_id IS NOT NULL
         AND l.file_size = mf.file_size
-        AND l.file_hash IS NOT DISTINCT FROM mf.file_hash)::boolean AS measured
+        AND l.file_hash IS NOT DISTINCT FROM mf.file_hash
+        AND (l.error IS NULL
+             OR l.error NOT LIKE sqlc.arg('tool_failure_pattern')::text
+             OR l.analyzed_at >= NOW() - make_interval(hours => sqlc.arg('tool_retry_hours')::int)))::boolean AS measured
 FROM media_files mf
 JOIN media_items t ON t.id = mf.media_item_id AND t.type = 'track' AND t.deleted_at IS NULL
 LEFT JOIN media_file_loudness l ON l.file_id = mf.id
-WHERE t.parent_id = $1
+WHERE t.parent_id = sqlc.arg('album_id')
   AND mf.status = 'active'
 ORDER BY t.disc_number NULLS FIRST, t.index NULLS LAST, mf.created_at;
 
@@ -182,37 +196,13 @@ GROUP BY ar.id
 ORDER BY score DESC
 LIMIT 200;
 
--- name: ListArtistProfiles :many
--- Every artist of a music library the caller may see, with what similarity
--- is judged on: the genres of the artist and its albums (lower-cased,
--- de-duplicated), the median release year of its albums (original year
--- first), and its track count. Artists with no tracks of their own (a
--- featured-only artist) have a track count of 0.
-SELECT ar.id, ar.title, ar.poster_path, ar.updated_at,
-       COALESCE((
-           SELECT array_agg(DISTINCT lower(btrim(g)))
-           FROM (
-               SELECT unnest(ar.genres) AS g
-               UNION ALL
-               SELECT unnest(al.genres)
-               FROM media_items al
-               WHERE al.parent_id = ar.id AND al.type = 'album' AND al.deleted_at IS NULL
-           ) gs
-           WHERE btrim(g) <> ''
-       ), '{}')::text[] AS genres,
-       COALESCE((
-           SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY COALESCE(al.original_year, al.year))
-           FROM media_items al
-           WHERE al.parent_id = ar.id AND al.type = 'album' AND al.deleted_at IS NULL
-             AND COALESCE(al.original_year, al.year) IS NOT NULL
-       ), 0)::int AS median_year,
-       (
-           SELECT COUNT(*)
-           FROM media_items t
-           JOIN media_items al ON al.id = t.parent_id
-           WHERE al.parent_id = ar.id AND al.deleted_at IS NULL
-             AND t.type = 'track' AND t.deleted_at IS NULL
-       )::bigint AS track_count
+-- name: ListVisibleArtists :many
+-- Every artist of a music library the caller may see (rating ceiling,
+-- labels): the candidates similar-artist ranking picks from. What they are
+-- ranked on is the same for every caller, so it is a separate query
+-- (ListArtistProfileStats) that the handler caches per library; this one
+-- is a plain read of the library's artists.
+SELECT ar.id, ar.title, ar.poster_path, ar.updated_at
 FROM media_items ar
 WHERE ar.library_id = sqlc.arg('library_id')
   AND ar.type = 'artist'
@@ -220,6 +210,69 @@ WHERE ar.library_id = sqlc.arg('library_id')
   AND ar.deleted_at IS NULL
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(ar.content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(ar.labels, ar.parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[]);
+
+-- name: ListArtistProfileStats :many
+-- What similarity is judged on, for every artist of a music library: the
+-- genres of the artist and its albums (lower-cased, de-duplicated), the
+-- median release year of its albums (original year first), and its track
+-- count. Artists with no tracks of their own (a featured-only artist) have
+-- a track count of 0. No caller gates: the handler caches the result per
+-- library and intersects it with ListVisibleArtists. One pass over the
+-- library's albums and tracks, grouped by artist, rather than three
+-- correlated subqueries per artist.
+WITH artists AS (
+    SELECT ar.id, ar.genres
+    FROM media_items ar
+    WHERE ar.library_id = sqlc.arg('library_id')
+      AND ar.type = 'artist'
+      AND ar.parent_id IS NULL
+      AND ar.deleted_at IS NULL
+),
+albums AS (
+    SELECT al.parent_id AS artist_id, al.genres,
+           COALESCE(al.original_year, al.year) AS release_year
+    FROM media_items al
+    WHERE al.library_id = sqlc.arg('library_id')
+      AND al.type = 'album'
+      AND al.deleted_at IS NULL
+      AND al.parent_id IS NOT NULL
+),
+genres AS (
+    SELECT gs.artist_id, array_agg(DISTINCT lower(btrim(gs.g))) AS genres
+    FROM (
+        SELECT a.id AS artist_id, unnest(a.genres) AS g FROM artists a
+        UNION ALL
+        SELECT al.artist_id, unnest(al.genres) FROM albums al
+    ) gs
+    WHERE btrim(gs.g) <> ''
+    GROUP BY gs.artist_id
+),
+years AS (
+    SELECT al.artist_id,
+           percentile_disc(0.5) WITHIN GROUP (ORDER BY al.release_year) AS median_year
+    FROM albums al
+    WHERE al.release_year IS NOT NULL
+    GROUP BY al.artist_id
+),
+tracks AS (
+    SELECT al.parent_id AS artist_id, COUNT(*) AS track_count
+    FROM media_items t
+    JOIN media_items al ON al.id = t.parent_id
+    WHERE t.library_id = sqlc.arg('library_id')
+      AND t.type = 'track'
+      AND t.deleted_at IS NULL
+      AND al.deleted_at IS NULL
+      AND al.parent_id IS NOT NULL
+    GROUP BY al.parent_id
+)
+SELECT a.id,
+       COALESCE(g.genres, '{}')::text[] AS genres,
+       COALESCE(y.median_year, 0)::int AS median_year,
+       COALESCE(tr.track_count, 0)::bigint AS track_count
+FROM artists a
+LEFT JOIN genres g ON g.artist_id = a.id
+LEFT JOIN years y ON y.artist_id = a.id
+LEFT JOIN tracks tr ON tr.artist_id = a.id;
 
 -- name: ListMixTracksForArtists :many
 -- Up to per_artist random tracks of each listed artist: tracks on its own
@@ -273,7 +326,31 @@ WHERE r.rn <= sqlc.arg('per_artist')::int
 -- A random sample of a library's tracks whose album (or the track itself)
 -- carries one of the genres (compared lower-cased), leaving out the listed
 -- artists' albums — their tracks are already in the mix. Same columns and
--- gates as ListMixTracksForArtists.
+-- gates as ListMixTracksForArtists. The sample is drawn first, from the
+-- tracks alone (each with an active file to play, so the sample isn't
+-- thinned afterwards); the best file, the titles and the caller's rating
+-- are looked up for the sampled rows only, not for every genre match.
+WITH sample AS (
+    SELECT t.id, random() AS r
+    FROM media_items t
+    JOIN media_items al ON al.id = t.parent_id AND al.type = 'album' AND al.deleted_at IS NULL
+    WHERE t.library_id = sqlc.arg('library_id')
+      AND t.type = 'track'
+      AND t.deleted_at IS NULL
+      AND NOT (COALESCE(al.parent_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY(sqlc.arg('exclude_artist_ids')::uuid[]))
+      AND EXISTS (
+          SELECT 1 FROM unnest(COALESCE(al.genres, '{}') || COALESCE(t.genres, '{}')) g
+          WHERE lower(btrim(g)) = ANY(sqlc.arg('genres')::text[])
+      )
+      AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(t.content_rating) <= sqlc.narg('max_rating_rank'))
+      AND media_item_labels_permitted(t.labels, t.parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
+      AND EXISTS (
+          SELECT 1 FROM media_files mf
+          WHERE mf.media_item_id = t.id AND mf.status = 'active'
+      )
+    ORDER BY r
+    LIMIT sqlc.arg('result_limit')::int
+)
 SELECT t.id, t.title, t.duration_ms, t.index,
        al.parent_id AS mix_artist_id,
        al.id AS album_id, al.title AS album_title, al.poster_path AS album_poster_path,
@@ -282,8 +359,9 @@ SELECT t.id, t.title, t.duration_ms, t.index,
        f.replaygain_track_gain, f.replaygain_track_peak,
        f.replaygain_album_gain, f.replaygain_album_peak,
        ur.score AS user_score
-FROM media_items t
-JOIN media_items al ON al.id = t.parent_id AND al.type = 'album' AND al.deleted_at IS NULL
+FROM sample s
+JOIN media_items t  ON t.id = s.id
+JOIN media_items al ON al.id = t.parent_id
 LEFT JOIN media_items ar ON ar.id = al.parent_id
 JOIN LATERAL (
     SELECT mf.id, mf.replaygain_track_gain, mf.replaygain_track_peak,
@@ -294,18 +372,7 @@ JOIN LATERAL (
     LIMIT 1
 ) f ON true
 LEFT JOIN user_ratings ur ON ur.media_item_id = t.id AND ur.user_id = sqlc.arg('user_id')
-WHERE t.library_id = sqlc.arg('library_id')
-  AND t.type = 'track'
-  AND t.deleted_at IS NULL
-  AND NOT (COALESCE(al.parent_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY(sqlc.arg('exclude_artist_ids')::uuid[]))
-  AND EXISTS (
-      SELECT 1 FROM unnest(COALESCE(al.genres, '{}') || COALESCE(t.genres, '{}')) g
-      WHERE lower(btrim(g)) = ANY(sqlc.arg('genres')::text[])
-  )
-  AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(t.content_rating) <= sqlc.narg('max_rating_rank'))
-  AND media_item_labels_permitted(t.labels, t.parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-ORDER BY random()
-LIMIT sqlc.arg('result_limit')::int;
+ORDER BY s.r;
 
 -- name: ListMixTracksInAlbum :many
 -- An album's tracks for a mix seeded with the album (or one of its tracks),

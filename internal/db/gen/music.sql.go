@@ -24,13 +24,22 @@ WHERE mf.status = 'active'
       WHERE l.file_id = mf.id
         AND l.file_size = mf.file_size
         AND l.file_hash IS NOT DISTINCT FROM mf.file_hash
+        AND (l.error IS NULL
+             OR l.error NOT LIKE $1::text
+             OR l.analyzed_at >= NOW() - make_interval(hours => $2::int))
   )
-  AND ($1::uuid IS NULL OR t.library_id = $1::uuid)
+  AND ($3::uuid IS NULL OR t.library_id = $3::uuid)
 `
 
+type CountAlbumsNeedingLoudnessParams struct {
+	ToolFailurePattern string      `json:"tool_failure_pattern"`
+	ToolRetryHours     int32       `json:"tool_retry_hours"`
+	LibraryID          pgtype.UUID `json:"library_id"`
+}
+
 // Same filter as ListAlbumsNeedingLoudness; backs the task's progress line.
-func (q *Queries) CountAlbumsNeedingLoudness(ctx context.Context, libraryID pgtype.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countAlbumsNeedingLoudness, libraryID)
+func (q *Queries) CountAlbumsNeedingLoudness(ctx context.Context, arg CountAlbumsNeedingLoudnessParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countAlbumsNeedingLoudness, arg.ToolFailurePattern, arg.ToolRetryHours, arg.LibraryID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -94,14 +103,23 @@ SELECT mf.id, mf.media_item_id, mf.file_path, mf.file_size, mf.file_hash,
        l.integrated_lufs, l.true_peak, l.error AS loudness_error,
        (l.file_id IS NOT NULL
         AND l.file_size = mf.file_size
-        AND l.file_hash IS NOT DISTINCT FROM mf.file_hash)::boolean AS measured
+        AND l.file_hash IS NOT DISTINCT FROM mf.file_hash
+        AND (l.error IS NULL
+             OR l.error NOT LIKE $1::text
+             OR l.analyzed_at >= NOW() - make_interval(hours => $2::int)))::boolean AS measured
 FROM media_files mf
 JOIN media_items t ON t.id = mf.media_item_id AND t.type = 'track' AND t.deleted_at IS NULL
 LEFT JOIN media_file_loudness l ON l.file_id = mf.id
-WHERE t.parent_id = $1
+WHERE t.parent_id = $3
   AND mf.status = 'active'
 ORDER BY t.disc_number NULLS FIRST, t.index NULLS LAST, mf.created_at
 `
+
+type ListAlbumLoudnessFilesParams struct {
+	ToolFailurePattern string      `json:"tool_failure_pattern"`
+	ToolRetryHours     int32       `json:"tool_retry_hours"`
+	AlbumID            pgtype.UUID `json:"album_id"`
+}
 
 type ListAlbumLoudnessFilesRow struct {
 	ID               uuid.UUID      `json:"id"`
@@ -118,12 +136,14 @@ type ListAlbumLoudnessFilesRow struct {
 }
 
 // Every active track file of one album, with its stored measurement (if
-// any) and whether that measurement is of the file's current bytes. Files
-// with ReplayGain tags are listed too: their loudness counts towards the
-// album gain of the album's analysed files, though their own values are
-// never touched.
-func (q *Queries) ListAlbumLoudnessFiles(ctx context.Context, parentID pgtype.UUID) ([]ListAlbumLoudnessFilesRow, error) {
-	rows, err := q.db.Query(ctx, listAlbumLoudnessFiles, parentID)
+// any) and whether that measurement is of the file's current bytes (and,
+// for a tool failure, still inside its retry window: the same rule as
+// ListAlbumsNeedingLoudness, so a queued album always has a file to
+// measure). Files with ReplayGain tags are listed too: their loudness
+// counts towards the album gain of the album's analysed files, though
+// their own values are never touched.
+func (q *Queries) ListAlbumLoudnessFiles(ctx context.Context, arg ListAlbumLoudnessFilesParams) ([]ListAlbumLoudnessFilesRow, error) {
+	rows, err := q.db.Query(ctx, listAlbumLoudnessFiles, arg.ToolFailurePattern, arg.ToolRetryHours, arg.AlbumID)
 	if err != nil {
 		return nil, err
 	}
@@ -167,16 +187,21 @@ WHERE mf.status = 'active'
       WHERE l.file_id = mf.id
         AND l.file_size = mf.file_size
         AND l.file_hash IS NOT DISTINCT FROM mf.file_hash
+        AND (l.error IS NULL
+             OR l.error NOT LIKE $1::text
+             OR l.analyzed_at >= NOW() - make_interval(hours => $2::int))
   )
-  AND ($1::uuid IS NULL OR t.library_id = $1::uuid)
+  AND ($3::uuid IS NULL OR t.library_id = $3::uuid)
 GROUP BY al.id
 ORDER BY MAX(mf.created_at) DESC
-LIMIT $2::int
+LIMIT $4::int
 `
 
 type ListAlbumsNeedingLoudnessParams struct {
-	LibraryID pgtype.UUID `json:"library_id"`
-	Lim       int32       `json:"lim"`
+	ToolFailurePattern string      `json:"tool_failure_pattern"`
+	ToolRetryHours     int32       `json:"tool_retry_hours"`
+	LibraryID          pgtype.UUID `json:"library_id"`
+	Lim                int32       `json:"lim"`
 }
 
 // ── Loudness analysis (migration 00048) ──────────────────────────────────────
@@ -186,10 +211,18 @@ type ListAlbumsNeedingLoudnessParams struct {
 // size or content hash has changed since). The album is the unit of work
 // because album gain needs every track's loudness. A measurement that failed
 // or found silence is current too, so such a file isn't retried until it
-// changes. Newest files first, like the integrity probe. library_id scopes
-// an admin-triggered run; NULL sweeps every library.
+// changes — except a tool failure (the per-file timeout: error starts with
+// loudness.ToolFailurePrefix, matched by tool_failure_pattern), which holds
+// for tool_retry_hours (loudness.ToolFailureRetryAfter) and then lets the
+// file be measured again. Newest files first, like the integrity probe.
+// library_id scopes an admin-triggered run; NULL sweeps every library.
 func (q *Queries) ListAlbumsNeedingLoudness(ctx context.Context, arg ListAlbumsNeedingLoudnessParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listAlbumsNeedingLoudness, arg.LibraryID, arg.Lim)
+	rows, err := q.db.Query(ctx, listAlbumsNeedingLoudness,
+		arg.ToolFailurePattern,
+		arg.ToolRetryHours,
+		arg.LibraryID,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -360,82 +393,88 @@ func (q *Queries) ListArtistCoListens(ctx context.Context, arg ListArtistCoListe
 	return items, nil
 }
 
-const listArtistProfiles = `-- name: ListArtistProfiles :many
-SELECT ar.id, ar.title, ar.poster_path, ar.updated_at,
-       COALESCE((
-           SELECT array_agg(DISTINCT lower(btrim(g)))
-           FROM (
-               SELECT unnest(ar.genres) AS g
-               UNION ALL
-               SELECT unnest(al.genres)
-               FROM media_items al
-               WHERE al.parent_id = ar.id AND al.type = 'album' AND al.deleted_at IS NULL
-           ) gs
-           WHERE btrim(g) <> ''
-       ), '{}')::text[] AS genres,
-       COALESCE((
-           SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY COALESCE(al.original_year, al.year))
-           FROM media_items al
-           WHERE al.parent_id = ar.id AND al.type = 'album' AND al.deleted_at IS NULL
-             AND COALESCE(al.original_year, al.year) IS NOT NULL
-       ), 0)::int AS median_year,
-       (
-           SELECT COUNT(*)
-           FROM media_items t
-           JOIN media_items al ON al.id = t.parent_id
-           WHERE al.parent_id = ar.id AND al.deleted_at IS NULL
-             AND t.type = 'track' AND t.deleted_at IS NULL
-       )::bigint AS track_count
-FROM media_items ar
-WHERE ar.library_id = $1
-  AND ar.type = 'artist'
-  AND ar.parent_id IS NULL
-  AND ar.deleted_at IS NULL
-  AND ($2::int IS NULL OR content_rating_rank(ar.content_rating) <= $2)
-  AND media_item_labels_permitted(ar.labels, ar.parent_id, $3::text[], $4::text[])
+const listArtistProfileStats = `-- name: ListArtistProfileStats :many
+WITH artists AS (
+    SELECT ar.id, ar.genres
+    FROM media_items ar
+    WHERE ar.library_id = $1
+      AND ar.type = 'artist'
+      AND ar.parent_id IS NULL
+      AND ar.deleted_at IS NULL
+),
+albums AS (
+    SELECT al.parent_id AS artist_id, al.genres,
+           COALESCE(al.original_year, al.year) AS release_year
+    FROM media_items al
+    WHERE al.library_id = $1
+      AND al.type = 'album'
+      AND al.deleted_at IS NULL
+      AND al.parent_id IS NOT NULL
+),
+genres AS (
+    SELECT gs.artist_id, array_agg(DISTINCT lower(btrim(gs.g))) AS genres
+    FROM (
+        SELECT a.id AS artist_id, unnest(a.genres) AS g FROM artists a
+        UNION ALL
+        SELECT al.artist_id, unnest(al.genres) FROM albums al
+    ) gs
+    WHERE btrim(gs.g) <> ''
+    GROUP BY gs.artist_id
+),
+years AS (
+    SELECT al.artist_id,
+           percentile_disc(0.5) WITHIN GROUP (ORDER BY al.release_year) AS median_year
+    FROM albums al
+    WHERE al.release_year IS NOT NULL
+    GROUP BY al.artist_id
+),
+tracks AS (
+    SELECT al.parent_id AS artist_id, COUNT(*) AS track_count
+    FROM media_items t
+    JOIN media_items al ON al.id = t.parent_id
+    WHERE t.library_id = $1
+      AND t.type = 'track'
+      AND t.deleted_at IS NULL
+      AND al.deleted_at IS NULL
+      AND al.parent_id IS NOT NULL
+    GROUP BY al.parent_id
+)
+SELECT a.id,
+       COALESCE(g.genres, '{}')::text[] AS genres,
+       COALESCE(y.median_year, 0)::int AS median_year,
+       COALESCE(tr.track_count, 0)::bigint AS track_count
+FROM artists a
+LEFT JOIN genres g ON g.artist_id = a.id
+LEFT JOIN years y ON y.artist_id = a.id
+LEFT JOIN tracks tr ON tr.artist_id = a.id
 `
 
-type ListArtistProfilesParams struct {
-	LibraryID     uuid.UUID `json:"library_id"`
-	MaxRatingRank *int32    `json:"max_rating_rank"`
-	BlockedLabels []string  `json:"blocked_labels"`
-	AllowedLabels []string  `json:"allowed_labels"`
+type ListArtistProfileStatsRow struct {
+	ID         uuid.UUID `json:"id"`
+	Genres     []string  `json:"genres"`
+	MedianYear int32     `json:"median_year"`
+	TrackCount int64     `json:"track_count"`
 }
 
-type ListArtistProfilesRow struct {
-	ID         uuid.UUID          `json:"id"`
-	Title      string             `json:"title"`
-	PosterPath *string            `json:"poster_path"`
-	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
-	Genres     []string           `json:"genres"`
-	MedianYear int32              `json:"median_year"`
-	TrackCount int64              `json:"track_count"`
-}
-
-// Every artist of a music library the caller may see, with what similarity
-// is judged on: the genres of the artist and its albums (lower-cased,
-// de-duplicated), the median release year of its albums (original year
-// first), and its track count. Artists with no tracks of their own (a
-// featured-only artist) have a track count of 0.
-func (q *Queries) ListArtistProfiles(ctx context.Context, arg ListArtistProfilesParams) ([]ListArtistProfilesRow, error) {
-	rows, err := q.db.Query(ctx, listArtistProfiles,
-		arg.LibraryID,
-		arg.MaxRatingRank,
-		arg.BlockedLabels,
-		arg.AllowedLabels,
-	)
+// What similarity is judged on, for every artist of a music library: the
+// genres of the artist and its albums (lower-cased, de-duplicated), the
+// median release year of its albums (original year first), and its track
+// count. Artists with no tracks of their own (a featured-only artist) have
+// a track count of 0. No caller gates: the handler caches the result per
+// library and intersects it with ListVisibleArtists. One pass over the
+// library's albums and tracks, grouped by artist, rather than three
+// correlated subqueries per artist.
+func (q *Queries) ListArtistProfileStats(ctx context.Context, libraryID uuid.UUID) ([]ListArtistProfileStatsRow, error) {
+	rows, err := q.db.Query(ctx, listArtistProfileStats, libraryID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListArtistProfilesRow{}
+	items := []ListArtistProfileStatsRow{}
 	for rows.Next() {
-		var i ListArtistProfilesRow
+		var i ListArtistProfileStatsRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.Title,
-			&i.PosterPath,
-			&i.UpdatedAt,
 			&i.Genres,
 			&i.MedianYear,
 			&i.TrackCount,
@@ -451,6 +490,27 @@ func (q *Queries) ListArtistProfiles(ctx context.Context, arg ListArtistProfiles
 }
 
 const listMixTracksByGenres = `-- name: ListMixTracksByGenres :many
+WITH sample AS (
+    SELECT t.id, random() AS r
+    FROM media_items t
+    JOIN media_items al ON al.id = t.parent_id AND al.type = 'album' AND al.deleted_at IS NULL
+    WHERE t.library_id = $2
+      AND t.type = 'track'
+      AND t.deleted_at IS NULL
+      AND NOT (COALESCE(al.parent_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY($3::uuid[]))
+      AND EXISTS (
+          SELECT 1 FROM unnest(COALESCE(al.genres, '{}') || COALESCE(t.genres, '{}')) g
+          WHERE lower(btrim(g)) = ANY($4::text[])
+      )
+      AND ($5::int IS NULL OR content_rating_rank(t.content_rating) <= $5)
+      AND media_item_labels_permitted(t.labels, t.parent_id, $6::text[], $7::text[])
+      AND EXISTS (
+          SELECT 1 FROM media_files mf
+          WHERE mf.media_item_id = t.id AND mf.status = 'active'
+      )
+    ORDER BY r
+    LIMIT $8::int
+)
 SELECT t.id, t.title, t.duration_ms, t.index,
        al.parent_id AS mix_artist_id,
        al.id AS album_id, al.title AS album_title, al.poster_path AS album_poster_path,
@@ -459,8 +519,9 @@ SELECT t.id, t.title, t.duration_ms, t.index,
        f.replaygain_track_gain, f.replaygain_track_peak,
        f.replaygain_album_gain, f.replaygain_album_peak,
        ur.score AS user_score
-FROM media_items t
-JOIN media_items al ON al.id = t.parent_id AND al.type = 'album' AND al.deleted_at IS NULL
+FROM sample s
+JOIN media_items t  ON t.id = s.id
+JOIN media_items al ON al.id = t.parent_id
 LEFT JOIN media_items ar ON ar.id = al.parent_id
 JOIN LATERAL (
     SELECT mf.id, mf.replaygain_track_gain, mf.replaygain_track_peak,
@@ -471,18 +532,7 @@ JOIN LATERAL (
     LIMIT 1
 ) f ON true
 LEFT JOIN user_ratings ur ON ur.media_item_id = t.id AND ur.user_id = $1
-WHERE t.library_id = $2
-  AND t.type = 'track'
-  AND t.deleted_at IS NULL
-  AND NOT (COALESCE(al.parent_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY($3::uuid[]))
-  AND EXISTS (
-      SELECT 1 FROM unnest(COALESCE(al.genres, '{}') || COALESCE(t.genres, '{}')) g
-      WHERE lower(btrim(g)) = ANY($4::text[])
-  )
-  AND ($5::int IS NULL OR content_rating_rank(t.content_rating) <= $5)
-  AND media_item_labels_permitted(t.labels, t.parent_id, $6::text[], $7::text[])
-ORDER BY random()
-LIMIT $8::int
+ORDER BY s.r
 `
 
 type ListMixTracksByGenresParams struct {
@@ -518,7 +568,10 @@ type ListMixTracksByGenresRow struct {
 // A random sample of a library's tracks whose album (or the track itself)
 // carries one of the genres (compared lower-cased), leaving out the listed
 // artists' albums — their tracks are already in the mix. Same columns and
-// gates as ListMixTracksForArtists.
+// gates as ListMixTracksForArtists. The sample is drawn first, from the
+// tracks alone (each with an active file to play, so the sample isn't
+// thinned afterwards); the best file, the titles and the caller's rating
+// are looked up for the sampled rows only, not for every genre match.
 func (q *Queries) ListMixTracksByGenres(ctx context.Context, arg ListMixTracksByGenresParams) ([]ListMixTracksByGenresRow, error) {
 	rows, err := q.db.Query(ctx, listMixTracksByGenres,
 		arg.UserID,
@@ -776,6 +829,66 @@ func (q *Queries) ListMixTracksInAlbum(ctx context.Context, arg ListMixTracksInA
 			&i.ReplaygainAlbumGain,
 			&i.ReplaygainAlbumPeak,
 			&i.UserScore,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVisibleArtists = `-- name: ListVisibleArtists :many
+SELECT ar.id, ar.title, ar.poster_path, ar.updated_at
+FROM media_items ar
+WHERE ar.library_id = $1
+  AND ar.type = 'artist'
+  AND ar.parent_id IS NULL
+  AND ar.deleted_at IS NULL
+  AND ($2::int IS NULL OR content_rating_rank(ar.content_rating) <= $2)
+  AND media_item_labels_permitted(ar.labels, ar.parent_id, $3::text[], $4::text[])
+`
+
+type ListVisibleArtistsParams struct {
+	LibraryID     uuid.UUID `json:"library_id"`
+	MaxRatingRank *int32    `json:"max_rating_rank"`
+	BlockedLabels []string  `json:"blocked_labels"`
+	AllowedLabels []string  `json:"allowed_labels"`
+}
+
+type ListVisibleArtistsRow struct {
+	ID         uuid.UUID          `json:"id"`
+	Title      string             `json:"title"`
+	PosterPath *string            `json:"poster_path"`
+	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
+}
+
+// Every artist of a music library the caller may see (rating ceiling,
+// labels): the candidates similar-artist ranking picks from. What they are
+// ranked on is the same for every caller, so it is a separate query
+// (ListArtistProfileStats) that the handler caches per library; this one
+// is a plain read of the library's artists.
+func (q *Queries) ListVisibleArtists(ctx context.Context, arg ListVisibleArtistsParams) ([]ListVisibleArtistsRow, error) {
+	rows, err := q.db.Query(ctx, listVisibleArtists,
+		arg.LibraryID,
+		arg.MaxRatingRank,
+		arg.BlockedLabels,
+		arg.AllowedLabels,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListVisibleArtistsRow{}
+	for rows.Next() {
+		var i ListVisibleArtistsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.PosterPath,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

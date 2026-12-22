@@ -2,7 +2,6 @@ package scanner
 
 import (
 	"context"
-	"os"
 
 	"github.com/google/uuid"
 
@@ -31,7 +30,7 @@ func (e *Enricher) readMovieNFO(ctx context.Context, file *media.File) *nfo.Movi
 	if err != nil {
 		return nil
 	}
-	f, err := os.Open(nfoPath)
+	f, err := e.openNFO(ctx, nfoPath, file.FilePath)
 	if err != nil {
 		return nil
 	}

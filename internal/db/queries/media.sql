@@ -168,6 +168,127 @@ ORDER BY l.id,
          s.created_at ASC,
          s.id ASC;
 
+-- name: ListDuplicateTopLevelItemsIn :many
+-- ListDuplicateTopLevelItems for one library, limited to the duplicate
+-- groups that hold a top-level item of the scope: the given items (what a
+-- directory scan touched) and their ancestors. Same normalization, survivor
+-- ranking and year tolerance, so a group is merged exactly as the
+-- library-wide pass would merge it; groups outside the scope are left for
+-- the next full scan.
+WITH RECURSIVE scope AS (
+    SELECT mi.id, mi.parent_id FROM media_items mi WHERE mi.id = ANY(@item_ids::uuid[])
+    UNION
+    SELECT mi.id, mi.parent_id FROM media_items mi JOIN scope s ON mi.id = s.parent_id
+),
+scope_norms AS (
+    SELECT DISTINCT normalize_dedupe_title(mi.title) AS norm
+    FROM media_items mi
+    WHERE mi.id IN (SELECT scope.id FROM scope)
+      AND mi.type = @item_type
+      AND mi.parent_id IS NULL
+      AND mi.deleted_at IS NULL
+      AND mi.library_id = @library_id
+),
+normalized AS (
+    SELECT m.id, m.library_id, m.type, m.year, m.tmdb_id, m.tvdb_id, m.poster_path, m.created_at,
+           normalize_dedupe_title(m.title) AS norm
+    FROM media_items m
+    WHERE m.type = @item_type
+      AND m.parent_id IS NULL
+      AND m.deleted_at IS NULL
+      AND m.library_id = @library_id
+),
+ranked AS (
+    SELECT id, library_id, norm, year,
+           FIRST_VALUE(id)   OVER w AS survivor_id,
+           FIRST_VALUE(year) OVER w AS survivor_year,
+           ROW_NUMBER()      OVER w AS rn
+    FROM normalized
+    WHERE norm <> ''
+      AND norm IN (SELECT scope_norms.norm FROM scope_norms)
+    WINDOW w AS (
+        PARTITION BY library_id, norm
+        ORDER BY (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL) DESC,
+                 (poster_path IS NOT NULL) DESC,
+                 (year IS NOT NULL) DESC,
+                 created_at ASC,
+                 id ASC
+    )
+)
+SELECT id AS loser_id, survivor_id::uuid AS survivor_id
+FROM ranked
+WHERE rn > 1
+  AND (year IS NULL OR survivor_year IS NULL OR abs(year - survivor_year) <= 5);
+
+-- name: ListPrefixDuplicateTopLevelItemsIn :many
+-- ListPrefixDuplicateTopLevelItems for one library, limited to the scope
+-- (the given items and their ancestors): losers in the scope, and losers
+-- that extend a survivor in the scope. Each candidate loser still goes to
+-- its best survivor across the whole library, as in the library-wide pass.
+WITH RECURSIVE scope AS (
+    SELECT mi.id, mi.parent_id FROM media_items mi WHERE mi.id = ANY(@item_ids::uuid[])
+    UNION
+    SELECT mi.id, mi.parent_id FROM media_items mi JOIN scope s ON mi.id = s.parent_id
+),
+normalized AS (
+    SELECT m.id, m.library_id, m.type, m.year, m.tmdb_id, m.tvdb_id, m.poster_path, m.created_at,
+           normalize_dedupe_title(m.title) AS norm
+    FROM media_items m
+    WHERE m.type = @item_type
+      AND m.parent_id IS NULL
+      AND m.deleted_at IS NULL
+      AND m.library_id = @library_id
+),
+losers AS (
+    SELECT id, norm
+    FROM normalized
+    WHERE tmdb_id IS NULL AND tvdb_id IS NULL AND year IS NULL
+      AND norm <> ''
+),
+survivors AS (
+    SELECT id, norm, poster_path, created_at
+    FROM normalized
+    WHERE (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL)
+      AND norm <> ''
+),
+candidates AS (
+    SELECT l.id, l.norm FROM losers l WHERE l.id IN (SELECT scope.id FROM scope)
+    UNION
+    SELECT l.id, l.norm
+    FROM losers l
+    JOIN survivors s ON l.norm LIKE s.norm || ' %'
+    WHERE s.id IN (SELECT scope.id FROM scope)
+)
+SELECT DISTINCT ON (l.id)
+       l.id  AS loser_id,
+       s.id::uuid AS survivor_id
+FROM candidates l
+JOIN survivors s
+  ON l.norm LIKE s.norm || ' %'
+ORDER BY l.id,
+         length(s.norm) DESC,
+         (s.poster_path IS NOT NULL) DESC,
+         s.created_at ASC,
+         s.id ASC;
+
+-- name: ListScopeAncestors :many
+-- The live items of one type in one library among the given items and their
+-- ancestors: the artists (or authors) a directory scan touched, read after
+-- that scan's merges so an album that moved to a surviving artist is found
+-- under it.
+WITH RECURSIVE scope AS (
+    SELECT mi.id, mi.parent_id FROM media_items mi WHERE mi.id = ANY(@item_ids::uuid[])
+    UNION
+    SELECT mi.id, mi.parent_id FROM media_items mi JOIN scope s ON mi.id = s.parent_id
+)
+SELECT mi.id
+FROM media_items mi
+WHERE mi.id IN (SELECT scope.id FROM scope)
+  AND mi.library_id = @library_id
+  AND mi.type = @item_type
+  AND mi.deleted_at IS NULL
+ORDER BY mi.id;
+
 -- name: ListDuplicateChildItems :many
 -- Lists duplicate parented media items (e.g. albums under an artist) that
 -- share a normalized title within the same parent. Used by music dedupe to
@@ -337,6 +458,13 @@ WHERE mi.type = 'book_author'
 -- DISTINCT ON dedupes per-loser when both halves match an existing
 -- canonical; the ORDER BY makes the left match win, matching the
 -- existing precedence convention.
+--
+-- Each candidate name is matched against the stored title_fold
+-- (lower(unaccent(title)), migration 00062) by plain equality, one join per
+-- side, so the planner can hash-join collabs against the library's
+-- artists. The former "unaccent(p.title) = left OR = right" condition forced
+-- a nested loop that unaccented every artist once per collab row, on every
+-- music scan.
 WITH collabs AS (
     SELECT c.id AS collab_id,
            c.library_id,
@@ -358,24 +486,35 @@ WITH collabs AS (
       AND c.deleted_at IS NULL
       AND c.title ~* '(\s*,\s*|\s*/\s*|\s+(&|and|feat\.?|ft\.?|featuring|with)\s+|\s+-\s+)'
       AND (sqlc.narg('library_id')::uuid IS NULL OR c.library_id = sqlc.narg('library_id'))
+),
+matches AS (
+    SELECT c.collab_id, p.id AS survivor_id, 0 AS side
+    FROM collabs c
+    JOIN media_items p
+      ON p.title_fold = lower(c.left_primary)
+     AND p.type = 'artist'
+     AND p.parent_id IS NULL
+     AND p.deleted_at IS NULL
+     AND p.library_id = c.library_id
+     AND p.id <> c.collab_id
+    UNION ALL
+    SELECT c.collab_id, p.id AS survivor_id, 1 AS side
+    FROM collabs c
+    JOIN media_items p
+      ON p.title_fold = lower(c.right_primary)
+     AND p.type = 'artist'
+     AND p.parent_id IS NULL
+     AND p.deleted_at IS NULL
+     AND p.library_id = c.library_id
+     AND p.id <> c.collab_id
 )
-SELECT DISTINCT ON (c.collab_id)
-       c.collab_id AS loser_id,
-       p.id::uuid  AS survivor_id
-FROM collabs c
-JOIN media_items p
-  ON p.type = 'artist'
- AND p.parent_id IS NULL
- AND p.deleted_at IS NULL
- AND p.library_id = c.library_id
- AND p.id <> c.collab_id
- AND (
-     lower(unaccent(p.title)) = lower(c.left_primary)
-     OR lower(unaccent(p.title)) = lower(c.right_primary)
- )
-ORDER BY c.collab_id,
-         -- left-match first (TRUE sorts before FALSE under DESC).
-         (lower(unaccent(p.title)) = lower(c.left_primary)) DESC;
+SELECT DISTINCT ON (matches.collab_id)
+       matches.collab_id AS loser_id,
+       matches.survivor_id::uuid AS survivor_id
+FROM matches
+ORDER BY matches.collab_id,
+         -- left-match first.
+         matches.side ASC;
 
 -- name: ReparentMediaItem :exec
 UPDATE media_items
@@ -444,6 +583,22 @@ WHERE type IN ('movie', 'show')
 ORDER BY created_at DESC
 LIMIT $1;
 
+-- name: ListMediaItemsMissingArtDue :many
+-- The scheduled refresh_missing_art backfill's pool: poster-less top-level
+-- items whose last enrichment attempt is older than the retry interval (or
+-- was never made), least recently attempted first. The backfill stamps
+-- last_enrich_attempted_at on every attempt, so the same newest titles are
+-- no longer re-run every 2 h while older ones never get a turn.
+SELECT id, title
+FROM media_items
+WHERE type IN ('movie', 'show')
+  AND poster_path IS NULL
+  AND deleted_at IS NULL
+  AND (last_enrich_attempted_at IS NULL
+       OR last_enrich_attempted_at < NOW() - make_interval(hours => sqlc.arg(retry_after_hours)::int))
+ORDER BY last_enrich_attempted_at ASC NULLS FIRST, created_at DESC
+LIMIT sqlc.arg(batch_limit);
+
 -- name: CountMediaItemsMissingArt :one
 -- Snapshot count for the /api/v1/jobs status surface. Same predicate as
 -- ListMediaItemsMissingArt above so the count and the list always agree.
@@ -460,7 +615,8 @@ WHERE type IN ('movie', 'show')
 -- deletes poster.jpg, a sync tool drops it) and nothing else ever re-checks —
 -- the missing-art queries above only see poster_path IS NULL. Narrow
 -- projection on purpose: the sweep only stats paths, it doesn't render items.
-SELECT id, type, poster_path, fanart_path
+-- library_id lets it resolve each path against that library's roots only.
+SELECT id, library_id, type, poster_path, fanart_path
 FROM media_items
 WHERE type IN ('movie', 'show')
   AND deleted_at IS NULL
@@ -1080,7 +1236,10 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY sort_title ASC, id
 LIMIT $3 OFFSET $4;
 
@@ -1100,7 +1259,10 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY sort_title DESC, id
 LIMIT $3 OFFSET $4;
 
@@ -1120,7 +1282,10 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY year ASC NULLS LAST, sort_title ASC, id
 LIMIT $3 OFFSET $4;
 
@@ -1140,7 +1305,10 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY year DESC NULLS LAST, sort_title ASC, id
 LIMIT $3 OFFSET $4;
 
@@ -1160,7 +1328,10 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY rating DESC NULLS LAST, sort_title ASC, id
 LIMIT $3 OFFSET $4;
 
@@ -1180,7 +1351,10 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY rating ASC NULLS LAST, sort_title ASC, id
 LIMIT $3 OFFSET $4;
 
@@ -1200,7 +1374,10 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY created_at DESC, id
 LIMIT $3 OFFSET $4;
 
@@ -1220,13 +1397,18 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY created_at ASC, id
 LIMIT $3 OFFSET $4;
 
 -- name: ListMediaItemsByTakenAt :many
 -- Sort by originally_available_at DESC. Photos mirror EXIF DateTimeOriginal
 -- onto this column at scan time, so this is the natural "Date taken" sort.
+-- idx_media_items_lib_type_taken_desc (00070) matches this ORDER BY for
+-- photos and home videos; ListMediaItemsByTakenAtAsc has its own _asc index.
 SELECT id, library_id, type, title, sort_title, original_title, year,
        summary, tagline, rating, audience_rating, content_rating, duration_ms,
        genres, tags, tmdb_id, tvdb_id, imdb_id, musicbrainz_id,
@@ -1242,7 +1424,10 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY originally_available_at DESC NULLS LAST, created_at DESC, id
 LIMIT $3 OFFSET $4;
 
@@ -1262,7 +1447,10 @@ WHERE library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY originally_available_at ASC NULLS LAST, created_at ASC, id
 LIMIT $3 OFFSET $4;
 
@@ -1288,7 +1476,10 @@ WHERE m.library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR m.rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(m.content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(m.labels, m.parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, m.id, m.type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN m.id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE m.id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY p.sort_title ASC NULLS LAST, p.id, m.year ASC NULLS LAST, m.sort_title ASC, m.id
 LIMIT $3 OFFSET $4;
 
@@ -1310,7 +1501,10 @@ WHERE m.library_id = $1
   AND (sqlc.narg('rating_min')::numeric IS NULL OR m.rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(m.content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(m.labels, m.parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, m.id, m.type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN m.id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE m.id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END)
 ORDER BY p.sort_title DESC NULLS LAST, p.id, m.year ASC NULLS LAST, m.sort_title ASC, m.id
 LIMIT $3 OFFSET $4;
 
@@ -1327,6 +1521,11 @@ WHERE id = ANY(@ids::uuid[])
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[]);
 
 -- name: CountMediaItemsFiltered :one
+-- The total of a filtered listing: ListMediaItemsBy*'s filters, copied.
+-- The watch filter here and in every listing is a membership test against
+-- media_watch_started (00072), the set of items the user has started with
+-- their bucket, built once per query as a hashed subplan: an uncorrelated
+-- IN / NOT IN, so the listed type is passed as $2, never the row's own.
 SELECT COUNT(*) FROM media_items
 WHERE library_id = $1 AND type = $2 AND deleted_at IS NULL
   AND (sqlc.narg('genre')::text IS NULL OR sqlc.narg('genre') = ANY(genres))
@@ -1335,7 +1534,10 @@ WHERE library_id = $1 AND type = $2 AND deleted_at IS NULL
   AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
   AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
   AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-  AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text);
+  AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+       THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+       ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                      WHERE w.bucket = sqlc.narg('watch')::text) END);
 
 -- name: ListMediaItemLetters :many
 -- The A-Z jump index for a library's title-sorted listing: for each first
@@ -1363,7 +1565,10 @@ FROM (
           AND (sqlc.narg('rating_min')::numeric IS NULL OR rating >= sqlc.narg('rating_min'))
           AND (sqlc.narg('max_rating_rank')::int IS NULL OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank'))
           AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])
-          AND (sqlc.narg('watch')::text IS NULL OR media_watch_bucket(sqlc.arg('watch_user_id')::uuid, id, type, sqlc.narg('max_rating_rank')::int) = sqlc.narg('watch')::text)
+          AND (sqlc.narg('watch')::text IS NULL OR CASE WHEN sqlc.narg('watch')::text = 'unwatched'
+               THEN id NOT IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w)
+               ELSE id IN (SELECT w.item_id FROM media_watch_started(sqlc.arg('watch_user_id')::uuid, $2, sqlc.narg('max_rating_rank')::int) w
+                              WHERE w.bucket = sqlc.narg('watch')::text) END)
     ) items
 ) numbered
 GROUP BY letter
@@ -1987,11 +2192,15 @@ WHERE mi.library_id = $1 AND mf.status = 'active';
 -- is healed by the fast paths. The credits flag is a LEFT JOIN on
 -- track_credit_scans' primary key rather than EXISTS: the planner costed
 -- the EXISTS form high enough to JIT-compile it, which on a 200k-row library
--- took longer than the query itself.
+-- took longer than the query itself. probed: the scan's probe recorded a
+-- stream or a picture size, so a linked file whose probe failed (minimal
+-- metadata) is not fast-skipped but probed again.
 SELECT mf.id, mf.media_item_id, mf.file_path, mf.file_size, mf.file_hash,
        mf.status, mf.scanned_at, mf.duration_ms, mf.hdr_type, mf.dv_profile,
        mf.edition, mf.part_index,
-       (tcs.file_id IS NOT NULL)::boolean AS credits_scanned
+       (tcs.file_id IS NOT NULL)::boolean AS credits_scanned,
+       (mf.video_codec IS NOT NULL OR mf.audio_codec IS NOT NULL
+        OR mf.resolution_w IS NOT NULL)::boolean AS probed
 FROM media_files mf
 JOIN media_items mi ON mi.id = mf.media_item_id
 LEFT JOIN track_credit_scans tcs ON tcs.file_id = mf.id
@@ -2047,6 +2256,22 @@ WHERE id = $1;
 UPDATE media_items
 SET deleted_at = NOW(), updated_at = NOW()
 WHERE library_id = $1
+  AND deleted_at IS NULL
+  AND type IN ('movie', 'episode', 'track', 'photo', 'audiobook_chapter', 'podcast_episode')
+  AND NOT EXISTS (
+      SELECT 1 FROM media_files
+      WHERE media_files.media_item_id = media_items.id AND media_files.status = 'active'
+  );
+
+-- name: SoftDeleteItemsWithNoActiveFilesIn :exec
+-- SoftDeleteItemsWithNoActiveFiles limited to the given items: the items a
+-- directory scan touched (each file's owner before and after the scan), so
+-- a watcher or arr scan of one folder doesn't anti-join every file of the
+-- library.
+UPDATE media_items
+SET deleted_at = NOW(), updated_at = NOW()
+WHERE library_id = @library_id
+  AND id = ANY(@item_ids::uuid[])
   AND deleted_at IS NULL
   AND type IN ('movie', 'episode', 'track', 'photo', 'audiobook_chapter', 'podcast_episode')
   AND NOT EXISTS (
@@ -2139,6 +2364,30 @@ WHERE f.media_item_id = i.id
 UPDATE media_items AS parent
 SET deleted_at = NOW(), updated_at = NOW()
 WHERE parent.library_id = $1
+  AND parent.deleted_at IS NULL
+  AND parent.type IN ('show', 'season', 'artist', 'album', 'podcast')
+  AND NOT EXISTS (
+      SELECT 1 FROM media_items child
+      WHERE child.parent_id = parent.id AND child.deleted_at IS NULL
+  )
+  AND NOT (parent.type = 'artist' AND EXISTS (
+      SELECT 1 FROM track_artists ta
+      JOIN media_items t ON t.id = ta.track_id AND t.deleted_at IS NULL
+      WHERE ta.artist_id = parent.id
+  ));
+
+-- name: SoftDeleteEmptyContainerItemsIn :exec
+-- SoftDeleteEmptyContainerItems limited to the ancestors of the given items
+-- (what a directory scan touched). Same rules; call twice to cascade.
+WITH RECURSIVE scope AS (
+    SELECT mi.id, mi.parent_id FROM media_items mi WHERE mi.id = ANY(@item_ids::uuid[])
+    UNION
+    SELECT mi.id, mi.parent_id FROM media_items mi JOIN scope s ON mi.id = s.parent_id
+)
+UPDATE media_items AS parent
+SET deleted_at = NOW(), updated_at = NOW()
+WHERE parent.library_id = @library_id
+  AND parent.id IN (SELECT scope.id FROM scope)
   AND parent.deleted_at IS NULL
   AND parent.type IN ('show', 'season', 'artist', 'album', 'podcast')
   AND NOT EXISTS (

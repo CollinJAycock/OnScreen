@@ -57,6 +57,15 @@ func New(store mediastore.Store, keyPrefix, ffmpeg string, segmentSec, maxHeight
 
 func (e *Encoder) key(rel string) string { return path.Join(e.keyPrefix, rel) }
 
+// Checker returns the EncodedChecker that looks for this encoder's output: the
+// same store and the same key prefix Encode writes under. The planner must use
+// it rather than building its own StoreChecker, or a non-empty prefix (a local
+// STATIC_ABR_ROOT) makes every finished ladder look missing and the same titles
+// re-encode on every run.
+func (e *Encoder) Checker() staticabr.StoreChecker {
+	return staticabr.StoreChecker{Store: e.store, Prefix: e.keyPrefix}
+}
+
 // Encode runs the full ladder encode and writes it through the store. The
 // source-hash sidecar is written LAST, so a crash mid-encode leaves the ladder
 // "stale" (StoreChecker requires both master + matching hash) and it re-encodes
@@ -68,9 +77,15 @@ func (e *Encoder) Encode(ctx context.Context, src staticabr.Source) error {
 	}
 
 	// ffmpeg input: a signed URL when the source is in object storage, else the
-	// local path (Local.SignedURL returns "").
+	// local path (Local.SignedURL returns ""). SourceURL reads the object first
+	// and refuses a manifest, which ffmpeg would otherwise follow over the
+	// network (see mediastore.SourceURL).
 	input := src.FilePath
-	if u, err := e.store.SignedURL(ctx, src.FilePath, time.Hour); err == nil && u != "" {
+	u, err := mediastore.SourceURL(ctx, e.store, src.FilePath, time.Hour)
+	if err != nil {
+		return fmt.Errorf("preencode: source %s: %w", src.FileID, err)
+	}
+	if u != "" {
 		input = u
 	}
 

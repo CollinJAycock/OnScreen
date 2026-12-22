@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -134,11 +134,18 @@ type MediaService interface {
 	ListActiveFileRefs(ctx context.Context, libraryID uuid.UUID) ([]media.FileRef, error)
 	PromoteExpiredMissing(ctx context.Context, gracePeriod time.Duration) (int, error)
 	CleanupEmptyItems(ctx context.Context, libraryID uuid.UUID) error
+	// CleanupEmptyItemsIn is CleanupEmptyItems limited to the given items
+	// and their ancestors (a directory scan's touched items).
+	CleanupEmptyItemsIn(ctx context.Context, libraryID uuid.UUID, itemIDs []uuid.UUID) error
 	GetEnrichAttemptedAt(ctx context.Context, id uuid.UUID) (*time.Time, error)
 	TouchEnrichAttempt(ctx context.Context, id uuid.UUID) error
 	UpsertPhotoMetadata(ctx context.Context, p media.PhotoMetadataParams) error
 	DedupeTopLevelItems(ctx context.Context, itemType string, libraryID *uuid.UUID) (media.DedupeResult, error)
 	DedupeChildItems(ctx context.Context, itemType string, parentID *uuid.UUID) (media.DedupeResult, error)
+	// DedupeTopLevelItemsIn and ScopeAncestors serve a directory scan's
+	// scoped dedupe (dedupeScope).
+	DedupeTopLevelItemsIn(ctx context.Context, itemType string, libraryID uuid.UUID, itemIDs []uuid.UUID) (media.DedupeResult, error)
+	ScopeAncestors(ctx context.Context, libraryID uuid.UUID, itemType string, itemIDs []uuid.UUID) ([]uuid.UUID, error)
 	MergeCollabArtists(ctx context.Context, libraryID *uuid.UUID) (media.DedupeResult, error)
 	MergeCrossParentAudiobooks(ctx context.Context, libraryID uuid.UUID) (media.DedupeResult, error)
 	PrunePhantomAudiobooks(ctx context.Context, libraryID uuid.UUID) (int, error)
@@ -311,17 +318,18 @@ func (s *Scanner) readEmbeddedArt(ctx context.Context, filePath string) ([]byte,
 // findArt locates folder/cover art among candidate filenames in dir, through the
 // store. A local backend uses the fast os.ReadDir scan; a remote backend lists
 // the dir's immediate children via store.Walk.
-func (s *Scanner) findArt(ctx context.Context, dir string, candidates []string) ([]byte, bool) {
+func (s *Scanner) findArt(ctx context.Context, dir string, candidates, roots []string) ([]byte, bool) {
 	if mediastore.IsLocal(s.mediaStore()) {
-		return findArtOnDisk(dir, candidates)
+		return findArtOnDisk(dir, candidates, roots)
 	}
 	return findArtViaStore(ctx, s.mediaStore(), dir, candidates)
 }
 
-// posterExists reports whether a poster already exists in the store — the
-// idempotent-rescan short-circuit (was os.Stat).
+// posterExists reports whether a poster file already exists in the store —
+// the idempotent-rescan short-circuit (was os.Stat). A directory there is
+// not a poster.
 func (s *Scanner) posterExists(ctx context.Context, key string) bool {
-	_, err := s.mediaStore().Stat(ctx, key)
+	_, err := mediastore.StatFile(ctx, s.mediaStore(), key)
 	return err == nil
 }
 
@@ -367,8 +375,11 @@ func findArtViaStore(ctx context.Context, store mediastore.Store, dir string, ca
 		return nil, false
 	}
 	defer f.Close()
-	data, err := io.ReadAll(f)
+	data, err := readCapped(f, maxSidecarArtBytes)
 	if err != nil {
+		if errors.Is(err, errSidecarTooLarge) {
+			slog.Warn("scanner: skipping oversized folder art", "key", bestKey, "limit", maxSidecarArtBytes)
+		}
 		return nil, false
 	}
 	return data, true
@@ -403,7 +414,43 @@ func (s *Scanner) ScanLibrary(ctx context.Context, libraryID uuid.UUID, libraryT
 // audiobook rows, race against the existing tree. Splitting the two inputs
 // keeps directory scans and full scans producing identical hierarchies.
 func (s *Scanner) ScanDirectory(ctx context.Context, libraryID uuid.UUID, libraryType, dirPath string, libraryRoots []string) (*ScanResult, error) {
-	return s.scan(ctx, libraryID, libraryType, []string{dirPath}, libraryRoots, false /* directory scope only */)
+	return s.ScanDirectories(ctx, libraryID, libraryType, []string{dirPath}, libraryRoots)
+}
+
+// ScanDirectories is ScanDirectory over several directories of one library
+// in a single pass, so a burst of watcher or arr triggers (a discography
+// import lands one folder per album) pays for one cleanup and one dedupe
+// instead of one each. A directory inside another one of the list is walked
+// once, through its outermost ancestor.
+func (s *Scanner) ScanDirectories(ctx context.Context, libraryID uuid.UUID, libraryType string, dirPaths, libraryRoots []string) (*ScanResult, error) {
+	return s.scan(ctx, libraryID, libraryType, outermostDirs(dirPaths), libraryRoots, false /* directory scope only */)
+}
+
+// outermostDirs drops duplicates and every directory nested inside another
+// one of dirs (on either separator: object-store keys use "/"), keeping the
+// first-seen order of the rest. Walking a directory and its parent both
+// would process the same files twice, concurrently.
+func outermostDirs(dirs []string) []string {
+	clean := func(d string) string { return strings.TrimRight(d, `/\`) }
+	within := func(child, parent string) bool {
+		return strings.HasPrefix(child, parent+"/") || strings.HasPrefix(child, parent+string(filepath.Separator))
+	}
+	out := make([]string, 0, len(dirs))
+	for i, d := range dirs {
+		cd := clean(d)
+		keep := true
+		for j, o := range dirs {
+			co := clean(o)
+			if i != j && (within(cd, co) || (cd == co && j < i)) {
+				keep = false
+				break
+			}
+		}
+		if keep {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 // walkLibraryFiles enumerates the media files under walkPaths, applying the
@@ -469,6 +516,21 @@ func (s *Scanner) walkLibraryFiles(ctx context.Context, walkPaths, paths []strin
 					return filepath.SkipDir
 				}
 				return nil
+			}
+			// Only regular files are media. A symbolic link is followed only
+			// to a regular file: debrid / rclone libraries link out of the
+			// library root, but a planted link to a directory, device or FIFO
+			// is never media (and a FIFO's open would block the scan). A
+			// dangling link is still collected, as before, so a mount that is
+			// briefly offline doesn't read as a library of deleted files.
+			if t := d.Type(); !t.IsRegular() {
+				if t&fs.ModeSymlink == 0 {
+					return nil // device, FIFO, socket
+				}
+				if fi, serr := os.Stat(path); serr == nil && !fi.Mode().IsRegular() {
+					s.logger.WarnContext(ctx, "scan: skipping link to a non-regular file", "path", path)
+					return nil
+				}
 			}
 			collect(path)
 			return nil
@@ -615,6 +677,12 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 			}
 
 			item, file, isNew, err := s.processFile(ctx, libraryID, libraryType, path, paths)
+			if item != nil {
+				state.touch(item.ID)
+			}
+			if file != nil {
+				state.touch(file.MediaItemID)
+			}
 			if err != nil {
 				s.logger.WarnContext(ctx, "file scan error", "path", path, "err", err)
 				return
@@ -733,8 +801,19 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 			s.logger.WarnContext(ctx, "purge expired missing files failed", "library_id", libraryID, "err", err)
 		}
 	}
-	if err := s.media.CleanupEmptyItems(ctx, libraryID); err != nil {
-		s.logger.WarnContext(ctx, "cleanup empty items failed", "library_id", libraryID, "err", err)
+	// A directory scan cleans up only what it touched (each processed file's
+	// owner before and after, and their ancestors): the library-wide pass
+	// anti-joins every file of the library, and a burst of watcher or arr
+	// scans ran it once per folder. Anything left empty elsewhere is the next
+	// full scan's.
+	var cleanupErr error
+	if fullScan {
+		cleanupErr = s.media.CleanupEmptyItems(ctx, libraryID)
+	} else {
+		cleanupErr = s.media.CleanupEmptyItemsIn(ctx, libraryID, state.scopeIDs())
+	}
+	if cleanupErr != nil {
+		s.logger.WarnContext(ctx, "cleanup empty items failed", "library_id", libraryID, "err", cleanupErr)
 	}
 
 	if s.agent != nil && len(enrichQueue) > 0 {
@@ -764,7 +843,14 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 		enrichWg.Wait()
 	}
 
-	s.dedupeLibrary(ctx, libraryID, libraryType)
+	// Same scoping for dedupe: a directory scan merges the duplicates its own
+	// files belong to (so an arr import still collapses promptly) without
+	// regrouping the whole library.
+	if fullScan {
+		s.dedupeLibrary(ctx, libraryID, libraryType)
+	} else {
+		s.dedupeScope(ctx, libraryID, libraryType, state.scopeIDs())
+	}
 
 	result.Found = int(found.Load())
 	result.New = int(newCount.Load())
@@ -796,6 +882,61 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 // Photos are flat so there's nothing to dedupe. Errors are logged and
 // swallowed so a dedupe failure never fails the scan.
 func (s *Scanner) dedupeLibrary(ctx context.Context, libraryID uuid.UUID, libraryType string) {
+	s.dedupe(ctx, libraryID, libraryType, nil)
+}
+
+// dedupeScope is dedupeLibrary limited to the items a directory scan
+// touched and their ancestors: the duplicate groups of the shows, movies,
+// artists or authors among them, and the albums or books under those
+// artists or authors. Nothing touched, nothing to do.
+func (s *Scanner) dedupeScope(ctx context.Context, libraryID uuid.UUID, libraryType string, scope []uuid.UUID) {
+	if len(scope) == 0 {
+		return
+	}
+	s.dedupe(ctx, libraryID, libraryType, scope)
+}
+
+// dedupeTopLevel merges duplicate top-level items: the whole library with a
+// nil scope, else only the groups the scope reaches.
+func (s *Scanner) dedupeTopLevel(ctx context.Context, itemType string, libraryID uuid.UUID, scope []uuid.UUID) (media.DedupeResult, error) {
+	if scope == nil {
+		return s.media.DedupeTopLevelItems(ctx, itemType, &libraryID)
+	}
+	return s.media.DedupeTopLevelItemsIn(ctx, itemType, libraryID, scope)
+}
+
+// forEachParent calls fn with each live item of parentType in the library
+// (paged) or, with a scope, each one among the scope's ancestors — read
+// after the top-level merges, so a child that moved to a survivor is found
+// under it.
+func (s *Scanner) forEachParent(ctx context.Context, libraryID uuid.UUID, parentType string, scope []uuid.UUID, fn func(id uuid.UUID)) error {
+	if scope != nil {
+		ids, err := s.media.ScopeAncestors(ctx, libraryID, parentType, scope)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			fn(id)
+		}
+		return nil
+	}
+	const pageSize int32 = 500
+	for offset := int32(0); ; offset += pageSize {
+		parents, err := s.media.ListItems(ctx, libraryID, parentType, pageSize, offset)
+		if err != nil {
+			return err
+		}
+		for i := range parents {
+			fn(parents[i].ID)
+		}
+		if int32(len(parents)) < pageSize {
+			return nil
+		}
+	}
+}
+
+// dedupe is dedupeLibrary (scope nil) or dedupeScope.
+func (s *Scanner) dedupe(ctx context.Context, libraryID uuid.UUID, libraryType string, scope []uuid.UUID) {
 	switch libraryType {
 	case "show", "movie", "anime", "cartoons":
 		// Anime and cartoons libraries dedupe through the show path —
@@ -806,7 +947,7 @@ func (s *Scanner) dedupeLibrary(ctx context.Context, libraryID uuid.UUID, librar
 		if libraryType == "anime" || libraryType == "cartoons" {
 			canonicalType = "show"
 		}
-		dedup, err := s.media.DedupeTopLevelItems(ctx, canonicalType, &libraryID)
+		dedup, err := s.dedupeTopLevel(ctx, canonicalType, libraryID, scope)
 		if err != nil {
 			s.logger.WarnContext(ctx, "post-scan dedupe failed", "library_id", libraryID, "err", err)
 			return
@@ -821,9 +962,9 @@ func (s *Scanner) dedupeLibrary(ctx context.Context, libraryID uuid.UUID, librar
 			)
 		}
 	case "music":
-		s.dedupeMusicLibrary(ctx, libraryID)
+		s.dedupeMusicLibrary(ctx, libraryID, scope)
 	case "audiobook":
-		s.dedupeAudiobookLibrary(ctx, libraryID)
+		s.dedupeAudiobookLibrary(ctx, libraryID, scope)
 	}
 }
 
@@ -842,9 +983,14 @@ func (s *Scanner) dedupeLibrary(ctx context.Context, libraryID uuid.UUID, librar
 //     "Foo & Bar" vs "Foo and Bar" tag-title variants.
 //   - book_series rows with normalized-equivalent names ("Mistborn"
 //     vs "Mistborn Saga") under the same author.
-func (s *Scanner) dedupeAudiobookLibrary(ctx context.Context, libraryID uuid.UUID) {
+//
+// With a scope (a directory scan) the author merge and the per-author walk
+// cover only the authors the scan touched; the library-wide single-query
+// passes below (cross-parent merge, phantom and empty-author prunes) run
+// either way.
+func (s *Scanner) dedupeAudiobookLibrary(ctx context.Context, libraryID uuid.UUID, scope []uuid.UUID) {
 	// Top-level: book_author rows.
-	authorDedup, err := s.media.DedupeTopLevelItems(ctx, "book_author", &libraryID)
+	authorDedup, err := s.dedupeTopLevel(ctx, "book_author", libraryID, scope)
 	if err != nil {
 		s.logger.WarnContext(ctx, "book_author dedupe failed", "library_id", libraryID, "err", err)
 	} else if authorDedup.MergedItems > 0 || authorDedup.ReparentedRows > 0 {
@@ -857,42 +1003,29 @@ func (s *Scanner) dedupeAudiobookLibrary(ctx context.Context, libraryID uuid.UUI
 
 	// Per-author children: audiobook rows directly under the author
 	// (single-file or no-series layouts) plus any book_series rows.
-	// Walk surviving authors in pages so a library with thousands of
-	// authors doesn't run out of memory.
+	// forEachParent walks surviving authors in pages so a library with
+	// thousands of authors doesn't run out of memory.
 	var totalBookMerged, totalSeriesMerged, totalReparented int
-	const pageSize int32 = 500
-	for offset := int32(0); ; offset += pageSize {
-		authors, err := s.media.ListItems(ctx, libraryID, "book_author", pageSize, offset)
-		if err != nil {
-			s.logger.WarnContext(ctx, "list book_authors for child dedupe failed",
-				"library_id", libraryID, "err", err)
-			break
+	if err := s.forEachParent(ctx, libraryID, "book_author", scope, func(authorID uuid.UUID) {
+		bookDedup, berr := s.media.DedupeChildItems(ctx, "audiobook", &authorID)
+		if berr != nil {
+			s.logger.WarnContext(ctx, "audiobook dedupe failed",
+				"author_id", authorID, "err", berr)
+		} else {
+			totalBookMerged += bookDedup.MergedItems
+			totalReparented += bookDedup.ReparentedRows
 		}
-		if len(authors) == 0 {
-			break
+		seriesDedup, serr := s.media.DedupeChildItems(ctx, "book_series", &authorID)
+		if serr != nil {
+			s.logger.WarnContext(ctx, "book_series dedupe failed",
+				"author_id", authorID, "err", serr)
+		} else {
+			totalSeriesMerged += seriesDedup.MergedItems
+			totalReparented += seriesDedup.ReparentedRows
 		}
-		for i := range authors {
-			authorID := authors[i].ID
-			bookDedup, berr := s.media.DedupeChildItems(ctx, "audiobook", &authorID)
-			if berr != nil {
-				s.logger.WarnContext(ctx, "audiobook dedupe failed",
-					"author_id", authorID, "err", berr)
-			} else {
-				totalBookMerged += bookDedup.MergedItems
-				totalReparented += bookDedup.ReparentedRows
-			}
-			seriesDedup, serr := s.media.DedupeChildItems(ctx, "book_series", &authorID)
-			if serr != nil {
-				s.logger.WarnContext(ctx, "book_series dedupe failed",
-					"author_id", authorID, "err", serr)
-			} else {
-				totalSeriesMerged += seriesDedup.MergedItems
-				totalReparented += seriesDedup.ReparentedRows
-			}
-		}
-		if int32(len(authors)) < pageSize {
-			break
-		}
+	}); err != nil {
+		s.logger.WarnContext(ctx, "list book_authors for child dedupe failed",
+			"library_id", libraryID, "err", err)
 	}
 	if totalBookMerged > 0 || totalSeriesMerged > 0 || totalReparented > 0 {
 		s.logger.InfoContext(ctx, "audiobook child dedupe merged duplicates",
@@ -946,7 +1079,13 @@ func (s *Scanner) dedupeAudiobookLibrary(ctx context.Context, libraryID uuid.UUI
 // "Elton John" still collapses into the canonical artist once both exist.
 // Album dedupe runs last so album rows that reparent during artist merges
 // are seen under the correct artist before their own dedupe pass.
-func (s *Scanner) dedupeMusicLibrary(ctx context.Context, libraryID uuid.UUID) {
+//
+// With a scope (a directory scan) the artist merge and the album walk cover
+// only the artists the scan touched — one album query per touched artist
+// instead of one per artist in the library. The collab merge stays
+// library-wide (one hash-joined query): a new "Elton John" row must still
+// absorb an existing "Elton John & Bonnie Raitt".
+func (s *Scanner) dedupeMusicLibrary(ctx context.Context, libraryID uuid.UUID, scope []uuid.UUID) {
 	collabDedup, err := s.media.MergeCollabArtists(ctx, &libraryID)
 	if err != nil {
 		s.logger.WarnContext(ctx, "collab artist merge failed", "library_id", libraryID, "err", err)
@@ -958,7 +1097,7 @@ func (s *Scanner) dedupeMusicLibrary(ctx context.Context, libraryID uuid.UUID) {
 		)
 	}
 
-	artistDedup, err := s.media.DedupeTopLevelItems(ctx, "artist", &libraryID)
+	artistDedup, err := s.dedupeTopLevel(ctx, "artist", libraryID, scope)
 	if err != nil {
 		s.logger.WarnContext(ctx, "artist dedupe failed", "library_id", libraryID, "err", err)
 	} else if artistDedup.MergedItems > 0 || artistDedup.ReparentedRows > 0 {
@@ -970,31 +1109,18 @@ func (s *Scanner) dedupeMusicLibrary(ctx context.Context, libraryID uuid.UUID) {
 	}
 
 	var totalAlbumMerged, totalAlbumReparented int
-	const pageSize int32 = 500
-	for offset := int32(0); ; offset += pageSize {
-		artists, err := s.media.ListItems(ctx, libraryID, "artist", pageSize, offset)
+	if err := s.forEachParent(ctx, libraryID, "artist", scope, func(artistID uuid.UUID) {
+		albumDedup, err := s.media.DedupeChildItems(ctx, "album", &artistID)
 		if err != nil {
-			s.logger.WarnContext(ctx, "list artists for album dedupe failed",
-				"library_id", libraryID, "err", err)
-			break
+			s.logger.WarnContext(ctx, "album dedupe failed",
+				"artist_id", artistID, "err", err)
+			return
 		}
-		if len(artists) == 0 {
-			break
-		}
-		for i := range artists {
-			artistID := artists[i].ID
-			albumDedup, err := s.media.DedupeChildItems(ctx, "album", &artistID)
-			if err != nil {
-				s.logger.WarnContext(ctx, "album dedupe failed",
-					"artist_id", artistID, "err", err)
-				continue
-			}
-			totalAlbumMerged += albumDedup.MergedItems
-			totalAlbumReparented += albumDedup.ReparentedRows
-		}
-		if len(artists) < int(pageSize) {
-			break
-		}
+		totalAlbumMerged += albumDedup.MergedItems
+		totalAlbumReparented += albumDedup.ReparentedRows
+	}); err != nil {
+		s.logger.WarnContext(ctx, "list artists for album dedupe failed",
+			"library_id", libraryID, "err", err)
 	}
 	if totalAlbumMerged > 0 || totalAlbumReparented > 0 {
 		s.logger.InfoContext(ctx, "album dedupe merged duplicates",
@@ -1010,7 +1136,9 @@ func (s *Scanner) dedupeMusicLibrary(ctx context.Context, libraryID uuid.UUID) {
 // Enrichment is NOT run here — callers collect the returned item+file and
 // run enrichment after all file I/O is done (see ScanLibrary).
 func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryType string, path string, roots []string) (*media.Item, *media.File, bool, error) {
-	info, err := s.mediaStore().Stat(ctx, path)
+	// Only a regular file is media: a directory (a link to one the walk
+	// collected) is refused like a device or FIFO, before any read.
+	info, err := mediastore.StatFile(ctx, s.mediaStore(), path)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("stat %s: %w", path, err)
 	}
@@ -1055,11 +1183,20 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	// hash fast path below would otherwise run the same gate a second
 	// time — a duplicate Info line, a second GetItem and a redundant
 	// MarkFileActive per healed file — before falling through again.
+	//
+	// A linked file whose last probe failed is the exception (see
+	// linkAwaitsProbe): it is probed again rather than skipped. So is a
+	// link made or re-pointed since the row was last processed: the
+	// target's mtime and size say nothing about which file the link now
+	// leads to, and a scanned file replaced by a link to an older file of
+	// the same size would otherwise keep the old file's probe data for good.
 	healing := false
 	if haveExisting &&
 		existing.FileHash != nil &&
 		existing.FileSize == info.Size &&
-		info.ModTime.Before(existing.ScannedAt) {
+		info.ModTime.Before(existing.ScannedAt) &&
+		!s.linkAwaitsProbe(ctx, path, existing, fromSnapshot) &&
+		!mediastore.LinkChangedSince(s.mediaStore(), path, existing.ScannedAt) {
 		if existing.Status != "active" {
 			if err := s.media.MarkFileActive(ctx, existing.ID); err != nil {
 				s.logger.WarnContext(ctx, "mark file active failed", "path", path, "err", err)
@@ -1147,12 +1284,20 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// ffprobe accepts an http(s) URL as -i just like a path, so when the
 		// source lives in object storage hand it a short-lived signed URL;
 		// otherwise probe the local path. Local FS returns "" → path is used.
+		// SourceURL reads the object first and refuses a manifest: ffprobe
+		// runs an http input with the network stack on, so a manifest object
+		// would have it fetch every URL it names before the format check below.
 		probeSource := path
-		if u, uerr := s.mediaStore().SignedURL(ctx, path, probeURLTTL); uerr == nil && u != "" {
+		u, uerr := mediastore.SourceURL(ctx, s.mediaStore(), path, probeURLTTL)
+		if uerr == nil && u != "" {
 			probeSource = u
 		}
 		var probeErr error
-		probe, probeErr = ProbeFile(ctx, probeSource)
+		if errors.Is(uerr, mediastore.ErrReferenceObject) {
+			probeErr = fmt.Errorf("%w: %w", ErrUnsafeContainer, uerr)
+		} else {
+			probe, probeErr = ProbeFile(ctx, probeSource)
+		}
 		if errors.Is(probeErr, ErrUnsafeContainer) {
 			// A playlist/reference file wearing a media extension. Unlike an
 			// ordinary probe failure (indexed with minimal metadata so a
@@ -1937,6 +2082,29 @@ func (s *Scanner) isAllowedPath(path string, roots []string) bool {
 		}
 	}
 	return false
+}
+
+// linkAwaitsProbe reports whether f, the indexed row for path, is a file
+// reached through a symbolic link whose last probe recorded nothing (no
+// stream, no picture size): the minimal-metadata row a failed ffprobe
+// leaves. The stream and download routes refuse such a linked file (a
+// planted link to a non-media file looks exactly like it), so for a
+// debrid / rclone mount that was briefly unreadable at scan time the mtime
+// fast skip would leave a real title unplayable for good. processFile
+// probes it again instead. Only ffprobe's kinds of file count (images and
+// books are judged another way), and the link check, an lstat, runs only
+// for an unprobed row.
+func (s *Scanner) linkAwaitsProbe(ctx context.Context, path string, f *media.File, fromSnapshot bool) bool {
+	if f == nil || !validExtensions[strings.ToLower(filepath.Ext(path))] {
+		return false
+	}
+	probed := f.VideoCodec != nil || f.AudioCodec != nil || f.ResolutionW != nil
+	if fromSnapshot {
+		if p, known := snapshotProbed(ctx, path, f.ID); known {
+			probed = p
+		}
+	}
+	return !probed && mediastore.IsSymlink(s.mediaStore(), path)
 }
 
 // numericNameRE matches filenames that are purely digits (e.g. Blu-ray stream "00000").

@@ -122,7 +122,11 @@ func loginReq(path, contentType string, headers map[string]string) *http.Request
 // cross-site form post of the attacker's credentials must be refused on the
 // credential endpoints themselves.
 func TestCSRF_BlocksCrossSiteFormLogin(t *testing.T) {
-	for _, path := range []string{"/api/v1/auth/login", "/api/v1/auth/register", "/api/v1/auth/ldap/login", "/api/v1/auth/totp/verify", "/api/v1/invites/accept"} {
+	// /auth/refresh too: a cross-site text/plain form carrying the ATTACKER's
+	// refresh token in its body stored the attacker's session cookies in the
+	// victim's browser (a cross-site POST carries neither auth cookie, so the
+	// cookie gate never ran).
+	for _, path := range []string{"/api/v1/auth/login", "/api/v1/auth/register", "/api/v1/auth/ldap/login", "/api/v1/auth/totp/verify", "/api/v1/invites/accept", "/api/v1/auth/refresh"} {
 		for _, ct := range []string{"text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", ""} {
 			r := loginReq(path, ct, map[string]string{"Sec-Fetch-Site": "cross-site"})
 			if got := runCSRF(t, r); got != http.StatusForbidden {
@@ -155,8 +159,18 @@ func TestCSRF_AllowsLegitimateLogins(t *testing.T) {
 			t.Errorf("%s: got %d, want 200", c.name, got)
 		}
 	}
+	// The web app's cookie-mode refresh (same-origin, no body) and a native
+	// client's (no browser headers) still pass.
+	r := loginReq("/api/v1/auth/refresh", "application/json", map[string]string{"Sec-Fetch-Site": "same-origin"})
+	r.AddCookie(&http.Cookie{Name: "onscreen_rt", Value: "rtok"})
+	if got := runCSRF(t, r); got != http.StatusOK {
+		t.Errorf("same-origin cookie refresh: got %d, want 200", got)
+	}
+	if got := runCSRF(t, loginReq("/api/v1/auth/refresh", "", nil)); got != http.StatusOK {
+		t.Errorf("native refresh without browser headers: got %d, want 200", got)
+	}
 	// Non-credential unauthenticated endpoints keep the old no-cookie pass.
-	r := loginReq("/api/v1/auth/forgot-password", "text/plain", map[string]string{"Sec-Fetch-Site": "cross-site"})
+	r = loginReq("/api/v1/auth/forgot-password", "text/plain", map[string]string{"Sec-Fetch-Site": "cross-site"})
 	if got := runCSRF(t, r); got != http.StatusOK {
 		t.Errorf("forgot-password without cookie: got %d, want 200", got)
 	}
@@ -261,6 +275,47 @@ func TestCSRF_NativeAppOriginsGetNoExemption(t *testing.T) {
 			if got := runCSRFStock(csrfReq(http.MethodPost, hdr, true)); got != http.StatusForbidden {
 				t.Errorf("%v: cookie write without Bearer = %d, want 403", hdr, got)
 			}
+		}
+	}
+}
+
+// SameOriginCookieRead refuses only a cookie-carried request a browser marked
+// same-site or cross-site; a key or Bearer request (no ambient credential)
+// and a request with no cookie pass whatever Sec-Fetch-Site says.
+func TestSameOriginCookieRead(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	h := SameOriginCookieRead(ok)
+	cases := []struct {
+		name   string
+		cookie bool
+		header [2]string
+		site   string
+		want   int
+	}{
+		{"cookie cross-site", true, [2]string{}, "cross-site", http.StatusForbidden},
+		{"cookie same-site", true, [2]string{}, "same-site", http.StatusForbidden},
+		{"cookie same-origin", true, [2]string{}, "same-origin", http.StatusOK},
+		{"cookie none", true, [2]string{}, "none", http.StatusOK},
+		{"cookie absent header", true, [2]string{}, "", http.StatusOK},
+		{"no cookie cross-site", false, [2]string{}, "cross-site", http.StatusOK},
+		{"bearer + cookie cross-site", true, [2]string{"Authorization", "Bearer v4.local.x"}, "cross-site", http.StatusOK},
+		{"api key + cookie cross-site", true, [2]string{"X-Api-Key", "osk_x"}, "cross-site", http.StatusOK},
+	}
+	for _, c := range cases {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/fs/browse?path=x", nil)
+		if c.cookie {
+			req.AddCookie(&http.Cookie{Name: "onscreen_at", Value: "tok"})
+		}
+		if c.header[0] != "" {
+			req.Header.Set(c.header[0], c.header[1])
+		}
+		if c.site != "" {
+			req.Header.Set("Sec-Fetch-Site", c.site)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != c.want {
+			t.Errorf("%s: status %d, want %d", c.name, w.Code, c.want)
 		}
 	}
 }

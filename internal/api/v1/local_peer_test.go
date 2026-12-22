@@ -1,9 +1,11 @@
 package v1
 
 import (
+	"errors"
 	"net"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 // The first-run gate's notion of "local": private ranges plus Tailscale/CGNAT
@@ -45,5 +47,49 @@ func TestIsLocalPeer(t *testing.T) {
 			}
 			return
 		}
+	}
+}
+
+// onLinkPeer runs on every direct-play request from a global IPv6 client, so
+// the host's prefixes are read once per TTL, not per call; a failed read keeps
+// the previous list.
+func TestOnLinkPrefixes_Cached(t *testing.T) {
+	_, lan, _ := net.ParseCIDR("2001:db8:1234::/64")
+	reads := 0
+	var fail bool
+	c := &prefixCache{ttl: time.Minute, read: func() ([]*net.IPNet, error) {
+		reads++
+		if fail {
+			return nil, errors.New("netlink")
+		}
+		return []*net.IPNet{lan}, nil
+	}}
+	saved := hostPrefixes
+	hostPrefixes = c
+	t.Cleanup(func() { hostPrefixes = saved })
+
+	for range 200 {
+		if !onLinkPeer(net.ParseIP("2001:db8:1234::5")) {
+			t.Fatal("a peer in the host's /64 should be on-link")
+		}
+		if onLinkPeer(net.ParseIP("2001:db8:9999::5")) {
+			t.Fatal("a peer outside the host's prefixes should not be on-link")
+		}
+	}
+	if reads != 1 {
+		t.Fatalf("400 lookups read the interfaces %d times, want 1", reads)
+	}
+	// Past the TTL it re-reads; a failed read keeps the last good list.
+	c.at = c.at.Add(-time.Minute)
+	fail = true
+	if !onLinkPeer(net.ParseIP("2001:db8:1234::5")) {
+		t.Fatal("a failed re-read must keep the previous prefixes")
+	}
+	if reads != 2 {
+		t.Fatalf("reads after the TTL = %d, want 2", reads)
+	}
+	// IPv4 never consults the prefixes.
+	if onLinkPeer(net.ParseIP("203.0.113.7")) || reads != 2 {
+		t.Fatalf("IPv4 peer: reads = %d", reads)
 	}
 }

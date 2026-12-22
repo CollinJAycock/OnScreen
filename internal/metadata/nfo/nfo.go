@@ -318,8 +318,20 @@ func FindEpisodeNFO(episodePath string) (string, error) {
 
 // ---- helpers
 
+// maxNFOBytes caps how much of an NFO is decoded. A real one, cast and
+// artwork URLs included, is well under 1 MiB, but the file sits in a library
+// folder and could be anything: encoding/xml buffers a whole character-data
+// token, so one multi-GB <plot> would otherwise be read into memory on every
+// scan, enrichment and NFO-collections import. A var so tests can lower it.
+var maxNFOBytes int64 = 8 << 20
+
+// ErrTooLarge is returned by the Parse functions for an NFO that doesn't
+// decode within maxNFOBytes.
+var ErrTooLarge = errors.New("nfo: file is larger than the 8 MiB limit")
+
 func decode(r io.Reader, into any) error {
-	dec := xml.NewDecoder(r)
+	lr := &io.LimitedReader{R: r, N: maxNFOBytes}
+	dec := xml.NewDecoder(lr)
 	// Kodi sometimes emits broken XML (unclosed entities, stray HTML
 	// tags inside <plot>). CharsetReader must be defaulted; Strict
 	// off lets us recover from minor malformation rather than
@@ -327,7 +339,14 @@ func decode(r io.Reader, into any) error {
 	dec.Strict = false
 	dec.AutoClose = xml.HTMLAutoClose
 	dec.Entity = xml.HTMLEntity
-	return dec.Decode(into)
+	if err := dec.Decode(into); err != nil {
+		if lr.N <= 0 {
+			// The document didn't end within the cap.
+			return ErrTooLarge
+		}
+		return err
+	}
+	return nil
 }
 
 // resolveIDs pulls TMDB/IMDB/TVDB IDs from the modern <uniqueid>
@@ -438,7 +457,12 @@ func firstNonEmpty(ss ...string) string {
 	return ""
 }
 
+// exists reports whether path is a regular file (a symlink to one counts).
+// Not just "not a directory": callers open what it finds, and opening a FIFO
+// named movie.nfo or tvshow.nfo blocks until a writer appears, which would
+// wedge the scan or enrichment goroutine forever. Device files and sockets
+// are no NFO either.
 func exists(path string) bool {
 	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
+	return err == nil && info.Mode().IsRegular()
 }

@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -71,16 +73,38 @@ func optLibraryID(id *uuid.UUID) pgtype.UUID {
 	return pgtype.UUID{Bytes: *id, Valid: true}
 }
 
+// loudnessToolFailurePattern is the LIKE pattern for a recorded tool
+// failure (loudness.ToolFailurePrefix, its LIKE metacharacters escaped).
+var loudnessToolFailurePattern = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).
+	Replace(loudness.ToolFailurePrefix) + "%"
+
+// loudnessToolRetryHours is loudness.ToolFailureRetryAfter for the queue
+// queries: how long a recorded tool failure keeps its file out of the queue.
+var loudnessToolRetryHours = int32(loudness.ToolFailureRetryAfter / time.Hour)
+
 func (s loudnessStore) ListAlbumsNeedingLoudness(ctx context.Context, libraryID *uuid.UUID, limit int32) ([]uuid.UUID, error) {
-	return s.q.ListAlbumsNeedingLoudness(ctx, gen.ListAlbumsNeedingLoudnessParams{LibraryID: optLibraryID(libraryID), Lim: limit})
+	return s.q.ListAlbumsNeedingLoudness(ctx, gen.ListAlbumsNeedingLoudnessParams{
+		ToolFailurePattern: loudnessToolFailurePattern,
+		ToolRetryHours:     loudnessToolRetryHours,
+		LibraryID:          optLibraryID(libraryID),
+		Lim:                limit,
+	})
 }
 
 func (s loudnessStore) CountAlbumsNeedingLoudness(ctx context.Context, libraryID *uuid.UUID) (int64, error) {
-	return s.q.CountAlbumsNeedingLoudness(ctx, optLibraryID(libraryID))
+	return s.q.CountAlbumsNeedingLoudness(ctx, gen.CountAlbumsNeedingLoudnessParams{
+		ToolFailurePattern: loudnessToolFailurePattern,
+		ToolRetryHours:     loudnessToolRetryHours,
+		LibraryID:          optLibraryID(libraryID),
+	})
 }
 
 func (s loudnessStore) ListAlbumLoudnessFiles(ctx context.Context, albumID uuid.UUID) ([]scheduler.LoudnessFile, error) {
-	rows, err := s.q.ListAlbumLoudnessFiles(ctx, pgtype.UUID{Bytes: albumID, Valid: true})
+	rows, err := s.q.ListAlbumLoudnessFiles(ctx, gen.ListAlbumLoudnessFilesParams{
+		ToolFailurePattern: loudnessToolFailurePattern,
+		ToolRetryHours:     loudnessToolRetryHours,
+		AlbumID:            pgtype.UUID{Bytes: albumID, Valid: true},
+	})
 	if err != nil {
 		return nil, err
 	}

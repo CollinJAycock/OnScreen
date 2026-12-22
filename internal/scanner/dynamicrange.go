@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/onscreen/onscreen/internal/domain/media"
+	"github.com/onscreen/onscreen/internal/mediastore"
 )
 
 // healDynamicRange re-reads the dynamic range of an unchanged file that an
@@ -25,8 +26,16 @@ func (s *Scanner) healDynamicRange(ctx context.Context, file *media.File, path s
 	if _, seen := s.dynamicRangeChecked.LoadOrStore(file.ID, struct{}{}); seen {
 		return
 	}
+	// SourceURL refuses an object that is a manifest, before ffprobe opens its
+	// URL with the network stack on (see mediastore.SourceURL).
 	source := path
-	if u, err := s.mediaStore().SignedURL(ctx, path, probeURLTTL); err == nil && u != "" {
+	u, err := mediastore.SourceURL(ctx, s.mediaStore(), path, probeURLTTL)
+	if err != nil {
+		s.logger.WarnContext(ctx, "dynamic range not re-read; source refused or unreadable",
+			"path", path, "file_id", file.ID, "err", err)
+		return
+	}
+	if u != "" {
 		source = u
 	}
 	probe := s.probeFile

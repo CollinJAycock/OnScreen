@@ -46,10 +46,17 @@ import (
 //   - subfile: byte-range sub-streams ffmpeg uses internally for some containers
 const localProtocols = "file,pipe,crypto,data,subfile"
 
-// networkProtocols additionally permits the http stack, for inputs that are
-// themselves remote by construction (the fleet HTTP source the primary hands a
-// worker). tcp/tls back http/https; https is included for TLS origins.
+// networkProtocols additionally permits the http stack, for a concat list (a
+// local file, so file stays) whose parts are remote by construction (the fleet
+// HTTP source the primary hands a worker). tcp/tls back http/https; https is
+// included for TLS origins.
 const networkProtocols = localProtocols + ",http,https,tcp,tls"
+
+// remoteProtocols is the allowlist for an input that is itself an http(s) URL:
+// the http stack without file. Such an input never needs a local file, and
+// without file a manifest served over http (an object-storage key holding an
+// #EXTM3U or DASH document) can't make ffmpeg open one.
+const remoteProtocols = "pipe,crypto,data,subfile,http,https,tcp,tls"
 
 // IsHTTPURL reports whether input is an http(s) URL rather than a local path.
 // Exported so callers that make their OWN network-vs-local decision (e.g.
@@ -88,7 +95,7 @@ func InputProtocolArgs(input string) []string {
 // file replaced in place after its scan.
 func Whitelist(input string) string {
 	if IsHTTPURL(input) {
-		return networkProtocols
+		return remoteProtocols
 	}
 	if isAbsLocalPath(input) && LooksLikeReferenceFile(input) {
 		return refusedProtocols

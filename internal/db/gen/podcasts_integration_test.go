@@ -234,3 +234,124 @@ func TestCleanupEmptyPodcastItems_Integration(t *testing.T) {
 		}
 	}
 }
+
+// TestPodcastEpisodeUpsertSkipsUnchanged_Integration covers the hourly
+// refresh's per-episode upsert: an unchanged episode is not rewritten (no row
+// comes back and the tuple is untouched), and a refresh never makes a
+// 'downloading' row look fresh, so a download a crash left claimed is still
+// reset by ResetStalePodcastDownloads.
+//
+// Run with: go test -tags 'dev integration' -run PodcastEpisodeUpsert ./internal/db/gen/
+func TestPodcastEpisodeUpsertSkipsUnchanged_Integration(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	q := gen.New(pool)
+
+	var lib uuid.UUID
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO libraries (name, type, scan_paths) VALUES ('Podcasts', 'podcast', '{/media/podcasts}') RETURNING id`,
+	).Scan(&lib); err != nil {
+		t.Fatalf("insert library: %v", err)
+	}
+	feed, err := q.CreatePodcastFeed(ctx, gen.CreatePodcastFeedParams{
+		LibraryID: lib, FeedUrl: "https://a.example/feed.xml", Title: "Show",
+		Folder: "/media/podcasts/Show", AutoDownload: true,
+	})
+	if err != nil {
+		t.Fatalf("CreatePodcastFeed: %v", err)
+	}
+
+	desc := "notes"
+	params := func(guid, title, url string) gen.UpsertPodcastEpisodeParams {
+		d := int64(60000)
+		return gen.UpsertPodcastEpisodeParams{
+			FeedID: feed.ID, Guid: guid, Title: title, Description: &desc,
+			PublishedAt:  pgtype.Timestamptz{Time: time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC), Valid: true},
+			DurationMs:   &d,
+			EnclosureUrl: url,
+		}
+	}
+	xmin := func(id uuid.UUID) string {
+		t.Helper()
+		var x string
+		if err := pool.QueryRow(ctx, `SELECT xmin::text FROM podcast_feed_episodes WHERE id = $1`, id).Scan(&x); err != nil {
+			t.Fatalf("read xmin: %v", err)
+		}
+		return x
+	}
+	updatedAt := func(id uuid.UUID) time.Time {
+		t.Helper()
+		var ts time.Time
+		if err := pool.QueryRow(ctx, `SELECT updated_at FROM podcast_feed_episodes WHERE id = $1`, id).Scan(&ts); err != nil {
+			t.Fatalf("read updated_at: %v", err)
+		}
+		return ts
+	}
+	claimAndBackdate := func(id uuid.UUID) {
+		t.Helper()
+		p := "/media/podcasts/Show/" + id.String() + ".mp3"
+		if _, err := q.ClaimPodcastEpisodeDownload(ctx, gen.ClaimPodcastEpisodeDownloadParams{ID: id, FilePath: &p}); err != nil {
+			t.Fatalf("claim: %v", err)
+		}
+		// A restart killed the download four hours ago.
+		if _, err := pool.Exec(ctx,
+			`UPDATE podcast_feed_episodes SET updated_at = now() - interval '4 hours' WHERE id = $1`, id); err != nil {
+			t.Fatalf("backdate: %v", err)
+		}
+	}
+
+	// A new episode is inserted and returned.
+	ep, err := q.UpsertPodcastEpisode(ctx, params("g1", "One", "https://a.example/g1.mp3"))
+	if err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	// The same details again: nothing is rewritten.
+	before := xmin(ep.ID)
+	if _, err := q.UpsertPodcastEpisode(ctx, params("g1", "One", "https://a.example/g1.mp3")); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("unchanged re-upsert = %v, want pgx.ErrNoRows (no rewrite)", err)
+	}
+	if after := xmin(ep.ID); after != before {
+		t.Errorf("unchanged episode was rewritten (xmin %s -> %s)", before, after)
+	}
+
+	// Changed details on an available episode are written and bump updated_at.
+	old := updatedAt(ep.ID)
+	renamed, err := q.UpsertPodcastEpisode(ctx, params("g1", "One (renamed)", "https://a.example/g1.mp3"))
+	if err != nil || renamed.Title != "One (renamed)" {
+		t.Fatalf("changed re-upsert = %+v, %v", renamed, err)
+	}
+	if !updatedAt(ep.ID).After(old) {
+		t.Error("a changed available episode did not bump updated_at")
+	}
+
+	// A crashed download whose feed entry is unchanged is still reset.
+	claimAndBackdate(ep.ID)
+	if _, err := q.UpsertPodcastEpisode(ctx, params("g1", "One (renamed)", "https://a.example/g1.mp3")); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("unchanged re-upsert of a downloading row = %v, want pgx.ErrNoRows", err)
+	}
+
+	// A crashed download whose enclosure URL changes on every fetch (dynamic
+	// ad insertion) gets the new details but keeps its stale updated_at.
+	ep2, err := q.UpsertPodcastEpisode(ctx, params("g2", "Two", "https://a.example/g2.mp3?ad=1"))
+	if err != nil {
+		t.Fatalf("insert g2: %v", err)
+	}
+	claimAndBackdate(ep2.ID)
+	stale := updatedAt(ep2.ID)
+	moved, err := q.UpsertPodcastEpisode(ctx, params("g2", "Two", "https://a.example/g2.mp3?ad=2"))
+	if err != nil || moved.EnclosureUrl != "https://a.example/g2.mp3?ad=2" || moved.Status != "downloading" {
+		t.Fatalf("changed re-upsert of a downloading row = %+v, %v", moved, err)
+	}
+	if got := updatedAt(ep2.ID); !got.Equal(stale) {
+		t.Errorf("refresh bumped a downloading row's updated_at (%s -> %s); a crashed download would never be reset", stale, got)
+	}
+
+	n, err := q.ResetStalePodcastDownloads(ctx, pgtype.Timestamptz{Time: time.Now().Add(-3*time.Hour - 30*time.Minute), Valid: true})
+	if err != nil {
+		t.Fatalf("ResetStalePodcastDownloads: %v", err)
+	}
+	if n != 2 {
+		t.Errorf("reset %d stale downloads, want 2", n)
+	}
+}

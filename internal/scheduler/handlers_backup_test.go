@@ -154,14 +154,73 @@ func TestBackupHandlerNilConfigRequiresOutputDir(t *testing.T) {
 // drive — so it must resolve, not fail every scheduled run.
 func TestResolveBackupDir(t *testing.T) {
 	for _, dir := range []string{"/var/backups/onscreen", filepath.Join(t.TempDir(), "b")} {
-		got, err := resolveBackupDir(dir)
+		got, err := resolveBackupDir(dir, nil)
 		if err != nil || !filepath.IsAbs(got) {
 			t.Errorf("resolveBackupDir(%q) = %q, %v; want an absolute path", dir, got, err)
 		}
 	}
 	for _, dir := range []string{"backups", "./backups", "../backups"} {
-		if _, err := resolveBackupDir(dir); err == nil {
+		if _, err := resolveBackupDir(dir, nil); err == nil {
 			t.Errorf("relative %q accepted", dir)
 		}
+	}
+}
+
+// A dump holds every credential hash on the server. A network share (or a
+// device path that reaches one) is refused unless the operator listed it in
+// BACKUP_ALLOWED_DIRS: on Windows a UNC output_dir makes the service account
+// write the dump to, and authenticate against, any SMB host.
+func TestResolveBackupDirRefusesNetworkPaths(t *testing.T) {
+	for _, dir := range []string{
+		`\\attacker.example\share`,
+		`//attacker.example/share`,
+		`\\?\UNC\attacker.example\share`,
+		`\\?\C:\backups`,
+		`\\.\C:\backups`,
+		`\??\UNC\attacker.example\share`,
+		`/??/UNC/attacker.example/share`,
+	} {
+		_, err := resolveBackupDir(dir, nil)
+		if err == nil || !strings.Contains(err.Error(), "BACKUP_ALLOWED_DIRS") {
+			t.Errorf("resolveBackupDir(%q) err = %v; want a refusal naming BACKUP_ALLOWED_DIRS", dir, err)
+		}
+	}
+
+	allowed := []string{"//nas.lan/backups"}
+	for _, dir := range []string{"//nas.lan/backups", "//nas.lan/backups/onscreen"} {
+		if _, err := resolveBackupDir(dir, allowed); err != nil {
+			t.Errorf("allow-listed %q refused: %v", dir, err)
+		}
+	}
+	for _, dir := range []string{"//attacker.example/share", "//nas.lan/backups2", "//nas.lan/other"} {
+		if _, err := resolveBackupDir(dir, allowed); err == nil {
+			t.Errorf("%q accepted with only %v allow-listed", dir, allowed)
+		}
+	}
+
+	// A local directory needs no allow-list entry, with or without one set.
+	local := filepath.Join(t.TempDir(), "b")
+	if _, err := resolveBackupDir(local, allowed); err != nil {
+		t.Errorf("local %q refused: %v", local, err)
+	}
+}
+
+// An existing task whose output_dir is now refused fails its run with the
+// reason, and the admin API rejects such a config up front.
+func TestBackupHandlerRefusesNetworkOutputDir(t *testing.T) {
+	h := NewBackupHandler("postgres://x")
+	cfg := json.RawMessage(`{"output_dir":"\\\\attacker.example\\share"}`)
+	if _, err := h.Run(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "BACKUP_ALLOWED_DIRS") {
+		t.Fatalf("Run err = %v; want the network-path refusal", err)
+	}
+	if err := h.ValidateConfig(cfg); err == nil {
+		t.Fatal("ValidateConfig accepted a UNC output_dir")
+	}
+	if err := h.ValidateConfig(json.RawMessage(`{"output_dir":"/var/backups/onscreen","retain_count":7}`)); err != nil {
+		t.Fatalf("ValidateConfig refused the default: %v", err)
+	}
+	h = NewBackupHandler("postgres://x").WithAllowedDirs([]string{`\\attacker.example\share`, "//attacker.example/share"})
+	if err := h.ValidateConfig(cfg); err != nil {
+		t.Fatalf("ValidateConfig refused an allow-listed share: %v", err)
 	}
 }

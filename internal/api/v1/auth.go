@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -71,14 +73,66 @@ var cgnatRange = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 
 // IsLoopback covers). IPv4 is deliberately excluded: a VPS's public IPv4
 // subnet is routinely shared with other tenants, whereas an IPv6 /64 is a
 // single site-owned segment.
+//
+// The host's prefixes come from onLinkPrefixes, which re-reads the
+// interfaces at most every onLinkPrefixTTL: this runs on every direct-play
+// request (Range continuations included) from a global IPv6 client, and
+// enumerating every interface and its addresses per request cost a netlink
+// dump per interface (~30 ms on a host with a dozen).
 func onLinkPeer(ip net.IP) bool {
 	if ip.To4() != nil {
 		return false
 	}
+	for _, n := range hostPrefixes.get() {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// onLinkPrefixTTL is how long the host's on-link IPv6 prefixes are reused.
+// Prefixes change only when the network is reconfigured (a new router
+// advertisement, an interface coming up); a client in a new prefix reads as
+// remote for at most this long.
+const onLinkPrefixTTL = 30 * time.Second
+
+// hostPrefixes caches the host's on-link IPv6 prefixes for onLinkPeer.
+var hostPrefixes = &prefixCache{read: readOnLinkPrefixes, ttl: onLinkPrefixTTL}
+
+// prefixCache memoises a prefix list for ttl. A failed read keeps serving
+// the previous list and is retried on the next call.
+type prefixCache struct {
+	read func() ([]*net.IPNet, error)
+	ttl  time.Duration
+
+	mu   sync.Mutex
+	nets []*net.IPNet
+	at   time.Time // zero = never read successfully
+}
+
+func (c *prefixCache) get() []*net.IPNet {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.at.IsZero() && time.Since(c.at) < c.ttl {
+		return c.nets
+	}
+	nets, err := c.read()
+	if err != nil {
+		return c.nets
+	}
+	c.nets, c.at = nets, time.Now()
+	return nets
+}
+
+// readOnLinkPrefixes lists the /64-or-longer IPv6 prefixes on this host's
+// up, non-loopback interfaces.
+func readOnLinkPrefixes() ([]*net.IPNet, error) {
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return false
+		return nil, err
 	}
+	var out []*net.IPNet
 	for _, ifc := range ifaces {
 		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
 			continue
@@ -92,12 +146,12 @@ func onLinkPeer(ip net.IP) bool {
 			if !ok || n.IP.To4() != nil {
 				continue
 			}
-			if ones, bits := n.Mask.Size(); bits == 128 && ones >= 64 && n.Contains(ip) {
-				return true
+			if ones, bits := n.Mask.Size(); bits == 128 && ones >= 64 {
+				out = append(out, n)
 			}
 		}
 	}
-	return false
+	return out, nil
 }
 
 // usernameRe matches valid usernames: 2-32 alphanumeric characters or underscores.
@@ -154,6 +208,12 @@ type RefreshReuseError struct {
 	// not claim a revocation that did not happen.
 	SessionsDeleted bool
 	EpochBumped     bool
+	// APIKeysRevoked is how many personal API keys the burned session had
+	// minted and the wipe deleted (a thief holding the session could have
+	// minted one, and a key outlives the epoch bump); APIKeysRevokeOK says
+	// whether that delete landed.
+	APIKeysRevoked  int64
+	APIKeysRevokeOK bool
 	// Forensics from the session row the spent token resolved to, to help tell
 	// a benign replay (one of the user's own clients re-sending a refresh whose
 	// response it lost — seconds after the rotation) from theft (a copy
@@ -280,7 +340,19 @@ type AuthHandler struct {
 	logger           *slog.Logger
 	audit            *audit.Logger
 	allowPublicSetup bool
+
+	// usersSeenAt is when SetupStatus last counted at least one user (unix
+	// nanoseconds, 0 = never); see setupDoneTTL.
+	usersSeenAt atomic.Int64
 }
+
+// setupDoneTTL is how long SetupStatus reuses a "users exist" answer. The
+// endpoint is anonymous and unthrottled (the login page and every native
+// client ask it), and once an account exists the answer only changes back
+// if every user is deleted, so a flood costs one count per TTL. An empty
+// users table is never cached: the first account must flip the answer at
+// once, or the web app would send its creator back to the setup page.
+const setupDoneTTL = 2 * time.Second
 
 // WithSetupPolicy sets whether first-run admin creation may come from a
 // non-local client. Default (false) confines the empty-users-table window to
@@ -325,7 +397,12 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	pair, err := h.svc.LoginLocal(r.Context(), body.Username, body.Password)
 	if err != nil {
-		if h.audit != nil {
+		if errors.Is(err, ErrLoginThrottled) {
+			// A lockout, not one more wrong password: its own action so an
+			// operator can see the account is under attack. Same answer on
+			// the wire as a wrong password.
+			auditLoginThrottled(r, h.audit, body.Username, err, "")
+		} else if h.audit != nil {
 			// The attempted name, bounded. Operator logs carry only its peppered
 			// hash (auth.HashUsernameForLog, in the login throttle); the audit
 			// log is the admin-facing record of who was tried, so it keeps the
@@ -339,7 +416,12 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	if pair.TOTPRequired {
 		// Password verified but 2FA owed — no session exists yet, so no
 		// cookies and no success audit. The /auth/totp/verify step logs
-		// the login once the second factor lands.
+		// the login once the second factor lands. The password step is
+		// recorded on its own: a run of these with no success after them is
+		// someone who has the password and not the code.
+		if h.audit != nil {
+			h.audit.Log(r.Context(), &pair.UserID, audit.ActionLoginTOTPPending, pair.Username, nil, audit.ClientIP(r))
+		}
 		respond.Success(w, r, pair)
 		return
 	}
@@ -359,8 +441,15 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err == nil && body.RefreshToken != "" {
 		refreshToken = body.RefreshToken
-	} else if c, err := r.Cookie(cookieRefreshToken); err == nil {
-		refreshToken = c.Value
+	} else if v, err := middleware.AuthCookie(r, cookieRefreshToken); err != nil {
+		// Sent twice: one copy was planted by another app on this host (see
+		// middleware.ErrDuplicateAuthCookie). Spending either could switch
+		// this browser to someone else's account, so neither is read and
+		// the cookies are left alone.
+		middleware.WriteAuthCookieConflict(w, r)
+		return
+	} else {
+		refreshToken = v
 	}
 	if refreshToken == "" {
 		respond.Unauthorized(w, r)
@@ -433,6 +522,8 @@ func (h *AuthHandler) auditRefreshReuse(r *http.Request, e *RefreshReuseError) {
 		"session_id":       e.SessionID.String(),
 		"sessions_deleted": e.SessionsDeleted,
 		"epoch_bumped":     e.EpochBumped,
+		"api_keys_revoked": e.APIKeysRevoked,
+		"api_keys_ok":      e.APIKeysRevokeOK,
 		"user_agent":       truncate(r.UserAgent(), 200),
 	}
 	if e.ClientName != "" {
@@ -469,14 +560,31 @@ func (h *AuthHandler) auditRefreshReuseTolerated(r *http.Request, e *RefreshReus
 	h.audit.Log(r.Context(), &uid, audit.ActionRefreshReuseTolerated, uid.String(), detail, audit.ClientIP(r))
 }
 
+// maxLogoutCookieTokens bounds how many copies of the refresh cookie one
+// sign-out revokes (each is a DB lookup); a browser holds one, or two when
+// another app planted a second.
+const maxLogoutCookieTokens = 4
+
 // Logout handles POST /api/v1/auth/logout.
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	// Browser logout always takes the cookie path — SameSite=Strict on
 	// the refresh cookie means it's only attached to first-party POST
 	// /auth/logout calls, which is the intended use.
+	//
+	// Every copy of the cookie is revoked: with a second one planted by
+	// another app on the host (middleware.ErrDuplicateAuthCookie) we can't
+	// tell which is the user's, and ending the planted session costs nobody
+	// but whoever planted it.
 	var refreshToken string
-	if c, err := r.Cookie(cookieRefreshToken); err == nil {
-		refreshToken = c.Value
+	cookieTokens := middleware.AuthCookieValues(r, cookieRefreshToken)
+	if len(cookieTokens) > maxLogoutCookieTokens {
+		cookieTokens = cookieTokens[:maxLogoutCookieTokens]
+	}
+	if len(cookieTokens) > 0 {
+		refreshToken = cookieTokens[0] // revoked below, with the body path
+		for _, tok := range cookieTokens[1:] {
+			_ = h.svc.Logout(r.Context(), tok)
+		}
 	}
 	// JSON-body path is for native clients (Tauri / TV / Android) that don't
 	// have cookies. It does NOT require a valid access token: sign-out is
@@ -729,10 +837,17 @@ func clearAuthCookies(w http.ResponseWriter, r *http.Request) {
 
 // SetupStatus handles GET /api/v1/setup/status — returns whether setup is required.
 func (h *AuthHandler) SetupStatus(w http.ResponseWriter, r *http.Request) {
+	if seen := h.usersSeenAt.Load(); seen != 0 && time.Since(time.Unix(0, seen)) < setupDoneTTL {
+		respond.Success(w, r, map[string]bool{"setup_required": false})
+		return
+	}
 	count, err := h.svc.UserCount(r.Context())
 	if err != nil {
 		respond.InternalError(w, r)
 		return
+	}
+	if count > 0 {
+		h.usersSeenAt.Store(time.Now().UnixNano())
 	}
 	respond.Success(w, r, map[string]bool{"setup_required": count == 0})
 }

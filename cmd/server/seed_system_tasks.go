@@ -67,7 +67,8 @@ var requiredSystemTasks = []systemTask{
 		// configured" case, transient TMDB outages, and any other
 		// path that leaves a top-level item with no poster. The
 		// enrich loop is scoped (only items with poster_path IS
-		// NULL), so its cost is proportional to the actual gap. Each
+		// NULL, each retried at most once a day, longest-waiting
+		// first), so its cost is proportional to the actual gap. Each
 		// run also verifies that claimed artwork still exists on
 		// disk — one stat per stored poster/fanart path across the
 		// library's movies + shows, cheap enough at this cadence —
@@ -191,9 +192,11 @@ var requiredSystemTasks = []systemTask{
 		// ReplayGain tags — a full decode per file, a few seconds each — and
 		// writes ReplayGain 2.0 track and album gain, so normalisation works
 		// for them too. Each run measures a bounded batch (default 500
-		// files) and continues the next night. Seeded DISABLED per the
-		// integrity-probe precedent: a heavy opt-in sweep, one click to
-		// enable in the Tasks UI.
+		// files, failed attempts included, within a 120-minute budget;
+		// ffmpeg runs niced) and continues the next night. A file that
+		// times out is set aside for a week instead of heading every
+		// run. Seeded DISABLED per the integrity-probe precedent: a heavy
+		// opt-in sweep, one click to enable in the Tasks UI.
 		cronExpr: "13 4 * * *",
 		enabled:  false,
 	},

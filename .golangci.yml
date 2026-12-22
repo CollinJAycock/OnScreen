@@ -64,3 +64,9 @@ formatters:
     goimports:
       local-prefixes:
         - github.com/onscreen/onscreen
+  exclusions:
+    # Patched copies of upstream modules, kept byte-for-byte upstream
+    # outside their patch hunks (see each README.onscreen.md): `golangci-lint
+    # fmt` must not rewrite them.
+    paths:
+      - third_party/

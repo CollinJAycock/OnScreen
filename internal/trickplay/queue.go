@@ -360,7 +360,7 @@ func (q *Queue) generate(ctx context.Context, id uuid.UUID) (out Outcome, err er
 			return q.store.ResetInterrupted(c, id)
 		})
 		return 0, ctx.Err()
-	case errors.Is(genErr, ErrNoFile), errors.Is(genErr, ErrZeroDuration):
+	case errors.Is(genErr, ErrNoFile), errors.Is(genErr, ErrZeroDuration), errors.Is(genErr, ErrImplausibleDuration):
 		q.bookkeep(ctx, id, "mark skipped", func(c context.Context) error {
 			return q.store.MarkSkipped(c, id, genErr.Error())
 		})

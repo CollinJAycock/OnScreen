@@ -501,6 +501,8 @@
   "ui.twoFactor.on": "On",
   "ui.twoFactor.starting": "Starting…",
   "ui.twoFactor.enable": "Enable 2FA",
+  "ui.twoFactor.passwordLabel": "Current password",
+  "ui.twoFactor.passwordHint": "Setting up two-factor authentication asks for your current password.",
   "ui.twoFactor.step1": "{scan} in your authenticator app, or enter the key manually.",
   "ui.twoFactor.step1Strong": "Scan this QR code",
   "ui.twoFactor.qrAlt": "2FA QR code",

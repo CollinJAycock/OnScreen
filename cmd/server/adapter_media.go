@@ -67,6 +67,22 @@ func (a *mediaAdapter) ListMediaItemsMissingArt(ctx context.Context, limit int32
 	return out, nil
 }
 
+// ListMediaItemsMissingArtDue backs the scheduled missing-art backfill's pool.
+func (a *mediaAdapter) ListMediaItemsMissingArtDue(ctx context.Context, limit int32, retryAfter time.Duration) ([]media.ArtBackfillItem, error) {
+	rows, err := a.q.ListMediaItemsMissingArtDue(ctx, gen.ListMediaItemsMissingArtDueParams{
+		RetryAfterHours: int32(retryAfter / time.Hour),
+		BatchLimit:      limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.ArtBackfillItem, len(rows))
+	for i, r := range rows {
+		out[i] = media.ArtBackfillItem{ID: r.ID, Title: r.Title}
+	}
+	return out, nil
+}
+
 func (a *mediaAdapter) CountMediaItemsMissingArt(ctx context.Context) (int32, error) {
 	return a.q.CountMediaItemsMissingArt(ctx)
 }
@@ -81,7 +97,7 @@ func (a *mediaAdapter) ListTopLevelItemsWithArt(ctx context.Context, afterID uui
 	}
 	out := make([]media.ArtPathsItem, len(rows))
 	for i, r := range rows {
-		out[i] = media.ArtPathsItem{ID: r.ID, Type: r.Type, PosterPath: r.PosterPath, FanartPath: r.FanartPath}
+		out[i] = media.ArtPathsItem{ID: r.ID, LibraryID: r.LibraryID, Type: r.Type, PosterPath: r.PosterPath, FanartPath: r.FanartPath}
 	}
 	return out, nil
 }
@@ -645,6 +661,7 @@ func (a *mediaAdapter) ListFileScanSnapshotsForLibrary(ctx context.Context, libr
 			Edition:        r.Edition,
 			PartIndex:      snapshotSmallInt(r.PartIndex),
 			CreditsScanned: r.CreditsScanned,
+			Probed:         r.Probed,
 		}
 	}
 	return out, nil
@@ -694,6 +711,46 @@ func (a *mediaAdapter) SoftDeleteItemsWithNoActiveFiles(ctx context.Context, lib
 
 func (a *mediaAdapter) SoftDeleteEmptyContainerItems(ctx context.Context, libraryID uuid.UUID) error {
 	return a.q.SoftDeleteEmptyContainerItems(ctx, libraryID)
+}
+
+func (a *mediaAdapter) SoftDeleteItemsWithNoActiveFilesIn(ctx context.Context, libraryID uuid.UUID, itemIDs []uuid.UUID) error {
+	return a.q.SoftDeleteItemsWithNoActiveFilesIn(ctx, gen.SoftDeleteItemsWithNoActiveFilesInParams{LibraryID: libraryID, ItemIds: itemIDs})
+}
+
+func (a *mediaAdapter) SoftDeleteEmptyContainerItemsIn(ctx context.Context, libraryID uuid.UUID, itemIDs []uuid.UUID) error {
+	return a.q.SoftDeleteEmptyContainerItemsIn(ctx, gen.SoftDeleteEmptyContainerItemsInParams{LibraryID: libraryID, ItemIds: itemIDs})
+}
+
+func (a *mediaAdapter) ListDuplicateTopLevelItemsIn(ctx context.Context, itemType string, libraryID uuid.UUID, itemIDs []uuid.UUID) ([]media.DuplicatePair, error) {
+	rows, err := a.q.ListDuplicateTopLevelItemsIn(ctx, gen.ListDuplicateTopLevelItemsInParams{
+		ItemType: itemType, LibraryID: libraryID, ItemIds: itemIDs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.DuplicatePair, len(rows))
+	for i, r := range rows {
+		out[i] = media.DuplicatePair{LoserID: r.LoserID, SurvivorID: r.SurvivorID}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListPrefixDuplicateTopLevelItemsIn(ctx context.Context, itemType string, libraryID uuid.UUID, itemIDs []uuid.UUID) ([]media.DuplicatePair, error) {
+	rows, err := a.q.ListPrefixDuplicateTopLevelItemsIn(ctx, gen.ListPrefixDuplicateTopLevelItemsInParams{
+		ItemType: itemType, LibraryID: libraryID, ItemIds: itemIDs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.DuplicatePair, len(rows))
+	for i, r := range rows {
+		out[i] = media.DuplicatePair{LoserID: r.LoserID, SurvivorID: r.SurvivorID}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListScopeAncestors(ctx context.Context, libraryID uuid.UUID, itemType string, itemIDs []uuid.UUID) ([]uuid.UUID, error) {
+	return a.q.ListScopeAncestors(ctx, gen.ListScopeAncestorsParams{LibraryID: libraryID, ItemType: itemType, ItemIds: itemIDs})
 }
 
 func (a *mediaAdapter) UpsertEventCollection(ctx context.Context, libraryID uuid.UUID, name string) (uuid.UUID, error) {
@@ -954,7 +1011,7 @@ func (a *mediaAdapter) ListMissingFilesOlderThan(ctx context.Context, before tim
 
 // filteredListing names the generated query ListMediaItemsFiltered pages
 // through for f's sort and direction; an unknown sort lists by title.
-// MediaItemPositionFiltered numbers the rows of the same query, so the two
+// MediaItemPositionFiltered counts the rows of the same query, so the two
 // can't disagree on which listing a sort means.
 func filteredListing(f media.FilterParams) string {
 	sort := f.Sort
@@ -1114,27 +1171,40 @@ func (a *mediaAdapter) ListMediaItemsFiltered(ctx context.Context, libraryID uui
 }
 
 // MediaItemPosition is itemID's row in ListMediaItems (the unfiltered
-// title listing) and that listing's total.
+// title listing) and that listing's total, CountMediaItems: the total the
+// listing's own pages report.
 func (a *mediaAdapter) MediaItemPosition(ctx context.Context, libraryID uuid.UUID, itemType string, itemID uuid.UUID) (media.ListPosition, error) {
-	p, err := a.q.PositionInListMediaItems(ctx, libraryID, itemType, itemID)
-	return listPosition(p, err)
-}
-
-// MediaItemPositionFiltered is itemID's row in what ListMediaItemsFiltered
-// lists for f (the same query, filters and sort), and that listing's total.
-func (a *mediaAdapter) MediaItemPositionFiltered(ctx context.Context, libraryID uuid.UUID, itemType string, itemID uuid.UUID, f media.FilterParams) (media.ListPosition, error) {
-	p, err := a.q.PositionInFilteredListing(ctx, filteredListing(f), filteredListingParams(libraryID, itemType, 0, 0, f), itemID)
-	return listPosition(p, err)
-}
-
-func listPosition(p gen.ListingPosition, err error) (media.ListPosition, error) {
-	if errors.Is(err, pgx.ErrNoRows) {
-		return media.ListPosition{}, media.ErrNotFound
+	off, err := a.q.PositionInListMediaItems(ctx, libraryID, itemType, itemID)
+	if err != nil {
+		return media.ListPosition{}, positionErr(err)
 	}
+	total, err := a.CountMediaItems(ctx, libraryID, itemType)
 	if err != nil {
 		return media.ListPosition{}, err
 	}
-	return media.ListPosition{Offset: p.Offset, Total: p.Total}, nil
+	return media.ListPosition{Offset: off, Total: total}, nil
+}
+
+// MediaItemPositionFiltered is itemID's row in what ListMediaItemsFiltered
+// lists for f (the same query, filters and sort), and that listing's total,
+// CountMediaItemsFiltered: the total the listing's own pages report.
+func (a *mediaAdapter) MediaItemPositionFiltered(ctx context.Context, libraryID uuid.UUID, itemType string, itemID uuid.UUID, f media.FilterParams) (media.ListPosition, error) {
+	off, err := a.q.PositionInFilteredListing(ctx, filteredListing(f), filteredListingParams(libraryID, itemType, 0, 0, f), itemID)
+	if err != nil {
+		return media.ListPosition{}, positionErr(err)
+	}
+	total, err := a.CountMediaItemsFiltered(ctx, libraryID, itemType, f)
+	if err != nil {
+		return media.ListPosition{}, err
+	}
+	return media.ListPosition{Offset: off, Total: total}, nil
+}
+
+func positionErr(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return media.ErrNotFound
+	}
+	return err
 }
 
 func boolDir(asc bool) string {

@@ -94,8 +94,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
-	_ "github.com/jackc/pgx/v5/stdlib" // database/sql "pgx" driver for goose migrate
-	"github.com/pressly/goose/v3"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 )
@@ -130,7 +128,7 @@ func main() {
 	// service starts. The exception is AUTO_MIGRATE=true (see run()), for
 	// single-container deploys with no separate migrate step.
 	if len(os.Args) > 1 && os.Args[1] == "migrate" {
-		if err := runMigrate(); err != nil {
+		if err := runMigrate(slog.New(slog.NewTextHandler(os.Stderr, nil))); err != nil {
 			fmt.Fprintf(os.Stderr, "migrate: %v\n", err)
 			os.Exit(1)
 		}
@@ -143,27 +141,17 @@ func main() {
 }
 
 // runMigrate applies all pending embedded migrations to DATABASE_URL using
-// goose, then returns. Idempotent — goose only runs what's missing.
-func runMigrate() error {
+// goose, then returns. Idempotent — goose only runs what's missing. See
+// db.Migrate for the time it allows (longer when a pending migration builds
+// an index CONCURRENTLY) and the waiting-on log lines.
+func runMigrate(logger *slog.Logger) error {
 	loadDotEnv()
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		return errors.New("DATABASE_URL not set")
 	}
-	db, err := goose.OpenDBWithDriver("pgx", dsn)
-	if err != nil {
-		return fmt.Errorf("open db: %w", err)
-	}
-	defer db.Close()
-
-	goose.SetBaseFS(dbmigrations.FS)
-	if err := goose.SetDialect("postgres"); err != nil {
-		return fmt.Errorf("set dialect: %w", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	if err := goose.UpContext(ctx, db, "."); err != nil {
-		return fmt.Errorf("goose up: %w", err)
+	if err := db.Migrate(dsn, dbmigrations.FS, logger); err != nil {
+		return err
 	}
 	fmt.Println("migrations applied")
 	return nil
@@ -256,7 +244,7 @@ func run() error {
 	// better to not boot than to serve broken auth that looks like bad passwords.
 	if cfg.AutoMigrate {
 		logger.Info("AUTO_MIGRATE set — applying pending DB migrations")
-		if err := runMigrate(); err != nil {
+		if err := runMigrate(logger); err != nil {
 			return fmt.Errorf("auto-migrate: %w", err)
 		}
 	}
@@ -326,7 +314,14 @@ func run() error {
 	}
 	defer rwPool.Close()
 
-	roPool, err := db.NewPool(ctx, cfg.DatabaseROURL, dbObserver)
+	// The read pool serves request-path reads (plus a few short background
+	// reads), so it gets a statement_timeout (db.WithStatementTimeout): a few
+	// runaway reads can't hold every connection while other requests wait
+	// in Acquire. The rw pool runs matview refreshes, backups and purges and
+	// keeps no limit. A background read on the read pool with a longer budget
+	// of its own (trending, static-ABR popularity) goes through
+	// db.LongReads(roPool, …), which lifts the limit for that query only.
+	roPool, err := db.NewPool(ctx, cfg.DatabaseROURL, dbObserver, db.WithStatementTimeout(db.ReadStatementTimeout))
 	if err != nil {
 		return fmt.Errorf("ro db pool: %w", err)
 	}
@@ -762,7 +757,8 @@ func run() error {
 		WithWatchState(gen.New(roPool)).
 		WithParentTitles(gen.New(roPool)).
 		WithNFOSweeper(nfoCollections).
-		WithEpisodeOrderReenrich(mediaSvc, metaAgent)
+		WithEpisodeOrderReenrich(mediaSvc, metaAgent).
+		WithEventFolderVisibility(gen.New(roPool))
 	webhookSvc := newWebhookService(gen.New(rwPool), encryptor, logger)
 	webhookHandler := v1.NewWebhookHandler(webhookSvc, logger).WithAudit(auditLogger)
 
@@ -818,7 +814,11 @@ func run() error {
 		WithLibraries(libSvc).
 		WithEpisodePoster(gen.New(roPool)).
 		WithWatchRows(gen.New(roPool)).
-		WithCollections(gen.New(roPool))
+		WithCollections(gen.New(roPool)).
+		// Trending is fetched detached from the request with 2 minutes to
+		// finish (5 s+ on a busy install), so it reads past the read pool's
+		// 30 s statement_timeout (db.LongReads, its own read-only transaction).
+		WithTrendingDB(gen.New(db.LongReads(roPool, db.BackgroundReadTimeout)))
 	searchHandler := v1.NewSearchHandler(gen.New(roPool), logger).WithLibraryAccess(libSvc).WithEpisodePoster(gen.New(roPool))
 	historyHandler := v1.NewHistoryHandler(gen.New(roPool), logger).WithLibraryAccess(libSvc).WithEpisodePoster(gen.New(roPool))
 	// Internet streaming limit + extra home networks (Settings ▸ Transcode),
@@ -884,7 +884,14 @@ func run() error {
 		logger.Warn("media store init from settings failed; using local FS", "err", err)
 		initialStore = mediastore.Local{}
 	}
-	mediaStoreProvider := mediastore.NewProvider(initialStore)
+	// Where a symbolic link in a library folder may resolve for its artwork
+	// and sidecars to be read (see mediastore.WithinRoots).
+	if ignored := mediastore.SetLinkRoots(cfg.LibraryLinkRoots); len(ignored) > 0 {
+		logger.Warn("LIBRARY_LINK_ROOTS: ignoring entries that are not absolute paths", "entries", ignored)
+	}
+	// Behind a CDN base, clients stream through the app unless the operator
+	// opted in to presigned bucket URLs (see mediastore.ClientPresigns).
+	mediaStoreProvider := mediastore.NewProvider(initialStore).WithClientPresignBehindCDN(cfg.S3ClientPresign)
 	settingsHandler.SetMediaStoreProvider(mediaStoreProvider)
 	settingsHandler.SetStorageLibraryRoots(storageLibraryRootsAdapter{libs: libSvc})
 	// Read source artwork through the same backend (resize cache stays local).
@@ -1127,7 +1134,7 @@ func run() error {
 		liveTVRegistry.Register(livetv.TunerTypeRTMP, livetv.RTMPFactory(rtmpServer))
 	}
 
-	liveTVSvc := livetv.NewService(newLiveTVAdapter(gen.New(rwPool)), liveTVRegistry, logger)
+	liveTVSvc := livetv.NewService(newLiveTVAdapter(gen.New(rwPool), rwPool), liveTVRegistry, logger)
 
 	if rtmpServer != nil {
 		rtmpServer.SetAuthorizer(liveTVSvc.AuthorizeRTMPKey)
@@ -1194,11 +1201,15 @@ func run() error {
 	// DVR: matcher + recording worker. Recordings land in
 	// {CachePath}/dvr by default — users should point a "dvr" library
 	// at that path so the scanner surfaces finalized captures.
-	dvrQueries := newDVRAdapter(gen.New(rwPool), newLiveTVAdapter(gen.New(rwPool)))
+	dvrQueries := newDVRAdapter(rwPool, newLiveTVAdapter(gen.New(rwPool), rwPool))
 	dvrSvc := livetv.NewDVRService(dvrQueries, liveTVSvc,
 		cfg.CacheSubdir("dvr"), logger)
 	dvrWorker := livetv.NewDVRWorker(livetv.DVRWorkerConfig{
 		RecordDir: cfg.CacheSubdir("dvr"),
+		// Every replica runs this worker. A capture claims its recording
+		// under this node and heartbeats it; only a recording whose
+		// heartbeat goes stale is failed as interrupted.
+		NodeID: cfg.NodeID,
 	}, dvrQueries, liveTVSvc,
 		// Library resolver: find the first enabled library of type 'dvr'.
 		func(ctx context.Context) (uuid.UUID, error) {
@@ -1221,6 +1232,9 @@ func run() error {
 	// whether there is any work (all off by default). Executables come only
 	// from the environment.
 	dvrPost := livetv.NewPostProcessor(livetv.PostProcessConfig{
+		// Jobs run on the node that captured the recording: RecordDir is
+		// this replica's own cache directory.
+		NodeID:      cfg.NodeID,
 		ScriptPath:  cfg.DVRPostProcessScript,
 		ComskipPath: cfg.ComskipPath,
 		ComskipINI:  cfg.ComskipINI,
@@ -1440,7 +1454,7 @@ func run() error {
 				return lib.Paths
 			},
 			Exists: func(ctx context.Context, absPath string) bool {
-				_, err := artworkMgr.Store().Stat(ctx, absPath)
+				_, err := mediastore.StatFile(ctx, artworkMgr.Store(), absPath)
 				return err == nil
 			},
 			Resizer: artworkMgr,
@@ -1485,6 +1499,7 @@ func run() error {
 		WithAudit(auditLogger)
 	ldapSvc := v1.NewLDAPAuthService(settingsSvc, v1.DefaultLDAPDialer{}, gen.New(rwPool), authSvc.issueTokenPair, logger).
 		WithThrottle(rateLimiter).
+		WithUsernamePepper(secretKey).
 		WithRequestDefaults(settingsSvc)
 	ldapAuthHandler := v1.NewLDAPHandler(settingsSvc, ldapSvc, logger).WithAudit(auditLogger)
 
@@ -1547,7 +1562,7 @@ func run() error {
 		os.Exit(1)
 	}
 	backupHandler := v1.NewBackupHandler(cfg.DatabaseURL, expectedSchemaVersion, dbmigrations.FS, logger).
-		WithAudit(auditLogger).WithReauth(authSvc)
+		WithAudit(auditLogger).WithReauth(authSvc).WithDownloadTickets(valkeyClient)
 
 	// ── Media-request workflow + arr-services admin ──────────────────────────
 	// Requests fan out to the arr instances configured in the arr_services
@@ -1604,9 +1619,14 @@ func run() error {
 	// download state right away (between arr_request_sync runs).
 	arrHandler.WithDownloadSyncer(requestsSvc)
 
+	// Similar artists and instant mixes cache each music library's artist
+	// statistics; a finished scan drops that library's copy.
+	musicHandler := v1.NewMusicHandler(gen.New(roPool), logger).WithLibraryAccess(libSvc)
+	libEnqueuer.scanned = musicHandler
+
 	// Start watching all libraries that already exist (from a previous run).
 	// Deliberately AFTER every late-bound libEnqueuer field (webhookDispatcher,
-	// trickplay, newContent, requestsSvc) is assigned: a watcher's directory
+	// trickplay, newContent, requestsSvc, scanned) is assigned: a watcher's directory
 	// scan goroutine reads those fields without a lock, so starting watchers
 	// earlier raced those writes (TestLibraryWatchersStartAfterEnqueuerWiring).
 	if existingLibs, err := libSvc.List(ctx); err == nil {
@@ -1622,7 +1642,8 @@ func run() error {
 	// are registered here; future plugin-provided handlers register against
 	// the same registry.
 	schedRegistry := scheduler.NewRegistry()
-	schedRegistry.Register("backup_database", scheduler.NewBackupHandler(cfg.DatabaseURL))
+	schedRegistry.Register("backup_database",
+		scheduler.NewBackupHandler(cfg.DatabaseURL).WithAllowedDirs(cfg.BackupAllowedDirs))
 	libIDLister := scheduler.LibraryListerFunc(func(ctx context.Context) ([]uuid.UUID, error) {
 		libs, err := libSvc.List(ctx)
 		if err != nil {
@@ -1654,7 +1675,10 @@ func run() error {
 	// that scanned before the operator added a TMDB key, after the
 	// agent recovered from a transient outage, etc. Runs every couple
 	// of hours so the recovery window is "by morning" not "operator
-	// goes hunting for an admin endpoint".
+	// goes hunting for an admin endpoint". Each poster-less item rests a
+	// day after an attempt (the task's retry_after_hours), longest-waiting
+	// first, so a large backlog rotates instead of the newest 200 titles
+	// being re-run every tick.
 	//
 	// WithArtVerification adds the dangling-reference sweep: a stored
 	// poster_path whose file has since vanished (release upgrade rewrote
@@ -1663,12 +1687,29 @@ func run() error {
 	// scanner's enrich gate (poster set ⇒ enriched) can see it. The stat
 	// goes through the artwork manager's media store so object-storage
 	// installs resolve the same backend the /artwork/* route serves from.
+	// It is the store's plain Stat, not StatFile: the sweep also stats the
+	// poster's folder, and Local reports a directory as IsDir.
+	//
+	// Each item's paths resolve against its own library's roots only. The
+	// sweep is skipped on object storage: directory keys never exist there,
+	// so a missing poster can't be told from an unreachable folder and the
+	// walk was one wasted HEAD per stored poster and fanart every run.
+	artLibraryRoots := func() map[uuid.UUID][]string {
+		libs, err := libList.Libraries(context.WithoutCancel(ctx))
+		if err != nil {
+			return nil
+		}
+		m := make(map[uuid.UUID][]string, len(libs))
+		for _, lib := range libs {
+			m[lib.ID] = lib.Paths
+		}
+		return m
+	}
 	schedRegistry.Register("refresh_missing_art",
 		scheduler.NewRefreshMissingArtHandler(mediaSvc, metaAgent, logger).
-			WithArtVerification(mediaSvc, scanPathsFn, func(ctx context.Context, absPath string) error {
-				_, err := artworkMgr.Store().Stat(ctx, absPath)
-				return err
-			}))
+			WithArtVerification(mediaSvc, artLibraryRoots, func(ctx context.Context, absPath string) (mediastore.FileInfo, error) {
+				return artworkMgr.Store().Stat(ctx, absPath)
+			}, func() bool { return mediastore.IsLocal(artworkMgr.Store()) }))
 	// Deep-decode integrity probe: spot-decodes a few frames at several
 	// offsets of each video file with the software decoder and marks the
 	// media_files row ok/damaged, so fake/damaged releases (header parses,
@@ -1697,9 +1738,14 @@ func run() error {
 	schedRegistry.Register("loudness_analysis", scheduler.NewLoudnessAnalysisHandler(
 		loudnessStore{q: gen.New(rwPool)},
 		func(ctx context.Context, path string) (loudness.Measurement, error) {
-			src := path
-			if u, err := mediaStoreProvider.SignedURL(ctx, path, time.Hour); err == nil && u != "" {
-				src = u
+			// SourceURL reads the object first and refuses a manifest, which
+			// ffmpeg would otherwise follow over the network.
+			src, err := mediastore.SourceURL(ctx, mediaStoreProvider, path, time.Hour)
+			if err != nil {
+				return loudness.Measurement{}, err
+			}
+			if src == "" {
+				src = path
 			}
 			return loudness.Measure(ctx, src)
 		},
@@ -1787,11 +1833,16 @@ func run() error {
 	// hottest titles' ABR ladders to the media store so their segments serve
 	// statically instead of from the live-transcode fleet.
 	if cfg.StaticABREnabled {
+		staticEnc := preencode.New(mediaStoreProvider, cfg.StaticABRRoot, "ffmpeg", 6 /*seg sec*/, 0 /*no height cap*/, logger)
 		staticSvc := staticabr.NewService(
-			staticPopularity{q: gen.New(roPool)},
+			// A nightly 90-day aggregate: not held to the read pool's 30 s
+			// statement_timeout, which is for request reads (db.LongReads).
+			staticPopularity{q: gen.New(db.LongReads(roPool, db.BackgroundReadTimeout))},
 			staticResolver{media: mediaSvc},
-			staticabr.StoreChecker{Store: mediaStoreProvider},
-			preencode.New(mediaStoreProvider, cfg.StaticABRRoot, "ffmpeg", 6 /*seg sec*/, 0 /*no height cap*/, logger),
+			// The encoder's own checker: same store and STATIC_ABR_ROOT
+			// prefix it writes under, so finished ladders are seen.
+			staticEnc.Checker(),
+			staticEnc,
 			3 /*min plays*/, 10 /*titles per run*/, logger,
 		)
 		schedRegistry.Register("static_abr_preencode", scheduler.NewStaticABRPreencodeHandler(staticSvc))
@@ -1869,8 +1920,8 @@ func run() error {
 		Digest:          digestHandler,
 		Items:           itemHandler,
 		ItemsAdmin:      v1.NewItemBulkAdminHandler(gen.New(rwPool), logger),
-		Labels:          v1.NewLabelHandler(gen.New(rwPool), logger).WithAudit(auditLogger),
-		Music:           v1.NewMusicHandler(gen.New(roPool), logger).WithLibraryAccess(libSvc),
+		Labels:          v1.NewLabelHandler(gen.New(rwPool), logger).WithAudit(auditLogger).WithCacheInvalidator(hubHandler),
+		Music:           musicHandler,
 		WatchStatus:     v1.NewWatchStatusHandler(watchStatusSvc, logger).WithItemGate(gen.New(rwPool), libSvc).WithWatchlist(gen.New(rwPool)),
 		Audiobook:       v1.NewAudiobookHandler(gen.New(rwPool), libSvc, logger),
 		WatchState:      watchStateHandler,
@@ -2393,6 +2444,10 @@ type scanEnqueuer struct {
 	// newContent hears about libraries a scan added items to, for the
 	// notification agents' batched new_content message. Optional.
 	newContent interface{ LibraryHasNewContent(libraryID uuid.UUID) }
+	// scanned hears about every finished scan (full or directory), to drop
+	// read caches built from the library's items (the music handler's artist
+	// statistics). Optional.
+	scanned interface{ LibraryScanned(libraryID uuid.UUID) }
 
 	watchMu      sync.Mutex
 	watchers     map[uuid.UUID]*scanner.Watcher // one watcher per library
@@ -2405,15 +2460,15 @@ type scanEnqueuer struct {
 	// parallel — burning CPU and writing competing intro_markers
 	// rows for the same episode.
 	detectInFlight sync.Map // uuid.UUID → struct{}
-	// dirScanInFlight collapses concurrent watcher-triggered scans of the
-	// same directory. A file being copied in (sonarr import) re-fires the
-	// debounced fsnotify trigger every window for the duration of the copy;
-	// without this dedup each trigger spawns its own ScanDirectory goroutine
-	// and the same season folder gets parsed by several scans at once —
-	// wasted I/O and a duplicate-row race on item attach. Skipping is safe:
-	// writes still in progress fire the watcher again after the running scan
-	// ends, and the periodic full scan backstops anything missed.
-	dirScanInFlight sync.Map // "libraryID|dir" → struct{}
+	// dirScans coalesces directory-scan triggers per library: one runner
+	// per library scans the queued directories in batches (see
+	// dirScanQueue). A file being copied in (sonarr import) re-fires the
+	// debounced fsnotify trigger every window for the duration of the copy,
+	// and an arr import posts one folder per album; each trigger used to
+	// spawn its own ScanDirectory goroutine, so one folder was parsed by
+	// several scans at once (a duplicate-row race on item attach) and every
+	// scan ran its own cleanup and dedupe pass.
+	dirScans dirScanQueue
 	// scanGate bounds how many full library scans run at once (System ▸
 	// library scan concurrency). Nil runs every scan at once.
 	scanGate *scanGate
@@ -2471,6 +2526,9 @@ func (e *scanEnqueuer) EnqueueScan(ctx context.Context, libraryID uuid.UUID) err
 			"new", result.New,
 			"duration_ms", result.Duration.Milliseconds(),
 		)
+		if e.scanned != nil {
+			e.scanned.LibraryScanned(libraryID)
+		}
 		// Reset the scan interval timer so periodic scans don't re-trigger immediately.
 		if err := e.libSvc.MarkScanCompleted(context.WithoutCancel(e.serverCtx), libraryID); err != nil {
 			e.logger.Warn("mark scan completed", "library_id", libraryID, "err", err)
@@ -2557,37 +2615,66 @@ func (e *scanEnqueuer) runIntroDetection(libraryID uuid.UUID) {
 // TriggerDirectoryScan implements scanner.WatchTrigger.
 // Called by the per-library Watcher when fsnotify detects a change.
 func (e *scanEnqueuer) TriggerDirectoryScan(_ context.Context, libraryID uuid.UUID, dirPath string) error {
-	lib, err := e.libSvc.Get(e.serverCtx, libraryID)
-	if err != nil {
+	if _, err := e.libSvc.Get(e.serverCtx, libraryID); err != nil {
 		return fmt.Errorf("get library: %w", err)
 	}
-	inFlightKey := libraryID.String() + "|" + dirPath
-	if _, loaded := e.dirScanInFlight.LoadOrStore(inFlightKey, struct{}{}); loaded {
-		return nil // this directory is already being scanned; watcher re-fires on further writes
+	if !e.dirScans.add(libraryID, dirPath) {
+		// The library's runner is up; the directory joins its next batch.
+		e.logger.Debug("fs change detected, directory queued",
+			"library_id", libraryID, "dir", dirPath)
+		return nil
 	}
 	e.logger.Info("fs change detected, scanning directory",
 		"library_id", libraryID, "dir", dirPath)
-	go func() {
-		defer e.dirScanInFlight.Delete(inFlightKey)
-		scanCtx := context.WithoutCancel(e.serverCtx)
-		// ScanDirectory walks just dirPath but parses each file against
-		// the library's configured scan_paths. Calling ScanLibrary with
-		// [dirPath] as paths confuses parseAudiobookPath /
-		// parseMusicPath: they decide which ancestor is the library
-		// root from the slice we pass in, so a watcher event on
-		// `<lib>/<author>/<book>/` re-classified each file as a
-		// "loose at root" file with no author folder above it. Result:
-		// a totally different hierarchy than the manual scan, racing
-		// to attach files to fresh audiobook rows.
-		result, err := e.scanner.ScanDirectory(scanCtx, libraryID, lib.Type, dirPath, lib.Paths)
+	go e.runDirectoryScans(libraryID)
+	return nil
+}
+
+// runDirectoryScans is a library's directory-scan runner: it scans the
+// queued directories in batches, one scan per batch, until none are left.
+func (e *scanEnqueuer) runDirectoryScans(libraryID uuid.UUID) {
+	scanCtx := context.WithoutCancel(e.serverCtx)
+	for {
+		// Let a burst land before taking the batch. At shutdown, drop the
+		// queue: the periodic full scan picks the changes up after restart.
+		select {
+		case <-time.After(dirScanSettle):
+		case <-e.serverCtx.Done():
+			for e.dirScans.take(libraryID) != nil {
+			}
+			return
+		}
+		dirs := e.dirScans.take(libraryID)
+		if dirs == nil {
+			return
+		}
+		lib, err := e.libSvc.Get(scanCtx, libraryID)
+		if err != nil {
+			e.logger.Error("directory scan: get library failed",
+				"library_id", libraryID, "dirs", dirs, "err", err)
+			continue
+		}
+		// ScanDirectories walks just these dirs but parses each file
+		// against the library's configured scan_paths. Calling ScanLibrary
+		// with the dirs as paths confuses parseAudiobookPath /
+		// parseMusicPath: they decide which ancestor is the library root
+		// from the slice we pass in, so a watcher event on
+		// `<lib>/<author>/<book>/` re-classified each file as a "loose at
+		// root" file with no author folder above it. Result: a totally
+		// different hierarchy than the manual scan, racing to attach files
+		// to fresh audiobook rows.
+		result, err := e.scanner.ScanDirectories(scanCtx, libraryID, lib.Type, dirs, lib.Paths)
 		if err != nil {
 			e.logger.Error("directory scan failed",
-				"library_id", libraryID, "dir", dirPath, "err", err)
-			return
+				"library_id", libraryID, "dirs", dirs, "err", err)
+			continue
+		}
+		if e.scanned != nil {
+			e.scanned.LibraryScanned(libraryID)
 		}
 		if result.New > 0 {
 			e.logger.Info("directory scan found new files",
-				"library_id", libraryID, "dir", dirPath,
+				"library_id", libraryID, "dirs", dirs,
 				"new", result.New, "duration_ms", result.Duration.Milliseconds())
 			if e.newContent != nil {
 				e.newContent.LibraryHasNewContent(libraryID)
@@ -2596,12 +2683,11 @@ func (e *scanEnqueuer) TriggerDirectoryScan(_ context.Context, libraryID uuid.UU
 			// webhook also fires this directly, but a watcher-driven scan
 			// (no webhook) needs its own trigger.
 			if e.requestsSvc != nil {
-				e.requestsSvc.ReconcileFulfillments(context.WithoutCancel(e.serverCtx))
+				e.requestsSvc.ReconcileFulfillments(scanCtx)
 			}
 			e.queueTrickplay(libraryID)
 		}
-	}()
-	return nil
+	}
 }
 
 // watchLibrary starts a watcher for a library if one isn't already running.

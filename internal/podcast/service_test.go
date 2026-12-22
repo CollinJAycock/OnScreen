@@ -35,6 +35,15 @@ type fakeDB struct {
 	feeds    map[uuid.UUID]*gen.PodcastFeed
 	episodes map[uuid.UUID]*gen.PodcastFeedEpisode
 	seq      int // orders downloaded_at deterministically
+
+	upsertWrites int // episode upserts that wrote a row
+}
+
+func eqPtr[T comparable](a, b *T) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func newFakeDB() *fakeDB {
@@ -173,10 +182,18 @@ func (f *fakeDB) UpsertPodcastEpisode(_ context.Context, a gen.UpsertPodcastEpis
 	defer f.mu.Unlock()
 	for _, e := range f.episodes {
 		if e.FeedID == a.FeedID && e.Guid == a.Guid {
+			// Like the SQL: unchanged details are not rewritten and no
+			// row comes back.
+			if e.Title == a.Title && eqPtr(e.Description, a.Description) &&
+				e.PublishedAt == a.PublishedAt && e.EnclosureUrl == a.EnclosureUrl {
+				return gen.PodcastFeedEpisode{}, pgx.ErrNoRows
+			}
+			f.upsertWrites++
 			e.Title, e.Description, e.PublishedAt, e.EnclosureUrl = a.Title, a.Description, a.PublishedAt, a.EnclosureUrl
 			return *e, nil
 		}
 	}
+	f.upsertWrites++
 	row := gen.PodcastFeedEpisode{
 		ID: uuid.New(), FeedID: a.FeedID, Guid: a.Guid, Title: a.Title, Description: a.Description,
 		PublishedAt: a.PublishedAt, DurationMs: a.DurationMs, EnclosureUrl: a.EnclosureUrl,
@@ -659,6 +676,40 @@ func TestRefresh_NotModified(t *testing.T) {
 	}
 }
 
+// A feed without a working ETag is re-read in full every hour. Unchanged
+// episodes must not be rewritten (the upsert returns no row for them), and
+// that must not fail the refresh.
+func TestRefresh_UnchangedEpisodesNotRewritten(t *testing.T) {
+	h := newHarness(t)
+	h.fs.addItem("ep1", "One", 1)
+	h.fs.addItem("ep2", "Two", 2)
+	feed := h.subscribe(t, SubscribeParams{AutoDownload: false})
+	h.db.mu.Lock()
+	h.db.upsertWrites = 0
+	h.db.mu.Unlock()
+
+	res, err := h.svc.Refresh(context.Background(), feed.ID)
+	if err != nil {
+		t.Fatalf("Refresh of an unchanged feed: %v", err)
+	}
+	if res.NotModified || res.NewEpisodes != 0 || res.Downloading != 0 {
+		t.Errorf("result = %+v, want a full read with nothing new", res)
+	}
+	h.db.mu.Lock()
+	writes := h.db.upsertWrites
+	h.db.mu.Unlock()
+	if writes != 0 {
+		t.Errorf("%d episode rows rewritten by an unchanged refresh, want 0", writes)
+	}
+
+	// A new episode is still picked up alongside the unchanged ones.
+	h.fs.addItem("ep3", "Three", 3)
+	res, err = h.svc.Refresh(context.Background(), feed.ID)
+	if err != nil || res.NewEpisodes != 1 {
+		t.Fatalf("Refresh = %+v, %v; want 1 new", res, err)
+	}
+}
+
 func TestRefresh_RecordsFailure(t *testing.T) {
 	h := newHarness(t)
 	h.fs.addItem("ep1", "One", 1)
@@ -762,6 +813,27 @@ func TestDownload_NameCollision(t *testing.T) {
 	b := h.waitStatus(t, "b", "downloaded")
 	if *a.FilePath == *b.FilePath {
 		t.Fatalf("both episodes saved to %s", *a.FilePath)
+	}
+}
+
+// A directory already at the episode's file name (an admin's folder, a
+// leftover extraction) takes the name like a file does: the episode is saved
+// under a disambiguated name instead of failing to rename onto the directory.
+// pathTaken asks the real local store, which must answer for a directory.
+func TestDownload_DirectoryTakesTheName(t *testing.T) {
+	h := newHarness(t)
+	h.fs.addItem("ep1", "One", 1)
+	blocked := filepath.Join(h.root, "Test - Show", "2026-10-01 One.mp3")
+	if err := os.MkdirAll(blocked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.subscribe(t, SubscribeParams{DownloadLatest: 1})
+	ep := h.waitStatus(t, "ep1", "downloaded")
+	if ep.FilePath == nil || *ep.FilePath == blocked {
+		t.Fatalf("file_path = %v, want a name other than the directory %s", ep.FilePath, blocked)
+	}
+	if fi, err := os.Stat(blocked); err != nil || !fi.IsDir() {
+		t.Errorf("the directory at %s was disturbed: %v", blocked, err)
 	}
 }
 

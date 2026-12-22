@@ -100,14 +100,48 @@ func CSRFGuard(allowedOrigins []string) func(http.Handler) http.Handler {
 	}
 }
 
+// SameOriginCookieRead refuses a cookie-authenticated request that a browser
+// marked as sent from another site or origin (Sec-Fetch-Site same-site or
+// cross-site), whatever its method. CSRFGuard lets safe methods through and
+// the access cookie is SameSite=Lax, so a top-level cross-site navigation to
+// a GET carries an admin's cookie. Mount it on a GET whose handler reaches
+// outside the server: GET /fs/browse opens the path it is given, and on
+// Windows a UNC path there makes the server authenticate to that SMB host.
+//
+// Sec-Fetch-Site same-origin or none (typed into the address bar), or absent
+// (an old browser or a non-browser client), passes. Bearer and API-key
+// requests carry no ambient credential and pass.
+func SameOriginCookieRead(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, key := presentedAPIKey(r); !key && !hasBearer(r) && hasAuthCookie(r) {
+			switch strings.ToLower(r.Header.Get("Sec-Fetch-Site")) {
+			case "same-site", "cross-site":
+				denyCSRF(w, r)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // credentialPaths are the unauthenticated endpoints that establish a session
 // (or, for register on a fresh install, the admin account).
+//
+// /auth/refresh belongs here: it accepts a refresh token in the body and sets
+// the session cookies from it. A cross-site POST carries neither auth cookie
+// (onscreen_at is Lax, onscreen_rt Strict), so the cookie gate never ran, and a
+// text/plain form holding the ATTACKER's refresh token signed the victim's
+// browser into the attacker's account — their watch history, requests and
+// linked scrobbler accounts then landed where the attacker could read them.
+// Every web-view client (web, desktop, webOS, Tizen, Xbox) refreshes with an
+// application/json body; native clients send no Origin / Sec-Fetch-Site.
 var credentialPaths = map[string]bool{
 	"/api/v1/auth/login":       true,
 	"/api/v1/auth/ldap/login":  true,
 	"/api/v1/auth/totp/verify": true,
 	"/api/v1/auth/register":    true,
 	"/api/v1/invites/accept":   true,
+	"/api/v1/auth/refresh":     true,
 }
 
 // crossOriginRequest reports whether a browser marked the request as coming

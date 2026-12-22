@@ -26,7 +26,7 @@ func TestMediaFile_Integration_ScanSnapshotAndActiveRefs(t *testing.T) {
 
 	hash := "abc123"
 	active, err := q.CreateMediaFile(ctx, gen.CreateMediaFileParams{
-		MediaItemID: itemID, FilePath: "/media/Movie cd1.mkv", FileSize: 42, FileHash: &hash,
+		MediaItemID: itemID, FilePath: "/media/Movie cd1.mkv", FileSize: 42, FileHash: &hash, AudioCodec: integStrPtr("aac"),
 		HdrType: integStrPtr("dolby_vision"), DvProfile: dvPtr(8), Edition: integStrPtr("Extended"), PartIndex: dvPtr(1),
 	})
 	if err != nil {
@@ -72,6 +72,11 @@ func TestMediaFile_Integration_ScanSnapshotAndActiveRefs(t *testing.T) {
 	}
 	if !a.CreditsScanned || m.CreditsScanned {
 		t.Errorf("credits_scanned = %v / %v, want true / false", a.CreditsScanned, m.CreditsScanned)
+	}
+	// probed: a codec (or picture size) recorded; the cd2 row has none, the
+	// minimal metadata a failed probe leaves.
+	if !a.Probed || m.Probed {
+		t.Errorf("probed = %v / %v, want true / false", a.Probed, m.Probed)
 	}
 	if m.Status != "missing" {
 		t.Errorf("missing row status = %q", m.Status)

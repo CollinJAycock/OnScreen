@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -120,12 +121,14 @@ func (h *NativeTranscodeHandler) serveVODRemuxPlaylist(w http.ResponseWriter, r 
 	if vout.NeedsFMP4() {
 		initURL = publicSeg(base, fmt.Sprintf("/api/v1/transcode/sessions/%s/vr/seg/init.mp4?token=%s", sess.ID, token))
 	}
-	body := plan.Playlist(func(i int) string {
-		return publicSeg(base, fmt.Sprintf("/api/v1/transcode/sessions/%s/vr/seg/%d%s?token=%s", sess.ID, i, ext, token))
-	}, initURL)
 	w.Header().Set("Content-Type", "application/x-mpegURL")
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-	_, _ = w.Write([]byte(body))
+	bw := bufio.NewWriterSize(w, 32<<10)
+	if err := plan.WritePlaylist(bw, func(i int) string {
+		return publicSeg(base, fmt.Sprintf("/api/v1/transcode/sessions/%s/vr/seg/%d%s?token=%s", sess.ID, i, ext, token))
+	}, initURL); err == nil {
+		_ = bw.Flush()
+	}
 }
 
 // ensureVODRemuxChild guarantees a child run that can reach segment seg by

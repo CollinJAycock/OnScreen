@@ -278,6 +278,61 @@ func (r *RateLimiter) Failures(ctx context.Context, key string) (int, error) {
 	return n, nil
 }
 
+// rememberMemberScript records a member in a "seen recently" set: a zset
+// scored by each member's expiry (ms), so every member ages out on its own
+// rather than all living as long as the newest one. Expired members are
+// dropped, and at most ARGV[4] are kept (the soonest-expiring go first), so
+// one key stays small however many members are added.
+//
+// KEYS[1] = the set
+// ARGV[1] = now (ms)
+// ARGV[2] = ttl (ms)
+// ARGV[3] = member
+// ARGV[4] = max members kept
+var rememberMemberScript = redis.NewScript(`
+local now = tonumber(ARGV[1])
+local ttl = tonumber(ARGV[2])
+local max = tonumber(ARGV[4])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+redis.call('ZADD', KEYS[1], now + ttl, ARGV[3])
+local n = redis.call('ZCARD', KEYS[1])
+if n > max then
+    redis.call('ZREMRANGEBYRANK', KEYS[1], 0, n - max - 1)
+end
+redis.call('PEXPIRE', KEYS[1], ttl)
+return n
+`)
+
+// RememberMember adds member to the set at key, or renews it, for ttl from
+// now; at most max members are kept (the oldest drop first). Pair with
+// HasMember. Errors are logged and swallowed: forgetting one member only
+// costs the caller what HasMember=false costs.
+func (r *RateLimiter) RememberMember(ctx context.Context, key, member string, ttl time.Duration, max int) {
+	if err := rememberMemberScript.Run(ctx, r.client.rdb, []string{key},
+		fmt.Sprintf("%d", r.nowMS()),
+		fmt.Sprintf("%d", ttl.Milliseconds()),
+		member,
+		fmt.Sprintf("%d", max),
+	).Err(); err != nil {
+		r.logger.Warn("remember member", "key", key, "err", err)
+	}
+}
+
+// HasMember reports whether member was remembered at key (RememberMember)
+// within its ttl. Fails closed: when Valkey can't answer it reports false
+// with the error, so a caller using it to grant an exemption grants none.
+func (r *RateLimiter) HasMember(ctx context.Context, key, member string) (bool, error) {
+	score, err := r.client.rdb.ZScore(ctx, key, member).Result()
+	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return false, nil
+		}
+		r.logger.Warn("has member", "key", key, "err", err)
+		return false, err
+	}
+	return int64(score) > r.nowMS(), nil
+}
+
 func (r *RateLimiter) nowMS() int64 {
 	if r.now != nil {
 		return r.now().UnixMilli()

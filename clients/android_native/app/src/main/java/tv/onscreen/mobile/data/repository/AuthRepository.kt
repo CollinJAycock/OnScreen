@@ -25,6 +25,7 @@ import tv.onscreen.mobile.data.model.RefreshRequest
 import tv.onscreen.mobile.data.model.TokenPair
 import tv.onscreen.mobile.data.model.TotpActivateResponse
 import tv.onscreen.mobile.data.model.TotpCodeRequest
+import tv.onscreen.mobile.data.model.TotpSetupRequest
 import tv.onscreen.mobile.data.model.TotpSetupResponse
 import tv.onscreen.mobile.data.model.TotpStatusResponse
 import tv.onscreen.mobile.data.model.TotpVerifyRequest
@@ -117,7 +118,8 @@ open class AuthRepository @Inject constructor(
 
     // ── 2FA self-management ───────────────────────────────────────────────────
     open suspend fun totpStatus(): TotpStatusResponse = api.totpStatus().data
-    open suspend fun totpSetup(): TotpSetupResponse = api.totpSetup().data
+    open suspend fun totpSetup(password: String): TotpSetupResponse =
+        api.totpSetup(TotpSetupRequest(password)).data
     open suspend fun totpActivate(code: String): TotpActivateResponse =
         api.totpActivate(TotpCodeRequest(code)).data
     open suspend fun totpDisable(code: String): TotpStatusResponse =

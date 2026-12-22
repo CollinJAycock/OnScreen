@@ -22,6 +22,7 @@ releases.
 | `RATE_LIMITED` | 429 | Exceeded per-key rate limit. `Retry-After` header set. |
 | `INTERNAL` | 500 | Unexpected server-side failure. |
 | `RATE_LIMITER_UNAVAILABLE` | 503 | Rate limiter backend (Valkey) unreachable. |
+| `AUTH_COOKIE_CONFLICT` | 400 | The request carried an OnScreen sign-in cookie (`onscreen_at`, or `onscreen_rt` on `POST /auth/refresh`) twice: another app on the same host (another port) or a sibling domain set one. Neither is read. Every authenticated request (and `POST /auth/refresh`) gets this answer until the user clears the site's cookies; routes that don't need a sign-in ignore the cookie instead. Clients must not retry: the web client signs the tab out on this answer from any request, and its sign-in page says to clear the cookies. `POST /auth/logout` still revokes every copy it was sent. |
 
 ## Setup + CSRF
 
@@ -29,7 +30,14 @@ releases.
 |---|---|---|
 | `SETUP_LOCAL_HOST_ONLY` | 403 | `POST /auth/register` on a server with no users yet, from a local client but through a `Host` that isn't an IP address, `localhost`, a single-label name or a local-only suffix (`.local`, `.localhost`, `.home.arpa`, `.internal`, `.lan`, `.home`). Guards first-run setup against DNS rebinding. Open setup via the server's IP once, or set `ALLOW_PUBLIC_SETUP=true`. |
 | `SETUP_CROSS_ORIGIN` | 403 | `POST /auth/register` on a server with no users yet, from a page on another origin: the browser sent `Sec-Fetch-Site: same-site` / `cross-site`, or an `Origin` other than the server's own (`null` and `file://` included). Applies with `ALLOW_PUBLIC_SETUP` too. Complete setup from the server's own setup page (or the desktop app). |
-| `CSRF_BLOCKED` | 403 | A state-changing request authenticated by the browser cookie (no `Authorization: Bearer`) came from another origin (`Sec-Fetch-Site: same-site` / `cross-site`, or a foreign `Origin` not in the CORS allow-list). Also returned for a cross-origin, non-JSON body posted to a sign-in path (login, LDAP login, TOTP verify, register, invite accept). Written by middleware before the handler runs, so this envelope has no `request_id`. |
+| `CSRF_BLOCKED` | 403 | A state-changing request authenticated by the browser cookie (no `Authorization: Bearer`) came from another origin (`Sec-Fetch-Site: same-site` / `cross-site`, or a foreign `Origin` not in the CORS allow-list). Also returned for a cross-origin, non-JSON body posted to a sign-in path (login, LDAP login, TOTP verify, token refresh, register, invite accept), and for `GET /fs/browse` (the admin folder picker) authenticated by the cookie when the browser marks it `Sec-Fetch-Site: same-site` / `cross-site`, a link or navigation from another site: browsing opens the path, and on Windows a network path makes the server sign in to that host. A `GET /fs/browse` with `Authorization: Bearer` or an API key, or with `Sec-Fetch-Site` `same-origin`, `none` or absent, is not affected. Written by middleware before the handler runs, so this envelope has no `request_id`. |
+
+## API keys
+
+| Code | HTTP | Meaning |
+|---|---|---|
+| `API_KEY_NOT_ALLOWED` | 403 | The request was made with a personal API key on an endpoint keys can't use, even an admin's: signing in and session refresh, 2FA, PINs and profiles, device and key management, pairing, user administration, invites, data export, server settings, backups, and creating, changing or running a scheduled task (`POST /admin/tasks`, `PATCH /admin/tasks/{id}`, `POST /admin/tasks/{id}/run`; a `backup_database` task writes the same dump `/admin/backup` refuses a key). Listing tasks and their runs still works. Use a signed-in session. Full list: [api-keys.md](api-keys.md). |
+| `API_KEY_READ_ONLY` | 403 | A `read_only` key made a request other than `GET` or `HEAD`. |
 
 ## Your account
 
@@ -38,8 +46,22 @@ releases.
 | `INVALID_CREDENTIALS` | 403 | `PUT /users/me/password`: the current password is wrong. Five wrong tries in 15 minutes lock the change out (`RATE_LIMITED`, 429). |
 | `NO_LOCAL_PASSWORD` | 409 | `PUT /users/me/password` on an account with no OnScreen password: it signs in through single sign-on or LDAP, or it's a managed profile. Change the password with the identity provider. |
 | `PIN_SESSION_FORBIDDEN` | 403 | A session reached by switching profile with a PIN tried to change a PIN or password, create a profile or an API key, set up two-factor auth or delete the account. Sign in with the account password first. |
+| `PASSWORD_REQUIRED` | 400 | `POST /auth/totp/setup` without `{"password"}`: two-factor enrolment takes the account's current password. Not counted as a failed attempt. |
+| `REAUTH_FAILED` | 403 | A step-up check failed: the current password (or, where 2FA is on, the code) was wrong; or the per-user step-up limit (10 misses per 15 minutes, shared with 2FA disable) was hit; or, after the right password, the account's daily 2FA budget is spent (see `TOTP_LOCKED`) and the code was an authenticator code (a recovery code still passes). Returned by `POST /auth/totp/setup`, `POST /users/{id}/totp/reset`, `POST /admin/backup/ticket` and backup restore (`POST /settings/worker-credentials` answers 401 with this code). |
+| `TOTP_LOCKED` | 401 | `POST /auth/totp/verify` (the second step of a password sign-in) after 30 wrong codes for the account with no day-long pause between them, counting authenticator and recovery codes, at sign-in and in step-up checks (after the right password; see `REAUTH_FAILED`), but not 2FA disable: authenticator codes, the right one included, are refused until a day passes without a miss. A recovery code still signs in, and an admin can reset the account's two-factor sign-in (`POST /users/{id}/totp/reset`). Returned only with a valid sign-in challenge, i.e. after the right password; any other refusal of the second step is `UNAUTHORIZED`. |
+| `TOTP_RESET_SELF` | 400 | `POST /users/{id}/totp/reset` on the caller's own account. Turn your own 2FA off with a code (`POST /auth/totp/disable`). |
 | `PROFILE_LIMIT` | 409 | `POST /profiles`: the account already owns 20 managed profiles. |
 | `PATH_MAPPING_INVALID` | 422 | `PUT /settings/storage`: a multi-site path mapping isn't folder-to-folder, isn't absolute, contains `..`, maps from the filesystem root, or maps from a path that isn't a library folder (or a folder inside or above one). The message names the mapping; nothing is saved. |
+
+## Device pairing
+
+| Code | HTTP | Meaning |
+|---|---|---|
+| `PAIR_BUSY` | 503 | `POST /auth/pair/code`: no PIN could be reserved (the 10⁶-PIN space is nearly full), or the server-wide budget of outstanding codes is spent and this would be the 4th or later code in 10 minutes for the caller's network (IPv4 address or IPv6 /64); a network asking for one of its first 3 still gets one. Past the per-network caps (20 codes per address or /64 and 60 per IPv6 /48, per 10 minutes) the answer is `RATE_LIMITED` (429, `Retry-After` set). Try again in a few minutes. |
+| `PAIR_EXPIRED` | 410 | `GET /auth/pair/poll`: the code expired or its tokens were already collected, or the sign-in that claimed it has since been signed out or revoked (the refresh-token theft response included), so the device gets no session. `POST /auth/pair/claim`: the code expired. The device requests a new code. |
+| `PAIR_INVALID` | 404 | `POST /auth/pair/claim`: no live code has that PIN. |
+| `PAIR_USED` | 409 | `POST /auth/pair/claim`: the code was already claimed. |
+| `PAIR_SWITCHED` | 403 | `POST /auth/pair/claim` from a session reached by switching profile with a PIN: such a session can't authorise a device. |
 
 ## Live TV / DVR
 
@@ -58,6 +80,7 @@ releases.
 |---|---|---|
 | `IMAGE_SERVER_UNAVAILABLE` | 503 | On-demand image resizer not configured. |
 | `SUBTITLE_PREPARING` | 500 | `GET /media/subtitles/{fileId}/{streamIndex}`: extracting the embedded track failed (the name predates this meaning); a retry runs the extraction again. Servers up to v3.0.0 answered 504. |
+| `SUBTITLE_TOO_LARGE` | 422 | `GET /media/subtitles/{fileId}/{streamIndex}`: the embedded track converts to more than 32 MiB of WebVTT, so the server won't extract, cache or serve it. Real tracks are far smaller; the file is malformed or hostile. Don't retry: with the subtitle cache in use the refusal is remembered and answered at once. (With no cache directory and no offset the track is streamed as it converts and is cut off at the limit instead.) |
 | `SUBTITLE_PROVIDER_ERROR` | 503 | Subtitle search or download: OpenSubtitles couldn't be reached or failed. |
 
 ## Backup / restore
@@ -65,16 +88,21 @@ releases.
 | Code | HTTP | Meaning |
 |---|---|---|
 | `DUMP_NEWER_THAN_SERVER` | 409 | Dump file's schema is newer than the running binary. Client can retry with `?force=true`. |
+| `BACKUP_TICKET_REQUIRED` | 403 | `GET /admin/backup` without a live ticket from `POST /admin/backup/ticket` (the password step-up). Tickets last one minute, work once, and only for the admin who earned them. |
+| `NOT_CONFIGURED` | 501 | `POST /admin/backup/ticket` (and `POST /settings/worker-credentials`) on a server wired without the password step-up check. A production build refuses to start that way, so this is a test or embedding setup: the action is refused rather than allowed with no step-up. |
+| `VALIDATION` | 422 | `POST /admin/tasks` or `PATCH /admin/tasks/{id}` (when it changes the config or type) for a `backup_database` task whose `output_dir` is refused: not absolute, or a network share (`\\nas\backups`, `//nas/backups`) or `\\?\` / `\\.\` / `\??\` device path that the server's `BACKUP_ALLOWED_DIRS` doesn't list. `message` says which; nothing is saved. A task saved before this check fails its runs with the same reason until its directory is changed or allowed. |
 
 ## Transcode
 
 | Code | HTTP | Meaning |
 |---|---|---|
-| `SOURCE_MISSING` | 422 | The source file's path doesn't resolve on disk. Typical causes: media drive unmounted, file deleted/moved since the last scan, network share offline. Re-scan the library to clear stale rows. |
+| `SOURCE_MISSING` | 422 | The source file's path doesn't resolve on disk. Typical causes: media drive unmounted, file deleted/moved since the last scan, network share offline. Re-scan the library to clear stale rows. With object storage, `POST /items/{id}/transcode` and `POST /items/{id}/playback-decision` also give it when the source object (or any part of a stacked movie) is gone from the bucket: both read the object first to check it isn't a playlist. |
 | `SOURCE_UNREADABLE` | 422 | ffprobe pre-flight failed within the 5 s budget — the container is corrupt, the file is zero-length, or the header references streams the demuxer can't parse. Re-encode or replace the file. Surfaces a friendly error in the player instead of the historical 60 s "spinner forever" while ffmpeg hung on the bad input. |
 | `TOO_MANY_SESSIONS` | 429 | Per-user concurrent session cap reached (default 5). Stop one of the user's existing sessions before starting another. |
-| `FILE_DAMAGED` | 422 | `POST /items/{id}/transcode` on a file the opt-in `integrity_probe` task marked damaged (its stream fails software decode partway through even though the header parses). The playback-decision endpoint gives the same file a "damaged" verdict. Replace the file and re-scan. |
+| `FILE_DAMAGED` | 422 | `POST /items/{id}/transcode` on a file the opt-in `integrity_probe` task marked damaged (its stream fails software decode partway through even though the header parses), and a direct play of it (`GET /media/stream/{id}`). The playback-decision endpoint gives the same file a "damaged" verdict. Replace the file and re-scan. An optimized version (`GET /media/optimized/{id}`) has no integrity verdict of its own and never gets this code. |
+| `TRANSCODE_REQUIRED` | 409 | A direct play the play decision would convert for this viewer on any device: over the internet streaming limit from outside the home network, or over the viewer's quality profile (video bitrate or resolution). Returned by `GET /media/stream/{id}` and, judged on the version's own bitrate and picture size, `GET /media/optimized/{id}` (the item's `optimized_versions` list only the versions the viewer may play from that address, so a client normally never meets it there). Play through `POST /items/{id}/transcode` instead. Audio-only files and books are never refused. |
 | `UNSUPPORTED_CONTAINER` | 415 | The file isn't a playable media container — typically an HLS/M3U playlist or other reference file in place of real media. Returned by `POST /items/{id}/transcode` and `POST /items/{id}/playback-decision`, before ffprobe or ffmpeg ever opens the file. |
+| `service_unavailable` | 503 | With object storage, `POST /items/{id}/transcode` and `POST /items/{id}/playback-decision` could not read the source object (two tries) to check it isn't a playlist before a worker opens its URL, so they refuse rather than play an unchecked source. Transient (bucket unreachable, connection reset): retry. A source object that is gone gives `SOURCE_MISSING`, a playlist `UNSUPPORTED_CONTAINER`. The code is lower-case for historical reasons (`respond.ServiceUnavailable`, which other endpoints use for their own outages too). |
 | `INVALID_SUBTITLE_STREAM` | 400 | `burn_subtitle_stream_index` on `POST /items/{id}/transcode` isn't one of the file's `subtitle_streams[].index`. |
 | `SUBTITLE_NOT_IMAGE` | 400 | `burn_subtitle_stream_index` names a text subtitle track. Only picture tracks (PGS, VobSub, DVB, XSUB) are burned in; the player renders text tracks itself. |
 | `BURN_IN_UNSUPPORTED` | 400 | A burn-in was asked for on a movie stored in several parts (cd1 + cd2), which has no single subtitle stream to paint. |

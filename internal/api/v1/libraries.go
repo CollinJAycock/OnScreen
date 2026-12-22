@@ -184,9 +184,11 @@ type LibraryServiceIface interface {
 }
 
 // IntroDetectorRunner runs intro/credits detection for a show library. Called
-// from the admin "Detect intros now" endpoint.
+// from the admin "Detect intros now" endpoint, which re-runs every season with
+// an unmarked episode whatever earlier automatic passes already tried (the
+// automatic pass after a scan skips seasons whose files haven't changed).
 type IntroDetectorRunner interface {
-	DetectLibrary(ctx context.Context, libraryID uuid.UUID) error
+	RedetectLibrary(ctx context.Context, libraryID uuid.UUID) error
 }
 
 // LibraryHandler handles /api/v1/libraries.
@@ -203,6 +205,17 @@ type LibraryHandler struct {
 	// order when it changes (WithEpisodeOrderReenrich)
 	orderShows    LibraryOrderShowLister
 	orderEnricher ItemEnricher
+	// events answers which event folders a restricted viewer may see
+	// (WithEventFolderVisibility); nil hides them all from such viewers.
+	events EventFolderVisibilityDB
+}
+
+// WithEventFolderVisibility wires the check that hides, from a rating- or
+// label-restricted viewer, the event folders on a home_video library's Events
+// shelf that hold no clip they may watch (see visibleEventFolders).
+func (h *LibraryHandler) WithEventFolderVisibility(db EventFolderVisibilityDB) *LibraryHandler {
+	h.events = db
+	return h
 }
 
 // LibraryOrderShowLister lists the shows of a library that follow its
@@ -690,7 +703,7 @@ func (h *LibraryHandler) DetectIntros(w http.ResponseWriter, r *http.Request) {
 	}
 	detectCtx := context.WithoutCancel(r.Context())
 	observability.SafeGo(h.logger, "libraries:detect-intros", func() {
-		if err := h.detector.DetectLibrary(detectCtx, id); err != nil {
+		if err := h.detector.RedetectLibrary(detectCtx, id); err != nil {
 			h.logger.Warn("admin detect-intros",
 				"library_id", id, "err", err)
 		}
@@ -1080,13 +1093,26 @@ func (h *LibraryHandler) EventCollections(w http.ResponseWriter, r *http.Request
 		respond.InternalError(w, r)
 		return
 	}
-	out := make([]EventCollectionResponse, len(rows))
-	for i, c := range rows {
-		out[i] = EventCollectionResponse{
+	// A folder name can describe footage a restricted viewer is shown none
+	// of (nil = unrestricted: every folder).
+	visible, err := visibleEventFolders(r.Context(), h.events, claims, &id)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "visible event collections", "library_id", id, "err", err)
+		respond.InternalError(w, r)
+		return
+	}
+	out := make([]EventCollectionResponse, 0, len(rows))
+	for _, c := range rows {
+		if visible != nil {
+			if _, ok := visible[c.ID]; !ok {
+				continue
+			}
+		}
+		out = append(out, EventCollectionResponse{
 			ID:         c.ID.String(),
 			Name:       c.Name,
 			PosterPath: c.PosterPath,
-		}
+		})
 	}
 	respond.Success(w, r, out)
 }

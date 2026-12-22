@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -42,6 +43,8 @@ type fakeM3UDB struct {
 	pathArgs   []gen.FindM3UFilesByPathParams
 	baseArg    gen.FindM3UFilesByBasenameParams
 	titleArg   gen.FindM3UTracksByTitleParams
+	baseArgs   []gen.FindM3UFilesByBasenameParams
+	titleArgs  []gen.FindM3UTracksByTitleParams
 	appendArgs []gen.AppendCollectionItemsParams
 }
 
@@ -66,6 +69,7 @@ func (f *fakeM3UDB) FindM3UFilesByPath(_ context.Context, arg gen.FindM3UFilesBy
 }
 func (f *fakeM3UDB) FindM3UFilesByBasename(_ context.Context, arg gen.FindM3UFilesByBasenameParams) ([]gen.FindM3UFilesByBasenameRow, error) {
 	f.baseArg = arg
+	f.baseArgs = append(f.baseArgs, arg)
 	var out []gen.FindM3UFilesByBasenameRow
 	for _, fl := range f.files {
 		i := strings.LastIndexAny(fl.path, `/\`)
@@ -77,6 +81,7 @@ func (f *fakeM3UDB) FindM3UFilesByBasename(_ context.Context, arg gen.FindM3UFil
 }
 func (f *fakeM3UDB) FindM3UTracksByTitle(_ context.Context, arg gen.FindM3UTracksByTitleParams) ([]gen.FindM3UTracksByTitleRow, error) {
 	f.titleArg = arg
+	f.titleArgs = append(f.titleArgs, arg)
 	var out []gen.FindM3UTracksByTitleRow
 	for _, fl := range f.files {
 		if slices.Contains(arg.Titles, strings.ToLower(fl.title)) && f.visible(fl.library, arg.LibraryIds) {
@@ -317,5 +322,93 @@ func TestPlaylists_ImportM3U_Rejects(t *testing.T) {
 	h.ImportM3U(rec, m3uUpload(t, uid, "list.m3u", "Bj\xF6rk.mp3\n", nil))
 	if rec.Code != http.StatusCreated {
 		t.Errorf("latin1 m3u: status %d", rec.Code)
+	}
+}
+
+// A large playlist written against another mount point still matches every
+// entry by suffix, but no single lookup carries more than m3uLookupChunk
+// names: one statement with a 10,000-element array was a full regexp scan of
+// media_files per import.
+func TestPlaylists_ImportM3U_SuffixLookupsAreChunked(t *testing.T) {
+	uid := uuid.New()
+	lib := uuid.New()
+	const n = 2*m3uLookupChunk + 500
+	m3uDB := &fakeM3UDB{libs: []gen.Library{{ID: lib, ScanPaths: []string{"/srv/music"}}}}
+	var playlist strings.Builder
+	for i := range n {
+		name := "track" + strconv.Itoa(i) + ".flac"
+		m3uDB.files = append(m3uDB.files, fakeM3UFile{
+			path: "/srv/music/Artist/Album/" + name, itemID: uuid.New(), title: "T", library: lib,
+		})
+		playlist.WriteString(`M:\Music\Artist\Album\` + name + "\n")
+	}
+	h := newPlaylistHandler(&mockPlaylistDB{createResult: ownedPlaylist(uid)}).WithM3U(m3uDB)
+	rec := httptest.NewRecorder()
+	h.ImportM3U(rec, m3uUpload(t, uid, "big.m3u8", playlist.String(), nil))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	var env struct {
+		Data m3uImportResponse `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Data.Matched != n || env.Data.ByMethod[m3uBySuffix] != n {
+		t.Fatalf("matched %d (by suffix %d), want all %d", env.Data.Matched, env.Data.ByMethod[m3uBySuffix], n)
+	}
+	if len(m3uDB.baseArgs) != 3 {
+		t.Fatalf("suffix lookups = %d, want 3 chunks", len(m3uDB.baseArgs))
+	}
+	seen := map[string]bool{}
+	for _, a := range m3uDB.baseArgs {
+		if len(a.Basenames) > m3uLookupChunk {
+			t.Errorf("one suffix lookup carried %d names, want <= %d", len(a.Basenames), m3uLookupChunk)
+		}
+		for _, b := range a.Basenames {
+			if seen[b] {
+				t.Errorf("basename %q looked up twice", b)
+			}
+			seen[b] = true
+		}
+	}
+}
+
+// The candidate-row budget spans the chunks: later lookups ask only for the
+// rows still left, and the lookups stop once it is spent.
+func TestM3UChunkedLookup_SharesTheRowBudget(t *testing.T) {
+	names := make([]string, 5*m3uLookupChunk)
+	for i := range names {
+		names[i] = strconv.Itoa(i)
+	}
+	var lims []int32
+	rows, err := m3uChunkedLookup(names, func(chunk []string, lim int32) ([]int, error) {
+		if len(chunk) > m3uLookupChunk {
+			t.Errorf("chunk of %d names", len(chunk))
+		}
+		lims = append(lims, lim)
+		return make([]int, min(int(lim), 30000)), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != m3uCandidateCap {
+		t.Errorf("rows = %d, want the cap %d", len(rows), m3uCandidateCap)
+	}
+	if want := []int32{m3uCandidateCap, m3uCandidateCap - 30000}; !reflect.DeepEqual(lims, want) {
+		t.Errorf("limits asked = %v, want %v (stop once the budget is spent)", lims, want)
+	}
+}
+
+// Distinct names are kept in playlist order and capped.
+func TestAddLookupName_DedupesAndCaps(t *testing.T) {
+	seen := map[string]struct{}{}
+	var names []string
+	for i := range m3uMaxLookupNames + 10 {
+		names = addLookupName(seen, names, strconv.Itoa(i))
+		names = addLookupName(seen, names, strconv.Itoa(i))
+	}
+	if len(names) != m3uMaxLookupNames || names[0] != "0" || names[len(names)-1] != strconv.Itoa(m3uMaxLookupNames-1) {
+		t.Errorf("names = %d (first %q, last %q)", len(names), names[0], names[len(names)-1])
 	}
 }

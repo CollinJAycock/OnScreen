@@ -60,8 +60,9 @@ func notConvertibleKey(err error) string {
 // DownloadJobService is the job store + cache behind the endpoints.
 // Satisfied by *downloads.Service.
 type DownloadJobService interface {
-	Request(ctx context.Context, userID, itemID, fileID uuid.UUID, quality string) (downloads.Job, bool, error)
-	ActiveCount(ctx context.Context, userID uuid.UUID) (int, error)
+	// Request refuses with downloads.ErrTooManyActive when the user already
+	// has maxActive jobs waiting on an encode (checked atomically).
+	Request(ctx context.Context, userID, itemID, fileID uuid.UUID, quality string, maxActive int) (downloads.Job, bool, error)
 	Get(ctx context.Context, jobID uuid.UUID) (downloads.Job, error)
 	ListForUser(ctx context.Context, userID uuid.UUID) ([]downloads.Job, error)
 	Delete(ctx context.Context, userID, jobID uuid.UUID) error
@@ -372,15 +373,11 @@ func (h *DownloadsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if n, err := h.svc.ActiveCount(ctx, claims.UserID); err != nil {
-		h.logger.ErrorContext(ctx, "downloads: count active", "user_id", claims.UserID, "err", err)
-		respond.InternalError(w, r)
-		return
-	} else if n >= maxActiveDownloadJobs {
+	job, created, err := h.svc.Request(ctx, claims.UserID, itemID, file.ID, q.ID, maxActiveDownloadJobs)
+	if errors.Is(err, downloads.ErrTooManyActive) {
 		respond.Fail(w, r, http.StatusTooManyRequests, "TOO_MANY_DOWNLOADS", "error.download.tooMany", nil)
 		return
 	}
-	job, created, err := h.svc.Request(ctx, claims.UserID, itemID, file.ID, q.ID)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "downloads: request", "item_id", itemID, "file_id", file.ID, "err", err)
 		respond.InternalError(w, r)
@@ -536,10 +533,8 @@ func (h *DownloadsHandler) File(w http.ResponseWriter, r *http.Request) {
 		`attachment; filename="`+name+`"; filename*=UTF-8''`+url.PathEscape(name))
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Cache-Control", "private, no-store")
-	// Large files outlive the JSON handlers' write deadline (as in
-	// DownloadFile).
-	if rc := http.NewResponseController(w); rc != nil {
-		_ = rc.SetWriteDeadline(time.Time{})
-	}
+	// Large files outlive the JSON handlers' write deadline: a rolling
+	// one instead (as in DownloadFile).
+	w = middleware.StreamIdleDeadline(w, streamIdleTimeout)
 	http.ServeContent(w, r, "", fi.ModTime(), f)
 }

@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -61,7 +63,9 @@ func buildPoolConfig(connStr string) (*pgxpool.Config, error) {
 	// Keep the pool small to avoid exhausting PostgreSQL's connection slots
 	// when the container is hard-killed (connections orphan until TCP keepalive
 	// expires). Two pools (rw + ro) × 20 = 40 max — well within the default
-	// PostgreSQL max_connections of 100.
+	// PostgreSQL max_connections of 100. An operator who sizes the pool in the
+	// DSN (pool_max_conns / pool_min_conns, which pgxpool.ParseConfig has
+	// already applied) keeps that size: on a 2-core NAS the default is 4.
 	cpus := runtime.NumCPU()
 	maxConns := int32(cpus * 2)
 	if maxConns < 4 {
@@ -70,8 +74,13 @@ func buildPoolConfig(connStr string) (*pgxpool.Config, error) {
 	if maxConns > 20 {
 		maxConns = 20
 	}
-	cfg.MaxConns = maxConns
-	cfg.MinConns = min(int32(cpus), maxConns/2)
+	if !dsnSets(connStr, "pool_max_conns") {
+		cfg.MaxConns = maxConns
+	}
+	if !dsnSets(connStr, "pool_min_conns") {
+		cfg.MinConns = min(int32(cpus), cfg.MaxConns/2)
+	}
+	cfg.MinConns = min(cfg.MinConns, cfg.MaxConns)
 	cfg.MaxConnIdleTime = 3 * time.Minute
 	cfg.HealthCheckPeriod = 30 * time.Second
 
@@ -97,6 +106,59 @@ func buildPoolConfig(connStr string) (*pgxpool.Config, error) {
 	)
 
 	return cfg, nil
+}
+
+// dsnSets reports whether the DSN sets the named parameter, in URL form
+// (postgres://…?pool_max_conns=8) or keyword/value form
+// ("host=db pool_max_conns=8"). pgxpool.ParseConfig applies the pool_*
+// parameters itself but doesn't say whether a value came from the DSN or
+// from its own default. Called twice per pool at startup.
+func dsnSets(connStr, key string) bool {
+	if strings.HasPrefix(connStr, "postgres://") || strings.HasPrefix(connStr, "postgresql://") {
+		u, err := url.Parse(connStr)
+		return err == nil && u.Query().Has(key)
+	}
+	return regexp.MustCompile(`(?:^|\s)` + regexp.QuoteMeta(key) + `\s*=`).MatchString(connStr)
+}
+
+// ReadStatementTimeout is the statement_timeout of the read-only pool
+// (WithStatementTimeout): far above any API read, short enough that a few
+// runaway queries can't hold every read connection while other requests
+// queue in Acquire, and under the API server's 60 s write timeout, so the
+// request still gets an error response.
+const ReadStatementTimeout = 30 * time.Second
+
+// WithStatementTimeout sets statement_timeout on every connection the pool
+// opens, with a SET in AfterConnect rather than a startup parameter: the HA
+// stack's pgBouncer (session mode, ADR-020) refuses startup parameters it
+// doesn't know, while a SET works through it and is reset (DISCARD ALL) when
+// the client session ends. A DSN that already sets statement_timeout (as a
+// runtime parameter, on a direct Postgres connection) wins, so an operator
+// can raise or disable it.
+//
+// For the read-only pool only: its queries serve API requests. The
+// read-write pool also runs long maintenance (matview refreshes, backups,
+// purges, migrations) and keeps Postgres's default of no limit.
+func WithStatementTimeout(d time.Duration) PoolOption {
+	return func(cfg *pgxpool.Config) {
+		if d <= 0 {
+			return
+		}
+		if _, set := cfg.ConnConfig.RuntimeParams["statement_timeout"]; set {
+			return
+		}
+		stmt := fmt.Sprintf("SET statement_timeout = %d", d.Milliseconds())
+		prev := cfg.AfterConnect
+		cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			if prev != nil {
+				if err := prev(ctx, conn); err != nil {
+					return err
+				}
+			}
+			_, err := conn.Exec(ctx, stmt)
+			return err
+		}
+	}
 }
 
 // WithQueryObserver records each query's wall-clock duration via observe(verb,

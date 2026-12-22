@@ -600,6 +600,9 @@ func buildSAMLProfile(assertion *saml.Assertion, cfg settings.SAMLConfig) SAMLPr
 			p.Username = p.Subject
 		}
 	}
+	// Only the JIT create uses it (sign-in finds accounts by issuer +
+	// subject, then by email), so sanitising never orphans an account.
+	p.Username = ssoUsername(p.Username, p.Subject)
 	return p
 }
 
@@ -657,6 +660,8 @@ func (s *samlAuthService) LoginOrCreateSAMLUser(ctx context.Context, p SAMLProfi
 		email:     p.Email,
 		isAdmin:   p.IsAdmin,
 		groupSync: p.GroupSync,
+		username:  p.Username,
+		subject:   subject,
 		findLinked: func(ctx context.Context) (gen.User, error) {
 			return s.db.GetUserBySAMLSubject(ctx, gen.GetUserBySAMLSubjectParams{
 				SamlIssuer: &issuer, SamlSubject: &subject,
@@ -667,9 +672,9 @@ func (s *samlAuthService) LoginOrCreateSAMLUser(ctx context.Context, p SAMLProfi
 				ID: userID, SamlIssuer: &issuer, SamlSubject: &subject, Email: email,
 			})
 		},
-		create: func(ctx context.Context, isAdmin bool, email *string, autoMovies, autoTV bool) (gen.User, error) {
+		create: func(ctx context.Context, username string, isAdmin bool, email *string, autoMovies, autoTV bool) (gen.User, error) {
 			return s.db.CreateSAMLUser(ctx, gen.CreateSAMLUserParams{
-				Username:          p.Username,
+				Username:          username,
 				Email:             email,
 				SamlIssuer:        &issuer,
 				SamlSubject:       &subject,

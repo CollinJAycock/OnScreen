@@ -58,6 +58,7 @@ var (
 
 	_ StreamPutter = (*S3)(nil)
 	_ Deleter      = (*S3)(nil)
+	_ Presigner    = (*S3)(nil)
 )
 
 // NewS3 builds an S3 backend. It does not perform any network I/O — call Ping to
@@ -212,11 +213,12 @@ func (s *S3) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
-// SignedURL implements Store. When a CDN base is configured the object is served
+// SignedURL implements Store. When a CDN base is configured the object is read
 // through the CDN (cdnBase/objectKey) — the deployment is expected to front a
-// public-read bucket or give the CDN origin credentials. Otherwise it returns a
-// time-limited presigned GET URL valid against the bucket directly (works with
-// private buckets).
+// public-read bucket or give the CDN origin credentials. That URL carries no
+// signature and no expiry, so it is for this server's own readers only (a
+// transcode worker's source); clients get PresignedURL via ClientURL.
+// Without a CDN base it is PresignedURL.
 func (s *S3) SignedURL(ctx context.Context, key string, ttl time.Duration) (string, error) {
 	objKey := s.objectKey(key)
 	if s.cdnBase != "" {
@@ -232,7 +234,18 @@ func (s *S3) SignedURL(ctx context.Context, key string, ttl time.Duration) (stri
 		}
 		return strings.TrimSuffix(s.cdnBase, "/") + "/" + strings.Join(segs, "/"), nil
 	}
-	u, err := s.client.PresignedGetObject(ctx, s.bucket, objKey, ttl, nil)
+	return s.PresignedURL(ctx, key, ttl)
+}
+
+// HasCDNBase reports whether a CDN base is configured. ClientURL then streams
+// client bytes through the app unless the operator opted in to presigned
+// bucket URLs (see ClientPresigns).
+func (s *S3) HasCDNBase() bool { return s.cdnBase != "" }
+
+// PresignedURL implements Presigner: a time-limited presigned GET valid against
+// the bucket directly (works with private buckets), whatever the CDN base.
+func (s *S3) PresignedURL(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	u, err := s.client.PresignedGetObject(ctx, s.bucket, s.objectKey(key), ttl, nil)
 	if err != nil {
 		return "", fmt.Errorf("mediastore: presign: %w", err)
 	}

@@ -50,8 +50,20 @@ const (
 	ActionInviteCreate     = "invite.create"
 	ActionLoginSuccess     = "auth.login_success"
 	ActionLoginFailed      = "auth.login_failed"
-	ActionItemEnrich       = "item.enrich"
-	ActionItemMatchApply   = "item.match_apply"
+	// ActionLoginThrottled: a password sign-in (local or LDAP) refused by the
+	// brute-force throttle before the password was checked. target is the
+	// attempted name; detail.scope is "source" (this name from this /24 or
+	// /64) or "account" (this name from everywhere), detail.method "ldap"
+	// for LDAP.
+	ActionLoginThrottled = "auth.login_throttled"
+	// ActionLoginTOTPPending: a correct password for a 2FA account; the
+	// session waits on /auth/totp/verify. user_id/target are the account.
+	ActionLoginTOTPPending = "auth.login_totp_pending"
+	// ActionTOTPFailed: a wrong (or capped) second factor at sign-in for a
+	// valid challenge. detail.locked is true when a guess cap refused it.
+	ActionTOTPFailed     = "auth.totp_failed"
+	ActionItemEnrich     = "item.enrich"
+	ActionItemMatchApply = "item.match_apply"
 	// ActionItemDelete is the soft-delete-subtree admin action on
 	// /items/{id}. Earlier code labelled this as item.match_apply, which
 	// is the wrong action — match_apply is the metadata re-match action
@@ -177,6 +189,21 @@ const (
 	// key_id, name, the display prefix and scope — never the key itself.
 	ActionAPIKeyCreate = "api_key.create"
 	ActionAPIKeyDelete = "api_key.delete"
+
+	// Two-factor (TOTP) changes. ActionTOTPEnable / ActionTOTPDisable record a
+	// user turning their own 2FA on (activate) or off (with a code);
+	// ActionTOTPSetupDenied a 2FA enrolment refused because the current
+	// password was wrong (what a hijacked session trying to lock the owner out
+	// looks like). user_id and target are the user. ActionTOTPReset records an
+	// admin's "reset two-factor" on another account: user_id is the admin,
+	// target the account; detail says whether 2FA was on and how many sign-ins
+	// were ended. ActionTOTPResetDenied is that reset refused at the admin's
+	// own password step-up.
+	ActionTOTPEnable      = "auth.totp_enable"
+	ActionTOTPDisable     = "auth.totp_disable"
+	ActionTOTPSetupDenied = "auth.totp_setup_denied"
+	ActionTOTPReset       = "auth.totp_reset"
+	ActionTOTPResetDenied = "auth.totp_reset_denied"
 
 	// ActionUserDataExport records a "Download my data" archive being made.
 	// user_id is the actor, target the account exported (the same user, or

@@ -238,6 +238,76 @@ func TestStreamOptimized_ServesAndGates(t *testing.T) {
 	}
 }
 
+// /media/optimized/{id} is held to the same play-decision gate as
+// /media/stream: a version above the viewer's quality profile (any network)
+// or the internet streaming limit (remote clients) is refused with 409
+// TRANSCODE_REQUIRED, and the item detail doesn't list it or mint its token.
+func TestStreamOptimized_DirectPlayGate(t *testing.T) {
+	dir := t.TempDir()
+	mp4 := filepath.Join(dir, "v.mp4")
+	if err := os.WriteFile(mp4, []byte("0123456789"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	itemID := uuid.New()
+	fileID := uuid.New()
+	ms := &mockItemMedia{
+		item:  &media.Item{ID: itemID, LibraryID: uuid.New(), Type: "movie", Title: "M"},
+		files: []media.File{{ID: fileID, MediaItemID: itemID, Status: "active", VideoCodec: strPtr("hevc")}},
+	}
+	hd := readyVersion(fileID, downloads.OptimizeMobile, 1920, 1080, 8000)
+	hd.ItemID = itemID
+	sd := readyVersion(fileID, downloads.OptimizeMobile, 854, 480, 1500)
+	sd.ItemID = itemID
+	user := &auth.Claims{UserID: uuid.New(), Username: "u", IssuedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}
+	const lan, wan = "192.168.1.50:5000", "203.0.113.9:5000"
+
+	serve := func(gate *DirectPlayGate, v downloads.OptimizedVersion, remote string) int {
+		h := NewItemHandler(ms, &mockItemWatch{}, &mockSessionCleaner{}, nil, nil, nil, nil, nil, slog.Default()).
+			WithLibraryAccess(allowAllLibraries{}).
+			WithOptimizedVersions(&fakeOptimized{versions: []downloads.OptimizedVersion{hd, sd}, path: mp4}).
+			WithDirectPlayGate(gate)
+		req := optimizedStreamRequest(v.ID, user)
+		req.RemoteAddr = remote
+		rec := httptest.NewRecorder()
+		h.StreamOptimized(rec, req)
+		return rec.Code
+	}
+
+	profile720 := NewDirectPlayGate(staticCaps{Quality: QualityProfile{MaxVideoHeight: 720}}, nil)
+	if code := serve(profile720, hd, lan); code != http.StatusConflict {
+		t.Errorf("1080p version, 720p profile: status %d, want 409", code)
+	}
+	if code := serve(profile720, sd, lan); code != http.StatusOK {
+		t.Errorf("480p version, 720p profile: status %d, want 200", code)
+	}
+	internet := NewDirectPlayGate(staticCaps{}, dlPolicy{p: RemoteStreamPolicy{MaxBitrateKbps: 4000}})
+	if code := serve(internet, hd, wan); code != http.StatusConflict {
+		t.Errorf("8 Mbps version, 4 Mbps internet limit, remote: status %d, want 409", code)
+	}
+	if code := serve(internet, hd, lan); code != http.StatusOK {
+		t.Errorf("8 Mbps version, internet limit, LAN: status %d, want 200", code)
+	}
+
+	// The detail lists only what the viewer may play, so no token is minted
+	// for the version they would be refused.
+	h := newItemHandler(ms).
+		WithOptimizedVersions(&fakeOptimized{versions: []downloads.OptimizedVersion{hd, sd}}).
+		WithDirectPlayGate(profile720)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/items/"+itemID.String(), nil)
+	req = withClaims(withChiParam(req, "id", itemID.String()))
+	rec := httptest.NewRecorder()
+	h.Get(rec, req)
+	var env struct {
+		Data ItemDetailResponse `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	if len(env.Data.OptimizedVersions) != 1 || env.Data.OptimizedVersions[0].ID != sd.ID.String() {
+		t.Fatalf("optimized_versions = %+v, want only the 480p version", env.Data.OptimizedVersions)
+	}
+}
+
 func TestItemGet_OptimizedVersionsAreNotFiles(t *testing.T) {
 	itemID := uuid.New()
 	fileID := uuid.New()

@@ -44,18 +44,24 @@ Pick one of these:
 - **Scheduled dump.** The newest `onscreen-backup-YYYYMMDD-HHMMSS.dump` in the
   backup task's output directory (`docker compose cp server:/var/backups/onscreen ./dumps`
   on the default Docker stack).
-- **Web UI.** **Settings ▸ Backup ▸ Download backup**. The file name ends in
-  `-vN.dump`, N being the schema version it was taken at.
+- **Web UI.** **Settings ▸ Backup ▸ Download backup** (it asks for your
+  password, and 2FA code, first). The file name ends in `-vN.dump`, N being the
+  schema version it was taken at.
 - **API.** The backup endpoints refuse API keys (a dump holds every password
   hash), so sign in for a bearer token. An admin with 2FA gets a TOTP
   challenge from `/auth/login` instead of a token; use the web UI for that
-  account, or a local admin without 2FA.
+  account, or a local admin without 2FA. The download itself takes a one-time
+  ticket from the password step-up (`POST /api/v1/admin/backup/ticket`, valid
+  for one minute and one download); a GET without one is refused with 403
+  `BACKUP_TICKET_REQUIRED`.
 
   ```bash
   SRC=https://onscreen.example.com
   TOKEN=$(curl -s "$SRC/api/v1/auth/login" -H 'Content-Type: application/json' \
             -d '{"username":"admin","password":"…"}' | jq -r .data.access_token)
-  curl -fsS -H "Authorization: Bearer $TOKEN" -OJ "$SRC/api/v1/admin/backup"
+  TICKET=$(curl -s "$SRC/api/v1/admin/backup/ticket" -H "Authorization: Bearer $TOKEN" \
+            -H 'Content-Type: application/json' -d '{"password":"…"}' | jq -r .data.ticket)
+  curl -fsS -H "Authorization: Bearer $TOKEN" -OJ "$SRC/api/v1/admin/backup?ticket=$TICKET"
   # → onscreen-backup-20261019-031100-v60.dump
   ```
 
@@ -155,7 +161,10 @@ docker compose -p onscreen-drill start server worker
 
 On a bare-metal install it is the same three steps: stop the service,
 `pg_restore --clean --if-exists --no-owner --no-acl -d "$DATABASE_URL" <dump>`,
-then migrate (the systemd unit's `ExecStartPre` does that on start).
+then migrate (the systemd unit's `ExecStartPre` does that on start). If
+`DATABASE_URL` sizes the pools with `pool_*` parameters, give `pg_restore` and
+`goose` a copy without them (libpq refuses them; see
+[deployment](deployment.md#database)); `server migrate` drops them itself.
 
 `pg_restore` exits non-zero and prints `cannot drop inherited constraint` once
 per partition of the partitioned tables; that is expected with `--clean` on

@@ -136,10 +136,18 @@ WHERE j.created_at < @before
 
 -- name: CountActiveDownloadJobsForUser :one
 -- The user's jobs still waiting on an encode (queued or running): capped so
--- one account can't fill the queue.
+-- one account can't fill the queue. Read inside Request's transaction,
+-- after LockUserDownloadJobs, so the cap holds under parallel requests.
 SELECT COUNT(*) FROM download_jobs j
 JOIN download_conversions dc ON dc.id = j.conversion_id
 WHERE j.user_id = $1 AND dc.status IN ('queued', 'running');
+
+-- name: LockUserDownloadJobs :exec
+-- Serialises one user's job creation until the transaction ends. Taken
+-- before CountActiveDownloadJobsForUser so two parallel requests can't both
+-- count under the cap and both insert: the second waits here, and its count
+-- (a new statement, so a new READ COMMITTED snapshot) sees the first's job.
+SELECT pg_advisory_xact_lock(hashtext('onscreen:download_jobs:' || sqlc.arg(user_id)::uuid::text));
 
 -- name: GetUserDownloadJobFor :one
 -- The user's most recent job for this file at this quality, if any.

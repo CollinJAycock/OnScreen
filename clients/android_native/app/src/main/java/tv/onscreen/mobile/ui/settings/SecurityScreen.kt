@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import tv.onscreen.mobile.ui.adaptive.readableSideMargin
@@ -135,19 +136,11 @@ fun SecurityScreen(
             when (val s = state) {
                 SecurityUiState.Loading -> CircularProgressIndicator()
 
-                is SecurityUiState.Disabled -> {
-                    s.error?.let { ErrorText(it) }
-                    Button(onClick = vm::startEnrol, enabled = !busy) {
-                        if (busy) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Text(stringResource(R.string.security_enable))
-                    }
-                }
+                is SecurityUiState.Disabled -> DisabledBody(
+                    error = s.error,
+                    busy = busy,
+                    onEnable = vm::startEnrol,
+                )
 
                 is SecurityUiState.Enrolling -> EnrollBody(
                     secret = s.secret,
@@ -171,6 +164,48 @@ fun SecurityScreen(
                 )
             }
         }
+    }
+}
+
+/** 2FA off: the current password, then Enable. The server refuses enrolment
+ *  without the password, so a session alone can't enrol an authenticator. */
+@Composable
+private fun DisabledBody(
+    error: UiText?,
+    busy: Boolean,
+    onEnable: (String) -> Unit,
+) {
+    var password by remember { mutableStateOf("") }
+    error?.let { ErrorText(it) }
+    OutlinedTextField(
+        value = password,
+        onValueChange = { password = it },
+        singleLine = true,
+        label = { Text(stringResource(R.string.security_current_password)) },
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Password,
+            imeAction = ImeAction.Done,
+        ),
+        keyboardActions = KeyboardActions(onDone = { if (password.isNotEmpty()) onEnable(password) }),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Text(
+        stringResource(R.string.security_password_hint),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 4.dp),
+    )
+    Spacer(Modifier.height(12.dp))
+    Button(onClick = { onEnable(password) }, enabled = !busy && password.isNotEmpty()) {
+        if (busy) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(stringResource(R.string.security_enable))
     }
 }
 

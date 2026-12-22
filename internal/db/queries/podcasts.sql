@@ -69,6 +69,14 @@ SELECT guid FROM podcast_feed_episodes WHERE feed_id = $1;
 -- name: UpsertPodcastEpisode :one
 -- Adds an episode a refresh found, or updates the details of one already
 -- listed. Download state (status, file_path, …) is never touched here.
+--
+-- An episode whose details are unchanged is not rewritten, and no row comes
+-- back (pgx.ErrNoRows): the hourly refresh upserts every item in the feed, so
+-- rewriting them all was a full-table churn per feed per hour. A
+-- 'downloading' row keeps its updated_at even when its details change (some
+-- hosts rotate enclosure URLs on every fetch): ResetStalePodcastDownloads
+-- reads updated_at as "claimed at", and a refresh bumping it kept a download
+-- a crash had abandoned looking fresh forever.
 INSERT INTO podcast_feed_episodes (
     feed_id, guid, title, description, published_at, duration_ms,
     enclosure_url, enclosure_type, enclosure_length, season, episode, image_url
@@ -86,7 +94,19 @@ SET title            = EXCLUDED.title,
     season           = EXCLUDED.season,
     episode          = EXCLUDED.episode,
     image_url        = EXCLUDED.image_url,
-    updated_at       = now()
+    updated_at       = CASE WHEN podcast_feed_episodes.status = 'downloading'
+                            THEN podcast_feed_episodes.updated_at
+                            ELSE now() END
+WHERE (podcast_feed_episodes.title, podcast_feed_episodes.description,
+       podcast_feed_episodes.published_at, podcast_feed_episodes.duration_ms,
+       podcast_feed_episodes.enclosure_url, podcast_feed_episodes.enclosure_type,
+       podcast_feed_episodes.enclosure_length, podcast_feed_episodes.season,
+       podcast_feed_episodes.episode, podcast_feed_episodes.image_url)
+      IS DISTINCT FROM
+      (EXCLUDED.title, EXCLUDED.description, EXCLUDED.published_at,
+       EXCLUDED.duration_ms, EXCLUDED.enclosure_url, EXCLUDED.enclosure_type,
+       EXCLUDED.enclosure_length, EXCLUDED.season, EXCLUDED.episode,
+       EXCLUDED.image_url)
 RETURNING *;
 
 -- name: GetPodcastEpisode :one

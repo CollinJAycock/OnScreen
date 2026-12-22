@@ -631,6 +631,57 @@ export class ApiRequestError extends Error {
  *  taking too long. The user stays signed in; retrying later can succeed. */
 export const REFRESH_UNAVAILABLE_CODE = 'REFRESH_UNAVAILABLE';
 
+/** Server error code (status 400) for a request that carried an OnScreen
+ *  sign-in cookie twice: another app on this host (another port) or a
+ *  sibling domain set one. The server reads neither until the user clears
+ *  this site's cookies. On /auth/refresh or any other request, the tab is
+ *  signed out and the sign-in page says why (takeAuthNotice). */
+export const AUTH_COOKIE_CONFLICT_CODE = 'AUTH_COOKIE_CONFLICT';
+
+/** sessionStorage key holding why this tab was signed out, for the sign-in
+ *  page to explain (takeAuthNotice). Per tab: it is the tab that redirects. */
+const AUTH_NOTICE_KEY = 'onscreen_auth_notice';
+
+/** Why this tab was just signed out, for the sign-in page to show, read once:
+ *  'cookie_conflict' (see AUTH_COOKIE_CONFLICT_CODE), or null. */
+export function takeAuthNotice(): 'cookie_conflict' | null {
+  if (typeof sessionStorage === 'undefined') return null;
+  try {
+    const v = sessionStorage.getItem(AUTH_NOTICE_KEY);
+    sessionStorage.removeItem(AUTH_NOTICE_KEY);
+    return v === 'cookie_conflict' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function setAuthNotice(notice: 'cookie_conflict'): void {
+  if (typeof sessionStorage === 'undefined') return;
+  try { sessionStorage.setItem(AUTH_NOTICE_KEY, notice); } catch { /* storage blocked: no message */ }
+}
+
+/** The error envelope's code, '' when the body isn't one. Reads the body. */
+async function errorCodeOf(resp: Response): Promise<string> {
+  try {
+    const json = (await resp.json()) as ApiError;
+    return json?.error?.code ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** errorCodeOf without spending the body, which the caller still parses:
+ *  reads a clone where the response can make one. */
+async function peekErrorCode(resp: Response): Promise<string> {
+  let copy = resp;
+  try {
+    if (typeof resp.clone === 'function') copy = resp.clone();
+  } catch {
+    return '';
+  }
+  return errorCodeOf(copy);
+}
+
 export interface UserMeta {
   user_id: string;
   username: string;
@@ -677,7 +728,9 @@ export class ApiClient {
    * Shared 401-retry wrapper.  Calls `doFetch` to get the response, then
    * `parseResponse` to turn it into the caller's desired shape.  On a 401
    * it attempts a single silent token refresh; only a refresh the server
-   * rejected redirects to login.
+   * rejected redirects to login, or a 400 AUTH_COOKIE_CONFLICT on any
+   * request (the sign-in cookie sent twice: no request can succeed until
+   * the user clears this site's cookies).
    */
   private async requestWithRetry<T>(
     path: string,
@@ -686,6 +739,19 @@ export class ApiClient {
     retry = true
   ): Promise<T> {
     const resp = await doFetch();
+
+    if (resp.status === 400 && (await peekErrorCode(resp)) === AUTH_COOKIE_CONFLICT_CODE) {
+      // The browser sent the access cookie twice: another app on this host
+      // or a sibling domain planted one, and the server reads neither. Every
+      // request gets this same 400 until the user clears this site's cookies
+      // (no refresh can help: the 401 path below never runs), so the tab sat
+      // signed in with every page failing. It is the verdict a refused
+      // refresh gives (postRefresh): sign out here, and leave the sign-in
+      // page the reason.
+      setAuthNotice('cookie_conflict');
+      this.signOutHere();
+      return undefined as T;
+    }
 
     if (resp.status === 401 && retry) {
       let refreshed: boolean;
@@ -711,33 +777,37 @@ export class ApiClient {
       // Refresh rejected → tokens are dead (server-side session purge,
       // logout-on-another-device bumped session_epoch, refresh token
       // expiry, or the keychain hydrated with values from a server
-      // that no longer recognises them). Tear everything down so the
-      // user lands at a clean /login:
-      //   1. Clear in-memory bearer cache so subsequent calls don't
-      //      retry with the dead token.
-      //   2. Wipe localStorage user metadata so the layout doesn't
-      //      flash a "logged in" UI before the redirect.
-      //   3. Native (Tauri) path: drop the stored refresh + access
-      //      tokens from the keychain. Without this, the next app
-      //      launch re-hydrates the dead tokens and lands the user
-      //      right back here — the bug that motivated this commit.
-      setBearerToken(null, null);
-      this.setUser(null);
-      if (typeof window !== 'undefined') {
-        // Fire-and-forget — `clearStoredTokens` is a native-only IPC
-        // and the import is dynamic so the browser bundle doesn't
-        // pull in the Tauri shim. Failures (no Tauri / IPC denied)
-        // are non-fatal: the in-memory + localStorage clear above
-        // is enough to break the retry loop in this session.
-        import('./native').then(({ isTauri, clearStoredTokens }) => {
-          if (isTauri()) void clearStoredTokens();
-        }).catch(() => {});
-      }
-      window.location.href = '/login';
+      // that no longer recognises them).
+      this.signOutHere();
       return undefined as T;
     }
 
     return parseResponse(resp);
+  }
+
+  /** Tear the sign-in down after a verdict that the tokens are dead (or
+   *  unreadable), so the user lands at a clean /login:
+   *    1. Clear in-memory bearer cache so subsequent calls don't retry with
+   *       the dead token.
+   *    2. Wipe localStorage user metadata so the layout doesn't flash a
+   *       "logged in" UI before the redirect.
+   *    3. Native (Tauri) path: drop the stored refresh + access tokens from
+   *       the keychain. Without this, the next app launch re-hydrates the
+   *       dead tokens and lands the user right back here. */
+  private signOutHere(): void {
+    setBearerToken(null, null);
+    this.setUser(null);
+    if (typeof window !== 'undefined') {
+      // Fire-and-forget — `clearStoredTokens` is a native-only IPC
+      // and the import is dynamic so the browser bundle doesn't
+      // pull in the Tauri shim. Failures (no Tauri / IPC denied)
+      // are non-fatal: the in-memory + localStorage clear above
+      // is enough to break the retry loop in this session.
+      import('./native').then(({ isTauri, clearStoredTokens }) => {
+        if (isTauri()) void clearStoredTokens();
+      }).catch(() => {});
+    }
+    window.location.href = '/login';
   }
 
   private async request<T>(
@@ -809,7 +879,9 @@ export class ApiClient {
    *  cross-tab critical section. Resolves true once the session is fresh
    *  (refreshed here, or by another tab while this one queued — either way
    *  getUser() now holds the refreshed user), false only when the server
-   *  rejected the tokens (401/403: they are dead); throws when the refresh
+   *  rejected the tokens (401/403: they are dead) or refuses to read them
+   *  (400 AUTH_COOKIE_CONFLICT, until the user clears this site's cookies;
+   *  takeAuthNotice then says so); throws when the refresh
    *  got no verdict on them — a network error, a POST timeout, a timed-out
    *  wait for another tab, or a 5xx/429 answer. Never tears down or
    *  redirects: that is the caller's call.
@@ -839,8 +911,9 @@ export class ApiClient {
   }
 
   private async postRefresh(signal?: AbortSignal): Promise<boolean> {
-    // Only the server rejecting the tokens (401, or 403) returns false;
-    // the caller treats that as "tokens are dead" and tears down.
+    // Only the server rejecting the tokens (401, or 403) or refusing to
+    // read them (400 AUTH_COOKIE_CONFLICT) returns false; the caller
+    // treats that as "tokens are dead" and tears down.
     // Everything that says nothing about the tokens throws, so the
     // caller fails just the request at hand and keeps them for the
     // next try: a network error or abort, a 5xx (the server couldn't
@@ -881,6 +954,17 @@ export class ApiClient {
       // Refresh token rejected: tokens dead. The keychain clear in
       // the caller means the user starts clean at /login rather than
       // re-loading a stale token.
+      return false;
+    }
+    if (resp.status === 400 && (await errorCodeOf(resp)) === AUTH_COOKIE_CONFLICT_CODE) {
+      // The browser sent the refresh cookie twice: one was planted by
+      // another app on this host or a sibling domain, and the server reads
+      // neither (spending the wrong one could switch this browser to
+      // someone else's account). That is a verdict, not a hiccup: every
+      // retry gets the same answer until the user clears this site's
+      // cookies. So the tokens are dead to us (the caller signs out here),
+      // and the sign-in page is left the reason so it can say what to do.
+      setAuthNotice('cookie_conflict');
       return false;
     }
     if (!resp.ok) {
@@ -1235,7 +1319,10 @@ export const authApi = {
    *  (Settings → Security); verify is the public login second step. */
   totp: {
     status: () => api.get<{ enabled: boolean; recovery_codes_remaining: number }>('/auth/totp/status'),
-    setup: () => api.post<{ otpauth_url: string; secret: string }>('/auth/totp/setup'),
+    /** Enrolment takes the account's current password (the server refuses a
+     *  setup without it, so a stolen session can't enrol its own app). */
+    setup: (password: string) =>
+      api.post<{ otpauth_url: string; secret: string }>('/auth/totp/setup', { password }),
     activate: (code: string) => api.post<{ recovery_codes: string[] }>('/auth/totp/activate', { code }),
     disable: (code: string) => api.post<{ enabled: boolean }>('/auth/totp/disable', { code }),
     verify: async (loginChallengeToken: string, code: string) =>
@@ -1699,6 +1786,9 @@ export interface User {
   // Older servers omit both — treat absent as [].
   blocked_labels?: string[];
   allowed_labels?: string[];
+  // The user signs in with a second factor (admins can reset it). Older
+  // servers omit it.
+  totp_enabled?: boolean;
 }
 
 /** Body and response of PUT /users/{id}/label-restrictions. An omitted list
@@ -1803,6 +1893,15 @@ export const userApi = {
   /** Admin: sign a user out on every device. */
   revokeAllSessions: (userId: string) =>
     api.del(`/users/${userId}/sessions`),
+  /** Admin: turn another user's two-factor off (and sign them out on every
+   *  device), so they can sign in with their password alone. Takes the
+   *  ACTING admin's current password, plus their own 2FA code when they
+   *  have 2FA on. */
+  resetTwoFactor: (userId: string, password: string, totpCode: string) =>
+    api.post<{ was_enabled: boolean; sessions_revoked: number }>(`/users/${userId}/totp/reset`, {
+      password,
+      totp_code: totpCode,
+    }),
   /** Whether the target user's movie / TV requests skip the admin queue. */
   setRequestPermissions: (userId: string, perms: RequestPermissions) =>
     api.put<void>(`/users/${userId}/request-permissions`, perms),

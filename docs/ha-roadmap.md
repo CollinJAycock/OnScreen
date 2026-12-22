@@ -120,8 +120,11 @@ type Store interface {
 Byte paths routed through it so far:
 - **Direct play / download** — `StreamFile`, `Download` in
   [`internal/api/v1/items.go`](../internal/api/v1/items.go) call `mediastore.Serve`,
-  which streams with full Range support today, or — when a backend returns a
-  non-empty `SignedURL` — 302-redirects the client to a CDN.
+  which streams with full Range support today, or — when the backend can
+  presign for clients (`mediastore.ClientURL`) — 302-redirects the client to a
+  time-limited presigned bucket URL. Never to a CDN base: its URLs carry no
+  signature or expiry. With a CDN base set, client bytes stream through the app
+  unless `S3_CLIENT_PRESIGN=true`.
 - **Transcode source** — `buildSourceURL` in
   [`internal/api/v1/transcode.go`](../internal/api/v1/transcode.go) prefers the
   store's `SignedURL`, so a worker reads source straight from object storage / a
@@ -139,8 +142,10 @@ rather than requiring it.
 
 **Object-storage backend — landed.** [`internal/mediastore/s3.go`](../internal/mediastore/s3.go)
 is an S3-compatible `Store` (AWS S3 / MinIO / Backblaze B2 / Wasabi / Cloudflare
-R2) on minio-go: `Open`/`Stat` range-read the bucket, `SignedURL` returns a CDN
-URL when a CDN base is set else a presigned bucket URL, and `Ping` backs the
+R2) on minio-go: `Open`/`Stat` range-read the bucket, `SignedURL` (server-side
+readers only) returns a CDN URL when a CDN base is set else a presigned bucket
+URL, `PresignedURL` (the only URL a client is sent to) is always a presigned
+bucket URL, and `Ping` backs the
 admin "Test connection". A `mediastore.Provider` makes the active backend
 hot-swappable, so enabling object storage applies without a restart. Config lives
 in `server_settings` (encrypted) and is set from **Settings ▸ Integrations ▸
@@ -213,7 +218,8 @@ that rewrites the primary's path prefix onto a standby's mount — set via
 Postgres-replicated standby serve content despite different mount points, i.e. the
 active/passive DR model below.
 
-`SignedURL` is the hinge for CDN offload (§ below).
+`ClientURL` (client redirects to presigned URLs) and `SignedURL` (server-side
+readers) are the hinges for offload (§ below).
 
 Closing all three = genuine HA: no SPOF, rolling deploys, survive any single node.
 
@@ -228,10 +234,16 @@ Today every byte flows through the app/fleet tier.
 Artwork, direct-play files, and *static* segments are cacheable. Two offload
 paths now exist:
 
-- **Object storage** → `MediaStore.SignedURL`. With a CDN base configured, the S3
-  backend returns CDN URLs and every serve path (direct play, download, artwork
-  full-size, transcode source) 302-redirects the client/worker there — the bytes
-  never touch the app tier. Done.
+- **Object storage** → the client serve paths (direct play, download, artwork
+  full-size, OPDS cover, static-ABR segments) 302-redirect to a time-limited
+  presigned bucket URL (`mediastore.ClientURL`), so the bytes never touch the
+  app tier; viewers whose gates run per request (rating ceiling, labels, watch
+  limit, stream limit) are streamed through the app instead. A CDN base is
+  unauthenticated (`cdnBase/objectKey`, no signature or expiry), so it serves
+  only the transcode workers' source reads (`SignedURL`) and is never handed to
+  a client; while one is set, client bytes stream through the app unless
+  `S3_CLIENT_PRESIGN=true` (such a bucket endpoint is often LAN-only and has no
+  CORS rule). Signed CDN URLs (CloudFront / Cloudflare) are still to do.
 - **App-served assets** (local-disk deployments) → set `PUBLIC_ASSET_CACHE=true`
   and the immutable, user-independent resized artwork emits `Cache-Control:
   public`, so CloudFront / Cloudflare / Fastly fronting the app caches the
@@ -250,7 +262,8 @@ live-transcoded on the fleet.
 - Popularity signal already exists: top-played from `watch_plays` (the analytics
   matview) picks the pre-encode set.
 - The encode jobs reuse the existing fleet + dispatcher.
-- Segments are written via the new `Putter` and served via `SignedURL` (CDN).
+- Segments are written via the new `Putter` and served via presigned bucket URLs
+  (`ClientURL`); a CDN in front needs signed CDN URLs, which are still to do.
 - Result: the expensive live-transcode tier only handles cold/rare content, and
   the hot path is static CDN bytes — the difference between "scales with GPUs"
   and "scales with cache."
@@ -281,9 +294,11 @@ fresh (`StoreChecker`) and, when ABR is enabled, returns the static master URL
 instead of starting a live session — no ffmpeg, no session. The static endpoints
 ([`transcode_static.go`](../internal/api/v1/transcode_static.go)) serve the
 master + rung playlists from the store (tiny text) and rewrite each segment URI to
-a **signed object-storage/CDN URL** when the backend can offload, else to a local
-segment endpoint. So a hot title's heavy bytes go straight from the CDN; the app
-tier only hands out playlists. This is where the concurrency win is realised.
+a **presigned object-storage URL** when the backend can presign for clients
+(never a CDN base URL, which is unauthenticated; with a CDN base only when
+`S3_CLIENT_PRESIGN=true`), else to a local segment endpoint. So a hot title's
+heavy bytes go straight from the bucket; the app tier only hands out playlists.
+This is where the concurrency win is realised.
 
 **Still to do (smaller):** (1) **invalidation/cleanup** of stale ladders
 (`Walk(Prefix)` + delete) on source change or cache pressure; (2) **admin
@@ -394,8 +409,8 @@ geo-routing — plus optionally adopting `IsReadOnlyError` in write handlers.
 1. **Valkey Sentinel** — ✅ client support + deployable stack landed; failover for the lock/session/cache tier makes the existing leader-election guarantee real.
 2. **Postgres failover** — ✅ app-side (multi-host failover DSN + lifetime tuning) + replication substrate (`docker-compose.postgres-ha.yml`) landed & validated. Remaining: the **automatic promotion** orchestrator (Patroni / CloudNativePG / managed Multi-AZ) behind a floating endpoint — pure ops.
 3. **`MediaStore` abstraction + object-storage backend** — ✅ landed: abstraction, `Local` + S3 backends, hot-swap provider, admin UI, and every read path routed (direct play, download, transcode source, artwork, scanner discovery + music/photo/faststart reads), plus per-site content addressing. Remaining: a writable `Putter` for cover/folder-art write-back + static-ABR segments; object-storage live ingest (watcher).
-4. **CDN + `SignedURL` offload** — ✅ object-storage bytes offload via signed/CDN URLs on every serve path; app-served artwork is CDN-cacheable via `PUBLIC_ASSET_CACHE`. Static *segments* wait on step 5.
-5. **Static-ABR pre-encode for popular titles** — the real concurrency unlock. ✅ end-to-end (gated by `STATIC_ABR_ENABLED`): plan + store-backed check + orchestration `Service` + real ffmpeg encoder (`internal/preencode`) + adapters + daily cron, **and serve-from-static** (`Start` returns the static master; segments rewritten to signed CDN URLs). Remaining polish: invalidation/cleanup, admin UI controls, optional fleet distribution of encodes.
+4. **CDN + `SignedURL` offload** — ✅ object-storage bytes offload to presigned bucket URLs on every client serve path (streamed through the app for per-request-gated viewers, and by default while a CDN base is set — opt in with `S3_CLIENT_PRESIGN=true`); a CDN base serves only workers' source reads, since its URLs are unauthenticated — signed CDN URLs are still to do; app-served artwork is CDN-cacheable via `PUBLIC_ASSET_CACHE`. Static *segments* wait on step 5.
+5. **Static-ABR pre-encode for popular titles** — the real concurrency unlock. ✅ end-to-end (gated by `STATIC_ABR_ENABLED`): plan + store-backed check + orchestration `Service` + real ffmpeg encoder (`internal/preencode`) + adapters + daily cron, **and serve-from-static** (`Start` returns the static master; segments rewritten to presigned bucket URLs, or served by the app where those aren't handed out). Remaining polish: invalidation/cleanup, admin UI controls, optional fleet distribution of encodes.
 6. **Multi-site active/passive DR** — two TrueNAS sites, ZFS + Postgres streaming replication; the first step into [geo-distribution](#multi-site--geo-distribution). Then active/active reads.
 7. *(deferred)* multi-region (many regions / global); *(separate track, only if pursuing path B)* multi-tenancy + billing + DRM.
 

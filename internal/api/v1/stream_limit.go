@@ -107,6 +107,18 @@ func (l *StreamLimit) limitFor(ctx context.Context, user uuid.UUID) int {
 	return c.ConcurrentStreams
 }
 
+// limited reports whether an admin-set limit applies to user, so their direct
+// plays must keep reaching this server to be counted (see offloadTTL). A caps
+// read error counts as limited: unlike limitFor, the cost of guessing wrong
+// here is bandwidth, not a blocked stream.
+func (l *StreamLimit) limited(ctx context.Context, user uuid.UUID) bool {
+	if l == nil || l.caps == nil {
+		return false
+	}
+	c, err := l.caps.GetStreamCaps(ctx, user)
+	return err != nil || c.ConcurrentStreams > 0
+}
+
 // directStreams counts what transcode Start's own session count doesn't see:
 // the household's direct plays on other devices, and the transcode sessions
 // of the household's other accounts. Start counts the requester's own

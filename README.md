@@ -135,7 +135,8 @@ docker run -p 7070:7070 \
 
 # Migrations are bundled. Either run them once per release:
 docker exec <container> sh -c 'goose -dir /migrations postgres "$DATABASE_URL" up'
-# (equivalently: docker exec <container> /usr/local/bin/server migrate)
+# (equivalently: docker exec <container> /usr/local/bin/server migrate, which
+#  also copes with pool_* parameters in DATABASE_URL; goose refuses them)
 # …or set AUTO_MIGRATE=true on the container to apply them on startup —
 # recommended for single-container deploys with no separate migrate step.
 ```
@@ -174,7 +175,7 @@ Bootstrap-class settings — needed before the admin Settings UI exists — live
 | `TRUSTED_PROXIES` | | Comma-separated CIDRs / IPs allowed to set `X-Forwarded-*` (unset trusts any loopback or private-network peer; set it to your reverse proxy) |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` | | Built-in HTTPS (operator-provided PEM) |
 | `PUBLIC_SEGMENT_BASE_URL` | | Host that players fetch HLS playlists / segments from, e.g. a direct connection that bypasses a CDN or tunnel (default same-origin) |
-| `RTMP_ENABLED` / `RTMP_LISTEN_ADDR` | | Embedded RTMP ingest for OBS / ffmpeg "go live" broadcasts (default on, `:1935`) |
+| `RTMP_ENABLED` / `RTMP_LISTEN_ADDR` | | Embedded RTMP ingest for OBS / ffmpeg "go live" broadcasts (default off; set `RTMP_ENABLED=true` to listen on `:1935`) |
 | `DISCOVERY_ENABLED` / `DISCOVERY_PORT` | | LAN discovery broadcast (default on, UDP `7368`) |
 | `ALLOW_PUBLIC_SETUP` | | Allow first-run admin creation from a public address (default off: loopback / private network only) |
 | `NODE_ID` | | This node's identity for its per-node settings row (default the host name) |

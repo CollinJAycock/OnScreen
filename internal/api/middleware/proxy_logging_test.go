@@ -136,6 +136,49 @@ func TestTrustedRealIP_IgnoresClientSuppliedLeftmostXFF(t *testing.T) {
 	}
 }
 
+// HAProxy's `option forwardfor` (and other proxies) ADD a separate
+// X-Forwarded-For header line rather than appending to the client's. Go's
+// Header.Get returns only the first line — the one the CLIENT sent — so the
+// walk must cover every line, in order, as one comma-joined list.
+func TestTrustedRealIP_WalksEveryXFFHeaderLine(t *testing.T) {
+	var got string
+	h := TrustedRealIP(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = r.RemoteAddr
+	}))
+
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "10.0.0.2:1234"                   // trusted (the proxy)
+	req.Header.Add("X-Forwarded-For", "198.51.100.77") // client-forged line
+	req.Header.Add("X-Forwarded-For", "203.0.113.9")   // the proxy's own line
+	h.ServeHTTP(httptest.NewRecorder(), req)
+
+	if got == "198.51.100.77" {
+		t.Fatal("took the client-sent first XFF line — rate-limit and audit spoofing behind HAProxy")
+	}
+	if got != "203.0.113.9" {
+		t.Errorf("RemoteAddr = %q, want 203.0.113.9 (the proxy-added line)", got)
+	}
+}
+
+// A forged private address in the client's line must not make an internet
+// client look local (setup gate, LAN stream limits).
+func TestTrustedRealIP_ClientXFFLineCannotClaimLAN(t *testing.T) {
+	var got string
+	h := TrustedRealIP(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = r.RemoteAddr
+	}))
+
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "10.0.0.2:1234"
+	req.Header.Add("X-Forwarded-For", "10.9.9.9")
+	req.Header.Add("X-Forwarded-For", "203.0.113.9")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+
+	if got != "203.0.113.9" {
+		t.Errorf("RemoteAddr = %q, want 203.0.113.9", got)
+	}
+}
+
 func TestTrustedRealIP_FallsBackToXRealIPWhenEveryXFFElementIsAProxy(t *testing.T) {
 	var got string
 	h := TrustedRealIP(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {

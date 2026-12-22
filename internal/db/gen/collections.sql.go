@@ -878,6 +878,63 @@ func (q *Queries) ListSmartCollections(ctx context.Context) ([]ListSmartCollecti
 	return items, nil
 }
 
+const listVisibleEventCollectionIDs = `-- name: ListVisibleEventCollectionIDs :many
+SELECT c.id
+FROM collections c
+WHERE c.type = 'event_folder'
+  AND ($1::uuid IS NULL OR c.library_id = $1::uuid)
+  AND EXISTS (
+    SELECT 1
+    FROM collection_items ci
+    JOIN media_items mi ON mi.id = ci.media_item_id
+    WHERE ci.collection_id = c.id
+      AND mi.deleted_at IS NULL
+      AND ($2::int IS NULL
+           OR content_rating_rank(mi.content_rating) <= $2::int)
+      AND media_item_labels_permitted(mi.labels, mi.parent_id,
+                                      $3::text[],
+                                      $4::text[]))
+`
+
+type ListVisibleEventCollectionIDsParams struct {
+	LibraryID     pgtype.UUID `json:"library_id"`
+	MaxRatingRank *int32      `json:"max_rating_rank"`
+	BlockedLabels []string    `json:"blocked_labels"`
+	AllowedLabels []string    `json:"allowed_labels"`
+}
+
+// Event-folder collections (one per top-level folder of a home_video library,
+// named verbatim after it) with at least one live member the caller may see
+// under the rating ceiling and label restriction (NULL = no filter).
+// library_id NULL = every library; the library grant is the caller's check.
+// A folder name can describe the footage it holds, so a restricted profile
+// shown none of a folder's clips must not learn the folder: callers list or
+// open an event folder for a restricted viewer only when it is in this set.
+func (q *Queries) ListVisibleEventCollectionIDs(ctx context.Context, arg ListVisibleEventCollectionIDsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listVisibleEventCollectionIDs,
+		arg.LibraryID,
+		arg.MaxRatingRank,
+		arg.BlockedLabels,
+		arg.AllowedLabels,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listVisibleManualCollections = `-- name: ListVisibleManualCollections :many
 SELECT c.id,
        COUNT(*)::bigint AS item_count,

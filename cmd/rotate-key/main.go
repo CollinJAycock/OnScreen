@@ -19,10 +19,17 @@
 //
 //	OLD_SECRET_KEY=<current> SECRET_KEY=<new> DATABASE_URL=<dsn> rotate-key        # dry run
 //	OLD_SECRET_KEY=<current> SECRET_KEY=<new> DATABASE_URL=<dsn> rotate-key -apply # commit
+//	... rotate-key -apply -revoke-sessions # also end every sign-in and API key
 //
 // Run it with the server stopped (or in a maintenance window): after rotation,
-// every PASETO access token and HLS segment token signed by the old key is
-// invalid, so users re-login and in-flight streams reconnect.
+// every PASETO access, asset and stream token and HLS segment token signed by
+// the old key is invalid. Refresh tokens and API keys are NOT: they are plain
+// SHA-256 hashes, so sessions refresh under the new key and keys keep working.
+// When the old key leaked, anything minted with it (a forged admin's API key,
+// a refresh session from a claimed pairing code) survives a plain rotation;
+// -revoke-sessions deletes every sign-in and API key and bumps every session
+// epoch in the same transaction. It is opt-in because it signs every user out
+// and breaks every integration's API key.
 package main
 
 import (
@@ -40,6 +47,7 @@ import (
 
 	"github.com/onscreen/onscreen/internal/arrcrypt"
 	"github.com/onscreen/onscreen/internal/auth"
+	"github.com/onscreen/onscreen/internal/domain/settings"
 	"github.com/onscreen/onscreen/internal/notifyagents"
 	"github.com/onscreen/onscreen/internal/scrobble"
 )
@@ -56,9 +64,12 @@ const encPrefix = "encv1:"
 const encPrefixV2 = "encv2:"
 
 func main() {
-	var apply bool
+	var apply, revoke bool
 	var oldKey, newKey, dsn string
 	flag.BoolVar(&apply, "apply", false, "commit the rotation (default: dry run)")
+	flag.BoolVar(&revoke, "revoke-sessions", false,
+		"also delete every sign-in (refresh session) and API key and bump every session epoch, in the same transaction: "+
+			"use when the old key leaked (signs everyone out; integrations need new API keys)")
 	flag.StringVar(&oldKey, "old-key", os.Getenv("OLD_SECRET_KEY"), "current SECRET_KEY (or OLD_SECRET_KEY env)")
 	flag.StringVar(&newKey, "new-key", os.Getenv("SECRET_KEY"), "new SECRET_KEY (or SECRET_KEY env)")
 	flag.StringVar(&dsn, "database-url", os.Getenv("DATABASE_URL"), "PostgreSQL DSN (or DATABASE_URL env)")
@@ -68,6 +79,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "rotate-key: re-encrypt at-rest secrets old SECRET_KEY -> new SECRET_KEY")
 		fmt.Fprintln(os.Stderr, "  set OLD_SECRET_KEY, SECRET_KEY, DATABASE_URL (or pass -old-key/-new-key/-database-url)")
 		fmt.Fprintln(os.Stderr, "  dry run by default; pass -apply to commit")
+		fmt.Fprintln(os.Stderr, "  -revoke-sessions also ends every sign-in and API key (use when the old key leaked)")
 		os.Exit(2)
 	}
 	if oldKey == newKey {
@@ -125,6 +137,17 @@ func main() {
 		totalSkip += skip
 	}
 
+	var revoked revokeCounts
+	if revoke {
+		revoked, err = revokeCredentials(ctx, tx)
+		if err != nil {
+			fatal("revoke sessions: %v", err)
+		}
+		fmt.Printf("  %-34s %d\n", "users.session_epoch bumped", revoked.epochsBumped)
+		fmt.Printf("  %-34s %d\n", "sessions deleted", revoked.sessionsDeleted)
+		fmt.Printf("  %-34s %d\n", "api_keys deleted", revoked.apiKeysDeleted)
+	}
+
 	if apply {
 		if err := tx.Commit(ctx); err != nil {
 			fatal("commit: %v", err)
@@ -132,6 +155,12 @@ func main() {
 		fmt.Printf("APPLIED: re-encrypted %d secret(s); %d skipped (not decryptable with the old key).\n", totalRot, totalSkip)
 		if totalRot == 0 {
 			fmt.Println("note: nothing was rotated — double-check OLD_SECRET_KEY is the key currently in use.")
+		}
+		if revoke {
+			fmt.Printf("REVOKED: %d sign-in(s) and %d API key(s) deleted; every user signs in again.\n",
+				revoked.sessionsDeleted, revoked.apiKeysDeleted)
+		} else {
+			fmt.Println("note: sign-ins and API keys were kept. If the old key leaked, re-run with -revoke-sessions (see docs/key-rotation.md).")
 		}
 		return
 	}
@@ -170,6 +199,13 @@ func reEncryptSetting(oldEnc, newEnc *auth.Encryptor, key, stored string) (out s
 	case strings.HasPrefix(stored, encPrefixV2):
 		plain, err = oldEnc.DecryptContext(strings.TrimPrefix(stored, encPrefixV2), key)
 	case strings.HasPrefix(stored, encPrefix):
+		// A v1 value is only genuine on a secret-bearing key. On any other
+		// key it is a no-AAD ciphertext (TOTP, webhook secret) pasted into a
+		// plain setting; upgrading it would bind it to that key as v2, which
+		// the server decrypts and echoes back.
+		if !settings.IsSecretKey(key) {
+			return "", false
+		}
 		plain, err = oldEnc.Decrypt(strings.TrimPrefix(stored, encPrefix))
 	default:
 		return "", false
@@ -466,6 +502,37 @@ func rotateRawColumn(ctx context.Context, tx pgx.Tx, oldEnc, newEnc *auth.Encryp
 		rotated++
 	}
 	return rotated, skipped, nil
+}
+
+// revokeCounts is what revokeCredentials changed.
+type revokeCounts struct {
+	epochsBumped    int64
+	sessionsDeleted int64
+	apiKeysDeleted  int64
+}
+
+// revokeCredentials ends every credential a new SECRET_KEY doesn't end by
+// itself, inside the rotation's transaction: refresh sessions and API keys
+// are unkeyed SHA-256 hashes and stay valid under any key, so both tables are
+// emptied, and every session epoch is bumped so a token that somehow still
+// validates (a server not yet restarted on the new key) is refused too. In a
+// dry run the transaction rolls back and only the counts are reported.
+func revokeCredentials(ctx context.Context, tx pgx.Tx) (revokeCounts, error) {
+	var c revokeCounts
+	tag, err := tx.Exec(ctx, `UPDATE users SET session_epoch = session_epoch + 1, updated_at = NOW()`)
+	if err != nil {
+		return c, fmt.Errorf("bump session epochs: %w", err)
+	}
+	c.epochsBumped = tag.RowsAffected()
+	if tag, err = tx.Exec(ctx, `DELETE FROM sessions`); err != nil {
+		return c, fmt.Errorf("delete sessions: %w", err)
+	}
+	c.sessionsDeleted = tag.RowsAffected()
+	if tag, err = tx.Exec(ctx, `DELETE FROM api_keys`); err != nil {
+		return c, fmt.Errorf("delete api keys: %w", err)
+	}
+	c.apiKeysDeleted = tag.RowsAffected()
+	return c, nil
 }
 
 func fatal(format string, args ...any) {

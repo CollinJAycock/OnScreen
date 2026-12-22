@@ -116,7 +116,10 @@ func (p *PostProcessor) heuristicCommercials(ctx context.Context, path string, i
 		return nil, nil
 	}
 	hp := p.heuristic()
-	args := []string{"-nostdin", "-hide_banner", "-loglevel", "info"}
+	// -nostats: the progress line ends in '\r', not '\n', so over a long
+	// capture with no black/silence event its updates pile into one
+	// "line" that outgrows parseDetectOutput's 1 MB token.
+	args := []string{"-nostdin", "-hide_banner", "-nostats", "-loglevel", "info"}
 	args = append(args, inputArgs(path)...)
 	args = append(args,
 		"-map", "0:v:0", "-map", "0:a:0",
@@ -127,7 +130,11 @@ func (p *PostProcessor) heuristicCommercials(ctx context.Context, path string, i
 		"-af", fmt.Sprintf("silencedetect=noise=%gdB:d=%.2f", hp.SilenceNoiseDB, hp.MinOverlap.Seconds()),
 		"-f", "null", "-",
 	)
-	cmd := exec.CommandContext(ctx, p.cfg.FFmpegBin, args...)
+	timeout := stepTimeout(info.DurationSec, detectSpeedFactor)
+	dctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(dctx, p.cfg.FFmpegBin, args...)
+	cmd.WaitDelay = processWaitDelay
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		return nil, fmt.Errorf("detect stderr pipe: %w", err)
@@ -136,7 +143,17 @@ func (p *PostProcessor) heuristicCommercials(ctx context.Context, path string, i
 		return nil, fmt.Errorf("detect start: %w", err)
 	}
 	black, silence := parseDetectOutput(stderr, info.DurationSec)
+	// parseDetectOutput stops at its first over-long line. Keep draining to
+	// EOF: once nothing reads the pipe ffmpeg blocks writing to it, never
+	// exits, and Wait (so the single post-processing runner) waits forever.
+	_, _ = io.Copy(io.Discard, stderr)
 	if err := cmd.Wait(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if dctx.Err() != nil {
+			return nil, fmt.Errorf("detection: no result after %s; stopped", fmtDuration(timeout.Seconds()))
+		}
 		return nil, fmt.Errorf("detect run: %w", err)
 	}
 	return classifyBreaks(black, silence, info.DurationSec, hp), nil

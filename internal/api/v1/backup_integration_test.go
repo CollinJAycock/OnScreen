@@ -20,6 +20,9 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/pressly/goose/v3"
+
 	"github.com/onscreen/onscreen/internal/db/migrations"
 	"github.com/onscreen/onscreen/internal/testdb"
 )
@@ -55,12 +58,11 @@ func TestBackup_RoundTrip_Integration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrations.Highest: %v", err)
 	}
-	h := NewBackupHandler(dsn, expected, migrations.FS, slog.Default())
+	h := NewBackupHandler(dsn, expected, migrations.FS, slog.Default()).WithReauth(allowReauth{})
 
-	// 1. Download backup.
-	dumpReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/backup", nil)
-	dumpResp := httptest.NewRecorder()
-	h.Download(dumpResp, dumpReq)
+	// 1. Download backup (through the password step-up's one-time ticket).
+	admin := uuid.New()
+	dumpResp := download(h, admin, mintTicket(t, h, admin))
 	if dumpResp.Code != http.StatusOK {
 		t.Fatalf("download: status %d, body=%s", dumpResp.Code, dumpResp.Body.String())
 	}
@@ -87,7 +89,8 @@ func TestBackup_RoundTrip_Integration(t *testing.T) {
 
 	// 3. Restore.
 	body, contentType := buildMultipart(t, "backup.dump", dump)
-	restReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/restore", body)
+	restReq := backupReq(http.MethodPost, "/api/v1/admin/restore", "", admin)
+	restReq.Body = io.NopCloser(body)
 	restReq.Header.Set("Content-Type", contentType)
 	restResp := httptest.NewRecorder()
 	h.Restore(restResp, restReq)
@@ -148,10 +151,9 @@ func TestBackup_DumpNewerThanServer_Integration(t *testing.T) {
 	}
 
 	// Take a fresh dump at the real version.
-	dumpHandler := NewBackupHandler(dsn, expected, migrations.FS, slog.Default())
-	dumpReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/backup", nil)
-	dumpResp := httptest.NewRecorder()
-	dumpHandler.Download(dumpResp, dumpReq)
+	dumpHandler := NewBackupHandler(dsn, expected, migrations.FS, slog.Default()).WithReauth(allowReauth{})
+	admin := uuid.New()
+	dumpResp := download(dumpHandler, admin, mintTicket(t, dumpHandler, admin))
 	if dumpResp.Code != http.StatusOK {
 		t.Fatalf("download: status %d", dumpResp.Code)
 	}
@@ -177,6 +179,77 @@ func TestBackup_DumpNewerThanServer_Integration(t *testing.T) {
 	staleHandler.Restore(forceResp, forceReq)
 	if forceResp.Code != http.StatusOK {
 		t.Fatalf("forced restore: status %d body=%s", forceResp.Code, forceResp.Body.String())
+	}
+}
+
+// TestBackup_PoolParamsInDSN_Integration: the server's pools take pool_*
+// sizing from DATABASE_URL (docs/deployment.md), and the HA compose adds
+// pgx's default_query_exec_mode. pg_dump and pg_restore (libpq) refuse both,
+// and the post-restore goose run (database/sql) sends pool_* to Postgres as
+// startup parameters, which it refuses; so download, restore and the
+// migrate-forward after a restore all failed on such a DSN.
+func TestBackup_PoolParamsInDSN_Integration(t *testing.T) {
+	skipIfMissingPGTools(t)
+
+	_, plain := testdb.NewWithDSN(t)
+	ctx := context.Background()
+	dsn := plain + "&pool_max_conns=4&pool_min_conns=1&pool_max_conn_lifetime=1h&default_query_exec_mode=exec"
+
+	expected, err := migrations.Highest()
+	if err != nil {
+		t.Fatalf("migrations.Highest: %v", err)
+	}
+	// One migration back, so the restore below has to migrate forward.
+	sqlDB, err := goose.OpenDBWithDriver("pgx", plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goose.SetBaseFS(migrations.FS)
+	if err := goose.SetDialect("postgres"); err != nil {
+		t.Fatal(err)
+	}
+	if err := goose.DownContext(ctx, sqlDB, "."); err != nil {
+		t.Fatalf("goose down: %v", err)
+	}
+	_ = sqlDB.Close()
+
+	h := NewBackupHandler(dsn, expected, migrations.FS, slog.Default()).WithReauth(allowReauth{})
+	admin := uuid.New()
+	dumpResp := download(h, admin, mintTicket(t, h, admin))
+	if dumpResp.Code != http.StatusOK {
+		t.Fatalf("download: status %d, body=%s", dumpResp.Code, dumpResp.Body.String())
+	}
+
+	body, contentType := buildMultipart(t, "backup.dump", dumpResp.Body.Bytes())
+	restReq := backupReq(http.MethodPost, "/api/v1/admin/restore", "", admin)
+	restReq.Body = io.NopCloser(body)
+	restReq.Header.Set("Content-Type", contentType)
+	restResp := httptest.NewRecorder()
+	h.Restore(restResp, restReq)
+	if restResp.Code != http.StatusOK {
+		t.Fatalf("restore: status %d, body=%s", restResp.Code, restResp.Body.String())
+	}
+	var envelope struct {
+		Data struct {
+			ExitError    string `json:"exit_error"`
+			Stderr       string `json:"stderr"`
+			DumpVersion  int64  `json:"dump_version"`
+			Migrated     bool   `json:"migrated"`
+			MigrateError string `json:"migrate_error"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(restResp.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode restore response: %v (body=%s)", err, restResp.Body.String())
+	}
+	d := envelope.Data
+	if d.ExitError != "" {
+		t.Errorf("pg_restore: %s (stderr: %s)", d.ExitError, d.Stderr)
+	}
+	if d.DumpVersion != expected-1 {
+		t.Errorf("dump_version = %d, want %d", d.DumpVersion, expected-1)
+	}
+	if !d.Migrated || d.MigrateError != "" {
+		t.Errorf("migrate forward after restore: migrated=%v error=%q", d.Migrated, d.MigrateError)
 	}
 }
 

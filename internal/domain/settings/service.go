@@ -9,11 +9,14 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/onscreen/onscreen/internal/auth"
 )
@@ -72,7 +75,48 @@ type Service struct {
 	db     *pgxpool.Pool
 	logger *slog.Logger
 	enc    *auth.Encryptor // optional; nil disables at-rest encryption
+
+	// Short-lived cache of the publicReadKeys (see cachedGet). gen counts
+	// this process's writes: an entry read under an older gen is never
+	// served, so a setting saved here shows on the next read.
+	cacheMu sync.Mutex
+	cache   map[string]cachedSetting
+	gen     atomic.Uint64
+	loads   singleflight.Group
 }
+
+// cachedSetting is one publicReadKeys value as last read from the table.
+type cachedSetting struct {
+	val string
+	at  time.Time
+	gen uint64
+}
+
+// publicReadKeys are the settings the anonymous, unthrottled status
+// endpoints derive their answers from: /system/capabilities (OIDC, LDAP,
+// OpenSubtitles, the TMDB key, web downloads) and the login page's
+// /auth/{oidc,saml,ldap}/enabled, /email/enabled and
+// /auth/forgot-password/enabled (SMTP). Each read was a primary-pool query
+// plus an AES-GCM decrypt per request, so a client looping those endpoints
+// kept the pool busy for everyone. get serves these keys from an
+// in-process cache for readCacheTTL; a write through this Service shows
+// at once, a write by another instance within readCacheTTL.
+var publicReadKeys = map[string]struct{}{
+	keyOIDCConfig:          {},
+	keySAMLConfig:          {},
+	keyLDAPConfig:          {},
+	keySMTPConfig:          {},
+	keyOpenSubtitlesConfig: {},
+	keyTMDBAPIKey:          {},
+	keyWebDownloadsEnabled: {},
+}
+
+// readCacheTTL is how long a publicReadKeys value is reused.
+const readCacheTTL = 2 * time.Second
+
+// readCacheLoadTimeout bounds the one shared load behind a cache miss; it
+// runs detached from the request that started it (see cachedGet).
+const readCacheLoadTimeout = 5 * time.Second
 
 // New creates a Service.
 func New(db *pgxpool.Pool, logger *slog.Logger) *Service {
@@ -103,9 +147,11 @@ const encPrefix = "encv1:"
 // means a moved ciphertext fails to authenticate instead of decrypting
 // cleanly.
 //
-// v1 rows are still readable — this is a format migration, not a break. A row
-// upgrades to v2 the next time it is written, and `rotate-key` rewrites every
-// row it touches as v2.
+// v1 rows are still readable on the secretKeys rows — this is a format
+// migration, not a break. A row upgrades to v2 the next time it is written,
+// and `rotate-key` rewrites every row it touches as v2. A v1 value on any
+// other key is ignored (see decodeStored): it can only be a pasted no-AAD
+// ciphertext such as a TOTP secret.
 const encPrefixV2 = "encv2:"
 
 // secretKeys lists the settings keys whose stored values must be
@@ -129,8 +175,20 @@ var secretKeys = map[string]struct{}{
 }
 
 func (s *Service) isSecretKey(key string) bool {
+	return IsSecretKey(key)
+}
+
+// IsSecretKey reports whether a server_settings key is on the encrypted-at-rest
+// allow-list. Only these keys may hold a legacy encv1: (no associated data)
+// value; cmd/rotate-key uses it to leave a v1 value on any other key alone.
+func IsSecretKey(key string) bool {
 	_, ok := secretKeys[key]
 	return ok
+}
+
+// hasEncSentinel reports whether a value carries an encrypted-value prefix.
+func hasEncSentinel(v string) bool {
+	return strings.HasPrefix(v, encPrefixV2) || strings.HasPrefix(v, encPrefix)
 }
 
 // TMDBAPIKey returns the stored TMDB API key, or "" if not set.
@@ -857,9 +915,10 @@ func (s *Service) SetOTel(ctx context.Context, cfg OTelConfig) error {
 // https. MediaRoot is the local path prefix stripped from a file's absolute
 // FilePath to derive its object key, and PathPrefix is prepended inside the
 // bucket — together they map FilePath → object key until content addressing
-// lands. CDNBaseURL, when set, is the origin SignedURL builds against (so a
-// CDN in front of the bucket serves the bytes); empty signs against the bucket
-// endpoint directly.
+// lands. CDNBaseURL, when set, is the origin SignedURL builds against for this
+// server's own readers (a transcode worker's source). A CDN URL carries no
+// signature and no expiry, so clients are never sent there: they get presigned
+// bucket URLs (mediastore.ClientURL) or bytes streamed through the server.
 type StorageConfig struct {
 	Enabled    bool   `json:"enabled"`
 	Backend    string `json:"backend"` // "local" | "s3"
@@ -1164,7 +1223,48 @@ func (s *Service) SetGeneral(ctx context.Context, cfg GeneralConfig) error {
 }
 
 func (s *Service) get(ctx context.Context, key string) string {
-	var val string
+	if _, ok := publicReadKeys[key]; ok {
+		return s.cachedGet(ctx, key)
+	}
+	val, _ := s.load(ctx, key)
+	return val
+}
+
+// cachedGet serves a publicReadKeys value from the in-process cache while
+// it is younger than readCacheTTL and no write has happened here since it
+// was read. Concurrent misses for a key share one load, which runs detached
+// from the request that started it (so the others don't fail with it). A
+// failed query is not cached: the next read retries.
+func (s *Service) cachedGet(ctx context.Context, key string) string {
+	gen := s.gen.Load()
+	s.cacheMu.Lock()
+	e, ok := s.cache[key]
+	s.cacheMu.Unlock()
+	if ok && e.gen == gen && time.Since(e.at) < readCacheTTL {
+		return e.val
+	}
+	v, _, _ := s.loads.Do(key+"\x00"+strconv.FormatUint(gen, 10), func() (any, error) {
+		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readCacheLoadTimeout)
+		defer cancel()
+		val, cacheable := s.load(lctx, key)
+		if cacheable {
+			s.cacheMu.Lock()
+			if s.cache == nil {
+				s.cache = map[string]cachedSetting{}
+			}
+			s.cache[key] = cachedSetting{val: val, at: time.Now(), gen: gen}
+			s.cacheMu.Unlock()
+		}
+		return val, nil
+	})
+	val, _ := v.(string)
+	return val
+}
+
+// load reads one setting from the table, decrypting it if needed. ok is
+// false when the query itself failed (logged; "" returned), so the caller
+// must not cache the answer.
+func (s *Service) load(ctx context.Context, key string) (val string, ok bool) {
 	err := s.db.QueryRow(ctx,
 		`SELECT value FROM server_settings WHERE key = $1`, key,
 	).Scan(&val)
@@ -1178,15 +1278,27 @@ func (s *Service) get(ctx context.Context, key string) string {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			s.logger.ErrorContext(ctx, "settings get: db query failed",
 				"key", key, "err", err)
+			return "", false
 		}
-		return ""
+		return "", true
 	}
-	// Encrypted-at-rest path: anything with the encv1: sentinel passes
-	// through Decrypt regardless of allowlist, so removing a key from
-	// secretKeys later doesn't strand previously-encrypted rows. Decrypt
-	// failure (wrong key, corrupted ciphertext) returns "" + a logged
-	// error rather than handing the cipher back to the caller.
-	if strings.HasPrefix(val, encPrefixV2) || strings.HasPrefix(val, encPrefix) {
+	return s.decodeStored(ctx, key, val), true
+}
+
+// decodeStored turns a stored server_settings value into what callers see.
+//
+// An encv2: value decrypts on any key: it authenticates the key name, so a
+// ciphertext relocated from another row fails instead of decrypting, and a
+// key later dropped from secretKeys doesn't strand its rows. A legacy encv1:
+// value (no associated data) decrypts only on a key in secretKeys: v1
+// ciphertexts are interchangeable with every other no-AAD value sealed under
+// SECRET_KEY (TOTP secrets, webhook secrets, ListenBrainz tokens), so
+// decrypting one in a plain setting whose value an admin API echoes back
+// (transcode_encoders) made the table a decryption oracle. Decrypt failure
+// (wrong key, corrupted ciphertext) returns "" + a logged error rather than
+// handing the cipher back to the caller.
+func (s *Service) decodeStored(ctx context.Context, key, val string) string {
+	if hasEncSentinel(val) {
 		if s.enc == nil {
 			s.logger.ErrorContext(ctx, "settings get: encrypted value but no encryptor wired",
 				"key", key)
@@ -1201,6 +1313,11 @@ func (s *Service) get(ctx context.Context, key string) string {
 			// another row fails here instead of decrypting.
 			plain, err = s.enc.DecryptContext(strings.TrimPrefix(val, encPrefixV2), key)
 		} else {
+			if !s.isSecretKey(key) {
+				s.logger.ErrorContext(ctx, "settings get: legacy encrypted value on a key that is not secret-bearing; ignored",
+					"key", key)
+				return ""
+			}
 			plain, err = s.enc.Decrypt(strings.TrimPrefix(val, encPrefix))
 		}
 		if err != nil {
@@ -1221,28 +1338,47 @@ func (s *Service) get(ctx context.Context, key string) string {
 }
 
 func (s *Service) set(ctx context.Context, key, value string) error {
-	stored := value
-	// Encrypt at write time for secret-bearing keys when an Encryptor is
-	// wired. Empty value → store empty (lets the admin clear a secret
-	// without leaving a ciphertext blob).
-	if value != "" && s.isSecretKey(key) && s.enc != nil {
-		// Bind the key name so the ciphertext only decrypts in the row it was
-		// written for.
-		ct, err := s.enc.EncryptContext(value, key)
-		if err != nil {
-			s.logger.ErrorContext(ctx, "settings set: encrypt failed",
-				"key", key, "err", err)
-			return err
-		}
-		stored = encPrefixV2 + ct
+	stored, err := s.encodeForStore(ctx, key, value)
+	if err != nil {
+		return err
 	}
-	_, err := s.db.Exec(ctx, `
+	_, err = s.db.Exec(ctx, `
 		INSERT INTO server_settings (key, value, updated_at)
 		VALUES ($1, $2, NOW())
 		ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = NOW()
 	`, key, stored)
+	// After the write, failed or not: a read cached before it (or racing
+	// it) is never served again (cachedGet).
+	s.gen.Add(1)
 	if err != nil {
 		s.logger.ErrorContext(ctx, "settings set", "key", key, "err", err)
 	}
 	return err
+}
+
+// encodeForStore returns the form of value stored for key. Secret-bearing keys
+// are encrypted when an Encryptor is wired, binding the key name so the
+// ciphertext only decrypts in the row it was written for; an empty value is
+// stored empty (lets the admin clear a secret without leaving a ciphertext
+// blob). A plain key refuses a value carrying an encryption sentinel
+// (ErrInvalidSetting): no real plain setting starts with one, and a pasted
+// ciphertext must never sit where a read, rotate-key or a later move of the
+// key onto secretKeys could decrypt it.
+func (s *Service) encodeForStore(ctx context.Context, key, value string) (string, error) {
+	if !s.isSecretKey(key) {
+		if hasEncSentinel(value) {
+			return "", fmt.Errorf("%w: %s must not start with an encrypted-value prefix", ErrInvalidSetting, key)
+		}
+		return value, nil
+	}
+	if value == "" || s.enc == nil {
+		return value, nil
+	}
+	ct, err := s.enc.EncryptContext(value, key)
+	if err != nil {
+		s.logger.ErrorContext(ctx, "settings set: encrypt failed",
+			"key", key, "err", err)
+		return "", err
+	}
+	return encPrefixV2 + ct, nil
 }

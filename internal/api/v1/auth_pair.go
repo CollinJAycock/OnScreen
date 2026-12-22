@@ -23,6 +23,8 @@ import (
 // by Valkey in production; an in-memory map in tests.
 type PairStore interface {
 	Set(ctx context.Context, key, value string, ttl time.Duration) error
+	// SetNX stores value only when key is absent and reports whether it did.
+	SetNX(ctx context.Context, key, value string, ttl time.Duration) (bool, error)
 	Get(ctx context.Context, key string) (string, error)
 	Del(ctx context.Context, keys ...string) error
 }
@@ -35,7 +37,18 @@ var ErrPairNotFound = errors.New("pair: not found")
 // PairTokenIssuer issues a TokenPair for a given user id. Provided by the
 // auth service so the pair handler doesn't need to know how sessions are
 // persisted.
-type PairTokenIssuer func(ctx context.Context, userID uuid.UUID) (*TokenPair, error)
+//
+// claimedBy is the sign-in (session id) that claimed the code, uuid.Nil when
+// the claim recorded none. The issuer records it on the new session, so
+// refresh-token reuse detection on that sign-in also revokes the API keys
+// minted from the device it paired, and returns ErrPairClaimRevoked when
+// that sign-in can no longer refresh: a claim made from a session that was
+// burned or signed out before the device polled no longer stands.
+type PairTokenIssuer func(ctx context.Context, userID, claimedBy uuid.UUID) (*TokenPair, error)
+
+// ErrPairClaimRevoked is a PairTokenIssuer's refusal when the sign-in that
+// claimed the code is gone. Poll answers it like an expired code.
+var ErrPairClaimRevoked = errors.New("pair: the sign-in that claimed the code is gone")
 
 const (
 	pairCodeTTL    = 10 * time.Minute // pending code lifespan
@@ -55,6 +68,10 @@ type pairRecord struct {
 	UserID     string    `json:"user_id,omitempty"`
 	DeviceName string    `json:"device_name,omitempty"`
 	ExpiresAt  time.Time `json:"expires_at"`
+	// ClaimedBySession is the session id of the sign-in that claimed the
+	// code (empty for a claim recorded before it was kept). Poll hands it to
+	// the issuer: the device's session descends from it.
+	ClaimedBySession string `json:"claimed_by_session,omitempty"`
 	// Attestation about the device that REQUESTED the code, captured at
 	// creation from the request itself rather than supplied by the claimer.
 	//
@@ -121,24 +138,25 @@ func (h *PairHandler) CreateCode(w http.ResponseWriter, r *http.Request) {
 		RequestedAt: time.Now(),
 	}
 	for i := 0; i < pairPINMaxTry; i++ {
-		candidate, err := randomPIN()
+		candidate, err := pinSource()
 		if err != nil {
 			h.logger.ErrorContext(r.Context(), "pair: generate pin", "err", err)
 			respond.InternalError(w, r)
 			return
 		}
-		// SET NX semantics: only store if PIN is free. We don't have SETNX on
-		// our store wrapper, so use Get-then-Set with the small race window
-		// it implies — collisions resolve on the next attempt.
-		if _, err := h.store.Get(r.Context(), pairKeyPIN+candidate); err == nil {
-			continue // taken, retry
-		} else if !errors.Is(err, ErrPairNotFound) {
-			h.logger.ErrorContext(r.Context(), "pair: store get", "err", err)
+		// Reserve the PIN in ONE atomic step. The old Get-then-Set let a code
+		// created in the gap overwrite a live PIN's reverse index, re-pointing
+		// the PIN another TV is showing at a different device token.
+		ok, err := h.store.SetNX(r.Context(), pairKeyPIN+candidate, deviceToken, pairCodeTTL)
+		if err != nil {
+			h.logger.ErrorContext(r.Context(), "pair: store reserve pin", "err", err)
 			respond.InternalError(w, r)
 			return
 		}
-		pin = candidate
-		break
+		if ok {
+			pin = candidate
+			break
+		}
 	}
 	if pin == "" {
 		h.logger.ErrorContext(r.Context(), "pair: pin space exhausted")
@@ -149,18 +167,14 @@ func (h *PairHandler) CreateCode(w http.ResponseWriter, r *http.Request) {
 	rec.PIN = pin
 	body, err := json.Marshal(rec)
 	if err != nil {
+		_ = h.store.Del(r.Context(), pairKeyPIN+pin)
 		respond.InternalError(w, r)
 		return
 	}
 	if err := h.store.Set(r.Context(), pairKeyDev+deviceToken, string(body), pairCodeTTL); err != nil {
+		// Release the PIN we reserved.
+		_ = h.store.Del(r.Context(), pairKeyPIN+pin)
 		h.logger.ErrorContext(r.Context(), "pair: store set dev", "err", err)
-		respond.InternalError(w, r)
-		return
-	}
-	if err := h.store.Set(r.Context(), pairKeyPIN+pin, deviceToken, pairCodeTTL); err != nil {
-		// Best-effort cleanup of the device record we just wrote.
-		_ = h.store.Del(r.Context(), pairKeyDev+deviceToken)
-		h.logger.ErrorContext(r.Context(), "pair: store set pin", "err", err)
 		respond.InternalError(w, r)
 		return
 	}
@@ -220,8 +234,25 @@ func (h *PairHandler) Poll(w http.ResponseWriter, r *http.Request) {
 		respond.InternalError(w, r)
 		return
 	}
-	pair, err := h.issuer(r.Context(), uid)
+	var claimedBy uuid.UUID
+	if rec.ClaimedBySession != "" {
+		if claimedBy, err = uuid.Parse(rec.ClaimedBySession); err != nil {
+			respond.InternalError(w, r)
+			return
+		}
+	}
+	pair, err := h.issuer(r.Context(), uid, claimedBy)
 	if err != nil {
+		if errors.Is(err, ErrPairClaimRevoked) {
+			// The sign-in that authorised this device was signed out or burned
+			// (refresh-token theft) after the claim: no session for it. The
+			// record is spent; the device starts over.
+			h.logger.WarnContext(r.Context(), "pair: claiming session is gone; refusing to sign the device in",
+				"user_id", uid, "claimed_by_session", claimedBy)
+			_ = h.store.Del(r.Context(), pairKeyDev+deviceToken, pairKeyPIN+rec.PIN)
+			respond.Fail(w, r, http.StatusGone, "PAIR_EXPIRED", "error.pair.expiredOrUsed", nil)
+			return
+		}
 		h.logger.ErrorContext(r.Context(), "pair: issue token", "err", err)
 		respond.InternalError(w, r)
 		return
@@ -238,9 +269,9 @@ func (h *PairHandler) Poll(w http.ResponseWriter, r *http.Request) {
 // Returns ONLY descriptive facts about the device that requested a pending
 // code, so the confirmation page can tell the user what they are about to
 // authorise instead of showing them a bare six-digit number. Authenticated and
-// on the same throttle as Claim, because it answers "does this PIN exist" —
-// which is not free information even though the PIN space is already
-// rate-limited.
+// throttled per account like Claim (its own bucket of the same size), because
+// it answers "does this PIN exist" — which is not free information even
+// though the PIN space is already rate-limited.
 //
 // Deliberately returns NO token, no user id, and nothing that advances the
 // pairing: it is a read for the human in the loop.
@@ -356,6 +387,11 @@ func (h *PairHandler) Claim(w http.ResponseWriter, r *http.Request) {
 
 	rec.Status = pairStatusDone
 	rec.UserID = claims.UserID.String()
+	// The device's session will descend from this sign-in: if it turns out
+	// to be stolen, the theft response reaches what the device mints too.
+	if claims.SessionID != uuid.Nil {
+		rec.ClaimedBySession = claims.SessionID.String()
+	}
 	rec.DeviceName = strings.TrimSpace(body.DeviceName)
 	rec.ExpiresAt = time.Now().Add(pairClaimTTL)
 	updated, err := json.Marshal(rec)
@@ -391,6 +427,9 @@ func (h *PairHandler) Claim(w http.ResponseWriter, r *http.Request) {
 		"device_name": rec.DeviceName,
 	})
 }
+
+// pinSource draws PIN candidates; tests replace it to force collisions.
+var pinSource = randomPIN
 
 // randomPIN returns a 6-digit zero-padded PIN drawn from crypto/rand.
 // Rejection-samples to eliminate modulo bias — without this, values

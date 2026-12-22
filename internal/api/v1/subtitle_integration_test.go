@@ -12,6 +12,7 @@
 package v1
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -93,5 +94,31 @@ func TestIntegration_ExtractInvalidStreamFails(t *testing.T) {
 	}
 	if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
 		t.Fatal("a failed extraction must not leave a cache file")
+	}
+}
+
+// A track whose WebVTT runs past maxEmbeddedSubtitleBytes is not cached (a
+// huge or compression-bomb track would fill the cache disk and be read
+// whole on every request): the extraction stops at the cap and leaves a
+// marker so the next request is refused without demuxing again.
+func TestIntegration_ExtractPastCapLeavesMarker(t *testing.T) {
+	requireFFmpeg(t)
+	old := maxEmbeddedSubtitleBytes
+	maxEmbeddedSubtitleBytes = 16
+	t.Cleanup(func() { maxEmbeddedSubtitleBytes = old })
+
+	dir := t.TempDir()
+	mkv := synthesizeSubtitleMKV(t, dir, "srt")
+	cachePath := filepath.Join(dir, "cache", "1.vtt")
+	if _, err := extractEmbeddedSubtitleToCache(mkv, 1, cachePath); !errors.Is(err, errSubtitleTooLarge) {
+		t.Fatalf("extract past the cap: err = %v, want errSubtitleTooLarge", err)
+	}
+	for _, p := range []string{cachePath, cachePath + ".tmp"} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s must not exist after a too-large extraction", filepath.Base(p))
+		}
+	}
+	if _, err := os.Stat(cachePath + subtitleTooLargeSuffix); err != nil {
+		t.Fatalf("too-large marker not written: %v", err)
 	}
 }

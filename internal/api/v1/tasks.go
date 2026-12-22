@@ -200,7 +200,8 @@ func (h *TasksHandler) Create(w http.ResponseWriter, r *http.Request) {
 		respond.ValidationErrorT(w, r, "error.common.nameRequired", nil)
 		return
 	}
-	if _, ok := h.registry.Get(req.TaskType); !ok {
+	handler, ok := h.registry.Get(req.TaskType)
+	if !ok {
 		respond.ValidationError(w, r, "unknown task_type: "+req.TaskType)
 		return
 	}
@@ -214,6 +215,10 @@ func (h *TasksHandler) Create(w http.ResponseWriter, r *http.Request) {
 		req.Config = json.RawMessage("{}")
 	} else if !json.Valid(req.Config) {
 		respond.ValidationError(w, r, "config must be valid json")
+		return
+	}
+	if err := validateTaskConfig(handler, req.Config); err != nil {
+		respond.ValidationError(w, r, err.Error())
 		return
 	}
 	enabled := true
@@ -316,6 +321,15 @@ func (h *TasksHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil {
 		params.Enabled = *req.Enabled
 	}
+	// Re-validate only when the config or type changes, so a task whose
+	// stored config a newer server refuses can still be renamed or disabled.
+	if req.Config != nil || req.TaskType != nil {
+		handler, _ := h.registry.Get(params.TaskType)
+		if err := validateTaskConfig(handler, params.Config); err != nil {
+			respond.ValidationError(w, r, err.Error())
+			return
+		}
+	}
 
 	row, err := h.q.UpdateScheduledTask(r.Context(), params)
 	if err != nil {
@@ -328,6 +342,15 @@ func (h *TasksHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond.Success(w, r, toTaskResponse(row))
+}
+
+// validateTaskConfig runs the handler's own config check when it has one
+// (scheduler.ConfigValidator). The error text is the handler's.
+func validateTaskConfig(handler scheduler.Handler, config json.RawMessage) error {
+	if v, ok := handler.(scheduler.ConfigValidator); ok {
+		return v.ValidateConfig(config)
+	}
+	return nil
 }
 
 // Delete handles DELETE /api/v1/admin/tasks/{id}.

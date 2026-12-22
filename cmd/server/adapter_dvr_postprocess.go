@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -64,8 +65,8 @@ func (a *dvrPostProcessAdapter) EnqueuePostProcess(ctx context.Context, recordin
 	return n > 0, err
 }
 
-func (a *dvrPostProcessAdapter) ClaimNextPostProcess(ctx context.Context) (livetv.PostProcessJob, bool, error) {
-	row, err := a.q.ClaimNextDVRPostProcess(ctx)
+func (a *dvrPostProcessAdapter) ClaimNextPostProcess(ctx context.Context, node string) (livetv.PostProcessJob, bool, error) {
+	row, err := a.q.ClaimNextDVRPostProcess(ctx, node)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return livetv.PostProcessJob{}, false, nil
 	}
@@ -73,6 +74,50 @@ func (a *dvrPostProcessAdapter) ClaimNextPostProcess(ctx context.Context) (livet
 		return livetv.PostProcessJob{}, false, err
 	}
 	return postProcessJobFromGen(row), true, nil
+}
+
+func (a *dvrPostProcessAdapter) HeartbeatNode(ctx context.Context, node string) error {
+	if err := a.q.HeartbeatDVRNode(ctx, node); err != nil {
+		return err
+	}
+	return a.q.PruneDVRNodeHeartbeats(ctx)
+}
+
+func (a *dvrPostProcessAdapter) ListAdoptablePostProcess(ctx context.Context, node string, ownerGoneAfter time.Duration) ([]livetv.AdoptableJob, error) {
+	rows, err := a.q.ListAdoptableDVRPostProcess(ctx, gen.ListAdoptableDVRPostProcessParams{
+		Node: node, OwnerGoneSecs: ownerGoneAfter.Seconds(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]livetv.AdoptableJob, len(rows))
+	for i, r := range rows {
+		out[i] = livetv.AdoptableJob{RecordingID: r.RecordingID}
+		if r.OwnerNode != nil {
+			out[i].OwnerNode = *r.OwnerNode
+		}
+		if r.FilePath != nil {
+			out[i].FilePath = *r.FilePath
+		}
+	}
+	return out, nil
+}
+
+func (a *dvrPostProcessAdapter) AdoptPostProcess(ctx context.Context, recordingID uuid.UUID, node string, ownerGoneAfter time.Duration) (livetv.PostProcessJob, bool, error) {
+	row, err := a.q.AdoptDVRPostProcess(ctx, gen.AdoptDVRPostProcessParams{
+		Node: node, RecordingID: recordingID, OwnerGoneSecs: ownerGoneAfter.Seconds(),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return livetv.PostProcessJob{}, false, nil
+	}
+	if err != nil {
+		return livetv.PostProcessJob{}, false, err
+	}
+	return postProcessJobFromGen(row), true, nil
+}
+
+func (a *dvrPostProcessAdapter) FailOrphanedPostProcess(ctx context.Context, orphanAfter time.Duration) (int64, error) {
+	return a.q.FailOrphanedDVRPostProcess(ctx, orphanAfter.Seconds())
 }
 
 func (a *dvrPostProcessAdapter) SetPostProcessMessage(ctx context.Context, recordingID uuid.UUID, msg string) error {
@@ -91,8 +136,12 @@ func (a *dvrPostProcessAdapter) FinishPostProcess(ctx context.Context, recording
 	})
 }
 
-func (a *dvrPostProcessAdapter) FailInterruptedPostProcess(ctx context.Context) (int64, error) {
-	return a.q.FailInterruptedDVRPostProcess(ctx)
+func (a *dvrPostProcessAdapter) FailInterruptedPostProcess(ctx context.Context, staleAfter time.Duration) (int64, error) {
+	return a.q.FailInterruptedDVRPostProcess(ctx, staleAfter.Seconds())
+}
+
+func (a *dvrPostProcessAdapter) HeartbeatPostProcess(ctx context.Context, recordingID uuid.UUID) error {
+	return a.q.HeartbeatDVRPostProcess(ctx, recordingID)
 }
 
 func (a *dvrPostProcessAdapter) FindMediaFileID(ctx context.Context, path string) (uuid.UUID, error) {

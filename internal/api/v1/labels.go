@@ -74,6 +74,7 @@ type LabelsDB interface {
 type LabelHandler struct {
 	db     LabelsDB
 	audit  *audit.Logger
+	caches ItemCacheInvalidator // optional; see WithCacheInvalidator
 	logger *slog.Logger
 }
 
@@ -86,6 +87,21 @@ func NewLabelHandler(db LabelsDB, logger *slog.Logger) *LabelHandler {
 func (h *LabelHandler) WithAudit(a *audit.Logger) *LabelHandler {
 	h.audit = a
 	return h
+}
+
+// WithCacheInvalidator wires the caches a label edit invalidates (the hub's
+// trending rows, label-filtered when they were fetched), as a metadata edit
+// does. The cache is per instance; the hub also re-checks cached rows
+// against current labels, which covers the other HA nodes.
+func (h *LabelHandler) WithCacheInvalidator(c ItemCacheInvalidator) *LabelHandler {
+	h.caches = c
+	return h
+}
+
+func (h *LabelHandler) invalidateCaches() {
+	if h.caches != nil {
+		h.caches.InvalidateItemCaches()
+	}
 }
 
 type labelInUseResponse struct {
@@ -189,6 +205,7 @@ func (h *LabelHandler) SetItem(w http.ResponseWriter, r *http.Request) {
 		respond.NotFound(w, r)
 		return
 	}
+	h.invalidateCaches()
 	if h.audit != nil {
 		h.audit.Log(r.Context(), &claims.UserID, audit.ActionItemLabelsChange, id.String(),
 			map[string]any{"labels": labels}, audit.ClientIP(r))
@@ -261,6 +278,9 @@ func (h *LabelHandler) Apply(w http.ResponseWriter, r *http.Request) {
 			respond.InternalError(w, r)
 			return
 		}
+	}
+	if added > 0 || removed > 0 {
+		h.invalidateCaches()
 	}
 	if h.audit != nil {
 		h.audit.Log(r.Context(), &claims.UserID, audit.ActionItemLabelsChange, "",

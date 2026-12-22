@@ -576,8 +576,16 @@ func (h *OPDSHandler) Cover(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, root := range lib.ScanPaths {
 		abs := filepath.Join(root, rel)
-		if _, err := store.Stat(r.Context(), abs); err != nil {
+		if _, err := mediastore.StatFile(r.Context(), store, abs); err != nil {
 			continue
+		}
+		// A cover replaced by a link to a file outside the library (its
+		// .env, say) is never served as is; this route has no re-encoder.
+		if !mediastore.StaysInRoots(store, abs, lib.ScanPaths) {
+			h.logger.WarnContext(r.Context(), "opds cover: link leaves the library roots; not served",
+				"file_id", fileID, "path", abs)
+			respond.NotFound(w, r)
+			return
 		}
 		w.Header().Set("Content-Type", artworkMIMEType(rel))
 		w.Header().Set("Cache-Control", "private, max-age=86400")

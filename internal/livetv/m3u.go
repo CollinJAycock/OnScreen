@@ -22,11 +22,27 @@ import (
 // prevent admin-initiated SSRF (memory says operators only paste
 // public IPTV URLs, but defense in depth).
 var (
-	// m3uStreamClient: no timeout — live-TV session body is long-lived.
-	m3uStreamClient = safehttp.NewClient(safehttp.DialPolicy{}, 0)
+	// streamHeaderTimeout bounds how long a tune may wait for the tuner or
+	// IPTV provider to answer with response headers (the HDHomeRun and M3U
+	// stream clients). Without it a peer that accepts the connection and
+	// never answers blocked the tune forever while it held a MaxSessions
+	// reservation, so six such channels answered ALL_TUNERS_BUSY until a
+	// restart. Some HDHomeRuns take ~10 s to lock a channel and slow IPTV
+	// providers redirect through load balancers, so it is generous. Read
+	// when a client is built.
+	streamHeaderTimeout = 30 * time.Second
+	// m3uStreamClient: no overall timeout — the live-TV session body is
+	// long-lived — but the provider must answer within streamHeaderTimeout.
+	m3uStreamClient = newM3UStreamClient(safehttp.DialPolicy{})
 	// m3uPlaylistClient: 30s to fetch the whole .m3u file.
 	m3uPlaylistClient = safehttp.NewClient(safehttp.DialPolicy{}, 30*time.Second)
 )
+
+// newM3UStreamClient builds the IPTV stream client for a dial policy (tests
+// allow loopback for httptest).
+func newM3UStreamClient(p safehttp.DialPolicy) *http.Client {
+	return safehttp.NewStreamClient(p, streamHeaderTimeout)
+}
 
 // M3UConfig is the per-source JSON blob stored in `tuner_devices.config` for
 // type='m3u' rows.
@@ -142,7 +158,7 @@ func (d *M3UDriver) OpenStream(ctx context.Context, channelNumber string) (Strea
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, streamURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, RedactURLError(err)
 	}
 	if d.cfg.UserAgent != "" {
 		req.Header.Set("User-Agent", d.cfg.UserAgent)
@@ -151,7 +167,9 @@ func (d *M3UDriver) OpenStream(ctx context.Context, channelNumber string) (Strea
 	// session. Stream lifetime is controlled by the caller's context.
 	resp, err := m3uStreamClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("m3u open stream: %w", err)
+		// The stream URL often carries the provider account: never let it
+		// reach a log line or a recording's stored error.
+		return nil, fmt.Errorf("m3u open stream: %w", RedactURLError(err))
 	}
 	switch resp.StatusCode {
 	case http.StatusOK:
@@ -182,16 +200,18 @@ func (d *M3UDriver) Probe(ctx context.Context) error {
 
 func (d *M3UDriver) fetchPlaylist(ctx context.Context) (io.ReadCloser, error) {
 	if strings.HasPrefix(d.cfg.Source, "http://") || strings.HasPrefix(d.cfg.Source, "https://") {
+		// An Xtream playlist URL carries the account in its query
+		// (get.php?username=…&password=…): keep it out of error text.
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.cfg.Source, nil)
 		if err != nil {
-			return nil, err
+			return nil, RedactURLError(err)
 		}
 		if d.cfg.UserAgent != "" {
 			req.Header.Set("User-Agent", d.cfg.UserAgent)
 		}
 		resp, err := m3uPlaylistClient.Do(req)
 		if err != nil {
-			return nil, err
+			return nil, RedactURLError(err)
 		}
 		if resp.StatusCode != http.StatusOK {
 			resp.Body.Close()

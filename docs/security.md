@@ -13,7 +13,7 @@ under [v2.5.0 additions](#v250-additions) and
 |---|---|---|---|
 | `:7070` | `LISTEN_ADDR` | HTTP/S API + web UI | Public (front with TLS / reverse proxy) |
 | `127.0.0.1:7071` | `METRICS_ADDR` | Prometheus `/metrics` **and unauthenticated `/debug/pprof`** | Loopback by default — keep private. pprof leaks heap/goroutine memory (live tokens), cmdline, and webhook URLs. Only widen behind a firewall. |
-| `:1935` | `RTMP_LISTEN_ADDR` (if `RTMP_ENABLED`) | RTMP "go live" ingest | Reachable by broadcasters; publishes require a valid stream key. |
+| `:1935` | `RTMP_LISTEN_ADDR` (only with `RTMP_ENABLED=true`; off by default) | RTMP "go live" ingest | Reachable by broadcasters; publishes require a valid stream key. Until a publish is authorized a peer may send at most 64 KiB, and at most 64 unauthorized connections are open at once (8 per source IP or IPv6 /64); more are hung up on. |
 | `:7073` | `WORKER_ADDR` (standalone `cmd/worker`) | Transcode-fleet HLS segment server | **Now requires a `SECRET_KEY`-derived bearer** (see below). The embedded worker binds loopback. |
 | `:7368/udp` | `DISCOVERY_PORT` | LAN auto-discovery | Unauthenticated; answers only loopback / private / link-local senders with server name / machine-id / version. Set `DISCOVERY_ENABLED=false` on untrusted L2 segments. |
 
@@ -74,7 +74,9 @@ These differ from prior behavior; operators upgrading should be aware:
 14. **Live TV quotas.** At most 6 concurrent live sessions (`HLSConfig`),
     8 concurrent DVR captures (3 per user), 100 schedules per user, bounded
     padding, 12 h max recording; non-admins cannot list or tune disabled
-    channels. Media requests are capped at 25 pending per user.
+    channels. Media requests are capped at 25 pending per user. The DVR
+    capture limits hold across every replica: they are checked inside the
+    claim (an advisory lock plus a count in the claiming transaction).
 15. **Unsafe library files are skipped.** A "media" file that is really an HLS
     / DASH / concat / SDP playlist is refused at scan and at playback (415
     `UNSUPPORTED_CONTAINER`), closing ffmpeg reference-following. The one
@@ -725,7 +727,12 @@ re-read the real admin's session.
   see.
 - The upload is capped at 1 MB and 10,000 entries (exempt from the general
   1 MB body cap only so the multipart framing fits; the handler caps its
-  own body). Candidate queries are bounded.
+  own body). Imports have their own per-user limit of 5 a minute on top of
+  SessionLimit. The suffix and tag lookups are index probes (expression
+  indexes from migration 00073 repeating the queries' exact expressions and
+  predicates), run in statements of at most 1,000 names with a 50,000-row
+  candidate budget shared across them, so one import never regexp-scans
+  every file.
 - Export leaves out items the caller can't see. Its absolute-path option
   reveals server file paths, but only for the caller's own visible items.
 
@@ -824,6 +831,279 @@ re-read the real admin's session.
   content hash no longer matches), even before the cleanup task deletes it.
 - The play decision offers a version only to clients that declare
   `optimized=1` and only within the viewer's bitrate cap and internet limit.
+
+## 2026-12 server scan
+
+A whole-server security and performance scan (two rounds of reviewers by
+area, each finding verified against the code before it was fixed).
+
+### Untrusted input and resource bounds
+
+- **RTMP ingest is off by default, and its decoders are bounded.**
+  `RTMP_ENABLED` defaults to `false`. go-rtmp AMF0-decodes a peer's
+  `connect` before the stream key is checked and does not enforce its own
+  `MaxMessageSize`, so the connection handed to it (`livetv.rtmpConn`) caps
+  pre-authorization input at 64 KiB, and `OnConnect` admits at most 64
+  unauthorized connections (8 per source IP or IPv6 /64). The listener's
+  backstop is 128. `github.com/yutopp/go-amf0` is replaced by
+  `third_party/go-amf0`, which caps nesting at 64 levels and arrays and
+  objects at 4096 entries and never sizes a strict array from its declared
+  length. `github.com/dhowden/tag` is replaced by `third_party/tag`, which
+  bounds the FLAC/Ogg embedded-picture read. Each folder's
+  `README.onscreen.md` lists its patch; they are re-vendored by hand, and
+  the formatters skip `third_party/`.
+- **A file's declared duration is not trusted.** `scanner.ProbeFile`
+  clamps it to the streams' own durations when the header claims more than
+  twice as much, to what the file size allows at 1 kbit/s, and to one week.
+  ABR predicted playlists and VOD-remux plans stop at 50,000 segments and
+  are streamed. Trickplay skips items over a week or past 999 sprite
+  sheets, and its ffmpeg runs under a timeout of 30 min plus half the
+  duration.
+- **Archive covers are bounded.** EPUB cover search opens each entry once,
+  peeks 1 KiB before a full read, and stops at 16 entries or 200 MB. CBR
+  cover search reads at most 8 entries in full, plus one in a second pass.
+- **Embedded subtitle output is capped.** Extracting an embedded text
+  subtitle to WebVTT is capped at 32 MiB on every path. A track past the
+  cap is not cached: a `<stream>.vtt.toolarge` marker answers later requests
+  with 422 `SUBTITLE_TOO_LARGE` without demuxing the source again (delete it
+  to retry after replacing the file in place), and a cached file over the
+  cap is replaced by the marker. Hits without an offset are streamed;
+  shifting a track over 1 MiB waits for one of 4 slots.
+- **Sidecar reads are bounded.** Scans, enrichment and the NFO-collections
+  import read `.lrc` up to 1 MiB, folder/cover art up to 64 MiB (local and
+  object storage) and NFO up to 8 MiB; local sidecars, NFO included, must
+  be regular files. Anything larger is skipped with a warning.
+- **Playback transfers are bounded.** `target_client_name` is limited to
+  128 bytes (400 past it), and at most 16 transfers per user wait in process
+  memory (oldest dropped). The Valkey copies keep their 2-minute TTL.
+- **Media streams have a rolling idle deadline.** Direct play, downloads,
+  offline-download files and optimized versions replace the 60 s
+  WriteTimeout with a deadline that moves forward while the client takes
+  data (per 1 MiB on the sendfile path). A connection idle for 10 minutes is
+  closed.
+- **Live TV upstreams must answer.** HDHomeRun and M3U stream opens get a
+  30 s response-header timeout (the body stays untimed); a silent upstream
+  fails the tune and releases its tuner slot.
+- **DVR post-processing steps are time-limited.** ffprobe gets 10 minutes;
+  remux and cut get 30 min plus 1x the recording length, detection 3x and
+  transcode 8x. The length is taken as 12 h when unknown and capped at 48 h
+  before the multiplier. Detection runs with `-nostats` and drains its
+  stderr.
+
+### Sign-in, sessions and two-factor
+
+- **Client IP from every `X-Forwarded-For` line.** OnScreen reads every
+  XFF header line, in order, as one list and takes the right-most address
+  that is not a trusted proxy. Some proxies (HAProxy `option forwardfor`)
+  add their own line instead of appending to the client's, and reading only
+  the first line handed the choice back to the client. `X-Real-IP` is still
+  the fallback when every XFF address is a trusted hop, so a proxy that
+  doesn't set it must strip or overwrite it.
+- **Rate limits per IPv6 /64.** Per-client limits key IPv4 on the address
+  and IPv6 on its /64; the sign-in and pairing groups add a /48 tier at four
+  times the limit. `POST /auth/pair/code` is capped at 20 outstanding codes
+  per IPv4 address or /64 and 60 per /48 within the 10-minute code life;
+  past a server-wide budget of 50,000 (5% of the PIN space) only prefixes
+  already holding more than 3 codes are refused (503 `PAIR_BUSY`), because a
+  plain global cap would let whoever fills it lock everyone out. The PIN is
+  reserved with `SET NX`. `/auth/pair/pending` has its own bucket, and the
+  web claim page shows the server-attested requester address and client
+  before Authorise works.
+- **Password lockout without locking the owner out.** Local and LDAP sign-in
+  share one throttle: a hard cap of 10 failures in 15 minutes per
+  (username, source IPv4 /24 or IPv6 /48), and an account-wide cap of 50
+  failures in 15 minutes with a growing delay (250 ms per recent failure
+  past the fifth, up to 4 s). Networks that signed in to the account in the
+  last 30 days (a per-account set of hashed prefixes in Valkey, at most 32)
+  skip the account-wide cap. Refusals look like a wrong password on the wire
+  and are audited as `auth.login_throttled`. LDAP throttle keys and logs use
+  a peppered hash of the attempted name.
+- **Two-factor guess caps.** 10 misses per user in 15 minutes, and 30 per
+  user with a counter that lasts 24 h after the last miss. Past the daily
+  cap a TOTP code is refused unchecked with 401 `TOTP_LOCKED`; a recovery
+  code is still accepted, and wrong recovery codes count against both caps.
+  The daily counter is shared by `/auth/totp/verify` and the password
+  step-ups (`VerifyReauth`), which count a code only after the password
+  matched, so a session without the password can't spend it and lock the
+  owner out; a step-up past the cap answers `REAUTH_FAILED`. Turning 2FA off
+  (code only) stays on the 15-minute cap. Failed second factors are audited
+  (`auth.totp_failed`), and so is a correct password waiting on 2FA
+  (`auth.login_totp_pending`).
+- **2FA enrolment takes the current password; admins can reset 2FA.**
+  `POST /auth/totp/setup` requires `{"password"}` and runs the shared
+  step-up (400 `PASSWORD_REQUIRED` without one, 403 `REAUTH_FAILED` and
+  `auth.totp_setup_denied` for a wrong one). `POST /users/{id}/totp/reset`
+  (admin, API keys refused) asks for the acting admin's password and code,
+  clears the secret and recovery codes, deletes every sign-in, bumps the
+  epoch and wipes segment tokens; it is audited as `auth.totp_reset`. An
+  admin can't reset their own 2FA this way (400 `TOTP_RESET_SELF`), and the
+  reset keeps the user's API keys ("sign out everywhere" removes them).
+- **Refresh-token reuse revokes the keys the stolen sign-in minted.**
+  `api_keys.created_session_id` and `created_session_paired_by` (migration
+  00068) record which sign-in made each key and that sign-in's pairing
+  chain (`sessions.paired_by_session_ids`), so both reuse branches of
+  `Refresh` also delete keys minted by the burned session or by any device
+  it paired, directly or through further pairings (chains deeper than 8 are
+  refused). A pairing whose claiming session is gone no longer signs the
+  device in (410 `PAIR_EXPIRED`). Keys from the owner's other sign-ins, and
+  keys from before 00068, are kept, because most reuse wipes are the owner's
+  own clients.
+- **Backup download needs a step-up ticket.** `POST /admin/backup/ticket`
+  runs the restore step-up and returns a one-time ticket (32 random bytes,
+  valid 60 s, bound to that admin, stored under its SHA-256 and spent with
+  `GETDEL`). Without a live ticket `GET /admin/backup` answers 403
+  `BACKUP_TICKET_REQUIRED` before pg_dump runs.
+- **Login CSRF on refresh.** `/api/v1/auth/refresh` is a credential path: a
+  cross-origin refresh must carry a JSON body. It reads a refresh token from
+  the body and sets the session cookies, and a cross-site POST carries
+  neither auth cookie, so the cookie gate never applied.
+- **Duplicate auth cookies are refused.** OnScreen sets `onscreen_at` and
+  `onscreen_rt` once each (host-only, one Path), so a second copy was planted
+  by another app on the host. Such requests get 400 `AUTH_COOKIE_CONFLICT`;
+  sign-in routes treat them as anonymous, refresh refuses unless the token
+  is in the body, logout revokes every copy, and the web app signs the tab
+  out on this answer from any request. The cookies were not renamed to
+  `__Host-`: that would sign every browser out, needs HTTPS, and doesn't
+  stop another port on the same host.
+- **Logout ends only that device.** Every token since v2.6.0 carries the
+  session ID, so deleting the session ends the device's access, asset and
+  stream tokens; the epoch is bumped only for a pre-sid token.
+- **SSO usernames are sanitised.** `ssoUsername` keeps `[A-Za-z0-9_]`,
+  trims underscores, caps at 32 characters and falls back to
+  `user_<sha256(subject)>`; a taken name retries with that fallback, then
+  `_2`… `_9`. SAML and OIDC share it.
+- **onscreen-cli keeps the bearer out of argv**, passing the file-bound
+  `stream_token` as `?token=` and refusing when the server issues none.
+- **`rotate-key -revoke-sessions`** bumps every session epoch and deletes
+  all sessions and API keys in the rotation transaction.
+
+### Object storage, library files and data exposure
+
+- **Clients are only redirected to URLs the bucket authenticates.** A CDN
+  base is `cdnBase/objectKey` with no signature and no expiry, so it serves
+  only transcode workers' source reads. With a CDN base set, client bytes
+  (direct play, downloads, artwork, OPDS covers, static-ABR segments)
+  stream through the server unless `S3_CLIENT_PRESIGN=true`; without one,
+  clients get S3 presigned GETs (`mediastore.ClientURL`). A presigned URL is
+  checked by the bucket, not OnScreen, so viewers with a rating ceiling,
+  label restriction, watch limit or admin stream limit (or whose policy read
+  fails) are proxied (`offloadTTL` = 0); others get a URL valid for the
+  title's runtime plus 2 h (24 h cap). Redirects to presigned URLs, and
+  static-ABR rung playlists holding them, are `Cache-Control: no-store`.
+- **Object-storage sources are sniffed before ffmpeg.** An http(s) input
+  gets the http stack without `file`. Before any ffprobe or ffmpeg run on a
+  signed URL (scan probe, Dolby Vision heal, loudness, pre-encode, transcode
+  start/decision), the object's first 2 MiB are read through the store and
+  refused if they are playlist or reference text (`ffsafe.SniffReference`,
+  `mediastore.SourceURL`, the same rule as `LooksLikeReferenceFile`). A read
+  error is retried once, then refused (503); the verdict is cached per file
+  and object size/mtime.
+- **Library links.** Links that leave a library root are allowed, because
+  debrid and rclone libraries depend on them. The scanner follows a link
+  only to a regular file. `mediastore.Local` opens, streams and reads only
+  regular files (a directory, device, FIFO or socket is `ErrNotRegular`, a
+  404); its `Stat` still answers for a directory, and every caller that reads
+  bytes stats through `mediastore.StatFile`. `/media/stream` and
+  `/media/download` refuse a linked file unless its row records a successful
+  probe and the file behind the link, checked on the handle being served,
+  has the size and `file_hash` the scan recorded with that probe
+  (`mediastore.ServeWithLinkCheck`; verdicts cached per file and inode
+  identity). The scanner doesn't fast-skip a link whose ctime (Linux), or
+  own timestamps elsewhere, is not before `scanned_at`. An `/artwork/*`
+  original linked outside the library's folders and `LIBRARY_LINK_ROOTS` is
+  served only decoded and re-encoded (a non-image is a 404, as is such an
+  OPDS cover), and `.lrc`, `.nfo` and folder art, the NFO-collections sweep
+  included, open through `mediastore.OpenInLibrary`, which applies that
+  policy to the file actually opened.
+- **Scheduled tasks refuse personal API keys** on create, change and run,
+  and a `backup_database` task refuses an `output_dir` that is a UNC share or
+  a `\\?\` / `\\.\` / `\??\` device path unless the env-only
+  `BACKUP_ALLOWED_DIRS` lists it or a directory above it: a dump holds every
+  credential hash, and on Windows writing to a share also sends the service
+  account's NTLM sign-in to that host.
+- **Legacy settings ciphertext.** An `encv1:` value (no associated data) is
+  decrypted only under a key in the secret-bearing allow-list; elsewhere it
+  reads as empty, and plain settings refuse values with an `encv1:`/`encv2:`
+  prefix. `rotate-key` leaves such a value alone.
+- **`/media/optimized/{id}`** also applies the direct-play gate to the
+  version itself (bitrate and picture size against the quality profile, and
+  the internet limit for a remote client): 409 `TRANSCODE_REQUIRED`. Item
+  detail lists, and mints tokens for, only versions that gate admits.
+- **`GET /fs/browse`** refuses a cookie-authenticated request whose
+  `Sec-Fetch-Site` is same-site or cross-site
+  (`middleware.SameOriginCookieRead`); UNC paths stay browsable from the web
+  UI.
+- **Trending and labels.** Cached Trending rows are re-checked against the
+  items' current labels for a label-restricted viewer on every hub fetch,
+  and label edits drop the cache, so a newly blocked title leaves the row at
+  once on every HA node.
+- **Event folders** are listed or opened for a rating- or label-restricted
+  viewer only when they hold a clip that viewer may see; the Events shelf
+  fails closed if its visibility query isn't wired.
+- **Live TV errors.** `recordings.error` holds a fixed reason, never the
+  upstream error, and `livetv.RedactURLError` rebuilds `*url.Error` text from
+  its parts with the URL cut to `scheme://host` (M3U stream and playlist
+  errors, `Service.OpenChannelStream`), so Xtream-style credentials in a
+  stream URL reach neither a recording's owner nor the log.
+- **UPnP port mapping** stays LAN-only (RFC1918, ULA, link-local, CGNAT;
+  never loopback) and refuses the cloud metadata addresses 169.254.169.254,
+  169.254.170.2, 169.254.170.23, 169.254.0.23, 100.100.100.200,
+  fd00:ec2::254 and fd00:ec2::23; the rest of 169.254/16 stays allowed for
+  routers on an AutoIP address.
+
+### Expensive read paths
+
+- **`/items/position` reads, it doesn't sort.** It used to sort and number
+  the caller's whole filtered listing on every call (and with `?watch=` run
+  an episode rollup per show), so any signed-in user could loop it to hold
+  read connections. It now reads the item's sort keys and counts the rows
+  before it off the sort's index; the rows-before test is derived from the
+  listing query's own ORDER BY at startup, never hand-copied, and the total
+  comes from the listing's Count. An item the caller can't list is still a
+  404.
+- **The library watch filter** (list, count, letters, position, random
+  pick) builds the caller's started-items set once per query
+  (`media_watch_started`, a hashed subplan over the listed type's
+  containers) instead of once per row.
+- **Similar-artist statistics** (genres, median year, track count) are
+  cached per library for 5 minutes. The cache holds only data that is the
+  same for every caller; who may see which artist is still decided per
+  request (`ListVisibleArtists` and the seed checks).
+- **Anonymous status endpoints.** `/api/v1/system/capabilities`,
+  `/auth/{oidc,saml,ldap}/enabled`, `/email/enabled`,
+  `/auth/forgot-password/enabled`, `/setup/status` and the bare-mux
+  `/health/ready` have no rate limit, so none may cost a database query per
+  request: the settings keys they read come from a 2 s in-process cache
+  (a write through the settings service invalidates it), `/setup/status`
+  reuses a "users exist" answer for 2 s (an empty users table is never
+  cached), and `/health/ready` reuses its result for 2 s with its checks
+  detached from the caller.
+- **The read-only pool cancels statements after 30 s** (`statement_timeout`
+  set after connect, which pgBouncer accepts), so a few slow reads can't hold
+  every read connection. Background reads with a longer budget of their own
+  (Trending 2 min, static-ABR popularity 10 min) go through `db.LongReads`:
+  one READ ONLY transaction per query with `SET LOCAL statement_timeout`.
+  Every other read keeps the 30 s, and `cmd/server`'s read-replica test
+  requires exactly those two sites to use it. A failed Trending fetch is
+  cached for 30 s, so a failing query isn't re-run on every home load.
+- **Live TV now/next** misses share one query, detached from the request
+  and bounded at 30 s; each caller waits only as long as its own request.
+- **Migration waits are logged.** While a `CONCURRENTLY` migration waits on
+  another session, the server logs (WARN) that session's pid, user, client
+  address, transaction age and the first 200 characters of its SQL, as
+  `pg_stat_activity` shows them to the migrate role.
+
+### Toolchain
+
+- The Go toolchain is pinned to go1.26.12 (`go.mod` `toolchain` line), which
+  fixes the standard-library advisories GO-2026-7052, GO-2026-7051,
+  GO-2026-7049, GO-2026-7039 and GO-2026-7037 that govulncheck reported
+  against go1.26.11 (net/http, mime/multipart). The Docker images build
+  with the newest Go 1.27.x.
+- No advisories are allow-listed any more: GO-2026-6909 (crewjam/saml) and
+  GO-2026-6911 (mark3labs/mcp-go) now record fixed versions older than
+  `go.mod`'s. The SAML response-shape guard (`auth_saml_guard.go`) and the
+  plugin client's no-redirect `CheckRedirect` stay as defence in depth.
 
 ## Deployment, packaging & supply-chain hardening
 
@@ -1161,11 +1441,81 @@ What a large quantum computer would break, and where OnScreen stands
   part, so a mapping can reach only files whose path below To matches a path
   the database recorded below From.
 
+- **RTMP pre-authorization slots can be held.** An attacker with 8 or more
+  source addresses can fill all 64 unauthorized RTMP slots, refreshing them
+  every 15 s, and keep broadcasters out while it does. Behind a TCP proxy
+  every peer shares the proxy's address and so the 8-per-address cap
+  (harmless in practice: publishers authenticate in under a second).
+  Firewall 1935 to known broadcaster addresses if that matters. The
+  4096-entry AMF0 cap also applies after authorization; ffmpeg and OBS stay
+  well under it.
+- **There is no per-user cap on concurrent media responses.** A client
+  that opens many Range requests and stops reading holds each until the
+  10-minute idle deadline closes it. A reverse proxy's own idle timeout
+  closes them sooner.
+- **Subtitle shift slots can be held.** Four slow clients can hold the 4
+  slots for shifting a cached track over 1 MiB until the WriteTimeout. Only
+  offset requests for such tracks wait.
+- **The account-wide sign-in cap can still refuse an unknown network.**
+  While an attacker holds it, the owner is refused from a network that never
+  signed in to the account; an attacker on the owner's own /24 or /48 is
+  exempt too, bounded only by the per-source cap.
+- **`TOTP_LOCKED` tells someone who has the password that the daily cap is
+  reached.** That is intended: they already passed the password. A step-up
+  past the cap reads as `REAUTH_FAILED` ("incorrect password or code").
+- **Turning 2FA off has only the 15-minute cap.** `POST /auth/totp/disable`
+  needs a session and a code, and its cap re-arms, so a stolen session
+  alone can try about 960 codes a day to turn 2FA off. It stays off the
+  daily budget on purpose: otherwise a stolen session could spend that
+  budget and lock the owner's authenticator sign-in.
+- **A pair poll racing a reuse burn** within milliseconds can leave the new
+  device session alive. `/auth/pair/pending` allows 10 lookups a minute on
+  top of the claim's 10, so a session can probe about 20 PINs a minute.
+- **The backup ticket appears in the request URL** and may reach access
+  logs. It is single-use, valid 60 s and useless without that admin's
+  session.
+- **An unrestricted viewer's object-storage stream outlives an admin
+  stop.** Their presigned URL stays valid for the runtime plus 2 h, so an
+  admin stop, sign-out or demotion doesn't end a direct play already in
+  progress until it expires (the web player honours the stop event).
+  Restricted viewers are proxied and re-checked on every request.
+- **Planted links to media are still served.** A link in a library folder
+  to probe-able media elsewhere (any audio or video the server account can
+  read) is indexed and served to that library's viewers, and a real image
+  linked from outside is served re-encoded. Planting one needs write access
+  to a library folder. Windows junctions aren't resolved by `EvalSymlinks`,
+  so the link checks treat one as part of the library (creating one needs
+  local access), and hard links look like ordinary files. A scan-time race
+  can still pair one file's probe with another's hash (a link flipped
+  between the scan's hash read and its ffprobe). Off Linux a link's own
+  timestamps can be backdated, so a swapped link can stay fast-skipped; the
+  serve check then refuses it (404, not exposure) until its row is processed
+  again. Only the last path element is checked at serve time: a directory
+  inside a library swapped for a link after the scan reaches a file only if
+  it has the indexed file's name.
+- **TOTP, webhook and ListenBrainz secrets are still sealed without
+  associated data.** Binding them to their row needs a re-encrypt migration
+  (and a matching `rotate-key` change); the settings oracle that could
+  decrypt them is closed.
+- **DVR job takeover trusts the recording's file path.** A server taking
+  over a post-process job whose owner is gone checks that
+  `recordings.file_path` exists on its disk; the path comes from the
+  server's own `CACHE_PATH`, never from users. Replicas sharing one
+  `NODE_ID` can claim each other's jobs and fail them with "file missing".
+
 ## Operator checklist
 
+- [ ] Leave `RTMP_ENABLED` off (and port 1935 unpublished) unless you
+      broadcast into Live TV.
 - [ ] Serve the API over TLS (reverse proxy or built-in `TLS_CERT_FILE`/`TLS_KEY_FILE`).
 - [ ] Rotate `SECRET_KEY` (`cmd/rotate-key`) if it was ever a placeholder or the
       old `make dev` default — the server now refuses to boot with either.
+      If the old key may have leaked, pass `-revoke-sessions` (sign-ins and
+      API keys are unkeyed hashes and otherwise survive the rotation), then
+      review the audit log for accounts, admins, plugins, webhooks and
+      invites made with it (`docs/key-rotation.md`).
+- [ ] Behind HAProxy or another proxy that doesn't set `X-Real-IP`, overwrite
+      it (`http-request set-header X-Real-IP %[src]`).
 - [ ] Keep `METRICS_ADDR` on loopback or firewall `:7071`.
 - [ ] Set the same `SECRET_KEY` on every fleet worker; never use a dev placeholder.
 - [ ] Use a TLS SMTP relay (port 465 or STARTTLS); cleartext to a remote relay is refused.

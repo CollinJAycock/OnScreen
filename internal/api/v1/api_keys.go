@@ -202,13 +202,22 @@ func (h *APIKeyHandler) CreateMine(w http.ResponseWriter, r *http.Request) {
 		respond.InternalError(w, r)
 		return
 	}
+	// Record which sign-in minted the key, so refresh-token reuse detection
+	// can revoke it along with that sign-in: a thief replaying a stolen
+	// refresh token could otherwise mint a key that outlives the theft
+	// response. Tokens issued before sessions were named carry no sid.
+	var createdBy pgtype.UUID
+	if claims.SessionID != uuid.Nil {
+		createdBy = pgtype.UUID{Bytes: claims.SessionID, Valid: true}
+	}
 	row, err := h.db.CreateAPIKey(ctx, gen.CreateAPIKeyParams{
-		UserID:    claims.UserID,
-		Name:      body.Name,
-		KeyHash:   hash,
-		KeyPrefix: prefix,
-		Scope:     body.Scope,
-		ExpiresAt: expires,
+		UserID:           claims.UserID,
+		Name:             body.Name,
+		KeyHash:          hash,
+		KeyPrefix:        prefix,
+		Scope:            body.Scope,
+		ExpiresAt:        expires,
+		CreatedSessionID: createdBy,
 	})
 	if err != nil {
 		h.logger.ErrorContext(ctx, "create api key", "user_id", claims.UserID, "err", err)
@@ -224,6 +233,9 @@ func (h *APIKeyHandler) CreateMine(w http.ResponseWriter, r *http.Request) {
 		}
 		if expires.Valid {
 			detail["expires_at"] = expires.Time.UTC().Format(time.RFC3339)
+		}
+		if createdBy.Valid {
+			detail["session_id"] = claims.SessionID.String()
 		}
 		h.audit.Log(ctx, &claims.UserID, audit.ActionAPIKeyCreate, claims.UserID.String(), detail, audit.ClientIP(r))
 	}

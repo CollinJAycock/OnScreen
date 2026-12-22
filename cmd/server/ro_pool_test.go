@@ -32,6 +32,10 @@ type roConsumer struct {
 	// roCallsIn: domain package directories whose `.ro.<M>(` calls are
 	// the adapter methods this replica-backed adapter serves.
 	roCallsIn []string
+	// longRead: a background read with a budget of its own past the read
+	// pool's 30 s statement_timeout; it must be wired through
+	// db.LongReads(roPool, …), and every other site must not be.
+	longRead bool
 }
 
 func ifaceOf[T any]() reflect.Type { return reflect.TypeOf((*T)(nil)).Elem() }
@@ -47,10 +51,12 @@ var roConsumers = map[string]roConsumer{
 	"watchEventAdapter.q":             {adapter: "watchEventAdapter", roCallsIn: []string{"internal/domain/watchevent"}},
 	"WithWatchState/0":                {iface: ifaceOf[v1.LibraryWatchDB]()},
 	"WithParentTitles/0":              {iface: ifaceOf[v1.LibraryParentDB]()},
+	"WithEventFolderVisibility/0":     {iface: ifaceOf[v1.EventFolderVisibilityDB]()},
 	"userLibraryAccessAdapter.q":      {adapter: "userLibraryAccessAdapter"},
 	"NewAuditHandler/0":               {iface: reflect.TypeOf(v1.NewAuditHandler).In(0)},
 	"NewAnalyticsHandler/0":           {iface: reflect.TypeOf(v1.NewAnalyticsHandler).In(0)},
 	"NewHubHandler/0":                 {iface: ifaceOf[v1.HubDB]()},
+	"WithTrendingDB/0":                {iface: ifaceOf[v1.HubTrendingDB](), longRead: true},
 	"WithEpisodePoster/0":             {iface: ifaceOf[v1.EpisodePosterDB]()},
 	"WithWatchRows/0":                 {iface: ifaceOf[v1.HubWatchDB]()},
 	"WithCollections/0":               {iface: ifaceOf[v1.HubCollectionsDB]()},
@@ -72,7 +78,7 @@ var roConsumers = map[string]roConsumer{
 	"WithSeasons/1":                   {iface: ifaceOf[v1.DiscoverSeasonDB]()},
 	"NewUpcomingHandler/0":            {iface: ifaceOf[v1.UpcomingDB]()},
 	"ocrExistsChecker.q":              {adapter: "ocrExistsChecker"},
-	"staticPopularity.q":              {adapter: "staticPopularity"},
+	"staticPopularity.q":              {adapter: "staticPopularity", longRead: true},
 	"NewMusicHandler/0":               {iface: ifaceOf[v1.MusicDB]()},
 	"NewOPDSHandler/0":                {iface: ifaceOf[v1.OPDSDB]()},
 	"GetArtworkContentRating":         {methods: []string{"GetArtworkContentRating"}},
@@ -99,6 +105,7 @@ func TestReadReplicaConsumersOnlyRead(t *testing.T) {
 	if len(keys) == 0 {
 		t.Fatal("found no gen.New(roPool) in run(); the test has lost track of main.go")
 	}
+	seen := map[string]bool{}
 	for _, k := range keys {
 		c, ok := roConsumers[k.key]
 		if !ok {
@@ -109,6 +116,20 @@ func TestReadReplicaConsumersOnlyRead(t *testing.T) {
 			if w, isWrite := writes[q]; isWrite {
 				t.Errorf("%s: %q reaches %s (%s), which writes — wire it to rwPool or drop the write from its interface", k.pos, k.key, q, w)
 			}
+		}
+		seen[k.key] = true
+		switch {
+		case c.longRead && !k.long:
+			t.Errorf("%s: %q is a background read with a budget past the read pool's 30 s statement_timeout; wire it as gen.New(db.LongReads(roPool, …))", k.pos, k.key)
+		case !c.longRead && k.long:
+			t.Errorf("%s: %q goes through db.LongReads, which lifts the read pool's statement_timeout; only background reads listed with longRead may", k.pos, k.key)
+		}
+	}
+	// A long background read wired to another pool, or not at all, would
+	// otherwise pass unnoticed.
+	for key, c := range roConsumers {
+		if c.longRead && !seen[key] {
+			t.Errorf("%q (a long background read) is not wired as gen.New(db.LongReads(roPool, …)) in run()", key)
 		}
 	}
 }
@@ -272,22 +293,58 @@ func roCalls(t *testing.T, dir string) []string {
 type roSite struct {
 	key string
 	pos token.Position
+	// long: the site is gen.New(db.LongReads(roPool, …)).
+	long bool
 }
 
+// isRoPoolNew matches gen.New(roPool) and gen.New(db.LongReads(roPool, …)).
 func isRoPoolNew(e ast.Expr) bool {
+	arg, ok := genNewArg(e)
+	if !ok {
+		return false
+	}
+	if id, ok := arg.(*ast.Ident); ok {
+		return id.Name == "roPool"
+	}
+	return isLongReadsOfRoPool(arg)
+}
+
+// isLongReadNew matches gen.New(db.LongReads(roPool, …)).
+func isLongReadNew(e ast.Expr) bool {
+	arg, ok := genNewArg(e)
+	return ok && isLongReadsOfRoPool(arg)
+}
+
+// genNewArg returns x for gen.New(x).
+func genNewArg(e ast.Expr) (ast.Expr, bool) {
 	call, ok := e.(*ast.CallExpr)
 	if !ok || len(call.Args) != 1 {
-		return false
+		return nil, false
 	}
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok || sel.Sel.Name != "New" {
-		return false
+		return nil, false
 	}
 	if x, ok := sel.X.(*ast.Ident); !ok || x.Name != "gen" {
+		return nil, false
+	}
+	return call.Args[0], true
+}
+
+func isLongReadsOfRoPool(e ast.Expr) bool {
+	call, ok := e.(*ast.CallExpr)
+	if !ok || len(call.Args) == 0 {
 		return false
 	}
-	arg, ok := call.Args[0].(*ast.Ident)
-	return ok && arg.Name == "roPool"
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "LongReads" {
+		return false
+	}
+	if x, ok := sel.X.(*ast.Ident); !ok || x.Name != "db" {
+		return false
+	}
+	pool, ok := call.Args[0].(*ast.Ident)
+	return ok && pool.Name == "roPool"
 }
 
 func calleeName(fun ast.Expr) string {
@@ -325,12 +382,21 @@ func roPoolSites(t *testing.T) []roSite {
 	}
 
 	var sites []roSite
-	add := func(key string, n ast.Node) {
-		sites = append(sites, roSite{key: key, pos: fset.Position(n.Pos())})
+	add := func(key string, n ast.Node, long bool) {
+		sites = append(sites, roSite{key: key, pos: fset.Position(n.Pos()), long: long})
 	}
 	// Composite literals whose field is gen.New(roPool), by variable name
 	// when assigned (roQ := &libraryAdapter{…}), so later uses can be keyed.
-	roVars := map[string]string{} // variable -> adapter type
+	roVars := map[string]string{}  // variable -> adapter type
+	roVarLong := map[string]bool{} // variable -> built on db.LongReads
+	litLong := func(lit *ast.CompositeLit) bool {
+		for _, el := range lit.Elts {
+			if kv, ok := el.(*ast.KeyValueExpr); ok && isLongReadNew(kv.Value) {
+				return true
+			}
+		}
+		return false
+	}
 	litKey := func(lit *ast.CompositeLit) (string, bool) {
 		for _, el := range lit.Elts {
 			kv, ok := el.(*ast.KeyValueExpr)
@@ -363,23 +429,24 @@ func roPoolSites(t *testing.T) []roSite {
 					if key, ok := litKey(lit); ok && i < len(n.Lhs) {
 						if id, ok := n.Lhs[i].(*ast.Ident); ok {
 							roVars[id.Name] = strings.SplitN(key, ".", 2)[0]
+							roVarLong[id.Name] = litLong(lit)
 						}
 					}
 				}
 			}
 		case *ast.CompositeLit:
 			if key, ok := litKey(n); ok {
-				add(key, n)
+				add(key, n, litLong(n))
 			}
 		case *ast.CallExpr:
 			// gen.New(roPool).Method(...)
 			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && isRoPoolNew(sel.X) {
-				add(sel.Sel.Name, n)
+				add(sel.Sel.Name, n, isLongReadNew(sel.X))
 				return true
 			}
 			for i, arg := range n.Args {
 				if isRoPoolNew(arg) {
-					add(fmt.Sprintf("%s/%d", calleeName(n.Fun), i), n)
+					add(fmt.Sprintf("%s/%d", calleeName(n.Fun), i), n, isLongReadNew(arg))
 					continue
 				}
 				// A replica-backed adapter literal passed straight in.
@@ -393,7 +460,7 @@ func roPoolSites(t *testing.T) []roSite {
 							"userLibraryAccessAdapter": "userLibrary",
 						}[strings.SplitN(key, ".", 2)[0]]
 						if suffix != "" {
-							add(fmt.Sprintf("%s/%d:%s", calleeName(n.Fun), i, suffix), n)
+							add(fmt.Sprintf("%s/%d:%s", calleeName(n.Fun), i, suffix), n, litLong(lit))
 						}
 					}
 				}
@@ -411,7 +478,7 @@ func roPoolSites(t *testing.T) []roSite {
 				if id, ok := ret.Results[0].(*ast.Ident); ok && roVars[id.Name] != "" {
 					if rt, ok := n.Type.Results.List[0].Type.(*ast.SelectorExpr); ok {
 						if pkg, ok := rt.X.(*ast.Ident); ok {
-							add(pkg.Name+"."+rt.Sel.Name, n)
+							add(pkg.Name+"."+rt.Sel.Name, n, roVarLong[id.Name])
 						}
 					}
 				}

@@ -79,14 +79,12 @@ func alignPair(a, b []uint32) alignment {
 	return best
 }
 
-// bestSeasonAlignment runs alignPair across every unordered (i, j) pair of
-// episode fingerprints and returns the (aStart, length) that appears most
-// often — this is the common intro shared across the season. episodeIdx is
-// the episode whose frame coordinates the returned alignment is expressed in.
-//
-// We accumulate per-episode: the median alignment start for that episode
-// across all its pairings. The goal is to be robust to one-off mismatches
-// (e.g. an episode with a cold open that shifts the intro by 60 seconds).
+// detectSeasonIntros aligns each episode's fingerprint against its
+// alignNeighbours nearest episodes and returns, per episode, the intro start
+// and length most of those pairings agree on — the common intro shared across
+// the season, in that episode's frame coordinates. Voting over several
+// pairings keeps it robust to one-off mismatches (e.g. an episode with a cold
+// open that shifts the intro by 60 seconds).
 type episodeIntro struct {
 	startFrame   int
 	lengthFrames int
@@ -94,32 +92,14 @@ type episodeIntro struct {
 }
 
 func detectSeasonIntros(fps [][]uint32) []episodeIntro {
-	out := make([]episodeIntro, len(fps))
 	if len(fps) < 2 {
-		return out
+		return make([]episodeIntro, len(fps))
 	}
-	// For each episode, collect alignments against every other episode.
-	for i := range fps {
-		var cands []cand
-		for j := range fps {
-			if i == j {
-				continue
-			}
-			al := alignPair(fps[i], fps[j])
-			if al.length < minIntroFrames {
-				continue
-			}
-			cands = append(cands, cand{al.aStart, al.length, al.score})
-		}
-		if len(cands) == 0 {
-			continue
-		}
-		// Vote by start frame: cluster candidates whose starts fall within
-		// ~2 seconds (~16 frames) of each other and pick the largest cluster.
-		best := clusterBest(cands)
-		out[i] = best
+	all := make([]int, len(fps))
+	for i := range all {
+		all[i] = i
 	}
-	return out
+	return detectIntrosFor(fps, all, alignNeighbours)
 }
 
 func clusterBest(cands []cand) episodeIntro {
@@ -160,4 +140,49 @@ func abs(x int) int {
 		return -x
 	}
 	return x
+}
+
+// nearest returns up to k indices in [0,n), other than i, for which ok
+// holds, closest to i first (the later one first at equal distance): the
+// neighbours an episode is aligned against.
+func nearest(i, n, k int, ok func(int) bool) []int {
+	var out []int
+	for d := 1; len(out) < k && (i-d >= 0 || i+d < n); d++ {
+		if j := i + d; j < n && ok(j) {
+			out = append(out, j)
+		}
+		if j := i - d; len(out) < k && j >= 0 && ok(j) {
+			out = append(out, j)
+		}
+	}
+	return out
+}
+
+// detectIntrosFor locates the intro of each target episode by aligning its
+// fingerprint against its k nearest fingerprinted neighbours and voting on
+// the start (clusterBest). The result is indexed like fps; non-targets, and
+// targets without a fingerprint or a match, stay zero.
+func detectIntrosFor(fps [][]uint32, targets []int, k int) []episodeIntro {
+	out := make([]episodeIntro, len(fps))
+	hasFP := func(j int) bool { return len(fps[j]) > 0 }
+	for _, i := range targets {
+		if !hasFP(i) {
+			continue
+		}
+		var cands []cand
+		for _, j := range nearest(i, len(fps), k, hasFP) {
+			al := alignPair(fps[i], fps[j])
+			if al.length < minIntroFrames {
+				continue
+			}
+			cands = append(cands, cand{al.aStart, al.length, al.score})
+		}
+		if len(cands) == 0 {
+			continue
+		}
+		// Vote by start frame: cluster candidates whose starts fall within
+		// ~2 seconds (~16 frames) of each other and pick the largest cluster.
+		out[i] = clusterBest(cands)
+	}
+	return out
 }

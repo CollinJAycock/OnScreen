@@ -196,8 +196,12 @@ func (h *ItemHandler) WithOptimizedVersions(l OptimizedLister) *ItemHandler {
 }
 
 // optimizedVersionsFor is the detail response's optimized_versions: the
-// item's playable versions, each with its stream URL and token.
-func (h *ItemHandler) optimizedVersionsFor(ctx context.Context, claims *auth.Claims, item *media.Item) []OptimizedVersionJSON {
+// item's playable versions, each with its stream URL and token. A version
+// the direct-play gate would refuse this viewer from this client address
+// (above their quality profile or the internet streaming limit) is left out,
+// so no token is minted for it.
+func (h *ItemHandler) optimizedVersionsFor(r *http.Request, claims *auth.Claims, item *media.Item) []OptimizedVersionJSON {
+	ctx := r.Context()
 	if h.optimized == nil {
 		return nil
 	}
@@ -216,7 +220,15 @@ func (h *ItemHandler) optimizedVersionsFor(ctx context.Context, claims *auth.Cla
 	}
 	out := make([]OptimizedVersionJSON, 0, len(vs))
 	for _, v := range vs {
+		if claims != nil {
+			if f := optimizedAsFile(v); !h.directGate.Allows(r, claims.UserID, &f) {
+				continue
+			}
+		}
 		out = append(out, toOptimizedVersionJSON(v, h.tokens, claims))
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
@@ -224,7 +236,9 @@ func (h *ItemHandler) optimizedVersionsFor(ctx context.Context, claims *auth.Cla
 // StreamOptimized handles GET /media/optimized/{id}: an optimized version's
 // MP4, with Range support, for direct play. It applies every gate StreamFile
 // applies to the source — library ACL, rating ceiling + label restriction,
-// parental watch limit, admin stop — and records the stream for Now Playing.
+// parental watch limit, admin stop, stream limit, and the direct-play gate
+// judged on the version itself (the viewer's quality profile and the internet
+// streaming limit) — and records the stream for Now Playing.
 func (h *ItemHandler) StreamOptimized(w http.ResponseWriter, r *http.Request) {
 	if h.optimized == nil {
 		respond.NotFound(w, r)
@@ -265,6 +279,12 @@ func (h *ItemHandler) StreamOptimized(w http.ResponseWriter, r *http.Request) {
 		}) {
 			return
 		}
+		// The version's own bitrate and picture, against the viewer's caps:
+		// an 8 Mbps 1080p version is refused to a viewer held to 720p or to
+		// a 4 Mbps internet limit, as /media/stream refuses the source.
+		if of := optimizedAsFile(v); h.directGate.Blocks(w, r, claims.UserID, &of) {
+			return
+		}
 		h.usageAccrue.Tick(ctx, h.logger, claims.UserID)
 		h.noteDirectPlay(r, claims.UserID, item.ID)
 	}
@@ -293,10 +313,9 @@ func (h *ItemHandler) StreamOptimized(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Cache-Control", "private, no-store")
-	// A streamed body outlives the JSON handlers' write deadline (StreamFile).
-	if rc := http.NewResponseController(w); rc != nil {
-		_ = rc.SetWriteDeadline(time.Time{})
-	}
+	// A streamed body outlives the JSON handlers' write deadline: a
+	// rolling one instead (StreamFile).
+	w = middleware.StreamIdleDeadline(w, streamIdleTimeout)
 	http.ServeContent(w, r, "", fi.ModTime(), f)
 }
 

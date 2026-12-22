@@ -46,8 +46,22 @@ const (
 	// m3uReportCap bounds the per-line match / unmatched lists in the
 	// import response; the counts are always complete.
 	m3uReportCap = 500
-	// m3uCandidateCap bounds the suffix and tag candidate queries.
+	// m3uCandidateCap bounds the rows the suffix and tag candidate queries
+	// return, across all of a pass's lookups together.
 	m3uCandidateCap = 50000
+	// m3uMaxLookupNames caps the distinct file names (suffix pass) and the
+	// distinct titles (tag pass) one import looks up, the first ones in
+	// playlist order. It equals the entry cap on purpose: a playlist
+	// exported from another machine matches every entry by suffix, so a
+	// lower cap would turn legitimate large imports into "not found". What
+	// keeps a lookup cheap is the expression indexes from migration 00073
+	// (one index probe per name instead of a full scan per import), the
+	// chunking below and the per-user import rate limit in the router.
+	m3uMaxLookupNames = m3u.MaxEntries
+	// m3uLookupChunk is how many names one suffix or tag query carries, so
+	// no single statement holds a 10,000-element array and each one stays
+	// an index probe per name in the planner's eyes.
+	m3uLookupChunk = 1000
 	// m3uSuffixDepth is how many trailing path components the suffix match
 	// compares (file name, album, artist).
 	m3uSuffixDepth = 3
@@ -514,26 +528,25 @@ func (h *PlaylistHandler) resolveM3U(ctx context.Context, vis m3uVisibility, ent
 	// Pass 2: trailing path components, for a playlist written against
 	// another mount point of the same files.
 	baseSet := map[string]struct{}{}
+	var basenames []string
 	for i := range entries {
 		if res.matches[i].method != "" || res.matches[i].url {
 			continue
 		}
 		if c := m3u.FoldedComponents(clean[i]); len(c) > 0 {
-			baseSet[c[len(c)-1]] = struct{}{}
+			basenames = addLookupName(baseSet, basenames, c[len(c)-1])
 		}
 	}
-	if len(baseSet) > 0 {
-		basenames := make([]string, 0, len(baseSet))
-		for b := range baseSet {
-			basenames = append(basenames, b)
-		}
-		rows, err := h.m3u.FindM3UFilesByBasename(ctx, gen.FindM3UFilesByBasenameParams{
-			Basenames:     basenames,
-			LibraryIds:    vis.libraryIDs,
-			MaxRatingRank: vis.maxRank,
-			BlockedLabels: vis.blocked,
-			AllowedLabels: vis.allowedLbl,
-			Lim:           m3uCandidateCap,
+	if len(basenames) > 0 {
+		rows, err := m3uChunkedLookup(basenames, func(names []string, lim int32) ([]gen.FindM3UFilesByBasenameRow, error) {
+			return h.m3u.FindM3UFilesByBasename(ctx, gen.FindM3UFilesByBasenameParams{
+				Basenames:     names,
+				LibraryIds:    vis.libraryIDs,
+				MaxRatingRank: vis.maxRank,
+				BlockedLabels: vis.blocked,
+				AllowedLabels: vis.allowedLbl,
+				Lim:           lim,
+			})
 		})
 		if err != nil {
 			return res, err
@@ -581,24 +594,23 @@ func (h *PlaylistHandler) resolveM3U(ctx context.Context, vis m3uVisibility, ent
 
 	// Pass 3: #EXTINF artist + title against tracks.
 	titleSet := map[string]struct{}{}
+	var titles []string
 	for i, e := range entries {
 		if res.matches[i].method != "" || res.matches[i].url || e.Title == "" {
 			continue
 		}
-		titleSet[strings.ToLower(e.Title)] = struct{}{}
+		titles = addLookupName(titleSet, titles, strings.ToLower(e.Title))
 	}
-	if len(titleSet) > 0 {
-		titles := make([]string, 0, len(titleSet))
-		for t := range titleSet {
-			titles = append(titles, t)
-		}
-		rows, err := h.m3u.FindM3UTracksByTitle(ctx, gen.FindM3UTracksByTitleParams{
-			Titles:        titles,
-			LibraryIds:    vis.libraryIDs,
-			MaxRatingRank: vis.maxRank,
-			BlockedLabels: vis.blocked,
-			AllowedLabels: vis.allowedLbl,
-			Lim:           m3uCandidateCap,
+	if len(titles) > 0 {
+		rows, err := m3uChunkedLookup(titles, func(names []string, lim int32) ([]gen.FindM3UTracksByTitleRow, error) {
+			return h.m3u.FindM3UTracksByTitle(ctx, gen.FindM3UTracksByTitleParams{
+				Titles:        names,
+				LibraryIds:    vis.libraryIDs,
+				MaxRatingRank: vis.maxRank,
+				BlockedLabels: vis.blocked,
+				AllowedLabels: vis.allowedLbl,
+				Lim:           lim,
+			})
 		})
 		if err != nil {
 			return res, err
@@ -633,4 +645,35 @@ func (h *PlaylistHandler) resolveM3U(ctx context.Context, vis m3uVisibility, ent
 		}
 	}
 	return res, nil
+}
+
+// addLookupName appends name to names the first time it is seen, until the
+// list holds m3uMaxLookupNames names; later names are not looked up and their
+// entries report not_found.
+func addLookupName(seen map[string]struct{}, names []string, name string) []string {
+	if _, dup := seen[name]; dup || len(names) >= m3uMaxLookupNames {
+		return names
+	}
+	seen[name] = struct{}{}
+	return append(names, name)
+}
+
+// m3uChunkedLookup runs lookup over names m3uLookupChunk at a time and stops
+// once m3uCandidateCap rows have come back, each call asking only for the
+// rows still left in that budget.
+func m3uChunkedLookup[R any](names []string, lookup func(names []string, lim int32) ([]R, error)) ([]R, error) {
+	var out []R
+	budget := int32(m3uCandidateCap)
+	for start := 0; start < len(names) && budget > 0; start += m3uLookupChunk {
+		rows, err := lookup(names[start:min(start+m3uLookupChunk, len(names))], budget)
+		if err != nil {
+			return nil, err
+		}
+		if len(rows) > int(budget) {
+			rows = rows[:budget]
+		}
+		out = append(out, rows...)
+		budget -= int32(len(rows)) // #nosec G115 -- len(rows) <= budget, an int32
+	}
+	return out, nil
 }

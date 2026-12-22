@@ -18,6 +18,7 @@ import (
 
 	"github.com/onscreen/onscreen/internal/api/respond"
 	"github.com/onscreen/onscreen/internal/audit"
+	"github.com/onscreen/onscreen/internal/auth"
 	"github.com/onscreen/onscreen/internal/db/gen"
 	"github.com/onscreen/onscreen/internal/domain/settings"
 	"github.com/onscreen/onscreen/internal/i18n"
@@ -123,6 +124,9 @@ func (h *LDAPHandler) Login(w http.ResponseWriter, r *http.Request) {
 			ldapLoginError(w, r, http.StatusServiceUnavailable, "error.ldap.notConfigured")
 			return
 		}
+		if errors.Is(err, ErrLoginThrottled) {
+			auditLoginThrottled(r, h.audit, body.Username, err, "ldap")
+		}
 		if errors.Is(err, ErrLDAPInvalidCredentials) {
 			ldapLoginError(w, r, http.StatusUnauthorized, "error.auth.invalidCredentials")
 			return
@@ -166,18 +170,17 @@ type ldapAuthService struct {
 	db          LDAPOAuthDB
 	issueTokens IssueTokenPairFn
 	logger      *slog.Logger
-	throttle    FailureThrottle       // per-username brute-force cap; nil = no throttle
-	reqDefaults RequestDefaultsReader // new-account auto-approval defaults; nil = off
+	// throttle backs the brute-force guard (see LoginThrottle): a hard cap per
+	// (username, source network) and a higher per-username cap with a growing
+	// delay, mirroring local sign-in. nil = no throttle.
+	throttle LoginFailureCounter
+	// usernamePepper keys the hash the throttle is keyed by
+	// (auth.HashUsernameForLog), so neither Valkey keys nor the throttle's
+	// log lines carry the attempted name (sometimes a mistyped password).
+	usernamePepper []byte
+	sleep          func(context.Context, time.Duration) // throttle delay; nil = real wait (tests replace it)
+	reqDefaults    RequestDefaultsReader                // new-account auto-approval defaults; nil = off
 }
-
-// ldapFailureWindow / maxLDAPFailuresPerUsername bound LDAP brute force per
-// username. The route's per-IP AuthLimit is defeated by a botnet/CGNAT pool
-// credential-stuffing one account from many IPs; this caps total failures per
-// username regardless of source, mirroring the local-login throttle.
-const (
-	maxLDAPFailuresPerUsername = 10
-	ldapFailureWindow          = 15 * time.Minute
-)
 
 // NewLDAPAuthService creates an LDAP auth service. The dialer can be the
 // default *defaultLDAPDialer or a fake for tests.
@@ -185,10 +188,20 @@ func NewLDAPAuthService(cfgSrc LDAPSettingsReader, dialer LDAPDialer, db LDAPOAu
 	return &ldapAuthService{cfgSrc: cfgSrc, dialer: dialer, db: db, issueTokens: issueTokens, logger: logger}
 }
 
-// WithThrottle attaches the per-username brute-force throttle. Returns the
-// service for chaining. nil leaves LDAP login throttled only by the per-IP cap.
-func (s *ldapAuthService) WithThrottle(t FailureThrottle) *ldapAuthService {
+// WithThrottle attaches the brute-force throttle's failure counter. Returns
+// the service for chaining. nil leaves LDAP login throttled only by the
+// per-IP cap.
+func (s *ldapAuthService) WithThrottle(t LoginFailureCounter) *ldapAuthService {
 	s.throttle = t
+	return s
+}
+
+// WithUsernamePepper sets the key of the attempted-name hash the throttle is
+// keyed by (the server passes its SECRET_KEY-derived key, as local sign-in
+// does). Without one the name is still hashed, just unkeyed. Returns the
+// service for chaining.
+func (s *ldapAuthService) WithUsernamePepper(pepper []byte) *ldapAuthService {
+	s.usernamePepper = pepper
 	return s
 }
 
@@ -206,20 +219,20 @@ func (s *ldapAuthService) LoginLDAP(ctx context.Context, username, password stri
 		return nil, ErrLDAPDisabled
 	}
 
-	// Per-username brute-force throttle (failures only). Keyed by the attempted
-	// username so it caps guesses against one account regardless of source IP.
-	rlKey := "ratelimit:ldap_user:" + strings.ToLower(strings.TrimSpace(username))
-	if s.throttle != nil {
-		if allowed, _ := s.throttle.CheckFailures(ctx, rlKey, maxLDAPFailuresPerUsername); !allowed {
-			s.logger.WarnContext(ctx, "per-username LDAP login throttle hit")
-			return nil, ErrLDAPInvalidCredentials
-		}
+	// Brute-force throttle (failures only), keyed by the attempted username:
+	// a hard cap per (username, source network) and a higher all-sources cap.
+	// A refusal still reads as invalid credentials to the client; it also
+	// matches ErrLoginThrottled so the handler audits it as a lockout. The
+	// key is the name's peppered hash, never the name: it lands in Valkey
+	// and in the throttle's log lines, and what people type there is now and
+	// then their password.
+	attempt, err := NewLoginThrottle(s.throttle, "ratelimit:ldap_user", s.logger).
+		WithSleep(s.sleep).
+		Begin(ctx, auth.HashUsernameForLog(s.usernamePepper, username))
+	if err != nil {
+		return nil, errors.Join(ErrLDAPInvalidCredentials, err)
 	}
-	recordFailure := func() {
-		if s.throttle != nil {
-			s.throttle.IncrFailure(ctx, rlKey, ldapFailureWindow)
-		}
-	}
+	recordFailure := func() { attempt.Failed(ctx) }
 
 	conn, err := s.dialer.Dial(cfg)
 	if err != nil {
@@ -286,11 +299,9 @@ func (s *ldapAuthService) LoginLDAP(ctx context.Context, username, password stri
 		}
 		return nil, fmt.Errorf("ldap user bind: %w", err)
 	}
-	// Correct password — clear the failure counter so a user who eventually
+	// Correct password — clear the failure counters so a user who eventually
 	// got it right starts fresh next time.
-	if s.throttle != nil {
-		s.throttle.ResetFailures(ctx, rlKey)
-	}
+	attempt.Succeeded(ctx)
 
 	resolvedUsername := entry.GetAttributeValue(usernameAttr)
 	if resolvedUsername == "" {

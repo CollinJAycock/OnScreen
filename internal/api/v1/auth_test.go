@@ -30,8 +30,10 @@ type mockAuthService struct {
 	createUserErr    error
 	createUserResult *UserInfo
 
-	userCount    int64
-	userCountErr error
+	userCount int64
+	// userCountCalls counts UserCount queries.
+	userCountCalls int
+	userCountErr   error
 
 	loggedOut string // refresh token the last Logout call revoked
 }
@@ -62,6 +64,7 @@ func (m *mockAuthService) CreateFirstAdmin(_ context.Context, _, _, _ string) (*
 	return m.createUserResult, nil
 }
 func (m *mockAuthService) UserCount(_ context.Context) (int64, error) {
+	m.userCountCalls++
 	if m.userCountErr != nil {
 		return 0, m.userCountErr
 	}
@@ -462,6 +465,45 @@ func TestSetupStatus_NotRequired(t *testing.T) {
 	json.Unmarshal(rec.Body.Bytes(), &resp)
 	if resp.Data.SetupRequired {
 		t.Error("expected setup_required=false when users exist")
+	}
+}
+
+// The anonymous setup-status endpoint reuses a "users exist" answer for a
+// moment instead of counting users per request; an empty table is counted
+// every time, so the first account flips the answer at once.
+func TestSetupStatus_CachesUsersExist(t *testing.T) {
+	svc := &mockAuthService{userCount: 0}
+	h := newAuthHandler(svc)
+	get := func() bool {
+		rec := httptest.NewRecorder()
+		h.SetupStatus(rec, httptest.NewRequest("GET", "/api/v1/setup/status", nil))
+		var resp struct {
+			Data struct {
+				SetupRequired bool `json:"setup_required"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp.Data.SetupRequired
+	}
+	if !get() || !get() {
+		t.Fatal("expected setup_required=true with no users")
+	}
+	if svc.userCountCalls != 2 {
+		t.Fatalf("empty table: %d counts, want one per request (never cached)", svc.userCountCalls)
+	}
+	svc.userCount = 1
+	if get() {
+		t.Fatal("the first account must flip setup_required at once")
+	}
+	for range 50 {
+		if get() {
+			t.Fatal("setup_required=true while users exist")
+		}
+	}
+	if svc.userCountCalls != 3 {
+		t.Errorf("users exist: %d counts for 51 requests, want 1 (cached for setupDoneTTL)", svc.userCountCalls-2)
 	}
 }
 

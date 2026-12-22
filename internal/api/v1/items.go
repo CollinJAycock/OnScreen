@@ -244,8 +244,12 @@ type ItemHandler struct {
 	// DISTINCT (file, stream) keys (singleflight only dedupes same-key). Sized
 	// in WithSubtitleCache; nil disables caching/extraction-throttling.
 	subtitleExtractSem chan struct{}
-	logger             *slog.Logger
-	labels             ItemLabelReader // admin-only labels on detail; nil = omitted
+	// subtitleShiftSem bounds the requests holding a large track in memory
+	// to shift it by an offset (holdShiftSlot). Sized in WithSubtitleCache;
+	// nil = unbounded (no cache: the uncached path is tests / minimal setups).
+	subtitleShiftSem chan struct{}
+	logger           *slog.Logger
+	labels           ItemLabelReader // admin-only labels on detail; nil = omitted
 	// chapterThumbs reports which file's chapters have thumbnails next to
 	// the item's trickplay sprites; nil = chapters carry no thumb_url.
 	chapterThumbs ChapterThumbLookup
@@ -357,6 +361,7 @@ func (h *ItemHandler) WithSubtitleCache(dir string) *ItemHandler {
 		n = 2
 	}
 	h.subtitleExtractSem = make(chan struct{}, n)
+	h.subtitleShiftSem = make(chan struct{}, subtitleShiftSlots)
 	return h
 }
 
@@ -489,7 +494,8 @@ func (h *ItemHandler) WithDirectPlayGate(g *DirectPlayGate) *ItemHandler {
 // WithMediaStore attaches the media-byte backend used by StreamFile and Download
 // (HA roadmap §3). When nil, mediaStore() falls back to mediastore.Local, which
 // serves from the on-disk FilePath exactly as before — so wiring this is opt-in
-// and non-breaking. An object-storage backend can offload to a CDN via SignedURL.
+// and non-breaking. An object-storage backend can offload to a presigned bucket
+// URL (mediastore.ClientURL); never to a CDN base, which is unauthenticated.
 func (h *ItemHandler) WithMediaStore(s mediastore.Store) *ItemHandler {
 	h.store = s
 	return h
@@ -1167,7 +1173,7 @@ func (h *ItemHandler) Get(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	out.OptimizedVersions = h.optimizedVersionsFor(r.Context(), claims, item)
+	out.OptimizedVersions = h.optimizedVersionsFor(r, claims, item)
 
 	if item.Type == "movie" {
 		out.Collection = h.franchiseRef(r.Context(), claims, id)
@@ -2513,6 +2519,10 @@ func (h *ItemHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Same as StreamFile: never hand out a linked file with no probed media.
+	if refuseUnprobedLink(w, r, h.mediaStore(), h.logger, file, item) {
+		return
+	}
 
 	// Parental watch limit. A download hands over the whole file, so a
 	// restricted profile outside its allowed hours could otherwise take the
@@ -2550,16 +2560,22 @@ func (h *ItemHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	// PDF, CBZ, CBR…); anything else stays the opaque octet-stream.
 	w.Header().Set("Content-Type", bookMIMEType(file.FilePath))
 
-	// Same WriteTimeout reset as StreamFile — large downloads shouldn't
-	// be capped by the JSON-handler 60 s ceiling.
-	if rc := http.NewResponseController(w); rc != nil {
-		_ = rc.SetWriteDeadline(time.Time{})
-	}
+	// Same rolling deadline as StreamFile — large downloads shouldn't be
+	// capped by the JSON-handler 60 s ceiling, nor held open forever by a
+	// client that stopped reading.
+	w = middleware.StreamIdleDeadline(w, streamIdleTimeout)
 
 	// Content-Type is already set above, so ServeContent keeps it
-	// (the basename is only a content-type hint and is ignored here). The store
-	// streams from disk today; an object-storage backend would 302 to a CDN.
-	if err := mediastore.Serve(w, r, h.mediaStore(), file.FilePath, filepath.Base(file.FilePath), auth.StreamTokenTTL); err != nil {
+	// (the basename is only a content-type hint and is ignored here). The local
+	// store streams from disk; an object-storage backend 302s to a presigned
+	// bucket URL, except for a viewer the gates above must see on every Range
+	// request of a resumed download (see offloadTTL). A file opened through
+	// a link must be the one the scan probed (see linkedFileCheck).
+	ttl := offloadTTL(r.Context(), h.mediaStore(), middleware.ClaimsFromContext(r.Context()), h.watchLimit, h.streamLimit, file.DurationMS)
+	if err := mediastore.ServeWithLinkCheck(w, r, h.mediaStore(), file.FilePath, filepath.Base(file.FilePath), ttl,
+		linkedFileCheck(h.logger, file, item)); err != nil {
+		// Nothing was written: the error is a JSON body, not an attachment.
+		w.Header().Del("Content-Disposition")
 		if errors.Is(err, mediastore.ErrNotFound) {
 			respond.NotFound(w, r)
 			return
@@ -2606,6 +2622,11 @@ func downloadFilename(title, sourcePath string) string {
 	return base + ext
 }
 
+// streamIdleTimeout is how long a direct-play, download or optimized-version
+// body may make no progress before its connection is closed (see
+// middleware.StreamIdleDeadline). A var so tests can shorten it.
+var streamIdleTimeout = middleware.DefaultStreamIdleTimeout
+
 // StreamFile handles GET /media/stream/{id}.
 // Looks up the file in the DB and serves it directly using the stored absolute
 // path. Requires authentication — browser <video> elements send same-origin
@@ -2635,7 +2656,13 @@ func (h *ItemHandler) StreamFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Enforce per-library ACL and content rating restriction via the parent item.
-	if _, ok := loadVisibleItem(w, r, h.media, h.access, h.logger, file.MediaItemID); !ok {
+	item, ok := loadVisibleItem(w, r, h.media, h.access, h.logger, file.MediaItemID)
+	if !ok {
+		return
+	}
+	// A planted link to a non-media file (the server's .env, say) is indexed
+	// with minimal metadata; never stream it (see refuseUnprobedLink).
+	if refuseUnprobedLink(w, r, h.mediaStore(), h.logger, file, item) {
 		return
 	}
 
@@ -2706,24 +2733,31 @@ func (h *ItemHandler) StreamFile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Clear the per-request WriteTimeout for streaming responses.
+	// Replace the per-request WriteTimeout for streaming responses.
 	// The API server sets a 60 s WriteTimeout to bound regular JSON
 	// handlers, but a streamed media body legitimately holds the
 	// response open for the duration of playback. Browsers don't
 	// trip this — they download the whole body at LAN speed in
 	// well under a second — but the desktop native engine reads
 	// at decode rate (~600 KB/s for a 24/192 FLAC), so the server
-	// would close the connection at 60 s mid-track. Setting the
-	// deadline to the zero value disables it for this response only.
-	if rc := http.NewResponseController(w); rc != nil {
-		_ = rc.SetWriteDeadline(time.Time{})
-	}
+	// would close the connection at 60 s mid-track. The deadline
+	// used to be cleared outright, which let a client that stopped
+	// reading hold the goroutine, file and socket forever; it now
+	// rolls forward while the client makes progress and closes the
+	// connection after streamIdleTimeout without any.
+	w = middleware.StreamIdleDeadline(w, streamIdleTimeout)
 
 	// Serve via the media store: the local backend streams from FilePath with
 	// full Range support (as the previous http.ServeFile did); an object-storage
-	// backend would hand back a signed URL and 302 the client to a CDN, taking
-	// the bytes off the app tier (HA roadmap §3).
-	if err := mediastore.Serve(w, r, h.mediaStore(), file.FilePath, filepath.Base(file.FilePath), auth.StreamTokenTTL); err != nil {
+	// backend 302s the client to a presigned bucket URL, taking the bytes off
+	// the app tier (HA roadmap §3). Not for a viewer the gates above must see on
+	// every Range request: the bucket would serve the rest of the title without
+	// them (see offloadTTL), so those bytes stream through here. A file
+	// opened through a link must be the one the scan probed (see
+	// linkedFileCheck).
+	ttl := offloadTTL(r.Context(), h.mediaStore(), middleware.ClaimsFromContext(r.Context()), h.watchLimit, h.streamLimit, file.DurationMS)
+	if err := mediastore.ServeWithLinkCheck(w, r, h.mediaStore(), file.FilePath, filepath.Base(file.FilePath), ttl,
+		linkedFileCheck(h.logger, file, item)); err != nil {
 		if errors.Is(err, mediastore.ErrNotFound) {
 			respond.NotFound(w, r)
 			return
@@ -2939,15 +2973,22 @@ func (h *ItemHandler) ServeSubtitle(w http.ResponseWriter, r *http.Request) {
 
 	// Uncached fallback (no cache dir wired — tests / minimal deployments):
 	// stream ffmpeg straight to the client, the original behaviour. With an
-	// offset the output is buffered so the cues can be shifted.
+	// offset the output is buffered so the cues can be shifted. Both are
+	// capped at maxEmbeddedSubtitleBytes, as the cached extraction is.
 	if h.subtitleCacheDir == "" && offset != 0 {
 		var buf bytes.Buffer
+		capped := newSubtitleCapWriter(&buf)
 		cmd := exec.CommandContext(r.Context(), "ffmpeg",
 			append(ffsafe.InputProtocolArgs(file.FilePath),
 				"-i", file.FilePath, "-map", fmt.Sprintf("0:%d", streamIdx),
 				"-f", "webvtt", "-v", "quiet", "pipe:1")...)
-		cmd.Stdout = &buf
-		if err := cmd.Run(); err != nil {
+		cmd.Stdout = capped
+		err := cmd.Run()
+		if capped.exceeded {
+			respondSubtitleTooLarge(w, r)
+			return
+		}
+		if err != nil {
 			h.logger.WarnContext(r.Context(), "subtitle extraction failed",
 				"file_id", fileID, "stream", streamIdx, "err", err)
 			respond.InternalError(w, r)
@@ -2971,10 +3012,12 @@ func (h *ItemHandler) ServeSubtitle(w http.ResponseWriter, r *http.Request) {
 			append(ffsafe.InputProtocolArgs(file.FilePath),
 				"-i", file.FilePath, "-map", fmt.Sprintf("0:%d", streamIdx),
 				"-f", "webvtt", "-v", "quiet", "pipe:1")...)
-		cmd.Stdout = w
-		if err := cmd.Run(); err != nil {
+		// Headers are already out, so a track past the cap is cut short.
+		capped := newSubtitleCapWriter(w)
+		cmd.Stdout = capped
+		if err := cmd.Run(); err != nil || capped.exceeded {
 			h.logger.WarnContext(r.Context(), "subtitle extraction failed",
-				"file_id", fileID, "stream", streamIdx, "err", err)
+				"file_id", fileID, "stream", streamIdx, "err", err, "too_large", capped.exceeded)
 		}
 		return
 	}
@@ -2986,8 +3029,7 @@ func (h *ItemHandler) ServeSubtitle(w http.ResponseWriter, r *http.Request) {
 	// nothing so the next request starts over. Cache once → every later request
 	// (and the proxy's own retry of a slow first one) is instant.
 	cachePath := filepath.Join(h.subtitleCacheDir, "embedded", fileID.String(), strconv.Itoa(streamIdx)+".vtt")
-	if data, rerr := os.ReadFile(cachePath); rerr == nil {
-		serveVTT(w, r, data, offset)
+	if h.serveCachedSubtitle(w, r, cachePath, offset) {
 		return
 	}
 
@@ -3013,13 +3055,27 @@ func (h *ItemHandler) ServeSubtitle(w http.ResponseWriter, r *http.Request) {
 		// inevitable retry. Don't write — the connection is gone.
 		return
 	case res := <-ch:
+		if errors.Is(res.Err, errSubtitleTooLarge) {
+			respondSubtitleTooLarge(w, r)
+			return
+		}
 		if res.Err != nil {
 			h.logger.WarnContext(r.Context(), "subtitle extraction failed",
 				"file_id", fileID, "stream", streamIdx, "err", res.Err)
 			respond.Fail(w, r, http.StatusInternalServerError, "SUBTITLE_PREPARING", "error.subtitle.preparing", nil)
 			return
 		}
-		serveVTT(w, r, res.Val.([]byte), offset)
+		data := res.Val.([]byte)
+		if offset != 0 {
+			// Every waiter on this extraction shares data, but each shift
+			// is its own copy: bound those as for a cached track.
+			release, ok := h.holdShiftSlot(r, int64(len(data)))
+			if !ok {
+				return
+			}
+			defer release()
+		}
+		serveVTT(w, r, data, offset)
 	}
 }
 
@@ -3028,7 +3084,9 @@ func (h *ItemHandler) ServeSubtitle(w http.ResponseWriter, r *http.Request) {
 // The ffmpeg runs on a DETACHED context (not the HTTP request's) so a client
 // or reverse-proxy timeout doesn't kill a long 4K demux mid-flight — it
 // finishes and populates the cache for the retry. Bounded at 5 min so a
-// pathological input can't pin a process forever.
+// pathological input can't pin a process forever, and at
+// maxEmbeddedSubtitleBytes of output: a track past it leaves a too-large
+// marker instead of a cache file and returns errSubtitleTooLarge.
 func extractEmbeddedSubtitleToCache(srcPath string, streamIdx int, cachePath string) ([]byte, error) {
 	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
 		return nil, fmt.Errorf("mkdir subtitle cache: %w", err)
@@ -3047,14 +3105,22 @@ func extractEmbeddedSubtitleToCache(srcPath string, streamIdx int, cachePath str
 		append(ffsafe.InputProtocolArgs(srcPath),
 			"-i", srcPath, "-map", fmt.Sprintf("0:%d", streamIdx),
 			"-f", "webvtt", "-v", "quiet", "pipe:1")...)
-	cmd.Stdout = out
+	capped := newSubtitleCapWriter(out)
+	cmd.Stdout = capped
 	runErr := cmd.Run()
 	_ = out.Close()
+	if capped.exceeded {
+		_ = os.Remove(tmp)
+		// Remember it, so the next request doesn't demux the whole source
+		// again only to hit the same cap.
+		markSubtitleTooLarge(cachePath)
+		return nil, errSubtitleTooLarge
+	}
 	if runErr != nil {
 		_ = os.Remove(tmp)
 		return nil, runErr
 	}
-	data, err := os.ReadFile(tmp)
+	data, err := os.ReadFile(tmp) // at most maxEmbeddedSubtitleBytes: capped above
 	if err != nil {
 		_ = os.Remove(tmp)
 		return nil, err

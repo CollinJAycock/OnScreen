@@ -152,6 +152,22 @@ func (a *mediaAdapter) ListMediaItemsMissingArt(ctx context.Context, limit int32
 	return out, nil
 }
 
+// ListMediaItemsMissingArtDue backs the scheduled missing-art backfill's pool.
+func (a *mediaAdapter) ListMediaItemsMissingArtDue(ctx context.Context, limit int32, retryAfter time.Duration) ([]media.ArtBackfillItem, error) {
+	rows, err := a.q.ListMediaItemsMissingArtDue(ctx, gen.ListMediaItemsMissingArtDueParams{
+		RetryAfterHours: int32(retryAfter / time.Hour),
+		BatchLimit:      limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.ArtBackfillItem, len(rows))
+	for i, r := range rows {
+		out[i] = media.ArtBackfillItem{ID: r.ID, Title: r.Title}
+	}
+	return out, nil
+}
+
 func (a *mediaAdapter) CountMediaItemsMissingArt(ctx context.Context) (int32, error) {
 	return a.q.CountMediaItemsMissingArt(ctx)
 }
@@ -166,7 +182,7 @@ func (a *mediaAdapter) ListTopLevelItemsWithArt(ctx context.Context, afterID uui
 	}
 	out := make([]media.ArtPathsItem, len(rows))
 	for i, r := range rows {
-		out[i] = media.ArtPathsItem{ID: r.ID, Type: r.Type, PosterPath: r.PosterPath, FanartPath: r.FanartPath}
+		out[i] = media.ArtPathsItem{ID: r.ID, LibraryID: r.LibraryID, Type: r.Type, PosterPath: r.PosterPath, FanartPath: r.FanartPath}
 	}
 	return out, nil
 }
@@ -731,6 +747,7 @@ func (a *mediaAdapter) ListFileScanSnapshotsForLibrary(ctx context.Context, libr
 			Edition:        r.Edition,
 			PartIndex:      snapshotSmallInt(r.PartIndex),
 			CreditsScanned: r.CreditsScanned,
+			Probed:         r.Probed,
 		}
 	}
 	return out, nil
@@ -780,6 +797,46 @@ func (a *mediaAdapter) SoftDeleteItemsWithNoActiveFiles(ctx context.Context, lib
 
 func (a *mediaAdapter) SoftDeleteEmptyContainerItems(ctx context.Context, libraryID uuid.UUID) error {
 	return a.q.SoftDeleteEmptyContainerItems(ctx, libraryID)
+}
+
+func (a *mediaAdapter) SoftDeleteItemsWithNoActiveFilesIn(ctx context.Context, libraryID uuid.UUID, itemIDs []uuid.UUID) error {
+	return a.q.SoftDeleteItemsWithNoActiveFilesIn(ctx, gen.SoftDeleteItemsWithNoActiveFilesInParams{LibraryID: libraryID, ItemIds: itemIDs})
+}
+
+func (a *mediaAdapter) SoftDeleteEmptyContainerItemsIn(ctx context.Context, libraryID uuid.UUID, itemIDs []uuid.UUID) error {
+	return a.q.SoftDeleteEmptyContainerItemsIn(ctx, gen.SoftDeleteEmptyContainerItemsInParams{LibraryID: libraryID, ItemIds: itemIDs})
+}
+
+func (a *mediaAdapter) ListDuplicateTopLevelItemsIn(ctx context.Context, itemType string, libraryID uuid.UUID, itemIDs []uuid.UUID) ([]media.DuplicatePair, error) {
+	rows, err := a.q.ListDuplicateTopLevelItemsIn(ctx, gen.ListDuplicateTopLevelItemsInParams{
+		ItemType: itemType, LibraryID: libraryID, ItemIds: itemIDs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.DuplicatePair, len(rows))
+	for i, r := range rows {
+		out[i] = media.DuplicatePair{LoserID: r.LoserID, SurvivorID: r.SurvivorID}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListPrefixDuplicateTopLevelItemsIn(ctx context.Context, itemType string, libraryID uuid.UUID, itemIDs []uuid.UUID) ([]media.DuplicatePair, error) {
+	rows, err := a.q.ListPrefixDuplicateTopLevelItemsIn(ctx, gen.ListPrefixDuplicateTopLevelItemsInParams{
+		ItemType: itemType, LibraryID: libraryID, ItemIds: itemIDs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.DuplicatePair, len(rows))
+	for i, r := range rows {
+		out[i] = media.DuplicatePair{LoserID: r.LoserID, SurvivorID: r.SurvivorID}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListScopeAncestors(ctx context.Context, libraryID uuid.UUID, itemType string, itemIDs []uuid.UUID) ([]uuid.UUID, error) {
+	return a.q.ListScopeAncestors(ctx, gen.ListScopeAncestorsParams{LibraryID: libraryID, ItemType: itemType, ItemIds: itemIDs})
 }
 
 func (a *mediaAdapter) UpsertEventCollection(ctx context.Context, libraryID uuid.UUID, name string) (uuid.UUID, error) {

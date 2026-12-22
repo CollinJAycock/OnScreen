@@ -44,6 +44,7 @@
   "login.changeUser": "更换用户",
   "login.signingIn": "正在登录…",
   "login.verificationFailed": "验证失败",
+  "login.totpLocked": "今天输错验证码的次数过多，此账户暂时不接受身份验证器验证码。请输入你的恢复码，或请管理员重置你的两步验证。",
   "login.failed": "登录失败",
   "login.otherDevice": "使用其他设备登录",
 

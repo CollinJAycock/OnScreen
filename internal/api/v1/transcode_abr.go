@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -43,17 +45,96 @@ import (
 // Valkey round trip each. Segment requests for one session aren't pinned to
 // an instance, so a replicated API tier also needs the cross-instance lock
 // layered on top of it (WithABRLock → lockRungChild).
-var abrChildLocks sync.Map // childID -> *sync.Mutex
+//
+// Stop and the progress beacon drop a session's entries explicitly
+// (cleanupRungChildren, releaseABRChildLocks), but a session can also end
+// without either running here: it idles out of Valkey by TTL (tab or TV
+// closed, no DELETE), or another replica handles its stop. Those entries are
+// swept instead: abrChildLocks.lock drops, at most once a minute, every
+// unheld entry nobody has locked for abrLockIdleTTL, the way abrHeads ages out
+// its entries.
+var abrChildLocks abrLockMap
 
-func abrChildLock(childID string) *sync.Mutex {
-	mu, _ := abrChildLocks.LoadOrStore(childID, &sync.Mutex{})
-	return mu.(*sync.Mutex)
+// abrLockIdleTTL is how long an unheld rung lock may go unused before the
+// sweep drops it: the transcode session TTL, so a child whose session is still
+// alive in Valkey keeps its entry. Dropping one early is harmless anyway — the
+// next lock call recreates it (see abrLockMap.lock).
+const abrLockIdleTTL = 4 * time.Hour
+
+// abrLockSweepEvery bounds how often abrLockMap.lock walks the maps.
+const abrLockSweepEvery = time.Minute
+
+type abrChildMutex struct {
+	mu       sync.Mutex
+	lastUsed atomic.Int64 // UnixNano of the last lock call
+}
+
+// abrLockMap is the per-child mutex map with an idle sweep.
+type abrLockMap struct {
+	m         sync.Map // childID -> *abrChildMutex
+	lastSweep atomic.Int64
+}
+
+// lock takes childID's in-process mutex and returns its unlock.
+func (l *abrLockMap) lock(childID string, now time.Time) (unlock func()) {
+	l.sweep(now)
+	for {
+		v, _ := l.m.LoadOrStore(childID, &abrChildMutex{})
+		e := v.(*abrChildMutex)
+		e.lastUsed.Store(now.UnixNano())
+		e.mu.Lock()
+		// The sweep (or a Delete) may have dropped this entry between
+		// LoadOrStore and Lock; a later caller then gets a fresh mutex, which
+		// holding this orphan would not exclude. Retry against the map.
+		if cur, ok := l.m.Load(childID); ok && cur == v {
+			return e.mu.Unlock
+		}
+		e.mu.Unlock()
+	}
+}
+
+// Delete drops childID's entry (its session is being torn down).
+func (l *abrLockMap) Delete(childID string) { l.m.Delete(childID) }
+
+// len counts the entries (tests).
+func (l *abrLockMap) len() int {
+	n := 0
+	l.m.Range(func(_, _ any) bool { n++; return true })
+	return n
+}
+
+// sweep drops idle entries, at most once per abrLockSweepEvery. A mutex is
+// only dropped while the sweep itself holds it (TryLock), so a holder is never
+// left sharing its child with a fresh mutex. It also drops abrLastRestart
+// stamps older than abrMinRestartInterval: claimForcedRestart treats those
+// exactly like a missing stamp.
+func (l *abrLockMap) sweep(now time.Time) {
+	last := l.lastSweep.Load()
+	if now.UnixNano()-last < int64(abrLockSweepEvery) || !l.lastSweep.CompareAndSwap(last, now.UnixNano()) {
+		return
+	}
+	idleCutoff := now.Add(-abrLockIdleTTL).UnixNano()
+	l.m.Range(func(k, v any) bool {
+		e := v.(*abrChildMutex)
+		if e.lastUsed.Load() < idleCutoff && e.mu.TryLock() {
+			l.m.CompareAndDelete(k, v)
+			e.mu.Unlock()
+		}
+		return true
+	})
+	abrLastRestart.Range(func(k, v any) bool {
+		if t, ok := v.(time.Time); !ok || now.Sub(t) >= abrMinRestartInterval {
+			abrLastRestart.CompareAndDelete(k, v)
+		}
+		return true
+	})
 }
 
 // abrLastRestart stamps the last FORCED restart per child ID, so a client
 // cannot span-kill encodes by alternating segment indices. Cleared alongside
-// the child's lock in abrForget. With WithABRLock the stamp lives in Valkey
-// instead (abrRestartKey), so the floor holds across API instances.
+// the child's lock in abrForget, and stale stamps are swept with the locks.
+// With WithABRLock the stamp lives in Valkey instead (abrRestartKey), so the
+// floor holds across API instances.
 var abrLastRestart sync.Map // childID -> time.Time
 
 // Cross-instance rung lock (WithABRLock). The critical section is a few
@@ -84,10 +165,9 @@ func (h *NativeTranscodeHandler) WithABRLock(v *valkey.Client) *NativeTranscodeH
 // (logged): a rare duplicate encode beats refusing playback while Valkey is
 // degraded, and the incarnation scheme keeps a duplicate's files apart.
 func (h *NativeTranscodeHandler) lockRungChild(ctx context.Context, childID string) (unlock func(), ok bool) {
-	mu := abrChildLock(childID)
-	mu.Lock()
+	muUnlock := abrChildLocks.lock(childID, time.Now())
 	if h.abrLock == nil {
-		return mu.Unlock, true
+		return muUnlock, true
 	}
 	lease, err := h.abrLock.Lock(ctx, abrLockKey(childID), abrLockTTL, abrLockWait)
 	switch {
@@ -96,15 +176,15 @@ func (h *NativeTranscodeHandler) lockRungChild(ctx context.Context, childID stri
 			relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			_ = lease.Release(relCtx)
 			cancel()
-			mu.Unlock()
+			muUnlock()
 		}, true
 	case errors.Is(err, valkey.ErrLockTimeout), ctx.Err() != nil:
-		mu.Unlock()
+		muUnlock()
 		return nil, false
 	default:
 		h.logger.WarnContext(ctx, "abr rung lock unavailable; using in-process lock only",
 			"child", childID, "err", err)
-		return mu.Unlock, true
+		return muUnlock, true
 	}
 }
 
@@ -304,10 +384,15 @@ func (h *NativeTranscodeHandler) ABRVariantPlaylist(w http.ResponseWriter, r *ht
 		return
 	}
 
-	playlist := buildPredictedVariantPlaylist(sess.DurationMS, sess.FrameRate, sessionID, rungLabel, token, abrIsFMP4(&sess.Session), h.segBase())
 	w.Header().Set("Content-Type", "application/x-mpegURL")
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-	_, _ = w.Write([]byte(playlist))
+	// Streamed, not built: even capped at maxPredictedSegments a playlist is
+	// ~13 MB, and building it as a string (then copying it to []byte) held
+	// two copies per concurrent GET.
+	bw := bufio.NewWriterSize(w, 32<<10)
+	if err := writePredictedVariantPlaylist(bw, sess.DurationMS, sess.FrameRate, sessionID, rungLabel, token, abrIsFMP4(&sess.Session), h.segBase()); err == nil {
+		_ = bw.Flush()
+	}
 }
 
 // abrIsFMP4 reports whether the ladder uses fMP4 (.m4s + init.mp4) segments.
@@ -343,74 +428,86 @@ func abrSegmentBoundarySec(segIdx int, fps float64) float64 {
 	return math.Ceil(float64(segIdx)*segDur*fps) / fps
 }
 
-// buildPredictedVariantPlaylist renders a VOD media playlist covering the
-// whole source. Segment boundaries are frame-quantized to match what ffmpeg
-// will actually cut (see abrSegmentBoundarySec); the last segment carries the
-// remainder. Segment URIs are global indices the segment handler maps to
-// on-demand transcode offsets.
 // predictedSegmentCount returns how many segments the predicted variant
 // playlist advertises for this session, i.e. the exclusive upper bound on a
 // legitimate global segment index. Returns 0 when the duration is unknown, in
 // which case the caller must not bound (a 0 duration is a probe failure, not
 // an empty file, and refusing everything would break playback).
 //
-// Shares abrSegmentBoundarySec with buildPredictedVariantPlaylist so the
-// ceiling can never drift from the playlist the client was handed.
+// The playlist writer loops over exactly this count, so the ceiling can never
+// drift from the playlist the client was handed.
 func predictedSegmentCount(sess *transcode.Session) int {
-	if sess == nil || sess.DurationMS <= 0 {
+	if sess == nil {
 		return 0
 	}
-	total := float64(sess.DurationMS) / 1000.0
-	for i := 0; ; i++ {
-		start := abrSegmentBoundarySec(i, sess.FrameRate)
-		if i > 0 && start >= total {
-			return i
-		}
-		// Hard stop so a nonsense duration can't spin here.
-		if i > maxPredictedSegments {
+	return predictedSegmentCountFor(sess.DurationMS, sess.FrameRate)
+}
+
+// predictedSegmentCountFor is the number of segments covering durationMS,
+// capped at maxPredictedSegments; 0 for an unknown (<=0) duration. Segment i
+// is advertised while it starts before the end (segment 0 always) and has a
+// positive length: a frame rate under 1/SegmentDuration can quantize two
+// boundaries onto one frame, which ends the list, as it always has.
+func predictedSegmentCountFor(durationMS int64, fps float64) int {
+	if durationMS <= 0 {
+		return 0
+	}
+	total := float64(durationMS) / 1000.0
+	for i := range maxPredictedSegments {
+		start := abrSegmentBoundarySec(i, fps)
+		if i > 0 && start >= total || abrSegmentBoundarySec(i+1, fps) <= start {
 			return i
 		}
 	}
+	return maxPredictedSegments
 }
 
-// maxPredictedSegments bounds the loop above: at the 4 s segment duration this
-// is well over 24 hours of content, far past any real media file.
+// maxPredictedSegments caps the predicted playlist and the segment indices
+// the segment handler accepts: at the 4 s segment duration this is over 55
+// hours of content, far past any real media file. The duration comes from
+// the file's own (scan-time clamped) header, so this cap is what bounds a
+// forged one: about 13 MB of playlist at most. It used to bound only the
+// count; the playlist builder itself looped until the duration was covered.
 const maxPredictedSegments = 50_000
 
+// buildPredictedVariantPlaylist is writePredictedVariantPlaylist into a
+// string.
 func buildPredictedVariantPlaylist(durationMS int64, fps float64, sid, rung, token string, fmp4 bool, baseURL string) string {
+	var b strings.Builder
+	_ = writePredictedVariantPlaylist(&b, durationMS, fps, sid, rung, token, fmp4, baseURL)
+	return b.String()
+}
+
+// writePredictedVariantPlaylist writes a VOD media playlist covering the
+// whole source (up to maxPredictedSegments). Segment boundaries are
+// frame-quantized to match what ffmpeg will actually cut (see
+// abrSegmentBoundarySec); the last segment carries the remainder. Segment
+// URIs are global indices the segment handler maps to on-demand transcode
+// offsets.
+func writePredictedVariantPlaylist(w io.Writer, durationMS int64, fps float64, sid, rung, token string, fmp4 bool, baseURL string) error {
 	segDur := transcode.SegmentDuration
 	total := float64(durationMS) / 1000.0
 	ext := abrSegExt(fmp4)
 
-	var b strings.Builder
-	b.WriteString("#EXTM3U\n#EXT-X-VERSION:6\n")
-	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", segDur)
-	b.WriteString("#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n")
+	if _, err := fmt.Fprintf(w, "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n", segDur); err != nil {
+		return err
+	}
 	// fMP4 (HEVC) segments need the shared init segment up front.
 	if fmp4 {
-		fmt.Fprintf(&b, "#EXT-X-MAP:URI=\"%s\"\n", publicSeg(baseURL, fmt.Sprintf("/api/v1/transcode/sessions/%s/abr/%s/seg/init.mp4?token=%s", sid, rung, token)))
+		if _, err := fmt.Fprintf(w, "#EXT-X-MAP:URI=\"%s\"\n", publicSeg(baseURL, fmt.Sprintf("/api/v1/transcode/sessions/%s/abr/%s/seg/init.mp4?token=%s", sid, rung, token))); err != nil {
+			return err
+		}
 	}
-	for i := 0; ; i++ {
+	for i := range predictedSegmentCountFor(durationMS, fps) {
 		start := abrSegmentBoundarySec(i, fps)
-		if i > 0 && start >= total {
-			break // boundary at/after EOF — previous segment was the last
-		}
-		end := abrSegmentBoundarySec(i+1, fps)
-		if end > total {
-			end = total
-		}
-		dur := end - start
-		if dur <= 0 {
-			break
-		}
-		fmt.Fprintf(&b, "#EXTINF:%.3f,\n", dur)
-		fmt.Fprintf(&b, "%s\n", publicSeg(baseURL, fmt.Sprintf("/api/v1/transcode/sessions/%s/abr/%s/seg/%d%s?token=%s", sid, rung, i, ext, token)))
-		if end >= total {
-			break // this segment reached EOF
+		end := min(abrSegmentBoundarySec(i+1, fps), total)
+		if _, err := fmt.Fprintf(w, "#EXTINF:%.3f,\n%s\n", end-start,
+			publicSeg(baseURL, fmt.Sprintf("/api/v1/transcode/sessions/%s/abr/%s/seg/%d%s?token=%s", sid, rung, i, ext, token))); err != nil {
+			return err
 		}
 	}
-	b.WriteString("#EXT-X-ENDLIST\n")
-	return b.String()
+	_, err := io.WriteString(w, "#EXT-X-ENDLIST\n")
+	return err
 }
 
 // ABRVariantSegment serves one segment of one rung, transcoding it on

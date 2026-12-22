@@ -53,6 +53,11 @@ type mockMediaService struct {
 	dedupeResult media.DedupeResult
 	dedupeErr    error
 
+	// Cleanup calls: library-wide (cleanupCalls) and scoped (the scope of
+	// each CleanupEmptyItemsIn call).
+	cleanupCalls      int
+	scopedCleanupArgs [][]uuid.UUID
+
 	// Enrichment-attempt tracking for shouldEnrich tests.
 	enrichAttempts        map[uuid.UUID]time.Time
 	touchedEnrichAttempts []uuid.UUID
@@ -98,6 +103,9 @@ type dynamicRangeCall struct {
 type dedupeCall struct {
 	itemType  string
 	libraryID uuid.UUID
+	// scope is the item set of a scoped (directory-scan) call; nil for a
+	// library-wide one.
+	scope []uuid.UUID
 }
 
 type fillCall struct {
@@ -346,6 +354,7 @@ func (m *mockMediaService) ListFileScanSnapshots(_ context.Context, libraryID uu
 			FileHash: f.FileHash, Status: f.Status, ScannedAt: f.ScannedAt, DurationMS: f.DurationMS,
 			HDRType: f.HDRType, DVProfile: f.DVProfile, Edition: f.Edition, PartIndex: f.PartIndex,
 			CreditsScanned: m.creditsScanned[f.ID],
+			Probed:         f.VideoCodec != nil || f.AudioCodec != nil || f.ResolutionW != nil,
 		})
 	}
 	return out, nil
@@ -363,7 +372,38 @@ func (m *mockMediaService) PromoteExpiredMissing(_ context.Context, _ time.Durat
 func (m *mockMediaService) UpsertPhotoMetadata(_ context.Context, _ media.PhotoMetadataParams) error {
 	return nil
 }
-func (m *mockMediaService) CleanupEmptyItems(_ context.Context, _ uuid.UUID) error { return nil }
+func (m *mockMediaService) CleanupEmptyItems(_ context.Context, _ uuid.UUID) error {
+	m.cleanupCalls++
+	return nil
+}
+func (m *mockMediaService) CleanupEmptyItemsIn(_ context.Context, _ uuid.UUID, ids []uuid.UUID) error {
+	m.scopedCleanupArgs = append(m.scopedCleanupArgs, append([]uuid.UUID(nil), ids...))
+	return nil
+}
+func (m *mockMediaService) DedupeTopLevelItemsIn(_ context.Context, itemType string, libraryID uuid.UUID, ids []uuid.UUID) (media.DedupeResult, error) {
+	m.dedupeCalls = append(m.dedupeCalls, dedupeCall{itemType: itemType, libraryID: libraryID, scope: append([]uuid.UUID{}, ids...)})
+	return m.dedupeResult, m.dedupeErr
+}
+
+// ScopeAncestors walks the mock's parent links from each id, returning the
+// live items of itemType in the library along the way.
+func (m *mockMediaService) ScopeAncestors(_ context.Context, libraryID uuid.UUID, itemType string, ids []uuid.UUID) ([]uuid.UUID, error) {
+	seen := map[uuid.UUID]bool{}
+	var out []uuid.UUID
+	for _, id := range ids {
+		for cur := m.items[id]; cur != nil && !seen[cur.ID]; {
+			seen[cur.ID] = true
+			if cur.Type == itemType && cur.LibraryID == libraryID {
+				out = append(out, cur.ID)
+			}
+			if cur.ParentID == nil {
+				break
+			}
+			cur = m.items[*cur.ParentID]
+		}
+	}
+	return out, nil
+}
 func (m *mockMediaService) GetEnrichAttemptedAt(_ context.Context, id uuid.UUID) (*time.Time, error) {
 	if ts, ok := m.enrichAttempts[id]; ok {
 		return &ts, nil

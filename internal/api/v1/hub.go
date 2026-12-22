@@ -2,6 +2,7 @@ package v1
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -32,6 +33,12 @@ const trendingCacheTTL = 5 * time.Minute
 type HubDB interface {
 	ListContinueWatching(ctx context.Context, arg gen.ListContinueWatchingParams) ([]gen.ListContinueWatchingRow, error)
 	ListRecentlyAdded(ctx context.Context, arg gen.ListRecentlyAddedParams) ([]gen.ListRecentlyAddedRow, error)
+	ListTrending(ctx context.Context, arg gen.ListTrendingParams) ([]gen.ListTrendingRow, error)
+}
+
+// HubTrendingDB runs the trending query (WithTrendingDB). *gen.Queries
+// satisfies it.
+type HubTrendingDB interface {
 	ListTrending(ctx context.Context, arg gen.ListTrendingParams) ([]gen.ListTrendingRow, error)
 }
 
@@ -71,15 +78,30 @@ type HubHandler struct {
 	logger      *slog.Logger
 	perLib      int32 // items per library row; defaults to 12 if zero
 	trending    *trendingCache
+	// trendingDB runs the trending fetches; db unless WithTrendingDB.
+	trendingDB HubTrendingDB
 }
 
 // NewHubHandler creates a HubHandler.
 func NewHubHandler(db HubDB, logger *slog.Logger) *HubHandler {
 	return &HubHandler{
-		db:       db,
-		logger:   logger,
-		trending: newTrendingCache(trendingCacheTTL),
+		db:         db,
+		logger:     logger,
+		trending:   newTrendingCache(trendingCacheTTL),
+		trendingDB: db,
 	}
+}
+
+// WithTrendingDB runs the trending query on db instead of the handler's
+// HubDB. The cache fetches trending detached from any request, with
+// trendingRefreshTimeout to finish, so production hands it a surface without
+// the read pool's 30 s statement_timeout (db.LongReads): once the query
+// outgrew that, every fetch failed. A nil db keeps the HubDB.
+func (h *HubHandler) WithTrendingDB(db HubTrendingDB) *HubHandler {
+	if db != nil {
+		h.trendingDB = db
+	}
+	return h
 }
 
 // WithTrendingCacheTTL overrides the trending-cache TTL. Intended
@@ -475,10 +497,11 @@ func (h *HubHandler) Get(w http.ResponseWriter, r *http.Request) {
 	// Routed through trendingCache because the underlying query is
 	// ~1s on a populated catalog (joins watch_events partitions,
 	// double-walks media_items for grandparent rollup + title
-	// lookup). Per-user library filtering still happens below on
-	// the cached rows, so a stale cache entry can't leak access.
+	// lookup). Per-user library filtering, and a re-check of the
+	// label restriction, still happen below on the cached rows, so a
+	// stale cache entry can't leak access.
 	trRows, err := h.trending.get(r.Context(), maxRank, labels, func(ctx context.Context) ([]gen.ListTrendingRow, error) {
-		return h.db.ListTrending(ctx, gen.ListTrendingParams{
+		return h.trendingDB.ListTrending(ctx, gen.ListTrendingParams{
 			WindowDays:    7,
 			MaxRatingRank: maxRank,
 			BlockedLabels: labels.BlockedArg(),
@@ -487,10 +510,31 @@ func (h *HubHandler) Get(w http.ResponseWriter, r *http.Request) {
 		})
 	})
 	if err != nil {
-		h.logger.ErrorContext(r.Context(), "hub: trending", "err", err)
+		// A failure is logged once, when the query fails; the misses the
+		// cache then answers from it (errTrendingBackoff) would repeat it on
+		// every home page for the backoff.
+		if !errors.Is(err, errTrendingBackoff) {
+			h.logger.ErrorContext(r.Context(), "hub: trending", "err", err)
+		}
 	} else {
+		// The rows were label-filtered when they were cached, up to an hour
+		// ago and possibly on another node, whose invalidation on a label
+		// edit never reaches this one. Re-check them against the items'
+		// labels as they stand now (one query, restricted viewers only;
+		// nil set = no restriction), with the rule the item page applies,
+		// so a newly blocked title leaves the row at once.
+		var labelOK map[uuid.UUID]struct{}
+		if labels.Active() {
+			ids := make([]uuid.UUID, 0, len(trRows))
+			for _, row := range trRows {
+				if libAllowed(row.LibraryID) {
+					ids = append(ids, row.ID)
+				}
+			}
+			labelOK = labelPermittedSet(r.Context(), claims, ids)
+		}
 		for _, row := range trRows {
-			if !libAllowed(row.LibraryID) {
+			if !libAllowed(row.LibraryID) || !inLabelSet(labelOK, row.ID) {
 				continue
 			}
 			out.Trending = append(out.Trending, HubItem{

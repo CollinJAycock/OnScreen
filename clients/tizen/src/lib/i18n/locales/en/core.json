@@ -44,6 +44,7 @@
   "login.changeUser": "change user",
   "login.signingIn": "Signing in…",
   "login.verificationFailed": "Verification failed",
+  "login.totpLocked": "Too many wrong codes today, so authenticator codes are turned off for this account for now. Enter one of your recovery codes, or ask an admin to reset your two-factor sign-in.",
   "login.failed": "Login failed",
   "login.otherDevice": "Sign in with another device",
 

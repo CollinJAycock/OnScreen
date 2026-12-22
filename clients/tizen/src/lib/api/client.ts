@@ -156,9 +156,12 @@ export class ApiError extends Error {
   }
 }
 
+/** A 401. code is the server's error code when the body carried one (the
+ *  2FA step's TOTP_LOCKED: the daily cap refuses even the right code), else
+ *  UNAUTHORIZED; the message stays generic either way. */
 export class Unauthorized extends ApiError {
-  constructor() {
-    super(401, 'UNAUTHORIZED', 'not authenticated');
+  constructor(code = 'UNAUTHORIZED') {
+    super(401, code, 'not authenticated');
   }
 }
 
@@ -594,8 +597,19 @@ export class ApiClient {
     }
 
     if (resp.status === 401) {
+      // Keep the server's code: on the 2FA step, TOTP_LOCKED (past the daily
+      // cap the right code is refused too) needs saying, where any other 401
+      // is just "try again". The body is read inside the request timer, as
+      // below.
+      let code: string | undefined;
+      try {
+        const j = await resp.json();
+        if (typeof j?.error?.code === 'string' && j.error.code) code = j.error.code;
+      } catch {
+        // non-JSON (or cut off) body: a plain 401
+      }
       clearTimeout(timer);
-      throw new Unauthorized();
+      throw new Unauthorized(code);
     }
 
     // fetch() resolved on the headers; the request's timer runs on until the

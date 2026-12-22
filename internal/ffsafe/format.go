@@ -2,6 +2,7 @@ package ffsafe
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"strings"
@@ -38,21 +39,83 @@ func LooksLikeReferenceFile(path string) bool {
 		return false
 	}
 	defer f.Close()
+	return looksLikeReference(f)
+}
+
+// SniffReference is LooksLikeReferenceFile for content read from r, front to
+// back and at most once: an object in a media store, whose signed URL would
+// otherwise reach ffprobe / ffmpeg with the network stack enabled, so a
+// manifest object made them fetch every URL it names before any format check
+// ran. It reads at most the 2 MiB window, usually a few bytes. A read error
+// other than EOF is returned (with false) so the caller can refuse the source
+// rather than treat an unread object as safe.
+func SniffReference(r io.Reader) (bool, error) {
+	p := &prefixReader{r: r, max: referenceSniffWindow}
+	if looksLikeReference(p) {
+		return true, nil
+	}
+	return false, p.err
+}
+
+// looksLikeReference is the check shared by LooksLikeReferenceFile and
+// SniffReference; rs is only ever sought to offsets inside the window.
+func looksLikeReference(rs io.ReadSeeker) bool {
 	var hdr [10]byte
-	n, _ := io.ReadFull(f, hdr[:])
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
+	n, _ := io.ReadFull(rs, hdr[:])
+	if _, err := rs.Seek(0, io.SeekStart); err != nil {
 		return false
 	}
-	if IsReferenceText(textPrefix(f, referenceSniffWindow)) {
+	if IsReferenceText(textPrefix(rs, referenceSniffWindow)) {
 		return true
 	}
 	// ffmpeg hands its probes the buffer after a leading ID3v2 tag.
 	if l, ok := id3v2TagLen(hdr[:n]); ok && l+16 < referenceSniffWindow {
-		if _, err := f.Seek(l, io.SeekStart); err == nil {
-			return IsReferenceText(textPrefix(f, int(referenceSniffWindow-l)))
+		if _, err := rs.Seek(l, io.SeekStart); err == nil {
+			return IsReferenceText(textPrefix(rs, int(referenceSniffWindow-l)))
 		}
 	}
 	return false
+}
+
+// prefixReader serves Read and Seek over the first max bytes of r, reading r
+// sequentially and keeping what it has read, so a stream that can't seek
+// cheaply (an object-storage GET, where every seek is a new request) is read
+// once. err records the first read error other than EOF.
+type prefixReader struct {
+	r   io.Reader
+	buf []byte
+	pos int
+	max int
+	eof bool
+	err error
+}
+
+func (p *prefixReader) Read(b []byte) (int, error) {
+	for p.pos >= len(p.buf) && !p.eof && len(p.buf) < p.max {
+		chunk := make([]byte, min(32<<10, p.max-len(p.buf)))
+		n, err := p.r.Read(chunk)
+		p.buf = append(p.buf, chunk[:n]...)
+		if err != nil {
+			p.eof = true
+			if err != io.EOF {
+				p.err = err
+			}
+		}
+	}
+	if p.pos >= len(p.buf) {
+		return 0, io.EOF
+	}
+	n := copy(b, p.buf[p.pos:])
+	p.pos += n
+	return n, nil
+}
+
+func (p *prefixReader) Seek(off int64, whence int) (int64, error) {
+	if whence != io.SeekStart || off < 0 || off > int64(p.max) {
+		return 0, errors.New("ffsafe: prefixReader seeks only from the start, inside its window")
+	}
+	p.pos = int(off)
+	return off, nil
 }
 
 // IsReferenceText reports whether text (a file's leading bytes up to its first

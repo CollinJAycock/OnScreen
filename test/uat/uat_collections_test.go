@@ -72,6 +72,9 @@ func (stubCollectionDB) CountItemsByGenre(context.Context, gen.CountItemsByGenre
 func (stubCollectionDB) ListDistinctGenres(context.Context, uuid.UUID) ([]string, error) {
 	return nil, nil
 }
+func (stubCollectionDB) ListVisibleEventCollectionIDs(context.Context, gen.ListVisibleEventCollectionIDsParams) ([]uuid.UUID, error) {
+	return nil, nil
+}
 
 // stubFranchiseDB satisfies v1.CollectionFranchiseDB: the collection is
 // visible, has a two-part snapshot, and nothing is owned.

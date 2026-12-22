@@ -41,7 +41,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	rtmp "github.com/yutopp/go-rtmp"
@@ -50,13 +52,152 @@ import (
 )
 
 const (
-	// rtmpMaxConns bounds concurrent ingest connections so unauthenticated
-	// peers can't exhaust goroutines/buffers before the publish-key check.
-	rtmpMaxConns = 64
+	// rtmpMaxConns bounds every concurrent ingest connection, live publishers
+	// included: a backstop on goroutines and sockets. It sits above
+	// rtmpMaxPreAuthConns so a peer past the pre-auth caps is accepted and
+	// refused at once instead of waiting in the kernel backlog.
+	rtmpMaxConns = 128
+	// rtmpMaxPreAuthConns and rtmpMaxPreAuthConnsPerIP cap the connections
+	// not yet authorized to publish, in total and per source address (an
+	// IPv6 /64 counts as one address, since one host usually holds the whole
+	// prefix). rtmpPreAuthMaxBytes bounds what each of them may send; these
+	// bound how many there are, so the memory go-rtmp spends buffering and
+	// decoding unauthenticated input has a fixed ceiling. OBS or ffmpeg opens
+	// one connection per output and authenticates within a second, so 8 at
+	// once from one address is plenty.
+	rtmpMaxPreAuthConns      = 64
+	rtmpMaxPreAuthConnsPerIP = 8
 	// rtmpHandshakeTimeout drops a connection that hasn't authenticated
 	// (reached OnPublish) within this window.
 	rtmpHandshakeTimeout = 15 * time.Second
+	// rtmpPreAuthMaxBytes is how much a peer may send before its publish is
+	// authorized: the handshake (~3 KB), connect, createStream, publish and
+	// the odd control message come to well under 8 KB from OBS or ffmpeg.
+	// go-rtmp buffers and AMF0-decodes whole messages of up to 16 MiB before
+	// OnPublish sees a key, and never enforces its own MaxMessageSize, so this
+	// cap is what bounds what an unauthenticated peer can make it parse.
+	rtmpPreAuthMaxBytes = 64 << 10
 )
+
+// errRTMPPreAuthLimit ends a connection that sent more than
+// rtmpPreAuthMaxBytes without being authorized to publish.
+var errRTMPPreAuthLimit = errors.New("livetv: rtmp peer sent too much before publishing")
+
+// rtmpPreAuthGate counts the connections that have not been authorized to
+// publish yet, in total and per source address (see rtmpMaxPreAuthConns).
+type rtmpPreAuthGate struct {
+	maxTotal, maxPerAddr int
+
+	mu     sync.Mutex
+	total  int
+	byAddr map[netip.Prefix]int
+}
+
+func newRTMPPreAuthGate(maxTotal, maxPerAddr int) *rtmpPreAuthGate {
+	return &rtmpPreAuthGate{maxTotal: maxTotal, maxPerAddr: maxPerAddr, byAddr: make(map[netip.Prefix]int)}
+}
+
+// acquire takes a slot for a connection from addr. ok is false when either
+// cap is already reached; otherwise release gives the slot back, and may be
+// called any number of times.
+func (g *rtmpPreAuthGate) acquire(addr net.Addr) (release func(), ok bool) {
+	key := rtmpPeerKey(addr)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.total >= g.maxTotal || g.byAddr[key] >= g.maxPerAddr {
+		return nil, false
+	}
+	g.total++
+	g.byAddr[key]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			g.total--
+			if g.byAddr[key]--; g.byAddr[key] <= 0 {
+				delete(g.byAddr, key)
+			}
+		})
+	}, true
+}
+
+// rtmpPeerKey is what the per-address cap counts by: the IP of an IPv4 peer,
+// the /64 of an IPv6 one. An address with no parsable IP (net.Pipe in tests)
+// falls into one shared bucket.
+func rtmpPeerKey(addr net.Addr) netip.Prefix {
+	var ip netip.Addr
+	if ta, ok := addr.(*net.TCPAddr); ok {
+		ip, _ = netip.AddrFromSlice(ta.IP)
+	} else if addr != nil {
+		if ap, err := netip.ParseAddrPort(addr.String()); err == nil {
+			ip = ap.Addr()
+		}
+	}
+	ip = ip.Unmap()
+	switch {
+	case ip.Is4():
+		return netip.PrefixFrom(ip, 32)
+	case ip.Is6():
+		p, _ := ip.WithZone("").Prefix(64)
+		return p
+	}
+	return netip.Prefix{}
+}
+
+// rtmpConn is the net.Conn handed to go-rtmp. Until authenticated is called
+// (from OnPublish, once the stream key checks out) reads are capped at
+// rtmpPreAuthMaxBytes in total, and the connection holds a pre-auth slot
+// (rtmpPreAuthGate) that authenticated or Close gives back.
+//
+// Read runs only on go-rtmp's per-connection read goroutine, which is also
+// where OnPublish runs, so remaining needs no lock; authed is atomic anyway
+// so a stray reader elsewhere can't race it.
+type rtmpConn struct {
+	net.Conn
+	authed    atomic.Bool
+	remaining int
+	release   func() // gives back the pre-auth slot; nil when there is none
+}
+
+func newRTMPConn(c net.Conn, release func()) *rtmpConn {
+	return &rtmpConn{Conn: c, remaining: rtmpPreAuthMaxBytes, release: release}
+}
+
+// Close gives back the pre-auth slot (if the publish was never authorized)
+// and closes the connection; go-rtmp calls it once the session ends.
+func (c *rtmpConn) Close() error {
+	if c.release != nil {
+		c.release()
+	}
+	return c.Conn.Close()
+}
+
+func (c *rtmpConn) Read(p []byte) (int, error) {
+	if c.authed.Load() {
+		return c.Conn.Read(p)
+	}
+	if c.remaining <= 0 {
+		return 0, errRTMPPreAuthLimit
+	}
+	if len(p) > c.remaining {
+		p = p[:c.remaining]
+	}
+	n, err := c.Conn.Read(p)
+	c.remaining -= n
+	return n, err
+}
+
+// authenticated lifts the pre-auth read cap and the handshake deadline and
+// gives back the pre-auth slot: the publish is authorized and the long-lived
+// media stream may flow.
+func (c *rtmpConn) authenticated() {
+	c.authed.Store(true)
+	if c.release != nil {
+		c.release()
+	}
+	_ = c.SetReadDeadline(time.Time{})
+}
 
 const (
 	// TunerTypeRTMP is the backend type for an RTMP live-broadcast device.
@@ -108,6 +249,7 @@ type RTMPServer struct {
 
 	srv      *rtmp.Server
 	listener net.Listener
+	preAuth  *rtmpPreAuthGate
 
 	authMu    sync.RWMutex
 	authorize func(streamKey string) bool
@@ -123,6 +265,7 @@ func NewRTMPServer(addr string, logger *slog.Logger) *RTMPServer {
 	return &RTMPServer{
 		addr:      addr,
 		logger:    logger,
+		preAuth:   newRTMPPreAuthGate(rtmpMaxPreAuthConns, rtmpMaxPreAuthConnsPerIP),
 		publishes: make(map[string]*rtmpPublish),
 	}
 }
@@ -155,18 +298,35 @@ func (s *RTMPServer) Start() error {
 	if err != nil {
 		return fmt.Errorf("rtmp listen %s: %w", s.addr, err)
 	}
-	// Cap concurrent connections before the publish-key check (DoS guard).
+	// Cap concurrent connections of any kind (DoS backstop); the pre-auth
+	// gate in OnConnect is the tighter cap on unauthenticated ones.
 	ln = netutil.LimitListener(ln, rtmpMaxConns)
 	s.listener = ln
 	s.srv = rtmp.NewServer(&rtmp.ServerConfig{
 		OnConnect: func(conn net.Conn) (io.ReadWriteCloser, *rtmp.ConnConfig) {
+			release, ok := s.preAuth.acquire(conn.RemoteAddr())
+			if !ok {
+				// Too many unauthenticated connections, in total or from
+				// this address: hang up before go-rtmp reads a byte (its
+				// handshake fails on the closed conn and the goroutine
+				// ends). Debug, not Warn: a flood would flood the log.
+				s.logger.Debug("rtmp connection refused: too many unauthenticated connections",
+					"remote", conn.RemoteAddr().String())
+				_ = conn.Close()
+				return conn, &rtmp.ConnConfig{}
+			}
 			// Drop a connection that doesn't authenticate (reach OnPublish)
 			// within the handshake window so an idle/unauthenticated peer
-			// can't pin a goroutine + buffers; cleared once a publish is
-			// accepted (the session is then long-lived). ConnConfig defaults
-			// (4KB buffers, 16MB max chunk, discarded logger) are appropriate.
+			// can't pin a goroutine + buffers, and cap what it may send
+			// meanwhile (rtmpConn); both, and the pre-auth slot, are given
+			// up once a publish is accepted (the session is then
+			// long-lived). The remaining ConnConfig defaults (4KB buffers,
+			// discarded logger) are fine; its MaxMessageSize is not
+			// enforced by go-rtmp v0.0.7, which is why the cap lives in the
+			// conn.
 			_ = conn.SetReadDeadline(time.Now().Add(rtmpHandshakeTimeout))
-			return conn, &rtmp.ConnConfig{Handler: &rtmpHandler{server: s, rawConn: conn}}
+			rc := newRTMPConn(conn, release)
+			return rc, &rtmp.ConnConfig{Handler: &rtmpHandler{server: s, rawConn: rc}}
 		},
 	})
 	go func() {
@@ -258,7 +418,7 @@ type rtmpHandler struct {
 	rtmp.DefaultHandler
 	server  *RTMPServer
 	conn    *rtmp.Conn
-	rawConn net.Conn // underlying TCP conn — used to clear the handshake deadline on publish
+	rawConn *rtmpConn // the capped TCP conn: OnPublish lifts its pre-auth limits
 	key     string
 	pub     *rtmpPublish
 
@@ -281,10 +441,10 @@ func (h *rtmpHandler) OnPublish(_ *rtmp.StreamContext, _ uint32, cmd *rtmpmsg.Ne
 	}
 	h.key = cmd.PublishingName
 	h.pub = pub
-	// Authenticated: clear the handshake read deadline so the long-lived
-	// publish stream isn't torn down mid-broadcast.
+	// Authenticated: clear the handshake read deadline and the pre-auth byte
+	// cap so the long-lived publish stream isn't torn down mid-broadcast.
 	if h.rawConn != nil {
-		_ = h.rawConn.SetReadDeadline(time.Time{})
+		h.rawConn.authenticated()
 	}
 	return nil
 }

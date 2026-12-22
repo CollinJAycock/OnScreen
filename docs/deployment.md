@@ -19,7 +19,7 @@
 |---|---|---|---|
 | `:7070` | `LISTEN_ADDR` | HTTP/S API + web UI | Public (front with TLS / reverse proxy) |
 | `127.0.0.1:7071` | `METRICS_ADDR` | Prometheus `/metrics` **and unauthenticated `/debug/pprof`** | Loopback by default — keep private. pprof leaks heap/goroutine memory (live tokens), cmdline, and webhook URLs. Only widen behind a firewall. |
-| `:1935` | `RTMP_LISTEN_ADDR` (if `RTMP_ENABLED`) | RTMP "go live" ingest | Reachable by broadcasters; publishes require a valid stream key. |
+| `:1935` | `RTMP_LISTEN_ADDR` (only with `RTMP_ENABLED=true`; off by default) | RTMP "go live" ingest | Reachable by broadcasters; publishes require a valid stream key. Until a publish is authorized a peer may send at most 64 KiB, and at most 64 such unauthenticated connections are open at once (8 per source IP, or per IPv6 /64); more are hung up on. |
 | `:7073` | `WORKER_ADDR` (standalone `cmd/worker`) | Transcode-fleet HLS segment server | Requires a `SECRET_KEY`-derived bearer, so every fleet node needs the same `SECRET_KEY`. The embedded worker binds loopback. |
 | `:7368/udp` | `DISCOVERY_PORT` | LAN auto-discovery | Unauthenticated; answers only loopback / private / link-local senders with server name / machine-id / version. Set `DISCOVERY_ENABLED=false` on untrusted L2 segments. |
 
@@ -43,7 +43,15 @@ rest of the network posture.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `DATABASE_RO_URL` | Falls back to `DATABASE_URL` | Read-replica connection string. Set this if you run a read replica for query offloading. |
+| `DATABASE_RO_URL` | Falls back to `DATABASE_URL` | Read-replica connection string. Set this if you run a read replica for query offloading, or to change the read pool's 30-second statement timeout (see below). |
+
+Each of the two connection pools (read-write and read) holds 2 connections per CPU, at least 4 and at most 20. To size them yourself, add `pool_max_conns` (and optionally `pool_min_conns`) to the connection string, e.g. `...?sslmode=disable&pool_max_conns=10`; a value there wins over the default. Keep both pools together under PostgreSQL's `max_connections` (default 100).
+
+Only the server's pools read the `pool_*` parameters. PostgreSQL refuses them as connection settings, so the `goose` CLI, which passes them on, fails to connect, and `psql`, `pg_dump` and `pg_restore` refuse the whole connection string. OnScreen drops them wherever it hands the URL on: backups and restores (`pg_dump`, `pg_restore`), migrations (`server migrate`, `AUTO_MIGRATE`, and the goose runs in `make migrate`, the Linux package's `migrate.sh` and `docker/deploy-gpu.sh`) and the settings it reads at boot. For backups and restores it also drops pgx's own `default_query_exec_mode`, which the HA compose sets and libpq refuses too. A tool you run on the URL yourself needs a copy without them; for the `pool_*` ones, `printf '%s' "$DATABASE_URL" | sh scripts/dsn-without-pool-params.sh` prints it.
+
+The read pool cancels any statement that runs longer than 30 seconds (`statement_timeout`, set with a `SET` after each connection opens, which works through pgBouncer in session mode). A few background reads on it have a longer budget of their own and run in their own read-only transaction with that limit instead: the home page's Trending row (2 minutes; it is fetched in the background and cached) and the static-ABR pre-encode's popularity pass (10 minutes). The read-write pool, which also runs migrations, refreshes, backups and purges, has no limit.
+
+To change the read pool's limit when it connects straight to PostgreSQL, set `DATABASE_RO_URL` to a copy of `DATABASE_URL` with `statement_timeout` added (e.g. `...?sslmode=disable&statement_timeout=60s`, or `0` for none). Do this on a single-node install too: there `DATABASE_RO_URL` is normally unset and falls back to `DATABASE_URL`. **Never add `statement_timeout` to `DATABASE_URL`.** `psql`, `pg_dump` and `pg_restore` refuse it in a connection string, so backups and restores fail, and every connection the server opens from `DATABASE_URL` (the read-write pool, `server migrate`, `AUTO_MIGRATE`) would get the limit, cancelling any migration, matview refresh or purge that runs longer. pgBouncer refuses the parameter as well, so don't add it to a URL that points at pgBouncer; the 30-second limit applies there.
 
 ### Cache
 
@@ -73,7 +81,7 @@ General ▸ Server** (restart-required).
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `NODE_ID` | host name | Stable identity used to key this node's row in `node_settings` (Settings ▸ Nodes). |
+| `NODE_ID` | host name | Identity used to key this node's row in `node_settings` (Settings ▸ Nodes) and to route DVR post-processing. A container's host name changes every time it is recreated (an upgrade), so set a fixed value on a single-server install; the shipped `docker-compose.yml`, TrueNAS compose file and Unraid template set `NODE_ID=onscreen` (add it to a compose file you wrote yourself). Must be unique per replica: leave it unset on replicas that share one configuration (the HA stack), so each keeps its own host name. An install that pinned `hostname:` or uses host networking has its per-node settings saved under that host name (still listed under Settings ▸ Nodes): set `NODE_ID` to the old host name when upgrading to keep them. |
 | `IGNORE_NODE_DB_CONFIG` | `false` | Break-glass: boot from env/defaults only, ignoring the `node_settings` row. Recovers a node locked out by a bad bind address. |
 | `LISTEN_ADDR` | `:7070` | Address the HTTP server binds to (per-node UI override). |
 | `METRICS_ADDR` | `127.0.0.1:7071` | Address for the Prometheus metrics endpoint and `/debug/pprof` (per-node UI override). In a container, set `0.0.0.0:7071` and keep the published port loopback-only. |
@@ -86,12 +94,15 @@ General ▸ Server** (restart-required).
 | `DISCOVERY_ENABLED` | `true` | Answer LAN auto-discovery broadcasts. |
 | `DISCOVERY_PORT` | `7368` | UDP port for LAN discovery. |
 | `TZ` | (host zone; UTC in the images) | Default household time zone (IANA name, e.g. `America/Chicago`) for parental watch limits: allowed hours and the daily-limit reset. Settings ▸ System ▸ **Time zone** overrides it for every node without a restart. The compose files pass it through from `.env`. |
-| `AUTO_MIGRATE` | `false` | Apply pending database migrations at startup, before serving. Use it when there is no separate migrate step (single-container installs). |
+| `AUTO_MIGRATE` | `false` | Apply pending database migrations at startup, before serving. Use it when there is no separate migrate step (single-container installs). The run (here and in `server migrate`) may take 2 minutes, or 15 when a pending migration builds an index `CONCURRENTLY` (00070): such a build first waits for every transaction already open on the database, a running `pg_dump` or a long refresh on another replica included. While it waits the server logs, every 30 seconds, which session it is waiting on (`migration waiting on another session`, with that session's pid, client and query). A run that times out fails the boot; the next start picks up where it stopped. |
 | `ALLOW_PUBLIC_SETUP` | `false` | First-run setup (creating the first admin) is accepted only from the local network or a local host name. Set `true` only if you must finish setup over the internet, and finish it promptly. |
 | `PUBLIC_ASSET_CACHE` | `false` | Send resized artwork with `Cache-Control: public` so a CDN in front can cache it. Only set it with a CDN deployed. |
+| `S3_CLIENT_PRESIGN` | `false` | With object storage **and a CDN base** set in Storage settings, redirect clients (direct play, download, artwork, OPDS cover, static-ABR segments) to time-limited presigned bucket URLs instead of streaming those bytes through the server. Set it only when the bucket endpoint is reachable from every client and allows the web app's origin in its CORS rule. Without a CDN base clients always get presigned URLs. See [High Availability, Object Storage & Multi-Site](#high-availability-object-storage--multi-site). |
 | `STATIC_ABR_ENABLED` | `false` | Pre-encode the ABR ladder for the most-played titles to the media store. Worthwhile mainly with object storage and a CDN. |
 | `STATIC_ABR_ROOT` | (none) | Key prefix for static-ABR output. Leave empty for object storage; set a directory for a local static root. |
 | `SITE_ID` | (none) | This deployment's site name for multi-site DR, reported on `/health/cluster`. |
+| `BACKUP_ALLOWED_DIRS` | (none) | Comma-separated network shares (`\\nas\backups`) or `\\?\` device paths the scheduled `backup_database` task may write to. Any local absolute directory needs no entry; a network or device `output_dir` outside this list is refused. See [Database backups](#database-backups). |
+| `LIBRARY_LINK_ROOTS` | (none) | Comma-separated absolute directories, besides each library's own folders, that a symbolic link in a library folder may point into for OnScreen to read it as artwork or a sidecar (`.lrc` lyrics, `.nfo` metadata, folder / cover art). A link that resolves anywhere else is not read: its artwork is served only decoded and re-encoded (so a link to a non-image file is a 404) and its sidecars are skipped. Media files themselves may still link anywhere (debrid / rclone mounts); they are served only when the scan found media in them and the file the link leads to still has the size and content hash the scan recorded (a link re-pointed since the last scan is a 404 until the next scan re-reads it; the first play of a linked title reads 12 MiB of it to check). Set it if your posters or sidecars are links into a shared folder outside the library. |
 | `VALKEY_SENTINEL_ADDRS` | (none) | Comma-separated Sentinel addresses. When set, Valkey is reached through Sentinel; `VALKEY_URL` still supplies auth, db and TLS (its host is ignored). |
 | `VALKEY_SENTINEL_MASTER` | `onscreen` | Sentinel master name. |
 | `VALKEY_SENTINEL_PASSWORD` | (none) | Password for the Sentinels themselves. |
@@ -110,7 +121,7 @@ An empty, zero or unparseable value falls back to the default.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `RTMP_ENABLED` | `true` | Run the embedded RTMP server that accepts OBS/ffmpeg pushes as Live TV channels. A bind failure is logged and the rest of the server still starts. |
+| `RTMP_ENABLED` | `false` | Run the embedded RTMP server that accepts OBS/ffmpeg pushes as Live TV channels. Off by default: the listener reads a peer's messages before any stream key is checked, so only turn it on (and only publish the port) if you broadcast. A bind failure is logged and the rest of the server still starts. Earlier releases defaulted to `true`. |
 | `RTMP_LISTEN_ADDR` | `:1935` | RTMP listen address. Must be reachable by broadcasters. |
 | `RTMP_PUBLIC_HOST` | (none) | Host name shown in the ingest URL in the broadcast admin UI. Empty uses the request's host. |
 
@@ -123,6 +134,25 @@ The rest of DVR post-processing (remux, transcode, delete original, commercials)
 | `ONSCREEN_DVR_POSTPROCESS_SCRIPT` | (none) | Program run after each recording is post-processed, with the recording's path as its only argument (run directly, no shell). 30-minute timeout; its output goes to the server log. |
 | `ONSCREEN_COMSKIP_PATH` | (none) | comskip executable for commercial detection. Unset uses the built-in black-frame + silence detector. |
 | `ONSCREEN_COMSKIP_INI` | (none) | comskip `.ini` file, passed as `--ini=<file>` when set. |
+
+With several server replicas (the HA stack), every replica runs the DVR. A
+recording is captured by the replica that claims it first (only that one tunes
+the channel), into its own `CACHE_PATH/dvr`, and that replica heartbeats it.
+Another replica marks a recording "interrupted" only once that heartbeat is
+three minutes old, so restarting one replica no longer stops the recordings the
+others are capturing. The capture limits (8 at once, 3 per user) count every
+replica's captures and are checked inside the claim, so replicas starting
+recordings at the same moment can't exceed them.
+
+Post-processing is queued for the replica that captured the recording, keyed by
+its `NODE_ID`, because the capture sits in that replica's own `CACHE_PATH/dvr`.
+Keep each replica's `NODE_ID` unique. It need not be stable: the host name
+default changes whenever a container is recreated, so the old name stops
+heartbeating, and three minutes later any server that can see the capture file
+(Docker Compose gives a recreated container the previous one's cache volume)
+takes the job over. A job that no server can see is failed after 15 minutes
+with "the server that captured this recording is no longer running", and can be
+queued again from a server that has the file.
 
 ### Worker
 
@@ -354,6 +384,38 @@ If you'd rather not run a separate `migrate` service, drop it (and the
 `depends_on: migrate` entries) and set `AUTO_MIGRATE: "true"` on the server: it
 then applies pending migrations at startup, before serving.
 
+The `migrate` service, here and in the compose files in `docker/`, runs plain
+`goose`. A migration that builds an index `CONCURRENTLY` (00070) first waits
+for every transaction already open on the database to end: a scheduled
+backup's `pg_dump`, or a long refresh or scan on the old server if it is still
+running. `goose` waits for as long as that takes, with no time limit and
+nothing in its log, and the server doesn't start until it is done; `server
+migrate` and `AUTO_MIGRATE` give the run 15 minutes and log every 30 seconds
+which session they are waiting on. If `migrate` sits at 00070, list the
+sessions it waits for, then let them finish or end one with
+`SELECT pg_terminate_backend(<pid>)`:
+
+```bash
+docker compose exec postgres psql -U onscreen -d onscreen -c "
+  SELECT b.pid, now() - b.xact_start AS open_for, b.application_name, left(b.query, 80) AS query
+  FROM pg_stat_activity w
+  CROSS JOIN LATERAL unnest(pg_blocking_pids(w.pid)) AS bp(pid)
+  JOIN pg_stat_activity b ON b.pid = bp.pid
+  WHERE w.query ILIKE '%INDEX CONCURRENTLY%'"
+```
+
+To get the server's time limit and log lines instead, have the `migrate`
+service run the server's migrate step: keep its `depends_on` and `restart`,
+give it the OnScreen image (the HA compose's `migrate` uses goose's own), and
+replace `entrypoint` and `command` with
+
+```yaml
+  migrate:
+    entrypoint: ["/usr/local/bin/server", "migrate"]
+    environment:
+      DATABASE_URL: postgres://onscreen:${DB_PASS:?DB_PASS is required}@postgres:5432/onscreen?sslmode=disable
+```
+
 ### 4. Start everything
 
 ```bash
@@ -584,7 +646,7 @@ Or place these in an environment file and load with your init system (see system
 
 ```bash
 make migrate DATABASE_URL="$DATABASE_URL"
-# or directly:
+# or directly (goose refuses pool_* parameters; make migrate drops them):
 goose -dir internal/db/migrations postgres "$DATABASE_URL" up
 ```
 
@@ -685,11 +747,19 @@ docker run --rm --network host --entrypoint /usr/local/bin/goose \
 DATABASE_URL="postgres://onscreen:pass@localhost:5432/onscreen?sslmode=disable" ./bin/server migrate
 ```
 
+Only `server migrate` (and `AUTO_MIGRATE`) bounds a run and reports what a
+`CONCURRENTLY` index build (00070) is waiting on. `make migrate`, the Linux
+package's `migrate.sh`, `docker/deploy-gpu.sh` and the `goose` commands above
+wait silently for as long as an open transaction holds the build up. The
+`migrate` service note under
+[Docker Compose Deployment](#docker-compose-deployment-recommended) shows how
+to find the session it waits on.
+
 ### Check migration status
 
 ```bash
 make migrate-status DATABASE_URL="$DATABASE_URL"
-# or
+# or (goose refuses pool_* parameters; make migrate-status drops them)
 goose -dir internal/db/migrations postgres "$DATABASE_URL" status
 ```
 
@@ -1062,6 +1132,20 @@ media.example.com {
 }
 ```
 
+If you use HAProxy, `option forwardfor` adds its own `X-Forwarded-For` line
+next to any the client sent; OnScreen reads every line and takes the
+right-most address that isn't a trusted proxy, so that's fine. HAProxy does
+not set `X-Real-IP`, though, so a value the client sends passes straight
+through and OnScreen falls back to it when every `X-Forwarded-For` address is
+a trusted one. Strip or overwrite it in the frontend:
+
+```
+frontend https
+    option forwardfor
+    http-request set-header X-Real-IP %[src]
+    http-request set-header X-Forwarded-Proto https
+```
+
 ---
 
 ## Post-quantum TLS
@@ -1145,12 +1229,22 @@ notification.
 - **Windows:** the path resolves to `\var\backups\onscreen` on the install
   drive; the installer creates it readable by SYSTEM and Administrators only.
   Point the task elsewhere (an absolute path) if that doesn't suit.
+- **Network shares:** an `output_dir` that is a UNC share (`\\nas\backups`,
+  `//nas/backups`) or a `\\?\` / `\\.\` device path is refused unless the
+  server's `BACKUP_ALLOWED_DIRS` lists it (or a directory above it). A dump
+  holds every credential hash, and on Windows writing to a share also sends the
+  service account's sign-in to that host, so only the operator who controls the
+  server's environment can name one. Local directories need no entry. A task
+  whose `output_dir` is refused fails its run with that reason (and sends the
+  `backup_failed` notification) until the directory is changed or allowed.
 
 Copy dumps off the host regularly; a dump on the same disk as the database
 doesn't survive losing that disk.
 
-**On demand.** **Settings ▸ Backup ▸ Download backup** (or
-`GET /api/v1/admin/backup`) streams a dump named with its schema version;
+**On demand.** **Settings ▸ Backup ▸ Download backup** streams a dump named
+with its schema version. It asks for the admin's password (and 2FA code) first:
+the step-up (`POST /api/v1/admin/backup/ticket`) mints a one-time ticket, valid
+for a minute, that `GET /api/v1/admin/backup?ticket=…` spends;
 **Restore database** (`POST /api/v1/admin/restore`) replaces the database with
 one and migrates an older dump forward.
 
@@ -1201,6 +1295,15 @@ Restart the process after any change.
 
 The `RETAIN_MONTHS` variable (default: 24) controls how long watch history is kept. Older records are purged automatically.
 
+Watch events are stored in one partition per month. At startup and on the 1st
+of each month, partitions that end before the retention horizon are dropped.
+The drop needs a brief exclusive lock on `watch_events`, so each attempt waits
+at most 2 seconds for it and is retried a few times; if a long-running query
+(a backup, an analytics export) holds the table the whole time, the log shows
+`failed to drop old partition` and the next run (the next restart or the 1st
+of next month) tries again. Events that fell into `watch_events_default` (a
+month with no partition when they were written) are not removed by retention.
+
 ---
 
 ## Troubleshooting
@@ -1219,7 +1322,10 @@ The server also refuses a key that looks like a placeholder (one containing
 `change-me`, `example`, `your-secret` and similar). If an existing install used
 one, rotate it with `cmd/rotate-key` (built from source; a dry run unless you
 pass `-apply`) rather than just replacing it, so the secrets encrypted under the
-old key are re-encrypted instead of lost.
+old key are re-encrypted instead of lost. A placeholder key is a leaked key:
+add `-revoke-sessions` so the sign-ins and API keys anyone could have minted
+with it end too (everyone signs in again), and review the audit log, as
+[Rotating SECRET_KEY](key-rotation.md#if-the-old-key-leaked) describes.
 
 ### Server won't start: "DATABASE_URL is required"
 
@@ -1369,8 +1475,8 @@ Every HA/scale feature is **opt-in and off by default** — the deployment above
 - **Object storage** (remove the local-disk SPOF; enable CDN offload): configure S3 / MinIO / Backblaze B2 / Wasabi / Cloudflare R2 from **Settings ▸ Integrations ▸ Storage** (no env var — it hot-swaps live). Every read and write path then routes through it.
 - **Valkey Sentinel** (HA lock/session/cache): deploy `docker/docker-compose.valkey-ha.yml`, set `VALKEY_SENTINEL_ADDRS`.
 - **PostgreSQL failover**: deploy `docker/docker-compose.postgres-ha.yml`, point `DATABASE_URL` at a multi-host failover DSN; add a promotion orchestrator (managed Multi-AZ / Patroni).
-- **CDN offload**: object-storage bytes offload via signed URLs automatically once a CDN base is set in Storage settings; for local-disk artwork set `PUBLIC_ASSET_CACHE=true`.
-- **Static-ABR** (`STATIC_ABR_ENABLED=true`): pre-encodes popular titles' ABR ladders to the store so hot-title playback serves from the CDN, not the live fleet.
+- **CDN offload**: with object storage, clients are redirected to time-limited presigned bucket URLs, which the bucket itself checks; a direct-play or download URL lives for the title's runtime plus 2 h (capped at 24 h). Because the bucket then serves every later Range request without OnScreen's per-request checks, viewers with a rating ceiling or label restriction, a parental watch limit or an admin-set stream limit get those bytes streamed through the server instead (plan bandwidth for them). A **CDN base** set in Storage settings is **unauthenticated**: its URLs are `cdnBase/objectKey`, with no signature and no expiry, so anyone who knows an object's path can fetch it. OnScreen therefore never hands a CDN URL to a client (stream, download, artwork, OPDS cover, static ABR); it uses the CDN base only for its transcode workers' source reads. Signed CDN URLs are not supported yet. **With a CDN base set, those client bytes stream through the server by default** (plan its bandwidth): such deployments used to send clients to the CDN, so their bucket endpoint is often reachable only from the LAN or the CDN (a self-hosted MinIO behind a tunnel, plain http) and has no CORS rule for the web app. Set `S3_CLIENT_PRESIGN=true` to redirect clients to presigned bucket URLs instead, once that endpoint is reachable from every client over a scheme they accept (https for a browser on an https page) and its CORS rule allows the web app's origin (`GET`, `HEAD`, the `Range` header) — as it already has to be without a CDN base. For local-disk artwork set `PUBLIC_ASSET_CACHE=true`.
+- **Static-ABR** (`STATIC_ABR_ENABLED=true`): pre-encodes popular titles' ABR ladders to the store so hot-title playback serves from the bucket (presigned segment URLs), not the live fleet.
 - **Multi-site DR**: set `SITE_ID`, monitor `GET /health/cluster` (`{site_id, role, replication_lag_seconds}`), and follow the failover/fail-back procedures.
 
 ### Split segment access (bypass a CDN/tunnel for video)

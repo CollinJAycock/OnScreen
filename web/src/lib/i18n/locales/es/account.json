@@ -68,6 +68,10 @@
   "pair.requestedFrom": "Solicitado desde",
   "pair.device": "Dispositivo",
   "pair.warn": "Si no iniciaste esto en un dispositivo tuyo, no continúes: quien pidió este código obtendrá acceso a tu cuenta.",
+  "pair.notRecognised": "No se reconoce ese código. Revisa el código en tu TV; puede que haya caducado.",
+  "pair.lookupRateLimited": "Se han comprobado demasiados códigos en poco tiempo. Espera un minuto y vuelve a comprobarlo.",
+  "pair.lookupFailed": "No se pudo comprobar ese código ahora mismo. Vuelve a comprobarlo dentro de un momento.",
+  "pair.checkAgain": "Volver a comprobar",
   "pair.authorising": "Autorizando…",
   "pair.authorise": "Autorizar dispositivo",
 

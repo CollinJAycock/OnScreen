@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/onscreen/onscreen/internal/db/gen"
@@ -13,10 +17,21 @@ import (
 
 // livetvAdapter implements livetv.Querier on top of the generated sqlc
 // methods. The adapter is the only place that knows about the gen.* types;
-// the livetv package itself only sees the domain types.
-type livetvAdapter struct{ q *gen.Queries }
+// the livetv package itself only sees the domain types. pool runs the EPG
+// refresh's write transaction (UpsertEPGPrograms).
+type livetvAdapter struct {
+	q    *gen.Queries
+	pool txBeginner
+}
 
-func newLiveTVAdapter(q *gen.Queries) *livetvAdapter { return &livetvAdapter{q: q} }
+// txBeginner is the slice of *pgxpool.Pool the adapter needs.
+type txBeginner interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+func newLiveTVAdapter(q *gen.Queries, pool txBeginner) *livetvAdapter {
+	return &livetvAdapter{q: q, pool: pool}
+}
 
 // ── Tuners ────────────────────────────────────────────────────────────────────
 
@@ -274,7 +289,137 @@ func (a *livetvAdapter) GetChannelByEPGID(ctx context.Context, epgChannelID stri
 	return channelFromGen(row), nil
 }
 
-func (a *livetvAdapter) UpsertEPGProgram(ctx context.Context, p livetv.UpsertEPGProgramParams) error {
+// epgWriteChunk is how many programme upserts go to Postgres per batch
+// round trip during an EPG refresh.
+const epgWriteChunk = 500
+
+// UpsertEPGPrograms writes one refresh's programmes in a single
+// transaction, epgWriteChunk upserts per pgx batch. A refresh used to send
+// each programme as its own autocommit statement: 170k statements (and WAL
+// flushes) for a 1,000-channel week. The upsert itself skips programmes
+// whose values are unchanged.
+//
+// With onRowErr nil, the first failing row aborts the refresh and nothing
+// is committed. Otherwise each chunk runs under a savepoint; a chunk that
+// fails is replayed row by row, each failing row is passed to onRowErr and
+// skipped, and the rest is written. written counts the rows that went
+// through (changed or not).
+func (a *livetvAdapter) UpsertEPGPrograms(ctx context.Context, ps []livetv.UpsertEPGProgramParams, onRowErr func(livetv.UpsertEPGProgramParams, error)) (int, error) {
+	if len(ps) == 0 {
+		return 0, nil
+	}
+	tx, err := a.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin epg write: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }() // no-op once committed
+
+	written := 0
+	for start := 0; start < len(ps); start += epgWriteChunk {
+		chunk := ps[start:min(start+epgWriteChunk, len(ps))]
+		if onRowErr == nil {
+			if i, err := sendEPGBatch(ctx, tx, chunk); err != nil {
+				return 0, fmt.Errorf("upsert program %s: %w", chunk[i].SourceProgramID, err)
+			}
+			written += len(chunk)
+			continue
+		}
+		n, err := upsertEPGChunkSkippingFailures(ctx, tx, chunk, onRowErr)
+		if err != nil {
+			return 0, err
+		}
+		written += n
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit epg write: %w", err)
+	}
+	return written, nil
+}
+
+// upsertEPGChunkSkippingFailures sends chunk under a savepoint; if the batch
+// fails it rolls back to the savepoint and replays the rows one at a time,
+// each under its own savepoint, so only the failing rows are lost.
+func upsertEPGChunkSkippingFailures(ctx context.Context, tx pgx.Tx, chunk []livetv.UpsertEPGProgramParams, onRowErr func(livetv.UpsertEPGProgramParams, error)) (int, error) {
+	sp, err := tx.Begin(ctx) // SAVEPOINT
+	if err != nil {
+		return 0, err
+	}
+	if _, berr := sendEPGBatch(ctx, sp, chunk); berr == nil {
+		if err := sp.Commit(ctx); err != nil { // RELEASE SAVEPOINT
+			return 0, err
+		}
+		return len(chunk), nil
+	}
+	if err := sp.Rollback(ctx); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, p := range chunk {
+		rsp, err := tx.Begin(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if rerr := gen.New(rsp).UpsertEPGProgram(ctx, epgProgramArgs(p)); rerr != nil {
+			if err := rsp.Rollback(ctx); err != nil {
+				return 0, err
+			}
+			onRowErr(p, rerr)
+			continue
+		}
+		if err := rsp.Commit(ctx); err != nil {
+			return 0, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+// sendEPGBatch sends chunk's upserts to tx as one pgx batch. The SQL and
+// argument order come from the generated UpsertEPGProgram, queued through
+// batchQueue instead of run. On failure it returns the index of the first
+// row that failed; the transaction is then aborted.
+func sendEPGBatch(ctx context.Context, tx pgx.Tx, chunk []livetv.UpsertEPGProgramParams) (int, error) {
+	b := &pgx.Batch{}
+	queue := gen.New(batchQueue{b})
+	for _, p := range chunk {
+		_ = queue.UpsertEPGProgram(ctx, epgProgramArgs(p)) // only queues
+	}
+	br := tx.SendBatch(ctx, b)
+	for i := range chunk {
+		if _, err := br.Exec(); err != nil {
+			_ = br.Close()
+			return i, err
+		}
+	}
+	return 0, br.Close()
+}
+
+// batchQueue is a gen.DBTX whose Exec queues the statement on a pgx.Batch
+// instead of running it, so a generated :exec query can be batched without
+// copying its SQL out of the gen package. Queries are not supported.
+type batchQueue struct{ b *pgx.Batch }
+
+var errBatchQueueExecOnly = errors.New("batchQueue: only :exec queries can be queued")
+
+func (q batchQueue) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	q.b.Queue(sql, args...)
+	return pgconn.CommandTag{}, nil
+}
+
+func (batchQueue) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, errBatchQueueExecOnly
+}
+
+func (batchQueue) QueryRow(context.Context, string, ...any) pgx.Row {
+	return batchQueueRow{}
+}
+
+type batchQueueRow struct{}
+
+func (batchQueueRow) Scan(...any) error { return errBatchQueueExecOnly }
+
+// epgProgramArgs maps a domain programme to the generated upsert's params.
+func epgProgramArgs(p livetv.UpsertEPGProgramParams) gen.UpsertEPGProgramParams {
 	// category is `TEXT[] NOT NULL DEFAULT '{}'` — a nil Go slice gets
 	// sent as NULL by pgx, which violates the constraint even though the
 	// column has a default (defaults only kick in when the column is
@@ -302,7 +447,7 @@ func (a *livetvAdapter) UpsertEPGProgram(ctx context.Context, p livetv.UpsertEPG
 	if p.OriginalAirDate != nil {
 		args.OriginalAirDate = pgtype.Date{Time: *p.OriginalAirDate, Valid: true}
 	}
-	return a.q.UpsertEPGProgram(ctx, args)
+	return args
 }
 
 func (a *livetvAdapter) TrimOldEPGPrograms(ctx context.Context) error {

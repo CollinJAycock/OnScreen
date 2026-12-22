@@ -25,6 +25,7 @@ import (
 	"github.com/onscreen/onscreen/internal/audit"
 	"github.com/onscreen/onscreen/internal/dbtools"
 	"github.com/onscreen/onscreen/internal/i18n"
+	"github.com/onscreen/onscreen/internal/valkey"
 )
 
 // BackupHandler exposes admin-only DB backup/restore operations.
@@ -54,6 +55,10 @@ type BackupHandler struct {
 	expectedVersion int64
 	migFS           fs.FS // used by goose to bring an older restored dump forward
 	reauth          ReauthVerifier
+	// tickets holds the one-time download tickets the step-up mints
+	// (DownloadTicket) and Download spends. In-process until
+	// WithDownloadTickets shares them through Valkey.
+	tickets *backupTickets
 }
 
 // NewBackupHandler builds a handler bound to a database URL and the
@@ -67,7 +72,16 @@ func NewBackupHandler(databaseURL string, expectedVersion int64, migFS fs.FS, lo
 		logger:          logger,
 		expectedVersion: expectedVersion,
 		migFS:           migFS,
+		tickets:         newBackupTickets(nil, logger),
 	}
+}
+
+// WithDownloadTickets shares download tickets through Valkey, so the step-up
+// and the download can land on different API instances. nil keeps them in
+// this process.
+func (h *BackupHandler) WithDownloadTickets(v *valkey.Client) *BackupHandler {
+	h.tickets = newBackupTickets(v, h.logger)
+	return h
 }
 
 // auditActionBackupRestoreDenied records a restore refused at step-up
@@ -76,6 +90,11 @@ func NewBackupHandler(databaseURL string, expectedVersion int64, migFS fs.FS, lo
 // with its reveal.
 const auditActionBackupRestoreDenied = "backup.restore.denied"
 
+// auditActionBackupDownloadDenied records a backup download ticket refused at
+// step-up re-authentication: what a hijacked admin session trying to pull the
+// database looks like.
+const auditActionBackupDownloadDenied = "backup.download.denied"
+
 // WithAudit wires the audit logger so backup/restore actions are recorded.
 func (h *BackupHandler) WithAudit(a *audit.Logger) *BackupHandler {
 	h.audit = a
@@ -83,7 +102,9 @@ func (h *BackupHandler) WithAudit(a *audit.Logger) *BackupHandler {
 }
 
 // WithReauth requires a step-up credential check (password, plus TOTP when the
-// admin has 2FA) before a restore runs. Restore destroys the whole database and
+// admin has 2FA) before a restore runs and before a download ticket is minted.
+// A download hands over every password hash and encrypted secret on the
+// server, so it needs the same re-proof as a restore. Restore destroys the whole database and
 // runs as the app's DB role, so it must not be reachable on an admin session
 // alone (a stolen cookie or an XSS-driven request) — the operator must re-prove
 // their password at the moment of restore. nil leaves restore gated only by the
@@ -93,7 +114,67 @@ func (h *BackupHandler) WithReauth(v ReauthVerifier) *BackupHandler {
 	return h
 }
 
-// Download handles GET /api/v1/admin/backup.
+// DownloadTicket handles POST /api/v1/admin/backup/ticket: the step-up for a
+// backup download. Body {"password", "totp_code"} (the admin's own; the code
+// only with 2FA on). On success it returns a one-time ticket, valid for
+// backupTicketTTL and only for this admin, that GET /admin/backup?ticket=
+// spends. Without it a stolen admin cookie or bearer, or one XSS fetch in an
+// admin tab, pulled the whole database (every bcrypt hash to crack offline) in
+// one GET. A federated admin has no local password and proceeds, as with
+// restore (logged). A refused step-up is audited as backup.download.denied.
+func (h *BackupHandler) DownloadTicket(w http.ResponseWriter, r *http.Request) {
+	claims := middleware.ClaimsFromContext(r.Context())
+	if claims == nil {
+		respond.Unauthorized(w, r)
+		return
+	}
+	if h.reauth == nil {
+		// Never in production (ValidateSecurityDeps refuses to start without
+		// it); fail closed rather than mint a ticket with no step-up.
+		respond.Fail(w, r, http.StatusNotImplemented, "NOT_CONFIGURED", "error.backup.stepUpUnavailable", nil)
+		return
+	}
+	body, ok := decodeStepUpBody(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	actor := claims.UserID
+	switch err := h.reauth.VerifyReauth(ctx, actor, body.Password, body.TOTPCode); {
+	case err == nil:
+	case errors.Is(err, ErrReauthNoLocalPassword):
+		if h.logger != nil {
+			h.logger.WarnContext(ctx, "backup: step-up skipped for federated admin (no local password)", "user_id", actor)
+		}
+	default:
+		if h.logger != nil {
+			h.logger.WarnContext(ctx, "backup: download step-up failed", "user_id", actor)
+		}
+		if h.audit != nil {
+			h.audit.Log(ctx, &actor, auditActionBackupDownloadDenied, "backup", nil, audit.ClientIP(r))
+		}
+		respond.Fail(w, r, http.StatusForbidden, "REAUTH_FAILED", "error.reauth.incorrectParens", nil)
+		return
+	}
+	ticket, expires, err := h.tickets.mint(ctx, actor)
+	if err != nil {
+		if h.logger != nil {
+			h.logger.ErrorContext(ctx, "backup: mint download ticket", "err", err)
+		}
+		respond.InternalError(w, r)
+		return
+	}
+	respond.Success(w, r, map[string]any{
+		"ticket":     ticket,
+		"expires_at": expires.UTC(),
+	})
+}
+
+// Download handles GET /api/v1/admin/backup?ticket=<ticket>.
+//
+// The ticket comes from DownloadTicket (the admin's password step-up) and is
+// spent here: one download per step-up, by the admin who earned it. Without a
+// live ticket the answer is 403 BACKUP_TICKET_REQUIRED, before pg_dump runs.
 //
 // Streams a pg_dump custom-format archive named
 // onscreen-backup-YYYYMMDD-HHMMSS-vN.dump where N is the current schema
@@ -115,6 +196,16 @@ func (h *BackupHandler) Download(w http.ResponseWriter, r *http.Request) {
 	if rc := http.NewResponseController(w); rc != nil {
 		_ = rc.SetWriteDeadline(time.Time{})
 		_ = rc.SetReadDeadline(time.Time{})
+	}
+
+	claims := middleware.ClaimsFromContext(r.Context())
+	if claims == nil {
+		respond.Unauthorized(w, r)
+		return
+	}
+	if err := h.tickets.take(r.Context(), claims.UserID, r.URL.Query().Get("ticket")); err != nil {
+		respond.Fail(w, r, http.StatusForbidden, "BACKUP_TICKET_REQUIRED", "error.backup.ticketRequired", nil)
+		return
 	}
 
 	if h.databaseURL == "" {
@@ -196,11 +287,9 @@ func (h *BackupHandler) Download(w http.ResponseWriter, r *http.Request) {
 	h.logger.Info("backup downloaded", "filename", filename, "bytes", info.Size(), "schema_version", h.expectedVersion)
 
 	if h.audit != nil {
-		if claims := middleware.ClaimsFromContext(r.Context()); claims != nil {
-			actor := claims.UserID
-			h.audit.Log(r.Context(), &actor, audit.ActionBackupDownload, filename,
-				map[string]any{"bytes": info.Size(), "schema_version": h.expectedVersion}, audit.ClientIP(r))
-		}
+		actor := claims.UserID
+		h.audit.Log(r.Context(), &actor, audit.ActionBackupDownload, filename,
+			map[string]any{"bytes": info.Size(), "schema_version": h.expectedVersion}, audit.ClientIP(r))
 	}
 }
 
@@ -607,9 +696,11 @@ func parseGooseVersion(out []byte) (int64, error) {
 // runGooseUp opens a one-shot stdlib connection and runs goose up against
 // the embedded migrations. We can't use the existing pgxpool because this
 // runs after a destructive --clean restore that may have invalidated the
-// pool's prepared statements; a fresh connection is the safe choice.
+// pool's prepared statements; a fresh connection is the safe choice. The
+// DSN loses its pool_* sizing first: through database/sql it would reach
+// Postgres as unknown startup parameters and fail the connection.
 func runGooseUp(ctx context.Context, dsn string, migFS fs.FS) error {
-	db, err := goose.OpenDBWithDriver("pgx", dsn)
+	db, err := goose.OpenDBWithDriver("pgx", dbtools.StripPoolParams(dsn))
 	if err != nil {
 		return fmt.Errorf("open db for migrate: %w", err)
 	}

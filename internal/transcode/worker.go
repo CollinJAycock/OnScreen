@@ -154,24 +154,33 @@ func parseMatrixRow(line string) (int, [3]int64, bool) {
 // landscape frame plus a "rotate 90°" matrix; a stream-copy remux into MPEG-TS
 // drops that matrix and the clip plays sideways, so the worker re-encodes it
 // with the rotation baked in (rotation.go) when rotationDeg != 0. Returns a
-// zero value on any probe error/timeout so a flaky probe never blocks playback.
-func probeSource(ctx context.Context, input string) sourceProbe {
+// zero value with ok=false on any probe error/timeout so a flaky probe never
+// blocks playback (and is never cached; see sourceProbeCache).
+func probeSource(ctx context.Context, input string) (sourceProbe, bool) {
 	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(pctx, "ffprobe",
+	out, err := exec.CommandContext(pctx, "ffprobe", sourceProbeArgs(input)...).Output()
+	if err != nil {
+		return sourceProbe{}, false
+	}
+	return parseSourceProbe(string(out)), true
+}
+
+// sourceProbeArgs is probeSource's ffprobe argv. It carries the same probe
+// caps as the ffmpeg run that follows (probeCapArgs): without them a Blu-ray
+// rip with many PGS tracks spends ffprobe's default analyzeduration per
+// subtitle stream before the encode can even start.
+func sourceProbeArgs(input string) []string {
+	args := []string{
 		"-v", "error",
 		"-select_streams", "v:0",
 		"-show_entries", "stream=extradata_size:stream_side_data=rotation,displaymatrix:stream_tags=rotate:format=bit_rate",
 		"-of", "default=nw=1",
-		// Confine the demuxer to protocols this input needs, so a crafted
-		// source can't turn a probe into an SSRF. Must precede the input.
-		"-protocol_whitelist", ffsafe.Whitelist(input),
-		input,
-	).Output()
-	if err != nil {
-		return sourceProbe{}
 	}
-	return parseSourceProbe(string(out))
+	args = append(args, probeCapArgs...)
+	// Confine the demuxer to protocols this input needs, so a crafted
+	// source can't turn a probe into an SSRF. Must precede the input.
+	return append(args, "-protocol_whitelist", ffsafe.Whitelist(input), input)
 }
 
 const heartbeatInterval = 2 * time.Second
@@ -210,6 +219,7 @@ type Worker struct {
 	mu               sync.Mutex
 	activeJobs       map[string]*os.Process // session_id → ffmpeg PID
 	segAuthToken     string                 // bearer required on the segment server (SECRET_KEY-derived); empty = open (tests / no SECRET_KEY)
+	probeCache       sourceProbeCache       // probeSource results per source identity (path, size, mtime)
 }
 
 // SetMaxSessions adjusts the worker's concurrent-session cap at runtime. Takes
@@ -448,7 +458,25 @@ func (w *Worker) Start(ctx context.Context) error {
 		return fmt.Errorf("worker register: %w", err)
 	}
 
-	go w.heartbeatLoop(ctx)
+	// The heartbeat goroutine also takes the worker out of the fleet the
+	// moment ctx is cancelled (deregister + hand its queue on), without
+	// waiting for jobLoop, whose in-flight BLPOP can take another 5 s.
+	hbDone := make(chan struct{})
+	var left bool
+	go func() {
+		defer close(hbDone)
+		left = w.heartbeatLoop(ctx)
+	}()
+	defer func() {
+		<-hbDone
+		// A dispatcher that listed the workers just before the
+		// deregistration may have pushed one more job onto this worker's
+		// queue since: hand that on too (it also clears the dispatch
+		// counters again).
+		if left {
+			w.handOnQueue()
+		}
+	}()
 	go w.startSegmentServer(ctx)
 
 	openclSummary := make([]string, 0, len(w.openclDevices))
@@ -500,14 +528,119 @@ func (w *Worker) register(ctx context.Context) error {
 	})
 }
 
+// deregister removes this worker's registration on a graceful stop. It runs
+// after ctx is cancelled, so it uses its own short deadline. Reports whether
+// the registration is gone.
+func (w *Worker) deregister() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := w.store.DeregisterWorker(ctx, w.id); err != nil {
+		w.logger.Warn("worker deregister failed; registration expires on its own",
+			"id", w.id, "err", err)
+		return false
+	}
+	w.logger.Info("transcode worker deregistered", "id", w.id, "addr", w.addr)
+	return true
+}
+
+// leave takes a stopping worker out of the fleet: it deregisters, so
+// DispatchJob stops routing to it, then hands the jobs already waiting on
+// its own queue to a running worker (or the global queue). Without the
+// hand-on they waited for this address to come back, which an HA replica
+// (advertising its container host name) never does. Reports whether the
+// worker was deregistered; if not, its queue is left alone, since a
+// re-dispatch could route straight back to it.
+func (w *Worker) leave() bool {
+	if !w.deregister() {
+		return false
+	}
+	w.handOnQueue()
+	return true
+}
+
+// handOnQueue re-dispatches the jobs on this (deregistered) worker's queue.
+func (w *Worker) handOnQueue() {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	n, err := w.store.RequeueWorkerJobs(ctx, w.addr)
+	if err != nil {
+		w.logger.Warn("stopping worker: hand on queued jobs", "addr", w.addr, "moved", n, "err", err)
+		return
+	}
+	if n > 0 {
+		w.logger.Info("stopping worker: handed queued jobs to the fleet", "addr", w.addr, "jobs", n)
+	}
+}
+
+// handBack re-dispatches a job this worker popped while stopping.
+func (w *Worker) handBack(job TranscodeJob) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	addr, err := w.store.DispatchJob(ctx, job)
+	if err != nil {
+		w.logger.Warn("stopping worker: could not hand back a queued job",
+			"session_id", job.SessionID, "err", err)
+		return
+	}
+	w.logger.Info("stopping worker: handed back a queued job",
+		"session_id", job.SessionID, "to", addr)
+}
+
+// queuedJobVerdict decides whether a job just popped from the queue is still
+// wanted, before any probe or ffmpeg spawn. A job outlives its session when
+// the client gave up or stopped while it sat in the queue (a worker restart,
+// a fleet outage that piled retries onto the global queue), or when the
+// session was restarted (an ABR rung seek bumps the incarnation) and a newer
+// job replaced this one. Running such a job holds a slot and ffprobes the
+// source until the watchdog's first check kills it, delaying real starts.
+//
+// Only a definitive answer drops the job: a store error keeps it, as in
+// watchdogVerdict, since an unreachable store proves nothing.
+func queuedJobVerdict(sess *Session, getErr error, jobIncarnation int) watchdogDecision {
+	if getErr != nil {
+		if errors.Is(getErr, valkey.ErrNotFound) {
+			return watchdogGone
+		}
+		return watchdogStoreError
+	}
+	if sess.Incarnation != jobIncarnation {
+		return watchdogSuperseded
+	}
+	return watchdogKeep
+}
+
+// admitQueuedJob looks up the job's session and reports whether to run it.
+func (w *Worker) admitQueuedJob(ctx context.Context, job TranscodeJob) bool {
+	gctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	sess, err := w.store.Get(gctx, job.SessionID)
+	switch verdict := queuedJobVerdict(sess, err, job.Incarnation); verdict {
+	case watchdogGone, watchdogSuperseded:
+		w.logger.Info("dropping queued transcode job",
+			"session_id", job.SessionID, "reason", string(verdict),
+			"job_incarnation", job.Incarnation,
+			"queued_for", time.Since(job.EnqueuedAt).Round(time.Millisecond))
+		return false
+	case watchdogStoreError:
+		w.logger.Warn("queued job: session lookup failed; running it anyway",
+			"session_id", job.SessionID, "err", err)
+	case watchdogKeep, watchdogIdle:
+		// Current job; idleness is the running watchdog's call.
+	}
+	return true
+}
+
 // heartbeatLoop refreshes the worker Valkey key every workerRefresh seconds.
-func (w *Worker) heartbeatLoop(ctx context.Context) {
+// When ctx is cancelled it takes the worker out of the fleet at once (leave);
+// it is the only writer of the registration, so nothing re-registers after.
+// Reports whether the worker was deregistered.
+func (w *Worker) heartbeatLoop(ctx context.Context) bool {
 	t := time.NewTicker(workerRefresh)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return w.leave()
 		case <-t.C:
 			if err := w.register(ctx); err != nil {
 				w.logger.Warn("worker heartbeat failed", "err", err)
@@ -537,11 +670,22 @@ func (w *Worker) jobLoop(ctx context.Context) error {
 
 		job, err := w.store.DequeueJob(ctx, w.addr, 5*time.Second)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
 			w.logger.Warn("dequeue error", "err", err)
 			continue
 		}
 		if job == nil {
 			continue // timeout, loop again
+		}
+		if ctx.Err() != nil {
+			// The BLPOP in flight when the worker began stopping returned a
+			// job (a dispatcher that listed the workers just before the
+			// deregistration): hand it to a running worker instead of
+			// starting it here, where the stop would kill it.
+			w.handBack(*job)
+			return nil
 		}
 
 		// Jobs routed via DispatchJob arrive pre-stamped; those pushed onto the
@@ -549,6 +693,11 @@ func (w *Worker) jobLoop(ctx context.Context) error {
 		// the cost here to keep load accounting honest either way.
 		if job.CostCenti == 0 {
 			job.CostCenti = JobCostCenti(job.Width, job.Height, job.Decision)
+		}
+		if !w.admitQueuedJob(ctx, *job) {
+			// Still release the dispatcher's in-flight count for it.
+			w.store.AckDispatch(ctx, w.addr, job.CostCenti)
+			continue
 		}
 		w.activeSessions.Add(1)
 		w.activeCostCenti.Add(int64(job.CostCenti))
@@ -734,7 +883,7 @@ func (w *Worker) runJob(ctx context.Context, job TranscodeJob) (err error) {
 	// applies (rotation.go); either way on the hardware encoder. Encode at
 	// native (turned) resolution — no scale/pad, so no pillarbox. Probe
 	// failures return 0 (treated as upright).
-	probe := probeSource(ctx, probeInput)
+	probe := w.probeCache.probe(ctx, probeInput)
 	rotated := probe.rotationDeg != 0
 	rotateDir := ""
 	if rotated {

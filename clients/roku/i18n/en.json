@@ -41,6 +41,7 @@
   "login.needCode": "Enter your authentication code",
   "login.verifying": "Verifying...",
   "login.codeMismatch": "That code didn't match — try again",
+  "login.totpLocked": "Too many wrong codes today, so authenticator codes are off for now — enter a recovery code, or ask an admin to reset your two-factor sign-in",
   "login.verifyIncomplete": "Verification failed — the server sent an incomplete response",
 
   "pair.openUrl": "Open this URL on a phone or computer:",

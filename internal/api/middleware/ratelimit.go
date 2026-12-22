@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strconv"
 	"time"
@@ -121,12 +122,30 @@ func resolveBool(envVar string, fallback bool) bool {
 	return b
 }
 
+// siteTierFactor sizes the IPv6 /48 ("site") tier relative to the per-/64
+// tier it backs up. A /48 is one customer's allocation, so it gets a few
+// subnets' worth of headroom rather than the full 65,536 /64s it contains.
+const siteTierFactor = 4
+
+// SiteTier returns cfg widened for the /48 second tier that sits behind a
+// per-/64 limit (see [IPSiteKey]).
+func SiteTier(cfg RateLimitConfig) RateLimitConfig {
+	cfg.Limit *= siteTierFactor
+	return cfg
+}
+
 // RateLimit returns a middleware that enforces the given rate limit config.
 // keyFn extracts the rate limit key from the request (e.g. client IP or session hash).
+// An empty key means the limit does not apply to this request (an IPv4 client
+// under [IPSiteKey]) and the request passes through untouched.
 func RateLimit(limiter *valkey.RateLimiter, cfg RateLimitConfig, keyFn func(r *http.Request) string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			key := keyFn(r)
+			if key == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
 			allow := limiter.Allow
 			if cfg.FailClosed {
 				allow = limiter.AllowFailClosed
@@ -155,12 +174,160 @@ func RateLimit(limiter *valkey.RateLimiter, cfg RateLimitConfig, keyFn func(r *h
 	}
 }
 
-// IPKey returns a key function that uses the client IP for rate limiting.
+// IPKey returns a key function that uses the client's address for rate
+// limiting: the IPv4 address, or the /64 an IPv6 address sits in (see
+// [RateLimitBucket]).
 func IPKey(prefix string) func(r *http.Request) string {
 	return func(r *http.Request) string {
-		ip := clientIP(r)
-		return fmt.Sprintf("%s:%s", prefix, ip)
+		return fmt.Sprintf("%s:%s", prefix, RateLimitBucket(clientIP(r)))
 	}
+}
+
+// IPSiteKey returns a key function for the second, wider tier behind
+// [IPKey]: the /48 an IPv6 client sits in. IPv4 clients get an empty key, so
+// [RateLimit] skips the tier for them; their address is already the bucket.
+func IPSiteKey(prefix string) func(r *http.Request) string {
+	return func(r *http.Request) string {
+		site := RateLimitSite(clientIP(r))
+		if site == "" {
+			return ""
+		}
+		return fmt.Sprintf("%s:%s", prefix, site)
+	}
+}
+
+// RateLimitBucket returns what a per-client limit should key on for ip.
+//
+// IPv4 is keyed on the address. IPv6 is keyed on its /64: a single
+// subscriber is handed at least a /64 (usually a /56 or /48), and every
+// address in it is theirs to use, so keying on the full address let one
+// client rotate addresses and make every anonymous limit per-request — login
+// and reset throttles, pairing-code creation, the OPDS failure counter. An
+// IPv4-mapped IPv6 address is the IPv4 client it maps. Anything unparseable is
+// returned unchanged.
+func RateLimitBucket(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	addr = addr.WithZone("").Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+	p, err := addr.Prefix(64)
+	if err != nil {
+		return ip
+	}
+	return p.String()
+}
+
+// RateLimitSite returns the /48 an IPv6 address sits in — one customer's
+// allocation — or "" for IPv4 and unparseable input.
+func RateLimitSite(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ""
+	}
+	addr = addr.WithZone("").Unmap()
+	if addr.Is4() {
+		return ""
+	}
+	p, err := addr.Prefix(48)
+	if err != nil {
+		return ""
+	}
+	return p.String()
+}
+
+// PairCodeLimits bounds how many pairing codes may be outstanding at once.
+// Window must match the code lifetime (v1.pairCodeTTL), so a count of codes
+// created within it is a count of codes still live.
+type PairCodeLimits struct {
+	PerPrefix     int // per IPv4 address or IPv6 /64
+	PerSite       int // per IPv6 /48
+	Global        int // server-wide, past which only light prefixes get codes
+	PressureHeavy int // codes a prefix may hold while the global budget is spent
+	Window        time.Duration
+}
+
+// DefaultPairCodeLimits are the production caps. A household pairs a handful
+// of devices at a time and a TV asks for a fresh code when one expires, so 20
+// per prefix per 10 minutes is far above real use. The global budget is 5% of
+// the 10⁶ PIN space, which keeps collision retries rare and bounds Valkey
+// memory.
+var DefaultPairCodeLimits = PairCodeLimits{
+	PerPrefix:     20,
+	PerSite:       60,
+	Global:        50_000,
+	PressureHeavy: 3,
+	Window:        10 * time.Minute,
+}
+
+// PairCodeGuard caps outstanding pairing codes for POST /auth/pair/code.
+//
+// Each code holds one of 10⁶ PINs and two Valkey keys for 10 minutes, and the
+// endpoint needs no credential. A per-request rate limit alone let a client
+// with an IPv6 /64 (or a few /48s) hold most of the PIN space — every real
+// TV then got PAIR_BUSY — and a user who mistyped their TV's PIN was likely to
+// authorise one of the attacker's polled codes instead.
+//
+// Codes are capped per IPv4 address or /64 and per /48. A server-wide cap on
+// its own would be the DoS lever (whoever fills it locks everyone out), so
+// past the global budget only prefixes already holding more than
+// PressureHeavy codes are refused; a household asking for its first code
+// still gets one. Refusals past the per-prefix caps are 429; under global
+// pressure they are 503 PAIR_BUSY, as for an exhausted PIN space. Fails open
+// with the limiter (ADR-015).
+func PairCodeGuard(limiter *valkey.RateLimiter, lim PairCodeLimits) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		if limiter == nil {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := r.Context()
+			ip := clientIP(r)
+			bucket := RateLimitBucket(ip)
+
+			ok, remaining, resetAt, err := limiter.Allow(ctx, "ratelimit:paircode:"+bucket, lim.PerPrefix, lim.Window)
+			if err != nil || !ok {
+				writePairCodeRefusal(w, r, err, resetAt)
+				return
+			}
+			held := 0 // codes this prefix holds, this one included
+			if !resetAt.IsZero() {
+				held = lim.PerPrefix - remaining
+			}
+			if site := RateLimitSite(ip); site != "" {
+				ok, _, resetAt, err := limiter.Allow(ctx, "ratelimit:paircode48:"+site, lim.PerSite, lim.Window)
+				if err != nil || !ok {
+					writePairCodeRefusal(w, r, err, resetAt)
+					return
+				}
+			}
+			ok, _, _, err = limiter.Allow(ctx, "ratelimit:paircode:global", lim.Global, lim.Window)
+			if err != nil {
+				writePairCodeRefusal(w, r, err, time.Time{})
+				return
+			}
+			if !ok && held > lim.PressureHeavy {
+				respond.Fail(w, r, http.StatusServiceUnavailable, "PAIR_BUSY", "error.pair.busy", nil)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func writePairCodeRefusal(w http.ResponseWriter, r *http.Request, err error, resetAt time.Time) {
+	if err != nil {
+		writeRateLimitError(w, r, http.StatusServiceUnavailable,
+			"RATE_LIMITER_UNAVAILABLE", "error.rateLimit.unavailable")
+		return
+	}
+	if !resetAt.IsZero() {
+		w.Header().Set("Retry-After", fmt.Sprintf("%d", int(time.Until(resetAt).Seconds())))
+	}
+	writeRateLimitError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "error.rateLimit.exceeded")
 }
 
 // SessionKey returns a key function using the user ID hash, falling back to IP.

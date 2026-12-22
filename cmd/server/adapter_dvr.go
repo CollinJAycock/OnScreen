@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/onscreen/onscreen/internal/db/gen"
 	"github.com/onscreen/onscreen/internal/domain/media"
@@ -19,12 +22,14 @@ import (
 // alongside livetvAdapter at wiring time — this lets us share the
 // Queries handle without coupling the two interfaces.
 type dvrAdapter struct {
+	// pool runs the capture claim's transaction (ClaimRecordingCapture).
+	pool *pgxpool.Pool
 	q    *gen.Queries
-	live *livetvAdapter // reuse ListEPGProgramsInWindow + ListTunerDevices
+	live *livetvAdapter // reuse ListTunerDevices
 }
 
-func newDVRAdapter(q *gen.Queries, live *livetvAdapter) *dvrAdapter {
-	return &dvrAdapter{q: q, live: live}
+func newDVRAdapter(pool *pgxpool.Pool, live *livetvAdapter) *dvrAdapter {
+	return &dvrAdapter{pool: pool, q: gen.New(pool), live: live}
 }
 
 // ── Schedules ────────────────────────────────────────────────────────────────
@@ -120,9 +125,9 @@ func (a *dvrAdapter) SetScheduleEnabled(ctx context.Context, id uuid.UUID, enabl
 
 // ── Recordings ───────────────────────────────────────────────────────────────
 
-func (a *dvrAdapter) UpsertRecording(ctx context.Context, p livetv.UpsertRecordingParams) (livetv.Recording, error) {
+func (a *dvrAdapter) UpsertRecording(ctx context.Context, p livetv.UpsertRecordingParams) (bool, error) {
 	pid := p.ProgramID
-	row, err := a.q.UpsertRecording(ctx, gen.UpsertRecordingParams{
+	_, err := a.q.UpsertRecording(ctx, gen.UpsertRecordingParams{
 		ScheduleID: uuidPtrToPg(p.ScheduleID),
 		UserID:     p.UserID,
 		ChannelID:  p.ChannelID,
@@ -134,10 +139,15 @@ func (a *dvrAdapter) UpsertRecording(ctx context.Context, p livetv.UpsertRecordi
 		StartsAt:   pgtype.Timestamptz{Time: p.StartsAt, Valid: true},
 		EndsAt:     pgtype.Timestamptz{Time: p.EndsAt, Valid: true},
 	})
-	if err != nil {
-		return livetv.Recording{}, err
+	// No row back: the recording is unchanged or no longer 'scheduled', so
+	// the upsert wrote nothing. That is the matcher's steady state.
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
 	}
-	return recordingFromGen(row), nil
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (a *dvrAdapter) GetRecording(ctx context.Context, id uuid.UUID) (livetv.Recording, error) {
@@ -222,9 +232,78 @@ func (a *dvrAdapter) SetRecordingStatus(ctx context.Context, id uuid.UUID, statu
 	return a.q.SetRecordingStatus(ctx, gen.SetRecordingStatusParams{ID: id, Status: string(status)})
 }
 
-func (a *dvrAdapter) SetRecordingStartedFile(ctx context.Context, id uuid.UUID, filePath string) (bool, error) {
-	n, err := a.q.SetRecordingStartedFile(ctx, gen.SetRecordingStartedFileParams{ID: id, FilePath: &filePath})
-	return n > 0, err
+// ClaimRecordingCapture claims a due recording and enforces the capture caps
+// in one transaction. The advisory lock serializes claims across every
+// server, and the count runs as its own statement after the lock is held, so
+// it sees every claim committed before ours (one statement's snapshot would
+// predate the lock wait). The claim goes first so a row another server took
+// reports CaptureNotScheduled rather than a cap; over a cap, the claim is
+// rolled back.
+func (a *dvrAdapter) ClaimRecordingCapture(ctx context.Context, p livetv.ClaimCaptureParams) (livetv.CaptureClaim, error) {
+	tx, err := a.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return livetv.CaptureNotScheduled, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := a.q.WithTx(tx)
+	if err := q.LockDVRCaptureClaims(ctx); err != nil {
+		return livetv.CaptureNotScheduled, err
+	}
+	var capNode *string
+	if p.Node != "" {
+		capNode = &p.Node
+	}
+	n, err := q.SetRecordingStartedFile(ctx, gen.SetRecordingStartedFileParams{
+		ID: p.ID, FilePath: &p.FilePath, CaptureNode: capNode,
+	})
+	if err != nil {
+		return livetv.CaptureNotScheduled, err
+	}
+	if n == 0 {
+		return livetv.CaptureNotScheduled, nil
+	}
+	counts, err := q.CountCapturingRecordings(ctx, p.UserID)
+	if err != nil {
+		return livetv.CaptureNotScheduled, err
+	}
+	// The counts include the row just claimed.
+	if counts.Total > int64(p.MaxTotal) || counts.ForUser > int64(p.MaxPerUser) {
+		return livetv.CaptureOverLimit, nil
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return livetv.CaptureNotScheduled, err
+	}
+	return livetv.CaptureClaimed, nil
+}
+
+func (a *dvrAdapter) ReleaseRecordingClaim(ctx context.Context, id uuid.UUID) error {
+	return a.q.ReleaseRecordingClaim(ctx, id)
+}
+
+func (a *dvrAdapter) HeartbeatRecordings(ctx context.Context, ids []uuid.UUID) error {
+	return a.q.HeartbeatRecordings(ctx, ids)
+}
+
+func (a *dvrAdapter) FailStaleRecordings(ctx context.Context, staleAfter time.Duration, exclude []uuid.UUID) ([]uuid.UUID, error) {
+	if exclude == nil {
+		exclude = []uuid.UUID{} // NOT (id = ANY(NULL)) is NULL: it would match nothing
+	}
+	rows, err := a.q.FailStaleRecordings(ctx, gen.FailStaleRecordingsParams{
+		StaleAfterSecs: staleAfter.Seconds(),
+		Exclude:        exclude,
+	})
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+	}
+	return ids, nil
+}
+
+func (a *dvrAdapter) FailInterruptedRecordings(ctx context.Context, ids []uuid.UUID) error {
+	return a.q.FailInterruptedRecordings(ctx, ids)
 }
 
 func (a *dvrAdapter) SetRecordingCompleted(ctx context.Context, id uuid.UUID, itemID uuid.UUID) error {
@@ -258,8 +337,45 @@ func (a *dvrAdapter) ListExpiredRecordings(ctx context.Context) ([]livetv.Expire
 
 // ── Reuse from live adapter ─────────────────────────────────────────────────
 
-func (a *dvrAdapter) ListEPGProgramsInWindow(ctx context.Context, from, to time.Time) ([]livetv.EPGProgram, error) {
-	return a.live.ListEPGProgramsInWindow(ctx, from, to)
+// ListEPGProgramsForMatch is the matcher's narrow EPG read (no
+// description/category/rating, only the rules' channels and programmes).
+func (a *dvrAdapter) ListEPGProgramsForMatch(ctx context.Context, f livetv.MatchProgramFilter) ([]livetv.EPGProgram, error) {
+	chIDs, progIDs := f.ChannelIDs, f.ProgramIDs
+	if chIDs == nil {
+		chIDs = []uuid.UUID{}
+	}
+	if progIDs == nil {
+		progIDs = []uuid.UUID{}
+	}
+	rows, err := a.q.ListEPGProgramsForMatch(ctx, gen.ListEPGProgramsForMatchParams{
+		WindowFrom:  pgtype.Timestamptz{Time: f.From, Valid: true},
+		WindowTo:    pgtype.Timestamptz{Time: f.To, Valid: true},
+		AllChannels: f.AllChannels,
+		ChannelIds:  chIDs,
+		ProgramIds:  progIDs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]livetv.EPGProgram, len(rows))
+	for i, r := range rows {
+		p := livetv.EPGProgram{
+			ID:         r.ID,
+			ChannelID:  r.ChannelID,
+			Title:      r.Title,
+			Subtitle:   r.Subtitle,
+			SeasonNum:  r.SeasonNum,
+			EpisodeNum: r.EpisodeNum,
+			StartsAt:   r.StartsAt.Time,
+			EndsAt:     r.EndsAt.Time,
+		}
+		if r.OriginalAirDate.Valid {
+			t := r.OriginalAirDate.Time
+			p.OriginalAirDate = &t
+		}
+		out[i] = p
+	}
+	return out, nil
 }
 
 func (a *dvrAdapter) ListTunerDevices(ctx context.Context) ([]livetv.TunerDevice, error) {

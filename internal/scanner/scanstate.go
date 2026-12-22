@@ -37,6 +37,69 @@ type scanState struct {
 	// enrichment anyway, so the extra read is noise next to the lookup that
 	// follows. Values are *media.Item and are read-only.
 	parents sync.Map
+
+	// touched collects the items this run touched: each processed file's
+	// owner before the scan (the row it was found on) and after it. A
+	// directory scan limits its empty-item cleanup and its dedupe to these
+	// items and their ancestors (scopeIDs) instead of the whole library.
+	touched sync.Map // uuid.UUID -> struct{}
+
+	// artLookups holds the books and authors (by item ID) whose external
+	// art lookup — OpenLibrary cover, Wikipedia portrait — this scan has
+	// already made or started. A multi-file book reaches that lookup once
+	// per chapter file and an author once per book; without this, a book
+	// with no cover asked OpenLibrary and Wikipedia again for every chapter
+	// (40 chapters, 40 searches each, run in parallel by the scan workers).
+	// A clean miss is remembered for the rest of the scan; a failed lookup
+	// gives the claim back (releaseExternalArtLookup) so the next chapter
+	// file tries again. The next scan asks again. Values are struct{}.
+	artLookups sync.Map
+}
+
+// touch records ids as touched by this run; uuid.Nil is ignored.
+func (st *scanState) touch(ids ...uuid.UUID) {
+	if st == nil {
+		return
+	}
+	for _, id := range ids {
+		if id != uuid.Nil {
+			st.touched.Store(id, struct{}{})
+		}
+	}
+}
+
+// scopeIDs returns the touched items, in no particular order.
+func (st *scanState) scopeIDs() []uuid.UUID {
+	var out []uuid.UUID
+	st.touched.Range(func(k, _ any) bool {
+		out = append(out, k.(uuid.UUID))
+		return true
+	})
+	return out
+}
+
+// claimExternalArtLookup reports whether the caller should make the
+// external art lookup for item id: true the first time in a scan, false
+// after (LoadOrStore makes concurrent chapter workers agree on one).
+// Outside a scan every call is true, as before.
+func claimExternalArtLookup(ctx context.Context, id uuid.UUID) bool {
+	st := scanStateFrom(ctx)
+	if st == nil {
+		return true
+	}
+	_, done := st.artLookups.LoadOrStore(id, struct{}{})
+	return !done
+}
+
+// releaseExternalArtLookup gives up item id's claim after a lookup that
+// failed (timeout, 5xx, rate limit) rather than came back empty, so a later
+// file of the same scan tries again. Keeping it would leave the book or
+// author without art until a new file lands: later scans skip the unchanged
+// chapter files that reach the lookup. A no-op outside a scan.
+func releaseExternalArtLookup(ctx context.Context, id uuid.UUID) {
+	if st := scanStateFrom(ctx); st != nil {
+		st.artLookups.Delete(id)
+	}
 }
 
 type scanStateKey struct{}
@@ -75,12 +138,18 @@ func (s *Scanner) loadFileSnapshots(ctx context.Context, libraryID uuid.UUID) ma
 // when it has one (fromSnapshot=true; the File carries only the snapshot's
 // fields, see media.FileScanSnapshot), otherwise from the database.
 func (s *Scanner) existingFile(ctx context.Context, path string) (file *media.File, fromSnapshot bool, err error) {
-	if st := scanStateFrom(ctx); st != nil && st.files != nil {
+	st := scanStateFrom(ctx)
+	if st != nil && st.files != nil {
 		if snap, ok := st.files[path]; ok {
-			return snap.AsFile(), true, nil
+			f := snap.AsFile()
+			st.touch(f.MediaItemID)
+			return f, true, nil
 		}
 	}
 	f, err := s.media.GetFileByPath(ctx, path)
+	if err == nil && f != nil {
+		st.touch(f.MediaItemID)
+	}
 	return f, false, err
 }
 
@@ -98,6 +167,21 @@ func (s *Scanner) enrichFile(ctx context.Context, path string, file *media.File,
 		return full
 	}
 	return file
+}
+
+// snapshotProbed reports whether the scan's snapshot says fileID's probe
+// recorded a stream or picture size (known=false when there is no snapshot
+// row for it, and the caller reads the File's own fields).
+func snapshotProbed(ctx context.Context, path string, fileID uuid.UUID) (probed, known bool) {
+	st := scanStateFrom(ctx)
+	if st == nil || st.files == nil {
+		return false, false
+	}
+	snap, ok := st.files[path]
+	if !ok || snap.ID != fileID {
+		return false, false
+	}
+	return snap.Probed, true
 }
 
 // snapshotCreditsScanned reports whether the scan's snapshot already says

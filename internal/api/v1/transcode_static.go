@@ -9,13 +9,13 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/onscreen/onscreen/internal/api/middleware"
 	"github.com/onscreen/onscreen/internal/api/respond"
-	"github.com/onscreen/onscreen/internal/auth"
 	"github.com/onscreen/onscreen/internal/domain/media"
 	"github.com/onscreen/onscreen/internal/mediastore"
 	"github.com/onscreen/onscreen/internal/staticabr"
@@ -87,6 +87,13 @@ func (h *NativeTranscodeHandler) staticFileAccess(w http.ResponseWriter, r *http
 	return file, true
 }
 
+// staticOffloadTTL is offloadTTL for a static-ABR request: how long a presigned
+// segment URL may live for this viewer, 0 when segments must stream through
+// this server.
+func (h *NativeTranscodeHandler) staticOffloadTTL(r *http.Request, file *media.File) time.Duration {
+	return offloadTTL(r.Context(), h.mediaStore(), middleware.ClaimsFromContext(r.Context()), h.watchLimit, h.streamLimit, file.DurationMS)
+}
+
 // validRung guards the {rung} path param, which is interpolated into an
 // object-store key — same posture as the segment-name check: non-empty, no
 // path separators, no "..".
@@ -126,8 +133,10 @@ func (h *NativeTranscodeHandler) StaticMaster(w http.ResponseWriter, r *http.Req
 }
 
 // StaticRung serves a rung's media playlist, rewriting each segment URI to a
-// signed object-storage/CDN URL when the backend can offload, else to this
-// server's static segment endpoint. GET /transcode/static/{fileID}/{rung}/index.m3u8
+// presigned object-storage URL when the backend can presign, else to this
+// server's static segment endpoint. Never to a CDN base URL: that has no
+// signature and no expiry (see mediastore.ClientURL).
+// GET /transcode/static/{fileID}/{rung}/index.m3u8
 func (h *NativeTranscodeHandler) StaticRung(w http.ResponseWriter, r *http.Request) {
 	file, ok := h.staticFileAccess(w, r)
 	if !ok {
@@ -146,19 +155,32 @@ func (h *NativeTranscodeHandler) StaticRung(w http.ResponseWriter, r *http.Reque
 	}
 	token := r.URL.Query().Get("token")
 	base := publicSeg(h.segBase(), fmt.Sprintf("/api/v1/transcode/static/%s/%s", file.ID, rung))
+	// A viewer whose gates must run per request keeps every segment on this
+	// server's route, where staticFileAccess re-checks them (see offloadTTL).
+	ttl := h.staticOffloadTTL(r, file)
+	presigned := false
 	out := rewritePlaylistURIs(playlist, func(seg string) string {
 		key := h.staticKey(staticabr.SegmentKey(file.ID, rung, seg))
-		if signed, serr := h.mediaStore().SignedURL(ctx, key, auth.StreamTokenTTL); serr == nil && signed != "" {
-			return signed // CDN / presigned bucket — bytes never touch the app tier
+		if ttl > 0 {
+			if signed, serr := mediastore.ClientURL(ctx, h.mediaStore(), key, ttl); serr == nil && signed != "" {
+				presigned = true
+				return signed // presigned bucket URL — bytes never touch the app tier
+			}
 		}
 		return base + "/seg/" + seg + tokenQuery(token)
 	})
+	if presigned {
+		// The presigned URLs expire with ttl, so the playlist must not be
+		// kept for the day writeM3U8 allows: a cached copy would point the
+		// player at segments the bucket has started to refuse (403).
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	writeM3U8(w, out)
 }
 
 // StaticSegment serves one pre-encoded segment (the local / no-offload path —
-// when SignedURL can offload, StaticRung points segments straight at it and this
-// is never hit). GET /transcode/static/{fileID}/{rung}/seg/{name}
+// when the store can presign, StaticRung points segments straight at it and
+// this is never hit). GET /transcode/static/{fileID}/{rung}/seg/{name}
 func (h *NativeTranscodeHandler) StaticSegment(w http.ResponseWriter, r *http.Request) {
 	file, ok := h.staticFileAccess(w, r)
 	if !ok {
@@ -175,7 +197,7 @@ func (h *NativeTranscodeHandler) StaticSegment(w http.ResponseWriter, r *http.Re
 		return
 	}
 	key := h.staticKey(staticabr.SegmentKey(file.ID, rung, name))
-	if err := mediastore.Serve(w, r, h.mediaStore(), key, name, auth.StreamTokenTTL); err != nil {
+	if err := mediastore.Serve(w, r, h.mediaStore(), key, name, h.staticOffloadTTL(r, file)); err != nil {
 		if errors.Is(err, mediastore.ErrNotFound) {
 			respond.NotFound(w, r)
 			return
@@ -213,8 +235,11 @@ func writeM3U8(w http.ResponseWriter, body string) {
 	// per-library ACL and the caller's content-rating ceiling) AND the rewritten
 	// URIs inside carry the caller's own asset token. A shared cache would
 	// store one user's authorized playlist — token and all — and hand it to the
-	// next requester.
-	w.Header().Set("Cache-Control", "private, max-age=86400")
+	// next requester. A caller that set its own (StaticRung, for a playlist of
+	// expiring presigned URLs) keeps it.
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+	}
 	_, _ = w.Write([]byte(body))
 }
 

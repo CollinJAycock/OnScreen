@@ -145,7 +145,7 @@ Storage** (encrypted in `server_settings`):
 2. Endpoint (no scheme), region, bucket, access key, secret key, TLS toggle.
 3. **Media root** — the local path prefix stripped to form the object key
    (`/mnt/media` → key `Movies/x.mkv`). **Path prefix** — prepended inside the bucket.
-4. **CDN base URL** (optional) — segments/assets are served from here (see below).
+4. **CDN base URL** (optional) — used only for transcode workers' source reads; it is unauthenticated, so clients are never sent there, and while it is set client bytes stream through the server unless `S3_CLIENT_PRESIGN=true` (see below).
 5. **Test connection**, then **Save** (the live backend hot-swaps, no restart).
 
 Backends: AWS S3, MinIO, Backblaze B2, Wasabi, Cloudflare R2. Default (disabled)
@@ -157,9 +157,30 @@ cover write paths route through the store.
 
 ## CDN offload
 
-- **Object storage:** with a CDN base configured, every serve path 302-redirects
-  the client/worker to a signed bucket/CDN URL — the bytes never touch the app
-  tier. No extra config beyond the Storage settings.
+- **Object storage:** the client serve paths (direct play, download, artwork,
+  OPDS cover, static-ABR segments) 302-redirect to a time-limited presigned
+  bucket URL, so the bytes never touch the app tier. A direct-play or download
+  URL lives for the title's runtime plus 2 h (24 h when the runtime is unknown).
+  The bucket, not OnScreen, checks every later Range request, so viewers whose
+  access is checked per request (a rating ceiling or label restriction, a
+  parental watch limit, an admin-set stream limit) get direct play, downloads
+  and static-ABR segments streamed through the server instead. No extra config
+  beyond the Storage settings when no CDN base is set; the bucket endpoint must
+  be reachable from every client and allow the web app's origin in its CORS
+  rule.
+- **CDN base URL:** a CDN base is `cdnBase/objectKey` with no signature and no
+  expiry, so anyone who knows an object's path can fetch it. OnScreen never
+  redirects a client there; it serves only the transcode workers' source reads.
+  Signed CDN URLs (CloudFront / Cloudflare) are not supported yet. **While a CDN
+  base is set, the client serve paths stream through the server by default**
+  instead of redirecting to presigned bucket URLs: deployments with a CDN base
+  used to send clients to the CDN, so their bucket endpoint is often reachable
+  only from the LAN or the CDN (a self-hosted MinIO behind a tunnel, plain
+  http) and has no CORS rule for the web app. Size the app tier's bandwidth for
+  it, or set `S3_CLIENT_PRESIGN=true` (env, restart) once the bucket endpoint is
+  reachable from every client over https and its CORS rule allows the web
+  app's origin (`GET`/`HEAD`, `Range` header); clients are then redirected to
+  presigned bucket URLs as above.
 - **Local-disk assets:** set `PUBLIC_ASSET_CACHE=true` so immutable resized
   artwork emits `Cache-Control: public`, lettting a CDN fronting the app cache
   it. Configure the CDN to key `/artwork` on the URL (ignoring the `?token=`

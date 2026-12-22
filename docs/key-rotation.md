@@ -57,6 +57,15 @@ Use the `rotate-key` tool to re-encrypt everything old-key → new-key first.
      go run ./cmd/rotate-key -apply
    ```
 
+   If the old key **leaked** (a placeholder or default key, an exposed `.env`,
+   a compromised host), add `-revoke-sessions`; see
+   [If the old key leaked](#if-the-old-key-leaked):
+
+   ```sh
+   OLD_SECRET_KEY=<current> SECRET_KEY=<new> DATABASE_URL=<dsn> \
+     go run ./cmd/rotate-key -apply -revoke-sessions
+   ```
+
 4. **Restart** every server and worker with the **new** `SECRET_KEY`.
 
 Run steps 3–4 in a maintenance window with the server stopped (or briefly
@@ -65,14 +74,43 @@ the old key between the dry run and the apply.
 
 ## After rotation
 
-- **All access tokens are invalid** — users re-login (refresh tokens are SHA-256
-  hashes, not encrypted with `SECRET_KEY`, but the session epoch / new key
-  invalidates the access path; clients fall back to a fresh login).
+- **Access, asset and stream tokens signed by the old key stop validating.**
+  Apps refresh them silently; a player holding a 24-hour stream token may need
+  to restart playback.
+- **Sign-ins and API keys survive a plain rotation.** Refresh tokens and
+  personal API keys are stored as SHA-256 hashes and don't depend on
+  `SECRET_KEY`, so every device stays signed in (its next refresh mints tokens
+  under the new key) and every API key keeps working. Users are **not** signed
+  out unless you pass `-revoke-sessions`.
 - **In-flight HLS streams reconnect** — segment tokens were signed by the old
   key.
 - Values the old key can't decrypt are **left untouched and reported as
   skipped** — the tool never clobbers data, so a wrong `OLD_SECRET_KEY` is safe
   (it just rotates nothing).
+
+## If the old key leaked
+
+Whoever holds `SECRET_KEY` can forge an access token for any user, admins
+included, and use it to mint credentials that a new key does not touch: a
+personal API key, a refresh session (for example by claiming a device pairing
+code), an invite. A plain rotation leaves all of those working.
+
+`-revoke-sessions` ends the two that are credentials in their own right, in the
+same transaction as the re-encryption: it **deletes every sign-in (refresh
+session) and every personal API key, and bumps every user's session epoch**.
+Everyone signs in again on every device, and every integration (Home
+Assistant, Kometa, scripts) needs a new API key. That is why it is opt-in, not
+the default. A dry run with the flag reports how many it would remove.
+
+Rotation can't undo what was done with the key. Before reopening the server,
+review the audit log (Settings ▸ Audit Log) back to when the key could have
+leaked, and check by hand:
+
+- the user list: unknown accounts, unexpected admins, changed emails;
+- plugins, webhooks and notification agents (where data could be sent out);
+- pending invites, and server settings such as SSO, storage and the public
+  URL;
+- library paths and scheduled tasks.
 
 ## Encryption envelope (`encv1:` vs `encv2:`)
 
@@ -97,6 +135,7 @@ OLD_SECRET_KEY=<current> SECRET_KEY=<current> DATABASE_URL=<dsn>   go run ./cmd/
 ## What it does NOT touch
 
 Node/site-local config (`node_settings`), connection strings, and other
-non-credential operational data are plaintext by design and unaffected. Refresh
-tokens and password hashes aren't `SECRET_KEY`-encrypted, so they survive
-rotation untouched.
+non-credential operational data are plaintext by design and unaffected.
+Password hashes aren't `SECRET_KEY`-encrypted and survive rotation. Refresh
+tokens (sign-ins) and API keys survive it too, unless you pass
+`-revoke-sessions`.

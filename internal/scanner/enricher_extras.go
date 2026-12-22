@@ -3,7 +3,6 @@ package scanner
 import (
 	"context"
 	"net/url"
-	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -530,7 +529,7 @@ func (e *Enricher) readShowNFO(ctx context.Context, showDir string) *nfo.Show {
 	if err != nil {
 		return nil
 	}
-	f, err := os.Open(p)
+	f, err := e.openNFO(ctx, p, showDir)
 	if err != nil {
 		return nil
 	}

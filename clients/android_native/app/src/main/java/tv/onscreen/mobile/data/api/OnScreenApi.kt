@@ -20,8 +20,10 @@ interface OnScreenApi {
     @GET("api/v1/auth/totp/status")
     suspend fun totpStatus(): ApiResponse<TotpStatusResponse>
 
+    /** Takes the current password ([TotpSetupRequest]); the server answers
+     *  403 REAUTH_FAILED when it is wrong. */
     @POST("api/v1/auth/totp/setup")
-    suspend fun totpSetup(): ApiResponse<TotpSetupResponse>
+    suspend fun totpSetup(@Body body: TotpSetupRequest): ApiResponse<TotpSetupResponse>
 
     @POST("api/v1/auth/totp/activate")
     suspend fun totpActivate(@Body body: TotpCodeRequest): ApiResponse<TotpActivateResponse>

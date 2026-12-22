@@ -16,6 +16,7 @@ import (
 
 	"github.com/onscreen/onscreen/internal/api/middleware"
 	"github.com/onscreen/onscreen/internal/api/respond"
+	"github.com/onscreen/onscreen/internal/auth"
 	"github.com/onscreen/onscreen/internal/db/gen"
 )
 
@@ -35,6 +36,50 @@ type CollectionDB interface {
 	ListItemsByGenre(ctx context.Context, arg gen.ListItemsByGenreParams) ([]gen.ListItemsByGenreRow, error)
 	CountItemsByGenre(ctx context.Context, arg gen.CountItemsByGenreParams) (int64, error)
 	ListDistinctGenres(ctx context.Context, libraryID uuid.UUID) ([]string, error)
+	EventFolderVisibilityDB
+}
+
+// collectionTypeEventFolder is the home_video scanner's per-folder collection
+// (named verbatim after the folder; server-owned, library-scoped).
+const collectionTypeEventFolder = "event_folder"
+
+// EventFolderVisibilityDB answers which event-folder collections a rating- or
+// label-restricted viewer may see. Satisfied by *gen.Queries.
+type EventFolderVisibilityDB interface {
+	ListVisibleEventCollectionIDs(ctx context.Context, arg gen.ListVisibleEventCollectionIDsParams) ([]uuid.UUID, error)
+}
+
+// visibleEventFolders returns the event folders (in libraryID, or every
+// library when nil) with a clip claims may see under their rating ceiling and
+// label restriction. nil means the caller is unrestricted and sees every
+// folder of a library they're granted. A folder's name can describe footage
+// the viewer is shown none of, so it is hidden from them like a manual
+// collection with no visible member. A nil db fails closed (empty set).
+func visibleEventFolders(ctx context.Context, db EventFolderVisibilityDB, claims *auth.Claims, libraryID *uuid.UUID) (map[uuid.UUID]struct{}, error) {
+	if !viewerRestricted(claims) {
+		return nil, nil
+	}
+	out := map[uuid.UUID]struct{}{}
+	if db == nil {
+		return out, nil
+	}
+	labels := claims.LabelFilter()
+	arg := gen.ListVisibleEventCollectionIDsParams{
+		MaxRatingRank: maxRatingRankFromClaims(claims.MaxContentRating),
+		BlockedLabels: labels.BlockedArg(),
+		AllowedLabels: labels.AllowedArg(),
+	}
+	if libraryID != nil {
+		arg.LibraryID = pgtype.UUID{Bytes: *libraryID, Valid: true}
+	}
+	ids, err := db.ListVisibleEventCollectionIDs(ctx, arg)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		out[id] = struct{}{}
+	}
+	return out, nil
 }
 
 // CollectionHandler handles /api/v1/collections.
@@ -185,6 +230,21 @@ func (h *CollectionHandler) List(w http.ResponseWriter, r *http.Request) {
 	// ?include=franchise; GET /libraries/{id}/collections is unaffected.
 	includeFranchise := queryIncludes(r, collectionTypeFranchise)
 
+	// Event folders a rating- or label-restricted caller sees no clip of
+	// (nil = unrestricted): queried only when the list holds one.
+	var events map[uuid.UUID]struct{}
+	for _, c := range cols {
+		if c.Type == collectionTypeEventFolder {
+			var everr error
+			if events, everr = visibleEventFolders(r.Context(), h.db, claims, nil); everr != nil {
+				h.logger.ErrorContext(r.Context(), "collections: visible event folders", "err", everr)
+				respond.InternalError(w, r)
+				return
+			}
+			break
+		}
+	}
+
 	out := make([]collectionResponse, 0, len(cols))
 	for _, c := range cols {
 		if c.Type == collectionTypeFranchise && !includeFranchise {
@@ -194,6 +254,11 @@ func (h *CollectionHandler) List(w http.ResponseWriter, r *http.Request) {
 		// A collection with no library_id is server-wide (auto_genre).
 		if allowed != nil && c.LibraryID.Valid {
 			if _, ok := allowed[uuid.UUID(c.LibraryID.Bytes)]; !ok {
+				continue
+			}
+		}
+		if c.Type == collectionTypeEventFolder && events != nil {
+			if _, ok := events[c.ID]; !ok {
 				continue
 			}
 		}
@@ -279,6 +344,20 @@ func (h *CollectionHandler) requireOwnerOrAdmin(w http.ResponseWriter, r *http.R
 				return false
 			}
 			if !ok {
+				respond.NotFound(w, r)
+				return false
+			}
+		}
+		// An event folder's name can describe footage a restricted viewer
+		// is shown none of: 404 unless they can see a clip in it.
+		if col.Type == collectionTypeEventFolder && col.LibraryID.Valid && viewerRestricted(claims) {
+			lib := uuid.UUID(col.LibraryID.Bytes)
+			events, err := visibleEventFolders(r.Context(), h.db, claims, &lib)
+			if err != nil {
+				respond.ServerError(w, r, h.logger, err, "collections: event folder visibility")
+				return false
+			}
+			if _, ok := events[col.ID]; !ok {
 				respond.NotFound(w, r)
 				return false
 			}

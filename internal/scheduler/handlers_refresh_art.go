@@ -7,26 +7,44 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/onscreen/onscreen/internal/domain/media"
+	"github.com/onscreen/onscreen/internal/mediastore"
 )
 
-// MissingArtLister returns top-level items (movies + shows) with no
-// poster, capped to limit. The maintenance package owns the
-// ListMediaItemsMissingArt SQL query; we lean on the media service
-// surface here so handlers don't drag in db/gen.
+// MissingArtLister returns the backfill's pool of top-level items (movies +
+// shows) with no poster, and records each enrichment attempt. We lean on
+// the media service surface here so handlers don't drag in db/gen.
 type MissingArtLister interface {
-	ListItemsMissingArt(ctx context.Context, limit int32) ([]media.Item, error)
+	// ListItemsMissingArtDue returns poster-less items not attempted within
+	// retryAfter, least recently attempted first, capped to limit.
+	ListItemsMissingArtDue(ctx context.Context, limit int32, retryAfter time.Duration) ([]media.ArtBackfillItem, error)
+	// TouchEnrichAttempt stamps last_enrich_attempted_at.
+	TouchEnrichAttempt(ctx context.Context, id uuid.UUID) error
 }
 
-// MissingArtEnricher is the EnrichItem half of the enricher surface.
-// Mirrors the v1 package's ItemEnricher but kept local so the
-// scheduler doesn't import the API layer.
+// MissingArtEnricher is the enricher surface the backfill uses. Mirrors
+// the v1 package's ItemEnricher but kept local so the scheduler doesn't
+// import the API layer.
 type MissingArtEnricher interface {
+	// EnrichItem is the forced refresh (seasons and episodes re-run too):
+	// used for items whose art the sweep just cleared as dangling.
 	EnrichItem(ctx context.Context, itemID uuid.UUID) error
+	// BackfillItem enriches the item without forcing that cascade: the
+	// automatic retry of a poster-less item.
+	BackfillItem(ctx context.Context, itemID uuid.UUID) error
 }
+
+// defaultArtRetryAfter is how long a poster-less item rests after an
+// enrichment attempt before the scheduled backfill retries it. The task
+// runs every 2 h; without a rest the same newest 200 titles were re-run 12
+// times a day while older ones never got a turn. A day still recovers a
+// library within a day of the operator fixing an API key or an outage
+// ending (the scanner's own retry gate waits a week).
+const defaultArtRetryAfter = 24 * time.Hour
 
 // ArtVerifierStore is the slice of the media service the dangling-artwork
 // verification sweep needs: walk every art-claiming movie/show row, and
@@ -43,8 +61,13 @@ type ArtVerifierStore interface {
 // touch; defaults to 200 when unset, matches the maintenance
 // endpoint's default. Operator can crank it up via the Tasks UI for
 // a one-off catch-up sweep on a freshly imported library.
+//
+// RetryAfterHours is how long an item rests after an attempt before the
+// backfill retries it (default 24, max 720). 0 retries every poster-less
+// item regardless, for a one-off catch-up right after fixing an API key.
 type RefreshArtConfig struct {
-	Limit int32 `json:"limit"`
+	Limit           int32  `json:"limit"`
+	RetryAfterHours *int32 `json:"retry_after_hours,omitempty"`
 }
 
 // artVerifyBatchSize is the keyset page size for the dangling-artwork
@@ -69,9 +92,9 @@ const (
 	// under any root. That's what an unmounted volume, a renamed folder, or
 	// a fully deleted release looks like — the scan-side orphan handling
 	// owns those lifecycles, and clearing art on a temporarily missing
-	// mount would trigger a pointless refetch storm when it returns. Also
-	// the steady state on object-storage backends, where directory keys
-	// don't exist; those installs keep today's behaviour. Leave untouched.
+	// mount would trigger a pointless refetch storm when it returns. Leave
+	// untouched. (Object-storage backends, where directory keys don't
+	// exist, could only ever land here, so the sweep doesn't run there.)
 	artUnverifiable
 )
 
@@ -95,11 +118,16 @@ type RefreshMissingArtHandler struct {
 	enricher MissingArtEnricher
 	logger   *slog.Logger
 
-	// Dangling-artwork verification deps — all three set via
-	// WithArtVerification, all nil otherwise (verification skipped).
+	// Dangling-artwork verification deps — set via WithArtVerification,
+	// all nil otherwise (verification skipped).
 	artStore ArtVerifierStore
-	roots    func() []string
-	stat     func(ctx context.Context, absPath string) error
+	roots    func() map[uuid.UUID][]string
+	stat     ArtStatFunc
+	// statDirs reports whether the stat backend has real directories
+	// (local disk, NFS). Object stores don't: a directory key never exists,
+	// so a missing file can never be shown dangling there and the sweep is
+	// skipped rather than spend a HEAD request per stored path for nothing.
+	statDirs func() bool
 	// batchSize overrides artVerifyBatchSize in tests.
 	batchSize int32
 }
@@ -109,24 +137,34 @@ func NewRefreshMissingArtHandler(media MissingArtLister, enricher MissingArtEnri
 	return &RefreshMissingArtHandler{media: media, enricher: enricher, logger: logger, batchSize: artVerifyBatchSize}
 }
 
+// ArtStatFunc stats an absolute path through the artwork media store:
+// mediastore.Store.Stat, which reports a directory as FileInfo.IsDir.
+type ArtStatFunc func(ctx context.Context, absPath string) (mediastore.FileInfo, error)
+
 // WithArtVerification enables the dangling-artwork sweep. roots returns
-// every library scan path (the same set the /artwork/* route resolves
-// against); stat reports whether an absolute path exists, and must go
-// through the artwork media store so object-storage installs don't see
-// every file as missing. Returns the handler for chaining.
+// each library's scan paths keyed by library ID: an item's stored
+// (library-relative) art path is resolved against its own library's roots
+// only. stat is the artwork media store's Stat, so object-storage installs
+// don't see every file as missing; it must answer for a directory (IsDir)
+// as well as a file, because the dangling verdict rests on seeing the
+// poster's folder. statDirs reports whether that store has real directories;
+// on object storage (false) there is no folder to see, so the sweep is
+// skipped for the run. Returns the handler for chaining.
 func (h *RefreshMissingArtHandler) WithArtVerification(
 	store ArtVerifierStore,
-	roots func() []string,
-	stat func(ctx context.Context, absPath string) error,
+	roots func() map[uuid.UUID][]string,
+	stat ArtStatFunc,
+	statDirs func() bool,
 ) *RefreshMissingArtHandler {
 	h.artStore = store
 	h.roots = roots
 	h.stat = stat
+	h.statDirs = statDirs
 	return h
 }
 
 func (h *RefreshMissingArtHandler) verificationWired() bool {
-	return h.artStore != nil && h.roots != nil && h.stat != nil
+	return h.artStore != nil && h.roots != nil && h.stat != nil && h.statDirs != nil
 }
 
 // Run is the scheduler entry point.
@@ -143,13 +181,20 @@ func (h *RefreshMissingArtHandler) Run(ctx context.Context, rawCfg json.RawMessa
 	if cfg.Limit > 1000 {
 		cfg.Limit = 1000
 	}
+	retryAfter := defaultArtRetryAfter
+	if cfg.RetryAfterHours != nil {
+		hours := min(max(*cfg.RetryAfterHours, 0), 720)
+		retryAfter = time.Duration(hours) * time.Hour
+	}
 
 	// Phase 1 (optional): verify claimed artwork, clear confirmed-dangling
 	// paths. Runs before the missing-art listing so a cleared poster lands
 	// in this run's pool instead of waiting for the next tick.
 	stats, healIDs := h.verifyArtPaths(ctx)
 	verifySummary := ""
-	if h.verificationWired() {
+	if stats.objectStore {
+		verifySummary = "art_check=skipped (object storage); "
+	} else if h.verificationWired() {
 		verifySummary = fmt.Sprintf("art_checked=%d dangling_cleared=%d", stats.checked, stats.cleared)
 		if stats.unverifiable > 0 {
 			// Surfaced because a LARGE count is an operator signal: a
@@ -159,18 +204,29 @@ func (h *RefreshMissingArtHandler) Run(ctx context.Context, rawCfg json.RawMessa
 		verifySummary += "; "
 	}
 
-	items, err := h.media.ListItemsMissingArt(ctx, cfg.Limit)
+	items, err := h.media.ListItemsMissingArtDue(ctx, cfg.Limit, retryAfter)
 	if err != nil {
 		return "", fmt.Errorf("list items missing art: %w", err)
 	}
 
 	// Candidates = the missing-art pool plus any just-cleared item the pool
-	// query didn't return: a fanart-only clear leaves poster_path set, and
-	// on an over-cap backlog the capped listing can crowd cleared items
-	// out. Dedupe so nothing is enriched twice in one run.
+	// query didn't return: a fanart-only clear leaves poster_path set, on
+	// an over-cap backlog the capped listing can crowd cleared items out,
+	// and a recent attempt keeps an item out of the pool. Dedupe so nothing
+	// is enriched twice in one run.
+	//
+	// Only just-cleared items get the forced refresh (seasons and episodes
+	// re-run too): their art was there and is gone, so it all needs
+	// refetching. The automatic retry of a poster-less item runs as a scan
+	// would, leaving children that already have their metadata alone.
 	type candidate struct {
 		id    uuid.UUID
 		title string
+		force bool
+	}
+	heal := make(map[uuid.UUID]bool, len(healIDs))
+	for _, id := range healIDs {
+		heal[id] = true
 	}
 	seen := make(map[uuid.UUID]bool, len(items)+len(healIDs))
 	cands := make([]candidate, 0, len(items)+len(healIDs))
@@ -179,14 +235,14 @@ func (h *RefreshMissingArtHandler) Run(ctx context.Context, rawCfg json.RawMessa
 			continue
 		}
 		seen[it.ID] = true
-		cands = append(cands, candidate{id: it.ID, title: it.Title})
+		cands = append(cands, candidate{id: it.ID, title: it.Title, force: heal[it.ID]})
 	}
 	for _, id := range healIDs {
 		if seen[id] {
 			continue
 		}
 		seen[id] = true
-		cands = append(cands, candidate{id: id})
+		cands = append(cands, candidate{id: id, force: true})
 	}
 
 	if len(cands) == 0 {
@@ -195,7 +251,25 @@ func (h *RefreshMissingArtHandler) Run(ctx context.Context, rawCfg json.RawMessa
 
 	var refreshed, failed int
 	for _, c := range cands {
-		if err := h.enricher.EnrichItem(ctx, c.id); err != nil {
+		if ctx.Err() != nil {
+			break
+		}
+		var err error
+		if c.force {
+			err = h.enricher.EnrichItem(ctx, c.id)
+		} else {
+			err = h.enricher.BackfillItem(ctx, c.id)
+		}
+		// Every attempt counts, found or not (as on a scan), so the item
+		// rests for retryAfter and the rest of the backlog gets a turn. Not
+		// when the run was cancelled: that attempt didn't really happen.
+		if ctx.Err() == nil {
+			if terr := h.media.TouchEnrichAttempt(ctx, c.id); terr != nil {
+				h.logger.WarnContext(ctx, "refresh_missing_art: touch enrich attempt",
+					"item_id", c.id, "err", terr)
+			}
+		}
+		if err != nil {
 			h.logger.WarnContext(ctx, "refresh_missing_art: item failed",
 				"item_id", c.id, "title", c.title, "err", err)
 			failed++
@@ -212,21 +286,35 @@ type artVerifyStats struct {
 	checked      int // items whose claimed paths were probed
 	cleared      int // items that had at least one dangling path cleared
 	unverifiable int // items with a missing path that couldn't be safely classified
+	// objectStore: the sweep was skipped because the artwork store has no
+	// directories to tell a deleted poster from an unreachable folder.
+	objectStore bool
 }
 
 // verifyArtPaths walks every art-claiming top-level item in keyset pages,
-// stats each claimed path against the library roots, and clears the ones
+// stats each claimed path against its library's roots, and clears the ones
 // confirmed dangling. Returns the sweep stats plus the IDs whose art was
 // cleared so the caller can re-enrich them this run. Best-effort: any
 // error degrades to "verify less", never blocks the classic missing-art
-// phase. No-op when WithArtVerification wasn't called.
+// phase. No-op when WithArtVerification wasn't called, and on object
+// storage.
 func (h *RefreshMissingArtHandler) verifyArtPaths(ctx context.Context) (artVerifyStats, []uuid.UUID) {
 	var stats artVerifyStats
 	if !h.verificationWired() {
 		return stats, nil
 	}
-	roots := h.roots()
-	if len(roots) == 0 {
+	// Read once per run: the backend only changes on an operator's storage
+	// switch. Without directories a missing file can only ever classify as
+	// unverifiable (see classifyArtPath), so walking every stored poster and
+	// fanart would be one HEAD request each, tens of thousands every 2 h,
+	// that can never clear anything.
+	if !h.statDirs() {
+		stats.objectStore = true
+		h.logger.InfoContext(ctx, "refresh_missing_art: dangling-artwork verification is not supported on object storage; skipped")
+		return stats, nil
+	}
+	libRoots := h.roots()
+	if len(libRoots) == 0 {
 		// No libraries (or the lookup failed) — nothing is resolvable, and
 		// clearing on a guess is exactly what the unverifiable guard forbids.
 		return stats, nil
@@ -255,6 +343,11 @@ func (h *RefreshMissingArtHandler) verifyArtPaths(ctx context.Context) (artVerif
 				return stats, healIDs
 			}
 			stats.checked++
+			// Only the item's own library: a path is relative to one of its
+			// roots, and probing every other library's roots cost a stat (a
+			// HEAD on object storage) per root per file. An unknown library
+			// leaves roots empty, which classifies as unverifiable.
+			roots := libRoots[it.LibraryID]
 			sawUnverifiable := false
 			clearPoster := false
 			if it.PosterPath != nil {
@@ -302,9 +395,11 @@ func (h *RefreshMissingArtHandler) verifyArtPaths(ctx context.Context) (artVerif
 }
 
 // classifyArtPath resolves one stored library-relative artwork path against
-// every library root, mirroring how the /artwork/* route serves it. The
+// the item's library roots, mirroring how the /artwork/* route serves it. The
 // dangling verdict requires positive evidence the file (and not its whole
-// folder) is what's missing — see the artPresence constants.
+// folder) is what's missing — see the artPresence constants. That evidence
+// is a stat of the folder, so this needs a store with real directories
+// (verifyArtPaths doesn't call it on object storage).
 func (h *RefreshMissingArtHandler) classifyArtPath(ctx context.Context, roots []string, rel string) artPresence {
 	clean := filepath.Clean(filepath.FromSlash(rel))
 	if clean == "." || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) ||
@@ -314,14 +409,17 @@ func (h *RefreshMissingArtHandler) classifyArtPath(ctx context.Context, roots []
 		// forces re-enrichment for those. Not ours to clear.
 		return artUnverifiable
 	}
+	// The art must be a file and its folder a directory: a directory where
+	// poster.jpg should be serves nothing (the artwork route refuses it),
+	// and a file where the folder should be is no evidence of a folder.
 	dirSeen := false
 	for _, root := range roots {
 		abs := filepath.Join(root, clean)
-		if err := h.stat(ctx, abs); err == nil {
+		if info, err := h.stat(ctx, abs); err == nil && !info.IsDir {
 			return artPresent
 		}
 		if !dirSeen {
-			if err := h.stat(ctx, filepath.Dir(abs)); err == nil {
+			if info, err := h.stat(ctx, filepath.Dir(abs)); err == nil && info.IsDir {
 				dirSeen = true
 			}
 		}

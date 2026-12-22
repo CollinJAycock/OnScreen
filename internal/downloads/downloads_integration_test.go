@@ -123,7 +123,7 @@ func TestDownloads_ConvertReuseCleanup_Integration(t *testing.T) {
 	svc := NewService(f.pool, root, time.Hour).WithRunner(runner)
 	go func() { _ = runner.Run(ctx) }()
 
-	job, created, err := svc.Request(ctx, f.alice, f.item, f.file, "720p_2mbps")
+	job, created, err := svc.Request(ctx, f.alice, f.item, f.file, "720p_2mbps", 3)
 	if err != nil || !created {
 		t.Fatalf("request: created=%v err=%v", created, err)
 	}
@@ -148,12 +148,12 @@ func TestDownloads_ConvertReuseCleanup_Integration(t *testing.T) {
 	}
 
 	// Asking again returns the same job.
-	again, created, err := svc.Request(ctx, f.alice, f.item, f.file, "720p_2mbps")
+	again, created, err := svc.Request(ctx, f.alice, f.item, f.file, "720p_2mbps", 3)
 	if err != nil || created || again.ID != job.ID {
 		t.Fatalf("repeat request: id=%s created=%v err=%v", again.ID, created, err)
 	}
 	// Bob shares Alice's encode: his job is ready immediately.
-	bobJob, created, err := svc.Request(ctx, f.bob, f.item, f.file, "720p_2mbps")
+	bobJob, created, err := svc.Request(ctx, f.bob, f.item, f.file, "720p_2mbps", 3)
 	if err != nil || !created {
 		t.Fatalf("bob request: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestDownloads_ConvertReuseCleanup_Integration(t *testing.T) {
 	}
 
 	// Asking again after expiry starts a fresh encode on the same job row.
-	redo, created, err := svc.Request(ctx, f.bob, f.item, f.file, "720p_2mbps")
+	redo, created, err := svc.Request(ctx, f.bob, f.item, f.file, "720p_2mbps", 3)
 	if err != nil || created || redo.ID != bobJob.ID || !(redo.Active() || redo.Status == StatusReady) {
 		t.Fatalf("re-request after expiry: %+v created=%v err=%v", redo, created, err)
 	}
@@ -209,11 +209,11 @@ func TestDownloads_CancelQueued_Integration(t *testing.T) {
 	root := t.TempDir()
 	svc := NewService(f.pool, root, time.Hour) // no runner: stays queued
 
-	job, _, err := svc.Request(ctx, f.alice, f.item, f.file, "480p_1mbps")
+	job, _, err := svc.Request(ctx, f.alice, f.item, f.file, "480p_1mbps", 3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, _ := svc.ActiveCount(ctx, f.alice); n != 1 {
+	if n, _ := svc.q.CountActiveDownloadJobsForUser(ctx, f.alice); n != 1 {
 		t.Fatalf("active count = %d, want 1", n)
 	}
 	if err := svc.Delete(ctx, f.alice, job.ID); err != nil {
@@ -228,7 +228,7 @@ func TestDownloads_CancelQueued_Integration(t *testing.T) {
 	}
 
 	// A runner with no free transcode slot claims nothing.
-	if _, _, err := svc.Request(ctx, f.alice, f.item, f.file, "480p_1mbps"); err != nil {
+	if _, _, err := svc.Request(ctx, f.alice, f.item, f.file, "480p_1mbps", 3); err != nil {
 		t.Fatal(err)
 	}
 	r := NewRunner(f.pool, f.media, RunnerConfig{Root: root}, nil).WithSlots(fullSlots{})
@@ -273,7 +273,7 @@ func TestDownloads_StackedMovie_Integration(t *testing.T) {
 	runner := NewRunner(f.pool, f.media, RunnerConfig{Root: root, TTL: time.Hour}, nil)
 	svc := NewService(f.pool, root, time.Hour).WithRunner(runner)
 	go func() { _ = runner.Run(ctx) }()
-	job, _, err := svc.Request(ctx, f.alice, f.item, f.file, "480p_1mbps")
+	job, _, err := svc.Request(ctx, f.alice, f.item, f.file, "480p_1mbps", 3)
 	if err != nil {
 		t.Fatal(err)
 	}

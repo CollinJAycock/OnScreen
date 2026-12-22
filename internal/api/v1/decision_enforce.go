@@ -55,8 +55,9 @@ func (q QualityProfile) overResolution(file *media.File) bool {
 // Error code for a direct stream of a file the server would convert.
 const codeTranscodeRequired = "TRANSCODE_REQUIRED"
 
-// DirectPlayGate refuses a direct stream (GET /media/stream/{id}) of a
-// video the play decision would convert for this viewer whatever their
+// DirectPlayGate refuses a direct stream (GET /media/stream/{id}, and an
+// optimized version's GET /media/optimized/{id}) of a video the play
+// decision would convert for this viewer whatever their
 // device: a file the integrity probe marked damaged, a source above the
 // internet streaming limit for a client outside the home network, or one
 // above the viewer's own quality profile (video bitrate or resolution).
@@ -107,12 +108,38 @@ func NewDirectPlayGate(caps UserStreamCapsReader, policy RemoteStreamPolicyReade
 // Blocks writes the refusal and returns true when user may not stream file
 // directly from this request's client address.
 func (g *DirectPlayGate) Blocks(w http.ResponseWriter, r *http.Request, user uuid.UUID, file *media.File) bool {
-	if g == nil || file == nil || file.VideoCodec == nil || *file.VideoCodec == "" {
-		return false
-	}
-	if file.IntegrityStatus == media.IntegrityDamaged {
+	switch g.refusal(r, user, file) {
+	case gateDamaged:
 		respond.Fail(w, r, http.StatusUnprocessableEntity, "FILE_DAMAGED", "error.playback.fileDamaged", nil)
 		return true
+	case gateOverLimit:
+		respond.Fail(w, r, http.StatusConflict, codeTranscodeRequired, "error.playback.transcodeRequired", nil)
+		return true
+	case gateServe:
+	}
+	return false
+}
+
+// Allows reports whether Blocks would serve file, without writing anything:
+// listings use it to offer only what the viewer may play.
+func (g *DirectPlayGate) Allows(r *http.Request, user uuid.UUID, file *media.File) bool {
+	return g.refusal(r, user, file) == gateServe
+}
+
+type gateVerdict int
+
+const (
+	gateServe gateVerdict = iota
+	gateDamaged
+	gateOverLimit
+)
+
+func (g *DirectPlayGate) refusal(r *http.Request, user uuid.UUID, file *media.File) gateVerdict {
+	if g == nil || file == nil || file.VideoCodec == nil || *file.VideoCodec == "" {
+		return gateServe
+	}
+	if file.IntegrityStatus == media.IntegrityDamaged {
+		return gateDamaged
 	}
 	ctx := r.Context()
 	caps := g.userCaps(ctx, user)
@@ -120,10 +147,9 @@ func (g *DirectPlayGate) Blocks(w http.ResponseWriter, r *http.Request, user uui
 	bc := effectiveStreamCap(caps, policy, !policy.IsLocal(audit.ClientIP(r)), true)
 	if _, over := remoteDecisionOverride(bc, file); over ||
 		caps.Quality.overQuality(file) || caps.Quality.overResolution(file) {
-		respond.Fail(w, r, http.StatusConflict, codeTranscodeRequired, "error.playback.transcodeRequired", nil)
-		return true
+		return gateOverLimit
 	}
-	return false
+	return gateServe
 }
 
 func (g *DirectPlayGate) userCaps(ctx context.Context, user uuid.UUID) StreamCaps {

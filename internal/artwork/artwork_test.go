@@ -441,6 +441,47 @@ func TestResize_MissingSourceReturnsError(t *testing.T) {
 	}
 }
 
+// Local.Stat answers for a directory (FileInfo.IsDir) so the refresh-art
+// sweep can see a poster's folder; the artwork manager wants files, so it
+// stats through mediastore.StatFile. A directory named like artwork is not
+// art: ArtFileExists says no, and Resize refuses it before the resize cache
+// (keyed by path) could answer for it with an image that once lived there.
+func TestManager_DirectoryIsNotArtwork(t *testing.T) {
+	ctx := context.Background()
+	cacheDir := t.TempDir()
+	m := New(cacheDir)
+	src := filepath.Join(t.TempDir(), "poster.jpg")
+	if err := os.WriteFile(src, makeJPEG(t, 40, 60), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !m.ArtFileExists(ctx, src) {
+		t.Fatal("ArtFileExists(real poster) = false")
+	}
+	if err := m.Resize(ctx, &bytes.Buffer{}, src, 20, 0); err != nil {
+		t.Fatalf("Resize(real poster): %v", err)
+	}
+
+	// The poster is replaced by a directory; the cached resize stays.
+	if err := os.Remove(src); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Older than the cache entry, as a restored or synced folder can be.
+	past := time.Now().Add(-24 * time.Hour)
+	if err := os.Chtimes(src, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if m.ArtFileExists(ctx, src) {
+		t.Error("ArtFileExists(directory) = true")
+	}
+	var buf bytes.Buffer
+	if err := m.Resize(ctx, &buf, src, 20, 0); !errors.Is(err, mediastore.ErrNotRegular) || buf.Len() != 0 {
+		t.Errorf("Resize(directory) = %v with %d bytes written, want ErrNotRegular and nothing", err, buf.Len())
+	}
+}
+
 func TestCacheKeyFor_StableAndDimensionSensitive(t *testing.T) {
 	a := cacheKeyFor("/a/b.jpg", 100, 100)
 	b := cacheKeyFor("/a/b.jpg", 100, 100)

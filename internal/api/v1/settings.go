@@ -1238,6 +1238,12 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.TranscodeEncoders != nil {
 		if err := h.svc.SetTranscodeEncoders(ctx, *body.TranscodeEncoders); err != nil {
+			if errors.Is(err, settings.ErrInvalidSetting) {
+				// An encrypted-value sentinel: a pasted ciphertext, never an
+				// encoder list.
+				respond.ValidationError(w, r, "transcode_encoders is not a valid encoder list")
+				return
+			}
 			h.logger.ErrorContext(ctx, "update settings", "key", "transcode_encoders", "err", err)
 			respond.InternalError(w, r)
 			return

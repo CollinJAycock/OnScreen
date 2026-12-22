@@ -268,6 +268,10 @@ type userListEntry struct {
 	// non-empty, shown only items carrying one of them. Always present.
 	BlockedLabels []string `json:"blocked_labels"`
 	AllowedLabels []string `json:"allowed_labels"`
+	// TOTPEnabled: the user signs in with a second factor. Lets the admin UI
+	// offer "Reset two-factor" (POST /users/{id}/totp/reset) only where it
+	// does something.
+	TOTPEnabled bool `json:"totp_enabled"`
 }
 
 func tsToTime(ts pgtype.Timestamptz) time.Time {
@@ -306,6 +310,7 @@ func (h *UserHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 			RequestQuotaTV:     row.RequestQuotaTv,
 			BlockedLabels:      nonNilStrings(row.BlockedLabels),
 			AllowedLabels:      nonNilStrings(row.AllowedLabels),
+			TOTPEnabled:        row.TotpEnabled,
 		}
 	}
 	respond.List(w, r, users, int64(len(users)), "")

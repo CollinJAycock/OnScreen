@@ -344,10 +344,16 @@ func (s *Service) storeEpisodes(ctx context.Context, feedID uuid.UUID, eps []Epi
 			Episode:         ep.Episode,
 			ImageUrl:        nonEmpty(ep.ImageURL),
 		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Already listed with these exact details: the upsert
+			// skips the rewrite and returns no row.
+			continue
+		}
 		if err != nil {
 			return added, fmt.Errorf("store episode %q: %w", ep.GUID, err)
 		}
 		if !seen[ep.GUID] {
+			seen[ep.GUID] = true
 			added = append(added, row)
 		}
 	}
@@ -630,16 +636,17 @@ func (s *Service) claim(ctx context.Context, feed gen.PodcastFeed, ep gen.Podcas
 	return claimed, nil
 }
 
-// pathTaken reports whether path belongs to another episode or holds a file
-// already (one an admin dropped in, say).
+// pathTaken reports whether path belongs to another episode or holds
+// something already: a file an admin dropped in, say, or a directory (which
+// the store reports as IsDir), or a device or FIFO (ErrNotRegular). The
+// download would fail to rename onto any of those, or replace one that isn't
+// its own.
 func (s *Service) pathTaken(ctx context.Context, path string, episodeID uuid.UUID) bool {
 	if other, err := s.q.GetPodcastEpisodeByFilePath(ctx, &path); err == nil && other.ID != episodeID {
 		return true
 	}
-	if _, err := s.store.Stat(ctx, path); err == nil {
-		return true
-	}
-	return false
+	_, err := s.store.Stat(ctx, path)
+	return err == nil || errors.Is(err, mediastore.ErrNotRegular)
 }
 
 // startDownloads claims episodes and downloads them in the background.
