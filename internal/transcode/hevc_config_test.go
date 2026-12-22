@@ -53,10 +53,10 @@ func TestBuildHLS_HEVCParamSetsInBand(t *testing.T) {
 			t.Errorf("unexpected -bsf:v: %s", s)
 		}
 	})
-	t.Run("MPEG-TS needs no record", func(t *testing.T) {
-		s := strings.Join(build(BuildArgs{Encoder: EncoderCopy, IsHEVC: true, TSSegments: true, HEVCParamSetsInBand: true}), " ")
-		if strings.Contains(s, "-bsf:v") {
-			t.Errorf("unexpected -bsf:v on TS: %s", s)
+	t.Run("MPEG-TS needs Annex B, not the record", func(t *testing.T) {
+		args := build(BuildArgs{Encoder: EncoderCopy, IsHEVC: true, TSSegments: true, HEVCParamSetsInBand: true})
+		if got := argAfter(args, "-bsf:v"); got != hevcAnnexBBSF {
+			t.Errorf("-bsf:v %q on TS, want %q (no extract_extradata)", got, hevcAnnexBBSF)
 		}
 	})
 	t.Run("a re-encode makes its own", func(t *testing.T) {
