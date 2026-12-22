@@ -22,6 +22,7 @@ releases.
 | `RATE_LIMITED` | 429 | Exceeded per-key rate limit. `Retry-After` header set. |
 | `INTERNAL` | 500 | Unexpected server-side failure. |
 | `RATE_LIMITER_UNAVAILABLE` | 503 | Rate limiter backend (Valkey) unreachable. |
+| `AUTH_COOKIE_CONFLICT` | 400 | The request carried an OnScreen sign-in cookie (`onscreen_at`, or `onscreen_rt` on `POST /auth/refresh`) twice: another app on the same host (another port) or a sibling domain set one. Neither is read. Every authenticated request (and `POST /auth/refresh`) gets this answer until the user clears the site's cookies; routes that don't need a sign-in ignore the cookie instead. Clients must not retry: the web client signs the tab out on this answer from any request, and its sign-in page says to clear the cookies. `POST /auth/logout` still revokes every copy it was sent. |
 
 ## Setup + CSRF
 
@@ -29,7 +30,7 @@ releases.
 |---|---|---|
 | `SETUP_LOCAL_HOST_ONLY` | 403 | `POST /auth/register` on a server with no users yet, from a local client but through a `Host` that isn't an IP address, `localhost`, a single-label name or a local-only suffix (`.local`, `.localhost`, `.home.arpa`, `.internal`, `.lan`, `.home`). Guards first-run setup against DNS rebinding. Open setup via the server's IP once, or set `ALLOW_PUBLIC_SETUP=true`. |
 | `SETUP_CROSS_ORIGIN` | 403 | `POST /auth/register` on a server with no users yet, from a page on another origin: the browser sent `Sec-Fetch-Site: same-site` / `cross-site`, or an `Origin` other than the server's own (`null` and `file://` included). Applies with `ALLOW_PUBLIC_SETUP` too. Complete setup from the server's own setup page (or the desktop app). |
-| `CSRF_BLOCKED` | 403 | A state-changing request authenticated by the browser cookie (no `Authorization: Bearer`) came from another origin (`Sec-Fetch-Site: same-site` / `cross-site`, or a foreign `Origin` not in the CORS allow-list). Also returned for a cross-origin, non-JSON body posted to a sign-in path (login, LDAP login, TOTP verify, register, invite accept). Written by middleware before the handler runs, so this envelope has no `request_id`. |
+| `CSRF_BLOCKED` | 403 | A state-changing request authenticated by the browser cookie (no `Authorization: Bearer`) came from another origin (`Sec-Fetch-Site: same-site` / `cross-site`, or a foreign `Origin` not in the CORS allow-list). Also returned for a cross-origin, non-JSON body posted to a sign-in path (login, LDAP login, TOTP verify, token refresh, register, invite accept), cookie or not: a form on another site could otherwise sign the victim's browser into the attacker's account. Written by middleware before the handler runs, so this envelope has no `request_id`. |
 
 ## Your account
 
@@ -38,8 +39,22 @@ releases.
 | `INVALID_CREDENTIALS` | 403 | `PUT /users/me/password`: the current password is wrong. Five wrong tries in 15 minutes lock the change out (`RATE_LIMITED`, 429). |
 | `NO_LOCAL_PASSWORD` | 409 | `PUT /users/me/password` on an account with no OnScreen password: it signs in through single sign-on or LDAP, or it's a managed profile. Change the password with the identity provider. |
 | `PIN_SESSION_FORBIDDEN` | 403 | A session reached by switching profile with a PIN tried to change a PIN or password, create a profile or an API key, set up two-factor auth or delete the account. Sign in with the account password first. |
+| `PASSWORD_REQUIRED` | 400 | `POST /auth/totp/setup` without `{"password"}`: two-factor enrolment takes the account's current password. Not counted as a failed attempt. |
+| `REAUTH_FAILED` | 403 | A step-up check failed: the current password (or, where 2FA is on, the code) was wrong; or the per-user step-up limit (10 misses per 15 minutes, shared with 2FA disable) was hit; or, after the right password, the account's daily 2FA budget is spent (see `TOTP_LOCKED`) and the code was an authenticator code (a recovery code still passes). Returned by `POST /auth/totp/setup`, `POST /users/{id}/totp/reset`, `POST /admin/backup/ticket` and backup restore (`POST /settings/worker-credentials` answers 401 with this code). |
+| `TOTP_LOCKED` | 401 | `POST /auth/totp/verify` (the second step of a password sign-in) after 30 wrong codes for the account with no day-long pause between them, counting authenticator and recovery codes, at sign-in and in step-up checks (after the right password; see `REAUTH_FAILED`), but not 2FA disable: authenticator codes, the right one included, are refused until a day passes without a miss. A recovery code still signs in, and an admin can reset the account's two-factor sign-in (`POST /users/{id}/totp/reset`). Returned only with a valid sign-in challenge, i.e. after the right password; any other refusal of the second step is `UNAUTHORIZED`. |
+| `TOTP_RESET_SELF` | 400 | `POST /users/{id}/totp/reset` on the caller's own account. Turn your own 2FA off with a code (`POST /auth/totp/disable`). |
 | `PROFILE_LIMIT` | 409 | `POST /profiles`: the account already owns 20 managed profiles. |
 | `PATH_MAPPING_INVALID` | 422 | `PUT /settings/storage`: a multi-site path mapping isn't folder-to-folder, isn't absolute, contains `..`, maps from the filesystem root, or maps from a path that isn't a library folder (or a folder inside or above one). The message names the mapping; nothing is saved. |
+
+## Device pairing
+
+| Code | HTTP | Meaning |
+|---|---|---|
+| `PAIR_BUSY` | 503 | `POST /auth/pair/code`: no PIN could be reserved (the 10⁶-PIN space is nearly full), or the server-wide budget of outstanding codes is spent and this would be the 4th or later code in 10 minutes for the caller's network (IPv4 address or IPv6 /64); a network asking for one of its first 3 still gets one. Past the per-network caps (20 codes per address or /64 and 60 per IPv6 /48, per 10 minutes) the answer is `RATE_LIMITED` (429, `Retry-After` set). Try again in a few minutes. |
+| `PAIR_EXPIRED` | 410 | `GET /auth/pair/poll`: the code expired or its tokens were already collected, or the sign-in that claimed it has since been signed out or revoked (the refresh-token theft response included), so the device gets no session. `POST /auth/pair/claim`: the code expired. The device requests a new code. |
+| `PAIR_INVALID` | 404 | `POST /auth/pair/claim`: no live code has that PIN. |
+| `PAIR_USED` | 409 | `POST /auth/pair/claim`: the code was already claimed. |
+| `PAIR_SWITCHED` | 403 | `POST /auth/pair/claim` from a session reached by switching profile with a PIN: such a session can't authorise a device. |
 
 ## Live TV / DVR
 
@@ -66,6 +81,8 @@ releases.
 | Code | HTTP | Meaning |
 |---|---|---|
 | `DUMP_NEWER_THAN_SERVER` | 409 | Dump file's schema is newer than the running binary. Client can retry with `?force=true`. |
+| `BACKUP_TICKET_REQUIRED` | 403 | `GET /admin/backup` without a live ticket from `POST /admin/backup/ticket` (the password step-up). Tickets last one minute, work once, and only for the admin who earned them. |
+| `NOT_CONFIGURED` | 501 | `POST /admin/backup/ticket` (and `POST /settings/worker-credentials`) on a server wired without the password step-up check. A production build refuses to start that way, so this is a test or embedding setup: the action is refused rather than allowed with no step-up. |
 
 ## Transcode
 

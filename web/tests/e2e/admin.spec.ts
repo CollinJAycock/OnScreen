@@ -1,7 +1,8 @@
 // Admin endpoint smoke — covers two operator-facing surfaces that
 // historically have no automated coverage and tend to silently break:
 //
-//   1. /api/v1/admin/backup — must either return a real pg_dump
+//   1. /api/v1/admin/backup — after the password step-up
+//      (POST /admin/backup/ticket) must either return a real pg_dump
 //      custom-format archive or, when pg_dump is unavailable on the
 //      host, a structured 503 with the explicit PG_DUMP_UNAVAILABLE
 //      error code (NOT a blank 500).
@@ -30,9 +31,23 @@ test.describe('Admin — backup endpoint', () => {
     request,
   }) => {
     const token = await login(request);
+    const auth = { Authorization: `Bearer ${token}` };
 
-    const r = await request.get('/api/v1/admin/backup', {
-      headers: { Authorization: `Bearer ${token}` },
+    // No ticket: refused before pg_dump runs.
+    const bare = await request.get('/api/v1/admin/backup', { headers: auth });
+    expect(bare.status(), 'a backup without a step-up ticket must be refused').toBe(403);
+    expect((await bare.json()).error.code).toBe('BACKUP_TICKET_REQUIRED');
+
+    // The step-up mints a one-time ticket (the e2e admin has no 2FA).
+    const tr = await request.post('/api/v1/admin/backup/ticket', {
+      headers: auth,
+      data: { password: PASSWORD },
+    });
+    expect(tr.status(), `backup ticket: ${await tr.text()}`).toBe(200);
+    const ticket = (await tr.json()).data.ticket as string;
+
+    const r = await request.get(`/api/v1/admin/backup?ticket=${encodeURIComponent(ticket)}`, {
+      headers: auth,
     });
 
     if (r.status() === 200) {

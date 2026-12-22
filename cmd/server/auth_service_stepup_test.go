@@ -59,6 +59,11 @@ type stepUpFakeDB struct {
 	// row went). Unset, the lookup keeps returning sessionRow.
 	racedRow *gen.GetSessionByAnyTokenHashRow
 	racedErr error
+	// keyRevokes records DeleteAPIKeysForSession calls; keysRevoked is the
+	// row count it reports and keyRevokeErr fails it.
+	keyRevokes   []gen.DeleteAPIKeysForSessionParams
+	keysRevoked  int64
+	keyRevokeErr error
 }
 
 func (f *stepUpFakeDB) GetUser(_ context.Context, id uuid.UUID) (gen.User, error) {
@@ -120,6 +125,22 @@ func (f *stepUpFakeDB) DeleteSessionsForUser(_ context.Context, id uuid.UUID) er
 func (f *stepUpFakeDB) BumpSessionEpoch(_ context.Context, id uuid.UUID) error {
 	f.epochBumps = append(f.epochBumps, id)
 	return f.bumpErr
+}
+func (f *stepUpFakeDB) AdminResetUserTOTP(_ context.Context, id uuid.UUID) (gen.AdminResetUserTOTPRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[id]
+	if !ok {
+		return gen.AdminResetUserTOTPRow{}, nil
+	}
+	was := u.TotpEnabled
+	u.TotpEnabled, u.TotpSecret = false, nil
+	f.users[id] = u
+	return gen.AdminResetUserTOTPRow{UserExists: true, WasEnabled: was, SessionsRevoked: 2}, nil
+}
+func (f *stepUpFakeDB) DeleteAPIKeysForSession(_ context.Context, arg gen.DeleteAPIKeysForSessionParams) (int64, error) {
+	f.keyRevokes = append(f.keyRevokes, arg)
+	return f.keysRevoked, f.keyRevokeErr
 }
 
 type fakeSegRevoker struct{ revoked []uuid.UUID }
@@ -474,6 +495,61 @@ func TestRefreshReuse_ReportsFailedWipe(t *testing.T) {
 	}
 }
 
+// A thief replaying a stolen refresh token can mint a personal API key from
+// the stolen session before the owner's client trips reuse detection. A key
+// reads the user's live epoch, so the session wipe and the epoch bump never
+// reached it: the thief kept a durable credential. Both reuse branches must
+// also revoke the keys the burned session minted (and only those: keys from
+// the owner's other sign-ins survive a false-positive wipe), and report the
+// count for the audit entry.
+func TestRefreshReuse_RevokesKeysMintedByBurnedSession(t *testing.T) {
+	cases := []struct {
+		name      string
+		isCurrent bool
+	}{
+		{"superseded token", false},
+		{"rotation race", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newStepUpFixture(t)
+			f.db.keysRevoked = 2
+			sid := uuid.New()
+			f.db.sessionRow = gen.GetSessionByAnyTokenHashRow{ID: sid, UserID: f.userID, IsCurrent: c.isCurrent}
+
+			_, err := f.svc.Refresh(context.Background(), "spent-token")
+			var reuse *v1.RefreshReuseError
+			if !errors.As(err, &reuse) {
+				t.Fatalf("err = %v (%T), want *v1.RefreshReuseError", err, err)
+			}
+			want := gen.DeleteAPIKeysForSessionParams{UserID: f.userID, SessionID: sid}
+			if len(f.db.keyRevokes) != 1 || f.db.keyRevokes[0] != want {
+				t.Fatalf("key revocations = %+v, want [%+v]", f.db.keyRevokes, want)
+			}
+			if reuse.APIKeysRevoked != 2 || !reuse.APIKeysRevokeOK {
+				t.Errorf("APIKeysRevoked = %d ok=%v, want 2 ok=true", reuse.APIKeysRevoked, reuse.APIKeysRevokeOK)
+			}
+		})
+	}
+
+	// A failed key revocation is reported, and does not skip the rest of the
+	// wipe.
+	f := newStepUpFixture(t)
+	f.db.keyRevokeErr = errors.New("db down")
+	f.db.sessionRow = gen.GetSessionByAnyTokenHashRow{ID: uuid.New(), UserID: f.userID}
+	_, err := f.svc.Refresh(context.Background(), "spent-token")
+	var reuse *v1.RefreshReuseError
+	if !errors.As(err, &reuse) {
+		t.Fatalf("err = %v (%T), want *v1.RefreshReuseError", err, err)
+	}
+	if reuse.APIKeysRevokeOK {
+		t.Error("APIKeysRevokeOK = true after the delete failed")
+	}
+	if len(f.db.familyBurns) != 1 || len(f.db.epochBumps) != 1 {
+		t.Errorf("family burns = %v, epoch bumps = %v, want one each", f.db.familyBurns, f.db.epochBumps)
+	}
+}
+
 // A spent token presented moments after the rotation that retired it is one
 // of the owner's own clients far more often than a thief (two requests racing,
 // or a refresh re-sent after its response was lost). Inside refreshReuseGrace
@@ -599,9 +675,9 @@ func TestRefreshReuse_GraceWindow(t *testing.T) {
 				if strings.Contains(fmt.Sprintf("%+v", *tol), "current-hash") {
 					t.Error("the session's token hash was copied into the error")
 				}
-				if len(f.db.familyBurns) != 0 || len(f.db.epochBumps) != 0 || len(rev.revoked) != 0 {
-					t.Errorf("tolerated reuse burned: sessions=%v epochs=%v segment tokens=%v",
-						f.db.familyBurns, f.db.epochBumps, rev.revoked)
+				if len(f.db.familyBurns) != 0 || len(f.db.epochBumps) != 0 || len(rev.revoked) != 0 || len(f.db.keyRevokes) != 0 {
+					t.Errorf("tolerated reuse burned: sessions=%v epochs=%v segment tokens=%v api keys=%v",
+						f.db.familyBurns, f.db.epochBumps, rev.revoked, f.db.keyRevokes)
 				}
 			case wiped:
 				if !errors.As(err, &reuse) {
@@ -769,5 +845,36 @@ func TestLogout_DoesNotRevokeOtherDevicesSegmentTokens(t *testing.T) {
 	}
 	if len(rev.revoked) != 0 {
 		t.Fatalf("single-device logout revoked all segment tokens: %v", rev.revoked)
+	}
+}
+
+// An admin's two-factor reset reports what the statement did and, like every
+// other full sign-out, revokes the account's HLS segment tokens. An unknown
+// user changes nothing and revokes nothing.
+func TestAdminResetTOTP_ReportsAndRevokesSegmentTokens(t *testing.T) {
+	f := newStepUpFixture(t)
+	rev := &fakeSegRevoker{}
+	f.svc.segTokens = rev
+
+	res, err := f.svc.AdminResetTOTP(context.Background(), f.userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.UserExists || !res.WasEnabled || res.SessionsRevoked != 2 {
+		t.Errorf("result = %+v", res)
+	}
+	if f.db.users[f.userID].TotpEnabled {
+		t.Error("2FA still on after the reset")
+	}
+	if len(rev.revoked) != 1 || rev.revoked[0] != f.userID {
+		t.Errorf("segment tokens revoked for %v, want [%s]", rev.revoked, f.userID)
+	}
+
+	res, err = f.svc.AdminResetTOTP(context.Background(), uuid.New())
+	if err != nil || res.UserExists {
+		t.Errorf("unknown user: %+v, %v", res, err)
+	}
+	if len(rev.revoked) != 1 {
+		t.Errorf("segment tokens revoked for an unknown user: %v", rev.revoked)
 	}
 }

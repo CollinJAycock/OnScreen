@@ -110,11 +110,12 @@ class TotpLoginFragment : GuidedStepSupportFragment() {
                 (activity as? MainActivity)?.navigateTo(NavigationDestination.HOME)
             } catch (e: Exception) {
                 setVerifying(false)
-                // Raw exception text off the TV — see LoginFragment.
+                // Raw exception text off the TV — see LoginFragment. The
+                // daily-cap refusal gets its own line (totpVerifyErrorRes).
                 Log.w("TotpLoginFragment", "totp verify failed", e)
                 Toast.makeText(
                     requireContext(),
-                    getString(R.string.error_login),
+                    getString(totpVerifyErrorRes(e)),
                     Toast.LENGTH_LONG,
                 ).show()
             }

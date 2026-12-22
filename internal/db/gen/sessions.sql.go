@@ -13,12 +13,77 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const createPairedSession = `-- name: CreatePairedSession :one
+INSERT INTO sessions (user_id, token_hash, client_name, platform, ip_addr,
+                      expires_at, absolute_expires_at, paired_by_session_ids)
+SELECT p.user_id, $1::text, $2::text,
+       $3::text, $4::inet,
+       $5::timestamptz, NOW() + interval '90 days',
+       ARRAY[p.id] || COALESCE(p.paired_by_session_ids, '{}'::uuid[])
+FROM sessions p
+WHERE p.id = $6::uuid
+  AND p.user_id = $7::uuid
+  AND p.expires_at > NOW()
+  AND (p.absolute_expires_at IS NULL OR p.absolute_expires_at > NOW())
+  AND COALESCE(cardinality(p.paired_by_session_ids), 0) < 8
+RETURNING id, user_id, token_hash, client_id, client_name, device_id, platform,
+          ip_addr, created_at, expires_at, last_seen, prev_token_hash,
+          absolute_expires_at, paired_by_session_ids
+`
+
+type CreatePairedSessionParams struct {
+	TokenHash  string             `json:"token_hash"`
+	ClientName *string            `json:"client_name"`
+	Platform   *string            `json:"platform"`
+	IpAddr     *netip.Addr        `json:"ip_addr"`
+	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
+	PairedBy   uuid.UUID          `json:"paired_by"`
+	UserID     uuid.UUID          `json:"user_id"`
+}
+
+// The sign-in a device pair claim mints when the device polls. It records the
+// session that claimed the code, then that session's own pairing chain
+// (paired_by_session_ids, nearest first), so refresh-token reuse detection can
+// revoke the API keys of every session a burned one paired
+// (DeleteAPIKeysForSession). No row when the claiming session can no longer
+// refresh (signed out, revoked, wiped by the theft response) or its chain is
+// already 8 long: the claim no longer stands, and no session is created.
+func (q *Queries) CreatePairedSession(ctx context.Context, arg CreatePairedSessionParams) (Session, error) {
+	row := q.db.QueryRow(ctx, createPairedSession,
+		arg.TokenHash,
+		arg.ClientName,
+		arg.Platform,
+		arg.IpAddr,
+		arg.ExpiresAt,
+		arg.PairedBy,
+		arg.UserID,
+	)
+	var i Session
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.TokenHash,
+		&i.ClientID,
+		&i.ClientName,
+		&i.DeviceID,
+		&i.Platform,
+		&i.IpAddr,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.LastSeen,
+		&i.PrevTokenHash,
+		&i.AbsoluteExpiresAt,
+		&i.PairedBySessionIds,
+	)
+	return i, err
+}
+
 const createSession = `-- name: CreateSession :one
 INSERT INTO sessions (user_id, token_hash, client_id, client_name, device_id, platform, ip_addr, expires_at, absolute_expires_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW() + interval '90 days')
 RETURNING id, user_id, token_hash, client_id, client_name, device_id, platform,
           ip_addr, created_at, expires_at, last_seen, prev_token_hash,
-          absolute_expires_at
+          absolute_expires_at, paired_by_session_ids
 `
 
 type CreateSessionParams struct {
@@ -61,6 +126,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 		&i.LastSeen,
 		&i.PrevTokenHash,
 		&i.AbsoluteExpiresAt,
+		&i.PairedBySessionIds,
 	)
 	return i, err
 }
@@ -200,7 +266,7 @@ func (q *Queries) GetSessionByAnyTokenHash(ctx context.Context, tokenHash string
 const getSessionByTokenHash = `-- name: GetSessionByTokenHash :one
 SELECT id, user_id, token_hash, client_id, client_name, device_id, platform,
        ip_addr, created_at, expires_at, last_seen, prev_token_hash,
-       absolute_expires_at
+       absolute_expires_at, paired_by_session_ids
 FROM sessions
 WHERE token_hash = $1
   AND expires_at > NOW()
@@ -224,6 +290,7 @@ func (q *Queries) GetSessionByTokenHash(ctx context.Context, tokenHash string) (
 		&i.LastSeen,
 		&i.PrevTokenHash,
 		&i.AbsoluteExpiresAt,
+		&i.PairedBySessionIds,
 	)
 	return i, err
 }
@@ -341,7 +408,7 @@ SET token_hash = $2,
 WHERE id = $1
 RETURNING id, user_id, token_hash, client_id, client_name, device_id, platform,
           ip_addr, created_at, expires_at, last_seen, prev_token_hash,
-          absolute_expires_at
+          absolute_expires_at, paired_by_session_ids
 `
 
 type RotateSessionParams struct {
@@ -367,6 +434,7 @@ func (q *Queries) RotateSession(ctx context.Context, arg RotateSessionParams) (S
 		&i.LastSeen,
 		&i.PrevTokenHash,
 		&i.AbsoluteExpiresAt,
+		&i.PairedBySessionIds,
 	)
 	return i, err
 }

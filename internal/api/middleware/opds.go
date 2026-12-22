@@ -56,7 +56,7 @@ func (a *Authenticator) OPDSRequired(failures FailureCounter, allowQuery bool) f
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var claims *auth.Claims
 			if _, pass, ok := r.BasicAuth(); ok {
-				failKey := fmt.Sprintf("opdsauth:%s", clientIP(r))
+				failKey := fmt.Sprintf("opdsauth:%s", RateLimitBucket(clientIP(r)))
 				if failures != nil {
 					if n, _ := failures.Failures(r.Context(), failKey); n >= opdsMaxFailures {
 						w.Header().Set("Retry-After", fmt.Sprintf("%d", int(opdsFailureWindow.Seconds())))

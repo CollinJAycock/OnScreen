@@ -30,6 +30,36 @@ API change lands only when every first-party client moves with it — see
 - A direct-play, download or optimized-version connection that takes no
   data for 10 minutes is now closed. A player paused longer than that
   re-requests the range when it resumes.
+- **Behind HAProxy (or any proxy that doesn't set `X-Real-IP`)**, add
+  `http-request set-header X-Real-IP %[src]`: the client's own value would
+  otherwise pass through as a fallback.
+- **Backup downloads need a step-up ticket.** Scripts must first call
+  `POST /api/v1/admin/backup/ticket` with the admin's password (and 2FA
+  code), then `GET /api/v1/admin/backup?ticket=…`; a GET without a ticket
+  answers 403 `BACKUP_TICKET_REQUIRED`. `docs/restore-drill.md` has the curl
+  commands.
+- **`POST /auth/totp/setup` now needs `{"password": …}`.** The web app and
+  the updated Android phone app ask for it. Older phone builds have no
+  password field, so they can't enable 2FA (they show a generic "HTTP 400")
+  until they update.
+- **Update the desktop app with the server.** It bundles the web UI, so
+  desktop builds from before this release can't download backups (no
+  password step-up) or enable 2FA against this server until they are
+  updated; use the browser meanwhile.
+- Migration 00068 adds `api_keys.created_session_id`,
+  `api_keys.created_session_paired_by` and `sessions.paired_by_session_ids`
+  (nullable, no backfill): keys and sessions from before it have no
+  recorded origin.
+- New audit actions: `auth.login_throttled`, `auth.totp_failed`,
+  `auth.login_totp_pending`, `auth.totp_setup_denied`, `auth.totp_enable`,
+  `auth.totp_disable`, `auth.totp_reset`, `auth.totp_reset_denied`,
+  `backup.download.denied`. New error codes: `AUTH_COOKIE_CONFLICT`,
+  `TOTP_LOCKED`, `PASSWORD_REQUIRED`, `BACKUP_TICKET_REQUIRED`,
+  `TOTP_RESET_SELF`, `PAIR_EXPIRED` and `NOT_CONFIGURED` (501 on
+  `POST /admin/backup/ticket`); `PAIR_BUSY` is also returned by the new
+  pairing-code caps. `docs/api/ERROR_CODES.md` and `openapi.yaml` now
+  document the pairing codes, the `/auth/totp` family,
+  `/users/{id}/totp/reset` and `/auth/pair/pending`.
 
 ### Security
 
@@ -72,6 +102,50 @@ API change lands only when every first-party client moves with it — see
   downloads, offline-download files and optimized versions close a
   connection that takes no data for 10 minutes, so clients that stop
   reading can't hold goroutines, files and sockets forever.
+- **A password attack can no longer lock the owner out.** The hard cap is
+  per username and source network (IPv4 /24, IPv6 /48); a higher
+  per-username cap with a growing delay sits behind it, and networks that
+  signed in to the account in the last 30 days skip that account-wide cap.
+  Applies to local and LDAP sign-in; lockouts are audited.
+- **Two-factor guesses have a daily cap** (30 misses per user), shared by
+  sign-in and the password step-ups (backup ticket, admin 2FA reset,
+  restore, worker-credentials reveal; a step-up code counts only after the
+  right password). Past it a code is refused (`TOTP_LOCKED` at sign-in) and
+  only a recovery code works; every sign-in screen says so (web, Android
+  phone and TV, Roku, webOS, Tizen, Xbox; Kodi and onscreen-cli show the
+  server's message). Failed second factors are audited.
+- **Setting up two-factor now asks for the current password**, so a
+  hijacked session can't enrol its own authenticator and lock the owner
+  out, and **admins can reset another user's two-factor** (Settings ▸ Users
+  ▸ Reset two-factor…, confirmed with the admin's own password and code;
+  it signs that user out everywhere and is audited).
+- **Refresh-token theft detection also revokes the API keys the stolen
+  sign-in minted**, including keys minted on devices it paired. A pairing
+  claimed by a sign-in that is later revoked no longer signs the device in.
+- **Downloading a database backup asks for the admin's password and 2FA
+  code**, like restore.
+- **The client IP behind HAProxy can no longer be spoofed.** Every
+  `X-Forwarded-For` header line is read, not just the first one the client
+  wrote.
+- **IPv6 clients are rate-limited per /64** (with a /48 tier on sign-in and
+  pairing), and pairing codes are capped per /64 and /48, so one IPv6
+  client can no longer hold the whole PIN space. PIN reservation is atomic.
+- **`/api/v1/auth/refresh` is covered by the login-CSRF check**, so a
+  cross-site form can't sign a victim's browser into the attacker's
+  account.
+- **A request carrying an auth cookie twice is refused** (400
+  `AUTH_COOKIE_CONFLICT`) instead of using the first copy, which another
+  app on the same host could plant; the web app signs that tab out on this
+  answer from any request and explains how to clear the site's cookies.
+- **SSO usernames are sanitised.** SAML just-in-time accounts get the same
+  cleaning as OIDC (letters, digits and `_`, at most 32 characters), and a
+  taken name falls back to `user_<hash of subject>`. LDAP throttle keys and
+  logs carry a hash of the attempted name, never the name.
+- **onscreen-cli no longer puts the access token on mpv's command line**;
+  direct play uses the file-bound stream token.
+- **`rotate-key -revoke-sessions`** ends every sign-in and API key in the
+  rotation transaction, for when the old `SECRET_KEY` leaked
+  (`docs/key-rotation.md`).
 
 ### Fixed
 
@@ -87,6 +161,14 @@ API change lands only when every first-party client moves with it — see
   The handler read the job record while the background OCR run could
   already be marking it failed or complete (a data race that could mix
   running and finished fields); keep polling the job for the outcome.
+- **Signing out on one device no longer ends playback on the user's other
+  devices.** Logout ends only that device's session.
+- **onscreen-cli can sign in to a 2FA account again.** It sent
+  `challenge_token` instead of `login_challenge_token`, so every 2FA sign-in
+  failed with 401.
+- **The web Pair page** keeps Authorise disabled until it shows the
+  requesting device's address and client, says "not recognised" only for an
+  unknown code, and its code lookup has its own rate limit.
 - **A first `docker compose up` no longer fails now and then with
   "mkdir …/floppy: file exists".** On a new `media_data` volume, Docker
   copied the image's `/media` (Alpine's empty `cdrom`, `floppy` and `usb`

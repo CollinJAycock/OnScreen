@@ -47,14 +47,29 @@
   // password (and TOTP code, if 2FA is enabled) to authorize a database wipe.
   let restorePassword = '';
   let restoreTotp = '';
+  // Step-up for download: a dump holds every password hash and encrypted
+  // secret, so the server mints a one-time download ticket only after the
+  // admin re-proves their password (and code, with 2FA).
+  let downloadPassword = '';
+  let downloadTotp = '';
 
   // Backup is fetched (not a plain <a download>) so a JSON error body
   // from the server surfaces as a toast instead of being silently saved
-  // as a corrupt .dump file.
+  // as a corrupt .dump file. First the password step-up mints a one-time
+  // ticket (valid for a minute, for this admin only); the GET spends it.
   async function download() {
     downloading = true;
     try {
-      const resp = await authedFetch('/admin/backup');
+      const tr = await authedFetch('/admin/backup/ticket', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: downloadPassword, totp_code: downloadTotp }),
+      });
+      const tj = await tr.json().catch(() => null);
+      if (!tr.ok || !tj?.data?.ticket) {
+        throw new Error(tj?.error?.message ?? `HTTP ${tr.status}`);
+      }
+      const resp = await authedFetch('/admin/backup?ticket=' + encodeURIComponent(tj.data.ticket));
       if (!resp.ok) {
         const json = await resp.json().catch(() => null);
         throw new Error(json?.error?.message ?? `HTTP ${resp.status}`);
@@ -72,6 +87,9 @@
       toast.error(e instanceof Error ? e.message : t('settings.backup.backupFailed'));
     } finally {
       downloading = false;
+      // The code is single-use and the ticket is spent either way.
+      downloadPassword = '';
+      downloadTotp = '';
     }
   }
 
@@ -156,6 +174,32 @@
     <p class="hint">
       {#each $i18n.rich('settings.backup.backupHint', { suffix: '-vN.dump' }) as seg}{#if seg.param === 'suffix'}<code>{seg.text}</code>{:else}{seg.text}{/if}{/each}
     </p>
+    <p class="hint">{$i18n('settings.backup.downloadStepUp')}</p>
+    <div class="row">
+      <label>
+        {$i18n('settings.backup.confirmPassword')} <span class="muted">{$i18n('settings.backup.passwordSso')}</span>
+        <input
+          type="password"
+          bind:value={downloadPassword}
+          placeholder={$i18n('settings.backup.passwordPlaceholder')}
+          autocomplete="current-password"
+          disabled={downloading}
+        />
+      </label>
+    </div>
+    <div class="row">
+      <label>
+        {$i18n('settings.backup.totp')} <span class="muted">{$i18n('settings.backup.totpOnlyIf')}</span>
+        <input
+          type="text"
+          bind:value={downloadTotp}
+          placeholder="123456"
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          disabled={downloading}
+        />
+      </label>
+    </div>
     <button class="btn btn-primary" on:click={download} disabled={downloading}>
       {downloading ? $i18n('settings.backup.preparing') : $i18n('settings.backup.download')}
     </button>

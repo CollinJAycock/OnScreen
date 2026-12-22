@@ -122,7 +122,11 @@ func loginReq(path, contentType string, headers map[string]string) *http.Request
 // cross-site form post of the attacker's credentials must be refused on the
 // credential endpoints themselves.
 func TestCSRF_BlocksCrossSiteFormLogin(t *testing.T) {
-	for _, path := range []string{"/api/v1/auth/login", "/api/v1/auth/register", "/api/v1/auth/ldap/login", "/api/v1/auth/totp/verify", "/api/v1/invites/accept"} {
+	// /auth/refresh too: a cross-site text/plain form carrying the ATTACKER's
+	// refresh token in its body stored the attacker's session cookies in the
+	// victim's browser (a cross-site POST carries neither auth cookie, so the
+	// cookie gate never ran).
+	for _, path := range []string{"/api/v1/auth/login", "/api/v1/auth/register", "/api/v1/auth/ldap/login", "/api/v1/auth/totp/verify", "/api/v1/invites/accept", "/api/v1/auth/refresh"} {
 		for _, ct := range []string{"text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", ""} {
 			r := loginReq(path, ct, map[string]string{"Sec-Fetch-Site": "cross-site"})
 			if got := runCSRF(t, r); got != http.StatusForbidden {
@@ -155,8 +159,18 @@ func TestCSRF_AllowsLegitimateLogins(t *testing.T) {
 			t.Errorf("%s: got %d, want 200", c.name, got)
 		}
 	}
+	// The web app's cookie-mode refresh (same-origin, no body) and a native
+	// client's (no browser headers) still pass.
+	r := loginReq("/api/v1/auth/refresh", "application/json", map[string]string{"Sec-Fetch-Site": "same-origin"})
+	r.AddCookie(&http.Cookie{Name: "onscreen_rt", Value: "rtok"})
+	if got := runCSRF(t, r); got != http.StatusOK {
+		t.Errorf("same-origin cookie refresh: got %d, want 200", got)
+	}
+	if got := runCSRF(t, loginReq("/api/v1/auth/refresh", "", nil)); got != http.StatusOK {
+		t.Errorf("native refresh without browser headers: got %d, want 200", got)
+	}
 	// Non-credential unauthenticated endpoints keep the old no-cookie pass.
-	r := loginReq("/api/v1/auth/forgot-password", "text/plain", map[string]string{"Sec-Fetch-Site": "cross-site"})
+	r = loginReq("/api/v1/auth/forgot-password", "text/plain", map[string]string{"Sec-Fetch-Site": "cross-site"})
 	if got := runCSRF(t, r); got != http.StatusOK {
 		t.Errorf("forgot-password without cookie: got %d, want 200", got)
 	}

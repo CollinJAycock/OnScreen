@@ -1,7 +1,7 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { onMount } from 'svelte';
-  import { authApi, api, userApi, ApiRequestError } from '#lib/api.ts';
+  import { authApi, api, userApi, ApiRequestError, takeAuthNotice } from '#lib/api.ts';
   import { applyAccountLocale, t, i18n } from '#lib/i18n/index.svelte.ts';
   import LanguagePicker from '#lib/components/LanguagePicker.svelte';
   import { isTauri, getServerUrl } from '#lib/native.ts';
@@ -49,6 +49,10 @@
     if (desktop) {
       getServerUrl().then((u) => { serverUrl = u; }).catch(() => {});
     }
+    // Signed out because the browser sent the sign-in cookie twice (another
+    // app on this host or domain set one): signing in again won't stick until
+    // the cookies are cleared, so say that rather than nothing.
+    if (takeAuthNotice() === 'cookie_conflict') error = t('login.cookieConflict');
     // Redirect to setup if no users exist yet.
     try {
       const status = await authApi.setupStatus();
@@ -137,7 +141,15 @@
       syncAccountLanguage();
       goto(nextRedirect ?? '/');
     } catch (e: unknown) {
-      error = e instanceof Error ? e.message : t('login.verificationFailed');
+      if (e instanceof ApiRequestError && e.code === 'TOTP_LOCKED') {
+        // Too many wrong codes today: the server refuses every authenticator
+        // code now, the right one included, so retyping it can't work. A
+        // recovery code still does (or an admin's reset): switch to it.
+        useRecoveryCode = true;
+        error = t('login.totpLocked');
+      } else {
+        error = e instanceof Error ? e.message : t('login.verificationFailed');
+      }
       totpCode = '';
     } finally {
       loading = false;

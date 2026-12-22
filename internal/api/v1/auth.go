@@ -154,6 +154,12 @@ type RefreshReuseError struct {
 	// not claim a revocation that did not happen.
 	SessionsDeleted bool
 	EpochBumped     bool
+	// APIKeysRevoked is how many personal API keys the burned session had
+	// minted and the wipe deleted (a thief holding the session could have
+	// minted one, and a key outlives the epoch bump); APIKeysRevokeOK says
+	// whether that delete landed.
+	APIKeysRevoked  int64
+	APIKeysRevokeOK bool
 	// Forensics from the session row the spent token resolved to, to help tell
 	// a benign replay (one of the user's own clients re-sending a refresh whose
 	// response it lost — seconds after the rotation) from theft (a copy
@@ -325,7 +331,12 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	pair, err := h.svc.LoginLocal(r.Context(), body.Username, body.Password)
 	if err != nil {
-		if h.audit != nil {
+		if errors.Is(err, ErrLoginThrottled) {
+			// A lockout, not one more wrong password: its own action so an
+			// operator can see the account is under attack. Same answer on
+			// the wire as a wrong password.
+			auditLoginThrottled(r, h.audit, body.Username, err, "")
+		} else if h.audit != nil {
 			// The attempted name, bounded. Operator logs carry only its peppered
 			// hash (auth.HashUsernameForLog, in the login throttle); the audit
 			// log is the admin-facing record of who was tried, so it keeps the
@@ -339,7 +350,12 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	if pair.TOTPRequired {
 		// Password verified but 2FA owed — no session exists yet, so no
 		// cookies and no success audit. The /auth/totp/verify step logs
-		// the login once the second factor lands.
+		// the login once the second factor lands. The password step is
+		// recorded on its own: a run of these with no success after them is
+		// someone who has the password and not the code.
+		if h.audit != nil {
+			h.audit.Log(r.Context(), &pair.UserID, audit.ActionLoginTOTPPending, pair.Username, nil, audit.ClientIP(r))
+		}
 		respond.Success(w, r, pair)
 		return
 	}
@@ -359,8 +375,15 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err == nil && body.RefreshToken != "" {
 		refreshToken = body.RefreshToken
-	} else if c, err := r.Cookie(cookieRefreshToken); err == nil {
-		refreshToken = c.Value
+	} else if v, err := middleware.AuthCookie(r, cookieRefreshToken); err != nil {
+		// Sent twice: one copy was planted by another app on this host (see
+		// middleware.ErrDuplicateAuthCookie). Spending either could switch
+		// this browser to someone else's account, so neither is read and
+		// the cookies are left alone.
+		middleware.WriteAuthCookieConflict(w, r)
+		return
+	} else {
+		refreshToken = v
 	}
 	if refreshToken == "" {
 		respond.Unauthorized(w, r)
@@ -433,6 +456,8 @@ func (h *AuthHandler) auditRefreshReuse(r *http.Request, e *RefreshReuseError) {
 		"session_id":       e.SessionID.String(),
 		"sessions_deleted": e.SessionsDeleted,
 		"epoch_bumped":     e.EpochBumped,
+		"api_keys_revoked": e.APIKeysRevoked,
+		"api_keys_ok":      e.APIKeysRevokeOK,
 		"user_agent":       truncate(r.UserAgent(), 200),
 	}
 	if e.ClientName != "" {
@@ -469,14 +494,31 @@ func (h *AuthHandler) auditRefreshReuseTolerated(r *http.Request, e *RefreshReus
 	h.audit.Log(r.Context(), &uid, audit.ActionRefreshReuseTolerated, uid.String(), detail, audit.ClientIP(r))
 }
 
+// maxLogoutCookieTokens bounds how many copies of the refresh cookie one
+// sign-out revokes (each is a DB lookup); a browser holds one, or two when
+// another app planted a second.
+const maxLogoutCookieTokens = 4
+
 // Logout handles POST /api/v1/auth/logout.
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	// Browser logout always takes the cookie path — SameSite=Strict on
 	// the refresh cookie means it's only attached to first-party POST
 	// /auth/logout calls, which is the intended use.
+	//
+	// Every copy of the cookie is revoked: with a second one planted by
+	// another app on the host (middleware.ErrDuplicateAuthCookie) we can't
+	// tell which is the user's, and ending the planted session costs nobody
+	// but whoever planted it.
 	var refreshToken string
-	if c, err := r.Cookie(cookieRefreshToken); err == nil {
-		refreshToken = c.Value
+	cookieTokens := middleware.AuthCookieValues(r, cookieRefreshToken)
+	if len(cookieTokens) > maxLogoutCookieTokens {
+		cookieTokens = cookieTokens[:maxLogoutCookieTokens]
+	}
+	if len(cookieTokens) > 0 {
+		refreshToken = cookieTokens[0] // revoked below, with the body path
+		for _, tok := range cookieTokens[1:] {
+			_ = h.svc.Logout(r.Context(), tok)
+		}
 	}
 	// JSON-body path is for native clients (Tauri / TV / Android) that don't
 	// have cookies. It does NOT require a valid access token: sign-out is

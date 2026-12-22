@@ -81,6 +81,8 @@
   "login.incorrect": "Nombre de usuario o contraseña incorrectos.",
   "login.failed": "No se pudo iniciar sesión.",
   "login.verificationFailed": "No se pudo verificar el código.",
+  "login.cookieConflict": "Tu navegador envió dos cookies de inicio de sesión de OnScreen, así que otro sitio de este dominio ha puesto una. Borra las cookies de este sitio y vuelve a iniciar sesión.",
+  "login.totpLocked": "Demasiados códigos incorrectos hoy, así que los códigos de la app de autenticación están desactivados por ahora en esta cuenta. Inicia sesión con uno de tus códigos de recuperación o pide a un administrador que restablezca tu verificación en dos pasos.",
   "login.cancelled": "Se canceló el inicio de sesión.",
   "login.oidcDisabled": "El inicio de sesión con OIDC no está configurado.",
   "login.samlDisabled": "El inicio de sesión con SAML no está configurado.",

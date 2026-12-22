@@ -25,6 +25,59 @@ func (q *Queries) ActivateUserTOTP(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const adminResetUserTOTP = `-- name: AdminResetUserTOTP :one
+WITH target AS MATERIALIZED (
+    SELECT u.id, u.totp_enabled FROM users u
+    WHERE u.id = $1::uuid
+    FOR UPDATE
+), upd AS (
+    UPDATE users u
+    SET totp_secret = NULL,
+        totp_enabled = false,
+        session_epoch = u.session_epoch + 1,
+        updated_at = NOW()
+    FROM target t
+    WHERE u.id = t.id
+    RETURNING u.id
+), codes AS (
+    DELETE FROM totp_recovery_codes c
+    USING target t
+    WHERE c.user_id = t.id
+    RETURNING c.user_id
+), sess AS (
+    DELETE FROM sessions s
+    USING target t
+    WHERE s.user_id = t.id
+    RETURNING s.id
+)
+SELECT EXISTS (SELECT 1 FROM upd)::boolean AS user_exists,
+       COALESCE((SELECT t.totp_enabled FROM target t), false)::boolean AS was_enabled,
+       (SELECT count(*) FROM sess)::bigint AS sessions_revoked
+`
+
+type AdminResetUserTOTPRow struct {
+	UserExists      bool  `json:"user_exists"`
+	WasEnabled      bool  `json:"was_enabled"`
+	SessionsRevoked int64 `json:"sessions_revoked"`
+}
+
+// An admin's "reset two-factor", in one statement so it lands whole or not at
+// all: clears the secret (enrolled or merely staged) and the flag, deletes
+// every recovery code, ends every sign-in (refresh sessions) and bumps the
+// session epoch (access / asset / stream tokens). It recovers an account whose
+// owner lost their authenticator, or one a hijacked session enrolled its own
+// authenticator on and then signed the owner out of; ending the sign-ins is
+// what evicts that session. Data-modifying CTEs always run to completion.
+//
+// user_exists = false: no such user (nothing changed). was_enabled says
+// whether 2FA was on before the reset.
+func (q *Queries) AdminResetUserTOTP(ctx context.Context, id uuid.UUID) (AdminResetUserTOTPRow, error) {
+	row := q.db.QueryRow(ctx, adminResetUserTOTP, id)
+	var i AdminResetUserTOTPRow
+	err := row.Scan(&i.UserExists, &i.WasEnabled, &i.SessionsRevoked)
+	return i, err
+}
+
 const bumpSessionEpoch = `-- name: BumpSessionEpoch :exec
 UPDATE users
 SET session_epoch = session_epoch + 1,
@@ -1942,7 +1995,8 @@ SELECT id, username, email, is_admin,
        auto_approve_movies, auto_approve_tv,
        max_content_rating,
        can_request, request_quota_movies, request_quota_tv,
-       blocked_labels, allowed_labels
+       blocked_labels, allowed_labels,
+       totp_enabled
 FROM users
 ORDER BY username
 LIMIT 1000
@@ -1963,6 +2017,7 @@ type ListUsersRow struct {
 	RequestQuotaTv     *int32             `json:"request_quota_tv"`
 	BlockedLabels      []string           `json:"blocked_labels"`
 	AllowedLabels      []string           `json:"allowed_labels"`
+	TotpEnabled        bool               `json:"totp_enabled"`
 }
 
 // Hard-capped at 1000 — admin user-management UI; if a deployment
@@ -1993,6 +2048,7 @@ func (q *Queries) ListUsers(ctx context.Context) ([]ListUsersRow, error) {
 			&i.RequestQuotaTv,
 			&i.BlockedLabels,
 			&i.AllowedLabels,
+			&i.TotpEnabled,
 		); err != nil {
 			return nil, err
 		}

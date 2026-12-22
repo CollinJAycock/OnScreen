@@ -68,6 +68,10 @@
   "pair.requestedFrom": "请求来源",
   "pair.device": "设备",
   "pair.warn": "如果这不是你在自己的设备上发起的，请勿继续——请求此代码的人将获得你账户的访问权限。",
+  "pair.notRecognised": "无法识别该代码。请核对电视上显示的代码，它可能已过期。",
+  "pair.lookupRateLimited": "短时间内检查的代码过多。请等待一分钟，然后再检查。",
+  "pair.lookupFailed": "暂时无法检查该代码。请稍后再检查。",
+  "pair.checkAgain": "再次检查",
   "pair.authorising": "正在授权…",
   "pair.authorise": "授权设备",
 

@@ -1499,6 +1499,14 @@ func (m *memPairStore) Set(_ context.Context, key, value string, _ time.Duration
 	return nil
 }
 
+func (m *memPairStore) SetNX(_ context.Context, key, value string, _ time.Duration) (bool, error) {
+	if _, taken := m.data[key]; taken {
+		return false, nil
+	}
+	m.data[key] = value
+	return true, nil
+}
+
 func (m *memPairStore) Get(_ context.Context, key string) (string, error) {
 	v, ok := m.data[key]
 	if !ok {
@@ -1521,7 +1529,7 @@ func newPairServer(t *testing.T) (*testServer, uuid.UUID) {
 	ts := newTestServer(t)
 
 	store := newMemPairStore()
-	tokenIssuer := func(_ context.Context, uid uuid.UUID) (*v1.TokenPair, error) {
+	tokenIssuer := func(_ context.Context, uid, _ uuid.UUID) (*v1.TokenPair, error) {
 		return &v1.TokenPair{
 			AccessToken:  "issued-access",
 			RefreshToken: "issued-refresh",

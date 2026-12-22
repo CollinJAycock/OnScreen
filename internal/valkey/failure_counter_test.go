@@ -145,3 +145,49 @@ func TestCheckFailures_FailsOpenWhenValkeyDown(t *testing.T) {
 		t.Errorf("failOpenCounter = %d, want 1", counter.Load())
 	}
 }
+
+// RememberMember / HasMember: a member is known for its ttl from the last
+// time it was remembered, each member ages out on its own, the set keeps at
+// most max members, and an unreachable Valkey answers "not known".
+func TestRememberMember_KnownForTTLAndBounded(t *testing.T) {
+	r, mr, _ := newTestLimiter(t)
+	ctx := context.Background()
+	now := time.Unix(1_700_000_000, 0)
+	r.now = func() time.Time { return now }
+
+	if ok, err := r.HasMember(ctx, "set", "a"); ok || err != nil {
+		t.Fatalf("empty set: ok=%v err=%v", ok, err)
+	}
+	r.RememberMember(ctx, "set", "a", time.Hour, 3)
+	now = now.Add(30 * time.Minute)
+	r.RememberMember(ctx, "set", "b", time.Hour, 3)
+	if ok, _ := r.HasMember(ctx, "set", "a"); !ok {
+		t.Fatal("a should be known within its ttl")
+	}
+	now = now.Add(31 * time.Minute) // a's hour is up, b's isn't
+	if ok, _ := r.HasMember(ctx, "set", "a"); ok {
+		t.Error("a should have aged out")
+	}
+	if ok, _ := r.HasMember(ctx, "set", "b"); !ok {
+		t.Error("b should still be known")
+	}
+	if ttl := mr.TTL("set"); ttl <= 0 || ttl > time.Hour {
+		t.Errorf("set TTL = %v, want (0, 1h]", ttl)
+	}
+
+	for _, m := range []string{"c", "d", "e"} {
+		now = now.Add(time.Second)
+		r.RememberMember(ctx, "set", m, time.Hour, 3)
+	}
+	if n, _ := mr.ZMembers("set"); len(n) != 3 {
+		t.Fatalf("set holds %d members, want at most 3", len(n))
+	}
+	if ok, _ := r.HasMember(ctx, "set", "b"); ok {
+		t.Error("b (the oldest) should have been dropped for the cap")
+	}
+
+	takeDown(mr)
+	if ok, err := r.HasMember(ctx, "set", "e"); ok || err == nil {
+		t.Errorf("valkey down: ok=%v err=%v, want false with an error", ok, err)
+	}
+}

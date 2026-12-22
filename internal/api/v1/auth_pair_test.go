@@ -54,6 +54,19 @@ func (m *memPairStore) Get(_ context.Context, key string) (string, error) {
 	return v, nil
 }
 
+func (m *memPairStore) SetNX(_ context.Context, key, value string, _ time.Duration) (bool, error) {
+	if m.failSet {
+		return false, errors.New("set failed")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, taken := m.data[key]; taken {
+		return false, nil
+	}
+	m.data[key] = value
+	return true, nil
+}
+
 func (m *memPairStore) Del(_ context.Context, keys ...string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -109,6 +122,47 @@ func TestPair_CreateCode_ReturnsPINAndDeviceToken(t *testing.T) {
 	}
 	if _, err := store.Get(context.Background(), pairKeyDev+dev); err != nil {
 		t.Errorf("device record not stored: %v", err)
+	}
+}
+
+// racyPairStore hides PIN reservations from Get, the way a reservation made by
+// a concurrent CreateCode between our Get and Set would be invisible.
+type racyPairStore struct{ *memPairStore }
+
+func (s racyPairStore) Get(ctx context.Context, key string) (string, error) {
+	if strings.HasPrefix(key, pairKeyPIN) {
+		return "", ErrPairNotFound
+	}
+	return s.memPairStore.Get(ctx, key)
+}
+
+// The PIN reservation must be one atomic SET NX. With Get-then-Set, a code
+// created in the gap overwrote a live PIN's reverse index, pointing the PIN
+// someone else's TV is showing at the new device token.
+func TestPair_CreateCode_NeverOverwritesALivePIN(t *testing.T) {
+	mem := newMemPairStore()
+	mem.data[pairKeyPIN+"111111"] = "token-of-the-tv-showing-111111"
+	h := newPairHandler(racyPairStore{mem}, nil)
+
+	pins := []string{"111111", "222222"}
+	orig := pinSource
+	pinSource = func() (string, error) {
+		p := pins[0]
+		pins = pins[1:]
+		return p, nil
+	}
+	t.Cleanup(func() { pinSource = orig })
+
+	rec := httptest.NewRecorder()
+	h.CreateCode(rec, httptest.NewRequest("POST", "/api/v1/auth/pair/code", nil))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status: got %d, want 201; body=%s", rec.Code, rec.Body.String())
+	}
+	if got := mem.data[pairKeyPIN+"111111"]; got != "token-of-the-tv-showing-111111" {
+		t.Fatalf("live PIN 111111 was re-pointed at %q", got)
+	}
+	if pin, _ := decodePairData(t, rec.Body.Bytes())["pin"].(string); pin != "222222" {
+		t.Errorf("pin = %q, want the next free candidate 222222", pin)
 	}
 }
 
@@ -226,7 +280,7 @@ func TestPair_ClaimThenPoll_IssuesTokens(t *testing.T) {
 	store := newMemPairStore()
 	userID := uuid.New()
 	issued := false
-	issuer := func(_ context.Context, uid uuid.UUID) (*TokenPair, error) {
+	issuer := func(_ context.Context, uid, _ uuid.UUID) (*TokenPair, error) {
 		if uid != userID {
 			t.Errorf("issuer got uid %s, want %s", uid, userID)
 		}
@@ -417,7 +471,7 @@ func TestPair_Poll_AcceptsBearerHeader(t *testing.T) {
 
 func TestPair_Claim_AlreadyClaimedReturns409(t *testing.T) {
 	store := newMemPairStore()
-	issuer := func(_ context.Context, uid uuid.UUID) (*TokenPair, error) {
+	issuer := func(_ context.Context, uid, _ uuid.UUID) (*TokenPair, error) {
 		return &TokenPair{AccessToken: "at", UserID: uid}, nil
 	}
 	h := newPairHandler(store, issuer)
@@ -457,5 +511,63 @@ func TestPair_Claim_AlreadyClaimedReturns409(t *testing.T) {
 	h.Claim(rec, req)
 	if rec.Code != http.StatusConflict {
 		t.Errorf("repeat claim: got %d, want 409; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// A stolen session could claim a PIN from the thief's own device, whose poll
+// minted an independent session: its API keys named that session, so the
+// refresh-reuse burn of the stolen one never reached them. The claim now
+// records the claiming session and Poll hands it to the issuer, which ties
+// the device's session to it (and refuses once it is gone).
+func TestPair_ClaimRecordsTheClaimingSession(t *testing.T) {
+	store := newMemPairStore()
+	userID, claimingSession := uuid.New(), uuid.New()
+	var gotClaimedBy uuid.UUID
+	revoked := false
+	issuer := func(_ context.Context, uid, claimedBy uuid.UUID) (*TokenPair, error) {
+		gotClaimedBy = claimedBy
+		if revoked {
+			return nil, ErrPairClaimRevoked
+		}
+		return &TokenPair{AccessToken: "at", UserID: uid}, nil
+	}
+	h := newPairHandler(store, issuer)
+	claimAndPoll := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.CreateCode(rec, httptest.NewRequest("POST", "/api/v1/auth/pair/code", nil))
+		data := decodePairData(t, rec.Body.Bytes())
+		pin, _ := data["pin"].(string)
+		dev, _ := data["device_token"].(string)
+		req := httptest.NewRequest("POST", "/api/v1/auth/pair/claim", strings.NewReader(`{"pin":"`+pin+`"}`))
+		req = req.WithContext(middleware.WithClaims(req.Context(),
+			&auth.Claims{UserID: userID, Username: "alice", SessionID: claimingSession}))
+		rec = httptest.NewRecorder()
+		h.Claim(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("claim: %d %s", rec.Code, rec.Body.String())
+		}
+		rec = httptest.NewRecorder()
+		h.Poll(rec, pollRequest(dev))
+		return rec
+	}
+
+	if rec := claimAndPoll(); rec.Code != http.StatusOK {
+		t.Fatalf("poll: %d %s", rec.Code, rec.Body.String())
+	}
+	if gotClaimedBy != claimingSession {
+		t.Errorf("issuer got claimedBy %v, want the claiming session %v", gotClaimedBy, claimingSession)
+	}
+
+	// The claiming session was burned between claim and poll: no tokens, and
+	// the device is told to start over the way an expired code is.
+	revoked = true
+	rec := claimAndPoll()
+	if rec.Code != http.StatusGone || !strings.Contains(rec.Body.String(), "PAIR_EXPIRED") {
+		t.Fatalf("poll after the claiming session was burned: %d %s, want 410 PAIR_EXPIRED", rec.Code, rec.Body.String())
+	}
+	for k := range store.data {
+		if strings.HasPrefix(k, pairKeyDev) {
+			t.Errorf("refused record %s left behind", k)
+		}
 	}
 }

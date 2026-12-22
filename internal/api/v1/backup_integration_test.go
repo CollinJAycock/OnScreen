@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/onscreen/onscreen/internal/db/migrations"
 	"github.com/onscreen/onscreen/internal/testdb"
 )
@@ -55,12 +57,11 @@ func TestBackup_RoundTrip_Integration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrations.Highest: %v", err)
 	}
-	h := NewBackupHandler(dsn, expected, migrations.FS, slog.Default())
+	h := NewBackupHandler(dsn, expected, migrations.FS, slog.Default()).WithReauth(allowReauth{})
 
-	// 1. Download backup.
-	dumpReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/backup", nil)
-	dumpResp := httptest.NewRecorder()
-	h.Download(dumpResp, dumpReq)
+	// 1. Download backup (through the password step-up's one-time ticket).
+	admin := uuid.New()
+	dumpResp := download(h, admin, mintTicket(t, h, admin))
 	if dumpResp.Code != http.StatusOK {
 		t.Fatalf("download: status %d, body=%s", dumpResp.Code, dumpResp.Body.String())
 	}
@@ -87,7 +88,8 @@ func TestBackup_RoundTrip_Integration(t *testing.T) {
 
 	// 3. Restore.
 	body, contentType := buildMultipart(t, "backup.dump", dump)
-	restReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/restore", body)
+	restReq := backupReq(http.MethodPost, "/api/v1/admin/restore", "", admin)
+	restReq.Body = io.NopCloser(body)
 	restReq.Header.Set("Content-Type", contentType)
 	restResp := httptest.NewRecorder()
 	h.Restore(restResp, restReq)
@@ -148,10 +150,9 @@ func TestBackup_DumpNewerThanServer_Integration(t *testing.T) {
 	}
 
 	// Take a fresh dump at the real version.
-	dumpHandler := NewBackupHandler(dsn, expected, migrations.FS, slog.Default())
-	dumpReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/backup", nil)
-	dumpResp := httptest.NewRecorder()
-	dumpHandler.Download(dumpResp, dumpReq)
+	dumpHandler := NewBackupHandler(dsn, expected, migrations.FS, slog.Default()).WithReauth(allowReauth{})
+	admin := uuid.New()
+	dumpResp := download(dumpHandler, admin, mintTicket(t, dumpHandler, admin))
 	if dumpResp.Code != http.StatusOK {
 		t.Fatalf("download: status %d", dumpResp.Code)
 	}

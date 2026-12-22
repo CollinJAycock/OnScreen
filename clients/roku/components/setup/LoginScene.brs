@@ -191,14 +191,11 @@ sub onRequestDone()
     end if
 end sub
 
-' The message for a failed sign-in step: the server's own message when it
-' sent one (in the channel's language: Client.brs sends Accept-Language),
-' else what the status says.
+' The message for a failed sign-in step (ApiResult_SignInError): the
+' server's own message when it sent one, else what the status says; the
+' daily 2FA cap (401 TOTP_LOCKED) says to use a recovery code.
 function requestError(res as Dynamic, fallback as String) as String
-    if res = invalid or res.code <= 0 then return I18n_T("login.unreachable")
-    if res.code = 429 then return I18n_T("login.tooManyAttempts")
-    if Prefs_IsNonEmptyString(res.errorMessage) and res.code <> 401 then return res.errorMessage
-    return fallback
+    return ApiResult_SignInError(res, fallback)
 end function
 
 sub onLoginResult(res as Dynamic)

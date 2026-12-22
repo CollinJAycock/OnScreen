@@ -30,6 +30,24 @@ function ApiResult_From(code as Integer, raw as Dynamic) as Object
     return result
 end function
 
+' The message for a failed sign-in step (password or 2FA code), from an
+' ApiResult_From result: the server's own message when it sent one (in the
+' channel's language: Client.brs sends Accept-Language), else fallback. A
+' 401's message is the server's generic "invalid credentials" / "invalid
+' code", so fallback says it in the channel's words instead, except for
+' TOTP_LOCKED: past the server's daily 2FA cap the right authenticator code
+' is refused too, and "That code didn't match" kept the owner retyping it.
+' That one says what still works: a recovery code (the code field takes one)
+' or an admin's reset. Depends on I18n.brs.
+function ApiResult_SignInError(res as Dynamic, fallback as String) as String
+    if res = invalid or res.code <= 0 then return I18n_T("login.unreachable")
+    if res.code = 429 then return I18n_T("login.tooManyAttempts")
+    if res.code = 401 and res.errorCode = "TOTP_LOCKED" then return I18n_T("login.totpLocked")
+    msg = res.errorMessage
+    if res.code <> 401 and msg <> invalid and (type(msg) = "String" or type(msg) = "roString") and msg <> "" then return msg
+    return fallback
+end function
+
 ' The pair screen's sign-in hint, as the TV web app's: the federated
 ' providers this server has on (GET /auth/oidc/enabled and
 ' /auth/saml/enabled, each { enabled, display_name }) are offered on the

@@ -42,6 +42,7 @@
     <string name="pair_error_start">couldn\'t start pairing</string>
     <string name="pair_error_login">login failed</string>
     <string name="pair_error_verify">verification failed</string>
+    <string name="pair_error_totp_locked">Too many wrong codes today, so authenticator codes are turned off for this account for now. Enter one of your recovery codes, or ask an admin to reset your two-factor sign-in.</string>
     <string name="pair_error_ldap">LDAP login failed</string>
     <string name="pair_error_no_server">server URL not set — check connection</string>
     <string name="pair_error_sso">couldn\'t start SSO sign-in</string>
@@ -85,6 +86,8 @@
     <string name="security_two_factor">Two-factor authentication</string>
     <string name="security_intro">Protect your password login with a code from an authenticator app.</string>
     <string name="security_enable">Enable 2FA</string>
+    <string name="security_current_password">Current password</string>
+    <string name="security_password_hint">Setting up 2FA asks for your current password.</string>
     <string name="security_step1">1. Scan this QR in your authenticator app, or enter the key manually.</string>
     <string name="security_qr_code">2FA QR code</string>
     <string name="security_step2">2. Enter the 6-digit code to confirm.</string>

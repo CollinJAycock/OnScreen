@@ -369,7 +369,9 @@ high-quality music engine (see <a href="#s4-5">4.5</a>).</p>
   <li>Enter your <span class="ui">Username</span> and <span class="ui">Password</span>, then click <span class="ui">Sign In</span>.</li>
   <li>If your account uses two-factor sign-in, the next screen asks for an <span class="ui">Authentication code</span>.
   Open your authenticator app and enter the 6-digit code, then click <span class="ui">Verify</span>. Lost your phone?
-  Click <span class="ui">Use a recovery code instead</span> and enter one of the recovery codes you saved.</li>
+  Click <span class="ui">Use a recovery code instead</span> and enter one of the recovery codes you saved. After too
+  many wrong codes in a day, codes from the app stop working, even the right one, until a day passes without a wrong
+  one; the sign-in screen says so, and a recovery code still signs you in.</li>
 </ol>
 <p>Depending on how your server is set up, you might also see:</p>
 <ul>
@@ -1365,7 +1367,8 @@ LDAP, there's no OnScreen password to change and the section says so. Forgotten 
 <span class="ui">Forgot password?</span> on the sign-in page if your server sends email, or ask your admin.</p>
 <h3>Two-factor sign-in</h3>
 <ol class="steps">
-  <li>Under <span class="ui">Two-factor authentication</span>, click <span class="ui">Enable 2FA</span>.</li>
+  <li>Under <span class="ui">Two-factor authentication</span>, enter your <span class="ui">Current password</span> and click
+  <span class="ui">Enable 2FA</span>.</li>
   <li>Scan the QR code with an authenticator app (Google Authenticator, Authy, 1Password and others), or type in the
   secret shown under it.</li>
   <li>Enter the 6-digit code the app shows.</li>
@@ -1374,7 +1377,8 @@ LDAP, there's no OnScreen password to change and the section says so. Forgotten 
 </ol>
 <p>To turn it off, enter a current code or a recovery code and click <span class="ui">Disable 2FA</span>. The phone app
 has the same setting (<span class="ui">Settings</span> ▸ <span class="ui">Security</span>). Two-factor sign-in protects
-password sign-in, so it isn't offered to accounts that use single sign-on or LDAP.</p>
+password sign-in, so it isn't offered to accounts that use single sign-on or LDAP. Lost your authenticator and your
+recovery codes? Ask your admin to reset your two-factor sign-in; that also signs you out on every device.</p>
 <h3>Languages</h3>
 <p>Choose a <span class="ui">Preferred Audio Language</span> and a <span class="ui">Preferred Subtitle Language</span>, then
 click <span class="ui">Save Preferences</span>. They're saved to your account, so every app uses them. The Android TV,

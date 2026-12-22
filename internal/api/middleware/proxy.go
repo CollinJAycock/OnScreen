@@ -181,11 +181,19 @@ func TrustedRealIP(next http.Handler) http.Handler {
 // to believe the header at all (see RemoteAddrIsTrusted), not WHICH element of
 // it to believe. Both checks are needed.
 //
+// Every X-Forwarded-For header LINE is read, in order, as one list. Some
+// proxies (HAProxy's `option forwardfor`) add their own line instead of
+// appending to the client's, and Header.Get returns only the first line — the
+// one the client wrote — which handed the client its choice of address again.
+//
 // X-Real-IP is consulted only as a fallback, because it is a replacing
 // directive: an intermediary that sets it overwrites any client-supplied
 // value, so when a trusted peer sends it, it is the peer's own observation.
+// A proxy that does NOT set it (HAProxy by default) passes the client's value
+// through, so such a proxy must strip or overwrite X-Real-IP (see
+// docs/deployment.md).
 func firstForwardedIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+	if xff := strings.Join(r.Header.Values("X-Forwarded-For"), ","); xff != "" {
 		parts := strings.Split(xff, ",")
 		for i := len(parts) - 1; i >= 0; i-- {
 			candidate := strings.TrimSpace(parts[i])

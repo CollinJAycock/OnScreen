@@ -1062,6 +1062,20 @@ media.example.com {
 }
 ```
 
+If you use HAProxy, `option forwardfor` adds its own `X-Forwarded-For` line
+next to any the client sent; OnScreen reads every line and takes the
+right-most address that isn't a trusted proxy, so that's fine. HAProxy does
+not set `X-Real-IP`, though, so a value the client sends passes straight
+through and OnScreen falls back to it when every `X-Forwarded-For` address is
+a trusted one. Strip or overwrite it in the frontend:
+
+```
+frontend https
+    option forwardfor
+    http-request set-header X-Real-IP %[src]
+    http-request set-header X-Forwarded-Proto https
+```
+
 ---
 
 ## Post-quantum TLS
@@ -1149,8 +1163,10 @@ notification.
 Copy dumps off the host regularly; a dump on the same disk as the database
 doesn't survive losing that disk.
 
-**On demand.** **Settings ▸ Backup ▸ Download backup** (or
-`GET /api/v1/admin/backup`) streams a dump named with its schema version;
+**On demand.** **Settings ▸ Backup ▸ Download backup** streams a dump named
+with its schema version. It asks for the admin's password (and 2FA code) first:
+the step-up (`POST /api/v1/admin/backup/ticket`) mints a one-time ticket, valid
+for a minute, that `GET /api/v1/admin/backup?ticket=…` spends;
 **Restore database** (`POST /api/v1/admin/restore`) replaces the database with
 one and migrates an older dump forward.
 
@@ -1219,7 +1235,10 @@ The server also refuses a key that looks like a placeholder (one containing
 `change-me`, `example`, `your-secret` and similar). If an existing install used
 one, rotate it with `cmd/rotate-key` (built from source; a dry run unless you
 pass `-apply`) rather than just replacing it, so the secrets encrypted under the
-old key are re-encrypted instead of lost.
+old key are re-encrypted instead of lost. A placeholder key is a leaked key:
+add `-revoke-sessions` so the sign-ins and API keys anyone could have minted
+with it end too (everyone signs in again), and review the audit log, as
+[Rotating SECRET_KEY](key-rotation.md#if-the-old-key-leaked) describes.
 
 ### Server won't start: "DATABASE_URL is required"
 

@@ -57,8 +57,8 @@ restrictions.
 - **403 "downloads are disabled":** the catalog hands out book files, so it
   follows the server's download setting. An admin can turn downloads on
   under **Settings ▸ General** (Allow web downloads).
-- **429:** ten wrong keys in a row from your address lock it out for 15
-  minutes.
+- **429:** ten wrong keys in a row from your address (over IPv6, from your
+  /64) lock it out for 15 minutes.
 - **No books:** the catalog lists libraries of type *Books* only.
 
 ## For developers

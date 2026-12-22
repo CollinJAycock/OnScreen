@@ -6,6 +6,7 @@ import {
   setBearerToken,
   authApi,
   REFRESH_UNAVAILABLE_CODE,
+  takeAuthNotice,
   trackAuthBootstrap,
   waitForAuthBootstrap,
   resetAuthBootstrap,
@@ -47,6 +48,7 @@ function fakeServer(
   opts: {
     refreshDelayMs?: number;
     refreshStatus?: number;
+    refreshBody?: unknown;
     refreshNetworkError?: boolean;
     hangRefreshes?: number;
     rotateOnArrival?: boolean;
@@ -116,7 +118,7 @@ function fakeServer(
         return res(200, body);
       }
       await sleep(opts.refreshDelayMs ?? 20);
-      if (opts.refreshStatus) return res(opts.refreshStatus, UNAUTHORIZED);
+      if (opts.refreshStatus) return res(opts.refreshStatus, opts.refreshBody ?? UNAUTHORIZED);
       // No cookie at all (signed out): a plain 401, nothing to detect.
       if (!sent) return res(401, UNAUTHORIZED);
       if (sent !== srv.refreshCurrent) {
@@ -241,6 +243,7 @@ function onLeaseStorage(hooks: {
 
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
   setApiBase('/api/v1');
   setBearerToken(null, null, null);
 });
@@ -369,6 +372,45 @@ describe.each([
 
     expect(loc.href).toBe('/login');
     expect(tab.getUser()).toBeNull();
+  });
+
+  // A duplicated refresh cookie (another app on the host planted one) got a
+  // 400 AUTH_COOKIE_CONFLICT, which landed in the generic !resp.ok branch as
+  // REFRESH_UNAVAILABLE: the tab kept retrying and the user never learned to
+  // clear the cookies. It is now a verdict: signed out here, no retry, and
+  // the sign-in page is told why.
+  it('a 400 AUTH_COOKIE_CONFLICT signs the tab out once and leaves the sign-in page the reason', async () => {
+    const conflict = {
+      error: { code: 'AUTH_COOKIE_CONFLICT', message: "Clear this site's cookies, then sign in again.", request_id: 'r' },
+    };
+    const { srv } = fakeServer({ refreshStatus: 400, refreshBody: conflict });
+    const loc = { href: '/' };
+    vi.spyOn(window, 'location', 'get').mockReturnValue(loc as unknown as Location);
+    const tab = new ApiClient();
+    tab.setUser({ user_id: 'u1', username: 'alice', is_admin: false });
+
+    await tab.get('/items/1');
+
+    expect(loc.href).toBe('/login');
+    expect(tab.getUser()).toBeNull();
+    expect(srv.refreshPosts).toHaveLength(1);
+    expect(takeAuthNotice()).toBe('cookie_conflict');
+    expect(takeAuthNotice()).toBeNull(); // read once
+    expect(localStorage.getItem(LEASE_KEY)).toBeNull();
+    expect((navigator as unknown as { locks?: { isHeld(): boolean } | null }).locks?.isHeld() ?? false).toBe(false);
+  });
+
+  it('any other 400 from /auth/refresh is still transient', async () => {
+    fakeServer({ refreshStatus: 400, refreshBody: { error: { code: 'BAD_REQUEST', message: 'x', request_id: 'r' } } });
+    const loc = { href: '/' };
+    vi.spyOn(window, 'location', 'get').mockReturnValue(loc as unknown as Location);
+    const tab = new ApiClient();
+    tab.setUser({ user_id: 'u1', username: 'alice', is_admin: false });
+
+    await expect(tab.get('/items/1')).rejects.toMatchObject({ status: 401, code: REFRESH_UNAVAILABLE_CODE });
+    expect(loc.href).toBe('/');
+    expect(tab.getUser()).not.toBeNull();
+    expect(takeAuthNotice()).toBeNull();
   });
 
   // A refresh that got no verdict on the tokens must not sign the tab out:

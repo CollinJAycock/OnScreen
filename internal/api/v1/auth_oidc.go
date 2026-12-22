@@ -406,17 +406,7 @@ func buildProfile(cfg settings.OIDCConfig, subject, issuer string, claims map[st
 	if username == "" {
 		username = "user_" + subject
 	}
-	username = sanitizeUsername.ReplaceAllString(username, "_")
-	username = strings.Trim(username, "_")
-	if len(username) > 32 {
-		username = username[:32]
-	}
-	if len(username) < 2 {
-		username = "user_" + subject
-		if len(username) > 32 {
-			username = username[:32]
-		}
-	}
+	username = ssoUsername(username, subject)
 
 	// Group → admin mapping.
 	isAdmin, groupSync := false, cfg.AdminGroup != ""
@@ -496,6 +486,8 @@ func (s *oidcAuthService) LoginOrCreateOIDCUser(ctx context.Context, p OIDCProfi
 		email:     p.Email,
 		isAdmin:   p.IsAdmin,
 		groupSync: p.GroupSync,
+		username:  p.Username,
+		subject:   subject,
 		findLinked: func(ctx context.Context) (gen.User, error) {
 			return s.db.GetUserByOIDCSubject(ctx, gen.GetUserByOIDCSubjectParams{
 				OidcIssuer: &issuer, OidcSubject: &subject,
@@ -506,9 +498,9 @@ func (s *oidcAuthService) LoginOrCreateOIDCUser(ctx context.Context, p OIDCProfi
 				ID: userID, OidcIssuer: &issuer, OidcSubject: &subject, Email: email,
 			})
 		},
-		create: func(ctx context.Context, isAdmin bool, email *string, autoMovies, autoTV bool) (gen.User, error) {
+		create: func(ctx context.Context, username string, isAdmin bool, email *string, autoMovies, autoTV bool) (gen.User, error) {
 			return s.db.CreateOIDCUser(ctx, gen.CreateOIDCUserParams{
-				Username:          p.Username,
+				Username:          username,
 				Email:             email,
 				OidcIssuer:        &issuer,
 				OidcSubject:       &subject,

@@ -16,7 +16,9 @@
   let busy = false;
   let error = '';
 
-  // Enrolment state.
+  // Enrolment state. The current password is asked before setup: enrolling
+  // decides how the account signs in, so a session alone must not do it.
+  let enrolPassword = '';
   let otpauthUrl = '';
   let secret = '';
   let qrDataUrl = '';
@@ -41,10 +43,12 @@
   }
 
   async function startEnrol() {
+    if (!enrolPassword) return;
     error = '';
     busy = true;
     try {
-      const s = await authApi.totp.setup();
+      const s = await authApi.totp.setup(enrolPassword);
+      enrolPassword = '';
       otpauthUrl = s.otpauth_url;
       secret = s.secret;
       // Render the otpauth URI to a QR the authenticator app can scan.
@@ -144,9 +148,21 @@
   <div class="skeleton-block"></div>
 
 {:else if view === 'disabled'}
-  <button class="btn-primary" on:click={startEnrol} disabled={busy}>
-    {busy ? $i18n('ui.twoFactor.starting') : $i18n('ui.twoFactor.enable')}
-  </button>
+  <form on:submit|preventDefault={startEnrol}>
+    <label class="pw-label" for="totp-enrol-password">{$i18n('ui.twoFactor.passwordLabel')}</label>
+    <div class="code-row">
+      <input
+        id="totp-enrol-password"
+        bind:value={enrolPassword}
+        type="password"
+        autocomplete="current-password"
+      />
+      <button class="btn-primary" type="submit" disabled={busy || !enrolPassword}>
+        {busy ? $i18n('ui.twoFactor.starting') : $i18n('ui.twoFactor.enable')}
+      </button>
+    </div>
+    <p class="hint">{$i18n('ui.twoFactor.passwordHint')}</p>
+  </form>
 
 {:else if view === 'enrolling'}
   <ol class="steps">
@@ -218,6 +234,7 @@
   .badge.off { background: var(--bg-hover); color: var(--text-muted); }
   .muted { color: var(--text-muted); font-size: 0.85rem; }
   .hint { color: var(--text-muted); font-size: 0.74rem; margin: 0.5rem 0 0; }
+  .pw-label { display: block; color: var(--text-secondary); font-size: 0.8rem; font-weight: 500; }
   .steps { margin: 0; padding-left: 1.2rem; color: var(--text-primary); font-size: 0.88rem; }
   .steps li { margin-bottom: 1.1rem; line-height: 1.5; }
   /* QR background kept #fff for scan contrast (documented literal). */

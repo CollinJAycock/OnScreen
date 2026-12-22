@@ -17,6 +17,7 @@ const mockOidcEnabled = vi.hoisted(() => vi.fn());
 const mockLdapEnabled = vi.hoisted(() => vi.fn());
 const mockSamlEnabled = vi.hoisted(() => vi.fn());
 const mockForgotEnabled = vi.hoisted(() => vi.fn());
+const mockTotpVerify = vi.hoisted(() => vi.fn());
 
 vi.mock('#lib/api.ts', async () => {
   // Pull the real module so we can re-export the genuine ApiRequestError
@@ -25,6 +26,7 @@ vi.mock('#lib/api.ts', async () => {
   const actual = await vi.importActual<typeof import('#lib/api.ts')>('#lib/api.ts');
   return {
     ApiRequestError: actual.ApiRequestError,
+    takeAuthNotice: actual.takeAuthNotice,
     userApi: { getPreferences: vi.fn().mockResolvedValue({ ui_language: null }), setUILanguage: vi.fn() },
     authApi: {
       login: mockLogin,
@@ -33,6 +35,7 @@ vi.mock('#lib/api.ts', async () => {
       ldapEnabled: mockLdapEnabled,
       samlEnabled: mockSamlEnabled,
       forgotPasswordEnabled: mockForgotEnabled,
+      totp: { verify: mockTotpVerify },
     },
     api: { setUser: mockSetUser },
   };
@@ -42,6 +45,7 @@ describe('Login page', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    sessionStorage.clear();
     mockSetupStatus.mockResolvedValue({ setup_required: false });
     mockOidcEnabled.mockResolvedValue({ enabled: false, display_name: '' });
     mockLdapEnabled.mockResolvedValue({ enabled: false, display_name: '' });
@@ -151,6 +155,45 @@ describe('Login page', () => {
     await fireEvent.submit(screen.getByRole('button', { name: /sign in/i }).closest('form')!);
     await waitFor(() => screen.getByText('bad'));
     expect(mockGoto).not.toHaveBeenCalled();
+  });
+
+  // Past the daily cap the server refuses every authenticator code, the right
+  // one included. It used to answer like a wrong code, so the owner kept
+  // retyping theirs; TOTP_LOCKED now says what still works, and the form
+  // switches to the recovery-code entry.
+  it('says to use a recovery code once the daily 2FA cap is hit', async () => {
+    mockLogin.mockResolvedValue({ totp_required: true, login_challenge_token: 'c' });
+    mockTotpVerify.mockRejectedValue(new ApiRequestError('locked', 401, 'TOTP_LOCKED'));
+    render(Page);
+    await fireEvent.submit(screen.getByRole('button', { name: /sign in/i }).closest('form')!);
+    const code = await screen.findByLabelText(/authentication code/i);
+    await fireEvent.input(code, { target: { value: '123456' } });
+    await fireEvent.submit(screen.getByRole('button', { name: /^verify$/i }).closest('form')!);
+    await waitFor(() => expect(screen.getByText(/recovery codes, or ask an admin/i)).toBeInTheDocument());
+    expect(screen.getByLabelText(/recovery code/i)).toBeInTheDocument();
+    expect(mockTotpVerify).toHaveBeenCalledWith('c', '123456');
+  });
+
+  it('shows the server message for an ordinary wrong code', async () => {
+    mockLogin.mockResolvedValue({ totp_required: true, login_challenge_token: 'c' });
+    mockTotpVerify.mockRejectedValue(new ApiRequestError('invalid code', 401, 'UNAUTHORIZED'));
+    render(Page);
+    await fireEvent.submit(screen.getByRole('button', { name: /sign in/i }).closest('form')!);
+    const code = await screen.findByLabelText(/authentication code/i);
+    await fireEvent.input(code, { target: { value: '000000' } });
+    await fireEvent.submit(screen.getByRole('button', { name: /^verify$/i }).closest('form')!);
+    await waitFor(() => expect(screen.getByText('invalid code')).toBeInTheDocument());
+    expect(screen.getByLabelText(/authentication code/i)).toBeInTheDocument();
+  });
+
+  // The refresh found the sign-in cookie twice (400 AUTH_COOKIE_CONFLICT) and
+  // signed the tab out; the sign-in page says to clear the site's cookies,
+  // once.
+  it("says to clear the site's cookies after a cookie-conflict sign-out", async () => {
+    sessionStorage.setItem('onscreen_auth_notice', 'cookie_conflict');
+    render(Page);
+    expect(await screen.findByText(/clear this site.s cookies/i)).toBeInTheDocument();
+    expect(sessionStorage.getItem('onscreen_auth_notice')).toBeNull();
   });
 
   // Regression guard for the bug where SAML was configured server-side

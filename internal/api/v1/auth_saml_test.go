@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/crewjam/saml"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/onscreen/onscreen/internal/db/gen"
 	"github.com/onscreen/onscreen/internal/domain/settings"
@@ -152,6 +154,10 @@ type fakeSAMLDB struct {
 	byEmail        map[string]gen.User
 	createdAdminID uuid.UUID
 	linked         []gen.LinkSAMLAccountParams
+	// createErr, when set for a username, is what CreateSAMLUser fails with
+	// for it (a UNIQUE violation, say); createTries records every name tried.
+	createErr   map[string]error
+	createTries []string
 }
 
 func newFakeSAMLDB() *fakeSAMLDB {
@@ -191,6 +197,10 @@ func (f *fakeSAMLDB) LinkSAMLAccount(_ context.Context, p gen.LinkSAMLAccountPar
 }
 
 func (f *fakeSAMLDB) CreateSAMLUser(_ context.Context, p gen.CreateSAMLUserParams) (gen.User, error) {
+	f.createTries = append(f.createTries, p.Username)
+	if err := f.createErr[p.Username]; err != nil {
+		return gen.User{}, err
+	}
 	u := gen.User{
 		ID:                uuid.New(),
 		Username:          p.Username,
@@ -431,5 +441,110 @@ func TestBuildSAMLProfile_NoGroupConfigLeavesAdminAlone(t *testing.T) {
 			t.Errorf("GroupSync=true with incomplete config %+v — admin state would "+
 				"be overwritten from an IdP that was never configured to drive it", cfg)
 		}
+	}
+}
+
+// A JIT account's username comes from the IdP (an attribute, the email local
+// part or the NameID). SAML stored it verbatim, so an editable attribute (or
+// one that simply had spaces or Unicode) made an account named "Admin " or a
+// Cyrillic look-alike of a real admin, shown as that person in Now Playing,
+// the user list and the audit log, and of any length. It now gets the OIDC
+// path's treatment: [A-Za-z0-9_] only, trimmed, at most 32, with a safe
+// fallback.
+func TestBuildSAMLProfile_SanitisesUsername(t *testing.T) {
+	mk := func(nameID string, attrs ...saml.Attribute) *saml.Assertion {
+		return &saml.Assertion{
+			Issuer:              saml.Issuer{Value: "idp"},
+			Subject:             &saml.Subject{NameID: &saml.NameID{Value: nameID}},
+			AttributeStatements: []saml.AttributeStatement{{Attributes: attrs}},
+		}
+	}
+	uid := func(v string) saml.Attribute {
+		return saml.Attribute{Name: "uid", Values: []saml.AttributeValue{{Value: v}}}
+	}
+	long := strings.Repeat("a", 200)
+	cases := []struct {
+		name string
+		a    *saml.Assertion
+		want string
+	}{
+		{"trailing space", mk("s1", uid("Admin ")), "Admin"},
+		{"cyrillic look-alike", mk("s2", uid("аdmin")), "dmin"},
+		{"spaces and dots", mk("s3", uid("jane.q public")), "jane_q_public"},
+		{"capped at 32", mk("s4", uid(long)), long[:32]},
+		{"email local part", mk("first.last@example.com"), "first_last"},
+		{"opaque NameID", mk("urn:oid:1.2.3"), "urn_oid_1_2_3"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := buildSAMLProfile(c.a, settings.SAMLConfig{UsernameAttribute: "uid"})
+			if p.Username != c.want {
+				t.Errorf("username = %q, want %q", p.Username, c.want)
+			}
+		})
+	}
+
+	// Nothing usable left: a stable, safe name derived from the subject.
+	a := buildSAMLProfile(mk("subject-a", uid("АБ")), settings.SAMLConfig{UsernameAttribute: "uid"})
+	b := buildSAMLProfile(mk("subject-a", uid("!!")), settings.SAMLConfig{UsernameAttribute: "uid"})
+	if !regexp.MustCompile(`^user_[0-9a-f]{16}$`).MatchString(a.Username) || a.Username != b.Username {
+		t.Errorf("fallback usernames %q / %q, want one stable user_<hex>", a.Username, b.Username)
+	}
+}
+
+// Sanitising maps distinct IdP names onto one ("first.last" and "first_last"),
+// so a just-in-time create could hit the users.username UNIQUE constraint and
+// fail a sign-in that used to work. The account is now named after the
+// subject instead, then with a numeric suffix; any other failure still fails.
+func TestLoginOrCreateSAMLUser_UsernameTakenFallsBack(t *testing.T) {
+	taken := &pgconn.PgError{Code: "23505", ConstraintName: "users_username_key"}
+	base := ssoSubjectUsername("subj-1")
+	profile := SAMLProfile{Issuer: "idp", Subject: "subj-1", Email: "fl@example.com", Username: "first_last"}
+
+	cases := []struct {
+		name      string
+		createErr map[string]error
+		want      string
+	}{
+		{"name free", nil, "first_last"},
+		{"name taken", map[string]error{"first_last": taken}, base},
+		{"subject name taken too", map[string]error{"first_last": taken, base: taken}, base + "_2"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			db := newFakeSAMLDB()
+			db.users[uuid.New()] = gen.User{Username: "someone_else"} // not the first account
+			db.createErr = c.createErr
+			svc := NewSAMLAuthService(db, fakeIssuer, slog.Default())
+			tokens, err := svc.LoginOrCreateSAMLUser(context.Background(), profile)
+			if err != nil {
+				t.Fatalf("sign-in: %v", err)
+			}
+			if tokens.Username != c.want {
+				t.Errorf("account named %q, want %q (tried %v)", tokens.Username, c.want, db.createTries)
+			}
+		})
+	}
+
+	// Every candidate taken: the sign-in fails after a bounded number of tries.
+	db := newFakeSAMLDB()
+	db.createErr = map[string]error{}
+	for _, n := range ssoUsernameCandidates("first_last", "subj-1") {
+		db.createErr[n] = taken
+	}
+	svc := NewSAMLAuthService(db, fakeIssuer, slog.Default())
+	if _, err := svc.LoginOrCreateSAMLUser(context.Background(), profile); err == nil {
+		t.Fatal("every name taken: want an error")
+	}
+	if len(db.createTries) != maxSSOUsernameTries {
+		t.Errorf("tried %d names, want %d", len(db.createTries), maxSSOUsernameTries)
+	}
+
+	// Another constraint (the email, say) isn't retried under another name.
+	db = newFakeSAMLDB()
+	db.createErr = map[string]error{"first_last": &pgconn.PgError{Code: "23505", ConstraintName: "users_email_key"}}
+	svc = NewSAMLAuthService(db, fakeIssuer, slog.Default())
+	if _, err := svc.LoginOrCreateSAMLUser(context.Background(), profile); err == nil || len(db.createTries) != 1 {
+		t.Errorf("email conflict: err=%v after %d tries, want an error after 1", err, len(db.createTries))
 	}
 }

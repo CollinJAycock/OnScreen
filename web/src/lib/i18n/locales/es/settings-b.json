@@ -425,6 +425,7 @@
   "settings.backup.backupHint": "Descarga un volcado de Postgres en formato personalizado con todo lo que OnScreen registra: usuarios, bibliotecas, elementos, historial, créditos y listas. Los archivos multimedia y las imágenes están en disco y no se incluyen; se reconstruyen desde las fuentes de escaneo. El nombre del archivo incluye la versión actual del esquema ({suffix}) para que las restauraciones futuras sepan si el volcado es compatible con la versión en ejecución.",
   "settings.backup.preparing": "Preparando…",
   "settings.backup.download": "Descargar copia",
+  "settings.backup.downloadStepUp": "Una copia de seguridad contiene el hash de la contraseña de cada cuenta y los secretos cifrados del servidor, así que para descargarla se vuelve a pedir tu contraseña (y tu código de verificación).",
   "settings.backup.lastDownload": "La última descarga capturó el esquema {version}",
   "settings.backup.restoreTitle": "Restaurar la base de datos",
   "settings.backup.restoreHint": "Sube una copia generada en esta página. La base de datos actual se {wiped} y se reemplaza. Si el volcado es de un esquema anterior, el servidor ejecuta las migraciones tras la restauración para que coincida con esta versión. Los volcados de un servidor {newer} se rechazan, salvo que lo fuerces expresamente.",

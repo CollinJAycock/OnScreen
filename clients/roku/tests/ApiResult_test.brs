@@ -8,6 +8,7 @@ sub Main()
     testErrorEnvelope()
     testNetworkFailure()
     testNonJsonError()
+    testSignInError()
 
     print "DONE: ApiResult_test"
 end sub
@@ -92,4 +93,22 @@ sub testSsoHint()
     runStr("sso: oidc", ApiResult_SsoHint({ enabled: true, display_name: "Google" }, invalid), "The web pair page also offers Google sign-in.")
     runStr("sso: both, unnamed saml", ApiResult_SsoHint({ enabled: true, display_name: "Authentik" }, { enabled: true, display_name: "" }), "The web pair page also offers Authentik / SAML sign-in.")
     runStr("sso: unnamed oidc", ApiResult_SsoHint({ enabled: true }, invalid), "The web pair page also offers SSO sign-in.")
+end sub
+
+' The sign-in screen's error line. Past the server's daily 2FA cap (401
+' TOTP_LOCKED) the right authenticator code is refused too, and every 401
+' read "That code didn't match", so a locked-out owner kept retyping it.
+sub testSignInError()
+    locked = ApiResult_From(401, "{""error"":{""code"":""TOTP_LOCKED"",""message"":""too many wrong codes today""}}")
+    runStr("sign-in: daily 2FA cap says to use a recovery code", ApiResult_SignInError(locked, "fallback"), "Too many wrong codes today, so authenticator codes are off for now — enter a recovery code, or ask an admin to reset your two-factor sign-in")
+    wrong = ApiResult_From(401, "{""error"":{""code"":""UNAUTHORIZED"",""message"":""invalid code""}}")
+    runStr("sign-in: a wrong code keeps the caller's line", ApiResult_SignInError(wrong, "fallback"), "fallback")
+    runStr("sign-in: a bare 401 keeps the caller's line", ApiResult_SignInError(ApiResult_From(401, ""), "fallback"), "fallback")
+    other = ApiResult_From(403, "{""error"":{""code"":""CSRF_BLOCKED"",""message"":""cross-origin request blocked""}}")
+    runStr("sign-in: another refusal shows the server's message", ApiResult_SignInError(other, "fallback"), "cross-origin request blocked")
+    lockedOther = ApiResult_From(403, "{""error"":{""code"":""TOTP_LOCKED"",""message"":""m""}}")
+    runStr("sign-in: TOTP_LOCKED counts only on a 401", ApiResult_SignInError(lockedOther, "fallback"), "m")
+    runStr("sign-in: rate limited", ApiResult_SignInError(ApiResult_From(429, ""), "fallback"), "Too many attempts — wait a minute and try again")
+    runStr("sign-in: unreachable", ApiResult_SignInError(ApiResult_From(-7, ""), "fallback"), "Couldn't reach the server — check the URL and your network")
+    runStr("sign-in: no result", ApiResult_SignInError(invalid, "fallback"), "Couldn't reach the server — check the URL and your network")
 end sub

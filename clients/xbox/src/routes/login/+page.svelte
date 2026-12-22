@@ -79,7 +79,15 @@
         await api.totpVerify(challengeToken, totpCode.trim());
         goto('#/hub');
       } catch (e) {
-        error = e instanceof ApiError ? e.message : t('login.verificationFailed');
+        // Past the server's daily 2FA cap even the right code is refused
+        // (401 TOTP_LOCKED): say what still works, a recovery code (this
+        // field takes one) or an admin's reset.
+        error =
+          e instanceof ApiError && e.code === 'TOTP_LOCKED'
+            ? t('login.totpLocked')
+            : e instanceof ApiError
+              ? e.message
+              : t('login.verificationFailed');
         totpCode = '';
       } finally {
         submitting = false;

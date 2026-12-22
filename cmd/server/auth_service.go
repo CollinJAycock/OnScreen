@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/onscreen/onscreen/internal/api/middleware"
 	v1 "github.com/onscreen/onscreen/internal/api/v1"
 	"github.com/onscreen/onscreen/internal/auth"
 	"github.com/onscreen/onscreen/internal/db/gen"
@@ -33,6 +34,10 @@ type authQuerier interface {
 	// admin-chosen library set instead of seeing nothing.
 	GrantAutoLibrariesToUser(ctx context.Context, userID uuid.UUID) error
 	CreateSession(ctx context.Context, arg gen.CreateSessionParams) (gen.Session, error)
+	// CreatePairedSession is CreateSession for a device a pair claim signed
+	// in: it records the claiming session's chain, and makes no row when that
+	// session is gone.
+	CreatePairedSession(ctx context.Context, arg gen.CreatePairedSessionParams) (gen.Session, error)
 	GetSessionByTokenHash(ctx context.Context, tokenHash string) (gen.Session, error)
 	// Matches the current OR the immediately-previous hash, so a superseded
 	// refresh token resolves to its session instead of looking like garbage.
@@ -52,9 +57,13 @@ type authQuerier interface {
 	UpdateSessionClient(ctx context.Context, arg gen.UpdateSessionClientParams) error
 	// BumpSessionEpoch increments the user's session_epoch so any
 	// outstanding access / stream tokens get rejected by the auth
-	// middleware. Logout calls it; admin demote and user delete
-	// already do.
+	// middleware. The refresh-theft burn calls it; Logout only for a
+	// pre-sid token. Admin demote and user delete do too.
 	BumpSessionEpoch(ctx context.Context, id uuid.UUID) error
+	// DeleteAPIKeysForSession revokes the personal API keys one sign-in
+	// minted: the API-key leg of the refresh-reuse theft response (see
+	// revokeSessionAPIKeys).
+	DeleteAPIKeysForSession(ctx context.Context, arg gen.DeleteAPIKeysForSessionParams) (int64, error)
 	// TOTP / 2FA.
 	SetUserTOTPSecret(ctx context.Context, arg gen.SetUserTOTPSecretParams) error
 	ActivateUserTOTP(ctx context.Context, id uuid.UUID) error
@@ -63,6 +72,9 @@ type authQuerier interface {
 	DeleteTOTPRecoveryCodes(ctx context.Context, userID uuid.UUID) error
 	ConsumeTOTPRecoveryCode(ctx context.Context, arg gen.ConsumeTOTPRecoveryCodeParams) (int64, error)
 	CountUnusedTOTPRecoveryCodes(ctx context.Context, userID uuid.UUID) (int64, error)
+	// AdminResetUserTOTP is an admin's two-factor reset: secret, recovery
+	// codes, sign-ins and epoch in one statement.
+	AdminResetUserTOTP(ctx context.Context, id uuid.UUID) (gen.AdminResetUserTOTPRow, error)
 }
 
 type authService struct {
@@ -105,22 +117,15 @@ type authService struct {
 	// reqDefaults seeds a new account's media-request auto-approval toggles
 	// from Settings ▸ Requests. Optional — nil creates accounts with both off.
 	reqDefaults v1.RequestDefaultsReader
+	// loginSleep replaces the login throttle's per-account delay (tests);
+	// nil = a real, context-aware wait.
+	loginSleep func(context.Context, time.Duration)
 }
 
 // segmentTokenRevoker is satisfied by *transcode.SegmentTokenManager.
 type segmentTokenRevoker interface {
 	RevokeAllForUser(ctx context.Context, userID uuid.UUID) error
 }
-
-// MaxLoginFailuresPerUsername / loginFailureWindow set the per-username
-// brute-force cap. After this many failures within the window, further
-// attempts are rejected with "too many failed logins, try again later"
-// regardless of source IP. Cleared automatically when the window
-// elapses (sliding window in Valkey).
-const (
-	MaxLoginFailuresPerUsername = 10
-	loginFailureWindow          = 15 * time.Minute
-)
 
 // MaxTOTPFailuresPerUser / totpFailureWindow cap second-factor (TOTP /
 // recovery-code) guesses per user. The per-IP AuthLimit alone is defeated by a
@@ -141,11 +146,35 @@ const (
 	totpFailureWindow      = 15 * time.Minute
 )
 
+// MaxTOTPFailuresPerDay / totpDailyWindow are the long-horizon cap on
+// second-factor codes, one budget per account for sign-in (VerifyTOTPLogin)
+// and step-up (VerifyReauth) together. The 15-minute caps alone re-armed
+// forever: someone with the password could spend ~960 guesses a day against 3
+// live codes (~65% odds within a year) on each path with nothing but a WARN
+// line to show for it. Past this cap a TOTP code is refused until a day
+// passes without a miss; a recovery code (~49 bits, not guessable) is still
+// accepted, and an admin can reset 2FA. Only someone who already has the
+// password can trip it: step-up counts a code only after the password
+// matched, so a session alone can't spend it. Wrong recovery codes count too.
+// DisableTOTP (code only, no password) stays on the 15-minute step-up cap.
+const (
+	MaxTOTPFailuresPerDay = 30
+	totpDailyWindow       = 24 * time.Hour
+	// totpCodeDigits: anything longer, once normalised, is a recovery code.
+	totpCodeDigits = 6
+)
+
 // loginTOTPFailureKey is the per-user counter for the pre-session second-factor
 // step of login (TOTP or recovery code). The key name predates this split, so
 // counters already in Valkey carry over.
 func loginTOTPFailureKey(userID uuid.UUID) string {
 	return "ratelimit:totp_verify:" + userID.String()
+}
+
+// totpDailyKey is the per-user long-horizon counter (MaxTOTPFailuresPerDay)
+// that sign-in and step-up share.
+func totpDailyKey(userID uuid.UUID) string {
+	return "ratelimit:totp_verify_day:" + userID.String()
 }
 
 // stepUpFailureKey is the per-user counter for in-session re-proofs: TOTP
@@ -159,6 +188,12 @@ func stepUpFailureKey(userID uuid.UUID) string {
 // Callers already collapse every reauth failure into one REAUTH_FAILED
 // response, so it is not distinguishable from a wrong password on the wire.
 var errStepUpLocked = errors.New("too many failed verification attempts; try again in 15 minutes")
+
+// errTOTPDailyLocked is returned by VerifyReauth when the account's daily
+// second-factor budget (MaxTOTPFailuresPerDay, shared with sign-in) is spent
+// and the code given is an authenticator code. Callers collapse it into
+// REAUTH_FAILED like every other step-up failure.
+var errTOTPDailyLocked = errors.New("too many wrong 2FA codes today; use a recovery code")
 
 // reserveStepUp atomically takes one slot under the per-user cap held at key
 // (see valkey.RateLimiter.CheckFailures). false = locked out.
@@ -182,6 +217,31 @@ func (s *authService) recordStepUpFailure(ctx context.Context, key string) {
 func (s *authService) resetStepUpFailures(ctx context.Context, key string) {
 	if s.rateLimiter != nil {
 		s.rateLimiter.ResetFailures(ctx, key)
+	}
+}
+
+// reserveTOTPDaily takes a slot under the account's daily second-factor
+// budget (MaxTOTPFailuresPerDay, totpDailyKey). false = the day's misses are
+// spent and code is an authenticator code: refuse it unchecked. A recovery
+// code still goes through, so the owner keeps a way in. Callers check the
+// password first, and pair it with recordTOTPDailyFailure on a miss and
+// resetStepUpFailures(totpDailyKey) on a success.
+func (s *authService) reserveTOTPDaily(ctx context.Context, userID uuid.UUID, code string) bool {
+	if s.rateLimiter == nil {
+		return true
+	}
+	allowed, _ := s.rateLimiter.CheckFailures(ctx, totpDailyKey(userID), MaxTOTPFailuresPerDay)
+	if allowed || len(auth.NormalizeRecoveryCode(code)) > totpCodeDigits {
+		return true
+	}
+	s.logger.WarnContext(ctx, "daily TOTP cap hit; recovery code or admin reset required", "user_id", userID)
+	return false
+}
+
+// recordTOTPDailyFailure counts one wrong code against the daily budget.
+func (s *authService) recordTOTPDailyFailure(ctx context.Context, userID uuid.UUID) {
+	if s.rateLimiter != nil {
+		s.rateLimiter.IncrFailure(ctx, totpDailyKey(userID), totpDailyWindow)
 	}
 }
 
@@ -345,24 +405,33 @@ func (s *authService) CreateUser(ctx context.Context, username, email, password 
 // Value is constant so we don't burn 150 ms at process start.
 var dummyBcryptHash = []byte("$2a$12$L6uF.4eJ4MCJ.5J3rYY.X.D6CzQ/uCqgQRdWJq3.2Ey0Wc5DQ4XwS")
 
+// loginThrottle is the brute-force guard for local password sign-in: a hard
+// cap per (username, source network) and a higher per-username cap with a
+// growing delay (see v1.LoginThrottle). nil rateLimiter = no throttle.
+func (s *authService) loginThrottle() *v1.LoginThrottle {
+	var counter v1.LoginFailureCounter
+	if s.rateLimiter != nil {
+		counter = s.rateLimiter
+	}
+	return v1.NewLoginThrottle(counter, "ratelimit:auth_user", s.logger).WithSleep(s.loginSleep)
+}
+
 func (s *authService) LoginLocal(ctx context.Context, username, password string) (*v1.TokenPair, error) {
-	// Per-username brute-force throttle. Per-IP rate-limit (10/min)
-	// already wraps the route, but a botnet or CGNAT pool defeats
-	// per-IP — credential stuffing one account from many IPs sails
-	// past it. Per-username caps total *failures* regardless of source.
+	// Brute-force throttle on top of the per-IP route limit, which a botnet
+	// or CGNAT pool defeats. Failure-only: CheckFailures atomically compares
+	// AND reserves a slot (so a concurrent burst can't all pass before any
+	// failure is recorded), Failed commits it, Succeeded clears it — so
+	// successes never count toward a lockout.
 	//
-	// Failure-only counter: CheckFailures atomically compares AND reserves
-	// a slot for this attempt (so a concurrent burst can't all pass the
-	// check before any failure is recorded); IncrFailure turns the
-	// reservation into a committed failure on a confirmed bad login;
-	// ResetFailures clears everything on success. Successes therefore
-	// still never count toward the lockout (the earlier sliding-window
-	// form counted them, so `limit` legitimate logins locked a user out).
+	// The hard cap used to be per username alone, which let any anonymous
+	// client keep a known account locked out; it is now per (username,
+	// source /24 or /48), with a higher all-sources cap behind it that the
+	// networks the account signed in from in the last 30 days are exempt
+	// from.
 	//
-	// Counter is keyed by the username the caller is *trying*, not by
-	// whether it exists. An enumerator probing usernames burns through
-	// the same cap and gets the same response either way, so the throttle
-	// itself doesn't leak existence.
+	// Keyed by the username the caller is *trying*, not by whether it
+	// exists: an enumerator gets the same response either way. The key is
+	// the peppered hash, so neither Valkey nor the logs carry raw names.
 	uHash := ""
 	if s.usernamePepper != nil {
 		uHash = auth.HashUsernameForLog(s.usernamePepper, username)
@@ -370,25 +439,15 @@ func (s *authService) LoginLocal(ctx context.Context, username, password string)
 		// No pepper configured (test path): fall back to lowercased username.
 		uHash = strings.ToLower(strings.TrimSpace(username))
 	}
-	rlKey := "ratelimit:auth_user:" + uHash
-	if s.rateLimiter != nil && username != "" {
-		allowed, _ := s.rateLimiter.CheckFailures(ctx, rlKey, MaxLoginFailuresPerUsername)
-		if !allowed {
-			// Log the hash, not the username — operator logs and any retained
-			// archive shouldn't accumulate raw attempted usernames. The hash
-			// is enough to correlate against the Valkey counter for ops
-			// triage. (See auth.HashUsernameForLog.)
-			s.logger.WarnContext(ctx, "per-username login throttle hit",
-				"username_hash", uHash)
-			return nil, fmt.Errorf("too many failed logins; try again in 15 minutes")
+	var attempt *v1.LoginAttempt
+	if username != "" {
+		a, err := s.loginThrottle().Begin(ctx, uHash)
+		if err != nil {
+			return nil, err
 		}
+		attempt = a
 	}
-
-	recordFailure := func() {
-		if s.rateLimiter != nil && username != "" {
-			s.rateLimiter.IncrFailure(ctx, rlKey, loginFailureWindow)
-		}
-	}
+	recordFailure := func() { attempt.Failed(ctx) }
 
 	user, err := s.db.GetUserByUsername(ctx, username)
 	if err != nil {
@@ -414,11 +473,9 @@ func (s *authService) LoginLocal(ctx context.Context, username, password string)
 		recordFailure()
 		return nil, fmt.Errorf("invalid credentials")
 	}
-	// Success: clear the failure counter so a user who eventually got
+	// Success: clear the failure counters so a user who eventually got
 	// their password right starts fresh next time.
-	if s.rateLimiter != nil && username != "" {
-		s.rateLimiter.ResetFailures(ctx, rlKey)
-	}
+	attempt.Succeeded(ctx)
 	// Second-factor gate: a TOTP-enabled local account doesn't get a
 	// session from the password alone. Mint a short-lived challenge token
 	// and tell the client to collect a code; /auth/totp/verify completes
@@ -485,7 +542,9 @@ func (s *authService) Refresh(ctx context.Context, refreshToken string) (*v1.Tok
 				"user_id", found.UserID, "err", berr)
 		}
 		s.revokeSegmentTokens(ctx, found.UserID)
-		return nil, s.refreshReuseError(found, v1.RefreshReuseSuperseded, derr == nil, berr == nil)
+		reuse := s.refreshReuseError(found, v1.RefreshReuseSuperseded, derr == nil, berr == nil)
+		reuse.APIKeysRevoked, reuse.APIKeysRevokeOK = s.revokeSessionAPIKeys(ctx, found.UserID, found.ID)
+		return nil, reuse
 	}
 	session := found
 	user, err := s.db.GetUser(ctx, session.UserID)
@@ -618,7 +677,9 @@ func (s *authService) Refresh(ctx context.Context, refreshToken string) (*v1.Tok
 				"user_id", session.UserID, "err", berr)
 		}
 		s.revokeSegmentTokens(ctx, session.UserID)
-		return nil, s.refreshReuseError(session, v1.RefreshReuseRotationRace, derr == nil, berr == nil)
+		reuse := s.refreshReuseError(session, v1.RefreshReuseRotationRace, derr == nil, berr == nil)
+		reuse.APIKeysRevoked, reuse.APIKeysRevokeOK = s.revokeSessionAPIKeys(ctx, session.UserID, session.ID)
+		return nil, reuse
 	}
 
 	s.recordSessionClient(ctx, session.ID)
@@ -664,17 +725,26 @@ func (s *authService) Logout(ctx context.Context, refreshToken string) error {
 	if err := s.db.DeleteSession(ctx, session.ID); err != nil {
 		return err
 	}
-	// Bump the user's session_epoch so any outstanding access /
-	// stream tokens minted under the old epoch get rejected by the
-	// auth middleware on the next request. Without this, a 1 h
-	// access token (or 24 h stream token) keeps working after
-	// "log out" until its natural TTL elapses — the user's
-	// expectation is that logout invalidates *now*. Best-effort
-	// because session was already deleted; a transient DB error
-	// here doesn't fail the logout, but it does leave the window
-	// open until the token's TTL.
-	if err := s.db.BumpSessionEpoch(ctx, session.UserID); err != nil {
-		s.logger.WarnContext(ctx, "logout: bump session epoch", "err", err, "user_id", session.UserID)
+	// Deleting the session is what ends this device's access, asset and
+	// stream tokens: each carries the session's ID (sid), and the auth
+	// middleware refuses a token whose session is gone (GetSessionState).
+	//
+	// The user's session_epoch is NOT bumped any more. A bump revokes every
+	// token of the user, so signing out on one device killed the others' too:
+	// a direct-play stream (24 h stream token; native players can't refresh
+	// it) died mid-film, and every other device had to refresh at once into
+	// the household IP's shared 10/min auth limit.
+	//
+	// The one exception is a device still holding a token minted before
+	// tokens carried a sid (a server upgraded from before v2.6.0, within
+	// that token's 24 h TTL). Only the epoch can cut it, so when the
+	// signing-out device presents one (Optional auth on the route), the
+	// epoch is bumped as before. Best-effort: the session is already gone.
+	if c := middleware.ClaimsFromContext(ctx); c != nil && c.UserID == session.UserID &&
+		c.SessionID == uuid.Nil && c.APIKeyID == uuid.Nil && !c.Switched {
+		if err := s.db.BumpSessionEpoch(ctx, session.UserID); err != nil {
+			s.logger.WarnContext(ctx, "logout: bump session epoch", "err", err, "user_id", session.UserID)
+		}
 	}
 	// HLS segment tokens are deliberately NOT revoked here. They are indexed
 	// per user only — nothing ties a segment token to the refresh session
@@ -698,6 +768,36 @@ func (s *authService) revokeSegmentTokens(ctx context.Context, userID uuid.UUID)
 		s.logger.ErrorContext(ctx, "revoke segment tokens after session family burn",
 			"user_id", userID, "err", err)
 	}
+}
+
+// revokeSessionAPIKeys is the API-key leg of a session-family burn: it deletes
+// the personal API keys the burned session minted, and those minted by any
+// device it signed in through a pair claim (directly or via other paired
+// devices; the chain is on each key, so a paired device signed out first
+// doesn't hide its keys). Whoever replayed the stolen refresh token held a
+// full access token for that session and could have minted a key with it, or
+// paired a device of their own and minted one there; a key reads the user's
+// live epoch on every request, so the epoch bump never reaches it and it would
+// outlive the theft response. Devices the burned session paired lose their
+// sessions with everything else (DeleteSessionsForUser), and a claim it made
+// that a device hasn't collected yet is refused at the poll (the session is
+// gone, see issuePairedTokenPair).
+// Keys minted from the owner's other sign-ins are kept, because most reuse
+// wipes are the owner's own clients (see refreshReuseGrace). Returns how many
+// keys went and whether the delete landed; a failure is logged at ERROR like
+// the other legs and recorded in the audit entry.
+func (s *authService) revokeSessionAPIKeys(ctx context.Context, userID, sessionID uuid.UUID) (int64, bool) {
+	n, err := s.db.DeleteAPIKeysForSession(ctx, gen.DeleteAPIKeysForSessionParams{UserID: userID, SessionID: sessionID})
+	if err != nil {
+		s.logger.ErrorContext(ctx, "refresh reuse: failed to revoke API keys minted by the burned session; a thief may retain a key",
+			"user_id", userID, "session_id", sessionID, "err", err)
+		return 0, false
+	}
+	if n > 0 {
+		s.logger.WarnContext(ctx, "refresh reuse: revoked API keys minted by the burned session",
+			"user_id", userID, "session_id", sessionID, "keys_revoked", n)
+	}
+	return n, true
 }
 
 // refreshReuseGrace is how soon after a refresh token was rotated away that
@@ -890,6 +990,26 @@ func (s *authService) DisableTOTP(ctx context.Context, userID uuid.UUID, code st
 	return nil
 }
 
+// AdminResetTOTP is an admin's "reset two-factor" for another account: one
+// statement clears the secret and recovery codes, ends every sign-in and bumps
+// the session epoch (AdminResetUserTOTP). The account's HLS segment tokens go
+// too, as on every other full sign-out. The handler does the acting admin's
+// step-up and the audit entry.
+func (s *authService) AdminResetTOTP(ctx context.Context, userID uuid.UUID) (v1.TOTPResetResult, error) {
+	row, err := s.db.AdminResetUserTOTP(ctx, userID)
+	if err != nil {
+		return v1.TOTPResetResult{}, fmt.Errorf("admin reset totp: %w", err)
+	}
+	if row.UserExists {
+		s.revokeSegmentTokens(ctx, userID)
+	}
+	return v1.TOTPResetResult{
+		UserExists:      row.UserExists,
+		WasEnabled:      row.WasEnabled,
+		SessionsRevoked: row.SessionsRevoked,
+	}, nil
+}
+
 // VerifyTOTPLogin validates the login challenge token + second factor and
 // issues the real token pair. A challenge is single-use and dies with the
 // user's session epoch — see the checks below.
@@ -920,9 +1040,17 @@ func (s *authService) VerifyTOTPLogin(ctx context.Context, challengeToken, code 
 	// Per-user second-factor brute-force throttle. Keyed by user ID (not
 	// username, not IP) so neither a distributed IP pool nor re-minting fresh
 	// challenge tokens lets an attacker exceed the cap on TOTP/recovery-code
-	// guesses for a single account. Shared with DisableTOTP / VerifyReauth.
+	// guesses for a single account.
+	failed := func(locked bool) error {
+		return &v1.TOTPFailedError{UserID: user.ID, Username: user.Username, Locked: locked}
+	}
 	if !s.reserveStepUp(ctx, loginTOTPFailureKey(claims.UserID), claims.UserID) {
-		return nil, v1.ErrBadTOTPCode
+		return nil, failed(true)
+	}
+	// Long-horizon cap, shared with step-up: past it only a recovery code is
+	// checked.
+	if !s.reserveTOTPDaily(ctx, user.ID, code) {
+		return nil, &v1.TOTPFailedError{UserID: user.ID, Username: user.Username, Locked: true, DailyCap: true}
 	}
 
 	ok, err := s.validateSecondFactor(ctx, user, code)
@@ -931,9 +1059,11 @@ func (s *authService) VerifyTOTPLogin(ctx context.Context, challengeToken, code 
 	}
 	if !ok {
 		s.recordStepUpFailure(ctx, loginTOTPFailureKey(claims.UserID))
-		return nil, v1.ErrBadTOTPCode
+		s.recordTOTPDailyFailure(ctx, user.ID)
+		return nil, failed(false)
 	}
 	s.resetStepUpFailures(ctx, loginTOTPFailureKey(claims.UserID))
+	s.resetStepUpFailures(ctx, totpDailyKey(user.ID))
 	// Burn the challenge only now: a wrong code must leave it usable (the
 	// per-user failure cap above bounds guessing), but a redeemed one must
 	// never mint a second session, even with a fresh code. Atomic, so two
@@ -975,11 +1105,12 @@ func (s *authService) VerifyReauth(ctx context.Context, userID uuid.UUID, passwo
 		// password".
 		return v1.ErrReauthNoLocalPassword
 	}
-	// Per-user failure cap, shared with the TOTP verify/disable paths. Step-up
-	// guards the SECRET_KEY / DATABASE_URL reveal and backup restore, so a
-	// stolen admin session must not get to grind the password (or code) here
-	// under nothing but the general per-session API limit. Wrong password and
-	// wrong code both count.
+	// Per-user failure cap, shared with TOTP disable (not with sign-in: see
+	// MaxTOTPFailuresPerUser). Step-up guards the SECRET_KEY / DATABASE_URL
+	// reveal, backup download and restore, 2FA enrolment and an admin's 2FA
+	// reset, so a stolen session must not get to grind the password (or code)
+	// here under nothing but the general per-session API limit. Wrong password
+	// and wrong code both count.
 	if !s.reserveStepUp(ctx, stepUpFailureKey(userID), userID) {
 		return errStepUpLocked
 	}
@@ -988,14 +1119,24 @@ func (s *authService) VerifyReauth(ctx context.Context, userID uuid.UUID, passwo
 		return fmt.Errorf("invalid password")
 	}
 	if user.TotpEnabled {
+		// The code also spends the account's daily second-factor budget, the
+		// one sign-in uses: the 15-minute cap above re-arms forever, so with
+		// the password and a live session it alone allowed ~960 code guesses
+		// a day. Only reached once the password matched, so a stolen session
+		// without it can't spend the budget and lock the owner's sign-in.
+		if !s.reserveTOTPDaily(ctx, userID, totpCode) {
+			return errTOTPDailyLocked
+		}
 		ok, err := s.validateSecondFactor(ctx, user, totpCode)
 		if err != nil {
 			return err
 		}
 		if !ok {
 			s.recordStepUpFailure(ctx, stepUpFailureKey(userID))
+			s.recordTOTPDailyFailure(ctx, userID)
 			return fmt.Errorf("invalid 2FA code")
 		}
+		s.resetStepUpFailures(ctx, totpDailyKey(userID))
 	}
 	s.resetStepUpFailures(ctx, stepUpFailureKey(userID))
 	return nil
@@ -1040,6 +1181,22 @@ func (s *authService) validateSecondFactor(ctx context.Context, user gen.User, c
 // again; the raw refresh token never left this function, so nothing could
 // have used it.
 func (s *authService) issueTokenPair(ctx context.Context, user gen.User) (*v1.TokenPair, error) {
+	return s.mintTokenPair(ctx, user, uuid.Nil)
+}
+
+// issuePairedTokenPair is issueTokenPair for a device a pair claim signed in:
+// the new session records claimedBy (the sign-in that claimed the code) and
+// that sign-in's own pairing chain, so refresh-token reuse detection on any of
+// them also revokes the API keys this device mints. v1.ErrPairClaimRevoked
+// when claimedBy can no longer refresh (signed out, revoked, burned by the
+// theft response since the claim) or the chain is too deep: no session then.
+func (s *authService) issuePairedTokenPair(ctx context.Context, user gen.User, claimedBy uuid.UUID) (*v1.TokenPair, error) {
+	return s.mintTokenPair(ctx, user, claimedBy)
+}
+
+// mintTokenPair is issueTokenPair / issuePairedTokenPair (claimedBy !=
+// uuid.Nil).
+func (s *authService) mintTokenPair(ctx context.Context, user gen.User, claimedBy uuid.UUID) (*v1.TokenPair, error) {
 	raw, hash, err := auth.IssueRefreshToken()
 	if err != nil {
 		return nil, fmt.Errorf("issue refresh token: %w", err)
@@ -1056,7 +1213,23 @@ func (s *authService) issueTokenPair(ctx context.Context, user gen.User) (*v1.To
 		params.Platform = nonEmpty(c.Platform)
 		params.IpAddr = c.IP
 	}
-	session, err := s.db.CreateSession(ctx, params)
+	var session gen.Session
+	if claimedBy == uuid.Nil {
+		session, err = s.db.CreateSession(ctx, params)
+	} else {
+		session, err = s.db.CreatePairedSession(ctx, gen.CreatePairedSessionParams{
+			TokenHash:  params.TokenHash,
+			ClientName: params.ClientName,
+			Platform:   params.Platform,
+			IpAddr:     params.IpAddr,
+			ExpiresAt:  params.ExpiresAt,
+			PairedBy:   claimedBy,
+			UserID:     user.ID,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, v1.ErrPairClaimRevoked
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("create session: %w", err)
 	}
