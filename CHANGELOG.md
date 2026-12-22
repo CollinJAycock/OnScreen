@@ -422,6 +422,14 @@ API change lands only when every first-party client moves with it — see
 
 ### Fixed
 
+- **Remuxed MP4s play on Roku again.** A stream copy of an MP4 / MOV's
+  video into MPEG-TS segments relied on ffmpeg converting it to Annex B by
+  itself, which it decides from the first packet; a file whose first NAL
+  unit is one byte long (an empty SEI some encoders write) was taken for
+  Annex B and the whole remux went out without SPS/PPS. Roku buffered such
+  a title forever (seen with MP4s carrying 5.1 AAC, which a stereo Roku
+  gets as a remux). The server now names `h264_mp4toannexb` /
+  `hevc_mp4toannexb` for every video copy into TS.
 - **Live TV: a tuner or IPTV provider that accepts a tune but never
   answers now fails after 30 s.** Before, it held a tuner slot until a
   restart, and six such channels made every tune `ALL_TUNERS_BUSY`.
