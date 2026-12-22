@@ -1,10 +1,10 @@
 {
-  "id": "tv.onscreen.webos",
+  "id": "com.onscreen.tv",
   "version": "1.0.0",
   "vendor": "OnScreen",
   "type": "web",
   "main": "index.html",
-  "title": "OnScreen Media Player",
+  "title": "OnScreen",
   "icon": "icon.png",
   "largeIcon": "largeIcon.png",
   "bgColor": "#07070d",

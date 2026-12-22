@@ -23,11 +23,12 @@ describe('appinfo behaviour', () => {
     expect(info.useGalleryMode).toBeUndefined();
   });
 
-  // The launcher title is the LG Content Store title. LG rejected "OnScreen"
-  // at the pretest (QA2026111026662, 2026-11-15: "Already released with the
-  // same app title"), so the store app is "OnScreen Media Player". The app
-  // still calls itself OnScreen on its own screens.
-  it('carries the LG Content Store title', () => {
-    expect(info.title).toBe('OnScreen Media Player');
+  // The launcher title is the LG Content Store title of the com.onscreen.tv
+  // entry, "OnScreen": the entry LG took past the pretest to Function
+  // Testing (rejected there 2026-12-21 for a stale package and pre-webOS 6
+  // TVs, not for its title).
+  it('carries the LG Content Store id and title', () => {
+    expect(info.id).toBe('com.onscreen.tv');
+    expect(info.title).toBe('OnScreen');
   });
 });

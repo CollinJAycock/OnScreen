@@ -175,6 +175,20 @@ API change lands only when every first-party client moves with it — see
   before the first byte; the verdict is then cached, so debrid/rclone users
   may see a short delay once per title.
 
+### Changed
+
+- **The LG webOS app is `com.onscreen.tv` again, titled "OnScreen".** That
+  LG Content Store entry got past the pretest; it was rejected at Function
+  Testing on 2026-12-21 and resubmitted the same day. The black screen LG saw
+  was on webOS 3.0 to 5.0, which the app doesn't support: the listing now
+  targets webOS 6.0 (2021) and later. The missing Watchlist came from an old
+  0.2.2 test package left in Seller Lounge. `appinfo.json`, the install and
+  launch scripts, `clients/build-packages.ps1` (now names the package after
+  `appinfo.json`'s id), the UX scenario, the store descriptions and the
+  privacy page follow the ID and title. The scenario PDF script takes
+  `--chrome` to print with the installed Chrome. See
+  `docs/store-assets/lg-content-store/registration-checklist.md`.
+
 ### Security
 
 - **An unauthenticated RTMP peer can no longer crash the server.** go-rtmp

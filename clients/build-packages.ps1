@@ -301,7 +301,7 @@ $Targets['lg-webos'] = @{
     Store = 'LGContentStore'; Platform = 'webOS'; Dir = 'clients/webos'
     Version = {
         $info = Get-Content -LiteralPath (Join-Path $Clients 'webos\appinfo.json') -Raw | ConvertFrom-Json
-        [pscustomobject]@{ Version = $info.version; Build = $null }
+        [pscustomobject]@{ Version = $info.version; Build = $null; Id = $info.id }
     }
     Build = {
         param($v, $start)
@@ -313,7 +313,8 @@ $Targets['lg-webos'] = @{
         Assert-Npm $proj
         Invoke-Checked $proj 'npm.cmd' @('run', 'package')
         Invoke-Checked $proj 'npm.cmd' @('run', 'package:720')
-        $name = "tv.onscreen.webos_{0}_all.ipk" -f $v.Version
+        # ares-package names the file after appinfo.json's id and version.
+        $name = "{0}_{1}_all.ipk" -f $v.Id, $v.Version
         $ipk1080 = Join-Path $proj $name
         $ipk720 = Join-Path $proj (Join-Path 'dist-720' $name)
         $null = Get-Newest $proj '*.ipk' $start
