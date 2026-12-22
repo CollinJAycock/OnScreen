@@ -1216,12 +1216,11 @@ sub onSyncTaskState()
     if m.video.state <> "paused" then return
     parsed = m.syncTask.result
     if parsed = invalid then return
-    if parsed.view_offset_ms = invalid then return
-    newPos = parsed.view_offset_ms
-    if m.lastReportedPositionMs >= 0 and Abs(newPos - m.lastReportedPositionMs) < 2000 then return
-    localMs = playheadMs()
-    if Abs(newPos - localMs) < 2000 then return
-    seekToMs(newPos)
+    ' PausedSync_SeekTarget never seeks to 0 (no resume point: a pause
+    ' before the started floor reads as 0 and used to rewind to the start).
+    target = PausedSync_SeekTarget(parsed.view_offset_ms, playheadMs(), m.lastReportedPositionMs)
+    if target < 0 then return
+    seekToMs(target)
 end sub
 
 ' Routed by the channel's onKeyEvent in the application. Roku
