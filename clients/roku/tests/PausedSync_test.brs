@@ -27,6 +27,16 @@ sub Main()
     end for
     runBool("overnight: under 200 reads (was ~5,760)", reads < 200, true)
 
+    ' Seek target after a read while paused.
+    runCase("seek: another device moved on", PausedSync_SeekTarget(600000, 80000, 80000).ToStr(), "600000")
+    runCase("seek: another device went back", PausedSync_SeekTarget(30000, 900000, 900000).ToStr(), "30000")
+    runCase("seek: no resume point (below the 2-min floor)", PausedSync_SeekTarget(0, 80000, 80000).ToStr(), "-1")
+    runCase("seek: no resume point, nothing reported yet", PausedSync_SeekTarget(0, 80000, -1).ToStr(), "-1")
+    runCase("seek: offset missing", PausedSync_SeekTarget(invalid, 80000, 80000).ToStr(), "-1")
+    runCase("seek: our own echo", PausedSync_SeekTarget(81000, 95000, 80000).ToStr(), "-1")
+    runCase("seek: same as the playhead", PausedSync_SeekTarget(145000, 145645, -1).ToStr(), "-1")
+    runCase("seek: a float offset", PausedSync_SeekTarget(600000.0, 80000, 80000).ToStr(), "600000")
+
     print "DONE: PausedSync_test"
 end sub
 
