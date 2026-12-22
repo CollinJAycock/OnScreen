@@ -2320,6 +2320,7 @@ normalized AS (
       AND m.parent_id IS NULL
       AND m.deleted_at IS NULL
       AND m.library_id = $3
+      AND normalize_dedupe_title(m.title) IN (SELECT scope_norms.norm FROM scope_norms)
 ),
 ranked AS (
     SELECT id, library_id, norm, year,
@@ -2328,7 +2329,6 @@ ranked AS (
            ROW_NUMBER()      OVER w AS rn
     FROM normalized
     WHERE norm <> ''
-      AND norm IN (SELECT scope_norms.norm FROM scope_norms)
     WINDOW w AS (
         PARTITION BY library_id, norm
         ORDER BY (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL) DESC,
@@ -2360,7 +2360,10 @@ type ListDuplicateTopLevelItemsInRow struct {
 // directory scan touched) and their ancestors. Same normalization, survivor
 // ranking and year tolerance, so a group is merged exactly as the
 // library-wide pass would merge it; groups outside the scope are left for
-// the next full scan.
+// the next full scan. The group members are read through
+// idx_media_items_dedupe_norm (00075): the filter on
+// normalize_dedupe_title(m.title) must stay in `normalized`, spelled like
+// the index expression, so only the scope's groups are normalized.
 func (q *Queries) ListDuplicateTopLevelItemsIn(ctx context.Context, arg ListDuplicateTopLevelItemsInParams) ([]ListDuplicateTopLevelItemsInRow, error) {
 	rows, err := q.db.Query(ctx, listDuplicateTopLevelItemsIn, arg.ItemIds, arg.ItemType, arg.LibraryID)
 	if err != nil {

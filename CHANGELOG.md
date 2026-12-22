@@ -85,6 +85,9 @@ API change lands only when every first-party client moves with it — see
   `intro_season_file_set()`). The first automatic intro pass after upgrading
   examines each season that still has an unmarked episode once more, then
   records it; markers detected before 00074 are kept.
+- Migration 00075 builds one index `CONCURRENTLY` (the directory-scan dedupe
+  key over top-level items: movies, shows, artists, authors), with the same
+  waits and time limits as 00070; seconds at self-hosted scale.
 - New task settings: `refresh_missing_art` `retry_after_hours` (default 24,
   0–720; set 0 and Run now to retry every poster-less title at once after
   fixing a metadata key) and `loudness_analysis` `budget_minutes` (default
@@ -370,7 +373,9 @@ API change lands only when every first-party client moves with it — see
 - **Watcher, arr and podcast directory scans** clean up empty items and
   merge duplicates only for what they touched, and bursts of triggers for a
   library are coalesced into one scan (2 s settle); full scans keep the
-  library-wide passes.
+  library-wide passes. The touched titles' duplicate groups are read off an
+  index instead of normalizing every title in the library (migration 00075;
+  about 200 ms to 1 ms per scan on 20,000 shows).
 - **Transcode workers** pre-probe a source with the encode's probe caps and
   reuse the result while the file is unchanged, so seek restarts and ABR
   rung switches skip the extra ffprobe; ABR rung locks of ended sessions are
