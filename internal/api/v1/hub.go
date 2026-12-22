@@ -475,8 +475,9 @@ func (h *HubHandler) Get(w http.ResponseWriter, r *http.Request) {
 	// Routed through trendingCache because the underlying query is
 	// ~1s on a populated catalog (joins watch_events partitions,
 	// double-walks media_items for grandparent rollup + title
-	// lookup). Per-user library filtering still happens below on
-	// the cached rows, so a stale cache entry can't leak access.
+	// lookup). Per-user library filtering, and a re-check of the
+	// label restriction, still happen below on the cached rows, so a
+	// stale cache entry can't leak access.
 	trRows, err := h.trending.get(r.Context(), maxRank, labels, func(ctx context.Context) ([]gen.ListTrendingRow, error) {
 		return h.db.ListTrending(ctx, gen.ListTrendingParams{
 			WindowDays:    7,
@@ -489,8 +490,24 @@ func (h *HubHandler) Get(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "hub: trending", "err", err)
 	} else {
+		// The rows were label-filtered when they were cached, up to an hour
+		// ago and possibly on another node, whose invalidation on a label
+		// edit never reaches this one. Re-check them against the items'
+		// labels as they stand now (one query, restricted viewers only;
+		// nil set = no restriction), with the rule the item page applies,
+		// so a newly blocked title leaves the row at once.
+		var labelOK map[uuid.UUID]struct{}
+		if labels.Active() {
+			ids := make([]uuid.UUID, 0, len(trRows))
+			for _, row := range trRows {
+				if libAllowed(row.LibraryID) {
+					ids = append(ids, row.ID)
+				}
+			}
+			labelOK = labelPermittedSet(r.Context(), claims, ids)
+		}
 		for _, row := range trRows {
-			if !libAllowed(row.LibraryID) {
+			if !libAllowed(row.LibraryID) || !inLabelSet(labelOK, row.ID) {
 				continue
 			}
 			out.Trending = append(out.Trending, HubItem{

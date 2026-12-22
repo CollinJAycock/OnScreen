@@ -60,9 +60,12 @@ func TestStart_StaticABRResponseUsesEnvelope(t *testing.T) {
 	mock.files[0].FileHash = &hash
 	h.staticEnabled = true
 	h.cfg.TranscodeABR = true
+	// With object storage the source lives in the bucket too: Start reads it
+	// to check it isn't a playlist, and refuses a source it can't read.
 	h.store = memStaticStore{files: map[string][]byte{
 		staticabr.MasterKey(fileID): []byte("#EXTM3U\n"),
 		staticabr.HashKey(fileID):   []byte(hash),
+		mock.files[0].FilePath:      []byte("\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01matroska"),
 	}}
 
 	reqBody, _ := json.Marshal(transcodeStartRequest{Height: 0})

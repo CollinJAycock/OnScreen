@@ -81,7 +81,7 @@ func TestScanner_FindArt_RemoteViaStore(t *testing.T) {
 	}}
 	s := New(nil, nil, stubConc{}, slog.Default()).WithMediaStore(store)
 
-	data, ok := s.findArt(context.Background(), "/srv/media/Music/Artist/Album", albumArtFilenames)
+	data, ok := s.findArt(context.Background(), "/srv/media/Music/Artist/Album", albumArtFilenames, nil)
 	if !ok {
 		t.Fatal("expected to find folder.jpg via the store")
 	}

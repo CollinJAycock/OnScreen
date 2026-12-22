@@ -60,6 +60,35 @@ API change lands only when every first-party client moves with it — see
   pairing-code caps. `docs/api/ERROR_CODES.md` and `openapi.yaml` now
   document the pairing codes, the `/auth/totp` family,
   `/users/{id}/totp/reset` and `/auth/pair/pending`.
+- **Object storage with a CDN base: client bytes now stream through the
+  server by default.** The CDN base is unauthenticated, so clients are no
+  longer sent there for direct play, downloads, artwork, OPDS covers or
+  static-ABR segments. Plan bandwidth, or set the new `S3_CLIENT_PRESIGN=true`
+  once the bucket endpoint is reachable from every client over https and has
+  a CORS rule for the web app; clients then get presigned bucket URLs. The
+  CDN base still serves transcode workers' source reads.
+- With object storage, **restricted profiles' direct play and downloads
+  pass through the server** (rating ceiling, labels, watch limit or an
+  admin stream limit), so plan bandwidth for them.
+- **New `LIBRARY_LINK_ROOTS`** (comma-separated absolute paths). Debrid or
+  rclone users whose sidecars or posters are links into the mount should
+  list the mount; otherwise those `.lrc`/`.nfo`/art sidecars are skipped and
+  those posters are served re-encoded. Linked media keeps working.
+- **`backup_database` tasks writing to a network share** (`\\nas\backups`,
+  `//host/share`, `\\?\…`) now fail until the share, or a directory above
+  it, is listed in the new env-only `BACKUP_ALLOWED_DIRS` (comma-separated).
+  Local directories are unaffected.
+- Scripts that create, change or run scheduled tasks with a personal API
+  key now get 403 `API_KEY_NOT_ALLOWED`; use a signed-in session. Listing
+  tasks and runs still accepts a key.
+- With object storage, a transcode or playback decision for a source object
+  the server can't read answers 503, and a missing one 422 `SOURCE_MISSING`.
+- **Linked media is checked against its scan.** A linked media file whose
+  row has no content hash, or whose link target changed since the last
+  scan, is a 404 until the next scan re-reads it. The first play of a linked
+  title after a server restart reads 12 MiB of it (three 4 MiB samples)
+  before the first byte; the verdict is then cached, so debrid/rclone users
+  may see a short delay once per title.
 
 ### Security
 
@@ -146,6 +175,60 @@ API change lands only when every first-party client moves with it — see
 - **`rotate-key -revoke-sessions`** ends every sign-in and API key in the
   rotation transaction, for when the old `SECRET_KEY` leaked
   (`docs/key-rotation.md`).
+- **CDN offload no longer hands out unsigned, never-expiring URLs.** With
+  object storage and a CDN base, direct play, downloads, artwork, OPDS
+  covers and static-ABR segments redirected to guessable `cdnBase/objectKey`
+  URLs that skipped the library ACL, rating ceiling, labels and watch limit.
+- **Object-storage playback re-checks restricted viewers on every
+  request.** Viewers with a rating ceiling, label restriction, watch limit
+  or admin stream limit are proxied instead of redirected to a presigned URL
+  that skipped later checks; other viewers' presigned URLs last the title's
+  runtime plus 2 h (24 h cap) instead of a flat 24 h, and redirects to them
+  are sent `Cache-Control: no-store`.
+- **Manifests in object storage are refused before ffprobe or ffmpeg opens
+  them.** A source object that is really an HLS/DASH/concat/SDP manifest was
+  probed through its signed URL, so ffmpeg fetched whatever it listed (SSRF).
+  This covers scans, the Dolby Vision heal, loudness, static-ABR pre-encode
+  and transcode start/decision; http(s) inputs no longer get ffmpeg's `file`
+  protocol.
+- **Planted symlinks can't serve server files.** The scanner doesn't follow
+  links to directories, devices or FIFOs; the local media store reads only
+  regular files; `/media/stream` and `/media/download` serve a linked file
+  only while it is still the file the scan probed (the file behind the link
+  must have the size and content hash recorded with that probe, checked on
+  the handle being served), so swapping a scanned film for a link to `.env`
+  no longer serves it; an `/artwork/*` original linked from outside
+  the library (and `LIBRARY_LINK_ROOTS`) is served only re-encoded as JPEG,
+  so a link to `.env` named `poster.jpg` is a 404; and `.lrc`, `.nfo` and
+  folder art (the NFO-collections sweep included) are read through a link
+  only inside the library's folders.
+  Links to real media outside the root (debrid, rclone) still work.
+- **Scheduled tasks refuse personal API keys** on create, change and run
+  (a `backup_database` task writes the same dump as `/admin/backup`), and
+  backups to network shares need `BACKUP_ALLOWED_DIRS`.
+- **Settings can no longer be used to decrypt other secrets.** A legacy
+  `encv1:` value is decrypted only under a secret-bearing key, and plain
+  settings refuse encrypted-looking values (`transcode_encoders` answers
+  422), so a TOTP, webhook or ListenBrainz ciphertext copied from a backup no
+  longer comes back decrypted through `GET /settings`.
+- **`/media/optimized/{id}` applies the direct-play gate** to the version
+  itself (quality profile and internet limit; 409 `TRANSCODE_REQUIRED`), and
+  item detail lists only the versions the viewer may play.
+- **`GET /fs/browse` refuses cross-site cookie requests** (403
+  `CSRF_BLOCKED`), so a link on another site can't make a Windows server open
+  a UNC path and send its NTLM sign-in.
+- **Label edits reach Trending at once.** Label changes drop the cached
+  row, and cached rows are re-checked against current labels for
+  label-restricted profiles on every node.
+- **Home-video event-folder names are hidden** from a rating- or
+  label-restricted profile that can see no clip in the folder.
+- **IPTV credentials stay out of DVR errors and logs.** A recording that
+  fails to start stores a fixed reason ("tuner unreachable", "all tuners
+  busy", "channel not available"), and stream and playlist URLs in errors are
+  cut to `scheme://host`.
+- **The UPnP client refuses cloud metadata endpoints** (169.254.169.254,
+  169.254.170.2, 169.254.170.23, 169.254.0.23, 100.100.100.200,
+  fd00:ec2::254, fd00:ec2::23).
 
 ### Fixed
 
@@ -169,6 +252,11 @@ API change lands only when every first-party client moves with it — see
 - **The web Pair page** keeps Authorise disabled until it shows the
   requesting device's address and client, says "not recognised" only for an
   unknown code, and its code lookup has its own rate limit.
+- **Linked media whose scan probe failed is probed again** on the next scan
+  instead of staying unplayable.
+- **Local-disk installs skip the object-storage policy reads** that ran on
+  every Range request, and the object-storage manifest check is cached per
+  file.
 - **A first `docker compose up` no longer fails now and then with
   "mkdir …/floppy: file exists".** On a new `media_data` volume, Docker
   copied the image's `/media` (Alpine's empty `cdrom`, `floppy` and `usb`

@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -237,6 +238,7 @@ func (w *DVRWorker) startDueRecordings(ctx context.Context) {
 			// next tick retries and captures the remainder of the program.
 			// Failing on the first attempt threw away entire recordings for a
 			// hiccup at exactly starts_at.
+			err = RedactURLError(err)
 			if time.Now().Before(r.EndsAt) {
 				w.logger.WarnContext(ctx, "begin capture failed; will retry while the program airs",
 					"recording_id", r.ID, "ends_at", r.EndsAt, "err", err)
@@ -244,8 +246,30 @@ func (w *DVRWorker) startDueRecordings(ctx context.Context) {
 			}
 			w.logger.ErrorContext(ctx, "begin capture",
 				"recording_id", r.ID, "err", err)
-			_ = w.q.SetRecordingFailed(ctx, r.ID, err.Error())
+			_ = w.q.SetRecordingFailed(ctx, r.ID, recordingFailureReason(err))
 		}
+	}
+}
+
+// errOpenChannelStream marks a capture that couldn't tune its channel.
+var errOpenChannelStream = errors.New("open channel stream")
+
+// recordingFailureReason is what a capture that never started stores in
+// recordings.error. The recording's owner — any user who may schedule —
+// reads it back from GET /tv/recordings, so it is a fixed reason, never the
+// upstream error: a tuner's transport error can carry its stream URL and,
+// with it, the IPTV provider account. The full (URL-redacted) error is in
+// the server log.
+func recordingFailureReason(err error) string {
+	switch {
+	case errors.Is(err, ErrAllTunersBusy):
+		return "all tuners busy"
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrChannelNotFound):
+		return "channel not available"
+	case errors.Is(err, errOpenChannelStream):
+		return "tuner unreachable"
+	default:
+		return "recording could not start"
 	}
 }
 
@@ -283,7 +307,7 @@ func (w *DVRWorker) beginCapture(_ context.Context, r Recording) error {
 	rawUpstream, err := w.live.OpenChannelStream(captureCtx, r.ChannelID)
 	if err != nil {
 		cancel()
-		return fmt.Errorf("open channel stream: %w", err)
+		return fmt.Errorf("%w: %w", errOpenChannelStream, err)
 	}
 	upstream := &onceCloser{Stream: rawUpstream}
 

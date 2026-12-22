@@ -87,7 +87,7 @@ type StoreChecker struct {
 
 // IsEncoded implements EncodedChecker.
 func (c StoreChecker) IsEncoded(ctx context.Context, fileID uuid.UUID, sourceHash string) (bool, error) {
-	if _, err := c.Store.Stat(ctx, path.Join(c.Prefix, MasterKey(fileID))); err != nil {
+	if _, err := mediastore.StatFile(ctx, c.Store, path.Join(c.Prefix, MasterKey(fileID))); err != nil {
 		if errors.Is(err, mediastore.ErrNotFound) {
 			return false, nil
 		}

@@ -1,12 +1,14 @@
 package ffsafe
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 const dashManifest = `<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" type="static" mediaPresentationDuration="PT1S"><Period><AdaptationSet mimeType="video/mp4"><Representation id="1" bandwidth="1000"><BaseURL>/media/other/secret.mkv</BaseURL></Representation></AdaptationSet></Period></MPD>`
@@ -26,14 +28,16 @@ func writeFile(t *testing.T, name string, data []byte) string {
 	return p
 }
 
-func TestLooksLikeReferenceFile(t *testing.T) {
+type referenceCase struct {
+	name string
+	data []byte
+	want bool
+}
+
+func referenceCases() []referenceCase {
 	ebml := []byte{0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81, 0x01, 0x00} // EBML header: a NUL within 10 bytes
 	mp4 := []byte{0, 0, 0, 0x20, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}
-	for _, tc := range []struct {
-		name string
-		data []byte
-		want bool
-	}{
+	return []referenceCase{
 		// The 2026-11 bypass: <MPD past the old 512-byte window.
 		{"dash behind a 700-byte comment", []byte("<!--" + strings.Repeat("x", 700) + "-->\n" + dashManifest), true},
 		{"dash with xml declaration", []byte(`<?xml version="1.0"?>` + "\n" + dashManifest), true},
@@ -55,7 +59,11 @@ func TestLooksLikeReferenceFile(t *testing.T) {
 		{"dash past the probe window", []byte(strings.Repeat(" ", referenceSniffWindow+1024) + dashManifest), false},
 		{"subtitle text", []byte("1\n00:00:01,000 --> 00:00:02,000\nHello\n"), false},
 		{"empty", nil, false},
-	} {
+	}
+}
+
+func TestLooksLikeReferenceFile(t *testing.T) {
+	for _, tc := range referenceCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := LooksLikeReferenceFile(writeFile(t, "movie.mkv", tc.data)); got != tc.want {
 				t.Errorf("LooksLikeReferenceFile = %v, want %v", got, tc.want)
@@ -67,6 +75,50 @@ func TestLooksLikeReferenceFile(t *testing.T) {
 	}
 	if LooksLikeReferenceFile("http://10.0.0.5/media/stream/x?token=y") {
 		t.Error("http sources are left to the post-probe format check")
+	}
+}
+
+// onlyReader hides every method but Read, the shape of an object-storage GET
+// body, and counts what was read.
+type onlyReader struct {
+	r *strings.Reader
+	n int
+}
+
+func (o *onlyReader) Read(p []byte) (int, error) {
+	n, err := o.r.Read(p)
+	o.n += n
+	return n, err
+}
+
+// A22: SniffReference is LooksLikeReferenceFile for bytes read once, front to
+// back, through a media store, so an object-storage source is judged before
+// ffprobe / ffmpeg opens its signed URL (and follows a manifest's URLs).
+func TestSniffReference(t *testing.T) {
+	for _, tc := range referenceCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &onlyReader{r: strings.NewReader(string(tc.data))}
+			got, err := SniffReference(r)
+			if err != nil {
+				t.Fatalf("SniffReference: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("SniffReference = %v, want %v", got, tc.want)
+			}
+			if r.n > referenceSniffWindow {
+				t.Errorf("read %d bytes, want at most the %d-byte window", r.n, referenceSniffWindow)
+			}
+		})
+	}
+}
+
+func TestSniffReference_ReadErrorSurfaces(t *testing.T) {
+	boom := errors.New("connection reset")
+	if _, err := SniffReference(iotest.TimeoutReader(strings.NewReader(strings.Repeat("x", 8192)))); err == nil {
+		t.Error("a failed read must surface, not read as \"not a reference\"")
+	}
+	if got, err := SniffReference(iotest.ErrReader(boom)); got || !errors.Is(err, boom) {
+		t.Errorf("SniffReference(err) = (%v, %v), want (false, %v)", got, err, boom)
 	}
 }
 

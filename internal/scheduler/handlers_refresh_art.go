@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/onscreen/onscreen/internal/domain/media"
+	"github.com/onscreen/onscreen/internal/mediastore"
 )
 
 // MissingArtLister returns top-level items (movies + shows) with no
@@ -99,7 +100,7 @@ type RefreshMissingArtHandler struct {
 	// WithArtVerification, all nil otherwise (verification skipped).
 	artStore ArtVerifierStore
 	roots    func() []string
-	stat     func(ctx context.Context, absPath string) error
+	stat     ArtStatFunc
 	// batchSize overrides artVerifyBatchSize in tests.
 	batchSize int32
 }
@@ -109,15 +110,20 @@ func NewRefreshMissingArtHandler(media MissingArtLister, enricher MissingArtEnri
 	return &RefreshMissingArtHandler{media: media, enricher: enricher, logger: logger, batchSize: artVerifyBatchSize}
 }
 
+// ArtStatFunc stats an absolute path through the artwork media store:
+// mediastore.Store.Stat, which reports a directory as FileInfo.IsDir.
+type ArtStatFunc func(ctx context.Context, absPath string) (mediastore.FileInfo, error)
+
 // WithArtVerification enables the dangling-artwork sweep. roots returns
 // every library scan path (the same set the /artwork/* route resolves
-// against); stat reports whether an absolute path exists, and must go
-// through the artwork media store so object-storage installs don't see
-// every file as missing. Returns the handler for chaining.
+// against); stat is the artwork media store's Stat, so object-storage
+// installs don't see every file as missing. It must answer for a directory
+// (IsDir) as well as a file: the dangling verdict rests on seeing the
+// poster's folder. Returns the handler for chaining.
 func (h *RefreshMissingArtHandler) WithArtVerification(
 	store ArtVerifierStore,
 	roots func() []string,
-	stat func(ctx context.Context, absPath string) error,
+	stat ArtStatFunc,
 ) *RefreshMissingArtHandler {
 	h.artStore = store
 	h.roots = roots
@@ -314,14 +320,17 @@ func (h *RefreshMissingArtHandler) classifyArtPath(ctx context.Context, roots []
 		// forces re-enrichment for those. Not ours to clear.
 		return artUnverifiable
 	}
+	// The art must be a file and its folder a directory: a directory where
+	// poster.jpg should be serves nothing (the artwork route refuses it),
+	// and a file where the folder should be is no evidence of a folder.
 	dirSeen := false
 	for _, root := range roots {
 		abs := filepath.Join(root, clean)
-		if err := h.stat(ctx, abs); err == nil {
+		if info, err := h.stat(ctx, abs); err == nil && !info.IsDir {
 			return artPresent
 		}
 		if !dirSeen {
-			if err := h.stat(ctx, filepath.Dir(abs)); err == nil {
+			if info, err := h.stat(ctx, filepath.Dir(abs)); err == nil && info.IsDir {
 				dirSeen = true
 			}
 		}

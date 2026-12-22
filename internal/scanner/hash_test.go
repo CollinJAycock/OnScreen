@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/onscreen/onscreen/internal/mediastore"
 )
 
 // writeTestFile creates a temporary file with the given content and returns its path and os.FileInfo.
@@ -251,5 +253,46 @@ func TestHashFile_ConcurrentSafe(t *testing.T) {
 
 	for err := range errs {
 		t.Errorf("concurrent HashFile error: %v", err)
+	}
+}
+
+// A link re-pointed at another file of the same size and mtime is hashed
+// afresh: the cache is keyed by the file the link leads to, not the link, so
+// the scan doesn't take the new file for the one it probed.
+func TestHashFileStore_RepointedLinkNotServedFromCache(t *testing.T) {
+	dir := t.TempDir()
+	mtime := time.Now().Add(-time.Hour).Truncate(time.Second)
+	a := filepath.Join(dir, "a.mkv")
+	b := filepath.Join(dir, "b.mkv")
+	for p, body := range map[string]string{a: "real film bytes", b: "SECRET_KEY=1234"} {
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(dir, "X (2024).mkv")
+	if err := os.Symlink(a, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	ctx := context.Background()
+	size := int64(len("real film bytes"))
+	first, err := HashFileStore(ctx, mediastore.Local{}, link, size, mtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(b, link); err != nil {
+		t.Fatal(err)
+	}
+	second, err := HashFileStore(ctx, mediastore.Local{}, link, size, mtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *first == *second {
+		t.Fatal("a link re-pointed at a same-size, same-mtime file got the old file's cached hash")
 	}
 }

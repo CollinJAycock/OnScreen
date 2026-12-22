@@ -103,9 +103,11 @@ const encPrefix = "encv1:"
 // means a moved ciphertext fails to authenticate instead of decrypting
 // cleanly.
 //
-// v1 rows are still readable — this is a format migration, not a break. A row
-// upgrades to v2 the next time it is written, and `rotate-key` rewrites every
-// row it touches as v2.
+// v1 rows are still readable on the secretKeys rows — this is a format
+// migration, not a break. A row upgrades to v2 the next time it is written,
+// and `rotate-key` rewrites every row it touches as v2. A v1 value on any
+// other key is ignored (see decodeStored): it can only be a pasted no-AAD
+// ciphertext such as a TOTP secret.
 const encPrefixV2 = "encv2:"
 
 // secretKeys lists the settings keys whose stored values must be
@@ -129,8 +131,20 @@ var secretKeys = map[string]struct{}{
 }
 
 func (s *Service) isSecretKey(key string) bool {
+	return IsSecretKey(key)
+}
+
+// IsSecretKey reports whether a server_settings key is on the encrypted-at-rest
+// allow-list. Only these keys may hold a legacy encv1: (no associated data)
+// value; cmd/rotate-key uses it to leave a v1 value on any other key alone.
+func IsSecretKey(key string) bool {
 	_, ok := secretKeys[key]
 	return ok
+}
+
+// hasEncSentinel reports whether a value carries an encrypted-value prefix.
+func hasEncSentinel(v string) bool {
+	return strings.HasPrefix(v, encPrefixV2) || strings.HasPrefix(v, encPrefix)
 }
 
 // TMDBAPIKey returns the stored TMDB API key, or "" if not set.
@@ -857,9 +871,10 @@ func (s *Service) SetOTel(ctx context.Context, cfg OTelConfig) error {
 // https. MediaRoot is the local path prefix stripped from a file's absolute
 // FilePath to derive its object key, and PathPrefix is prepended inside the
 // bucket — together they map FilePath → object key until content addressing
-// lands. CDNBaseURL, when set, is the origin SignedURL builds against (so a
-// CDN in front of the bucket serves the bytes); empty signs against the bucket
-// endpoint directly.
+// lands. CDNBaseURL, when set, is the origin SignedURL builds against for this
+// server's own readers (a transcode worker's source). A CDN URL carries no
+// signature and no expiry, so clients are never sent there: they get presigned
+// bucket URLs (mediastore.ClientURL) or bytes streamed through the server.
 type StorageConfig struct {
 	Enabled    bool   `json:"enabled"`
 	Backend    string `json:"backend"` // "local" | "s3"
@@ -1181,12 +1196,23 @@ func (s *Service) get(ctx context.Context, key string) string {
 		}
 		return ""
 	}
-	// Encrypted-at-rest path: anything with the encv1: sentinel passes
-	// through Decrypt regardless of allowlist, so removing a key from
-	// secretKeys later doesn't strand previously-encrypted rows. Decrypt
-	// failure (wrong key, corrupted ciphertext) returns "" + a logged
-	// error rather than handing the cipher back to the caller.
-	if strings.HasPrefix(val, encPrefixV2) || strings.HasPrefix(val, encPrefix) {
+	return s.decodeStored(ctx, key, val)
+}
+
+// decodeStored turns a stored server_settings value into what callers see.
+//
+// An encv2: value decrypts on any key: it authenticates the key name, so a
+// ciphertext relocated from another row fails instead of decrypting, and a
+// key later dropped from secretKeys doesn't strand its rows. A legacy encv1:
+// value (no associated data) decrypts only on a key in secretKeys: v1
+// ciphertexts are interchangeable with every other no-AAD value sealed under
+// SECRET_KEY (TOTP secrets, webhook secrets, ListenBrainz tokens), so
+// decrypting one in a plain setting whose value an admin API echoes back
+// (transcode_encoders) made the table a decryption oracle. Decrypt failure
+// (wrong key, corrupted ciphertext) returns "" + a logged error rather than
+// handing the cipher back to the caller.
+func (s *Service) decodeStored(ctx context.Context, key, val string) string {
+	if hasEncSentinel(val) {
 		if s.enc == nil {
 			s.logger.ErrorContext(ctx, "settings get: encrypted value but no encryptor wired",
 				"key", key)
@@ -1201,6 +1227,11 @@ func (s *Service) get(ctx context.Context, key string) string {
 			// another row fails here instead of decrypting.
 			plain, err = s.enc.DecryptContext(strings.TrimPrefix(val, encPrefixV2), key)
 		} else {
+			if !s.isSecretKey(key) {
+				s.logger.ErrorContext(ctx, "settings get: legacy encrypted value on a key that is not secret-bearing; ignored",
+					"key", key)
+				return ""
+			}
 			plain, err = s.enc.Decrypt(strings.TrimPrefix(val, encPrefix))
 		}
 		if err != nil {
@@ -1221,22 +1252,11 @@ func (s *Service) get(ctx context.Context, key string) string {
 }
 
 func (s *Service) set(ctx context.Context, key, value string) error {
-	stored := value
-	// Encrypt at write time for secret-bearing keys when an Encryptor is
-	// wired. Empty value → store empty (lets the admin clear a secret
-	// without leaving a ciphertext blob).
-	if value != "" && s.isSecretKey(key) && s.enc != nil {
-		// Bind the key name so the ciphertext only decrypts in the row it was
-		// written for.
-		ct, err := s.enc.EncryptContext(value, key)
-		if err != nil {
-			s.logger.ErrorContext(ctx, "settings set: encrypt failed",
-				"key", key, "err", err)
-			return err
-		}
-		stored = encPrefixV2 + ct
+	stored, err := s.encodeForStore(ctx, key, value)
+	if err != nil {
+		return err
 	}
-	_, err := s.db.Exec(ctx, `
+	_, err = s.db.Exec(ctx, `
 		INSERT INTO server_settings (key, value, updated_at)
 		VALUES ($1, $2, NOW())
 		ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = NOW()
@@ -1245,4 +1265,31 @@ func (s *Service) set(ctx context.Context, key, value string) error {
 		s.logger.ErrorContext(ctx, "settings set", "key", key, "err", err)
 	}
 	return err
+}
+
+// encodeForStore returns the form of value stored for key. Secret-bearing keys
+// are encrypted when an Encryptor is wired, binding the key name so the
+// ciphertext only decrypts in the row it was written for; an empty value is
+// stored empty (lets the admin clear a secret without leaving a ciphertext
+// blob). A plain key refuses a value carrying an encryption sentinel
+// (ErrInvalidSetting): no real plain setting starts with one, and a pasted
+// ciphertext must never sit where a read, rotate-key or a later move of the
+// key onto secretKeys could decrypt it.
+func (s *Service) encodeForStore(ctx context.Context, key, value string) (string, error) {
+	if !s.isSecretKey(key) {
+		if hasEncSentinel(value) {
+			return "", fmt.Errorf("%w: %s must not start with an encrypted-value prefix", ErrInvalidSetting, key)
+		}
+		return value, nil
+	}
+	if value == "" || s.enc == nil {
+		return value, nil
+	}
+	ct, err := s.enc.EncryptContext(value, key)
+	if err != nil {
+		s.logger.ErrorContext(ctx, "settings set: encrypt failed",
+			"key", key, "err", err)
+		return "", err
+	}
+	return encPrefixV2 + ct, nil
 }

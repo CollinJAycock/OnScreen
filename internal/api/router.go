@@ -389,7 +389,8 @@ func NewRouter(h *Handlers) http.Handler {
 				for _, root := range h.ArtworkRoots() {
 					for _, path := range root.Paths {
 						abs := filepath.Join(path, clean)
-						if _, err := artStore.Stat(req.Context(), abs); err != nil {
+						// A file, not a directory named poster.jpg.
+						if _, err := mediastore.StatFile(req.Context(), artStore, abs); err != nil {
 							continue
 						}
 						// File exists; check whether the caller can see the
@@ -475,7 +476,27 @@ func NewRouter(h *Handlers) http.Handler {
 						shareable := !rated && !root.IsPrivate &&
 							h.PublicAssetCache != nil && h.PublicAssetCache()
 						// Serve resized variant if dimensions requested.
-						if (wParam > 0 || hParam > 0) && h.Artwork != nil {
+						resize := (wParam > 0 || hParam > 0) && h.Artwork != nil
+						// A symbolic link planted under a library root can
+						// point at any file the server can read, and the
+						// extension check says nothing about its target:
+						// Movies/X/fanart.jpg → /opt/onscreen/.env was
+						// served verbatim as the "original". The original
+						// goes out as it is only when the link stays inside
+						// this library's roots or LIBRARY_LINK_ROOTS;
+						// otherwise the file is decoded and re-encoded at
+						// its own size, so anything but a real image is a
+						// 404. (The resize path decodes anyway.)
+						if !resize && !mediastore.StaysInRoots(artStore, abs, root.Paths) {
+							h.Logger.Warn("artwork: link leaves the library roots; serving it re-encoded only",
+								"path", abs)
+							if h.Artwork == nil {
+								http.NotFound(w, req)
+								return
+							}
+							resize = true
+						}
+						if resize {
 							resizedCC := "private, max-age=604800, immutable"
 							if shareable {
 								resizedCC = "public, max-age=604800, immutable"
@@ -518,8 +539,9 @@ func NewRouter(h *Handlers) http.Handler {
 							_ = rc.SetWriteDeadline(time.Now().Add(artworkWriteTimeout))
 						}
 						// Serve through the media store (full Range support; 302 to
-						// a CDN when the backend offloads). 15 min bounds any signed
-						// URL — ample for an immediate client/CDN fetch.
+						// a presigned bucket URL when the backend can presign, never
+						// to the unauthenticated CDN base). 15 min bounds that URL —
+						// ample for an immediate client fetch.
 						if err := mediastore.Serve(w, req, artStore, abs, filepath.Base(abs), 15*time.Minute); err != nil {
 							if respond.IsClientGone(err) {
 								h.Logger.Debug("artwork serve: client gone", "path", abs, "error", err)
@@ -1073,6 +1095,10 @@ func NewRouter(h *Handlers) http.Handler {
 			// Filesystem browser — admin only (exposes server directory structure).
 			if h.FS != nil {
 				r.Group(func(r chi.Router) {
+					// Browsing opens the path, and a UNC path makes a Windows
+					// server authenticate to that host: a cross-site link
+					// must not be able to drive it with an admin's cookie.
+					r.Use(middleware.SameOriginCookieRead)
 					r.Use(h.Auth_mw.AdminRequired)
 					r.Get("/fs/browse", h.FS.Browse)
 				})
@@ -1259,12 +1285,16 @@ func NewRouter(h *Handlers) http.Handler {
 				r.Group(func(r chi.Router) {
 					r.Use(h.Auth_mw.AdminRequired)
 					r.Get("/admin/tasks", h.Tasks.List)
-					r.Post("/admin/tasks", h.Tasks.Create)
+					// Creating, changing or running a task is refused a
+					// personal API key: a backup_database task writes the
+					// same dump /admin/backup refuses a key, to a directory
+					// the caller picks.
+					r.With(middleware.RefuseAPIKey).Post("/admin/tasks", h.Tasks.Create)
 					r.Get("/admin/tasks/types", h.Tasks.ListTypes)
 					r.Get("/admin/tasks/{id}", h.Tasks.Get)
-					r.Patch("/admin/tasks/{id}", h.Tasks.Update)
+					r.With(middleware.RefuseAPIKey).Patch("/admin/tasks/{id}", h.Tasks.Update)
 					r.Delete("/admin/tasks/{id}", h.Tasks.Delete)
-					r.Post("/admin/tasks/{id}/run", h.Tasks.RunNow)
+					r.With(middleware.RefuseAPIKey).Post("/admin/tasks/{id}/run", h.Tasks.RunNow)
 					r.Get("/admin/tasks/{id}/runs", h.Tasks.Runs)
 				})
 			}

@@ -43,10 +43,15 @@ func TestInputProtocolArgs_HTTPAllowsNetwork(t *testing.T) {
 		for _, p := range strings.Split(args[1], ",") {
 			set[p] = true
 		}
-		for _, need := range []string{"file", "http", "https", "tcp", "tls"} {
+		for _, need := range []string{"http", "https", "tcp", "tls"} {
 			if !set[need] {
 				t.Errorf("%q: http source must permit %q (got %q)", in, need, args[1])
 			}
+		}
+		// An http input never needs a local file, and a manifest served over
+		// http (an object in a bucket) must not be able to open one.
+		if set["file"] {
+			t.Errorf("%q: http source must not permit file (got %q)", in, args[1])
 		}
 	}
 }

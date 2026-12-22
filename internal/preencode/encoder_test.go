@@ -2,6 +2,7 @@ package preencode
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"strings"
@@ -80,5 +81,37 @@ func TestKey_PrefixApplied(t *testing.T) {
 	e2 := New(nil, "", "ffmpeg", 6, 0, discardLogger())
 	if got := e2.key("static-abr/x/master.m3u8"); got != "static-abr/x/master.m3u8" {
 		t.Errorf("empty prefix changed key: %s", got)
+	}
+}
+
+// manifestStore is a writable object-storage-shaped Store whose source object
+// is a DASH manifest: a signed URL handed to ffmpeg would have it fetch every
+// URL the manifest names.
+type manifestStore struct{}
+
+func (manifestStore) Open(context.Context, string) (io.ReadSeekCloser, error) {
+	return nopRSC{strings.NewReader(`<MPD><BaseURL>http://169.254.169.254/latest/</BaseURL></MPD>`)}, nil
+}
+func (manifestStore) Stat(context.Context, string) (mediastore.FileInfo, error) {
+	return mediastore.FileInfo{Size: 64}, nil
+}
+func (manifestStore) SignedURL(context.Context, string, time.Duration) (string, error) {
+	return "https://bucket.example/src.mkv?X-Amz-Signature=x", nil
+}
+func (manifestStore) Put(context.Context, string, []byte) error { return nil }
+
+type nopRSC struct{ io.ReadSeeker }
+
+func (nopRSC) Close() error { return nil }
+
+// A22: the source object is read through the store and refused before ffmpeg
+// (here a binary that doesn't exist, so any exec would fail differently) runs.
+func TestEncode_RefusesManifestSourceObject(t *testing.T) {
+	e := New(manifestStore{}, "", "ffmpeg-must-not-run", 6, 0, discardLogger())
+	err := e.Encode(context.Background(), staticabr.Source{
+		FileID: uuid.New(), FilePath: "/media/Movies/x.mkv", Width: 1920, Height: 1080, BitrateKbps: 8000, Codec: "h264",
+	})
+	if !errors.Is(err, mediastore.ErrReferenceObject) {
+		t.Errorf("Encode = %v, want ErrReferenceObject before any ffmpeg run", err)
 	}
 }

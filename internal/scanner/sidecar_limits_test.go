@@ -27,11 +27,11 @@ func TestReadLRCSidecar_SkipsOversizedFile(t *testing.T) {
 	audio := filepath.Join(dir, "song.flac")
 	write(t, audio, []byte("audio"))
 	write(t, filepath.Join(dir, "song.lrc"), []byte(strings.Repeat("[00:01.00]la\n", 10)))
-	if got := readLRCSidecar(audio); got != "" {
+	if got := readLRCSidecar(audio, nil); got != "" {
 		t.Fatalf("oversized .lrc returned %d bytes, want it skipped", len(got))
 	}
 	write(t, filepath.Join(dir, "song.lrc"), []byte("[00:01.00]la"))
-	if got := readLRCSidecar(audio); got != "[00:01.00]la" {
+	if got := readLRCSidecar(audio, nil); got != "[00:01.00]la" {
 		t.Fatalf("small .lrc = %q", got)
 	}
 }
@@ -43,7 +43,7 @@ func TestFindArtOnDisk_SkipsOversizedCandidate(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "cover.jpg"), bytes.Repeat([]byte("c"), 64))
 	write(t, filepath.Join(dir, "folder.jpg"), []byte("folder-bytes"))
-	got, ok := findArtOnDisk(dir, albumArtFilenames)
+	got, ok := findArtOnDisk(dir, albumArtFilenames, nil)
 	if !ok || string(got) != "folder-bytes" {
 		t.Fatalf("got ok=%v %q; want the folder.jpg under the cap", ok, got)
 	}
@@ -55,7 +55,7 @@ func TestFindArtOnDisk_SkipsDirectoryNamedLikeArt(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(dir, "folder.jpg"), []byte("folder-bytes"))
-	if got, ok := findArtOnDisk(dir, albumArtFilenames); !ok || string(got) != "folder-bytes" {
+	if got, ok := findArtOnDisk(dir, albumArtFilenames, nil); !ok || string(got) != "folder-bytes" {
 		t.Fatalf("got ok=%v %q", ok, got)
 	}
 }
@@ -66,7 +66,7 @@ func TestFindArtViaStore_SkipsOversizedArt(t *testing.T) {
 		"/srv/media/Music/Artist/Album/cover.jpg": bytes.Repeat([]byte("c"), 64),
 	}}
 	s := New(nil, nil, stubConc{}, slog.Default()).WithMediaStore(store)
-	if data, ok := s.findArt(context.Background(), "/srv/media/Music/Artist/Album", albumArtFilenames); ok {
+	if data, ok := s.findArt(context.Background(), "/srv/media/Music/Artist/Album", albumArtFilenames, nil); ok {
 		t.Fatalf("oversized remote art returned %d bytes, want it skipped", len(data))
 	}
 }

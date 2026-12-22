@@ -46,18 +46,27 @@ func HashFile(ctx context.Context, path string, info os.FileInfo) (*string, erro
 // bytes through the given media store (so the source may live in object storage).
 // Samples the beginning, middle, and end plus the size; the result is cached
 // keyed by (path, mtime, size) so re-scanning an unchanged file is free.
+//
+// For a path that is a symbolic link the cache key is the file the link
+// resolves to, not the link: a link re-pointed at another file with the same
+// size and mtime would otherwise get the old file's hash, and the scan would
+// keep the old file's probe data for it.
 func HashFileStore(ctx context.Context, store mediastore.Store, path string, size int64, modTime time.Time) (*string, error) {
+	key := path
+	if target, ok := mediastore.LinkTarget(store, path); ok {
+		key = target
+	}
 	hashCacheMu.Lock()
-	if cached, ok := hashCache[path]; ok {
+	if cached, ok := hashCache[key]; ok {
 		if cached.mtime.Equal(modTime) && cached.size == size {
 			hashCacheMu.Unlock()
 			s := cached.hash
 			return &s, nil
 		}
-	} else if cached, ok := hashCacheOld[path]; ok {
+	} else if cached, ok := hashCacheOld[key]; ok {
 		if cached.mtime.Equal(modTime) && cached.size == size {
 			// Promote from old generation so it survives the next eviction.
-			hashCache[path] = cached
+			hashCache[key] = cached
 			hashCacheMu.Unlock()
 			s := cached.hash
 			return &s, nil
@@ -65,7 +74,14 @@ func HashFileStore(ctx context.Context, store mediastore.Store, path string, siz
 	}
 	hashCacheMu.Unlock()
 
-	hash, err := computeHash(ctx, store, path, size)
+	// A link's target is read at its resolved on-disk path (no remap: it
+	// is one already), so the bytes hashed are the file the cache key names
+	// even if the link is re-pointed meanwhile.
+	src := store
+	if key != path {
+		src = mediastore.Local{}
+	}
+	hash, err := computeHash(ctx, src, key, size)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +92,7 @@ func HashFileStore(ctx context.Context, store mediastore.Store, path string, siz
 		hashCacheOld = hashCache
 		hashCache = make(map[string]fileInfo, maxHashCacheEntries/2)
 	}
-	hashCache[path] = fileInfo{
+	hashCache[key] = fileInfo{
 		mtime: modTime,
 		size:  size,
 		hash:  hash,
@@ -99,6 +115,21 @@ func computeHash(ctx context.Context, store mediastore.Store, path string, size 
 		return "", fmt.Errorf("open for hash: %w", err)
 	}
 	defer f.Close()
+	return HashReader(ctx, f, size)
+}
+
+// HashReader computes the partial content hash HashFileStore records
+// (media_files.file_hash) from f, a file of size bytes, reading from its
+// start. The stream route uses it to check, on the handle it is about to
+// serve, that a file reached through a link is still the one the scan
+// probed.
+func HashReader(ctx context.Context, f io.ReadSeeker, size int64) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("hash cancelled: %w", err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", fmt.Errorf("seek for hash: %w", err)
+	}
 
 	h := sha256.New()
 

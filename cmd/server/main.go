@@ -762,7 +762,8 @@ func run() error {
 		WithWatchState(gen.New(roPool)).
 		WithParentTitles(gen.New(roPool)).
 		WithNFOSweeper(nfoCollections).
-		WithEpisodeOrderReenrich(mediaSvc, metaAgent)
+		WithEpisodeOrderReenrich(mediaSvc, metaAgent).
+		WithEventFolderVisibility(gen.New(roPool))
 	webhookSvc := newWebhookService(gen.New(rwPool), encryptor, logger)
 	webhookHandler := v1.NewWebhookHandler(webhookSvc, logger).WithAudit(auditLogger)
 
@@ -884,7 +885,14 @@ func run() error {
 		logger.Warn("media store init from settings failed; using local FS", "err", err)
 		initialStore = mediastore.Local{}
 	}
-	mediaStoreProvider := mediastore.NewProvider(initialStore)
+	// Where a symbolic link in a library folder may resolve for its artwork
+	// and sidecars to be read (see mediastore.WithinRoots).
+	if ignored := mediastore.SetLinkRoots(cfg.LibraryLinkRoots); len(ignored) > 0 {
+		logger.Warn("LIBRARY_LINK_ROOTS: ignoring entries that are not absolute paths", "entries", ignored)
+	}
+	// Behind a CDN base, clients stream through the app unless the operator
+	// opted in to presigned bucket URLs (see mediastore.ClientPresigns).
+	mediaStoreProvider := mediastore.NewProvider(initialStore).WithClientPresignBehindCDN(cfg.S3ClientPresign)
 	settingsHandler.SetMediaStoreProvider(mediaStoreProvider)
 	settingsHandler.SetStorageLibraryRoots(storageLibraryRootsAdapter{libs: libSvc})
 	// Read source artwork through the same backend (resize cache stays local).
@@ -1440,7 +1448,7 @@ func run() error {
 				return lib.Paths
 			},
 			Exists: func(ctx context.Context, absPath string) bool {
-				_, err := artworkMgr.Store().Stat(ctx, absPath)
+				_, err := mediastore.StatFile(ctx, artworkMgr.Store(), absPath)
 				return err == nil
 			},
 			Resizer: artworkMgr,
@@ -1623,7 +1631,8 @@ func run() error {
 	// are registered here; future plugin-provided handlers register against
 	// the same registry.
 	schedRegistry := scheduler.NewRegistry()
-	schedRegistry.Register("backup_database", scheduler.NewBackupHandler(cfg.DatabaseURL))
+	schedRegistry.Register("backup_database",
+		scheduler.NewBackupHandler(cfg.DatabaseURL).WithAllowedDirs(cfg.BackupAllowedDirs))
 	libIDLister := scheduler.LibraryListerFunc(func(ctx context.Context) ([]uuid.UUID, error) {
 		libs, err := libSvc.List(ctx)
 		if err != nil {
@@ -1664,11 +1673,12 @@ func run() error {
 	// scanner's enrich gate (poster set ⇒ enriched) can see it. The stat
 	// goes through the artwork manager's media store so object-storage
 	// installs resolve the same backend the /artwork/* route serves from.
+	// It is the store's plain Stat, not StatFile: the sweep also stats the
+	// poster's folder, and Local reports a directory as IsDir.
 	schedRegistry.Register("refresh_missing_art",
 		scheduler.NewRefreshMissingArtHandler(mediaSvc, metaAgent, logger).
-			WithArtVerification(mediaSvc, scanPathsFn, func(ctx context.Context, absPath string) error {
-				_, err := artworkMgr.Store().Stat(ctx, absPath)
-				return err
+			WithArtVerification(mediaSvc, scanPathsFn, func(ctx context.Context, absPath string) (mediastore.FileInfo, error) {
+				return artworkMgr.Store().Stat(ctx, absPath)
 			}))
 	// Deep-decode integrity probe: spot-decodes a few frames at several
 	// offsets of each video file with the software decoder and marks the
@@ -1698,9 +1708,14 @@ func run() error {
 	schedRegistry.Register("loudness_analysis", scheduler.NewLoudnessAnalysisHandler(
 		loudnessStore{q: gen.New(rwPool)},
 		func(ctx context.Context, path string) (loudness.Measurement, error) {
-			src := path
-			if u, err := mediaStoreProvider.SignedURL(ctx, path, time.Hour); err == nil && u != "" {
-				src = u
+			// SourceURL reads the object first and refuses a manifest, which
+			// ffmpeg would otherwise follow over the network.
+			src, err := mediastore.SourceURL(ctx, mediaStoreProvider, path, time.Hour)
+			if err != nil {
+				return loudness.Measurement{}, err
+			}
+			if src == "" {
+				src = path
 			}
 			return loudness.Measure(ctx, src)
 		},
@@ -1870,7 +1885,7 @@ func run() error {
 		Digest:          digestHandler,
 		Items:           itemHandler,
 		ItemsAdmin:      v1.NewItemBulkAdminHandler(gen.New(rwPool), logger),
-		Labels:          v1.NewLabelHandler(gen.New(rwPool), logger).WithAudit(auditLogger),
+		Labels:          v1.NewLabelHandler(gen.New(rwPool), logger).WithAudit(auditLogger).WithCacheInvalidator(hubHandler),
 		Music:           v1.NewMusicHandler(gen.New(roPool), logger).WithLibraryAccess(libSvc),
 		WatchStatus:     v1.NewWatchStatusHandler(watchStatusSvc, logger).WithItemGate(gen.New(rwPool), libSvc).WithWatchlist(gen.New(rwPool)),
 		Audiobook:       v1.NewAudiobookHandler(gen.New(rwPool), libSvc, logger),

@@ -89,9 +89,12 @@ General ▸ Server** (restart-required).
 | `AUTO_MIGRATE` | `false` | Apply pending database migrations at startup, before serving. Use it when there is no separate migrate step (single-container installs). |
 | `ALLOW_PUBLIC_SETUP` | `false` | First-run setup (creating the first admin) is accepted only from the local network or a local host name. Set `true` only if you must finish setup over the internet, and finish it promptly. |
 | `PUBLIC_ASSET_CACHE` | `false` | Send resized artwork with `Cache-Control: public` so a CDN in front can cache it. Only set it with a CDN deployed. |
+| `S3_CLIENT_PRESIGN` | `false` | With object storage **and a CDN base** set in Storage settings, redirect clients (direct play, download, artwork, OPDS cover, static-ABR segments) to time-limited presigned bucket URLs instead of streaming those bytes through the server. Set it only when the bucket endpoint is reachable from every client and allows the web app's origin in its CORS rule. Without a CDN base clients always get presigned URLs. See [High Availability, Object Storage & Multi-Site](#high-availability-object-storage--multi-site). |
 | `STATIC_ABR_ENABLED` | `false` | Pre-encode the ABR ladder for the most-played titles to the media store. Worthwhile mainly with object storage and a CDN. |
 | `STATIC_ABR_ROOT` | (none) | Key prefix for static-ABR output. Leave empty for object storage; set a directory for a local static root. |
 | `SITE_ID` | (none) | This deployment's site name for multi-site DR, reported on `/health/cluster`. |
+| `BACKUP_ALLOWED_DIRS` | (none) | Comma-separated network shares (`\\nas\backups`) or `\\?\` device paths the scheduled `backup_database` task may write to. Any local absolute directory needs no entry; a network or device `output_dir` outside this list is refused. See [Database backups](#database-backups). |
+| `LIBRARY_LINK_ROOTS` | (none) | Comma-separated absolute directories, besides each library's own folders, that a symbolic link in a library folder may point into for OnScreen to read it as artwork or a sidecar (`.lrc` lyrics, `.nfo` metadata, folder / cover art). A link that resolves anywhere else is not read: its artwork is served only decoded and re-encoded (so a link to a non-image file is a 404) and its sidecars are skipped. Media files themselves may still link anywhere (debrid / rclone mounts); they are served only when the scan found media in them and the file the link leads to still has the size and content hash the scan recorded (a link re-pointed since the last scan is a 404 until the next scan re-reads it; the first play of a linked title reads 12 MiB of it to check). Set it if your posters or sidecars are links into a shared folder outside the library. |
 | `VALKEY_SENTINEL_ADDRS` | (none) | Comma-separated Sentinel addresses. When set, Valkey is reached through Sentinel; `VALKEY_URL` still supplies auth, db and TLS (its host is ignored). |
 | `VALKEY_SENTINEL_MASTER` | `onscreen` | Sentinel master name. |
 | `VALKEY_SENTINEL_PASSWORD` | (none) | Password for the Sentinels themselves. |
@@ -1159,6 +1162,14 @@ notification.
 - **Windows:** the path resolves to `\var\backups\onscreen` on the install
   drive; the installer creates it readable by SYSTEM and Administrators only.
   Point the task elsewhere (an absolute path) if that doesn't suit.
+- **Network shares:** an `output_dir` that is a UNC share (`\\nas\backups`,
+  `//nas/backups`) or a `\\?\` / `\\.\` device path is refused unless the
+  server's `BACKUP_ALLOWED_DIRS` lists it (or a directory above it). A dump
+  holds every credential hash, and on Windows writing to a share also sends the
+  service account's sign-in to that host, so only the operator who controls the
+  server's environment can name one. Local directories need no entry. A task
+  whose `output_dir` is refused fails its run with that reason (and sends the
+  `backup_failed` notification) until the directory is changed or allowed.
 
 Copy dumps off the host regularly; a dump on the same disk as the database
 doesn't survive losing that disk.
@@ -1388,8 +1399,8 @@ Every HA/scale feature is **opt-in and off by default** — the deployment above
 - **Object storage** (remove the local-disk SPOF; enable CDN offload): configure S3 / MinIO / Backblaze B2 / Wasabi / Cloudflare R2 from **Settings ▸ Integrations ▸ Storage** (no env var — it hot-swaps live). Every read and write path then routes through it.
 - **Valkey Sentinel** (HA lock/session/cache): deploy `docker/docker-compose.valkey-ha.yml`, set `VALKEY_SENTINEL_ADDRS`.
 - **PostgreSQL failover**: deploy `docker/docker-compose.postgres-ha.yml`, point `DATABASE_URL` at a multi-host failover DSN; add a promotion orchestrator (managed Multi-AZ / Patroni).
-- **CDN offload**: object-storage bytes offload via signed URLs automatically once a CDN base is set in Storage settings; for local-disk artwork set `PUBLIC_ASSET_CACHE=true`.
-- **Static-ABR** (`STATIC_ABR_ENABLED=true`): pre-encodes popular titles' ABR ladders to the store so hot-title playback serves from the CDN, not the live fleet.
+- **CDN offload**: with object storage, clients are redirected to time-limited presigned bucket URLs, which the bucket itself checks; a direct-play or download URL lives for the title's runtime plus 2 h (capped at 24 h). Because the bucket then serves every later Range request without OnScreen's per-request checks, viewers with a rating ceiling or label restriction, a parental watch limit or an admin-set stream limit get those bytes streamed through the server instead (plan bandwidth for them). A **CDN base** set in Storage settings is **unauthenticated**: its URLs are `cdnBase/objectKey`, with no signature and no expiry, so anyone who knows an object's path can fetch it. OnScreen therefore never hands a CDN URL to a client (stream, download, artwork, OPDS cover, static ABR); it uses the CDN base only for its transcode workers' source reads. Signed CDN URLs are not supported yet. **With a CDN base set, those client bytes stream through the server by default** (plan its bandwidth): such deployments used to send clients to the CDN, so their bucket endpoint is often reachable only from the LAN or the CDN (a self-hosted MinIO behind a tunnel, plain http) and has no CORS rule for the web app. Set `S3_CLIENT_PRESIGN=true` to redirect clients to presigned bucket URLs instead, once that endpoint is reachable from every client over a scheme they accept (https for a browser on an https page) and its CORS rule allows the web app's origin (`GET`, `HEAD`, the `Range` header) — as it already has to be without a CDN base. For local-disk artwork set `PUBLIC_ASSET_CACHE=true`.
+- **Static-ABR** (`STATIC_ABR_ENABLED=true`): pre-encodes popular titles' ABR ladders to the store so hot-title playback serves from the bucket (presigned segment URLs), not the live fleet.
 - **Multi-site DR**: set `SITE_ID`, monitor `GET /health/cluster` (`{site_id, role, replication_lag_seconds}`), and follow the failover/fail-back procedures.
 
 ### Split segment access (bypass a CDN/tunnel for video)

@@ -267,6 +267,10 @@ type FileScanSnapshot struct {
 	// CreditsScanned reports whether the file's featured-artist credits
 	// have been read (track_credit_scans).
 	CreditsScanned bool
+	// Probed reports whether the scan's probe recorded a stream or picture
+	// size (video_codec, audio_codec or resolution_w). A file whose probe
+	// failed was stored with minimal metadata and has none.
+	Probed bool
 }
 
 // AsFile returns a File holding the snapshot's fields; every other field is

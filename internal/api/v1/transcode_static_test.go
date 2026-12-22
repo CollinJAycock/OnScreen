@@ -37,10 +37,13 @@ func TestRewritePlaylistURIs(t *testing.T) {
 	}
 }
 
-// memStaticStore is a map-backed Store; signedBase != "" makes SignedURL offload.
+// memStaticStore is a map-backed Store; signedBase != "" makes SignedURL
+// offload (a CDN-style URL), presignBase != "" makes PresignedURL offload (a
+// URL the bucket checks).
 type memStaticStore struct {
-	files      map[string][]byte
-	signedBase string
+	files       map[string][]byte
+	signedBase  string
+	presignBase string
 }
 
 func (s memStaticStore) Open(_ context.Context, key string) (io.ReadSeekCloser, error) {
@@ -62,6 +65,12 @@ func (s memStaticStore) SignedURL(_ context.Context, key string, _ time.Duration
 		return "", nil
 	}
 	return s.signedBase + "/" + key, nil
+}
+func (s memStaticStore) PresignedURL(_ context.Context, key string, _ time.Duration) (string, error) {
+	if s.presignBase == "" {
+		return "", nil
+	}
+	return s.presignBase + "/" + key + "?X-Amz-Signature=x", nil
 }
 
 type staticNopCloser struct{ io.ReadSeeker }
@@ -180,6 +189,9 @@ func TestStaticRung_SegmentsToAppEndpointWhenNoOffload(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), want) {
 		t.Errorf("segment not rewritten to app endpoint %q:\n%s", want, rec.Body.String())
 	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "private, max-age=86400" {
+		t.Errorf("rung playlist on the app route: Cache-Control %q, want the day-long private cache", cc)
+	}
 }
 
 func TestStaticRung_SegmentsToSignedURLWhenOffloadable(t *testing.T) {
@@ -188,16 +200,49 @@ func TestStaticRung_SegmentsToSignedURLWhenOffloadable(t *testing.T) {
 		files: map[string][]byte{
 			staticabr.RungPlaylistKey(fileID, "720p"): []byte("#EXTM3U\n#EXTINF:6.0,\nseg00000.ts\n#EXT-X-ENDLIST\n"),
 		},
-		signedBase: "https://cdn.example",
+		signedBase:  "https://cdn.example",
+		presignBase: "https://bucket.example",
 	}
 	h := staticTestHandler(store, fileID, itemID)
 	req := staticReq(http.MethodGet, "/r", "fileID", fileID.String(), "rung", "720p")
 	rec := httptest.NewRecorder()
 	h.StaticRung(rec, req)
 
-	want := "https://cdn.example/" + staticabr.SegmentKey(fileID, "720p", "seg00000.ts")
+	want := "https://bucket.example/" + staticabr.SegmentKey(fileID, "720p", "seg00000.ts") + "?X-Amz-Signature=x"
 	if !strings.Contains(rec.Body.String(), want) {
-		t.Errorf("segment not rewritten to signed URL %q:\n%s", want, rec.Body.String())
+		t.Errorf("segment not rewritten to presigned URL %q:\n%s", want, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "cdn.example") {
+		t.Errorf("rung playlist hands out the unauthenticated CDN URL:\n%s", rec.Body.String())
+	}
+	// The presigned URLs inside expire; a day-long cached playlist would keep
+	// pointing the player at segments the bucket has started to refuse.
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("rung playlist with presigned segment URLs: Cache-Control %q, want no-store", cc)
+	}
+}
+
+// A CDN base URL has no signature and no expiry, so a backend that can only
+// offer one (no presigning) keeps the segments on the ACL-checked app route.
+func TestStaticRung_NeverHandsOutCDNURLs(t *testing.T) {
+	fileID, itemID := uuid.New(), uuid.New()
+	store := memStaticStore{
+		files: map[string][]byte{
+			staticabr.RungPlaylistKey(fileID, "720p"): []byte("#EXTM3U\n#EXTINF:6.0,\nseg00000.ts\n#EXT-X-ENDLIST\n"),
+		},
+		signedBase: "https://cdn.example",
+	}
+	h := staticTestHandler(store, fileID, itemID)
+	req := staticReq(http.MethodGet, "/r?token=T", "fileID", fileID.String(), "rung", "720p")
+	rec := httptest.NewRecorder()
+	h.StaticRung(rec, req)
+
+	if strings.Contains(rec.Body.String(), "cdn.example") {
+		t.Errorf("rung playlist hands out the unauthenticated CDN URL:\n%s", rec.Body.String())
+	}
+	want := "/api/v1/transcode/static/" + fileID.String() + "/720p/seg/seg00000.ts?token=T"
+	if !strings.Contains(rec.Body.String(), want) {
+		t.Errorf("segment not rewritten to the app endpoint %q:\n%s", want, rec.Body.String())
 	}
 }
 

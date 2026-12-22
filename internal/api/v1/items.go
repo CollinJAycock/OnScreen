@@ -494,7 +494,8 @@ func (h *ItemHandler) WithDirectPlayGate(g *DirectPlayGate) *ItemHandler {
 // WithMediaStore attaches the media-byte backend used by StreamFile and Download
 // (HA roadmap §3). When nil, mediaStore() falls back to mediastore.Local, which
 // serves from the on-disk FilePath exactly as before — so wiring this is opt-in
-// and non-breaking. An object-storage backend can offload to a CDN via SignedURL.
+// and non-breaking. An object-storage backend can offload to a presigned bucket
+// URL (mediastore.ClientURL); never to a CDN base, which is unauthenticated.
 func (h *ItemHandler) WithMediaStore(s mediastore.Store) *ItemHandler {
 	h.store = s
 	return h
@@ -1172,7 +1173,7 @@ func (h *ItemHandler) Get(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	out.OptimizedVersions = h.optimizedVersionsFor(r.Context(), claims, item)
+	out.OptimizedVersions = h.optimizedVersionsFor(r, claims, item)
 
 	if item.Type == "movie" {
 		out.Collection = h.franchiseRef(r.Context(), claims, id)
@@ -2518,6 +2519,10 @@ func (h *ItemHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Same as StreamFile: never hand out a linked file with no probed media.
+	if refuseUnprobedLink(w, r, h.mediaStore(), h.logger, file, item) {
+		return
+	}
 
 	// Parental watch limit. A download hands over the whole file, so a
 	// restricted profile outside its allowed hours could otherwise take the
@@ -2561,9 +2566,16 @@ func (h *ItemHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	w = middleware.StreamIdleDeadline(w, streamIdleTimeout)
 
 	// Content-Type is already set above, so ServeContent keeps it
-	// (the basename is only a content-type hint and is ignored here). The store
-	// streams from disk today; an object-storage backend would 302 to a CDN.
-	if err := mediastore.Serve(w, r, h.mediaStore(), file.FilePath, filepath.Base(file.FilePath), auth.StreamTokenTTL); err != nil {
+	// (the basename is only a content-type hint and is ignored here). The local
+	// store streams from disk; an object-storage backend 302s to a presigned
+	// bucket URL, except for a viewer the gates above must see on every Range
+	// request of a resumed download (see offloadTTL). A file opened through
+	// a link must be the one the scan probed (see linkedFileCheck).
+	ttl := offloadTTL(r.Context(), h.mediaStore(), middleware.ClaimsFromContext(r.Context()), h.watchLimit, h.streamLimit, file.DurationMS)
+	if err := mediastore.ServeWithLinkCheck(w, r, h.mediaStore(), file.FilePath, filepath.Base(file.FilePath), ttl,
+		linkedFileCheck(h.logger, file, item)); err != nil {
+		// Nothing was written: the error is a JSON body, not an attachment.
+		w.Header().Del("Content-Disposition")
 		if errors.Is(err, mediastore.ErrNotFound) {
 			respond.NotFound(w, r)
 			return
@@ -2644,7 +2656,13 @@ func (h *ItemHandler) StreamFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Enforce per-library ACL and content rating restriction via the parent item.
-	if _, ok := loadVisibleItem(w, r, h.media, h.access, h.logger, file.MediaItemID); !ok {
+	item, ok := loadVisibleItem(w, r, h.media, h.access, h.logger, file.MediaItemID)
+	if !ok {
+		return
+	}
+	// A planted link to a non-media file (the server's .env, say) is indexed
+	// with minimal metadata; never stream it (see refuseUnprobedLink).
+	if refuseUnprobedLink(w, r, h.mediaStore(), h.logger, file, item) {
 		return
 	}
 
@@ -2731,9 +2749,15 @@ func (h *ItemHandler) StreamFile(w http.ResponseWriter, r *http.Request) {
 
 	// Serve via the media store: the local backend streams from FilePath with
 	// full Range support (as the previous http.ServeFile did); an object-storage
-	// backend would hand back a signed URL and 302 the client to a CDN, taking
-	// the bytes off the app tier (HA roadmap §3).
-	if err := mediastore.Serve(w, r, h.mediaStore(), file.FilePath, filepath.Base(file.FilePath), auth.StreamTokenTTL); err != nil {
+	// backend 302s the client to a presigned bucket URL, taking the bytes off
+	// the app tier (HA roadmap §3). Not for a viewer the gates above must see on
+	// every Range request: the bucket would serve the rest of the title without
+	// them (see offloadTTL), so those bytes stream through here. A file
+	// opened through a link must be the one the scan probed (see
+	// linkedFileCheck).
+	ttl := offloadTTL(r.Context(), h.mediaStore(), middleware.ClaimsFromContext(r.Context()), h.watchLimit, h.streamLimit, file.DurationMS)
+	if err := mediastore.ServeWithLinkCheck(w, r, h.mediaStore(), file.FilePath, filepath.Base(file.FilePath), ttl,
+		linkedFileCheck(h.logger, file, item)); err != nil {
 		if errors.Is(err, mediastore.ErrNotFound) {
 			respond.NotFound(w, r)
 			return

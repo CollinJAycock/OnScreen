@@ -55,9 +55,11 @@ func TestBuildHLS_HTTPSource_WhitelistAllowsHTTP(t *testing.T) {
 	}
 	got := args[wl+1]
 	// The fleet HTTP source is a URL the server itself minted, so it legitimately
-	// needs the http stack — but only because the input is http(s).
-	if got != "file,pipe,crypto,data,subfile,http,https,tcp,tls" {
-		t.Errorf("http source whitelist = %q; want the network-inclusive set", got)
+	// needs the http stack — but only because the input is http(s). It never
+	// needs a local file, so file is left out: a manifest served over http
+	// can't open one.
+	if got != "pipe,crypto,data,subfile,http,https,tcp,tls" {
+		t.Errorf("http source whitelist = %q; want the http stack without file", got)
 	}
 }
 

@@ -162,6 +162,30 @@ FROM collections
 WHERE type = 'event_folder' AND library_id = $1
 ORDER BY name;
 
+-- name: ListVisibleEventCollectionIDs :many
+-- Event-folder collections (one per top-level folder of a home_video library,
+-- named verbatim after it) with at least one live member the caller may see
+-- under the rating ceiling and label restriction (NULL = no filter).
+-- library_id NULL = every library; the library grant is the caller's check.
+-- A folder name can describe the footage it holds, so a restricted profile
+-- shown none of a folder's clips must not learn the folder: callers list or
+-- open an event folder for a restricted viewer only when it is in this set.
+SELECT c.id
+FROM collections c
+WHERE c.type = 'event_folder'
+  AND (sqlc.narg('library_id')::uuid IS NULL OR c.library_id = sqlc.narg('library_id')::uuid)
+  AND EXISTS (
+    SELECT 1
+    FROM collection_items ci
+    JOIN media_items mi ON mi.id = ci.media_item_id
+    WHERE ci.collection_id = c.id
+      AND mi.deleted_at IS NULL
+      AND (sqlc.narg('max_rating_rank')::int IS NULL
+           OR content_rating_rank(mi.content_rating) <= sqlc.narg('max_rating_rank')::int)
+      AND media_item_labels_permitted(mi.labels, mi.parent_id,
+                                      sqlc.narg('blocked_labels')::text[],
+                                      sqlc.narg('allowed_labels')::text[]));
+
 -- ── Manual collections (migration 00037) ─────────────────────────────────────
 
 -- name: CreateManualCollection :one

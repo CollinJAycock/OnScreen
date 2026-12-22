@@ -63,6 +63,13 @@ type Handler interface {
 	Run(ctx context.Context, config json.RawMessage) (output string, err error)
 }
 
+// ConfigValidator is an optional Handler extension. The admin task API calls
+// ValidateConfig on create and on a config or type change, so a config the
+// handler would refuse at run time is rejected up front rather than stored.
+type ConfigValidator interface {
+	ValidateConfig(config json.RawMessage) error
+}
+
 // HandlerFunc adapts a function into a Handler.
 type HandlerFunc func(ctx context.Context, config json.RawMessage) (string, error)
 

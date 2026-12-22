@@ -78,7 +78,10 @@ refused (403 `API_KEY_NOT_ALLOWED`) on:
 - claiming a TV's pairing code, and switching profiles by PIN;
 - user administration and invites;
 - downloading an account's data (`/users/me/export`, `/users/{id}/export`);
-- server settings and backups (even for an admin's key).
+- server settings and backups (even for an admin's key), including creating,
+  changing or running a scheduled task (`POST /admin/tasks`,
+  `PATCH /admin/tasks/{id}`, `POST /admin/tasks/{id}/run`); listing tasks and
+  their runs is fine.
 
 An admin's key can otherwise use the admin API — refreshing libraries,
 editing metadata, managing collections — which is what tools like Kometa need.

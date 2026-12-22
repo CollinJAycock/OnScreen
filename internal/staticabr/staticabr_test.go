@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -161,5 +163,36 @@ func TestPlan_PropagatesCheckerError(t *testing.T) {
 		fakeChecker{err: boom}, 1, 0)
 	if !errors.Is(err, boom) {
 		t.Errorf("got %v, want the checker's error", err)
+	}
+}
+
+// Local.Stat answers for a directory (FileInfo.IsDir), so the master
+// playlist check stats through mediastore.StatFile: a directory where
+// master.m3u8 should be is no ladder, and Plan re-encodes the title.
+func TestStoreChecker_DirectoryIsNotAMaster(t *testing.T) {
+	id := uuid.New()
+	ctx := context.Background()
+	root := t.TempDir()
+	master := filepath.Join(root, filepath.FromSlash(MasterKey(id)))
+	if err := os.MkdirAll(master, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(HashKey(id))), []byte("h1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := StoreChecker{Store: mediastore.Local{}, Prefix: root}
+	if ok, err := c.IsEncoded(ctx, id, "h1"); err != nil || ok {
+		t.Errorf("directory as master: IsEncoded = (%v, %v), want (false, nil)", ok, err)
+	}
+
+	// The same ladder with a real master playlist is encoded.
+	if err := os.Remove(master); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(master, []byte("#EXTM3U\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := c.IsEncoded(ctx, id, "h1"); err != nil || !ok {
+		t.Errorf("real master: IsEncoded = (%v, %v), want (true, nil)", ok, err)
 	}
 }

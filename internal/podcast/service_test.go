@@ -765,6 +765,27 @@ func TestDownload_NameCollision(t *testing.T) {
 	}
 }
 
+// A directory already at the episode's file name (an admin's folder, a
+// leftover extraction) takes the name like a file does: the episode is saved
+// under a disambiguated name instead of failing to rename onto the directory.
+// pathTaken asks the real local store, which must answer for a directory.
+func TestDownload_DirectoryTakesTheName(t *testing.T) {
+	h := newHarness(t)
+	h.fs.addItem("ep1", "One", 1)
+	blocked := filepath.Join(h.root, "Test - Show", "2026-10-01 One.mp3")
+	if err := os.MkdirAll(blocked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.subscribe(t, SubscribeParams{DownloadLatest: 1})
+	ep := h.waitStatus(t, "ep1", "downloaded")
+	if ep.FilePath == nil || *ep.FilePath == blocked {
+		t.Fatalf("file_path = %v, want a name other than the directory %s", ep.FilePath, blocked)
+	}
+	if fi, err := os.Stat(blocked); err != nil || !fi.IsDir() {
+		t.Errorf("the directory at %s was disturbed: %v", blocked, err)
+	}
+}
+
 func TestDeleteDownload(t *testing.T) {
 	h := newHarness(t)
 	h.fs.addItem("ep1", "One", 1)

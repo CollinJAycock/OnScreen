@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -310,17 +311,18 @@ func (s *Scanner) readEmbeddedArt(ctx context.Context, filePath string) ([]byte,
 // findArt locates folder/cover art among candidate filenames in dir, through the
 // store. A local backend uses the fast os.ReadDir scan; a remote backend lists
 // the dir's immediate children via store.Walk.
-func (s *Scanner) findArt(ctx context.Context, dir string, candidates []string) ([]byte, bool) {
+func (s *Scanner) findArt(ctx context.Context, dir string, candidates, roots []string) ([]byte, bool) {
 	if mediastore.IsLocal(s.mediaStore()) {
-		return findArtOnDisk(dir, candidates)
+		return findArtOnDisk(dir, candidates, roots)
 	}
 	return findArtViaStore(ctx, s.mediaStore(), dir, candidates)
 }
 
-// posterExists reports whether a poster already exists in the store — the
-// idempotent-rescan short-circuit (was os.Stat).
+// posterExists reports whether a poster file already exists in the store —
+// the idempotent-rescan short-circuit (was os.Stat). A directory there is
+// not a poster.
 func (s *Scanner) posterExists(ctx context.Context, key string) bool {
-	_, err := s.mediaStore().Stat(ctx, key)
+	_, err := mediastore.StatFile(ctx, s.mediaStore(), key)
 	return err == nil
 }
 
@@ -471,6 +473,21 @@ func (s *Scanner) walkLibraryFiles(ctx context.Context, walkPaths, paths []strin
 					return filepath.SkipDir
 				}
 				return nil
+			}
+			// Only regular files are media. A symbolic link is followed only
+			// to a regular file: debrid / rclone libraries link out of the
+			// library root, but a planted link to a directory, device or FIFO
+			// is never media (and a FIFO's open would block the scan). A
+			// dangling link is still collected, as before, so a mount that is
+			// briefly offline doesn't read as a library of deleted files.
+			if t := d.Type(); !t.IsRegular() {
+				if t&fs.ModeSymlink == 0 {
+					return nil // device, FIFO, socket
+				}
+				if fi, serr := os.Stat(path); serr == nil && !fi.Mode().IsRegular() {
+					s.logger.WarnContext(ctx, "scan: skipping link to a non-regular file", "path", path)
+					return nil
+				}
 			}
 			collect(path)
 			return nil
@@ -1012,7 +1029,9 @@ func (s *Scanner) dedupeMusicLibrary(ctx context.Context, libraryID uuid.UUID) {
 // Enrichment is NOT run here — callers collect the returned item+file and
 // run enrichment after all file I/O is done (see ScanLibrary).
 func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryType string, path string, roots []string) (*media.Item, *media.File, bool, error) {
-	info, err := s.mediaStore().Stat(ctx, path)
+	// Only a regular file is media: a directory (a link to one the walk
+	// collected) is refused like a device or FIFO, before any read.
+	info, err := mediastore.StatFile(ctx, s.mediaStore(), path)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("stat %s: %w", path, err)
 	}
@@ -1057,11 +1076,20 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	// hash fast path below would otherwise run the same gate a second
 	// time — a duplicate Info line, a second GetItem and a redundant
 	// MarkFileActive per healed file — before falling through again.
+	//
+	// A linked file whose last probe failed is the exception (see
+	// linkAwaitsProbe): it is probed again rather than skipped. So is a
+	// link made or re-pointed since the row was last processed: the
+	// target's mtime and size say nothing about which file the link now
+	// leads to, and a scanned file replaced by a link to an older file of
+	// the same size would otherwise keep the old file's probe data for good.
 	healing := false
 	if haveExisting &&
 		existing.FileHash != nil &&
 		existing.FileSize == info.Size &&
-		info.ModTime.Before(existing.ScannedAt) {
+		info.ModTime.Before(existing.ScannedAt) &&
+		!s.linkAwaitsProbe(ctx, path, existing, fromSnapshot) &&
+		!mediastore.LinkChangedSince(s.mediaStore(), path, existing.ScannedAt) {
 		if existing.Status != "active" {
 			if err := s.media.MarkFileActive(ctx, existing.ID); err != nil {
 				s.logger.WarnContext(ctx, "mark file active failed", "path", path, "err", err)
@@ -1149,12 +1177,20 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// ffprobe accepts an http(s) URL as -i just like a path, so when the
 		// source lives in object storage hand it a short-lived signed URL;
 		// otherwise probe the local path. Local FS returns "" → path is used.
+		// SourceURL reads the object first and refuses a manifest: ffprobe
+		// runs an http input with the network stack on, so a manifest object
+		// would have it fetch every URL it names before the format check below.
 		probeSource := path
-		if u, uerr := s.mediaStore().SignedURL(ctx, path, probeURLTTL); uerr == nil && u != "" {
+		u, uerr := mediastore.SourceURL(ctx, s.mediaStore(), path, probeURLTTL)
+		if uerr == nil && u != "" {
 			probeSource = u
 		}
 		var probeErr error
-		probe, probeErr = ProbeFile(ctx, probeSource)
+		if errors.Is(uerr, mediastore.ErrReferenceObject) {
+			probeErr = fmt.Errorf("%w: %w", ErrUnsafeContainer, uerr)
+		} else {
+			probe, probeErr = ProbeFile(ctx, probeSource)
+		}
 		if errors.Is(probeErr, ErrUnsafeContainer) {
 			// A playlist/reference file wearing a media extension. Unlike an
 			// ordinary probe failure (indexed with minimal metadata so a
@@ -1939,6 +1975,29 @@ func (s *Scanner) isAllowedPath(path string, roots []string) bool {
 		}
 	}
 	return false
+}
+
+// linkAwaitsProbe reports whether f, the indexed row for path, is a file
+// reached through a symbolic link whose last probe recorded nothing (no
+// stream, no picture size): the minimal-metadata row a failed ffprobe
+// leaves. The stream and download routes refuse such a linked file (a
+// planted link to a non-media file looks exactly like it), so for a
+// debrid / rclone mount that was briefly unreadable at scan time the mtime
+// fast skip would leave a real title unplayable for good. processFile
+// probes it again instead. Only ffprobe's kinds of file count (images and
+// books are judged another way), and the link check, an lstat, runs only
+// for an unprobed row.
+func (s *Scanner) linkAwaitsProbe(ctx context.Context, path string, f *media.File, fromSnapshot bool) bool {
+	if f == nil || !validExtensions[strings.ToLower(filepath.Ext(path))] {
+		return false
+	}
+	probed := f.VideoCodec != nil || f.AudioCodec != nil || f.ResolutionW != nil
+	if fromSnapshot {
+		if p, known := snapshotProbed(ctx, path, f.ID); known {
+			probed = p
+		}
+	}
+	return !probed && mediastore.IsSymlink(s.mediaStore(), path)
 }
 
 // numericNameRE matches filenames that are purely digits (e.g. Blu-ray stream "00000").

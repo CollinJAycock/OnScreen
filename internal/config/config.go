@@ -135,6 +135,25 @@ type Config struct {
 	ComskipPath string `env:"ONSCREEN_COMSKIP_PATH"`
 	ComskipINI  string `env:"ONSCREEN_COMSKIP_INI"`
 
+	// BackupAllowedDirs lists the network shares (\\host\share) and device
+	// paths (\\?\…) the backup_database task may write a dump to. Any local
+	// absolute directory needs no entry; a network output_dir outside this
+	// list is refused. Env-only for the same reason as the executables above:
+	// an admin session must not be able to send the credential dump to a
+	// host of its choosing.
+	BackupAllowedDirs []string `env:"BACKUP_ALLOWED_DIRS" envSeparator:","`
+
+	// LibraryLinkRoots lists absolute directories, besides each library's own
+	// roots, that a symbolic link in a library folder may resolve into for
+	// the files OnScreen reads from it other than media: artwork served as is
+	// and the sidecars a scan reads (.lrc, .nfo, folder / cover art). A link
+	// resolving anywhere else is not read (artwork is then decoded and
+	// re-encoded, so only a real image is served). Media files themselves may
+	// link anywhere (debrid / rclone mounts) and are served only when the scan
+	// probed media in them. Env-only: an admin session must not be able to
+	// widen what a planted link can read.
+	LibraryLinkRoots []string `env:"LIBRARY_LINK_ROOTS" envSeparator:","`
+
 	// ── Scanning (hot-reloadable via SIGHUP) ─────────────────────────────────
 	// ScanFileConcurrency defaults to runtime.NumCPU()*2 (I/O-bound).
 	ScanFileConcurrency    int           `env:"SCAN_FILE_CONCURRENCY"`
@@ -245,6 +264,15 @@ type Config struct {
 	// since the resized bytes are identical for every user). Object-storage
 	// deployments don't need this — those bytes already offload via signed URLs.
 	PublicAssetCache bool `env:"PUBLIC_ASSET_CACHE" envDefault:"false"`
+	// S3ClientPresign lets an object-storage backend that has a CDN base set
+	// still 302 clients (direct play, download, artwork, OPDS cover, static
+	// ABR) to time-limited presigned bucket URLs. Off by default: with a CDN
+	// base those bytes stream through this server, because such a deployment's
+	// bucket endpoint is often reachable only from the LAN or the CDN and has
+	// no CORS rule for the web app. Set true once the bucket endpoint is
+	// reachable from every client (and allows the web app's origin in CORS).
+	// Without a CDN base clients are always sent to presigned URLs.
+	S3ClientPresign bool `env:"S3_CLIENT_PRESIGN" envDefault:"false"`
 	// StaticABREnabled turns on the static-ABR pre-encode background task: it
 	// pre-encodes the ABR ladder for the most-played titles to the media store so
 	// their segments serve from object storage / CDN instead of the live-transcode

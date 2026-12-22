@@ -13,6 +13,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -157,6 +159,36 @@ func TestS3_Integration_AgainstMinIO(t *testing.T) {
 		got, _ := io.ReadAll(resp.Body)
 		if string(got) != body {
 			t.Errorf("presigned fetch body = %q, want %q", got, body)
+		}
+	})
+
+	t.Run("SourceURL_RefusesManifestObject", func(t *testing.T) {
+		// A22 against a real object GET: the sniff reads the object through
+		// the store before a signed URL reaches ffprobe / ffmpeg.
+		const mkey = "/srv/media/Movies/Evil (2024)/Evil (2024).mkv"
+		manifest := []byte("<!--" + strings.Repeat("x", 40<<10) + "-->\n<MPD><BaseURL>http://169.254.169.254/</BaseURL></MPD>")
+		if err := s.Put(ctx, mkey, manifest); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		if u, err := SourceURL(ctx, s, mkey, time.Minute); !errors.Is(err, ErrReferenceObject) || u != "" {
+			t.Errorf("SourceURL(manifest) = (%q, %v), want ErrReferenceObject", u, err)
+		}
+		if u, err := SourceURL(ctx, s, filePath, time.Minute); err != nil || u == "" {
+			t.Errorf("SourceURL(media) = (%q, %v), want the signed URL", u, err)
+		}
+	})
+
+	t.Run("Serve_ZeroTTLStreamsRangeThroughApp", func(t *testing.T) {
+		// A13 against a real object: a gated viewer's Range request is served
+		// from the bucket through the app, not redirected.
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/media/stream/x", nil)
+		req.Header.Set("Range", "bytes=6-")
+		if err := Serve(rec, req, s, filePath, "x.mkv", 0); err != nil {
+			t.Fatalf("Serve: %v", err)
+		}
+		if rec.Code != http.StatusPartialContent || rec.Body.String() != body[6:] {
+			t.Errorf("status %d body %q, want 206 %q", rec.Code, rec.Body.String(), body[6:])
 		}
 	})
 

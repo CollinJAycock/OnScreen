@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/onscreen/onscreen/internal/db/gen"
+	"github.com/onscreen/onscreen/internal/mediastore"
 	"github.com/onscreen/onscreen/internal/metadata/nfo"
 )
 
@@ -326,5 +327,61 @@ func TestNFOImportSkipsKnownFilmSeries(t *testing.T) {
 	}
 	if _, ok := f.cols["set:best picture winners"]; !ok || f.cols["tag:halloween"] == uuid.Nil {
 		t.Fatalf("collections %v", f.cols)
+	}
+}
+
+// The nfo_collections sweep applies the library link policy, as the scan's
+// own NFO reads do: a movie.nfo planted as a link to an XML file outside the
+// library's folders (and LIBRARY_LINK_ROOTS) is skipped, so it can't name the
+// collections every viewer of the library sees. One linked inside the
+// library, or into an allowlisted folder, is read as before.
+func TestNFOSweepSkipsNFOLinkedOutsideLibrary(t *testing.T) {
+	t.Cleanup(func() { mediastore.SetLinkRoots(nil) })
+	root := t.TempDir()
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "other.xml"), `<movie><title>Leaked</title><set>Planted Set</set></movie>`)
+	writeFile(t, filepath.Join(root, "Shared", "sets.nfo"), `<movie><title>Shared</title><set>Shared Set</set></movie>`)
+	if err := os.MkdirAll(filepath.Join(root, "Planted (2024)"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "other.xml"), filepath.Join(root, "Planted (2024)", "movie.nfo")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "Inside (2024)"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "Shared", "sets.nfo"), filepath.Join(root, "Inside (2024)", "movie.nfo")); err != nil {
+		t.Fatal(err)
+	}
+
+	f := newNFOFake()
+	lib := gen.Library{ID: uuid.New(), Name: "Movies", NfoCollections: NFOSets, ScanPaths: []string{root}}
+	f.libs[lib.ID] = lib
+	planted, inside := uuid.New(), uuid.New()
+	f.files[lib.ID] = []gen.MediaFile{
+		{MediaItemID: planted, FilePath: filepath.Join(root, "Planted (2024)", "Planted.mkv")},
+		{MediaItemID: inside, FilePath: filepath.Join(root, "Inside (2024)", "Inside.mkv")},
+	}
+	imp := NewNFOImporter(f, slog.Default())
+	ctx := context.Background()
+
+	mediastore.SetLinkRoots(nil)
+	if _, err := imp.SweepLibrary(ctx, lib.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.cols["set:planted set"]; ok {
+		t.Error("an NFO linked outside the library named a collection")
+	}
+	if id, ok := f.cols["set:shared set"]; !ok || len(f.members[id]) != 1 || f.members[id][0] != inside {
+		t.Errorf("an NFO linked inside the library wasn't read: collections %v", f.cols)
+	}
+
+	// Allowlisted with LIBRARY_LINK_ROOTS, the outside folder is read.
+	mediastore.SetLinkRoots([]string{outside})
+	if _, err := imp.SweepLibrary(ctx, lib.ID); err != nil {
+		t.Fatal(err)
+	}
+	if id, ok := f.cols["set:planted set"]; !ok || len(f.members[id]) != 1 || f.members[id][0] != planted {
+		t.Errorf("an NFO linked into LIBRARY_LINK_ROOTS wasn't read: collections %v", f.cols)
 	}
 }

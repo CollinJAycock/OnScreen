@@ -346,6 +346,7 @@ func (m *mockMediaService) ListFileScanSnapshots(_ context.Context, libraryID uu
 			FileHash: f.FileHash, Status: f.Status, ScannedAt: f.ScannedAt, DurationMS: f.DurationMS,
 			HDRType: f.HDRType, DVProfile: f.DVProfile, Edition: f.Edition, PartIndex: f.PartIndex,
 			CreditsScanned: m.creditsScanned[f.ID],
+			Probed:         f.VideoCodec != nil || f.AudioCodec != nil || f.ResolutionW != nil,
 		})
 	}
 	return out, nil

@@ -124,6 +124,43 @@ func TestHub_Get_Success(t *testing.T) {
 	}
 }
 
+// Trending rows are cached per instance for minutes and label-filtered only
+// in the SQL that filled the cache. A label an admin adds after that (on this
+// node or another HA node, whose cache this one's invalidation never reaches)
+// must still hide the title from a restricted profile, so the cached rows are
+// re-checked against the item's current labels on every hub fetch.
+func TestHub_Get_TrendingRefilteredByCurrentLabels(t *testing.T) {
+	keep, hide := uuid.New(), uuid.New()
+	db := &mockHubDB{trRows: []gen.ListTrendingRow{
+		{ID: hide, LibraryID: uuid.New(), Title: "Now Scary", Type: "movie"},
+		{ID: keep, LibraryID: uuid.New(), Title: "Still Fine", Type: "movie"},
+	}}
+	h := newHubHandler(db)
+	gate := &fakeLabelGate{kept: []uuid.UUID{keep}}
+
+	get := func(claims *auth.Claims) []HubItem {
+		req := httptest.NewRequest("GET", "/api/v1/hub", nil)
+		ctx := WithItemLabelGate(middleware.WithClaims(req.Context(), claims), gate)
+		rec := httptest.NewRecorder()
+		h.Get(rec, req.WithContext(ctx))
+		var resp struct {
+			Data HubResponse `json:"data"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		return resp.Data.Trending
+	}
+
+	kid := &auth.Claims{UserID: uuid.New(), BlockedLabels: []string{"scary"}}
+	if got := get(kid); len(got) != 1 || got[0].ID != keep.String() {
+		t.Fatalf("restricted trending = %+v, want only %s", got, keep)
+	}
+	// An unrestricted viewer gets every row, with no label query.
+	gate.calls = 0
+	if got := get(&auth.Claims{UserID: uuid.New()}); len(got) != 2 || gate.calls != 0 {
+		t.Fatalf("unrestricted trending = %d rows with %d label queries, want 2 and 0", len(got), gate.calls)
+	}
+}
+
 // TestHub_Get_Trending covers the v2.1 trending row — every-user-same
 // "what others are watching" surface aggregated from watch_events. The
 // handler's job is to (1) cap output at 12, (2) filter by library

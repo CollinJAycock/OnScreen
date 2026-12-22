@@ -223,9 +223,10 @@ func (m *Manager) DownloadArtFile(ctx context.Context, url, absPath string, forc
 }
 
 // ArtFileExists reports whether an artwork file exists at absPath in the
-// configured media store (local disk unless object storage is set up).
+// configured media store (local disk unless object storage is set up). A
+// directory there is not one.
 func (m *Manager) ArtFileExists(ctx context.Context, absPath string) bool {
-	info, err := m.Store().Stat(ctx, absPath)
+	info, err := mediastore.StatFile(ctx, m.Store(), absPath)
 	return err == nil && info.Size > 0
 }
 
@@ -235,7 +236,7 @@ func (m *Manager) ArtFileExists(ctx context.Context, absPath string) bool {
 // is true, writes the fresh bytes atomically over any existing file.
 func (m *Manager) download(ctx context.Context, url, absPath string, force bool) (string, error) {
 	if !force {
-		if _, err := m.Store().Stat(ctx, absPath); err == nil {
+		if _, err := mediastore.StatFile(ctx, m.Store(), absPath); err == nil {
 			return strings.ReplaceAll(absPath, `\`, "/"), nil
 		}
 	}
@@ -290,8 +291,9 @@ func (m *Manager) Resize(ctx context.Context, w io.Writer, sourcePath string, wi
 
 	// Source mtime gates cache validity (ADR-006). Read it through the media
 	// store so artwork stored next to media in object storage is reachable; for
-	// the default local backend this is a plain stat.
-	srcInfo, err := m.Store().Stat(ctx, sourcePath)
+	// the default local backend this is a plain stat. A directory (or a
+	// device, FIFO) is refused here, before the cache could answer for it.
+	srcInfo, err := mediastore.StatFile(ctx, m.Store(), sourcePath)
 	if err != nil {
 		return fmt.Errorf("stat source image: %w", err)
 	}
