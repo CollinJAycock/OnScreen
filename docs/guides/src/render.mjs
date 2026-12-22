@@ -1,5 +1,7 @@
 // Renders a guide's HTML to PDF with Chromium (Playwright from web/node_modules).
-// Usage: node docs/guides/src/render.mjs <guide.html> <out.pdf> "<footer title>"
+// Usage: node docs/guides/src/render.mjs [--chrome] <guide.html> <out.pdf> "<footer title>"
+// --chrome prints with the installed Google Chrome instead of Playwright's own
+// Chromium (when `npx playwright install` hasn't been run).
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
@@ -7,13 +9,15 @@ import path from 'node:path';
 const require = createRequire(path.resolve('web/package.json'));
 const { chromium } = require('playwright');
 
-const [, , htmlPath, outPath, title = 'OnScreen'] = process.argv;
+const argv = process.argv.slice(2);
+const useChrome = argv.includes('--chrome');
+const [htmlPath, outPath, title = 'OnScreen'] = argv.filter((a) => a !== '--chrome');
 if (!htmlPath || !outPath) {
-  console.error('usage: node render.mjs <guide.html> <out.pdf> "<footer title>"');
+  console.error('usage: node render.mjs [--chrome] <guide.html> <out.pdf> "<footer title>"');
   process.exit(2);
 }
 
-const browser = await chromium.launch();
+const browser = await chromium.launch(useChrome ? { channel: 'chrome' } : {});
 const page = await browser.newPage();
 await page.goto(pathToFileURL(path.resolve(htmlPath)).href, { waitUntil: 'networkidle' });
 await page.emulateMedia({ media: 'print' });

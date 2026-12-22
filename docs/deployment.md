@@ -303,7 +303,7 @@ services:
   # Runs the goose binary and migrations bundled in the OnScreen image, so
   # the schema always matches the image version.
   migrate:
-    image: ghcr.io/collinjaycock/onscreen:3.1
+    image: ghcr.io/collinjaycock/onscreen:3.2
     entrypoint: ["/usr/local/bin/goose"]
     depends_on:
       postgres:
@@ -314,7 +314,7 @@ services:
     restart: "no"
 
   server:
-    image: ghcr.io/collinjaycock/onscreen:3.1
+    image: ghcr.io/collinjaycock/onscreen:3.2
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -343,7 +343,7 @@ services:
       retries: 10
 
   worker:
-    image: ghcr.io/collinjaycock/onscreen:3.1
+    image: ghcr.io/collinjaycock/onscreen:3.2
     entrypoint: ["/usr/local/bin/worker"]
     depends_on:
       migrate:
@@ -377,7 +377,7 @@ Replace `/path/to/your/media` with the actual path to your media library. Remove
 
 Release images are published as `ghcr.io/collinjaycock/onscreen:<version>`,
 with `:<major>.<minor>` (used above) and `:<major>` tags that follow the latest
-patch release. Pin a full version such as `:3.1.0` if you want upgrades only
+patch release. Pin a full version such as `:3.2.0` if you want upgrades only
 when you change the tag.
 
 If you'd rather not run a separate `migrate` service, drop it (and the
@@ -391,7 +391,7 @@ backup's `pg_dump`, or a long refresh or scan on the old server if it is still
 running. `goose` waits for as long as that takes, with no time limit and
 nothing in its log, and the server doesn't start until it is done; `server
 migrate` and `AUTO_MIGRATE` give the run 15 minutes and log every 30 seconds
-which session they are waiting on. If `migrate` sits at 00070, list the
+which session they are waiting on. If `migrate` sits at 00070 (or 00075), list the
 sessions it waits for, then let them finish or end one with
 `SELECT pg_terminate_backend(<pid>)`:
 
@@ -739,7 +739,7 @@ goose -dir internal/db/migrations postgres \
 
 # Using the OnScreen image's bundled goose and migrations (no local goose needed)
 docker run --rm --network host --entrypoint /usr/local/bin/goose \
-  ghcr.io/collinjaycock/onscreen:3.1 \
+  ghcr.io/collinjaycock/onscreen:3.2 \
   -dir /migrations postgres \
   "postgres://onscreen:pass@localhost:5432/onscreen?sslmode=disable" up
 
@@ -838,6 +838,47 @@ unready until they're applied.
 ## Upgrading
 
 Back up the database first (see [Database backups](#database-backups)).
+
+### v3.1.x → v3.2.0
+
+1. **Back up** the database (above), **and don't plan to roll back**: the
+   first start re-seals two-factor, webhook and ListenBrainz secrets in a
+   format an older build can't read (users with 2FA couldn't sign in,
+   webhooks would stop). In an HA stack, upgrade every replica together.
+2. **Decide on watch history first.** Retention now runs: the first startup
+   or monthly run drops every month older than Watch History Retention
+   (`RETAIN_MONTHS`, default 24). Raise it before upgrading to keep more.
+3. **Pull the new image** (`ghcr.io/collinjaycock/onscreen:3.2`, or
+   `:3.2.0`; `:3` follows it too) or install the new binaries. Migrations
+   00068 to 00075 apply at startup with `AUTO_MIGRATE=true`, or run the
+   migrate step first. 00070 and 00075 build indexes `CONCURRENTLY`: each
+   waits for every transaction already open, and `server migrate` /
+   `AUTO_MIGRATE` allow 15 minutes and log what they wait on. The plain
+   goose `migrate` service waits without a limit; step 3 of
+   [Create `docker-compose.yml`](#3-create-docker-composeyml) shows how to
+   list the sessions it waits for.
+4. **Check the environment:**
+   - `NODE_ID` is `onscreen` in the shipped compose files and the Unraid
+     template. If you pinned `hostname:` or use host networking, set
+     `NODE_ID` to that name so per-node settings keep applying.
+   - `RTMP_ENABLED` defaults to `false`. Set it to `true` and publish 1935
+     only if you broadcast into Live TV.
+   - Object storage with a CDN base: client bytes now pass through the
+     server unless you set `S3_CLIENT_PRESIGN=true`.
+   - Debrid/rclone: list the mount in `LIBRARY_LINK_ROOTS` if sidecars or
+     posters are links into it.
+   - Backups to a network share: add it to `BACKUP_ALLOWED_DIRS`.
+   - Never put `statement_timeout` in `DATABASE_URL`; the read-only pool
+     cancels after 30 s by default (`DATABASE_RO_URL` to change it).
+   - Behind HAProxy: `http-request set-header X-Real-IP %[src]`.
+5. **Remote transcode workers:** upgrade them with the server.
+6. **Desktop app:** update it too. Older builds can't download backups or
+   enable 2FA against v3.2.
+7. **Scripts:**
+   - backup downloads need a ticket from `POST /api/v1/admin/backup/ticket`
+     ([restore-drill.md](restore-drill.md) has the curl commands);
+   - `POST /auth/totp/setup` takes the password;
+   - personal API keys can't create, change or run scheduled tasks.
 
 ### v3.0.x → v3.1.0
 

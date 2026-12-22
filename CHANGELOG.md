@@ -9,7 +9,7 @@ The v2.2.0 server lock was lifted after v2.3.0. Since v2.4, a breaking
 API change lands only when every first-party client moves with it — see
 [docs/server-lock.md](docs/server-lock.md).
 
-## [Unreleased]
+## [v3.2.0] — unreleased
 
 ### Upgrade notes
 
@@ -501,6 +501,14 @@ API change lands only when every first-party client moves with it — see
   replicas did the same. Every `media_data` mount in the compose files
   now sets `nocopy`, so a new volume starts empty. It is owned by root
   either way, and an existing volume keeps what it has.
+- **Roku: pausing a film or episode in its first two minutes no longer
+  restarts it.** While paused, the Roku app reads the item's position from
+  the server and seeks there when another device has moved it. Below the
+  started floor (2 minutes; v3.1.0) the server reports 0, so a few seconds
+  after an early pause the Roku jumped back to the start, and on a direct
+  play reopened the stream from the beginning. A position of 0 now never
+  moves a paused player. Roku app; reaches the Roku Channel Store with its
+  next update.
 
 ## [v3.1.0] — 2026-12-18
 
