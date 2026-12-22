@@ -120,8 +120,14 @@ android {
         // a navigation rail, list-detail for Settings and libraries, a
         // two-pane title page and readable widths on wide windows. Phones
         // keep their layout. The quest flavor moves to 1014 with it.
-        versionCode = 1014
-        versionName = "0.6.0"
+        //
+        // 1015 / 0.7.0: promoted collections on Home, English audio and
+        // subtitles by default, subtitles when the audio is not in your
+        // language, a remux / transcode starts on the preferred audio
+        // language; 2FA setup asks for the current password and the daily
+        // 2FA cap is named; compileSdk 37.1. Carries 0.6.0 (1014) too.
+        versionCode = 1015
+        versionName = "0.7.0"
     }
 
     signingConfigs {

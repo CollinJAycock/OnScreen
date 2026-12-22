@@ -144,8 +144,12 @@ android {
         // optional (Play blocked 28 from production because the landscape
         // lock made it required). 28 was uploaded, so the release goes out as
         // 29; the name stays 1.6.0, since no 28 reached users.
-        versionCode = 29
-        versionName = "1.6.0"
+        // 30 / 1.7.0: English audio and subtitles by default, subtitles when
+        // the audio is not in your language (a "Show subtitles" setting), a
+        // remux / transcode starts on the preferred audio language, Change
+        // server no longer crashes, the daily 2FA cap is named.
+        versionCode = 30
+        versionName = "1.7.0"
     }
 
     // Per-store flavor split. Both stores ship from the same code. They
