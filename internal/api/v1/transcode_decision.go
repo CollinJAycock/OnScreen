@@ -45,6 +45,10 @@ type playbackDecisionResponse struct {
 	// which the version doesn't carry).
 	SourceDecision string `json:"source_decision,omitempty"`
 	SourceReason   string `json:"source_reason,omitempty"`
+	// NightMode says a stream started with night_mode will have its sound
+	// filtered (request night_mode). Absent when it won't: nothing to filter,
+	// or no worker that can, and the verdict is the ordinary one.
+	NightMode bool `json:"night_mode,omitempty"`
 }
 
 // Decision handles POST /api/v1/items/{id}/playback-decision. It resolves the
@@ -134,6 +138,14 @@ func (h *NativeTranscodeHandler) Decision(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	// Night mode: the server filters the sound, so the original file is never
+	// the answer. Same rule as a stacked movie: a remux when the video can be
+	// copied into HLS, else a transcode.
+	nightMode := body.NightMode && h.nightModeAvailable(ctx, file)
+	if nightMode {
+		decision = transcode.ForStack(decision, *file)
+	}
+
 	// Internet streaming limit: a remote client (judged from the trusted
 	// client IP) must not direct-play or remux a source above its cap — the
 	// verdict becomes transcode and Start clamps the output to the cap. LAN
@@ -163,6 +175,10 @@ func (h *NativeTranscodeHandler) Decision(w http.ResponseWriter, r *http.Request
 	// along for the client's fallback.
 	var optimized *OptimizedVersionJSON
 	var sourceDecision, sourceReason string
+	// Not in night mode: a version is played as it is, sound included.
+	if nightMode {
+		caps.AcceptsOptimized = false
+	}
 	if v := h.optimizedChoice(ctx, itemID, file, decision, caps, serverCaps, bc.Kbps); v != nil {
 		ov := toOptimizedVersionJSON(*v, h.tokens, claims)
 		optimized = &ov
@@ -192,5 +208,6 @@ func (h *NativeTranscodeHandler) Decision(w http.ResponseWriter, r *http.Request
 		OptimizedVersion: optimized,
 		SourceDecision:   sourceDecision,
 		SourceReason:     sourceReason,
+		NightMode:        nightMode && playable(decision),
 	})
 }

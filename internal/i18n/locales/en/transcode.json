@@ -26,5 +26,6 @@
   "reason.audioPassthrough": "{codec} audio passed through to the receiver",
   "reason.audioForReceiver": "Audio converted to {codec} for the receiver",
   "reason.audioConvertedForReceiver": "{source} audio converted to {codec} for the receiver",
-  "reason.burnIn": "Burning in image subtitles"
+  "reason.burnIn": "Burning in image subtitles",
+  "reason.nightMode": "Night mode"
 }

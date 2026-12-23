@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 
@@ -94,6 +95,10 @@ type BuildArgs struct {
 	// webview). 0 or 1 = normal. The stream's own clock then runs at
 	// content / AudioRate; the client scales it back.
 	AudioRate float64
+	// NightMode evens the sound out for late viewing (NightModeFilter): loud
+	// scenes quieter, speech louder, stereo out. Video sessions only, and only
+	// where the audio is encoded to AAC: a copied track can't be filtered.
+	NightMode bool
 	// OutputTSOffsetSec shifts output media timestamps so they start at this
 	// content time instead of zero. `-ss` rebases the timeline, which is right
 	// for a solo mid-stream start (the client maps via StartOffsetSec) but
@@ -322,13 +327,22 @@ type BuildArgs struct {
 	PlaylistName string
 }
 
+// readRate is the -readrate for this job: real time, or the speed the source
+// is played at when that is faster — the player's own (PlaybackRate) or an
+// audiobook's sped up here (AudioRate). At a flat 1x a player at 2x drains the
+// 60 s lead in a minute and then stalls over and over.
+func (j TranscodeJob) readRate() float64 {
+	return math.Max(math.Max(1, math.Min(MaxPlaybackRate, j.PlaybackRate)), j.AudioRate)
+}
+
 // readrateCatchupRate returns the -readrate_catchup multiple to request when
-// the ffmpeg build supports it (probe-gated), or 0 to omit the flag. 2x lets a
-// transcode that briefly fell behind real time regain its lead quickly without
-// racing to completion (the very thing -readrate is there to prevent).
-func readrateCatchupRate(supported bool) float64 {
+// the ffmpeg build supports it (probe-gated), or 0 to omit the flag. Twice the
+// read rate lets a transcode that briefly fell behind the player regain its
+// lead quickly without racing to completion (the very thing -readrate is there
+// to prevent).
+func readrateCatchupRate(supported bool, readRate float64) float64 {
 	if supported {
-		return 2.0
+		return 2.0 * readRate
 	}
 	return 0
 }
@@ -887,8 +901,9 @@ func BuildHLS(a BuildArgs) []string {
 				bitrate = DolbyEncodeKbps
 			}
 		}
-		if channels <= 0 {
-			channels = 2 // default stereo
+		night := a.NightMode && !a.AudioOnly
+		if channels <= 0 || (night && channels > 2) {
+			channels = 2 // default stereo, and all NightModeFilter puts out
 		}
 		args = append(args, "-ac", fmt.Sprint(channels))
 		if bitrate <= 0 {
@@ -915,6 +930,9 @@ func BuildHLS(a BuildArgs) []string {
 		}
 		if a.AudioOnly && a.AudioRate > 0 && a.AudioRate != 1 {
 			afilters = append(afilters, AtempoFilter(a.AudioRate))
+		}
+		if night {
+			afilters = append(afilters, NightModeFilter)
 		}
 		if len(afilters) > 0 {
 			args = append(args, "-af", strings.Join(afilters, ","))
@@ -1720,6 +1738,30 @@ func AtempoFilter(rate float64) string {
 	parts = append(parts, fmt.Sprintf("atempo=%.4g", rate))
 	return strings.Join(parts, ",")
 }
+
+// NightModeFilter is night mode's audio filter chain: a stereo mix with the
+// centre channel (speech) in front, compressed, then limited.
+//
+//   - pan names every speaker a source may have; ffmpeg skips the ones a
+//     layout lacks, and "<" scales the sum so it can't clip. A stereo source
+//     passes through unchanged and a mono one (its only channel is FC) goes
+//     to both sides, so one chain serves every layout.
+//   - acompressor holds everything above -32 dB to a quarter of its rise and
+//     lifts the whole by 10 dB. link=maximum turns both sides down together,
+//     so the picture doesn't lean when one side is loud.
+//   - alimiter catches what the compressor's 10 ms attack lets through;
+//     latency=1 takes its look-ahead back out, so the sound stays in sync.
+//
+// On a 5.1 test signal the 24 dB between quiet speech and loud effects
+// becomes about 6 dB (TestNightMode_EvensOutLoudAndQuiet). Not dynaudnorm or
+// loudnorm: both look seconds ahead, which delays the first segment.
+const NightModeFilter = "pan=stereo|FL<FL+1.4*FC+0.6*BL+0.6*SL+0.3*LFE|FR<FR+1.4*FC+0.6*BR+0.6*SR+0.3*LFE," +
+	"acompressor=threshold=-32dB:ratio=4:makeup=10dB:attack=10:release=300:knee=6:detection=rms:link=maximum," +
+	"alimiter=limit=0.89:level=0:latency=1"
+
+// MaxPlaybackRate is the fastest video speed a session is paced for
+// (TranscodeJob.PlaybackRate).
+const MaxPlaybackRate = 2.0
 
 // hevcConfigBSF rebuilds an HEVC copy's decoder configuration record from
 // the in-band parameter sets (BuildArgs.HEVCParamSetsInBand): the frames go

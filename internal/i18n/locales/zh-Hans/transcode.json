@@ -26,5 +26,6 @@
   "reason.audioPassthrough": "{codec} 音频直通至功放",
   "reason.audioForReceiver": "音频已为功放转换为 {codec}",
   "reason.audioConvertedForReceiver": "{source} 音频已为功放转换为 {codec}",
-  "reason.burnIn": "正在烧录图像字幕"
+  "reason.burnIn": "正在烧录图像字幕",
+  "reason.nightMode": "夜间模式"
 }

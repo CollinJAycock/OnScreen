@@ -351,6 +351,17 @@ type transcodeStartRequest struct {
 	// an audiobook at 1.5x. Clamped to 0.5-3; ignored for a video source.
 	// The stream's clock then runs at content / rate (the client scales it).
 	AudioRate *float64 `json:"audio_rate,omitempty"`
+	// NightMode evens a video's sound out for late viewing: loud scenes
+	// quieter, speech louder (transcode.NightModeFilter). The sound becomes
+	// stereo AAC, so nothing is passed through to a receiver; the picture is
+	// still copied when video_copy asks and the format allows. Read by
+	// playback-decision too, which then never answers directPlay.
+	NightMode bool `json:"night_mode,omitempty"`
+	// PlaybackRate is the speed the player will run this stream at, sent when
+	// it is above 1: the server converts that much faster to stay ahead. The
+	// media itself is unchanged. Held to transcode.MaxPlaybackRate; the
+	// response says what the session was paced for.
+	PlaybackRate *float64 `json:"playback_rate,omitempty"`
 	// BurnSubtitleStreamIndex paints an image subtitle stream (PGS, VobSub,
 	// DVB, XSUB) into the picture: the ABSOLUTE stream index, the number item
 	// details give as subtitle_streams[].index. nil = no burn-in. A burn-in is
@@ -414,6 +425,12 @@ type transcodeStartResponse struct {
 	// (request audio_rate), 0 when none: a client that asked for one and
 	// gets 0 back is on a server without it, and plays at 1x.
 	AudioRate float64 `json:"audio_rate,omitempty"`
+	// NightMode says the session's sound is filtered (request night_mode).
+	// Absent when it isn't: no sound to filter, or no worker that can.
+	NightMode bool `json:"night_mode,omitempty"`
+	// PlaybackRate is the fastest speed this session stays ahead of (request
+	// playback_rate); absent = normal speed only.
+	PlaybackRate float64 `json:"playback_rate,omitempty"`
 	// SegmentFormat is the container of the session's HLS segments: "ts"
 	// (MPEG-TS .ts) or "fmp4" (.m4s with an EXT-X-MAP init segment). A player
 	// that must be told up front rather than reading the playlist — a
@@ -790,6 +807,16 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 	bitrateCap = bitrateCap.withQuality(streamCaps.Quality, file)
 	streamCaps.BitrateKbps = bitrateCap.Kbps
 
+	// Night mode: a video that can't be repackaged as it is (VP9) is
+	// re-encoded even when the client asked for a copy, because it direct-plays
+	// the file and has no other way to ask for filtered sound.
+	nightMode := body.NightMode && h.nightModeAvailable(ctx, file)
+	if nightMode && body.VideoCopy &&
+		transcode.ForStack(transcode.DecisionDirectPlay, *file) != transcode.DecisionDirectStream {
+		body.VideoCopy = false
+	}
+	playbackRate := h.pacedPlaybackRate(ctx, body.PlaybackRate)
+
 	// Serve a pre-encoded ("static") ABR ladder when one exists for this file —
 	// the player gets a master playlist whose segments come from object storage /
 	// CDN, so no live session or ffmpeg is spent (HA roadmap §5). Only when ABR is
@@ -798,8 +825,9 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 	// serving part 1's would end the movie there. Not when the source is over
 	// this request's bitrate cap either: the pre-encoded rungs aren't clamped
 	// to it, so the live ladder below (which is) serves. Not for a burn-in:
-	// the pre-encoded rungs carry no subtitles.
-	if h.staticEnabled && h.cfg.TranscodeABR && !body.VideoCopy && parts == nil && burn == nil && !bitrateCap.overCap(file) &&
+	// the pre-encoded rungs carry no subtitles. Nor for night mode: their
+	// sound isn't filtered.
+	if h.staticEnabled && h.cfg.TranscodeABR && !body.VideoCopy && parts == nil && burn == nil && !nightMode && !bitrateCap.overCap(file) &&
 		file.FileHash != nil && h.staticAvailable(ctx, file.ID, *file.FileHash) {
 		token := ""
 		if h.tokens != nil {
@@ -816,6 +844,8 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 		respond.Success(w, r, transcodeStartResponse{
 			PlaylistURL: fmt.Sprintf("/api/v1/transcode/static/%s/master.m3u8%s", file.ID, tokenQuery(token)),
 			Token:       token,
+			// Already encoded, so any speed the client asks for is fine.
+			PlaybackRate: requestedPlaybackRate(body.PlaybackRate),
 		})
 		return
 	}
@@ -988,6 +1018,9 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 	audioChannels := transcode.TargetAudioChannels(
 		transcode.SourceAudioChannels(file.AudioStreams, audioStreamIdx), caps.MaxAudioChannels)
 	audioChannels = streamCaps.Quality.audioChannels(audioChannels)
+	if nightMode {
+		audioChannels = 2 // all transcode.NightModeFilter puts out
+	}
 
 	isSourceHEVC := file.VideoCodec != nil && (strings.EqualFold(*file.VideoCodec, "hevc") || strings.EqualFold(*file.VideoCodec, "h265"))
 	isSourceAV1 := file.VideoCodec != nil && strings.EqualFold(*file.VideoCodec, "av1")
@@ -1093,7 +1126,13 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 	// (audioPassthrough), on a remux or a re-encode; "" when the audio is
 	// encoded to AAC or copied for the client's own decoder.
 	passthroughCodec := ""
-	if selCodec := transcode.SourceAudioCodec(file, audioStreamIdx); body.VideoCopy && selCodec != "" {
+	// Night mode filters the sound, which takes decoded audio: never a copy,
+	// and never an encode for the receiver below.
+	selCodec := transcode.SourceAudioCodec(file, audioStreamIdx)
+	if nightMode {
+		selCodec = ""
+	}
+	if body.VideoCopy && selCodec != "" {
 		alias := transcode.CanonicalAudioCodec(selCodec)
 		srcCh := transcode.SourceAudioChannels(file.AudioStreams, audioStreamIdx)
 		chFit := caps.MaxAudioChannels <= 0 || srcCh <= 0 || srcCh <= caps.MaxAudioChannels
@@ -1155,7 +1194,7 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 	// changes. audioChannels / audioKbps then describe that encode.
 	audioEncode := ""
 	audioKbps := streamCaps.Quality.aacKbps(audioChannels)
-	if !audioCopy && !sourceNoAudio {
+	if !audioCopy && !sourceNoAudio && !nightMode {
 		bitrateLimited := streamCaps.BitrateKbps > 0 || streamCaps.Quality.MaxAudioBitrateKbps > 0
 		if codec, ch := receiverAudioEncode(caps, transcode.SourceAudioChannels(file.AudioStreams, audioStreamIdx),
 			sourceAudioOnly, bitrateLimited, func() bool {
@@ -1222,6 +1261,15 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 			rest = nil
 		}
 		playMeta.reasons = append([]transcode.ReasonMessage{transcode.NewReasonMessage("reason.burnIn")}, rest...)
+	}
+
+	if nightMode {
+		// First, and in place of the "nothing else explains it" fallbacks.
+		rest := playMeta.reasons
+		if len(rest) == 1 && (rest[0].Key == reasonRequestedByClient || rest[0].Key == reasonRemuxRequested) {
+			rest = nil
+		}
+		playMeta.reasons = append([]transcode.ReasonMessage{transcode.NewReasonMessage("reason.nightMode")}, rest...)
 	}
 
 	// ── Adaptive-bitrate ladder (on-demand) ───────────────────────────────
@@ -1329,6 +1377,8 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 					s.AudioEncodeCodec = audioEncode
 					s.FMP4Segments = audioPassthrough
 					s.OutputLimits = outputLimits
+					s.NightMode = nightMode
+					s.PlaybackRate = playbackRate
 				})
 			// startABR answers the client itself; its parent session existing
 			// under sessionID is the success signal.
@@ -1461,6 +1511,8 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 		PreferAV1:        preferAV1,
 		TSSegments:       tsSegments,
 		AudioRate:        audioRate,
+		NightMode:        nightMode,
+		PlaybackRate:     playbackRate,
 		AudioPassthrough: audioPassthrough,
 		BurnSubtitle:     burn,
 		DolbyVision:      dvMode,
@@ -1492,6 +1544,8 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 		"audio_encode", audioEncode,
 		"output_limits", outputLimits != nil,
 		"burn_subtitle", burn != nil,
+		"night_mode", nightMode,
+		"playback_rate", playbackRate,
 		"dolby_vision", string(dvMode),
 		"client_profile", hasProfile,
 	)
@@ -1578,6 +1632,8 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 		StartOffsetSec:  startOffsetSec,
 		Seg0AudioGapSec: seg0AudioGap,
 		AudioRate:       audioRate,
+		NightMode:       nightMode,
+		PlaybackRate:    playbackRate,
 		SegmentFormat:   segmentFormatOf(sess.VideoOutput()),
 	}
 	respond.Success(w, r, resp)

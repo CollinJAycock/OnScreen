@@ -102,6 +102,8 @@ func (h *NativeTranscodeHandler) startVODRemux(w http.ResponseWriter, r *http.Re
 		StartOffsetSec: 0,
 		SegmentFormat:  segmentFormatOf(sess.VideoOutput()),
 		FullTimeline:   true,
+		NightMode:      job.NightMode,
+		PlaybackRate:   job.PlaybackRate,
 	})
 }
 
