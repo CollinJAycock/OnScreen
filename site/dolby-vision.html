@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dolby Vision profiles 5, 7 and 8 explained</title>
+<meta name="description" content="Why some Dolby Vision files play in HDR10 or in green and purple, what profiles 5, 7 and 8 mean, and how OnScreen gets each one to your TV.">
+<meta name="theme-color" content="#0a0910">
+<link rel="canonical" href="https://on-screen.tv/dolby-vision.html">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" href="/favicon-96x96.png" sizes="96x96">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Dolby Vision profiles 5, 7 and 8 explained">
+<meta property="og:description" content="Why some Dolby Vision files play in HDR10 or in green and purple, what profiles 5, 7 and 8 mean, and how OnScreen gets each one to your TV.">
+<meta property="og:url" content="https://on-screen.tv/dolby-vision.html">
+<meta property="og:image" content="https://on-screen.tv/assets/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="/assets/page.css">
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/assets/icon-256.png" alt="" width="30" height="30">OnScreen</a>
+    <nav>
+      <a href="/compare.html">Compare</a>
+      <a href="/install.html">Install</a>
+      <a href="/dolby-vision.html" aria-current="page">Dolby Vision</a>
+      <a href="/bit-perfect-music.html">Music</a>
+      <a href="https://github.com/CollinJAycock/OnScreen">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <h1>Dolby Vision from your own files</h1>
+    <p class="lead">Dolby Vision files come in several kinds, called profiles, and most players handle only some of them. That's why one film shows the Dolby Vision badge, the next plays in plain HDR10, and another turns green and purple.</p>
+
+    <div class="text">
+      <h2>The profiles you'll meet</h2>
+      <ul>
+        <li><b>Profile 5</b> is what streaming services use. It has no ordinary HDR10 picture inside, so a screen that doesn't understand it shows green and purple.</li>
+        <li><b>Profile 7</b> is on 4K Blu-rays. It has two layers, and most streaming players can only decode one, so they drop to HDR10.</li>
+        <li><b>Profile 8.1</b> has one layer on top of a normal HDR10 picture. It plays on most Dolby Vision devices and looks right on the rest.</li>
+      </ul>
+
+      <h2>What OnScreen does with them</h2>
+    </div>
+    <div class="table-wrap">
+      <table class="small">
+        <thead><tr><th scope="col">Your file</th><th scope="col">Your device plays Dolby Vision</th><th scope="col">It doesn't</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Profile 5</th><td class="y">Played as it is</td><td class="p">Converted to a normal picture, if the server has an NVIDIA card</td></tr>
+          <tr><th scope="row">Profile 7</th><td class="y">Converted to 8.1 while it plays, and shown in Dolby Vision</td><td>Played in HDR10</td></tr>
+          <tr><th scope="row">Profile 8.1</th><td class="y">Played as it is</td><td>Played in HDR10</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="text">
+      <p>The profile 7 conversion rewrites only the Dolby Vision information. The picture itself isn't re-encoded, so nothing is lost from it and the server hardly has to work. The second layer is left out, as it is by every single-layer player.</p>
+      <p>Each app tells the server what it can show, so you don't have to pick anything.</p>
+
+      <h2>Which apps show Dolby Vision</h2>
+      <ul>
+        <li><b>Android TV, Google TV and Fire TV</b>, with a player and a TV that support it.</li>
+        <li><b>Xbox Series X and S</b>, with a Dolby Vision TV. We've checked a profile 7 Blu-ray copy on a Series X with an LG C1.</li>
+        <li><b>LG TVs.</b> Checked on an LG C1; the app is still in store review.</li>
+        <li><b>Roku and Samsung</b> play these files in HDR10. Samsung's TVs don't support Dolby Vision.</li>
+      </ul>
+
+      <h2>The limits</h2>
+      <ul>
+        <li>The profile 7 conversion works in the Docker images. The Windows installer and the Linux archive play those files in HDR10.</li>
+        <li>Profile 5 on a screen without Dolby Vision needs the NVIDIA image on the server. Without it, OnScreen says it can't play the file rather than show it in the wrong colors.</li>
+        <li>When the server has to shrink a film, for a slow connection say, the result is never Dolby Vision.</li>
+      </ul>
+      <p>The <a href="https://github.com/CollinJAycock/OnScreen/blob/main/docs/dolby-vision.md">technical notes</a> describe how it works and how it was checked.</p>
+      <p class="note">Dolby and Dolby Vision are trademarks of Dolby Laboratories, which has nothing to do with OnScreen.</p>
+      <div class="next"><a class="btn primary" href="/install.html">Install OnScreen</a><a class="btn" href="/compare.html">Compare with Plex, Jellyfin and Emby</a></div>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">© OnScreen contributors · <a href="/">on-screen.tv</a> · <a href="https://github.com/CollinJAycock/OnScreen">GitHub</a> · <a href="/press.html">Press</a></div>
+</footer>
+</body>
+</html>

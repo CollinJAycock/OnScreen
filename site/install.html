@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install OnScreen with Docker Compose</title>
+<meta name="description" content="Install the OnScreen media server with Docker Compose in three steps: database, cache and server together, then pair your TV and phone apps.">
+<meta name="theme-color" content="#0a0910">
+<link rel="canonical" href="https://on-screen.tv/install.html">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" href="/favicon-96x96.png" sizes="96x96">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Install OnScreen with Docker Compose">
+<meta property="og:description" content="Install the OnScreen media server with Docker Compose in three steps: database, cache and server together, then pair your TV and phone apps.">
+<meta property="og:url" content="https://on-screen.tv/install.html">
+<meta property="og:image" content="https://on-screen.tv/assets/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="/assets/page.css">
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/assets/icon-256.png" alt="" width="30" height="30">OnScreen</a>
+    <nav>
+      <a href="/compare.html">Compare</a>
+      <a href="/install.html" aria-current="page">Install</a>
+      <a href="/dolby-vision.html">Dolby Vision</a>
+      <a href="/bit-perfect-music.html">Music</a>
+      <a href="https://github.com/CollinJAycock/OnScreen">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <h1>Install OnScreen</h1>
+    <p class="lead">OnScreen runs on a computer or NAS you own. With Docker, one file starts the server together with the database and cache it needs.</p>
+
+    <div class="text">
+      <h2>With Docker Compose</h2>
+      <p>You need Docker with Compose 2.23.1 or later (<code>docker compose version</code> shows yours) and a folder of media.</p>
+
+      <h3>1. Get the file</h3>
+      <div class="code"><button class="copy" type="button" data-copy="c1">Copy</button>
+<pre id="c1">mkdir onscreen &amp;&amp; cd onscreen
+curl -fsSLO https://on-screen.tv/docker-compose.yml</pre></div>
+      <p>It's short, and <a href="/docker-compose.yml">worth a look</a> before you run it.</p>
+
+      <h3>2. Set the passwords and your media folder</h3>
+      <p>Change <code>/srv/media</code> to your own folder. OnScreen can only read it, never change it.</p>
+      <div class="code"><button class="copy" type="button" data-copy="c2">Copy</button>
+<pre id="c2">cat &gt; .env &lt;&lt;EOF
+DB_PASS=$(openssl rand -hex 24)
+SECRET_KEY=$(openssl rand -hex 32)
+MEDIA=/srv/media
+EOF</pre></div>
+      <p><b>Keep a copy of <code>.env</code> somewhere safe.</b> <code>SECRET_KEY</code> encrypts the keys and tokens OnScreen stores; without it, a backup can't be fully restored.</p>
+
+      <h3>3. Start it</h3>
+      <div class="code"><button class="copy" type="button" data-copy="c3">Copy</button>
+<pre id="c3">docker compose up -d</pre></div>
+      <p>Open <code>http://your-server:7070</code> and create the admin account. Do this right away: until you have, anyone who can reach the page could.</p>
+
+      <h2>Add your media</h2>
+      <p>For posters and descriptions, first add a free <a href="https://www.themoviedb.org/settings/api">TMDB key</a> in <b>Settings ▸ General</b>. Then choose <b>New Library</b> on the home page and pick a folder under <code>/media</code>, which is your media folder as OnScreen sees it.</p>
+
+      <h2>Connect your TV and phone</h2>
+      <p>Install <a href="/#apps">an app</a>, enter your server's address, and either sign in or open <code>/pair</code> on your phone or computer and type the code the TV shows.</p>
+
+      <h2>Use your graphics card</h2>
+      <p>Without one, the processor converts video, which is fine for a stream or two in HD. For more, or for 4K:</p>
+      <ul>
+        <li><b>Intel and AMD, on Linux:</b> the same image works; pass the graphics device in. <a href="https://github.com/CollinJAycock/OnScreen/blob/main/docs/deployment.md#gpu-accelerated-deployment-intel-and-amd">Steps</a>.</li>
+        <li><b>NVIDIA:</b> needs an image you build once. <a href="https://github.com/CollinJAycock/OnScreen/blob/main/docs/deployment.md#gpu-accelerated-deployment-nvidia">Steps</a>.</li>
+      </ul>
+
+      <h2>Update</h2>
+      <div class="code"><button class="copy" type="button" data-copy="c4">Copy</button>
+<pre id="c4">docker compose pull &amp;&amp; docker compose up -d</pre></div>
+      <p>This gets fixes for the version named in the file. To move to a newer one, change the number after <code>onscreen:</code> once you've read its <a href="https://github.com/CollinJAycock/OnScreen/blob/main/CHANGELOG.md">upgrade notes</a>. OnScreen backs up its database on a schedule into the <code>backups</code> volume; copy those to another machine now and then.</p>
+
+      <h2>Without Docker</h2>
+      <p>The <a href="https://github.com/CollinJAycock/OnScreen/releases/latest">latest release</a> has a Windows installer for the server (<code>OnScreen-Setup</code>) and a Linux archive. The <a href="https://github.com/CollinJAycock/OnScreen/blob/main/docs/deployment.md">deployment guide</a> covers those, reverse proxies, several servers and high availability.</p>
+
+      <h2>If something doesn't work</h2>
+      <ul>
+        <li><b>The page doesn't open:</b> run <code>docker compose ps</code>. All three should say <i>healthy</i>. <code>docker compose logs server</code> says what's wrong if not.</li>
+        <li><b>A library stays empty:</b> check that the folder in <code>MEDIA</code> can be read by other users on the computer, then scan again.</li>
+        <li><b>Still stuck?</b> Ask in <a href="https://github.com/CollinJAycock/OnScreen/discussions">Discussions</a>.</li>
+      </ul>
+      <div class="next"><a class="btn primary" href="/#apps">Get the apps</a><a class="btn" href="/compare.html">Compare with Plex, Jellyfin and Emby</a></div>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">© OnScreen contributors · <a href="/">on-screen.tv</a> · <a href="https://github.com/CollinJAycock/OnScreen">GitHub</a> · <a href="/press.html">Press</a></div>
+</footer>
+<script>
+  document.querySelectorAll('.copy').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      navigator.clipboard.writeText(document.getElementById(btn.dataset.copy).innerText).then(function () {
+        btn.textContent = 'Copied';
+        setTimeout(function () { btn.textContent = 'Copy'; }, 1600);
+      });
+    });
+  });
+</script>
+</body>
+</html>

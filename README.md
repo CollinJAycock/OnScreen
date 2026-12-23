@@ -22,13 +22,13 @@ For the full feature comparison vs Plex / Emby / Jellyfin (12 sections, plus "Wh
 | | OnScreen | Plex | Jellyfin | Emby |
 |--|--|--|--|--|
 | Database | PostgreSQL | SQLite | SQLite | SQLite |
-| License | AGPLv3 (LG webOS + Xbox TV app: Apache-2.0) | Proprietary | GPLv2 | GPLv2 + proprietary server |
+| License | AGPLv3 (LG webOS + Xbox TV app: Apache-2.0) | Proprietary | GPLv2 | Proprietary |
 | Live TV / DVR | ✅ core | 💎 paid | ✅ core | 💎 paid |
-| OIDC / SAML / LDAP | ✅ core | ❌ | 🧩 plugin | 💎 paid |
+| OIDC / SAML / LDAP | ✅ core | ❌ | 🧩 plugins | 💎 LDAP only, paid |
 | Hardware transcode | ✅ core | 💎 paid | ✅ core | 💎 paid |
-| Bit-perfect WASAPI | ✅ core | 💎 Plexamp | ❌ | ❌ |
-| All books (CBZ + CBR + EPUB) | ✅ core | ❌ | ⚠ partial | ⚠ partial |
-| Multi-node transcode fleet | ✅ core | ❌ | ❌ | ❌ |
+| Bit-perfect WASAPI | ✅ core | Plexamp | ❌ | ❌ |
+| Books (CBZ + CBR + EPUB) | ✅ core | ❌ | ✅ core, more formats | ⚠ partial |
+| Multi-node transcode fleet | ✅ core | ❌ | ⚠ rffmpeg, shared storage | ❌ |
 
 ## Features
 
@@ -118,7 +118,7 @@ For the full feature comparison vs Plex / Emby / Jellyfin (12 sections, plus "Wh
 
 ### Docker (recommended)
 
-Release images are published to `ghcr.io/collinjaycock/onscreen` (tags `2.7.0`, `2.7`, `2`). To build your own instead: `docker build -f docker/Dockerfile -t onscreen .`
+Release images are published to `ghcr.io/collinjaycock/onscreen` (tags `3.2.1`, `3.2`, `3`). The quickest start is the Compose file at [on-screen.tv/install.html](https://on-screen.tv/install.html), which brings PostgreSQL and Valkey with it. To build your own instead: `docker build -f docker/Dockerfile -t onscreen .`
 
 ```bash
 docker run -p 7070:7070 \

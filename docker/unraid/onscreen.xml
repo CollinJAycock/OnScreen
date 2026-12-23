@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>OnScreen</Name>
-  <Repository>ghcr.io/collinjaycock/onscreen:2</Repository>
+  <Repository>ghcr.io/collinjaycock/onscreen:3</Repository>
   <Registry>https://github.com/CollinJAycock/OnScreen/pkgs/container/onscreen</Registry>
   <Network>bridge</Network>
   <Shell>sh</Shell>
