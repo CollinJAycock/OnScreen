@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { HEAD_SEC, NativeVideo, onHomeNetwork, type NativeTransport } from './nativeVideo';
+import { HEAD_SEC, NativeVideo, SPEED_LEAD_SEC, onHomeNetwork, type NativeTransport } from './nativeVideo';
 import type { NativeEvent } from '../shell';
 
 /** The last command posted (the TV apps target ES2020: no Array#at). */
@@ -154,14 +154,12 @@ describe('NativeVideo', () => {
     expect(active).toEqual([true, false]);
   });
 
-  it('takes HLS and files the console plays, and passes the speed on', () => {
+  it('takes HLS and files the console plays', () => {
     const shell = fakeShell();
     const v = new NativeVideo(shell.transport);
     expect(v.canPlayType('application/vnd.apple.mpegurl')).toBe('maybe');
     expect(v.canPlayType('video/x-matroska')).toBe('maybe');
     expect(v.canPlayType('video/webm')).toBe('');
-    v.playbackRate = 1.5;
-    expect(last(shell.posted)).toEqual({ op: 'rate', rate: 1.5 });
   });
 
   it('exposes the seekable and buffered ranges the shell reports', () => {
@@ -176,6 +174,257 @@ describe('NativeVideo', () => {
     expect(v.buffered.start(1)).toBe(20);
     v.src = 'b';
     expect(v.seekable.length).toBe(0);
+  });
+});
+
+// A playlist the server is still writing: the console now and then starts it
+// ~32 s before its end, or lands a seek back near where it was.
+describe('NativeVideo seeks on a growing playlist', () => {
+  const d = 922337203685.4775;
+  const s = [0, 60];
+
+  function started() {
+    const shell = fakeShell();
+    let ms = 0;
+    const v = new NativeVideo(shell.transport, () => ms);
+    v.src = 'a';
+    shell.send('loadedmetadata', 1, { d, s });
+    v.currentTime = 2.4;
+    void v.play();
+    const send = (ev: string, gen: number, t: number, extra: Partial<NativeEvent> = {}) => {
+      ms += 250;
+      shell.send(ev, gen, { d, s, t, ...extra });
+    };
+    return { shell, v, send, ops: () => shell.posted.map((c) => c.op) };
+  }
+
+  it('loads the stream again when its start seek was lost, without the page seeing it', () => {
+    const { shell, v, send, ops } = started();
+    const seen = recorder(v);
+    send('state', 1, 30, { state: 'playing' });
+    send('seeked', 1, 30.1);
+    expect(last(shell.posted)).toEqual({ op: 'load', url: 'a', gen: 2, hdr: false, dv: false });
+    expect(v.currentTime).toBe(2.4);
+    expect(v.seeking).toBe(true);
+    // The old one's late events, and the new one sitting paused.
+    send('time', 1, 30.3);
+    send('loadedmetadata', 2, 0);
+    expect(ops().slice(-2)).toEqual(['seek', 'play']);
+    expect(shell.posted[shell.posted.length - 2]).toEqual({ op: 'seek', t: 2.4 });
+    send('state', 2, 0, { state: 'paused' });
+    send('state', 2, 2.4, { state: 'playing' });
+    send('seeked', 2, 2.5);
+    send('time', 2, 2.8);
+    expect(v.currentTime).toBe(2.8);
+    expect(v.paused).toBe(false);
+    expect(seen).toEqual(['playing', 'waiting', 'playing', 'seeked', 'timeupdate', 'timeupdate']);
+  });
+
+  it('takes a seek made meanwhile', () => {
+    const { shell, v, send } = started();
+    send('seeked', 1, 30.1);
+    v.currentTime = 9;
+    expect(last(shell.posted)?.op).toBe('load');
+    send('loadedmetadata', 2, 0);
+    expect(shell.posted[shell.posted.length - 2]).toEqual({ op: 'seek', t: 9 });
+  });
+
+  it('gives up after a few times', () => {
+    const { v, send, ops } = started();
+    for (let gen = 1; gen <= 6; gen++) {
+      send('loadedmetadata', gen, 0);
+      send('seeked', gen, 30.1);
+    }
+    expect(ops().filter((o) => o === 'load')).toHaveLength(3);
+    expect(v.currentTime).toBeCloseTo(30.1);
+  });
+
+  it('catches one that jumps only once it plays, and one from the head', () => {
+    const a = started();
+    a.send('seeked', 1, 2.4);
+    a.send('time', 1, 2.6);
+    a.send('time', 1, 12.4);
+    expect(last(a.shell.posted)?.op).toBe('load');
+
+    const shell = fakeShell();
+    const v = new NativeVideo(shell.transport, () => 0);
+    v.src = 'a';
+    shell.send('loadedmetadata', 1, { d, s: [0, 12] });
+    void v.play();
+    shell.send('time', 1, { d, s, t: 30 });
+    shell.send('loadedmetadata', 2, { d, s });
+    expect(shell.posted.slice(-3).map((c) => [c.op, c.t])).toEqual([['load', undefined], ['seek', HEAD_SEC], ['play', undefined]]);
+  });
+
+  it('leaves a seek that landed alone, and any on a file', () => {
+    const { v, send, ops } = started();
+    send('seeked', 1, 2.4);
+    for (let t = 2.6; t < 20; t += 0.25) send('time', 1, t);
+    v.currentTime = 40;
+    // Still where it was, until the shell got there.
+    send('time', 1, 20.2);
+    send('seeked', 1, 41);
+    for (let t = 41; t < 60; t += 0.25) send('time', 1, t);
+    expect(ops().filter((o) => o === 'load')).toHaveLength(1);
+
+    const shell = fakeShell();
+    const f = new NativeVideo(shell.transport, () => 0);
+    f.src = 'a';
+    shell.send('loadedmetadata', 1, { d: 5400, s: [0, 5400] });
+    f.currentTime = 10;
+    shell.send('seeked', 1, { d: 5400, s: [0, 5400], t: 18 });
+    expect(last(shell.posted)?.op).toBe('seek');
+  });
+});
+
+// Speeds above 1× on a playlist the server is still writing: the console drops
+// them, silently, when too little is listed ahead.
+describe('NativeVideo speed', () => {
+  const ENDLESS = 922337203685.4775;
+
+  /** A stream playing on a console of the kind measured: it plays at the rate
+   *  it was last given, dropping it (`dropBelow`) without telling. */
+  function playing(o: { d?: number; lead: number; pace?: number; dropBelow?: number; need?: number }) {
+    const shell = fakeShell();
+    let ms = 0;
+    const v = new NativeVideo(shell.transport, () => ms);
+    if (o.need) v.speedLeadSec = o.need;
+    v.src = 'a';
+    let t = 0;
+    let end = o.lead;
+    let speed = 1;
+    let seen = 0;
+    const extra = () => ({ t, d: o.d ?? ENDLESS, s: [0, end] });
+    shell.send('loadedmetadata', 1, extra());
+    void v.play();
+    shell.send('state', 1, { ...extra(), state: 'playing' });
+    const rates = () => shell.posted.filter((c) => c.op === 'rate').map((c) => c.rate);
+    /** Plays for `sec`, an event every 250 ms as the shell's clock. */
+    const run = (sec: number) => {
+      for (let i = 0; i < sec * 4; i++) {
+        const given = rates();
+        if (given.length > seen) {
+          seen = given.length;
+          speed = given[seen - 1] as number;
+        }
+        if (speed > 1 && end - t < (o.dropBelow ?? 0)) speed = 1;
+        ms += 250;
+        t += speed * 0.25;
+        end += (o.pace ?? 1) * 0.25;
+        shell.send('time', 1, extra());
+      }
+    };
+    /** The shell has got to where the page seeked. */
+    const seeked = () => {
+      t = v.currentTime;
+      shell.send('seeked', 1, extra());
+    };
+    const resume = () => {
+      void v.play();
+      shell.send('state', 1, { ...extra(), state: 'playing' });
+    };
+    return { v, rates, run, seeked, resume, speed: () => speed };
+  }
+
+  it('goes straight to the console for a file, at any speed', () => {
+    const p = playing({ d: 5400, lead: 5400 });
+    p.v.playbackRate = 2;
+    expect(p.rates()).toEqual([2]);
+    expect(p.v.rateHeld).toBe(false);
+    p.v.playbackRate = 0.5;
+    p.v.playbackRate = 1;
+    expect(p.rates()).toEqual([2, 0.5, 1]);
+  });
+
+  it('waits until a growing playlist is really playing', () => {
+    const p = playing({ lead: 60, pace: 2 });
+    // As the page does it: right at loadedmetadata, with a seek on its way.
+    p.v.currentTime = 2;
+    p.v.playbackRate = 2;
+    p.run(2);
+    expect(p.rates()).toEqual([]);
+    expect(p.v.rateHeld).toBe(true);
+    p.seeked();
+    expect(p.rates()).toEqual([]);
+    p.run(1);
+    expect(p.rates()).toEqual([2]);
+    expect(p.v.rateHeld).toBe(false);
+  });
+
+  it('gives a paused stream its speed once it plays again', () => {
+    const p = playing({ lead: 60, pace: 2 });
+    p.run(2);
+    p.v.pause();
+    p.v.playbackRate = 1.5;
+    p.run(2);
+    expect(p.rates()).toEqual([]);
+    p.resume();
+    p.run(1);
+    expect(p.rates()).toEqual([1.5]);
+  });
+
+  it('waits at 1× until enough of a growing playlist is listed', () => {
+    const p = playing({ lead: 20, pace: 2, need: SPEED_LEAD_SEC.reencoded });
+    p.run(1);
+    p.v.playbackRate = 2;
+    expect(p.v.playbackRate).toBe(2);
+    expect(p.v.rateHeld).toBe(true);
+    expect(p.rates()).toEqual([]);
+    p.run(5);
+    expect(p.rates()).toEqual([2]);
+    expect(p.v.rateHeld).toBe(false);
+  });
+
+  it('plays slower with little listed: nothing runs out', () => {
+    const p = playing({ lead: 8 });
+    p.run(1);
+    p.v.playbackRate = 0.5;
+    expect(p.rates()).toEqual([0.5]);
+    expect(p.v.rateHeld).toBe(false);
+  });
+
+  it('gives a dropped speed again, but not until clearly more is listed', () => {
+    const p = playing({ lead: 52, pace: 1, dropBelow: 36 });
+    p.run(1);
+    p.v.playbackRate = 2;
+    p.run(16);
+    // Dropped with 36 s ahead: held, however long that stays so.
+    p.run(8);
+    expect(p.speed()).toBe(1);
+    expect(p.v.rateHeld).toBe(true);
+    p.run(30);
+    expect(p.rates()).toEqual([2]);
+    // The server gets further ahead at 1×: 15 s more than at the drop.
+    const q = playing({ lead: 52, pace: 1.5, dropBelow: 50 });
+    q.v.playbackRate = 2;
+    q.run(20);
+    expect(q.speed()).toBe(1);
+    q.run(25);
+    expect(q.rates()).toEqual([2, 2]);
+    expect(q.speed()).toBe(2);
+  });
+
+  it('does not take a pause, a seek or a stall for a drop', () => {
+    const p = playing({ lead: 200 });
+    p.run(1);
+    p.v.playbackRate = 2;
+    p.run(3);
+    p.v.pause();
+    p.run(5);
+    expect(p.rates()).toEqual([2]);
+    p.resume();
+    p.v.currentTime = 40;
+    p.run(5);
+    expect(p.rates()).toEqual([2]);
+    expect(p.v.rateHeld).toBe(false);
+  });
+
+  it('starts a new source at 1×', () => {
+    const p = playing({ d: 5400, lead: 5400 });
+    p.v.playbackRate = 2;
+    p.v.src = 'b';
+    expect(p.v.playbackRate).toBe(1);
+    expect(p.v.rateHeld).toBe(false);
   });
 });
 

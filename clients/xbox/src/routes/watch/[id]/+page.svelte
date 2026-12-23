@@ -25,7 +25,7 @@
   import Spinner from '#lib/components/Spinner.svelte';
   import { i18n, t } from '#lib/i18n/index.svelte.ts';
   import { loadHls } from '#lib/player/hls-loader.ts';
-  import { HEAD_SEC, NativeVideo, onHomeNetwork } from '#lib/player/nativeVideo.ts';
+  import { HEAD_SEC, NativeVideo, SPEED_LEAD_SEC, onHomeNetwork } from '#lib/player/nativeVideo.ts';
   import { shellParams } from '#lib/shell.ts';
   import type HlsType from 'hls.js';
   import {
@@ -97,6 +97,8 @@
     ACTION_LABELS,
     TRANSPORT_SKIP_MS,
     actionRowKey,
+    actionText,
+    actionsHintText,
     barSeekMs,
     chapterAt,
     chapterPickerRows,
@@ -145,6 +147,28 @@
     sourceVerdict,
     tooManyStreamsMessage
   } from '#lib/player/playDecision.ts';
+  import {
+    nightModeApplied,
+    nightModeRows,
+    nightModeSaved,
+    offersNightMode,
+    planNightSwitch,
+    saveNightMode
+  } from '#lib/player/nightMode.ts';
+  import {
+    SoundCheck,
+    VIDEO_SPEEDS,
+    carrySpeed,
+    refuseSpeedOn,
+    sessionMaxRate,
+    settleSpeed,
+    speedNeedsReopen,
+    speedRefusedOn,
+    speedRow,
+    speedRows,
+    takeCarriedSpeed,
+    type SpeedPath
+  } from '#lib/player/videoSpeed.ts';
   import { logoArtworkPath, showsLogo } from '#lib/artwork.ts';
   import { clientName } from '#lib/device.ts';
   import {
@@ -345,6 +369,45 @@
   let speedUnsupported = $state(false);
   const rateCheck = new RateCheck();
   let rateCheckTimer: ReturnType<typeof setInterval> | null = null;
+
+  // ── Night mode (v3.3, lib/player/nightMode) ────────────────────────
+  //
+  // The server filters a session's sound. nightWanted is what every start
+  // asks for (this TV's setting, until the server says it won't for this
+  // title); nightOn is what the live stream has, and all the control shows.
+  let nightWanted = nightModeSaved();
+  let nightOn = $state(false);
+  // The viewer switched it on just now: a stream that comes back without it
+  // says so, one that has it keeps the setting.
+  let nightAsked = false;
+  // Whether the start in flight asked for it.
+  let startingNight = false;
+  // The switch still asking the server, null when none is; a newer one
+  // replaces it.
+  let nightSwitch: { on: boolean } | null = null;
+  let nightPickerOpen = $state(false);
+
+  // ── Playback speed for video (v3.3, lib/player/videoSpeed) ─────────
+  //
+  // The player does it. videoSpeed is the viewer's (carried in from the
+  // episode before this one); sessionRate the fastest the live stream can be
+  // fed at: a file takes any speed, a session what its start answered. Every
+  // start asks for videoSpeed, so a re-issue keeps up with it.
+  let videoSpeed = $state(takeCarriedSpeed(itemID));
+  let sessionRate = 1;
+  // The speed the start in flight asked for.
+  let startingRate = 1;
+  let videoSpeedPickerOpen = $state(false);
+  // How the bound stream plays, null before the first: a TV caught ignoring
+  // the speed there (rateCheck), or playing without sound (soundCheck), gets
+  // no control for it until the app starts again.
+  let speedPath: SpeedPath | null = null;
+  let videoSpeedOffered = $state(false);
+  const soundCheck = new SoundCheck();
+  // Seconds of play the console has kept a speed waiting (rateHeld), and how
+  // many it may.
+  let heldSec = 0;
+  const HELD_SPEED_SEC = 60;
 
   // The file this play is of (lib/player/versions): the version the detail
   // page picked, else the first; a stacked movie as its first part, whose
@@ -547,6 +610,14 @@
   // player asks for the answer on mount). Closed until it says so.
   const onlineSubsAvailable = $derived($onlineSubtitlesGate);
 
+  const nightAvailable = $derived(
+    offersNightMode({
+      video: !!item && !nowPlaying,
+      type: item?.type,
+      hasSound: audioStreams.length > 0 || !!playFile?.audio_codec,
+    })
+  );
+
   // The action row's buttons. Audio needs a session to re-issue (not the
   // file's direct stream); subtitles and chapters are for video only, and
   // Subtitles needs a track or the online search.
@@ -557,9 +628,17 @@
       subtitleTracks: subtitleOptions.length,
       onlineSubtitles: onlineSubsAvailable,
       chapters: chapters.length,
+      nightMode: nightAvailable,
+      speed: videoSpeedOffered,
     })
   );
-  const actionsHint = $derived(actions.map((a) => ACTION_LABELS[a].toLowerCase()).join(' · '));
+  // What a button's setting is at, when it isn't the default.
+  function actionValue(a: PlayerAction): string {
+    if (a === 'night') return nightOn ? $i18n('player.on') : '';
+    if (a === 'speed') return sameRate(videoSpeed, 1) ? '' : formatRate(videoSpeed);
+    return '';
+  }
+  const actionsHint = $derived(actionsHintText(actions));
 
   // What CH ▲▼ do here (channelSkip), for the hints: '' when nothing. A
   // queue item's chapters stay on red / green, which the hints then name.
@@ -597,6 +676,8 @@
     audioPickerOpen ? ACTION_LABELS.audio
     : subtitlePickerOpen ? ACTION_LABELS.subtitles
     : chapterPickerOpen ? ACTION_LABELS.chapters
+    : nightPickerOpen ? ACTION_LABELS.night
+    : videoSpeedPickerOpen ? ACTION_LABELS.speed
     : ''
   );
   // The chapter playing when the picker opened (its ● row).
@@ -620,6 +701,8 @@
     if (chapterPickerOpen) {
       return chapterPickerRows(chapters, chapterPickerCurrent);
     }
+    if (nightPickerOpen) return nightModeRows(nightOn);
+    if (videoSpeedPickerOpen) return speedRows(videoSpeed);
     return [];
   });
   // Rows with chapter thumbnails are taller: fewer of them fit the panel.
@@ -665,7 +748,7 @@
   }
 
   function anyPickerOpen(): boolean {
-    return audioPickerOpen || subtitlePickerOpen || chapterPickerOpen || onlineSubsOpen;
+    return audioPickerOpen || subtitlePickerOpen || chapterPickerOpen || nightPickerOpen || videoSpeedPickerOpen || onlineSubsOpen;
   }
 
   // The Up Next card (fixed, over everything) would sit on top of an open
@@ -1262,18 +1345,22 @@
     // re-encode of the source with it (#lib/player/burnIn).
     const fields = streamVideoFields(req.videoCopy, isAudioOnly ? null : activeSubtitleKey);
     const burnIndex = fields.burnSubtitleStreamIndex ?? null;
+    const night = !isAudioOnly && nightWanted;
+    startingNight = night;
+    startingRate = isAudioOnly ? 1 : videoSpeed;
     // The console's own player takes the file as it is when the server said
-    // directPlay: no burn-in, the default audio track, not one part of a
-    // stack. A file it then can't play falls back to a session once
+    // directPlay: no night mode, no burn-in, the default audio track, not one
+    // part of a stack. A file it then can't play falls back to a session once
     // (fallBackFromDirectAudio sets directAudioFailed).
-    if (nativeDirect && onNative() && !directAudioFailed && burnIndex === null && !isStackPart(file) && (ordinal === null || ordinal === 0)) {
+    if (nativeDirect && onNative() && !night && !directAudioFailed && burnIndex === null && !isStackPart(file) && (ordinal === null || ordinal === 0)) {
       return { kind: 'direct' };
     }
     // The optimized version the decision handed out, on its default audio
     // (it carries no other track), until it has failed here: a direct play
     // of its MP4. Otherwise the source, with its own verdict (req.videoCopy).
+    // Not with night mode, which needs a session.
     const optimized = optimizedVersion;
-    if (!isAudioOnly && optimized && burnIndex === null && playsOptimized({ version: optimized, failed: optimizedFailed, audioOrdinal: ordinal })) {
+    if (!isAudioOnly && !night && optimized && burnIndex === null && playsOptimized({ version: optimized, failed: optimizedFailed, audioOrdinal: ordinal })) {
       return { kind: 'direct', url: api.assetUrl(optimized.stream_url) };
     }
     const Hls = await loadHls();
@@ -1291,6 +1378,8 @@
       fileId: file.id,
       videoCopy: fields.videoCopy,
       burnSubtitleStreamIndex: fields.burnSubtitleStreamIndex,
+      nightMode: night,
+      playbackRate: startingRate,
       // The ordinal, never AudioStream.index; explicit (including 0) on
       // every re-issue so the live track is kept. Omitted only for the
       // first start when no preferred audio language matched (and for a
@@ -1343,6 +1432,8 @@
       // The version carries the default track only, and the console plays the
       // file's own default.
       if (!isAudioOnly) activeAudioIndex = 0;
+      settleNight(null);
+      settleVideoSpeed(null);
       reporter?.setDecision('directPlay');
       // The file itself keeps its HDR; an optimized version is SDR H.264.
       if (nativeVideo) {
@@ -1363,6 +1454,8 @@
     sessionVideoCopy = req.videoCopy;
     activeAudioIndex =
       req.audioOrdinal !== null && validAudioOrdinal(req.audioOrdinal, audioStreams.length) ? req.audioOrdinal : 0;
+    settleNight(fresh);
+    settleVideoSpeed(fresh);
     // Measured on this session's first 'playing' (see ptsShiftOnFirstPlayMs).
     ptsCaptureStartSec = startSec;
     reporter?.setDecision(liveRemux() ? 'directStream' : 'transcode');
@@ -1370,6 +1463,8 @@
     if (nativeVideo) {
       nativeVideo.hdr = liveRemux() && hdr10Source(file.hdr_type);
       nativeVideo.dolbyVision = liveRemux() && dolbyVisionKept(file);
+      // A copied video's segments end at its own keyframes: long ones.
+      nativeVideo.speedLeadSec = liveRemux() ? SPEED_LEAD_SEC.copied : SPEED_LEAD_SEC.reencoded;
     }
     const url = fresh.playlist_url.startsWith('http')
       ? fresh.playlist_url
@@ -1857,15 +1952,21 @@
   }
 
   // Put the element at the right speed for the item: the book's speed for
-  // audiobooks, 1× for everything else. Re-applied after loads / play since
-  // a new src resets playbackRate.
+  // audiobooks, the viewer's for video (no more than the stream bound can be
+  // fed: the old one plays on while a faster one opens), 1× for everything
+  // else. Re-applied after loads / play since a new src resets playbackRate.
   function applySpeed() {
     if (!video || refused) return;
-    const target = item && hasListeningSpeed(item.type) && !speedUnsupported ? speed : 1;
+    const target =
+      item && hasListeningSpeed(item.type) ? (speedUnsupported ? 1 : speed)
+      : videoSpeedOffered ? Math.min(videoSpeed, sessionRate)
+      : 1;
     if (sameRate(video.playbackRate, target) && sameRate(video.defaultPlaybackRate, target)) return;
     const ok = applyMediaRate(video, target);
     rateCheck.clear();
-    if (!ok && !sameRate(target, 1)) speedIgnored();
+    if (ok || sameRate(target, 1)) return;
+    if (videoSpeedOffered) videoSpeedIgnored();
+    else speedIgnored();
   }
 
   // The platform refused the rate (or plays at 1× regardless). Withdraw the
@@ -1932,10 +2033,30 @@
     showControls();
   }
 
+  // Off / On, on the one playing.
+  function openNightPicker() {
+    closePickers();
+    speedPickerOpen = false;
+    pickerCursor = nightOn ? 1 : 0;
+    nightPickerOpen = true;
+    showControls();
+  }
+
+  // The speeds, on the one playing.
+  function openVideoSpeedPicker() {
+    closePickers();
+    speedPickerOpen = false;
+    pickerCursor = speedRow(videoSpeed);
+    videoSpeedPickerOpen = true;
+    showControls();
+  }
+
   function closePickers() {
     audioPickerOpen = false;
     subtitlePickerOpen = false;
     chapterPickerOpen = false;
+    nightPickerOpen = false;
+    videoSpeedPickerOpen = false;
   }
 
   // A picker closed by the user (Back, or a pick): the controls come back
@@ -1998,6 +2119,12 @@
       // session's head re-issues instead of landing on the wrong frame.
       scrub.cancel();
       seekToContent(ch.start_ms);
+    } else if (nightPickerOpen) {
+      closePickerToRow();
+      void switchNightMode(i === 1);
+    } else if (videoSpeedPickerOpen) {
+      closePickerToRow();
+      chooseVideoSpeed(VIDEO_SPEEDS[i]);
     }
   }
 
@@ -2013,7 +2140,9 @@
   function openAction(a: PlayerAction) {
     if (a === 'audio') openAudioPicker();
     else if (a === 'subtitles') openSubtitlePicker();
-    else openChapterPicker();
+    else if (a === 'chapters') openChapterPicker();
+    else if (a === 'night') openNightPicker();
+    else openVideoSpeedPicker();
   }
 
   // A button clicked with the pointer: focus it and open its picker. The
@@ -2369,11 +2498,11 @@
     const plan = planSubtitlePick(key, activeSubtitleKey);
     if (plan.reissue && burnIndexOfKey(plan.key) !== null) {
       // Burning needs a session to re-open (never direct audio).
-      if (!canReissueForSubtitle()) return;
+      if (!canReopenHere()) return;
       keyBeforeBurn = activeSubtitleKey;
     }
     selectSubtitle(plan.key, true);
-    if (plan.reissue) reissueForSubtitle();
+    if (plan.reissue) reopenHere();
   }
 
   // Whether the stream playing can be opened again as a session with another
@@ -2383,26 +2512,186 @@
     return serverStream || (bound && !isAudioOnly);
   }
 
-  function canReissueForSubtitle(): boolean {
+  function canReopenHere(): boolean {
     return !!video && !!item && handsOverToSession() && !refused && !error && !isAudioOnly;
   }
 
-  // Re-open the stream where it is, for a change of burn: startStream reads
-  // the burn from the chosen key. Like an audio switch: keeps the remux mode
-  // and audio track of a start still on its way, the pending scrub target
-  // and the play state, and queues behind a start in flight (a parked seek
-  // would land on that start's stream, without the change).
-  function reissueForSubtitle() {
-    if (!canReissueForSubtitle()) return;
+  // Re-open the stream where it is, for a change startStream reads when the
+  // start runs: the burn (from the chosen key), night mode, a speed the live
+  // session can't feed. Like an audio switch: keeps the remux mode (or takes
+  // `videoCopy`) and audio track of a start still on its way, the pending
+  // scrub target and the play state, and queues behind a start in flight (a
+  // parked seek would land on that start's stream, without the change).
+  function reopenHere(videoCopy?: boolean) {
+    if (!canReopenHere()) return;
     const pending = controller.intent;
     const target = scrubTargetMs ?? position;
     scrub.cancel();
     void openStream({
       positionMs: target,
-      videoCopy: pending?.videoCopy ?? sessionVideoCopy,
+      videoCopy: videoCopy ?? pending?.videoCopy ?? sessionVideoCopy,
       audioOrdinal: pending?.audioOrdinal ?? activeAudioIndex,
       ...intent.stamp(),
     });
+  }
+
+  // ── Night mode ─────────────────────────────────────────────────────
+
+  // The viewer's switch. The server decides the file again first: a no (an
+  // older server, no worker that can) leaves the stream alone and says so.
+  // Else the stream re-opens here, as for another audio track; back off, it
+  // may again be the file itself or an optimized version.
+  async function switchNightMode(on: boolean) {
+    const file = playFile;
+    if (!file || !canReopenHere()) return;
+    // What the stream on its way asks for, else what the live one has.
+    const isSo = () => on === (controller.opening ? nightWanted : nightOn);
+    // The row it is already on.
+    if (!nightSwitch && isSo()) return;
+    const mine = { on };
+    nightSwitch = mine;
+    if (!on) saveNightMode(false);
+    let decision: PlaybackDecision | null = null;
+    let busy: string | null = null;
+    // Changed back while the last switch was still asking: nothing to do.
+    const back = isSo();
+    if (!back) {
+      try {
+        decision = await endpoints.transcode.decide(itemID, file.id, { nightMode: on });
+      } catch (e) {
+        busy = tooManyStreamsMessage(e);
+        console.warn('[night] playback-decision failed, asking the start:', e);
+      }
+      if (nightSwitch !== mine) return;
+    }
+    nightSwitch = null;
+    if (destroyed || leaving || refused || error) return;
+    // The user's stream limit: a start would be refused too, and end this.
+    if (busy) {
+      showSubtitleNotice(busy);
+      return;
+    }
+    if (back || isSo()) {
+      nightWanted = on;
+      nightAsked = on && controller.opening;
+      if (nightOn && on) saveNightMode(true);
+      return;
+    }
+    const plan = planNightSwitch({
+      on,
+      decision,
+      liveVideoCopy: controller.intent?.videoCopy ?? sessionVideoCopy,
+      // This TV refused the copied video: the server can't know.
+      mustReencode: remuxFallbackUsed || codecEscalated,
+    });
+    if (plan.kind === 'unavailable') {
+      showSubtitleNotice(t('player.nightModeUnavailable'));
+      return;
+    }
+    nightWanted = on;
+    nightAsked = on;
+    if (decision) adoptDecision(decision);
+    // In the background the return opens the stream, with it.
+    if (!controller.suspended) reopenHere(plan.videoCopy);
+  }
+
+  // What the stream just bound does about night mode (null: the file itself
+  // or an optimized version, never filtered). One that was asked and didn't
+  // isn't asked again for this title.
+  function settleNight(fresh: TranscodeSession | null) {
+    nightOn = nightModeApplied(fresh);
+    if (!startingNight) return;
+    if (!nightOn) nightWanted = false;
+    if (!nightAsked) return;
+    nightAsked = false;
+    if (nightOn) saveNightMode(true);
+    else showSubtitleNotice(t('player.nightModeUnavailable'));
+  }
+
+  // ── Playback speed (video) ─────────────────────────────────────────
+
+  // Slower, or as fast as the live stream can be fed: just the player's
+  // rate. Faster: the session opens again here, asked to keep up, and the
+  // speed starts with it (settleVideoSpeed).
+  function chooseVideoSpeed(rate: number) {
+    if (!videoSpeedOffered || !canReopenHere()) return;
+    videoSpeed = rate;
+    if (speedNeedsReopen(rate, controller.opening ? startingRate : sessionRate)) reopenHere();
+    else applySpeed();
+  }
+
+  // The speed the stream just bound plays at (null: a file, which takes
+  // any). A server that can't feed a faster one: 1×, and it says so.
+  function settleVideoSpeed(fresh: TranscodeSession | null) {
+    if (isAudioOnly) return;
+    speedPath = onNative() ? (fresh ? 'native-session' : 'native-file') : fresh ? 'session' : 'file';
+    heldSec = 0;
+    videoSpeedOffered = !speedRefusedOn(speedPath);
+    sessionRate = fresh ? sessionMaxRate(fresh) : Infinity;
+    if (!videoSpeedOffered) {
+      videoSpeed = 1;
+      clampActionFocus();
+      return;
+    }
+    const settled = settleSpeed(videoSpeed, sessionRate);
+    videoSpeed = settled.rate;
+    if (settled.refused) showSubtitleNotice(t('player.serverSpeedUnavailable'));
+  }
+
+  // The Speed button (the row's last) is gone: its picker and focus with it.
+  function clampActionFocus() {
+    if (videoSpeedPickerOpen) closePickerToRow();
+    if (actionFocus >= actions.length) actionFocus = actions.length - 1;
+  }
+
+  // The TV took the speed and plays at 1× anyway, or without sound: back to
+  // 1×, and no control for this kind of stream from here on.
+  function videoSpeedIgnored() {
+    if (speedPath) refuseSpeedOn(speedPath);
+    videoSpeed = 1;
+    videoSpeedOffered = false;
+    clampActionFocus();
+    if (video) applyMediaRate(video, 1);
+    rateCheck.clear();
+    showSubtitleNotice(t('player.videoSpeedUnsupported'));
+  }
+
+  // Whether the TV really plays at the speed, and with sound: once a second
+  // while it plays, 1× included (that is what shows it counts its audio).
+  function startVideoSpeedCheck() {
+    if (rateCheckTimer) clearInterval(rateCheckTimer);
+    rateCheckTimer = setInterval(() => {
+      const v = video;
+      if (!v || paused || loading || error || !streamReady || controller.opening || !videoSpeedOffered ||
+          v.seeking || v.readyState < 3) {
+        rateCheck.reset();
+        soundCheck.reset();
+        return;
+      }
+      // Not taken up yet: the console wants more of the stream listed first
+      // (NativeVideo.rateHeld). A server that never gets that far ahead can't
+      // feed the speed.
+      if (onNative() && nativeVideo?.rateHeld) {
+        rateCheck.reset();
+        if (++heldSec < HELD_SPEED_SEC) return;
+        heldSec = 0;
+        videoSpeed = 1;
+        applySpeed();
+        showSubtitleNotice(t('player.serverSpeedUnavailable'));
+        return;
+      }
+      heldSec = 0;
+      const now = performance.now();
+      const mediaMs = v.currentTime * 1000;
+      const decoded = (v as { webkitAudioDecodedByteCount?: unknown }).webkitAudioDecodedByteCount;
+      if (rateCheck.sample(now, mediaMs, videoSpeed) === 'ignored') {
+        console.warn('[speed] the TV plays at 1x whatever it is asked:', speedPath, videoSpeed);
+        videoSpeedIgnored();
+      } else if (soundCheck.sample(now, mediaMs, videoSpeed, decoded) === 'silent') {
+        console.warn('[speed] no sound at this speed:', speedPath, videoSpeed);
+        videoSpeedIgnored();
+      }
+    }, 1000);
   }
 
   // The server refused the burn (400): back to the row the live session
@@ -2933,6 +3222,8 @@
     if (leaving) return;
     await finishPlayback();
     if (!navigatesAfterWait({ destroyed })) return;
+    // A video's speed goes with it to the next episode.
+    if (!nowPlaying) carrySpeed(target.id, videoSpeed);
     replaceTo(`#/watch/${target.id}`, { id: target.id, ms: 0 });
   }
 
@@ -3246,6 +3537,16 @@
     });
   }
 
+  // Take a play decision's answer for the starts from here on; returns the
+  // source file's own verdict (null without a decision).
+  function adoptDecision(decision: PlaybackDecision | null): string | null {
+    optimizedVersion = optimizedVersionOf(decision);
+    const verdict = sourceVerdict(decision);
+    // Over the internet a session paces the download (onHomeNetwork).
+    nativeDirect = verdict === 'directPlay' && onNative() && onHomeNetwork(api.getOrigin() ?? '');
+    return verdict;
+  }
+
   // Load the item and open its first stream. Re-run by OK on the error
   // overlay when a load failed before it asked for a stream.
   async function begin() {
@@ -3350,6 +3651,8 @@
           startRateCheck();
         }
       } else {
+        if (!nightAvailable) nightWanted = false;
+        if (!rateCheckTimer) startVideoSpeedCheck();
         // Server-authoritative play decision (capability profiles): the server
         // uses our X-Client-Capabilities header. directPlay/directStream → the
         // server stream-copies the video (hls.js plays it); transcode → full
@@ -3359,7 +3662,7 @@
         // plays directly; the verdict kept is the source's, its fallback.
         let decision: PlaybackDecision | null = null;
         try {
-          decision = await endpoints.transcode.decide(itemID, file.id);
+          decision = await endpoints.transcode.decide(itemID, file.id, { nightMode: nightWanted });
         } catch (e) {
           const busy = tooManyStreamsMessage(e);
           if (busy) {
@@ -3368,8 +3671,9 @@
           }
           console.warn('[capability] playback-decision failed, full transcode:', e);
         }
-        optimizedVersion = optimizedVersionOf(decision);
-        const verdict = sourceVerdict(decision);
+        // Decided, and without night mode: this title plays as it would.
+        if (decision && !nightModeApplied(decision)) nightWanted = false;
+        const verdict = adoptDecision(decision);
         // Dolby Vision this TV can't play: the server returns the "unsupported"
         // verdict for profile 5 when none of its workers can tone-map it to SDR
         // (docs/dolby-vision.md); any other verdict plays. Show a clear message
@@ -3382,8 +3686,6 @@
         }
         videoCopy = verdict ? verdict !== 'transcode' : false;
         sessionVideoCopy = videoCopy;
-        // Over the internet a session paces the download (onHomeNetwork).
-        nativeDirect = verdict === 'directPlay' && onNative() && onHomeNetwork(api.getOrigin() ?? '');
       }
       // Never rejects (best-effort).
       if (prefsLoad) await prefsLoad;
@@ -3680,6 +3982,7 @@
   {#if pickerTitle}
     <div class="picker" class:picker-wide={chapterPickerOpen}>
       <div class="picker-title">{pickerTitle}</div>
+      {#if nightPickerOpen}<div class="picker-note">{$i18n('player.nightModeNote')}</div>{/if}
       {#if pickerSpan.start > 0}<div class="picker-more">▲</div>{/if}
       {#each pickerRows.slice(pickerSpan.start, pickerSpan.end) as row, j (pickerSpan.start + j)}
         <button
@@ -3825,7 +4128,7 @@
                 onmouseenter={() => hoverAction(i)}
                 onmouseleave={leaveHover}
               >
-                {#if a === 'audio'}<span class="key-dot key-yellow"></span>{:else if a === 'subtitles'}<span class="key-dot key-blue"></span>{/if}{ACTION_LABELS[a]}
+                {#if a === 'audio'}<span class="key-dot key-yellow"></span>{:else if a === 'subtitles'}<span class="key-dot key-blue"></span>{/if}{actionText(a, actionValue(a))}
               </button>
             {/each}
           </div>
@@ -4384,6 +4687,11 @@
     letter-spacing: 0.15em;
     color: var(--text-secondary);
     margin-bottom: 12px;
+  }
+  .picker-note {
+    font-size: var(--font-sm);
+    color: var(--text-secondary);
+    margin: 0 0 12px;
   }
   .picker-row {
     font-size: var(--font-md);
