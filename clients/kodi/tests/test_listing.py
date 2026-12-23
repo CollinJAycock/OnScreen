@@ -38,6 +38,24 @@ def test_movie_entry():
     assert keys[:2] == ["play_options", "mark_watched"] and "add_watchlist" in keys and "add_favorite" in keys
 
 
+def test_external_ratings():
+    def ratings(scores):
+        return listing.entry({"id": "m1", "type": "movie", "title": "X", "external_ratings": scores}, t).info.get(
+            "ratings"
+        )
+
+    # Kodi rates out of 10 (InfoTagVideo.setRating drops anything above).
+    assert ratings({"metacritic": 82, "rotten_tomatoes": 91, "imdb_rating": 9.3, "imdb_votes": 2900000}) == [
+        ("imdb", 9.3, 2900000),
+        ("tomatometerallcritics", 9.1, 0),
+        ("metacritic", 8.2, 0),
+    ]
+    assert ratings({"rotten_tomatoes": 100}) == [("tomatometerallcritics", 10.0, 0)]
+    assert ratings({"imdb_rating": 7}) == [("imdb", 7.0, 0)]
+    assert ratings({"imdb_id": "tt1"}) is None and ratings(None) is None and ratings([]) is None
+    assert ratings({"imdb_rating": "9.3", "metacritic": None}) is None
+
+
 def test_watched_item_has_no_resume_and_offers_unwatch():
     e = listing.entry(
         {"id": "m", "type": "movie", "title": "X", "watched": True, "view_offset_ms": 5000, "duration_ms": 9000}, t

@@ -414,3 +414,35 @@ def test_play_on_nothing_waiting(kodi, server):
     server.routes[("POST", "/api/v1/playback/transfer/claim")] = (204, None)
     service.Service().claim_transfer()
     assert kodi["xbmc"].builtins == []
+
+
+# ── External ratings ────────────────────────────────────────────────────────
+
+
+def test_the_playing_movie_carries_the_named_ratings(kodi, server):
+    sign_in(kodi)
+    setup(server, "directPlay")
+    scores = {"imdb_id": "tt1", "imdb_rating": 9.3, "imdb_votes": 2900000, "rotten_tomatoes": 91, "metacritic": 82}
+    server.routes[("GET", "/api/v1/items/m1")] = (200, {"data": dict(ITEM, rating=8.7, external_ratings=scores)})
+    run("action=play&id=m1")
+    tag = resolved(kodi)[1].video
+    assert tag.ratings == {
+        "default": (8.7, 0),
+        "imdb": (9.3, 2900000),
+        "tomatometerallcritics": (9.1, 0),
+        "metacritic": (8.2, 0),
+    }
+    assert tag.default_rating == "default"  # the title's own rating is still the one shown
+
+
+def test_a_title_without_a_rating_shows_the_first_external_one(kodi, server):
+    import xbmcgui
+
+    from resources.lib.kodi import listitems
+
+    for rating in (None, 0):
+        info = {"ratings": [("imdb", 9.3, 10), ("metacritic", 8.2, 0)]}
+        if rating is not None:
+            info["rating"] = float(rating)
+        tag = listitems.video_tag(xbmcgui.ListItem(), info, "movie")
+        assert tag.default_rating == "imdb" and set(tag.ratings) == {"imdb", "metacritic"}

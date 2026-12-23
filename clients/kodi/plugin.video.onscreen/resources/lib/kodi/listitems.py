@@ -84,6 +84,12 @@ def video_tag(li, info, mediatype, resume=None):
         _call(tag, "setGenres", info["genres"])
     if "rating" in info:
         _call(tag, "setRating", info["rating"])
+    # Named ratings beside it. The title's own rating stays the default (the
+    # one every skin shows); without one, the first of these is.
+    default = not info.get("rating")
+    for kind, score, votes in info.get("ratings") or []:
+        _call(tag, "setRating", score, votes, kind, default)
+        default = False
     if "premiered" in info:
         _call(tag, "setPremiered", info["premiered"])
     if "duration" in info:

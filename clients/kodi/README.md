@@ -34,6 +34,8 @@ keeps the server the single source of truth, so there's nothing to rescan.
   Continue Watching, go to the show, and *Play with options…*. Options asks
   for the version (when there are several), the audio track and the
   subtitles, including a picture subtitle burned into a transcode.
+- **Ratings:** a movie's IMDb, Rotten Tomatoes and Metacritic scores go to Kodi
+  as named ratings (see below).
 - **Up Next:** with the Up Next add-on installed (*Add-ons → Search → Up
   Next*, from Kodi's repository; Kodi lists it as optional when installing
   this add-on but doesn't install it), the next episode is announced near the
@@ -101,6 +103,14 @@ and your preferred language. A picture subtitle (PGS, VobSub) can't become a
 file; picked in *Play with options…* for a remux or transcode, the server
 burns it into the picture (a full transcode). If the server can't, the title
 plays without it and says why.
+
+**Ratings.** The server sends the external scores with a movie's or show's own
+details, not in its lists, so Kodi has them for the movie it's playing. They're
+the rating types `imdb`, `tomatometerallcritics` and `metacritic`, which a skin
+shows with `ListItem.Rating(imdb)` / `VideoPlayer.Rating(metacritic)`. Kodi
+keeps every rating out of 10 and drops larger numbers, so 91% goes in as 9.1.
+The title's own rating stays the default, the only one Kodi's Estuary skin
+shows; a title without one uses the first of these.
 
 **Artwork.** Server artwork needs a credential. The only credential that fits
 in a URL lasts 24 hours, and Kodi caches images by URL, so it would download
