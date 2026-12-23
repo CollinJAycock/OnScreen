@@ -377,7 +377,7 @@ Replace `/path/to/your/media` with the actual path to your media library. Remove
 
 Release images are published as `ghcr.io/collinjaycock/onscreen:<version>`,
 with `:<major>.<minor>` (used above) and `:<major>` tags that follow the latest
-patch release. Pin a full version such as `:3.2.0` if you want upgrades only
+patch release. Pin a full version such as `:3.2.1` if you want upgrades only
 when you change the tag.
 
 If you'd rather not run a separate `migrate` service, drop it (and the
@@ -838,6 +838,15 @@ unready until they're applied.
 ## Upgrading
 
 Back up the database first (see [Database backups](#database-backups)).
+
+### v3.2.0 → v3.2.1
+
+Pull the new image (`ghcr.io/collinjaycock/onscreen:3.2`, or `:3.2.1`) or
+install the new binaries, and upgrade remote transcode workers with the
+server as usual. There are no migrations and nothing to configure.
+
+Coming from v3.1.x, follow the v3.1.x → v3.2.0 steps below; they apply to
+v3.2.1 too.
 
 ### v3.1.x → v3.2.0
 
