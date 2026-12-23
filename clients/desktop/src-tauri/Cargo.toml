@@ -133,7 +133,6 @@ souvlaki = "0.9"
 # wraps the COM calls we need to bypass that. macOS + Linux equivalents
 # still pending — they fall through to the cpal tight-buffer path.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_Foundation"] }
 wasapi = "0.28"
 
 [features]
