@@ -9,6 +9,22 @@ The v2.2.0 server lock was lifted after v2.3.0. Since v2.4, a breaking
 API change lands only when every first-party client moves with it — see
 [docs/server-lock.md](docs/server-lock.md).
 
+## [Unreleased]
+
+### Fixed
+
+- **PIN sign-in could loop on the Xbox, LG and Samsung apps.** Once a PIN
+  had expired on screen, the app's web view kept the server's "expired"
+  answer: Chromium treats a 410 with no cache headers as fresh for good,
+  and the poll's address is the same for every PIN. Every later poll got
+  that answer without reaching the server, so the pairing screen made a
+  new PIN every two seconds until the server refused more ("rate limit
+  exceeded"). The poll now skips the HTTP cache, which also frees a TV
+  already stuck this way, and the server marks every poll answer
+  `no-store`. The Xbox app and Steam Deck TV mode get the fix with the
+  server, which serves their app; LG and Samsung with their next store
+  release.
+
 ## [v3.2.0] — 2026-12-22
 
 ### Upgrade notes

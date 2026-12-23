@@ -5,8 +5,9 @@
 - **2026-12-21:** resubmitted as `com.onscreen.tv` 1.0.0, titled **OnScreen**
   (QA round 3, Seller Lounge status "QA Request"). Next: LG's QA email.
 - **2026-12-22:** 1.0.1 built (`OnScreen-LGContentStore-webOS-1.0.1-*.ipk`).
-  Its only change is a message when the server's daily two-factor limit
-  refuses a code. Hold it until LG finishes with 1.0.0. If 1.0.0 passes,
+  It adds a message when the server's daily two-factor limit refuses a
+  code, and fixes PIN sign-in looping on new PINs after a PIN once expired
+  (rebuilt with that fix). Hold it until LG finishes with 1.0.0. If 1.0.0 passes,
   1.0.1 goes up as the first update. If LG rejects 1.0.0, fix on top of
   1.0.1, and replace **both** ipks and the Test Info test-IPK zip (round 2
   failed on a stale test IPK).

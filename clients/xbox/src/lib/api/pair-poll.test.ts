@@ -43,4 +43,12 @@ describe('pair.poll', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 410 })));
     expect(await pair.poll('d')).toEqual({ status: 'expired' });
   });
+
+  it('skips the HTTP cache (a cached 410 made the pairing screen loop on new codes)', async () => {
+    const fetchMock = vi.fn(async () => new Response('', { status: 202 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await pair.poll('d');
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(init.cache).toBe('no-store');
+  });
 });
