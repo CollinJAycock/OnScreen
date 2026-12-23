@@ -1,7 +1,7 @@
 # Unraid template
 
 `onscreen.xml` is an Unraid Docker template for the OnScreen server
-(`ghcr.io/collinjaycock/onscreen:2`).
+(`ghcr.io/collinjaycock/onscreen:3`).
 
 ## Before using it
 
@@ -37,10 +37,17 @@ CA lists templates from a GitHub repository registered with it, plus a support
 thread on the Unraid forums:
 
 1. Test the template on a real Unraid server: install, sign in, add a library,
-   play something. **It has not been run on Unraid yet.**
+   play something. **It has not been run on Unraid yet.** (On
+   2026-12-23 the image ran in plain Docker with the template's user, folders
+   and settings: it started, scanned, played a converted film and wrote a
+   backup.)
 2. Open a support thread in the Unraid forums (Docker Containers board) for
    OnScreen, and put its URL in `<Support>` if you'd rather use it than
    GitHub Discussions.
-3. Submit the repository through CA's template submission process (see
-   the Community Applications "Application Policies" and submission post on
-   the Unraid forums).
+3. Make a separate public repository for the templates, which is what CA
+   recommends, with this XML file, an open-source `LICENSE` and a
+   `ca_profile.xml` that says who you are. Their
+   [starter repository](https://ca.unraid.net/submit/help) has both.
+4. Submit it at <https://ca.unraid.net/submit/new>, and run *Validate* and
+   *Scan* there. CA's policies ask maintainers to have two-factor sign-in on
+   GitHub.

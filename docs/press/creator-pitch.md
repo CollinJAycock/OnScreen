@@ -54,7 +54,7 @@ more than anything else in the email.
 | Awesome Open Source | "it's a fully open-source media server with no paid tier, which seems right in your lane." |
 | Techno Tim | "it would slot into a homelab services tour as a Plex alternative, and it's built on Postgres and Valkey like the rest of a modern stack." |
 | Jim's Garage | "it deploys with Docker Compose in a few lines, and the GPU transcode workers are a fun homelab extra." |
-| Christian Lempa | "it's a self-hosted media server with OIDC, SAML and LDAP in the free version, which I haven't seen elsewhere." |
+| Christian Lempa | "it's a self-hosted media server with OIDC, SAML and LDAP built in, with no plugin and no paid tier." |
 | Spaceinvader One | "there's an Unraid template for it now, and a lot of Unraid users are looking for a Plex alternative." |
 | IBRACORP | "there's an Unraid template for it, and the single sign-on and GPU transcoding fit your guides." |
 | TechHut | "it's a Jellyfin-style server written in Go on Postgres, with apps on almost every TV platform." |

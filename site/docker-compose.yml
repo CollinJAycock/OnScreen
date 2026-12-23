@@ -1,0 +1,80 @@
+# OnScreen, with the PostgreSQL and Valkey it needs.
+# Instructions: https://on-screen.tv/install.html
+#
+# Needs a file named .env next to this one, with:
+#   DB_PASS=...      any long random password
+#   SECRET_KEY=...   32 random bytes as 64 hex characters; keep a copy of it
+#   MEDIA=...        your media folder, for example /srv/media
+name: onscreen
+
+services:
+  server:
+    image: ghcr.io/collinjaycock/onscreen:3.2
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://onscreen:${DB_PASS:?set DB_PASS in .env}@postgres:5432/onscreen?sslmode=disable
+      VALKEY_URL: redis://valkey:6379
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      # Create and update the database tables at startup.
+      AUTO_MIGRATE: "true"
+      # A fixed name for this server, so an update doesn't look like a new one.
+      NODE_ID: onscreen
+      TZ: ${TZ:-UTC}
+    ports:
+      - "7070:7070"
+    volumes:
+      - ${MEDIA:?set MEDIA in .env}:/media:ro
+      # Database backups. Copy them to another machine now and then.
+      - backups:/var/backups/onscreen
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: onscreen
+      POSTGRES_PASSWORD: ${DB_PASS:?set DB_PASS in .env}
+    configs:
+      - source: app-role
+        target: /docker-entrypoint-initdb.d/05-app-role.sql
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U onscreen"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+configs:
+  # Runs once, on the first start: OnScreen gets an ordinary database account
+  # that owns its own database and nothing else, and the administrator account
+  # loses its password, so it only works from inside the container.
+  app-role:
+    content: |
+      \getenv pw POSTGRES_PASSWORD
+      SET log_statement = 'none';
+      SET log_min_error_statement = 'panic';
+      CREATE ROLE onscreen LOGIN PASSWORD :'pw';
+      ALTER DATABASE onscreen OWNER TO onscreen;
+      ALTER ROLE CURRENT_USER PASSWORD NULL;
+
+volumes:
+  database:
+  backups:

@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OnScreen — open-source media server</title>
-<meta name="description" content="OnScreen is an open-source, PostgreSQL-native media server for movies, TV, music, audiobooks, books and photos, with hardware transcoding, Live TV and DVR, and SSO in core under AGPLv3.">
+<title>OnScreen: free, open-source media server for your own files</title>
+<meta name="description" content="A free, open-source media server for movies, TV, music, audiobooks, books and photos, with hardware transcoding, Live TV and DVR, and apps for TV, phone and desktop.">
 <meta name="theme-color" content="#0a0910">
 <link rel="canonical" href="https://on-screen.tv/">
 <link rel="icon" href="/favicon.ico" sizes="any">
@@ -16,6 +16,20 @@
 <meta property="og:url" content="https://on-screen.tv/">
 <meta property="og:image" content="https://on-screen.tv/assets/og.jpg">
 <meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "OnScreen",
+  "url": "https://on-screen.tv/",
+  "image": "https://on-screen.tv/assets/og.jpg",
+  "description": "Open-source media server for movies, TV, music, audiobooks, books and photos.",
+  "applicationCategory": "MultimediaApplication",
+  "operatingSystem": "Linux, Windows, Docker",
+  "license": "https://www.gnu.org/licenses/agpl-3.0.html",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+}
+</script>
 <style>
   :root {
     --bg: #0a0910;
@@ -170,7 +184,7 @@
       <a href="#features">Features</a>
       <a href="#apps">Apps</a>
       <a href="#compare">Compare</a>
-      <a href="#start">Get started</a>
+      <a href="/install.html">Install</a>
       <a href="/press.html">Press</a>
       <a class="gh sponsor" href="https://github.com/sponsors/CollinJAycock"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21s-7.5-4.6-10-9.3C.4 8.6 2.1 4.5 6 4.1c2.1-.2 3.7.9 4.6 2.4.5.8 2.3.8 2.8 0 .9-1.5 2.5-2.6 4.6-2.4 3.9.4 5.6 4.5 4 7.6C19.5 16.4 12 21 12 21z"/></svg>Sponsor</a>
       <a class="gh" href="https://github.com/CollinJAycock/OnScreen">GitHub</a>
@@ -230,12 +244,12 @@
         <div class="card">
           <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div>
           <h3>Music for listeners</h3>
-          <p>MusicBrainz metadata, ReplayGain, gapless playback, lyrics, and a bit-perfect desktop engine with WASAPI exclusive mode.</p>
+          <p>MusicBrainz metadata, ReplayGain, gapless playback, lyrics, and a bit-perfect Windows app with WASAPI exclusive mode. <a href="/bit-perfect-music.html">More about music</a></p>
         </div>
         <div class="card">
           <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></div>
           <h3>Playback that adapts</h3>
-          <p>Each app tells the server what it can decode, and the server decides: direct play, remux or transcode. Adaptive bitrate, Dolby Vision where the TV supports it, and Chromecast for any video.</p>
+          <p>Each app tells the server what it can decode, and the server decides: direct play, remux or transcode. Adaptive bitrate, Dolby Vision where the TV supports it, and Chromecast for any video. <a href="/dolby-vision.html">More about Dolby Vision</a></p>
         </div>
       </div>
       <div class="media-types" aria-label="Library types">
@@ -298,18 +312,18 @@
     <div class="wrap">
       <p class="eyebrow">Compare</p>
       <h2>How it stacks up.</h2>
-      <p class="sub">A few highlights. The <a href="https://github.com/CollinJAycock/OnScreen/blob/main/docs/comparison-matrix.md">full comparison</a> covers fourteen areas, including where OnScreen is behind.</p>
+      <p class="sub">A few highlights. The <a href="/compare.html">full comparison</a> also says where OnScreen is behind, and when one of the others suits you better.</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th></th><th>OnScreen</th><th>Plex</th><th>Jellyfin</th><th>Emby</th></tr></thead>
           <tbody>
             <tr><td>Database</td><td class="us">PostgreSQL</td><td>SQLite</td><td>SQLite</td><td>SQLite</td></tr>
-            <tr><td>License</td><td class="us">AGPLv3</td><td>Proprietary</td><td>GPLv2</td><td>GPLv2 + proprietary</td></tr>
+            <tr><td>License</td><td class="us">AGPLv3</td><td>Proprietary</td><td>GPLv2</td><td>Proprietary</td></tr>
             <tr><td>Live TV &amp; DVR</td><td class="us y">Free</td><td class="p">Paid</td><td class="y">Free</td><td class="p">Paid</td></tr>
             <tr><td>Hardware transcoding</td><td class="us y">Free</td><td class="p">Paid</td><td class="y">Free</td><td class="p">Paid</td></tr>
-            <tr><td>OIDC / SAML / LDAP</td><td class="us y">Built in</td><td class="n">No</td><td class="p">Plugin</td><td class="p">Paid</td></tr>
-            <tr><td>Multi-node transcode fleet</td><td class="us y">Built in</td><td class="n">No</td><td class="n">No</td><td class="n">No</td></tr>
-            <tr><td>Books: CBZ, CBR and EPUB</td><td class="us y">Built in</td><td class="n">No</td><td class="p">Partial</td><td class="p">Partial</td></tr>
+            <tr><td>OIDC / SAML / LDAP</td><td class="us y">Built in</td><td class="n">No</td><td class="p">Plugins</td><td class="p">LDAP only, paid</td></tr>
+            <tr><td>Transcoding on several machines</td><td class="us y">Built in</td><td class="n">No</td><td class="p">With rffmpeg</td><td class="n">No</td></tr>
+            <tr><td>iPhone, iPad and Apple TV apps</td><td class="us n">No (web app)</td><td class="y">Yes</td><td class="y">Yes</td><td class="y">Yes</td></tr>
           </tbody>
         </table>
       </div>
@@ -320,17 +334,18 @@
     <div class="wrap">
       <p class="eyebrow">Get started</p>
       <h2>Up in a few minutes.</h2>
-      <p class="sub">OnScreen needs PostgreSQL 16+ and Valkey (or Redis) 7+ next to it. Point it at your media folder and open port 7070.</p>
+      <p class="sub">One Docker Compose file starts OnScreen with the PostgreSQL and Valkey it needs. The <a href="/install.html">install guide</a> explains each step.</p>
       <div class="code">
         <button class="copy" type="button" data-copy="quickstart">Copy</button>
-<pre id="quickstart"><span class="c"># Release images: ghcr.io/collinjaycock/onscreen (tags 3.2, 3)</span>
-docker run -p 7070:7070 \
-  -e DATABASE_URL="postgres://onscreen:${DB_PASS}@postgres:5432/onscreen?sslmode=disable" \
-  -e VALKEY_URL="redis://valkey:6379" \
-  -e SECRET_KEY="$(openssl rand -hex 32)" \
-  -e AUTO_MIGRATE=true \
-  -v /your/media:/media:ro \
-  ghcr.io/collinjaycock/onscreen:3.2</pre>
+<pre id="quickstart">mkdir onscreen &amp;&amp; cd onscreen
+curl -fsSLO https://on-screen.tv/docker-compose.yml
+<span class="c"># Change /srv/media to your media folder</span>
+cat &gt; .env &lt;&lt;EOF
+DB_PASS=$(openssl rand -hex 24)
+SECRET_KEY=$(openssl rand -hex 32)
+MEDIA=/srv/media
+EOF
+docker compose up -d</pre>
       </div>
       <ol class="steps">
         <li><b>1. Run the server</b>With Docker as above, or with the Windows and Linux installers from the GitHub releases.</li>
@@ -368,6 +383,8 @@ docker run -p 7070:7070 \
         <a href="https://github.com/CollinJAycock/OnScreen/releases">Releases</a>
         <a href="https://github.com/CollinJAycock/OnScreen/blob/main/CHANGELOG.md">Changelog</a>
         <a href="https://github.com/CollinJAycock/OnScreen/issues">Issues</a>
+        <a href="/install.html">Install</a>
+        <a href="/compare.html">Compare</a>
         <a href="/press.html">Press</a>
       </div>
     </div>

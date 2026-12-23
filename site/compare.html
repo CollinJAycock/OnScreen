@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OnScreen vs Plex, Jellyfin and Emby</title>
+<meta name="description" content="An honest comparison of four media servers: what is free, what needs a subscription, which TVs and phones have apps, and where OnScreen is behind.">
+<meta name="theme-color" content="#0a0910">
+<link rel="canonical" href="https://on-screen.tv/compare.html">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" href="/favicon-96x96.png" sizes="96x96">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta property="og:type" content="article">
+<meta property="og:title" content="OnScreen vs Plex, Jellyfin and Emby">
+<meta property="og:description" content="An honest comparison of four media servers: what is free, what needs a subscription, which TVs and phones have apps, and where OnScreen is behind.">
+<meta property="og:url" content="https://on-screen.tv/compare.html">
+<meta property="og:image" content="https://on-screen.tv/assets/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="/assets/page.css">
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/assets/icon-256.png" alt="" width="30" height="30">OnScreen</a>
+    <nav>
+      <a href="/compare.html" aria-current="page">Compare</a>
+      <a href="/install.html">Install</a>
+      <a href="/dolby-vision.html">Dolby Vision</a>
+      <a href="/bit-perfect-music.html">Music</a>
+      <a href="https://github.com/CollinJAycock/OnScreen">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <h1>OnScreen vs Plex, Jellyfin and Emby</h1>
+    <p class="lead">All four stream your own films, shows and music to your screens. They differ in what they charge for, which devices they have apps for, and how much setup they need. We make OnScreen, so this page also says plainly where it's behind.</p>
+    <p class="note">Checked on 23 December 2026, mostly against each product's own documentation (<a href="#sources">sources</a>).</p>
+
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col"></th><th scope="col">OnScreen</th><th scope="col">Plex</th><th scope="col">Jellyfin</th><th scope="col">Emby</th></tr></thead>
+        <tbody>
+            <tr><th scope="row">Price</th><td class="y">Free, no paid tier</td><td class="p">Free, with a paid Plex Pass</td><td class="y">Free, no paid tier</td><td class="p">Free, with a paid Emby Premiere</td></tr>
+            <tr><th scope="row">Source code</th><td class="y">Open, AGPLv3</td><td class="n">Closed</td><td class="y">Open, GPLv2</td><td class="n">Closed</td></tr>
+            <tr><th scope="row">Hardware transcoding</th><td class="y">Free</td><td class="p">Plex Pass</td><td class="y">Free</td><td class="p">Premiere</td></tr>
+            <tr><th scope="row">Live TV and DVR</th><td class="y">Free</td><td class="p">Plex Pass</td><td class="y">Free</td><td class="p">Premiere</td></tr>
+            <tr><th scope="row">Watching video away from home</th><td class="y">Free</td><td class="p">Plex Pass or Remote Watch Pass</td><td class="y">Free</td><td class="y">Free</td></tr>
+            <tr><th scope="row">Skip intro</th><td class="y">Built in</td><td class="p">Plex Pass</td><td class="p">With a plugin</td><td class="p">Premiere</td></tr>
+            <tr><th scope="row">Downloads to a phone</th><td class="y">Free, on Android</td><td class="p">Plex Pass</td><td class="y">Free</td><td class="p">Premiere</td></tr>
+            <tr><th scope="row">Sign-in with OIDC or SAML</th><td class="y">Built in</td><td class="n">No</td><td class="p">Community plugin</td><td class="n">No</td></tr>
+            <tr><th scope="row">Sign-in with LDAP</th><td class="y">Built in</td><td class="n">No</td><td class="y">Official plugin</td><td class="p">Premiere</td></tr>
+            <tr><th scope="row">Transcoding on a second machine</th><td class="y">Built in; it needs no shared folder</td><td class="n">No</td><td class="p">With rffmpeg on Linux, sharing the media folder</td><td class="n">No</td></tr>
+            <tr><th scope="row">Comics and e-books</th><td>CBZ, CBR and EPUB</td><td class="n">No</td><td class="y">CBZ, CBR, EPUB, PDF and more</td><td class="n">Not compared</td></tr>
+            <tr><th scope="row">iPhone, iPad and Apple TV apps</th><td class="n">No; use the web app in Safari</td><td class="y">Yes</td><td class="y">Yes</td><td class="y">Yes</td></tr>
+            <tr><th scope="row">Samsung and LG TV apps</th><td class="p">In store review</td><td class="y">Yes</td><td class="y">Yes</td><td class="y">Yes</td></tr>
+            <tr><th scope="row">Database</th><td>PostgreSQL</td><td>SQLite</td><td>SQLite</td><td>SQLite</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="text">
+      <h2>Where OnScreen is behind</h2>
+      <ul>
+        <li><b>No Apple apps.</b> iPhones, iPads, Macs and Apple TVs have only the web app. The other three have apps for Apple's devices.</li>
+        <li><b>Samsung, LG and Meta Quest apps aren't in the stores yet.</b> They're finished and waiting for review.</li>
+        <li><b>It's young.</b> The first release was in April 2026. The others have had many more years of use, and far more people to ask for help.</li>
+        <li><b>There's more to install.</b> OnScreen needs PostgreSQL and Valkey next to it. <a href="/install.html">Docker Compose sets up all three</a>, but Plex, Jellyfin and Emby are a single program.</li>
+        <li><b>Few plugins.</b> Jellyfin in particular has many more.</li>
+        <li><b>Dolby Vision profile 5 on ordinary screens</b> needs an NVIDIA card on the server. Jellyfin converts it on more kinds of hardware. (<a href="/dolby-vision.html">More about Dolby Vision</a>.)</li>
+        <li><b>No AirPlay, DLNA or watching together in sync.</b></li>
+      </ul>
+
+      <h2>Which one fits you?</h2>
+      <h3>Choose Plex if…</h3>
+      <p>you want the least setup and the widest choice of apps, share with people who won't configure anything, and don't mind paying and signing in with a Plex account.</p>
+      <h3>Choose Jellyfin if…</h3>
+      <p>you want free, open-source software with a big community, apps for Apple devices, and a single program to install.</p>
+      <h3>Choose Emby if…</h3>
+      <p>you like a polished server with apps for nearly everything and are happy to pay for Premiere, once or by subscription.</p>
+      <h3>Choose OnScreen if…</h3>
+      <p>you want everything included with no paid tier, already run (or would rather run) PostgreSQL, sign people in through your own identity provider, or want to spread transcoding over several machines. It also covers <a href="/bit-perfect-music.html">bit-perfect music</a>, audiobooks, podcasts, books and photos in the same server.</p>
+
+      <h2>Moving to OnScreen</h2>
+      <p>You can run it next to your current server: point it at the same folders, read-only, and it leaves your files alone. An import page then connects to Plex, Jellyfin or Emby and copies over what's been watched, resume points, ratings, favorites, playlists and history, after showing you what it matched.</p>
+
+      <h2 id="sources">Sources</h2>
+      <ul>
+        <li><b>Plex:</b> <a href="https://www.plex.tv/plans/">plans</a>, <a href="https://support.plex.tv/articles/115002178853-using-hardware-accelerated-streaming/">hardware-accelerated streaming</a>, <a href="https://support.plex.tv/articles/requirements-for-remote-playback-of-personal-media/">remote playback requirements</a>.</li>
+        <li><b>Jellyfin</b> (12.4): <a href="https://jellyfin.org/downloads/clients/all">apps</a>, <a href="https://jellyfin.org/docs/general/post-install/transcoding/hardware-acceleration/">hardware acceleration</a>, <a href="https://jellyfin.org/docs/general/server/metadata/media-segments/">media segments</a>, <a href="https://jellyfin.org/docs/general/server/media/books/">books</a>, <a href="https://jellyfin.org/docs/general/administration/configuration/">database</a>. The long-standing sign-in plugin for OIDC and SAML was <a href="https://github.com/9p4/jellyfin-plugin-sso">archived in May 2026</a>; others have continued it.</li>
+        <li><b>Emby:</b> <a href="https://emby.media/support/articles/Premiere-Feature-Matrix.html">what Premiere includes</a>.</li>
+        <li><b>OnScreen:</b> the <a href="https://github.com/CollinJAycock/OnScreen/blob/main/docs/comparison-matrix.md">long version of this comparison</a>.</li>
+      </ul>
+      <p>Is something here wrong or out of date? <a href="https://github.com/CollinJAycock/OnScreen/issues">Tell us</a> and we'll fix it. Plex, Jellyfin and Emby are trademarks of their owners, who have nothing to do with this page.</p>
+      <div class="next"><a class="btn primary" href="/install.html">Install OnScreen</a><a class="btn" href="/#apps">See the apps</a></div>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">© OnScreen contributors · <a href="/">on-screen.tv</a> · <a href="https://github.com/CollinJAycock/OnScreen">GitHub</a> · <a href="/press.html">Press</a></div>
+</footer>
+</body>
+</html>

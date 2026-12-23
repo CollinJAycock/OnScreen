@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bit-perfect music from your own server</title>
+<meta name="description" content="Stream FLAC, hi-res and DSD from your own server, bit-perfect on Windows with WASAPI exclusive mode, with gapless albums, ReplayGain and synced lyrics.">
+<meta name="theme-color" content="#0a0910">
+<link rel="canonical" href="https://on-screen.tv/bit-perfect-music.html">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" href="/favicon-96x96.png" sizes="96x96">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Bit-perfect music from your own server">
+<meta property="og:description" content="Stream FLAC, hi-res and DSD from your own server, bit-perfect on Windows with WASAPI exclusive mode, with gapless albums, ReplayGain and synced lyrics.">
+<meta property="og:url" content="https://on-screen.tv/bit-perfect-music.html">
+<meta property="og:image" content="https://on-screen.tv/assets/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="/assets/page.css">
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/assets/icon-256.png" alt="" width="30" height="30">OnScreen</a>
+    <nav>
+      <a href="/compare.html">Compare</a>
+      <a href="/install.html">Install</a>
+      <a href="/dolby-vision.html">Dolby Vision</a>
+      <a href="/bit-perfect-music.html" aria-current="page">Music</a>
+      <a href="https://github.com/CollinJAycock/OnScreen">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <h1>Bit-perfect music from your own server</h1>
+    <p class="lead">OnScreen's music side is made for people who care how it sounds: your files reach your DAC as they are, albums play without gaps, and tags come from MusicBrainz.</p>
+
+    <div class="text">
+      <h2>What bit-perfect means here</h2>
+      <p>Windows normally mixes every sound together and converts it to one sample rate. The OnScreen desktop app can take the output device for itself instead (WASAPI exclusive mode) and send the file's own samples at its own sample rate and bit depth, untouched. If the device refuses, the app falls back to normal output rather than go silent.</p>
+      <p>To use it, open the audio page in the desktop app's settings, turn on the native engine and exclusive mode, and leave the volume at 100% and ReplayGain off. Changing either changes the samples, which is what they're for.</p>
+
+      <h2>What it plays</h2>
+      <ul>
+        <li><b>FLAC and ALAC</b>, including hi-res, plus the usual lossy formats.</li>
+        <li><b>DSD</b> (DSF and uncompressed DFF, DSD64 to DSD256), converted to 24-bit PCM. DSD over DoP is there as an option, but we haven't been able to try it on a DoP DAC yet.</li>
+      </ul>
+
+      <h2>For whole albums</h2>
+      <ul>
+        <li><b>Gapless playback</b> on the desktop, the web and the Android phone app.</li>
+        <li><b>ReplayGain</b>, by track or by album, with a limit that prevents clipping. Files without the tags can be measured by the server.</li>
+        <li><b>Synced lyrics</b>, from your files or from LRCLIB.</li>
+        <li><b>Quality badges</b> for lossless and hi-res, and the real sample rate and bit depth of every file.</li>
+        <li><b>Scrobbling</b> to Last.fm and ListenBrainz.</li>
+        <li><b>Android Auto</b> and offline downloads on the phone.</li>
+      </ul>
+
+      <h2>The limits</h2>
+      <ul>
+        <li>Bit-perfect output is for Windows. On Linux the desktop app plays through the system's mixer, and there's no Mac app.</li>
+        <li>The web player and the TV apps go through the browser's or the TV's own sound system.</li>
+      </ul>
+      <div class="next"><a class="btn primary" href="/install.html">Install OnScreen</a><a class="btn" href="https://github.com/CollinJAycock/OnScreen/releases/latest">Desktop app downloads</a></div>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">© OnScreen contributors · <a href="/">on-screen.tv</a> · <a href="https://github.com/CollinJAycock/OnScreen">GitHub</a> · <a href="/press.html">Press</a></div>
+</footer>
+</body>
+</html>

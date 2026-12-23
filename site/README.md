@@ -1,6 +1,6 @@
 # on-screen.tv
 
-The project's one-page website, served from S3 through CloudFront (AWS profile
+The project's website, served from S3 through CloudFront (AWS profile
 `loadHub`): bucket `on-screen-site-353750335352` (us-east-2, private, read by
 CloudFront through origin access control `on-screen-site-oac`), with the
 `on-screen-www-redirect` CloudFront function sending `www.on-screen.tv` to
@@ -9,6 +9,15 @@ CloudFront through origin access control `on-screen-site-oac`), with the
 Plain HTML and CSS with no build step, no third-party fonts or scripts, and no
 cookies. Screenshots come from `docs/store-assets` and show only openly
 licensed media (credited in the footer).
+
+Pages: `index.html`, `install.html`, `compare.html`, `dolby-vision.html`,
+`bit-perfect-music.html` and `press.html`. The text pages share
+`assets/page.css`; list a new page in `sitemap.xml`.
+
+- `docker-compose.yml` is what the install guide tells people to download.
+  At a release, change its image tag and start it once from an empty folder.
+- `compare.html` makes claims about other products. Check them against those
+  products' own pages before changing it, and update its "Checked on" date.
 
 Preview locally:
 
