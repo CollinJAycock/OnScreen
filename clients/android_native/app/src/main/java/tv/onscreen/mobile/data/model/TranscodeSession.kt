@@ -21,6 +21,13 @@ data class TranscodeSession(
     /** Seconds of segment 0 with no audio yet (an AC3 -> AAC re-encode after a
      *  mid-stream seek): a Cast receiver is LOADed past it. Null / 0 = none. */
     val seg0_audio_gap_sec: Double? = null,
+    /** v3.3. True when this session's sound is filtered for night mode. Null
+     *  (absent) = it isn't, whatever was asked for: an older server, no
+     *  worker that can, or no sound. */
+    val night_mode: Boolean? = null,
+    /** v3.3. The fastest speed this session converts for: played faster, it
+     *  runs dry. Null (absent) = 1, normal speed only. */
+    val playback_rate: Float? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -37,6 +44,12 @@ data class TranscodeRequest(
      *  with 400 INVALID_SUBTITLE_STREAM / SUBTITLE_NOT_IMAGE /
      *  BURN_IN_UNSUPPORTED (a stacked movie). */
     val burn_subtitle_stream_index: Int? = null,
+    /** v3.3. True asks for night mode (the server evens out the loudness).
+     *  Null (left out) when it's off. */
+    val night_mode: Boolean? = null,
+    /** v3.3. The speed the session must keep up with, sent only above 1.
+     *  Null (left out) = normal speed. */
+    val playback_rate: Float? = null,
 )
 
 /** Body for POST /items/{id}/playback-decision. The capability profile rides the
@@ -44,6 +57,9 @@ data class TranscodeRequest(
 @JsonClass(generateAdapter = true)
 data class PlaybackDecisionRequest(
     val file_id: String? = null,
+    /** v3.3. True asks for a verdict with night mode's filter in it. Null
+     *  (left out) when it's off. */
+    val night_mode: Boolean? = null,
 )
 
 /** Server-authoritative play decision: "directPlay" | "directStream" |
@@ -65,6 +81,9 @@ data class PlaybackDecision(
      *  it — what to fall back to if the version won't play. */
     val source_decision: String? = null,
     val source_reason: String? = null,
+    /** v3.3. True when the server will filter the sound for night mode; the
+     *  verdict is then never "directPlay". Null (absent) = it won't. */
+    val night_mode: Boolean? = null,
 )
 
 @JsonClass(generateAdapter = true)
