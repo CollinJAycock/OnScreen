@@ -77,6 +77,30 @@ class CastHlsTest {
     }
 
     @Test
+    fun `night mode follows the server's verdict`() {
+        // The server never answers directPlay when it will filter the sound.
+        assertThat(CastHls.route("directStream", directCastable = true, audioOnly = false, nightMode = true))
+            .isEqualTo(Route.Hls(videoCopy = true))
+        assertThat(CastHls.route("transcode", directCastable = false, audioOnly = false, nightMode = true))
+            .isEqualTo(Route.Hls(videoCopy = false))
+        // An older one, which won't: the file casts as it always did.
+        assertThat(CastHls.route("directPlay", directCastable = true, audioOnly = false, nightMode = true))
+            .isEqualTo(Route.Direct)
+        assertThat(CastHls.route("damaged", directCastable = true, audioOnly = false, nightMode = true))
+            .isEqualTo(Route.Refuse(CastHls.Refusal.DAMAGED))
+    }
+
+    @Test
+    fun `night mode with no verdict remuxes a file the receiver plays itself`() {
+        assertThat(CastHls.route(null, directCastable = true, audioOnly = false, nightMode = true))
+            .isEqualTo(Route.Hls(videoCopy = true))
+        assertThat(CastHls.route(null, directCastable = false, audioOnly = false, nightMode = true))
+            .isEqualTo(Route.Hls(videoCopy = false))
+        assertThat(CastHls.route(null, directCastable = true, audioOnly = true, nightMode = true))
+            .isEqualTo(Route.Direct)
+    }
+
+    @Test
     fun `progress goes under the Chromecast's name`() {
         assertThat(CastHls.clientName("Living Room")).isEqualTo("Chromecast — Living Room")
         assertThat(CastHls.clientName("  ")).isEqualTo("Chromecast")

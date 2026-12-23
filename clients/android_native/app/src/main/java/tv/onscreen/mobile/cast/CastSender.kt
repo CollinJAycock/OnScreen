@@ -55,6 +55,8 @@ object CastSender {
     fun load(
         context: Context,
         payload: CastMediaInfo.Payload,
+        /** False loads it paused. */
+        autoplay: Boolean = true,
         /** The receiver's answer to the LOAD: true once it is playing it,
          *  false when it failed (a media error, an unsupported stream).
          *  Called on the main thread; not called when this returns false. */
@@ -132,7 +134,7 @@ object CastSender {
             // setStreamDuration above, and unlike the web chrome.cast SDK
             // whose currentTime is seconds), so convert here.
             .setCurrentTime((payload.positionSeconds * 1000).toLong())
-            .setAutoplay(true)
+            .setAutoplay(autoplay)
             .apply {
                 payload.textTracks.firstOrNull()?.let { setActiveTrackIds(longArrayOf(it.id)) }
             }
