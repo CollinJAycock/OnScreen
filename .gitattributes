@@ -13,3 +13,6 @@ site/kodi/** -text
 # bytes as one built on Linux. text=auto leaves the images alone.
 clients/kodi/plugin.video.onscreen/** text=auto eol=lf
 clients/kodi/repository.onscreen/** text=auto eol=lf
+
+# Read by psql inside the postgres container; mounted from the checkout.
+docker/postgres/*.sql text eol=lf

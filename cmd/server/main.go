@@ -313,6 +313,7 @@ func run() error {
 		return fmt.Errorf("rw db pool: %w", err)
 	}
 	defer rwPool.Close()
+	db.WarnIfSuperuser(ctx, rwPool, logger)
 
 	// The read pool serves request-path reads (plus a few short background
 	// reads), so it gets a statement_timeout (db.WithStatementTimeout): a few

@@ -169,6 +169,8 @@ then migrate (the systemd unit's `ExecStartPre` does that on start). If
 `pg_restore` exits non-zero and prints `cannot drop inherited constraint` once
 per partition of the partitioned tables; that is expected with `--clean` on
 this schema and the data still lands (the API path filters it out for you).
+So is `must be owner of extension`, twice per extension, where the superuser
+created them (an install converted to an ordinary role, managed Postgres).
 Any other error is real. Without the `migrate` service, set
 `AUTO_MIGRATE=true` on the server or run `goose -dir internal/db/migrations
 postgres "$DATABASE_URL" up`.

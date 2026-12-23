@@ -9,7 +9,13 @@ OnScreen needs two other containers, both available in Community Applications:
 
 1. **PostgreSQL 16+**: the stock `postgres:16` image is enough. OnScreen only
    uses the `pg_trgm`, `pgcrypto` and `unaccent` extensions, which ship with it.
-   Create a database and user named `onscreen`.
+   Create a user named `onscreen` and a database named `onscreen` that it owns.
+   Don't use the image's `POSTGRES_USER` for it: that one is a superuser.
+   In the Postgres container's console (with your own password):
+
+   ```bash
+   psql -U postgres -c "CREATE USER onscreen PASSWORD 'your-password'" -c "CREATE DATABASE onscreen OWNER onscreen"
+   ```
 2. **Valkey or Redis 7+**.
 
 Then fill in `DATABASE_URL`, `VALKEY_URL` and a `SECRET_KEY`

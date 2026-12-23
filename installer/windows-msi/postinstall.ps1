@@ -22,6 +22,11 @@ $dataRoot = "$env:ProgramData\OnScreen"
 $pgdata   = "$dataRoot\pgdata"
 $logs     = "$dataRoot\logs"
 $envFile  = "$InstallDir\.env"
+# Password of the cluster's superuser, "postgres", for the administrator.
+# OnScreen doesn't use it: it connects as "onscreen", an ordinary role that
+# owns the database, with the password in .env. (Clusters from before v3.3
+# have no such file; there .env holds the superuser's password.)
+$pgAdminFile = "$dataRoot\postgres-superuser-password.txt"
 
 New-Item -ItemType Directory -Path $dataRoot, $logs -Force | Out-Null
 
@@ -334,6 +339,8 @@ try {
         $pgPassword = New-Secret 24
         $pwFile = Join-Path $env:TEMP "onscreen-pg-pw.txt"
         [System.IO.File]::WriteAllText($pwFile, $pgPassword, [System.Text.Encoding]::ASCII)
+        [System.IO.File]::WriteAllText($pgAdminFile, $pgPassword, [System.Text.Encoding]::ASCII)
+        Protect-SecretFile $pgAdminFile
 
         $initdb = "$InstallDir\pgsql\bin\initdb.exe"
         # --auth=scram-sha-256: initdb's default method is "trust", which let ANY
@@ -352,11 +359,19 @@ try {
         Write-Log "Postgres: cluster already initialised; skipping initdb"
         if (Test-Path $envFile) {
             $existing = Get-Content $envFile | Where-Object { $_ -match '^DATABASE_URL=' }
-            if ($existing -and $existing -match 'postgres://postgres:([^@]+)@') {
-                $pgPassword = [uri]::UnescapeDataString($Matches[1])
+            if ($existing -and $existing -match 'postgres://([^:@/]+):([^@]+)@') {
+                $dbRole = [uri]::UnescapeDataString($Matches[1])
+                $dbPassword = [uri]::UnescapeDataString($Matches[2])
             }
         }
-        if (-not $pgPassword) {
+        # Needed only to finish an install that stopped before step 2 did.
+        if (Test-Path $pgAdminFile) {
+            $pgPassword = [System.IO.File]::ReadAllText($pgAdminFile).Trim()
+        } elseif ($dbRole -eq 'postgres') {
+            $pgPassword = $dbPassword
+        }
+        $bootstrapped = Test-Path "$dataRoot\.db-bootstrapped"
+        if (($bootstrapped -and -not $dbPassword) -or (-not $bootstrapped -and -not $pgPassword)) {
             throw "Existing Postgres cluster found but no recoverable password in .env; cannot proceed safely"
         }
     }
@@ -382,7 +397,10 @@ try {
         }
     }
 
-    # -- 2. Start Postgres briefly to create the onscreen database (fresh only). --
+    # -- 2. Start Postgres briefly to create the onscreen role and database
+    #       (fresh only). The role owns the database and is nothing more: as a
+    #       superuser, an SQL injection or a crafted backup could run OS
+    #       commands as the Postgres service account (COPY ... TO PROGRAM). --
     if (-not (Test-Path "$dataRoot\.db-bootstrapped")) {
         # The postmaster (and the cmd.exe that opens -l's log file) run under
         # the restricted token: they need pgdata AND logs. No-op if step 1
@@ -406,14 +424,39 @@ try {
         try {
             $env:PGPASSWORD = $pgPassword
             $psql = "$InstallDir\pgsql\bin\psql.exe"
-            & $psql -h localhost -U postgres -tAc "CREATE DATABASE onscreen;" 2>&1 |
+            # .env already there with an onscreen role (a repair): keep its password.
+            if ($dbRole -ne 'onscreen') {
+                $dbRole = 'onscreen'
+                $dbPassword = New-Secret 24
+            }
+            # The password goes through the environment (\getenv), not argv, and
+            # statement logging is off for it. Every step can be repeated.
+            $env:ONSCREEN_DB_PASSWORD = $dbPassword
+            $bootstrapSql = "$dataRoot\bootstrap.sql"
+            [System.IO.File]::WriteAllText($bootstrapSql, @'
+\getenv pw ONSCREEN_DB_PASSWORD
+SET log_statement = 'none';
+SET log_min_duration_statement = -1;
+SET log_min_error_statement = 'panic';
+SELECT 'CREATE ROLE onscreen' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'onscreen') \gexec
+ALTER ROLE onscreen LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'pw';
+SELECT 'CREATE DATABASE onscreen OWNER onscreen' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'onscreen') \gexec
+ALTER DATABASE onscreen OWNER TO onscreen;
+'@, [System.Text.Encoding]::ASCII)
+            $prevEAP = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            & $psql -X -q -h localhost -U postgres -v ON_ERROR_STOP=1 -f $bootstrapSql 2>&1 |
                 ForEach-Object { Write-Log "  psql: $_" }
-            if ($LASTEXITCODE -ne 0) { throw "CREATE DATABASE failed" }
+            $psqlExit = $LASTEXITCODE
+            $ErrorActionPreference = $prevEAP
+            Remove-Item -Force $bootstrapSql
+            if ($psqlExit -ne 0) { throw "creating the onscreen role and database failed (exit $psqlExit)" }
             New-Item -ItemType File -Path "$dataRoot\.db-bootstrapped" -Force | Out-Null
         } finally {
             & $pgctl -D $pgdata -m fast -w stop 2>&1 |
                 ForEach-Object { Write-Log "  pg_ctl stop: $_" }
             $env:PGPASSWORD = $null
+            $env:ONSCREEN_DB_PASSWORD = $null
         }
     }
 } finally {
@@ -423,11 +466,11 @@ try {
 # -- 3. Generate .env (fresh only). --
 if (-not (Test-Path $envFile)) {
     $secretKey = New-Secret 32
-    $pgUrl = "postgres://postgres:$([uri]::EscapeDataString($pgPassword))@localhost:5432/onscreen?sslmode=disable"
+    $pgUrl = "postgres://${dbRole}:$([uri]::EscapeDataString($dbPassword))@localhost:5432/onscreen?sslmode=disable"
     @"
 # Auto-generated by OnScreen installer. Edit if you know what you're doing -
-# DATABASE_URL's password matches the bundled Postgres cluster's `postgres`
-# role; changing it here without rotating in the database will break startup.
+# DATABASE_URL's password is the bundled Postgres cluster's $dbRole role's;
+# changing it here without rotating in the database will break startup.
 DATABASE_URL="$pgUrl"
 VALKEY_URL="redis://localhost:6379"
 SECRET_KEY="$secretKey"
@@ -481,8 +524,8 @@ if ($pgHbaChanged) {
     # throw before the exit code is checked, so relax it for this probe.
     $prevEAP = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    $env:PGPASSWORD = $pgPassword
-    & "$InstallDir\pgsql\bin\psql.exe" -h localhost -U postgres -d onscreen -tAc "SELECT 1" 2>&1 | Out-Null
+    $env:PGPASSWORD = $dbPassword
+    & "$InstallDir\pgsql\bin\psql.exe" -h localhost -U $dbRole -d onscreen -tAc "SELECT 1" 2>&1 | Out-Null
     $authOk = ($LASTEXITCODE -eq 0)
     $env:PGPASSWORD = $null
     if ($authOk) {
@@ -491,7 +534,7 @@ if ($pgHbaChanged) {
     } else {
         Copy-Item $pgHbaBackup $pgHba -Force
         & "$InstallDir\pgsql\bin\pg_ctl.exe" reload -D $pgdata 2>&1 | ForEach-Object { Write-Log "  pg_ctl reload: $_" }
-        Write-Log "WARNING: the password in $envFile does not authenticate as 'postgres'; restored the old pg_hba.conf, which still uses TRUST (any local process can connect as superuser). Fix the password in .env, then change 'trust' to 'scram-sha-256' in $pgHba and restart the OnScreenPostgres service."
+        Write-Log "WARNING: the password in $envFile does not authenticate as '$dbRole'; restored the old pg_hba.conf, which still uses TRUST (any local process can connect as superuser). Fix the password in .env, then change 'trust' to 'scram-sha-256' in $pgHba and restart the OnScreenPostgres service."
     }
     $ErrorActionPreference = $prevEAP
 }

@@ -18,8 +18,8 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # Postgres password. docker-compose.deps.yml has no default any more (the old
-# one, "onscreen", is public and the role is a superuser reachable by every
-# local process on the loopback port). Compose reads DB_PASS from .env in this
+# one, "onscreen", is public and every local process can reach the loopback
+# port). Compose reads DB_PASS from .env in this
 # directory; generate a random one on first run and point DATABASE_URL at it.
 $envPath = Join-Path $PSScriptRoot ".env"
 if (-not (Test-Path $envPath)) {
@@ -60,7 +60,7 @@ if ($LASTEXITCODE -ne 0) { throw "docker compose up failed (exit $LASTEXITCODE)"
 Write-Host "==> Waiting for Postgres ready (up to 60s)..." -ForegroundColor Cyan
 $deadline = (Get-Date).AddSeconds(60)
 while ((Get-Date) -lt $deadline) {
-    docker compose -f $compose exec -T postgres pg_isready -U onscreen 2>$null | Out-Null
+    docker compose -f $compose exec -T postgres pg_isready -h 127.0.0.1 -U onscreen 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0) { break }
     Start-Sleep -Seconds 1
 }

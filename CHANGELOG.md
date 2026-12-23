@@ -9,6 +9,36 @@ The v2.2.0 server lock was lifted after v2.3.0. Since v2.4, a breaking
 API change lands only when every first-party client moves with it — see
 [docs/server-lock.md](docs/server-lock.md).
 
+## [Unreleased]
+
+### Upgrade notes
+
+- **Optional: stop the database role being a superuser.** In Docker
+  installs created before this release, OnScreen connects to Postgres as
+  the image's superuser. That keeps working, and the server now logs a
+  warning at startup. To convert an install, see "Run as an ordinary
+  database role" in [docs/deployment.md](docs/deployment.md); it takes a
+  minute and `DATABASE_URL` doesn't change.
+- The compose files now mount `docker/postgres/init-app-role.sql`. If you
+  copy a compose file elsewhere, copy that file with it.
+
+### Security
+
+- **New installs connect to Postgres as an ordinary role** that owns the
+  OnScreen database and nothing else, in every compose file, the Linux and
+  Windows bundles and the Windows installer. As a superuser, an SQL
+  injection or a crafted backup could have run commands on the database
+  host. The superuser, `postgres`, can't log in over the network in the
+  Docker installs; the Windows installer keeps its password in a file only
+  administrators can read.
+
+### Fixed
+
+- Restoring a backup no longer reports errors when the database's
+  extensions belong to another role, as on managed Postgres.
+- The Postgres health check in the compose files no longer passes while
+  the database is still being set up on the first start.
+
 ## [v3.2.1] — 2026-12-22
 
 A patch release for PIN sign-in. No migrations, no configuration and no

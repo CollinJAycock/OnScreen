@@ -268,7 +268,27 @@ EOF
 `DB_PASS` is required (compose refuses to start without it) and `SECRET_KEY`
 must be a real random key: the server refuses to boot with a placeholder value.
 
-### 3. Create `docker-compose.yml`
+### 3. Create `init-app-role.sql`
+
+Postgres runs this once, when it creates its data directory. It gives OnScreen
+an ordinary database role, `onscreen`, instead of the image's superuser. (It is
+[`docker/postgres/init-app-role.sql`](../docker/postgres/init-app-role.sql)
+without the comments.)
+
+```bash
+cat > init-app-role.sql <<'EOF'
+\getenv pw POSTGRES_PASSWORD
+SET log_statement = 'none';
+SET log_min_duration_statement = -1;
+SET log_min_error_statement = 'panic';
+CREATE ROLE onscreen LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
+	PASSWORD :'pw';
+ALTER DATABASE :"DBNAME" OWNER TO onscreen;
+ALTER ROLE CURRENT_USER PASSWORD NULL;
+EOF
+```
+
+### 4. Create `docker-compose.yml`
 
 ```yaml
 name: onscreen
@@ -277,15 +297,15 @@ services:
   postgres:
     image: pgvector/pgvector:pg16   # same as docker/docker-compose.yml; any PostgreSQL 16+ image works
     environment:
-      POSTGRES_USER: onscreen
       POSTGRES_PASSWORD: ${DB_PASS:?DB_PASS is required}
       POSTGRES_DB: onscreen
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./init-app-role.sql:/docker-entrypoint-initdb.d/05-app-role.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U onscreen"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U onscreen"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -393,10 +413,11 @@ nothing in its log, and the server doesn't start until it is done; `server
 migrate` and `AUTO_MIGRATE` give the run 15 minutes and log every 30 seconds
 which session they are waiting on. If `migrate` sits at 00070 (or 00075), list the
 sessions it waits for, then let them finish or end one with
-`SELECT pg_terminate_backend(<pid>)`:
+`SELECT pg_terminate_backend(<pid>)` (on an install from before v3.3 that was
+not converted, use `-U onscreen`):
 
 ```bash
-docker compose exec postgres psql -U onscreen -d onscreen -c "
+docker compose exec postgres psql -U postgres -d onscreen -c "
   SELECT b.pid, now() - b.xact_start AS open_for, b.application_name, left(b.query, 80) AS query
   FROM pg_stat_activity w
   CROSS JOIN LATERAL unnest(pg_blocking_pids(w.pid)) AS bp(pid)
@@ -416,7 +437,7 @@ replace `entrypoint` and `command` with
       DATABASE_URL: postgres://onscreen:${DB_PASS:?DB_PASS is required}@postgres:5432/onscreen?sslmode=disable
 ```
 
-### 4. Start everything
+### 5. Start everything
 
 ```bash
 docker compose up -d
@@ -715,6 +736,10 @@ CREATE USER onscreen WITH PASSWORD 'your-password';
 CREATE DATABASE onscreen OWNER onscreen;
 ```
 
+OnScreen needs nothing more than a role that owns its database. Don't give it
+a superuser: an SQL injection or a crafted backup could then run commands on
+the database host. The server logs a warning at startup if it has one.
+
 The first migration creates the `pg_trgm`, `pgcrypto` and `unaccent`
 extensions. They ship with PostgreSQL and are trusted extensions, so the
 database owner can create them. If your role can't, create them once as a
@@ -726,6 +751,41 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE EXTENSION IF NOT EXISTS unaccent;
 ```
+
+### Run as an ordinary database role
+
+New installs already do. In Docker installs created before v3.3, `onscreen` is
+the Postgres superuser. They keep working, with a warning in the server log at
+startup. Converting one is optional and takes a minute; the role keeps its name
+and password, so `DATABASE_URL` and `DB_PASS` don't change.
+
+1. Take a backup and download it (**Settings ▸ Backup**, or `pg_dump`).
+2. Stop everything that uses the database, then run
+   [`convert-app-role.sql`](../docker/postgres/convert-app-role.sql) inside the
+   Postgres container (add your `-f` options if you use them):
+
+   ```bash
+   docker compose stop server worker
+   docker compose exec -T postgres psql -X -U onscreen -d onscreen < docker/postgres/convert-app-role.sql
+   docker compose start server worker
+   ```
+
+It either finishes with `Done` or changes nothing and says why, and it can be
+run again. In a primary/standby pair, run it on the primary only.
+
+From then on, administer Postgres as `postgres`, from inside the container
+(that role has no password, so it can't log in over the network):
+
+```bash
+docker compose exec postgres psql -U postgres -d onscreen
+```
+
+For a Postgres you run yourself, make a role that owns the database (above),
+dump the old database, restore it into the new one with
+`pg_restore --no-owner --no-acl`, and point `DATABASE_URL` at it. The Windows
+installer sets new installs up this way too, and keeps the superuser's password
+in `%ProgramData%\OnScreen\postgres-superuser-password.txt` (administrators
+only); existing Windows installs keep the `postgres` role for now.
 
 ### Run migrations
 
@@ -864,7 +924,7 @@ v3.2.1 too.
    waits for every transaction already open, and `server migrate` /
    `AUTO_MIGRATE` allow 15 minutes and log what they wait on. The plain
    goose `migrate` service waits without a limit; step 3 of
-   [Create `docker-compose.yml`](#3-create-docker-composeyml) shows how to
+   [Create `docker-compose.yml`](#4-create-docker-composeyml) shows how to
    list the sessions it waits for.
 4. **Check the environment:**
    - `NODE_ID` is `onscreen` in the shipped compose files and the Unraid
@@ -1389,6 +1449,7 @@ All three required environment variables must be set: `DATABASE_URL`, `VALKEY_UR
 
 ### Migrations fail
 
+- `password authentication failed for user "onscreen"` on a **new** Docker install: the script that creates the role didn't run on the first start, usually because `init-app-role.sql` was missing or unreadable. Put the file in place, run `docker compose up -d --force-recreate postgres`, then run it by hand: `docker compose exec postgres psql -U postgres -d onscreen -f /docker-entrypoint-initdb.d/05-app-role.sql`. On an install that worked before, `DB_PASS` no longer matches the database's password instead.
 - The first migration creates the `pg_trgm`, `pgcrypto` and `unaccent` extensions. If it fails on one of them, create them as a superuser (see [Create the database](#create-the-database)); on distributions that split them out, install the PostgreSQL contrib package.
 - Check that the database user has schema creation privileges.
 - Run `goose status` to see which migrations have been applied.

@@ -248,6 +248,10 @@ foreach ($t in $templates) {
     if (-not (Test-Path $src)) { throw "missing template: $t" }
     Copy-Item $src $bundleDir
 }
+# Mounted by docker-compose.deps.yml (init) / run by hand (convert). LF comes
+# from .gitattributes.
+New-Item -ItemType Directory -Path (Join-Path $bundleDir "postgres") -Force | Out-Null
+Copy-Item "$PSScriptRoot\..\..\docker\postgres\*.sql" (Join-Path $bundleDir "postgres")
 
 # ── Normalise line endings on shell + service files ──────────────────────────
 # Build hosts are Windows so anything authored or edited locally lands with

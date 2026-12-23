@@ -87,6 +87,19 @@ This runs `docker compose -f docker-compose.deps.yml up -d`. Postgres
 listens on 5432, Valkey on 6379, and the credentials match what
 `.env.example` ships with — no further wiring needed.
 
+**Upgrading from before v3.3 (optional).** New installs connect to
+Postgres as an ordinary role. A database created by an older bundle keeps
+its superuser role and works as before. To convert it, take a backup, stop
+OnScreen (and any workers), and run this in the new bundle's folder. The
+role's name and password stay the same, so `.env` doesn't change:
+
+```bash
+sudo systemctl stop onscreen
+docker compose -f docker-compose.deps.yml exec -T postgres \
+  psql -X -U onscreen -d onscreen < postgres/convert-app-role.sql
+sudo systemctl start onscreen
+```
+
 ### 4. Run
 
 **Foreground (smoke / dev / interactive):**

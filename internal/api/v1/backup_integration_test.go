@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pressly/goose/v3"
 
 	"github.com/onscreen/onscreen/internal/db/migrations"
@@ -41,8 +42,22 @@ func skipIfMissingPGTools(t *testing.T) {
 // dumps, deletes the sentinel, restores, verifies the sentinel returns.
 func TestBackup_RoundTrip_Integration(t *testing.T) {
 	skipIfMissingPGTools(t)
-
 	pool, dsn := testdb.NewWithDSN(t)
+	testBackupRoundTrip(t, pool, dsn)
+}
+
+// TestBackup_RoundTripConverted_Integration: on an install converted by
+// convert-app-role.sql the extensions belong to the superuser, so pg_restore
+// --clean can't drop or re-comment them. The restore must still land and
+// report clean.
+func TestBackup_RoundTripConverted_Integration(t *testing.T) {
+	skipIfMissingPGTools(t)
+	pool, dsn := testdb.NewConvertedWithDSN(t, nil)
+	testBackupRoundTrip(t, pool, dsn)
+}
+
+func testBackupRoundTrip(t *testing.T, pool *pgxpool.Pool, dsn string) {
+	t.Helper()
 	ctx := context.Background()
 
 	const sentinelKey = "backup_roundtrip_sentinel"
