@@ -26,9 +26,10 @@ end function
 ' The request body. req is the cached start request:
 '   { fileId, height, videoCopy, supportsHevc,
 '     audioStreamIndex,          ' relative; -1 = server default
-'     burnSubtitleStreamIndex }  ' absolute; -1 (or absent) = none
-' The burn key is left out entirely when nothing is burned, so a server
-' that predates it sees exactly the body it always did.
+'     burnSubtitleStreamIndex,   ' absolute; -1 (or absent) = none
+'     nightMode }                ' filter the sound; false (or absent) = no
+' The burn and night_mode keys are left out entirely when off, so a server
+' that predates them sees exactly the body it always did.
 function TranscodeRequest_Body(req as Object, positionMs as Integer) as Object
     audioIdx = invalid
     if req.audioStreamIndex <> invalid and req.audioStreamIndex >= 0 then audioIdx = req.audioStreamIndex
@@ -58,6 +59,7 @@ function TranscodeRequest_Body(req as Object, positionMs as Integer) as Object
         body.burn_subtitle_stream_index = burn
         body.video_copy = false
     end if
+    if req.nightMode = true then body.night_mode = true
     return body
 end function
 

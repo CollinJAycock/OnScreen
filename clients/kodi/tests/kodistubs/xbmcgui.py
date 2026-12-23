@@ -22,6 +22,18 @@ def reset():
 class _Tag:
     def __init__(self):
         self.fields = {}
+        self.ratings = {}  # type -> (rating, votes)
+        self.default_rating = "default"
+
+    def setRating(self, rating, votes=0, type="", isdefault=False):  # noqa: A002, N802
+        """As Kodi's CVideoInfoTag::SetRating: out of 10, anything else is
+        dropped without a word; the first named one is the default when
+        there's no other."""
+        if rating <= 0 or rating > 10:
+            return
+        if type and (isdefault or not self.ratings):
+            self.default_rating = type
+        self.ratings[type or self.default_rating] = (rating, votes)
 
     def __getattr__(self, name):
         if name.startswith("set"):

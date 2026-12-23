@@ -100,6 +100,13 @@
           <control type="spinner" format="string"/>
         </setting>
       </group>
+      <group id="5" label="30050">
+        <setting id="night_mode" type="boolean" label="30051" help="30052">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+      </group>
       <group id="3" label="30032">
         <setting id="ask_version" type="boolean" label="30033" help="30034">
           <level>0</level>

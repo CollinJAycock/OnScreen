@@ -50,6 +50,12 @@ function PrefsKeyUiLanguage() as String
     return "ui_language"
 end function
 
+' Night mode ("1" = on; absent = off, the default), switched in Settings or
+' in the player. A device setting like the language: signing out keeps it.
+function PrefsKeyNightMode() as String
+    return "night_mode"
+end function
+
 ' True when v is a non-invalid BrightScript string. Used to guard
 ' values pulled out of a parsed JSON response before they cross into
 ' the typed setters below (which declare `as String` and would raise
@@ -115,6 +121,16 @@ function Prefs_GetAssetTokenStr() as String
     t = Prefs_Get(PrefsKeyAssetToken())
     if t = invalid then return ""
     return t
+end function
+
+function Prefs_GetNightMode() as Boolean
+    v = Prefs_Get(PrefsKeyNightMode())
+    return Prefs_IsString(v) and v = "1"
+end function
+
+function Prefs_SetNightMode(on as Boolean) as Boolean
+    if on then return Prefs_Set(PrefsKeyNightMode(), "1")
+    return Prefs_Delete(PrefsKeyNightMode())
 end function
 
 function Prefs_IsLoggedIn() as Boolean

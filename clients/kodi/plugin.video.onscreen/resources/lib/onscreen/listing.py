@@ -122,6 +122,32 @@ def _str(v):
     return v if isinstance(v, str) else ""
 
 
+def external_ratings(item):
+    """[(Kodi rating type, rating, votes)] for external_ratings, in the order
+    the other apps show them (IMDb, Rotten Tomatoes, Metacritic), only the
+    scores the title has. The server sends it with a movie's or show's own
+    details (GET /items/{id}).
+
+    Kodi keeps every rating out of 10: its NFO reader divides a max="100"
+    score down, and InfoTagVideo.setRating silently drops a value above 10.
+    So the two percentage scores are divided by 10. The types are the ones
+    Kodi's NFO files and skins use (ListItem.Rating(metacritic))."""
+    r = item.get("external_ratings")
+    if not isinstance(r, dict):
+        return []
+    out = []
+    for field, kind, scale in (
+        ("imdb_rating", "imdb", 1.0),
+        ("rotten_tomatoes", "tomatometerallcritics", 10.0),
+        ("metacritic", "metacritic", 10.0),
+    ):
+        score = _num(r.get(field))
+        if score is not None:
+            votes = _int(r.get("imdb_votes")) or 0 if kind == "imdb" else 0
+            out.append((kind, score / scale, votes))
+    return out
+
+
 def episode_code(season, episode, episode_end=None):
     """ "S01E02", "S01E02-E03"; "" without both numbers."""
     if season is None or episode is None:
@@ -203,6 +229,9 @@ def entry(item, t, context_row="", parent=None):
     rating = _num(item.get("rating"))
     if rating is not None:
         info["rating"] = float(rating)
+    ratings = external_ratings(item)
+    if ratings:
+        info["ratings"] = ratings
     aired = _str(item.get("originally_available_at"))
     if aired:
         info["premiered"] = aired[:10]

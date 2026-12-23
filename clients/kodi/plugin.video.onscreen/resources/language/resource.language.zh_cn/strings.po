@@ -189,6 +189,18 @@ msgctxt "#30046"
 msgid "The local port the artwork proxy listens on (127.0.0.1 only). Changing it makes Kodi download the artwork again."
 msgstr "图片代理监听的本地端口（仅限 127.0.0.1）。更改后 Kodi 会重新下载图片。"
 
+msgctxt "#30050"
+msgid "Sound"
+msgstr "声音"
+
+msgctxt "#30051"
+msgid "Night mode"
+msgstr "夜间模式"
+
+msgctxt "#30052"
+msgid "Quieter loud scenes, clearer speech"
+msgstr "降低巨响，让对白更清晰"
+
 msgctxt "#30100"
 msgid "Continue Watching"
 msgstr "继续观看"
@@ -409,6 +421,10 @@ msgctxt "#30159"
 msgid "Replaced by a newer recording"
 msgstr "已被较新的录像取代"
 
+msgctxt "#30160"
+msgid "On"
+msgstr "开启"
+
 msgctxt "#30200"
 msgid "Server address (e.g. http://192.168.1.10:7070)"
 msgstr "服务器地址（例如 http://192.168.1.10:7070）"
@@ -572,3 +588,7 @@ msgstr "无法烧录该字幕，因此将不带字幕播放。"
 msgctxt "#30319"
 msgid "To seek in converted video, Kodi needs InputStream Adaptive. Install it when Kodi asks."
 msgstr "要在转换后的视频中跳转，Kodi 需要 InputStream Adaptive。Kodi 询问时请安装。"
+
+msgctxt "#30320"
+msgid "Night mode isn't available for this video on this server."
+msgstr "此服务器无法为该视频启用夜间模式。"

@@ -1,5 +1,6 @@
 ' The detail page's meta line: "2019  ·  PG-13  ·  2h 12m  ·  ★ 7.5  ·
-' Drama  ·  A24, Plan B", and the action-button widths. Pure —
+' IMDb 7.9  ·  RT 91%  ·  Metacritic 82  ·  Drama  ·  A24, Plan B", and
+' the action-button widths. Pure —
 ' tests/DetailMeta_test.brs. The runtime and rating are written by the
 ' catalog (source/util/I18n.brs): "2 h 12 min" in Spanish.
 
@@ -20,6 +21,7 @@ function DetailMeta_Line(item as Object) as String
     if item.rating <> invalid and item.rating > 0
         parts.push(I18n_TP("item.rating", { rating: I18n_Decimal(Str(item.rating)) }))
     end if
+    parts.Append(DetailMeta_ExternalRatings(item.external_ratings))
     if item.genres <> invalid and item.genres.Count() > 0
         parts.push(item.genres[0])
     end if
@@ -31,6 +33,32 @@ function DetailMeta_Line(item as Object) as String
         out = out + parts[i]
     end for
     return out
+end function
+
+' A movie's or show's scores from elsewhere (external_ratings), worded as
+' the web app's chips (web/src/lib/externalRatings.ts) and in their order:
+' "IMDb 9.3", "RT 91%", "Metacritic 82". Only the ones the title has; none
+' at all on a server without them. Brand names aren't translated.
+function DetailMeta_ExternalRatings(r as Dynamic) as Object
+    out = []
+    if r = invalid or type(r) <> "roAssociativeArray" then return out
+    if DetailMeta_IsNumber(r.imdb_rating) then out.push("IMDb " + DetailMeta_OneDecimal(r.imdb_rating))
+    if DetailMeta_IsNumber(r.rotten_tomatoes) then out.push("RT " + Int(r.rotten_tomatoes + 0.5).ToStr() + "%")
+    if DetailMeta_IsNumber(r.metacritic) then out.push("Metacritic " + Int(r.metacritic + 0.5).ToStr())
+    return out
+end function
+
+' 9 is "9.0" (Str would write "9"), "9,0" in Spanish like the rating beside
+' it.
+function DetailMeta_OneDecimal(v as Dynamic) as String
+    tenths = Int(v * 10 + 0.5)
+    whole = Int(tenths / 10)
+    return I18n_Decimal(whole.ToStr() + "." + (tenths - whole * 10).ToStr())
+end function
+
+function DetailMeta_IsNumber(v as Dynamic) as Boolean
+    t = type(v)
+    return t = "Integer" or t = "roInt" or t = "LongInteger" or t = "Float" or t = "roFloat" or t = "Double" or t = "roDouble"
 end function
 
 ' A movie's studios or a show's networks (studios[].name, v2.6), the first

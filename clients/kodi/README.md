@@ -7,7 +7,7 @@ Next Up and watched marks match the other OnScreen apps.
 
 - **Kodi 20 (Nexus) or later**, any platform. Tested on Kodi 21.3 for Windows.
 - **OnScreen server v2.6 or later.** On servers newer than v2.7, a remux of an
-  indexed MKV comes as one seekable playlist.
+  indexed MKV comes as one seekable playlist. Night mode needs v3.3.
 
 It's a browsing add-on. It doesn't sync anything into Kodi's own library. That
 keeps the server the single source of truth, so there's nothing to rescan.
@@ -32,8 +32,12 @@ keeps the server the single source of truth, so there's nothing to rescan.
 - **Context menu:** mark watched or unwatched (a season or show marks every
   episode), add to or remove from the Watchlist and Favorites, remove from
   Continue Watching, go to the show, and *Play with options…*. Options asks
-  for the version (when there are several), the audio track and the
-  subtitles, including a picture subtitle burned into a transcode.
+  for the version (when there are several), night mode, the audio track and
+  the subtitles, including a picture subtitle burned into a transcode.
+- **Night mode:** quieter loud scenes and clearer speech, as a setting or for
+  one play in *Play with options…*.
+- **Ratings:** a movie's IMDb, Rotten Tomatoes and Metacritic scores go to Kodi
+  as named ratings (see below).
 - **Up Next:** with the Up Next add-on installed (*Add-ons → Search → Up
   Next*, from Kodi's repository; Kodi lists it as optional when installing
   this add-on but doesn't install it), the next episode is announced near the
@@ -102,6 +106,22 @@ file; picked in *Play with options…* for a remux or transcode, the server
 burns it into the picture (a full transcode). If the server can't, the title
 plays without it and says why.
 
+**Night mode.** The server filters the sound and sends it as stereo AAC, so a
+title that would direct-play becomes a remux (the picture is untouched), with
+one audio track and no surround or passthrough. The server says in its answer
+when the sound is filtered. When it doesn't (a server before v3.3, or none of
+its workers can), the title plays as it would without night mode; if you turned
+it on in *Play with options…*, a message says so. That answer is for the one
+play; the setting is what's remembered. Live TV and audio never use it.
+
+**Ratings.** The server sends the external scores with a movie's or show's own
+details, not in its lists, so Kodi has them for the movie it's playing. They're
+the rating types `imdb`, `tomatometerallcritics` and `metacritic`, which a skin
+shows with `ListItem.Rating(imdb)` / `VideoPlayer.Rating(metacritic)`. Kodi
+keeps every rating out of 10 and drops larger numbers, so 91% goes in as 9.1.
+The title's own rating stays the default, the only one Kodi's Estuary skin
+shows; a title without one uses the first of these.
+
 **Artwork.** Server artwork needs a credential. The only credential that fits
 in a URL lasts 24 hours, and Kodi caches images by URL, so it would download
 every poster again each day. Instead, the service runs a small artwork proxy
@@ -120,6 +140,7 @@ the server with the 24-hour token.
 | Play HEVC / AV1 / VP9 | on | Turn one off when this device stutters on it. The server then converts that codec. |
 | HDR video | Automatic | Automatic follows what the display reports (`System.SupportedHDRTypes`). *Play as HDR* lets Kodi tone-map. *Have the server convert it to SDR* asks the server to. |
 | Dolby Vision | Automatic | Claims profiles 5, 8.1 and 8.4 when the display reports Dolby Vision. |
+| Night mode | off | Quieter loud scenes, clearer speech. See above. |
 | Ask which version to play | off | Otherwise the best version plays. *Play with options…* in the context menu always asks. |
 | Receive "Play on…" | on | This Kodi asks the server every 5 seconds (30 once idle for 10 minutes) for a title another app sent it. |
 | Offer InputStream Adaptive | on | Turns itself off after the one offer. |

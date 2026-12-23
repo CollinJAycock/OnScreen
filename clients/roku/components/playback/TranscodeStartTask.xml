@@ -35,6 +35,9 @@
         <field id="burnSubtitleStreamIndex" type="integer" value="-1" />
         <!-- Audiobook speed (audio_rate); 0 or 1 = none. -->
         <field id="audioRate" type="float" value="0" />
+        <!-- Night mode (night_mode): the server filters the sound and says
+             so with night_mode in the result. -->
+        <field id="nightMode" type="boolean" value="false" />
         <field id="result" type="assocArray" />
         <!-- Set when the server refused the start because an admin
              stopped this stream (403 PLAYBACK_STOPPED): the sentence to

@@ -8,6 +8,12 @@ the integrity probe). Only when that call fails (no answer, a server that
 predates it) does the add-on decide alone, and Kodi plays nearly every file
 directly, so the fallback is a direct play. Mirrors the Roku channel's
 source/playback/Decide.brs and the TV apps.
+
+Night mode (quieter loud scenes, clearer speech) is a filter the server puts
+on the sound, so it needs a session: the request goes out with the decision
+and again with the session start, and the start's "night_mode": true is the
+only proof that the sound is filtered. Without it (an older server, no worker
+that can) the title just plays normally.
 """
 
 import re
@@ -128,7 +134,8 @@ class Plan:
     For OPTIMIZED: url + token of the version and fallback, the source's own
     plan for when the version won't play. For LIMIT / REFUSED / UNPLAYABLE:
     message (the server's sentence; may be empty, the caller then words it)
-    and code."""
+    and code. A REMUX has a fallback only when the add-on chose it itself for
+    night mode: the direct play it stands in for."""
 
     def __init__(self, kind, message="", code="", url="", token="", fallback=None, reason=""):
         self.kind = kind
@@ -163,17 +170,20 @@ def refusal(resp):
     return None
 
 
-def plan_from_decision(resp, stacked=False):
+def plan_from_decision(resp, stacked=False, night=False):
     """The Plan for a playback-decision Response. A failed call or a verdict
     this build doesn't know plays directly (remux for a stack: one file is
-    only one part)."""
+    only one part). night: the request asked for night mode, which a direct
+    play can't have, so a failed call then remuxes too, and so does a direct
+    play the server says it filters."""
     refused = refusal(resp)
     if refused:
         return refused
-    local = Plan(REMUX if stacked else DIRECT)
     if resp is None or not resp.ok or not isinstance(resp.data, dict):
-        return local
+        return _local_plan(stacked, night)
     d = resp.data
+    night = night and night_applied(d)
+    local = _local_plan(stacked, night)
     reason = _str(d.get("reason"))
     ov = d.get("optimized_version")
     if reason == "optimized_version" and isinstance(ov, dict) and _str(ov.get("stream_url")):
@@ -184,10 +194,29 @@ def plan_from_decision(resp, stacked=False):
             OPTIMIZED, url=ov["stream_url"], token=_str(ov.get("stream_token")), fallback=fallback, reason=reason
         )
     plan = _verdict_plan(d.get("decision"), stacked)
-    if plan is None:
-        return local
+    if plan is None or (night and plan.kind == DIRECT):
+        plan = local
     plan.reason = reason
     return plan
+
+
+def _local_plan(stacked, night):
+    if stacked:
+        return Plan(REMUX)
+    if night:
+        return Plan(REMUX, fallback=Plan(DIRECT))
+    return Plan(DIRECT)
+
+
+def night_applied(data):
+    """True when a decision or session start says night mode is applied. An
+    older server leaves the field out."""
+    return isinstance(data, dict) and data.get("night_mode") is True
+
+
+def has_sound(f):
+    """The file has an audio track (so night mode is worth offering)."""
+    return bool(f.get("audio_streams") or _str(f.get("audio_codec")))
 
 
 def _verdict_plan(verdict, stacked):
@@ -202,12 +231,16 @@ def _verdict_plan(verdict, stacked):
     return Plan(kind)
 
 
-def transcode_body(file_id, position_ms, video_copy, audio_stream_index=None, burn_subtitle_index=None):
+def transcode_body(
+    file_id, position_ms, video_copy, audio_stream_index=None, burn_subtitle_index=None, night_mode=False
+):
     """The POST /items/{id}/transcode body. segment_container "ts": AC-3 /
     E-AC-3 copies and HEVC ride MPEG-TS, which every Kodi HLS path demuxes;
     the server keeps fMP4 where TS can't carry the stream (AV1). height 0
     lets the server size the output (and use its adaptive ladder when it
-    has one switched on). A subtitle burn-in is always a full re-encode."""
+    has one switched on). A subtitle burn-in is always a full re-encode.
+    night_mode is left out when off, so an older server sees the body it
+    always did."""
     body = {
         "file_id": file_id,
         "height": 0,
@@ -221,6 +254,8 @@ def transcode_body(file_id, position_ms, video_copy, audio_stream_index=None, bu
     if isinstance(burn_subtitle_index, int) and burn_subtitle_index >= 0:
         body["burn_subtitle_stream_index"] = burn_subtitle_index
         body["video_copy"] = False
+    if night_mode:
+        body["night_mode"] = True
     return body
 
 

@@ -9,7 +9,8 @@
 ' Because a save sends every row, nothing is editable until the read has
 ' succeeded: blanks from a failed read would wipe the account's limits for
 ' every client. A failed save puts its rows back to the last saved values
-' and says so.
+' and says so. Night mode is the exception: kept on this Roku
+' (Prefs_SetNightMode), it works whatever the account answers.
 '
 ' Language: OK moves the row to its next choice (Device language →
 ' English → Español). MainScene switches the channel at once, mounting
@@ -37,6 +38,7 @@ sub init()
     m.top.findNode("sourceLine").text = I18n_TP("settings.sourceLine", { url: "github.com/CollinJAycock/OnScreen" })
     m.top.findNode("languageHeading").text = I18n_T("language.section")
     m.top.findNode("playbackHeading").text = I18n_T("settings.playback")
+    m.top.findNode("nightModeAbout").text = I18n_T("settings.nightModeAbout")
 
     user = Prefs_Get(PrefsKeyUsername())
     if Prefs_IsNonEmptyString(user)
@@ -76,7 +78,8 @@ end sub
 
 ' ── Playback ─────────────────────────────────────────────────────────
 
-' The rows, top to bottom: { key, title, options, kind ("lang" | "quality") }.
+' The rows, top to bottom: { key, title, options, kind ("lang" | "quality" |
+' "device") }.
 function playbackRowDefs() as Object
     defs = [
         { key: "preferred_audio_lang", title: I18n_T("settings.audioLanguage"), options: SettingsPrefs_LangOptions(), kind: "lang" },
@@ -86,6 +89,7 @@ function playbackRowDefs() as Object
     for each q in SettingsPrefs_QualityRows()
         defs.push({ key: q.field, title: q.title, options: q.options, kind: "quality" })
     end for
+    defs.push({ key: "night_mode", title: I18n_T("settings.nightMode"), options: [], kind: "device" })
     return defs
 end function
 
@@ -96,7 +100,8 @@ sub buildPlaybackRows()
         r = addRow(holder, y, d.title)
         r.button.observeField("buttonSelected", "onRowSelected")
         m.rows.push({ def: d, button: r.button, value: r.value })
-        y = y + 80
+        if d.kind = "device" then showNightMode(m.rows.Peek())
+        y = y + 76
     end for
 end sub
 
@@ -131,12 +136,13 @@ sub onPrefsLoaded()
     if m.prefsTask.ok <> true or p = invalid
         ' Not loaded: the rows stay read-only (onRowSelected).
         for each row in m.rows
-            row.value.text = "-"
+            if row.def.kind <> "device" then row.value.text = "-"
         end for
         showPlaybackNote("settings.prefsLoadFailed")
         return
     end if
     for each row in m.rows
+        if row.def.kind = "device" then exit for ' the last row
         k = row.def.key
         v = p[k]
         if k = "subtitle_mode" and not (SettingsPrefs_IsStr(v) and (v = "always" or v = "forced" or v = "foreign"))
@@ -170,9 +176,18 @@ sub showRowValue(row as Object)
     row.value.text = SettingsPrefs_ValueLabel(row.def.options, m.values[k], k)
 end sub
 
+sub showNightMode(row as Object)
+    if Prefs_GetNightMode() then row.value.text = I18n_T("common.on") else row.value.text = I18n_T("common.off")
+end sub
+
 sub onRowSelected()
-    if not m.loaded then return
     row = m.rows[m.rowIndex]
+    if row.def.kind = "device"
+        Prefs_SetNightMode(not Prefs_GetNightMode())
+        showNightMode(row)
+        return
+    end if
+    if not m.loaded then return
     k = row.def.key
     opts = row.def.options
     nxt = SettingsPrefs_Next(opts, SettingsPrefs_IndexOf(opts, m.values[k]))

@@ -94,7 +94,7 @@ def test_no_repick_in_a_session_or_with_options(kodi, server):
     prop = playback_prop(kodi)
     assert prop["repick"] is None
     assert prop["select"] == {"audio": None, "subtitle": 0, "subtitles_off": False}  # the English file
-    kodi["gui"].answers["select"].extend([1, 1])  # audio: Spanish; subtitles: English
+    kodi["gui"].answers["select"].extend([0, 1, 1])  # night mode: off; audio: Spanish; subtitles: English
     setup(server, "directPlay", FOREIGN)
     run("action=play&id=m1&options=1")
     assert playback_prop(kodi)["repick"] is None
@@ -208,9 +208,10 @@ def test_session_gets_the_audio_track_and_the_subtitle_file(kodi, server):
 def test_play_with_options_burns_in_a_picture_subtitle(kodi, server):
     sign_in(kodi)
     setup(server, "directStream")
-    kodi["gui"].answers["select"].extend([1, 2])  # audio: Spanish; subtitles: the PGS track
+    kodi["gui"].answers["select"].extend([0, 1, 2])  # night mode: off; audio: Spanish; subtitles: the PGS track
     run("action=play&id=m1&options=1")
     sels = [s for s in kodi["gui"].shown if s[0] == "select"]
+    assert sels.pop(0)[1:] == ("Night mode", ["Off", "On · Quieter loud scenes, clearer speech"])
     assert sels[0][2] == ["English (AC3 5.1)", "Spanish (AC3 5.1)"]
     assert sels[1][2] == ["Off", "English", "Spanish (burned in)", "Spanish"]
     body = server.calls("POST", "/api/v1/items/m1/transcode")[0].json()
@@ -230,7 +231,7 @@ def test_refused_burn_in_plays_without_it(kodi, server):
         return 200, {"data": {"session_id": "S", "token": "T", "playlist_url": "/p.m3u8", "full_timeline": True}}
 
     setup(server, "directStream", session=start)
-    kodi["gui"].answers["select"].extend([0, 2])
+    kodi["gui"].answers["select"].extend([0, 0, 2])
     run("action=play&id=m1&options=1")
     assert "burn_subtitle_stream_index" in calls[0] and "burn_subtitle_stream_index" not in calls[1]
     assert any(s[0] == "ok" and "can't burn" in s[2] for s in kodi["gui"].shown)
@@ -240,7 +241,7 @@ def test_refused_burn_in_plays_without_it(kodi, server):
 def test_options_subtitles_off_in_a_direct_play(kodi, server):
     sign_in(kodi)
     setup(server, "directPlay")
-    kodi["gui"].answers["select"].extend([0, 0])
+    kodi["gui"].answers["select"].extend([0, 0, 0])
     run("action=play&id=m1&options=1")
     assert playback_prop(kodi)["select"] == {"audio": 0, "subtitle": None, "subtitles_off": True}
 
@@ -414,3 +415,185 @@ def test_play_on_nothing_waiting(kodi, server):
     server.routes[("POST", "/api/v1/playback/transfer/claim")] = (204, None)
     service.Service().claim_transfer()
     assert kodi["xbmc"].builtins == []
+
+
+# ── Night mode ──────────────────────────────────────────────────────────────
+
+UNAVAILABLE = ("notification", "Night mode isn't available for this video on this server.")
+
+
+def night_server(server, decision, start_echo=True, **decision_extra):
+    """A server with night mode: it echoes the request's night_mode."""
+    setup(server, decision)
+
+    def decide(req):
+        out = dict(decision_extra, decision=decision)
+        if req.json().get("night_mode"):
+            out.update(decision="transcode" if decision == "transcode" else "directStream", night_mode=True)
+        return 200, {"data": out}
+
+    def start(req):
+        out = {"session_id": "S", "token": "T", "playlist_url": "/p.m3u8", "full_timeline": True}
+        if req.json().get("night_mode") and start_echo:
+            out["night_mode"] = True
+        return 200, {"data": out}
+
+    server.routes[("POST", "/api/v1/items/m1/playback-decision")] = decide
+    server.routes[("POST", "/api/v1/items/m1/transcode")] = start
+
+
+def bodies(server, route):
+    return [r.json() for r in server.calls("POST", "/api/v1/items/m1/" + route)]
+
+
+def test_night_mode_off_is_not_sent(kodi, server):
+    sign_in(kodi)
+    night_server(server, "directStream")
+    run("action=play&id=m1")
+    assert bodies(server, "playback-decision") == [{"file_id": "f1"}]
+    assert "night_mode" not in bodies(server, "transcode")[0]
+
+
+def test_night_mode_setting_plays_a_filtered_session(kodi, server):
+    sign_in(kodi)
+    kodi["addon"].settings["night_mode"] = True
+    night_server(server, "directPlay")
+    run("action=play&id=m1")
+    assert bodies(server, "playback-decision") == [{"file_id": "f1", "night_mode": True}]
+    body = bodies(server, "transcode")[0]
+    assert body["night_mode"] is True and body["video_copy"] is True
+    ok, li = resolved(kodi)
+    assert ok and li.path.endswith("/p.m3u8") and playback_prop(kodi)["decision"] == "directStream"
+
+
+def test_night_mode_on_an_older_server_plays_as_before(kodi, server):
+    sign_in(kodi)
+    kodi["addon"].settings["night_mode"] = True
+    setup(server, "directPlay")  # ignores night_mode, echoes nothing
+    run("action=play&id=m1")
+    assert bodies(server, "transcode") == []
+    assert "/media/stream/f1" in resolved(kodi)[1].path
+    assert UNAVAILABLE not in kodi["gui"].shown  # not asked for just now
+
+
+def test_night_mode_without_a_decision_still_starts_a_session(kodi, server):
+    sign_in(kodi)
+    kodi["addon"].settings["night_mode"] = True
+    night_server(server, "directPlay")
+    server.routes[("POST", "/api/v1/items/m1/playback-decision")] = (500, {"error": {"code": "INTERNAL"}})
+    run("action=play&id=m1")
+    body = bodies(server, "transcode")[0]
+    assert body["night_mode"] is True and body["video_copy"] is True
+    # Nor a session: the file plays by itself, as without night mode.
+    server.routes[("POST", "/api/v1/items/m1/transcode")] = (500, {"error": {"code": "INTERNAL"}})
+    kodi["plugin"].reset()
+    run("action=play&id=m1")
+    ok, li = resolved(kodi)
+    assert ok and "/media/stream/f1" in li.path
+
+
+def test_options_turn_night_mode_on_for_one_play(kodi, server):
+    sign_in(kodi)
+    night_server(server, "directPlay")
+    kodi["gui"].answers["select"].extend([1, 0, 0])  # night mode: on; default audio; subtitles off
+    run("action=play&id=m1&options=1")
+    assert bodies(server, "transcode")[0]["night_mode"] is True
+    assert kodi["addon"].settings["night_mode"] is False  # the setting is untouched
+    assert UNAVAILABLE not in kodi["gui"].shown
+
+
+def test_options_say_when_night_mode_is_not_available(kodi, server):
+    sign_in(kodi)
+    setup(server, "directPlay")  # an older server
+    kodi["gui"].answers["select"].extend([1, 0, 0])
+    run("action=play&id=m1&options=1")
+    assert resolved(kodi)[0] and UNAVAILABLE in kodi["gui"].shown
+    # The decision promised it, the session didn't deliver.
+    kodi["gui"].shown.clear()
+    night_server(server, "directPlay", start_echo=False)
+    kodi["gui"].answers["select"].extend([1, 0, 0])
+    run("action=play&id=m1&options=1")
+    assert resolved(kodi)[0] and UNAVAILABLE in kodi["gui"].shown
+
+
+def test_options_turn_the_night_mode_setting_off_for_one_play(kodi, server):
+    sign_in(kodi)
+    kodi["addon"].settings["night_mode"] = True
+    night_server(server, "directPlay")
+    kodi["gui"].answers["select"].extend([0, 0, 0])
+    run("action=play&id=m1&options=1")
+    assert bodies(server, "playback-decision") == [{"file_id": "f1"}]
+    assert "/media/stream/f1" in resolved(kodi)[1].path
+
+
+def test_backing_out_of_the_night_mode_question_does_not_play(kodi, server):
+    sign_in(kodi)
+    night_server(server, "directPlay")
+    run("action=play&id=m1&options=1")
+    assert resolved(kodi)[0] is False and bodies(server, "playback-decision") == []
+
+
+def test_refused_burn_in_keeps_night_mode(kodi, server):
+    sign_in(kodi)
+    calls = []
+
+    def start(req):
+        calls.append(req.json())
+        if len(calls) == 1:
+            return 503, {"error": {"code": "BURN_IN_UNAVAILABLE", "message": "no worker"}}
+        return 200, {"data": {"session_id": "S", "playlist_url": "/p.m3u8", "full_timeline": True, "night_mode": True}}
+
+    night_server(server, "directStream")
+    server.routes[("POST", "/api/v1/items/m1/transcode")] = start
+    kodi["gui"].answers["select"].extend([1, 0, 2])
+    run("action=play&id=m1&options=1")
+    assert [c.get("night_mode") for c in calls] == [True, True]
+    assert UNAVAILABLE not in kodi["gui"].shown
+
+
+def test_night_mode_is_not_for_audio_or_silent_files(kodi, server):
+    sign_in(kodi)
+    kodi["addon"].settings["night_mode"] = True
+    track = {"id": "t1", "type": "track", "title": "Song", "files": [{"id": "f9", "audio_codec": "flac"}]}
+    server.routes[("GET", "/api/v1/items/t1")] = (200, {"data": track})
+    run("action=play&id=t1&options=1")
+    assert resolved(kodi)[0] and not server.calls("POST", "/api/v1/items/t1/playback-decision")
+    assert not [s for s in kodi["gui"].shown if s[0] == "select"]
+    kodi["plugin"].reset()
+    night_server(server, "directPlay")
+    silent = {"id": "f1", "stream_token": "ST", "video_codec": "h264", "audio_streams": []}
+    server.routes[("GET", "/api/v1/items/m1")] = (200, {"data": dict(ITEM, files=[silent])})
+    run("action=play&id=m1&options=1")
+    assert resolved(kodi)[0] and "Night mode" not in [s[1] for s in kodi["gui"].shown if s[0] == "select"]
+
+
+# ── External ratings ────────────────────────────────────────────────────────
+
+
+def test_the_playing_movie_carries_the_named_ratings(kodi, server):
+    sign_in(kodi)
+    setup(server, "directPlay")
+    scores = {"imdb_id": "tt1", "imdb_rating": 9.3, "imdb_votes": 2900000, "rotten_tomatoes": 91, "metacritic": 82}
+    server.routes[("GET", "/api/v1/items/m1")] = (200, {"data": dict(ITEM, rating=8.7, external_ratings=scores)})
+    run("action=play&id=m1")
+    tag = resolved(kodi)[1].video
+    assert tag.ratings == {
+        "default": (8.7, 0),
+        "imdb": (9.3, 2900000),
+        "tomatometerallcritics": (9.1, 0),
+        "metacritic": (8.2, 0),
+    }
+    assert tag.default_rating == "default"  # the title's own rating is still the one shown
+
+
+def test_a_title_without_a_rating_shows_the_first_external_one(kodi, server):
+    import xbmcgui
+
+    from resources.lib.kodi import listitems
+
+    for rating in (None, 0):
+        info = {"ratings": [("imdb", 9.3, 10), ("metacritic", 8.2, 0)]}
+        if rating is not None:
+            info["rating"] = float(rating)
+        tag = listitems.video_tag(xbmcgui.ListItem(), info, "movie")
+        assert tag.default_rating == "imdb" and set(tag.ratings) == {"imdb", "metacritic"}
