@@ -38,6 +38,7 @@ import tv.onscreen.mobile.data.repository.TranscodeRepository
 import tv.onscreen.mobile.data.repository.PlayDecisionResult
 import tv.onscreen.mobile.data.repository.WatchLimitRepository
 import tv.onscreen.mobile.i18n.UiText
+import tv.onscreen.mobile.playback.STREAM_CLIENT_NAME
 
 /**
  * Admin "stop this stream" on the video player: the SSE `playback.stop`
@@ -197,6 +198,21 @@ class PlayerViewModelAdminStopTest {
 
         assertThat(vm.state.value.error).isNull()
         assertThat(vm.state.value.source).isInstanceOf(PlaybackSource.DirectPlay::class.java)
+    }
+
+    @Test
+    fun `a stop naming our direct-play stream ends playback`() = runTest(dispatcher) {
+        // Direct play has no session, so the server names the stream after its
+        // User-Agent (streamUserAgent) and the stop carries that name.
+        val vm = newVm(
+            itemRepo(directFile),
+            transcodeRepo("directPlay"),
+            notifications(flowOf(PlaybackStopEvent(item_id = "movie-1", client_name = STREAM_CLIENT_NAME, message = "maintenance"))),
+        )
+        vm.prepare("movie-1")
+        advanceUntilIdle()
+
+        assertThat(vm.state.value.error.en()).isEqualTo("Playback was stopped by the server admin: maintenance")
     }
 
     @Test

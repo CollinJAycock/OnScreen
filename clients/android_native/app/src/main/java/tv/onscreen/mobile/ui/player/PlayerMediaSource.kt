@@ -26,6 +26,7 @@ import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.text.TextRenderer
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import tv.onscreen.mobile.playback.StreamTokenVault
+import tv.onscreen.mobile.playback.streamUserAgent
 
 /**
  * The media source a screen-owned player plays [source] from, with [sideLoads]
@@ -51,8 +52,10 @@ internal fun playerMediaSource(
     // reached it.) Wrapped in the vault resolver so direct-play urls — built
     // WITHOUT their `?token=` (see StreamTokenVault) — regain the credential
     // as the request leaves; file:// sources carry none and pass through.
+    // The User-Agent names the stream on the admin's Now Playing card.
+    val userAgent = streamUserAgent(context)
     val dsFactory = StreamTokenVault.resolverFactory(
-        DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory()),
+        DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory().setUserAgent(userAgent)),
     )
     val media: MediaSource = when (source) {
         is PlaybackSource.DirectPlay -> {
@@ -76,6 +79,7 @@ internal fun playerMediaSource(
         DefaultDataSource.Factory(
             context,
             DefaultHttpDataSource.Factory()
+                .setUserAgent(userAgent)
                 .setConnectTimeoutMs(SUBTITLE_CONNECT_TIMEOUT_MS)
                 .setReadTimeoutMs(SUBTITLE_READ_TIMEOUT_MS),
         ),

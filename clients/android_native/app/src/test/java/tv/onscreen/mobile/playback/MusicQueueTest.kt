@@ -157,7 +157,7 @@ class MusicQueueTest {
     @Test
     fun `background audio obeys untargeted and name-targeted stops for its item`() {
         fun targets(ev: PlaybackStopEvent, current: String?) =
-            ev.targets(current, sessionId = null, clientName = PlaybackService.STREAM_CLIENT_NAME)
+            ev.targets(current, sessionId = null, clientName = STREAM_CLIENT_NAME)
 
         // Untargeted stop of the playing track.
         assertThat(targets(PlaybackStopEvent(item_id = "t1"), "t1")).isTrue()
