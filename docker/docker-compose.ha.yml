@@ -2,6 +2,13 @@ name: onscreen-ha
 
 # HA example stack: 3 API instances + pgBouncer (session mode) + Valkey
 # See ADR-020 for pgBouncer pool mode decision.
+#
+# Needs DB_PASS and SECRET_KEY in docker/.env, and a TLS certificate and key for
+# nginx (TLS_CERT_PATH / TLS_KEY_PATH, default docker/certs/onscreen.{crt,key}).
+#
+# Database traffic is unencrypted by default: it stays on this file's own
+# network, and neither the Postgres nor the pgBouncer image has a certificate.
+# DB_SSLMODE=require works only after you give both of them one.
 
 services:
   postgres:
@@ -34,19 +41,24 @@ services:
       retries: 10
 
   pgbouncer:
-    image: bitnami/pgbouncer:1.23.1
+    image: edoburu/pgbouncer:v1.26.2-p0
     depends_on:
       postgres:
         condition: service_healthy
     environment:
-      POSTGRESQL_HOST: postgres
-      POSTGRESQL_PORT: 5432
-      POSTGRESQL_DATABASE: onscreen
-      POSTGRESQL_USERNAME: onscreen
-      POSTGRESQL_PASSWORD: ${DB_PASS}
-      PGBOUNCER_POOL_MODE: session         # ADR-020: session mode for pgx/v5 prepared statements
-      PGBOUNCER_MAX_CLIENT_CONN: 1000
-      PGBOUNCER_DEFAULT_POOL_SIZE: 25
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: onscreen
+      DB_USER: onscreen
+      DB_PASSWORD: ${DB_PASS}
+      AUTH_TYPE: scram-sha-256   # the image's default, md5, can't log in to Postgres 14+
+      POOL_MODE: session         # ADR-020: session mode for pgx/v5 prepared statements
+      MAX_CLIENT_CONN: 1000
+      # In session mode every app connection holds one of these, so this must
+      # cover all of them: pool_max_conns (8, in DATABASE_URL below) x (2 pools
+      # x 3 servers + 1 x 2 workers) = 64. Too few, and replicas time out at
+      # startup. Keep it under Postgres's max_connections (100 by default).
+      DEFAULT_POOL_SIZE: 80
     ports:
       - "127.0.0.1:5432:5432"
     healthcheck:
@@ -65,16 +77,17 @@ services:
       timeout: 3s
       retries: 10
 
+  # The goose binary and migrations bundled in the OnScreen image, so the schema
+  # always matches the image version.
   migrate:
-    image: ghcr.io/pressly/goose:v3.24.1
+    image: ghcr.io/collinjaycock/onscreen:${ONSCREEN_VERSION:-latest}
+    entrypoint: ["/usr/local/bin/goose"]
     depends_on:
       postgres:
         condition: service_healthy
     command: >
       -dir /migrations postgres
-      "postgres://onscreen:${DB_PASS}@postgres:5432/onscreen?sslmode=${DB_SSLMODE:-require}" up
-    volumes:
-      - ../internal/db/migrations:/migrations:ro
+      "postgres://onscreen:${DB_PASS}@postgres:5432/onscreen?sslmode=${DB_SSLMODE:-disable}" up
     # goose needs no privileges beyond a TCP connection.
     security_opt:
       - no-new-privileges:true
@@ -83,7 +96,7 @@ services:
     restart: "no"
 
   onscreen:
-    image: ghcr.io/onscreen/onscreen:${ONSCREEN_VERSION:-latest}
+    image: ghcr.io/collinjaycock/onscreen:${ONSCREEN_VERSION:-latest}
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -94,7 +107,7 @@ services:
     deploy:
       replicas: 3
     environment:
-      DATABASE_URL: postgres://onscreen:${DB_PASS}@pgbouncer:5432/onscreen?sslmode=${DB_SSLMODE:-require}&default_query_exec_mode=exec
+      DATABASE_URL: postgres://onscreen:${DB_PASS}@pgbouncer:5432/onscreen?sslmode=${DB_SSLMODE:-disable}&default_query_exec_mode=exec&pool_max_conns=8
       VALKEY_URL: redis://valkey:6379
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY required}
       # Household clock for parental watch limits (allowed hours, daily reset)
@@ -141,7 +154,7 @@ services:
       retries: 10
 
   worker:
-    image: ghcr.io/onscreen/onscreen:${ONSCREEN_VERSION:-latest}
+    image: ghcr.io/collinjaycock/onscreen:${ONSCREEN_VERSION:-latest}
     # WORKER_ADDR is both the segment server's bind address and the address
     # the API proxies HLS to, so each replica needs its own routable one: the
     # default ":7073" would be the API container's own loopback, and the
@@ -158,7 +171,7 @@ services:
     deploy:
       replicas: 2
     environment:
-      DATABASE_URL: postgres://onscreen:${DB_PASS}@pgbouncer:5432/onscreen?sslmode=${DB_SSLMODE:-require}&default_query_exec_mode=exec
+      DATABASE_URL: postgres://onscreen:${DB_PASS}@pgbouncer:5432/onscreen?sslmode=${DB_SSLMODE:-disable}&default_query_exec_mode=exec&pool_max_conns=8
       VALKEY_URL: redis://valkey:6379
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY required}
     volumes:
