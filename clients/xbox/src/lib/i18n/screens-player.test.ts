@@ -100,6 +100,7 @@ describe('player labels in Chinese', () => {
 
   it('names the actions, the pickers and the transport buttons', () => {
     expect([ACTION_LABELS.audio, ACTION_LABELS.subtitles, ACTION_LABELS.chapters]).toEqual(['音轨', '字幕', '章节']);
+    expect([ACTION_LABELS.night, ACTION_LABELS.speed]).toEqual(['夜间模式', '播放速度']);
     const rows = subtitlePickerRows([{ key: 'emb:3', label: '英语' }], null, true);
     expect(rows.map((r) => r.label)).toEqual(['关闭', '英语', findOnlineLabel()]);
     expect(findOnlineLabel()).toBe('在线查找更多…');
@@ -151,6 +152,7 @@ describe('player labels in Spanish', () => {
 
   it('builds the rows and counts in Spanish', () => {
     expect(ACTION_LABELS.subtitles).toBe('Subtítulos');
+    expect([ACTION_LABELS.night, ACTION_LABELS.speed]).toEqual(['Modo nocturno', 'Velocidad de reproducción']);
     expect(subtitlePickerRows([], null, true).map((r) => r.label)).toEqual(['Desactivados', 'Buscar más en línea…']);
     expect(chapterRowLabel({ start_ms: 0 }, 0)).toBe('1. Capítulo 1 · 0:00');
     expect(queueLabel('track', 3, 12)).toBe('Pista 3 de 12');

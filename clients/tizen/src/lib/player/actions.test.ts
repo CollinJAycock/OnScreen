@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   findOnlineLabel,
   actionRowKey,
+  actionText,
+  actionsHintText,
   barSeekMs,
   PICKER_VISIBLE_THUMB_ROWS,
   chapterAt,
@@ -31,6 +33,27 @@ describe('playerActions', () => {
     expect(playerActions({ ...none, onlineSubtitles: true })).toEqual(['audio', 'subtitles']);
     // A track is enough without it.
     expect(playerActions({ ...none, subtitleTracks: 1, onlineSubtitles: false })).toEqual(['audio', 'subtitles']);
+  });
+
+  it('ends with Night mode and Playback speed, where they are offered', () => {
+    const all = { ...video, switchableAudioTracks: 1, chapters: 2 };
+    expect(playerActions({ ...all, nightMode: true, speed: true })).toEqual(['audio', 'subtitles', 'chapters', 'night', 'speed']);
+    // Samsung: no speed for video.
+    expect(playerActions({ ...all, chapters: 0, nightMode: true })).toEqual(['audio', 'subtitles', 'night']);
+    expect(playerActions({ ...all, video: false, nightMode: true, speed: true })).toEqual([]);
+  });
+
+  it('says on the button what a setting is at', () => {
+    expect(actionText('night')).toBe('Night mode');
+    expect(actionText('night', 'On')).toBe('Night mode · On');
+    expect(actionText('speed', '1.5×')).toBe('Playback speed · 1.5×');
+  });
+
+  it('names in the hint only the buttons that fit its line', () => {
+    expect(actionsHintText([])).toBe('');
+    expect(actionsHintText(['subtitles'])).toBe('subtitles');
+    expect(actionsHintText(['subtitles', 'night'])).toBe('subtitles · night mode');
+    expect(actionsHintText(['audio', 'subtitles', 'chapters', 'night', 'speed'])).toBe('audio · subtitles · chapters…');
   });
 
   it('offers nothing for music / books (their own view)', () => {

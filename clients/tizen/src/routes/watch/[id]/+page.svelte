@@ -108,6 +108,8 @@
     ACTION_LABELS,
     TRANSPORT_SKIP_MS,
     actionRowKey,
+    actionText,
+    actionsHintText,
     barSeekMs,
     chapterAt,
     chapterPickerRows,
@@ -155,6 +157,14 @@
     sourceVerdict,
     tooManyStreamsMessage
   } from '#lib/player/playDecision.ts';
+  import {
+    nightModeApplied,
+    nightModeRows,
+    nightModeSaved,
+    offersNightMode,
+    planNightSwitch,
+    saveNightMode
+  } from '#lib/player/nightMode.ts';
   import { logoArtworkPath, showsLogo } from '#lib/artwork.ts';
   import { clientName } from '#lib/device.ts';
   import {
@@ -357,6 +367,23 @@
   let tempo: TempoMedia | null = null;
   const rateCheck = new RateCheck();
   let rateCheckTimer: ReturnType<typeof setInterval> | null = null;
+
+  // ── Night mode (v3.3, lib/player/nightMode) ────────────────────────
+  //
+  // The server filters a session's sound. nightWanted is what every start
+  // asks for (this TV's setting, until the server says it won't for this
+  // title); nightOn is what the live stream has, and all the control shows.
+  let nightWanted = nightModeSaved();
+  let nightOn = $state(false);
+  // The viewer switched it on just now: a stream that comes back without it
+  // says so, one that has it keeps the setting.
+  let nightAsked = false;
+  // Whether the start in flight asked for it.
+  let startingNight = false;
+  // The switch still asking the server, null when none is; a newer one
+  // replaces it.
+  let nightSwitch: { on: boolean } | null = null;
+  let nightPickerOpen = $state(false);
 
   // The file this play is of (lib/player/versions): the version the detail
   // page picked, else the first; a stacked movie as its first part, whose
@@ -564,6 +591,14 @@
   // player asks for the answer on mount). Closed until it says so.
   const onlineSubsAvailable = $derived($onlineSubtitlesGate);
 
+  const nightAvailable = $derived(
+    offersNightMode({
+      video: !!item && !nowPlaying,
+      type: item?.type,
+      hasSound: audioStreams.length > 0 || !!playFile?.audio_codec,
+    })
+  );
+
   // The action row's buttons. Audio needs a session to re-issue (not the
   // file's direct stream); subtitles and chapters are for video only, and
   // Subtitles needs a track or the online search.
@@ -574,9 +609,15 @@
       subtitleTracks: subtitleOptions.length,
       onlineSubtitles: onlineSubsAvailable,
       chapters: chapters.length,
+      nightMode: nightAvailable,
     })
   );
-  const actionsHint = $derived(actions.map((a) => ACTION_LABELS[a].toLowerCase()).join(' · '));
+  // What a button's setting is at, when it isn't the default.
+  function actionValue(a: PlayerAction): string {
+    if (a === 'night') return nightOn ? $i18n('player.on') : '';
+    return '';
+  }
+  const actionsHint = $derived(actionsHintText(actions));
 
   // What CH ▲▼ do here (channelSkip), for the hints: '' when nothing. A
   // queue item's chapters stay on red / green, which the hints then name.
@@ -614,6 +655,7 @@
     audioPickerOpen ? ACTION_LABELS.audio
     : subtitlePickerOpen ? ACTION_LABELS.subtitles
     : chapterPickerOpen ? ACTION_LABELS.chapters
+    : nightPickerOpen ? ACTION_LABELS.night
     : ''
   );
   // The chapter playing when the picker opened (its ● row).
@@ -637,6 +679,7 @@
     if (chapterPickerOpen) {
       return chapterPickerRows(chapters, chapterPickerCurrent);
     }
+    if (nightPickerOpen) return nightModeRows(nightOn);
     return [];
   });
   // Rows with chapter thumbnails are taller: fewer of them fit the panel.
@@ -682,7 +725,7 @@
   }
 
   function anyPickerOpen(): boolean {
-    return audioPickerOpen || subtitlePickerOpen || chapterPickerOpen || onlineSubsOpen;
+    return audioPickerOpen || subtitlePickerOpen || chapterPickerOpen || nightPickerOpen || onlineSubsOpen;
   }
 
   // The Up Next card (fixed, over everything) would sit on top of an open
@@ -1301,8 +1344,11 @@
     // The optimized version the decision handed out, on its default audio
     // (it carries no other track), until it has failed here: a direct play
     // of its MP4. Otherwise the source, with its own verdict (req.videoCopy).
+    // Not with night mode, which needs a session.
     const optimized = optimizedVersion;
-    if (!isAudioOnly && optimized && burnIndex === null && playsOptimized({ version: optimized, failed: optimizedFailed, audioOrdinal: ordinal })) {
+    const night = !isAudioOnly && nightWanted;
+    startingNight = night;
+    if (!isAudioOnly && !night && optimized && burnIndex === null && playsOptimized({ version: optimized, failed: optimizedFailed, audioOrdinal: ordinal })) {
       return { kind: 'direct', url: api.assetUrl(optimized.stream_url) };
     }
     const Hls = await loadHls();
@@ -1320,6 +1366,7 @@
       fileId: file.id,
       videoCopy: fields.videoCopy,
       burnSubtitleStreamIndex: fields.burnSubtitleStreamIndex,
+      nightMode: night,
       // The ordinal, never AudioStream.index; explicit (including 0) on
       // every re-issue so the live track is kept. Omitted only for the
       // first start when no preferred audio language matched (and for a
@@ -1373,6 +1420,7 @@
       metadataSeekSec = req.positionMs > 0 ? req.positionMs / 1000 : null;
       // The version carries the default track only.
       if (o.url) activeAudioIndex = 0;
+      settleNight(null);
       reporter?.setDecision('directPlay');
       video.src = o.url ?? api.assetUrl(file.stream_url);
       return;
@@ -1397,6 +1445,7 @@
     sessionVideoCopy = req.videoCopy;
     activeAudioIndex =
       req.audioOrdinal !== null && validAudioOrdinal(req.audioOrdinal, audioStreams.length) ? req.audioOrdinal : 0;
+    settleNight(fresh);
     // Measured on this session's first 'playing' (see ptsShiftOnFirstPlayMs).
     ptsCaptureStartSec = startSec;
     reporter?.setDecision(liveRemux() ? 'directStream' : 'transcode');
@@ -1997,10 +2046,20 @@
     showControls();
   }
 
+  // Off / On, on the one playing.
+  function openNightPicker() {
+    closePickers();
+    speedPickerOpen = false;
+    pickerCursor = nightOn ? 1 : 0;
+    nightPickerOpen = true;
+    showControls();
+  }
+
   function closePickers() {
     audioPickerOpen = false;
     subtitlePickerOpen = false;
     chapterPickerOpen = false;
+    nightPickerOpen = false;
   }
 
   // A picker closed by the user (Back, or a pick): the controls come back
@@ -2063,6 +2122,9 @@
       // session's head re-issues instead of landing on the wrong frame.
       scrub.cancel();
       seekToContent(ch.start_ms);
+    } else if (nightPickerOpen) {
+      closePickerToRow();
+      void switchNightMode(i === 1);
     }
   }
 
@@ -2078,7 +2140,8 @@
   function openAction(a: PlayerAction) {
     if (a === 'audio') openAudioPicker();
     else if (a === 'subtitles') openSubtitlePicker();
-    else openChapterPicker();
+    else if (a === 'chapters') openChapterPicker();
+    else if (a === 'night') openNightPicker();
   }
 
   // A button clicked with the pointer: focus it and open its picker. The
@@ -2433,33 +2496,106 @@
     const plan = planSubtitlePick(key, activeSubtitleKey);
     if (plan.reissue && burnIndexOfKey(plan.key) !== null) {
       // Burning needs a session to re-open (never direct audio).
-      if (!canReissueForSubtitle()) return;
+      if (!canReopenHere()) return;
       keyBeforeBurn = activeSubtitleKey;
     }
     selectSubtitle(plan.key, true);
-    if (plan.reissue) reissueForSubtitle();
+    if (plan.reissue) reopenHere();
   }
 
-  function canReissueForSubtitle(): boolean {
+  function canReopenHere(): boolean {
     return !!video && !!item && (serverStream || playingOptimized) && !refused && !error && !isAudioOnly;
   }
 
-  // Re-open the stream where it is, for a change of burn: startStream reads
-  // the burn from the chosen key. Like an audio switch: keeps the remux mode
-  // and audio track of a start still on its way, the pending scrub target
-  // and the play state, and queues behind a start in flight (a parked seek
-  // would land on that start's stream, without the change).
-  function reissueForSubtitle() {
-    if (!canReissueForSubtitle()) return;
+  // Re-open the stream where it is, for a change startStream reads when the
+  // start runs: the burn (from the chosen key), night mode. Like an audio switch: keeps the remux mode (or takes
+  // `videoCopy`) and audio track of a start still on its way, the pending
+  // scrub target and the play state, and queues behind a start in flight (a
+  // parked seek would land on that start's stream, without the change).
+  function reopenHere(videoCopy?: boolean) {
+    if (!canReopenHere()) return;
     const pending = controller.intent;
     const target = scrubTargetMs ?? position;
     scrub.cancel();
     void openStream({
       positionMs: target,
-      videoCopy: pending?.videoCopy ?? sessionVideoCopy,
+      videoCopy: videoCopy ?? pending?.videoCopy ?? sessionVideoCopy,
       audioOrdinal: pending?.audioOrdinal ?? activeAudioIndex,
       ...intent.stamp(),
     });
+  }
+
+  // ── Night mode ─────────────────────────────────────────────────────
+
+  // The viewer's switch. The server decides the file again first: a no (an
+  // older server, no worker that can) leaves the stream alone and says so.
+  // Else the stream re-opens here, as for another audio track; back off, it
+  // may again be the file itself or an optimized version.
+  async function switchNightMode(on: boolean) {
+    const file = playFile;
+    if (!file || !canReopenHere()) return;
+    // What the stream on its way asks for, else what the live one has.
+    const isSo = () => on === (controller.opening ? nightWanted : nightOn);
+    // The row it is already on.
+    if (!nightSwitch && isSo()) return;
+    const mine = { on };
+    nightSwitch = mine;
+    if (!on) saveNightMode(false);
+    let decision: PlaybackDecision | null = null;
+    let busy: string | null = null;
+    // Changed back while the last switch was still asking: nothing to do.
+    const back = isSo();
+    if (!back) {
+      try {
+        decision = await endpoints.transcode.decide(itemID, file.id, { nightMode: on });
+      } catch (e) {
+        busy = tooManyStreamsMessage(e);
+        console.warn('[night] playback-decision failed, asking the start:', e);
+      }
+      if (nightSwitch !== mine) return;
+    }
+    nightSwitch = null;
+    if (destroyed || leaving || refused || error) return;
+    // The user's stream limit: a start would be refused too, and end this.
+    if (busy) {
+      showSubtitleNotice(busy);
+      return;
+    }
+    if (back || isSo()) {
+      nightWanted = on;
+      nightAsked = on && controller.opening;
+      if (nightOn && on) saveNightMode(true);
+      return;
+    }
+    const plan = planNightSwitch({
+      on,
+      decision,
+      liveVideoCopy: controller.intent?.videoCopy ?? sessionVideoCopy,
+      // This TV refused the copied video: the server can't know.
+      mustReencode: remuxFallbackUsed || codecEscalated,
+    });
+    if (plan.kind === 'unavailable') {
+      showSubtitleNotice(t('player.nightModeUnavailable'));
+      return;
+    }
+    nightWanted = on;
+    nightAsked = on;
+    if (decision) adoptDecision(decision);
+    // In the background the return opens the stream, with it.
+    if (!controller.suspended) reopenHere(plan.videoCopy);
+  }
+
+  // What the stream just bound does about night mode (null: the file itself
+  // or an optimized version, never filtered). One that was asked and didn't
+  // isn't asked again for this title.
+  function settleNight(fresh: TranscodeSession | null) {
+    nightOn = nightModeApplied(fresh);
+    if (!startingNight) return;
+    if (!nightOn) nightWanted = false;
+    if (!nightAsked) return;
+    nightAsked = false;
+    if (nightOn) saveNightMode(true);
+    else showSubtitleNotice(t('player.nightModeUnavailable'));
   }
 
   // The server refused the burn (400): back to the row the live session
@@ -3302,6 +3438,13 @@
     });
   }
 
+  // Take a play decision's answer for the starts from here on; returns the
+  // source file's own verdict (null without a decision).
+  function adoptDecision(decision: PlaybackDecision | null): string | null {
+    optimizedVersion = optimizedVersionOf(decision);
+    return sourceVerdict(decision);
+  }
+
   // Load the item and open its first stream. Re-run by OK on the error
   // overlay when a load failed before it asked for a stream.
   async function begin() {
@@ -3408,6 +3551,7 @@
           startRateCheck();
         }
       } else {
+        if (!nightAvailable) nightWanted = false;
         // Server-authoritative play decision (capability profiles): the server
         // uses our X-Client-Capabilities header. directPlay/directStream → the
         // server stream-copies the video (hls.js plays it); transcode → full
@@ -3417,7 +3561,7 @@
         // plays directly; the verdict kept is the source's, its fallback.
         let decision: PlaybackDecision | null = null;
         try {
-          decision = await endpoints.transcode.decide(itemID, file.id);
+          decision = await endpoints.transcode.decide(itemID, file.id, { nightMode: nightWanted });
         } catch (e) {
           const busy = tooManyStreamsMessage(e);
           if (busy) {
@@ -3426,8 +3570,9 @@
           }
           console.warn('[capability] playback-decision failed, full transcode:', e);
         }
-        optimizedVersion = optimizedVersionOf(decision);
-        const verdict = sourceVerdict(decision);
+        // Decided, and without night mode: this title plays as it would.
+        if (decision && !nightModeApplied(decision)) nightWanted = false;
+        const verdict = adoptDecision(decision);
         // Dolby Vision this TV can't play: the server returns the "unsupported"
         // verdict for profile 5 when none of its workers can tone-map it to SDR
         // (docs/dolby-vision.md); any other verdict plays. Show a clear message
@@ -3746,6 +3891,7 @@
   {#if pickerTitle}
     <div class="picker" class:picker-wide={chapterPickerOpen}>
       <div class="picker-title">{pickerTitle}</div>
+      {#if nightPickerOpen}<div class="picker-note">{$i18n('player.nightModeNote')}</div>{/if}
       {#if pickerSpan.start > 0}<div class="picker-more">▲</div>{/if}
       {#each pickerRows.slice(pickerSpan.start, pickerSpan.end) as row, j (pickerSpan.start + j)}
         <button
@@ -3890,7 +4036,7 @@
                 onmouseenter={() => hoverAction(i)}
                 onmouseleave={leaveHover}
               >
-                {#if a === 'audio'}<span class="key-dot key-yellow"></span>{:else if a === 'subtitles'}<span class="key-dot key-blue"></span>{/if}{ACTION_LABELS[a]}
+                {#if a === 'audio'}<span class="key-dot key-yellow"></span>{:else if a === 'subtitles'}<span class="key-dot key-blue"></span>{/if}{actionText(a, actionValue(a))}
               </button>
             {/each}
           </div>
@@ -4465,6 +4611,11 @@
     letter-spacing: 0.15em;
     color: var(--text-secondary);
     margin-bottom: 12px;
+  }
+  .picker-note {
+    font-size: var(--font-sm);
+    color: var(--text-secondary);
+    margin: 0 0 12px;
   }
   .picker-row {
     font-size: var(--font-md);

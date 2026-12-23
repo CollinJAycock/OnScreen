@@ -42,7 +42,7 @@
   } from '#lib/watchState.ts';
   import { canReportProblem, openKinds } from '#lib/reportProblem.ts';
   import { pickContainerStart, resolvePlayAll, resolveShuffle } from '#lib/playPick.ts';
-  import { formatRuntime, genreLine, numberedTitle, resumeLabel, studioLine } from '#lib/detailText.ts';
+  import { externalRatings, formatRuntime, genreLine, numberedTitle, resumeLabel, studioLine } from '#lib/detailText.ts';
   import { logoArtworkPath, showsLogo } from '#lib/artwork.ts';
   import { groupVersions } from '#lib/player/versions.ts';
   import { latestOnly } from '#lib/latest.ts';
@@ -211,6 +211,9 @@
       ? item.rating.toLocaleString(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })
       : '',
   );
+  // Beside it, a movie's or show's scores on IMDb, Rotten Tomatoes and
+  // Metacritic, those the server knows.
+  const scores = $derived(externalRatings(item?.external_ratings));
 
   // book_author + book_series have no playable file of their own and
   // we deliberately hide the "Play first child" button because the
@@ -999,6 +1002,7 @@
             {#if item.content_rating}<span class="pill">{item.content_rating}</span>{/if}
             {#if runtime}<span>{runtime}</span>{/if}
             {#if rating}<span>★ {rating}</span>{/if}
+            {#each scores as score (score)}<span>{score}</span>{/each}
             {#if genres}<span>{genres}</span>{/if}
             {#if studios}<span>{studios}</span>{/if}
             {#if item.watch_state === 'watched'}<span class="watched-pill">{$i18n('item.watched')}</span>{/if}

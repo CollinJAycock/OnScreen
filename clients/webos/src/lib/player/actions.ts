@@ -1,4 +1,5 @@
-// The player's on-screen actions (Audio, Subtitles, Chapters) and its pickers.
+// The player's on-screen actions (Audio, Subtitles, Chapters, Night mode,
+// Playback speed) and its pickers.
 // Most Magic Remotes have no colour keys, and those were the only way to the
 // audio / subtitle pickers (yellow / blue) and to chapters (red / green
 // stepping), so on most LG TVs they were unreachable. Like Android's
@@ -12,7 +13,7 @@ import type { RemoteKey } from '../focus/keys';
 import { t } from '../i18n/index.svelte';
 import type { ChannelStep } from './chrome';
 
-export type PlayerAction = 'audio' | 'subtitles' | 'chapters';
+export type PlayerAction = 'audio' | 'subtitles' | 'chapters' | 'night' | 'speed';
 
 /** Each button's name (also its picker's title), read in the app's language
  *  each time it's shown (lib/i18n). */
@@ -26,7 +27,34 @@ export const ACTION_LABELS: Readonly<Record<PlayerAction, string>> = {
   get chapters() {
     return t('player.chapters');
   },
+  get night() {
+    return t('player.nightMode');
+  },
+  get speed() {
+    return t('player.playbackSpeed');
+  },
 };
+
+/** A button's text: its name, with what it is set to when that isn't the
+ *  default ("Night mode · On", "Playback speed · 1.5×"). */
+export function actionText(a: PlayerAction, value = ''): string {
+  return value ? `${ACTION_LABELS[a]} · ${value}` : ACTION_LABELS[a];
+}
+
+const HINT_CHARS = 36;
+
+/** The buttons' names for the "↓ …" hint under them: as many as leave the
+ *  line of hints on one row, in Spanish too ("audio · subtítulos ·
+ *  capítulos…"). The buttons themselves are all on screen above it. */
+export function actionsHintText(actions: readonly PlayerAction[]): string {
+  let out = '';
+  for (const a of actions) {
+    const next = (out ? `${out} · ` : '') + ACTION_LABELS[a].toLowerCase();
+    if (out && next.length > HINT_CHARS) return `${out}…`;
+    out = next;
+  }
+  return out;
+}
 
 /**
  * The buttons a video shows, in order (Android's refreshSecondaryActions):
@@ -38,6 +66,8 @@ export const ACTION_LABELS: Readonly<Record<PlayerAction, string>> = {
  *    its picker is Off plus "Find more online…". With neither, its only
  *    row would be Off.
  *  - Chapters with ≥ 2 (a single chapter is the whole film).
+ *  - Night mode for a video with sound (lib/player/nightMode).
+ *  - Playback speed where the player can change it (never on Samsung).
  * None for music and audiobooks (their own now-playing view).
  */
 export function playerActions(o: {
@@ -46,12 +76,16 @@ export function playerActions(o: {
   subtitleTracks: number;
   onlineSubtitles: boolean;
   chapters: number;
+  nightMode?: boolean;
+  speed?: boolean;
 }): PlayerAction[] {
   if (!o.video) return [];
   const out: PlayerAction[] = [];
   if (o.switchableAudioTracks >= 1) out.push('audio');
   if (o.subtitleTracks >= 1 || o.onlineSubtitles) out.push('subtitles');
   if (o.chapters >= 2) out.push('chapters');
+  if (o.nightMode) out.push('night');
+  if (o.speed) out.push('speed');
   return out;
 }
 

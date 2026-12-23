@@ -63,6 +63,18 @@ audiobooks stay on the web view.
   link allows, and over the internet that filled the server's uplink and
   stalled the app's own requests for a minute; a session's HLS is fetched a
   segment at a time.
+- **Playback speed:** the shell's `rate` message, which every shell with the
+  native player understands. A file takes any speed at once.
+- **A playlist the server is still writing** plays as if live, and
+  `NativeVideo` works around it. It would start 32 s before its end: the page
+  seeks to the head. Now and then it loses a seek and plays from near the end,
+  or from where it was: the stream is loaded again at the target. It drops a
+  speed above 1x, without an event, when too little is listed ahead, and can
+  freeze on one given before it moves: the speed is held back until then, and
+  the playing stream is timed to notice a drop. Slower than 1x it refuses
+  outright until the list is finished: those speeds are left out of the
+  menu until then. All measured with
+  `MediaPlayer` on a Windows 11 PC, not yet on a console.
 
 ## Developing
 
@@ -154,6 +166,9 @@ questions in one go):
 - [ ] Playback: an H.264 film; a 4K HDR HEVC film (does the TV switch to
       HDR?); switching audio and subtitles; seeking with the D-pad and the
       triggers; Up Next at the end of an episode.
+- [ ] Playback speed (0.5x and 2x) and night mode, on a film the console
+      plays directly and on a transcode: sound at speed, no skips, and 10 s
+      back goes 10 s back.
 - [ ] Music and an audiobook (speed), and Photos.
 - [ ] Settings > Forget server: back to the shell's server prompt.
 - [ ] No mouse cursor appears; the picture fills the screen with no black

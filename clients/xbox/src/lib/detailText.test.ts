@@ -8,6 +8,7 @@ import {
   posterPlaceholder,
   resumeLabel,
   studioLine,
+  externalRatings,
 } from './detailText';
 
 describe('formatTimecode / resumeLabel', () => {
@@ -76,6 +77,23 @@ describe('studioLine', () => {
     expect(studioLine([])).toBe('');
     expect(studioLine(undefined)).toBe('');
     expect(studioLine(null)).toBe('');
+  });
+});
+
+describe('externalRatings', () => {
+  it('names IMDb, Rotten Tomatoes and Metacritic, in that order', () => {
+    expect(
+      externalRatings({ metacritic: 82, rotten_tomatoes: 91, imdb_rating: 9.3, imdb_votes: 2_900_000, imdb_id: 'tt0111161' })
+    ).toEqual(['IMDb 9.3', 'RT 91%', 'Metacritic 82']);
+  });
+
+  it('shows only the scores there are, a 0 included, and one decimal for IMDb', () => {
+    expect(externalRatings({ imdb_rating: 8 })).toEqual(['IMDb 8.0']);
+    expect(externalRatings({ rotten_tomatoes: 0 })).toEqual(['RT 0%']);
+    expect(externalRatings({ imdb_id: 'tt1', imdb_votes: 12 })).toEqual([]);
+    expect(externalRatings({})).toEqual([]);
+    expect(externalRatings(undefined)).toEqual([]);
+    expect(externalRatings(null)).toEqual([]);
   });
 });
 

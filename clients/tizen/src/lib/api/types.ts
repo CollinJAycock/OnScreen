@@ -264,7 +264,22 @@ export interface ItemDetail {
   watch_state?: WatchStateValue;
   updated_at: number;
   is_favorite: boolean;
+  /** A movie's or show's scores elsewhere (lib/detailText externalRatings);
+   *  absent when the server knows none. */
+  external_ratings?: ExternalRatings;
   files: ItemFile[];
+}
+
+/** Each score only when known. */
+export interface ExternalRatings {
+  imdb_id?: string;
+  /** 0-10. */
+  imdb_rating?: number;
+  imdb_votes?: number;
+  /** The critics' Tomatometer, 0-100. */
+  rotten_tomatoes?: number;
+  /** 0-100. */
+  metacritic?: number;
 }
 
 export interface ChildItem {
@@ -460,6 +475,10 @@ export interface TranscodeSession {
    *  Always 'ts' here (this app asks for MPEG-TS, see transcode.start), so
    *  it says nothing about the codec (lib/player/demotion). */
   segment_format?: string;
+  /** Night mode: true when this session's sound is filtered (request
+   *  night_mode). Absent = not applied, a server before v3.3 included
+   *  (lib/player/nightMode). */
+  night_mode?: boolean;
 }
 
 /** A pre-made MP4 copy of an item (H.264 + stereo AAC, v2.6), as the play
@@ -500,6 +519,9 @@ export interface PlaybackDecision {
    *  the version doesn't play (or a non-default audio track is wanted). */
   source_decision?: string;
   source_reason?: string;
+  /** True when the server will filter the sound (request night_mode): the
+   *  verdict is then never directPlay nor an optimized version. */
+  night_mode?: boolean;
 }
 
 // ── Device pairing ──────────────────────────────────────────────────────────
