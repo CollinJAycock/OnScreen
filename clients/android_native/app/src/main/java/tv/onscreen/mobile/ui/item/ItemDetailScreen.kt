@@ -870,6 +870,10 @@ fun ItemDetailScreen(
                                 detailMetaLine(d.year, d.studios)?.let { line ->
                                     Text(line, style = MaterialTheme.typography.bodyMedium)
                                 }
+                                // IMDb / RT / Metacritic, when known.
+                                externalRatingsLine(d.external_ratings)?.let { line ->
+                                    Text(line, style = MaterialTheme.typography.bodyMedium)
+                                }
                                 // Editions / a stacked movie's parts (v2.6):
                                 // one chip per version when there is a choice.
                                 // Play and Download act on the one picked.
