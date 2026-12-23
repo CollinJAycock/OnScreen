@@ -373,7 +373,14 @@ export const pair = {
         headers: { Authorization: `Bearer ${deviceToken}` },
         // The device token is the pairing secret; never replay it across a
         // redirect (a non-200/202/410 falls through to the throw below).
-        redirect: 'manual'
+        redirect: 'manual',
+        // Never from (or into) the HTTP cache. The URL is the same for every
+        // code, and Chromium keeps a 410 without cache headers as fresh for
+        // good: after one expired PIN every poll got that cached 410, so the
+        // page made a new code every two seconds and never signed in (an
+        // Xbox, 2026-12-22). The server sends no-store now too; this also
+        // frees a web view that already holds the 410.
+        cache: 'no-store'
       },
       async (resp): Promise<{ status: 'done' | 'pending' | 'expired'; pair?: TokenPair }> => {
         if (resp.status === 200) {

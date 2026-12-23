@@ -199,7 +199,15 @@ func (h *PairHandler) CreateCode(w http.ResponseWriter, r *http.Request) {
 // credential. Returns 202 while pending, 200 with TokenPair once
 // claimed (and consumes the record), 410 once expired or already
 // collected.
+//
+// Every answer is no-store. The URL is the same for every device (the
+// token travels in the header), and Chromium treats a 410 that carries no
+// freshness information as fresh for good: after one expired PIN, every
+// later poll from that web view was answered from its disk cache with the
+// same 410, so the TV app made a new code every two seconds and never
+// signed in (an Xbox, 2026-12-22). The 200 carries the token pair.
 func (h *PairHandler) Poll(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	deviceToken := extractDeviceToken(r)
 	if deviceToken == "" {
 		respond.BadRequest(w, r, "device_token is required (pass as Authorization: Bearer <token>)")

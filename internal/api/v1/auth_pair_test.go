@@ -263,6 +263,62 @@ func TestPair_Poll_UnknownToken(t *testing.T) {
 	}
 }
 
+// Chromium keeps a 410 with no freshness information as fresh for good, and
+// the poll URL is the same for every device: a cached "expired" answered
+// every later poll from disk, and the TV app looped on new codes. No answer
+// may be stored, the 200's token pair included.
+func TestPair_Poll_NeverCached(t *testing.T) {
+	userID := uuid.New()
+	issuer := func(_ context.Context, uid, _ uuid.UUID) (*TokenPair, error) {
+		return &TokenPair{AccessToken: "at", RefreshToken: "rt", UserID: uid}, nil
+	}
+	h := newPairHandler(newMemPairStore(), issuer)
+	check := func(name string, rec *httptest.ResponseRecorder, want int) {
+		t.Helper()
+		if rec.Code != want {
+			t.Fatalf("%s: status %d, want %d; body=%s", name, rec.Code, want, rec.Body.String())
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("%s: Cache-Control %q, want no-store", name, cc)
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	h.Poll(rec, pollRequest(""))
+	check("no token", rec, http.StatusBadRequest)
+
+	rec = httptest.NewRecorder()
+	h.Poll(rec, pollRequest("nope"))
+	check("unknown token", rec, http.StatusGone)
+
+	rec = httptest.NewRecorder()
+	h.CreateCode(rec, httptest.NewRequest("POST", "/api/v1/auth/pair/code", nil))
+	data := decodePairData(t, rec.Body.Bytes())
+	pin, _ := data["pin"].(string)
+	dev, _ := data["device_token"].(string)
+
+	rec = httptest.NewRecorder()
+	h.Poll(rec, pollRequest(dev))
+	check("pending", rec, http.StatusAccepted)
+
+	req := httptest.NewRequest("POST", "/api/v1/auth/pair/claim",
+		strings.NewReader(`{"pin":"`+pin+`","device_name":"TV"}`))
+	req = req.WithContext(middleware.WithClaims(req.Context(), &auth.Claims{UserID: userID, Username: "alice"}))
+	rec = httptest.NewRecorder()
+	h.Claim(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("claim: status %d; body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.Poll(rec, pollRequest(dev))
+	check("claimed", rec, http.StatusOK)
+
+	rec = httptest.NewRecorder()
+	h.Poll(rec, pollRequest(dev))
+	check("collected", rec, http.StatusGone)
+}
+
 // pollRequest builds a poll request that carries the device token via
 // the Authorization header — the only accepted carrier after the
 // `?device_token=` query fallback was removed for log-leak hygiene.
