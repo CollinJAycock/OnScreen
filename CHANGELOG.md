@@ -64,6 +64,8 @@ API change lands only when every first-party client moves with it — see
 - Audiobooks played faster than normal on Samsung and Roku no longer stop
   to buffer: the server, which does the speeding up there, was still
   preparing them at normal speed.
+- In a phone's browser, the app's menu bar no longer covers the video
+  player's buttons, and the ones that didn't fit now go on a second row.
 
 ## [v3.2.1] — 2026-12-22
 

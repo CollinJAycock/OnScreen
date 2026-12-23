@@ -8013,6 +8013,8 @@
     .bottom-bar { padding: 0 1rem 0.75rem; }
 
     .controls-left, .controls-right { gap: 0; }
+    /* More buttons than fit beside the transport: they go below it. */
+    .controls-row { flex-wrap: wrap; row-gap: 0; }
 
     .time { font-size: 0.72rem; }
 
@@ -8029,5 +8031,15 @@
     .detail-header { flex-direction: column; gap: 1rem; }
     .detail-poster { width: 120px; }
     .detail-title { font-size: 1.3rem; }
+  }
+
+  /* A phone held upright. The app's menu bar sits at the bottom there, over
+     the player's own controls. */
+  @media (max-width: 768px) {
+    :global(body:has(.player-container) .sidebar) { display: none; }
+  }
+  @media (max-width: 600px) {
+    .controls-right { flex-basis: 100%; flex-wrap: wrap; }
+    .next-episode, .skip-marker-wrap { bottom: 11rem; }
   }
 </style>
