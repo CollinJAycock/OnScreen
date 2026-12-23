@@ -1,11 +1,9 @@
 package tv.onscreen.mobile.ui.player
 
 import androidx.media3.common.C
-import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
-import java.util.IdentityHashMap
 
 /**
  * The screen-owned player of a remux / transcode session ([PlaybackSource.Hls])
@@ -41,7 +39,7 @@ internal class HlsSessionPlayer(
      *  start a session there instead. False when it can't. */
     private val seekBeyond: (Long) -> Boolean = { false },
     private val newSource: () -> MediaSource,
-) : ForwardingPlayer(exoPlayer) {
+) : PlayerWithoutCommand(exoPlayer, Player.COMMAND_SEEK_TO_NEXT) {
 
     // The controls show the content's whole length (ContentTimePlayer), so a
     // seek can land past what the server has written, which ExoPlayer would
@@ -69,30 +67,6 @@ internal class HlsSessionPlayer(
     /** Nothing: the command is withdrawn. Kept for a caller that doesn't
      *  check it. */
     override fun seekToNext() {}
-
-    override fun isCommandAvailable(command: Int): Boolean =
-        command != Player.COMMAND_SEEK_TO_NEXT && super.isCommandAvailable(command)
-
-    override fun getAvailableCommands(): Player.Commands =
-        super.getAvailableCommands().buildUpon().remove(Player.COMMAND_SEEK_TO_NEXT).build()
-
-    /** Each listener added hears these commands, not the player's (see
-     *  [CommandsListener]): the key session takes the ones the player's event
-     *  carries, which still offered Next to its controllers. Kept by
-     *  identity, so removing the one added removes it. */
-    private val listeners = IdentityHashMap<Player.Listener, Player.Listener>()
-
-    override fun addListener(listener: Player.Listener) {
-        val heard = synchronized(listeners) {
-            listeners.getOrPut(listener) { CommandsListener(listener) { availableCommands } }
-        }
-        super.addListener(heard)
-    }
-
-    override fun removeListener(listener: Player.Listener) {
-        val heard = synchronized(listeners) { listeners.remove(listener) }
-        super.removeListener(heard ?: listener)
-    }
 
     /** An idle player here is one an error (or the key session's stop) has
      *  stopped: it prepares again where it stopped, on a new source. */

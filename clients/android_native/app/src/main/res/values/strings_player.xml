@@ -10,6 +10,14 @@
 
     <!-- Toolbar -->
     <string name="player_audio">Audio</string>
+    <!-- A switch in the Audio list, and what it does. The server filters the
+         sound of the video playing. -->
+    <string name="player_night_mode">Night mode</string>
+    <string name="player_night_mode_hint">Quieter loud scenes, clearer speech</string>
+    <string name="player_night_mode_unavailable">Night mode isn\'t available for this video on this server.</string>
+    <!-- The viewer picked a speed above normal. The speed picker itself is
+         player_speed_title (strings.xml). -->
+    <string name="player_speed_unavailable">This server can\'t play converted video faster than normal.</string>
     <string name="player_send_to_cast">Send to Cast</string>
     <string name="player_subtitles">Subtitles</string>
     <string name="player_subtitle_style">Subtitle style</string>

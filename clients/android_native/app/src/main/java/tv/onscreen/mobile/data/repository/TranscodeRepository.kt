@@ -20,6 +20,9 @@ import tv.onscreen.mobile.data.backgroundScope
 class TranscodeRepository @Inject constructor(
     private val api: OnScreenApi,
 ) {
+    /** [nightMode] and a [playbackRate] above 1 are what the session must do;
+     *  the answer says what it does (TranscodeSession.night_mode /
+     *  playback_rate). Both are left out of the request otherwise. */
     suspend fun start(
         itemId: String,
         height: Int,
@@ -29,6 +32,8 @@ class TranscodeRepository @Inject constructor(
         audioStreamIndex: Int? = null,
         supportsHevc: Boolean = true,
         burnSubtitleStreamIndex: Int? = null,
+        nightMode: Boolean = false,
+        playbackRate: Float = 1f,
     ): TranscodeSession {
         return api.startTranscode(
             itemId,
@@ -40,6 +45,8 @@ class TranscodeRepository @Inject constructor(
                 audio_stream_index = audioStreamIndex,
                 supports_hevc = supportsHevc,
                 burn_subtitle_stream_index = burnSubtitleStreamIndex,
+                night_mode = nightMode.orOmitted(),
+                playback_rate = playbackRate.takeIf { it > 1f },
             )
         ).data
     }
@@ -57,10 +64,13 @@ class TranscodeRepository @Inject constructor(
      *  [PlayDecisionResult.Refused], likewise an answer, and any other failure
      *  is [PlayDecisionResult.Unavailable], on which the caller falls back to
      *  the local PlaybackHelper. */
-    suspend fun decide(itemId: String, fileId: String?): PlayDecisionResult {
+    suspend fun decide(itemId: String, fileId: String?, nightMode: Boolean = false): PlayDecisionResult {
         return try {
             PlayDecisionResult.Decided(
-                api.playbackDecision(itemId, PlaybackDecisionRequest(file_id = fileId)).data,
+                api.playbackDecision(
+                    itemId,
+                    PlaybackDecisionRequest(file_id = fileId, night_mode = nightMode.orOmitted()),
+                ).data,
             )
         } catch (e: CancellationException) {
             throw e
@@ -72,10 +82,19 @@ class TranscodeRepository @Inject constructor(
     /** [decide] for another device — the Chromecast the phone casts to —
      *  whose profile [capabilities] rides in place of the phone's. Same
      *  never-throws contract. */
-    suspend fun decideFor(itemId: String, fileId: String?, capabilities: String): PlayDecisionResult {
+    suspend fun decideFor(
+        itemId: String,
+        fileId: String?,
+        capabilities: String,
+        nightMode: Boolean = false,
+    ): PlayDecisionResult {
         return try {
             PlayDecisionResult.Decided(
-                api.playbackDecisionFor(itemId, PlaybackDecisionRequest(file_id = fileId), capabilities).data,
+                api.playbackDecisionFor(
+                    itemId,
+                    PlaybackDecisionRequest(file_id = fileId, night_mode = nightMode.orOmitted()),
+                    capabilities,
+                ).data,
             )
         } catch (e: CancellationException) {
             throw e
@@ -112,6 +131,9 @@ class TranscodeRepository @Inject constructor(
 
     private val detachedScope = backgroundScope("TranscodeRepository")
 }
+
+/** A request flag as the server wants it: true, or left out (null). */
+internal fun Boolean.orOmitted(): Boolean? = takeIf { it }
 
 /** What POST /items/{id}/playback-decision answered (see
  *  [TranscodeRepository.decide]). */

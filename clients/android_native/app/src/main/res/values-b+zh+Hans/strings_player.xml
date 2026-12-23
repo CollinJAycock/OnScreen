@@ -5,6 +5,10 @@
     <string name="player_cellular_body">你正在使用按流量计费的网络。播放视频可能会消耗大量数据。</string>
 
     <string name="player_audio">音轨</string>
+    <string name="player_night_mode">夜间模式</string>
+    <string name="player_night_mode_hint">降低巨响，让对白更清晰</string>
+    <string name="player_night_mode_unavailable">此服务器无法为该视频启用夜间模式。</string>
+    <string name="player_speed_unavailable">此服务器无法以更快速度播放转换后的视频。</string>
     <string name="player_send_to_cast">发送到 Cast 设备</string>
     <string name="player_subtitles">字幕</string>
     <string name="player_subtitle_style">字幕样式</string>

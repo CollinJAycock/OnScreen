@@ -1,8 +1,10 @@
 package tv.onscreen.mobile.ui.item
 
 import tv.onscreen.mobile.data.artworkUrl
+import tv.onscreen.mobile.data.model.ExternalRatings
 import tv.onscreen.mobile.data.model.ItemDetail
 import tv.onscreen.mobile.data.model.ItemStudio
+import java.util.Locale
 
 /*
  * Pure pieces of the detail page's header, unit-tested in ItemDetailTextTest.
@@ -14,6 +16,20 @@ fun detailMetaLine(year: Int?, studios: List<ItemStudio>): String? {
     val parts = mutableListOf<String>()
     if (year != null) parts += year.toString()
     studios.map { it.name.trim() }.filter { it.isNotEmpty() }.distinct().forEach { parts += it }
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+/** The review scores under the title: "IMDb 9.3 · RT 91% · Metacritic 82",
+ *  only the ones there are, null when there are none. The same texts in every
+ *  OnScreen app and language: the names are brands, and the scores are written
+ *  the way those sites write them. */
+fun externalRatingsLine(ratings: ExternalRatings?): String? {
+    if (ratings == null) return null
+    val parts = listOfNotNull(
+        ratings.imdb_rating?.let { String.format(Locale.US, "IMDb %.1f", it) },
+        ratings.rotten_tomatoes?.let { "RT $it%" },
+        ratings.metacritic?.let { "Metacritic $it" },
+    )
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }
 

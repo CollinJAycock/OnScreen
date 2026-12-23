@@ -48,6 +48,24 @@ data class ItemDetail(
      *  part of [files]; the play decision hands one out (see
      *  PlaybackDecision.optimized_version). */
     val optimized_versions: List<OptimizedVersion> = emptyList(),
+    /** IMDb / Rotten Tomatoes / Metacritic scores: movies and shows only, and
+     *  only when the server knows any. Null otherwise, and from older
+     *  servers. */
+    val external_ratings: ExternalRatings? = null,
+)
+
+/** Review scores from other sites, each one optional. Shown by
+ *  externalRatingsLine (ui/item/ItemDetailText.kt). */
+@JsonClass(generateAdapter = true)
+data class ExternalRatings(
+    val imdb_id: String? = null,
+    /** 0-10. */
+    val imdb_rating: Double? = null,
+    val imdb_votes: Long? = null,
+    /** 0-100. */
+    val rotten_tomatoes: Int? = null,
+    /** 0-100. */
+    val metacritic: Int? = null,
 )
 
 /** One studio (movies) or network (shows) on an item. */

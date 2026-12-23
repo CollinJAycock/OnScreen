@@ -38,6 +38,7 @@ import tv.onscreen.mobile.data.repository.ItemRepository
 import tv.onscreen.mobile.data.repository.PlayDecisionResult
 import tv.onscreen.mobile.data.repository.ServerCapabilitiesRepository
 import tv.onscreen.mobile.data.repository.TranscodeRepository
+import tv.onscreen.mobile.data.repository.orOmitted
 import tv.onscreen.mobile.i18n.UiText
 import tv.onscreen.mobile.playback.LocalProgressTracker
 import tv.onscreen.mobile.ui.player.SubtitleTracks
@@ -94,6 +95,8 @@ class CastPlaybackController @Inject constructor(
         val subtitleTrackId: String? = null,
         /** An image subtitle stream (absolute index) to burn in, or null. */
         val burnSubtitleStreamIndex: Int? = null,
+        /** Ask the server for night mode's filter (video only). */
+        val nightMode: Boolean = false,
     )
 
     data class Notice(val title: UiText?, val message: UiText)
@@ -121,6 +124,9 @@ class CastPlaybackController @Inject constructor(
         val starting: Boolean = false,
         /** The receiver has the media (playing, paused or buffering it). */
         val loaded: Boolean = false,
+        /** The cast's sound is filtered for night mode (while it's starting:
+         *  that was asked for). */
+        val nightMode: Boolean = false,
         val notice: Notice? = null,
         val ended: Ended? = null,
     ) {
@@ -190,6 +196,20 @@ class CastPlaybackController @Inject constructor(
         client()?.togglePlayback()
     }
 
+    /** Switch night mode for what is being cast: a new session where the
+     *  receiver is, paused if it is. */
+    fun setNightMode(on: Boolean) {
+        val a = active ?: return
+        val now = _state.value
+        if (now.starting || now.nightMode == on) return
+        val req = a.req.copy(positionMs = currentContentMs(a), nightMode = on)
+        val paused = now.loaded && !now.playing && !now.buffering
+        opJob?.cancel()
+        opJob = scope.launch {
+            castNow(req, profileOverride = null, retried = false, autoplay = !paused, nightModeSwitchedOn = on)
+        }
+    }
+
     /** Seek to content [targetMs]. */
     fun seekTo(targetMs: Long) {
         val a = active ?: return
@@ -255,7 +275,15 @@ class CastPlaybackController @Inject constructor(
 
     // ── start ────────────────────────────────────────────────────────────────
 
-    private suspend fun castNow(req: Request, profileOverride: ChromecastCaps.Profile?, retried: Boolean) {
+    private suspend fun castNow(
+        req: Request,
+        profileOverride: ChromecastCaps.Profile?,
+        retried: Boolean,
+        autoplay: Boolean = true,
+        /** The viewer switched night mode on just now: say so if the server
+         *  doesn't do it. */
+        nightModeSwitchedOn: Boolean = false,
+    ) {
         ensureListening()
         val session = castSession()
         if (session == null || !session.isConnected) {
@@ -284,10 +312,11 @@ class CastPlaybackController @Inject constructor(
                 durationMs = req.contentDurationMs ?: 0L,
                 starting = true,
                 buffering = true,
+                nightMode = req.nightMode,
             )
         }
 
-        val decided = transcodeRepo.decideFor(req.item.id, req.file.id, profile.header)
+        val decided = transcodeRepo.decideFor(req.item.id, req.file.id, profile.header, req.nightMode)
         if (decided is PlayDecisionResult.TooManyStreams) {
             fail(StreamLimit.TITLE, decided.message)
             return
@@ -298,6 +327,21 @@ class CastPlaybackController @Inject constructor(
             fail(null, tv.onscreen.mobile.ui.player.refusalText(decided.refusal))
             return
         }
+        val casting = active
+        if (nightModeSwitchedOn && casting != null &&
+            decided is PlayDecisionResult.Decided && decided.decision.night_mode != true
+        ) {
+            // The server doesn't filter this (an older one): what the
+            // receiver plays plays on.
+            _state.update {
+                it.copy(
+                    starting = false, loaded = casting.loaded, buffering = false,
+                    playing = client()?.isPlaying == true, nightMode = false,
+                )
+            }
+            notice(UiText.res(R.string.player_night_mode), UiText.res(R.string.player_night_mode_unavailable))
+            return
+        }
         val route = CastHls.route(
             decided.verdict,
             directCastable(req.file),
@@ -305,6 +349,7 @@ class CastPlaybackController @Inject constructor(
             // The receiver plays a file's default audio track only.
             audioTrackSelected = (req.audioStreamIndex ?: 0) > 0,
             burnIn = req.burnSubtitleStreamIndex != null && req.hasVideo,
+            nightMode = req.nightMode,
         )
         Log.i(TAG, "cast decision: model=${device?.modelName} videoOut=${device?.hasCapability(CastDevice.CAPABILITY_VIDEO_OUT)} server=${decided.verdict} profile=$profile -> $route")
         when (route) {
@@ -315,7 +360,13 @@ class CastPlaybackController @Inject constructor(
                     tv.onscreen.mobile.ui.player.DAMAGED_MESSAGE,
                 )
             }
-            else -> launchRoute(req, origin, profile, route, retried, replacing = active)
+            else -> {
+                launchRoute(req, origin, profile, route, retried, replacing = active, autoplay = autoplay)
+                val now = _state.value
+                if (nightModeSwitchedOn && now.itemId == req.item.id && !now.nightMode) {
+                    notice(UiText.res(R.string.player_night_mode), UiText.res(R.string.player_night_mode_unavailable))
+                }
+            }
         }
     }
 
@@ -328,8 +379,10 @@ class CastPlaybackController @Inject constructor(
         route: CastHls.Route,
         retried: Boolean,
         replacing: Active?,
+        autoplay: Boolean = true,
     ) {
         val gen = ++generation
+        var filtered = false
         val burning = req.burnSubtitleStreamIndex != null && route is CastHls.Route.Hls
         val clientName = CastHls.clientName(castSession()?.castDevice?.friendlyName)
         val payload: CastMediaInfo.Payload
@@ -363,6 +416,7 @@ class CastPlaybackController @Inject constructor(
                     audio_stream_index = req.audioStreamIndex,
                     supports_hevc = profile.hevc,
                     burn_subtitle_stream_index = if (burning) req.burnSubtitleStreamIndex else null,
+                    night_mode = req.nightMode.orOmitted(),
                 )
                 val session = try {
                     try {
@@ -396,6 +450,7 @@ class CastPlaybackController @Inject constructor(
                     session.session_id.takeIf { it.isNotEmpty() }?.let { transcodeRepo.stopDetached(it, session.token) }
                     return
                 }
+                filtered = session.night_mode == true
                 val offset = CastHls.sessionOffsetMs(session.start_offset_sec, req.positionMs)
                 val playlist = CastHls.absolute(origin, session.playlist_url)
                 // The media playlist is authoritative (segment_format is a
@@ -446,8 +501,9 @@ class CastPlaybackController @Inject constructor(
             return
         }
         active = next
+        _state.update { it.copy(nightMode = filtered) }
         attach(client)
-        val sent = CastSender.load(context, payload) { ok -> if (!ok) onReceiverFailure(gen) }
+        val sent = CastSender.load(context, payload, autoplay) { ok -> if (!ok) onReceiverFailure(gen) }
         // The session this one replaces (a seek's, a retry's): the server
         // superseded it already; delete it so nothing waits on its reaper.
         replacing?.takeIf { it !== next }?.sessionId?.let {

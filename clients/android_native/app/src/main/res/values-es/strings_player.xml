@@ -5,6 +5,10 @@
     <string name="player_cellular_body">Estás en una conexión de uso medido. Reproducir vídeo puede consumir muchos datos.</string>
 
     <string name="player_audio">Audio</string>
+    <string name="player_night_mode">Modo nocturno</string>
+    <string name="player_night_mode_hint">Escenas fuertes más suaves y voces más claras</string>
+    <string name="player_night_mode_unavailable">El modo nocturno no está disponible para este video en este servidor.</string>
+    <string name="player_speed_unavailable">Este servidor no puede reproducir video convertido más rápido de lo normal.</string>
     <string name="player_send_to_cast">Enviar a Cast</string>
     <string name="player_subtitles">Subtítulos</string>
     <string name="player_subtitle_style">Estilo de subtítulos</string>

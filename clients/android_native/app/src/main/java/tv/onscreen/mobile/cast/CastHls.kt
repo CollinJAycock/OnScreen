@@ -149,7 +149,9 @@ object CastHls {
      * audio container, so the server answers directStream for every one.
      * A non-default audio track ([audioTrackSelected]) can't go direct — the
      * receiver plays the file's default one — and a subtitle burn-in
-     * ([burnIn]) is always a re-encode. Same rules as the web's planCast.
+     * ([burnIn]) is always a re-encode. Night mode ([nightMode]) is in the
+     * server's verdict (never directPlay then); with no verdict a file the
+     * DMR plays goes over a remux for it. Same rules as the web's planCast.
      */
     fun route(
         verdict: String?,
@@ -157,11 +159,13 @@ object CastHls {
         audioOnly: Boolean,
         audioTrackSelected: Boolean = false,
         burnIn: Boolean = false,
+        nightMode: Boolean = false,
     ): Route {
         if (verdict == "unsupported") return Route.Refuse(Refusal.DOLBY_VISION)
         if (verdict == "damaged") return Route.Refuse(Refusal.DAMAGED)
         if (burnIn) return Route.Hls(videoCopy = false)
         val direct = directCastable && !audioTrackSelected
+        if (direct && nightMode && !audioOnly && verdict == null) return Route.Hls(videoCopy = true)
         if (direct && (audioOnly || verdict == null || verdict == "directPlay")) return Route.Direct
         return Route.Hls(videoCopy = verdict == "directPlay" || verdict == "directStream")
     }

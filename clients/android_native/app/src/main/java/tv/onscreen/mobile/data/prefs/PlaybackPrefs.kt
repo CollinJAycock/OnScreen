@@ -51,6 +51,12 @@ private val Context.playbackDataStore: DataStore<Preferences> by preferencesData
  *  - cast_quality — auto / 4k / hd: the capability profile sent for a
  *    Chromecast. Auto detects it from the device ([ChromecastCaps.forDevice]);
  *    4K or HD overrides that for a receiver the detection gets wrong.
+ *
+ * And the video player's:
+ *
+ *  - night_mode — the server evens out a video's loudness. Default OFF; it
+ *    stays on this phone, not on the account. Set from the player's Audio
+ *    list.
  */
 class PlaybackPrefs(private val context: Context) {
 
@@ -60,6 +66,15 @@ class PlaybackPrefs(private val context: Context) {
         private val KEY_REPLAYGAIN_MODE = stringPreferencesKey("replaygain_mode")
         private val KEY_REPLAYGAIN_PREAMP_DB = doublePreferencesKey("replaygain_preamp_db")
         private val KEY_CAST_QUALITY = stringPreferencesKey("cast_quality")
+        private val KEY_NIGHT_MODE = booleanPreferencesKey("night_mode")
+    }
+
+    val nightMode: Flow<Boolean> = context.playbackDataStore.data.map { it[KEY_NIGHT_MODE] ?: false }
+
+    suspend fun getNightMode(): Boolean = nightMode.first()
+
+    suspend fun setNightMode(on: Boolean) {
+        context.playbackDataStore.edit { it[KEY_NIGHT_MODE] = on }
     }
 
     val castQuality: Flow<ChromecastCaps.Quality> = context.playbackDataStore.data.map {

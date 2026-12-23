@@ -78,8 +78,15 @@ sealed class PlaybackSource {
 
     /** A remux / transcode session. [offsetMs]: the content time the stream
      *  opens at — its 0:00. [requestedMs]: the content time playback was
-     *  asked to start at. */
-    data class Hls(val playlistUrl: String, val offsetMs: Long, val requestedMs: Long) : PlaybackSource() {
+     *  asked to start at. [nightMode]: the server filters its sound for night
+     *  mode. [maxSpeed]: the fastest it can be played without running dry. */
+    data class Hls(
+        val playlistUrl: String,
+        val offsetMs: Long,
+        val requestedMs: Long,
+        val nightMode: Boolean = false,
+        val maxSpeed: Float = VideoSpeed.NORMAL,
+    ) : PlaybackSource() {
         /** Where in the STREAM the player starts, so playback begins at
          *  [requestedMs] (web's desiredStartSec). A session that opens
          *  mid-file opens at or just before the request — a remux copies the
@@ -96,6 +103,10 @@ sealed class PlaybackSource {
 /** Whether this is an optimized version's direct play. */
 val PlaybackSource?.isOptimized: Boolean
     get() = (this as? PlaybackSource.DirectPlay)?.optimized == true
+
+/** Whether the sound of this is filtered for night mode. */
+val PlaybackSource?.isNightMode: Boolean
+    get() = (this as? PlaybackSource.Hls)?.nightMode == true
 
 /** Snapshot of the OpenSubtitles search dialog. Kept on the VM so
  *  the dialog survives configuration changes (orientation flips
@@ -121,6 +132,14 @@ data class PlayerUiState(
      *  [sessionAudioRow] still names the old one. Null when no switch is
      *  under way: it clears once the switch lands or fails. */
     val pendingAudioRow: Int? = null,
+    /** What night mode is being switched to while its session starts, null
+     *  when it isn't being switched. */
+    val pendingNightMode: Boolean? = null,
+    /** The speed a video plays at (audiobooks: [listeningRate]). */
+    val videoSpeed: Float = VideoSpeed.NORMAL,
+    /** The speed picked while a session that keeps up with it starts;
+     *  [videoSpeed] still plays meanwhile. */
+    val pendingVideoSpeed: Float? = null,
     val subtitles: List<SubtitleStream> = emptyList(),
     /** Every subtitle the playing file has — its embedded streams, then the
      *  files attached to it on the server — with the side-load urls a
@@ -180,6 +199,17 @@ data class PlayerUiState(
     /** Remux / transcode: the audio row the viewer has, or is getting — what
      *  the picker marks, and what a pick is "already playing" against. */
     val targetAudioRow: Int? get() = pendingAudioRow ?: sessionAudioRow
+
+    /** Whether the player offers night mode for what it plays. */
+    val nightModeOffered: Boolean
+        get() = !playingInService && NightMode.offered(item?.type, item?.files?.firstOrNull(), source)
+
+    /** What the night mode switch shows: whether the sound playing (or on its
+     *  way) is filtered, never just that it was asked for. */
+    val nightModeOn: Boolean get() = pendingNightMode ?: source.isNightMode
+
+    /** What the speed control shows: the speed the viewer has, or is getting. */
+    val targetVideoSpeed: Float get() = pendingVideoSpeed ?: videoSpeed
 }
 
 /** Why a subtitle burn-in pick (or its undoing) didn't take: the screen says
@@ -782,7 +812,23 @@ class PlayerViewModel @Inject constructor(
          *  taking the burn off goes back to it (a remux again);
          *  [requestSession] re-encodes while this is set. */
         val burnSubtitleIndex: Int? = null,
+        /** Ask for night mode's filter. The session says whether it got it. */
+        val nightMode: Boolean = false,
+        /** The speed the session has to keep up with (1 = normal). */
+        val playbackRate: Float = VideoSpeed.NORMAL,
     )
+
+    /** The viewer wants night mode, and what this screen prepared can have
+     *  it: every session started from here on asks for it. Whether the stream
+     *  playing has it is [PlayerUiState.nightModeOn]. */
+    var nightModeWanted: Boolean = false
+        private set
+
+    /** The speed the viewer picked for this title. What plays may be slower
+     *  while a session that keeps up with it starts
+     *  ([PlayerUiState.videoSpeed]). It stays through a re-[prepare] (a cast
+     *  that ended) and goes with this ViewModel: a closed player leaves none. */
+    private var wantedSpeed: Float = VideoSpeed.NORMAL
 
     /** [fromStart]: ignore the item's resume point — album / artist Play
      *  starts track 1 at 0:00 even if a partial play left one.
@@ -795,6 +841,8 @@ class PlayerViewModel @Inject constructor(
         // A timer the previous screen handed over when it followed the
         // background queue here (see handOffSleepTimer).
         adoptSleepTimer(itemId)
+        // The speed the episode before this one played at.
+        VideoSpeedCarry.take(itemId, elapsedRealtime()).let { if (it != VideoSpeed.NORMAL) wantedSpeed = it }
         preparedItemId = null
         directPlayEscalation = null
         // An audio switch still starting for what played before brings a
@@ -819,6 +867,7 @@ class PlayerViewModel @Inject constructor(
                 // fails open.
                 val prefsCall = async { orNull { preferencesRepo.get() } }
                 val limitCall = async { orNull { watchLimitRepo.get() } }
+                val nightModeCall = async { orNull { playbackPrefs.getNightMode() } ?: false }
                 // Container items (show / season / album / artist /
                 // audiobook / podcast / anime) carry no files of their
                 // own — only their children do. Hitting Play on a show
@@ -870,6 +919,7 @@ class PlayerViewModel @Inject constructor(
                 val itemId = resolvedId
                 preparedItemId = itemId
                 optimizedFallback = null
+                nightModeWanted = NightMode.supports(item.type, file) && nightModeCall.await()
                 // Server-authoritative play decision (capability profiles). The
                 // device's X-Client-Capabilities header (AuthInterceptor) tells the
                 // server what it can decode; map the verdict to a PlaybackMode and
@@ -879,7 +929,7 @@ class PlayerViewModel @Inject constructor(
                 // side by side (and alongside the two calls above). A failed
                 // child would cancel this whole load, hence the orNull.
                 val verdictCall = async {
-                    orNull { transcodeRepo.decide(itemId, file.id) } ?: PlayDecisionResult.Unavailable
+                    orNull { transcodeRepo.decide(itemId, file.id, nightModeWanted) } ?: PlayDecisionResult.Unavailable
                 }
                 val markersCall = async { orNull { itemRepo.getMarkers(itemId) }.orEmpty() }
                 val serverUrl = serverPrefs.getServerUrl()?.trimEnd('/').orEmpty()
@@ -983,6 +1033,17 @@ class PlayerViewModel @Inject constructor(
                 val prefs = prefsCall.await()
                 preferredAudioRow = AudioSelection.preferredRow(file.audio_streams, prefs?.preferred_audio_lang)
 
+                // With an answer, night mode is in the verdict: a session, or
+                // a direct play when the server doesn't filter this. With
+                // none, this phone would play the file itself, unfiltered.
+                val nightSession = if (nightModeWanted && decided is PlayDecisionResult.Unavailable &&
+                    localFile == null && mode is PlaybackMode.DirectPlay && !playingInService
+                ) {
+                    nightSessionOrNull(itemId, startMs, file.id, serverUrl)
+                } else {
+                    null
+                }
+
                 val source = when {
                     localFile != null -> {
                         hlsOffsetMs = 0
@@ -1016,6 +1077,7 @@ class PlayerViewModel @Inject constructor(
                             optimized = true,
                         )
                     }
+                    nightSession != null -> nightSession
                     mode is PlaybackMode.DirectPlay || playingInService -> {
                         hlsOffsetMs = 0
                         lastTranscodeRequest = null
@@ -1073,6 +1135,7 @@ class PlayerViewModel @Inject constructor(
                     subtitleMode = prefs?.let(SubtitleMode::of) ?: SubtitleMode.ALWAYS,
                     optimizedAudioLanguage = file.audio_streams.firstOrNull()?.language?.takeIf { source.isOptimized },
                     playingInService = playingInService,
+                    videoSpeed = speedFor(source),
                 )
 
                 loadItemExtras(item, itemId, streamed = localFile == null)
@@ -1112,6 +1175,9 @@ class PlayerViewModel @Inject constructor(
         val current = _state.value.source
         if (!current.isOptimized || preparedItemId != fb.itemId) return false
         optimizedFallback = null
+        // A night mode switch still starting from the version that failed: the
+        // fallback asks for it too.
+        audioSwitch = null
         android.util.Log.w(
             "PlayerViewModel",
             "optimized version failed; falling back to the source's verdict ${fb.decision.source_decision}",
@@ -1147,14 +1213,12 @@ class PlayerViewModel @Inject constructor(
                     fb.serverUrl, fb.file, subtitleAssetToken(fb.file, hls), sideLoadEmbedded = hls,
                 )
                 swappedOutSource = current
-                _state.update {
-                    it.copy(
-                        source = source,
-                        audioStreams = fb.file.audio_streams,
-                        sessionAudioRow = sessionRowOf(source, fb.file),
-                        subtitleTracks = tracks,
-                    )
-                }
+                val landed = landed(source)
+                _state.value = landed.copy(
+                    audioStreams = fb.file.audio_streams,
+                    sessionAudioRow = sessionRowOf(source, fb.file),
+                    subtitleTracks = tracks,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1201,6 +1265,8 @@ class PlayerViewModel @Inject constructor(
             return false
         }
         directPlayEscalation = null
+        // As in fallBackFromOptimized.
+        audioSwitch = null
         android.util.Log.w("PlayerViewModel", "direct play refused (409 $TRANSCODE_REQUIRED); asking for a transcode")
         val posMs = contentPositionMs.coerceAtLeast(0L)
         viewModelScope.launch {
@@ -1214,13 +1280,11 @@ class PlayerViewModel @Inject constructor(
                     esc.serverUrl, esc.file, subtitleAssetToken(esc.file, true), sideLoadEmbedded = true,
                 )
                 swappedOutSource = current
-                _state.update {
-                    it.copy(
-                        source = source,
-                        sessionAudioRow = sessionRowOf(source, esc.file),
-                        subtitleTracks = tracks,
-                    )
-                }
+                val landed = landed(source)
+                _state.value = landed.copy(
+                    sessionAudioRow = sessionRowOf(source, esc.file),
+                    subtitleTracks = tracks,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1475,6 +1539,7 @@ class PlayerViewModel @Inject constructor(
             loading = false,
             source = PlaybackSource.DirectPlay("file://${localFile.absolutePath}", 0L),
             item = syntheticItem,
+            videoSpeed = wantedSpeed,
         )
         _state.value = state
         // Offline, so the lookup fails — but a speed picked earlier in this
@@ -1622,8 +1687,22 @@ class PlayerViewModel @Inject constructor(
         audioRow: Int?,
     ): PlaybackSource {
         stopActiveTranscode()
-        val req = TranscodeRequest(itemId, fileId, height, videoCopy, serverUrl)
+        val req = TranscodeRequest(
+            itemId, fileId, height, videoCopy, serverUrl,
+            nightMode = nightModeWanted, playbackRate = maxOf(wantedSpeed, VideoSpeed.NORMAL),
+        )
         return adoptSession(requestSession(req, posMs, audioStreamIndex = audioRow), req, posMs)
+    }
+
+    /** A remux of a file this phone would otherwise play itself, for night
+     *  mode's sake. Null when the server doesn't filter it, or starts none:
+     *  the file then plays as it would have (and shows what the server says
+     *  if it refuses that too). */
+    private suspend fun nightSessionOrNull(itemId: String, posMs: Long, fileId: String, serverUrl: String): PlaybackSource? {
+        val source = orNull { startTranscode(itemId, 0, posMs, fileId, true, serverUrl, preferredAudioRow) }
+        if (source.isNightMode) return source
+        stopActiveTranscode()
+        return null
     }
 
     /** The audio row [source] carries when a session of [file] started with
@@ -1664,6 +1743,8 @@ class PlayerViewModel @Inject constructor(
             audioStreamIndex = audioStreamIndex,
             supportsHevc = PlaybackHelper.supportsHevc(),
             burnSubtitleStreamIndex = req.burnSubtitleIndex,
+            nightMode = req.nightMode,
+            playbackRate = req.playbackRate,
         )
     }
 
@@ -1694,8 +1775,44 @@ class PlayerViewModel @Inject constructor(
 
         // The player starts at posMs within it (see PlaybackSource.Hls.startMs),
         // on an audio-track switch's new session as on the first.
-        return PlaybackSource.Hls("${req.serverUrl}${session.playlist_url}", hlsOffsetMs, posMs)
+        return PlaybackSource.Hls(
+            "${req.serverUrl}${session.playlist_url}", hlsOffsetMs, posMs,
+            // What the session does, not what it was asked for.
+            nightMode = session.night_mode == true,
+            maxSpeed = maxOf(session.playback_rate ?: VideoSpeed.NORMAL, VideoSpeed.NORMAL),
+        )
     }
+
+    private val _notices = Channel<PlaybackNotice>(Channel.BUFFERED)
+
+    /** One per night mode or speed pick the server turned out not to do, for
+     *  a toast. */
+    val notices: Flow<PlaybackNotice> = _notices.receiveAsFlow()
+
+    /** The speed [source] starts at: the one the viewer picked, or as near as
+     *  it can go. A session that can't be played above normal at all (an
+     *  older server) puts it back to normal for good, and says so. */
+    private fun speedFor(source: PlaybackSource): Float {
+        val limit = VideoSpeed.limitOf(source)
+        if (wantedSpeed > limit) {
+            wantedSpeed = VideoSpeed.fastestWithin(limit)
+            if (wantedSpeed <= VideoSpeed.NORMAL) _notices.trySend(PlaybackNotice.SPEED_UNAVAILABLE)
+        }
+        return wantedSpeed
+    }
+
+    /** The state with [source] playing in place of what was, nothing pending
+     *  any more. Says so when it isn't what the viewer just switched on. */
+    private fun landed(source: PlaybackSource): PlayerUiState {
+        val ui = _state.value
+        if (ui.pendingNightMode == true && !source.isNightMode) {
+            _notices.trySend(PlaybackNotice.NIGHT_MODE_UNAVAILABLE)
+        }
+        return ui.copy(source = source, videoSpeed = speedFor(source)).settled()
+    }
+
+    private fun PlayerUiState.settled(): PlayerUiState =
+        copy(pendingAudioRow = null, pendingNightMode = null, pendingVideoSpeed = null)
 
     /** The source an audio-track switch replaced, until its player's
      *  progress reporter has let go of it. */
@@ -1715,9 +1832,126 @@ class PlayerViewModel @Inject constructor(
      * within ten seconds. Answers once.
      */
     fun swappedOut(source: PlaybackSource): Boolean {
-        if (swappedOutSource !== source) return false
+        if (!isSwappedOut(source)) return false
         swappedOutSource = null
         return true
+    }
+
+    /** [swappedOut] without answering for good: the new source's player asks,
+     *  before the old one goes, whether it carries on from it (a paused
+     *  video stays paused). */
+    fun isSwappedOut(source: PlaybackSource?): Boolean = source != null && swappedOutSource === source
+
+    /** A cast of what this screen plays ended at [positionMs]: start it here
+     *  again. The player it replaces reports nothing — the cast has reported
+     *  its end, and a 'stopped' now would drop the session just started. */
+    fun resumeAfterCast(positionMs: Long) {
+        val ui = _state.value
+        val item = ui.item ?: return
+        swappedOutSource = ui.source
+        prepare(item.id, startAtMs = positionMs, fileId = item.files.firstOrNull()?.id)
+    }
+
+    /** The screen is about to open the next episode, [nextItemId], in a
+     *  player of its own: hand it the speed. */
+    fun handOffSpeed(nextItemId: String) =
+        VideoSpeedCarry.put(nextItemId, _state.value.targetVideoSpeed, elapsedRealtime())
+
+    /** Remember the viewer's night mode choice on this phone, for this and
+     *  every later video, without touching what plays here — a cast has its
+     *  own session. */
+    fun rememberNightMode(on: Boolean) {
+        nightModeWanted = on
+        viewModelScope.launch { orNull { playbackPrefs.setNightMode(on) } }
+    }
+
+    /**
+     * The viewer switched night mode, [currentPositionMs] into the stream:
+     * play on from here in a session with (or without) the filter, with the
+     * audio track, subtitles, quality and speed as they are.
+     *
+     * A file this phone plays itself moves to a remux: the same picture, its
+     * sound through the server. That takes what the player had picked:
+     * [directAudioRow], the row playing, and [directImageSubtitle], the
+     * absolute index of the picture subtitle showing — a session has none of
+     * its own, so it's burned in. Both are ignored on a session, which knows
+     * its own. Switched off again, the title stays on a session (which then
+     * copies the sound too).
+     *
+     * A server that doesn't filter it leaves a direct play alone. A session
+     * has been replaced by then — the server keeps one per viewer and item —
+     * so its unfiltered replacement plays. Either way the viewer is told
+     * ([notices]) and [PlayerUiState.nightModeOn] stays false.
+     */
+    fun setNightMode(on: Boolean, currentPositionMs: Long, directAudioRow: Int? = null, directImageSubtitle: Int? = null) {
+        rememberNightMode(on)
+        val ui = _state.value
+        if (!ui.nightModeOffered || ui.nightModeOn == on) return
+        val direct = ui.source is PlaybackSource.DirectPlay
+        if (direct && !on) {
+            // Switched back before the session started: the file still plays.
+            audioSwitch = null
+            _state.update { it.settled() }
+            return
+        }
+        val req = switchingTo() ?: nightSessionOfDirectPlay()?.copy(burnSubtitleIndex = directImageSubtitle)
+        if (req == null) {
+            _notices.trySend(PlaybackNotice.NIGHT_MODE_UNAVAILABLE)
+            return
+        }
+        val row = if (direct) {
+            val rows = ui.item?.files?.firstOrNull()?.audio_streams.orEmpty().indices
+            (directAudioRow ?: 0).takeIf { it in rows }
+        } else {
+            ui.targetAudioRow
+        }
+        _state.update {
+            it.copy(pendingNightMode = on, pendingAudioRow = if (direct) row else it.pendingAudioRow)
+        }
+        startSwitch(req.copy(nightMode = on), row, currentPositionMs + hlsOffsetMs, subtitles = false)
+    }
+
+    /** The session night mode needs in place of the direct play on screen: a
+     *  remux of the file, or, for an optimized version, what the server would
+     *  have made of the source. Null when it can't stream the source. */
+    private fun nightSessionOfDirectPlay(): TranscodeRequest? {
+        val ui = _state.value
+        val item = ui.item ?: return null
+        val file = item.files.firstOrNull() ?: return null
+        val serverUrl = lastServerOrigin?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return null
+        val height = if (ui.source.isOptimized) {
+            val decision = optimizedFallback?.decision?.takeIf { !OptimizedPlayback.sourceUnplayable(it) } ?: return null
+            (OptimizedPlayback.fallbackMode(decision, file) as? PlaybackMode.Transcode)?.height
+        } else {
+            null
+        }
+        return TranscodeRequest(item.id, file.id, height ?: 0, videoCopy = height == null, serverUrl)
+    }
+
+    /**
+     * The viewer picked a [speed] for the video, [currentPositionMs] into the
+     * stream. The screen plays at [PlayerUiState.videoSpeed]: at once when
+     * what plays keeps up with it, and otherwise once a session converted
+     * fast enough has started here — with the audio track, subtitles and the
+     * rest as they are.
+     */
+    fun setVideoSpeed(speed: Float, currentPositionMs: Long) {
+        val ui = _state.value
+        if (AudiobookSpeed.same(speed, ui.targetVideoSpeed)) return
+        wantedSpeed = speed
+        val limit = VideoSpeed.limitOf(ui.source)
+        val now = speed <= limit
+        _state.update {
+            it.copy(videoSpeed = if (now) speed else it.videoSpeed, pendingVideoSpeed = speed.takeUnless { now })
+        }
+        // A session on its way was asked to keep up with the speed picked
+        // when it was: too little for a faster one now.
+        val starting = audioSwitchRequest?.takeIf { audioSwitch != null }
+        val req = starting ?: lastTranscodeRequest ?: return
+        val covered = maxOf(starting?.playbackRate ?: limit, VideoSpeed.NORMAL)
+        if (speed > covered) {
+            startSwitch(req, ui.targetAudioRow, currentPositionMs + hlsOffsetMs, subtitles = false)
+        }
     }
 
     /** Re-issue the active transcode session with the audio of picker row
@@ -1756,25 +1990,52 @@ class PlayerViewModel @Inject constructor(
         startSwitch(req, audioRow, currentPositionMs + hlsOffsetMs, subtitles = false)
     }
 
-    /** Start the switch to [req] with audio row [audioRow] at content
+    /** Start the switch to [request] with audio row [audioRow] at content
      *  position [posMs], superseding any still starting. [subtitles]: a
      *  burn-in change, whose failure the screen reports ([burnInFailures]). */
-    private fun startSwitch(req: TranscodeRequest, audioRow: Int?, posMs: Long, subtitles: Boolean) {
+    private fun startSwitch(request: TranscodeRequest, audioRow: Int?, posMs: Long, subtitles: Boolean) {
+        // Every new session keeps up with the speed the viewer has by now.
+        val req = request.copy(playbackRate = maxOf(wantedSpeed, VideoSpeed.NORMAL))
+        // Night mode just switched on: ask before restarting anything for it.
+        // Not over a switch still starting: the server has retired the session
+        // playing for that one, so there is none to stay on.
+        val askFirst = req.nightMode && _state.value.pendingNightMode == true &&
+            (audioSwitch == null || _state.value.source is PlaybackSource.DirectPlay)
         // The newest pick wins: a switch still starting is superseded.
         audioSwitch = null
         // Lazy, so [audioSwitch] names it before it runs (see runAudioSwitch).
         val switch = viewModelScope.launch(start = CoroutineStart.LAZY) {
-            runAudioSwitch(coroutineContext.job, req, audioRow, posMs, subtitles)
+            val self = coroutineContext.job
+            if (askFirst) {
+                val filters = filtersSound(req)
+                // A later pick took over meanwhile. Starting this one now
+                // would retire that one's session on the server.
+                if (audioSwitch !== self) return@launch
+                if (!filters) {
+                    audioSwitch = null
+                    abandonSwitch()
+                    return@launch
+                }
+            }
+            runAudioSwitch(self, req, audioRow, posMs, subtitles)
         }
         audioSwitch = switch
         audioSwitchRequest = req
         switch.start()
     }
 
-    /** The session switch (an audio track, or a subtitle burned in or taken
-     *  off) still starting — the latest pick's — or null. One superseded by a
-     *  later pick (or by a new prepare(), or an admin stop) is no longer it,
-     *  and plays nothing. */
+    /** Whether the server would filter [req]'s sound for night mode, so that
+     *  one that doesn't (an older server) has nothing restarted for it. True
+     *  when it can't be asked: the session itself then says. */
+    private suspend fun filtersSound(req: TranscodeRequest): Boolean {
+        val answer = orNull { transcodeRepo.decide(req.itemId, req.fileId, nightMode = true) }
+        return (answer as? PlayDecisionResult.Decided)?.let { it.decision.night_mode == true } ?: true
+    }
+
+    /** The session switch (an audio track, a subtitle burned in or taken off,
+     *  night mode, a faster speed) still starting — the latest pick's — or
+     *  null. One superseded by a later pick (or by a new prepare(), or an
+     *  admin stop) is no longer it, and plays nothing. */
     private var audioSwitch: Job? = null
 
     /** What [audioSwitch] asks for; stale once that is null. */
@@ -1865,36 +2126,69 @@ class PlayerViewModel @Inject constructor(
                 stopForAdmin(PlaybackStop.textFromServer(stopped.message))
                 return
             }
-            android.util.Log.w("PlayerViewModel", if (subtitles) "subtitle burn-in change failed" else "audio stream switch failed", e)
+            android.util.Log.w("PlayerViewModel", if (subtitles) "subtitle burn-in change failed" else "session switch failed", e)
             // A superseded switch's failure leaves the later pick's row alone.
             if (audioSwitch === self) {
                 audioSwitch = null
-                _state.update { it.copy(pendingAudioRow = null) }
+                abandonSwitch()
                 if (subtitles) _burnInFailures.trySend(BurnInFailure.of(e))
             }
             return
+        }
+        val before = _state.value
+        val file = before.item?.files?.firstOrNull()
+        // Leaving a direct play (for night mode): it read the subtitles from
+        // the file, and a session has none of its own.
+        val leavesDirect = before.source is PlaybackSource.DirectPlay
+        val tracks = if (leavesDirect && file != null && session.night_mode == true) {
+            SubtitleTracks.build(req.serverUrl, file, subtitleAssetToken(file, true), sideLoadEmbedded = true)
+        } else {
+            null
         }
         if (audioSwitch !== self) {
             transcodeRepo.stopDetached(session.session_id, session.token)
             return
         }
         audioSwitch = null
+        if (leavesDirect && session.night_mode != true) {
+            // The session was only for the filter it hasn't got: the file
+            // plays on as it is.
+            transcodeRepo.stopDetached(session.session_id, session.token)
+            abandonSwitch()
+            return
+        }
         val prevSession = transcodeSessionId
         val prevToken = transcodeToken
         val source = adoptSession(session, req, posMs)
+        directPlayEscalation = null
+        optimizedFallback = null
         // Publishing the new source ends the old player; its terminal
         // report must not go out (see [swappedOut]).
         swappedOutSource = _state.value.source
-        _state.update {
-            it.copy(
-                source = source,
-                sessionAudioRow = audioRow,
-                pendingAudioRow = null,
-                burnedSubtitleIndex = req.burnSubtitleIndex,
-            )
-        }
+        val landed = landed(source)
+        _state.value = landed.copy(
+            // An optimized version showed none of the source's.
+            audioStreams = if (leavesDirect) file?.audio_streams.orEmpty() else landed.audioStreams,
+            sessionAudioRow = audioRow,
+            burnedSubtitleIndex = req.burnSubtitleIndex,
+            subtitleTracks = tracks ?: landed.subtitleTracks,
+        )
         if (prevSession != null && prevToken != null) {
             transcodeRepo.stopDetached(prevSession, prevToken)
+        }
+    }
+
+    /** The switch that was starting brought nothing to play: what played
+     *  plays on, at the speed it did, and what the viewer had just switched
+     *  on (or up) is off again, which they are told. */
+    private fun abandonSwitch() {
+        val ui = _state.value
+        wantedSpeed = ui.videoSpeed
+        _state.value = ui.settled()
+        if (ui.pendingNightMode == true) {
+            _notices.trySend(PlaybackNotice.NIGHT_MODE_UNAVAILABLE)
+        } else if (ui.pendingVideoSpeed != null) {
+            _notices.trySend(PlaybackNotice.SPEED_UNAVAILABLE)
         }
     }
 
@@ -2154,7 +2448,7 @@ class PlayerViewModel @Inject constructor(
         // An audio switch still starting brings a session nobody will play.
         audioSwitch = null
         stopActiveTranscode()
-        _state.value = _state.value.copy(error = text, pendingAudioRow = null)
+        _state.value = _state.value.settled().copy(error = text)
     }
 
     fun stopActiveTranscode() {

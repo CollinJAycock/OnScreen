@@ -2,6 +2,7 @@ package tv.onscreen.mobile.ui.player
 
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.DeviceInfo
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Metadata
@@ -14,6 +15,47 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
+import java.util.IdentityHashMap
+
+/**
+ * [player] with [command] withdrawn, from the commands its listeners hear too
+ * ([CommandsListener]): a controller hides or disables what it drives, and a
+ * media session refuses it.
+ */
+internal open class PlayerWithoutCommand(player: Player, private val command: Int) : ForwardingPlayer(player) {
+
+    override fun isCommandAvailable(command: Int): Boolean =
+        command != this.command && super.isCommandAvailable(command)
+
+    override fun getAvailableCommands(): Player.Commands =
+        super.getAvailableCommands().buildUpon().remove(command).build()
+
+    /** Each listener added hears these commands, not the player's: the key
+     *  session takes the ones the player's event carries. Kept by identity,
+     *  so removing the one added removes it. */
+    private val listeners = IdentityHashMap<Player.Listener, Player.Listener>()
+
+    override fun addListener(listener: Player.Listener) {
+        val heard = synchronized(listeners) {
+            listeners.getOrPut(listener) { CommandsListener(listener) { availableCommands } }
+        }
+        super.addListener(heard)
+    }
+
+    override fun removeListener(listener: Player.Listener) {
+        val heard = synchronized(listeners) { listeners.remove(listener) }
+        super.removeListener(heard ?: listener)
+    }
+}
+
+/**
+ * A video's player as a controller outside this app's own speed control sees
+ * it (the PlayerView's settings menu, the media-key session): it can't change
+ * the speed. A server session has to be started for a faster one or it runs
+ * dry (PlayerViewModel.setVideoSpeed), and Media3's menu lists other speeds.
+ */
+internal fun withoutSpeedCommand(player: Player): Player =
+    PlayerWithoutCommand(player, Player.COMMAND_SET_SPEED_AND_PITCH)
 
 /**
  * Hears a player's events for [listener], with the commands a wrapper of the
