@@ -1340,8 +1340,9 @@
       offsetMs = 0;
       currentPlaylistUrl = '';
       metadataSeekSec = req.positionMs > 0 ? req.positionMs / 1000 : null;
-      // The version carries the default track only.
-      if (o.url) activeAudioIndex = 0;
+      // The version carries the default track only, and the console plays the
+      // file's own default.
+      if (!isAudioOnly) activeAudioIndex = 0;
       reporter?.setDecision('directPlay');
       // The file itself keeps its HDR; an optimized version is SDR H.264.
       if (nativeVideo) {
@@ -2332,9 +2333,10 @@
   // the running session, so a failed switch can't just keep the old track:
   // the controller retries once, then the error overlay offers a retry.
   function switchAudioStream(ordinal: number) {
-    // A session re-issues with the track; the optimized version, which
-    // carries only the default one, hands over to the source (startStream).
-    if (!video || !item || !(serverStream || playingOptimized) || refused || error) return;
+    // A session re-issues with the track; the optimized version and the file
+    // itself, which play only the default one, hand over to a session
+    // (startStream).
+    if (!video || !item || !handsOverToSession() || refused || error) return;
     if (!validAudioOrdinal(ordinal, audioStreams.length)) {
       console.warn('[audio] refusing out-of-range track', ordinal, 'of', audioStreams.length);
       return;
@@ -2374,8 +2376,15 @@
     if (plan.reissue) reissueForSubtitle();
   }
 
+  // Whether the stream playing can be opened again as a session with another
+  // track or a burn: a session itself, or a video the console plays as a file
+  // (the source or an optimized version). Not direct audio.
+  function handsOverToSession(): boolean {
+    return serverStream || (bound && !isAudioOnly);
+  }
+
   function canReissueForSubtitle(): boolean {
-    return !!video && !!item && (serverStream || playingOptimized) && !refused && !error && !isAudioOnly;
+    return !!video && !!item && handsOverToSession() && !refused && !error && !isAudioOnly;
   }
 
   // Re-open the stream where it is, for a change of burn: startStream reads
