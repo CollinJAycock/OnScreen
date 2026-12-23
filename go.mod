@@ -21,7 +21,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/huin/goupnp v1.3.1
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/jackpal/gateway v1.2.2
+	github.com/jackpal/gateway v1.2.5
 	github.com/jackpal/go-nat-pmp v1.1.0
 	github.com/mark3labs/mcp-go v1.10.0
 	github.com/minio/minio-go/v7 v7.4.1
@@ -43,7 +43,7 @@ require (
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	golang.org/x/image v0.49.0
 	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.38.0
