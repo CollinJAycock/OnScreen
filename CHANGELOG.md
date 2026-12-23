@@ -9,7 +9,7 @@ The v2.2.0 server lock was lifted after v2.3.0. Since v2.4, a breaking
 API change lands only when every first-party client moves with it — see
 [docs/server-lock.md](docs/server-lock.md).
 
-## [v3.2.1] — unreleased
+## [v3.2.1] — 2026-12-22
 
 A patch release for PIN sign-in. No migrations, no configuration and no
 API change; from v3.1.x, the v3.2.0 upgrade notes below apply.
