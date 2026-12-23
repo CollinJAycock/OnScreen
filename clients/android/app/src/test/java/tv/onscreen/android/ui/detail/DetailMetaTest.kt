@@ -3,10 +3,12 @@ package tv.onscreen.android.ui.detail
 import com.google.common.truth.Truth.assertThat
 import com.squareup.moshi.Moshi
 import org.junit.Test
+import tv.onscreen.android.data.model.ExternalRatings
 import tv.onscreen.android.data.model.ItemDetail
 import tv.onscreen.android.data.model.StudioRef
 import tv.onscreen.android.i18n.AppLanguage
 import tv.onscreen.android.i18n.TestStrings
+import java.util.Locale
 
 /** The detail screen's metadata line and clear logo (server v2.6). */
 class DetailMetaTest {
@@ -43,6 +45,57 @@ class DetailMetaTest {
     fun `no studios leaves the line as it was`() {
         assertThat(line(item())).containsExactly("1999", "Drama").inOrder()
         assertThat(line(item(studios = listOf(StudioRef("1", " "))))).containsExactly("1999", "Drama")
+    }
+
+    @Test
+    fun `other sites' scores follow the rating, in the web app's words`() {
+        val rated = item().copy(
+            rating = 8.7,
+            external_ratings = ExternalRatings(imdb_rating = 9.0, rotten_tomatoes = 91, metacritic = 82),
+        )
+
+        assertThat(line(rated))
+            .containsExactly("1999", "★ 8.7", "IMDb 9.0", "RT 91%", "Metacritic 82", "Drama").inOrder()
+        // Site names aren't translated.
+        assertThat(line(rated, AppLanguage.CHINESE)).containsAtLeast("IMDb 9.0", "RT 91%", "Metacritic 82").inOrder()
+    }
+
+    @Test
+    fun `only the scores a title has are shown`() {
+        fun scores(ratings: ExternalRatings?) = line(item().copy(external_ratings = ratings))
+
+        assertThat(scores(ExternalRatings(rotten_tomatoes = 0))).containsExactly("1999", "RT 0%", "Drama").inOrder()
+        assertThat(scores(ExternalRatings(imdb_rating = 7.25, metacritic = 60)))
+            .containsExactly("1999", "IMDb 7.3", "Metacritic 60", "Drama").inOrder()
+        assertThat(scores(ExternalRatings())).containsExactly("1999", "Drama").inOrder()
+        assertThat(scores(null)).containsExactly("1999", "Drama").inOrder()
+    }
+
+    @Test
+    fun `an IMDb score keeps its decimal point on a Spanish TV`() {
+        val before = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("es-ES"))
+            assertThat(line(item().copy(external_ratings = ExternalRatings(imdb_rating = 9.3)))).contains("IMDb 9.3")
+        } finally {
+            Locale.setDefault(before)
+        }
+    }
+
+    @Test
+    fun `detail decodes the scores the server has, and their absence`() {
+        val adapter = Moshi.Builder().build().adapter(ItemDetail::class.java)
+        fun decode(extra: String) =
+            adapter.fromJson("""{"id":"i","library_id":"l","title":"T","type":"movie"$extra}""")!!.external_ratings
+
+        assertThat(
+            decode(
+                ""","external_ratings":{"imdb_id":"tt0111161","imdb_rating":9.3,"imdb_votes":2900000,
+                   "rotten_tomatoes":91,"metacritic":82}""",
+            ),
+        ).isEqualTo(ExternalRatings(imdb_rating = 9.3, rotten_tomatoes = 91, metacritic = 82))
+        assertThat(decode(""","external_ratings":{"metacritic":82}""")).isEqualTo(ExternalRatings(metacritic = 82))
+        assertThat(decode("")).isNull()
     }
 
     @Test
