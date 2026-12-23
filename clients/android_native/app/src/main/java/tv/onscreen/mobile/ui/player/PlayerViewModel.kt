@@ -55,6 +55,7 @@ import tv.onscreen.mobile.playback.LocalProgressTracker
 import tv.onscreen.mobile.playback.MusicQueue
 import tv.onscreen.mobile.playback.NextSiblingResolver
 import tv.onscreen.mobile.playback.PlaybackService
+import tv.onscreen.mobile.playback.STREAM_CLIENT_NAME
 import tv.onscreen.mobile.playback.StopAfterItem
 import tv.onscreen.mobile.playback.StreamTokenVault
 import tv.onscreen.mobile.trickplay.TrickplayVtt
@@ -2102,9 +2103,9 @@ class PlayerViewModel @Inject constructor(
     /** Obey the admin "stop this stream" SSE event for [itemId]. The channel
      *  is per-user, so every stop for any of the user's players arrives here;
      *  [tv.onscreen.mobile.data.model.PlaybackStopEvent.targets] picks ours —
-     *  same item, and our transcode/remux session when the event names one.
-     *  This client reports no client name in its heartbeats, so a stop aimed
-     *  at another device by name never matches. The server also refuses the
+     *  same item, and our transcode/remux session when the event names one,
+     *  or the name our stream requests carry when it names a direct play
+     *  (heartbeats report none). The server also refuses the
      *  stopped stream for ~2 minutes (403 PLAYBACK_STOPPED on the 'playing'
      *  heartbeat — see [reportProgress]), so a missed event still stops us. */
     private fun subscribeAdminStops(itemId: String) {
@@ -2112,7 +2113,7 @@ class PlayerViewModel @Inject constructor(
         stopEventsJob = viewModelScope.launch {
             try {
                 notifications.subscribePlaybackStops().collect { ev ->
-                    if (ev.targets(itemId, transcodeSessionId, clientName = null)) {
+                    if (ev.targets(itemId, transcodeSessionId, clientName = STREAM_CLIENT_NAME)) {
                         stopForAdmin(ev.displayText)
                     }
                 }

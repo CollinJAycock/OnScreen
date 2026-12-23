@@ -14,7 +14,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.common.util.Util
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
@@ -170,15 +169,6 @@ class PlaybackService : MediaLibraryService() {
         /** An instant-mix entry (InstantMixQueue): the queue is the mix. */
         const val EXTRA_MIX = "onscreen.mix"
 
-        /** User-Agent product token for this player's stream requests. The
-         *  server names a direct-play stream after the UA prefix (items.go
-         *  StreamFile → Now Playing card), and an admin stop aimed at it
-         *  carries that name as `client_name` — so a stable name here is what
-         *  lets [tv.onscreen.mobile.data.model.PlaybackStopEvent.targets]
-         *  recognise a stop meant for this phone's music (the default
-         *  "Dalvik" UA is shared by every Android player). */
-        const val STREAM_CLIENT_NAME = "OnScreenPhone"
-
         /** Re-fetch a queue entry's stream url after this long: stream tokens
          *  live 24 h, a queue can outlast that. */
         private const val RESOLVE_TTL_MS = 6 * 60 * 60 * 1000L
@@ -207,7 +197,7 @@ class PlaybackService : MediaLibraryService() {
         //     session, so it never reaches the platform MediaSession metadata;
         //  3. DefaultDataSource (http / file) with a named User-Agent.
         val http = DefaultHttpDataSource.Factory()
-            .setUserAgent(Util.getUserAgent(this, STREAM_CLIENT_NAME))
+            .setUserAgent(streamUserAgent(this))
         val dsFactory = ResolvingDataSource.Factory(
             StreamTokenVault.resolverFactory(DefaultDataSource.Factory(this, http)),
         ) { dataSpec ->
