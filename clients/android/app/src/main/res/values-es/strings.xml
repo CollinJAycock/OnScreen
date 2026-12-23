@@ -194,6 +194,10 @@
     <string name="chapter_n">Capítulo %1$d</string>
     <string name="speed">Velocidad de reproducción</string>
     <string name="speed_label">Velocidad de reproducción %1$s</string>
+    <string name="speed_unavailable">Este servidor no puede reproducir video convertido más rápido de lo normal.</string>
+    <string name="night_mode">Modo nocturno</string>
+    <string name="night_mode_hint">Escenas fuertes más suaves y voces más claras</string>
+    <string name="night_mode_unavailable">El modo nocturno no está disponible para este video en este servidor.</string>
 
     <string name="search_in_library">En tu biblioteca</string>
     <string name="filter_label">Filtrar</string>

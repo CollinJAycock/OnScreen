@@ -215,6 +215,10 @@
     <string name="chapter_n">Chapter %1$d</string>
     <string name="speed">Playback speed</string>
     <string name="speed_label">Playback speed %1$s</string>
+    <string name="speed_unavailable">This server can\'t play converted video faster than normal.</string>
+    <string name="night_mode">Night mode</string>
+    <string name="night_mode_hint">Quieter loud scenes, clearer speech</string>
+    <string name="night_mode_unavailable">Night mode isn\'t available for this video on this server.</string>
 
     <!-- Search -->
     <string name="search_in_library">In your library</string>

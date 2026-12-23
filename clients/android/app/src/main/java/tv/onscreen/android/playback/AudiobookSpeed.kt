@@ -9,8 +9,8 @@ import java.math.RoundingMode
  * Pure (no Android types) so it is JVM-tested — see AudiobookSpeedTest.
  * Mirrors the phone client's AudiobookSpeed.
  *
- * Speed is per BOOK: a chapter plays at its book's speed. Everything that
- * isn't an audiobook plays at 1× — music especially. Media3's
+ * Speed is per BOOK: a chapter plays at its book's speed. Music plays at 1×,
+ * and a video at the speed picked for it ([VideoSpeed]). Media3's
  * PlaybackParameters(speed) keeps the pitch.
  */
 object AudiobookSpeed {

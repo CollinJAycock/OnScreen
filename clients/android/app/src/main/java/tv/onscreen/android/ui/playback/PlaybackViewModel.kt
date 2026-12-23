@@ -16,6 +16,7 @@ import tv.onscreen.android.data.model.ChildItem
 import tv.onscreen.android.data.model.ItemDetail
 import tv.onscreen.android.data.model.ItemFile
 import tv.onscreen.android.data.model.Marker
+import tv.onscreen.android.data.model.PlaybackDecision
 import retrofit2.HttpException
 import tv.onscreen.android.data.api.HeartbeatRefusal
 import tv.onscreen.android.data.api.PlaybackRefusedException
@@ -34,13 +35,20 @@ import tv.onscreen.android.data.repository.WatchLimitRepository
 import tv.onscreen.android.playback.AudiobookSpeed
 import tv.onscreen.android.playback.BookSpeed
 import tv.onscreen.android.playback.MediaVersions
+import tv.onscreen.android.playback.NightMode
 import tv.onscreen.android.playback.PlayQueue
 import tv.onscreen.android.playback.NowPlaying
 import tv.onscreen.android.playback.StreamSession
 import tv.onscreen.android.playback.StreamTokenVault
+import tv.onscreen.android.playback.VideoSpeed
 import javax.inject.Inject
 
 sealed class PlaybackSource {
+    /** The source replaces one the viewer may have paused, and loads paused
+     *  then: switching night mode, or a speed the old stream couldn't keep
+     *  up with. Any other new source plays. */
+    abstract val keepsPause: Boolean
+
     /**
      * A file played as-is over HTTP range requests.
      *
@@ -48,7 +56,12 @@ sealed class PlaybackSource {
      *   of its files: an MP4 with one AAC track and no subtitle tracks, so
      *   every subtitle is side-loaded as on a server session.
      */
-    data class DirectPlay(val url: String, val startMs: Long, val optimized: Boolean = false) : PlaybackSource()
+    data class DirectPlay(
+        val url: String,
+        val startMs: Long,
+        val optimized: Boolean = false,
+        override val keepsPause: Boolean = false,
+    ) : PlaybackSource()
 
     /** Whether every subtitle track is side-loaded (none is in the stream):
      *  a server session, or an optimized version. */
@@ -78,11 +91,18 @@ sealed class PlaybackSource {
      *   first packet — so the first thing the user sees coincides with
      *   the first audible frame instead of silent video. The player
      *   seeks here on first start, 0 included.
+     * @property nightMode the server filters this session's sound (night
+     *   mode), by its own word: what the control shows.
+     * @property playbackRate the fastest speed the server converts this
+     *   session for; it runs dry above it.
      */
     data class Hls(
         val playlistUrl: String,
         val offsetMs: Long,
         val initialSeekMs: Long = 0L,
+        val nightMode: Boolean = false,
+        val playbackRate: Float = VideoSpeed.NORMAL,
+        override val keepsPause: Boolean = false,
     ) : PlaybackSource()
 }
 
@@ -154,6 +174,16 @@ enum class BurnInFailure {
     FAILED,
 }
 
+/** A change to the stream the server couldn't make: the player says so. */
+enum class StreamNotice {
+    /** Night mode was switched on, and the sound plays as it is. */
+    NIGHT_MODE_UNAVAILABLE,
+
+    /** The converted stream can't be watched faster than normal: it is back
+     *  at 1x. */
+    SPEED_UNAVAILABLE,
+}
+
 data class PlaybackUiState(
     val source: PlaybackSource? = null,
     val item: ItemDetail? = null,
@@ -189,6 +219,9 @@ data class PlaybackUiState(
     /** The ABSOLUTE index of the image-based subtitle stream burned into the
      *  playing session's video, or null. Text tracks stay off meanwhile. */
     val burnedSubtitleIndex: Int? = null,
+    /** Video: the speed [source] is to be played at. A book's or a track's
+     *  is [listeningRate]. */
+    val videoSpeed: Float = VideoSpeed.NORMAL,
     val error: String? = null,
 )
 
@@ -214,6 +247,36 @@ class PlaybackViewModel @Inject constructor(
     fun burnInFailureShown() {
         _burnInFailure.value = null
     }
+
+    private val _streamNotice = MutableStateFlow<StreamNotice?>(null)
+
+    /** Something the server couldn't do to the stream, until the fragment
+     *  has said so ([streamNoticeShown]). */
+    val streamNotice: StateFlow<StreamNotice?> = _streamNotice
+
+    fun streamNoticeShown() {
+        _streamNotice.value = null
+    }
+
+    /** Night mode as the viewer last had it: every session start asks for it
+     *  while on. Whether the sound playing IS filtered is the server's answer,
+     *  [PlaybackSource.Hls.nightMode]. */
+    private var nightWanted = false
+
+    /** The speed the viewer watches this video at. Every session start asks
+     *  the server to keep up with it; [PlaybackUiState.videoSpeed] is what
+     *  the source playing allows. */
+    private var speedWanted = VideoSpeed.NORMAL
+
+    /** The night mode switch under way, for the next one to wait on. */
+    private var nightSwitch: kotlinx.coroutines.Job? = null
+
+    /** The file itself failed to play on this device ([fallbackFromDirectPlay]):
+     *  nothing goes back to it. */
+    private var directPlayFailed = false
+
+    /** The server the item plays from ([prepare]). */
+    private var baseUrl: String = ""
 
     private var transcodeSessionId: String? = null
     private var transcodeToken: String? = null
@@ -330,6 +393,9 @@ class PlaybackViewModel @Inject constructor(
      *
      * [fileId]: the version picked on the detail screen (MediaVersions); the
      * first listed file when null or gone.
+     *
+     * [videoSpeed]: the speed the episode before was watched at. Ignored for
+     * audio.
      */
     /** [resumed]: the server session a player reclaimed from the background
      *  service is still reading (initPlayer took it back with its handoff
@@ -341,7 +407,9 @@ class PlaybackViewModel @Inject constructor(
         carriedSpeed: BookSpeed? = null,
         resumed: StreamSession? = null,
         fileId: String? = null,
+        videoSpeed: Float = VideoSpeed.NORMAL,
     ) {
+        baseUrl = serverUrl
         viewModelScope.launch {
             try {
                 val item = itemRepo.getItem(itemId)
@@ -374,6 +442,9 @@ class PlaybackViewModel @Inject constructor(
                 val prefs = try { preferencesRepo.get(applyLanguage = false) } catch (_: Exception) { null }
                 preferredAudioOrdinal = pickPreferredAudio(file.audio_streams, prefs?.preferred_audio_lang)
                 remuxOnlyFiles = try { serverPrefs.remuxOnlyFiles() } catch (_: Exception) { emptySet() }
+                speedWanted = if (VideoSpeed.appliesTo(item.type, file)) videoSpeed else VideoSpeed.NORMAL
+                nightWanted = NightMode.offered(item.type, file) &&
+                    try { serverPrefs.nightMode() } catch (_: Exception) { false }
 
                 // Server-authoritative play decision (capability profiles). The
                 // device's X-Client-Capabilities header (AuthInterceptor) tells the
@@ -382,7 +453,7 @@ class PlaybackViewModel @Inject constructor(
                 // unreachable. ExoPlayer range-requests, so no faststart refinement.
                 // Over the user's concurrent-stream limit it throws instead
                 // (TooManyStreamsException): no local fallback, no retry.
-                val decision = transcodeRepo.decide(itemId, file.id)
+                val decision = transcodeRepo.decide(itemId, file.id, nightWanted)
                 val verdict = decision?.decision
                 // An optimized version (v2.6) the server picked over a
                 // transcode of the source, played directly.
@@ -390,7 +461,13 @@ class PlaybackViewModel @Inject constructor(
                 val mode = run {
                     // "unsupported" (Dolby Vision) and "damaged" are handled
                     // below; no verdict falls back to the local decision.
-                    val resolved = sourceMode(verdict, file)
+                    // With night mode on, the verdict accounts for it; the
+                    // local decision doesn't.
+                    val resolved = if (decision == null && nightWanted) {
+                        sessionMode(null, file)
+                    } else {
+                        sourceMode(verdict, file)
+                    }
                     android.util.Log.i(
                         "PlaybackViewModel",
                         "playback decision: server=$verdict -> $resolved (${file.video_codec}/${file.audio_codec})" +
@@ -479,6 +556,7 @@ class PlaybackViewModel @Inject constructor(
                     preferredSubtitleLang = prefs?.preferred_subtitle_lang,
                     subtitleMode = prefs?.let(SubtitleMode::of) ?: SubtitleMode.ALWAYS,
                     listeningRate = carriedRate,
+                    videoSpeed = speedOn(source),
                 )
 
                 // Audiobooks: the book's saved listening speed — unless it
@@ -619,6 +697,25 @@ class PlaybackViewModel @Inject constructor(
         }
         return if (MediaVersions.isPart(file)) PlaybackHelper.forStack(mode, file) else mode
     }
+
+    /** [sourceMode] for night mode, which only a server session can play: in
+     *  place of the file itself, one that copies its video (the server
+     *  converts what it can't copy). */
+    private fun sessionMode(verdict: String?, file: ItemFile): PlaybackMode {
+        val mode = sourceMode(verdict, file)
+        return if (mode is PlaybackMode.DirectPlay) PlaybackMode.Remux else mode
+    }
+
+    /** The speed [source] is played at: the viewer's, unless the server
+     *  converts it for less. */
+    private fun speedOn(source: PlaybackSource): Float {
+        val max = (source as? PlaybackSource.Hls)?.playbackRate ?: return speedWanted
+        return if (VideoSpeed.keepsUp(speedWanted, max)) speedWanted else max
+    }
+
+    /** This state playing [source] instead. */
+    private fun PlaybackUiState.playing(source: PlaybackSource): PlaybackUiState =
+        copy(source = source, videoSpeed = speedOn(source))
 
     /**
      * The source playing [file] in [mode] from [startMs]: the file itself
@@ -769,15 +866,17 @@ class PlaybackViewModel @Inject constructor(
      * Re-issue the live session at content position [posMs] with [change]
      * applied to the request it was started with — that request read under
      * [sessionStarts], so it includes every re-issue before this one (an
-     * audio track picked a moment ago survives a seek). Null when there is no
-     * session to re-issue, or playback was stopped meanwhile. Returns the
-     * request the new session runs with alongside its source.
+     * audio track picked a moment ago survives a seek) — and play it, still
+     * under that lock: a change waiting on it then sees this one's source.
+     * Nothing when there is no session to re-issue, or playback was stopped
+     * meanwhile (the new session is already retired).
      */
     private suspend fun reissueSession(
         posMs: Long,
+        keepsPause: Boolean = false,
         change: (TranscodeRequest) -> TranscodeRequest = { it },
-    ): Pair<TranscodeRequest, PlaybackSource.Hls>? = sessionStarts.withLock {
-        val req = change(lastTranscodeRequest ?: return@withLock null)
+    ) = sessionStarts.withLock {
+        val req = change(lastTranscodeRequest ?: return@withLock)
         val source = startTranscodeLocked(
             itemId = req.itemId,
             height = req.height,
@@ -787,8 +886,9 @@ class PlaybackViewModel @Inject constructor(
             serverUrl = req.serverUrl,
             audioStreamIndex = req.audioStreamIndex,
             burnSubtitleIndex = req.burnSubtitleIndex,
-        ) ?: return@withLock null
-        req to source
+        ) ?: return@withLock
+        _uiState.value = _uiState.value.playing(source.copy(keepsPause = keepsPause))
+            .copy(burnedSubtitleIndex = req.burnSubtitleIndex)
     }
 
     private suspend fun startTranscodeLocked(
@@ -814,6 +914,7 @@ class PlaybackViewModel @Inject constructor(
         // 0, "auto") then asks for the height a transcode of this file would
         // get, as the direct-play fallback does.
         val burning = burnSubtitleIndex != null
+        val speed = speedWanted
         val session = transcodeRepo.start(
             itemId = itemId,
             height = if (burning && videoCopy) {
@@ -828,6 +929,8 @@ class PlaybackViewModel @Inject constructor(
             supportsHevc = PlaybackHelper.supportsHevc(),
             supportsAv1 = PlaybackHelper.supportsAv1(),
             burnSubtitleStreamIndex = burnSubtitleIndex,
+            nightMode = nightWanted,
+            playbackRate = speed.coerceAtLeast(VideoSpeed.NORMAL),
         )
 
         // The server ended this playback while the start was in flight. It
@@ -870,6 +973,15 @@ class PlaybackViewModel @Inject constructor(
         hlsOffsetMs = stream.offsetMs
         lastTranscodeRequest = TranscodeRequest(itemId, fileId, height, videoCopy, serverUrl, audioStreamIndex, burnSubtitleIndex)
 
+        // Faster than this server converts (an older one never says how
+        // fast): back to normal, which is what the viewer is told. Unless
+        // they have picked another speed since.
+        val maxRate = session.playback_rate?.toFloat() ?: VideoSpeed.NORMAL
+        if (!VideoSpeed.keepsUp(speed, maxRate) && AudiobookSpeed.same(speedWanted, speed)) {
+            speedWanted = VideoSpeed.NORMAL
+            _streamNotice.value = StreamNotice.SPEED_UNAVAILABLE
+        }
+
         // New session is live — now retire the one it replaces.
         if (priorSessionId != null && priorToken != null && priorSessionId != session.session_id) {
             viewModelScope.launch { transcodeRepo.stop(priorSessionId, priorToken) }
@@ -879,7 +991,170 @@ class PlaybackViewModel @Inject constructor(
             playlistUrl = stream.playlistUrl,
             offsetMs = stream.offsetMs,
             initialSeekMs = startInStreamMs,
+            nightMode = session.night_mode,
+            playbackRate = maxRate,
         )
+    }
+
+    /**
+     * The viewer picked [speed], watching at [contentPositionMs]. The player
+     * does the speeding up; a stream the server converts for less is started
+     * again at this position to keep ahead of it, and the new speed comes with
+     * the new stream ([PlaybackUiState.videoSpeed]).
+     */
+    fun setVideoSpeed(speed: Float, contentPositionMs: Long) {
+        val state = _uiState.value
+        if (refused || !VideoSpeed.appliesTo(state.item?.type, state.file)) return
+        val before = speedWanted
+        speedWanted = speed
+        val source = state.source
+        if (source !is PlaybackSource.Hls || VideoSpeed.keepsUp(speed, source.playbackRate)) {
+            _uiState.value = state.copy(videoSpeed = speed)
+            return
+        }
+        viewModelScope.launch {
+            try {
+                reissueSession(contentPositionMs.coerceAtLeast(0L), keepsPause = true)
+            } catch (e: Exception) {
+                // The stream playing carries on, at the speed it was at.
+                if (AudiobookSpeed.same(speedWanted, speed)) speedWanted = before
+                if (!endedByAdmin(e)) _streamNotice.value = StreamNotice.SPEED_UNAVAILABLE
+            }
+        }
+    }
+
+    /**
+     * The viewer switched night mode [on] or off: remembered on this device,
+     * and the stream starts again where it is with the sound filtered, or as
+     * it was. The picture, audio track, subtitles and pause stay.
+     *
+     * [audioOrdinal]: the audio track playing (its place among the file's
+     * audio streams). [burnSubtitleIndex]: a picture subtitle on screen that a
+     * session can only burn in (SubtitleCarry.burnFor). Both for a file
+     * played directly; a session has its own. [contentPositionMs] is read when
+     * the stream is about to be replaced, the server having been asked first;
+     * null once the player is gone, and nothing is started then.
+     *
+     * When the server can't filter this video the stream is left alone, the
+     * control stays off ([PlaybackSource.Hls.nightMode]) and the viewer is
+     * told; the choice is still remembered, for the next video.
+     */
+    fun setNightMode(on: Boolean, audioOrdinal: Int?, burnSubtitleIndex: Int?, contentPositionMs: () -> Long?) {
+        val state = _uiState.value
+        val item = state.item ?: return
+        val file = state.file ?: return
+        if (refused || !NightMode.offered(item.type, file)) return
+        nightWanted = on
+        val before = nightSwitch
+        nightSwitch = viewModelScope.launch {
+            try { serverPrefs.setNightMode(on) } catch (_: Exception) { /* this video only, then */ }
+            // One switch at a time, and only the last one asked for.
+            before?.join()
+            if (refused || nightWanted != on || playsFiltered == on) return@launch
+            try {
+                val decision = transcodeRepo.decide(item.id, file.id, nightMode = on)
+                val posMs = contentPositionMs()
+                if (refused || nightWanted != on || posMs == null) return@launch
+                if (!on) {
+                    stopFiltering(item, file, decision, posMs)
+                } else if (decision == null || decision.night_mode) {
+                    // No answer at all: the start will tell.
+                    startFiltering(item, file, decision, audioOrdinal, burnSubtitleIndex, posMs)
+                }
+                // The server's word that it can't, or an older one's silence.
+                if (on && nightWanted && !playsFiltered && !refused) {
+                    _streamNotice.value = StreamNotice.NIGHT_MODE_UNAVAILABLE
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("PlaybackViewModel", "night mode change failed", e)
+                if (!endedByAdmin(e) && on && nightWanted) _streamNotice.value = StreamNotice.NIGHT_MODE_UNAVAILABLE
+            }
+        }
+    }
+
+    /** The sound playing is filtered for night mode. */
+    private val playsFiltered: Boolean
+        get() = (_uiState.value.source as? PlaybackSource.Hls)?.nightMode == true
+
+    /** Go on from [posMs] with the sound filtered: the live session again, or
+     *  one in place of the file played directly. */
+    private suspend fun startFiltering(
+        item: ItemDetail,
+        file: ItemFile,
+        decision: PlaybackDecision?,
+        audioOrdinal: Int?,
+        burnSubtitleIndex: Int?,
+        posMs: Long,
+    ) {
+        if (_uiState.value.source is PlaybackSource.Hls) {
+            reissueSession(posMs, keepsPause = true)
+            return
+        }
+        val mode = sessionMode(decision?.decision, file)
+        sessionStarts.withLock {
+            val source = startTranscodeLocked(
+                itemId = item.id,
+                height = (mode as? PlaybackMode.Transcode)?.height ?: 0,
+                posMs = posMs,
+                fileId = file.id,
+                videoCopy = mode is PlaybackMode.Remux,
+                serverUrl = baseUrl,
+                audioStreamIndex = audioOrdinal?.takeIf { it in file.audio_streams.indices },
+                burnSubtitleIndex = burnSubtitleIndex,
+            ) ?: return@withLock // stopped meanwhile; the new session is already retired
+            directPlayContext = null
+            optimizedFallback = null
+            _uiState.value = _uiState.value.playing(source.copy(keepsPause = true))
+                .copy(burnedSubtitleIndex = burnSubtitleIndex)
+        }
+    }
+
+    /** Go on from [posMs] with the sound as it is, the way [decision] plays
+     *  the file: from the file itself when it can be. */
+    private suspend fun stopFiltering(item: ItemDetail, file: ItemFile, decision: PlaybackDecision?, posMs: Long) {
+        val session = lastTranscodeRequest ?: return
+        // An optimized version has the first audio track only, and nothing to
+        // burn a subtitle into.
+        val optimized = decision?.optimized
+            ?.takeIf { (session.audioStreamIndex ?: 0) == 0 && session.burnSubtitleIndex == null }
+        val verdict = if (decision?.optimized != null) decision.source_decision else decision?.decision
+        val mode = sourceMode(verdict, file)
+        when {
+            optimized != null -> playDirect {
+                optimizedFallback = OptimizedFallback(item.id, file, decision.source_decision, baseUrl)
+                PlaybackSource.DirectPlay(
+                    buildDirectPlayUrl(baseUrl, optimized.stream_url, optimized.stream_token),
+                    posMs, optimized = true, keepsPause = true,
+                )
+            }
+            mode is PlaybackMode.DirectPlay && !directPlayFailed -> playDirect {
+                (sourceFor(mode, item.id, file, posMs, baseUrl) as PlaybackSource.DirectPlay).copy(keepsPause = true)
+            }
+            else -> reissueSession(posMs, keepsPause = true) {
+                when (mode) {
+                    is PlaybackMode.Remux -> it.copy(height = 0, videoCopy = true)
+                    is PlaybackMode.Transcode -> it.copy(height = mode.height, videoCopy = false)
+                    is PlaybackMode.DirectPlay -> it
+                }
+            }
+        }
+    }
+
+    /** Leave the live session for the file [open] gives, played directly. */
+    private suspend fun playDirect(open: suspend () -> PlaybackSource.DirectPlay) = sessionStarts.withLock {
+        val source = open()
+        if (refused) return@withLock
+        hlsOffsetMs = 0
+        lastTranscodeRequest = null
+        _uiState.value = _uiState.value.playing(source).copy(burnedSubtitleIndex = null)
+        stopActiveTranscode()
+    }
+
+    /** [e] is an admin stop: playback ends with its message. True then. */
+    private fun endedByAdmin(e: Exception): Boolean {
+        val sentinel = adminStopSentinel(e) ?: return false
+        _uiState.value = _uiState.value.copy(error = sentinel)
+        return true
     }
 
     /**
@@ -922,13 +1197,11 @@ class PlaybackViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 // A burned-in subtitle stays burned in (carried by the request).
-                val (_, source) = reissueSession(posMs) { it.copy(audioStreamIndex = audioStreamOrdinal) }
-                    ?: return@launch // stopped meanwhile; the new session is already retired
-                _uiState.value = _uiState.value.copy(source = source)
+                reissueSession(posMs) { it.copy(audioStreamIndex = audioStreamOrdinal) }
             } catch (e: Exception) {
                 // Best-effort — leave the existing session running. An admin
                 // stop is the exception: surface it so the player ends.
-                adminStopSentinel(e)?.let { _uiState.value = _uiState.value.copy(error = it) }
+                endedByAdmin(e)
             }
         }
     }
@@ -957,14 +1230,12 @@ class PlaybackViewModel @Inject constructor(
                 val dur = _uiState.value.item?.duration_ms ?: Long.MAX_VALUE
                 // Height, video-copy, audio track and burned-in subtitle as
                 // the live session has them when this one starts.
-                val (_, source) = reissueSession(contentPositionMs.coerceIn(0L, dur))
-                    ?: return@launch // stopped meanwhile; the new session is already retired
-                _uiState.value = _uiState.value.copy(source = source)
+                reissueSession(contentPositionMs.coerceIn(0L, dur))
             } catch (e: Exception) {
                 // Best-effort — leave the existing session running; the bar
                 // snaps back to the real position on the next tick. An admin
                 // stop is the exception: surface it so the player ends.
-                adminStopSentinel(e)?.let { _uiState.value = _uiState.value.copy(error = it) }
+                endedByAdmin(e)
             } finally {
                 reissueInFlight = false
             }
@@ -1025,15 +1296,9 @@ class PlaybackViewModel @Inject constructor(
         if (refused) return
         viewModelScope.launch {
             try {
-                val (req, source) = reissueSession(posMs.coerceAtLeast(0L)) {
-                    it.copy(burnSubtitleIndex = burnSubtitleIndex)
-                } ?: return@launch // stopped meanwhile; the new session is already retired
-                _uiState.value = _uiState.value.copy(source = source, burnedSubtitleIndex = req.burnSubtitleIndex)
+                reissueSession(posMs.coerceAtLeast(0L)) { it.copy(burnSubtitleIndex = burnSubtitleIndex) }
             } catch (e: Exception) {
-                adminStopSentinel(e)?.let {
-                    _uiState.value = _uiState.value.copy(error = it)
-                    return@launch
-                }
+                if (endedByAdmin(e)) return@launch
                 android.util.Log.w("PlaybackViewModel", "subtitle burn-in change failed", e)
                 _burnInFailure.value = burnInFailureOf(e)
             }
@@ -1106,6 +1371,7 @@ class PlaybackViewModel @Inject constructor(
         if (optimizedFallback != null) return fallbackFromOptimized(currentPositionMs)
         val ctx = directPlayContext ?: return
         directPlayContext = null
+        directPlayFailed = true
         // The file couldn't be read, but its video decodes: copy it into a
         // remux, which starts in seconds and keeps the picture, instead of a
         // full transcode (~30 s to the first frame on QA). The server still
@@ -1130,7 +1396,7 @@ class PlaybackViewModel @Inject constructor(
                     serverUrl = ctx.serverUrl,
                     audioStreamIndex = preferredAudioOrdinal,
                 ) ?: return@launch // stopped meanwhile; the new session is already retired
-                _uiState.value = _uiState.value.copy(source = source, error = null)
+                _uiState.value = _uiState.value.playing(source).copy(error = null)
             } catch (e: Exception) {
                 // Route through the same sentinel mapping as prepare(): when
                 // the server cuts a direct-play stream for a watch limit, this
@@ -1175,7 +1441,7 @@ class PlaybackViewModel @Inject constructor(
                     mode, fb.itemId, fb.file, currentPositionMs.coerceAtLeast(0L), fb.serverUrl,
                     audioStreamIndex = audioStreamOrdinal ?: preferredAudioOrdinal,
                 ) ?: return@launch // stopped meanwhile; the new session is already retired
-                _uiState.value = _uiState.value.copy(source = source, error = null)
+                _uiState.value = _uiState.value.playing(source).copy(error = null)
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(
                     error = playbackErrorMessage(e) ?: PLAYBACK_FAILED_SENTINEL,

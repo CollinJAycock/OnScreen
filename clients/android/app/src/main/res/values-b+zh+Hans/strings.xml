@@ -195,6 +195,10 @@
     <string name="chapter_n">第 %1$d 章</string>
     <string name="speed">播放速度</string>
     <string name="speed_label">播放速度 %1$s</string>
+    <string name="speed_unavailable">此服务器无法以更快速度播放转换后的视频。</string>
+    <string name="night_mode">夜间模式</string>
+    <string name="night_mode_hint">降低巨响，让对白更清晰</string>
+    <string name="night_mode_unavailable">此服务器无法为该视频启用夜间模式。</string>
 
     <string name="search_in_library">在你的媒体库中</string>
     <string name="filter_label">筛选</string>
