@@ -3,6 +3,7 @@
 
 sub Main()
     testLine()
+    testExternalRatings()
     testStudios()
     testFitWidths()
 
@@ -16,6 +17,37 @@ sub testLine()
     runStr("line: no studios (older server)", DetailMeta_Line(old), "2019  ·  30m")
     runStr("line: empty item", DetailMeta_Line({}), "")
 end sub
+
+sub testExternalRatings()
+    all = ParseJson("{""imdb_id"":""tt0111161"",""imdb_rating"":9.3,""imdb_votes"":2900000,""rotten_tomatoes"":91,""metacritic"":82}")
+    runStr("external: all three, in order", DetailMeta_ExternalRatings(all).Join("|"), "IMDb 9.3|RT 91%|Metacritic 82")
+    runStr("external: only those present", DetailMeta_ExternalRatings(ParseJson("{""imdb_id"":""tt1"",""metacritic"":7}")).Join("|"), "Metacritic 7")
+    runStr("external: a whole IMDb score keeps its decimal", DetailMeta_ExternalRatings(ParseJson("{""imdb_rating"":9}")).Join("|"), "IMDb 9.0")
+    runStr("external: 10 out of 10", DetailMeta_ExternalRatings(ParseJson("{""imdb_rating"":10.0,""rotten_tomatoes"":100}")).Join("|"), "IMDb 10.0|RT 100%")
+    runStr("external: 0% is a score", DetailMeta_ExternalRatings(ParseJson("{""rotten_tomatoes"":0}")).Join("|"), "RT 0%")
+    runStr("external: every tenth reads back", tenthsReadBack(), "ok")
+    runStr("external: an id alone shows nothing", DetailMeta_ExternalRatings(ParseJson("{""imdb_id"":""tt1""}")).Join("|"), "")
+    runStr("external: null scores", DetailMeta_ExternalRatings(ParseJson("{""imdb_rating"":null,""rotten_tomatoes"":""91""}")).Join("|"), "")
+    runStr("external: missing", DetailMeta_ExternalRatings(invalid).Join("|"), "")
+    runStr("external: not an object", DetailMeta_ExternalRatings([]).Join("|"), "")
+
+    item = ParseJson("{""year"":1994,""rating"":8.7,""genres"":[""Drama""],""external_ratings"":{""imdb_rating"":9.3,""rotten_tomatoes"":91,""metacritic"":82}}")
+    runStr("line: beside the title's own rating", DetailMeta_Line(item), "1994  ·  ★  8.7  ·  IMDb 9.3  ·  RT 91%  ·  Metacritic 82  ·  Drama")
+    item.Delete("rating")
+    runStr("line: without its own rating", DetailMeta_Line(item), "1994  ·  IMDb 9.3  ·  RT 91%  ·  Metacritic 82  ·  Drama")
+    item.external_ratings = {}
+    runStr("line: no empty part", DetailMeta_Line(item), "1994  ·  Drama")
+end sub
+
+' Each of 0.1 .. 9.9 as a JSON float comes back as written.
+function tenthsReadBack() as String
+    for n = 1 to 99
+        want = Int(n / 10).ToStr() + "." + (n mod 10).ToStr()
+        got = DetailMeta_OneDecimal(ParseJson("{""v"":" + want + "}").v)
+        if got <> want then return want + " became " + got
+    end for
+    return "ok"
+end function
 
 sub testStudios()
     three = ParseJson("[{""name"":""HBO"",""kind"":""network""},{""name"":""Sky""},{""name"":""Canal+""}]")

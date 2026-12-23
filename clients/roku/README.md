@@ -206,6 +206,10 @@ universal anyway.
   item's first file, on a clock that starts at 0 (not a re-issued
   session that starts mid-item) — and never for audio. Items with no
   generated thumbnails answer 404 and the bar shows none.
+- **Ratings (v3.3)** — a movie's or show's IMDb, Rotten Tomatoes and
+  Metacritic scores on the detail page's meta line, after the title's own
+  rating (`external_ratings` on `GET /items/{id}`): "IMDb 9.3 · RT 91% ·
+  Metacritic 82", only the ones the server has.
 
 ## What's not done yet
 

@@ -52,6 +52,7 @@ sub Main()
     runCase("es: decimal", I18n_Decimal("1.25"), "1,25")
     runCase("es: up next", WatchState_UpNextAction({ mode: "resume", episode: { id: "e", season_number: 1, episode_number: 2 } }).label, "Reanudar S1 · E2")
     runCase("es: rewatch", WatchState_UpNextAction({ mode: "rewatch", episode: { id: "e" } }).label, "Ver de nuevo")
+    runCase("es: external ratings", DetailMeta_ExternalRatings({ imdb_rating: 9.3, rotten_tomatoes: 91, metacritic: 82 }).Join(" · "), "IMDb 9,3 · RT 91% · Metacritic 82")
     runCase("es: meta line", DetailMeta_Line({ year: 2019, duration_ms: 7920000, rating: 7.5 }), "2019  ·  2 h 12 min  ·  ★  7,5")
     runCase("es: unwatch show", WatchState_ConfirmUnwatchShowText("Lost"), "¿Marcar todos los episodios de “Lost” como no vistos? Esto borra tus marcas de visto y los puntos de reanudación de toda la serie.")
 

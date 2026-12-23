@@ -95,9 +95,12 @@
                        text=""
                        font="font:LargeBoldSystemFont"
                        color="0xffffffff" />
+                <!-- The width cuts a long line (ratings and studios) off
+                     with an ellipsis at the screen's edge. -->
                 <Label id="meta"
                        text=""
                        translation="[0, 80]"
+                       width="1760"
                        color="0x9a9aaaff" />
                 <Label id="summary"
                        text=""
