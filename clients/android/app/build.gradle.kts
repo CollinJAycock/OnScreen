@@ -399,10 +399,10 @@ dependencies {
     ksp("org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0")
 
     // AndroidX
-    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.4")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
-    implementation("androidx.fragment:fragment-ktx:1.9.1")
+    implementation("androidx.fragment:fragment-ktx:1.9.2")
     implementation("androidx.datastore:datastore-preferences:1.3.0")
 
     // Coroutines

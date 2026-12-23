@@ -310,7 +310,7 @@ dependencies {
     // androidx.mediarouter brings the route-discovery UI; cast-framework
     // is the sender glue. Both pin to versions known stable on Android
     // 7+ (our minSdk).
-    implementation("androidx.mediarouter:mediarouter:1.9.0")
+    implementation("androidx.mediarouter:mediarouter:1.9.1")
     implementation("com.google.android.gms:play-services-cast-framework:23.0.0")
     // mediarouter's theme helper reads `?attr/colorBackground` (the
     // AppCompat-namespaced attribute, not `?android:attr/colorBackground`)
@@ -368,7 +368,7 @@ dependencies {
     ksp("org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0")
 
     // AndroidX
-    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.4")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
     // Supplies collectAsStateWithLifecycle so Compose screens stop collecting
