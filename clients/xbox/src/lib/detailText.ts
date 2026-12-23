@@ -2,6 +2,7 @@
 // (DetailFragment.bindDetail / configurePlayButtons) so both TV clients read
 // the same, in the app's language (lib/i18n). Pure; unit-tested.
 
+import type { ExternalRatings } from './api/types';
 import { t } from './i18n/index.svelte';
 
 /** "1:02:03" with hours, "4:05" without (Android's fmtTimecode). */
@@ -55,6 +56,20 @@ export function studioLine(
 ): string {
   if (!Array.isArray(studios)) return '';
   return genreLine(studios.map((s) => (s && typeof s.name === 'string' ? s.name : '')), max);
+}
+
+/** A movie's or show's scores elsewhere, for the meta line after the ★
+ *  rating: "IMDb 9.3", "RT 91%", "Metacritic 82", in that order, only those
+ *  the server knows. The same texts in every OnScreen app and language
+ *  (brand names, web/src/lib/externalRatings.ts). */
+export function externalRatings(r: ExternalRatings | null | undefined): string[] {
+  if (!r) return [];
+  const known = (n: number | null | undefined): n is number => typeof n === 'number' && Number.isFinite(n);
+  const out: string[] = [];
+  if (known(r.imdb_rating)) out.push(`IMDb ${r.imdb_rating.toFixed(1)}`);
+  if (known(r.rotten_tomatoes)) out.push(`RT ${r.rotten_tomatoes}%`);
+  if (known(r.metacritic)) out.push(`Metacritic ${r.metacritic}`);
+  return out;
 }
 
 /** An episode's (or any numbered child's) number: "4", or "1–2" for a

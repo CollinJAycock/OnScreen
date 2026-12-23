@@ -267,7 +267,22 @@ export interface ItemDetail {
   watch_state?: WatchStateValue;
   updated_at: number;
   is_favorite: boolean;
+  /** A movie's or show's scores elsewhere (lib/detailText externalRatings);
+   *  absent when the server knows none. */
+  external_ratings?: ExternalRatings;
   files: ItemFile[];
+}
+
+/** Each score only when known. */
+export interface ExternalRatings {
+  imdb_id?: string;
+  /** 0-10. */
+  imdb_rating?: number;
+  imdb_votes?: number;
+  /** The critics' Tomatometer, 0-100. */
+  rotten_tomatoes?: number;
+  /** 0-100. */
+  metacritic?: number;
 }
 
 export interface ChildItem {
