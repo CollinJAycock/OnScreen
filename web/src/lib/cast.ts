@@ -420,6 +420,7 @@ export function buildCastStartBody(o: {
   videoCopy: boolean;
   audioStreamIndex?: number;
   burnStreamIndex?: number | null;
+  nightMode?: boolean;
 }): {
   file_id: string;
   height: number;
@@ -428,6 +429,7 @@ export function buildCastStartBody(o: {
   audio_stream_index: number | null;
   supports_hevc: boolean;
   burn_subtitle_stream_index?: number;
+  night_mode?: boolean;
 } {
   const body: ReturnType<typeof buildCastStartBody> = {
     file_id: o.fileId,
@@ -438,6 +440,7 @@ export function buildCastStartBody(o: {
     supports_hevc: o.profile === '4k',
   };
   if (o.burnStreamIndex != null) body.burn_subtitle_stream_index = o.burnStreamIndex;
+  if (o.nightMode) body.night_mode = true;
   return body;
 }
 

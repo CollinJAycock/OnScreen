@@ -59,7 +59,7 @@ function fakeSdk(
 function fakeDeps(decision = 'directStream', playlist = '#EXTM3U\n#EXTINF:4,\n/seg/seg00000.ts?token=t\n') {
   let n = 0;
   const deps = {
-    decide: vi.fn(async (_item: string, _caps: string, _file: string) => ({ decision, file_id: 'f1' })),
+    decide: vi.fn(async (_item: string, _caps: string, _file: string, _night: boolean) => ({ decision, file_id: 'f1' })),
     start: vi.fn(async (_item: string, _caps: string, body: any) => {
       n++;
       return {
@@ -90,7 +90,7 @@ describe('CastController', () => {
     });
     expect(ok).toBe(true);
     expect(onError).not.toHaveBeenCalled();
-    expect(deps.decide).toHaveBeenCalledWith('i1', CHROMECAST_CAPS.hd, 'f1');
+    expect(deps.decide).toHaveBeenCalledWith('i1', CHROMECAST_CAPS.hd, 'f1', false);
     expect(deps.start).toHaveBeenCalledWith('i1', CHROMECAST_CAPS.hd, {
       file_id: 'f1', height: 1080, position_ms: 600000, video_copy: true, audio_stream_index: null, supports_hevc: false,
     });
@@ -123,13 +123,13 @@ describe('CastController', () => {
     const d1 = fakeDeps('directPlay');
     await new CastController(shield.w, 'https://o.example', d1, () => {}, vi.fn())
       .start({ item, file: { ...mkv, container: 'mp4', audio_codec: 'aac' }, positionSec: 0, durationSec: 60 });
-    expect(d1.decide).toHaveBeenCalledWith('i1', CHROMECAST_CAPS['4k'], 'f1');
+    expect(d1.decide).toHaveBeenCalledWith('i1', CHROMECAST_CAPS['4k'], 'f1', false);
 
     const speaker = fakeSdk('Ultra speaker', undefined, ['audio_out']);
     const d2 = fakeDeps('directPlay');
     await new CastController(speaker.w, 'https://o.example', d2, () => {}, vi.fn())
       .start({ item, file: { ...mkv, container: 'mp4', audio_codec: 'aac' }, positionSec: 0, durationSec: 60 });
-    expect(d2.decide).toHaveBeenCalledWith('i1', CHROMECAST_CAPS.hd, 'f1');
+    expect(d2.decide).toHaveBeenCalledWith('i1', CHROMECAST_CAPS.hd, 'f1', false);
   });
 
   it('retries a 4K load the receiver rejects with the HD profile, once', async () => {
@@ -164,6 +164,15 @@ describe('CastController', () => {
     expect(deps.start).not.toHaveBeenCalled();
     expect(onError.mock.calls[0][0]).not.toContain('outside_allowed_hours');
     expect(onError.mock.calls[0][0]).toMatch(/allowed hours/);
+  });
+
+  it('asks for night mode in the verdict and the start when it is on', async () => {
+    const sdk = fakeSdk('Chromecast');
+    const deps = fakeDeps('directStream');
+    const ctl = new CastController(sdk.w, 'https://o.example', deps, () => {}, vi.fn());
+    await ctl.start({ item, file: mkv, positionSec: 0, durationSec: 100, nightMode: true });
+    expect(deps.decide.mock.calls[0][3]).toBe(true);
+    expect((deps.start.mock.calls[0][2] as any).night_mode).toBe(true);
   });
 
   it('refuses a damaged file without starting a session', async () => {
