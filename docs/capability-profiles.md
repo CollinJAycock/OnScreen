@@ -708,3 +708,31 @@ subtitle routes) answer `Access-Control-Allow-Origin: *` and CORS preflights
 (`middleware.TokenURLCORS`) — never with credentials, since the token in the
 URL is their credential. Segments a static ladder serves from object
 storage / a CDN need that bucket's own CORS rule.
+
+## 15. Night mode and video speed (2026-12, v3.3)
+
+Neither is a capability: the viewer switches them in the player, so they
+travel in the request bodies, not in the header. In both cases the response
+says what was applied, and a client shows that, never what it asked for. A
+field that is missing means "not applied": an older server, or no transcode
+worker with the feature.
+
+**Night mode** (`night_mode: true` on playback-decision and transcode start,
+worker feature `audio_night_mode`). A filter on the sound: a stereo mix with
+the centre channel (speech) and the surrounds folded in, compressed, then
+limited (`transcode.NightModeFilter`). It needs a session, so the decision
+never answers `directPlay` or an optimized version for it: H.264, HEVC and AV1
+become `directStream` (the picture is copied), anything HLS can't carry (VP9)
+`transcode`. The sound is always AAC stereo: no copy, no receiver encode,
+whatever `audioPassthrough` lists. A pre-encoded ladder isn't used, since its
+sound isn't filtered. An audio-only file, or a video without sound, answers
+without the field.
+
+**Video speed** (`playback_rate` on transcode start, above 1 only, worker
+feature `playback_rate`). The player changes the speed; the media and its
+clock stay in content time. The server has to know because it converts at
+about real time (`-readrate 1`) after a 60 s head start, and a faster player
+uses that up. With the field, ffmpeg reads at that speed instead (held to 2)
+and the job counts for proportionally more on the worker. The response's
+`playback_rate` is the fastest speed the session keeps up with: a client needs
+a new session only to go above it. Direct play needs nothing.

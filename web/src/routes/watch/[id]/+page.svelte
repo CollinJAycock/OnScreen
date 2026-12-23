@@ -63,6 +63,8 @@
   import { pickPreferredSubtitle, subtitleModeOf, langMatches, type SubtitleMode } from './subtitle-select';
   import { distinctLabels, formatName, languageName, orderTracks } from './track-labels';
   import { watchForPicture } from './picture-check';
+  import { formatRate } from '#lib/audiobook.ts';
+  import { VIDEO_SPEEDS, loadNightMode, nightModeOffered, saveNightMode, speedNeedsRestart, speedOffered } from '#lib/videoPlayback.ts';
   // Image subtitles (PGS / VobSub): OCR text version if there is one, else
   // burned into a transcode. Decisions tested in #lib/subtitleBurn.test.ts.
   import {
@@ -206,6 +208,21 @@
   let showQualityMenu = false;
   let showVersionMenu = false;
   let showSleepTimerMenu = false;
+
+  // Night mode: this browser's saved choice, and whether the stream on screen
+  // really has it (its start answered so). The control shows the second.
+  let nightMode = loadNightMode();
+  let nightModeActive = false;
+  let nightModeBusy = false;
+  // Night mode took over from the optimized version, so off goes back to it.
+  let nightLeftOptimized = false;
+  // Video speed, for this title and the next episode it runs into. A
+  // converting session keeps up with sessionRate at most.
+  let showSpeedMenu = false;
+  let playbackSpeed = 1;
+  let sessionRate = 1;
+  // Neither switch starts a paused video: the stream it brings waits.
+  let keepPaused = false;
 
   // Sleep-timer menu options: time-based plus an "end of episode" mode
   // for TV shows where the natural item boundary is the right place to
@@ -473,7 +490,7 @@
         ? { origin: sel.origin, fileId: sel.fileId, streamIndex: sel.streamIndex, subId: sel.subId, label: sel.label, language: sel.language }
         : null;
       const ctl = new CastController(window, window.location.origin, {
-        decide: (itemId, caps, fileId) => transcodeApi.decideFor(itemId, caps, fileId),
+        decide: (itemId, caps, fileId, night) => transcodeApi.decideFor(itemId, caps, fileId, night),
         start: (itemId, caps, body) => transcodeApi.startFor(itemId, caps, body),
         stop: (sid, token) => transcodeApi.stop(sid, token),
         progress: (itemId, posMs, durMs, state, decision, clientName) =>
@@ -494,6 +511,7 @@
         audioStreamIndex: selectedAudioIndex >= 0 ? selectedAudioIndex : undefined,
         subtitle,
         burnStreamIndex: burnedStreamIndex,
+        nightMode: nightMode && nightModeOffered(item),
       });
       // Refused or failed (the controller has said why): nothing plays on
       // the receiver, so control comes back here. The device stays
@@ -1076,11 +1094,11 @@
   // server offered an optimized version instead), so every helper below keeps
   // judging the source; optimized is the pre-made version to play in place
   // of a transcode, when the server chose one (reason optimized_version).
-  let serverDecision: { fileId: string; decision: string; optimized?: OptimizedVersion } | null = null;
+  let serverDecision: { fileId: string; decision: string; optimized?: OptimizedVersion; nightMode?: boolean } | null = null;
   let decisionFetchedFor = '';
   // The verdict fetch currently on the wire, so the playback start waits on
   // the reactive fetch instead of issuing a second one.
-  let decisionInFlight: { fileId: string; done: Promise<void> } | null = null;
+  let decisionInFlight: { fileId: string; night: boolean; done: Promise<void> } | null = null;
 
   function serverDecisionFor(file: ItemFile | undefined): string | null {
     // A verdict for a file whose codec has since been runtime-demoted is
@@ -1094,7 +1112,8 @@
   function canDirectPlay(file: ItemFile | undefined): boolean {
     const d = serverDecisionFor(file);
     if (d !== null) return d === 'directPlay';
-    return canDirectPlayDecision(file, clientCaps); // fallback: no server verdict
+    // Fallback: no server verdict. Night mode's sound only exists in a session.
+    return !nightModeWanted() && canDirectPlayDecision(file, clientCaps);
   }
   /** The optimized version the server chose for this file in place of a
    *  transcode, if any. It carries only the default audio track. */
@@ -1102,10 +1121,15 @@
     if (!file || !serverDecision || serverDecision.fileId !== file.id) return null;
     return serverDecision.optimized ?? null;
   }
+  /** The server answered for this file and night mode isn't part of it. */
+  function verdictWithoutNightMode(file: ItemFile): boolean {
+    return serverDecision?.fileId === file.id && !serverDecision.nightMode;
+  }
   // The optimized version currently on screen (direct play of its MP4).
   let playingOptimized: OptimizedVersion | null = null;
   function playOptimized(v: OptimizedVersion) {
     playingOptimized = v;
+    nightModeActive = false;
     videoEl.src = assetUrl(v.stream_url);
     videoEl.load();
   }
@@ -1114,7 +1138,12 @@
     if (d !== null) {
       return d === 'directStream';
     }
-    return canRemuxVideoDecision(file, clientCaps); // fallback
+    return canRemuxVideoDecision(file, clientCaps) // fallback
+      || (nightModeWanted() && canDirectPlayDecision(file, clientCaps));
+  }
+  /** Night mode is on in this browser and this title has sound to filter. */
+  function nightModeWanted(): boolean {
+    return nightMode && nightModeOffered(item);
   }
   // _verdict is the serverDecision dependency (read inside the wrappers); it's
   // passed only so Svelte tracks it for canAuto's reactivity.
@@ -1165,12 +1194,15 @@
 
   async function fetchServerDecision(file: ItemFile) {
     if (!item) return;
+    const night = nightModeWanted();
     try {
-      const srv = await transcodeApi.decide(item.id, file.id);
+      const srv = await transcodeApi.decide(item.id, file.id, night);
+      if (night !== nightModeWanted()) return; // switched meanwhile: another verdict is on its way
       serverDecision = {
         fileId: srv.file_id || file.id,
         decision: srv.source_decision ?? srv.decision,
         optimized: srv.reason === 'optimized_version' ? srv.optimized_version : undefined,
+        nightMode: srv.night_mode === true,
       };
       const local = canDirectPlayDecision(file, clientCaps)
         ? 'directPlay'
@@ -1181,6 +1213,7 @@
         console.info(`[capability] ${file.video_codec}/${file.audio_codec}: server=${srv.decision} local=${local} faststart=${file.faststart}`);
       }
     } catch (e) {
+      if (night !== nightModeWanted()) return;
       serverDecision = null; // fall back to the local heuristic
       if (e instanceof ApiRequestError && e.code === 'TOO_MANY_SESSIONS') {
         handleStreamLimit(e.message);
@@ -1201,7 +1234,7 @@
       }
       console.warn('[capability] decision fetch failed, using local: ' + String(e));
     } finally {
-      decisionSettledFor = file.id;
+      if (night === nightModeWanted()) decisionSettledFor = file.id;
     }
   }
 
@@ -1213,7 +1246,7 @@
     if (!item) return Promise.resolve();
     decisionFetchedFor = item.id;
     const done = fetchServerDecision(file); // never rejects
-    decisionInFlight = { fileId: file.id, done };
+    decisionInFlight = { fileId: file.id, night: nightModeWanted(), done };
     void done.then(() => {
       if (decisionInFlight?.done === done) decisionInFlight = null;
     });
@@ -1231,7 +1264,7 @@
     // A runtime-demoted codec's verdict is ignored anyway (serverDecisionFor).
     if (isCodecDemoted(file.video_codec)) return;
     let pending: Promise<void>;
-    if (decisionInFlight?.fileId === file.id) {
+    if (decisionInFlight?.fileId === file.id && decisionInFlight.night === nightModeWanted()) {
       pending = decisionInFlight.done; // the reactive fetch — don't double up
     } else if (decisionFetchedFor !== item.id) {
       pending = requestServerDecision(file); // nothing asked for this file yet
@@ -1710,6 +1743,11 @@
     transcodeSessionId = null;
     transcodeToken = null;
     autoplayCancelled = false;
+    nightModeActive = false;
+    nightLeftOptimized = false;
+    sessionRate = 1;
+    keepPaused = false;
+    if (!leadsOnFromPlaying(id)) playbackSpeed = 1;
     // New item — a codec that failed on the last one says nothing about this
     // one, so the single-shot escalation is re-armed. Same for the stall-
     // restart budget: one damaged title must not exhaust it for the next.
@@ -1727,6 +1765,13 @@
     pageEnteredAt = Date.now();
     cancelAutoplay();
     load();
+  }
+
+  /** The title just opened is the episode after the one that was playing: the
+   *  speed carries on. (A function, so the reset block above doesn't depend on
+   *  nextEpisode, which depends on what it resets.) */
+  function leadsOnFromPlaying(newId: string): boolean {
+    return newId === nextEpisode?.id;
   }
 
   onDestroy(() => {
@@ -2757,6 +2802,7 @@
     }
     selectedQuality = q;
     showQualityMenu = false;
+    nightLeftOptimized = false;
 
     if (!item || !item.files?.length) return;
 
@@ -2852,6 +2898,7 @@
 
     const file = item!.files[0];
     playingOptimized = null;
+    nightModeActive = false;
     videoEl.src = assetUrl(file.stream_url);
     videoEl.load();
 
@@ -2941,9 +2988,11 @@
     }
 
     let burnRefused = '';
+    const askedSpeed = speedOffered(item) ? playbackSpeed : 1;
     try {
       const audioIdx = selectedAudioIndex >= 0 ? selectedAudioIndex : undefined;
-      const sess = await transcodeApi.start(item.id, height, posMs, item.files[0]?.id, videoCopy, audioIdx, clientSupportsHEVC, clientSupportsAV1, burn.burnSubtitleStreamIndex);
+      const sess = await transcodeApi.start(item.id, height, posMs, item.files[0]?.id, videoCopy, audioIdx, clientSupportsHEVC, clientSupportsAV1, burn.burnSubtitleStreamIndex,
+        { nightMode: nightModeWanted(), playbackRate: askedSpeed });
       if (gen !== pageGen) {
         // Started for a title the viewer has left: nothing else will stop
         // this session, and it holds one of the account's stream slots.
@@ -2952,6 +3001,13 @@
       }
       transcodeSessionId = sess.session_id;
       transcodeToken = sess.token;
+      nightModeActive = sess.night_mode === true;
+      sessionRate = sess.playback_rate ?? 1;
+      if (askedSpeed > sessionRate) {
+        // An older server, or no worker that can: faster would only run dry.
+        applySpeed(1);
+        toast.error(t('player.speedRefused'));
+      }
       // The server may snap the start time back to the previous keyframe
       // when video-copy is in use — trust its number for the scrubber
       // mapping so the UI matches what's on screen, not what we asked
@@ -3049,6 +3105,68 @@
         await switchToTranscode(h, posMs);
       }
     }
+  }
+
+  // Night mode on or off, at the position on screen. The server's verdict is
+  // asked again first: with it on, a direct play becomes a session. When the
+  // verdict says it can't be had, the stream on screen is left alone.
+  async function toggleNightMode() {
+    showAudioMenu = false;
+    if (!item?.files?.length || switchingTranscode || nightModeBusy || castCtl) return;
+    nightModeBusy = true;
+    try {
+      await setNightMode(!nightModeActive, item.files[0]);
+    } finally {
+      nightModeBusy = false;
+    }
+  }
+  async function setNightMode(on: boolean, file: ItemFile) {
+    const gen = pageGen;
+    const before = nightMode;
+    nightMode = on;
+    serverDecision = null;
+    decisionSettledFor = null;
+    decisionFetchedFor = '';
+    await awaitServerVerdict(file);
+    if (gen !== pageGen || item?.files?.[0]?.id !== file.id || streamLimitMessage || blocked || adminStopMessage) return;
+    const refused = () => {
+      nightMode = before;
+      toast.error(t('player.nightModeRefused'));
+    };
+    if (on && verdictWithoutNightMode(file)) return refused();
+    skipAutoSeek = true;
+    keepPaused = videoEl.paused;
+    const posMs = Math.floor(currentTime * 1000);
+    const optimized = optimizedFor(file);
+    if (!on && nightLeftOptimized && optimized && selectedAudioIndex <= 0) {
+      nightLeftOptimized = false;
+      await switchToOptimized(optimized, posMs);
+    } else {
+      if (on) nightLeftOptimized = playingOptimized !== null;
+      await playAtQuality(selectedQuality, posMs);
+    }
+    if (gen !== pageGen) return;
+    if (on && !nightModeActive) return refused();
+    saveNightMode(on);
+  }
+
+  // The rate of the <video> itself. The default rate too: a new source resets
+  // the rate to it.
+  function applySpeed(speed: number) {
+    playbackSpeed = speed;
+    if (!videoEl) return;
+    videoEl.defaultPlaybackRate = speed;
+    videoEl.playbackRate = speed;
+  }
+
+  async function selectSpeed(speed: number) {
+    showSpeedMenu = false;
+    if (switchingTranscode || speed === playbackSpeed) return;
+    applySpeed(speed);
+    if (!speedNeedsRestart(speed, hlsActive, sessionRate)) return;
+    skipAutoSeek = true;
+    keepPaused = videoEl.paused;
+    await switchToTranscode(selectedQuality.height, Math.floor(currentTime * 1000), hlsIsRemux);
   }
 
   function attachHls(playlistUrl: string, startSec: number, autoPlay: boolean, isRemux: boolean = false, seg0AudioGapSec: number = 0, desiredStartSec: number = 0) {
@@ -3275,6 +3393,7 @@
   let buffering = false;
 
   function onVideoLoaded() {
+    applySpeed(speedOffered(item) ? playbackSpeed : 1);
     // videoWidth 0 here MAY mean the browser can't decode the video codec
     // (e.g. Hi10P H.264, HEVC in remux) — or, on Safari, only that no frame
     // has been decoded yet: WebKit reports 0 at loadedmetadata for an MSE
@@ -3334,6 +3453,11 @@
         }
       }
       skipAutoSeek = false;
+    }
+    if (keepPaused) {
+      keepPaused = false;
+      buffering = false; // no `playing` will come to clear it
+      return;
     }
     videoEl.play().catch(() => {});
   }
@@ -3593,7 +3717,7 @@
     }
     if (!videoEl) return;
     // Close menus on Escape
-    if (e.key === 'Escape') { showQualityMenu = false; showVersionMenu = false; showSubtitleMenu = false; showAudioMenu = false; showSleepTimerMenu = false; return; }
+    if (e.key === 'Escape') { showQualityMenu = false; showVersionMenu = false; showSubtitleMenu = false; showAudioMenu = false; showSleepTimerMenu = false; showSpeedMenu = false; return; }
     switch (e.key) {
       case ' ':
       case 'k':
@@ -3884,7 +4008,7 @@
     if (hideTimer) clearTimeout(hideTimer);
     if (!paused) {
       hideTimer = setTimeout(() => {
-        if (!showQualityMenu) showControls = false;
+        if (!showQualityMenu && !showAudioMenu && !showSpeedMenu) showControls = false;
       }, 3000);
     }
   }
@@ -3892,7 +4016,7 @@
   function onMouseMove() { resetHideTimer(); }
   function onMouseLeave() {
     if (!paused && hideTimer) clearTimeout(hideTimer);
-    if (!paused && !showQualityMenu && !showSubtitleMenu && !showAudioMenu) showControls = false;
+    if (!paused && !showQualityMenu && !showSubtitleMenu && !showAudioMenu && !showSpeedMenu) showControls = false;
   }
 
   function fmtTime(sec: number): string {
@@ -3954,7 +4078,7 @@
   let showRipple = false;
   let rippleTimeout: ReturnType<typeof setTimeout> | null = null;
   // Bottom sheet state (mobile menus)
-  let showBottomSheet: 'quality' | 'subtitle' | 'audio' | '' = '';
+  let showBottomSheet: 'quality' | 'subtitle' | 'audio' | 'speed' | '' = '';
   // Brightness overlay
   let brightnessLevel = 1;
 
@@ -4089,12 +4213,18 @@
   }
 
   // Open bottom sheet on mobile instead of popup menus.
-  function openMobileMenu(menu: 'quality' | 'subtitle' | 'audio') {
+  function openMobileMenu(menu: 'quality' | 'subtitle' | 'audio' | 'speed') {
     showBottomSheet = menu;
+    showSpeedMenu = false;
     showQualityMenu = false;
     showSubtitleMenu = false;
     showAudioMenu = false;
   }
+
+  // Both belong to this browser's own player: hidden while casting.
+  $: canNightMode = nightModeOffered(item) && !castCtl;
+  $: canSpeed = speedOffered(item) && !castCtl;
+  $: if (showQualityMenu || showVersionMenu || showSubtitleMenu || showAudioMenu || showChapterMenu || showSleepTimerMenu) showSpeedMenu = false;
 
   $: progress = duration > 0 ? currentTime / duration : 0;
   $: showNextEpisodePrompt = nextEpisode != null && duration > 0 && (ended || duration - currentTime < 60);
@@ -4106,7 +4236,7 @@
 <svelte:head><title>{item?.title ?? $i18n('player.watch')} — OnScreen</title></svelte:head>
 
 <!-- svelte-ignore avoid-is -->
-<svelte:window on:keydown={onKeyDown} on:pagehide={onPageHide} on:fullscreenchange={onFullscreenChange} on:click={() => { showQualityMenu = false; showVersionMenu = false; showSubtitleMenu = false; showAudioMenu = false; showChapterMenu = false; showSleepTimerMenu = false; }} />
+<svelte:window on:keydown={onKeyDown} on:pagehide={onPageHide} on:fullscreenchange={onFullscreenChange} on:click={() => { showQualityMenu = false; showVersionMenu = false; showSubtitleMenu = false; showAudioMenu = false; showChapterMenu = false; showSleepTimerMenu = false; showSpeedMenu = false; }} />
 
 {#if isPhoto && item}
 <!-- Photo viewer -->
@@ -4738,10 +4868,11 @@
               </div>
 
             <!-- Audio track picker -->
-            {#if audioStreams.length > 1}
+            {#if audioStreams.length > 1 || canNightMode}
               <div class="quality-picker" on:click|stopPropagation>
                 <button
-                  class="icon-btn small quality-btn"
+                  class="icon-btn small quality-btn lit-btn"
+                  class:active={canNightMode && nightModeActive}
                   on:click|stopPropagation={() => { if (isMobile) { openMobileMenu('audio'); } else { showAudioMenu = !showAudioMenu; showQualityMenu = false; showSubtitleMenu = false; } }}
                   title={$i18n('player.audio.title')}
                 >
@@ -4767,6 +4898,19 @@
                         {#if stream.channels} ({stream.channels}ch){/if}
                       </button>
                     {/each}
+                    {#if canNightMode}
+                      <button
+                        class="quality-option night-option"
+                        class:active={nightModeActive}
+                        disabled={switchingTranscode || nightModeBusy}
+                        on:click={toggleNightMode}
+                        role="menuitemcheckbox"
+                        aria-checked={nightModeActive}
+                      >
+                        {nightModeActive ? '✓ ' : ''}{$i18n('player.nightMode')}
+                        <span class="night-hint">{$i18n('player.nightModeHint')}</span>
+                      </button>
+                    {/if}
                   </div>
                 {/if}
               </div>
@@ -4881,6 +5025,44 @@
                 </div>
               {/if}
             </div>
+
+            <!-- Playback speed. The <video> element does it; a stream being
+                 converted is restarted when it has to be made faster. -->
+            {#if canSpeed}
+              <div class="quality-picker" on:click|stopPropagation>
+                <button
+                  class="icon-btn small quality-btn lit-btn"
+                  class:active={playbackSpeed !== 1}
+                  on:click|stopPropagation={() => { if (isMobile) { openMobileMenu('speed'); } else { const open = !showSpeedMenu; showQualityMenu = false; showVersionMenu = false; showSubtitleMenu = false; showAudioMenu = false; showChapterMenu = false; showSleepTimerMenu = false; showSpeedMenu = open; } }}
+                  title={$i18n('player.speed')}
+                  aria-label={$i18n('player.speed')}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+                    <path d="M4.9 19a10 10 0 1 1 14.2 0"/>
+                    <path d="M12 14l4-5"/>
+                  </svg>
+                  {#if playbackSpeed !== 1}<span class="quality-label">{formatRate(playbackSpeed)}</span>{/if}
+                </button>
+
+                {#if showSpeedMenu}
+                  <!-- svelte-ignore a11y-no-static-element-interactions -->
+                  <div class="quality-menu" on:click|stopPropagation role="menu" aria-label={$i18n('player.speed')}>
+                    {#each VIDEO_SPEEDS as speed}
+                      <button
+                        class="quality-option"
+                        class:active={speed === playbackSpeed}
+                        disabled={switchingTranscode}
+                        on:click={() => selectSpeed(speed)}
+                        role="menuitemradio"
+                        aria-checked={speed === playbackSpeed}
+                      >
+                        {formatRate(speed)}
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            {/if}
 
             <!-- Sleep timer -->
             <div class="quality-picker" on:click|stopPropagation>
@@ -5148,6 +5330,29 @@
                 {#if stream.language && stream.title} — {languageName(stream.language, uiLocale)}{/if}
                 {#if stream.channels} ({stream.channels}ch){/if}
               </button>
+            {/each}
+            {#if canNightMode}
+              <button
+                class="bottom-sheet-option"
+                class:active={nightModeActive}
+                disabled={switchingTranscode || nightModeBusy}
+                aria-pressed={nightModeActive}
+                on:click={() => { showBottomSheet = ''; void toggleNightMode(); }}
+              >
+                {nightModeActive ? '✓ ' : ''}{$i18n('player.nightMode')}
+                <span class="night-hint">{$i18n('player.nightModeHint')}</span>
+              </button>
+            {/if}
+          {:else if showBottomSheet === 'speed'}
+            <div class="bottom-sheet-title">{$i18n('player.speed')}</div>
+            {#each VIDEO_SPEEDS as speed}
+              <button
+                class="bottom-sheet-option"
+                class:active={speed === playbackSpeed}
+                disabled={switchingTranscode}
+                aria-pressed={speed === playbackSpeed}
+                on:click={() => { showBottomSheet = ''; void selectSpeed(speed); }}
+              >{formatRate(speed)}</button>
             {/each}
           {/if}
         </div>
@@ -6309,7 +6514,7 @@
 
   /* Active state for the sleep-timer button — coloured outline tells the
      user a timer is running without taking the button out of the row. */
-  .sleep-btn.active {
+  .sleep-btn.active, .lit-btn.active {
     color: var(--accent);
     border-color: rgba(124,106,247,0.4);
     background: rgba(124,106,247,0.12);
@@ -6345,6 +6550,10 @@
   }
   .quality-option:hover { background: rgba(255,255,255,0.1); color: #fff; }
   .quality-option.active { color: #7c6af7; font-weight: 600; }
+  .quality-option:disabled, .bottom-sheet-option:disabled { opacity: 0.5; cursor: default; }
+  .night-option { border-top: 1px solid rgba(255,255,255,0.12); border-radius: 0 0 5px 5px; margin-top: 0.25rem; }
+  .night-option:first-child { border-top: none; border-radius: 5px; margin-top: 0; }
+  .night-hint { display: block; font-size: 0.7rem; font-weight: 400; color: rgba(255,255,255,0.55); }
 
   .chapter-menu { min-width: 240px; max-height: 280px; overflow-y: auto; }
   .chapter-menu .quality-option {
@@ -7804,6 +8013,8 @@
     .bottom-bar { padding: 0 1rem 0.75rem; }
 
     .controls-left, .controls-right { gap: 0; }
+    /* More buttons than fit beside the transport: they go below it. */
+    .controls-row { flex-wrap: wrap; row-gap: 0; }
 
     .time { font-size: 0.72rem; }
 
@@ -7820,5 +8031,15 @@
     .detail-header { flex-direction: column; gap: 1rem; }
     .detail-poster { width: 120px; }
     .detail-title { font-size: 1.3rem; }
+  }
+
+  /* A phone held upright. The app's menu bar sits at the bottom there, over
+     the player's own controls. */
+  @media (max-width: 768px) {
+    :global(body:has(.player-container) .sidebar) { display: none; }
+  }
+  @media (max-width: 600px) {
+    .controls-right { flex-basis: 100%; flex-wrap: wrap; }
+    .next-episode, .skip-marker-wrap { bottom: 11rem; }
   }
 </style>

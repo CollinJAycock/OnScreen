@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -217,6 +218,10 @@ type Session struct {
 	// then describe that encode. Read by the rung children and the master
 	// playlist's CODECS / BANDWIDTH.
 	AudioEncodeCodec string `json:"audio_encode_codec,omitempty"`
+	// NightMode and PlaybackRate (ABR parent): passed to every rung child's
+	// job (TranscodeJob.NightMode, TranscodeJob.PlaybackRate).
+	NightMode    bool    `json:"night_mode,omitempty"`
+	PlaybackRate float64 `json:"playback_rate,omitempty"`
 	// OutputLimits (ABR parent): the client's profile / level ceiling, passed
 	// to every rung child's job. nil = none.
 	OutputLimits *OutputLimits `json:"output_limits,omitempty"`
@@ -301,12 +306,20 @@ const (
 	// An older one writes ordinary segments on a reset timeline, which the
 	// server can't map onto the plan, so it answers 503 for every segment.
 	WorkerFeatureVODRemux = "vod_remux"
+	// WorkerFeatureNightMode: the worker honours TranscodeJob.NightMode. An
+	// older one plays the sound unfiltered while the app says night mode is on.
+	WorkerFeatureNightMode = "audio_night_mode"
+	// WorkerFeaturePlaybackRate: the worker honours TranscodeJob.PlaybackRate.
+	// An older one converts at real time, so a player at 2x runs dry after a
+	// minute.
+	WorkerFeaturePlaybackRate = "playback_rate"
 )
 
 // workerFeatures is what every worker of this build advertises.
 var workerFeatures = []string{
 	WorkerFeatureBurnSubtitles, WorkerFeatureAudioPassthrough, WorkerFeatureDolbyVision,
 	WorkerFeatureAudioDolbyEncode, WorkerFeatureVODRemux,
+	WorkerFeatureNightMode, WorkerFeaturePlaybackRate,
 }
 
 // SessionStore manages transcode sessions in Valkey.
@@ -1248,6 +1261,7 @@ func (s *SessionStore) DispatchJob(ctx context.Context, job TranscodeJob) (strin
 	if job.BurnSubtitle != nil {
 		job.CostCenti = BurnInCostCenti(job.CostCenti)
 	}
+	job.CostCenti = playbackRateCostCenti(job.CostCenti, job.PlaybackRate)
 	b, err := json.Marshal(job)
 	if err != nil {
 		s.recordJob("error", err)
@@ -1367,6 +1381,12 @@ func jobNeeds(j TranscodeJob) JobNeeds {
 	}
 	if j.CopyTS || j.KeyframePieces {
 		needs.Features = append(needs.Features, WorkerFeatureVODRemux)
+	}
+	if j.NightMode {
+		needs.Features = append(needs.Features, WorkerFeatureNightMode)
+	}
+	if j.PlaybackRate > 1 {
+		needs.Features = append(needs.Features, WorkerFeaturePlaybackRate)
 	}
 	return needs
 }
@@ -1517,6 +1537,12 @@ func BurnInCostCenti(cost int) int {
 	return cost * 3 / 2
 }
 
+// playbackRateCostCenti scales a job's cost by the speed it is paced for: a
+// film watched at 2x is converted twice as fast, so it takes twice the encoder.
+func playbackRateCostCenti(cost int, playbackRate float64) int {
+	return int(math.Round(float64(cost) * math.Max(1, math.Min(MaxPlaybackRate, playbackRate))))
+}
+
 func workerScore(w WorkerRegistration, needs JobNeeds) int {
 	// Hard count cap: never exceed MaxSessions concurrent jobs, regardless of
 	// how cheap each one is (a worker swamped with remuxes still has finite I/O).
@@ -1613,7 +1639,17 @@ type TranscodeJob struct {
 	TSSegments bool `json:"ts_segments,omitempty"`
 	// AudioRate: an audio-only session sped up on the server (see
 	// BuildArgs.AudioRate). 0 = normal.
-	AudioRate       float64 `json:"audio_rate,omitempty"`
+	AudioRate float64 `json:"audio_rate,omitempty"`
+	// NightMode: filter the sound for late viewing (BuildArgs.NightMode); the
+	// audio is AAC stereo. Dispatched only to a worker that advertises
+	// WorkerFeatureNightMode.
+	NightMode bool `json:"night_mode,omitempty"`
+	// PlaybackRate is the speed the player runs at when that is above normal
+	// (1.5, 2): the worker reads the source that much faster than real time
+	// to stay ahead of it. The media itself is unchanged; the player does the
+	// speeding up. 0 = normal. Dispatched only to a worker that advertises
+	// WorkerFeaturePlaybackRate.
+	PlaybackRate    float64 `json:"playback_rate,omitempty"`
 	PreferAV1       bool    `json:"prefer_av1"` // request AV1 output (AV1 source + client supports AV1 + we have an AV1 encoder); takes priority over PreferHEVC since the natural use case is AV1 source playback
 	SubtitleStreams []int   `json:"subtitle_streams,omitempty"`
 	// Incarnation is the restart counter of the session this job belongs to

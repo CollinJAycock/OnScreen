@@ -324,6 +324,8 @@ func (h *NativeTranscodeHandler) startABR(
 		// (abrIsFMP4 → ForceFMP4).
 		SegmentFormat: segmentFormatOf(sess.VideoOutput()),
 		FullTimeline:  true,
+		NightMode:     sess.NightMode,
+		PlaybackRate:  sess.PlaybackRate,
 	})
 }
 
@@ -1067,6 +1069,8 @@ func (h *NativeTranscodeHandler) ensureRungChild(ctx context.Context, parent *tr
 		// fMP4 (the parent's FMP4Segments already pinned ForceFMP4) and
 		// -strict -2, on a worker with the audio_passthrough feature.
 		AudioPassthrough: abrRungFMP4Audio(parent),
+		NightMode:        parent.NightMode,
+		PlaybackRate:     parent.PlaybackRate,
 		OutputLimits:     parent.OutputLimits,
 		NeedsToneMap:     parent.NeedsToneMap,
 		EnqueuedAt:       time.Now(),

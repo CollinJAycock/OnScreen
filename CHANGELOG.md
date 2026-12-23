@@ -21,6 +21,29 @@ API change lands only when every first-party client moves with it — see
   minute and `DATABASE_URL` doesn't change.
 - The compose files now mount `docker/postgres/init-app-role.sql`. If you
   copy a compose file elsewhere, copy that file with it.
+- Separate transcode workers need this version too for night mode and for
+  converted video above normal speed; until one has it, those are declined
+  and everything else plays as before.
+
+### Added
+
+- **Night mode**: quieter loud scenes and clearer speech, for watching
+  late. Turn it on in the player's audio menu (or the app's settings);
+  each device remembers its own choice, and it is off until you do. The
+  server filters the sound, so it works in every app and with files that
+  otherwise play directly; the picture isn't re-encoded when the format
+  allows. While it's on the sound is stereo, so nothing is passed through
+  to a receiver. Not for music, audiobooks or Live TV.
+- **Video speed**, 0.5x to 2x with voices at their normal pitch, on the
+  web, Android TV, Fire TV, the phone app, LG and Xbox. It carries into the
+  next episode and goes back to normal when the player closes. Samsung and
+  Roku can't change the speed of a video.
+- **IMDb, Rotten Tomatoes and Metacritic scores in every app**, beside the
+  title's rating, where the server has them (an OMDb key in Settings ▸
+  General). Only the web app showed them until now.
+- API: `night_mode` on playback-decision and transcode start, and
+  `playback_rate` on transcode start. Both responses say what was applied;
+  a field left out means it wasn't.
 
 ### Security
 
@@ -38,6 +61,11 @@ API change lands only when every first-party client moves with it — see
   extensions belong to another role, as on managed Postgres.
 - The Postgres health check in the compose files no longer passes while
   the database is still being set up on the first start.
+- Audiobooks played faster than normal on Samsung and Roku no longer stop
+  to buffer: the server, which does the speeding up there, was still
+  preparing them at normal speed.
+- In a phone's browser, the app's menu bar no longer covers the video
+  player's buttons, and the ones that didn't fit now go on a second row.
 
 ## [v3.2.1] — 2026-12-22
 

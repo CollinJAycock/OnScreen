@@ -4969,6 +4969,11 @@ export interface TranscodeSession {
   // pre-encoded ladder and on older servers — read the playlist then. A
   // Chromecast needs it up front (hlsSegmentFormat in the LOAD).
   segment_format?: 'ts' | 'fmp4';
+  // Night mode filters this session's sound. Absent: it doesn't, whatever was
+  // asked (an older server, no worker that can, no sound track).
+  night_mode?: boolean;
+  // The fastest speed the conversion keeps up with, when that is above 1.
+  playback_rate?: number;
 }
 
 /** The transcode-start body (POST /items/{id}/transcode), for callers that
@@ -4982,6 +4987,7 @@ export interface TranscodeStartBody {
   // Explicit codec answers beat the X-Client-Capabilities header (both ways).
   supports_hevc?: boolean;
   burn_subtitle_stream_index?: number;
+  night_mode?: boolean;
 }
 
 export interface PlaybackDecision {
@@ -4992,6 +4998,8 @@ export interface PlaybackDecision {
   optimized_version?: OptimizedVersion;
   source_decision?: string;
   source_reason?: string;
+  // Night mode was asked for and this verdict includes it.
+  night_mode?: boolean;
 }
 
 export const transcodeApi = {
@@ -5000,7 +5008,9 @@ export const transcodeApi = {
   // so the caller sends videoCopy false with it. Sent only when set; the
   // server answers 400 INVALID_SUBTITLE_STREAM / SUBTITLE_NOT_IMAGE /
   // BURN_IN_UNSUPPORTED when it can't.
-  start: (itemId: string, height: number, positionMs: number, fileId?: string, videoCopy?: boolean, audioStreamIndex?: number, supportsHEVC?: boolean, supportsAV1?: boolean, burnSubtitleStreamIndex?: number) =>
+  // extras.nightMode and extras.playbackRate (only above 1x) are requests the
+  // response answers: a field it leaves out was not applied.
+  start: (itemId: string, height: number, positionMs: number, fileId?: string, videoCopy?: boolean, audioStreamIndex?: number, supportsHEVC?: boolean, supportsAV1?: boolean, burnSubtitleStreamIndex?: number, extras: { nightMode?: boolean; playbackRate?: number } = {}) =>
     api.post<TranscodeSession>(`/items/${itemId}/transcode`, {
       file_id: fileId,
       height,
@@ -5009,21 +5019,25 @@ export const transcodeApi = {
       audio_stream_index: audioStreamIndex ?? null,
       supports_hevc: supportsHEVC ?? false,
       supports_av1: supportsAV1 ?? false,
-      ...(burnSubtitleStreamIndex !== undefined ? { burn_subtitle_stream_index: burnSubtitleStreamIndex } : {})
+      ...(burnSubtitleStreamIndex !== undefined ? { burn_subtitle_stream_index: burnSubtitleStreamIndex } : {}),
+      ...(extras.nightMode ? { night_mode: true } : {}),
+      ...((extras.playbackRate ?? 1) > 1 ? { playback_rate: extras.playbackRate } : {})
     }),
   // Server-authoritative play decision (capability profiles). Returns the
   // server's verdict for a file given the client's X-Client-Capabilities header.
   // The web sends optimized=1, so a source that would transcode may come back
   // as directPlay of an optimized_version (reason optimized_version), with the
   // source's own verdict in source_decision. docs/capability-profiles.md.
-  decide: (itemId: string, fileId?: string) =>
-    api.post<PlaybackDecision>(`/items/${itemId}/playback-decision`, fileId ? { file_id: fileId } : {}),
+  decide: (itemId: string, fileId?: string, nightMode = false) =>
+    api.post<PlaybackDecision>(`/items/${itemId}/playback-decision`,
+      { ...(fileId ? { file_id: fileId } : {}), ...(nightMode ? { night_mode: true } : {}) }),
   // The same two calls made on another device's behalf: `caps` is that
   // device's X-Client-Capabilities profile (a Chromecast's, see
   // #lib/cast), sent instead of this browser's for these calls only.
-  decideFor: (itemId: string, caps: string, fileId?: string) =>
+  decideFor: (itemId: string, caps: string, fileId?: string, nightMode = false) =>
     api.postWithHeaders<PlaybackDecision>(`/items/${itemId}/playback-decision`,
-      fileId ? { file_id: fileId } : {}, { 'X-Client-Capabilities': caps }),
+      { ...(fileId ? { file_id: fileId } : {}), ...(nightMode ? { night_mode: true } : {}) },
+      { 'X-Client-Capabilities': caps }),
   startFor: (itemId: string, caps: string, body: TranscodeStartBody) =>
     api.postWithHeaders<TranscodeSession>(`/items/${itemId}/transcode`, body,
       { 'X-Client-Capabilities': caps }),

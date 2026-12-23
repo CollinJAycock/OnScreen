@@ -53,7 +53,7 @@ import { isParentalLimitError, parentalBlockMessage } from './parental';
 /** The server calls a cast makes. The page wires them to transcodeApi /
  *  itemApi (decideFor / startFor send the Chromecast's caps header). */
 export interface CastControllerDeps {
-  decide(itemId: string, caps: string, fileId: string): Promise<PlaybackDecision>;
+  decide(itemId: string, caps: string, fileId: string, nightMode: boolean): Promise<PlaybackDecision>;
   start(itemId: string, caps: string, body: TranscodeStartBody): Promise<TranscodeSession>;
   stop(sessionId: string, token: string): Promise<unknown>;
   progress(
@@ -84,6 +84,8 @@ export interface CastStartOptions {
   subtitle?: CastSubtitleChoice | null;
   /** Image subtitle (absolute stream index) burned into a transcode. */
   burnStreamIndex?: number | null;
+  /** Night mode is on in this browser: the cast's sound is filtered too. */
+  nightMode?: boolean;
 }
 
 export interface CastState {
@@ -285,7 +287,7 @@ export class CastController {
       if (started) void this.deps.stop(started.session_id, started.token).catch(() => {});
     };
     try {
-      const verdict = await this.deps.decide(o.item.id, caps, o.file.id);
+      const verdict = await this.deps.decide(o.item.id, caps, o.file.id, !!o.nightMode);
       if (gen !== this.gen) return false;
       const plan = planCast(o.file, verdict.decision, {
         audioTrackSelected: (o.audioStreamIndex ?? 0) > 0,
@@ -317,6 +319,7 @@ export class CastController {
           videoCopy: plan.videoCopy,
           audioStreamIndex: o.audioStreamIndex,
           burnStreamIndex: o.burnStreamIndex,
+          nightMode: o.nightMode,
         });
         try {
           started = await this.deps.start(o.item.id, caps, body);

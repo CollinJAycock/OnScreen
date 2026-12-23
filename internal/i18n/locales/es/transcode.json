@@ -26,5 +26,6 @@
   "reason.audioPassthrough": "Audio {codec} en paso directo al receptor",
   "reason.audioForReceiver": "Audio convertido a {codec} para el receptor",
   "reason.audioConvertedForReceiver": "Audio {source} convertido a {codec} para el receptor",
-  "reason.burnIn": "Incrustando subtítulos de imagen"
+  "reason.burnIn": "Incrustando subtítulos de imagen",
+  "reason.nightMode": "Modo nocturno"
 }

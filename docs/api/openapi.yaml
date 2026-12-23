@@ -2936,6 +2936,14 @@ paths:
         file) is above them gets `transcode`, and the re-encode is sized to
         and encoded at the declared level. Absent keys, and files probed
         before v2.7, are not checked.
+
+        **Night mode (v3.3).** `night_mode: true` asks for the verdict with
+        the sound filtered for late viewing (see transcode start). Filtered
+        sound only exists in a session, so a file that would `directPlay`
+        gets `directStream`, or `transcode` where the picture can't be
+        copied into HLS (VP9), and no optimized version is offered. The
+        response's `night_mode` says the verdict includes it; without it the
+        verdict is the ordinary one.
       requestBody:
         required: false
         content:
@@ -2944,6 +2952,7 @@ paths:
               type: object
               properties:
                 file_id: { type: string, format: uuid, description: 'Decide for this file of the item (default: the best file).' }
+                night_mode: { type: boolean, description: 'v3.3. Decide for playback with night mode on.' }
       responses:
         '200':
           description: The decision.
@@ -2973,6 +2982,9 @@ paths:
                       source_reason:
                         type: string
                         description: The source file's own reason (e.g. `remote_bitrate_limit`), when an optimized version replaced it (v2.6).
+                      night_mode:
+                        type: boolean
+                        description: v3.3. The verdict is for filtered sound (request `night_mode`). Absent when it isn't - no sound track, no transcode worker that can, or an older server.
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '415':
@@ -9908,6 +9920,27 @@ components:
             (Samsung's webview), e.g. an audiobook at 1.5x. Clamped to 0.5-3;
             ignored for a video source. The stream's clock then runs at
             content / rate; the response's audio_rate says what was applied.
+        night_mode:
+          type: boolean
+          description: |
+            v3.3. Filter a video's sound for late viewing: loud scenes
+            quieter, speech clearer. The sound becomes stereo AAC (no
+            passthrough, no surround). The picture is still copied when
+            `video_copy` is set and the format allows; a codec HLS can't
+            carry (VP9) is re-encoded even so. A pre-encoded ladder is not
+            used. Ignored for an audio-only file. The response's
+            `night_mode` says whether it applies.
+        playback_rate:
+          type: number
+          maximum: 2
+          description: |
+            v3.3. The speed the player will run a video at, when above 1.
+            The server otherwise converts at about real time and a faster
+            player would run dry; with this it converts that much faster.
+            The media itself is unchanged and its clock stays in content
+            time. Held to 2. The response's `playback_rate` says what the
+            session keeps up with. (`audio_rate` is the different case of
+            the server speeding the sound up itself.)
         burn_subtitle_stream_index:
           type: integer
           nullable: true
@@ -9977,6 +10010,21 @@ components:
             session (request `audio_rate`). Absent or 0 when none was
             applied: a client that asked for a speed and gets 0 back is
             on a server without it, and plays at 1x.
+        night_mode:
+          type: boolean
+          description: |
+            v3.3. This session's sound is filtered (request `night_mode`).
+            Absent when it isn't, whatever was asked: no sound track, no
+            transcode worker with the `audio_night_mode` feature, or an
+            older server.
+        playback_rate:
+          type: number
+          format: double
+          description: |
+            v3.3. The fastest speed this session keeps up with (request
+            `playback_rate`). Absent = normal speed: a faster player should
+            go back to 1x. To go faster than this later, start a new
+            session with the new speed.
         segment_format:
           type: string
           enum: [ts, fmp4]

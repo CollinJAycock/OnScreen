@@ -13,6 +13,9 @@ import (
 // server can see explains the request ("Requested by client").
 const reasonRequestedByClient = "reason.requested"
 
+// reasonRemuxRequested is the same fallback for a remux.
+const reasonRemuxRequested = "reason.remuxRequested"
+
 // sessionPlaybackMeta is the Now Playing attribution transcode Start stamps
 // on the session it creates: who is watching from where, why this isn't a
 // direct play, and what the output looks like. Display-only — nothing in the
@@ -78,7 +81,7 @@ func startReasonMessages(file *media.File, caps transcode.ClientCapabilities, de
 	}
 	if len(out) == 0 {
 		if decision == "remux" {
-			return []transcode.ReasonMessage{transcode.NewReasonMessage("reason.remuxRequested")}
+			return []transcode.ReasonMessage{transcode.NewReasonMessage(reasonRemuxRequested)}
 		}
 		return []transcode.ReasonMessage{transcode.NewReasonMessage(reasonRequestedByClient)}
 	}
