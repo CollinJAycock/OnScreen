@@ -122,6 +122,7 @@ async function pickSpeed(label: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
   // jsdom plays nothing; HLS goes through the browser's own player (as on
   // iOS), so a session's playlist shows up as the <video>'s src.
   vi.spyOn(HTMLMediaElement.prototype, 'canPlayType')
@@ -241,6 +242,27 @@ describe('video speed', () => {
     await pickSpeed('1.25×');
     expect(video.playbackRate).toBe(1.25);
     expect(mockStart).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves a paused video paused, and a playing one playing', async () => {
+    verdicts('directStream', 'directStream');
+    const { video } = await open();
+    startEchoes({ playback_rate: 2 });
+    const play = vi.mocked(video.play);
+    let paused = true;
+    vi.spyOn(video, 'paused', 'get').mockImplementation(() => paused);
+    play.mockClear();
+    await pickSpeed('2×');
+    await fireEvent(video, new Event('loadedmetadata'));
+    expect(mockStart).toHaveBeenCalledTimes(2);
+    expect(play).not.toHaveBeenCalled();
+
+    paused = false;
+    startEchoes({ night_mode: true, playback_rate: 2 });
+    await clickNightMode();
+    await fireEvent(video, new Event('loadedmetadata'));
+    expect(mockStart).toHaveBeenCalledTimes(3);
+    expect(play).toHaveBeenCalled();
   });
 
   it('goes back to normal and says so when the server does not keep up', async () => {

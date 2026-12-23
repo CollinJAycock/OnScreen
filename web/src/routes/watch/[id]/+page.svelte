@@ -221,6 +221,8 @@
   let showSpeedMenu = false;
   let playbackSpeed = 1;
   let sessionRate = 1;
+  // Neither switch starts a paused video: the stream it brings waits.
+  let keepPaused = false;
 
   // Sleep-timer menu options: time-based plus an "end of episode" mode
   // for TV shows where the natural item boundary is the right place to
@@ -1744,6 +1746,7 @@
     nightModeActive = false;
     nightLeftOptimized = false;
     sessionRate = 1;
+    keepPaused = false;
     if (!leadsOnFromPlaying(id)) playbackSpeed = 1;
     // New item — a codec that failed on the last one says nothing about this
     // one, so the single-shot escalation is re-armed. Same for the stall-
@@ -3132,6 +3135,7 @@
     };
     if (on && verdictWithoutNightMode(file)) return refused();
     skipAutoSeek = true;
+    keepPaused = videoEl.paused;
     const posMs = Math.floor(currentTime * 1000);
     const optimized = optimizedFor(file);
     if (!on && nightLeftOptimized && optimized && selectedAudioIndex <= 0) {
@@ -3161,6 +3165,7 @@
     applySpeed(speed);
     if (!speedNeedsRestart(speed, hlsActive, sessionRate)) return;
     skipAutoSeek = true;
+    keepPaused = videoEl.paused;
     await switchToTranscode(selectedQuality.height, Math.floor(currentTime * 1000), hlsIsRemux);
   }
 
@@ -3448,6 +3453,11 @@
         }
       }
       skipAutoSeek = false;
+    }
+    if (keepPaused) {
+      keepPaused = false;
+      buffering = false; // no `playing` will come to clear it
+      return;
     }
     videoEl.play().catch(() => {});
   }
@@ -3998,7 +4008,7 @@
     if (hideTimer) clearTimeout(hideTimer);
     if (!paused) {
       hideTimer = setTimeout(() => {
-        if (!showQualityMenu && !showSpeedMenu) showControls = false;
+        if (!showQualityMenu && !showAudioMenu && !showSpeedMenu) showControls = false;
       }, 3000);
     }
   }
