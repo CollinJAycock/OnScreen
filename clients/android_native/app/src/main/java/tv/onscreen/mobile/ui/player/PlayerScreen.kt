@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,6 +52,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,6 +60,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalResources
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -94,6 +97,8 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.ui.PlayerControlView
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
@@ -373,6 +378,8 @@ private fun PlayerHost(
         SubtitleTracks.rows(ui.subtitleTracks, sideLoadAll, session = isHls)
     }
     val sideLoads = remember(ui.subtitleTracks, sideLoadAll) { SubtitleTracks.sideLoads(ui.subtitleTracks, sideLoadAll) }
+    // The player before the one below, whose pause a switch keeps.
+    val previous = remember { PreviousPlayer() }
     val videoPlayer: ExoPlayer? = remember(source, serviceAudio) {
         if (serviceAudio) {
             null
@@ -434,8 +441,13 @@ private fun PlayerHost(
                 /* handleAudioFocus = */ true,
             )
             seekTo(startMs)
+            if (!isAudioOnly) setPlaybackSpeed(ui.videoSpeed)
             prepare()
-            playWhenReady = true
+            // A switch (audio track, night mode, a faster speed) carries on
+            // from the player before: paused, if that was.
+            playWhenReady = previous.player?.takeIf { vm.isSwappedOut(previous.source) }?.playWhenReady ?: true
+            previous.player = this
+            previous.source = source
         }
     }
     // A subtitle downloaded mid-play ("Find more online…") changes the list
@@ -478,12 +490,16 @@ private fun PlayerHost(
         return
     }
 
+    // A video's speed is set by the toolbar's own control, which starts a
+    // session that keeps up when it must (see withoutSpeedCommand).
+    val ownsVideo = !serviceAudio && !isAudioOnly
+
     // What the PlayerView's controls see: on a remux / transcode session the
     // content's clock (position from the file's start, the file's length)
     // rather than the session's, which starts at 0 where the viewer resumed
     // and grows as the server writes it. See ContentTimePlayer.
-    val viewPlayer: Player = remember(player, source) {
-        if (source is PlaybackSource.Hls) {
+    val viewPlayer: Player = remember(player, source, ownsVideo) {
+        val timed = if (source is PlaybackSource.Hls) {
             ContentTimePlayer(
                 inner = player,
                 offsetMs = { vm.hlsOffsetMs },
@@ -493,6 +509,7 @@ private fun PlayerHost(
         } else {
             player
         }
+        if (ownsVideo) withoutSpeedCommand(timed) else timed
     }
 
     // Keyboard (Chromebooks, tablets with a keyboard): Space / K play-pause,
@@ -597,9 +614,12 @@ private fun PlayerHost(
         castFromHere = false
         // Played to the end on the receiver: nothing to pick up here.
         if (ended.finished) return@LaunchedEffect
-        if (source is PlaybackSource.Hls) {
+        if (source is PlaybackSource.Hls || (vm.nightModeWanted && ui.nightModeOffered)) {
             // Its session is gone: a fresh one, from where the cast stopped.
-            vm.prepare(playingId, startAtMs = ended.positionMs, fileId = ui.item?.files?.firstOrNull()?.id)
+            // A file played directly starts over too when night mode is on:
+            // it may have been switched on while casting.
+            previous.player = null
+            vm.resumeAfterCast(ended.positionMs)
         } else {
             player.seekTo((ended.positionMs - vm.hlsOffsetMs).coerceAtLeast(0))
         }
@@ -698,7 +718,8 @@ private fun PlayerHost(
             // rememberAudioController): the session may register a media-button
             // receiver on its context and unregisters it on release, which must
             // not depend on the Activity still being alive.
-            MediaSession.Builder(context.applicationContext, KeysOnlySessionPlayer(player, onScreen))
+            val keyPlayer = if (isAudioOnly) player else withoutSpeedCommand(player)
+            MediaSession.Builder(context.applicationContext, KeysOnlySessionPlayer(keyPlayer, onScreen))
                 .setId("video-" + UUID.randomUUID())
                 .setCallback(FullAccessSessionCallback())
                 .build()
@@ -804,7 +825,8 @@ private fun PlayerHost(
 
     // Lead-in Up Next overlay for episodes — surfaces in the last
     // ~25s of the stream so the user can confirm before the credits
-    // finish. Skipped for tracks (see EOS handler).
+    // finish (25 s on the clock: twice that much video at 2x). Skipped for
+    // tracks (see EOS handler).
     // Dismissing the overlay has to STICK for the rest of the item. The
     // poll below re-evaluates every second inside the same 25 s window, so
     // without this the overlay reappeared immediately after every dismiss —
@@ -828,7 +850,7 @@ private fun PlayerHost(
             val pos = player.currentPosition + offsetMs
             if (dur > 0) {
                 val remaining = dur - pos
-                if (remaining in 0..25_000 && !showUpNext) {
+                if (remaining in 0..VideoSpeed.upNextLeadMs(player.playbackParameters.speed) && !showUpNext) {
                     showUpNext = true
                 }
             }
@@ -938,6 +960,34 @@ private fun PlayerHost(
     LaunchedEffect(player, serviceAudio, bookSpeed, ui.listeningRate) {
         if (serviceAudio || !bookSpeed) return@LaunchedEffect
         ui.listeningRate?.let { player.setPlaybackSpeed(it) }
+    }
+    // Video: the speed picked here. Sound sent on undecoded, to a receiver
+    // that decodes it itself, can't be sped up (Media3 plays it at 1x,
+    // whatever is set), so the control goes while it is, and the speed comes
+    // back with the next track that is decoded here.
+    var bitstreaming by remember(player) { mutableStateOf(false) }
+    DisposableEffect(videoPlayer) {
+        val listener = object : AnalyticsListener {
+            override fun onAudioTrackInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                audioTrackConfig: AudioSink.AudioTrackConfig,
+            ) {
+                bitstreaming = !Util.isEncodingLinearPcm(audioTrackConfig.encoding)
+            }
+        }
+        videoPlayer?.addAnalyticsListener(listener)
+        onDispose { videoPlayer?.removeAnalyticsListener(listener) }
+    }
+    LaunchedEffect(player, ownsVideo, ui.videoSpeed, bitstreaming) {
+        if (ownsVideo) player.setPlaybackSpeed(ui.videoSpeed)
+    }
+    // Not while a Chromecast plays it: the receiver has its own clock.
+    val videoSpeedOffered = ownsVideo && !castingThis && !bitstreaming
+    // Night mode or a speed the server turned out not to do.
+    LaunchedEffect(vm) {
+        vm.notices.collect { notice ->
+            android.widget.Toast.makeText(context, notice.text, android.widget.Toast.LENGTH_LONG).show()
+        }
     }
     // A subtitle burn-in the server refused (or a session that didn't start):
     // the stream playing carries on.
@@ -1332,6 +1382,50 @@ private fun PlayerHost(
             )
         }
     }
+    // The subtitle track showing (not one burned into the picture), and the
+    // same track when it's a picture one.
+    fun shownSubtitle(): String? = if (ui.burnedSubtitleIndex != null) {
+        null
+    } else {
+        SubtitleSelection.selectedTrackId(
+            player,
+            subtitleRows + SubtitleTracks.textVersions(subtitleRows, ui.subtitleTracks),
+        )
+    }
+    fun imageSubtitle(trackId: String?): SubtitleTrack? =
+        ui.subtitleTracks.firstOrNull { it.trackId == trackId }?.takeIf { t ->
+            t.streamIndex != null && (t.imageBased ||
+                ui.subtitles.firstOrNull { it.index == t.streamIndex }
+                    ?.let { SubtitleTracks.isImageBased(it.codec) } == true)
+        }
+    // Night mode: on the Chromecast while it plays this, else here, with what
+    // shows and sounds now carried into the new session.
+    val nightModeOn = if (castingThis) castState.nightMode else ui.nightModeOn
+    val switchNightMode: (Boolean) -> Unit = { on ->
+        if (castingThis) {
+            vm.rememberNightMode(on)
+            castController.setNightMode(on)
+        } else {
+            val shown = shownSubtitle()
+            val image = imageSubtitle(shown)
+            if (on && !isHls) {
+                // The session's player loads the file's subtitles one by one,
+                // and picks its own default among them: name what shows now.
+                // A picture one has its text version there, else is burned in.
+                val text = if (image != null) image.textTrackId else shown
+                if (image?.textTrackId != null || (image == null && subtitleChoice == null && subtitlePref == null)) {
+                    subtitleChoice = text?.let { SubtitleChoice.Track(it) } ?: SubtitleChoice.Off
+                }
+            }
+            vm.setNightMode(
+                on,
+                player.currentPosition,
+                directAudioRow = AudioSelection.selectedRow(player, ui.audioStreams, ui.targetAudioRow, isHls)
+                    .takeIf { it >= 0 },
+                directImageSubtitle = image?.takeIf { it.textTrackId == null }?.streamIndex,
+            )
+        }
+    }
     // Hand the item to the Chromecast. What the phone shows is what the
     // receiver gets: the audio track and subtitle picked here. An image-based
     // subtitle (burned in on this session, or picked from the container on
@@ -1339,21 +1433,8 @@ private fun PlayerHost(
     val sendToCast: () -> Unit = sendToCast@{
         val item = ui.item ?: return@sendToCast
         val castItemFile = item.files.firstOrNull() ?: return@sendToCast
-        val selectedSub = if (ui.burnedSubtitleIndex != null) {
-            null
-        } else {
-            SubtitleSelection.selectedTrackId(
-                player,
-                subtitleRows + SubtitleTracks.textVersions(subtitleRows, ui.subtitleTracks),
-            )
-        }
-        val imageSub = selectedSub?.let { id ->
-            ui.subtitleTracks.firstOrNull { it.trackId == id }
-        }?.takeIf { t ->
-            t.streamIndex != null && (t.imageBased ||
-                ui.subtitles.firstOrNull { it.index == t.streamIndex }
-                    ?.let { SubtitleTracks.isImageBased(it.codec) } == true)
-        }
+        val selectedSub = shownSubtitle()
+        val imageSub = imageSubtitle(selectedSub)
         val audioRow = AudioSelection.selectedRow(player, ui.audioStreams, ui.targetAudioRow, isHls)
         castController.cast(
             tv.onscreen.mobile.cast.CastPlaybackController.Request(
@@ -1380,6 +1461,7 @@ private fun PlayerHost(
                 audioStreamIndex = audioRow.takeIf { it >= 0 },
                 subtitleTrackId = selectedSub?.takeIf { imageSub == null },
                 burnSubtitleStreamIndex = ui.burnedSubtitleIndex ?: imageSub?.streamIndex,
+                nightMode = vm.nightModeWanted && ui.nightModeOffered,
             ),
         )
     }
@@ -1462,9 +1544,14 @@ private fun PlayerHost(
         if (tv.onscreen.mobile.BuildConfig.IS_QUEST) {
             AppVolumeButton(player)
         }
-        if (ui.audioStreams.size > 1) {
+        // The audio tracks, when there's a choice, and night mode.
+        if (ui.audioStreams.size > 1 || ui.nightModeOffered) {
             IconButton(onClick = { showAudioPicker = true }) {
-                Icon(Icons.Default.Audiotrack, contentDescription = stringResource(R.string.player_audio), tint = Color.White)
+                Icon(
+                    Icons.Default.Audiotrack,
+                    contentDescription = stringResource(R.string.player_audio),
+                    tint = if (nightModeOn) MaterialTheme.colorScheme.primary else Color.White,
+                )
             }
         }
         // Cast / Chromecast. The MediaRouteButton is owned by the Cast
@@ -1553,10 +1640,10 @@ private fun PlayerHost(
             }
         }
 
-        // Audiobooks: listening speed (the current one as the label) and
-        // Add bookmark — the latter only on a server that takes bookmarks.
-        if (bookSpeed) {
-            val speedLabel = AudiobookSpeed.label(playerSpeed)
+        // Playback speed, the current one as the label: an audiobook's, or
+        // this video's.
+        if (bookSpeed || videoSpeedOffered) {
+            val speedLabel = AudiobookSpeed.label(if (bookSpeed) playerSpeed else ui.targetVideoSpeed)
             val speedDescription = stringResource(R.string.player_speed_button, speedLabel)
             TextButton(
                 onClick = { showSpeed = true },
@@ -1566,14 +1653,15 @@ private fun PlayerHost(
                 Spacer(Modifier.width(4.dp))
                 Text(speedLabel, color = Color.White, style = MaterialTheme.typography.labelLarge)
             }
-            if (ui.bookmarksSupported) {
-                IconButton(onClick = { bookmarkAtMs = player.currentPosition + vm.hlsOffsetMs }) {
-                    Icon(
-                        Icons.Default.BookmarkAdd,
-                        contentDescription = stringResource(R.string.bookmark_add),
-                        tint = Color.White,
-                    )
-                }
+        }
+        // Audiobooks: Add bookmark, on a server that takes bookmarks.
+        if (bookSpeed && ui.bookmarksSupported) {
+            IconButton(onClick = { bookmarkAtMs = player.currentPosition + vm.hlsOffsetMs }) {
+                Icon(
+                    Icons.Default.BookmarkAdd,
+                    contentDescription = stringResource(R.string.bookmark_add),
+                    tint = Color.White,
+                )
             }
         }
 
@@ -1641,7 +1729,14 @@ private fun PlayerHost(
             onPick = { idx ->
                 showAudioPicker = false
                 applyAudioSelection(idx, ui.audioStreams, source, player, vm)
+                // Night mode's session is still starting, with the track
+                // playing when it was asked for: it takes this one instead.
+                if (!isHls && ui.pendingNightMode != null) vm.switchAudioStream(idx, player.currentPosition)
             },
+            nightMode = nightModeOn.takeIf { ui.nightModeOffered },
+            // The cast it goes to is still starting.
+            nightModeEnabled = !(castingThis && castState.starting),
+            onNightMode = switchNightMode,
             onDismiss = { showAudioPicker = false },
         )
     }
@@ -1733,8 +1828,21 @@ private fun PlayerHost(
         )
     }
 
-    if (showSpeed && !inPip) {
+    if (showSpeed && !inPip && !bookSpeed && videoSpeedOffered) {
         SpeedDialog(
+            speeds = VideoSpeed.PRESETS,
+            current = ui.targetVideoSpeed,
+            onPick = { speed ->
+                vm.setVideoSpeed(speed, player.currentPosition)
+                showSpeed = false
+            },
+            onDismiss = { showSpeed = false },
+        )
+    }
+
+    if (showSpeed && !inPip && bookSpeed) {
+        SpeedDialog(
+            speeds = AudiobookSpeed.PRESETS,
             current = playerSpeed,
             onPick = { rate ->
                 // Straight onto the live player (for service audio, the
@@ -1790,7 +1898,10 @@ private fun PlayerHost(
     if (showUpNext && nextSibling != null && !inPip) {
         UpNextOverlay(
             title = nextSibling.title,
-            onPlay = { onNext(nextSibling.id) },
+            onPlay = {
+                vm.handOffSpeed(nextSibling.id)
+                onNext(nextSibling.id)
+            },
             onDismiss = {
                 showUpNext = false
                 upNextDismissed = true
@@ -1949,11 +2060,24 @@ private fun applyAudioSelection(
     }
 }
 
+/** The player before the one on screen (see PlayerHost). */
+private class PreviousPlayer {
+    var player: Player? = null
+    var source: PlaybackSource? = null
+}
+
+/**
+ * The audio sheet: the file's tracks, when there is a choice of them, and the
+ * night mode switch, when [nightMode] (whether it's on) says there is one.
+ */
 @Composable
 private fun AudioPickerDialog(
     streams: List<AudioStream>,
     activeIndex: Int,
     onPick: (Int) -> Unit,
+    nightMode: Boolean?,
+    nightModeEnabled: Boolean,
+    onNightMode: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
@@ -1964,7 +2088,31 @@ private fun AudioPickerDialog(
             // Scrolls, like the subtitle sheet: a long track list in
             // landscape otherwise runs under the buttons.
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                streams.forEachIndexed { i, s ->
+                if (nightMode != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .toggleable(
+                                value = nightMode,
+                                enabled = nightModeEnabled,
+                                role = Role.Switch,
+                                onValueChange = onNightMode,
+                            )
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.player_night_mode))
+                            Text(
+                                stringResource(R.string.player_night_mode_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Spacer(Modifier.width(16.dp))
+                        Switch(checked = nightMode, onCheckedChange = null, enabled = nightModeEnabled)
+                    }
+                }
+                if (streams.size > 1) streams.forEachIndexed { i, s ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2821,12 +2969,12 @@ private fun LyricsOverlay(
 }
 
 /**
- * Listening-speed picker for audiobooks: the [AudiobookSpeed.PRESETS], the
- * one the player is at marked. Whole rows are tappable, like the audio
- * picker's.
+ * Playback-speed picker: an audiobook's [speeds] or a video's, the [current]
+ * one marked. Whole rows are tappable, like the audio picker's.
  */
 @Composable
 private fun SpeedDialog(
+    speeds: List<Float>,
     current: Float,
     onPick: (Float) -> Unit,
     onDismiss: () -> Unit,
@@ -2839,7 +2987,7 @@ private fun SpeedDialog(
             // Scrolls: in landscape the presets ran past the dialog and the
             // fastest ones sat under the Close button, unreachable.
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                AudiobookSpeed.PRESETS.forEach { rate ->
+                speeds.forEach { rate ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
