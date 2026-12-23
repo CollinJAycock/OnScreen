@@ -63,6 +63,7 @@
     <script type="text/brightscript" uri="pkg:/source/playback/PlaybackStop.brs" />
     <script type="text/brightscript" uri="pkg:/source/playback/TranscodeRequest.brs" />
     <script type="text/brightscript" uri="pkg:/source/playback/Subtitles.brs" />
+    <script type="text/brightscript" uri="pkg:/source/playback/NightMode.brs" />
     <script type="text/brightscript" uri="pkg:/source/playback/Trickplay.brs" />
     <script type="text/brightscript" uri="pkg:/source/playback/PausedSync.brs" />
 
@@ -185,9 +186,10 @@
 
         <!-- In-player Audio + Subtitle picker. The * (options) button
              Down opens it during playback (the Video node keeps the
-             other keys); Left / Right move between Audio, Subtitles
-             and Chapters, up/down and OK pick, Back closes. Hidden by
-             default; the Video node keeps focus during playback. -->
+             other keys); Left / Right move between Audio, Subtitles,
+             Chapters and Night mode, up/down and OK pick, Back closes.
+             Hidden by default; the Video node keeps focus during
+             playback. -->
         <Group id="trackPicker"
                translation="[1080, 160]"
                visible="false">
@@ -203,13 +205,22 @@
                    color="0x9a9aaaff"
                    font="font:SmallBoldSystemFont" />
             <LabelList id="trackPickerList"
-                       translation="[24, 140]"
+                       translation="[24, 152]"
                        itemSize="[752, 56]"
                        numRows="11"
                        vertFocusAnimationStyle="floatingFocus"
                        drawFocusFeedback="true"
                        focusBitmapUri="pkg:/images/pill.9.png"
                        focusBitmapBlendColor="0x7c6af7ff" />
+            <!-- What night mode does, under its two rows. -->
+            <Label id="trackPickerAbout"
+                   text=""
+                   translation="[32, 290]"
+                   width="736"
+                   wrap="true"
+                   color="0x9a9aaaff"
+                   font="font:SmallSystemFont"
+                   visible="false" />
         </Group>
 
         <ItemFetchTask id="itemTask" />

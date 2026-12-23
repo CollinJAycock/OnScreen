@@ -210,6 +210,15 @@ universal anyway.
   Metacritic scores on the detail page's meta line, after the title's own
   rating (`external_ratings` on `GET /items/{id}`): "IMDb 9.3 · RT 91% ·
   Metacritic 82", only the ones the server has.
+- **Night mode (v3.3)** — quieter loud scenes, clearer speech: a row under
+  Settings › Playback and an Off / On page in the player's picker (Down,
+  then Right past the tracks), for any video with sound. Kept on the Roku,
+  off by default. The server filters the sound of a session and sends
+  stereo AAC (`night_mode` on the play decision and the session start), so
+  a direct play becomes a remux with the picture untouched, and Dolby isn't
+  passed through while it's on. The picker shows it on only when the
+  session said so; on a server that can't, the title plays as usual and
+  switching it on in the player says it isn't available.
 
 ## What's not done yet
 

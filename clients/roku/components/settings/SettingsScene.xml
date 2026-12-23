@@ -6,8 +6,8 @@
     source. Language: the interface language (Device language / English /
     Español), switched at once and saved to the account. Playback (right):
     audio and subtitle languages, forced subtitles only, the quality
-    limits, and the rating ceiling an admin set (read-only). Mirrors the TV
-    web app's Settings sections.
+    limits, night mode (kept on this Roku), and the rating ceiling an admin
+    set (read-only). Mirrors the TV web app's Settings sections.
 -->
 <component name="SettingsScene" extends="Group">
     <interface>
@@ -93,14 +93,20 @@
                visible="false" />
 
         <!-- Playback: rows built by SettingsScene.brs (OK cycles a value,
-             saved at once). -->
+             saved at once). Night mode is the last, with its description
+             under it. -->
         <Label id="playbackHeading"
                translation="[1040, 170]"
                font="font:MediumBoldSystemFont"
                color="0xE8E8EEFF" />
         <Group id="playbackRows" translation="[1040, 225]" />
-        <Label id="ratingLine"
+        <Label id="nightModeAbout"
                translation="[1040, 830]"
+               width="800"
+               font="font:SmallSystemFont"
+               color="0x9A9AAAFF" />
+        <Label id="ratingLine"
+               translation="[1040, 880]"
                width="800"
                wrap="true"
                font="font:SmallSystemFont"
@@ -108,7 +114,7 @@
         <!-- The rows couldn't be read (they can't be changed then), or a
              save failed and its row went back. -->
         <Label id="playbackNote"
-               translation="[1040, 900]"
+               translation="[1040, 945]"
                width="800"
                wrap="true"
                font="font:SmallSystemFont"

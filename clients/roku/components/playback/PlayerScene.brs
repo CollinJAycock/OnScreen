@@ -65,6 +65,15 @@
 ' session starts at the playhead, so m.streamOffsetMs maps the Video
 ' node's 0-based clock back to the item's (playheadMs). Direct play leaves
 ' every track to the firmware, as before.
+'
+' Night mode (v3.3): this Roku's setting (Prefs_GetNightMode), also in the
+' picker. The server filters a session's sound, so both the play decision
+' and the session start ask for it (NightMode.brs), and m.nightActive, what
+' the picker shows, is only ever the session's own answer. Switching it asks
+' for a new decision while the video plays on, then restarts the stream at
+' the playhead: as a session (startNightSwitch, landing in
+' onTranscodeTaskState like a track switch), or as a direct play again when
+' it goes off and nothing else needs a session (switchToDirect).
 
 sub init()
     m.video = m.top.findNode("video")
@@ -83,6 +92,8 @@ sub init()
     m.trackPicker = m.top.findNode("trackPicker")
     m.trackPickerTitle = m.top.findNode("trackPickerTitle")
     m.trackPickerList = m.top.findNode("trackPickerList")
+    m.trackPickerAbout = m.top.findNode("trackPickerAbout")
+    m.trackPickerAbout.text = I18n_T("settings.nightModeAbout")
     m.upNextHint.text = I18n_T("player.upNextHint")
     m.top.findNode("upNextLabel").text = I18n_T("player.upNext")
     m.top.findNode("npHint").text = I18n_T("player.optionsHint")
@@ -161,6 +172,19 @@ sub init()
     m.subtitleIndexBeforeReissue = -1
     m.burnIndexBeforeReissue = -1
     m.audioRequestBeforeReissue = -1
+    ' Night mode. nightWanted: sessions of this play ask for it.
+    ' nightActive: the server says the stream playing is filtered.
+    ' nightAsking: the play decision for a switch is in flight.
+    ' nightSwitch: the switch whose session is starting, { on, mode,
+    ' request, sideloadUrl }, taken over when it lands; the stream playing
+    ' is untouched until then. nightDirectFallback: NightMode_Plan's.
+    m.nightWanted = false
+    m.nightActive = false
+    m.nightAsking = false
+    m.nightSwitch = invalid
+    m.nightDirectFallback = invalid
+    ' The stream replaced one that was paused: pause again once it plays.
+    m.pauseOnStart = false
     ' In-flight ApiCallTasks (progress beacons, the probe), held so they
     ' aren't collected mid-request.
     m.playerCalls = []
@@ -338,7 +362,8 @@ sub onItemTaskState()
     ' every audio file directly and a hi-res one wouldn't open.
     m.localDecision = decision
     if lcaseSafe(m.file.video_codec) = "" then showNowPlaying()
-    startPlayerCall("POST", ApiItemPlaybackDecision(m.top.itemId), { file_id: m.file.id }, { action: "decision" }, true, invalid)
+    m.nightWanted = Prefs_GetNightMode() and NightMode_Offered(m.item.type, m.file)
+    startPlayerCall("POST", ApiItemPlaybackDecision(m.top.itemId), NightMode_DecisionBody(m.file.id, m.nightWanted), { action: "decision" }, true, invalid)
 end sub
 
 function isBook() as Boolean
@@ -381,10 +406,11 @@ end sub
 ' failed call plays the local decision.
 sub onDecisionDone(result as Dynamic)
     if m.adminStopped or m.limitShown then return
-    plan = Playback_PlanFromServer(result, m.localDecision)
+    plan = NightMode_Plan(result, m.localDecision, m.nightWanted)
+    m.nightDirectFallback = plan.directFallback
     code = -1
     if result <> invalid and result.code <> invalid then code = result.code
-    print "[player] server decision http="; code; " plan="; plan.kind
+    print "[player] server decision http="; code; " plan="; plan.kind; " night="; plan.night
     if plan.kind = "limit"
         onStreamLimit(plan.message)
     else if plan.kind = "unplayable"
@@ -415,6 +441,12 @@ sub startPlayback(decision as Object, audioStreamIndex as Integer)
         bailToHome()
         return
     end if
+
+    ' A re-issue still on its way was for the stream this replaces.
+    m.reissuing = false
+    m.nightSwitch = invalid
+    m.nightActive = false
+    m.pauseOnStart = false
 
     ' One part of a multi-part movie is never the movie: every path that
     ' plays the source comes through here, so this is the one place a
@@ -467,7 +499,8 @@ sub startPlayback(decision as Object, audioStreamIndex as Integer)
         videoCopy: decision.videoCopy,
         supportsHevc: decision.supportsHevc,
         audioStreamIndex: audioStreamIndex,
-        burnSubtitleStreamIndex: -1
+        burnSubtitleStreamIndex: -1,
+        nightMode: m.nightWanted
     }
     ' Resume: the session itself starts at the saved position, as a
     ' re-issue starts at the playhead. Asking the Video node to seek there
@@ -494,6 +527,7 @@ sub runTranscodeStart(req as Object, positionMs as Integer)
     m.transcodeTask.positionMs = positionMs
     m.transcodeTask.audioRate = 0
     if req.audioRate <> invalid then m.transcodeTask.audioRate = req.audioRate
+    m.transcodeTask.nightMode = (req.nightMode = true)
     m.transcodeTask.control = "RUN"
     m.transcodeStartInFlight = true
 end sub
@@ -563,6 +597,7 @@ sub startOptimizedPlayback(plan as Object)
     end if
 
     m.playbackMode = "optimized"
+    m.nightActive = false
     m.optimizedFallback = plan.fallback
     ' The version carries the default audio track only.
     if m.file <> invalid then m.activeAudioIndex = SettingsPrefs_DefaultAudioPosition(m.file.audio_streams)
@@ -640,12 +675,29 @@ sub onTranscodeTaskState()
     ' range, a subtitle it can't burn in): say why and keep playing.
     refusal = m.transcodeTask.refusal
     if m.reissuing and refusal <> invalid and refusal <> ""
+        title = TranscodeRequest_RefusalTitle()
+        if m.nightSwitch <> invalid then title = I18n_T("settings.nightMode")
         restoreRefusedReissue()
-        showPlayerDialog(TranscodeRequest_RefusalTitle(), refusal, false)
+        showPlayerDialog(title, refusal, false)
         return
     end if
     sess = m.transcodeTask.result
     if sess = invalid or sess.session_id = invalid
+        if m.nightSwitch <> invalid and m.session = invalid
+            ' Night mode on over a direct play, which plays on.
+            restoreRefusedReissue()
+            showNightUnavailable()
+            return
+        end if
+        if m.nightDirectFallback <> invalid
+            ' A session only this Roku wanted, for night mode: the file
+            ' plays without one.
+            fb = m.nightDirectFallback
+            m.nightDirectFallback = invalid
+            m.audioPrefApplied = false
+            startPlayback(fb, -1)
+            return
+        end if
         ' Session start failed — bail rather than silently fall
         ' back to direct play, which would error in the same way.
         bailToHome()
@@ -671,6 +723,12 @@ sub onTranscodeTaskState()
     else
         m.session = { session_id: sess.session_id, token: sess.token }
     end if
+    m.nightDirectFallback = invalid
+    sw = m.nightSwitch
+    m.nightSwitch = invalid
+    if sw <> invalid then takeOverNightSwitch(sw)
+    m.nightActive = NightMode_Applied(sess)
+    print "[player] night mode asked="; m.nightWanted; " applied="; m.nightActive
     ' A server that predates full_timeline doesn't send it (invalid).
     ft = sess.full_timeline
     m.fullTimeline = (type(ft) = "Boolean" or type(ft) = "roBoolean") and ft
@@ -727,6 +785,19 @@ sub onTranscodeTaskState()
     m.video.content = content
     m.video.control = "play"
     m.video.setFocus(true)
+    if sw <> invalid and sw.on
+        if m.nightActive
+            Prefs_SetNightMode(true)
+        else
+            ' The decision promised it and the session came without it
+            ' (its worker went away between the two). This stream has
+            ' replaced the old one on the server, so it plays; the switch
+            ' stays off.
+            m.nightWanted = false
+            m.lastTranscodeRequest.nightMode = false
+            showNightUnavailable()
+        end if
+    end if
 end sub
 
 ' Seek thumbnails on the firmware's trick-play bar: the item's BIF
@@ -753,7 +824,13 @@ sub onVideoState()
     if state = "finished" and m.videoErrored = true then return
     ' A deep link straight to playback has launched once the video plays.
     if state = "playing" then getMainScene().callFunc("reportReady")
+    if state = "playing" and m.pauseOnStart
+        m.pauseOnStart = false
+        m.video.control = "pause"
+        return
+    end if
     if state = "paused"
+        m.pauseOnStart = false
         ' Discrete pause report — pushes the resume offset to the
         ' server immediately (a paused player is exactly when another
         ' device goes looking for it).
@@ -1086,6 +1163,15 @@ sub onPlayerCallDone(evt as Object)
             return
         end if
         onDecisionDone(t.result)
+    else if ctx.action = "nightDecision"
+        m.nightAsking = false
+        if stopMsg <> ""
+            onAdminStop(stopMsg)
+        else if parentalMsg <> ""
+            onParentalLimit(parentalMsg)
+        else
+            onNightDecision(t.result, ctx.on = true)
+        end if
     else if ctx.action = "probe"
         m.probing = false
         if m.adminStopped or m.limitShown then return
@@ -1236,7 +1322,7 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
     ' Down is the player's key: it skips the intro / credits while that
     ' button shows, plays Up Next while that shows, and otherwise opens the
     ' picker. In the picker (a LabelList with the focus) Left / Right move
-    ' between Audio, Subtitles and Chapters, Back closes it.
+    ' between Audio, Subtitles, Chapters and Night mode, Back closes it.
     if m.trackPickerMode <> ""
         if key = "back"
             closeTrackPicker()
@@ -1302,7 +1388,7 @@ sub stopForHandoff()
     stopTranscodeSession()
 end sub
 
-' ── Audio + subtitle picker ────────────────────────────────────────
+' ── Audio + subtitle + night mode picker ───────────────────────────
 
 function hasMultiAudio() as Boolean
     if m.file = invalid or m.file.audio_streams = invalid then return false
@@ -1326,6 +1412,7 @@ function pickerModes() as Object
     if hasMultiAudio() then modes.push("audio")
     if hasSubtitles() then modes.push("subtitle")
     if hasChapters() then modes.push("chapter")
+    if m.item <> invalid and NightMode_Offered(m.item.type, m.file) then modes.push("night")
     if isBook() then modes.push("speed")
     return modes
 end function
@@ -1357,7 +1444,7 @@ end function
 function pickerHint(mode as String) as String
     modes = pickerModes()
     if modes.Count() < 2 then return I18n_T("player.closeHint")
-    names = { audio: "player.modeAudio", subtitle: "player.modeSubtitles", chapter: "player.modeChapters", speed: "player.modeSpeed" }
+    names = { audio: "player.modeAudio", subtitle: "player.modeSubtitles", chapter: "player.modeChapters", night: "player.modeNight", speed: "player.modeSpeed" }
     listed = []
     for each md in modes
         listed.push(I18n_T(names[md]))
@@ -1372,7 +1459,23 @@ end function
 
 sub openTrackPicker(mode as String)
     m.trackPickerMode = mode
-    if mode = "audio"
+    m.trackPickerAbout.visible = (mode = "night")
+    if mode = "night"
+        m.trackPickerTitle.text = I18n_TP("player.nightTitle", { hint: pickerHint(mode) })
+        root = createObject("roSGNode", "ContentNode")
+        off = "● "
+        on = "  "
+        cur = 0
+        if m.nightActive
+            off = "  "
+            on = "● "
+            cur = 1
+        end if
+        root.createChild("ContentNode").title = off + I18n_T("common.off")
+        root.createChild("ContentNode").title = on + I18n_T("common.on")
+        m.trackPickerList.content = root
+        m.trackPickerList.jumpToItem = cur
+    else if mode = "audio"
         m.trackPickerTitle.text = I18n_TP("player.audioTitle", { hint: pickerHint(mode) })
         m.trackPickerList.content = buildAudioContent()
         m.trackPickerList.jumpToItem = m.activeAudioIndex
@@ -1409,8 +1512,8 @@ sub openTrackPicker(mode as String)
     m.trackPickerList.setFocus(true)
 end sub
 
-' * moves audio → subtitles → chapters → closed, skipping modes with
-' nothing to offer.
+' * moves audio → subtitles → chapters → night mode → closed, skipping
+' modes with nothing to offer.
 sub cycleTrackPicker()
     nxt = nextPickerMode(m.trackPickerMode)
     if nxt = ""
@@ -1506,6 +1609,17 @@ end function
 ' LabelList delivers itemSelected when the user presses OK on a row.
 sub onTrackPickerSelect()
     idx = m.trackPickerList.itemSelected
+    ' A night mode switch is on its way: the next stream takes over the
+    ' tracks and position of this one, so nothing changes until it plays.
+    if m.nightAsking or m.nightSwitch <> invalid
+        closeTrackPicker()
+        return
+    end if
+    if m.trackPickerMode = "night"
+        closeTrackPicker()
+        pickNightMode(idx = 1)
+        return
+    end if
     ' A speed (books): save it for the book and replay from here at it.
     if m.trackPickerMode = "speed"
         speeds = bookSpeeds()
@@ -1696,6 +1810,11 @@ end sub
 ' put the pickers and the cached request back the way they were.
 sub restoreRefusedReissue()
     m.reissuing = false
+    if m.nightSwitch <> invalid
+        ' Nothing had changed yet (takeOverNightSwitch).
+        m.nightSwitch = invalid
+        return
+    end if
     m.activeAudioIndex = m.audioIndexBeforeReissue
     m.activeSubtitleIndex = m.subtitleIndexBeforeReissue
     m.burnSubtitleIndex = m.burnIndexBeforeReissue
@@ -1703,6 +1822,145 @@ sub restoreRefusedReissue()
         m.lastTranscodeRequest.audioStreamIndex = m.audioRequestBeforeReissue
         m.lastTranscodeRequest.burnSubtitleStreamIndex = m.burnIndexBeforeReissue
     end if
+end sub
+
+' ── Night mode ─────────────────────────────────────────────────────
+
+' A pick in the Night mode picker. Off is remembered at once, On when the
+' server has applied it. Turning it on or off changes what the server would
+' decide (a direct play has no session to filter), so ask again; the video
+' plays on meanwhile.
+sub pickNightMode(on as Boolean)
+    if not on then Prefs_SetNightMode(false)
+    if on = m.nightActive
+        if not on
+            ' Asked for and not applied: stop asking.
+            m.nightWanted = false
+            if m.lastTranscodeRequest <> invalid then m.lastTranscodeRequest.nightMode = false
+        end if
+        return
+    end if
+    if m.reissuing or not isStreamUp() then return
+    m.nightAsking = true
+    startPlayerCall("POST", ApiItemPlaybackDecision(m.top.itemId), NightMode_DecisionBody(m.file.id, on), { action: "nightDecision", on: on }, true, invalid)
+end sub
+
+function isStreamUp() as Boolean
+    st = m.video.state
+    return st = "playing" or st = "paused" or st = "buffering"
+end function
+
+' The decision the current stream plays by.
+function currentDecision() as Object
+    if inServerSession()
+        req = m.lastTranscodeRequest
+        return { mode: m.playbackMode, height: req.height, videoCopy: req.videoCopy, supportsHevc: req.supportsHevc }
+    end if
+    return { mode: "direct", height: m.localDecision.height, videoCopy: false, supportsHevc: m.localDecision.supportsHevc }
+end function
+
+' The decision for a switch landed. A refusal, or no night mode for this
+' video, leaves the stream alone and says so.
+sub onNightDecision(result as Dynamic, on as Boolean)
+    if m.adminStopped or m.limitShown or m.handedOff = true then return
+    if m.reissuing or not isStreamUp() then return
+    plan = NightMode_Plan(result, currentDecision(), on)
+    print "[player] night mode switch on="; on; " plan="; plan.kind; " night="; plan.night
+    if plan.kind = "limit"
+        showPlayerDialog(PlaybackLimit_Title(), plan.message, false)
+        return
+    end if
+    if on and (plan.kind <> "play" or not plan.night)
+        showNightUnavailable()
+        return
+    end if
+    decision = currentDecision()
+    if plan.kind = "play"
+        decision = plan.decision
+    else if plan.kind = "optimized" and plan.fallback <> invalid
+        ' The source itself, which has the audio track that's playing.
+        decision = plan.fallback
+    end if
+    ' This Roku couldn't open the file itself: stay on the transcode.
+    if m.directFellBack = true then decision = currentDecision()
+    if m.stacked then decision = Playback_ForStack(decision)
+    if decision.mode = "direct"
+        switchToDirect(decision)
+    else
+        startNightSwitch(decision, on)
+    end if
+end sub
+
+' Restart the stream at the playhead as a session with (or without) night
+' mode, keeping the audio track and subtitles.
+sub startNightSwitch(decision as Object, on as Boolean)
+    running = invalid
+    if inServerSession() then running = m.lastTranscodeRequest
+    req = NightMode_SwitchRequest({
+        itemId: m.top.itemId,
+        file: m.file,
+        audioRow: m.activeAudioIndex,
+        subtitleRow: m.activeSubtitleIndex,
+        request: running
+    }, decision, on)
+    url = ""
+    if req.burnSubtitleStreamIndex < 0 then url = subtitleUrlIn(true)
+    m.nightSwitch = { on: on, mode: decision.mode, request: req, sideloadUrl: url }
+    m.reissuePositionMs = playheadMs()
+    m.reissuing = true
+    runTranscodeStart(req, m.reissuePositionMs)
+end sub
+
+' The switch's session is here: stop the old stream and make the session's
+' request, tracks and mode the player's.
+sub takeOverNightSwitch(sw as Object)
+    paused = (m.video.state = "paused")
+    m.video.control = "stop"
+    m.pauseOnStart = paused
+    m.nightWanted = sw.on
+    m.playbackMode = sw.mode
+    m.lastTranscodeRequest = sw.request
+    m.burnSubtitleIndex = sw.request.burnSubtitleStreamIndex
+    m.optimizedFallback = invalid
+    m.directStreamPath = ""
+    m.pendingAudioPos = -1
+    m.pendingSubtitleIndex = -1
+    ' Selected with the session's content (attachSideloadSubtitles).
+    m.pendingSideloadUrl = sw.sideloadUrl
+    if m.burnSubtitleIndex >= 0 then m.video.subtitleTrack = ""
+end sub
+
+' Night mode went off and the file plays by itself: back to a direct play at
+' the playhead, on the same audio track and subtitle.
+sub switchToDirect(decision as Object)
+    paused = (m.video.state = "paused")
+    m.item.view_offset_ms = playheadMs()
+    m.video.control = "stop"
+    stopTranscodeSession()
+    m.nightWanted = false
+    ' The tracks playing are kept, not picked again.
+    m.audioPrefApplied = true
+    url = subtitleUrlIn(false)
+    m.pendingSideloadUrl = url
+    startPlayback(decision, -1)
+    m.pauseOnStart = paused
+    if m.activeAudioIndex <> SettingsPrefs_DefaultAudioPosition(m.file.audio_streams) then m.pendingAudioPos = m.activeAudioIndex
+    ' The container's own track, once the firmware lists them.
+    if m.activeSubtitleIndex >= 0 and url = "" then m.pendingSubtitleIndex = m.activeSubtitleIndex
+end sub
+
+' The side-loaded URL of the subtitle that's on, as a session (or a direct
+' play) carries it; "" when none is on or it isn't side-loaded there.
+function subtitleUrlIn(serverSession as Boolean) as String
+    serverUrl = Prefs_GetServerUrl()
+    if m.activeSubtitleIndex < 0 or serverUrl = invalid then return ""
+    url = Subtitles_Sideload(m.file, serverUrl, Prefs_GetAssetTokenStr(), serverSession).urlByRow[m.activeSubtitleIndex.ToStr()]
+    if url = invalid then return ""
+    return url
+end function
+
+sub showNightUnavailable()
+    showPlayerDialog(I18n_T("settings.nightMode"), I18n_T("player.nightUnavailable"), false)
 end sub
 
 ' Map the user's pick to the firmware Video node's subtitle selector.

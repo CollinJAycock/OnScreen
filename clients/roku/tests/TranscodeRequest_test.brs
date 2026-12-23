@@ -45,6 +45,12 @@ sub testBodyPlain()
     runBool("body: supports_hevc", b.supports_hevc, false)
     runBool("body: MPEG-TS segments (Dolby audio is silent in fMP4 on a Roku)", b.segment_container = "ts", true)
     runBool("body: no audio_rate at 1x", b.DoesExist("audio_rate"), false)
+    runBool("body: no night_mode unless asked for", b.DoesExist("night_mode"), false)
+    night = baseReq()
+    night.nightMode = true
+    runBool("body: night_mode", TranscodeRequest_Body(night, 0).night_mode = true, true)
+    night.nightMode = false
+    runBool("body: night_mode left out when off", TranscodeRequest_Body(night, 0).DoesExist("night_mode"), false)
     sped = baseReq()
     sped.audioRate = 1.5
     runBool("body: audio_rate for a sped-up book", TranscodeRequest_Body(sped, 0).audio_rate = 1.5, true)

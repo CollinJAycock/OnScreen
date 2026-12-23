@@ -85,6 +85,19 @@ const suites = [
     test: 'tests/Subtitles_test.brs',
   },
   {
+    name: 'NightMode',
+    sources: [
+      'source/util/Json.brs',
+      'source/api/ApiResult.brs',
+      'source/playback/PlaybackStop.brs',
+      'source/playback/Decide.brs',
+      'source/playback/TranscodeRequest.brs',
+      'source/playback/Subtitles.brs',
+      'source/playback/NightMode.brs',
+    ],
+    test: 'tests/NightMode_test.brs',
+  },
+  {
     name: 'Music',
     sources: ['source/api/Endpoints.brs', 'source/playback/Siblings.brs', 'source/util/Music.brs'],
     test: 'tests/Music_test.brs',
