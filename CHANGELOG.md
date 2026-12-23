@@ -9,7 +9,10 @@ The v2.2.0 server lock was lifted after v2.3.0. Since v2.4, a breaking
 API change lands only when every first-party client moves with it — see
 [docs/server-lock.md](docs/server-lock.md).
 
-## [Unreleased]
+## [v3.2.1] — unreleased
+
+A patch release for PIN sign-in. No migrations, no configuration and no
+API change; from v3.1.x, the v3.2.0 upgrade notes below apply.
 
 ### Fixed
 
@@ -24,6 +27,13 @@ API change lands only when every first-party client moves with it — see
   `no-store`. The Xbox app and Steam Deck TV mode get the fix with the
   server, which serves their app; LG and Samsung with their next store
   release.
+
+### Apps
+
+- **Kodi add-on 0.2.2** is published at https://on-screen.tv/kodi/ (the
+  add-on updates itself). It brings v3.1's subtitle rule: in the
+  account's "foreign" mode the full track comes on when the audio isn't
+  in your subtitle language and the forced one when it is.
 
 ## [v3.2.0] — 2026-12-22
 
