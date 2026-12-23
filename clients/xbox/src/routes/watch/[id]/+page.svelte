@@ -25,7 +25,7 @@
   import Spinner from '#lib/components/Spinner.svelte';
   import { i18n, t } from '#lib/i18n/index.svelte.ts';
   import { loadHls } from '#lib/player/hls-loader.ts';
-  import { NativeVideo, onHomeNetwork } from '#lib/player/nativeVideo.ts';
+  import { HEAD_SEC, NativeVideo, onHomeNetwork } from '#lib/player/nativeVideo.ts';
   import { shellParams } from '#lib/shell.ts';
   import type HlsType from 'hls.js';
   import {
@@ -3072,7 +3072,9 @@
       // already released the player; resume re-binds or re-issues.
       if (controller.suspended || refused || leaving || !bound) return;
       // hls.js starts a session at its startPosition itself; only direct
-      // audio and the native-HLS fallback need a seek here.
+      // audio and the native-HLS fallback need a seek here. So does the
+      // console's player from a session's head, once much of it is listed.
+      if (metadataSeekSec === null && onNative() && nativeVideo?.startsLate) metadataSeekSec = HEAD_SEC;
       if (metadataSeekSec !== null) v.currentTime = metadataSeekSec;
       metadataSeekSec = null;
       streamReady = true;

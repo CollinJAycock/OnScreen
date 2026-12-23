@@ -48,6 +48,18 @@ const HAVE_METADATA = 1;
 const HAVE_CURRENT_DATA = 2;
 const HAVE_ENOUGH_DATA = 4;
 
+/** A playlist the server is still writing has no end: the console reports
+ *  TimeSpan.MaxValue (some 29,000 years) for its duration. */
+const ENDLESS_SEC = 1e8;
+
+/** How far the console may list a growing playlist and still start it at its
+ *  head: with more than ~32 s it starts that far before the end, as if live
+ *  (its seekable range ends up to three segments short of the list then). */
+const HEAD_START_MAX_SEC = 16;
+/** Where startsLate has the page seek: the head, but not 0, which the
+ *  console sat on for seconds with little listed. */
+export const HEAD_SEC = 0.1;
+
 export class NativeVideo extends EventTarget {
   /** Whether the next load is HDR10 for the TV (the shell switches to an
    *  HDR10 display mode for it). Set before src. */
@@ -135,6 +147,11 @@ export class NativeVideo extends EventTarget {
   }
   get buffered(): Ranges {
     return this.bufferedRanges;
+  }
+  /** Left alone, the console would start this playlist well after its head
+   *  (read at loadedmetadata): the page seeks to HEAD_SEC first. */
+  get startsLate(): boolean {
+    return this.growing && this.listedEnd() > HEAD_START_MAX_SEC;
   }
   get paused(): boolean {
     return this.state.paused;
@@ -261,6 +278,18 @@ export class NativeVideo extends EventTarget {
         this.fire('waiting');
       }
     }
+  }
+
+  /** A playlist the server is still writing (a file or a finished one has a
+   *  duration). */
+  private get growing(): boolean {
+    return !(this.dur < ENDLESS_SEC);
+  }
+
+  /** How far the stream reaches so far. */
+  private listedEnd(): number {
+    const r = this.seekableRanges;
+    return r.length > 0 ? r.end(r.length - 1) : 0;
   }
 
   private reset(): void {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { NativeVideo, onHomeNetwork, type NativeTransport } from './nativeVideo';
+import { HEAD_SEC, NativeVideo, onHomeNetwork, type NativeTransport } from './nativeVideo';
 import type { NativeEvent } from '../shell';
 
 /** The last command posted (the TV apps target ES2020: no Array#at). */
@@ -109,6 +109,25 @@ describe('NativeVideo', () => {
     shell.send('state', 1, { state: 'playing' });
     shell.send('state', 1, { state: 'paused' });
     expect(seen.filter((s) => s === 'pause')).toHaveLength(2);
+  });
+
+  it('says when the console would start a growing playlist past its head', () => {
+    // What the shell sends for a playlist without an end: TimeSpan.MaxValue.
+    const d = 922337203685.4775;
+    const late = (extra: Partial<NativeEvent>) => {
+      const shell = fakeShell();
+      const v = new NativeVideo(shell.transport);
+      v.src = 'a';
+      shell.send('loadedmetadata', 1, extra);
+      return v.startsLate;
+    };
+    // 60 s listed: it opened at 0:28.
+    expect(late({ d, s: [0, 48] })).toBe(true);
+    // Little listed yet: at the head, as it is.
+    expect(late({ d, s: [0, 8] })).toBe(false);
+    // A file, or a playlist that is finished.
+    expect(late({ d: 5400, s: [0, 5400] })).toBe(false);
+    expect(HEAD_SEC).toBeGreaterThan(0);
   });
 
   it("reports a failure with HTMLMediaElement's code", () => {
