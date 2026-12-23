@@ -62,6 +62,28 @@ def test_plan_falls_back_to_direct_play():
     assert playback.plan_from_decision(None, stacked=True).kind == playback.REMUX
 
 
+def test_plan_with_night_mode():
+    def plan(data, **k):
+        return playback.plan_from_decision(resp(200, data), night=True, **k)
+
+    assert plan({"decision": "directStream", "night_mode": True}).kind == playback.REMUX
+    assert plan({"decision": "transcode", "night_mode": True}).kind == playback.TRANSCODE
+    # Not applied (an older server, no worker for it): the plain verdict.
+    assert plan({"decision": "directPlay"}).kind == playback.DIRECT
+    assert plan({"decision": "directPlay", "night_mode": False}).kind == playback.DIRECT
+    # The filter needs a session whatever the verdict says.
+    assert plan({"decision": "directPlay", "night_mode": True}).kind == playback.REMUX
+    assert plan({"decision": "somethingNew", "night_mode": True}).kind == playback.REMUX
+    assert plan({"decision": "unsupported", "night_mode": True}).kind == playback.UNPLAYABLE
+    # Deciding alone: a session too, with the direct play behind it.
+    alone = playback.plan_from_decision(api.Response(0), night=True)
+    assert alone.kind == playback.REMUX and alone.fallback.kind == playback.DIRECT
+    assert playback.plan_from_decision(None, stacked=True, night=True).fallback is None
+    # Not asked for: an echo changes nothing.
+    p = playback.plan_from_decision(resp(200, {"decision": "directPlay", "night_mode": True}))
+    assert p.kind == playback.DIRECT
+
+
 def test_plan_refusals():
     p = playback.plan_from_decision(resp(429, code="TOO_MANY_SESSIONS", message="Stop one first."))
     assert (p.kind, p.message) == (playback.LIMIT, "Stop one first.")
@@ -112,6 +134,7 @@ def test_transcode_body():
     b = playback.transcode_body("f1", -5, True, audio_stream_index=1, burn_subtitle_index=4)
     assert b["position_ms"] == 0 and b["audio_stream_index"] == 1
     assert b["burn_subtitle_stream_index"] == 4 and b["video_copy"] is False
+    assert playback.transcode_body("f1", 0, True, night_mode=True)["night_mode"] is True
 
 
 def test_urls():

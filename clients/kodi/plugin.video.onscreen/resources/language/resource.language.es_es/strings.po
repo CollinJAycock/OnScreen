@@ -189,6 +189,18 @@ msgctxt "#30046"
 msgid "The local port the artwork proxy listens on (127.0.0.1 only). Changing it makes Kodi download the artwork again."
 msgstr "El puerto local en el que escucha el proxy de imágenes (solo 127.0.0.1). Si lo cambias, Kodi volverá a descargar las imágenes."
 
+msgctxt "#30050"
+msgid "Sound"
+msgstr "Sonido"
+
+msgctxt "#30051"
+msgid "Night mode"
+msgstr "Modo nocturno"
+
+msgctxt "#30052"
+msgid "Quieter loud scenes, clearer speech"
+msgstr "Escenas fuertes más suaves y voces más claras"
+
 msgctxt "#30100"
 msgid "Continue Watching"
 msgstr "Seguir viendo"
@@ -409,6 +421,10 @@ msgctxt "#30159"
 msgid "Replaced by a newer recording"
 msgstr "Sustituida por una grabación más reciente"
 
+msgctxt "#30160"
+msgid "On"
+msgstr "Activado"
+
 msgctxt "#30200"
 msgid "Server address (e.g. http://192.168.1.10:7070)"
 msgstr "Dirección del servidor (p. ej., http://192.168.1.10:7070)"
@@ -572,3 +588,7 @@ msgstr "No se pudo incrustar ese subtítulo, así que se reproduce sin él."
 msgctxt "#30319"
 msgid "To seek in converted video, Kodi needs InputStream Adaptive. Install it when Kodi asks."
 msgstr "Para avanzar o retroceder en un vídeo convertido, Kodi necesita InputStream Adaptive. Instálalo cuando Kodi lo pregunte."
+
+msgctxt "#30320"
+msgid "Night mode isn't available for this video on this server."
+msgstr "El modo nocturno no está disponible para este vídeo en este servidor."

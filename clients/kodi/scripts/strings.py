@@ -156,6 +156,14 @@ STRINGS = [
         "El puerto local en el que escucha el proxy de imágenes (solo 127.0.0.1). Si lo cambias, Kodi volverá a descargar las imágenes.",
         "图片代理监听的本地端口（仅限 127.0.0.1）。更改后 Kodi 会重新下载图片。",
     ),
+    (30050, "Sound", "Sonido", "声音"),
+    (30051, "Night mode", "Modo nocturno", "夜间模式"),
+    (
+        30052,
+        "Quieter loud scenes, clearer speech",
+        "Escenas fuertes más suaves y voces más claras",
+        "降低巨响，让对白更清晰",
+    ),
     # ── menus ──
     (30100, "Continue Watching", "Seguir viendo", "继续观看"),
     (30101, "Next Up", "A continuación", "接下来"),
@@ -212,6 +220,7 @@ STRINGS = [
     (30157, "Failed", "Fallida", "失败"),
     (30158, "Cancelled", "Cancelada", "已取消"),
     (30159, "Replaced by a newer recording", "Sustituida por una grabación más reciente", "已被较新的录像取代"),
+    (30160, "On", "Activado", "开启"),
     # ── sign-in ──
     (
         30200,
@@ -379,6 +388,12 @@ STRINGS = [
         "To seek in converted video, Kodi needs InputStream Adaptive. Install it when Kodi asks.",
         "Para avanzar o retroceder en un vídeo convertido, Kodi necesita InputStream Adaptive. Instálalo cuando Kodi lo pregunte.",
         "要在转换后的视频中跳转，Kodi 需要 InputStream Adaptive。Kodi 询问时请安装。",
+    ),
+    (
+        30320,
+        "Night mode isn't available for this video on this server.",
+        "El modo nocturno no está disponible para este vídeo en este servidor.",
+        "此服务器无法为该视频启用夜间模式。",
     ),
 ]
 

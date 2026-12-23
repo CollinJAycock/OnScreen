@@ -70,6 +70,10 @@ STRINGS = {
     "external": 30146,
     "choose_audio": 30147,
     "choose_subtitles": 30148,
+    "night_mode": 30051,
+    "night_mode_about": 30052,
+    "off": 30031,
+    "on": 30160,
     "live_tv": 30150,
     "channels": 30151,
     "recordings": 30152,
@@ -121,6 +125,7 @@ STRINGS = {
     "burn_stacked": 30317,
     "burn_failed": 30318,
     "adaptive_why": 30319,
+    "night_unavailable": 30320,
 }
 
 

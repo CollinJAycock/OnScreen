@@ -25,6 +25,7 @@ DEFAULTS = {
     "art_port": 52872,
     "receive_transfers": True,
     "offer_adaptive": True,
+    "night_mode": False,
 }
 opened_settings = []
 

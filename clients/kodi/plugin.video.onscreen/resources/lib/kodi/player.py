@@ -16,9 +16,13 @@ start position goes on the resolved item as its resume point, measured on
 the stream's clock (a session that already starts at the resume point
 needs none).
 
-Tracks. options=1 ("Play with options…") asks for the version, audio and
-subtitles; otherwise the account's preferred languages pick them
-(onscreen/tracks.py).
+Tracks. options=1 ("Play with options…") asks for the version, night mode,
+audio and subtitles; otherwise the account's preferred languages pick the
+tracks (onscreen/tracks.py).
+
+Night mode is the add-on setting, or the answer in "Play with options…" for
+that one play. The server filters the sound of a session
+(onscreen/playback.py); when it doesn't say so, the title plays normally.
 """
 
 import json
@@ -140,10 +144,17 @@ def resolve(handle, params, argv_resume):
         return
 
     audio_only = playback.is_audio(item, f) and not version.stacked
+    night = not audio_only and common.setting_bool("night_mode")
+    ask_night = options and not audio_only and playback.has_sound(f)
+    if ask_night:
+        night = choose_night_mode(night)
+        if night is None:
+            _fail(handle)  # backed out of the picker
+            return
     plan = (
         playback.Plan(playback.DIRECT)
         if audio_only
-        else playback.plan_from_decision(c.playback_decision(item_id, f["id"]), version.stacked)
+        else playback.plan_from_decision(c.playback_decision(item_id, f["id"], night), version.stacked, night)
     )
     if plan.kind in (playback.LIMIT, playback.REFUSED, playback.UNPLAYABLE):
         common.log("play %s file=%s refused: %s %s" % (item_id, f["id"], plan.kind, plan.code))
@@ -168,15 +179,21 @@ def resolve(handle, params, argv_resume):
             # An optimized version carries only the default audio track.
             plan = plan.fallback or playback.Plan(playback.DIRECT)
     common.log(
-        "play %s file=%s plan=%s reason=%s start=%dms audio=%s subtitle=%s"
-        % (item_id, f["id"], plan.kind, plan.reason, start_ms, choice.audio, choice.subtitle)
+        "play %s file=%s plan=%s reason=%s start=%dms audio=%s subtitle=%s night=%s"
+        % (item_id, f["id"], plan.kind, plan.reason, start_ms, choice.audio, choice.subtitle, night)
     )
 
-    stream = build_stream(c, item_id, f, plan, start_ms, choice)
+    stream = build_stream(c, item_id, f, plan, start_ms, choice, night)
+    if stream is None and plan.kind == playback.REMUX and plan.fallback:
+        # The add-on asked for this session itself, for night mode; the file
+        # plays without one.
+        stream = build_stream(c, item_id, f, plan.fallback, start_ms, choice)
     if stream is None:
         return _fail(handle, common.t("playback_failed"))
     if isinstance(stream, playback.Plan):  # a refusal at session start
         return _fail(handle, refusal_text(stream))
+    if ask_night and night and not stream.get("night"):
+        common.notify(common.t("night_unavailable"), icon=xbmcgui.NOTIFICATION_WARNING, ms=8000)
 
     li = xbmcgui.ListItem(path=stream["url"], offscreen=True)
     e = _entry_for(item)
@@ -260,6 +277,15 @@ def choose_version(item, file_id, ask):
             return None
         return versions[i]
     return versions[0]
+
+
+def choose_night_mode(current):
+    """The answer in "Play with options…", for this play only (the setting
+    is what's remembered): True, False, or None when the person backed
+    out."""
+    labels = [common.t("off"), "%s · %s" % (common.t("on"), common.t("night_mode_about"))]
+    i = xbmcgui.Dialog().select(common.t("night_mode"), labels, preselect=1 if current else 0)
+    return None if i < 0 else i == 1
 
 
 def choose_tracks(f, plan, prefs, ask):
@@ -374,9 +400,11 @@ def ensure_adaptive():
     return adaptive_available()
 
 
-def build_stream(c, item_id, f, plan, start_ms, choice=None):
+def build_stream(c, item_id, f, plan, start_ms, choice=None, night=False):
     """The stream for a plan: dict(url, hls, adaptive, full_timeline,
-    start_sec, offset_ms, decision, session), a refusal Plan, or None."""
+    start_sec, offset_ms, decision, session), a refusal Plan, or None. night
+    asks a session for night mode; the dict's "night" is True only when the
+    server says the session's sound is filtered."""
     choice = choice or Choice()
     server = c.server_url
     if plan.kind == playback.OPTIMIZED:
@@ -408,13 +436,16 @@ def build_stream(c, item_id, f, plan, start_ms, choice=None):
         plan.kind == playback.REMUX,
         audio_stream_index=choice.audio,
         burn_subtitle_index=choice.burn_index,
+        night_mode=night,
     )
     resp = c.transcode_start(item_id, body)
     refused_burn = burn_refusal_text(resp) if choice.burn_index is not None else ""
     if refused_burn:
         # Say why, and play without the burned-in subtitle.
         xbmcgui.Dialog().ok("OnScreen", refused_burn)
-        body = playback.transcode_body(f["id"], start_ms, plan.kind == playback.REMUX, audio_stream_index=choice.audio)
+        body = playback.transcode_body(
+            f["id"], start_ms, plan.kind == playback.REMUX, audio_stream_index=choice.audio, night_mode=night
+        )
         choice.subtitle = None
         resp = c.transcode_start(item_id, body)
     refused = playback.refusal(resp)
@@ -435,6 +466,7 @@ def build_stream(c, item_id, f, plan, start_ms, choice=None):
         "decision": "directStream" if plan.kind == playback.REMUX else "transcode",
         "session": {"id": sess.id, "token": sess.token},
         "burned": choice.burn_index is not None,
+        "night": playback.night_applied(resp.data),
     }
 
 

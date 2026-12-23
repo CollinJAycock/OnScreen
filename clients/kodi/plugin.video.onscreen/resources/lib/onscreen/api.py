@@ -686,9 +686,14 @@ class Client:
 
     # ── playback ──
 
-    def playback_decision(self, item_id, file_id):
-        """Response (not raised: the player reads 429 / 403 refusals)."""
-        return self.request("POST", API + "/items/%s/playback-decision" % _seg(item_id), {"file_id": file_id})
+    def playback_decision(self, item_id, file_id, night_mode=False):
+        """Response (not raised: the player reads 429 / 403 refusals).
+        night_mode asks for the filtered sound; the key is left out when
+        it's off."""
+        body = {"file_id": file_id}
+        if night_mode:
+            body["night_mode"] = True
+        return self.request("POST", API + "/items/%s/playback-decision" % _seg(item_id), body)
 
     def transcode_start(self, item_id, body):
         """Response; data {session_id, playlist_url, token, start_offset_sec,
