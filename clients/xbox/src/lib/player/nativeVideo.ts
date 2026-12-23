@@ -222,6 +222,12 @@ export class NativeVideo extends EventTarget {
     this.giveRate();
     this.fire('ratechange');
   }
+  /** Whether the console plays this slower than normal. It takes a playlist
+   *  the server is still writing for live, and refuses there; once that is
+   *  finished, and on a file, any speed is fine. */
+  get canPlaySlower(): boolean {
+    return !this.growing;
+  }
   /** The console doesn't play at the speed asked for yet: the stream has to
    *  get going first, or have enough listed ahead. */
   get rateHeld(): boolean {

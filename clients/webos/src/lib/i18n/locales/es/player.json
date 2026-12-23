@@ -67,6 +67,7 @@
   "player.off": "Desactivado",
   "player.playbackSpeed": "Velocidad de reproducción",
   "player.serverSpeedUnavailable": "Este servidor no puede reproducir video convertido más rápido de lo normal.",
+  "player.slowSpeedUnavailable": "Las velocidades lentas no están disponibles hasta que el servidor termine de convertir este video.",
   "player.videoSpeedUnsupported": "Este televisor solo puede reproducir este video a velocidad normal.",
   "player.skipIntro": "Pulsa OK para saltar la intro",
   "player.skipCredits": "Pulsa OK para saltar los créditos",

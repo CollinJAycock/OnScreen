@@ -17,15 +17,21 @@ import type { PickerRow } from './actions';
 /** Speeds the picker offers, on every app. */
 export const VIDEO_SPEEDS: readonly number[] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
+/** The speeds a stream can be given: without the slow ones where the player
+ *  has none for it (Xbox, on a stream the server is still writing). */
+export function offeredSpeeds(slower: boolean): readonly number[] {
+  return slower ? VIDEO_SPEEDS : VIDEO_SPEEDS.filter((r) => r >= 1);
+}
+
 /** The picker's rows, ● on the speed playing. */
-export function speedRows(speed: number): PickerRow[] {
-  return VIDEO_SPEEDS.map((r) => ({ label: formatRate(r), current: sameRate(r, speed) }));
+export function speedRows(speed: number, speeds = VIDEO_SPEEDS): PickerRow[] {
+  return speeds.map((r) => ({ label: formatRate(r), current: sameRate(r, speed) }));
 }
 
 /** The row the picker opens on: the speed playing, else 1×. */
-export function speedRow(speed: number): number {
-  const at = VIDEO_SPEEDS.findIndex((r) => sameRate(r, speed));
-  return at < 0 ? VIDEO_SPEEDS.indexOf(1) : at;
+export function speedRow(speed: number, speeds = VIDEO_SPEEDS): number {
+  const at = speeds.findIndex((r) => sameRate(r, speed));
+  return at < 0 ? speeds.indexOf(1) : at;
 }
 
 /** The fastest speed a session's start answer says it can feed. */

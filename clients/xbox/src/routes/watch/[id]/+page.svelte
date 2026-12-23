@@ -158,6 +158,7 @@
   import {
     SoundCheck,
     VIDEO_SPEEDS,
+    offeredSpeeds,
     carrySpeed,
     refuseSpeedOn,
     sessionMaxRate,
@@ -398,6 +399,8 @@
   // The speed the start in flight asked for.
   let startingRate = 1;
   let videoSpeedPickerOpen = $state(false);
+  // The speeds in the open picker (NativeVideo.canPlaySlower).
+  let pickerSpeeds = $state.raw(VIDEO_SPEEDS);
   // How the bound stream plays, null before the first: a TV caught ignoring
   // the speed there (rateCheck), or playing without sound (soundCheck), gets
   // no control for it until the app starts again.
@@ -702,7 +705,7 @@
       return chapterPickerRows(chapters, chapterPickerCurrent);
     }
     if (nightPickerOpen) return nightModeRows(nightOn);
-    if (videoSpeedPickerOpen) return speedRows(videoSpeed);
+    if (videoSpeedPickerOpen) return speedRows(videoSpeed, pickerSpeeds);
     return [];
   });
   // Rows with chapter thumbnails are taller: fewer of them fit the panel.
@@ -2046,7 +2049,8 @@
   function openVideoSpeedPicker() {
     closePickers();
     speedPickerOpen = false;
-    pickerCursor = speedRow(videoSpeed);
+    pickerSpeeds = offeredSpeeds(!onNative() || !!nativeVideo?.canPlaySlower);
+    pickerCursor = speedRow(videoSpeed, pickerSpeeds);
     videoSpeedPickerOpen = true;
     showControls();
   }
@@ -2124,7 +2128,7 @@
       void switchNightMode(i === 1);
     } else if (videoSpeedPickerOpen) {
       closePickerToRow();
-      chooseVideoSpeed(VIDEO_SPEEDS[i]);
+      chooseVideoSpeed(pickerSpeeds[i]);
     }
   }
 
@@ -2636,6 +2640,11 @@
     const settled = settleSpeed(videoSpeed, sessionRate);
     videoSpeed = settled.rate;
     if (settled.refused) showSubtitleNotice(t('player.serverSpeedUnavailable'));
+    // A session only just started: the console has no slow speeds for it yet.
+    if (speedPath === 'native-session' && videoSpeed < 1) {
+      videoSpeed = 1;
+      showSubtitleNotice(t('player.slowSpeedUnavailable'));
+    }
   }
 
   // The Speed button (the row's last) is gone: its picker and focus with it.
@@ -3983,6 +3992,7 @@
     <div class="picker" class:picker-wide={chapterPickerOpen}>
       <div class="picker-title">{pickerTitle}</div>
       {#if nightPickerOpen}<div class="picker-note">{$i18n('player.nightModeNote')}</div>{/if}
+      {#if videoSpeedPickerOpen && pickerSpeeds !== VIDEO_SPEEDS}<div class="picker-note">{$i18n('player.slowSpeedUnavailable')}</div>{/if}
       {#if pickerSpan.start > 0}<div class="picker-more">▲</div>{/if}
       {#each pickerRows.slice(pickerSpan.start, pickerSpan.end) as row, j (pickerSpan.start + j)}
         <button

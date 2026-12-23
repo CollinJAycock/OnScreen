@@ -5,6 +5,7 @@ import {
   VIDEO_SPEEDS,
   carrySpeed,
   forgetRefusedSpeeds,
+  offeredSpeeds,
   refuseSpeedOn,
   sessionMaxRate,
   settleSpeed,
@@ -31,6 +32,17 @@ describe('the picker', () => {
     expect(VIDEO_SPEEDS[speedRow(1)]).toBe(1);
     expect(VIDEO_SPEEDS[speedRow(0.5)]).toBe(0.5);
     expect(VIDEO_SPEEDS[speedRow(1.1)]).toBe(1);
+  });
+});
+
+describe('a stream that has no slow speeds', () => {
+  it('leaves them out, and still opens on the speed playing', async () => {
+    const speeds = offeredSpeeds(false);
+    expect(speeds).toEqual([1, 1.25, 1.5, 1.75, 2]);
+    expect(offeredSpeeds(true)).toBe(VIDEO_SPEEDS);
+    expect(speedRows(1.5, speeds).map((r) => r.current)).toEqual([false, false, true, false, false]);
+    expect(speedRow(1.5, speeds)).toBe(2);
+    expect(speedRow(0.5, speeds)).toBe(0);
   });
 });
 

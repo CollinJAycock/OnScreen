@@ -71,7 +71,9 @@ audiobooks stay on the web view.
   or from where it was: the stream is loaded again at the target. It drops a
   speed above 1x, without an event, when too little is listed ahead, and can
   freeze on one given before it moves: the speed is held back until then, and
-  the playing stream is timed to notice a drop. All measured with
+  the playing stream is timed to notice a drop. Slower than 1x it refuses
+  outright until the list is finished: those speeds are left out of the
+  menu until then. All measured with
   `MediaPlayer` on a Windows 11 PC, not yet on a console.
 
 ## Developing

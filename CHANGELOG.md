@@ -37,10 +37,12 @@ API change lands only when every first-party client moves with it — see
 - **Video speed**, 0.5x to 2x with voices at their normal pitch, on the
   web, Android TV, Fire TV, the phone app, LG and Xbox. It carries into the
   next episode and goes back to normal when the player closes. Samsung and
-  Roku can't change the speed of a video.
+  Roku can't change the speed of a video. Xbox has no slower speeds for a
+  video the server is still converting.
 - **IMDb, Rotten Tomatoes and Metacritic scores in every app**, beside the
   title's rating, where the server has them (an OMDb key in Settings ▸
-  General). Only the web app showed them until now.
+  General). Only the web app showed them until now. Kodi shows them
+  only for the title that is playing.
 - API: `night_mode` on playback-decision and transcode start, and
   `playback_rate` on transcode start. Both responses say what was applied;
   a field left out means it wasn't.
@@ -66,6 +68,9 @@ API change lands only when every first-party client moves with it — see
   preparing them at normal speed.
 - In a phone's browser, the app's menu bar no longer covers the video
   player's buttons, and the ones that didn't fit now go on a second row.
+- **Xbox**: choosing another audio track, or subtitles that have to be drawn
+  into the picture, did nothing on a video the console plays directly. A
+  converted video could also start about 30 seconds in.
 
 ## [v3.2.1] — 2026-12-22
 

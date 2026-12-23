@@ -67,6 +67,7 @@
   "player.off": "Off",
   "player.playbackSpeed": "Playback speed",
   "player.serverSpeedUnavailable": "This server can't play converted video faster than normal.",
+  "player.slowSpeedUnavailable": "Slower speeds aren't available until the server has finished converting this video.",
   "player.videoSpeedUnsupported": "This TV can only play this video at normal speed.",
   "player.skipIntro": "Press OK to skip Intro",
   "player.skipCredits": "Press OK to skip Credits",

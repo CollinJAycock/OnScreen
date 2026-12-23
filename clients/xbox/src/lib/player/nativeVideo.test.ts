@@ -336,6 +336,18 @@ describe('NativeVideo speed', () => {
     expect(p.rates()).toEqual([2, 0.5, 1]);
   });
 
+  it('has no slow speeds until a growing playlist is finished', () => {
+    const shell = fakeShell();
+    const v = new NativeVideo(shell.transport);
+    v.src = 'a';
+    expect(v.canPlaySlower).toBe(false);
+    shell.send('loadedmetadata', 1, { d: ENDLESS, s: [0, 48] });
+    expect(v.canPlaySlower).toBe(false);
+    // The server wrote the end of it: the console knows its length now.
+    shell.send('time', 1, { t: 36, d: 102, s: [0, 102] });
+    expect(v.canPlaySlower).toBe(true);
+  });
+
   it('waits until a growing playlist is really playing', () => {
     const p = playing({ lead: 60, pace: 2 });
     // As the page does it: right at loadedmetadata, with a seek on its way.
