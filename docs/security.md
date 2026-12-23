@@ -1248,8 +1248,7 @@ Items marked **upgrade** need operator action on existing installs.
   should move to the current 17.x minor (update the pinned hash with it).
 - Installers and binaries are not Authenticode/minisign signed.
 - Base images are tag-pinned, not digest-pinned (the Dockerfiles deliberately
-  track Go/Alpine patch tags); the HA stack's `bitnami/pgbouncer` image is no
-  longer maintained upstream.
+  track Go/Alpine patch tags).
 
 ## SSRF posture
 
