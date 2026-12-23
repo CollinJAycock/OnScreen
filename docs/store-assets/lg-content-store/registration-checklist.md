@@ -6,8 +6,8 @@
   (QA round 3, Seller Lounge status "QA Request"). Next: LG's QA email.
 - **2026-12-22:** 1.0.1 built (`OnScreen-LGContentStore-webOS-1.0.1-*.ipk`).
   It adds a message when the server's daily two-factor limit refuses a
-  code, and fixes PIN sign-in looping on new PINs after a PIN once expired
-  (rebuilt with that fix). Hold it until LG finishes with 1.0.0. If 1.0.0 passes,
+  code, and fixes PIN sign-in looping on new PINs after a PIN once expired.
+  Build the ipks from a commit that has that fix (PR #393 or later). Hold it until LG finishes with 1.0.0. If 1.0.0 passes,
   1.0.1 goes up as the first update. If LG rejects 1.0.0, fix on top of
   1.0.1, and replace **both** ipks and the Test Info test-IPK zip (round 2
   failed on a stale test IPK).
