@@ -23,5 +23,20 @@ describe('transcode.start', () => {
     await transcode.start({ itemId: 'i1', height: 0, positionMs: 0, videoCopy: false, burnSubtitleStreamIndex: 0 });
     const [, body] = post.mock.calls[0] as unknown as [string, Record<string, unknown>];
     expect(body).toMatchObject({ video_copy: false, burn_subtitle_stream_index: 0 });
+    expect(body).not.toHaveProperty('night_mode');
+  });
+
+  it('asks for night mode on the decision and the start, only when it is on', async () => {
+    const bodies = () => post.mock.calls.map((c) => (c as unknown as [string, Record<string, unknown>])[1]);
+    post.mockClear();
+    await transcode.decide('i1', 'f1', { nightMode: true });
+    await transcode.start({ itemId: 'i1', fileId: 'f1', height: 0, positionMs: 0, videoCopy: true, nightMode: true });
+    expect(bodies()[0]).toEqual({ file_id: 'f1', night_mode: true });
+    expect(bodies()[1]).toMatchObject({ video_copy: true, night_mode: true, segment_container: 'ts' });
+    post.mockClear();
+    await transcode.decide('i1', 'f1', { nightMode: false });
+    await transcode.start({ itemId: 'i1', height: 0, positionMs: 0, videoCopy: true, nightMode: false });
+    expect(bodies()[0]).toEqual({ file_id: 'f1' });
+    expect(bodies()[1]).not.toHaveProperty('night_mode');
   });
 });

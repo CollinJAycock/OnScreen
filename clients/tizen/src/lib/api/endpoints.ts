@@ -306,6 +306,9 @@ export interface TranscodeStartOpts {
    *  index (subtitle_streams[].index). Always a full re-encode, so it goes
    *  with videoCopy false (lib/player/burnIn). Omitted = no burn. */
   burnSubtitleStreamIndex?: number;
+  /** Night mode: ask for the filtered sound (lib/player/nightMode). Sent only
+   *  when on; the answer says whether it applies. */
+  nightMode?: boolean;
   /** Speed an audio-only source up on the server (a book on a TV that
    *  ignores playbackRate, see lib/player/tempoMedia). */
   audioRate?: number;
@@ -329,19 +332,21 @@ export const transcode = {
       ...(opts.audioRate ? { audio_rate: opts.audioRate } : {}),
       ...(opts.burnSubtitleStreamIndex !== undefined
         ? { burn_subtitle_stream_index: opts.burnSubtitleStreamIndex }
-        : {})
+        : {}),
+      ...(opts.nightMode ? { night_mode: true } : {})
     }),
   // Server-authoritative play decision (capability profiles). Returns
   // "directPlay" | "directStream" | "transcode" (and an optimized version,
   // since the header declares optimized=1). The capability profile rides
   // the X-Client-Capabilities header (client.ts). 429 TOO_MANY_SESSIONS is
   // the user's stream limit (lib/player/playDecision). See
-  // docs/capability-profiles.md.
-  decide: (itemId: string, fileId?: string) =>
-    api.post<PlaybackDecision>(
-      `/api/v1/items/${itemId}/playback-decision`,
-      fileId ? { file_id: fileId } : {}
-    ),
+  // docs/capability-profiles.md. With nightMode the verdict is for the
+  // filtered sound, and says so (night_mode) when the server will do it.
+  decide: (itemId: string, fileId?: string, opts: { nightMode?: boolean } = {}) =>
+    api.post<PlaybackDecision>(`/api/v1/items/${itemId}/playback-decision`, {
+      ...(fileId ? { file_id: fileId } : {}),
+      ...(opts.nightMode ? { night_mode: true } : {})
+    }),
   stop: (sessionId: string, token: string) =>
     api.del<void>(
       `/api/v1/transcode/sessions/${sessionId}?token=${encodeURIComponent(token)}`
