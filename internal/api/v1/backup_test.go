@@ -215,3 +215,28 @@ func TestClassifyRestoreOutcome_NonBenignOnly(t *testing.T) {
 		t.Errorf("non-benign errors must pass through: got (%v,%q,%d)", got, gotStderr, suppressed)
 	}
 }
+
+func TestClassifyRestoreOutcome_ExtensionOwner(t *testing.T) {
+	// The app role doesn't own the extensions (convert-app-role.sql, managed
+	// Postgres): --clean can't drop or re-comment them, and they stay.
+	stderr := "pg_restore: error: could not execute query: ERROR:  cannot drop inherited constraint \"x_pkey\" of relation \"x\"\n" +
+		"Command was: ALTER TABLE IF EXISTS ONLY public.x DROP CONSTRAINT IF EXISTS x_pkey;\n" +
+		"pg_restore: error: could not execute query: ERROR:  must be owner of extension pg_trgm\n" +
+		"Command was: DROP EXTENSION IF EXISTS pg_trgm;\n" +
+		"pg_restore: error: could not execute query: ERROR:  must be owner of extension pg_trgm\n" +
+		"Command was: COMMENT ON EXTENSION pg_trgm IS 'x';\n" +
+		"pg_restore: warning: errors ignored on restore: 3\n"
+
+	gotStderr, suppressed, got := classifyRestoreOutcome(errors.New("exit status 1"), stderr)
+	if got != nil || gotStderr != "" || suppressed != 3 {
+		t.Errorf("extension ownership is benign: got (%v,%q,%d)", got, gotStderr, suppressed)
+	}
+
+	// An extension the role couldn't create is missing: a real failure.
+	stderr = "pg_restore: error: could not execute query: ERROR:  must be owner of extension pg_trgm\n" +
+		"pg_restore: error: could not execute query: ERROR:  permission denied to create extension \"vector\"\n" +
+		"pg_restore: warning: errors ignored on restore: 2\n"
+	if _, suppressed, got := classifyRestoreOutcome(errors.New("exit status 1"), stderr); got == nil || suppressed != 0 {
+		t.Errorf("a refused CREATE EXTENSION must surface: got (%v,%d)", got, suppressed)
+	}
+}

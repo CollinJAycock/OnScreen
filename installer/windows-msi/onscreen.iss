@@ -229,7 +229,7 @@ begin
   WorkerPage := CreateInputQueryPage(SetupTypePage.ID,
     'Worker Configuration', 'Connect this worker to the primary OnScreen server',
     'Enter the primary server''s shared connection details. The primary''s Postgres and Valkey must be reachable from this machine over the network, and SECRET_KEY must match the primary''s exactly.');
-  WorkerPage.Add('Primary DATABASE_URL  (postgres://postgres:PASS@HOST:5432/onscreen?sslmode=disable):', False);
+  WorkerPage.Add('Primary DATABASE_URL  (postgres://onscreen:PASS@HOST:5432/onscreen?sslmode=disable):', False);
   WorkerPage.Add('Primary VALKEY_URL  (redis://HOST:6379):', False);
   WorkerPage.Add('SECRET_KEY  (copy from the primary''s .env — must match):', False);
   WorkerPage.Add('This machine''s WORKER_ADDR  (host:port other nodes reach it on, e.g. 10.0.0.5:7073):', False);

@@ -22,17 +22,31 @@ services:
     image: pgvector/pgvector:pg16
     restart: unless-stopped
     environment:
-      POSTGRES_USER: onscreen
-      # No default: the old fallback "onscreen" is public, and this role is a
-      # superuser that every local process can reach on the loopback port.
+      # The image's own superuser is "postgres". The app's role, "onscreen", is
+      # an ordinary one: the script mounted below creates it on first start
+      # with this password and leaves "postgres" without one (administer with
+      # `docker compose -f docker-compose.deps.yml exec postgres psql -U postgres`).
+      # Required, no default.
+      # An existing volume keeps its roles and password, whatever this says; to
+      # convert one see README.md.
       POSTGRES_PASSWORD: ${DB_PASS:?DB_PASS is required - run start-deps.ps1 or set it in .env}
       POSTGRES_DB: onscreen
     ports:
       - "127.0.0.1:${PG_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      # First start only: makes "onscreen" an ordinary role that owns the
+      # database. create_host_path: fail if the script is missing.
+      - type: bind
+        source: ./postgres/init-app-role.sql
+        target: /docker-entrypoint-initdb.d/05-app-role.sql
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U onscreen"]
+      # Over TCP: while the image runs its first-start scripts, Postgres
+      # answers on the socket only, and isn't ready for the app yet.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U onscreen"]
       interval: 5s
       timeout: 3s
       retries: 10

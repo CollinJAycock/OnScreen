@@ -535,6 +535,13 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 // a setting 16 doesn't know, so the restore reports one extra
 // `unrecognized configuration parameter "transaction_timeout"` and carries on.
 //
+// The third is `must be owner of extension "..."`: --clean drops and
+// re-comments the extensions, which only their owner may do. On an install
+// whose app role was made an ordinary one (docker/postgres/convert-app-role.sql)
+// or whose extensions an admin created (managed Postgres), that is another
+// role. The refused DROP leaves the extension in place, and the dump's CREATE
+// EXTENSION IF NOT EXISTS is then a no-op, so nothing is missing.
+//
 // When every counted error matches one of those signatures, returns (nil, "",
 // suppressed_count) so the response envelope reports success and only
 // surfaces the suppressed count for visibility. Any other error type leaves
@@ -546,6 +553,7 @@ func classifyRestoreOutcome(runErr error, stderrOut string) (string, int, error)
 	}
 	const benignSig = "cannot drop inherited constraint"
 	const benignSkewSig = `unrecognized configuration parameter "transaction_timeout"`
+	const benignExtensionSig = "must be owner of extension"
 
 	// `pg_restore: warning: errors ignored on restore: N` is the
 	// authoritative count of non-fatal errors pg_restore tallied. If it's
@@ -555,14 +563,14 @@ func classifyRestoreOutcome(runErr error, stderrOut string) (string, int, error)
 		return stderrOut, 0, runErr
 	}
 	partitionNoise := strings.Count(stderrOut, benignSig)
-	benignCount := partitionNoise + strings.Count(stderrOut, benignSkewSig)
+	benignCount := partitionNoise + strings.Count(stderrOut, benignSkewSig) +
+		strings.Count(stderrOut, benignExtensionSig)
 	if benignCount == 0 || benignCount != totalErrors {
 		// Mixed or non-benign — surface everything, don't mask real errors.
 		return stderrOut, 0, runErr
 	}
 
-	// All N errors were partition-inheritance noise (plus, at most, the
-	// transaction_timeout skew line). The data restored fine; clear runErr and
+	// All N errors were known noise. The data restored fine; clear runErr and
 	// drop the stderr blob.
 	return "", benignCount, nil
 }

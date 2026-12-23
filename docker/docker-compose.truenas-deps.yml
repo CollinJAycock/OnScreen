@@ -17,8 +17,14 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     environment:
-      POSTGRES_USER: onscreen
-      # Required, no default. A bare "5432:5432" bind (below, now fixed) used to
+      # The image's own superuser is "postgres". The app's role, "onscreen", is
+      # an ordinary one: the script mounted below creates it on first start
+      # with this password and leaves "postgres" without one (administer with
+      # `docker compose exec postgres psql -U postgres`). Required, no default.
+      # An existing volume keeps its roles and password, whatever this says; to
+      # convert one see "Run as an ordinary database role" in docs/deployment.md.
+      #
+      # Why it has no default: a bare "5432:5432" bind (below, now fixed) used to
       # expose Postgres to the network guarded only by the old default password
       # "onscreen", which is publicly known. The loopback bind closes the network
       # reach; refusing to start without DB_PASS closes the "operator forgot to
@@ -28,6 +34,14 @@ services:
       POSTGRES_DB: onscreen
     volumes:
       - /mnt/apps/OnScreen/postgres:/var/lib/postgresql/data
+      # First start only: makes "onscreen" an ordinary role that owns the
+      # database. create_host_path: fail if the script is missing.
+      - type: bind
+        source: ./postgres/init-app-role.sql
+        target: /docker-entrypoint-initdb.d/05-app-role.sql
+        read_only: true
+        bind:
+          create_host_path: false
     ports:
       # Loopback-only. The OnScreen app reaches Postgres over the host's
       # loopback (host networking), so nothing here needs a routable interface.
@@ -38,7 +52,9 @@ services:
       # apps on the same NAS — the required DB_PASS above is what guards that.
       - "127.0.0.1:5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U onscreen"]
+      # Over TCP: while the image runs its first-start scripts, Postgres
+      # answers on the socket only, and isn't ready for the app yet.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U onscreen"]
       interval: 5s
       timeout: 3s
       retries: 10

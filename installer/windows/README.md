@@ -68,6 +68,19 @@ Docker Desktop.
 If you don't want Docker, install Postgres 16 + Valkey/Redis natively
 and update `DATABASE_URL` / `VALKEY_URL` in `.env` to match.
 
+**Upgrading from before v3.3 (optional).** New installs connect to
+Postgres as an ordinary role. A database created by an older bundle keeps
+its superuser role and works as before. To convert it, take a backup, stop
+OnScreen (and any workers), and run this in the new bundle's folder. The
+role's name and password stay the same, so `.env` doesn't change:
+
+```powershell
+Stop-Service OnScreen
+Get-Content -Raw postgres\convert-app-role.sql |
+  docker compose -f docker-compose.deps.yml exec -T postgres psql -X -U onscreen -d onscreen
+Start-Service OnScreen
+```
+
 ### 4. First-time launch (foreground)
 
 ```powershell

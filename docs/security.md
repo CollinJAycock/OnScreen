@@ -1227,14 +1227,16 @@ Items marked **upgrade** need operator action on existing installs.
 
 ### Deferred (need coordinated operator steps)
 
-- **The app connects to Postgres as a superuser** in every shipped deployment
-  (Docker `POSTGRES_USER` is created as superuser; the MSI uses `postgres`).
-  A crafted restore dump or any SQL injection can then reach the OS
-  (`COPY ... TO PROGRAM`). Plan: create a `NOSUPERUSER NOCREATEROLE` app role
-  that owns the database, keep the superuser for init/`CREATE EXTENSION` and
-  migrations (`MIGRATE_DATABASE_URL`), and run `pg_restore --no-owner
-  --no-privileges --role=<app>`. Existing installs need a one-time
-  `CREATE ROLE` + `REASSIGN OWNED` and a `DATABASE_URL` change.
+- **Installs from before v3.3 connect to Postgres as a superuser** until the
+  operator converts them. A crafted restore dump or any SQL injection can then
+  reach the OS (`COPY ... TO PROGRAM`). New installs (compose files, installer
+  bundles, MSI) connect as `onscreen`, a role that owns the database and has no
+  other rights; migrations, backup and restore need no more, and the
+  integration tests run as that role. The server logs a warning at startup
+  while it has a superuser. Docker installs convert with
+  [`docker/postgres/convert-app-role.sql`](../docker/postgres/convert-app-role.sql)
+  ([how](deployment.md#run-as-an-ordinary-database-role)); existing Windows
+  (MSI) installs have no conversion yet.
 - **Windows services run as LocalSystem** (OnScreen, Postgres, Redis). Plan:
   `<serviceaccount>` = a virtual account (`NT SERVICE\OnScreen`), with modify
   on its data/log dirs and read on media; test NVENC/QSV probing and network

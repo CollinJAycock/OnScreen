@@ -207,6 +207,9 @@ foreach ($t in $templates) {
     if (-not (Test-Path $src)) { throw "missing template: $t" }
     Copy-Item $src $stageDir
 }
+# Mounted by docker-compose.deps.yml (init) / run by hand (convert).
+New-Item -ItemType Directory -Path (Join-Path $stageDir "postgres") -Force | Out-Null
+Copy-Item "$PSScriptRoot\..\..\docker\postgres\*.sql" (Join-Path $stageDir "postgres")
 
 # ── Stamp version into README + .env.example ─────────────────────────────────
 $readmePath = Join-Path $stageDir "README.md"

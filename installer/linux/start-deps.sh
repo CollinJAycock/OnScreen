@@ -5,8 +5,8 @@
 # 127.0.0.1:6379.
 #
 # Postgres password: docker-compose.deps.yml has no default any more (the old
-# one, "onscreen", is public and the role is a superuser reachable by every
-# local process on the loopback port). On first run this script generates a
+# one, "onscreen", is public and every local process can reach the loopback
+# port). On first run this script generates a
 # random DB_PASS into .env and points DATABASE_URL at it.
 #
 # Requires Docker Engine (or Docker Desktop on macOS / Windows-with-WSL).
@@ -50,5 +50,7 @@ if ! grep -Eq '^[[:space:]]*(export[[:space:]]+)?DB_PASS="?[^"[:space:]]' .env; 
     fi
 fi
 
+# Read inside the container by another user, whatever umask this was unpacked with.
+chmod a+r postgres/*.sql
 $DC -f docker-compose.deps.yml up -d
 echo "==> Postgres on 127.0.0.1:5432, Valkey on 127.0.0.1:6379. Tail: $DC -f docker-compose.deps.yml logs -f"
