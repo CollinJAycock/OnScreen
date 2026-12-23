@@ -45,6 +45,7 @@ class ServerPrefs(private val context: Context) {
         // On by default; a TV or receiver that takes long to resync after a
         // mode change is the reason to turn it off.
         private val KEY_MATCH_FRAME_RATE = booleanPreferencesKey("match_frame_rate")
+        private val KEY_NIGHT_MODE = booleanPreferencesKey("night_mode")
         // Files whose direct play this device couldn't read (Media3 ran out
         // of memory on the container's index — see
         // PlaybackHelper.isContainerFailure): comma-joined ids, oldest
@@ -266,6 +267,15 @@ class ServerPrefs(private val context: Context) {
 
     suspend fun setMatchFrameRate(enabled: Boolean) {
         context.dataStore.edit { it[KEY_MATCH_FRAME_RATE] = enabled }
+    }
+
+    /** Night mode (quieter loud scenes, clearer speech), switched in the
+     *  player. This device's, off by default: it stays on from film to film
+     *  until it is switched off. */
+    suspend fun nightMode(): Boolean = context.dataStore.data.first()[KEY_NIGHT_MODE] ?: false
+
+    suspend fun setNightMode(on: Boolean) {
+        context.dataStore.edit { it[KEY_NIGHT_MODE] = on }
     }
 
     /** Files this device plays as a remux instead of directly (see

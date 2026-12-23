@@ -25,6 +25,12 @@ data class TranscodeSession(
      *  instead of showing silent video while the audio pipeline warms
      *  up. Zero when no gap was measurable. v2.1+. */
     val seg0_audio_gap_sec: Double = 0.0,
+    /** v3.3. This session's sound is filtered (night mode). False when it
+     *  isn't, and from an older server, whether it was asked for or not. */
+    val night_mode: Boolean = false,
+    /** v3.3. The fastest speed the session is converted for, answering the
+     *  request's. Null (absent, or an older server) is normal speed. */
+    val playback_rate: Double? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -49,6 +55,12 @@ data class TranscodeRequest(
      *  with 400 INVALID_SUBTITLE_STREAM / SUBTITLE_NOT_IMAGE /
      *  BURN_IN_UNSUPPORTED (a stacked movie). */
     val burn_subtitle_stream_index: Int? = null,
+    /** v3.3. Filter the sound for the night: quieter loud scenes, clearer
+     *  speech, in stereo AAC. Null (left out) when off. */
+    val night_mode: Boolean? = null,
+    /** v3.3. The speed the viewer watches at, when above 1: the server
+     *  converts fast enough to stay ahead of it. Null (left out) up to 1. */
+    val playback_rate: Double? = null,
 )
 
 /** Body for POST /items/{id}/playback-decision. The capability profile rides the
@@ -56,6 +68,9 @@ data class TranscodeRequest(
 @JsonClass(generateAdapter = true)
 data class PlaybackDecisionRequest(
     val file_id: String? = null,
+    /** v3.3. Night mode is on, so the file can't be played as it is: the
+     *  verdict is then a remux at least. Null (left out) when off. */
+    val night_mode: Boolean? = null,
 )
 
 /** Server-authoritative play decision: "directPlay" | "directStream" |
@@ -77,6 +92,9 @@ data class PlaybackDecision(
     /** v2.6. The verdict for the source itself when [optimized_version]
      *  replaced it — what to fall back to if the version can't be played. */
     val source_decision: String? = null,
+    /** v3.3. The server will filter the sound (night mode). False when it
+     *  can't, and from an older server: the verdict is then the plain one. */
+    val night_mode: Boolean = false,
 ) {
     /** The optimized version to play, when the server picked one. */
     val optimized: OptimizedVersion?

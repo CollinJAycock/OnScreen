@@ -15,6 +15,9 @@ data class ItemDetail(
     val year: Int? = null,
     val summary: String? = null,
     val rating: Double? = null,
+    /** v2.6. Scores from other sites, for a movie or show whose server has
+     *  them. Null otherwise, and from older servers. */
+    val external_ratings: ExternalRatings? = null,
     val duration_ms: Long? = null,
     val poster_path: String? = null,
     val fanart_path: String? = null,
@@ -45,6 +48,15 @@ data class ItemDetail(
      *  | "unwatched" (manual marks included). Omitted for other types and by
      *  older servers; shows and seasons use GET /items/{id}/up-next instead. */
     val watch_state: String? = null,
+)
+
+/** Scores from other sites ([ItemDetail.external_ratings]); each is null when
+ *  the title has none there. IMDb is 0-10, the other two 0-100. */
+@JsonClass(generateAdapter = true)
+data class ExternalRatings(
+    val imdb_rating: Double? = null,
+    val rotten_tomatoes: Int? = null,
+    val metacritic: Int? = null,
 )
 
 /** A studio or network on an item ([ItemDetail.studios]). [kind] is

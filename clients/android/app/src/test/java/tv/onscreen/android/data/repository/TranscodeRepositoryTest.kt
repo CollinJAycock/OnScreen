@@ -16,6 +16,9 @@ import tv.onscreen.android.data.api.StreamLimit
 import tv.onscreen.android.data.api.TooManyStreamsException
 import tv.onscreen.android.data.api.apiError
 import tv.onscreen.android.data.model.PlaybackDecision
+import tv.onscreen.android.data.model.PlaybackDecisionRequest
+import tv.onscreen.android.data.model.TranscodeRequest
+import tv.onscreen.android.data.model.TranscodeSession
 
 /**
  * The play decision and transcode start against v2.6 servers: the
@@ -49,6 +52,57 @@ class TranscodeRepositoryTest {
         assertThat(d.optimized?.stream_url).isEqualTo("/media/optimized/ov")
         assertThat(d.optimized?.stream_token).isEqualTo("tok")
         assertThat(d.source_decision).isEqualTo("transcode")
+    }
+
+    private fun <T> json(type: Class<T>, value: T) =
+        com.squareup.moshi.Moshi.Builder().build().adapter(type).toJson(value)
+
+    @Test
+    fun `night mode and a speed go out only when they are on`() = runTest {
+        val api = mockk<OnScreenApi>()
+        val decisions = mutableListOf<PlaybackDecisionRequest>()
+        val starts = mutableListOf<TranscodeRequest>()
+        coEvery { api.playbackDecision(any(), capture(decisions)) } returns ApiResponse(PlaybackDecision("directPlay"))
+        coEvery { api.startTranscode(any(), capture(starts)) } returns
+            ApiResponse(TranscodeSession(session_id = "s", playlist_url = "/p", token = "t"))
+        val repo = TranscodeRepository(api)
+
+        repo.decide("item", "f1")
+        repo.decide("item", "f1", nightMode = true)
+        repo.start("item", height = 0, positionMs = 0, videoCopy = true)
+        repo.start("item", height = 0, positionMs = 0, videoCopy = true, playbackRate = 0.5f)
+        repo.start("item", height = 0, positionMs = 0, videoCopy = true, nightMode = true, playbackRate = 1.5f)
+
+        assertThat(decisions.map { json(PlaybackDecisionRequest::class.java, it) }).containsExactly(
+            """{"file_id":"f1"}""",
+            """{"file_id":"f1","night_mode":true}""",
+        ).inOrder()
+        val bodies = starts.map { json(TranscodeRequest::class.java, it) }
+        bodies.take(2).forEach {
+            assertThat(it).doesNotContain("night_mode")
+            assertThat(it).doesNotContain("playback_rate")
+        }
+        assertThat(bodies[2]).contains(""""night_mode":true""")
+        assertThat(bodies[2]).contains(""""playback_rate":1.5""")
+    }
+
+    @Test
+    fun `the answers say what the server did, and an older server's silence is no`() {
+        val moshi = com.squareup.moshi.Moshi.Builder().build()
+        val sessions = moshi.adapter(TranscodeSession::class.java)
+        val decisions = moshi.adapter(PlaybackDecision::class.java)
+
+        val done = sessions.fromJson(
+            """{"session_id":"s","playlist_url":"/p","token":"t","night_mode":true,"playback_rate":1.5}""",
+        )!!
+        val old = sessions.fromJson("""{"session_id":"s","playlist_url":"/p","token":"t"}""")!!
+
+        assertThat(done.night_mode).isTrue()
+        assertThat(done.playback_rate).isEqualTo(1.5)
+        assertThat(old.night_mode).isFalse()
+        assertThat(old.playback_rate).isNull()
+        assertThat(decisions.fromJson("""{"decision":"directStream","night_mode":true}""")!!.night_mode).isTrue()
+        assertThat(decisions.fromJson("""{"decision":"directPlay"}""")!!.night_mode).isFalse()
     }
 
     @Test

@@ -64,6 +64,9 @@ import tv.onscreen.android.playback.AudioItemTypes
 import tv.onscreen.android.playback.AudiobookSpeed
 import tv.onscreen.android.playback.BookSpeed
 import tv.onscreen.android.playback.MediaVersions
+import tv.onscreen.android.playback.NightMode
+import tv.onscreen.android.playback.SpeedAudioSink
+import tv.onscreen.android.playback.VideoSpeed
 import tv.onscreen.android.playback.withBufferProfile
 import tv.onscreen.android.playback.withoutStuckDetection
 import tv.onscreen.android.ui.KeyEventHandler
@@ -154,13 +157,36 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
     private var subtitleAction: Action? = null
     private var chaptersAction: Action? = null
     private var speedAction: Action? = null
+    private var nightAction: Action? = null
     private var rewindAction: PlaybackControlsRow.RewindAction? = null
     private var fastForwardAction: PlaybackControlsRow.FastForwardAction? = null
     private var chapters: List<Chapter> = emptyList()
     private var currentItemType: String = ""
-    /** The speed the player is at, as the picker shows it. Audiobooks only:
-     *  anything else is held at 1× (see applyListeningSpeed). */
+    /** The speed the player is at, as the picker shows it: a book's
+     *  (applyListeningSpeed) or a video's (applyVideoSpeed). Music is held
+     *  at 1×. */
     private var playbackSpeed: Float = AudiobookSpeed.NORMAL
+
+    /** The audio output of the player this screen built: null for one taken
+     *  back from the background service, which plays no video. */
+    private var speedSink: SpeedAudioSink? = null
+
+    /** [SpeedAudioSink.decodeAll] when the current source was loaded: what
+     *  its tracks were selected with. */
+    private var loadedDecoding: Boolean = false
+
+    /** The audio track playing can be sped up ([SpeedAudioSink.canChangeSpeed]):
+     *  the speed button is there. */
+    private var trackTakesSpeed: Boolean = true
+
+    /** The audio track the file goes on with once its tracks have loaded:
+     *  the one that played in the server session before it, or before it was
+     *  loaded again for the speed. */
+    private var pendingAudioOrdinal: Int? = null
+
+    /** The picture subtitle burned into the source before the next one
+     *  (PlaybackUiState.burnedSubtitleIndex, as last seen). */
+    private var burnedSubtitle: Int? = null
 
     /** Cross-device sync subscriber. Cancelled in onDestroyView. */
     private var syncJob: Job? = null
@@ -244,9 +270,10 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
     private var videoStoppedAtMs: Long? = null
 
     /** The next source loads paused: the first, when [ARG_START_PAUSED] asks
-     *  (a video reopened after the screensaver, as the user left it), and a
-     *  fallback transcode replacing a paused direct play. Other loads (an
-     *  audio switch, a subtitle download) play as ever. */
+     *  (a video reopened after the screensaver, as the user left it), a
+     *  fallback transcode replacing a paused direct play, and a change of
+     *  night mode or speed (PlaybackSource.keepsPause) while paused. Other
+     *  loads (an audio switch, a subtitle download) play as ever. */
     private var startPaused: Boolean = false
 
     /** [startPaused] was set because the screen stopped with an audio player
@@ -323,6 +350,7 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
         private const val ARG_SPEED_BOOK_ID = "speed_book_id"
         private const val ARG_SPEED_RATE = "speed_rate"
         private const val ARG_START_PAUSED = "start_paused"
+        private const val ARG_VIDEO_SPEED = "video_speed"
         private const val ARG_FILE_ID = "file_id"
         private const val UPDATE_PERIOD_MS = 1000
 
@@ -335,6 +363,7 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
         private const val ACTION_SUBTITLE_ID = 101L
         private const val ACTION_CHAPTERS_ID = 102L
         private const val ACTION_SPEED_ID = 103L
+        private const val ACTION_NIGHT_ID = 104L
         // Skip-back / skip-forward step in milliseconds. 10 s back is
         // the conventional "I missed that line" jump; 30 s forward
         // matches the audiobook / podcast convention and most TV
@@ -355,13 +384,17 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
          *  [startPaused]: open at [startMs] without playing (see
          *  resumeAfterScreensaver).
          *  [fileId]: the version picked on the detail screen
-         *  (MediaVersions); null plays the first. */
+         *  (MediaVersions); null plays the first.
+         *  [videoSpeed]: the speed the viewer was watching at, when this
+         *  screen carries on from another (the next episode, the video
+         *  reopened after the screensaver). */
         fun newInstance(
             itemId: String,
             startMs: Long = 0,
             bookSpeed: BookSpeed? = null,
             startPaused: Boolean = false,
             fileId: String? = null,
+            videoSpeed: Float = VideoSpeed.NORMAL,
         ): PlaybackFragment {
             return PlaybackFragment().apply {
                 arguments = Bundle().apply {
@@ -373,6 +406,7 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
                         putFloat(ARG_SPEED_RATE, bookSpeed.rate)
                     }
                     if (startPaused) putBoolean(ARG_START_PAUSED, true)
+                    if (videoSpeed != VideoSpeed.NORMAL) putFloat(ARG_VIDEO_SPEED, videoSpeed)
                 }
             }
         }
@@ -448,6 +482,20 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
             }
         }
 
+        // Night mode or a speed this server can't do: said, and the controls
+        // show what is playing.
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewModel.streamNotice.collect { notice ->
+                notice ?: return@collect
+                val text = when (notice) {
+                    StreamNotice.NIGHT_MODE_UNAVAILABLE -> R.string.night_mode_unavailable
+                    StreamNotice.SPEED_UNAVAILABLE -> R.string.speed_unavailable
+                }
+                Toast.makeText(requireContext(), text, Toast.LENGTH_LONG).show()
+                viewModel.streamNoticeShown()
+            }
+        }
+
         viewLifecycleOwner.lifecycleScope.launch {
             serverUrl = prefs.serverUrl.first() ?: ""
             matchFrameRateEnabled = prefs.matchFrameRate.first()
@@ -456,6 +504,7 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
             viewModel.prepare(
                 itemId, startMs, serverUrl, bookSpeed, resumedSession,
                 fileId = arguments?.getString(ARG_FILE_ID),
+                videoSpeed = arguments?.getFloat(ARG_VIDEO_SPEED, VideoSpeed.NORMAL) ?: VideoSpeed.NORMAL,
             )
             startAdminStopWatch(itemId)
 
@@ -503,6 +552,7 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
                     player?.setAudioAttributes(AudioItemTypes.MUSIC_ATTRIBUTES, /* handleAudioFocus= */ true)
                 }
                 val sourceChanged = source !== currentSource
+                val previousSource = currentSource
                 currentSource = source
                 // A freshly-downloaded external subtitle updates
                 // subtitleSources WITHOUT changing the source. The running
@@ -532,6 +582,10 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
                     // start of the episode.
                     sourceChanged && player == null -> Unit
                     sourceChanged -> {
+                        if (source.keepsPause) startPaused = pausedByUser()
+                        carryTracks(previousSource, source, state)
+                        // Before the load: it picks how the sound goes out.
+                        speedSink?.decodeAll = !AudiobookSpeed.same(state.videoSpeed, VideoSpeed.NORMAL)
                         playSource(source)
                         // The server's probed frame rate, known before the
                         // player loads a byte: the display can switch before
@@ -572,6 +626,7 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
                 currentItemType = state.item?.type.orEmpty()
                 currentItem = state.item
                 currentFile = state.file
+                burnedSubtitle = state.burnedSubtitleIndex
                 // A player taken back: the transport bar's length now comes
                 // from the item's file rather than the handoff.
                 if (retimeGlueAfterItem) {
@@ -583,7 +638,11 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
                 glue?.title = state.item?.title ?: ""
                 glue?.subtitle = state.item?.year?.toString() ?: ""
 
-                applyListeningSpeed(state.listeningRate)
+                if (VideoSpeed.appliesTo(currentItemType, currentFile)) {
+                    applyVideoSpeed(state.videoSpeed)
+                } else {
+                    applyListeningSpeed(state.listeningRate)
+                }
                 refreshSecondaryActions()
                 // Per-item setup, once — not on every emission, which
                 // restarted all four watchers and re-fetched the trickplay
@@ -1315,9 +1374,12 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
                     null,
                     icon(R.drawable.ic_speed),
                 )
+                // Its label and icon say whether it is on (showNightMode).
+                nightAction = Action(ACTION_NIGHT_ID, getString(R.string.night_mode), null, icon(R.drawable.ic_night_mode))
                 adapter.add(audioAction)
                 adapter.add(subtitleAction)
                 adapter.add(chaptersAction)
+                adapter.add(nightAction)
                 adapter.add(speedAction)
             }
 
@@ -1327,6 +1389,7 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
                     ACTION_SUBTITLE_ID -> showSubtitlePicker()
                     ACTION_CHAPTERS_ID -> showChapterPicker()
                     ACTION_SPEED_ID -> showSpeedPicker()
+                    ACTION_NIGHT_ID -> showNightModePicker()
                     else -> {
                         // Match by reference rather than id — the
                         // RewindAction / FastForwardAction subclasses
@@ -1403,6 +1466,14 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
             // instances, so after an audio-switch re-issues the session (or
             // any re-prepare) the old override silently stops matching.
             applySubtitleChoice()
+            // Loaded in place of a source that was playing: its audio track,
+            // where the player opened on another.
+            pendingAudioOrdinal?.let { ordinal ->
+                val group = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.getOrNull(ordinal) ?: return@let
+                pendingAudioOrdinal = null
+                if (!group.isSelected) selectAudioByOrdinal(ordinal)
+            }
+            syncSpeedWithAudio()
             // No frame rate from the server (an older one): the stream's.
             if (!frameRateMatched && !isAudioItem()) {
                 val fps = selectedVideoFrameRate(tracks)
@@ -1419,6 +1490,17 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
             }
             syncAudioBackdrop(tracks)
             syncKeepScreenOn(player?.isPlaying == true)
+        }
+
+        override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
+            // The player gave up the speed it was set to: its sound goes out
+            // as it is after all, and Media3 plays that at 1×. Show what
+            // plays. (Read from the player: this may be an older change,
+            // delivered after a newer one.)
+            val actual = player?.playbackParameters?.speed ?: return
+            if (AudiobookSpeed.same(actual, playbackSpeed) || !VideoSpeed.appliesTo(currentItemType, currentFile)) return
+            android.util.Log.w("PlaybackFragment", "speed $playbackSpeed not taken by the audio output: playing at $actual")
+            viewModel.setVideoSpeed(actual, contentPositionMs())
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -1509,7 +1591,7 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
                 // Paused stays paused (a video reopened after the
                 // screensaver fails here, before anyone pressed play); the
                 // display-switch hold is no pause of the user's.
-                startPaused = player?.playWhenReady == false && !heldForFrameRate
+                startPaused = pausedByUser()
                 viewModel.fallbackFromDirectPlay(pos, containerFailure)
                 return
             }
@@ -1621,6 +1703,10 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
      * blanks the TV, playback that hasn't started yet holds until the display
      * is back: the first seconds (and their sound, through a receiver) went
      * missing in the resync. Playback already under way just carries on.
+     *
+     * The video's own rate, whatever speed it is watched at: another speed
+     * would mean another blank screen at every change of it, and few TVs have
+     * a mode for 24 × 1.25.
      */
     private fun matchFrameRate(fps: Float?) {
         if (frameRateMatched || fps == null || fps <= 0f) return
@@ -1670,6 +1756,7 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
     private fun playSource(source: PlaybackSource, atMs: Long? = null) {
         val exo = player ?: return
         errorShownForSource = false
+        loadedDecoding = speedSink?.decodeAll == true
         // A server session scrubs through the positions-only provider until
         // (unless) its trickplay loads: with none, Leanback seeks at every
         // step and a resumed session re-issued itself mid-scrub (see
@@ -1878,8 +1965,10 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
         //   so the button shows only when the item has a track to pick: a
         //   picker holding nothing but "Off" would look broken.
         // - Chapters: ≥ 2 (single chapter == the whole movie, useless).
-        // - Speed: audiobooks and their chapter files only (a 2× movie is
-        //   rarely what users want, and music stays at 1×).
+        // - Night mode: a video with sound (NightMode).
+        // - Speed: audiobooks and their chapter files, and video unless its
+        //   sound can only go out as it is (syncSpeedWithAudio). Music stays
+        //   at 1×.
         //
         // After mutating the adapter, ask the host to re-bind the
         // controls row — Leanback's ControlBarPresenter is usually
@@ -1893,6 +1982,7 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
         val aa = audioAction ?: return
         val ca = chaptersAction ?: return
         val sp = speedAction ?: return
+        val na = nightAction ?: return
         val secondary = (glue?.controlsRow as? PlaybackControlsRow)?.secondaryActionsAdapter as? ArrayObjectAdapter
             ?: return
         secondary.clear()
@@ -1904,7 +1994,12 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
             secondary.add(sa)
         }
         if (chapters.size >= 2) secondary.add(ca)
-        if (AudiobookSpeed.hasSpeed(currentItemType)) secondary.add(sp)
+        if (NightMode.offered(currentItemType, currentFile)) {
+            showNightMode()
+            secondary.add(na)
+        }
+        val videoSpeed = VideoSpeed.appliesTo(currentItemType, currentFile) && trackTakesSpeed
+        if (AudiobookSpeed.hasSpeed(currentItemType) || videoSpeed) secondary.add(sp)
 
         // Force a row re-bind so a stale ControlBarPresenter view
         // doesn't keep showing the pre-refresh button set.
@@ -2048,7 +2143,8 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
     }
 
     /**
-     * The renderers ExoPlayer.Builder builds by default, with render-time
+     * The renderers ExoPlayer.Builder builds by default, with two changes: an
+     * audio output that can be sped up ([SpeedAudioSink]), and render-time
      * ("legacy") subtitle decoding kept on in the text renderer, for the HLS
      * side-loads in playSource. Those are SingleSampleMediaSources, which pass
      * the renderer the raw WebVTT file; since Media3 1.4 the renderer takes
@@ -2070,6 +2166,15 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
     @androidx.annotation.OptIn(androidx.media3.common.util.ExperimentalApi::class)
     private fun subtitleRenderersFactory(ctx: android.content.Context): androidx.media3.exoplayer.RenderersFactory =
         object : androidx.media3.exoplayer.DefaultRenderersFactory(ctx) {
+            override fun buildAudioSink(
+                context: android.content.Context,
+                enableFloatOutput: Boolean,
+                enableAudioOutputPlaybackParams: Boolean,
+            ): androidx.media3.exoplayer.audio.AudioSink? =
+                super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParams)
+                    ?.let { SpeedAudioSink(it, SpeedAudioSink.deviceDecodes(context)) }
+                    ?.also { speedSink = it }
+
             override fun buildTextRenderers(
                 context: android.content.Context,
                 output: androidx.media3.exoplayer.text.TextOutput,
@@ -2084,15 +2189,24 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
         }
 
     private fun showSpeedPicker() {
-        val labels = AudiobookSpeed.PRESETS.map { AudiobookSpeed.label(it) }.toTypedArray()
+        val book = AudiobookSpeed.hasSpeed(currentItemType)
+        val presets = if (book) AudiobookSpeed.PRESETS else VideoSpeed.PRESETS
+        val labels = presets.map { AudiobookSpeed.label(it) }.toTypedArray()
         // Check the current speed so the user can see what's active (was a plain
         // setItems list with no indication of the current selection). -1 (none
         // checked) when the book is at a speed set elsewhere between presets.
-        val checked = AudiobookSpeed.presetIndex(playbackSpeed)
+        val checked = if (book) AudiobookSpeed.presetIndex(playbackSpeed) else VideoSpeed.presetIndex(playbackSpeed)
         AlertDialog.Builder(requireContext(), R.style.PlayerDialog)
             .setTitle(R.string.speed)
             .setSingleChoiceItems(labels, checked) { d, idx ->
-                val chosen = AudiobookSpeed.PRESETS[idx]
+                val chosen = presets[idx]
+                if (!book) {
+                    // The state it changes puts the player at it
+                    // (applyVideoSpeed), now or with a new stream.
+                    viewModel.setVideoSpeed(chosen, contentPositionMs())
+                    d.dismiss()
+                    return@setSingleChoiceItems
+                }
                 // Straight onto the live player — pitch is kept (Media3's
                 // PlaybackParameters(speed) leaves pitch at 1). The same
                 // instance goes to the background service on HOME / BACK, so
@@ -2107,12 +2221,115 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
     }
 
     /**
+     * Night mode on or off, its row for On saying what it does. The checked
+     * row is what is playing: Off while the server can't filter this video,
+     * even with the choice remembered as on.
+     */
+    private fun showNightModePicker() {
+        val on = android.text.SpannableStringBuilder(getString(R.string.setting_on))
+        val hintStart = on.append('\n').length
+        on.append(getString(R.string.night_mode_hint))
+            .setSpan(android.text.style.RelativeSizeSpan(0.8f), hintStart, on.length, 0)
+        AlertDialog.Builder(requireContext(), R.style.PlayerDialog)
+            .setTitle(R.string.night_mode)
+            .setSingleChoiceItems(arrayOf<CharSequence>(getString(R.string.setting_off), on), if (nightModePlays) 1 else 0) { d, idx ->
+                d.dismiss()
+                viewModel.setNightMode(
+                    on = idx == 1,
+                    audioOrdinal = audioOrdinalPlaying(),
+                    burnSubtitleIndex = SubtitleCarry.burnFor(
+                        shownTextTrack(), subtitleStreams, viewModel.uiState.value.subtitleSources,
+                    ),
+                    contentPositionMs = { if (player == null) null else contentPositionMs() },
+                )
+            }
+            .show()
+            .trackOpen()
+    }
+
+    /** The stream playing has its sound filtered for night mode. */
+    private val nightModePlays: Boolean
+        get() = (viewModel.uiState.value.source as? PlaybackSource.Hls)?.nightMode == true
+
+    /** Reflect [nightModePlays] in the action's icon and label. */
+    private fun showNightMode() {
+        val on = nightModePlays
+        val state = getString(if (on) R.string.setting_on else R.string.setting_off)
+        nightAction?.apply {
+            label1 = "${getString(R.string.night_mode)} · $state"
+            icon = androidx.core.content.ContextCompat.getDrawable(
+                requireContext(), if (on) R.drawable.ic_night_mode_on else R.drawable.ic_night_mode,
+            )
+        }
+    }
+
+    /** Where the player is in the title (content time), from the source it is
+     *  reading. */
+    private fun contentPositionMs(): Long =
+        (player?.currentPosition ?: 0L) + ((currentSource as? PlaybackSource.Hls)?.offsetMs ?: 0L)
+
+    /** Paused, and not just held for the display to switch modes. */
+    private fun pausedByUser(): Boolean = player?.playWhenReady == false && !heldForFrameRate
+
+    /**
+     * Play the video at [speed] (pitch kept, as for a book). At any speed but
+     * 1× surround sound has to be decoded here instead of going to the
+     * receiver as it is (SpeedAudioSink), and at 1× it goes there again: the
+     * source loads again where it is when that changes how its sound goes out.
+     */
+    private fun applyVideoSpeed(speed: Float) {
+        val exo = player ?: return
+        showSpeed(speed)
+        speedSink?.decodeAll = !AudiobookSpeed.same(speed, VideoSpeed.NORMAL)
+        syncSpeedWithAudio()
+        if (!AudiobookSpeed.same(exo.playbackParameters.speed, speed)) exo.setPlaybackSpeed(speed)
+    }
+
+    /**
+     * Bring the sound playing in line with the speed: load the source again
+     * when its tracks were selected for the other way out, and take the speed
+     * button (and any speed) away while the track can only go out as it is.
+     */
+    private fun syncSpeedWithAudio() {
+        val exo = player ?: return
+        val sink = speedSink ?: return
+        val source = currentSource ?: return
+        // Between sources; the new one's tracks bring this back.
+        if (exo.currentTracks.isEmpty || !VideoSpeed.appliesTo(currentItemType, currentFile)) return
+        val format = exo.currentTracks.groups
+            .firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+            ?.let { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let(group::getTrackFormat) }
+        val takesSpeed = sink.canChangeSpeed(format)
+        if (takesSpeed != trackTakesSpeed) {
+            trackTakesSpeed = takesSpeed
+            refreshSecondaryActions()
+        }
+        if (!takesSpeed) {
+            if (!AudiobookSpeed.same(playbackSpeed, VideoSpeed.NORMAL)) {
+                viewModel.setVideoSpeed(VideoSpeed.NORMAL, contentPositionMs())
+            }
+            return
+        }
+        // Not a player that stopped or finished: that would start it again.
+        val live = exo.playbackState == Player.STATE_READY || exo.playbackState == Player.STATE_BUFFERING
+        if (live && sink.decodeAll != loadedDecoding && sink.loadsForSpeed(format)) {
+            startPaused = pausedByUser()
+            // The player ranks tracks by how they play, so it could open on
+            // another one now.
+            if (source is PlaybackSource.DirectPlay && !source.optimized) pendingAudioOrdinal = audioOrdinalPlaying()
+            playSource(source, atMs = exo.currentPosition)
+            if (!AudiobookSpeed.same(exo.playbackParameters.speed, playbackSpeed)) exo.setPlaybackSpeed(playbackSpeed)
+        }
+    }
+
+    /**
      * Put the player at the right speed for the item on screen: an audiobook
      * (or a chapter of one) at the book's saved speed once the ViewModel has
-     * it, anything else at 1×. The player can be one reclaimed from the
-     * background service, so it may already be at a book's speed — which is
-     * right for that book and wrong for anything else. Until the lookup
-     * returns, a book keeps whatever the player is at.
+     * it, anything else at 1× (a video's speed is applyVideoSpeed's). The
+     * player can be one reclaimed from the background service, so it may
+     * already be at a book's speed — which is right for that book and wrong
+     * for anything else. Until the lookup returns, a book keeps whatever the
+     * player is at.
      */
     private fun applyListeningSpeed(rate: Float?) {
         // A book's saved speed can arrive after HOME handed the player over:
@@ -2535,6 +2752,50 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
         }
     }
 
+    /** [playingAudioOrdinal], from the player itself on direct play: with
+     *  neither a pick nor a preferred language it goes by the file's flags. */
+    private fun audioOrdinalPlaying(): Int {
+        val source = currentSource
+        val selected = if (source is PlaybackSource.DirectPlay && !source.optimized) {
+            player?.currentTracks?.groups?.filter { it.type == C.TRACK_TYPE_AUDIO }?.indexOfFirst { it.isSelected }
+        } else {
+            null
+        }
+        return selected?.takeIf { it in audioStreams.indices } ?: playingAudioOrdinal()
+    }
+
+    /**
+     * Keep the subtitle and audio track on screen when the title moves from
+     * the file itself to a server session or back mid-play (night mode, a
+     * fallback): the two name their subtitles differently (SubtitleCarry), and
+     * the file opens on the player's own choice of audio. A subtitle the saved
+     * preference picked is picked again for the new source instead. Before
+     * [to] loads: what shows is read from the outgoing one.
+     */
+    private fun carryTracks(from: PlaybackSource?, to: PlaybackSource, state: PlaybackUiState) {
+        from ?: return
+        if (from.sideLoadsAllSubtitles != to.sideLoadsAllSubtitles) {
+            val choice = userSubtitleChoice ?: if (preferenceSubtitleChoice == null) shownTextTrack() else null
+            userSubtitleChoice = if (to.sideLoadsAllSubtitles) {
+                SubtitleCarry.toSession(choice, subtitleStreams, state.subtitleSources)
+            } else {
+                SubtitleCarry.toFile(choice, burnedSubtitle, subtitleStreams)
+            }
+        }
+        val opensFile = to is PlaybackSource.DirectPlay && !to.optimized
+        pendingAudioOrdinal = activeAudioIndex.takeIf { from is PlaybackSource.Hls && opensFile && it in audioStreams.indices }
+    }
+
+    /** The text track the player renders, in [userSubtitleChoice]'s key form;
+     *  null for none. */
+    private fun shownTextTrack(): String? {
+        val active = player?.currentTracks?.groups
+            ?.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected } ?: return null
+        sideLoadIdOf(active)?.let { return "id:$it" }
+        val ordinal = containerTextGroups().indexOfFirst { it.mediaTrackGroup == active.mediaTrackGroup }
+        return if (ordinal < 0) null else "ord:$ordinal"
+    }
+
     /** Direct-play audio selection by ORDINAL among the player's audio
      *  groups (container order matches `audio_streams` order), not by
      *  language — two same-language tracks (5.1 + stereo, commentary)
@@ -2839,7 +3100,8 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
         // one, or leaves the app from a root player. Always popping and
         // pushing gave a root player (a Watch Next tile, a transfer) an entry
         // to come back to, so BACK from episode 2 played episode 1 again.
-        replaceSelfWith(newInstance(ep.id, 0, bookSpeed))
+        // The next episode, at the speed this one was watched at.
+        replaceSelfWith(newInstance(ep.id, 0, bookSpeed, videoSpeed = viewModel.uiState.value.videoSpeed))
     }
 
     /** Leave the player screen at the end of playback (nothing next, Up
@@ -2998,7 +3260,14 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
         // Stopped again meanwhile: kept for the next wake.
         if (!isAdded || parentFragmentManager.isStateSaved) return true
         videoStoppedAtMs = null
-        replaceSelfWith(newInstance(itemId, resumeMs, startPaused = true, fileId = arguments?.getString(ARG_FILE_ID)))
+        replaceSelfWith(
+            newInstance(
+                itemId, resumeMs,
+                startPaused = true,
+                fileId = arguments?.getString(ARG_FILE_ID),
+                videoSpeed = viewModel.uiState.value.videoSpeed,
+            ),
+        )
         return true
     }
 

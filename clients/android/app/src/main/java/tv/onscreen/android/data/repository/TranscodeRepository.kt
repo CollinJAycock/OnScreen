@@ -32,6 +32,8 @@ class TranscodeRepository @Inject constructor(
         supportsHevc: Boolean = true,
         supportsAv1: Boolean = false,
         burnSubtitleStreamIndex: Int? = null,
+        nightMode: Boolean = false,
+        playbackRate: Float = 1f,
     ): TranscodeSession {
         return try {
             api.startTranscode(
@@ -45,6 +47,8 @@ class TranscodeRepository @Inject constructor(
                     supports_hevc = supportsHevc,
                     supports_av1 = supportsAv1,
                     burn_subtitle_stream_index = burnSubtitleStreamIndex,
+                    night_mode = if (nightMode) true else null,
+                    playback_rate = playbackRate.takeIf { it > 1f }?.toDouble(),
                 )
             ).data
         } catch (e: HttpException) {
@@ -66,10 +70,14 @@ class TranscodeRepository @Inject constructor(
      *  same refusal one call later (or, for a direct play, as a bare stream
      *  error with no reason). The device's X-Client-Capabilities
      *  header (added by AuthInterceptor) tells the server what this device can
-     *  decode. See docs/capability-profiles.md. */
-    suspend fun decide(itemId: String, fileId: String?): PlaybackDecision? {
+     *  decode. See docs/capability-profiles.md. [nightMode] asks for the
+     *  verdict with the sound filtered (PlaybackDecision.night_mode). */
+    suspend fun decide(itemId: String, fileId: String?, nightMode: Boolean = false): PlaybackDecision? {
         return try {
-            api.playbackDecision(itemId, PlaybackDecisionRequest(file_id = fileId)).data
+            api.playbackDecision(
+                itemId,
+                PlaybackDecisionRequest(file_id = fileId, night_mode = if (nightMode) true else null),
+            ).data
         } catch (e: HttpException) {
             StreamLimit.of(e)?.let { throw it }
             when (val refusal = HeartbeatRefusal.forbidden(e)) {

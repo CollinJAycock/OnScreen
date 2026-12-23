@@ -1,5 +1,7 @@
 package tv.onscreen.android.playback
 
+import tv.onscreen.android.data.model.ItemFile
+
 /**
  * Which item types the TV app plays as audio. Pure, JVM-tested in
  * AudioItemTypesTest.
@@ -22,6 +24,11 @@ object AudioItemTypes {
 
     fun isAudio(type: String?): Boolean =
         type == TRACK || type == AudiobookSpeed.AUDIOBOOK || type == AudiobookSpeed.CHAPTER
+
+    /** Whether [file] of an item of [type] is a video: not one of the audio
+     *  types, and with a picture of its own (a podcast episode has none). */
+    fun isVideo(type: String?, file: ItemFile?): Boolean =
+        !isAudio(type) && !file?.video_codec.isNullOrBlank()
 
     const val TRACK = "track"
 

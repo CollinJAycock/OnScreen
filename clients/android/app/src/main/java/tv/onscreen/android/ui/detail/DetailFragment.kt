@@ -251,7 +251,7 @@ class DetailFragment : Fragment() {
 
         bindTitle(root, titleView, item)
 
-        // Year · rating · runtime · genres · studios / networks (v2.6).
+        // Year · rating · runtime · scores · genres · studios / networks (v2.6).
         val parts = DetailMeta.lineParts(item)
         subtitleView.text = parts.joinToString(" · ") { it.resolve(requireContext()) }
         subtitleView.visibility = if (parts.isEmpty()) View.GONE else View.VISIBLE
