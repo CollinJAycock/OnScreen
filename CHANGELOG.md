@@ -59,6 +59,12 @@ API change lands only when every first-party client moves with it — see
 
 ### Fixed
 
+- **A server with a large library answers sooner after a restart.** It read
+  every library folder, to watch them for changes, before it started
+  listening: with nothing cached, right after a reboot, that could take
+  minutes, during which a reverse proxy showed a 502. It now does that in
+  the background. A file added to a folder it hasn't reached yet is found
+  by the next scan.
 - Restoring a backup no longer reports errors when the database's
   extensions belong to another role, as on managed Postgres.
 - The Postgres health check in the compose files no longer passes while
