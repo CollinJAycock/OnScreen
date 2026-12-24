@@ -75,8 +75,14 @@ requests then flow both ways over that connection.
 servers, like a browser's to a website. Neither home installs anything else or
 joins the other's network, and the design never relies on one.
 
+OnScreen can open the port itself: the link gets the same automatic port
+mapping as Remote access (UPnP, PCP or NAT-PMP, `internal/portmap`), as a
+second mapping for its own port. As there, it works with host networking or
+outside Docker.
+
 Some providers put many homes behind one public address (CGNAT), so there is
-no port to open. Starlink's default is like this, though it does give every
+no port to open. The router gives this away by reporting a private "public"
+address, and the page then says that the other home has to be the open one. Starlink's default is like this, though it does give every
 customer IPv6; T-Mobile Home Internet customers report the same, with incoming
 IPv6 blocked as well. Dynamic DNS doesn't help there: the name would point at
 the provider, not the home.
@@ -120,7 +126,10 @@ containers such as ddclient.
 - **TLS 1.3 with both servers' keys pinned.** Certificates are self-signed and
   only carry the key; names, dates and authorities are ignored, so nothing
   expires and wrong clocks don't matter. A caller without a paired key is
-  refused in the handshake and never reaches any OnScreen code.
+  refused in the handshake and never reaches any OnScreen code. **One
+  exception:** while an invite is open, an unknown key may make one kind of
+  request, presenting that invite. With no invite open it is refused like
+  anyone else.
 - **Post-quantum, with no fallback:**
   - *Agreeing on the secret:* X25519MLKEM768 or SecP384r1MLKEM1024, and nothing
     else. Both combine a classical and a post-quantum method, so an attacker
@@ -174,6 +183,20 @@ A second program tested the handshake on Go 1.27.5:
 | The paired server offering only classical key agreement | Refused |
 | A caller with an Ed25519 key | Refused |
 | Cost of each connection | 20 KB and about half a millisecond, against 4 KB with Ed25519. Links stay open, so it's paid rarely |
+
+Phase 1 was then tested as two complete servers in containers, on a made-up
+internet with public-style addresses:
+
+| Test | Result |
+|---|---|
+| Invite, then approve; and invite from the closed home, then reply code | Linked within a second |
+| Neither home open | Says so, and what to do |
+| The closed home gets a new address | Linked again after 38 s |
+| The open home gets a new address, and its name follows | Linked again after 28 s |
+| One side unlinks, or turns the feature off | The other side knows at once |
+
+Most of those 28 to 38 seconds is noticing that the old connection is dead (a
+ping every 30 s, given 10 s to answer).
 
 Not tested yet: real routers, a real shared address, packet loss, IPv6, and
 players' behaviour during a drop.
