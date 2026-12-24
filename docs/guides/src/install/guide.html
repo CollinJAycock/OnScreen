@@ -111,6 +111,7 @@
   .note::before { content: "NOTE"; color: var(--note-rule); }
   .warn::before { content: "WARNING"; color: var(--warn-rule); }
   .new::before { content: "NEW IN v2.6"; color: var(--accent); }
+  .new.v33::before { content: "NEW IN v3.3"; }
   .note p:last-child, .warn p:last-child, .new p:last-child,
   .note ul:last-child, .warn ul:last-child, .new ul:last-child { margin-bottom: 0; }
 
@@ -142,13 +143,13 @@
   <div>
     <div class="brand">ONSCREEN</div>
     <h1>Install &amp; Administration Guide</h1>
-    <div class="sub">Self-hosted media server &middot; version 2.6, updated for 3.2</div>
+    <div class="sub">Self-hosted media server &middot; updated for version 3.3</div>
   </div>
   <div class="meta">
     <p><strong>Audience:</strong> people who install, configure and run an OnScreen server.</p>
     <p><strong>Covers:</strong> the Go server and its transcode workers, PostgreSQL and Valkey, the web admin pages, and the settings the TV, phone, Roku, Xbox and desktop apps depend on.</p>
-    <p><strong>Written:</strong> October 2026, against the v2.6 release candidate. Where a setting is described as &ldquo;new in v2.6&rdquo; it does not exist in v2.5.x.</p>
-    <p><strong>Updated:</strong> December 2026 for v3.2: subtitles by language, two-factor (enrolling asks for the password; admins can reset it), backup downloads with a password step-up, sign-in caps, RTMP off by default, object storage and linked media, <code>NODE_ID</code>, and the missing-art task. Everything else still reads as v2.6; <a href="https://github.com/CollinJAycock/OnScreen/blob/main/CHANGELOG.md">CHANGELOG.md</a> and <code>docs/deployment.md</code> cover the releases since.</p>
+    <p><strong>Written:</strong> October 2026, against the v2.6 release candidate, and updated since. Where a setting is described as &ldquo;new in v2.6&rdquo; it does not exist in v2.5.x.</p>
+    <p><strong>Updated:</strong> December 2026 for v3.3: installing with an ordinary database role (<a href="#s2-2">2.2</a>, <a href="#s3-4">3.4</a>), Dolby Vision (<a href="#s6-10">6.10</a>), night mode and video speed (<a href="#s6-11">6.11</a>) and upgrading (<a href="#s10-3">10.3</a>). Earlier in December, for v3.2: subtitles by language, two-factor, backup downloads, sign-in caps, RTMP, object storage, linked media, <code>NODE_ID</code> and the missing-art task. The rest was written for v2.6; <a href="https://github.com/CollinJAycock/OnScreen/blob/main/CHANGELOG.md">CHANGELOG.md</a> and <code>docs/deployment.md</code> cover every release since.</p>
     <p class="small">Screens in this guide come from a development server; names and addresses in them are placeholders.</p>
   </div>
 </section>
@@ -218,6 +219,7 @@
         <li><a href="#s6-8"><span class="n">6.8</span>Subtitles</a></li>
         <li><a href="#s6-9"><span class="n">6.9</span>Audio passthrough on remux</a></li>
         <li><a href="#s6-10"><span class="n">6.10</span>Dolby Vision</a></li>
+        <li><a href="#s6-11"><span class="n">6.11</span>Night mode and video speed</a></li>
       </ol></li>
     <li><a href="#ch7"><span class="n">7</span>Users and security</a>
       <ol>
@@ -255,7 +257,7 @@
       <ol>
         <li><a href="#s10-1"><span class="n">10.1</span>Scheduled tasks</a></li>
         <li><a href="#s10-2"><span class="n">10.2</span>Backup and restore</a></li>
-        <li><a href="#s10-3"><span class="n">10.3</span>Upgrading from v2.5 to v2.6</a></li>
+        <li><a href="#s10-3"><span class="n">10.3</span>Upgrading</a></li>
         <li><a href="#s10-4"><span class="n">10.4</span>Monitoring, metrics and logs</a></li>
         <li><a href="#s10-5"><span class="n">10.5</span>High availability (optional)</a></li>
       </ol></li>
@@ -330,7 +332,7 @@
 <h2 id="s1-5"><span class="num">1.5</span>Client apps</h2>
 <ul>
   <li><strong>Web</strong>: served by the server itself at its root URL; also the admin interface.</li>
-  <li><strong>Android TV / Google TV and Fire TV</strong>, <strong>Android phone</strong>, <strong>Samsung (Tizen)</strong>, <strong>LG (webOS)</strong>, <strong>Roku</strong>, <strong>Xbox</strong> (a shell over the TV web app the server serves at <code>/tvapp/</code>) and the <strong>desktop</strong> app (Windows and Linux).</li>
+  <li><strong>Android TV / Google TV and Fire TV</strong>, <strong>Android phone</strong>, <strong>Samsung (Tizen)</strong>, <strong>LG (webOS)</strong>, <strong>Roku</strong>, <strong>Xbox</strong> (a shell over the TV web app the server serves at <code>/tvapp/</code>) the <strong>desktop</strong> app (Windows and Linux) and an add-on for <strong>Kodi</strong>.</li>
   <li><strong><code>onscreen-cli</code></strong>: a terminal client that browses a server and plays through mpv.</li>
 </ul>
 <p>TV apps sign in by showing a pairing code that a signed-in user claims from the web app or phone. Since v2.6 every app plays the server's play decision (<a href="#s6-1">6.1</a>), so the admin settings in this guide apply on all of them.</p>
@@ -347,10 +349,10 @@
   <tr><td>Windows portable zip / Linux tarball</td><td>Test deployments on real hardware; dependencies through Docker Compose.</td><td><a href="#s2-4">2.4</a>, <a href="#s2-5">2.5</a></td></tr>
   <tr><td>From source</td><td>Developers and bare-metal installs under systemd.</td><td><a href="#s2-6">2.6</a></td></tr>
 </table>
-<div class="note"><p>The Windows installer, Windows zip and Linux tarball are built from the repository with <code>make installer-windows-msi</code>, <code>make installer-windows</code> and <code>make installer-linux</code>. The GitHub release itself carries the Docker image and plain server/worker binaries.</p></div>
+<div class="note"><p>Each <a href="https://github.com/CollinJAycock/OnScreen/releases">GitHub release</a> carries the Windows installer and zip, the Linux tarball, the desktop apps, plain server and worker binaries, and checksums. They aren't code-signed, so Windows warns before running them. You can build them yourself with <code>make installer-windows-msi</code>, <code>make installer-windows</code> and <code>make installer-linux</code>.</p></div>
 
 <h2 id="s2-2"><span class="num">2.2</span>Docker Compose (CPU image)</h2>
-<p>Release images are published as <code>ghcr.io/collinjaycock/onscreen:&lt;version&gt;</code>, with <code>:&lt;major&gt;.&lt;minor&gt;</code> and <code>:&lt;major&gt;</code> tags that follow the latest patch. The examples use <code>:2.6</code>; pin a full version (for example <code>:2.6.0</code>) if you want upgrades only when you change the tag.</p>
+<p>Release images are published as <code>ghcr.io/collinjaycock/onscreen:&lt;version&gt;</code>, with <code>:&lt;major&gt;.&lt;minor&gt;</code> and <code>:&lt;major&gt;</code> tags that follow the latest patch. The examples use <code>:3</code>, which follows every 3.x release. Use <code>:3.3</code> to get only its fixes, or a full version such as <code>:3.3.0</code> to change nothing until you change the tag.</p>
 <h3>1. Create a project directory and a <code>.env</code> file</h3>
 <pre><code>mkdir onscreen &amp;&amp; cd onscreen
 
@@ -360,22 +362,34 @@ DB_PASS=$(openssl rand -hex 24)
 SECRET_KEY=${SECRET_KEY}
 EOF</code></pre>
 <p><code>DB_PASS</code> is required (Compose refuses to start without it). <code>SECRET_KEY</code> must be a real random key: the server refuses to boot with a placeholder value. Keep a copy of both somewhere safe (<a href="#s3-3">3.3</a>).</p>
-<h3>2. Create <code>docker-compose.yml</code></h3>
+<h3>2. Create <code>init-app-role.sql</code></h3>
+<p>PostgreSQL runs this once, when it creates its data directory. It gives OnScreen an ordinary database role, <code>onscreen</code>, instead of the image's superuser (<a href="#s3-4">3.4</a>).</p>
+<pre><code>cat &gt; init-app-role.sql &lt;&lt;'EOF'
+\getenv pw POSTGRES_PASSWORD
+SET log_statement = 'none';
+SET log_min_duration_statement = -1;
+SET log_min_error_statement = 'panic';
+CREATE ROLE onscreen LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
+  PASSWORD :'pw';
+ALTER DATABASE :"DBNAME" OWNER TO onscreen;
+ALTER ROLE CURRENT_USER PASSWORD NULL;
+EOF</code></pre>
+<h3>3. Create <code>docker-compose.yml</code></h3>
 <pre class="long"><code>name: onscreen
 
 services:
   postgres:
     image: pgvector/pgvector:pg16   # any PostgreSQL 16+ image works
     environment:
-      POSTGRES_USER: onscreen
       POSTGRES_PASSWORD: ${DB_PASS:?DB_PASS is required}
       POSTGRES_DB: onscreen
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./init-app-role.sql:/docker-entrypoint-initdb.d/05-app-role.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U onscreen"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U onscreen"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -393,7 +407,7 @@ services:
   # Runs the goose binary and migrations bundled in the image,
   # so the schema always matches the image version.
   migrate:
-    image: ghcr.io/collinjaycock/onscreen:2.6
+    image: ghcr.io/collinjaycock/onscreen:3
     entrypoint: ["/usr/local/bin/goose"]
     depends_on:
       postgres:
@@ -404,7 +418,7 @@ services:
     restart: "no"
 
   server:
-    image: ghcr.io/collinjaycock/onscreen:2.6
+    image: ghcr.io/collinjaycock/onscreen:3
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -414,6 +428,9 @@ services:
       DATABASE_URL: postgres://onscreen:${DB_PASS:?DB_PASS is required}@postgres:5432/onscreen?sslmode=disable
       VALKEY_URL: redis://valkey:6379
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY required}
+      # This server's name in Settings > Nodes. Without it, a container's
+      # host name is used, which changes at every upgrade.
+      NODE_ID: onscreen
       # Container loopback is unreachable through a port publish;
       # the host side stays loopback-only.
       METRICS_ADDR: "0.0.0.0:7071"
@@ -423,6 +440,8 @@ services:
       - "127.0.0.1:7071:7071"
     volumes:
       - /path/to/your/media:/media:ro
+      - backup_data:/var/backups/onscreen   # scheduled database backups
+      - cache_data:/var/cache/onscreen
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:7070/health/live || exit 1"]
       interval: 10s
@@ -430,11 +449,13 @@ services:
       retries: 10
 
 volumes:
-  postgres_data:</code></pre>
+  postgres_data:
+  backup_data:
+  cache_data:</code></pre>
 <p>Replace <code>/path/to/your/media</code> with your media folder and point libraries at the container path (<code>/media/...</code>). Use <code>:ro</code> unless you want OnScreen to write next to your media (NFO files, downloaded artwork, podcast episodes, DVR recordings).</p>
-<p>The image stores its cache at <code>/var/cache/onscreen</code> (a declared volume). Mount a named volume there if you want resized artwork, thumbnails and converted downloads to survive re-creating the container.</p>
+<p>The cache volume keeps resized artwork, thumbnails and converted downloads when the container is re-created. A new install backs up its database every night into the backup volume; copy those files to another machine now and then (<a href="#s10-2">10.2</a>).</p>
 <div class="note"><p><strong>No separate migrate step?</strong> Drop the <code>migrate</code> service and its <code>depends_on</code> entries, and set <code>AUTO_MIGRATE: "true"</code> on the server. It then applies pending migrations at startup, before serving.</p></div>
-<h3>3. Start and verify</h3>
+<h3>4. Start and verify</h3>
 <pre><code>docker compose up -d
 curl http://localhost:7070/health/live
 docker compose logs -f server</code></pre>
@@ -442,7 +463,7 @@ docker compose logs -f server</code></pre>
 <h3>Adding a standalone worker</h3>
 <p>The server already contains an embedded transcode worker. To add a separate worker container (for example on the same host with a different encoder, or to keep transcoding out of the server process), add a service like this; every worker needs the same <code>SECRET_KEY</code> as the server:</p>
 <pre class="long"><code>  worker:
-    image: ghcr.io/collinjaycock/onscreen:2.6
+    image: ghcr.io/collinjaycock/onscreen:3
     entrypoint: ["/usr/local/bin/worker"]
     depends_on:
       migrate:
@@ -513,14 +534,14 @@ docker build -f docker/Dockerfile.gpu -t onscreen:gpu .</code></pre>
 
 <h2 id="s2-4"><span class="num">2.4</span>Windows installer and portable zip</h2>
 <h3>All-in-one installer (<code>OnScreen-Setup-&lt;version&gt;.exe</code>)</h3>
-<p>Built with <code>make installer-windows-msi</code> (Inno Setup). It bundles the server and worker, FFmpeg (Gyan.dev full build with NVENC, QSV, AMF and AV1), WinSW, portable PostgreSQL 17 and Redis for Windows. The wizard offers two modes:</p>
+<p>On each GitHub release. It bundles the server and worker, FFmpeg (Gyan.dev full build with NVENC, QSV, AMF and AV1), WinSW, portable PostgreSQL 17 and Redis for Windows. The wizard offers two modes:</p>
 <ul>
-  <li><strong>Full</strong> (default): installs to <code>C:\Program Files\OnScreen</code>, initialises a PostgreSQL cluster in <code>%ProgramData%\OnScreen\pgdata</code> (with <code>scram-sha-256</code> authentication), generates a random database password and <code>SECRET_KEY</code>, writes <code>.env</code>, applies migrations, and registers three Windows services (PostgreSQL, Redis, OnScreen). It then opens <code>http://localhost:7070</code> for setup.</li>
+  <li><strong>Full</strong> (default): installs to <code>C:\Program Files\OnScreen</code>, initialises a PostgreSQL cluster in <code>%ProgramData%\OnScreen\pgdata</code> (with <code>scram-sha-256</code> authentication and an ordinary role for OnScreen), generates a random database password and <code>SECRET_KEY</code>, writes <code>.env</code>, applies migrations, and registers three Windows services (PostgreSQL, Redis, OnScreen). It then opens <code>http://localhost:7070</code> for setup.</li>
   <li><strong>Worker</strong>: joins an existing server's fleet. Enter the primary's <code>DATABASE_URL</code>, <code>VALKEY_URL</code> and <code>SECRET_KEY</code> and this machine's <code>WORKER_ADDR</code>. The worker runs as an at-logon <em>interactive scheduled task</em> named <code>OnScreenWorker</code>, not a service, because a service runs in session 0 without GPU access.</li>
 </ul>
 <p>The install folder and <code>%ProgramData%\OnScreen</code> are restricted to SYSTEM and Administrators (Users read/execute on the program folder); <code>.env</code> and the service files are SYSTEM and Administrators only. Uninstalling stops and removes the services and task, and asks whether to delete the database and logs.</p>
 <h3>Portable zip (<code>onscreen-windows-amd64-&lt;version&gt;.zip</code>)</h3>
-<p>Built with <code>make installer-windows</code>. It runs PostgreSQL and Valkey in Docker Desktop:</p>
+<p>On each GitHub release. It runs PostgreSQL and Valkey in Docker Desktop:</p>
 <pre><code># elevated PowerShell
 cd "C:\Program Files\OnScreen"
 copy .env.example .env      # set SECRET_KEY at minimum
@@ -530,7 +551,7 @@ copy .env.example .env      # set SECRET_KEY at minimum
 <p>Extract under <code>C:\Program Files</code>: a folder directly under <code>C:\</code> inherits write access for every signed-in user, which would let any local account replace the binaries of a service running as LocalSystem. <code>install-service.ps1</code> resets the folder permissions anyway. Logs go to <code>logs\onscreen.out.log</code> and <code>logs\onscreen.err.log</code>; manage the service with <code>Restart-Service OnScreen</code>.</p>
 
 <h2 id="s2-5"><span class="num">2.5</span>Linux portable tarball</h2>
-<p>Built with <code>make installer-linux</code>. It contains <code>server</code>, <code>worker</code>, <code>goose</code>, the migrations, <code>migrate.sh</code>, start and service scripts, and a Compose file for PostgreSQL and Valkey. It does <strong>not</strong> bundle FFmpeg: install your distribution's (<code>sudo apt install ffmpeg</code>), which already uses the right VAAPI driver for your GPU.</p>
+<p>On each GitHub release. It contains <code>server</code>, <code>worker</code>, <code>goose</code>, the migrations, <code>migrate.sh</code>, start and service scripts, and a Compose file for PostgreSQL and Valkey. It does <strong>not</strong> bundle FFmpeg: install your distribution's (<code>sudo apt install ffmpeg</code>), which already uses the right VAAPI driver for your GPU.</p>
 <pre><code>tar -xzf onscreen-linux-amd64-&lt;VERSION&gt;.tar.gz
 cd onscreen-linux-amd64-&lt;VERSION&gt;
 chmod +x *.sh server worker goose
@@ -757,7 +778,7 @@ OLD_SECRET_KEY=&lt;current&gt; SECRET_KEY=&lt;new&gt; DATABASE_URL=&lt;dsn&gt; g
 make migrate DATABASE_URL="postgres://onscreen:pass@localhost:5432/onscreen?sslmode=disable"
 goose -dir internal/db/migrations postgres "$DATABASE_URL" up
 docker run --rm --network host --entrypoint /usr/local/bin/goose \
-  ghcr.io/collinjaycock/onscreen:2.6 -dir /migrations postgres "$DATABASE_URL" up
+  ghcr.io/collinjaycock/onscreen:3 -dir /migrations postgres "$DATABASE_URL" up
 DATABASE_URL=... ./bin/server migrate          # the binary embeds the migrations
 docker exec &lt;container&gt; /usr/local/bin/server migrate
 
@@ -765,6 +786,17 @@ docker exec &lt;container&gt; /usr/local/bin/server migrate
 goose -dir internal/db/migrations postgres "$DATABASE_URL" status</code></pre>
 <p>The Windows installer, the Windows zip's <code>start.ps1</code>/<code>install-service.ps1</code> and the Linux tarball's <code>migrate.sh</code> (run by <code>start.sh</code> and the systemd unit) apply migrations for you.</p>
 <p>If the first migration fails creating an extension, create <code>pg_trgm</code>, <code>pgcrypto</code> and <code>unaccent</code> once as a superuser (on distributions that split them out, install the PostgreSQL contrib package).</p>
+<h3>The database role</h3>
+<div class="new v33">
+<p>OnScreen needs a role that owns its database, and nothing more. New installs get one. In Docker installs created before v3.3, <code>onscreen</code> is the PostgreSQL superuser, which would let an SQL injection or a crafted backup run commands on the database host. They keep working, and the server logs a warning at startup.</p>
+</div>
+<p>Converting one is optional and takes a minute. The role keeps its name and password, so <code>DATABASE_URL</code> and <code>DB_PASS</code> don't change. Take a backup, then, in the folder with your Compose file:</p>
+<pre><code>REPO=https://raw.githubusercontent.com/CollinJAycock/OnScreen/main
+curl -fsSLO $REPO/docker/postgres/convert-app-role.sql
+docker compose stop server            # and worker, if you have one
+docker compose exec -T postgres psql -X -U onscreen -d onscreen &lt; convert-app-role.sql
+docker compose start server</code></pre>
+<p>It ends with <code>Done</code>, or changes nothing and says why. From then on, administer PostgreSQL from inside its container: <code>docker compose exec postgres psql -U postgres -d onscreen</code>. That role has no password, so it can't sign in over the network. The Windows zip and the Linux tarball have the steps for their own Compose file in <code>README.md</code>. Installs made by the Windows all-in-one installer before v3.3 keep the superuser for now.</p>
 
 <!-- ═══════════════════════════ 4 NETWORKING ═══════════════════════════ -->
 <h1 class="chapter" id="ch4"><span class="num">4</span>Networking and remote access</h1>
@@ -1097,15 +1129,29 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
 </div>
 
 <h2 id="s6-10"><span class="num">6.10</span>Dolby Vision</h2>
-<p>The scanner records the Dolby Vision profile separately and judges each file by its base layer:</p>
+<p>Each app tells the server which Dolby Vision profiles its device can show, and the server decides from that:</p>
 <table class="keep">
-  <thead><tr><th>Stream</th><th>Plays as</th></tr></thead>
-  <tr><td>Profile 7 / 8.1 (HDR10 base layer)</td><td>HDR10</td></tr>
-  <tr><td>Profile 8.4 (HLG base layer)</td><td>HLG</td></tr>
-  <tr><td>Profile 8 / 9 record over SDR video</td><td>SDR</td></tr>
-  <tr><td>Profile 5 (no compatible base layer)</td><td>Refused by every app and by Optimize</td></tr>
+  <thead><tr><th>File</th><th>The device shows Dolby Vision</th><th>It doesn't</th></tr></thead>
+  <tr><td>Profile 8.1</td><td>Dolby Vision, as it is</td><td>HDR10</td></tr>
+  <tr><td>Profile 8.4</td><td>Dolby Vision, where the device lists 8.4</td><td>HLG</td></tr>
+  <tr><td>Profile 7 (UHD Blu-ray)</td><td>Dolby Vision, converted to 8.1 while it plays. The picture isn't re-encoded.</td><td>HDR10</td></tr>
+  <tr><td>Profile 5</td><td>Dolby Vision, as it is</td><td>Tone-mapped to SDR by an NVIDIA worker on the GPU image; otherwise refused, since it would show in the wrong colors</td></tr>
 </table>
-<p>Playing the Dolby Vision layer itself on capable devices is not supported yet. Files an older version tagged as Dolby Vision are re-read once by the next scan.</p>
+<ul>
+  <li>The apps that show it are Android TV, Google TV and Fire TV, Xbox Series X|S, and LG, with a TV that supports it. Roku and Samsung play these files in HDR10.</li>
+  <li>The profile 7 conversion works in the Docker images. The Windows installer and the Linux tarball play those files in HDR10.</li>
+  <li>A film that has to be converted, for a slow connection say, is never in Dolby Vision. Optimized versions and converted downloads skip profile 5.</li>
+</ul>
+<p>How it works, and how it was checked, is in <code>docs/dolby-vision.md</code>.</p>
+
+<h2 id="s6-11"><span class="num">6.11</span>Night mode and video speed</h2>
+<div class="new v33">
+<p>Viewers turn these on in the player; there is nothing to configure. Both need the server <em>and</em> every standalone worker on v3.3. Where only older workers are running, they are declined and the title plays as usual.</p>
+</div>
+<ul>
+  <li><strong>Night mode</strong> makes loud scenes quieter and speech clearer. The server filters the sound and sends stereo AAC, so nothing is passed through to a receiver. A title that would play directly becomes a remux: the picture is copied where the app can take H.264, HEVC or AV1 over HLS, and only the sound is converted. Not for music, audiobooks or Live TV.</li>
+  <li><strong>Video speed</strong> (0.5&times; to 2&times;) is done by the player. For a video the server is converting, the server works faster to keep up, up to 2&times;, and that stream counts for more of the worker's capacity while it lasts.</li>
+</ul>
 
 <!-- ═══════════════════════════ 7 USERS & SECURITY ═══════════════════════════ -->
 <h1 class="chapter" id="ch7"><span class="num">7</span>Users and security</h1>
@@ -1188,7 +1234,7 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
   <li>Allow a notification agent to reach private addresses only for a self-hosted ntfy/Gotify on your LAN.</li>
   <li>Windows: install under <code>%ProgramFiles%</code> and keep <code>.env</code> admin-only.</li>
 </ul>
-<div class="note"><p>Known, accepted limits: every shipped deployment connects to PostgreSQL as a superuser; the Windows services run as LocalSystem; the bundled Redis for Windows has no password (it listens on 127.0.0.1 only); installers and binaries are not code-signed. See <code>docs/security.md</code> for the full list of residual risks.</p></div>
+<div class="note"><p>Known, accepted limits: installs from before v3.3 connect to PostgreSQL as a superuser until you convert them (<a href="#s3-4">3.4</a>; there is no conversion yet for the Windows all-in-one installer); the Windows services run as LocalSystem; the bundled Redis for Windows has no password (it listens on 127.0.0.1 only); installers and binaries are not code-signed. See <code>docs/security.md</code> for the full list of residual risks.</p></div>
 
 <!-- ═══════════════════════════ 8 LIVE TV ═══════════════════════════ -->
 <h1 class="chapter" id="ch8"><span class="num">8</span>Live TV and DVR</h1>
@@ -1331,30 +1377,40 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
 <p>Settings &#9656; Observability &#9656; <strong>Backup</strong>: <em>Download backup</em> saves a PostgreSQL custom-format dump whose file name includes the schema version (<code>-vN.dump</code>); it asks for your password (and 2FA code) first, because a dump holds every account's password hash. <em>Restore database</em> uploads such a dump and <strong>wipes and replaces</strong> the database; it asks you to type RESTORE and confirm your password (and 2FA code). A dump from an older schema is migrated after the restore; a dump from a newer server is refused (409 <code>DUMP_NEWER_THAN_SERVER</code>) unless you override.</p>
 <figure class="short"><img src="img/settings-backup.jpg" alt="Backup page"><figcaption><b>Figure 10-2.</b> Settings &#9656; Observability &#9656; Backup.</figcaption></figure>
 <h3>Scheduled backups</h3>
-<p>Add a <code>backup_database</code> task on the Tasks page with an <em>Output directory</em> and <em>Keep last N backups</em>. It needs <code>pg_dump</code> (looked for in <code>&lt;exe dir&gt;/pgsql/bin</code>, then <code>PATH</code>; the Docker image includes the PostgreSQL 17 client and a <code>/var/backups/onscreen</code> directory). Dumps are written owner-only. Mount the output directory on persistent storage.</p>
+<p>A new install has a <em>Database backup</em> task: every night at 03:11 it writes a dump to <code>/var/backups/onscreen</code> and keeps the newest 7. A server upgraded from before v2.7 doesn't get one: add a <code>backup_database</code> task on the Tasks page with an <em>Output directory</em> and <em>Keep last N backups</em>. It needs <code>pg_dump</code> (looked for in <code>&lt;exe dir&gt;/pgsql/bin</code>, then <code>PATH</code>; the Docker image includes the PostgreSQL 17 client and a <code>/var/backups/onscreen</code> directory). Dumps are written owner-only. Mount the output directory on persistent storage.</p>
 <p>An output directory that is a network share (<code>\\nas\backups</code>, <code>//nas/backups</code>) or a <code>\\?\</code> / <code>\\.\</code> device path is refused unless the server's <code>BACKUP_ALLOWED_DIRS</code> lists it (or a directory above it): a dump holds every credential hash, and on Windows writing to a share also sends the service account's sign-in to that host, so only whoever controls the server's environment can name one. Local directories need no entry. Saving such a task is refused (422), and an existing one fails its runs with that reason (and sends the <em>backup failed</em> notification) until the directory is changed or allowed. Personal API keys can't create, change or run scheduled tasks (403 <code>API_KEY_NOT_ALLOWED</code>).</p>
 <h3>From the command line</h3>
-<pre><code>pg_dump -U onscreen -Fc onscreen &gt; onscreen_$(date +%Y%m%d).dump
-pg_restore -U onscreen -d onscreen --clean onscreen_20261015.dump
+<pre><code># Docker
+docker compose exec -T postgres pg_dump -U onscreen -Fc onscreen &gt; onscreen_$(date +%Y%m%d).dump
 
-# cron, daily at 03:00
-0 3 * * * pg_dump -U onscreen -Fc onscreen &gt; /backups/onscreen_$(date +\%Y\%m\%d).dump</code></pre>
-<p>Test restores periodically.</p>
+# PostgreSQL on this machine
+pg_dump -U onscreen -Fc onscreen &gt; onscreen_$(date +%Y%m%d).dump
 
-<h2 id="s10-3"><span class="num">10.3</span>Upgrading from v2.5 to v2.6</h2>
+# Restore, with the server stopped; then run the migrations
+pg_restore -U onscreen -d onscreen --clean --if-exists --no-owner --no-acl onscreen_20261015.dump</code></pre>
+<p>A dump on the same disk as the database doesn't survive losing that disk: copy them elsewhere. Test a restore now and then; <code>docs/restore-drill.md</code> walks through one on a throwaway server.</p>
+
+<h2 id="s10-3"><span class="num">10.3</span>Upgrading</h2>
 <ol>
-  <li><strong>Back up the database</strong> (and confirm you have <code>SECRET_KEY</code>).</li>
-  <li><strong>Pull the new image</strong> (<code>ghcr.io/collinjaycock/onscreen:2.6</code>) or install the new binaries/package. If you built the GPU image, rebuild it.</li>
-  <li><strong>Apply migrations 00037&ndash;00057</strong> (there is no 00053) with your migrate step, or set <code>AUTO_MIGRATE=true</code>. <code>/health/ready</code> stays unready until they are applied.</li>
-  <li><strong>Behind a reverse proxy or Cloudflare, set <code>TRUSTED_PROXIES</code></strong>, or the new internet streaming limit never applies (<a href="#s4-3">4.3</a>).</li>
-  <li><strong>Check three settings that used to be ignored</strong> and now apply: each library's metadata language (on the next metadata refresh), users' concurrent-stream limits (direct plays now count) and users' quality profiles (anything above is converted, at home too).</li>
-  <li><strong>Run a scan</strong> of your libraries. The next scan does one-off work without re-probing files: episodes filed as <code>E01</code> whose file is <code>E01-E02</code> become multi-episode items, editions and multi-part movies are read from file names, featured-artist credits are read, and photos are regrouped (told apart by file, with RAW + JPEG pairs as one photo).</li>
-  <li><strong>Optional:</strong> add OMDb and fanart.tv keys (Settings &#9656; General); enable the new off-by-default tasks you want (loudness analysis, face detection, chapter-thumbnail backfill) and automatic subtitle download; set the new environment variables if needed (<code>ONSCREEN_DVR_POSTPROCESS_SCRIPT</code>, <code>ONSCREEN_COMSKIP_PATH</code>/<code>_INI</code>, <code>DOWNLOAD_MAX_CONVERSIONS</code>, <code>DOWNLOAD_CACHE_TTL_HOURS</code>, <code>DOWNLOAD_CACHE_MAX_GB</code>).</li>
-  <li><strong>Update the apps.</strong> The server holds every app to its play decision; older app builds that decide on their own lose the original file for viewers over the internet limit or their quality profile, and casting a video over the viewer's quality profile fails.</li>
-  <li><strong>Update every standalone worker</strong> to v2.6. Image-subtitle burn-in and TrueHD/DTS passthrough are sent only to workers that advertise them.</li>
+  <li><strong>Read the upgrade notes</strong> of every version you pass, in <code>CHANGELOG.md</code> or under &ldquo;Upgrading&rdquo; in <code>docs/deployment.md</code>.</li>
+  <li><strong>Back up the database</strong> (<a href="#s10-2">10.2</a>), and check that you have your <code>SECRET_KEY</code>.</li>
+  <li><strong>Get the new version.</strong> With Docker, change the image tag if it names an older version, then:
+<pre><code>docker compose pull &amp;&amp; docker compose up -d</code></pre>
+  The <code>migrate</code> service (or <code>AUTO_MIGRATE</code>) applies pending migrations first; <code>/health/ready</code> stays unready until they are in. If you built the GPU image, rebuild it. With the Windows installer, run the new one over the old.</li>
+  <li><strong>Update every standalone worker</strong> at the same time. New playback features go only to workers that have them.</li>
+  <li><strong>Update the apps</strong> as their stores offer it. Xbox and Steam Deck TV mode get their screens from the server.</li>
 </ol>
-<p>Existing show matches are kept even though matching is stricter now; use Fix Match on any that are wrong. The full list is in <code>CHANGELOG.md</code> under &ldquo;Upgrade notes (from v2.5.x)&rdquo; and in <code>docs/releases/v2.6.0.md</code>.</p>
-<div class="note"><p>Upgrading from v2.4 or earlier? Go through v2.5 first: it requires <code>DB_PASS</code> in Compose, refuses placeholder <code>SECRET_KEY</code> values, changes the nginx sample, and limits sign-ins to 90 days. See the v2.4.x &rarr; v2.5.0 section of <code>docs/deployment.md</code>.</p></div>
+<h3>To v3.3</h3>
+<p>From v3.2 there are no migrations and nothing you have to change, and you can go back to v3.2.1 if you need to.</p>
+<ul>
+  <li><strong>Optional:</strong> stop the database role being a superuser (<a href="#s3-4">3.4</a>).</li>
+  <li><strong>The Compose files in <code>docker/</code> mount <code>docker/postgres/init-app-role.sql</code>.</strong> If you copy one of them elsewhere, copy that file too. A Compose file you already have keeps working as it is.</li>
+</ul>
+<h3>From older versions</h3>
+<ul>
+  <li><strong>From v3.1 or older</strong>, do the v3.2.0 steps in <code>docs/deployment.md</code> first. Two matter most: watch-history retention now runs and can delete a lot on the first start, and stored two-factor and webhook secrets are re-sealed in a format v3.1 can't read, so don't plan to roll back past v3.2.</li>
+  <li><strong>From v2.x</strong>, follow each section of <code>docs/deployment.md</code> in order. From v2.4 or earlier, go through v2.5 first: it requires <code>DB_PASS</code> in Compose, refuses placeholder <code>SECRET_KEY</code> values, changes the nginx sample, and limits sign-ins to 90 days.</li>
+</ul>
 
 <h2 id="s10-4"><span class="num">10.4</span>Monitoring, metrics and logs</h2>
 <h3>Health endpoints</h3>
@@ -1421,6 +1477,14 @@ pg_restore -U onscreen -d onscreen --clean onscreen_20261015.dump
   <li>&ldquo;Remaining connection slots are reserved&rdquo;: terminate idle connections (the pool reconnects) and give containers a stop grace period of at least 35 seconds so the server can drain.</li>
 </ul>
 
+<h3>&ldquo;password authentication failed for user "onscreen"&rdquo; on a new Docker install</h3>
+<p>The script that creates the role didn't run on the first start, usually because <code>init-app-role.sql</code> was missing or unreadable. Put it in place (<a href="#s2-2">2.2</a>), then run it by hand:</p>
+<pre><code>docker compose up -d --force-recreate postgres
+docker compose exec postgres psql -U postgres -d onscreen \
+  -f /docker-entrypoint-initdb.d/05-app-role.sql
+docker compose up -d</code></pre>
+<p>On an install that worked before, <code>DB_PASS</code> no longer matches the database's password: set it back.</p>
+
 <h3>Migrations fail</h3>
 <p>Create the <code>pg_trgm</code>, <code>pgcrypto</code> and <code>unaccent</code> extensions as a superuser, check the database user can create schema objects, and run <code>goose status</code> to see what was applied.</p>
 
@@ -1439,7 +1503,7 @@ pg_restore -U onscreen -d onscreen --clean onscreen_20261015.dump
   <li>Check a worker is available: the embedded worker may be disabled (<code>DISABLE_EMBEDDED_WORKER</code> or the fleet section) with no standalone worker running.</li>
   <li>A standalone worker with <code>WORKER_ADDR=:7073</code> makes the server proxy to its own loopback, so every playlist fails with 503. Use an address the server can reach.</li>
   <li>Bare metal: confirm <code>ffmpeg -version</code> works for the service user (the Linux tarball relies on the distribution's FFmpeg).</li>
-  <li>Image subtitles burned in fail with <code>BURN_IN_UNAVAILABLE</code>: update your workers to v2.6.</li>
+  <li>Image subtitles burned in fail with <code>BURN_IN_UNAVAILABLE</code>: update your workers.</li>
   <li>&ldquo;Too many streams&rdquo; (<code>TOO_MANY_SESSIONS</code>): the user's concurrent-stream limit, which now counts direct plays.</li>
   <li>Playback refused as damaged (<code>FILE_DAMAGED</code>): the integrity probe flagged the file; replace it and rescan.</li>
 </ul>

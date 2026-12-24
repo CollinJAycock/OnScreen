@@ -77,6 +77,12 @@ API change lands only when every first-party client moves with it — see
 - **Xbox**: choosing another audio track, or subtitles that have to be drawn
   into the picture, did nothing on a video the console plays directly. A
   converted video could also start about 30 seconds in.
+- **The high-availability compose stack starts again.** Two of its images
+  weren't available any more and its database connections insisted on
+  encryption nothing in it offered. It also ran out of database
+  connections on machines with many cores.
+- **Now Playing recognises video from the phone app**, which it called
+  "Dalvik", and an admin's Stop now reaches it.
 
 ## [v3.2.1] — 2026-12-22
 

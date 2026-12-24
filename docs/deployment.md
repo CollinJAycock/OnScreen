@@ -449,7 +449,7 @@ On a fresh install the users table is empty, and whoever completes first-run
 setup becomes the admin. That is accepted only from the local network or a
 local host name unless you set `ALLOW_PUBLIC_SETUP=true`.
 
-### 5. Verify
+### 6. Verify
 
 ```bash
 # Check health
@@ -898,6 +898,24 @@ unready until they're applied.
 ## Upgrading
 
 Back up the database first (see [Database backups](#database-backups)).
+
+### v3.2.x → v3.3.0
+
+1. **Back up** the database (above). There are no migrations, so you can go
+   back to v3.2.1 if you need to.
+2. **Pull the new image** (`ghcr.io/collinjaycock/onscreen:3.3`, or `:3.3.0`;
+   `:3` follows it too) or install the new binaries. Nothing has to be
+   configured, and a compose file you already have keeps working.
+3. **Remote transcode workers:** upgrade them with the server. Where only
+   older workers are running, night mode and converted video above normal
+   speed are declined and the title plays as before.
+4. **Copies of our compose files:** they now mount
+   `docker/postgres/init-app-role.sql`; copy that file along with them.
+5. **Optional:** in Docker installs from before v3.3, OnScreen connects to
+   Postgres as a superuser and now logs a warning about it at startup. See
+   [Run as an ordinary database role](#run-as-an-ordinary-database-role).
+
+Coming from v3.1.x, do the v3.1.x → v3.2.0 steps first.
 
 ### v3.2.0 → v3.2.1
 
