@@ -183,6 +183,8 @@ func (m *Manager) dialPeer(ctx context.Context, address string, typed bool, want
 	if err != nil {
 		return nil, &dialError{ReasonUnreachable, err}
 	}
+	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
+	defer stop()
 	t := tls.Client(raw, dialTLS(m.id, want, proto))
 	hctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
@@ -207,9 +209,16 @@ func (m *Manager) dialPeer(ctx context.Context, address string, typed bool, want
 		if err == nil {
 			err = errProtocol
 		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, &dialError{ReasonRefused, err}
 	}
 	_ = t.SetReadDeadline(time.Time{})
+	if !stop() {
+		_ = t.Close()
+		return nil, ctx.Err()
+	}
 	return newConn(t, proto != protoReverse, true, address), nil
 }
 

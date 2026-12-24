@@ -31,7 +31,13 @@ type peerState struct {
 	greeted   time.Time
 	checked   time.Time
 	saved     Seen
+	// duplicate is when an older run of the peer last came back. Copies take
+	// turns being connected, so this is shown for a while and not only at
+	// that moment.
+	duplicate time.Time
 }
+
+const showDuplicate = 10 * time.Minute
 
 func newPeerState(row Peer, cancel context.CancelFunc) *peerState {
 	return &peerState{cancel: cancel, wake: make(chan struct{}, 1), row: row}
@@ -101,8 +107,11 @@ func (p *peerState) status() PeerStatus {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	st := PeerStatus{ID: p.row.ID, Connected: in != nil && out != nil, Problem: p.problem}
-	if p.problem != "" {
-		at := p.problemAt.UTC()
+	at := p.problemAt.UTC()
+	if !p.duplicate.IsZero() && time.Since(p.duplicate) < showDuplicate {
+		st.Problem, at = ReasonDuplicate, p.duplicate.UTC()
+	}
+	if st.Problem != "" {
 		st.ProblemAt = &at
 	}
 	if st.Connected {
@@ -236,26 +245,13 @@ func (m *Manager) keepConnected(ctx context.Context, p *peerState) {
 	}
 }
 
-// connect opens the missing directions at the first address that works.
+// connect opens whichever directions are missing, at the first address that
+// works.
 func (m *Manager) connect(ctx context.Context, p *peerState) error {
 	row := p.snapshot()
-	reason, last := ReasonNoAddress, errors.New("no address to try")
-	for _, c := range candidates(row) {
-		err := m.connectTo(ctx, p, row, c)
-		if err == nil {
-			return nil
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		reason, last = worse(reason, reasonOf(err)), err
-	}
-	return &dialError{reason, last}
-}
-
-func (m *Manager) connectTo(ctx context.Context, p *peerState, row Peer, at candidate) error {
+	at := candidates(row)
 	if p.find(true) == nil {
-		c, err := m.dialPeer(ctx, at.address, at.typed, row.Fingerprint, protoForward)
+		c, won, err := m.race(ctx, at, row.Fingerprint, protoForward)
 		if err != nil {
 			return err
 		}
@@ -268,9 +264,10 @@ func (m *Manager) connectTo(ctx context.Context, p *peerState, row Peer, at cand
 			return err
 		}
 		m.add(p, row.Fingerprint, c)
+		at = []candidate{won}
 	}
 	if p.find(false) == nil {
-		c, err := m.dialPeer(ctx, at.address, at.typed, row.Fingerprint, protoReverse)
+		c, _, err := m.race(ctx, at, row.Fingerprint, protoReverse)
 		if err != nil {
 			return err
 		}
@@ -327,22 +324,24 @@ func (m *Manager) heard(ctx context.Context, p *peerState, c *conn, h hello) {
 	if activate {
 		p.row.Status = StatusActive
 	}
+	if duplicate {
+		p.duplicate = time.Now()
+	}
 	p.mu.Unlock()
 
 	if duplicate {
-		p.setProblem(ReasonDuplicate)
-		m.log.WarnContext(ctx, "linked servers: two copies of a linked server are running with the same key", "server", row.Name)
+		m.log.WarnContext(ctx, "linked servers: two copies of a linked server are running with the same key", "server", row.DisplayName())
 	}
 	if activate {
 		if err := m.cfg.Store.Activate(ctx, row.ID); err != nil {
-			m.log.WarnContext(ctx, "linked servers: activate", "server", row.Name, "err", err)
+			m.log.WarnContext(ctx, "linked servers: activate", "server", row.DisplayName(), "err", err)
 		} else {
-			m.log.InfoContext(ctx, "linked servers: linked", "server", row.Name)
+			m.log.InfoContext(ctx, "linked servers: linked", "server", row.DisplayName())
 		}
 	}
 	if changed {
 		if err := m.cfg.Store.RecordSeen(ctx, row.ID, seen); err != nil && ctx.Err() == nil {
-			m.log.WarnContext(ctx, "linked servers: record", "server", row.Name, "err", err)
+			m.log.WarnContext(ctx, "linked servers: record", "server", row.DisplayName(), "err", err)
 		}
 	}
 	if ip, err := netip.ParseAddr(h.YouAre); err == nil && IsPublicIP(ip) {
@@ -410,7 +409,7 @@ func (m *Manager) checkPort(ctx context.Context, p *peerState, c *conn) {
 	if !set.Accept {
 		return
 	}
-	addrs := m.ownAddresses(set)
+	addrs := m.ownAddresses(ctx, set)
 	key := ""
 	for _, a := range addrs {
 		key += a + " "
@@ -427,7 +426,7 @@ func (m *Manager) checkPort(ctx context.Context, p *peerState, c *conn) {
 		return
 	}
 	p.checked = time.Now()
-	name := p.row.Name
+	name := p.row.DisplayName()
 	p.mu.Unlock()
 
 	var rep checkReply
@@ -518,7 +517,7 @@ func (m *Manager) handler(p *peerState, c *conn) http.Handler {
 			http.Error(w, "try again", http.StatusServiceUnavailable)
 			return
 		}
-		m.log.InfoContext(r.Context(), "linked servers: ended by the other server", "server", row.Name)
+		m.log.InfoContext(r.Context(), "linked servers: ended by the other server", "server", row.DisplayName())
 		writeJSON(w, struct{}{})
 		m.Kick()
 	})

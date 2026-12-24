@@ -348,6 +348,31 @@ type LibrarySubtitleAutoDownload struct {
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
+type Link struct {
+	ID               uuid.UUID          `json:"id"`
+	PeerKeyType      string             `json:"peer_key_type"`
+	PeerFingerprint  []byte             `json:"peer_fingerprint"`
+	PeerName         string             `json:"peer_name"`
+	Label            string             `json:"label"`
+	PeerVersion      string             `json:"peer_version"`
+	Status           string             `json:"status"`
+	Addresses        []string           `json:"addresses"`
+	LearnedAddresses []string           `json:"learned_addresses"`
+	LastAddress      string             `json:"last_address"`
+	LastSeenAt       pgtype.Timestamptz `json:"last_seen_at"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
+type LinkInvite struct {
+	ID         uuid.UUID          `json:"id"`
+	SecretHash []byte             `json:"secret_hash"`
+	CreatedBy  pgtype.UUID        `json:"created_by"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
+	UsedBy     []byte             `json:"used_by"`
+}
+
 type MediaCredit struct {
 	MediaItemID uuid.UUID `json:"media_item_id"`
 	PersonID    uuid.UUID `json:"person_id"`

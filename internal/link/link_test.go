@@ -64,8 +64,8 @@ func (s *memStore) save(p Peer) Peer {
 	for id, o := range s.peers {
 		if o.Fingerprint == p.Fingerprint {
 			p.ID = id
-			if o.Status == StatusActive {
-				p.Status = StatusActive
+			if o.Status == StatusActive || (o.Status != StatusEnded && o.Status != p.Status) {
+				p.Status = StatusActive // both sides have agreed
 			}
 			s.peers[id] = p
 			return p
@@ -187,6 +187,7 @@ func homeWith(t *testing.T, name string, open bool, id *Identity, st *memStore) 
 	})
 	h.t = timing{poll: 100 * time.Millisecond, retryMin: 20 * time.Millisecond, retryMax: 200 * time.Millisecond, refresh: 150 * time.Millisecond, checkEvery: time.Hour}
 	h.dialer = func(bool) *net.Dialer { return &net.Dialer{Timeout: time.Second} }
+	h.local6 = func() []netip.Addr { return nil }
 	h.usable = func(in []string) []string {
 		var out []string
 		for _, a := range in {
@@ -300,7 +301,7 @@ func TestLink_NeitherOpenSaysWhy(t *testing.T) {
 	a.run(t)
 	b.run(t)
 	eventually(t, "a reason", func() bool {
-		st := a.Status()
+		st := a.Status(t.Context())
 		return len(st.Peers) == 1 && !st.Peers[0].Connected && st.Peers[0].Problem == ReasonNoAddress
 	})
 }
@@ -399,7 +400,7 @@ func TestLink_PortIsTestedByTheOtherServer(t *testing.T) {
 	link(a, b)
 	a.run(t)
 	b.run(t)
-	eventually(t, "open port reported", func() bool { p := a.Status().Port; return p.Checked && p.Open && p.By == "B" })
+	eventually(t, "open port reported", func() bool { p := a.Status(t.Context()).Port; return p.Checked && p.Open && p.By == "B" })
 
 	// A second address that leads nowhere: the working one still counts.
 	c, d := newHome(t, "C", true), newHome(t, "D", true)
@@ -409,7 +410,7 @@ func TestLink_PortIsTestedByTheOtherServer(t *testing.T) {
 	c.mu.Unlock()
 	c.run(t)
 	d.run(t)
-	eventually(t, "closed port reported", func() bool { p := c.Status().Port; return p.Checked && !p.Open })
+	eventually(t, "closed port reported", func() bool { p := c.Status(t.Context()).Port; return p.Checked && !p.Open })
 }
 
 func TestLink_TwoCopiesOfAServerAreReported(t *testing.T) {
@@ -420,16 +421,20 @@ func TestLink_TwoCopiesOfAServerAreReported(t *testing.T) {
 	eventually(t, "linked", func() bool { return a.up(b.Fingerprint()) })
 	homeWith(t, "B", false, b.id, b.store).run(t) // the same key again
 	eventually(t, "reported", func() bool {
-		st := a.Status()
+		st := a.Status(t.Context())
 		return len(st.Peers) == 1 && st.Peers[0].Problem == ReasonDuplicate
 	})
+	time.Sleep(300 * time.Millisecond)
+	if st := a.Status(t.Context()); st.Peers[0].Problem != ReasonDuplicate {
+		t.Error("the warning disappeared as soon as one of them connected")
+	}
 }
 
 // ── Pairing ──────────────────────────────────────────────────────────────────
 
 func TestPair_InviteThenApprove(t *testing.T) {
 	a, b := newHome(t, "Sam's server", true).run(t), newHome(t, "Kim's server", false).run(t)
-	eventually(t, "listening", func() bool { return a.Status().Listening })
+	eventually(t, "listening", func() bool { return a.Status(t.Context()).Listening })
 	res, err := b.use(t, a.invite(t))
 	if err != nil {
 		t.Fatal(err)
@@ -446,7 +451,7 @@ func TestPair_InviteThenApprove(t *testing.T) {
 	if b.up(a.Fingerprint()) || a.peer(b.Fingerprint()) != nil {
 		t.Fatal("linked before approval")
 	}
-	if st := b.Status(); st.Peers[0].Problem != ReasonRefused {
+	if st := b.Status(t.Context()); st.Peers[0].Problem != ReasonRefused {
 		t.Fatalf("problem = %q, want %q", st.Peers[0].Problem, ReasonRefused)
 	}
 	if err := a.store.Activate(context.Background(), got.ID); err != nil {
@@ -489,9 +494,48 @@ func TestPair_NeitherReachable(t *testing.T) {
 	}
 }
 
+func TestPair_BothUseEachOthersInvite(t *testing.T) {
+	a, b := newHome(t, "A", true).run(t), newHome(t, "B", true).run(t)
+	eventually(t, "listening", func() bool {
+		return a.Status(t.Context()).Listening && b.Status(t.Context()).Listening
+	})
+	if _, err := b.use(t, a.invite(t)); err != nil {
+		t.Fatal(err)
+	}
+	// A's admin, instead of approving, uses a code from B.
+	res, err := a.use(t, b.invite(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Peer.Status != StatusActive {
+		t.Fatalf("status = %s", res.Peer.Status)
+	}
+	eventually(t, "linked", func() bool { return a.up(b.Fingerprint()) && b.up(a.Fingerprint()) })
+}
+
+func TestPair_ADeadAddressDoesNotHoldItUp(t *testing.T) {
+	a, b := newHome(t, "A", true).run(t), newHome(t, "B", false).run(t)
+	eventually(t, "listening", func() bool { return a.Status(t.Context()).Listening })
+	// Accepts connections and never says a word.
+	mute, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mute.Close()
+	code, _ := ParseCode(a.invite(t))
+	code.Addresses = []string{mute.Addr().String(), freeAddr(t), a.set.Addresses[0]}
+	start := time.Now()
+	if _, err := b.Accept(t.Context(), code, ""); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("took %s", d)
+	}
+}
+
 func TestPair_InviteWorksOnce(t *testing.T) {
 	a := newHome(t, "A", true).run(t)
-	eventually(t, "listening", func() bool { return a.Status().Listening })
+	eventually(t, "listening", func() bool { return a.Status(t.Context()).Listening })
 	text := a.invite(t)
 	b, c := newHome(t, "B", false).run(t), newHome(t, "C", false).run(t)
 	if _, err := b.use(t, text); err != nil {
@@ -507,7 +551,7 @@ func TestPair_InviteWorksOnce(t *testing.T) {
 
 func TestPair_Refusals(t *testing.T) {
 	a, b := newHome(t, "A", true).run(t), newHome(t, "B", false).run(t)
-	eventually(t, "listening", func() bool { return a.Status().Listening })
+	eventually(t, "listening", func() bool { return a.Status(t.Context()).Listening })
 	text := a.invite(t)
 	code, _ := ParseCode(text)
 
@@ -560,7 +604,7 @@ func TestPort_RefusesEveryoneElse(t *testing.T) {
 	a, b := newHome(t, "A", true), newHome(t, "B", false)
 	link(a, b)
 	a.run(t)
-	eventually(t, "listening", func() bool { return a.Status().Listening && a.peer(b.Fingerprint()) != nil })
+	eventually(t, "listening", func() bool { return a.Status(t.Context()).Listening && a.peer(b.Fingerprint()) != nil })
 	addr := a.set.Addresses[0]
 	stranger, _ := NewIdentity()
 	_, edKey, _ := ed25519.GenerateKey(rand.Reader)

@@ -1,0 +1,195 @@
+//go:build integration
+
+package link
+
+import (
+	"errors"
+	"log/slog"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/onscreen/onscreen/internal/auth"
+	"github.com/onscreen/onscreen/internal/domain/settings"
+	"github.com/onscreen/onscreen/internal/testdb"
+)
+
+var _ Store = (*PGStore)(nil)
+
+func TestPGStore_Integration(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := t.Context()
+	s := NewPGStore(pool)
+	now := time.Now()
+	invite := func(t *testing.T, exp time.Time) (uuid.UUID, Secret) {
+		t.Helper()
+		sec, _ := NewSecret()
+		i, err := s.CreateInvite(ctx, sec, uuid.Nil, exp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return i.ID, sec
+	}
+	peer := func(b byte) Peer {
+		return Peer{Name: "peer", Fingerprint: Fingerprint{b}, Learned: []string{"203.0.113.7:7369"}}
+	}
+
+	t.Run("an invite is used once, and approved", func(t *testing.T) {
+		id, sec := invite(t, now.Add(time.Hour))
+		if open, err := s.HasOpenInvite(ctx, now); err != nil || !open {
+			t.Fatalf("open = %v, %v", open, err)
+		}
+		bad := sec
+		bad[0] ^= 1
+		if _, err := s.ClaimInvite(ctx, id, bad, peer(1), now); !errors.Is(err, ErrInviteInvalid) {
+			t.Errorf("wrong secret: %v", err)
+		}
+		if _, err := s.ClaimInvite(ctx, uuid.New(), sec, peer(1), now); !errors.Is(err, ErrInviteInvalid) {
+			t.Errorf("unknown invite: %v", err)
+		}
+		p, err := s.ClaimInvite(ctx, id, sec, peer(1), now)
+		if err != nil || p.Status != StatusAwaitingApproval || p.LastSeen.IsZero() {
+			t.Fatalf("%+v %v", p, err)
+		}
+		if again, err := s.ClaimInvite(ctx, id, sec, peer(1), now); err != nil || again.ID != p.ID {
+			t.Errorf("retry: %+v %v", again, err)
+		}
+		if _, err := s.ClaimInvite(ctx, id, sec, peer(2), now); !errors.Is(err, ErrInviteInvalid) {
+			t.Errorf("second server: %v", err)
+		}
+		if open, _ := s.HasOpenInvite(ctx, now); open {
+			t.Error("a used invite still counts as open")
+		}
+		if err := s.DeleteInvite(ctx, id); !errors.Is(err, ErrNotFound) {
+			t.Errorf("withdrew a used invite: %v", err)
+		}
+		if err := s.Approve(ctx, p.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Approve(ctx, p.ID); !errors.Is(err, ErrNotFound) {
+			t.Errorf("approve twice: %v", err)
+		}
+		if err := s.Activate(ctx, p.ID); err != nil {
+			t.Errorf("activate an active link: %v", err)
+		}
+	})
+
+	t.Run("two servers race for one invite", func(t *testing.T) {
+		id, sec := invite(t, now.Add(time.Hour))
+		var wg sync.WaitGroup
+		errs := make([]error, 8)
+		for i := range errs {
+			wg.Go(func() { _, errs[i] = s.ClaimInvite(ctx, id, sec, peer(byte(100+i)), now) })
+		}
+		wg.Wait()
+		won := 0
+		for _, err := range errs {
+			if err == nil {
+				won++
+			} else if !errors.Is(err, ErrInviteInvalid) {
+				t.Errorf("unexpected: %v", err)
+			}
+		}
+		if won != 1 {
+			t.Errorf("%d servers got in on one invite", won)
+		}
+	})
+
+	t.Run("an expired invite", func(t *testing.T) {
+		id, sec := invite(t, now.Add(-time.Minute))
+		if _, err := s.ClaimInvite(ctx, id, sec, peer(3), now); !errors.Is(err, ErrInviteInvalid) {
+			t.Errorf("%v", err)
+		}
+	})
+
+	t.Run("both sides agreeing makes it active", func(t *testing.T) {
+		p := peer(4)
+		p.Addresses = []string{"10.0.0.5:7369"}
+		saved, err := s.SavePeer(ctx, p)
+		if err != nil || saved.Status != StatusAwaitingPeer {
+			t.Fatalf("%+v %v", saved, err)
+		}
+		id, sec := invite(t, now.Add(time.Hour))
+		both, err := s.ClaimInvite(ctx, id, sec, peer(4), now)
+		if err != nil || both.Status != StatusActive || both.ID != saved.ID || len(both.Addresses) != 1 {
+			t.Fatalf("%+v %v", both, err)
+		}
+		// Ended by them, then linked again: that needs a new approval.
+		if err := s.End(ctx, both.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Activate(ctx, both.ID); !errors.Is(err, ErrNotFound) {
+			t.Errorf("an ended link came back by itself: %v", err)
+		}
+		id, sec = invite(t, now.Add(time.Hour))
+		if again, err := s.ClaimInvite(ctx, id, sec, peer(4), now); err != nil || again.Status != StatusAwaitingApproval {
+			t.Errorf("%+v %v", again, err)
+		}
+	})
+
+	t.Run("what a connection teaches is kept", func(t *testing.T) {
+		p, _ := s.SavePeer(ctx, peer(5))
+		if _, err := s.Update(ctx, p.ID, "Kim", []string{"kim.example.net:7369"}); err != nil {
+			t.Fatal(err)
+		}
+		for _, last := range []string{"kim.example.net:7369", ""} {
+			if err := s.RecordSeen(ctx, p.ID, Seen{Name: "New name", Version: "v3.3.0", LastAddress: last, At: now}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := s.Peer(ctx, p.ID)
+		if err != nil || got.DisplayName() != "Kim" || got.Name != "New name" || got.LastAddress != "kim.example.net:7369" || got.Learned == nil || len(got.Learned) != 0 {
+			t.Errorf("%+v %v", got, err)
+		}
+		if _, err := s.Remove(ctx, p.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Peer(ctx, p.ID); !errors.Is(err, ErrNotFound) {
+			t.Errorf("still there: %v", err)
+		}
+	})
+
+	t.Run("this server's key", func(t *testing.T) {
+		enc, err := auth.NewEncryptor([]byte("0123456789abcdef0123456789abcdef"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc := settings.New(pool, slog.Default()).WithEncryptor(enc)
+		create := func() (settings.LinkIdentity, error) {
+			id, err := NewIdentity()
+			if err != nil {
+				return settings.LinkIdentity{}, err
+			}
+			return settings.LinkIdentity(id.Stored()), nil
+		}
+		// Nodes starting together agree on one key.
+		got := make([]settings.LinkIdentity, 6)
+		var wg sync.WaitGroup
+		for i := range got {
+			wg.Go(func() { got[i], _ = svc.LinkIdentityOrCreate(ctx, create) })
+		}
+		wg.Wait()
+		for i := range got {
+			if got[i].Seed == "" || got[i] != got[0] {
+				t.Fatalf("node %d has another key", i)
+			}
+		}
+		var raw string
+		if err := pool.QueryRow(ctx, `SELECT value FROM server_settings WHERE key = 'link_identity'`).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) < 6 || raw[:6] != "encv2:" {
+			t.Error("the key isn't encrypted at rest")
+		}
+		// Another SECRET_KEY: say so, and keep the stored key.
+		other, _ := auth.NewEncryptor([]byte("ffffffffffffffffffffffffffffffff"))
+		if _, err := settings.New(pool, slog.Default()).WithEncryptor(other).LinkIdentityOrCreate(ctx, create); !errors.Is(err, settings.ErrLinkIdentityUnreadable) {
+			t.Errorf("err = %v", err)
+		}
+		if again, err := svc.LinkIdentityOrCreate(ctx, create); err != nil || again != got[0] {
+			t.Errorf("the key was replaced: %v", err)
+		}
+	})
+}

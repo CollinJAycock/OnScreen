@@ -1,0 +1,208 @@
+package link
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/onscreen/onscreen/internal/db/gen"
+)
+
+// PGStore keeps links in PostgreSQL. Beside what the Manager needs (Store) it
+// has what the admin page does.
+type PGStore struct {
+	pool *pgxpool.Pool
+	q    *gen.Queries
+}
+
+// NewPGStore builds the store. pool must be the writable one.
+func NewPGStore(pool *pgxpool.Pool) *PGStore { return &PGStore{pool: pool, q: gen.New(pool)} }
+
+func peerFromRow(l gen.Link) (Peer, error) {
+	fp, err := ParseFingerprint(l.PeerFingerprint)
+	if err != nil {
+		return Peer{}, err
+	}
+	p := Peer{ID: l.ID, Name: l.PeerName, Label: l.Label, Fingerprint: fp, Status: l.Status, Addresses: l.Addresses,
+		Learned: l.LearnedAddresses, LastAddress: l.LastAddress, Version: l.PeerVersion, CreatedAt: l.CreatedAt.Time.UTC()}
+	if l.LastSeenAt.Valid {
+		p.LastSeen = l.LastSeenAt.Time.UTC()
+	}
+	return p, nil
+}
+
+func one(l gen.Link, err error) (Peer, error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Peer{}, ErrNotFound
+	}
+	if err != nil {
+		return Peer{}, err
+	}
+	return peerFromRow(l)
+}
+
+func affected(n int64, err error) error {
+	if err == nil && n == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
+func strs(s []string) []string {
+	if s == nil {
+		return []string{} // the columns are NOT NULL
+	}
+	return s
+}
+
+func ts(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }
+
+// Peers lists every link, oldest first.
+func (s *PGStore) Peers(ctx context.Context) ([]Peer, error) {
+	rows, err := s.q.ListLinks(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list links: %w", err)
+	}
+	out := make([]Peer, 0, len(rows))
+	for _, r := range rows {
+		p, err := peerFromRow(r)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// HasOpenInvite implements Store.
+func (s *PGStore) HasOpenInvite(ctx context.Context, now time.Time) (bool, error) {
+	n, err := s.q.CountOpenLinkInvites(ctx, ts(now))
+	return n > 0, err
+}
+
+// SavePeer implements Store.
+func (s *PGStore) SavePeer(ctx context.Context, p Peer) (Peer, error) {
+	return one(s.q.SaveLinkFromCode(ctx, gen.SaveLinkFromCodeParams{
+		PeerFingerprint: p.Fingerprint[:], PeerName: p.Name, Addresses: strs(p.Addresses),
+		LearnedAddresses: strs(p.Learned), LastAddress: p.LastAddress,
+	}))
+}
+
+// ClaimInvite implements Store.
+func (s *PGStore) ClaimInvite(ctx context.Context, id uuid.UUID, secret Secret, p Peer, now time.Time) (Peer, error) {
+	var out Peer
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		inv, err := q.LockLinkInvite(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrInviteInvalid
+		}
+		if err != nil {
+			return err
+		}
+		if !secret.Matches(inv.SecretHash) || !now.Before(inv.ExpiresAt.Time) {
+			return ErrInviteInvalid
+		}
+		if inv.UsedBy != nil {
+			by, err := ParseFingerprint(inv.UsedBy)
+			if err != nil || by != p.Fingerprint {
+				return ErrInviteInvalid
+			}
+		}
+		if err := q.UseLinkInvite(ctx, gen.UseLinkInviteParams{ID: id, UsedBy: p.Fingerprint[:]}); err != nil {
+			return err
+		}
+		out, err = one(q.SaveLinkFromInvite(ctx, gen.SaveLinkFromInviteParams{
+			PeerFingerprint: p.Fingerprint[:], PeerName: p.Name, PeerVersion: p.Version,
+			Addresses: strs(p.Addresses), LearnedAddresses: strs(p.Learned), Now: ts(now),
+		}))
+		return err
+	})
+	return out, err
+}
+
+// RecordSeen implements Store.
+func (s *PGStore) RecordSeen(ctx context.Context, id uuid.UUID, seen Seen) error {
+	return s.q.RecordLinkSeen(ctx, gen.RecordLinkSeenParams{ID: id, PeerName: seen.Name, PeerVersion: seen.Version,
+		LearnedAddresses: strs(seen.Learned), LastAddress: seen.LastAddress, SeenAt: ts(seen.At)})
+}
+
+// Activate implements Store. A link that is already active stays so.
+func (s *PGStore) Activate(ctx context.Context, id uuid.UUID) error {
+	n, err := s.q.ActivateLink(ctx, id)
+	if err != nil || n > 0 {
+		return err
+	}
+	p, err := one(s.q.GetLink(ctx, id))
+	if err == nil && p.Status != StatusActive {
+		return ErrNotFound
+	}
+	return err
+}
+
+// End implements Store.
+func (s *PGStore) End(ctx context.Context, id uuid.UUID) error {
+	return affected(s.q.EndLink(ctx, id))
+}
+
+// Approve lets in a peer that used one of our invites.
+func (s *PGStore) Approve(ctx context.Context, id uuid.UUID) error {
+	return affected(s.q.ApproveLink(ctx, id))
+}
+
+// Update changes this admin's own name and addresses for a peer.
+func (s *PGStore) Update(ctx context.Context, id uuid.UUID, label string, addresses []string) (Peer, error) {
+	return one(s.q.UpdateLink(ctx, gen.UpdateLinkParams{ID: id, Label: label, Addresses: strs(addresses)}))
+}
+
+// Peer returns one link.
+func (s *PGStore) Peer(ctx context.Context, id uuid.UUID) (Peer, error) {
+	return one(s.q.GetLink(ctx, id))
+}
+
+// Remove ends a link from this side and forgets the peer.
+func (s *PGStore) Remove(ctx context.Context, id uuid.UUID) (Peer, error) {
+	return one(s.q.DeleteLink(ctx, id))
+}
+
+// Invite is one that hasn't been used yet.
+type Invite struct {
+	ID        uuid.UUID
+	CreatedAt time.Time
+	ExpiresAt time.Time
+}
+
+// CreateInvite stores a new invite and clears out long-expired ones.
+func (s *PGStore) CreateInvite(ctx context.Context, secret Secret, by uuid.UUID, expires time.Time) (Invite, error) {
+	_ = s.q.DeleteOldLinkInvites(ctx)
+	r, err := s.q.CreateLinkInvite(ctx, gen.CreateLinkInviteParams{SecretHash: secret.Hash(),
+		CreatedBy: pgtype.UUID{Bytes: by, Valid: by != uuid.Nil}, ExpiresAt: ts(expires)})
+	if err != nil {
+		return Invite{}, fmt.Errorf("create invite: %w", err)
+	}
+	return Invite{ID: r.ID, CreatedAt: r.CreatedAt.Time.UTC(), ExpiresAt: r.ExpiresAt.Time.UTC()}, nil
+}
+
+// OpenInvites lists the invites that could still be used.
+func (s *PGStore) OpenInvites(ctx context.Context) ([]Invite, error) {
+	rows, err := s.q.ListOpenLinkInvites(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list invites: %w", err)
+	}
+	out := make([]Invite, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, Invite{ID: r.ID, CreatedAt: r.CreatedAt.Time.UTC(), ExpiresAt: r.ExpiresAt.Time.UTC()})
+	}
+	return out, nil
+}
+
+// DeleteInvite withdraws an unused invite.
+func (s *PGStore) DeleteInvite(ctx context.Context, id uuid.UUID) error {
+	return affected(s.q.DeleteLinkInvite(ctx, id))
+}

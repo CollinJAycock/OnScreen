@@ -32,6 +32,7 @@ var (
 type Peer struct {
 	ID          uuid.UUID
 	Name        string
+	Label       string // this admin's own name for it, if any
 	Fingerprint Fingerprint
 	Status      string
 	// Addresses were typed by an admin here; Learned came from the peer.
@@ -41,6 +42,15 @@ type Peer struct {
 	LastAddress string
 	Version     string
 	LastSeen    time.Time
+	CreatedAt   time.Time
+}
+
+// DisplayName is the admin's label, or the peer's own name.
+func (p Peer) DisplayName() string {
+	if p.Label != "" {
+		return p.Label
+	}
+	return p.Name
 }
 
 // mayConnect reports whether the peer's key opens the link port.
@@ -63,13 +73,14 @@ type Store interface {
 	// HasOpenInvite reports whether any invite could be used right now.
 	HasOpenInvite(ctx context.Context, now time.Time) (bool, error)
 	// ClaimInvite uses an invite once and records the peer as awaiting
-	// approval, in one transaction. The same peer presenting it again gets
+	// approval (or active, if an admin here already used the peer's own
+	// code), in one transaction. The same peer presenting it again gets
 	// the same answer, so a lost reply can be retried. ErrInviteInvalid
 	// otherwise.
 	ClaimInvite(ctx context.Context, id uuid.UUID, secret Secret, p Peer, now time.Time) (Peer, error)
 	RecordSeen(ctx context.Context, id uuid.UUID, s Seen) error
-	// SavePeer adds a peer, or updates the one with the same key. An active
-	// link stays active.
+	// SavePeer records a peer whose code an admin here used. A peer that was
+	// waiting for our approval becomes active: both sides have agreed.
 	SavePeer(ctx context.Context, p Peer) (Peer, error)
 	// Activate makes a waiting peer active; End marks a link ended.
 	Activate(ctx context.Context, id uuid.UUID) error

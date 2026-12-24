@@ -305,5 +305,19 @@
   "error.label.control": "etiqueta no válida: {label} contiene un carácter de control",
   "error.label.controlField": "{field}: etiqueta no válida: {label} contiene un carácter de control",
   "error.label.tooMany": "etiqueta no válida: como máximo {max} etiquetas",
-  "error.label.tooManyField": "{field}: etiqueta no válida: como máximo {max} etiquetas"
+  "error.label.tooManyField": "{field}: etiqueta no válida: como máximo {max} etiquetas",
+  "links.keyUnreadable": "No se puede leer la clave de este servidor para servidores vinculados. Si cambiaste SECRET_KEY, ejecuta rotate-key con la anterior.",
+  "links.nameRequired": "Primero ponle un nombre a este servidor. Es lo que verá la otra casa.",
+  "links.addressLocal": "{address} solo funciona dentro de tu casa. Usa tu dirección pública o un nombre que apunte a ella.",
+  "links.addressInvalid": "{address} no es un nombre de host ni una dirección.",
+  "links.theirAddressInvalid": "Eso no es un nombre de host ni una dirección.",
+  "links.tooManyAddresses": "Usa como máximo {max} direcciones.",
+  "links.tooManyInvites": "Ya hay {max} invitaciones abiertas. Retira una primero.",
+  "links.codeInvalid": "El código no está completo. Cópialo entero y pégalo de nuevo.",
+  "links.codeExpired": "Esta invitación ha caducado. Pide una nueva.",
+  "links.codeSelf": "Esta invitación la creó este servidor. Úsala en el otro.",
+  "links.inviteUsed": "Esta invitación ya se usó o se retiró. Pide una nueva.",
+  "links.noWayIn": "Ninguno de los dos servidores puede llegar al otro. Uno de los dos necesita un puerto abierto: activa «Permitir que otros servidores se conecten aquí» en uno de ellos.",
+  "links.disabled": "Primero activa los servidores vinculados.",
+  "links.peerFailed": "Se llegó al otro servidor, pero no terminó. Inténtalo de nuevo en un momento."
 }

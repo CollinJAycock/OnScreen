@@ -39,8 +39,12 @@ type Config struct {
 	ListenAddr string
 	// Router reports the public address and port the router gave us, when
 	// automatic port mapping is on. Optional.
-	Router func() (netip.AddrPort, bool)
-	Logger *slog.Logger
+	Router func(ctx context.Context) (netip.AddrPort, bool)
+	// Publish and Shared carry the live state between the nodes of a
+	// cluster (SharedStatus). Optional.
+	Publish func(ctx context.Context, st Status)
+	Shared  func(ctx context.Context) (Status, bool)
+	Logger  *slog.Logger
 }
 
 type timing struct {
@@ -59,6 +63,7 @@ type Manager struct {
 	limit  *handshakeLimiter
 	dialer func(typed bool) *net.Dialer
 	usable func([]string) []string
+	local6 func() []netip.Addr
 
 	inviteMu   sync.Mutex
 	inviteOpen bool
@@ -88,6 +93,7 @@ func New(cfg Config) *Manager {
 		limit:  newHandshakeLimiter(),
 		dialer: func(typed bool) *net.Dialer { return dialer(typed, dialTimeout) },
 		usable: publicOnly,
+		local6: localIPv6,
 		peers:  map[Fingerprint]*peerState{},
 	}
 }
@@ -117,6 +123,20 @@ func (m *Manager) Run(ctx context.Context) {
 		m.running = false
 		m.mu.Unlock()
 	}()
+	if m.cfg.Publish != nil {
+		go func() {
+			t := time.NewTicker(publishEvery)
+			defer t.Stop()
+			for {
+				m.cfg.Publish(ctx, m.Status(ctx))
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+				}
+			}
+		}()
+	}
 	tick := time.NewTicker(m.t.poll)
 	defer tick.Stop()
 	for {
@@ -268,8 +288,9 @@ func (m *Manager) publicPort(set Settings) int {
 }
 
 // ownAddresses is where peers can reach this server, best first: what the
-// admin typed, what the router says, what peers have seen.
-func (m *Manager) ownAddresses(set Settings) []string {
+// admin typed, what the router says, what peers have seen, and this machine's
+// own IPv6 addresses. Whether they work is for the port check to find out.
+func (m *Manager) ownAddresses(ctx context.Context, set Settings) []string {
 	if !set.Accept {
 		return nil
 	}
@@ -287,7 +308,7 @@ func (m *Manager) ownAddresses(set Settings) []string {
 		add(a)
 	}
 	if m.cfg.Router != nil {
-		if ap, ok := m.cfg.Router(); ok && IsPublicIP(ap.Addr()) {
+		if ap, ok := m.cfg.Router(ctx); ok && IsPublicIP(ap.Addr()) {
 			add(ap.String())
 		}
 	}
@@ -295,9 +316,49 @@ func (m *Manager) ownAddresses(set Settings) []string {
 	seen := m.observed
 	m.mu.Unlock()
 	if seen.IsValid() {
-		add(netip.AddrPortFrom(seen, uint16(port)).String()) //nolint:gosec // G115: 1..65535
+		add(net.JoinHostPort(seen.String(), strconv.Itoa(port)))
+	}
+	for _, ip := range m.local6() {
+		add(net.JoinHostPort(ip.String(), strconv.Itoa(port)))
 	}
 	return out
+}
+
+// localIPv6 lists this machine's public IPv6 addresses, two at most: privacy
+// extensions can give an interface many. There are none inside a container on
+// Docker's default network.
+func localIPv6() []netip.Addr {
+	var out []netip.Addr
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	for _, a := range addrs {
+		n, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		if ip, ok := netip.AddrFromSlice(n.IP); ok && ip.Is6() && !ip.Is4In6() && IsPublicIP(ip) {
+			if out = append(out, ip); len(out) == 2 {
+				break
+			}
+		}
+	}
+	return out
+}
+
+// addresses is ownAddresses from any node: what peers have seen is known only
+// to the node running the links.
+func (m *Manager) addresses(ctx context.Context, set Settings) []string {
+	m.mu.Lock()
+	running := m.running
+	m.mu.Unlock()
+	if !running && m.cfg.Shared != nil {
+		if st, ok := m.cfg.Shared(ctx); ok && len(st.Addresses) > 0 && set.Accept {
+			return st.Addresses
+		}
+	}
+	return m.ownAddresses(ctx, set)
 }
 
 func trimBrackets(s string) string {
@@ -314,7 +375,7 @@ func (m *Manager) hello(ctx context.Context, to *conn) hello {
 	h := hello{Name: CleanName(m.cfg.Name(ctx)), Version: m.cfg.Version, RunID: m.runID, Accepts: set.Accept}
 	if set.Accept {
 		h.Port = m.publicPort(set)
-		h.Addresses = m.ownAddresses(set)
+		h.Addresses = m.addresses(ctx, set)
 	}
 	if to != nil && !to.dialed && to.remote.IsValid() {
 		h.YouAre = to.remote.String()
@@ -357,9 +418,17 @@ type Status struct {
 	UpdatedAt   time.Time    `json:"updated_at"`
 }
 
-// Status returns the live state on the node that runs the links.
-func (m *Manager) Status() Status {
+// Status returns the live state: this node's when it runs the links, else what
+// the node that does last published.
+func (m *Manager) Status(ctx context.Context) Status {
 	m.mu.Lock()
+	if !m.running && m.cfg.Shared != nil {
+		m.mu.Unlock()
+		if st, ok := m.cfg.Shared(ctx); ok {
+			return st
+		}
+		m.mu.Lock()
+	}
 	st := Status{Running: m.running, Listening: m.ln != nil, ListenError: m.listenErr, Port: m.port, UpdatedAt: time.Now().UTC(), Peers: []PeerStatus{}}
 	if m.observed.IsValid() {
 		st.Observed = m.observed.String()
@@ -370,7 +439,7 @@ func (m *Manager) Status() Status {
 		peers = append(peers, p)
 	}
 	m.mu.Unlock()
-	st.Addresses = m.ownAddresses(set)
+	st.Addresses = m.ownAddresses(ctx, set)
 	if st.Addresses == nil {
 		st.Addresses = []string{}
 	}
@@ -443,37 +512,36 @@ func (m *Manager) Accept(ctx context.Context, code Code, typed string) (Accepted
 	}
 
 	p.Status = StatusAwaitingPeer
-	problem := ReasonNoAddress
-	for _, c := range candidates(p) {
+	problem := ""
+	c, at, err := m.race(ctx, candidates(p), code.Fingerprint, protoPair)
+	switch {
+	case err == nil:
 		name, err := m.pair(ctx, c, code)
-		if err == nil {
-			if n := CleanName(name); n != "" {
-				p.Name = n
-			}
-			p.LastAddress = c.address
-			saved, err := m.cfg.Store.SavePeer(ctx, p)
-			if err != nil {
-				return Accepted{}, err
-			}
-			m.Kick()
-			return Accepted{Peer: saved}, nil
-		}
-		var se *statusError
-		if errors.As(err, &se) {
-			if se.code == http.StatusForbidden {
+		if err != nil {
+			var se *statusError
+			if errors.As(err, &se) && se.code == http.StatusForbidden {
 				return Accepted{}, ErrInviteInvalid
 			}
 			return Accepted{}, err
 		}
-		if reasonOf(err) == ReasonRefused {
-			return Accepted{}, ErrInviteInvalid // the right server, with no invite open
+		if n := CleanName(name); n != "" {
+			p.Name = n
 		}
-		if ctx.Err() != nil {
-			return Accepted{}, ctx.Err()
+		p.LastAddress = at.address
+		saved, err := m.cfg.Store.SavePeer(ctx, p)
+		if err != nil {
+			return Accepted{}, err
 		}
-		problem = worse(problem, reasonOf(err))
+		m.Kick()
+		return Accepted{Peer: saved}, nil
+	case ctx.Err() != nil:
+		return Accepted{}, ctx.Err()
+	case reasonOf(err) == ReasonRefused:
+		return Accepted{}, ErrInviteInvalid // the right server, with no invite open
+	default:
+		problem = reasonOf(err)
 	}
-	own := m.ownAddresses(set)
+	own := m.addresses(ctx, set)
 	if len(own) == 0 {
 		return Accepted{Problem: problem}, ErrNoWayIn
 	}
@@ -492,20 +560,16 @@ func (m *Manager) Invite(ctx context.Context, id uuid.UUID, secret Secret, expir
 	set := m.cfg.Settings(ctx)
 	m.Kick()
 	return Code{InviteID: id, Secret: secret, Fingerprint: m.id.Fingerprint, Expires: expires,
-		Name: m.cfg.Name(ctx), Addresses: m.ownAddresses(set)}.Encode()
+		Name: m.cfg.Name(ctx), Addresses: m.addresses(ctx, set)}.Encode()
 }
 
-// pair presents an invite at one address.
-func (m *Manager) pair(ctx context.Context, cand candidate, code Code) (string, error) {
-	c, err := m.dialPeer(ctx, cand.address, cand.typed, code.Fingerprint, protoPair)
-	if err != nil {
-		return "", err
-	}
+// pair presents an invite on a connection to the server that made it.
+func (m *Manager) pair(ctx context.Context, c *conn, code Code) (string, error) {
 	defer c.Close()
 	if err := clientConn(c); err != nil {
 		return "", err
 	}
 	var rep pairReply
-	err = call(ctx, c, pathPair, pairRequest{InviteID: code.InviteID.String(), Secret: code.Secret[:], Hello: m.hello(ctx, nil)}, &rep)
+	err := call(ctx, c, pathPair, pairRequest{InviteID: code.InviteID.String(), Secret: code.Secret[:], Hello: m.hello(ctx, nil)}, &rep)
 	return rep.Name, err
 }

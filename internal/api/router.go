@@ -121,6 +121,9 @@ type Handlers struct {
 	// RemoteAccess: admin Settings ▸ Remote access — automatic router port
 	// mapping (UPnP IGD / NAT-PMP / PCP) and its status. Optional.
 	RemoteAccess *v1.RemoteAccessHandler
+	// Links: admin Settings ▸ Linked servers — other people's OnScreen
+	// servers this one shares with. Optional.
+	Links *v1.LinksHandler
 	// Imports: admin import of watch state, ratings, playlists and play
 	// history from a Plex, Jellyfin or Emby server.
 	Imports       *v1.ImportHandler
@@ -1168,6 +1171,23 @@ func NewRouter(h *Handlers) http.Handler {
 					r.Use(h.Auth_mw.AdminRequired)
 					r.Get("/settings/remote-access", h.RemoteAccess.Get)
 					r.Put("/settings/remote-access", h.RemoteAccess.Update)
+				})
+			}
+
+			// Linked servers — admin only, not for API keys: a link lets
+			// another household's server in.
+			if h.Links != nil {
+				r.Group(func(r chi.Router) {
+					r.Use(middleware.RefuseAPIKey)
+					r.Use(h.Auth_mw.AdminRequired)
+					r.Get("/admin/links", h.Links.Get)
+					r.Put("/admin/links/settings", h.Links.UpdateSettings)
+					r.Post("/admin/links/invites", h.Links.CreateInvite)
+					r.Delete("/admin/links/invites/{id}", h.Links.DeleteInvite)
+					r.Post("/admin/links/accept", h.Links.Accept)
+					r.Post("/admin/links/{id}/approve", h.Links.Approve)
+					r.Patch("/admin/links/{id}", h.Links.Update)
+					r.Delete("/admin/links/{id}", h.Links.Delete)
 				})
 			}
 

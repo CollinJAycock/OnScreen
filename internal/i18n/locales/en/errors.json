@@ -305,5 +305,19 @@
   "error.label.control": "invalid label: {label} contains a control character",
   "error.label.controlField": "{field}: invalid label: {label} contains a control character",
   "error.label.tooMany": "invalid label: at most {max} labels",
-  "error.label.tooManyField": "{field}: invalid label: at most {max} labels"
+  "error.label.tooManyField": "{field}: invalid label: at most {max} labels",
+  "links.keyUnreadable": "This server's key for linked servers can't be read. If SECRET_KEY was changed, run rotate-key with the old one.",
+  "links.nameRequired": "Give this server a name first. It's what the other home will see.",
+  "links.addressLocal": "{address} only works inside your home. Use your public address, or a name that points to it.",
+  "links.addressInvalid": "{address} isn't a host name or an address.",
+  "links.theirAddressInvalid": "That isn't a host name or an address.",
+  "links.tooManyAddresses": "Use at most {max} addresses.",
+  "links.tooManyInvites": "There are already {max} open invites. Withdraw one first.",
+  "links.codeInvalid": "This code isn't complete. Copy all of it and paste it again.",
+  "links.codeExpired": "This invite has expired. Ask for a new one.",
+  "links.codeSelf": "This invite was made by this server. Use it on the other one.",
+  "links.inviteUsed": "This invite was already used or withdrawn. Ask for a new one.",
+  "links.noWayIn": "Neither server can reach the other. One of the two needs an open port: turn on \"Let other servers connect here\" on one of them.",
+  "links.disabled": "Turn on linked servers first.",
+  "links.peerFailed": "The other server was reached but didn't finish. Try again in a moment."
 }
