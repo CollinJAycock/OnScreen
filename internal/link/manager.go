@@ -1,0 +1,511 @@
+package link
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Settings is the admin's choice (Settings ▸ Linked servers).
+type Settings struct {
+	Enabled bool
+	// Accept opens the link port. A home that can't open one leaves it off
+	// and only connects out.
+	Accept bool
+	// Port is the public port peers are told; 0 = the listen port.
+	Port int
+	// Addresses are this server's own names or public addresses.
+	Addresses []string
+}
+
+// Config is the manager's fixed wiring.
+type Config struct {
+	Identity   *Identity
+	Store      Store
+	Settings   func(ctx context.Context) Settings
+	Name       func(ctx context.Context) string
+	Version    string
+	ListenAddr string
+	// Router reports the public address and port the router gave us, when
+	// automatic port mapping is on. Optional.
+	Router func() (netip.AddrPort, bool)
+	Logger *slog.Logger
+}
+
+type timing struct {
+	poll, retryMin, retryMax, refresh, checkEvery time.Duration
+}
+
+// Manager keeps this server connected to its peers. One node of a cluster
+// runs it (the master instance).
+type Manager struct {
+	cfg    Config
+	id     *Identity
+	log    *slog.Logger
+	runID  string
+	t      timing
+	kick   chan struct{}
+	limit  *handshakeLimiter
+	dialer func(typed bool) *net.Dialer
+	usable func([]string) []string
+
+	inviteMu   sync.Mutex
+	inviteOpen bool
+	inviteAt   time.Time
+
+	mu        sync.Mutex
+	running   bool
+	set       Settings
+	peers     map[Fingerprint]*peerState
+	ln        net.Listener
+	listenErr string
+	observed  netip.Addr // this server's address as peers see it
+	port      PortCheck
+}
+
+// New builds a manager. Nothing listens or connects until Run.
+func New(cfg Config) *Manager {
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	var run [8]byte
+	_, _ = rand.Read(run[:])
+	return &Manager{
+		cfg: cfg, id: cfg.Identity, log: cfg.Logger, runID: hex.EncodeToString(run[:]),
+		t:      timing{poll: 30 * time.Second, retryMin: time.Second, retryMax: time.Minute, refresh: 5 * time.Minute, checkEvery: 24 * time.Hour},
+		kick:   make(chan struct{}, 1),
+		limit:  newHandshakeLimiter(),
+		dialer: func(typed bool) *net.Dialer { return dialer(typed, dialTimeout) },
+		usable: publicOnly,
+		peers:  map[Fingerprint]*peerState{},
+	}
+}
+
+// Fingerprint names this server.
+func (m *Manager) Fingerprint() Fingerprint { return m.id.Fingerprint }
+
+// Kick re-reads the settings and the peers now (they were just changed).
+func (m *Manager) Kick() {
+	m.inviteMu.Lock()
+	m.inviteAt = time.Time{}
+	m.inviteMu.Unlock()
+	select {
+	case m.kick <- struct{}{}:
+	default:
+	}
+}
+
+// Run keeps the links up until ctx ends.
+func (m *Manager) Run(ctx context.Context) {
+	m.mu.Lock()
+	m.running = true
+	m.mu.Unlock()
+	defer func() {
+		m.stop()
+		m.mu.Lock()
+		m.running = false
+		m.mu.Unlock()
+	}()
+	tick := time.NewTicker(m.t.poll)
+	defer tick.Stop()
+	for {
+		m.sync(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		case <-m.kick:
+		}
+	}
+}
+
+func (m *Manager) stop() {
+	m.mu.Lock()
+	ln, peers := m.ln, m.peers
+	m.ln, m.peers = nil, map[Fingerprint]*peerState{}
+	m.mu.Unlock()
+	if ln != nil {
+		_ = ln.Close()
+	}
+	for _, p := range peers {
+		p.stop()
+	}
+}
+
+// sync brings the listener and the peers in line with the settings and the
+// database.
+func (m *Manager) sync(ctx context.Context) {
+	set := m.cfg.Settings(ctx)
+	if !set.Enabled {
+		m.mu.Lock()
+		m.set, m.listenErr, m.port = set, "", PortCheck{}
+		m.mu.Unlock()
+		m.stop()
+		return
+	}
+	m.listen(ctx, set)
+
+	rows, err := m.cfg.Store.Peers(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			m.log.WarnContext(ctx, "linked servers: list", "err", err)
+		}
+		return // keep what is running
+	}
+	m.mu.Lock()
+	want := make(map[Fingerprint]bool, len(rows))
+	var gone []*peerState
+	for _, row := range rows {
+		if !row.mayConnect() {
+			continue
+		}
+		want[row.Fingerprint] = true
+		if p := m.peers[row.Fingerprint]; p != nil {
+			p.update(row)
+			continue
+		}
+		pctx, cancel := context.WithCancel(ctx)
+		p := newPeerState(row, cancel)
+		m.peers[row.Fingerprint] = p
+		go m.keepConnected(pctx, p)
+	}
+	for fp, p := range m.peers {
+		if !want[fp] {
+			gone = append(gone, p)
+			delete(m.peers, fp)
+		}
+	}
+	m.mu.Unlock()
+	for _, p := range gone {
+		// Tell the other side, so its admin sees "ended" and not a server
+		// that never answers. Best effort: it is refused from now on anyway.
+		if c := p.outgoing(); c != nil {
+			uctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			_ = call(uctx, c, pathUnlink, struct{}{}, nil)
+			cancel()
+		}
+		p.stop()
+	}
+}
+
+func (m *Manager) listen(ctx context.Context, set Settings) {
+	m.mu.Lock()
+	changed := m.set.Accept != set.Accept || m.set.Port != set.Port || !slices.Equal(m.set.Addresses, set.Addresses)
+	m.set = set
+	if changed {
+		m.port = PortCheck{}
+	}
+	ln := m.ln
+	if !set.Accept {
+		m.ln, m.listenErr = nil, ""
+	}
+	m.mu.Unlock()
+	switch {
+	case !set.Accept && ln != nil:
+		_ = ln.Close()
+		m.log.InfoContext(ctx, "linked servers: link port closed")
+	case set.Accept && ln == nil:
+		nl, err := (&net.ListenConfig{}).Listen(ctx, "tcp", m.cfg.ListenAddr)
+		m.mu.Lock()
+		if err != nil {
+			first := m.listenErr == ""
+			m.listenErr = err.Error()
+			m.mu.Unlock()
+			if first {
+				m.log.ErrorContext(ctx, "linked servers: can't open the link port", "addr", m.cfg.ListenAddr, "err", err)
+			}
+			return
+		}
+		m.ln, m.listenErr = nl, ""
+		m.mu.Unlock()
+		m.log.InfoContext(ctx, "linked servers: link port open", "addr", nl.Addr().String())
+		go m.accept(ctx, nl)
+	}
+}
+
+func (m *Manager) peer(fp Fingerprint) *peerState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.peers[fp]
+}
+
+// pairingOpen reports whether an invite is open, asking the database at most
+// every few seconds: strangers can trigger this.
+func (m *Manager) pairingOpen() bool {
+	m.inviteMu.Lock()
+	defer m.inviteMu.Unlock()
+	if now := time.Now(); now.Sub(m.inviteAt) > 5*time.Second {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		open, err := m.cfg.Store.HasOpenInvite(ctx, now)
+		m.inviteOpen, m.inviteAt = err == nil && open, now
+	}
+	return m.inviteOpen
+}
+
+// publicPort is the port peers should use.
+func (m *Manager) publicPort(set Settings) int {
+	if set.Port > 0 {
+		return set.Port
+	}
+	if _, p, err := net.SplitHostPort(m.cfg.ListenAddr); err == nil {
+		if n, err := strconv.Atoi(p); err == nil && n > 0 {
+			return n
+		}
+	}
+	return DefaultPort
+}
+
+// ownAddresses is where peers can reach this server, best first: what the
+// admin typed, what the router says, what peers have seen.
+func (m *Manager) ownAddresses(set Settings) []string {
+	if !set.Accept {
+		return nil
+	}
+	port := m.publicPort(set)
+	var out []string
+	add := func(a string) {
+		if n, err := NormalizeAddress(a); err == nil && !slices.Contains(out, n) && len(out) < maxAddresses {
+			out = append(out, n)
+		}
+	}
+	for _, a := range set.Addresses {
+		if _, _, err := net.SplitHostPort(a); err != nil {
+			a = net.JoinHostPort(trimBrackets(a), strconv.Itoa(port))
+		}
+		add(a)
+	}
+	if m.cfg.Router != nil {
+		if ap, ok := m.cfg.Router(); ok && IsPublicIP(ap.Addr()) {
+			add(ap.String())
+		}
+	}
+	m.mu.Lock()
+	seen := m.observed
+	m.mu.Unlock()
+	if seen.IsValid() {
+		add(netip.AddrPortFrom(seen, uint16(port)).String()) //nolint:gosec // G115: 1..65535
+	}
+	return out
+}
+
+func trimBrackets(s string) string {
+	if len(s) > 1 && s[0] == '[' && s[len(s)-1] == ']' {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
+
+func (m *Manager) hello(ctx context.Context, to *conn) hello {
+	m.mu.Lock()
+	set := m.set
+	m.mu.Unlock()
+	h := hello{Name: CleanName(m.cfg.Name(ctx)), Version: m.cfg.Version, RunID: m.runID, Accepts: set.Accept}
+	if set.Accept {
+		h.Port = m.publicPort(set)
+		h.Addresses = m.ownAddresses(set)
+	}
+	if to != nil && !to.dialed && to.remote.IsValid() {
+		h.YouAre = to.remote.String()
+	}
+	return h
+}
+
+// PeerStatus is one link's live state.
+type PeerStatus struct {
+	ID        uuid.UUID `json:"id"`
+	Connected bool      `json:"connected"`
+	// Outbound: this server opened the connection.
+	Outbound  bool       `json:"outbound"`
+	Address   string     `json:"address,omitempty"`
+	Since     *time.Time `json:"since,omitempty"`
+	RTTMillis int        `json:"rtt_ms,omitempty"`
+	Problem   string     `json:"problem,omitempty"`
+	ProblemAt *time.Time `json:"problem_at,omitempty"`
+}
+
+// PortCheck is what another server found when it tried this one's port.
+type PortCheck struct {
+	Checked bool       `json:"checked"`
+	Open    bool       `json:"open"`
+	Address string     `json:"address,omitempty"`
+	By      string     `json:"by,omitempty"`
+	At      *time.Time `json:"at,omitempty"`
+	asked   string
+}
+
+// Status is the live state, for the settings page.
+type Status struct {
+	Running     bool         `json:"running"`
+	Listening   bool         `json:"listening"`
+	ListenError string       `json:"listen_error,omitempty"`
+	Observed    string       `json:"observed_address,omitempty"`
+	Addresses   []string     `json:"addresses"`
+	Port        PortCheck    `json:"port"`
+	Peers       []PeerStatus `json:"peers"`
+	UpdatedAt   time.Time    `json:"updated_at"`
+}
+
+// Status returns the live state on the node that runs the links.
+func (m *Manager) Status() Status {
+	m.mu.Lock()
+	st := Status{Running: m.running, Listening: m.ln != nil, ListenError: m.listenErr, Port: m.port, UpdatedAt: time.Now().UTC(), Peers: []PeerStatus{}}
+	if m.observed.IsValid() {
+		st.Observed = m.observed.String()
+	}
+	set := m.set
+	peers := make([]*peerState, 0, len(m.peers))
+	for _, p := range m.peers {
+		peers = append(peers, p)
+	}
+	m.mu.Unlock()
+	st.Addresses = m.ownAddresses(set)
+	if st.Addresses == nil {
+		st.Addresses = []string{}
+	}
+	for _, p := range peers {
+		st.Peers = append(st.Peers, p.status())
+	}
+	return st
+}
+
+// Errors Accept can return beside the code's own.
+var (
+	// ErrNoWayIn: their server can't be reached, and this one has no address
+	// to put in a reply code.
+	ErrNoWayIn = errors.New("link: neither server can reach the other")
+	// ErrDisabled: linking is turned off.
+	ErrDisabled = errors.New("link: linked servers is turned off")
+)
+
+// Accepted is the outcome of using an invite.
+type Accepted struct {
+	Peer Peer
+	// ReplyCode is set when their server couldn't be reached: the admin sends
+	// it back, and the other server connects here instead.
+	ReplyCode string
+	// Problem says why their server couldn't be reached.
+	Problem string
+}
+
+// Accept uses a code the admin pasted. typed is an address the admin entered
+// for the other server, if any. It works on any node: it makes its own
+// connection and leaves the result in the database for the running manager.
+func (m *Manager) Accept(ctx context.Context, code Code, typed string) (Accepted, error) {
+	set := m.cfg.Settings(ctx)
+	if !set.Enabled {
+		return Accepted{}, ErrDisabled
+	}
+	m.mu.Lock()
+	if !m.running {
+		m.set = set // a node that doesn't run the links still says hello
+	}
+	m.mu.Unlock()
+	if code.Fingerprint == m.id.Fingerprint {
+		return Accepted{}, ErrCodeSelf
+	}
+	now := time.Now()
+	if now.After(code.Expires) {
+		return Accepted{}, ErrCodeExpired
+	}
+	p := Peer{Name: code.Name, Fingerprint: code.Fingerprint, Learned: m.usable(code.Addresses)}
+	if typed != "" {
+		a, err := NormalizeAddress(typed)
+		if err != nil {
+			return Accepted{}, err
+		}
+		p.Addresses = []string{a}
+	}
+	if code.Reply {
+		// They hold our invite's secret, and an admin here pasted the code:
+		// both sides have agreed.
+		saved, err := m.cfg.Store.ClaimInvite(ctx, code.InviteID, code.Secret, p, now)
+		if err != nil {
+			return Accepted{}, err
+		}
+		if err := m.cfg.Store.Activate(ctx, saved.ID); err != nil {
+			return Accepted{}, err
+		}
+		saved.Status = StatusActive
+		m.Kick()
+		return Accepted{Peer: saved}, nil
+	}
+
+	p.Status = StatusAwaitingPeer
+	problem := ReasonNoAddress
+	for _, c := range candidates(p) {
+		name, err := m.pair(ctx, c, code)
+		if err == nil {
+			if n := CleanName(name); n != "" {
+				p.Name = n
+			}
+			p.LastAddress = c.address
+			saved, err := m.cfg.Store.SavePeer(ctx, p)
+			if err != nil {
+				return Accepted{}, err
+			}
+			m.Kick()
+			return Accepted{Peer: saved}, nil
+		}
+		var se *statusError
+		if errors.As(err, &se) {
+			if se.code == http.StatusForbidden {
+				return Accepted{}, ErrInviteInvalid
+			}
+			return Accepted{}, err
+		}
+		if reasonOf(err) == ReasonRefused {
+			return Accepted{}, ErrInviteInvalid // the right server, with no invite open
+		}
+		if ctx.Err() != nil {
+			return Accepted{}, ctx.Err()
+		}
+		problem = worse(problem, reasonOf(err))
+	}
+	own := m.ownAddresses(set)
+	if len(own) == 0 {
+		return Accepted{Problem: problem}, ErrNoWayIn
+	}
+	saved, err := m.cfg.Store.SavePeer(ctx, p)
+	if err != nil {
+		return Accepted{}, err
+	}
+	m.Kick()
+	reply := Code{Reply: true, InviteID: code.InviteID, Secret: code.Secret, Fingerprint: m.id.Fingerprint,
+		Expires: code.Expires, Name: m.cfg.Name(ctx), Addresses: own}
+	return Accepted{Peer: saved, ReplyCode: reply.Encode(), Problem: problem}, nil
+}
+
+// Invite returns the code for a stored invite.
+func (m *Manager) Invite(ctx context.Context, id uuid.UUID, secret Secret, expires time.Time) string {
+	set := m.cfg.Settings(ctx)
+	m.Kick()
+	return Code{InviteID: id, Secret: secret, Fingerprint: m.id.Fingerprint, Expires: expires,
+		Name: m.cfg.Name(ctx), Addresses: m.ownAddresses(set)}.Encode()
+}
+
+// pair presents an invite at one address.
+func (m *Manager) pair(ctx context.Context, cand candidate, code Code) (string, error) {
+	c, err := m.dialPeer(ctx, cand.address, cand.typed, code.Fingerprint, protoPair)
+	if err != nil {
+		return "", err
+	}
+	defer c.Close()
+	if err := clientConn(c); err != nil {
+		return "", err
+	}
+	var rep pairReply
+	err = call(ctx, c, pathPair, pairRequest{InviteID: code.InviteID.String(), Secret: code.Secret[:], Hello: m.hello(ctx, nil)}, &rep)
+	return rep.Name, err
+}

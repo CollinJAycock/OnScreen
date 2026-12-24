@@ -1,0 +1,77 @@
+package link
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Link states, as stored and shown.
+const (
+	// StatusAwaitingApproval: the other server used our invite, and an admin
+	// here must approve it. It can't connect yet.
+	StatusAwaitingApproval = "awaiting_approval"
+	// StatusAwaitingPeer: an admin here used their invite; they must approve.
+	StatusAwaitingPeer = "awaiting_peer"
+	// StatusActive: both sides agreed.
+	StatusActive = "active"
+	// StatusEnded: the other server ended the link. Kept so an admin sees why
+	// its libraries are gone, until they remove it.
+	StatusEnded = "ended"
+)
+
+// Errors a Store returns.
+var (
+	ErrNotFound      = errors.New("link: not found")
+	ErrInviteInvalid = errors.New("link: the invite was used, withdrawn or has expired")
+)
+
+// Peer is another OnScreen server.
+type Peer struct {
+	ID          uuid.UUID
+	Name        string
+	Fingerprint Fingerprint
+	Status      string
+	// Addresses were typed by an admin here; Learned came from the peer.
+	Addresses []string
+	Learned   []string
+	// LastAddress is the one that last worked.
+	LastAddress string
+	Version     string
+	LastSeen    time.Time
+}
+
+// mayConnect reports whether the peer's key opens the link port.
+func (p Peer) mayConnect() bool {
+	return p.Status == StatusActive || p.Status == StatusAwaitingPeer
+}
+
+// Seen is what a connection taught us about a peer.
+type Seen struct {
+	Name        string
+	Version     string
+	Learned     []string
+	LastAddress string // "" leaves the stored one
+	At          time.Time
+}
+
+// Store keeps peers and invites (the links and link_invites tables).
+type Store interface {
+	Peers(ctx context.Context) ([]Peer, error)
+	// HasOpenInvite reports whether any invite could be used right now.
+	HasOpenInvite(ctx context.Context, now time.Time) (bool, error)
+	// ClaimInvite uses an invite once and records the peer as awaiting
+	// approval, in one transaction. The same peer presenting it again gets
+	// the same answer, so a lost reply can be retried. ErrInviteInvalid
+	// otherwise.
+	ClaimInvite(ctx context.Context, id uuid.UUID, secret Secret, p Peer, now time.Time) (Peer, error)
+	RecordSeen(ctx context.Context, id uuid.UUID, s Seen) error
+	// SavePeer adds a peer, or updates the one with the same key. An active
+	// link stays active.
+	SavePeer(ctx context.Context, p Peer) (Peer, error)
+	// Activate makes a waiting peer active; End marks a link ended.
+	Activate(ctx context.Context, id uuid.UUID) error
+	End(ctx context.Context, id uuid.UUID) error
+}
