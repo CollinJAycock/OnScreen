@@ -213,7 +213,7 @@
 <div class="cover">
   <div>
     <div class="cover-band">
-      <div class="cover-kicker">OnScreen v2.6, updated for v3.2</div>
+      <div class="cover-kicker">Updated for OnScreen v3.3</div>
       <h1>User Guide</h1>
       <p class="sub">Watching, listening and reading with OnScreen on the web, your TV and your phone</p>
     </div>
@@ -227,8 +227,8 @@
   </div>
   <div class="cover-meta">
     <p>Covers OnScreen server v2.6 and the apps released with it: web, Android TV / Google TV, Fire TV, Android phone,
-    Samsung (Tizen), LG (webOS), Xbox and Roku. Updated in December 2026 for v3.2's subtitles by language and
-    two-factor changes (turning it on asks for your password).</p>
+    Samsung (Tizen), LG (webOS), Xbox and Roku. Updated in December 2026 for v3.3's night mode, playback speed for
+    films and shows, and IMDb, Rotten Tomatoes and Metacritic scores in every app, and for v3.2's subtitles by language and two-factor changes.</p>
     <p>Screens in this guide come from a test server. Your server's libraries, titles and some buttons will differ.</p>
   </div>
 </div>
@@ -353,15 +353,16 @@ history, resume points, favorites and ratings from the server.</p>
   <tr><th style="width:24%">App</th><th style="width:34%">Runs on</th><th>How to get it</th></tr>
   <tr><td>Web app</td><td>Any up-to-date browser on a computer, tablet or phone</td><td>Open your server's address in the browser. Nothing to install.</td></tr>
   <tr><td>Fire TV</td><td>Amazon Fire TV sticks and boxes</td><td>The Amazon Appstore.</td></tr>
-  <tr><td>Android TV / Google TV</td><td>TVs and streaming boxes running Android TV or Google TV</td><td>Being tested on Google Play; not yet public. Ask your admin.</td></tr>
-  <tr><td>Android phone</td><td>Android 7.0 or later</td><td>Being tested on Google Play; not yet public. Ask your admin.</td></tr>
-  <tr><td>Samsung TV (Tizen)</td><td>Samsung smart TVs from 2020 on</td><td>Submitted to Samsung's store and waiting for review. Ask your admin.</td></tr>
-  <tr><td>LG TV (webOS)</td><td>LG 4K (UHD) TVs with webOS 6 or later</td><td>Submitted to the LG Content Store and waiting for review. Ask your admin.</td></tr>
-  <tr><td>Xbox</td><td>Xbox consoles</td><td>Not in the Microsoft Store yet. Ask your admin.</td></tr>
-  <tr><td>Roku</td><td>Roku devices</td><td>Not in the Roku store. Ask your admin.</td></tr>
-  <tr><td>Desktop</td><td>Windows and Linux</td><td>Installers are published with each OnScreen release. Ask your admin.</td></tr>
+  <tr><td>Android TV / Google TV</td><td>TVs and streaming boxes running Android TV or Google TV</td><td>Google Play.</td></tr>
+  <tr><td>Android phone</td><td>Android 7.0 or later</td><td>Google Play.</td></tr>
+  <tr><td>Roku</td><td>Roku devices</td><td>The Roku Channel Store, in the US, Canada and the UK.</td></tr>
+  <tr><td>Xbox</td><td>Xbox consoles</td><td>The Microsoft Store.</td></tr>
+  <tr><td>Samsung TV (Tizen)</td><td>Samsung smart TVs from 2020 on</td><td>Waiting for Samsung's review. Ask your admin.</td></tr>
+  <tr><td>LG TV (webOS)</td><td>LG 4K (UHD) TVs with webOS 6 or later</td><td>Waiting for LG's review. Ask your admin.</td></tr>
+  <tr><td>Kodi</td><td>Kodi 20 or later</td><td>An add-on, from <code>https://on-screen.tv/kodi/</code>.</td></tr>
+  <tr><td>Desktop</td><td>Windows and Linux</td><td>From <code>https://on-screen.tv</code>, under Apps.</td></tr>
 </table>
-<p class="small">Store availability is as of October 2026. The desktop app shows the web app in its own window and adds a
+<p class="small">Store availability is as of December 2026. The desktop app shows the web app in its own window and adds a
 high-quality music engine (see <a href="#s4-5">4.5</a>).</p>
 
 <h2 id="s1-3"><span class="num">1.3</span>Signing in on the web</h2>
@@ -580,7 +581,7 @@ where you left off.</figcaption></figure>
 <ul>
   <li><strong>Ratings:</strong> the year and content rating, then scores such as ★ (critics), 👥 (audience) and
   OnScreen (other users on your server). Where your admin has set it up, you'll also see IMDb, Rotten Tomatoes (RT) and
-  Metacritic scores; the IMDb score links to IMDb.</li>
+  Metacritic scores, in every app; on the web the IMDb score links to IMDb.</li>
   <li><strong>Your rating:</strong> click a star to rate the title for yourself. Click your current star (or
   <span class="ui">clear</span>) to remove it.</li>
   <li><strong>Studio or network</strong> names link to a page of everything from that studio (<a href="#s2-7">2.7</a>).</li>
@@ -766,6 +767,8 @@ episodes, and are followed by the next episode after the range (E3).</p>
 picks your preferred audio language automatically if one is set (<a href="#s9-6">9.6</a>).</p>
 <figure class="w80"><img src="img/web-audio-menu.jpg" alt="Audio track menu"><figcaption><b>Audio track menu</b> in the web
 player.</figcaption></figure>
+<p><span class="ui">Night mode</span>, in the same menu, makes loud scenes quieter and speech clearer. Each device
+remembers whether it's on. The sound is stereo while it is.</p>
 <p>Switching to a track that isn't the file's default may restart the stream for a moment while the server prepares it.
 On the TV apps open <span class="ui">Audio</span> from the player's button row (press <kbd>↓</kbd>) or press the
 <strong>yellow</strong> button (LG, Samsung) or <kbd>Y</kbd> (Xbox).</p>
@@ -1449,8 +1452,8 @@ edition leaves those out.</p>
   <tr><td><kbd>Next</kbd></td><td>Next episode, track or chapter</td></tr>
   <tr><td><kbd>Back</kbd></td><td>Close a Skip or Up Next card, or leave the player</td></tr>
 </table>
-<p>The player's buttons open <span class="ui">Audio</span>, <span class="ui">Subtitles</span> and <span class="ui">Chapters</span>
-(and <span class="ui">Playback speed</span> for audiobooks). Pick a version with <span class="ui">Version:</span> on the title
+<p>The player's buttons open <span class="ui">Audio</span>, <span class="ui">Night mode</span>,
+<span class="ui">Playback speed</span>, <span class="ui">Subtitles</span> and <span class="ui">Chapters</span>. Pick a version with <span class="ui">Version:</span> on the title
 page, and set quality in <span class="ui">Settings</span> ▸ <span class="ui">Playback quality</span>.</p>
 <h3>Settings</h3>
 <ul>
@@ -1473,8 +1476,8 @@ supports them. Music and audiobooks keep playing after you press Home. This app 
   <li><strong>Libraries:</strong> filter chips <span class="ui">All</span>, <span class="ui">Unwatched</span>,
   <span class="ui">In progress</span>, <span class="ui">Watched</span>, and a shuffle button for <span class="ui">Surprise me</span>.
   Press and hold a card to mark it watched or unwatched.</li>
-  <li><strong>Player:</strong> buttons for audio, Cast, subtitles, subtitle style, chapters, lyrics, sleep timer and
-  picture-in-picture (plus speed and bookmarks for audiobooks). Video shrinks into a small window when you press Home
+  <li><strong>Player:</strong> buttons for audio (night mode is in there too), playback speed, Cast, subtitles, subtitle
+  style, chapters, lyrics, sleep timer and picture-in-picture (plus bookmarks for audiobooks). Video shrinks into a small window when you press Home
   (Android 12 and later).</li>
   <li><strong>Mobile data:</strong> <span class="ui">Warn before streaming on cellular</span> (on by default) asks
   <span class="ui">Stream over cellular?</span> before video plays on mobile data.</li>
@@ -1510,11 +1513,14 @@ them <span class="ui">Discover</span> (requests), <span class="ui">Live TV</span
   <tr><td>Red / green</td><td>Previous / next chapter</td></tr>
   <tr><td>Yellow / blue</td><td>Audio / subtitles menu</td></tr>
   <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Show the controls; <kbd>↓</kbd> again reaches <span class="ui">Audio</span>,
-  <span class="ui">Subtitles</span> and <span class="ui">Chapters</span></td></tr>
+  <span class="ui">Subtitles</span>, <span class="ui">Chapters</span>, <span class="ui">Night mode</span> and
+  <span class="ui">Playback speed</span></td></tr>
   <tr><td><kbd>Stop</kbd></td><td>Pause</td></tr>
   <tr><td><kbd>Back</kbd></td><td>Close a menu, cancel Up Next, dismiss Skip, or leave the player</td></tr>
 </table>
 <ul>
+  <li><strong>Playback speed</strong> for films and shows is on LG and Xbox. Samsung TVs can't change the speed of a video. On
+  Xbox, speeds below 1&times; aren't offered while the server is still converting the video.</li>
   <li><strong>Samsung:</strong> the slim Smart Remote has no colour, rewind or fast-forward buttons; use <kbd>↓</kbd> for the menus and
   <kbd>CH ▲▼</kbd> for chapters. <kbd>Back</kbd> on Home closes the app.</li>
   <li><strong>LG:</strong> the Magic Remote pointer also shows on-screen buttons (−10s, play, +10s, previous, next) and lets
@@ -1538,6 +1544,8 @@ them <span class="ui">Discover</span> (requests), <span class="ui">Live TV</span
   <li><strong>In the player:</strong> <kbd>★</kbd> opens the audio menu, <kbd>★</kbd> again the subtitles menu, and skips an
   intro or credits when the skip button shows. <kbd>Back</kbd> stops playback and returns to Home. Seeking uses the Roku's
   own controls.</li>
+  <li><strong>Night mode:</strong> in <span class="ui">Settings</span>, or in the player press <kbd>↓</kbd>, then
+  <kbd>→</kbd> past the tracks.</li>
 </ul>
 <ul>
   <li><strong>Settings:</strong> audio and subtitle language, <span class="ui">Show subtitles</span>
@@ -1547,6 +1555,7 @@ them <span class="ui">Discover</span> (requests), <span class="ui">Live TV</span
 <ul>
   <li>Subtitles in the video file and ones added on the server are offered; online subtitle search and subtitle
   styling aren't. Picture-based subtitles are burned in (<a href="#s3-5">3.5</a>).</li>
+  <li>Films and shows play at normal speed only.</li>
   <li>No live TV, recordings, requests or book reader.</li>
 </ul></div>
 
@@ -1560,6 +1569,8 @@ them <span class="ui">Discover</span> (requests), <span class="ui">Live TV</span
   <tr><td>Language and Show subtitles settings</td><td>Account</td><td>Settings</td><td>From your account</td><td>Settings</td><td>Settings</td></tr>
   <tr><td>Version picker</td><td>Player</td><td>Title page</td><td>Title page</td><td>Title page</td><td>Title page</td></tr>
   <tr><td>Online subtitle search</td><td>Yes</td><td>Google TV only</td><td>Yes</td><td>Yes</td><td>No</td></tr>
+  <tr><td>Night mode</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+  <tr><td>Playback speed for films and shows</td><td>Yes</td><td>Yes</td><td>Yes</td><td>LG and Xbox</td><td>No</td></tr>
   <tr><td>Subtitle sync</td><td>Yes</td><td>No</td><td>No</td><td>No</td><td>No</td></tr>
   <tr><td>Downloads</td><td>Yes</td><td>No</td><td>Yes, offline</td><td>No</td><td>No</td></tr>
   <tr><td>Casting / Play on</td><td>Both</td><td>Receives</td><td>Chromecast</td><td>Receives</td><td>No</td></tr>
@@ -1589,6 +1600,12 @@ them <span class="ui">Discover</span> (requests), <span class="ui">Live TV</span
   <li>Try another app or a browser. If it fails everywhere, report it.</li>
 </ul>
 
+<h3>I can't hear what people say, but the action is too loud.</h3>
+<p>Turn on <span class="ui">Night mode</span> in the player (in the <span class="ui">Audio track</span> menu on the web,
+in <span class="ui">Audio</span> on the phone, its own button on TV apps). It makes loud scenes quieter and speech
+clearer, and that device remembers it. The sound is stereo while it's on, so turn it off to hear surround sound. If the
+app says it isn't available, ask your server's admin to update the server and its workers.</p>
+
 <h3>Subtitles are out of sync.</h3>
 <p>In the web player, use the <span class="ui">Sync</span> row in the Subtitles menu (<a href="#s3-5">3.5</a>). It only lasts
 for that viewing, so also send <span class="ui">Report a problem</span> ▸ <span class="ui">Subtitles problem</span>: an admin
@@ -1604,7 +1621,7 @@ title, choose <span class="ui">Off</span> in the player.</p>
 <h3>I can't see the subtitles I chose.</h3>
 <ul>
   <li>Picture-based (Blu-ray/DVD) tracks marked "(burned in)" take a moment to appear, because the video restarts.</li>
-  <li>On Roku, only subtitles inside the video file are offered.</li>
+  <li>On Roku, subtitles in the video file and ones added on the server are offered; it can't search for more.</li>
   <li>On Fire TV, the Subtitles button only appears when the title has a subtitle track.</li>
 </ul>
 
