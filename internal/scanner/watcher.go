@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -43,9 +44,17 @@ func NewWatcher(trigger WatchTrigger, logger *slog.Logger) (*Watcher, error) {
 // WatchLibrary adds all scan paths (and every subdirectory within them) to
 // the watcher. fsnotify does not watch recursively on Linux/WSL, so we walk
 // the tree and add each directory individually.
-func (w *Watcher) WatchLibrary(libraryID uuid.UUID, paths []string) error {
+//
+// On a large library with a cold disk cache the walk takes minutes. Call it
+// with Run already going, so a change in a folder added early is handled
+// while the rest are still being added, and never from a path that something
+// waits on. It stops early, with ctx's error, when ctx is cancelled.
+func (w *Watcher) WatchLibrary(ctx context.Context, paths []string) error {
 	for _, root := range paths {
 		_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+			if ctx.Err() != nil {
+				return filepath.SkipAll
+			}
 			if err != nil || !d.IsDir() {
 				return nil
 			}
@@ -58,12 +67,15 @@ func (w *Watcher) WatchLibrary(libraryID uuid.UUID, paths []string) error {
 				return filepath.SkipDir
 			}
 			if err := w.inner.Add(path); err != nil {
+				if errors.Is(err, fsnotify.ErrClosed) {
+					return filepath.SkipAll // shut down mid-walk
+				}
 				w.logger.Warn("failed to watch dir", "path", path, "err", err)
 			}
 			return nil
 		})
 	}
-	return nil
+	return ctx.Err()
 }
 
 // Run processes fsnotify events until ctx is cancelled.

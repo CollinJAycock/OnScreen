@@ -80,3 +80,45 @@ func TestLibraryWatchersStartAfterEnqueuerWiring(t *testing.T) {
 		}
 	}
 }
+
+// TestLibraryWatchersDoNotHoldUpStartup: watchLibrary reads every folder of a
+// library, which took minutes after a reboot with a large one, and run()
+// starts listening further down. Its call in run() must be in a goroutine.
+func TestLibraryWatchersDoNotHoldUpStartup(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "main.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	isWatch := func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "watchLibrary" {
+			return false
+		}
+		id, ok := sel.X.(*ast.Ident)
+		return ok && id.Name == "libEnqueuer"
+	}
+	found := 0
+	ast.Inspect(f, func(n ast.Node) bool {
+		if g, ok := n.(*ast.GoStmt); ok {
+			ast.Inspect(g, func(n ast.Node) bool {
+				if n != nil && isWatch(n) {
+					found++
+				}
+				return true
+			})
+			return false
+		}
+		if n != nil && isWatch(n) {
+			t.Errorf("%s: libEnqueuer.watchLibrary holds up startup; call it in a goroutine", fset.Position(n.Pos()))
+		}
+		return true
+	})
+	if found == 0 {
+		t.Error("no background libEnqueuer.watchLibrary call found in main.go — test is stale")
+	}
+}

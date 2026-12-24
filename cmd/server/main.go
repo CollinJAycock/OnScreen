@@ -1631,10 +1631,17 @@ func run() error {
 	// trickplay, newContent, requestsSvc, scanned) is assigned: a watcher's directory
 	// scan goroutine reads those fields without a lock, so starting watchers
 	// earlier raced those writes (TestLibraryWatchersStartAfterEnqueuerWiring).
+	//
+	// In the background: adding the watches reads every folder of every
+	// library, which took three minutes after a reboot on a large one, and
+	// the server isn't listening yet (TestLibraryWatchersDoNotHoldUpStartup).
+	// One library after another, to go easy on the disks.
 	if existingLibs, err := libSvc.List(ctx); err == nil {
-		for _, lib := range existingLibs {
-			libEnqueuer.watchLibrary(lib.ID, lib.Paths)
-		}
+		go func() {
+			for _, lib := range existingLibs {
+				libEnqueuer.watchLibrary(lib.ID, lib.Paths)
+			}
+		}()
 	} else {
 		logger.Warn("could not load libraries for fs watching", "err", err)
 	}
@@ -2692,30 +2699,39 @@ func (e *scanEnqueuer) runDirectoryScans(libraryID uuid.UUID) {
 	}
 }
 
-// watchLibrary starts a watcher for a library if one isn't already running.
+// watchLibrary starts a watcher for a library if one isn't already running,
+// and returns once every folder in it is watched, which can take minutes.
 // Safe to call multiple times for the same library.
 func (e *scanEnqueuer) watchLibrary(libraryID uuid.UUID, paths []string) {
+	w := e.claimWatcher(libraryID)
+	if w == nil {
+		return
+	}
+	go w.Run(e.serverCtx, libraryID)
+	if err := w.WatchLibrary(e.serverCtx, paths); err != nil {
+		return // shutting down; Run closes the watcher
+	}
+	e.logger.Info("watching library for changes", "library_id", libraryID, "paths", paths)
+}
+
+// claimWatcher registers a new watcher for the library, or returns nil when
+// it already has one (or none could be made). Only this step holds watchMu:
+// adding the folders under it made a finished scan of one library wait for
+// another library's walk.
+func (e *scanEnqueuer) claimWatcher(libraryID uuid.UUID) *scanner.Watcher {
 	e.watchMu.Lock()
 	defer e.watchMu.Unlock()
 
-	if _, exists := e.watchers[libraryID]; exists {
-		return // already watching
+	if _, exists := e.watchers[libraryID]; exists || e.serverCtx.Err() != nil {
+		return nil
 	}
-
 	w, err := scanner.NewWatcher(e, e.logger)
 	if err != nil {
 		e.logger.Warn("failed to create fs watcher", "library_id", libraryID, "err", err)
-		return
-	}
-	if err := w.WatchLibrary(libraryID, paths); err != nil {
-		e.logger.Warn("failed to watch library paths", "library_id", libraryID, "err", err)
-		w.Close()
-		return
+		return nil
 	}
 	e.watchers[libraryID] = w
-
-	go w.Run(e.serverCtx, libraryID)
-	e.logger.Info("watching library for changes", "library_id", libraryID, "paths", paths)
+	return w
 }
 
 // periodicScanWorker checks every minute for libraries whose scan_interval has
