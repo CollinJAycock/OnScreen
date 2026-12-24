@@ -1,8 +1,8 @@
 module github.com/onscreen/onscreen
 
-go 1.26.4
+go 1.27.0
 
-toolchain go1.26.12
+toolchain go1.27.5
 
 require (
 	aidanwoods.dev/go-paseto v1.6.0

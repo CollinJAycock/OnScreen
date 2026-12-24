@@ -1104,11 +1104,8 @@ area, each finding verified against the code before it was fixed).
 
 ### Toolchain
 
-- The Go toolchain is pinned to go1.26.12 (`go.mod` `toolchain` line), which
-  fixes the standard-library advisories GO-2026-7052, GO-2026-7051,
-  GO-2026-7049, GO-2026-7039 and GO-2026-7037 that govulncheck reported
-  against go1.26.11 (net/http, mime/multipart). The Docker images build
-  with the newest Go 1.27.x.
+- Go 1.27 everywhere. `go.mod` pins the toolchain to go1.27.5; CI, the
+  release binaries and the Docker images build with the newest 1.27.x.
 - No advisories are allow-listed any more: GO-2026-6909 (crewjam/saml) and
   GO-2026-6911 (mark3labs/mcp-go) now record fixed versions older than
   `go.mod`'s. The SAML response-shape guard (`auth_saml_guard.go`) and the
@@ -1314,7 +1311,7 @@ What a large quantum computer would break, and where OnScreen stands
   the SAML SP key (RSA-2048) and IdP-signed OIDC tokens can only be forged by
   a quantum computer that exists at the time, not after the fact. They move
   when CAs and identity providers support ML-DSA. Go 1.27 adds `crypto/mldsa`
-  and ML-DSA in `crypto/x509` and `crypto/tls`; the server is on Go 1.26.
+  and ML-DSA in `crypto/x509` and `crypto/tls`, which the server now has.
 - **Federation (parked).** The draft (docs/federation-design.md) gives each
   server an Ed25519 key and signs slips with PASETO v4.public. If it is
   built, use ML-DSA (Go 1.27) or a hybrid, and record the algorithm with each

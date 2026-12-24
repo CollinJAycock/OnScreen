@@ -10,7 +10,7 @@
 #   - tporadowski/redis Windows zip (downloaded, cached)
 #
 # Prereqs on the build host:
-#   - Go 1.22+ on PATH
+#   - Go 1.27+ on PATH
 #   - Node.js 20+ + npm
 #   - PowerShell 5.1+
 #   - Inno Setup 6.x at "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
