@@ -1315,10 +1315,11 @@ What a large quantum computer would break, and where OnScreen stands
   a quantum computer that exists at the time, not after the fact. They move
   when CAs and identity providers support ML-DSA. Go 1.27 adds `crypto/mldsa`
   and ML-DSA in `crypto/x509` and `crypto/tls`; the server is on Go 1.26.
-- **Federation (parked).** The draft (docs/federation-design.md) gives each
-  server an Ed25519 key and signs slips with PASETO v4.public. If it is
-  built, use ML-DSA (Go 1.27) or a hybrid, and record the algorithm with each
-  key so peers can change it without pairing again.
+- **Linked servers (a proposal, not built).** The design
+  (docs/federation-design.md) gives each server a key that its peers pin in
+  the TLS handshake. If it is built, use ML-DSA (Go 1.27) or a hybrid, and
+  record the algorithm with each key so peers can change it without pairing
+  again.
 
 ## Accepted residual risks (by design)
 
