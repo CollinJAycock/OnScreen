@@ -371,6 +371,7 @@ type LinkInvite struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
 	UsedBy     []byte             `json:"used_by"`
+	UsedAt     pgtype.Timestamptz `json:"used_at"`
 }
 
 type MediaCredit struct {

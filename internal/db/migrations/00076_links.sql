@@ -36,8 +36,10 @@ CREATE TABLE public.link_invites (
     created_by  uuid REFERENCES public.users (id) ON DELETE SET NULL,
     created_at  timestamptz NOT NULL DEFAULT now(),
     expires_at  timestamptz NOT NULL,
-    -- The key that used it. The same key may present it again (a lost reply).
-    used_by     bytea
+    -- The key that used it, and when. The same key may present it again for a
+    -- few minutes (a lost reply).
+    used_by     bytea,
+    used_at     timestamptz
 );
 -- +goose StatementEnd
 

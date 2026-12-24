@@ -38,7 +38,7 @@ func TestPGStore_Integration(t *testing.T) {
 
 	t.Run("an invite is used once, and approved", func(t *testing.T) {
 		id, sec := invite(t, now.Add(time.Hour))
-		if open, err := s.HasOpenInvite(ctx, now); err != nil || !open {
+		if open, err := s.UsableInvites(ctx, now); err != nil || len(open) != 1 || open[0].ID != id || !sec.Matches(open[0].SecretHash) {
 			t.Fatalf("open = %v, %v", open, err)
 		}
 		bad := sec
@@ -59,8 +59,15 @@ func TestPGStore_Integration(t *testing.T) {
 		if _, err := s.ClaimInvite(ctx, id, sec, peer(2), now); !errors.Is(err, ErrInviteInvalid) {
 			t.Errorf("second server: %v", err)
 		}
-		if open, _ := s.HasOpenInvite(ctx, now); open {
+		if open, _ := s.UsableInvites(ctx, now); len(open) != 1 {
+			t.Error("a lost reply can't be retried")
+		}
+		later := now.Add(inviteRetry + time.Second)
+		if open, _ := s.UsableInvites(ctx, later); len(open) != 0 {
 			t.Error("a used invite still counts as open")
+		}
+		if _, err := s.ClaimInvite(ctx, id, sec, peer(1), later); !errors.Is(err, ErrInviteInvalid) {
+			t.Errorf("the same server used it again later: %v", err)
 		}
 		if err := s.DeleteInvite(ctx, id); !errors.Is(err, ErrNotFound) {
 			t.Errorf("withdrew a used invite: %v", err)
@@ -73,6 +80,25 @@ func TestPGStore_Integration(t *testing.T) {
 		}
 		if err := s.Activate(ctx, p.ID); err != nil {
 			t.Errorf("activate an active link: %v", err)
+		}
+	})
+
+	t.Run("a server that was turned down can't use its invite again", func(t *testing.T) {
+		for name, finish := range map[string]func(uuid.UUID) error{
+			"removed": func(id uuid.UUID) error { _, err := s.Remove(ctx, id); return err },
+			"ended":   func(id uuid.UUID) error { return s.End(ctx, id) },
+		} {
+			id, sec := invite(t, now.Add(time.Hour))
+			p, err := s.ClaimInvite(ctx, id, sec, peer(50), now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := finish(p.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.ClaimInvite(ctx, id, sec, peer(50), now); !errors.Is(err, ErrInviteInvalid) {
+				t.Errorf("%s: %v", name, err)
+			}
 		}
 	})
 

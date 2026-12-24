@@ -39,8 +39,8 @@ UPDATE links SET status = 'active', updated_at = now() WHERE id = $1 AND status 
 -- name: ActivateLink :execrows
 UPDATE links SET status = 'active', updated_at = now() WHERE id = $1 AND status IN ('awaiting_approval', 'awaiting_peer');
 
--- name: EndLink :execrows
-UPDATE links SET status = 'ended', updated_at = now() WHERE id = $1;
+-- name: EndLink :one
+UPDATE links SET status = 'ended', updated_at = now() WHERE id = $1 RETURNING *;
 
 -- name: RecordLinkSeen :exec
 UPDATE links
@@ -65,14 +65,20 @@ INSERT INTO link_invites (secret_hash, created_by, expires_at) VALUES ($1, $2, $
 -- name: ListOpenLinkInvites :many
 SELECT * FROM link_invites WHERE used_by IS NULL AND expires_at > now() ORDER BY created_at;
 
--- name: CountOpenLinkInvites :one
-SELECT count(*) FROM link_invites WHERE used_by IS NULL AND expires_at > sqlc.arg(now)::timestamptz;
+-- name: ListUsableLinkInvites :many
+SELECT id, secret_hash FROM link_invites
+WHERE expires_at > sqlc.arg(now)::timestamptz AND (used_by IS NULL OR used_at > sqlc.arg(used_since)::timestamptz);
 
 -- name: LockLinkInvite :one
 SELECT * FROM link_invites WHERE id = $1 FOR UPDATE;
 
 -- name: UseLinkInvite :exec
-UPDATE link_invites SET used_by = sqlc.arg(used_by)::bytea WHERE id = sqlc.arg(id);
+UPDATE link_invites SET used_by = sqlc.arg(used_by)::bytea, used_at = COALESCE(used_at, sqlc.arg(now)::timestamptz) WHERE id = sqlc.arg(id);
+
+-- name: DeleteLinkInvitesUsedBy :exec
+-- A link that is removed or ended takes the invite it came from with it, so
+-- the same server can't present that invite again.
+DELETE FROM link_invites WHERE used_by = sqlc.arg(used_by)::bytea;
 
 -- name: DeleteLinkInvite :execrows
 DELETE FROM link_invites WHERE id = $1 AND used_by IS NULL;

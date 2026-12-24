@@ -49,6 +49,9 @@ type Config struct {
 
 type timing struct {
 	poll, retryMin, retryMax, refresh, checkEvery time.Duration
+	// checkTime is how long a port test for a peer takes when an address
+	// didn't work, whatever the reason was.
+	checkTime time.Duration
 }
 
 // Manager keeps this server connected to its peers. One node of a cluster
@@ -65,9 +68,10 @@ type Manager struct {
 	usable func([]string) []string
 	local6 func() []netip.Addr
 
-	inviteMu   sync.Mutex
-	inviteOpen bool
-	inviteAt   time.Time
+	inviteMu sync.Mutex
+	invites  []OpenInvite
+	inviteAt time.Time
+	pairing  map[netip.Prefix]int // connections presenting an invite
 
 	mu        sync.Mutex
 	running   bool
@@ -75,7 +79,6 @@ type Manager struct {
 	peers     map[Fingerprint]*peerState
 	ln        net.Listener
 	listenErr string
-	observed  netip.Addr // this server's address as peers see it
 	port      PortCheck
 }
 
@@ -88,13 +91,13 @@ func New(cfg Config) *Manager {
 	_, _ = rand.Read(run[:])
 	return &Manager{
 		cfg: cfg, id: cfg.Identity, log: cfg.Logger, runID: hex.EncodeToString(run[:]),
-		t:      timing{poll: 30 * time.Second, retryMin: time.Second, retryMax: time.Minute, refresh: 5 * time.Minute, checkEvery: 24 * time.Hour},
+		t:      timing{poll: 30 * time.Second, retryMin: time.Second, retryMax: time.Minute, refresh: 5 * time.Minute, checkEvery: 24 * time.Hour, checkTime: 6 * time.Second},
 		kick:   make(chan struct{}, 1),
 		limit:  newHandshakeLimiter(),
 		dialer: func(typed bool) *net.Dialer { return dialer(typed, dialTimeout) },
 		usable: publicOnly,
 		local6: localIPv6,
-		peers:  map[Fingerprint]*peerState{},
+		peers:  map[Fingerprint]*peerState{}, pairing: map[netip.Prefix]int{},
 	}
 }
 
@@ -196,7 +199,7 @@ func (m *Manager) sync(ctx context.Context) {
 			continue
 		}
 		pctx, cancel := context.WithCancel(ctx)
-		p := newPeerState(row, cancel)
+		p := newPeerState(row, cancel, m.t.poll/6)
 		m.peers[row.Fingerprint] = p
 		go m.keepConnected(pctx, p)
 	}
@@ -208,14 +211,43 @@ func (m *Manager) sync(ctx context.Context) {
 	}
 	m.mu.Unlock()
 	for _, p := range gone {
-		// Tell the other side, so its admin sees "ended" and not a server
-		// that never answers. Best effort: it is refused from now on anyway.
-		if c := p.outgoing(); c != nil {
-			uctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			_ = call(uctx, c, pathUnlink, struct{}{}, nil)
-			cancel()
-		}
-		p.stop()
+		go m.goodbye(ctx, p)
+	}
+}
+
+// goodbye drops a peer that is no longer linked. It tells the other side
+// first, so its admin sees "ended" and not a server that never answers. Best
+// effort: the peer is refused from now on anyway.
+func (m *Manager) goodbye(ctx context.Context, p *peerState) {
+	p.mu.Lock()
+	row, told := p.row, p.told
+	p.mu.Unlock()
+	tell := func(c *conn) bool {
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		return call(ctx, c, pathUnlink, struct{}{}, nil) == nil
+	}
+	if c := p.outgoing(); c != nil && !told {
+		told = tell(c)
+	}
+	p.stop()
+	if told {
+		return
+	}
+	// The connection may have died without anyone noticing yet.
+	m.mu.Lock()
+	again := !m.set.Enabled || m.peers[row.Fingerprint] != nil
+	m.mu.Unlock()
+	if again {
+		return
+	}
+	c, _, err := m.race(ctx, candidates(row), row.Fingerprint, protoForward)
+	if err != nil {
+		return
+	}
+	defer c.Close()
+	if clientConn(c) == nil {
+		tell(c)
 	}
 }
 
@@ -275,18 +307,67 @@ func (m *Manager) peer(fp Fingerprint) *peerState {
 	return m.peers[fp]
 }
 
-// pairingOpen reports whether an invite is open, asking the database at most
-// every few seconds: strangers can trigger this.
-func (m *Manager) pairingOpen() bool {
+// usableInvites is what the link port accepts right now, read from the
+// database at most every few seconds: strangers can trigger this.
+func (m *Manager) usableInvites() []OpenInvite {
 	m.inviteMu.Lock()
 	defer m.inviteMu.Unlock()
 	if now := time.Now(); now.Sub(m.inviteAt) > 5*time.Second {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		open, err := m.cfg.Store.HasOpenInvite(ctx, now)
-		m.inviteOpen, m.inviteAt = err == nil && open, now
+		inv, err := m.cfg.Store.UsableInvites(ctx, now)
+		if err != nil {
+			inv = nil
+		}
+		m.invites, m.inviteAt = inv, now
 	}
-	return m.inviteOpen
+	return m.invites
+}
+
+// recognises reports whether an invite and its secret are ones we made. It
+// never asks the database about what a stranger sent.
+func (m *Manager) recognises(id uuid.UUID, secret Secret) bool {
+	for _, i := range m.usableInvites() {
+		if i.ID == id && secret.Matches(i.SecretHash) {
+			return true
+		}
+	}
+	return false
+}
+
+const (
+	maxPairing        = 64
+	maxPairingPerAddr = 2
+	pairingTime       = 10 * time.Second
+)
+
+// startPairing takes a place for a connection from a key that isn't linked.
+// There are none unless an invite is open.
+func (m *Manager) startPairing(from netip.Addr) (done func(), ok bool) {
+	if len(m.usableInvites()) == 0 {
+		return nil, false
+	}
+	key, limit := addrKey(from), maxPairingPerAddr
+	if from.IsPrivate() {
+		limit = maxPairing // a proxy in front may stand for everybody
+	}
+	m.inviteMu.Lock()
+	defer m.inviteMu.Unlock()
+	total := 0
+	for _, n := range m.pairing {
+		total += n
+	}
+	if total >= maxPairing || m.pairing[key] >= limit {
+		return nil, false
+	}
+	m.pairing[key]++
+	return func() {
+		m.inviteMu.Lock()
+		defer m.inviteMu.Unlock()
+		if m.pairing[key]--; m.pairing[key] == 0 {
+			delete(m.pairing, key)
+		}
+	}, true
 }
 
 // publicPort is the port peers should use.
@@ -327,16 +408,43 @@ func (m *Manager) ownAddresses(ctx context.Context, set Settings) []string {
 			add(ap.String())
 		}
 	}
-	m.mu.Lock()
-	seen := m.observed
-	m.mu.Unlock()
-	if seen.IsValid() {
+	if seen := m.observed(); seen.IsValid() {
 		add(net.JoinHostPort(seen.String(), strconv.Itoa(port)))
 	}
 	for _, ip := range m.local6() {
 		add(net.JoinHostPort(ip.String(), strconv.Itoa(port)))
 	}
 	return out
+}
+
+// observed is this server's public address as its peers see it, once two of
+// them agree. The word of one isn't enough: this goes into invites and to
+// other peers, and would let that one send them to an address of its choice.
+func (m *Manager) observed() netip.Addr {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	seen := map[netip.Addr]bool{}
+	for _, p := range m.peers {
+		a := p.sees()
+		if a.IsValid() && seen[a] {
+			return a
+		}
+		seen[a] = true
+	}
+	return netip.Addr{}
+}
+
+// known reports whether a linked server was last seen at ip.
+func (m *Manager) known(ip netip.Addr) bool {
+	key := addrKey(ip)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, p := range m.peers {
+		if p.wasAt(key) {
+			return true
+		}
+	}
+	return false
 }
 
 // localIPv6 lists this machine's public IPv6 addresses, two at most: privacy
@@ -426,7 +534,6 @@ type Status struct {
 	Running     bool         `json:"running"`
 	Listening   bool         `json:"listening"`
 	ListenError string       `json:"listen_error,omitempty"`
-	Observed    string       `json:"observed_address,omitempty"`
 	Addresses   []string     `json:"addresses"`
 	Port        PortCheck    `json:"port"`
 	Peers       []PeerStatus `json:"peers"`
@@ -445,9 +552,6 @@ func (m *Manager) Status(ctx context.Context) Status {
 		m.mu.Lock()
 	}
 	st := Status{Running: m.running, Listening: m.ln != nil, ListenError: m.listenErr, Port: m.port, UpdatedAt: time.Now().UTC(), Peers: []PeerStatus{}}
-	if m.observed.IsValid() {
-		st.Observed = m.observed.String()
-	}
 	set := m.set
 	peers := make([]*peerState, 0, len(m.peers))
 	for _, p := range m.peers {

@@ -10,10 +10,13 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/time/rate"
 )
 
 // peerState is a linked server while the manager runs.
@@ -36,12 +39,48 @@ type peerState struct {
 	// turns being connected, so this is shown for a while and not only at
 	// that moment.
 	duplicate time.Time
+	// stopped: unlinked. A connection that was still being set up is closed
+	// instead of added.
+	stopped bool
+	// told: the other side ended the link, so it needn't hear it from us.
+	told bool
+	// lost is when a connection last closed that nothing had replaced.
+	lost     time.Time
+	observed netip.Addr    // our address, as this peer sees it
+	from     netip.Prefix  // where it last connected from
+	requests *rate.Limiter // what it may ask of us
+	tested   time.Time     // when we last tested its port
 }
 
 const showDuplicate = 10 * time.Minute
 
-func newPeerState(row Peer, cancel context.CancelFunc) *peerState {
-	return &peerState{cancel: cancel, wake: make(chan struct{}, 1), row: row}
+func newPeerState(row Peer, cancel context.CancelFunc, every time.Duration) *peerState {
+	return &peerState{cancel: cancel, wake: make(chan struct{}, 1), row: row, requests: rate.NewLimiter(rate.Every(every), 10)}
+}
+
+// sees is this server's address as the peer reports it.
+func (p *peerState) sees() netip.Addr {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.observed
+}
+
+// wasAt reports whether the peer was last seen at an address: where it
+// connected from, or a number among its addresses.
+func (p *peerState) wasAt(key netip.Prefix) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.from == key {
+		return true
+	}
+	for _, list := range [][]string{p.row.Addresses, p.row.Learned} {
+		for _, a := range list {
+			if ap, err := netip.ParseAddrPort(a); err == nil && addrKey(ap.Addr()) == key {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (p *peerState) nudge() {
@@ -65,10 +104,22 @@ func (p *peerState) stop() {
 	p.cancel()
 	p.mu.Lock()
 	conns := p.conns
-	p.conns = nil
+	p.conns, p.stopped = nil, true
 	p.mu.Unlock()
 	for _, c := range conns {
 		_ = c.Close()
+	}
+}
+
+// hangUp closes the connections opened before a time.
+func (p *peerState) hangUp(before time.Time) {
+	p.mu.Lock()
+	conns := slices.Clone(p.conns)
+	p.mu.Unlock()
+	for _, c := range conns {
+		if c.opened.Before(before) {
+			_ = c.Close()
+		}
 	}
 }
 
@@ -128,9 +179,19 @@ func (p *peerState) status() PeerStatus {
 	return st
 }
 
-// add registers a connection and drops the ones it makes redundant.
-func (m *Manager) add(p *peerState, fp Fingerprint, c *conn) {
+// add registers a connection and drops the ones it makes redundant. It
+// reports false, and closes the connection, if the peer was unlinked while the
+// connection was being set up.
+func (m *Manager) add(p *peerState, fp Fingerprint, c *conn) bool {
 	p.mu.Lock()
+	if p.stopped {
+		p.mu.Unlock()
+		_ = c.Close()
+		return false
+	}
+	if !c.dialed && c.remote.IsValid() {
+		p.from = addrKey(c.remote)
+	}
 	var drop []*conn
 	keep := make([]*conn, 0, len(p.conns)+1)
 	for _, o := range append(p.conns, c) {
@@ -165,10 +226,14 @@ func (m *Manager) add(p *peerState, fp Fingerprint, c *conn) {
 	go func() {
 		<-c.closed
 		p.mu.Lock()
-		p.conns = slices.DeleteFunc(p.conns, func(o *conn) bool { return o == c })
+		if i := slices.Index(p.conns, c); i >= 0 { // not replaced by a newer one
+			p.conns = slices.Delete(p.conns, i, i+1)
+			p.lost = time.Now()
+		}
 		p.mu.Unlock()
 		p.nudge()
 	}()
+	return true
 }
 
 type candidate struct {
@@ -206,42 +271,71 @@ func worse(a, b string) string {
 	return a
 }
 
-// keepConnected dials a peer whenever a direction is missing, backing off
-// while it fails, and refreshes a healthy link now and then.
+// keepConnected dials a peer whenever a direction is missing and refreshes a
+// healthy link now and then. It backs off while dialling fails, and also when
+// a link comes up and drops again at once, so a peer that keeps hanging up
+// doesn't keep this server busy.
 func (m *Manager) keepConnected(ctx context.Context, p *peerState) {
 	wait := m.t.retryMin
+	backoff := func() time.Duration {
+		// Up to a fifth either way, so two servers don't retry in step.
+		d := time.Duration(float64(wait) * (0.8 + 0.4*rand.Float64())) //nolint:gosec // G404: jitter
+		wait = min(wait*2, m.t.retryMax)
+		return d
+	}
+	// sleep ends early when a connection opened or closed, or the address
+	// changed.
+	sleep := func(d time.Duration) {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-ctx.Done():
+		case <-t.C:
+		case <-p.wake:
+		}
+	}
+	var up time.Time
 	for ctx.Err() == nil {
-		next := m.t.poll
 		if p.connected() {
+			if up.IsZero() {
+				up = time.Now()
+			}
 			p.setProblem("")
-			wait = m.t.retryMin
 			m.refresh(ctx, p)
-		} else if err := m.connect(ctx, p); err != nil {
+			sleep(m.t.poll)
+			if p.connected() && time.Since(up) >= m.t.poll {
+				wait = m.t.retryMin
+			}
+			continue
+		}
+		if !up.IsZero() {
+			// It just dropped. Give the other side a moment: it may be back
+			// first.
+			if time.Since(up) < m.t.poll {
+				sleep(backoff())
+			} else {
+				sleep(m.t.retryMin / 4)
+			}
+			up = time.Time{}
+			if !p.connected() {
+				// Both directions take the same route, so the other one is
+				// most likely dead too and hasn't noticed: that takes a ping
+				// that isn't answered. Replace both.
+				p.mu.Lock()
+				lost := p.lost
+				p.mu.Unlock()
+				p.hangUp(lost)
+			}
+			continue
+		}
+		if err := m.connect(ctx, p); err != nil {
 			if ctx.Err() != nil {
 				return
 			}
 			p.setProblem(reasonOf(err))
-			// Up to a fifth either way, so two servers don't retry in step.
-			next = time.Duration(float64(wait) * (0.8 + 0.4*rand.Float64())) //nolint:gosec // G404: jitter
-			wait = min(wait*2, m.t.retryMax)
-		} else {
-			next = m.t.retryMin
-		}
-		t := time.NewTimer(next)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return
-		case <-t.C:
-		case <-p.wake:
-			t.Stop()
-			// A connection just closed or opened, or the address changed.
-			// Give a closed one a moment: the other side may be back first.
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(m.t.retryMin / 4):
-			}
+			sleep(backoff())
+		} else if !p.connected() {
+			sleep(m.t.retryMin)
 		}
 	}
 }
@@ -264,7 +358,9 @@ func (m *Manager) connect(ctx context.Context, p *peerState) error {
 			_ = c.Close()
 			return err
 		}
-		m.add(p, row.Fingerprint, c)
+		if !m.add(p, row.Fingerprint, c) {
+			return errNotPaired
+		}
 		at = []candidate{won}
 	}
 	if p.find(false) == nil {
@@ -272,8 +368,10 @@ func (m *Manager) connect(ctx context.Context, p *peerState) error {
 		if err != nil {
 			return err
 		}
-		m.add(p, row.Fingerprint, c)
-		go serveConn(c, m.handler(p, c))
+		if !m.add(p, row.Fingerprint, c) {
+			return errNotPaired
+		}
+		go serveConn(c, m.handler(p, c), maxStreams)
 	}
 	return nil
 }
@@ -310,8 +408,16 @@ func (m *Manager) heard(ctx context.Context, p *peerState, c *conn, h hello) {
 	}
 
 	p.mu.Lock()
+	if p.stopped {
+		p.mu.Unlock()
+		return
+	}
 	row := p.row
+	if ip, err := netip.ParseAddr(h.YouAre); err == nil && IsPublicIP(ip) {
+		p.observed = ip.Unmap()
+	}
 	duplicate := p.sawRun(h.RunID)
+	warn := duplicate && time.Since(p.duplicate) > showDuplicate
 	changed := seen.Name != p.saved.Name || seen.Version != p.saved.Version || seen.LastAddress != p.saved.LastAddress ||
 		!slices.Equal(seen.Learned, p.saved.Learned) || seen.At.Sub(p.saved.At) > m.t.refresh/2
 	if changed {
@@ -330,7 +436,7 @@ func (m *Manager) heard(ctx context.Context, p *peerState, c *conn, h hello) {
 	}
 	p.mu.Unlock()
 
-	if duplicate {
+	if warn {
 		m.log.WarnContext(ctx, "linked servers: two copies of a linked server are running with the same key", "server", row.DisplayName())
 	}
 	if activate {
@@ -343,15 +449,6 @@ func (m *Manager) heard(ctx context.Context, p *peerState, c *conn, h hello) {
 	if changed {
 		if err := m.cfg.Store.RecordSeen(ctx, row.ID, seen); err != nil && ctx.Err() == nil {
 			m.log.WarnContext(ctx, "linked servers: record", "server", row.DisplayName(), "err", err)
-		}
-	}
-	if ip, err := netip.ParseAddr(h.YouAre); err == nil && IsPublicIP(ip) {
-		m.mu.Lock()
-		moved := m.observed.IsValid() && m.observed != ip.Unmap()
-		m.observed = ip.Unmap()
-		m.mu.Unlock()
-		if moved {
-			m.log.InfoContext(ctx, "linked servers: this server's public address changed")
 		}
 	}
 }
@@ -378,7 +475,7 @@ func (p *peerState) sawRun(id string) bool {
 func cleanVersion(s string) string {
 	s = CleanName(s)
 	if len(s) > 32 {
-		s = s[:32]
+		s = strings.ToValidUTF8(s[:32], "")
 	}
 	return s
 }
@@ -411,6 +508,10 @@ func (m *Manager) checkPort(ctx context.Context, p *peerState, c *conn) {
 		return
 	}
 	addrs := m.ownAddresses(ctx, set)
+	if seen := p.sees(); len(addrs) == 0 && seen.IsValid() {
+		// Nothing is known but what this peer says, so ask it about that.
+		addrs = []string{net.JoinHostPort(seen.String(), strconv.Itoa(m.publicPort(set)))}
+	}
 	key := ""
 	for _, a := range addrs {
 		key += a + " "
@@ -445,8 +546,8 @@ func (m *Manager) checkPort(ctx context.Context, p *peerState, c *conn) {
 	now := time.Now().UTC()
 	res := PortCheck{Checked: len(rep.Results) > 0, By: name, At: &now, asked: key}
 	for _, r := range rep.Results {
-		if a, err := NormalizeAddress(r.Address); err == nil && r.OK {
-			res.Open, res.Address = true, a
+		if r.OK && slices.Contains(addrs, r.Address) {
+			res.Open, res.Address = true, r.Address
 			break
 		}
 	}
@@ -470,6 +571,9 @@ func asResults(addrs []string) []checkResult {
 	return out
 }
 
+// maxStreams is how many requests a peer may have open on one connection.
+const maxStreams = 64
+
 // handler answers a peer's requests on one connection.
 func (m *Manager) handler(p *peerState, c *conn) http.Handler {
 	mux := http.NewServeMux()
@@ -481,21 +585,21 @@ func (m *Manager) handler(p *peerState, c *conn) http.Handler {
 		m.heard(r.Context(), p, c, h)
 		writeJSON(w, m.hello(r.Context(), c))
 	})
-	var mu sync.Mutex
-	var lastCheck time.Time
 	mux.HandleFunc("POST "+pathCheck, func(w http.ResponseWriter, r *http.Request) {
 		var req checkReply
 		if !readJSON(w, r, &req) {
 			return
 		}
-		mu.Lock()
-		if time.Since(lastCheck) < m.checkLimit()*9/10 {
-			mu.Unlock()
+		p.mu.Lock()
+		soon := time.Since(p.tested) < m.checkLimit()*9/10
+		if !soon {
+			p.tested = time.Now()
+		}
+		p.mu.Unlock()
+		if soon {
 			http.Error(w, "too soon", http.StatusTooManyRequests)
 			return
 		}
-		lastCheck = time.Now()
-		mu.Unlock()
 		addrs := make([]string, 0, maxAddresses)
 		for _, q := range req.Results {
 			if len(addrs) == 2*maxAddresses {
@@ -503,43 +607,57 @@ func (m *Manager) handler(p *peerState, c *conn) http.Handler {
 			}
 			addrs = append(addrs, q.Address)
 		}
-		// Only at public addresses, and only to see whether this peer's own
-		// key answers there.
-		addrs = m.usable(addrs)
-		fp := p.snapshot().Fingerprint
-		rep := checkReply{Results: asResults(addrs)}
-		var wg sync.WaitGroup
-		for i, a := range addrs {
-			wg.Go(func() {
-				t, err := m.dialPeer(r.Context(), a, false, fp, protoCheck)
-				if err != nil {
-					rep.Results[i].Reason = reasonOf(err)
-					return
-				}
-				_ = t.Close()
-				rep.Results[i].OK = true
-			})
-		}
-		wg.Wait()
-		writeJSON(w, rep)
+		writeJSON(w, checkReply{Results: m.testPort(r.Context(), p.snapshot().Fingerprint, m.usable(addrs))})
 	})
 	mux.HandleFunc("POST "+pathUnlink, func(w http.ResponseWriter, r *http.Request) {
 		row := p.snapshot()
-		if err := m.cfg.Store.End(r.Context(), row.ID); err != nil {
+		if err := m.cfg.Store.End(r.Context(), row.ID); err != nil && !errors.Is(err, ErrNotFound) {
 			http.Error(w, "try again", http.StatusServiceUnavailable)
 			return
 		}
+		p.mu.Lock()
+		p.told = true
+		p.mu.Unlock()
 		m.log.InfoContext(r.Context(), "linked servers: ended by the other server", "server", row.DisplayName())
 		writeJSON(w, struct{}{})
 		m.Kick()
 	})
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Per peer and not per connection, or reconnecting would reset it.
+		if !p.requests.Allow() {
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// testPort tries a peer's own port for it. The peer chose the addresses, so
+// the answer is only whether its key answered: not why not, and not through
+// how long it took either.
+func (m *Manager) testPort(ctx context.Context, fp Fingerprint, addrs []string) []checkResult {
+	ctx, cancel := context.WithTimeout(ctx, m.t.checkTime)
+	defer cancel()
+	out := asResults(addrs)
+	var wg sync.WaitGroup
+	for i, a := range addrs {
+		wg.Go(func() {
+			if t, err := m.dialPeer(ctx, a, false, fp, protoCheck); err == nil {
+				_ = t.Close()
+				out[i].OK = true
+			}
+		})
+	}
+	wg.Wait()
+	if slices.ContainsFunc(out, func(r checkResult) bool { return !r.OK }) {
+		<-ctx.Done()
+	}
+	return out
 }
 
 // accept runs the link port.
 func (m *Manager) accept(ctx context.Context, ln net.Listener) {
-	paired := func(fp Fingerprint) bool { return m.peer(fp) != nil }
-	conf := listenTLS(m.id, paired, m.pairingOpen)
+	conf := listenTLS(m.id)
 	for {
 		raw, err := ln.Accept()
 		if err != nil {
@@ -559,7 +677,7 @@ func (m *Manager) accept(ctx context.Context, ln net.Listener) {
 			_ = raw.Close()
 			continue
 		}
-		done, ok := m.limit.start(ap.Addr(), time.Now())
+		done, ok := m.limit.start(ap.Addr(), m.known(ap.Addr()), time.Now())
 		if !ok {
 			_ = raw.Close()
 			continue
@@ -580,56 +698,74 @@ func (m *Manager) accept(ctx context.Context, ln net.Listener) {
 	}
 }
 
-// accepted hands a proven connection to its peer.
+// accepted decides what a caller that has proven its key may do. Nothing it
+// sends is read before that.
 func (m *Manager) accepted(ctx context.Context, t *tls.Conn) {
 	cs := t.ConnectionState()
 	fp, err := peerFingerprint(cs)
-	if err != nil || cs.NegotiatedProtocol == protoCheck {
-		_ = t.Close()
+	if err != nil || fp == m.id.Fingerprint || cs.NegotiatedProtocol == protoCheck {
+		_ = t.Close() // a port test only wants to see our key
 		return
 	}
-	pairing := cs.NegotiatedProtocol == protoPair
-	p := m.peer(fp)
-	if p == nil && !pairing {
-		_ = t.Close() // unlinked a moment ago
-		return
-	}
-	_ = t.SetWriteDeadline(time.Now().Add(handshakeTimeout))
-	if _, err := t.Write([]byte{accepted}); err != nil {
-		_ = t.Close()
-		return
-	}
-	_ = t.SetWriteDeadline(time.Time{})
 	c := newConn(t, cs.NegotiatedProtocol == protoReverse, false, "")
-	switch {
-	case pairing:
-		// An invite takes one request; nothing here lives long.
-		stop := time.AfterFunc(2*callTimeout, func() { _ = c.Close() })
+	defer func() {
+		if !c.out {
+			_ = c.Close()
+		}
+	}()
+	if cs.NegotiatedProtocol == protoPair {
+		done, ok := m.startPairing(c.remote)
+		if !ok || !greenLight(t) {
+			_ = c.Close()
+			if ok {
+				done()
+			}
+			return
+		}
+		defer done()
+		stop := time.AfterFunc(pairingTime, func() { _ = c.Close() })
 		defer stop.Stop()
-		serveConn(c, m.pairHandler(fp, c))
+		serveConn(c, m.pairHandler(fp, c), 1)
+		return
+	}
+	p := m.peer(fp)
+	if p == nil || !greenLight(t) {
 		_ = c.Close()
-	case c.out:
-		if err := clientConn(c); err != nil {
-			_ = c.Close()
-			return
+		return
+	}
+	if !c.out {
+		if m.add(p, fp, c) {
+			p.nudge()
+			serveConn(c, m.handler(p, c), maxStreams)
 		}
-		if err := m.greet(ctx, p, c); err != nil {
-			_ = c.Close()
-			return
-		}
-		m.add(p, fp, c)
-		p.nudge()
-	default:
-		m.add(p, fp, c)
-		p.nudge()
-		serveConn(c, m.handler(p, c))
+		return
+	}
+	if clientConn(c) != nil || m.greet(ctx, p, c) != nil {
 		_ = c.Close()
+		return
+	}
+	if m.add(p, fp, c) {
+		p.nudge()
 	}
 }
 
+// greenLight tells the caller it was let in.
+func greenLight(t *tls.Conn) bool {
+	_ = t.SetWriteDeadline(time.Now().Add(handshakeTimeout))
+	_, err := t.Write([]byte{accepted})
+	return err == nil && t.SetWriteDeadline(time.Time{}) == nil
+}
+
+// pairHandler takes one invite and hangs up.
 func (m *Manager) pairHandler(fp Fingerprint, c *conn) http.Handler {
 	mux := http.NewServeMux()
+	var used atomic.Bool
 	mux.HandleFunc("POST "+pathPair, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "close") // HTTP/2 finishes this reply, then closes
+		if used.Swap(true) {
+			http.Error(w, "one request", http.StatusTooManyRequests)
+			return
+		}
 		var req pairRequest
 		if !readJSON(w, r, &req) {
 			return
@@ -641,6 +777,10 @@ func (m *Manager) pairHandler(fp Fingerprint, c *conn) http.Handler {
 			return
 		}
 		copy(secret[:], req.Secret)
+		if !m.recognises(id, secret) {
+			http.Error(w, "invite not valid", http.StatusForbidden)
+			return
+		}
 		p := Peer{Name: CleanName(req.Hello.Name), Fingerprint: fp, Version: cleanVersion(req.Hello.Version)}
 		if req.Hello.Accepts {
 			addrs := req.Hello.Addresses

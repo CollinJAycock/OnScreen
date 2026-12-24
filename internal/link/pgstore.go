@@ -80,10 +80,17 @@ func (s *PGStore) Peers(ctx context.Context) ([]Peer, error) {
 	return out, nil
 }
 
-// HasOpenInvite implements Store.
-func (s *PGStore) HasOpenInvite(ctx context.Context, now time.Time) (bool, error) {
-	n, err := s.q.CountOpenLinkInvites(ctx, ts(now))
-	return n > 0, err
+// UsableInvites implements Store.
+func (s *PGStore) UsableInvites(ctx context.Context, now time.Time) ([]OpenInvite, error) {
+	rows, err := s.q.ListUsableLinkInvites(ctx, gen.ListUsableLinkInvitesParams{Now: ts(now), UsedSince: ts(now.Add(-inviteRetry))})
+	if err != nil {
+		return nil, fmt.Errorf("list usable invites: %w", err)
+	}
+	out := make([]OpenInvite, len(rows))
+	for i, r := range rows {
+		out[i] = OpenInvite{ID: r.ID, SecretHash: r.SecretHash}
+	}
+	return out, nil
 }
 
 // SavePeer implements Store.
@@ -111,11 +118,11 @@ func (s *PGStore) ClaimInvite(ctx context.Context, id uuid.UUID, secret Secret, 
 		}
 		if inv.UsedBy != nil {
 			by, err := ParseFingerprint(inv.UsedBy)
-			if err != nil || by != p.Fingerprint {
+			if err != nil || by != p.Fingerprint || now.Sub(inv.UsedAt.Time) > inviteRetry {
 				return ErrInviteInvalid
 			}
 		}
-		if err := q.UseLinkInvite(ctx, gen.UseLinkInviteParams{ID: id, UsedBy: p.Fingerprint[:]}); err != nil {
+		if err := q.UseLinkInvite(ctx, gen.UseLinkInviteParams{ID: id, UsedBy: p.Fingerprint[:], Now: ts(now)}); err != nil {
 			return err
 		}
 		out, err = one(q.SaveLinkFromInvite(ctx, gen.SaveLinkFromInviteParams{
@@ -148,7 +155,22 @@ func (s *PGStore) Activate(ctx context.Context, id uuid.UUID) error {
 
 // End implements Store.
 func (s *PGStore) End(ctx context.Context, id uuid.UUID) error {
-	return affected(s.q.EndLink(ctx, id))
+	_, err := s.finish(ctx, func(q *gen.Queries) (gen.Link, error) { return q.EndLink(ctx, id) })
+	return err
+}
+
+// finish ends or removes a link, together with the invite it came from.
+func (s *PGStore) finish(ctx context.Context, do func(*gen.Queries) (gen.Link, error)) (Peer, error) {
+	var out Peer
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		var err error
+		if out, err = one(do(q)); err != nil {
+			return err
+		}
+		return q.DeleteLinkInvitesUsedBy(ctx, out.Fingerprint[:])
+	})
+	return out, err
 }
 
 // Approve lets in a peer that used one of our invites.
@@ -168,7 +190,7 @@ func (s *PGStore) Peer(ctx context.Context, id uuid.UUID) (Peer, error) {
 
 // Remove ends a link from this side and forgets the peer.
 func (s *PGStore) Remove(ctx context.Context, id uuid.UUID) (Peer, error) {
-	return one(s.q.DeleteLink(ctx, id))
+	return s.finish(ctx, func(q *gen.Queries) (gen.Link, error) { return q.DeleteLink(ctx, id) })
 }
 
 // Invite is one that hasn't been used yet.

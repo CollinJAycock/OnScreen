@@ -136,9 +136,9 @@ func clientConn(c *conn) error {
 	return nil
 }
 
-func serveConn(c *conn, h http.Handler) {
+func serveConn(c *conn, h http.Handler, streams uint32) {
 	srv := &http2.Server{
-		MaxConcurrentStreams: 64,
+		MaxConcurrentStreams: streams,
 		ReadIdleTimeout:      pingEvery,
 		PingTimeout:          pingTimeout,
 	}

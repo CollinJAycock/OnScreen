@@ -67,16 +67,27 @@ type Seen struct {
 	At          time.Time
 }
 
+// OpenInvite is what the link port needs to recognise an invite.
+type OpenInvite struct {
+	ID         uuid.UUID
+	SecretHash []byte
+}
+
+// inviteRetry is how long the server that used an invite may present it again,
+// in case it didn't get the answer.
+const inviteRetry = 10 * time.Minute
+
 // Store keeps peers and invites (the links and link_invites tables).
 type Store interface {
 	Peers(ctx context.Context) ([]Peer, error)
-	// HasOpenInvite reports whether any invite could be used right now.
-	HasOpenInvite(ctx context.Context, now time.Time) (bool, error)
+	// UsableInvites lists the invites that would be accepted right now: unused
+	// ones, and ones used in the last few minutes (inviteRetry).
+	UsableInvites(ctx context.Context, now time.Time) ([]OpenInvite, error)
 	// ClaimInvite uses an invite once and records the peer as awaiting
 	// approval (or active, if an admin here already used the peer's own
 	// code), in one transaction. The same peer presenting it again gets
-	// the same answer, so a lost reply can be retried. ErrInviteInvalid
-	// otherwise.
+	// the same answer for a few minutes, so a lost reply can be retried.
+	// ErrInviteInvalid otherwise.
 	ClaimInvite(ctx context.Context, id uuid.UUID, secret Secret, p Peer, now time.Time) (Peer, error)
 	RecordSeen(ctx context.Context, id uuid.UUID, s Seen) error
 	// SavePeer records a peer whose code an admin here used. A peer that was

@@ -58,7 +58,7 @@ type LinkIdentity struct {
 	Seed string `json:"seed"`
 }
 
-// ErrLinkIdentityUnreadable: a key is stored but can't be decrypted, normally
+// ErrLinkIdentityUnreadable means a key is stored but can't be decrypted, normally
 // because SECRET_KEY changed without running rotate-key. It must not be
 // replaced: every linked server knows this one by that key.
 var ErrLinkIdentityUnreadable = errors.New("settings: the linked servers key can't be read (was SECRET_KEY changed without rotate-key?)")

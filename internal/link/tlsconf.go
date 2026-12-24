@@ -67,32 +67,23 @@ func dialTLS(id *Identity, want Fingerprint, proto string) *tls.Config {
 	return c
 }
 
-// listenTLS is the config for the link port. paired reports whether a key may
-// open a link; pairing whether an invite is open right now.
-func listenTLS(id *Identity, paired func(Fingerprint) bool, pairing func() bool) *tls.Config {
+// listenTLS is the config for the link port. It checks the kind of key and the
+// protocol, and not yet whether the key is linked: TLS runs VerifyConnection
+// before it has verified that the caller holds the key, so refusing here would
+// tell anyone replaying a server's (public) certificate whether the two are
+// linked. Manager.admit decides once the handshake has proven the key.
+func listenTLS(id *Identity) *tls.Config {
 	c := baseTLS(id)
 	c.NextProtos = []string{protoForward, protoReverse, protoCheck, protoPair}
 	c.VerifyConnection = func(cs tls.ConnectionState) error {
-		fp, err := peerFingerprint(cs)
-		if err != nil {
+		if _, err := peerFingerprint(cs); err != nil {
 			return err
 		}
-		if fp == id.Fingerprint {
-			return errNotPaired // ourselves
-		}
 		switch cs.NegotiatedProtocol {
-		case protoForward, protoReverse, protoCheck:
-			if !paired(fp) {
-				return errNotPaired
-			}
-		case protoPair:
-			if !pairing() {
-				return errNotPaired
-			}
-		default:
-			return errProtocol
+		case protoForward, protoReverse, protoCheck, protoPair:
+			return nil
 		}
-		return nil
+		return errProtocol
 	}
 	return c
 }

@@ -192,6 +192,7 @@ func readString(r *bytes.Reader) (string, bool) {
 
 // CleanName makes a name from another server safe to show: valid UTF-8, no
 // control or text-direction characters, single spaces, at most 64 characters.
+// A name that would show as nothing is "".
 func CleanName(s string) string {
 	s = strings.ToValidUTF8(s, "")
 	s = strings.Map(func(r rune) rune {
@@ -207,5 +208,18 @@ func CleanName(s string) string {
 	if rs := []rune(s); len(rs) > maxNameLen {
 		s = strings.TrimSpace(string(rs[:maxNameLen]))
 	}
+	if !strings.ContainsFunc(s, visible) {
+		return ""
+	}
 	return s
+}
+
+// visible reports whether a character shows as something on its own. The
+// listed ones count as letters or symbols and are drawn blank.
+func visible(r rune) bool {
+	switch r {
+	case '\u115f', '\u1160', '\u2800', '\u3164', '\uffa0':
+		return false
+	}
+	return unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S)
 }

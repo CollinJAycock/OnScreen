@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math/big"
 	"net"
+	"net/http"
 	"net/netip"
 	"slices"
 	"strings"
@@ -27,12 +28,15 @@ type memInvite struct {
 	hash    []byte
 	expires time.Time
 	by      Fingerprint
+	at      time.Time
 }
 
 type memStore struct {
 	mu      sync.Mutex
 	peers   map[uuid.UUID]Peer
 	invites map[uuid.UUID]*memInvite
+	claims  int
+	seen    int
 }
 
 func newMemStore() *memStore {
@@ -49,15 +53,16 @@ func (s *memStore) Peers(context.Context) ([]Peer, error) {
 	return out, nil
 }
 
-func (s *memStore) HasOpenInvite(_ context.Context, now time.Time) (bool, error) {
+func (s *memStore) UsableInvites(_ context.Context, now time.Time) ([]OpenInvite, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, i := range s.invites {
-		if i.by.IsZero() && now.Before(i.expires) {
-			return true, nil
+	var out []OpenInvite
+	for id, i := range s.invites {
+		if now.Before(i.expires) && (i.by.IsZero() || now.Sub(i.at) < inviteRetry) {
+			out = append(out, OpenInvite{id, i.hash})
 		}
 	}
-	return false, nil
+	return out, nil
 }
 
 func (s *memStore) save(p Peer) Peer {
@@ -85,11 +90,12 @@ func (s *memStore) SavePeer(_ context.Context, p Peer) (Peer, error) {
 func (s *memStore) ClaimInvite(_ context.Context, id uuid.UUID, secret Secret, p Peer, now time.Time) (Peer, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.claims++
 	i := s.invites[id]
 	if i == nil || !secret.Matches(i.hash) || now.After(i.expires) || (!i.by.IsZero() && i.by != p.Fingerprint) {
 		return Peer{}, ErrInviteInvalid
 	}
-	i.by = p.Fingerprint
+	i.by, i.at = p.Fingerprint, now
 	p.Status = StatusAwaitingApproval
 	return s.save(p), nil
 }
@@ -97,6 +103,7 @@ func (s *memStore) ClaimInvite(_ context.Context, id uuid.UUID, secret Secret, p
 func (s *memStore) RecordSeen(_ context.Context, id uuid.UUID, seen Seen) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.seen++
 	if p, ok := s.peers[id]; ok {
 		p.Name, p.Version, p.Learned, p.LastSeen = seen.Name, seen.Version, seen.Learned, seen.At
 		if seen.LastAddress != "" {
@@ -185,7 +192,7 @@ func homeWith(t *testing.T, name string, open bool, id *Identity, st *memStore) 
 		Settings: func(context.Context) Settings { h.mu.Lock(); defer h.mu.Unlock(); return h.set },
 		Name:     func(context.Context) string { return name },
 	})
-	h.t = timing{poll: 100 * time.Millisecond, retryMin: 20 * time.Millisecond, retryMax: 200 * time.Millisecond, refresh: 150 * time.Millisecond, checkEvery: time.Hour}
+	h.t = timing{poll: 100 * time.Millisecond, retryMin: 20 * time.Millisecond, retryMax: 200 * time.Millisecond, refresh: 150 * time.Millisecond, checkEvery: time.Hour, checkTime: 300 * time.Millisecond}
 	h.dialer = func(bool) *net.Dialer { return &net.Dialer{Timeout: time.Second} }
 	h.local6 = func() []netip.Addr { return nil }
 	h.usable = func(in []string) []string {
@@ -359,6 +366,108 @@ func TestLink_ComesBackOnANewAddress(t *testing.T) {
 	})
 }
 
+// flakyRoute forwards connections to a server, and can cut or silently stall
+// the ones it carries.
+type flakyRoute struct {
+	net.Listener
+	mu    sync.Mutex
+	conns []net.Conn
+	stall map[net.Conn]bool
+}
+
+func newFlakyRoute(t *testing.T, to string) *flakyRoute {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &flakyRoute{Listener: l, stall: map[net.Conn]bool{}}
+	t.Cleanup(func() { l.Close(); r.cut(0, len(r.conns)) })
+	go func() {
+		for {
+			in, err := l.Accept()
+			if err != nil {
+				return
+			}
+			out, err := net.Dial("tcp", to)
+			if err != nil {
+				in.Close()
+				continue
+			}
+			r.mu.Lock()
+			r.conns = append(r.conns, in)
+			r.mu.Unlock()
+			pipe := func(dst, src net.Conn) {
+				buf := make([]byte, 32<<10)
+				for {
+					n, err := src.Read(buf)
+					r.mu.Lock()
+					stalled := r.stall[in]
+					r.mu.Unlock()
+					if stalled {
+						continue // read and dropped: neither side is told
+					}
+					if err != nil {
+						in.Close()
+						out.Close()
+						return
+					}
+					if _, err := dst.Write(buf[:n]); err != nil {
+						return
+					}
+				}
+			}
+			go pipe(out, in)
+			go pipe(in, out)
+		}
+	}()
+	return r
+}
+
+func (r *flakyRoute) cut(from, to int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range r.conns[from:to] {
+		delete(r.stall, c)
+		c.Close()
+	}
+}
+
+func TestLink_OneDeadDirectionReplacesBoth(t *testing.T) {
+	for i, name := range []string{"requests out", "requests in"} {
+		t.Run(name, func(t *testing.T) {
+			a, b := newHome(t, "A", false), newHome(t, "B", true)
+			route := newFlakyRoute(t, b.set.Addresses[0])
+			b.set.Addresses = []string{route.Addr().String()}
+			link(a, b)
+			a.run(t)
+			b.run(t)
+			eventually(t, "linked", func() bool { return a.up(b.Fingerprint()) && b.up(a.Fingerprint()) })
+			// The route died, but only one connection shows it.
+			route.mu.Lock()
+			if n := len(route.conns); n < 2 {
+				route.mu.Unlock()
+				t.Fatalf("%d connections", n)
+			}
+			route.stall[route.conns[1-i]] = true
+			route.mu.Unlock()
+			route.cut(i, i+1)
+			quick := func(from, to *home) bool {
+				done := make(chan error, 1)
+				go func() { done <- ask(t, from, to) }()
+				select {
+				case err := <-done:
+					return err == nil
+				case <-time.After(300 * time.Millisecond):
+					return false
+				}
+			}
+			eventually(t, "A asks B", func() bool { return quick(a, b) })
+			eventually(t, "B asks A", func() bool { return quick(b, a) })
+		})
+	}
+}
+
 func TestLink_UnlinkEndsBothSides(t *testing.T) {
 	a, b := newHome(t, "A", true), newHome(t, "B", false)
 	link(a, b)
@@ -372,6 +481,24 @@ func TestLink_UnlinkEndsBothSides(t *testing.T) {
 	if a.peer(b.Fingerprint()) != nil {
 		t.Fatal("A still has the peer")
 	}
+}
+
+func TestLink_UnlinkReachesPastADeadConnection(t *testing.T) {
+	a, b := newHome(t, "A", false), newHome(t, "B", true)
+	route := newFlakyRoute(t, b.set.Addresses[0])
+	b.set.Addresses = []string{route.Addr().String()}
+	link(a, b)
+	a.run(t)
+	b.run(t)
+	eventually(t, "linked", func() bool { return a.up(b.Fingerprint()) && b.up(a.Fingerprint()) })
+	route.mu.Lock()
+	for _, c := range route.conns {
+		route.stall[c] = true
+	}
+	route.mu.Unlock()
+	a.store.remove(a.store.only(t).ID)
+	a.Kick()
+	eventually(t, "B is told", func() bool { return b.store.only(t).Status == StatusEnded })
 }
 
 func TestLink_TurningOffClosesThePort(t *testing.T) {
@@ -667,40 +794,317 @@ func TestPort_HandshakeIsPostQuantum(t *testing.T) {
 }
 
 func TestHandshakeLimiter(t *testing.T) {
-	h, now := newHandshakeLimiter(), time.Now()
-	home, next := netip.MustParseAddr("2001:db8:1:2::5"), netip.MustParseAddr("2001:db8:1:2:ffff::9")
-	n := 0
-	for i := range 40 {
-		ip := home
-		if i%2 == 1 {
-			ip = next // the same home's /64
+	now := time.Now()
+	try := func(h *handshakeLimiter, ip string, known bool, n int, finish bool) int {
+		got := 0
+		for range n {
+			if done, ok := h.start(netip.MustParseAddr(ip), known, now); ok {
+				got++
+				if finish {
+					done()
+				}
+			}
 		}
-		if done, ok := h.start(ip, now); ok {
-			done()
-			n++
-		}
+		return got
 	}
-	if n != 20 {
+	h := newHandshakeLimiter()
+	// The same home's /64 is one address.
+	if n := try(h, "2001:db8:1:2::5", false, 15, true) + try(h, "2001:db8:1:2:ffff::9", false, 15, true); n != 20 {
 		t.Errorf("a burst let %d through, want 20", n)
 	}
-	if done, ok := h.start(netip.MustParseAddr("203.0.113.9"), now); !ok {
+	if try(h, "203.0.113.9", false, 1, true) != 1 {
 		t.Error("another address was held back too")
-	} else {
-		done()
 	}
-	stalled := 0
+	if n := try(h, "198.51.100.4", false, 20, false); n != maxHandshakesPerAddr {
+		t.Errorf("one address holds %d open, want %d", n, maxHandshakesPerAddr)
+	}
+	now = now.Add(3 * time.Second)
+	if try(h, "2001:db8:1:2::5", false, 1, true) != 1 {
+		t.Error("still refused after waiting")
+	}
+
+	// One /48 with thousands of /64s, stalling every handshake it can.
+	h = newHandshakeLimiter()
+	held := 0
+	for i := range 5000 {
+		held += try(h, netip.AddrFrom16([16]byte{0x20, 1, 0xd, 0xb8, 0, 7, byte(i >> 8), byte(i), 15: 1}).String(), false, 1, false)
+	}
+	if held != maxHandshakesPerNet {
+		t.Errorf("one /48 holds %d open, want %d", held, maxHandshakesPerNet)
+	}
+	if try(h, "203.0.113.9", false, 1, false) != 1 {
+		t.Error("a full table turned a newcomer away")
+	}
+	// Many networks together take every ordinary slot; a linked server still
+	// gets in.
+	for i := range 400 {
+		try(h, netip.AddrFrom4([4]byte{198, 18, byte(i >> 8), byte(i)}).String(), false, 1, false)
+	}
+	if try(h, "203.0.113.77", false, 1, false) != 0 {
+		t.Error("the total isn't limited")
+	}
+	if try(h, "203.0.113.77", true, 1, false) != 1 {
+		t.Error("strangers locked a linked server out")
+	}
+	if len(h.addrs) > maxTracked || len(h.nets) > maxTracked {
+		t.Errorf("tracking %d addresses and %d networks", len(h.addrs), len(h.nets))
+	}
+}
+
+// ── A hostile caller or peer ─────────────────────────────────────────────────
+
+// rawPair opens a pairing connection with a key of its own.
+func rawPair(t *testing.T, from *home, addr string, want Fingerprint) (*conn, error) {
+	t.Helper()
+	c, err := from.dialPeer(t.Context(), addr, true, want, protoPair)
+	if err != nil {
+		return nil, err
+	}
+	return c, clientConn(c)
+}
+
+func TestHostile_GuessingInvitesNeverReachesTheDatabase(t *testing.T) {
+	a := newHome(t, "A", true).run(t)
+	eventually(t, "listening", func() bool { return a.Status(t.Context()).Listening })
+	a.invite(t)
+	m := newHome(t, "M", false)
+	c, err := rawPair(t, m, a.set.Addresses[0], a.Fingerprint())
+	if err != nil {
+		t.Fatal(err)
+	}
+	answered := 0
 	for range 20 {
-		if _, ok := h.start(netip.MustParseAddr("198.51.100.4"), now); ok {
-			stalled++
+		err := call(t.Context(), c, pathPair, pairRequest{InviteID: uuid.NewString(), Secret: make([]byte, 32)}, nil)
+		var se *statusError
+		if errors.As(err, &se) {
+			answered++
 		}
 	}
-	if stalled != maxHandshakesPerAddr {
-		t.Errorf("one address holds %d handshakes open, want %d", stalled, maxHandshakesPerAddr)
+	if answered != 1 {
+		t.Errorf("one connection got %d answers, want 1", answered)
 	}
-	if done, ok := h.start(home, now.Add(3*time.Second)); !ok {
-		t.Error("still refused after waiting")
-	} else {
-		done()
+	if a.store.claims != 0 {
+		t.Errorf("guesses made %d database transactions", a.store.claims)
+	}
+}
+
+func TestHostile_PairingConnectionsAreCapped(t *testing.T) {
+	a := newHome(t, "A", false)
+	from := netip.MustParseAddr("203.0.113.9")
+	if _, ok := a.startPairing(from); ok {
+		t.Fatal("a place without an open invite")
+	}
+	a.invite(t)
+	a.inviteAt = time.Time{}
+	open := 0
+	var last func()
+	for range 10 {
+		if done, ok := a.startPairing(from); ok {
+			open++
+			last = done
+		}
+	}
+	if open != maxPairingPerAddr {
+		t.Errorf("one address holds %d", open)
+	}
+	last()
+	if _, ok := a.startPairing(from); !ok {
+		t.Error("a finished one still counts")
+	}
+	for i := range 200 {
+		a.startPairing(netip.AddrFrom4([4]byte{198, 18, 0, byte(i)}))
+	}
+	total := 0
+	for _, n := range a.pairing {
+		total += n
+	}
+	if total != maxPairing {
+		t.Errorf("%d in all, want %d", total, maxPairing)
+	}
+}
+
+func TestHostile_PeerCannotFloodUs(t *testing.T) {
+	a, b := newHome(t, "A", true), newHome(t, "B", false)
+	link(a, b)
+	a.t.poll = 6 * time.Second // so requests refill at the real rate relative to the test
+	a.run(t)
+	b.run(t)
+	eventually(t, "linked", func() bool { return b.up(a.Fingerprint()) })
+	c := b.peer(a.Fingerprint()).outgoing()
+	ok := 0
+	for i := range 500 {
+		h := b.hello(t.Context(), c)
+		h.Name = "name " + strings.Repeat("x", i%50)
+		if call(t.Context(), c, pathHello, h, nil) == nil {
+			ok++
+		}
+	}
+	if ok > 15 {
+		t.Errorf("%d of 500 were answered", ok)
+	}
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	if a.store.seen > 20 {
+		t.Errorf("%d database writes", a.store.seen)
+	}
+}
+
+func TestHostile_PortTestTellsNothingAboutOthers(t *testing.T) {
+	a, b := newHome(t, "A", true), newHome(t, "B", false)
+	link(a, b)
+	a.run(t)
+	b.run(t)
+	eventually(t, "linked", func() bool { return b.up(a.Fingerprint()) })
+	open, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer open.Close()
+	go func() {
+		for {
+			c, err := open.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	fp := b.Fingerprint()
+	var times []time.Duration
+	for _, addr := range []string{open.Addr().String(), freeAddr(t), a.set.Addresses[0]} {
+		start := time.Now()
+		res := a.testPort(t.Context(), fp, []string{addr})
+		times = append(times, time.Since(start))
+		if len(res) != 1 || res[0] != (checkResult{Address: addr}) {
+			t.Errorf("answer about %s: %+v", addr, res)
+		}
+	}
+	for _, d := range times {
+		if d < a.t.checkTime || d > a.t.checkTime+200*time.Millisecond {
+			t.Errorf("times differ: %v", times)
+			break
+		}
+	}
+	// Reconnecting doesn't buy another test.
+	p := a.peer(fp)
+	asked := 0
+	for range 5 {
+		c := b.peer(a.Fingerprint()).outgoing()
+		if c == nil {
+			eventually(t, "back", func() bool { return b.up(a.Fingerprint()) })
+			c = b.peer(a.Fingerprint()).outgoing()
+		}
+		p.mu.Lock()
+		p.tested = time.Now()
+		p.mu.Unlock()
+		if call(t.Context(), c, pathCheck, checkReply{Results: asResults([]string{"203.0.113.7:22"})}, nil) == nil {
+			asked++
+		}
+		c.Close()
+		eventually(t, "back", func() bool { return b.up(a.Fingerprint()) })
+	}
+	if asked != 0 {
+		t.Errorf("%d tests inside the limit", asked)
+	}
+}
+
+func TestHostile_RemovedPeerCannotFinishConnecting(t *testing.T) {
+	a, b := newHome(t, "A", true), newHome(t, "B", false)
+	link(a, b)
+	a.run(t)
+	eventually(t, "ready", func() bool { return a.Status(t.Context()).Listening && a.peer(b.Fingerprint()) != nil })
+	p := a.peer(b.Fingerprint())
+	// B dials so that A asks, and sits on its answer to A's hello.
+	c, err := b.dialPeer(t.Context(), a.set.Addresses[0], true, a.Fingerprint(), protoReverse)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	go serveConn(c, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		writeJSON(w, hello{Name: "late", RunID: "x", YouAre: "198.51.100.200"})
+	}), 8)
+	time.Sleep(100 * time.Millisecond)
+	a.store.remove(a.store.only(t).ID)
+	a.Kick()
+	eventually(t, "removed", func() bool { return a.peer(b.Fingerprint()) == nil })
+	close(release)
+	select {
+	case <-c.closed:
+	case <-time.After(3 * time.Second):
+		t.Error("the connection outlived the link")
+	}
+	if p.sees().IsValid() {
+		t.Error("its answer still counted")
+	}
+}
+
+func TestHostile_OnePeerCannotMoveOurAddress(t *testing.T) {
+	a := newHome(t, "A", true)
+	a.set.Addresses = nil
+	say := func(fp byte, addr string) {
+		p := newPeerState(Peer{Fingerprint: Fingerprint{fp}}, func() {}, time.Second)
+		p.observed = netip.MustParseAddr(addr)
+		a.peers[Fingerprint{fp}] = p
+	}
+	say(1, "198.51.100.66")
+	if got := a.ownAddresses(t.Context(), a.set); len(got) != 0 {
+		t.Errorf("the word of one peer went into invites: %v", got)
+	}
+	say(2, "203.0.113.7")
+	if got := a.ownAddresses(t.Context(), a.set); len(got) != 0 {
+		t.Errorf("two that disagree: %v", got)
+	}
+	say(3, "203.0.113.7")
+	if got := a.ownAddresses(t.Context(), a.set); len(got) != 1 || !strings.HasPrefix(got[0], "203.0.113.7:") {
+		t.Errorf("two that agree: %v", got)
+	}
+}
+
+func TestHostile_ReplayedCertificateLearnsNothing(t *testing.T) {
+	a, b := newHome(t, "A", true), newHome(t, "B", false)
+	link(a, b)
+	a.run(t)
+	eventually(t, "ready", func() bool { return a.Status(t.Context()).Listening && a.peer(b.Fingerprint()) != nil })
+	// A stranger has the public certificate of a linked server, and of one
+	// that isn't linked, but neither key.
+	stranger, _ := NewIdentity()
+	other, _ := NewIdentity()
+	answer := func(id *Identity) string {
+		cert := tls.Certificate{Certificate: id.cert.Certificate, PrivateKey: stranger.cert.PrivateKey}
+		err := dialRaw(t, a.set.Addresses[0], &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{protoForward}})
+		if err == nil {
+			t.Fatal("let in without the key")
+		}
+		return err.Error()
+	}
+	if linked, not := answer(b.id), answer(other); linked != not {
+		t.Errorf("linked: %q, not linked: %q", linked, not)
+	}
+}
+
+func TestHostile_AddressesOnOurOwnNetwork(t *testing.T) {
+	old := interfacePrefixes
+	defer func() { interfacePrefixes = old }()
+	interfacePrefixes = func() []netip.Prefix {
+		return []netip.Prefix{netip.MustParsePrefix("2001:db8:5:1::10/128"), netip.MustParsePrefix("192.168.1.5/24")}
+	}
+	dial := func(typed bool, addr string) bool {
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		_, err := dialer(typed, 200*time.Millisecond).DialContext(ctx, "tcp", addr)
+		return err != nil && strings.Contains(err.Error(), "blocked")
+	}
+	if !dial(false, "[2001:db8:5:1::20]:22") {
+		t.Error("a peer can send us to a device on our own IPv6 network")
+	}
+	for _, a := range []string{"0.1.2.3:80", "240.0.0.1:80", "[64:ff9b:1::a00:1]:80", "[2002:a00:1::1]:80"} {
+		if !dial(false, a) {
+			t.Errorf("%s isn't blocked", a)
+		}
+	}
+	if dial(true, "[2001:db8:5:1::20]:22") {
+		t.Error("an address the admin typed was blocked")
 	}
 }
 
@@ -774,6 +1178,12 @@ func TestCleanName(t *testing.T) {
 		if got := CleanName(in); got != want {
 			t.Errorf("CleanName(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestCleanVersion(t *testing.T) {
+	if got := cleanVersion(strings.Repeat("x", 31) + "é and more"); got != strings.Repeat("x", 31) {
+		t.Errorf("got %q", got)
 	}
 }
 

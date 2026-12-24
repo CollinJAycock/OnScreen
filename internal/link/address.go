@@ -72,10 +72,31 @@ func validHostname(h string) bool {
 // address (RFC 6598). Nothing on the internet can be reached there.
 var sharedSpace = netip.MustParsePrefix("100.64.0.0/10")
 
+// neverPublic is what net/netip counts as global unicast and isn't: shared
+// provider space, "this network", reserved, and IPv6 forms that carry an IPv4
+// address, which could lead back inside.
+var neverPublic = []netip.Prefix{
+	sharedSpace,
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("2002::/16"),
+}
+
 // IsPublicIP reports whether the internet could reach ip.
 func IsPublicIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
-	return ip.IsValid() && ip.IsGlobalUnicast() && !ip.IsPrivate() && !sharedSpace.Contains(ip)
+	if !ip.IsValid() || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return false
+	}
+	for _, p := range neverPublic {
+		if p.Contains(ip) {
+			return false
+		}
+	}
+	return true
 }
 
 // publicOnly keeps the addresses a peer may tell us about: public ones and
@@ -105,17 +126,64 @@ func publicOnly(addrs []string) []string {
 // dialer returns a dialer for a peer's address. typed marks one an admin of
 // this server entered, which may be on the local network. An address learned
 // from the peer must be public: otherwise a peer could use this server to
-// probe its own network. The check runs on the resolved IP, so a name that
-// points inside doesn't get through either.
+// probe its own network. That includes devices with public IPv6 addresses on
+// this server's own network, which the router's firewall hides from everyone
+// outside but not from this server. The check runs on the resolved IP, so a
+// name that points inside doesn't get through either.
 func dialer(typed bool, timeout time.Duration) *net.Dialer {
 	d := safehttp.NewDialer(safehttp.DialPolicy{AllowPrivate: typed})
 	d.Timeout = timeout
 	next := d.Control
 	d.Control = func(network, address string, c syscall.RawConn) error {
-		if ap, err := netip.ParseAddrPort(address); err == nil && sharedSpace.Contains(ap.Addr().Unmap()) {
+		ap, err := netip.ParseAddrPort(address)
+		if err != nil {
+			return safehttp.ErrBlockedAddress
+		}
+		ip := ap.Addr().Unmap()
+		if sharedSpace.Contains(ip) || (!typed && (!IsPublicIP(ip) || onLocalIPv6(ip))) {
 			return safehttp.ErrBlockedAddress
 		}
 		return next(network, address, c)
 	}
 	return d
+}
+
+// interfacePrefixes lists this machine's networks. A variable for tests.
+var interfacePrefixes = func() []netip.Prefix {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	out := make([]netip.Prefix, 0, len(addrs))
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok {
+			if ip, ok := netip.AddrFromSlice(n.IP); ok {
+				ones, _ := n.Mask.Size()
+				if p, err := ip.Unmap().Prefix(ones); err == nil {
+					out = append(out, p)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// onLocalIPv6 reports whether ip is on one of this machine's IPv6 networks. An
+// address counts for its whole /64 even where the interface has a /128.
+func onLocalIPv6(ip netip.Addr) bool {
+	if !ip.Is6() {
+		return false
+	}
+	for _, p := range interfacePrefixes() {
+		if !p.Addr().Is6() {
+			continue
+		}
+		if p.Bits() > 64 {
+			p, _ = p.Addr().Prefix(64)
+		}
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }

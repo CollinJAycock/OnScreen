@@ -36,19 +36,8 @@ func (q *Queries) ApproveLink(ctx context.Context, id uuid.UUID) (int64, error) 
 	return result.RowsAffected(), nil
 }
 
-const countOpenLinkInvites = `-- name: CountOpenLinkInvites :one
-SELECT count(*) FROM link_invites WHERE used_by IS NULL AND expires_at > $1::timestamptz
-`
-
-func (q *Queries) CountOpenLinkInvites(ctx context.Context, now pgtype.Timestamptz) (int64, error) {
-	row := q.db.QueryRow(ctx, countOpenLinkInvites, now)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const createLinkInvite = `-- name: CreateLinkInvite :one
-INSERT INTO link_invites (secret_hash, created_by, expires_at) VALUES ($1, $2, $3) RETURNING id, secret_hash, created_by, created_at, expires_at, used_by
+INSERT INTO link_invites (secret_hash, created_by, expires_at) VALUES ($1, $2, $3) RETURNING id, secret_hash, created_by, created_at, expires_at, used_by, used_at
 `
 
 type CreateLinkInviteParams struct {
@@ -67,6 +56,7 @@ func (q *Queries) CreateLinkInvite(ctx context.Context, arg CreateLinkInvitePara
 		&i.CreatedAt,
 		&i.ExpiresAt,
 		&i.UsedBy,
+		&i.UsedAt,
 	)
 	return i, err
 }
@@ -108,6 +98,17 @@ func (q *Queries) DeleteLinkInvite(ctx context.Context, id uuid.UUID) (int64, er
 	return result.RowsAffected(), nil
 }
 
+const deleteLinkInvitesUsedBy = `-- name: DeleteLinkInvitesUsedBy :exec
+DELETE FROM link_invites WHERE used_by = $1::bytea
+`
+
+// A link that is removed or ended takes the invite it came from with it, so
+// the same server can't present that invite again.
+func (q *Queries) DeleteLinkInvitesUsedBy(ctx context.Context, usedBy []byte) error {
+	_, err := q.db.Exec(ctx, deleteLinkInvitesUsedBy, usedBy)
+	return err
+}
+
 const deleteOldLinkInvites = `-- name: DeleteOldLinkInvites :exec
 DELETE FROM link_invites WHERE expires_at < now() - interval '7 days'
 `
@@ -117,16 +118,29 @@ func (q *Queries) DeleteOldLinkInvites(ctx context.Context) error {
 	return err
 }
 
-const endLink = `-- name: EndLink :execrows
-UPDATE links SET status = 'ended', updated_at = now() WHERE id = $1
+const endLink = `-- name: EndLink :one
+UPDATE links SET status = 'ended', updated_at = now() WHERE id = $1 RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at
 `
 
-func (q *Queries) EndLink(ctx context.Context, id uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, endLink, id)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+func (q *Queries) EndLink(ctx context.Context, id uuid.UUID) (Link, error) {
+	row := q.db.QueryRow(ctx, endLink, id)
+	var i Link
+	err := row.Scan(
+		&i.ID,
+		&i.PeerKeyType,
+		&i.PeerFingerprint,
+		&i.PeerName,
+		&i.Label,
+		&i.PeerVersion,
+		&i.Status,
+		&i.Addresses,
+		&i.LearnedAddresses,
+		&i.LastAddress,
+		&i.LastSeenAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const getLink = `-- name: GetLink :one
@@ -193,7 +207,7 @@ func (q *Queries) ListLinks(ctx context.Context) ([]Link, error) {
 }
 
 const listOpenLinkInvites = `-- name: ListOpenLinkInvites :many
-SELECT id, secret_hash, created_by, created_at, expires_at, used_by FROM link_invites WHERE used_by IS NULL AND expires_at > now() ORDER BY created_at
+SELECT id, secret_hash, created_by, created_at, expires_at, used_by, used_at FROM link_invites WHERE used_by IS NULL AND expires_at > now() ORDER BY created_at
 `
 
 func (q *Queries) ListOpenLinkInvites(ctx context.Context) ([]LinkInvite, error) {
@@ -212,6 +226,7 @@ func (q *Queries) ListOpenLinkInvites(ctx context.Context) ([]LinkInvite, error)
 			&i.CreatedAt,
 			&i.ExpiresAt,
 			&i.UsedBy,
+			&i.UsedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -223,8 +238,43 @@ func (q *Queries) ListOpenLinkInvites(ctx context.Context) ([]LinkInvite, error)
 	return items, nil
 }
 
+const listUsableLinkInvites = `-- name: ListUsableLinkInvites :many
+SELECT id, secret_hash FROM link_invites
+WHERE expires_at > $1::timestamptz AND (used_by IS NULL OR used_at > $2::timestamptz)
+`
+
+type ListUsableLinkInvitesParams struct {
+	Now       pgtype.Timestamptz `json:"now"`
+	UsedSince pgtype.Timestamptz `json:"used_since"`
+}
+
+type ListUsableLinkInvitesRow struct {
+	ID         uuid.UUID `json:"id"`
+	SecretHash []byte    `json:"secret_hash"`
+}
+
+func (q *Queries) ListUsableLinkInvites(ctx context.Context, arg ListUsableLinkInvitesParams) ([]ListUsableLinkInvitesRow, error) {
+	rows, err := q.db.Query(ctx, listUsableLinkInvites, arg.Now, arg.UsedSince)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUsableLinkInvitesRow{}
+	for rows.Next() {
+		var i ListUsableLinkInvitesRow
+		if err := rows.Scan(&i.ID, &i.SecretHash); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockLinkInvite = `-- name: LockLinkInvite :one
-SELECT id, secret_hash, created_by, created_at, expires_at, used_by FROM link_invites WHERE id = $1 FOR UPDATE
+SELECT id, secret_hash, created_by, created_at, expires_at, used_by, used_at FROM link_invites WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockLinkInvite(ctx context.Context, id uuid.UUID) (LinkInvite, error) {
@@ -237,6 +287,7 @@ func (q *Queries) LockLinkInvite(ctx context.Context, id uuid.UUID) (LinkInvite,
 		&i.CreatedAt,
 		&i.ExpiresAt,
 		&i.UsedBy,
+		&i.UsedAt,
 	)
 	return i, err
 }
@@ -409,15 +460,16 @@ func (q *Queries) UpdateLink(ctx context.Context, arg UpdateLinkParams) (Link, e
 }
 
 const useLinkInvite = `-- name: UseLinkInvite :exec
-UPDATE link_invites SET used_by = $1::bytea WHERE id = $2
+UPDATE link_invites SET used_by = $1::bytea, used_at = COALESCE(used_at, $2::timestamptz) WHERE id = $3
 `
 
 type UseLinkInviteParams struct {
-	UsedBy []byte    `json:"used_by"`
-	ID     uuid.UUID `json:"id"`
+	UsedBy []byte             `json:"used_by"`
+	Now    pgtype.Timestamptz `json:"now"`
+	ID     uuid.UUID          `json:"id"`
 }
 
 func (q *Queries) UseLinkInvite(ctx context.Context, arg UseLinkInviteParams) error {
-	_, err := q.db.Exec(ctx, useLinkInvite, arg.UsedBy, arg.ID)
+	_, err := q.db.Exec(ctx, useLinkInvite, arg.UsedBy, arg.Now, arg.ID)
 	return err
 }
