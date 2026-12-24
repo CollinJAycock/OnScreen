@@ -226,11 +226,26 @@ func (m *Manager) listen(ctx context.Context, set Settings) {
 	if changed {
 		m.port = PortCheck{}
 	}
+	peers := make([]*peerState, 0, len(m.peers))
+	for _, p := range m.peers {
+		peers = append(peers, p)
+	}
 	ln := m.ln
 	if !set.Accept {
 		m.ln, m.listenErr = nil, ""
 	}
 	m.mu.Unlock()
+	if changed {
+		// Tell connected peers now where to find this server.
+		defer func() {
+			for _, p := range peers {
+				p.mu.Lock()
+				p.greeted = time.Time{}
+				p.mu.Unlock()
+				p.nudge()
+			}
+		}()
+	}
 	switch {
 	case !set.Accept && ln != nil:
 		_ = ln.Close()

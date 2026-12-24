@@ -402,7 +402,21 @@ func TestLink_PortIsTestedByTheOtherServer(t *testing.T) {
 	b.run(t)
 	eventually(t, "open port reported", func() bool { p := a.Status(t.Context()).Port; return p.Checked && p.Open && p.By == "B" })
 
-	// A second address that leads nowhere: the working one still counts.
+	// The admin adds a name that leads nowhere, then takes it out again.
+	good := a.set.Addresses[0]
+	for _, want := range []bool{false, true} {
+		a.mu.Lock()
+		if a.set.Addresses = []string{good}; !want {
+			a.set.Addresses = []string{freeAddr(t)}
+		}
+		a.mu.Unlock()
+		a.Kick()
+		eventually(t, "tested again after a change", func() bool {
+			p := a.Status(t.Context()).Port
+			return p.Checked && p.Open == want
+		})
+	}
+
 	c, d := newHome(t, "C", true), newHome(t, "D", true)
 	link(c, d)
 	c.mu.Lock()
@@ -673,6 +687,15 @@ func TestHandshakeLimiter(t *testing.T) {
 		t.Error("another address was held back too")
 	} else {
 		done()
+	}
+	stalled := 0
+	for range 20 {
+		if _, ok := h.start(netip.MustParseAddr("198.51.100.4"), now); ok {
+			stalled++
+		}
+	}
+	if stalled != maxHandshakesPerAddr {
+		t.Errorf("one address holds %d handshakes open, want %d", stalled, maxHandshakesPerAddr)
 	}
 	if done, ok := h.start(home, now.Add(3*time.Second)); !ok {
 		t.Error("still refused after waiting")

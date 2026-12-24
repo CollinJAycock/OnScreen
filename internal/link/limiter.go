@@ -10,7 +10,8 @@ import (
 
 // handshakeLimiter bounds what strangers can make the link port do: a
 // handshake costs a signature. Each address gets a short burst and then one
-// every two seconds; an IPv6 home counts as one address.
+// every two seconds, and may have a few under way at once, so one stranger
+// can't use up the slots by stalling. An IPv6 home counts as one address.
 type handshakeLimiter struct {
 	mu   sync.Mutex
 	by   map[netip.Prefix]*limited
@@ -18,13 +19,15 @@ type handshakeLimiter struct {
 }
 
 type limited struct {
-	l    *rate.Limiter
-	last time.Time
+	l      *rate.Limiter
+	last   time.Time
+	active int
 }
 
 const (
-	maxHandshakes   = 64
-	maxTrackedAddrs = 4096
+	maxHandshakes        = 256
+	maxHandshakesPerAddr = 8
+	maxTrackedAddrs      = 4096
 )
 
 func newHandshakeLimiter() *handshakeLimiter {
@@ -47,7 +50,7 @@ func (h *handshakeLimiter) start(ip netip.Addr, now time.Time) (done func(), ok 
 	if e == nil {
 		if len(h.by) >= maxTrackedAddrs {
 			for k, v := range h.by {
-				if now.Sub(v.last) > time.Minute {
+				if v.active == 0 && now.Sub(v.last) > time.Minute {
 					delete(h.by, k)
 				}
 			}
@@ -60,15 +63,20 @@ func (h *handshakeLimiter) start(ip netip.Addr, now time.Time) (done func(), ok 
 		h.by[key] = e
 	}
 	e.last = now
-	allowed := e.l.AllowN(now, 1)
-	h.mu.Unlock()
-	if !allowed {
+	defer h.mu.Unlock()
+	if e.active >= maxHandshakesPerAddr || !e.l.AllowN(now, 1) {
 		return nil, false
 	}
 	select {
 	case h.slot <- struct{}{}:
-		return func() { <-h.slot }, true
 	default:
 		return nil, false
 	}
+	e.active++
+	return func() {
+		<-h.slot
+		h.mu.Lock()
+		e.active--
+		h.mu.Unlock()
+	}, true
 }

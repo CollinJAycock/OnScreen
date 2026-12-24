@@ -120,7 +120,7 @@ ENV NVIDIA_VISIBLE_DEVICES=all
 ENV NVIDIA_DRIVER_CAPABILITIES=all
 
 VOLUME /var/cache/onscreen
-EXPOSE 7070 7071
+EXPOSE 7070 7071 7369
 
 HEALTHCHECK --interval=10s --timeout=3s --start-period=15s \
   CMD wget -qO- http://localhost:7070/health/ready || exit 1

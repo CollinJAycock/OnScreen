@@ -811,6 +811,48 @@ re-read the real admin's session.
   from outside the network, and flags a private "public" address (carrier-
   grade NAT or a second router), where the mapping can't help.
 
+**Linked servers** (Settings ▸ General ▸ Linked servers, `internal/link`,
+`/api/v1/admin/links`)
+
+- Off by default. Two OnScreen servers in different homes connect directly to
+  each other, without a VPN and with no third party in between. The link port
+  (`LINK_LISTEN_ADDR`, `:7369`) opens only when an admin lets others connect
+  here; a server that only connects out opens nothing.
+- **A server is its key.** Each has an ML-DSA-65 key pair, made at first start
+  and kept in `server_settings`, encrypted under `SECRET_KEY`. Peers pin the
+  key's SHA-256. Certificates are self-signed and only carry the key; names,
+  dates and addresses in them mean nothing. If the stored key can't be read
+  the feature stays off and says so: the key is never silently replaced.
+- **TLS 1.3 only, post-quantum only.** Key agreement is X25519MLKEM768 or
+  SecP384r1MLKEM1024. A peer offering only classical key agreement, or another
+  type of key, fails the handshake. There is no session resumption: every
+  connection proves both keys again.
+- **What a stranger can do on the port:** start a handshake and be refused in
+  it. No request is read from a key that isn't linked. The one exception is
+  while an invite is open: an unknown key may then make a single kind of
+  request, presenting an invite. Handshakes are limited per address (per /64
+  for IPv6) to a burst of 20 and then one every 2 seconds, with 8 under way at
+  once (256 in all) and 10 seconds each.
+- **Invites** carry a 256-bit one-time secret, work once and last 24 hours.
+  The database holds only the secret's SHA-256, and the code is shown once.
+  The secret is sent only over a connection that has already proved the key
+  named in the invite, so an impostor at the address learns nothing. Using an
+  invite isn't enough: an admin of the inviting server must approve, and sees
+  the other server's fingerprint. A reply code (used when the inviter can't be
+  reached) needs no second approval, because an admin pastes it in.
+- **Addresses from a peer** are taken only if they are public: at most eight,
+  never private, loopback, link-local or 100.64.0.0/10, checked again on the
+  resolved IP when dialling, so a linked server can't make this one probe its
+  own network. An address typed by an admin may be on the local network.
+  A peer can ask for a port test at most every 30 seconds, only of addresses
+  that pass the same rule, and learns only whether its own key answered there.
+- **Text from a peer** (its name and version) has control and text-direction
+  characters removed and its length cut before it is stored.
+- **Ending a link** removes the peer's key; its connections close within
+  seconds, or 30 seconds when the request lands on another node of a cluster.
+- The endpoints are admin-only and refused to personal API keys. Invites,
+  approvals, changes and removals are audit-logged (`link.*`).
+
 **Optimized versions** (admin "Optimize…", `/api/v1/optimize`,
 `/media/optimized/{id}`)
 
@@ -1532,6 +1574,8 @@ What a large quantum computer would break, and where OnScreen stands
       automatically": serve HTTPS, turn on two-factor sign-in for every admin,
       and test from outside your network. Prefer a VPN (Tailscale, WireGuard)
       when you don't need the server open to the internet.
+- [ ] Send a linked-server invite only in a message the other admin alone can
+      read, and compare fingerprints before approving.
 - [ ] Leave LDAP `skip_tls_verify` off in production.
 - [ ] Turn on a notification agent's "Allow private network" only for a
       self-hosted ntfy / Gotify on your LAN.

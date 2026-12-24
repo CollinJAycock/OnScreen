@@ -109,6 +109,8 @@ services:
     restart: unless-stopped
     ports:
       - "${SERVER_PORT:-7070}:7070"
+      # Linked servers (Settings ▸ General). Nothing listens until it is on.
+      - "${LINK_PORT:-7369}:7369"
       - "127.0.0.1:${DEBUG_PORT:-7071}:7071"
     volumes:
       # nocopy: a new volume otherwise gets a copy of the image's /media

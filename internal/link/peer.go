@@ -29,7 +29,8 @@ type peerState struct {
 	rtt       time.Duration
 	runs      []string // RunIDs seen, oldest first
 	greeted   time.Time
-	checked   time.Time
+	checked   time.Time // when this peer was last asked to test our port
+	checkedAt string    // and which addresses it tested
 	saved     Seen
 	// duplicate is when an older run of the peer last came back. Copies take
 	// turns being connected, so this is shown for a while and not only at
@@ -420,8 +421,13 @@ func (m *Manager) checkPort(ctx context.Context, p *peerState, c *conn) {
 	}
 	p.mu.Lock()
 	// A closed port is tried again every few minutes, since someone is
-	// probably fixing it; each peer allows that much.
-	if time.Since(p.checked) < m.t.refresh && (fresh || !last.Checked) {
+	// probably fixing it. New addresses are tried as soon as the peer allows
+	// (checkLimit).
+	wait := m.t.refresh
+	if p.checkedAt != key {
+		wait = m.checkLimit()
+	}
+	if time.Since(p.checked) < wait {
 		p.mu.Unlock()
 		return
 	}
@@ -433,6 +439,9 @@ func (m *Manager) checkPort(ctx context.Context, p *peerState, c *conn) {
 	if err := call(ctx, c, pathCheck, checkReply{Results: asResults(addrs)}, &rep); err != nil {
 		return
 	}
+	p.mu.Lock()
+	p.checkedAt = key
+	p.mu.Unlock()
 	now := time.Now().UTC()
 	res := PortCheck{Checked: len(rep.Results) > 0, By: name, At: &now, asked: key}
 	for _, r := range rep.Results {
@@ -449,6 +458,9 @@ func (m *Manager) checkPort(ctx context.Context, p *peerState, c *conn) {
 		m.log.InfoContext(ctx, "linked servers: link port tested from outside", "open", res.Open)
 	}
 }
+
+// checkLimit is how often one peer may ask for a port test.
+func (m *Manager) checkLimit() time.Duration { return m.t.retryMax / 2 }
 
 func asResults(addrs []string) []checkResult {
 	out := make([]checkResult, len(addrs))
@@ -477,7 +489,7 @@ func (m *Manager) handler(p *peerState, c *conn) http.Handler {
 			return
 		}
 		mu.Lock()
-		if time.Since(lastCheck) < m.t.retryMax/2 {
+		if time.Since(lastCheck) < m.checkLimit()*9/10 {
 			mu.Unlock()
 			http.Error(w, "too soon", http.StatusTooManyRequests)
 			return

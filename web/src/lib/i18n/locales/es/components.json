@@ -1110,5 +1110,16 @@
   "lib.playlistM3U.bySuffix": "{count} por carpeta y nombre de archivo",
   "lib.playlistM3U.byTags": "{count} por artista y título",
   "lib.playlistM3U.reasonUrl": "dirección web (no se sigue)",
-  "lib.playlistM3U.reasonNotFound": "sin coincidencias en tus bibliotecas"
+  "lib.playlistM3U.reasonNotFound": "sin coincidencias en tus bibliotecas",
+  "lib.links.wantsToLink": "Quiere vincularse",
+  "lib.links.awaitingPeer": "Esperando a la otra casa",
+  "lib.links.ended": "Terminado por la otra casa",
+  "lib.links.connected": "Conectado",
+  "lib.links.notConnected": "Sin conexión",
+  "lib.links.duplicate": "Hay dos copias de este servidor funcionando con la misma clave, normalmente una copia de seguridad restaurada junto al original. Desactiva los servidores vinculados en una de ellas.",
+  "lib.links.noAddress": "Este servidor no conoce su dirección, así que espera a que el otro se conecte.",
+  "lib.links.unreachable": "No se puede llegar a él. Este servidor sigue intentándolo.",
+  "lib.links.refused": "Respondió, pero rechazó este servidor. Puede que la otra casa haya terminado el vínculo.",
+  "lib.links.wrongServer": "En su dirección respondió otro servidor OnScreen.",
+  "lib.links.notOnScreen": "Algo respondió en su dirección, pero no es un puerto de vínculo de OnScreen."
 }

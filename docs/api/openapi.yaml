@@ -6340,6 +6340,177 @@ paths:
                   data: { $ref: '#/components/schemas/RemoteAccess' }
         '422': { description: Port out of range, or a protocol other than TCP. }
 
+  /api/v1/admin/links:
+    get:
+      summary: Linked servers — setting, links and open invites (admin)
+      description: |
+        This server's linked-servers setting, its fingerprint, whether others
+        can reach it (`port` is what a linked server found when it tried),
+        the servers it is linked to with their live state, and unused
+        invites (never their codes). Not available to API keys.
+      tags: [Settings]
+      responses:
+        '200':
+          description: Current state.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/LinksView' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { description: This server's own key can't be read (`LINK_KEY_UNREADABLE`). }
+
+  /api/v1/admin/links/settings:
+    put:
+      summary: Change the linked-servers setting (admin)
+      description: |
+        `accept` opens the link port (`LINK_LISTEN_ADDR`) so others can
+        connect here. `addresses` are this server's public names or
+        addresses, at most four. Audited as `settings.update`. Not available
+        to API keys.
+      tags: [Settings]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LinkSettings' }
+      responses:
+        '200':
+          description: The saved setting and current state.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/LinksView' }
+        '422': { description: 'No name (`LINK_NAME_REQUIRED`), an address that isn''t one (`LINK_ADDRESS_INVALID`) or that only works inside the home (`LINK_ADDRESS_LOCAL`), or a port out of range.' }
+
+  /api/v1/admin/links/invites:
+    post:
+      summary: Create an invite (admin)
+      description: |
+        Returns the code to send to the other admin. It works once, for 24
+        hours, and can't be read again. Audited as `link.invite`. Not
+        available to API keys.
+      tags: [Settings]
+      responses:
+        '201':
+          description: The invite and its code.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                      - $ref: '#/components/schemas/LinkInvite'
+                      - type: object
+                        properties:
+                          code: { type: string, example: osl1-AbCd… }
+        '409': { description: 'Linked servers is off (`LINK_DISABLED`), or ten invites are already open (`LINK_TOO_MANY_INVITES`).' }
+
+  /api/v1/admin/links/invites/{id}:
+    delete:
+      summary: Withdraw an unused invite (admin)
+      tags: [Settings]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Withdrawn. }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/admin/links/accept:
+    post:
+      summary: Use a code from another server (admin)
+      description: |
+        `code` is an invite, or the reply to one of this server's invites.
+        Their server is contacted now, which can take up to 25 seconds. If it
+        can't be reached and this one can, `reply_code` is set: send it back,
+        and their server connects here instead. `address` overrides where to
+        find their server. Audited as `link.accept`. Not available to API
+        keys.
+      tags: [Settings]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:    { type: string }
+                address: { type: string, description: 'Host name or address, with an optional port.' }
+      responses:
+        '200':
+          description: The link, waiting for their approval or already active.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      link:       { $ref: '#/components/schemas/LinkedServer' }
+                      reply_code: { type: string }
+                      problem:    { type: string, description: Why their server couldn't be reached. }
+        '409': { description: 'The invite was used or withdrawn (`LINK_INVITE_USED`), neither server can reach the other (`LINK_NO_WAY_IN`), or linked servers is off (`LINK_DISABLED`).' }
+        '422': { description: 'The code is incomplete (`LINK_CODE_INVALID`), expired (`LINK_CODE_EXPIRED`) or from this server (`LINK_CODE_SELF`).' }
+        '503': { description: The other server was reached but didn't finish (`LINK_PEER_FAILED`). }
+
+  /api/v1/admin/links/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      summary: Change your name or address for a linked server (admin)
+      tags: [Settings]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label:     { type: string, description: 'Empty shows the name it gives itself.' }
+                addresses: { type: array, maxItems: 4, items: { type: string }, description: 'May be on the local network.' }
+      responses:
+        '200':
+          description: The link.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/LinkedServer' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: 'An address that isn''t one (`LINK_ADDRESS_INVALID`), or more than four.' }
+    delete:
+      summary: End a link, or turn a request down (admin)
+      description: The other server is refused from then on. Audited as `link.remove`.
+      tags: [Settings]
+      responses:
+        '204': { description: Removed. }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/admin/links/{id}/approve:
+    post:
+      summary: Approve a server that used one of your invites (admin)
+      description: Audited as `link.approve`. Not available to API keys.
+      tags: [Settings]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: The link, now active.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/LinkedServer' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /api/v1/settings/system:
     get:
       summary: Get cluster-wide System settings (admin)
@@ -9797,6 +9968,66 @@ components:
         created_at:    { type: string, format: date-time }
         started_at:    { type: string, format: date-time }
         completed_at:  { type: string, format: date-time }
+    LinkSettings:
+      type: object
+      properties:
+        enabled:       { type: boolean }
+        name:          { type: string, maxLength: 64, description: What the other home sees. }
+        accept:        { type: boolean, description: Open the link port so others can connect here. }
+        addresses:     { type: array, maxItems: 4, items: { type: string }, example: [home.example.net] }
+        map_port:      { type: boolean, description: Ask the router to forward the port. }
+        external_port: { type: integer, minimum: 0, maximum: 65535, description: '0 = the link port itself.' }
+    LinkInvite:
+      type: object
+      properties:
+        id:         { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+    LinkedServer:
+      type: object
+      properties:
+        id:                { type: string, format: uuid }
+        name:              { type: string, description: 'The label, or the name it gives itself.' }
+        label:             { type: string }
+        peer_name:         { type: string }
+        fingerprint:       { type: string, description: SHA-256 of its key, in groups of four. }
+        status:            { type: string, enum: [awaiting_approval, awaiting_peer, active, ended] }
+        version:           { type: string }
+        addresses:         { type: array, items: { type: string }, description: Typed by an admin here. }
+        learned_addresses: { type: array, items: { type: string }, description: Told by the other server. }
+        last_seen_at:      { type: string, format: date-time }
+        created_at:        { type: string, format: date-time }
+        connected:         { type: boolean }
+        outbound:          { type: boolean, description: This server opened the connection. }
+        address:           { type: string }
+        since:             { type: string, format: date-time }
+        rtt_ms:            { type: integer }
+        problem:           { type: string, enum: [no_address, unreachable, refused, wrong_server, not_onscreen, duplicate] }
+        problem_at:        { type: string, format: date-time }
+    LinksView:
+      type: object
+      properties:
+        settings:       { $ref: '#/components/schemas/LinkSettings' }
+        suggested_name: { type: string, description: 'SERVER_NAME, when set.' }
+        fingerprint:    { type: string }
+        listen_port:    { type: integer, example: 7369 }
+        running:        { type: boolean }
+        listening:      { type: boolean }
+        listen_error:   { type: string }
+        reachable:      { type: array, items: { type: string }, description: Where others are told to find this server. }
+        port:
+          type: object
+          properties:
+            checked: { type: boolean }
+            open:    { type: boolean }
+            address: { type: string }
+            by:      { type: string, description: The linked server that tested it. }
+            at:      { type: string, format: date-time }
+        router:
+          type: object
+          description: 'The router''s port mapping, as `status` in RemoteAccess. Only while it is asked for.'
+        links:   { type: array, items: { $ref: '#/components/schemas/LinkedServer' } }
+        invites: { type: array, items: { $ref: '#/components/schemas/LinkInvite' } }
     RemoteAccess:
       type: object
       properties:
