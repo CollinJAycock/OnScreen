@@ -1317,9 +1317,8 @@ What a large quantum computer would break, and where OnScreen stands
   and ML-DSA in `crypto/x509` and `crypto/tls`; the server is on Go 1.26.
 - **Linked servers (a proposal, not built).** The design
   (docs/federation-design.md) gives each server a key that its peers pin in
-  the TLS handshake. If it is built, use ML-DSA (Go 1.27) or a hybrid, and
-  record the algorithm with each key so peers can change it without pairing
-  again.
+  the TLS handshake: ML-DSA-65 for identity and hybrid ML-KEM for key
+  agreement, with no classical fallback. That needs Go 1.27.
 
 ## Accepted residual risks (by design)
 

@@ -120,6 +120,18 @@ containers such as ddclient.
   only carry the key; names, dates and authorities are ignored, so nothing
   expires and wrong clocks don't matter. A caller without a paired key is
   refused in the handshake and never reaches any OnScreen code.
+- **Post-quantum, with no fallback:**
+  - *Agreeing on the secret:* X25519MLKEM768 or SecP384r1MLKEM1024, and nothing
+    else. Both combine a classical and a post-quantum method, so an attacker
+    must break both. Traffic recorded today stays private.
+  - *Proving identity:* ML-DSA-65 keys, so nobody can later forge a server's
+    key and pose as it.
+  - *Encrypting the data:* TLS 1.3's own ciphers (AES-128-GCM on most
+    machines). Quantum computers don't threaten these in the same way, and Go
+    doesn't let a program choose between them.
+
+  Both ends are OnScreen, so there is no older software to stay compatible
+  with. A server that offers only classical methods is refused.
 - **HTTP/2 inside.** Either server can make requests, whichever one connected.
   When both connect at once, one connection is kept by a fixed rule.
 - **Kept alive** by a ping every 30 seconds, 10 while something is playing.
@@ -152,14 +164,26 @@ connection with delay (2026-12-24, Go 1.26.12):
 | One stream over 20 / 80 / 160 ms round trips | 1,494 / 410 / 207 Mbit/s: far above a home's upload |
 | ffmpeg reads the film through A while the link drops twice for 5 s and returns on a new address | Output identical to reading the file directly |
 
+A second program tested the handshake on Go 1.27.5:
+
+| Test | Result |
+|---|---|
+| Paired servers | TLS 1.3, X25519MLKEM768, ML-DSA-65 |
+| A stranger with its own ML-DSA key | Refused |
+| The paired server offering only classical key agreement | Refused |
+| A caller with an Ed25519 key | Refused |
+| Cost of each connection | 20 KB and about half a millisecond, against 4 KB with Ed25519. Links stay open, so it's paid rarely |
+
 Not tested yet: real routers, a real shared address, packet loss, IPv6, and
 players' behaviour during a drop.
 
 ## 2. Linking two servers
 
 1. One admin opens Settings › Linked servers › **Invite** and sends the code to
-   their friend by any messenger. It holds the server's name, public key and
-   addresses, and a one-time secret. It lasts 24 hours and works once.
+   their friend by any messenger. It holds the server's name, its key's
+   SHA-256 fingerprint, its addresses and a one-time 256-bit secret. (The key
+   itself is 1,952 bytes, too long to paste; it arrives in the handshake and
+   must match the fingerprint.) The code lasts 24 hours and works once.
 2. The friend pastes it. Their server connects and proves it holds the secret.
 3. If it can't connect, it shows a **reply code** to send back, with its own
    key and addresses, and the first server connects instead. That covers an
@@ -168,10 +192,9 @@ players' behaviour during a drop.
    approves.
 
 Nothing is shared until an admin picks libraries. Each server makes its key on
-first use and stores it encrypted in `server_settings`, with the key's type, so
-the type can change later without pairing again. ML-DSA (post-quantum) if the
-server is on Go 1.27 by then, otherwise Ed25519. The key exchange is already
-post-quantum by default.
+first use and stores it encrypted in `server_settings`, with the key's type
+(ML-DSA-65), so the type can change later without pairing again: the new key is
+sent over the existing link.
 
 A server restored from a backup keeps its key and its links. If the original is
 still running, both would claim the same identity: each run announces a random
@@ -304,11 +327,11 @@ Fire TV app, which it can recognise by its client name.
 
 | Phase | Contents | Size |
 |---|---|---|
-| **1. The link** | Keys, port, invites, connecting from either side, address list, port test, status page | M |
+| **1. The link** | Go 1.27 for CI and the release binaries (ML-DSA needs it; the Docker images already build with it). Keys, port, invites, connecting from either side, address list, port test, status page | M |
 | **2. Browse** | Catalog copy, grants, keeping background jobs away, artwork, duplicates | L |
 | **3. Play** | Reading through the link, subtitles and seek previews from B, caps and speed limit, Now Playing on both | M |
 | **4. Slow links** | B converts to fit | M |
-| **5. Later** | Direct path for viewers who are away; two closed homes introduced by a third server they're both linked to (won't work with every router); audiobooks, books, photos; search and tools for many links | L |
+| **5. Later** | Direct path for viewers who are away (its tokens need post-quantum signatures too, so not draft 1's PASETO v4); two closed homes introduced by a third server they're both linked to (won't work with every router); audiobooks, books, photos; search and tools for many links | L |
 
 **Phases 1–4 are the first release.** Without 4, 4K films fail for many homes.
 Each phase is its own pull request, off by default until all four are in.
@@ -339,6 +362,8 @@ Settled 2026-11-06:
 Settled 2026-12-24:
 
 6. **No VPN**, not even as a fallback for homes that can't open a port.
+7. **Post-quantum encryption** for the link: key agreement and identity, with no
+   classical fallback.
 
 Open, with this draft's recommendation:
 
