@@ -49,8 +49,8 @@ Going direct has costs of its own, all of them networking:
 - The web app is on HTTPS, so browsers refuse video from B unless B has HTTPS
   too. The Android and Roku apps trust only public certificate authorities. So
   B would need a domain and a certificate that renews itself.
-- B's address would have to work from every TV and phone. TVs can't join a VPN
-  such as Tailscale, so a home that can't open a port couldn't share at all.
+- B's address would have to work from every TV and phone, so a home that can't
+  open a port couldn't share at all.
 - B would have to expose its whole web server to the internet, not one port
   that answers only paired servers.
 - Every app would need to handle two servers and two sign-ins.
@@ -68,8 +68,11 @@ requests then flow both ways over that connection.
 | Both can open a port | Yes | Either connects |
 | One can; the other can't (provider's shared address, strict router) | Yes | The closed one connects to the open one and stays connected |
 | Neither, but one accepts IPv6 connections | Yes, if the other has IPv6 | An IPv6 firewall rule counts as an open port |
-| Neither, but both servers are on Tailscale, WireGuard or similar | Yes | Use the VPN address. Only the servers join it, not the TVs. Two separate Tailscale accounts can do this by sharing one machine |
-| Neither, and none of the above | **No** | Say so while linking, and list the options |
+| Neither, and no IPv6 | **No**, in the first release | Say so while linking, and explain what either home could change: a port rule, IPv6, or asking the provider for a public address |
+
+**No VPN.** The link is one ordinary encrypted connection between the two
+servers, like a browser's to a website. Neither home installs anything else or
+joins the other's network, and the design never relies on one.
 
 Some providers put many homes behind one public address (CGNAT), so there is
 no port to open. Starlink's default is like this, though it does give every
@@ -92,7 +95,8 @@ one that worked, then names, then the rest:
 - **What the other side sees.** On connecting, each server tells the other the
   address it came from. That's how a server learns its own public address
   without asking an outside service.
-- **VPN or local addresses** the admin entered by hand.
+- **A local address** the admin entered by hand, for two servers on the same
+  network.
 
 What happens when an address changes:
 
@@ -286,8 +290,8 @@ file through the media store, where S3 storage plugs in today:
   stripping of control and text-direction characters.
 - **Addresses learned from a peer** must be public, number at most 8, and are
   tried at a limited rate, so a peer can't use A to probe A's own network or to
-  flood someone else. Private and VPN addresses work only when an admin typed
-  them in.
+  flood someone else. A private address works only when an admin typed it in,
+  and shared provider addresses (100.64.0.0/10) never do.
 - **Admin actions** (invite, approve, share, unlink) go in the audit log.
 
 ## 8. App stores
@@ -304,7 +308,7 @@ Fire TV app, which it can recognise by its client name.
 | **2. Browse** | Catalog copy, grants, keeping background jobs away, artwork, duplicates | L |
 | **3. Play** | Reading through the link, subtitles and seek previews from B, caps and speed limit, Now Playing on both | M |
 | **4. Slow links** | B converts to fit | M |
-| **5. Later** | Direct path for viewers who are away; two closed homes introduced by a third server they're both linked to; audiobooks, books, photos; search and tools for many links | L |
+| **5. Later** | Direct path for viewers who are away; two closed homes introduced by a third server they're both linked to (won't work with every router); audiobooks, books, photos; search and tools for many links | L |
 
 **Phases 1–4 are the first release.** Without 4, 4K films fail for many homes.
 Each phase is its own pull request, off by default until all four are in.
@@ -332,6 +336,10 @@ Settled 2026-11-06:
 5. **Duplicates:** the home server's copy wins. This draft refines it for shows
    the home server has only part of (section 4).
 
+Settled 2026-12-24:
+
+6. **No VPN**, not even as a fallback for homes that can't open a port.
+
 Open, with this draft's recommendation:
 
 1. **Video goes through the home server**, with the direct path later for
@@ -343,4 +351,3 @@ Open, with this draft's recommendation:
 - Cloudflare: [terms for video on its CDN](https://www.cloudflare.com/service-specific-terms-application-services)
 - Starlink: [IP addresses and incoming ports](https://starlink.com/support/article/ac09301b-cef6-a125-c251-856196a77f92)
 - T-Mobile Home Internet: [customer reports on incoming IPv6](https://www.t-mobile.com/community/discussions/plans-features/home-internet-service-ipv6-traffic-is-all-filtered-even-when-using-a-netgear-lte/51552)
-- Tailscale: [sharing one machine with another account](https://tailscale.com/docs/features/sharing)
