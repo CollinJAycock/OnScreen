@@ -26,9 +26,18 @@ API change lands only when every first-party client moves with it — see
   and everything else plays as before.
 - Building from source needs Go 1.27. The Windows and Linux downloads are
   now built with it, as the Docker images already were.
+- The compose files now publish port 7369 for linked servers. Nothing listens
+  on it unless you turn that on. If you keep your own compose file and want
+  linked servers to connect to you, add `7369:7369`.
 
 ### Added
 
+- **Linked servers**: connect your server with an OnScreen server in another
+  home. Settings ▸ General ▸ Linked servers makes an invite code; the other
+  admin pastes it, and you approve them. Only one of the two homes needs an
+  open port, addresses can change, and there is no VPN and no company in
+  between. The connection uses post-quantum encryption, and each server
+  accepts only the other's key. Off until you turn it on.
 - **Night mode**: quieter loud scenes and clearer speech, for watching
   late. Turn it on in the player's audio menu (or the app's settings);
   each device remembers its own choice, and it is off until you do. The

@@ -48,8 +48,16 @@ const (
 	ActionLibraryTrickplay = "library.trickplay_generate"
 	ActionSettingsUpdate   = "settings.update"
 	ActionInviteCreate     = "invite.create"
-	ActionLoginSuccess     = "auth.login_success"
-	ActionLoginFailed      = "auth.login_failed"
+	// ActionLink*: linked servers (/admin/links). target is the invite or
+	// link id; detail has the other server's name and key fingerprint.
+	ActionLinkInvite         = "link.invite"
+	ActionLinkInviteWithdraw = "link.invite_withdraw"
+	ActionLinkAccept         = "link.accept"
+	ActionLinkApprove        = "link.approve"
+	ActionLinkUpdate         = "link.update"
+	ActionLinkRemove         = "link.remove"
+	ActionLoginSuccess       = "auth.login_success"
+	ActionLoginFailed        = "auth.login_failed"
 	// ActionLoginThrottled: a password sign-in (local or LDAP) refused by the
 	// brute-force throttle before the password was checked. target is the
 	// attempted name; detail.scope is "source" (this name from this /24 or

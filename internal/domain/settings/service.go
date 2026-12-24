@@ -172,6 +172,7 @@ var secretKeys = map[string]struct{}{
 	keyTLSConfig:           {}, // contains the TLS private key PEM
 	keyLastFMConfig:        {}, // contains the Last.fm shared secret
 	keyTraktConfig:         {}, // contains the Trakt client secret
+	keyLinkIdentity:        {}, // the private key linked servers know this one by
 }
 
 func (s *Service) isSecretKey(key string) bool {

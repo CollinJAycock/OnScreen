@@ -122,6 +122,14 @@ type Config struct {
 	RTMPListenAddr string `env:"RTMP_LISTEN_ADDR" envDefault:":1935"`
 	RTMPPublicHost string `env:"RTMP_PUBLIC_HOST"`
 
+	// ── Linked servers ───────────────────────────────────────────────────────
+	// The port other people's OnScreen servers connect to (internal/link).
+	// Nothing listens on it until an admin turns on Settings ▸ Linked servers
+	// and lets others connect here. It is separate from the API port because
+	// it must be reachable directly: a reverse proxy or CDN in front would
+	// end the TLS that proves both servers' keys.
+	LinkListenAddr string `env:"LINK_LISTEN_ADDR" envDefault:":7369"`
+
 	// ── DVR post-processing ──────────────────────────────────────────────────
 	// Executables are configurable ONLY here, never through the settings UI
 	// or API: a UI-settable executable path is code execution for anyone

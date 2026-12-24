@@ -301,5 +301,19 @@
   "error.label.control": "标签无效：{label} 包含控制字符",
   "error.label.controlField": "{field}：标签无效：{label} 包含控制字符",
   "error.label.tooMany": "标签无效：最多 {max} 个标签",
-  "error.label.tooManyField": "{field}：标签无效：最多 {max} 个标签"
+  "error.label.tooManyField": "{field}：标签无效：最多 {max} 个标签",
+  "links.keyUnreadable": "无法读取此服务器用于关联服务器的密钥。如果更改过 SECRET_KEY，请使用旧密钥运行 rotate-key。",
+  "links.nameRequired": "请先为此服务器命名。对方会看到这个名称。",
+  "links.addressLocal": "{address} 只能在您家中使用。请使用公网地址，或指向该地址的域名。",
+  "links.addressInvalid": "{address} 不是有效的主机名或地址。",
+  "links.theirAddressInvalid": "这不是有效的主机名或地址。",
+  "links.tooManyAddresses": "最多使用 {max} 个地址。",
+  "links.tooManyInvites": "已有 {max} 个未使用的邀请。请先撤回一个。",
+  "links.codeInvalid": "此代码不完整。请完整复制后重新粘贴。",
+  "links.codeExpired": "此邀请已过期。请索取新的邀请。",
+  "links.codeSelf": "此邀请由本服务器创建。请在另一台服务器上使用。",
+  "links.inviteUsed": "此邀请已被使用或撤回。请索取新的邀请。",
+  "links.noWayIn": "两台服务器都无法连接到对方。其中一台需要开放端口：请在其中一台上开启“允许其他服务器连接到这里”。",
+  "links.disabled": "请先开启关联服务器。",
+  "links.peerFailed": "已连接到另一台服务器，但未能完成。请稍后重试。"
 }

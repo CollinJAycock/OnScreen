@@ -1,0 +1,61 @@
+import { describe, expect, it } from 'vitest';
+import type { LinkedServer, LinksView } from './api';
+import { isInsideAddress, linkProblem, linkStateLabel, linkTone, portState } from './linkedServers';
+
+const link = (o: Partial<LinkedServer>) => ({ status: 'active', connected: false, ...o }) as LinkedServer;
+const view = (o: Partial<LinksView>) =>
+  ({
+    settings: { enabled: true, accept: true, name: 'x', addresses: [], map_port: false, external_port: 0 },
+    reachable: [], port: { checked: false, open: false }, ...o,
+  }) as LinksView;
+
+describe('linkStateLabel and linkTone', () => {
+  it('names each state', () => {
+    expect(linkStateLabel(link({ connected: true }))).toBe('Connected');
+    expect(linkStateLabel(link({}))).toBe('Not connected');
+    expect(linkStateLabel(link({ status: 'awaiting_approval' }))).toBe('Wants to link');
+    expect(linkStateLabel(link({ status: 'awaiting_peer' }))).toBe('Waiting for the other home');
+    expect(linkStateLabel(link({ status: 'ended' }))).toBe('Ended by the other home');
+  });
+  it('is only green when nothing is wrong', () => {
+    expect(linkTone(link({ connected: true }))).toBe('ok');
+    expect(linkTone(link({ connected: true, problem: 'duplicate' }))).toBe('warn');
+    expect(linkTone(link({}))).toBe('warn');
+    expect(linkTone(link({ status: 'awaiting_approval' }))).toBe('warn');
+    expect(linkTone(link({ status: 'ended' }))).toBe('off');
+  });
+});
+
+describe('linkProblem', () => {
+  it('stays quiet while waiting for approval, which looks like a refusal', () => {
+    expect(linkProblem(link({ status: 'awaiting_peer', problem: 'refused' }))).toBe('');
+    expect(linkProblem(link({ status: 'awaiting_peer', problem: 'unreachable' }))).not.toBe('');
+  });
+  it('says so when a live link is refused', () => {
+    expect(linkProblem(link({ problem: 'refused' }))).toContain('ended');
+  });
+  it('warns about two copies even while connected', () => {
+    expect(linkProblem(link({ connected: true, problem: 'duplicate' }))).toContain('Two copies');
+    expect(linkProblem(link({ connected: true, problem: 'unreachable' }))).toBe('');
+  });
+});
+
+describe('portState', () => {
+  it('covers what an admin can run into', () => {
+    expect(portState(view({ settings: { ...view({}).settings, accept: false } }))).toBe('off');
+    expect(portState(view({ listen_error: 'in use' }))).toBe('failed');
+    expect(portState(view({ port: { checked: true, open: true } }))).toBe('open');
+    expect(portState(view({ port: { checked: true, open: false } }))).toBe('closed');
+    expect(portState(view({ router: { external_ip: '100.72.1.9' } as LinksView['router'] }))).toBe('shared');
+    expect(portState(view({ reachable: ['home.example.net:7369'] }))).toBe('unknown');
+    expect(portState(view({}))).toBe('nowhere');
+  });
+  it('a test from outside beats what the router says', () => {
+    expect(portState(view({ port: { checked: true, open: true }, router: { external_ip: '10.0.0.1' } as LinksView['router'] }))).toBe('open');
+  });
+});
+
+describe('isInsideAddress', () => {
+  it.each(['10.1.2.3', '172.16.0.1', '192.168.1.1', '100.64.0.1', '100.127.255.1', '127.0.0.1'])('%s', (ip) => expect(isInsideAddress(ip)).toBe(true));
+  it.each(['100.63.0.1', '100.128.0.1', '172.32.0.1', '203.0.113.7', '2001:db8::1', '', undefined])('%s', (ip) => expect(isInsideAddress(ip)).toBe(false));
+});

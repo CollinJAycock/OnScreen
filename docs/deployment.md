@@ -20,6 +20,7 @@
 | `:7070` | `LISTEN_ADDR` | HTTP/S API + web UI | Public (front with TLS / reverse proxy) |
 | `127.0.0.1:7071` | `METRICS_ADDR` | Prometheus `/metrics` **and unauthenticated `/debug/pprof`** | Loopback by default — keep private. pprof leaks heap/goroutine memory (live tokens), cmdline, and webhook URLs. Only widen behind a firewall. |
 | `:1935` | `RTMP_LISTEN_ADDR` (only with `RTMP_ENABLED=true`; off by default) | RTMP "go live" ingest | Reachable by broadcasters; publishes require a valid stream key. Until a publish is authorized a peer may send at most 64 KiB, and at most 64 such unauthenticated connections are open at once (8 per source IP, or per IPv6 /64); more are hung up on. |
+| `:7369` | `LINK_LISTEN_ADDR` (only while Settings ▸ General ▸ Linked servers lets others connect; off by default) | Other homes' OnScreen servers | Forward it straight to the server: a reverse proxy or CDN in front breaks it, because the two servers check each other's keys. Refuses every caller that isn't a linked server; see [security.md](security.md). |
 | `:7073` | `WORKER_ADDR` (standalone `cmd/worker`) | Transcode-fleet HLS segment server | Requires a `SECRET_KEY`-derived bearer, so every fleet node needs the same `SECRET_KEY`. The embedded worker binds loopback. |
 | `:7368/udp` | `DISCOVERY_PORT` | LAN auto-discovery | Unauthenticated; answers only loopback / private / link-local senders with server name / machine-id / version. Set `DISCOVERY_ENABLED=false` on untrusted L2 segments. |
 
@@ -124,6 +125,30 @@ An empty, zero or unparseable value falls back to the default.
 | `RTMP_ENABLED` | `false` | Run the embedded RTMP server that accepts OBS/ffmpeg pushes as Live TV channels. Off by default: the listener reads a peer's messages before any stream key is checked, so only turn it on (and only publish the port) if you broadcast. A bind failure is logged and the rest of the server still starts. Earlier releases defaulted to `true`. |
 | `RTMP_LISTEN_ADDR` | `:1935` | RTMP listen address. Must be reachable by broadcasters. |
 | `RTMP_PUBLIC_HOST` | (none) | Host name shown in the ingest URL in the broadcast admin UI. Empty uses the request's host. |
+
+### Linked servers
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `LINK_LISTEN_ADDR` | `:7369` | Where other homes' OnScreen servers connect. Nothing listens until an admin turns on Settings ▸ General ▸ Linked servers and "Let other servers connect here". |
+
+Only one of the two homes needs the port. The other one connects out, and
+everything then runs over that connection in both directions.
+
+- **Docker:** publish the port (`7369:7369`; the compose files here do). A
+  compose file you copied earlier needs that line.
+- **Router:** forward TCP 7369 to the server, or let OnScreen ask the router
+  ("Ask my router to open the port automatically"). As with Remote access,
+  asking the router works only with host networking or outside Docker: from a
+  bridged container it would forward to an address the router can't reach.
+- **Changing public address:** use a name that follows it (dynamic DNS) as the
+  home's public address. It matters only when the home whose port is open gets
+  a new address; the other one can change freely.
+- **More than one server node:** only the active node listens. Put a plain TCP
+  load balancer in front that checks the port, never an HTTP one.
+- **A restored backup** carries the server's key. Don't run the copy next to
+  the original with linked servers on; the page on the other server warns when
+  that happens.
 
 ### DVR post-processing
 

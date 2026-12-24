@@ -1067,5 +1067,16 @@
   "lib.playlistM3U.bySuffix": "{count} 个按文件夹和文件名",
   "lib.playlistM3U.byTags": "{count} 个按艺人和标题",
   "lib.playlistM3U.reasonUrl": "网址（不会访问）",
-  "lib.playlistM3U.reasonNotFound": "在你的媒体库中没有匹配项"
+  "lib.playlistM3U.reasonNotFound": "在你的媒体库中没有匹配项",
+  "lib.links.wantsToLink": "请求关联",
+  "lib.links.awaitingPeer": "正在等待对方",
+  "lib.links.ended": "已被对方终止",
+  "lib.links.connected": "已连接",
+  "lib.links.notConnected": "未连接",
+  "lib.links.duplicate": "有两份此服务器的副本正在使用同一密钥运行，通常是恢复的备份与原服务器同时运行。请在其中一台上关闭关联服务器。",
+  "lib.links.noAddress": "此服务器不知道对方的地址，因此正在等待对方连接。",
+  "lib.links.unreachable": "无法连接到对方。此服务器会继续尝试。",
+  "lib.links.refused": "对方有响应，但拒绝了此服务器。对方可能已终止关联。",
+  "lib.links.wrongServer": "在对方地址响应的是另一台 OnScreen 服务器。",
+  "lib.links.notOnScreen": "对方地址有响应，但不是 OnScreen 关联端口。"
 }

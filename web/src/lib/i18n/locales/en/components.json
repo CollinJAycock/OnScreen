@@ -1110,5 +1110,16 @@
   "lib.playlistM3U.bySuffix": "{count} by folder and file name",
   "lib.playlistM3U.byTags": "{count} by artist and title",
   "lib.playlistM3U.reasonUrl": "web address (not followed)",
-  "lib.playlistM3U.reasonNotFound": "no match in your libraries"
+  "lib.playlistM3U.reasonNotFound": "no match in your libraries",
+  "lib.links.wantsToLink": "Wants to link",
+  "lib.links.awaitingPeer": "Waiting for the other home",
+  "lib.links.ended": "Ended by the other home",
+  "lib.links.connected": "Connected",
+  "lib.links.notConnected": "Not connected",
+  "lib.links.duplicate": "Two copies of this server are running with the same key, usually a restored backup next to the original. Turn off linked servers on one of them.",
+  "lib.links.noAddress": "This server doesn't know its address, so it waits for the other one to connect.",
+  "lib.links.unreachable": "It can't be reached. This server keeps trying.",
+  "lib.links.refused": "It answered but refused this server. The other home may have ended the link.",
+  "lib.links.wrongServer": "A different OnScreen server answered at its address.",
+  "lib.links.notOnScreen": "Something answered at its address, but it isn't an OnScreen link port."
 }
