@@ -24,6 +24,8 @@ API change lands only when every first-party client moves with it — see
 - Separate transcode workers need this version too for night mode and for
   converted video above normal speed; until one has it, those are declined
   and everything else plays as before.
+- Building from source needs Go 1.27. The Windows and Linux downloads are
+  now built with it, as the Docker images already were.
 
 ### Added
 

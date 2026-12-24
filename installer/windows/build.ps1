@@ -15,7 +15,7 @@
 #   - README.md                        (quickstart)
 #
 # Prereqs on the build host:
-#   - Go 1.22+ on PATH
+#   - Go 1.27+ on PATH
 #   - Node.js 20+ + npm
 #   - PowerShell 5.1+ (or pwsh 7+)
 #   - Internet access (downloads WinSW + ffmpeg first time, caches in installer/windows/.cache/)

@@ -27,7 +27,7 @@
 # musl-based distros without any system deps.
 #
 # Prereqs on the build host:
-#   - Go 1.22+ on PATH
+#   - Go 1.27+ on PATH
 #   - Node.js 20+ + npm
 #   - PowerShell 5.1+ (or pwsh 7+) — same shell the Windows installer uses;
 #     keeps the build entrypoint identical across the two platforms.
