@@ -91,7 +91,9 @@ func TestMigrationWaits_Integration(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, w := range waits {
-			if w.BlockerPID == blocker {
+			// Postgres can name the blocker a moment before the session's
+			// wait_event shows: such a sample isn't the wait yet.
+			if w.BlockerPID == blocker && w.WaitEvent != "" {
 				found = w
 			}
 		}
