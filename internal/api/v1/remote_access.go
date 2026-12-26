@@ -28,7 +28,7 @@ import (
 // RemoteAccessStore reads and writes the setting. *settings.Service
 // satisfies it.
 type RemoteAccessStore interface {
-	RemoteAccess(ctx context.Context) settings.RemoteAccessConfig
+	RemoteAccess(ctx context.Context) (settings.RemoteAccessConfig, error)
 	SetRemoteAccess(ctx context.Context, cfg settings.RemoteAccessConfig) error
 }
 
@@ -104,8 +104,7 @@ type remoteAccessUpdate struct {
 	Protocol     string `json:"protocol"`
 }
 
-func (h *RemoteAccessHandler) view(ctx context.Context) remoteAccessDTO {
-	cfg := h.store.RemoteAccess(ctx)
+func (h *RemoteAccessHandler) view(ctx context.Context, cfg settings.RemoteAccessConfig) remoteAccessDTO {
 	out := remoteAccessDTO{
 		MapPort: cfg.MapPort, ExternalPort: cfg.ExternalPort, Protocol: cfg.Protocol,
 		ListenAddr: h.listenAddr, HTTPS: h.https,
@@ -139,7 +138,12 @@ func (h *RemoteAccessHandler) status(ctx context.Context) portmap.Status {
 
 // Get handles GET /api/v1/settings/remote-access.
 func (h *RemoteAccessHandler) Get(w http.ResponseWriter, r *http.Request) {
-	respond.Success(w, r, h.view(r.Context()))
+	cfg, err := h.store.RemoteAccess(r.Context())
+	if err != nil {
+		respond.ServerError(w, r, h.logger, err, "read remote access")
+		return
+	}
+	respond.Success(w, r, h.view(r.Context(), cfg))
 }
 
 // Update handles PUT /api/v1/settings/remote-access {map_port,
@@ -152,7 +156,11 @@ func (h *RemoteAccessHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	before := h.store.RemoteAccess(ctx)
+	before, err := h.store.RemoteAccess(ctx)
+	if err != nil {
+		respond.ServerError(w, r, h.logger, err, "read remote access")
+		return
+	}
 	cfg := settings.RemoteAccessConfig{MapPort: body.MapPort, ExternalPort: body.ExternalPort, Protocol: body.Protocol}
 	if err := h.store.SetRemoteAccess(ctx, cfg); err != nil {
 		if errors.Is(err, settings.ErrInvalidRemoteAccessConfig) {
@@ -180,5 +188,5 @@ func (h *RemoteAccessHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if h.mapper != nil {
 		h.mapper.Kick()
 	}
-	respond.Success(w, r, h.view(ctx))
+	respond.Success(w, r, h.view(ctx, saved))
 }

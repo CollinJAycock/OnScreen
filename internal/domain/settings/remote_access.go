@@ -2,6 +2,7 @@ package settings
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -47,12 +48,25 @@ func (c RemoteAccessConfig) Validate() error {
 	return nil
 }
 
+// ErrRemoteAccessUnread is returned by RemoteAccess when the database couldn't
+// be asked.
+var ErrRemoteAccessUnread = errors.New("settings: the remote access setting couldn't be read")
+
 // RemoteAccess returns the stored config; mapping off when nothing is
-// stored.
-func (s *Service) RemoteAccess(ctx context.Context) RemoteAccessConfig {
+// stored. A failed read is an error and not "off", which would have the port
+// mapper close the port on the router.
+func (s *Service) RemoteAccess(ctx context.Context) (RemoteAccessConfig, error) {
+	raw, ok := s.load(ctx, keyRemoteAccess)
+	if !ok {
+		return RemoteAccessConfig{}, ErrRemoteAccessUnread
+	}
 	var cfg RemoteAccessConfig
-	s.getJSON(ctx, keyRemoteAccess, &cfg)
-	return cfg.WithDefaults()
+	if raw != "" {
+		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+			s.logger.ErrorContext(ctx, "parse setting", "key", keyRemoteAccess, "err", err)
+		}
+	}
+	return cfg.WithDefaults(), nil
 }
 
 // SetRemoteAccess validates and persists the config.

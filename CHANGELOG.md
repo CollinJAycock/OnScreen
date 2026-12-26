@@ -65,6 +65,10 @@ API change lands only when every first-party client moves with it — see
   minutes, during which a reverse proxy showed a 502. It now does that in
   the background. A file added to a folder it hasn't reached yet is found
   by the next scan.
+- **Remote access**: the port that OnScreen opens on your router no longer
+  closes when the database can't be reached for a moment. That counted as the
+  setting being turned off, and cut access from outside for half a minute or
+  longer.
 - Restoring a backup no longer reports errors when the database's
   extensions belong to another role, as on managed Postgres.
 - The Postgres health check in the compose files no longer passes while

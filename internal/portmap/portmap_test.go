@@ -214,6 +214,58 @@ func TestMapper_TurnedOffRemovesMapping(t *testing.T) {
 	}
 }
 
+// A read that fails isn't an admin turning the port off: a short database
+// outage used to close it until the next check.
+func TestMapper_UnreadSettingChangesNothing(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, ":7070")
+	h.settings = Settings{Unread: true}
+	h.m.step(ctx)
+	if len(h.gw.adds) != 0 || h.m.Status().State != StateDisabled {
+		t.Fatalf("never read: %d mappings, %+v", len(h.gw.adds), h.m.Status())
+	}
+
+	h.settings = Settings{Enabled: true, ExternalPort: 32400}
+	h.m.step(ctx)
+	h.settings = Settings{Unread: true}
+	h.m.step(ctx)
+	if st := h.m.Status(); len(h.gw.deletes) != 0 || st.State != StateMapped || !st.Enabled {
+		t.Fatalf("while on: %d removed, %+v", len(h.gw.deletes), st)
+	}
+	// The mapping is still looked after.
+	h.clk.advance(40 * time.Minute)
+	h.m.step(ctx)
+	if n := len(h.gw.adds); n != 2 || h.gw.adds[1].ExternalPort != 32400 {
+		t.Fatalf("not renewed as it was: %+v", h.gw.adds)
+	}
+
+	h.settings = Settings{}
+	h.m.step(ctx)
+	h.settings = Settings{Unread: true}
+	h.m.step(ctx)
+	if len(h.gw.deletes) != 1 || len(h.gw.adds) != 2 || h.m.Status().State != StateDisabled {
+		t.Fatalf("turned off: %d added, %d removed, %+v", len(h.gw.adds), len(h.gw.deletes), h.m.Status())
+	}
+}
+
+// Another node may have been the master in between, and the setting turned
+// off: what this one read the time before opens no port.
+func TestMapper_UnreadSettingAfterATurnAsMaster(t *testing.T) {
+	h := newHarness(t, ":7070")
+	h.settings = Settings{Enabled: true}
+	turn := func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		h.m.WithPublisher(func(context.Context, Status) { cancel() }) // after the first check
+		h.m.Run(ctx)
+	}
+	turn()
+	h.settings = Settings{Unread: true}
+	turn()
+	if len(h.gw.adds) != 1 || len(h.gw.deletes) != 1 {
+		t.Fatalf("%d added, %d removed, want one of each", len(h.gw.adds), len(h.gw.deletes))
+	}
+}
+
 func TestMapper_RunRemovesMappingOnShutdown(t *testing.T) {
 	h := newHarness(t, ":7070")
 	h.settings = Settings{Enabled: true}
