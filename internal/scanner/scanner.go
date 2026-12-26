@@ -123,6 +123,7 @@ type MediaService interface {
 	SetItemKind(ctx context.Context, id uuid.UUID, kind string) error
 	SetEpisodeIndexEnd(ctx context.Context, id uuid.UUID, indexEnd *int) (bool, error)
 	MarkFileActive(ctx context.Context, id uuid.UUID) error
+	SetFileSize(ctx context.Context, id uuid.UUID, size int64) error
 	SetFileDynamicRange(ctx context.Context, id uuid.UUID, hdrType *string, dvProfile *int) error
 	SetFileNaming(ctx context.Context, id uuid.UUID, edition *string, partIndex *int) error
 	MarkMissing(ctx context.Context, id uuid.UUID) error
@@ -1176,6 +1177,9 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	// (CreateMediaFile / UpdateMediaFileTechnicalMetadata) and
 	// MarkMediaFileActive set scanned_at = NOW(), so the timestamp
 	// always reflects the most recent successful processing of this row.
+	// The one exception is an update with changed content, which clears it:
+	// the next scan reads the file once more, and this skip applies from
+	// then on (see UpdateMediaFileTechnicalMetadata).
 	//
 	// healing records that this skip stood down for an orphan episode
 	// whose filename now parses. Such a file is byte-identical to last
@@ -1258,6 +1262,18 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 			if wasInactive {
 				if err := s.media.RestoreItemAncestry(ctx, existing.MediaItemID); err != nil {
 					s.logger.WarnContext(ctx, "restore ancestry failed", "path", path, "err", err)
+				}
+			}
+			// The hash covers the size, so a row with another size is wrong
+			// about the size alone: up to v3.2.1 a file replaced under its
+			// path kept its old one. Nothing past this point would put it
+			// right, and until it is, the mtime fast skip never applies and
+			// the stream route refuses the file if it is a link.
+			if existing.FileSize != info.Size {
+				if err := s.media.SetFileSize(ctx, existing.ID, info.Size); err != nil {
+					s.logger.WarnContext(ctx, "set file size failed", "path", path, "file_id", existing.ID, "err", err)
+				} else {
+					existing.FileSize = info.Size
 				}
 			}
 			// Same unchanged-file decision as the mtime fast skip above,

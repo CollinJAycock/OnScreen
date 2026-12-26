@@ -2,6 +2,7 @@ package v1
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -208,6 +209,68 @@ func TestStreamFile_RefusesLinkWithNoRecordedHash(t *testing.T) {
 	h, _ := linkedFileHandler(t, "movie", media.File{VideoCodec: &codec}, nil, false)
 	if rec := serveLinked(h, false); rec.Code != http.StatusNotFound {
 		t.Errorf("status %d, want 404", rec.Code)
+	}
+}
+
+// rescanMedia is the scanner's media service for a library of one film it
+// already knows: ms's file, which the stream route serves.
+type rescanMedia struct {
+	scanner.MediaService // nil: whatever a rescan of a known film shouldn't need
+	ms                   *mockItemMedia
+}
+
+func (m rescanMedia) ListFileScanSnapshots(context.Context, uuid.UUID) ([]media.FileScanSnapshot, error) {
+	f := m.ms.file
+	return []media.FileScanSnapshot{{ID: f.ID, MediaItemID: f.MediaItemID, FilePath: f.FilePath, FileSize: f.FileSize,
+		FileHash: f.FileHash, Status: f.Status, ScannedAt: f.ScannedAt, DurationMS: f.DurationMS, Probed: true}}, nil
+}
+func (m rescanMedia) ListActiveFileRefs(context.Context, uuid.UUID) ([]media.FileRef, error) {
+	return []media.FileRef{{ID: m.ms.file.ID, MediaItemID: m.ms.file.MediaItemID, FilePath: m.ms.file.FilePath}}, nil
+}
+func (m rescanMedia) GetItem(ctx context.Context, id uuid.UUID) (*media.Item, error) {
+	return m.ms.GetItem(ctx, id)
+}
+func (m rescanMedia) SetFileSize(_ context.Context, _ uuid.UUID, size int64) error {
+	m.ms.file.FileSize = size
+	return nil
+}
+func (rescanMedia) MarkFileActive(context.Context, uuid.UUID) error { return nil }
+func (rescanMedia) GetEnrichAttemptedAt(context.Context, uuid.UUID) (*time.Time, error) {
+	now := time.Now()
+	return &now, nil
+}
+func (rescanMedia) PromoteExpiredMissing(context.Context, time.Duration) (int, error) { return 0, nil }
+func (rescanMedia) CleanupEmptyItems(context.Context, uuid.UUID) error                { return nil }
+func (rescanMedia) DedupeTopLevelItems(context.Context, string, *uuid.UUID) (media.DedupeResult, error) {
+	return media.DedupeResult{}, nil
+}
+func (rescanMedia) ScanFileConcurrency() int    { return 1 }
+func (rescanMedia) ScanLibraryConcurrency() int { return 1 }
+
+// Up to v3.2.1 a rescan stored the hash and streams of a file replaced behind
+// its link, but not its size, so the link was refused for good. The next scan
+// puts such a row right, and the film plays again.
+func TestStreamFile_LinkWithStaleSizePlaysAfterRescan(t *testing.T) {
+	codec, durationMS := "h264", int64(90*60*1000)
+	h, link := linkedFileHandler(t, "movie", media.File{VideoCodec: &codec, DurationMS: &durationMS}, nil, true)
+	ms := h.media.(*mockItemMedia)
+	ms.file.FileSize += 1000 // the size of the file it replaced
+	ms.file.ScannedAt = time.Now().Add(time.Second)
+	for _, download := range []bool{false, true} {
+		if rec := serveLinked(h, download); rec.Code != http.StatusNotFound {
+			t.Errorf("before the rescan, download=%v: status %d, want 404", download, rec.Code)
+		}
+	}
+
+	sc := rescanMedia{ms: ms}
+	if _, err := scanner.New(sc, nil, sc, slog.Default()).
+		ScanLibrary(context.Background(), ms.item.LibraryID, "movie", []string{filepath.Dir(link)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, download := range []bool{false, true} {
+		if rec := serveLinked(h, download); rec.Code != http.StatusOK || rec.Body.String() != secretBody {
+			t.Errorf("after the rescan, download=%v: status %d body %q, want 200 and the file", download, rec.Code, rec.Body.String())
+		}
 	}
 }
 

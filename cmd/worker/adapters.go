@@ -598,7 +598,13 @@ func (a *mediaAdapter) UpdateMediaFileTechnicalMetadata(ctx context.Context, id 
 		VideoLevel:      intPtrToInt32Ptr(p.VideoLevel),
 		Edition:         p.Edition,
 		PartIndex:       dbconv.IntPtrToInt16Ptr(p.PartIndex),
+		FileSize:        p.FileSize,
+		FileHash:        p.FileHash,
 	})
+}
+
+func (a *mediaAdapter) UpdateMediaFileSize(ctx context.Context, id uuid.UUID, size int64) error {
+	return a.q.UpdateMediaFileSize(ctx, gen.UpdateMediaFileSizeParams{ID: id, FileSize: size})
 }
 
 func (a *mediaAdapter) UpdateMediaFileNaming(ctx context.Context, id uuid.UUID, edition *string, partIndex *int) error {
@@ -673,10 +679,6 @@ func (a *mediaAdapter) MarkMediaFileActive(ctx context.Context, id uuid.UUID) er
 
 func (a *mediaAdapter) HardDeleteMediaFile(ctx context.Context, id uuid.UUID) (int64, error) {
 	return a.q.HardDeleteMediaFile(ctx, id)
-}
-
-func (a *mediaAdapter) UpdateMediaFileHash(ctx context.Context, id uuid.UUID, hash string) error {
-	return a.q.UpdateMediaFileHash(ctx, gen.UpdateMediaFileHashParams{ID: id, FileHash: &hash})
 }
 
 func (a *mediaAdapter) UpdateMediaFileItemID(ctx context.Context, id uuid.UUID, itemID uuid.UUID) error {

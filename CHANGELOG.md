@@ -81,6 +81,13 @@ API change lands only when every first-party client moves with it — see
   minutes, during which a reverse proxy showed a 502. It now does that in
   the background. A file added to a folder it hasn't reached yet is found
   by the next scan.
+- **A library file replaced under the same name gets its new size at the next
+  scan.** It used to keep the old one for good, and so did a file first scanned
+  while it was still being copied in. Library sizes on the Analytics page were
+  wrong, every scan read these files again, and a replaced music track lost its
+  measured loudness. Where the file is a symbolic link (debrid and rclone
+  libraries), direct play and downloads have answered 404 since v3.2.0. The next
+  scan also puts right the sizes that are already wrong.
 - **Remote access**: the port that OnScreen opens on your router no longer
   closes when the database can't be reached for a moment. That counted as the
   setting being turned off, and cut access from outside for half a minute or

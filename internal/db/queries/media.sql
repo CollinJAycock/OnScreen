@@ -1941,12 +1941,6 @@ WHERE id = $1;
 -- path. Returns rows-affected so callers can detect a stale id.
 DELETE FROM media_files WHERE id = $1;
 
--- name: UpdateMediaFileHash :exec
-UPDATE media_files
-SET file_hash  = $2,
-    scanned_at = NOW()
-WHERE id = $1;
-
 -- name: UpdateMediaFileItemID :exec
 UPDATE media_files
 SET media_item_id = $2,
@@ -1954,6 +1948,15 @@ SET media_item_id = $2,
 WHERE id = $1;
 
 -- name: UpdateMediaFileTechnicalMetadata :exec
+-- Everything a scan read from the file: its size, content hash and streams.
+-- They are written together because the next scan takes a row whose size or
+-- hash matches the file to be up to date in all of them.
+--
+-- Changed content also clears scanned_at, so the next scan reads the file once
+-- more before the mtime + size skip applies to it. This scan may have caught it
+-- half-way through a copy, and one that reserves the full size first and sets
+-- the original's date last leaves nothing else to tell by.
+--
 -- Also resets the integrity verdict: this update only runs when the scanner
 -- decided the file needs re-probing (content changed on disk, or an admin
 -- forced a metadata refresh) — unchanged files take the stat/hash fast paths
@@ -1979,11 +1982,35 @@ SET container            = $2,
     part_index           = $17,
     video_profile        = $18,
     video_level          = $19,
+    file_size            = $20,
+    file_hash            = $21,
     integrity_status     = 'unchecked',
     integrity_checked_at = NULL,
     integrity_detail     = NULL,
-    scanned_at           = NOW()
+    scanned_at           = CASE WHEN file_hash <> $21 THEN 'epoch'::timestamptz ELSE NOW() END
 WHERE id = $1;
+
+-- name: UpdateMediaFileSize :exec
+-- Corrects the stored size of a file whose content hash, which covers the
+-- size, still matches: releases up to 3.2.1 never updated the size of a file
+-- they already knew. The bytes are the ones the row describes, so like
+-- UpdateMediaFileDynamicRange this keeps the integrity verdict and
+-- scanned_at. Intro detection's record of the file is corrected with it, or
+-- it would take the episode for a replaced one and decode it again. The
+-- loudness measurement is left to be taken again: the same wrong size made
+-- every scan drop the values it had produced.
+WITH file AS (
+    UPDATE media_files
+    SET file_size = $2
+    WHERE id = $1
+    RETURNING id, media_item_id, file_hash
+)
+UPDATE intro_detection_episode_attempts a
+SET file_size = $2
+FROM file
+WHERE a.episode_id = file.media_item_id
+  AND a.file_id = file.id
+  AND a.file_hash = file.file_hash;
 
 -- name: UpdateMediaFileDynamicRange :exec
 -- Re-classifies a file's dynamic range without touching anything else: the

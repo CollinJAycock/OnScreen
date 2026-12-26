@@ -73,6 +73,10 @@ type mockMediaService struct {
 	filesByItem map[uuid.UUID][]media.File
 	// SetFileNaming calls, in order.
 	namingCalls []namingCall
+	// SetFileSize calls, in order, and how often MarkFileActive was called (an
+	// active file the mtime fast skip passes over never reaches it).
+	sizeCalls       []sizeCall
+	markActiveCalls int
 
 	// Per-scan reads: GetFileByPath / ListFileScanSnapshots /
 	// ListActiveFileRefs call counts, what ListActiveFileRefs returns, and
@@ -92,6 +96,11 @@ type namingCall struct {
 	id        uuid.UUID
 	edition   *string
 	partIndex *int
+}
+
+type sizeCall struct {
+	id   uuid.UUID
+	size int64
 }
 
 type dynamicRangeCall struct {
@@ -305,7 +314,21 @@ type indexEndCall struct {
 func (m *mockMediaService) SetItemKind(_ context.Context, _ uuid.UUID, _ string) error {
 	return nil
 }
-func (m *mockMediaService) MarkFileActive(_ context.Context, _ uuid.UUID) error { return nil }
+func (m *mockMediaService) MarkFileActive(_ context.Context, _ uuid.UUID) error {
+	m.markActiveCalls++
+	return nil
+}
+
+// SetFileSize records the call and applies it to the row, like the SQL.
+func (m *mockMediaService) SetFileSize(_ context.Context, id uuid.UUID, size int64) error {
+	m.sizeCalls = append(m.sizeCalls, sizeCall{id: id, size: size})
+	for _, f := range m.fileByPath {
+		if f.ID == id {
+			f.FileSize = size
+		}
+	}
+	return nil
+}
 func (m *mockMediaService) SetFileDynamicRange(_ context.Context, id uuid.UUID, hdrType *string, dvProfile *int) error {
 	m.dynamicRangeCalls = append(m.dynamicRangeCalls, dynamicRangeCall{id: id, hdrType: hdrType, dvProfile: dvProfile})
 	return m.dynamicRangeErr

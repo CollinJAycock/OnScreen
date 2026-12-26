@@ -43,6 +43,11 @@ type mockQuerier struct {
 	cleanupContainersErr error
 	scopedCalls          []scopedCall // the *In (scoped) query calls, in order
 
+	// What the file updates stored, in order.
+	techUpdates []CreateFileParams
+	sizeUpdates []int64
+	rgUpdates   []ReplayGain
+
 	// Photo browse / map / search return values + injected errors. Set by
 	// the service-level wrapper tests; default zero values keep the rest
 	// of the suite happy with empty slices.
@@ -438,11 +443,15 @@ func (m *mockQuerier) HardDeleteMediaFile(_ context.Context, id uuid.UUID) (int6
 	}
 	return 0, nil
 }
-func (m *mockQuerier) UpdateMediaFileHash(_ context.Context, _ uuid.UUID, _ string) error { return nil }
 func (m *mockQuerier) UpdateMediaFileItemID(_ context.Context, _ uuid.UUID, _ uuid.UUID) error {
 	return nil
 }
-func (m *mockQuerier) UpdateMediaFileTechnicalMetadata(_ context.Context, _ uuid.UUID, _ CreateFileParams) error {
+func (m *mockQuerier) UpdateMediaFileTechnicalMetadata(_ context.Context, _ uuid.UUID, p CreateFileParams) error {
+	m.techUpdates = append(m.techUpdates, p)
+	return nil
+}
+func (m *mockQuerier) UpdateMediaFileSize(_ context.Context, _ uuid.UUID, size int64) error {
+	m.sizeUpdates = append(m.sizeUpdates, size)
 	return nil
 }
 func (m *mockQuerier) UpdateMediaFileIntegrity(_ context.Context, _ uuid.UUID, _ string, _ *string) error {
@@ -454,7 +463,8 @@ func (m *mockQuerier) UpdateMediaFileDynamicRange(_ context.Context, _ uuid.UUID
 func (m *mockQuerier) UpdateMediaFileNaming(_ context.Context, _ uuid.UUID, _ *string, _ *int) error {
 	return nil
 }
-func (m *mockQuerier) UpdateMediaFileReplayGain(_ context.Context, _ uuid.UUID, _ ReplayGain) error {
+func (m *mockQuerier) UpdateMediaFileReplayGain(_ context.Context, _ uuid.UUID, rg ReplayGain) error {
+	m.rgUpdates = append(m.rgUpdates, rg)
 	return nil
 }
 func (m *mockQuerier) ListFilesForIntegrityCheck(_ context.Context, _ *uuid.UUID, _ int32) ([]File, error) {
@@ -799,6 +809,104 @@ func TestCreateOrUpdateFile_MoveDetection(t *testing.T) {
 	}
 	if f.FilePath != "/new.mkv" {
 		t.Errorf("want path /new.mkv, got %s", f.FilePath)
+	}
+}
+
+// A file replaced under its path takes its new size along with its new hash.
+// The size used to stay the first one ever stored, so no later scan could skip
+// the file and the stream route refused it when it was a link.
+//
+// Without a hash for the new bytes the row must not keep the old one: beside
+// the new size it reads as an unchanged file, and no scan looks at it again.
+func TestCreateOrUpdateFile_KnownPathStoresSizeWithHash(t *testing.T) {
+	h1, h2 := "hash of the old file", "hash of the new file"
+	for _, tc := range []struct {
+		name     string
+		rowSize  int64
+		rowHash  *string
+		size     int64
+		hash     *string
+		wantHash *string
+	}{
+		{"replaced", 100, &h1, 200, &h2, &h2},
+		{"row left wrong by an older release", 100, &h2, 200, &h2, &h2},
+		{"replaced, no hash for the new file", 100, &h1, 200, nil, nil},
+		{"same size, no hash this time", 100, &h1, 100, nil, &h1},
+		{"re-read of a row whose hash was cleared", 100, nil, 100, &h1, &h1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, q := newService(t)
+			itemID := uuid.New()
+			q.fileByPath["/a.mkv"] = File{ID: uuid.New(), MediaItemID: itemID, FilePath: "/a.mkv",
+				FileSize: tc.rowSize, FileHash: tc.rowHash, Status: "active"}
+
+			f, _, err := svc.CreateOrUpdateFile(context.Background(), CreateFileParams{
+				MediaItemID: itemID, FilePath: "/a.mkv", FileSize: tc.size, FileHash: tc.hash,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(q.techUpdates) != 1 {
+				t.Fatalf("file updates = %d, want 1", len(q.techUpdates))
+			}
+			if up := q.techUpdates[0]; up.FileSize != tc.size || !samePtr(up.FileHash, tc.wantHash) {
+				t.Errorf("stored size %d hash %v, want %d %v", up.FileSize, deref(up.FileHash), tc.size, deref(tc.wantHash))
+			}
+			if f.FileSize != tc.size || !samePtr(f.FileHash, tc.wantHash) {
+				t.Errorf("returned size %d hash %v, want %d %v", f.FileSize, deref(f.FileHash), tc.size, deref(tc.wantHash))
+			}
+		})
+	}
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return "(none)"
+	}
+	return *s
+}
+
+// A replaced track whose new bytes couldn't be hashed is told apart by its
+// size alone, so the old size has to survive until ReplayGainOnRescan has
+// compared it.
+func TestCreateOrUpdateFile_ReplacedTrackDropsMeasuredReplayGain(t *testing.T) {
+	svc, q := newService(t)
+	itemID, gain, src, hash := uuid.New(), -3.0, ReplayGainAnalyzed, "h1"
+	q.fileByPath["/a.flac"] = File{ID: uuid.New(), MediaItemID: itemID, FilePath: "/a.flac", FileSize: 100,
+		FileHash: &hash, Status: "active", ReplayGainTrackGain: &gain, ReplayGainSource: &src}
+
+	f, _, err := svc.CreateOrUpdateFile(context.Background(), CreateFileParams{
+		MediaItemID: itemID, FilePath: "/a.flac", FileSize: 200,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(q.rgUpdates) != 1 || q.rgUpdates[0] != (ReplayGain{}) || f.ReplayGainTrackGain != nil {
+		t.Errorf("the old file's measurement was kept: writes %+v, returned gain %v", q.rgUpdates, f.ReplayGainTrackGain)
+	}
+}
+
+// A moved file is recognised by its hash, which covers the size: a row an
+// older release left with another size is put right on the way.
+func TestCreateOrUpdateFile_MoveCorrectsWrongSize(t *testing.T) {
+	for _, tc := range []struct {
+		rowSize int64
+		want    []int64
+	}{{100, []int64{200}}, {200, nil}} {
+		svc, q := newService(t)
+		itemID, hash := uuid.New(), "contenthash"
+		q.fileByHash[hash] = File{ID: uuid.New(), MediaItemID: itemID, FilePath: "/old.mkv",
+			FileSize: tc.rowSize, FileHash: &hash, Status: "missing"}
+
+		f, _, err := svc.CreateOrUpdateFile(context.Background(), CreateFileParams{
+			MediaItemID: itemID, FilePath: "/new.mkv", FileSize: 200, FileHash: &hash,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.FileSize != 200 || !slices.Equal(q.sizeUpdates, tc.want) {
+			t.Errorf("row size %d: returned %d, size writes %v; want 200, %v", tc.rowSize, f.FileSize, q.sizeUpdates, tc.want)
+		}
 	}
 }
 

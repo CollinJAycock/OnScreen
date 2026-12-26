@@ -471,9 +471,11 @@ type Querier interface {
 	MarkMediaFileMissing(ctx context.Context, id uuid.UUID) error
 	MarkMediaFileActive(ctx context.Context, id uuid.UUID) error
 	HardDeleteMediaFile(ctx context.Context, id uuid.UUID) (int64, error)
-	UpdateMediaFileHash(ctx context.Context, id uuid.UUID, hash string) error
 	UpdateMediaFileItemID(ctx context.Context, id uuid.UUID, itemID uuid.UUID) error
+	// UpdateMediaFileTechnicalMetadata stores what a scan read from the file:
+	// its size, content hash (p.FileHash as given, nil clears it) and streams.
 	UpdateMediaFileTechnicalMetadata(ctx context.Context, id uuid.UUID, p CreateFileParams) error
+	UpdateMediaFileSize(ctx context.Context, id uuid.UUID, size int64) error
 	UpdateMediaFileDynamicRange(ctx context.Context, id uuid.UUID, hdrType *string, dvProfile *int) error
 	UpdateMediaFileNaming(ctx context.Context, id uuid.UUID, edition *string, partIndex *int) error
 	UpdateMediaFileReplayGain(ctx context.Context, id uuid.UUID, rg ReplayGain) error
@@ -1058,6 +1060,15 @@ func (s *Service) MarkFileActive(ctx context.Context, id uuid.UUID) error {
 	return s.rw.MarkMediaFileActive(ctx, id)
 }
 
+// SetFileSize corrects the stored size of a file whose content hash says its
+// row is otherwise up to date, and nothing else.
+func (s *Service) SetFileSize(ctx context.Context, id uuid.UUID, size int64) error {
+	if err := s.rw.UpdateMediaFileSize(ctx, id, size); err != nil {
+		return fmt.Errorf("set file size %s: %w", id, err)
+	}
+	return nil
+}
+
 // SetFileDynamicRange re-classifies a file's dynamic range (hdr_type and the
 // Dolby Vision profile) and nothing else; see migration 00036.
 func (s *Service) SetFileDynamicRange(ctx context.Context, id uuid.UUID, hdrType *string, dvProfile *int) error {
@@ -1115,7 +1126,8 @@ func (s *Service) GetFile(ctx context.Context, id uuid.UUID) (*File, error) {
 }
 
 // CreateOrUpdateFile upserts a media file record during a scan pass.
-// If the path already exists, it updates the hash and scan time.
+// If the path already exists, it updates what the scan read from the file
+// (size, hash, streams) and the scan time.
 // If a hash match is found in missing/deleted files, it performs move detection.
 // Returns the file record and whether this was a newly discovered file.
 func (s *Service) CreateOrUpdateFile(ctx context.Context, p CreateFileParams) (*File, bool, error) {
@@ -1128,7 +1140,7 @@ func (s *Service) CreateOrUpdateFile(ctx context.Context, p CreateFileParams) (*
 		// scanner's auto-cleanup grace window — flip it back to
 		// active and the file is in good standing again.
 		wasInactive := existing.Status != "active"
-		// Path known — mark active, update hash, and refresh probe metadata.
+		// Path known — mark active, then store what this scan read from it.
 		if err := s.rw.MarkMediaFileActive(ctx, existing.ID); err != nil {
 			return nil, false, fmt.Errorf("mark file active %s: %w", existing.ID, err)
 		}
@@ -1140,12 +1152,15 @@ func (s *Service) CreateOrUpdateFile(ctx context.Context, p CreateFileParams) (*
 			}
 			existing.MediaItemID = p.MediaItemID
 		}
-		if p.FileHash != nil {
-			if err := s.rw.UpdateMediaFileHash(ctx, existing.ID, *p.FileHash); err != nil {
-				return nil, false, fmt.Errorf("update file hash %s: %w", existing.ID, err)
-			}
+		// The hash covers the size, so when this scan has none (the read
+		// failed, or a finished recording, which is added without one) the
+		// stored hash stays only if the size does. Left beside a new size it
+		// would pass for an unchanged file, which no later scan reads again.
+		read := p
+		if read.FileHash == nil && existing.FileSize == p.FileSize {
+			read.FileHash = existing.FileHash
 		}
-		if err := s.rw.UpdateMediaFileTechnicalMetadata(ctx, existing.ID, p); err != nil {
+		if err := s.rw.UpdateMediaFileTechnicalMetadata(ctx, existing.ID, read); err != nil {
 			return nil, false, fmt.Errorf("update file metadata %s: %w", existing.ID, err)
 		}
 		if rg, write := ReplayGainOnRescan(existing, p); write {
@@ -1156,6 +1171,8 @@ func (s *Service) CreateOrUpdateFile(ctx context.Context, p CreateFileParams) (*
 			existing.ReplayGainAlbumGain, existing.ReplayGainAlbumPeak = rg.AlbumGain, rg.AlbumPeak
 			existing.ReplayGainSource = rg.Source
 		}
+		// Not before ReplayGainOnRescan, which compares them with the new ones.
+		existing.FileSize, existing.FileHash = read.FileSize, read.FileHash
 		if wasInactive {
 			if err := s.rw.RestoreMediaItemAncestry(ctx, existing.MediaItemID); err != nil {
 				return nil, false, fmt.Errorf("restore ancestry for %s: %w", existing.MediaItemID, err)
@@ -1183,6 +1200,14 @@ func (s *Service) CreateOrUpdateFile(ctx context.Context, p CreateFileParams) (*
 					return nil, false, fmt.Errorf("update file naming (move): %w", err)
 				}
 				moved.Edition, moved.PartIndex = p.Edition, p.PartIndex
+			}
+			// The same hash means the same size, whatever an older release
+			// left in the row (see UpdateMediaFileSize).
+			if moved.FileSize != p.FileSize {
+				if err := s.rw.UpdateMediaFileSize(ctx, moved.ID, p.FileSize); err != nil {
+					return nil, false, fmt.Errorf("update file size (move): %w", err)
+				}
+				moved.FileSize = p.FileSize
 			}
 			s.logger.InfoContext(ctx, "file move detected",
 				"old_path", moved.FilePath, "new_path", p.FilePath)
