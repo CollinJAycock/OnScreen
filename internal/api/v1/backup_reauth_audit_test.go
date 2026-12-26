@@ -35,20 +35,21 @@ func (a *auditCapture) InsertAuditLog(_ context.Context, p gen.InsertAuditLogPar
 	return nil
 }
 
-// fakePGRestoreOnPath puts a pg_restore that just fails first on PATH, so
-// Restore gets past its tool lookup (the dump-version probe failing is only a
-// warning) and reaches the step-up check without real Postgres tools.
+// fakePGRestoreOnPath puts a pg_restore first on PATH that finds the same
+// little in every file, so Restore accepts the upload and reaches the step-up
+// check without real Postgres tools.
 func fakePGRestoreOnPath(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
-	name, body := "pg_restore", "#!/bin/sh\nexit 1\n"
+	const rows = "1\t1\tt\t2026-01-01 00:00:00"
+	name, body := "pg_restore", "#!/bin/sh\ncat <<'END'\nCOPY public.goose_db_version (id, version_id, is_applied, tstamp) FROM stdin;\n"+rows+"\n\\.\nEND\n"
 	if runtime.GOOS == "windows" {
-		name, body = "pg_restore.bat", "@exit /b 1\r\n"
+		name, body = "pg_restore.bat", "@echo COPY public.goose_db_version (id, version_id, is_applied, tstamp) FROM stdin;\r\n@echo "+rows+"\r\n@echo \\.\r\n"
 	}
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 // A restore refused at step-up must leave an audit record (like a denied

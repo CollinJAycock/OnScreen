@@ -166,7 +166,30 @@ func TestWatchProgressMediaType_Integration(t *testing.T) {
 	}
 	late := item("movie", "late")
 	play(late, 30_000, 7_200_000)
-	if err := goose.UpContext(ctx, db, "."); err != nil {
+	// Up with a request in the way that has locked the view (as COMMENT does)
+	// and not yet the table: every request is in that position for a moment.
+	request, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer request.Rollback(ctx)
+	if _, err := request.Exec(ctx, `COMMENT ON VIEW user_watch_state IS NULL`); err != nil {
+		t.Fatal(err)
+	}
+	up := make(chan error, 1)
+	go func() { up <- goose.UpContext(ctx, db, ".") }()
+	for waiting := false; !waiting && len(up) == 0; time.Sleep(20 * time.Millisecond) {
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'user_watch_state'::regclass AND NOT granted)`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := request.Exec(ctx, `SELECT 1 FROM watch_progress`); err != nil {
+		t.Errorf("the request: %v", err)
+	}
+	if err := request.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-up; err != nil {
 		t.Fatalf("up again: %v", err)
 	}
 	wantType("backfill", late, "movie")

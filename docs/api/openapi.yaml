@@ -7466,18 +7466,53 @@ paths:
   /api/v1/admin/restore:
     post:
       summary: Restore from a backup archive (admin)
+      description: |
+        Replaces the database with a backup's contents, or changes nothing: the
+        file is read to its end first, and the rest is one transaction. A backup
+        from an older version is migrated forward. The server answers nothing
+        else meanwhile, and once the file has arrived the restore goes on even
+        if the client disconnects.
       tags: [Backup]
+      parameters:
+        - name: force
+          in: query
+          description: '`true` restores a backup from a newer server too.'
+          schema: { type: string }
       requestBody:
         required: true
         content:
           multipart/form-data:
             schema:
               type: object
-              required: [archive]
+              required: [file]
               properties:
-                archive: { type: string, format: binary }
+                file: { type: string, format: binary, description: 'What `GET /api/v1/admin/backup` or the `backup_database` task wrote; at most 2 GiB.' }
+                password: { type: string, description: The admin's own; not needed without a local password. }
+                totp_code: { type: string, description: 'The admin''s own, with 2FA on.' }
       responses:
-        '202': { description: Restore enqueued. }
+        '200':
+          description: Restored.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      filename: { type: string }
+                      size: { type: integer, format: int64 }
+                      dump_version: { type: integer, format: int64, description: The schema version the backup was taken at. }
+                      server_version: { type: integer, format: int64 }
+                      migrated: { type: boolean, description: Migrations brought an older backup forward. }
+                      migrate_error: { type: string, description: 'Why they failed; the server then reports itself not ready.' }
+                      forced: { type: boolean }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { description: '`REAUTH_FAILED`: wrong password or code, or a step-up limit was hit. Audited as `backup.restore.denied`.' }
+        '409': { description: '`DUMP_NEWER_THAN_SERVER` (see `force`), or `RESTORE_RUNNING`: another restore, or its migrations, is not done yet.' }
+        '422': { description: '`BACKUP_UNREADABLE`: damaged, no OnScreen backup, or written by a newer pg_dump than the server can read. `BACKUP_NO_ADMIN`: it has no administrator account.' }
+        '500': { description: '`RESTORE_FAILED`: the database refused it. `RESTORE_UNKNOWN`: the connection broke while the restore was being committed; every other error means that nothing was changed.' }
+        '503': { description: '`DATABASE_BUSY`: something kept using the tables. `PG_RESTORE_UNAVAILABLE`: pg_restore is missing on the server.' }
 
   # ── Tasks (admin) ──────────────────────────────────────────────────────────
   /api/v1/admin/tasks:

@@ -100,7 +100,7 @@ For the full feature comparison vs Plex / Emby / Jellyfin (12 sections, plus "Wh
 - TMDB discover + request workflow inline in search — no Overseerr / Ombi / Jellyseerr companion needed: per-user auto-approve and quotas, season-level TV requests, an approve dialog (instance / quality profile / root folder), live Radarr/Sonarr download status, and an Upcoming calendar
 - "Report a problem" for users, and an admin Library health page (open reports, integrity-probe results, unmatched / missing-art counts) with one-click Radarr/Sonarr re-grab
 - `/health/ready` gated on schema-vs-code parity — container stays unhealthy until `goose up` has run; optional `AUTO_MIGRATE=true` applies pending migrations on startup for single-container deploys with no separate migrate step
-- Backup/restore round-trip with schema-version gating (`409 DUMP_NEWER_THAN_SERVER` on a too-new dump; `pg_restore --clean --if-exists` + `goose up` on an older one)
+- Backup/restore round-trip with schema-version gating (`409 DUMP_NEWER_THAN_SERVER` on a too-new dump, an older one is migrated forward); a restore is one transaction: a damaged file changes nothing, and once the file has been sent, closing the browser doesn't stop it
 - Prometheus metrics on a separate port
 - OpenTelemetry tracing (OTLP/gRPC) — auto-instruments HTTP + Postgres; logs carry trace IDs
 - Admin logs API (in-process 2000-entry slog ring buffer) for environments without SSH/kubectl access

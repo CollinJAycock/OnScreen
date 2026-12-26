@@ -59,6 +59,22 @@ API change lands only when every first-party client moves with it — see
 
 ### Fixed
 
+- **Restoring a backup is all or nothing.** The file is read to its end first,
+  and then the old data is replaced in one step, so if that fails, nothing has
+  changed. Before, closing the browser tab in the middle of a restore, or a
+  damaged file, could empty the database, and anyone on the home network could
+  then set the server up as theirs. A backup from an older version, restored on
+  a newer server, could leave a mix of old and current data and a server that
+  didn't start. Once the file has been sent, the restore goes on even if the tab
+  is closed. The instructions for restoring by hand had the same trap; see
+  [docs/restore-drill.md](docs/restore-drill.md).
+- **A restore leaves no copy of the backup behind.** An uploaded backup of more
+  than 32 MB stayed in the server's temp folder, with every account's password
+  hash in it. Files named `multipart-…` there are left over from that and can be
+  deleted.
+- API: `POST /admin/restore` now answers with an error status when nothing was
+  restored, instead of a 200 with `exit_error` and `stderr`. These two fields
+  and `suppressed_partition_warnings` are gone.
 - **A server with a large library answers sooner after a restart.** It read
   every library folder, to watch them for changes, before it started
   listening: with nothing cached, right after a reboot, that could take
