@@ -47,11 +47,11 @@ rest of the network posture.
 
 Each of the two connection pools (read-write and read) holds 2 connections per CPU, at least 4 and at most 20. To size them yourself, add `pool_max_conns` (and optionally `pool_min_conns`) to the connection string, e.g. `...?sslmode=disable&pool_max_conns=10`; a value there wins over the default. Keep both pools together under PostgreSQL's `max_connections` (default 100).
 
-Only the server's pools read the `pool_*` parameters. PostgreSQL refuses them as connection settings, so the `goose` CLI, which passes them on, fails to connect, and `psql`, `pg_dump` and `pg_restore` refuse the whole connection string. OnScreen drops them wherever it hands the URL on: backups and restores (`pg_dump`, `pg_restore`), migrations (`server migrate`, `AUTO_MIGRATE`, and the goose runs in `make migrate`, the Linux package's `migrate.sh` and `docker/deploy-gpu.sh`) and the settings it reads at boot. For backups and restores it also drops pgx's own `default_query_exec_mode`, which the HA compose sets and libpq refuses too. A tool you run on the URL yourself needs a copy without them; for the `pool_*` ones, `printf '%s' "$DATABASE_URL" | sh scripts/dsn-without-pool-params.sh` prints it.
+Only the server's pools read the `pool_*` parameters. PostgreSQL refuses them as connection settings, so the `goose` CLI, which passes them on, fails to connect, and `psql`, `pg_dump` and `pg_restore` refuse the whole connection string. OnScreen drops them wherever it hands the URL on: backups (`pg_dump`), restores, migrations (`server migrate`, `AUTO_MIGRATE`, and the goose runs in `make migrate`, the Linux package's `migrate.sh` and `docker/deploy-gpu.sh`) and the settings it reads at boot. For backups it also drops pgx's own `default_query_exec_mode`, which the HA compose sets and libpq refuses too. A tool you run on the URL yourself needs a copy without them; for the `pool_*` ones, `printf '%s' "$DATABASE_URL" | sh scripts/dsn-without-pool-params.sh` prints it.
 
 The read pool cancels any statement that runs longer than 30 seconds (`statement_timeout`, set with a `SET` after each connection opens, which works through pgBouncer in session mode). A few background reads on it have a longer budget of their own and run in their own read-only transaction with that limit instead: the home page's Trending row (2 minutes; it is fetched in the background and cached) and the static-ABR pre-encode's popularity pass (10 minutes). The read-write pool, which also runs migrations, refreshes, backups and purges, has no limit.
 
-To change the read pool's limit when it connects straight to PostgreSQL, set `DATABASE_RO_URL` to a copy of `DATABASE_URL` with `statement_timeout` added (e.g. `...?sslmode=disable&statement_timeout=60s`, or `0` for none). Do this on a single-node install too: there `DATABASE_RO_URL` is normally unset and falls back to `DATABASE_URL`. **Never add `statement_timeout` to `DATABASE_URL`.** `psql`, `pg_dump` and `pg_restore` refuse it in a connection string, so backups and restores fail, and every connection the server opens from `DATABASE_URL` (the read-write pool, `server migrate`, `AUTO_MIGRATE`) would get the limit, cancelling any migration, matview refresh or purge that runs longer. pgBouncer refuses the parameter as well, so don't add it to a URL that points at pgBouncer; the 30-second limit applies there.
+To change the read pool's limit when it connects straight to PostgreSQL, set `DATABASE_RO_URL` to a copy of `DATABASE_URL` with `statement_timeout` added (e.g. `...?sslmode=disable&statement_timeout=60s`, or `0` for none). Do this on a single-node install too: there `DATABASE_RO_URL` is normally unset and falls back to `DATABASE_URL`. **Never add `statement_timeout` to `DATABASE_URL`.** `psql`, `pg_dump` and `pg_restore` refuse it in a connection string, so backups fail, and every connection the server opens from `DATABASE_URL` (the read-write pool, `server migrate`, `AUTO_MIGRATE`) would get the limit, cancelling any migration, matview refresh or purge that runs longer. pgBouncer refuses the parameter as well, so don't add it to a URL that points at pgBouncer; the 30-second limit applies there.
 
 ### Cache
 
@@ -1374,7 +1374,18 @@ with its schema version. It asks for the admin's password (and 2FA code) first:
 the step-up (`POST /api/v1/admin/backup/ticket`) mints a one-time ticket, valid
 for a minute, that `GET /api/v1/admin/backup?ticket=…` spends;
 **Restore database** (`POST /api/v1/admin/restore`) replaces the database with
-one and migrates an older dump forward.
+one and migrates an older dump forward. It is all or nothing: the file is read
+to its end first, everything OnScreen's role owns in the `public` schema is
+replaced in one transaction, and if that fails, nothing has changed. If the
+migrations after it fail, the backup is in place, and the answer says so. The
+server answers nothing else meanwhile, and the restore goes on if the browser
+or a proxy stops waiting.
+
+Tables, views and functions of your own in the `public` schema are replaced too
+if OnScreen's role owns them, so keep yours in another schema. A backup has that
+one as well, but a restore leaves it alone: on a new server, create the schema
+(first, if a view in `public` reads from it) and fetch it from the dump with
+`pg_restore --schema=NAME`.
 
 **Rehearse restores.** [Restore drill](restore-drill.md) walks through
 restoring a backup into a throwaway server and checking it, via the API and by
@@ -1389,9 +1400,20 @@ without it.
 # Full backup
 pg_dump -U onscreen -Fc onscreen > onscreen_$(date +%Y%m%d).dump
 
-# Restore (server stopped; then run migrations)
-pg_restore -U onscreen -d onscreen --clean --if-exists --no-owner --no-acl onscreen_20260328.dump
+# Restore into an empty database (server and worker stopped; then run migrations)
+dropdb -U postgres onscreen && createdb -U postgres -O onscreen onscreen && pg_restore -U onscreen -d onscreen --no-owner --no-acl onscreen_20260328.dump
 ```
+
+The restore is one line, so that it stops if the old database can't be dropped.
+On Windows, run it in the Command Prompt, in the install folder's `pgsql\bin`:
+Windows PowerShell has no `&&`.
+
+An install from before v3.3 that wasn't converted has a single role. Write its
+name in all of these places: `onscreen` with Docker, `postgres` on Windows.
+
+Restoring over the existing database with `pg_restore --clean` leaves a mix of
+old and current data if a newer version has updated it since; see the
+[restore drill](restore-drill.md#by-hand-with-pg_restore-when-the-server-wont-start).
 
 ### Media path considerations
 

@@ -1374,7 +1374,7 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
   <li><strong>Media and artwork</strong>, with file-system snapshots or object-storage versioning. The artwork cache (<code>CACHE_PATH</code>) can be deleted; it is rebuilt on demand.</li>
 </ul>
 <h3>From the web UI</h3>
-<p>Settings &#9656; Observability &#9656; <strong>Backup</strong>: <em>Download backup</em> saves a PostgreSQL custom-format dump whose file name includes the schema version (<code>-vN.dump</code>); it asks for your password (and 2FA code) first, because a dump holds every account's password hash. <em>Restore database</em> uploads such a dump and <strong>wipes and replaces</strong> the database; it asks you to type RESTORE and confirm your password (and 2FA code). A dump from an older schema is migrated after the restore; a dump from a newer server is refused (409 <code>DUMP_NEWER_THAN_SERVER</code>) unless you override.</p>
+<p>Settings &#9656; Observability &#9656; <strong>Backup</strong>: <em>Download backup</em> saves a PostgreSQL custom-format dump whose file name includes the schema version (<code>-vN.dump</code>); it asks for your password (and 2FA code) first, because a dump holds every account's password hash. <em>Restore database</em> uploads such a dump and <strong>wipes and replaces</strong> the database, or changes nothing if the restore fails; it asks you to type RESTORE and confirm your password (and 2FA code). The server answers nothing else meanwhile, and once the file has been sent, the restore goes on even if you close the page. A dump from an older schema is migrated after the restore; a dump from a newer server is refused (409 <code>DUMP_NEWER_THAN_SERVER</code>) unless you override.</p>
 <figure class="short"><img src="img/settings-backup.jpg" alt="Backup page"><figcaption><b>Figure 10-2.</b> Settings &#9656; Observability &#9656; Backup.</figcaption></figure>
 <h3>Scheduled backups</h3>
 <p>A new install has a <em>Database backup</em> task: every night at 03:11 it writes a dump to <code>/var/backups/onscreen</code> and keeps the newest 7. A server upgraded from before v2.7 doesn't get one: add a <code>backup_database</code> task on the Tasks page with an <em>Output directory</em> and <em>Keep last N backups</em>. It needs <code>pg_dump</code> (looked for in <code>&lt;exe dir&gt;/pgsql/bin</code>, then <code>PATH</code>; the Docker image includes the PostgreSQL 17 client and a <code>/var/backups/onscreen</code> directory). Dumps are written owner-only. Mount the output directory on persistent storage.</p>
@@ -1386,8 +1386,11 @@ docker compose exec -T postgres pg_dump -U onscreen -Fc onscreen &gt; onscreen_$
 # PostgreSQL on this machine
 pg_dump -U onscreen -Fc onscreen &gt; onscreen_$(date +%Y%m%d).dump
 
-# Restore, with the server stopped; then run the migrations
-pg_restore -U onscreen -d onscreen --clean --if-exists --no-owner --no-acl onscreen_20261015.dump</code></pre>
+# Restore into an empty database, with server and worker stopped; then run the migrations
+dropdb -U postgres onscreen &amp;&amp; createdb -U postgres -O onscreen onscreen &amp;&amp; pg_restore -U onscreen -d onscreen --no-owner --no-acl onscreen_20261015.dump</code></pre>
+<p>The restore is one line, so that it stops if the old database can't be dropped. On Windows, run it in the Command Prompt, in the install folder's <code>pgsql\bin</code>: Windows PowerShell has no <code>&amp;&amp;</code>.</p>
+<p>An install from before v3.3 that wasn't converted has a single role. Write its name in all of these places: <code>onscreen</code> with Docker, <code>postgres</code> on Windows.</p>
+<p>Don't restore over the existing database with <code>pg_restore --clean</code>: after an update it leaves a mix of old and current data.</p>
 <p>A dump on the same disk as the database doesn't survive losing that disk: copy them elsewhere. Test a restore now and then; <code>docs/restore-drill.md</code> walks through one on a throwaway server.</p>
 
 <h2 id="s10-3"><span class="num">10.3</span>Upgrading</h2>

@@ -16,6 +16,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/pressly/goose/v3"
 
 	_ "github.com/jackc/pgx/v5/stdlib" // goose driver for post-restore migrate-up
@@ -33,7 +36,7 @@ import (
 // Backup streams a pg_dump custom-format archive (already compressed) as
 // the response body. Restore accepts a multipart upload, spools it to a
 // temp file, peeks at the embedded goose_db_version table to determine
-// the schema version captured in the dump, and gates pg_restore on that
+// the schema version captured in the dump, and gates the restore on that
 // version:
 //
 //   - dump version > server version: refuse with 409 (the dump references
@@ -45,6 +48,8 @@ import (
 //     runs `goose up` against the restored database so the schema ends up
 //     matching this binary's expectations. The operator does not have to
 //     remember a follow-up step.
+//
+// The restore itself is all or nothing (dbtools.Restore).
 //
 // Requires pg_dump and pg_restore on PATH. They ship in the runtime
 // Docker image via the postgresql17-client Alpine package.
@@ -293,23 +298,37 @@ func (h *BackupHandler) Download(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// restoreLimit ends a restore that hangs. A large library on a slow disk can
+// take a long time over its indexes.
+const restoreLimit = 6 * time.Hour
+
+// errNoAdmin: nobody could manage the server after restoring this backup, and
+// with no account at all in it, first-run setup would be open to anyone on the
+// network.
+var errNoAdmin = errors.New("restore: the backup has no administrator account")
+
 // Restore handles POST /api/v1/admin/restore.
 //
 // Accepts a multipart form with field "file" containing a pg_dump
-// custom-format archive. The upload is spooled to a temp file. The
-// handler reads the dump's goose_db_version to detect schema version,
-// gates the restore on it (see type doc), runs pg_restore --clean
-// --if-exists, and — if the dump was older than this binary expects —
-// follows up with `goose up` to bring the schema forward.
+// custom-format archive. The upload is spooled to a temp file and read to its
+// end, so a damaged one is refused before anything happens. The handler reads
+// the dump's goose_db_version to detect the schema version, gates the restore
+// on it (see type doc), has dbtools.Restore replace the database, and — if the
+// dump was older than this binary expects — follows up with `goose up` to
+// bring the schema forward.
+//
+// Once the file has arrived, the end of the request doesn't matter: closing the
+// browser tab, or a proxy that has waited long enough, stops neither the
+// restore nor its migrations.
 //
 // Query params:
 //
 //	?force=true — bypass the "dump newer than server" refusal.
 //
-// pg_restore exits non-zero on non-fatal errors (e.g. dropping objects
-// that do not exist). The handler returns both the exit error and the
-// captured stderr so the operator can judge whether the restore
-// succeeded materially.
+// Any error answer means that the database is as it was, except when the
+// message says otherwise. The one failure of a restore that has taken effect,
+// migrations that don't run, is migrate_error in a 200; the server reports
+// itself not ready until they have.
 func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 	// Clear the per-request read/write deadlines. The API server sets
 	// ReadTimeout 30s / WriteTimeout 60s to bound ordinary JSON handlers, but a
@@ -328,12 +347,6 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 		respond.InternalError(w, r)
 		return
 	}
-	pgRestore, err := dbtools.Find("pg_restore")
-	if err != nil {
-		h.logger.Error("restore: pg_restore not found (looked in <exeDir>/pgsql/bin then PATH)", "err", err)
-		respond.Fail(w, r, http.StatusServiceUnavailable, "PG_RESTORE_UNAVAILABLE", "error.backup.pgRestoreMissing", nil)
-		return
-	}
 
 	// 2 GiB total upload cap — a custom-format dump of a huge library is
 	// normally well under this. This route is exempt from the global 1 MB body
@@ -345,6 +358,16 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxUpload)
 	if err := r.ParseMultipartForm(maxFormMemory); err != nil {
 		respond.BadRequest(w, r, "invalid upload")
+		return
+	}
+	defer func() { _ = r.MultipartForm.RemoveAll() }() // or the upload stays in the temp folder
+
+	// Not before the upload is read: a browser that is still sending gets a
+	// broken connection instead of the answer.
+	pgRestore, err := dbtools.Find("pg_restore")
+	if err != nil {
+		h.logger.Error("restore: pg_restore not found (looked in <exeDir>/pgsql/bin then PATH)", "err", err)
+		respond.Fail(w, r, http.StatusServiceUnavailable, "PG_RESTORE_UNAVAILABLE", "error.backup.pgRestoreMissing", nil)
 		return
 	}
 	file, hdr, err := r.FormFile("file")
@@ -375,19 +398,23 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dumpVersion, vErr := extractDumpVersion(r.Context(), pgRestore, tmpPath)
-	if vErr != nil {
-		// An unreadable goose_db_version isn't itself a fatal error —
-		// dumps from very old installs may predate the table or have
-		// it empty. Log and treat as "unknown."
-		h.logger.Warn("restore: could not detect dump schema version",
-			"err", vErr, "filename", hdr.Filename)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), restoreLimit)
+	defer cancel()
+	dumpVersion, err := extractDumpVersion(ctx, pgRestore, tmpPath)
+	if err != nil {
+		// No backup of OnScreen's is without its schema version.
+		h.refuseArchive(w, r, hdr.Filename, err)
+		return
 	}
 
 	force := r.URL.Query().Get("force") == "true"
 	if dumpVersion > 0 && h.expectedVersion > 0 && dumpVersion > h.expectedVersion && !force {
 		respond.Fail(w, r, http.StatusConflict, "DUMP_NEWER_THAN_SERVER", "error.backup.dumpNewer",
 			i18n.Params{"dump": strconv.FormatInt(dumpVersion, 10), "server": strconv.FormatInt(h.expectedVersion, 10)})
+		return
+	}
+	if err := dbtools.CheckArchive(ctx, pgRestore, tmpPath); err != nil {
+		h.refuseArchive(w, r, hdr.Filename, err)
 		return
 	}
 
@@ -397,18 +424,18 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 	// XSS-driven request from the admin's own browser) must not be enough. The
 	// password/totp_code fields ride the same multipart form as the upload.
 	//
-	// This runs AFTER the dump-version refusal on purpose: TOTP codes are
+	// This runs AFTER a bad file is refused, on purpose: TOTP codes are
 	// single-use, so verifying first spent the code on an attempt that then
 	// 409'd, and the UI's "Restore anyway" retry (same form, same code) failed
-	// as a replay. Reading the uploaded dump's version before step-up exposes
-	// nothing an admin session could not already read.
+	// as a replay. Reading the uploaded dump before step-up exposes nothing an
+	// admin session could not already read.
 	if h.reauth != nil {
-		claims := middleware.ClaimsFromContext(r.Context())
+		claims := middleware.ClaimsFromContext(ctx)
 		if claims == nil {
 			respond.Unauthorized(w, r)
 			return
 		}
-		switch err := h.reauth.VerifyReauth(r.Context(), claims.UserID, r.FormValue("password"), r.FormValue("totp_code")); {
+		switch err := h.reauth.VerifyReauth(ctx, claims.UserID, r.FormValue("password"), r.FormValue("totp_code")); {
 		case err == nil:
 			// Verified — proceed.
 		case errors.Is(err, ErrReauthNoLocalPassword):
@@ -437,164 +464,111 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Password goes in PGPASSWORD, not argv (visible in the process table).
-	dsn, dsnEnv := dbtools.CommandDSN(h.databaseURL)
-	cmd := exec.CommandContext(r.Context(), pgRestore,
-		"--clean",
-		"--if-exists",
-		"--no-owner",
-		"--no-acl",
-		"--dbname", dsn,
-		tmpPath,
-	)
-	cmd.Env = dsnEnv
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	runErr := cmd.Run()
-	// pg_restore --clean --if-exists emits one "cannot drop inherited
-	// constraint" error per child of every partitioned table (the per-child
-	// DROP CONSTRAINT is rejected by Postgres because the inherited PK can
-	// only be dropped from the parent). The data restore lands fine and
-	// pg_restore continues, but it exits 1 and the stderr blob ends up in
-	// the admin's response — looking like a real failure. Classify those
-	// out so a clean restore reports clean. Other errors stay intact.
-	cleanedStderr, suppressed, runErr := classifyRestoreOutcome(runErr, stderr.String())
-
-	// If the dump was older than what this binary expects, bring the schema
-	// forward so the running server doesn't immediately 500 on missing
-	// columns. We do this even when pg_restore returned a non-fatal error,
-	// since the data restore likely still landed and goose up is idempotent.
+	claims := middleware.ClaimsFromContext(ctx)
+	var actor uuid.UUID
+	if claims != nil {
+		actor = claims.UserID
+	}
+	h.logger.Info("restore: replacing the database", "filename", hdr.Filename, "size", hdr.Size,
+		"dump_version", dumpVersion, "server_version", h.expectedVersion)
+	var actorRestored, migrated bool
 	var migrateErr error
-	migrated := false
-	if dumpVersion > 0 && h.expectedVersion > 0 && dumpVersion < h.expectedVersion && h.migFS != nil {
-		if err := runGooseUp(r.Context(), h.databaseURL, h.migFS); err != nil {
-			migrateErr = err
-			h.logger.Error("restore: goose up after restore failed",
-				"err", err, "from_version", dumpVersion, "to_version", h.expectedVersion)
-		} else {
-			migrated = true
-			h.logger.Info("restore: schema migrated forward",
-				"from_version", dumpVersion, "to_version", h.expectedVersion)
+	err = dbtools.Restore(ctx, h.databaseURL, pgRestore, tmpPath, func(ctx context.Context, tx pgx.Tx) error {
+		var admins bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.users WHERE is_admin),
+			EXISTS (SELECT 1 FROM public.users WHERE id = $1)`, actor).Scan(&admins, &actorRestored); err != nil {
+			return err
 		}
+		if !admins {
+			return errNoAdmin
+		}
+		return nil
+	}, func(ctx context.Context) {
+		// If the dump was older than what this binary expects, bring the schema
+		// forward so the running server doesn't immediately 500 on missing
+		// columns.
+		if dumpVersion >= h.expectedVersion || h.migFS == nil {
+			return
+		}
+		if migrateErr = runGooseUp(ctx, h.databaseURL, h.migFS); migrateErr != nil {
+			h.logger.Error("restore: goose up after restore failed",
+				"err", migrateErr, "from_version", dumpVersion, "to_version", h.expectedVersion)
+			return
+		}
+		migrated = true
+		h.logger.Info("restore: schema migrated forward",
+			"from_version", dumpVersion, "to_version", h.expectedVersion)
+	})
+	if err != nil {
+		h.restoreFailed(w, r, hdr.Filename, err)
+		return
 	}
 
 	h.logger.Info("restore complete",
 		"filename", hdr.Filename,
 		"size", hdr.Size,
-		"exit_err", runErr,
-		"stderr_bytes", len(cleanedStderr),
-		"suppressed_partition_warnings", suppressed,
 		"dump_version", dumpVersion,
 		"server_version", h.expectedVersion,
 		"migrated", migrated,
 	)
 
-	if h.audit != nil {
-		if claims := middleware.ClaimsFromContext(r.Context()); claims != nil {
-			actor := claims.UserID
-			h.audit.Log(r.Context(), &actor, audit.ActionBackupRestore, hdr.Filename,
-				map[string]any{
-					"size":           hdr.Size,
-					"exit_error":     errString(runErr),
-					"dump_version":   dumpVersion,
-					"server_version": h.expectedVersion,
-					"migrated":       migrated,
-					"forced":         force,
-				},
-				audit.ClientIP(r))
+	if h.audit != nil && claims != nil {
+		by := &actor
+		if !actorRestored {
+			by = nil // the entry can't refer to an account the backup doesn't have
 		}
+		h.audit.Log(ctx, by, audit.ActionBackupRestore, hdr.Filename,
+			map[string]any{
+				"username":       claims.Username,
+				"size":           hdr.Size,
+				"dump_version":   dumpVersion,
+				"server_version": h.expectedVersion,
+				"migrated":       migrated,
+				"forced":         force,
+			},
+			audit.ClientIP(r))
 	}
 
 	respond.Success(w, r, map[string]any{
-		"filename":                      hdr.Filename,
-		"size":                          hdr.Size,
-		"exit_error":                    h.scrubDSN(errString(runErr)),
-		"stderr":                        h.scrubDSN(cleanedStderr),
-		"dump_version":                  dumpVersion,
-		"server_version":                h.expectedVersion,
-		"migrated":                      migrated,
-		"migrate_error":                 h.scrubDSN(errString(migrateErr)),
-		"forced":                        force,
-		"suppressed_partition_warnings": suppressed,
+		"filename":       hdr.Filename,
+		"size":           hdr.Size,
+		"dump_version":   dumpVersion,
+		"server_version": h.expectedVersion,
+		"migrated":       migrated,
+		"migrate_error":  h.scrubDSN(errString(migrateErr)),
+		"forced":         force,
 	})
 }
 
-// classifyRestoreOutcome detects the benign-only pg_restore failure mode and
-// scrubs it from the response. The benign signature is:
-//
-//	pg_restore: error: could not execute query: ERROR:  cannot drop inherited constraint "..."
-//	Command was: ALTER TABLE IF EXISTS ONLY ... DROP CONSTRAINT IF EXISTS ...;
-//
-// emitted once per child of every partitioned table by `pg_restore --clean
-// --if-exists` (Postgres only lets you drop an inherited constraint from
-// the parent, so the per-child DROP is rejected; pg_restore continues, the
-// data lands, and the process still exits 1).
-//
-// The one other benign error is version skew between the image's pg_dump 17
-// and a Postgres 16 server: pg_dump 17 writes `SET transaction_timeout = 0;`,
-// a setting 16 doesn't know, so the restore reports one extra
-// `unrecognized configuration parameter "transaction_timeout"` and carries on.
-//
-// The third is `must be owner of extension "..."`: --clean drops and
-// re-comments the extensions, which only their owner may do. On an install
-// whose app role was made an ordinary one (docker/postgres/convert-app-role.sql)
-// or whose extensions an admin created (managed Postgres), that is another
-// role. The refused DROP leaves the extension in place, and the dump's CREATE
-// EXTENSION IF NOT EXISTS is then a no-op, so nothing is missing.
-//
-// When every counted error matches one of those signatures, returns (nil, "",
-// suppressed_count) so the response envelope reports success and only
-// surfaces the suppressed count for visibility. Any other error type leaves
-// runErr and the (benign-filtered) stderr intact so real failures aren't
-// silently hidden.
-func classifyRestoreOutcome(runErr error, stderrOut string) (string, int, error) {
-	if runErr == nil {
-		return stderrOut, 0, nil
+// refuseArchive answers for a file that is no usable backup.
+func (h *BackupHandler) refuseArchive(w http.ResponseWriter, r *http.Request, filename string, err error) {
+	h.logger.Warn("restore: refused the file", "filename", filename, "err", err)
+	key := "error.backup.unreadable"
+	if strings.Contains(err.Error(), "unsupported version") {
+		key = "error.backup.newerTools" // the file is fine, but its format is newer than this pg_restore
 	}
-	const benignSig = "cannot drop inherited constraint"
-	const benignSkewSig = `unrecognized configuration parameter "transaction_timeout"`
-	const benignExtensionSig = "must be owner of extension"
-
-	// `pg_restore: warning: errors ignored on restore: N` is the
-	// authoritative count of non-fatal errors pg_restore tallied. If it's
-	// absent the run failed before reaching summary (real failure).
-	totalErrors, ok := parseIgnoredErrorCount(stderrOut)
-	if !ok {
-		return stderrOut, 0, runErr
-	}
-	partitionNoise := strings.Count(stderrOut, benignSig)
-	benignCount := partitionNoise + strings.Count(stderrOut, benignSkewSig) +
-		strings.Count(stderrOut, benignExtensionSig)
-	if benignCount == 0 || benignCount != totalErrors {
-		// Mixed or non-benign — surface everything, don't mask real errors.
-		return stderrOut, 0, runErr
-	}
-
-	// All N errors were known noise. The data restored fine; clear runErr and
-	// drop the stderr blob.
-	return "", benignCount, nil
+	respond.Fail(w, r, http.StatusUnprocessableEntity, "BACKUP_UNREADABLE", key, i18n.Params{"detail": err.Error()})
 }
 
-// parseIgnoredErrorCount pulls N out of pg_restore's
-// "warning: errors ignored on restore: N" summary line. Returns ok=false
-// when the line is absent (means pg_restore didn't reach summary, i.e. a
-// real failure rather than the per-statement non-fatal kind).
-func parseIgnoredErrorCount(stderrOut string) (int, bool) {
-	const marker = "errors ignored on restore: "
-	idx := strings.Index(stderrOut, marker)
-	if idx < 0 {
-		return 0, false
+// restoreFailed answers for a restore that didn't take effect.
+func (h *BackupHandler) restoreFailed(w http.ResponseWriter, r *http.Request, filename string, err error) {
+	h.logger.Error("restore failed", "filename", filename, "err", err)
+	var pgErr *pgconn.PgError
+	switch {
+	case errors.Is(err, errNoAdmin):
+		respond.Fail(w, r, http.StatusUnprocessableEntity, "BACKUP_NO_ADMIN", "error.backup.noAdmin", nil)
+	case errors.Is(err, dbtools.ErrRestoreRunning):
+		respond.Fail(w, r, http.StatusConflict, "RESTORE_RUNNING", "error.backup.restoreRunning", nil)
+	case errors.Is(err, dbtools.ErrTablesBusy):
+		respond.Fail(w, r, http.StatusServiceUnavailable, "DATABASE_BUSY", "error.backup.tablesBusy", nil)
+	case errors.Is(err, dbtools.ErrCommitUnknown):
+		respond.Fail(w, r, http.StatusInternalServerError, "RESTORE_UNKNOWN", "error.backup.commitUnknown", nil)
+	case errors.As(err, &pgErr):
+		respond.Fail(w, r, http.StatusInternalServerError, "RESTORE_FAILED", "error.backup.restoreFailed",
+			i18n.Params{"detail": strings.TrimSpace(strings.Join([]string{pgErr.Message + ".", pgErr.Detail, pgErr.Hint}, " "))})
+	default: // may name the database's host and user
+		respond.Fail(w, r, http.StatusInternalServerError, "RESTORE_FAILED", "error.backup.restoreFailedLog", nil)
 	}
-	tail := stderrOut[idx+len(marker):]
-	end := strings.IndexAny(tail, "\r\n")
-	if end < 0 {
-		end = len(tail)
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(tail[:end]))
-	if err != nil {
-		return 0, false
-	}
-	return n, true
 }
 
 func errString(err error) string {
@@ -605,8 +579,8 @@ func errString(err error) string {
 }
 
 // scrubDSN replaces every occurrence of the DATABASE_URL with a placeholder.
-// pg_dump / pg_restore echo the connection string in error messages, and we
-// stream stderr back to the admin client over JSON. The admin can already
+// pg_dump and goose echo the connection string in error messages, and we
+// stream those back to the admin client over JSON. The admin can already
 // read the env var, but rendering the password into the browser response
 // (and from there into client logs / error trackers / screenshots) is an
 // avoidable disclosure.
@@ -636,6 +610,7 @@ func extractDumpVersion(ctx context.Context, pgRestore, archivePath string) (int
 		"--file=-",
 		archivePath,
 	)
+	cmd.Env = append(os.Environ(), "LC_ALL=C") // refuseArchive reads its messages
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -703,8 +678,8 @@ func parseGooseVersion(out []byte) (int64, error) {
 
 // runGooseUp opens a one-shot stdlib connection and runs goose up against
 // the embedded migrations. We can't use the existing pgxpool because this
-// runs after a destructive --clean restore that may have invalidated the
-// pool's prepared statements; a fresh connection is the safe choice. The
+// runs after a restore has replaced every table, which may have invalidated
+// the pool's prepared statements; a fresh connection is the safe choice. The
 // DSN loses its pool_* sizing first: through database/sql it would reach
 // Postgres as unknown startup parameters and fail the connection.
 func runGooseUp(ctx context.Context, dsn string, migFS fs.FS) error {
@@ -718,8 +693,17 @@ func runGooseUp(ctx context.Context, dsn string, migFS fs.FS) error {
 	if err := goose.SetDialect("postgres"); err != nil {
 		return fmt.Errorf("set dialect: %w", err)
 	}
-	if err := goose.UpContext(ctx, db, "."); err != nil {
-		return fmt.Errorf("goose up: %w", err)
+	// The server is in use again by now, and a migration may lock its tables in
+	// another order than a request. PostgreSQL then ends one of the two, and a
+	// migration that is ended is undone and can start again.
+	for try := 1; ; try++ {
+		err := goose.UpContext(ctx, db, ".")
+		if err == nil {
+			return nil
+		}
+		var pgErr *pgconn.PgError
+		if try == 5 || !errors.As(err, &pgErr) || pgErr.Code != "40P01" {
+			return fmt.Errorf("goose up: %w", err)
+		}
 	}
-	return nil
 }

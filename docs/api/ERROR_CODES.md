@@ -88,6 +88,13 @@ releases.
 | Code | HTTP | Meaning |
 |---|---|---|
 | `DUMP_NEWER_THAN_SERVER` | 409 | Dump file's schema is newer than the running binary. Client can retry with `?force=true`. |
+| `BACKUP_UNREADABLE` | 422 | `POST /admin/restore`: the file can't be read to its end, isn't an OnScreen backup, or was written by a newer `pg_dump` than the server's `pg_restore` can read (`message` says so). As with every error of a restore except `RESTORE_UNKNOWN`, nothing was changed. |
+| `BACKUP_NO_ADMIN` | 422 | `POST /admin/restore`: the backup has no administrator account, so nobody could manage the server afterwards. |
+| `RESTORE_RUNNING` | 409 | `POST /admin/restore` while another restore of the same database, or its migrations, isn't done. The server answers nothing during a restore, so a second one may have to wait for this answer, and goes ahead if the first is done by then. |
+| `DATABASE_BUSY` | 503 | `POST /admin/restore`: something kept using the tables for about two minutes (a long backup, for example). Try again later. |
+| `RESTORE_FAILED` | 500 | `POST /admin/restore`: the database refused the backup. `message` says why, or that the server's log does. |
+| `RESTORE_UNKNOWN` | 500 | `POST /admin/restore`: the connection to the database broke while the restore was being committed, so it may or may not have taken effect. Restoring again is safe. |
+| `PG_RESTORE_UNAVAILABLE` | 503 | `POST /admin/restore`: `pg_restore` isn't installed on the server. |
 | `BACKUP_TICKET_REQUIRED` | 403 | `GET /admin/backup` without a live ticket from `POST /admin/backup/ticket` (the password step-up). Tickets last one minute, work once, and only for the admin who earned them. |
 | `NOT_CONFIGURED` | 501 | `POST /admin/backup/ticket` (and `POST /settings/worker-credentials`) on a server wired without the password step-up check. A production build refuses to start that way, so this is a test or embedding setup: the action is refused rather than allowed with no step-up. |
 | `VALIDATION` | 422 | `POST /admin/tasks` or `PATCH /admin/tasks/{id}` (when it changes the config or type) for a `backup_database` task whose `output_dir` is refused: not absolute, or a network share (`\\nas\backups`, `//nas/backups`) or `\\?\` / `\\.\` / `\??\` device path that the server's `BACKUP_ALLOWED_DIRS` doesn't list. `message` says which; nothing is saved. A task saved before this check fails its runs with the same reason until its directory is changed or allowed. |

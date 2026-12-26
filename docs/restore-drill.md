@@ -8,8 +8,8 @@ except reading a backup from it.
 What a backup covers: the whole Postgres database — accounts, libraries,
 items, watch history, playlists, collections, settings (stored encrypted), the
 audit log. What it does **not** cover: media files, the artwork resize cache,
-transcode scratch space, and Valkey (sessions, rate limits and queues are
-rebuilt at runtime). Those are either your source of truth already (media) or
+transcode scratch space, and Valkey (playback sessions, rate limits and queues
+are rebuilt at runtime). Those are either your source of truth already (media) or
 regenerable.
 
 ## How often
@@ -78,12 +78,12 @@ SELECT (SELECT count(*) FROM users)                         AS users,
 ## 2. Check the archive is readable
 
 ```bash
-pg_restore --list onscreen-backup-*.dump | head -20
-pg_restore --list onscreen-backup-*.dump | grep -c 'TABLE DATA'
+pg_restore --file=/dev/null onscreen-backup-….dump && echo readable
 ```
 
-A truncated or corrupt dump fails here, in seconds, without a database. A
-healthy one lists well over a hundred `TABLE DATA` entries.
+A truncated or corrupt dump fails here, without a database. Don't settle for
+`pg_restore --list`: it reads only the table of contents at the start of the
+file, so a download that broke off passes.
 
 ## 3. Bring up a throwaway server
 
@@ -127,17 +127,27 @@ type `RESTORE`, enter the throwaway admin's password, restore. Or with curl:
 DST=http://localhost:7090
 TOKEN=$(curl -s "$DST/api/v1/auth/login" -H 'Content-Type: application/json' \
           -d '{"username":"drill","password":"…"}' | jq -r .data.access_token)
-curl -fsS -H "Authorization: Bearer $TOKEN" \
+curl -sS -H "Authorization: Bearer $TOKEN" \
      -F file=@onscreen-backup-20261019-031100-v60.dump \
      -F password='…' \
-     "$DST/api/v1/admin/restore" | jq .data
+     "$DST/api/v1/admin/restore" | jq
 ```
 
 The response reports `dump_version`, `server_version`, `migrated` (true when
-the server ran migrations to bring an older dump forward) and any `stderr`
-from `pg_restore` that wasn't the known partition-constraint noise. A `409
+the server ran migrations to bring an older dump forward) and `migrate_error`,
+which is empty unless one of them failed. The restore is all or nothing, and an
+error answer says why. After any error but `RESTORE_UNKNOWN` (the connection to
+the database broke at the very end: restore again), nothing was changed. A `409
 DUMP_NEWER_THAN_SERVER` means the drill server is older than the dump: use the
-production image tag, don't force it.
+production image tag, don't force it. If the error names a key that "is
+duplicated", the new database takes two names for the same that the old one kept
+apart (`Ciné+` and `CINÉ+`, say, when moving from Windows to Docker): rename one
+on the old server and take a new backup.
+
+The server answers nothing else while it restores, and the disk needs room for
+a second copy of the database until it is done. Once the file has arrived, the
+restore goes on even if the browser tab is closed or a proxy stops waiting; the
+audit log (**Settings ▸ Audit Log**) then shows whether it went through.
 
 The restore replaces the whole database, including the accounts, so the
 throwaway admin is gone: sign in again with a **production** account.
@@ -145,35 +155,47 @@ throwaway admin is gone: sign in again with a **production** account.
 ### By hand with pg_restore (when the server won't start)
 
 This is the path for a dead server, a new host, or a dump too large for the
-2 GiB upload limit. Stop the server first so nothing writes mid-restore:
+2 GiB upload limit. Read the dump to its end first (step 2). Then stop the
+server and worker so nothing writes mid-restore, and restore into an **empty**
+database. The `&&` matter: if the old database couldn't be dropped, because
+something is still connected, `pg_restore` would mix the dump into it.
 
 ```bash
 docker compose -p onscreen-drill stop server worker
 chmod a+r onscreen-backup-….dump   # dumps are written 0600; the container user must read this copy
+# On an install from before v3.3 that wasn't converted, the superuser is
+# onscreen, not postgres: write -U onscreen in the first two.
+docker compose -p onscreen-drill exec postgres dropdb -U postgres onscreen &&
+docker compose -p onscreen-drill exec postgres createdb -U postgres -O onscreen onscreen &&
 docker compose -p onscreen-drill run --rm --no-deps \
   -v "$PWD:/dumps:ro" -e PGPASSWORD=drill-only-password \
   --entrypoint pg_restore server \
-  -h postgres -U onscreen -d onscreen --clean --if-exists --no-owner --no-acl \
+  -h postgres -U onscreen -d onscreen --no-owner --no-acl \
   /dumps/onscreen-backup-….dump
 docker compose -p onscreen-drill run --rm migrate      # bring an older dump up to this build
 docker compose -p onscreen-drill start server worker
 ```
 
-On a bare-metal install it is the same three steps: stop the service,
-`pg_restore --clean --if-exists --no-owner --no-acl -d "$DATABASE_URL" <dump>`,
-then migrate (the systemd unit's `ExecStartPre` does that on start). If
+Don't restore over the existing database with `pg_restore --clean` instead. It
+replaces only what the dump has. What a newer version added stays, keeps some
+tables from being replaced and makes the migrations fail: you get a mix of old
+and current data, and a server that may not start.
+
+On a bare-metal install the steps are the same: stop the service, drop and
+create the database as the Postgres superuser
+(`dropdb onscreen && createdb -O onscreen onscreen`), and if that worked, run
+`pg_restore --no-owner --no-acl -d "$DATABASE_URL" <dump>`, then migrate (the
+systemd unit's `ExecStartPre` does that on start). A Windows install from before
+v3.3 that wasn't converted has no role `onscreen`: leave out `-O onscreen`. If
 `DATABASE_URL` sizes the pools with `pool_*` parameters, give `pg_restore` and
 `goose` a copy without them (libpq refuses them; see
 [deployment](deployment.md#database)); `server migrate` drops them itself.
 
-`pg_restore` exits non-zero and prints `cannot drop inherited constraint` once
-per partition of the partitioned tables; that is expected with `--clean` on
-this schema and the data still lands (the API path filters it out for you).
-So is `must be owner of extension`, twice per extension, where the superuser
-created them (an install converted to an ordinary role, managed Postgres).
-Any other error is real. Without the `migrate` service, set
-`AUTO_MIGRATE=true` on the server or run `goose -dir internal/db/migrations
-postgres "$DATABASE_URL" up`.
+One error is expected where `pg_restore` 17 restores into Postgres 16, as in
+the Docker images: `unrecognized configuration parameter
+"transaction_timeout"`, with a non-zero exit. The data still lands. Any other
+error is real. Without the `migrate` service, set `AUTO_MIGRATE=true` on the
+server or run `goose -dir internal/db/migrations postgres "$DATABASE_URL" up`.
 
 ## 5. Verify
 
@@ -210,7 +232,7 @@ it running.
 
 ## Restoring for real
 
-The same steps, against the real server: restore the newest good dump through
-**Settings ▸ Backup** (or the manual path if the server can't start), then
-verify as in step 5. Sessions in Valkey from before the restore keep working
-only if their accounts exist in the dump; everyone else signs in again.
+The same steps, against the real server: take a fresh backup if it still runs,
+restore the newest good dump through **Settings ▸ Backup** (or the manual path
+if the server can't start), then verify as in step 5. Sign-ins are part of the
+database, so whoever has used OnScreen since the backup signs in again.
