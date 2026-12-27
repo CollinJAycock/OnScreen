@@ -1462,9 +1462,11 @@
   // Credits button + auto-next-episode handle that path together.
   // Track the last marker we auto-skipped so a user-driven seek back
   // into the same intro doesn't trigger an immediate re-skip loop.
+  // Not before there is something to seek in, the loaded video or the TV's:
+  // an intro that starts at 0:00 counts as entered from the first moment.
   let lastAutoSkippedIntroId = '';
   $: {
-    if (autoSkipIntros && currentMarker?.kind === 'intro') {
+    if (autoSkipIntros && currentMarker?.kind === 'intro' && (castCtl ? !castSessionLoading : videoEl?.readyState > 0)) {
       const id = `${currentMarker.start_ms}-${currentMarker.end_ms}`;
       if (id !== lastAutoSkippedIntroId) {
         lastAutoSkippedIntroId = id;
@@ -1495,7 +1497,7 @@
   // plays it.
   let lastAutoSkippedAdId = '';
   $: {
-    if (autoSkipAds && currentCommercial && !currentMarker) {
+    if (autoSkipAds && currentCommercial && !currentMarker && (castCtl ? !castSessionLoading : videoEl?.readyState > 0)) {
       const id = commercialId(currentCommercial);
       if (id !== lastAutoSkippedAdId) {
         lastAutoSkippedAdId = id;
@@ -1750,6 +1752,8 @@
     nightLeftOptimized = false;
     sessionRate = 1;
     keepPaused = false;
+    lastAutoSkippedIntroId = '';
+    lastAutoSkippedAdId = '';
     if (!leadsOnFromPlaying(id)) playbackSpeed = 1;
     // New item — a codec that failed on the last one says nothing about this
     // one, so the single-shot escalation is re-armed. Same for the stall-
