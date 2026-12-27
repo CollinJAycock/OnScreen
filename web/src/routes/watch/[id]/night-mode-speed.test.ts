@@ -85,6 +85,7 @@ function verdicts(plain: string, night: string | null) {
 }
 const extras = (call: number) => mockStart.mock.calls[call][9];
 const videoCopy = (call: number) => mockStart.mock.calls[call][4];
+const positionMs = (call: number) => mockStart.mock.calls[call][2];
 
 async function settle() {
   for (let i = 0; i < 8; i++) {
@@ -92,13 +93,18 @@ async function settle() {
     await tick();
   }
 }
-async function open() {
+/** The page with a stream on its way: nothing has loaded yet. */
+async function openLoading() {
   const view = render(Page);
   const video = await waitFor(() => {
     const el = view.container.querySelector('video');
     expect(el?.getAttribute('src')).toBeTruthy();
     return el!;
   });
+  return { ...view, video };
+}
+async function open() {
+  const { video, ...view } = await openLoading();
   await fireEvent(video, new Event('loadedmetadata'));
   await settle();
   return { ...view, video };
@@ -129,6 +135,7 @@ beforeEach(() => {
     .mockImplementation((type: string) => (type.toLowerCase().includes('mpegurl') ? 'maybe' : ''));
   sessions = 0;
   localStorage.clear();
+  sessionStorage.clear();
   localStorage.setItem('onscreen_user', JSON.stringify({ user_id: 'u1', username: 'viewer' }));
   goTo('ep-1');
   mockGet.mockImplementation((id: string) => Promise.resolve(episode(id)));
@@ -203,6 +210,30 @@ describe('night mode', () => {
     expect(videoCopy(0)).toBe(true);
   });
 
+  it('turned on while the file is still loading, keeps the resume point and plays', async () => {
+    startEchoes({ night_mode: true });
+    mockGet.mockImplementation((id: string) => Promise.resolve({ ...episode(id), view_offset_ms: 300000 }));
+    const { video } = await openLoading();
+    await clickNightMode();
+    expect(mockStart).toHaveBeenCalledTimes(1);
+    expect(positionMs(0)).toBe(300000);
+    const play = vi.mocked(video.play);
+    play.mockClear();
+    await fireEvent(video, new Event('loadedmetadata'));
+    expect(play).toHaveBeenCalled();
+  });
+
+  it('turned on while the player is still on its way to the resume point, starts there', async () => {
+    startEchoes({ night_mode: true });
+    mockGet.mockImplementation((id: string) => Promise.resolve({ ...episode(id), view_offset_ms: 300000 }));
+    const { video } = await openLoading();
+    vi.spyOn(video, 'readyState', 'get').mockReturnValue(1);
+    vi.spyOn(video, 'duration', 'get').mockReturnValue(600);
+    await fireEvent(video, new Event('loadedmetadata')); // no timeupdate before that part has arrived
+    await clickNightMode();
+    expect(positionMs(0)).toBe(300000);
+  });
+
   it('is not offered for a video without sound', async () => {
     mockGet.mockImplementation((id: string) => {
       const ep = episode(id);
@@ -249,19 +280,31 @@ describe('video speed', () => {
     const { video } = await open();
     startEchoes({ playback_rate: 2 });
     const play = vi.mocked(video.play);
-    let paused = true;
-    vi.spyOn(video, 'paused', 'get').mockImplementation(() => paused);
+    await fireEvent(video, new Event('pause'));
     play.mockClear();
     await pickSpeed('2×');
     await fireEvent(video, new Event('loadedmetadata'));
     expect(mockStart).toHaveBeenCalledTimes(2);
     expect(play).not.toHaveBeenCalled();
 
-    paused = false;
+    await fireEvent(video, new Event('play'));
     startEchoes({ night_mode: true, playback_rate: 2 });
     await clickNightMode();
     await fireEvent(video, new Event('loadedmetadata'));
     expect(mockStart).toHaveBeenCalledTimes(3);
+    expect(play).toHaveBeenCalled();
+  });
+
+  it('picked while the video is still loading, does not leave it paused', async () => {
+    verdicts('directStream', 'directStream');
+    const { video } = await openLoading();
+    expect(video.paused).toBe(true); // says the element, because nothing has loaded
+    startEchoes({ playback_rate: 2 });
+    await pickSpeed('2×');
+    expect(mockStart).toHaveBeenCalledTimes(2);
+    const play = vi.mocked(video.play);
+    play.mockClear();
+    await fireEvent(video, new Event('loadedmetadata'));
     expect(play).toHaveBeenCalled();
   });
 
@@ -287,5 +330,20 @@ describe('video speed', () => {
     await fireEvent(container.querySelector('video')!, new Event('loadedmetadata'));
     expect(container.querySelector('video')!.playbackRate).toBe(1);
     expect(video).toBeTruthy();
+  });
+
+  it('goes along through the Next episode button, which loads the page anew', async () => {
+    const first = await open();
+    await pickSpeed('1.5×');
+    const link = screen.getByLabelText('Next episode');
+    link.parentElement!.addEventListener('click', (e) => e.preventDefault(), { once: true }); // or happy-dom leaves
+    await fireEvent.click(link);
+    first.unmount();
+    goTo('ep-2');
+    const second = await open();
+    expect(second.video.playbackRate).toBe(1.5);
+
+    second.unmount(); // the same episode opened again starts at normal speed
+    expect((await open()).video.playbackRate).toBe(1);
   });
 });

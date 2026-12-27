@@ -64,7 +64,9 @@
   import { distinctLabels, formatName, languageName, orderTracks } from './track-labels';
   import { watchForPicture } from './picture-check';
   import { formatRate } from '#lib/audiobook.ts';
-  import { VIDEO_SPEEDS, loadNightMode, nightModeOffered, saveNightMode, speedNeedsRestart, speedOffered } from '#lib/videoPlayback.ts';
+  import {
+    VIDEO_SPEEDS, carrySpeed, loadNightMode, nightModeOffered, saveNightMode, speedNeedsRestart, speedOffered, takeCarriedSpeed,
+  } from '#lib/videoPlayback.ts';
   // Image subtitles (PGS / VobSub): OCR text version if there is one, else
   // burned into a transcode. Decisions tested in #lib/subtitleBurn.test.ts.
   import {
@@ -1653,6 +1655,7 @@
     document.addEventListener('webkitfullscreenchange', onFullscreenChange);
     prevId = id;
     pageEnteredAt = Date.now();
+    playbackSpeed = takeCarriedSpeed(id);
     // Cast SDK loads asynchronously and only flips castAvailable
     // when a receiver is reachable. Safe on every browser (Safari,
     // Firefox just ignore — no error surface).
@@ -3135,8 +3138,10 @@
     };
     if (on && verdictWithoutNightMode(file)) return refused();
     skipAutoSeek = true;
-    keepPaused = videoEl.paused;
-    const posMs = Math.floor(currentTime * 1000);
+    keepPaused = paused; // not videoEl.paused: that is true while a video is still loading
+    // Until a direct play has loaded, the clock stands at 0 and not where this
+    // title resumes.
+    const posMs = !hlsActive && videoEl.readyState === 0 ? Math.max(0, item.view_offset_ms ?? 0) : Math.floor(currentTime * 1000);
     const optimized = optimizedFor(file);
     if (!on && nightLeftOptimized && optimized && selectedAudioIndex <= 0) {
       nightLeftOptimized = false;
@@ -3165,7 +3170,7 @@
     applySpeed(speed);
     if (!speedNeedsRestart(speed, hlsActive, sessionRate)) return;
     skipAutoSeek = true;
-    keepPaused = videoEl.paused;
+    keepPaused = paused; // as in setNightMode
     await switchToTranscode(selectedQuality.height, Math.floor(currentTime * 1000), hlsIsRemux);
   }
 
@@ -3452,6 +3457,9 @@
           videoEl.currentTime = offsetSec;
         }
       }
+      // The page's clock goes along: the next timeupdate comes when the seek is
+      // done, and until then this title would seem to be at 0:00.
+      if (!skipAutoSeek && !seeking) currentTime = videoEl.currentTime;
       skipAutoSeek = false;
     }
     if (keepPaused) {
@@ -4603,7 +4611,7 @@
                 class="icon-btn small ep-nav-btn"
                 class:disabled={!nextEpisode}
                 href={nextEpisode ? `/watch/${nextEpisode.id}` : '#'}
-                on:click={(e) => { if (!nextEpisode) e.preventDefault(); }}
+                on:click={(e) => { if (nextEpisode) carrySpeed(nextEpisode.id, playbackSpeed); else e.preventDefault(); }}
                 title={nextEpisode ? $i18n('player.nextTitle', { title: nextEpisode.title }) : $i18n('player.noNextEpisode')}
                 aria-label={$i18n('player.nextEpisode')}
               >
