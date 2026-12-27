@@ -30,12 +30,18 @@ regenerable.
   partial restore.
 - An admin account on production with a **local password** (restore asks for
   it again). Single-sign-on admins can restore too; the step-up check is
-  skipped for them.
-- For the manual path, a `pg_restore` at least as new as the `pg_dump` that
-  wrote the dump. The OnScreen image ships PostgreSQL 17 client tools, so its
-  dumps need `pg_restore` 17: the `pgvector/pgvector:pg16` database container's
-  own `pg_restore` refuses them ("unsupported version in file header"). The
-  steps below run `pg_restore` from the OnScreen image for that reason.
+  skipped for them. With two-factor on, the code is checked when the file has
+  arrived: if sending it takes longer than half a minute, enter a recovery code
+  instead, because a six-digit code may have expired by then. Either is used up
+  even if the file then turns out to be damaged, so check the file first
+  (step 2).
+- A `pg_restore` at least as new as the `pg_dump` that wrote the dump, on the
+  server too if you restore through it. The published OnScreen image ships
+  PostgreSQL 17 client tools, so its dumps need `pg_restore` 17: the
+  `pgvector/pgvector:pg16` database container's own `pg_restore` refuses them
+  ("unsupported version in file header"), and so does the NVIDIA image you
+  build yourself, which has version 16. The manual steps below run `pg_restore`
+  from the published image for that reason.
 
 ## 1. Take a backup
 
@@ -94,20 +100,27 @@ with the real stack:
 ```bash
 mkdir restore-drill && cd restore-drill
 cp /path/to/production/docker-compose.yml .
+# Compose files from v3.3 on also mount a script that creates the database
+# role. Copy it to the path the file names: init-app-role.sql, or
+# postgres/init-app-role.sql with the repository's docker-compose.yml.
+cp /path/to/production/init-app-role.sql .
 cat > .env <<EOF
 DB_PASS=drill-only-password
 SECRET_KEY=<production SECRET_KEY>
 SERVER_PORT=7090
 DEBUG_PORT=7091
+PG_PORT=5433
+VALKEY_PORT=6380
 EOF
 docker compose -p onscreen-drill up -d
 ```
 
-`SERVER_PORT` / `DEBUG_PORT` are read by the repository's
-`docker/docker-compose.yml`; if your compose file publishes `7070:7070`
-literally, change it to `7090:7070` in the drill copy so it doesn't collide
-with production on the same host. The `-p onscreen-drill` project name gives
-the drill its own volumes and network.
+`SERVER_PORT`, `DEBUG_PORT`, `PG_PORT` and `VALKEY_PORT` are read by the
+repository's `docker/docker-compose.yml`. If your compose file has the ports
+written out, change the first number of each in the drill copy (`7070:7070` to
+`7090:7070`, and the same for 7071, 5432 and 6379 where they are published), so
+that it doesn't collide with production on the same host. The `-p
+onscreen-drill` project name gives the drill its own volumes and network.
 
 Open `http://localhost:7090`, complete first-run setup with a throwaway admin
 (this account is about to be replaced by the restore), and sign in.
@@ -150,7 +163,9 @@ restore goes on even if the browser tab is closed or a proxy stops waiting; the
 audit log (**Settings ▸ Audit Log**) then shows whether it went through.
 
 The restore replaces the whole database, including the accounts, so the
-throwaway admin is gone: sign in again with a **production** account.
+throwaway admin is gone: sign in again with a **production** account. Then
+restart (`docker compose -p onscreen-drill restart server worker`): the public
+URL, the server name, HTTPS and some other settings are read only at startup.
 
 ### By hand with pg_restore (when the server won't start)
 

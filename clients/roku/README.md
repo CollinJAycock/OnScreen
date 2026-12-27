@@ -220,17 +220,14 @@ universal anyway.
   session said so; on a server that can't, the title plays as usual and
   switching it on in the player says it isn't available.
 
-## What's not done yet
+## What's not done
 
-- Direct-play vs. transcode decision logic (currently always direct
-  play; needs the same negotiation the Android client does)
-- Audio / subtitle track pickers
-- Cross-device progress sync (server publishes `progress.updated` SSE
-  events; Roku has no native SSE — would need long-poll fallback or
-  chunked-read on `roUrlTransfer`)
-- Skip intro / credits, chapter picker
-- Search, library browse, favorites, history, settings, notifications
-- Channel art (PNG icons + splash JPEGs) — see `images/README.md`
+- Live TV, online subtitle search and requests: left out to keep the channel
+  store-safe ([comparison-matrix.md](../../docs/comparison-matrix.md)). There
+  are no recordings and no book reader either.
+- A speed for video: the Video node has no control for it.
+- Following another device's progress while playing: a Roku can't hold the
+  server's event stream open. A paused player asks the server instead.
 
 ## Distribution
 

@@ -130,7 +130,8 @@ on top of this substrate:
 - Patroni / repmgr / CloudNativePG — self-hosted leader election + auto-promote;
 - or operator-driven `pg_ctl promote` (see [Failover runbook](#failover-runbook)).
 
-**Monitor lag:** `/health/cluster` → `replication_lag_seconds`, or on the primary
+**Monitor lag:** `/health/cluster` → `replication_lag_seconds`, or on the primary,
+as the superuser `postgres` (OnScreen's own role sees empty columns there),
 `SELECT client_addr, state, sync_state FROM pg_stat_replication;`.
 
 ---
@@ -253,8 +254,8 @@ take traffic.
 3. **Promote site B's Postgres:**
    - Managed Multi-AZ / Patroni / repmgr: promotion is automatic or one command —
      follow that tool. Skip to step 5.
-   - Manual: `pg_ctl promote -D $PGDATA` (or `SELECT pg_promote();`). The standby
-     exits recovery and becomes read-write.
+   - Manual: `pg_ctl promote -D $PGDATA` (or, as the superuser `postgres`,
+     `SELECT pg_promote();`). The standby exits recovery and becomes read-write.
 
 4. **Verify B is now primary:**
    ```bash
@@ -298,7 +299,12 @@ the new standby — symmetric).
 HA/DR is not a backup — replication faithfully copies deletions and corruption.
 Keep independent backups:
 - **Database:** the `backup_database` scheduled task (Settings ▸ Tasks), or
-  `pg_dump`. Restore into a fresh primary, then re-seed standbys.
+  `pg_dump`. With a running primary, restore through **Settings ▸ Backup** on
+  any API replica: it is one transaction on the primary, and all replicas wait
+  until it is done. Restart the replicas and workers afterwards, because some
+  settings are read only at startup. By hand, or into a new primary, follow the
+  [restore drill](restore-drill.md); stop pgBouncer too, because a connection
+  it keeps open stops `dropdb`. A new primary needs its standbys re-seeded.
 - **Content + artwork:** filesystem/ZFS snapshots, or object-storage versioning.
 - **`SECRET_KEY`:** back it up out-of-band — without it, encrypted
   `server_settings` (storage creds, SMTP, OIDC, etc.) and existing tokens are

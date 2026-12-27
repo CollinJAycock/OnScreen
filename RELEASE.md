@@ -16,7 +16,8 @@ One commit, `chore(release): prep the vX.Y.Z cut`:
   main (see [Patch releases](#patch-releases)).
 - **Docs re-snapshot** — README status line and client list,
   `docs/deployment.md` (migration table, env vars, upgrade section),
-  `docs/security.md` (retitle the "unreleased" section),
+  `docs/security.md` (a section for the release's security changes, named in
+  the intro),
   `docs/api/openapi.yaml` `info.version`, `docs/comparison-matrix.md`
   addendum, ARCHITECTURE Known Issues.
 - **Version** — `VERSION` and the desktop app (`clients/desktop/package.json`,
@@ -80,6 +81,13 @@ them for the server.
   `DEFAULT_OPENSUBTITLES_KEY` (only the Makefile and `Dockerfile.gpu` do), so
   GitHub binaries and the ghcr image ship without bundled keys; admins enter
   their own in Settings.
+
+## 5. After publishing
+
+Once the image and the installers are up, update the site: the image tag in
+`site/docker-compose.yml`, the release line in `site/press.html` and its
+`lastmod` in `site/sitemap.xml`. Start the compose file once from an empty
+folder, then deploy as in [site/README.md](site/README.md).
 
 ## Patch releases
 

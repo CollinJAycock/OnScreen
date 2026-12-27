@@ -168,7 +168,7 @@ videoDecoder=h264:h265:vp9,audioDecoder=aac:ac3,protocols=mp4:mkv,maxWidth=3840,
 
 **Dolby Vision (`dovi`).** A client lists the Dolby Vision profiles its decoder and display handle. Each file has a profile key from its `dv_profile` and its base layer: `5` (no base other players can show), `7` (dual layer, HDR10 base: UHD Blu-ray), `8.1` (HDR10 base) or `8.4` (HLG base). A profile 8 record over SDR video has no key and plays as SDR.
 - **Decide:** profile 5 for a client that doesn't list `5` is a `transcode`, tone-mapped to SDR with its Dolby Vision metadata applied, where a worker can (the `dolby_vision_p5_tonemap` feature, [dolby-vision.md](dolby-vision.md)), and `unsupported` where none can. A file whose key the client lists skips the HDR tone-map check (it's shown as Dolby Vision, not as its base layer). A profile 7 file for a client that lists `8.1` but not `7` is a `remux` when a worker can convert it (below), so the client gets Dolby Vision rather than the base layer.
-- **Remux:** a video copy for a client that lists the file's key keeps Dolby Vision: fMP4 segments (even if `ts` segments were asked for) with the configuration record (`dvvC`/`dvcC`) and every frame's metadata; the sample entry is `hvc1`, `dvh1` for profile 5. Profile 7 for an `8.1` client is converted while remuxing (enhancement layer dropped, metadata rewritten for 8.1) on a worker whose ffmpeg has OnScreen's conversion patch (`dolby_vision_p7_to_p81` feature); without one it plays as-is. A re-encode never carries Dolby Vision.
+- **Remux:** a video copy for a client that lists the file's key keeps Dolby Vision: fMP4 segments with the configuration record (`dvvC`/`dvcC`) and every frame's metadata; the sample entry is `hvc1`, `dvh1` for profile 5. A client that asked for `ts` segments gets the base layer instead. Profile 7 for an `8.1` client is converted while remuxing (enhancement layer dropped, metadata rewritten for 8.1) on a worker whose ffmpeg has OnScreen's conversion patch (`dolby_vision_p7_to_p81` feature); without one it plays as-is. A re-encode never carries Dolby Vision.
 - Nothing changes for a client that doesn't send `dovi`.
 
 **Audio passthrough (`audioPassthrough`).** A client that hands a codec to an
@@ -722,8 +722,8 @@ worker feature `audio_night_mode`). A filter on the sound: a stereo mix with
 the centre channel (speech) and the surrounds folded in, compressed, then
 limited (`transcode.NightModeFilter`). It needs a session, so the decision
 never answers `directPlay` or an optimized version for it: H.264, HEVC and AV1
-become `directStream` (the picture is copied), anything HLS can't carry (VP9)
-`transcode`. The sound is always AAC stereo: no copy, no receiver encode,
+become `directStream` (the picture is copied), every other format (VP9, MPEG-2,
+VC-1, …) `transcode`. The sound is always AAC stereo: no copy, no receiver encode,
 whatever `audioPassthrough` lists. A pre-encoded ladder isn't used, since its
 sound isn't filtered. An audio-only file, or a video without sound, answers
 without the field.
