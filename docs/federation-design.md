@@ -1,7 +1,7 @@
 # Linked servers: design (federation)
 
-Status: **draft 2, approved 2026-12-24. The main feature of v3.3.0, in
-progress.**
+Status: **draft 2, approved 2026-12-24, in progress.** It comes in a release
+after v3.3.0 ([decision 9](#decisions)).
 Draft 1 (2026-11-05) is in this file's history. Its five decisions still
 stand, one of them refined ([Decisions](#decisions)); what's new is how two
 homes reach each other, and that has made the rest simpler.
@@ -390,7 +390,9 @@ Settled 2026-12-24:
    classical fallback.
 8. **Video goes through the home server.** The direct path may come later, for
    viewers who are away.
-9. **It is the main feature of v3.3.0**, which waits for phases 1 to 4.
+9. **v3.3.0 comes out first**, before phase 1 is merged. Changed 2026-12-26:
+   this was to be the main feature of v3.3.0, which would have waited for
+   phases 1 to 4.
 
 ## Sources
 
