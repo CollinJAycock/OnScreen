@@ -1439,10 +1439,11 @@ func (w *Worker) runJob(ctx context.Context, job TranscodeJob) (err error) {
 	// the kill point are already consumed — their 30 s in-flight-drain
 	// grace is unchanged.
 	wipeDelay := 30 * time.Second
-	if selfExited && exitErr == nil {
+	finished := selfExited && exitErr == nil
+	if finished {
 		wipeDelay = 120 * time.Second
 	}
-	go w.wipeSessionDir(job.SessionID, job.Incarnation, wipeDelay)
+	go w.wipeSessionDir(job.SessionID, job.Incarnation, wipeDelay, finished)
 
 	return nil
 }
@@ -1503,9 +1504,14 @@ func watchdogVerdict(sess *Session, getErr error, jobIncarnation int, now time.T
 // sessionDirWipeMaxWait bounds how long wipeSessionDir will keep deferring to a
 // session that is still alive. Long enough that a viewer can pause near the end
 // of a film and come back to a working stream; short enough that an abandoned
-// directory doesn't outlive the day. Past it we reclaim the disk regardless —
-// the session's own idle-kill fires at 60 s of no segment fetches, so anything
-// still standing here has been checked in on repeatedly.
+// directory doesn't outlive the day.
+//
+// For a conversion that ran to its end it counts from the last time the client
+// asked for something, because a viewer can be an hour behind the conversion: at
+// half speed, or back at normal speed on a stream that was converted for 2x
+// (TranscodeJob.PlaybackRate). For one that was stopped it counts from the stop:
+// its playlist has no end, so a paused browser tab goes on reloading it for as
+// long as it is open, and would keep gigabytes of a dead stream on disk.
 var sessionDirWipeMaxWait = 30 * time.Minute
 
 // sessionDirWipePoll is how often wipeSessionDir re-checks a still-live session.
@@ -1524,8 +1530,8 @@ var sessionDirWipePoll = 60 * time.Second
 //
 // So: only wipe when the session is genuinely finished with — gone from the
 // store, or moved on to another incarnation — and otherwise keep checking back
-// until sessionDirWipeMaxWait.
-func (w *Worker) wipeSessionDir(sessionID string, incarnation int, delay time.Duration) {
+// until sessionDirWipeMaxWait. finished says that the conversion ran to its end.
+func (w *Worker) wipeSessionDir(sessionID string, incarnation int, delay time.Duration, finished bool) {
 	dir := SessionDirFor(sessionID, incarnation)
 	remove := func(reason string) {
 		if err := os.RemoveAll(dir); err != nil {
@@ -1539,6 +1545,11 @@ func (w *Worker) wipeSessionDir(sessionID string, incarnation int, delay time.Du
 	deadline := time.Now().Add(sessionDirWipeMaxWait)
 	for {
 		sess, err := w.store.Get(context.Background(), sessionID)
+		if err == nil && finished {
+			if d := sess.LastActivityAt.Add(sessionDirWipeMaxWait); d.After(deadline) {
+				deadline = d
+			}
+		}
 		switch {
 		case errors.Is(err, valkey.ErrNotFound):
 			// Client stopped, superseded and deleted, or reaped. Nobody can ask
