@@ -50,13 +50,22 @@ jobs:
           $ProgressPreference = 'SilentlyContinue'
           installer\windows-msi\build.ps1
 
-      - name: Get the last release's installer
+      # v3.2.1, and the last release if it is later. Its installer is built by
+      # hand and attached some time after the release, so take the last one there is.
+      - name: Get earlier installers
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download --repo $env:GITHUB_REPOSITORY --pattern 'OnScreen-Setup-*.exe' --dir last-release
+        run: |
+          gh release download v3.2.1 --repo $env:GITHUB_REPOSITORY --pattern 'OnScreen-Setup-*.exe' --dir v3.2.1
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          foreach ($tag in gh release list --repo $env:GITHUB_REPOSITORY --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName') {
+            if ($tag -eq 'v3.2.1') { break }
+            gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern 'OnScreen-Setup-*.exe' --dir last
+            if ($LASTEXITCODE -eq 0) { break }
+          }
+          exit 0
 
       - name: Install, use, update, uninstall
-        run: >
-          installer\windows-msi\test-install.ps1
-          -New (Get-Item dist\OnScreen-Setup-*.exe).FullName
-          -Old (Get-Item last-release\OnScreen-Setup-*.exe).FullName
+        run: |
+          $last = Get-Item last\*.exe -ErrorAction SilentlyContinue
+          installer\windows-msi\test-install.ps1 -New (Get-Item dist\OnScreen-Setup-*.exe).FullName -V321 (Get-Item v3.2.1\*.exe).FullName -Last "$($last.FullName)"

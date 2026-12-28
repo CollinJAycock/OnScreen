@@ -3,15 +3,17 @@
 # runs on GitHub's machines, which are thrown away afterwards
 # (.github/workflows/windows-installer.yml).
 #
-#   -New  the installer to test
-#   -Old  the installer of the last release, to update from
+#   -New   the installer to test
+#   -V321  the one of v3.2.1, the last version whose database never started
+#   -Last  the one of the last release, if that is later than v3.2.1
 
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
     [string]$New,
     [Parameter(Mandatory)]
-    [string]$Old
+    [string]$V321,
+    [string]$Last = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,16 +24,42 @@ $app = "$env:ProgramFiles\OnScreen"
 $data = "$env:ProgramData\OnScreen"
 $url = 'http://localhost:7070'
 $media = 'C:\Media'
+$owners = 'postgresql-x64-17'   # part of GitHub's image; here for a PC whose owner has a PostgreSQL
 $login = @{ username = 'installtest'; password = [guid]::NewGuid().ToString('N') }
 $script:failed = 0
 
-function Step { param([string]$Name) Write-Host "`n=== $Name" }
+# ---------------------------------- tools ----------------------------------
 
 function Check {
     param([string]$What, [bool]$Ok, [string]$Got = '')
     if ($Ok) { Write-Host "ok     $What"; return }
     $script:failed++
     Write-Host "::error::$What$(if ($Got) { " (got: $Got)" })"
+}
+
+# At the next step, because that one may delete the logs.
+function Stop-IfFailed {
+    if (-not $script:failed) { return }
+    Show-Logs
+    Write-Host "`n$($script:failed) failed"
+    exit 1
+}
+
+function Step { param([string]$Name) Stop-IfFailed; Write-Host "`n=== $Name" }
+
+function Show-Logs {
+    Write-Host "`n--- services"
+    Get-CimInstance Win32_Service -Filter "Name LIKE 'OnScreen%' OR Name='$owners'" | Format-Table Name, State, StartMode, StartName, ExitCode, PathName -Wrap | Out-String -Width 220 | Write-Host
+    $setup = Get-ChildItem $env:RUNNER_TEMP -Filter '*.log' | Sort-Object LastWriteTime | Select-Object -Last 2
+    foreach ($f in @(Get-ChildItem "$data\logs" -Recurse -File -ErrorAction SilentlyContinue) + @($setup)) {
+        Write-Host "--- $($f.FullName)"
+        Get-Content $f.FullName -Tail 30 | ForEach-Object { Write-Host "  $_" }
+    }
+    Write-Host '--- event log'
+    foreach ($log in ('Application', 'OnScreenPostgres'), ('Application', 'PostgreSQL'), ('System', 'Service Control Manager')) {
+        Get-EventLog -LogName $log[0] -Source $log[1] -After (Get-Date).AddMinutes(-15) -Newest 25 -ErrorAction SilentlyContinue | Sort-Object Index |
+            ForEach-Object { Write-Host "  $($_.TimeGenerated.ToString('HH:mm:ss')) $($_.Source): $(($_.Message, ($_.ReplacementStrings -join ' '))[$_.EventID -eq 0] -replace '\s+', ' ')" }
+    }
 }
 
 function Invoke-Api {
@@ -43,43 +71,118 @@ function Invoke-Api {
 }
 
 function Test-Ready {
-    param([int]$Seconds)
+    param([int]$Seconds = 90)
     for ($end = (Get-Date).AddSeconds($Seconds); (Get-Date) -lt $end; Start-Sleep 1) {
         try { if ((Invoke-WebRequest "$url/health/ready" -UseBasicParsing -TimeoutSec 5).StatusCode -eq 200) { return $true } } catch { }
     }
     $false
 }
 
-# Unattended, as a managed deployment would. Returns the exit code.
-function Invoke-Unattended {
-    param([string]$Exe, [string]$Label)
+# ------------------------- installing, uninstalling -------------------------
+
+# Unattended, as a managed deployment would.
+function Install {
+    param([string]$Exe, [string]$Label, [int]$Expect = 0, [scriptblock]$Meanwhile = {})
     $p = Start-Process -FilePath $Exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$env:RUNNER_TEMP\$Label.log`"" -PassThru
     $null = $p.Handle   # or the exit code is lost
-    if (-not $p.WaitForExit(600000)) { throw "$Label did not end within 10 minutes" }
-    $p.ExitCode
+    for ($end = (Get-Date).AddMinutes(10); -not $p.WaitForExit(1000); ) {
+        if ((Get-Date) -gt $end) { throw "$Label did not end within 10 minutes" }
+        & $Meanwhile
+    }
+    Check "Setup ends with $Expect" ($p.ExitCode -eq $Expect) $p.ExitCode
 }
 
+# v3.2.1 without a working database. Its script waits five minutes for one, and
+# then gives up; the wait is cut short here.
+function Install-Broken {
+    Install $V321 'v3.2.1' -Meanwhile {
+        if ((Test-Path "$data\logs\install.log") -and (Select-String "$data\logs\install.log" -SimpleMatch 'Waiting for Postgres' -Quiet)) {
+            Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*\postinstall.ps1*' } |
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    Check "v3.2.1 doesn't work" (-not (Test-Ready 5))
+}
+
+Add-Type @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+public static class MessageBoxes {
+    delegate bool EachWindow(IntPtr w, IntPtr p);
+    [DllImport("user32")] static extern bool EnumWindows(EachWindow f, IntPtr p);
+    [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder s, int n);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr w, uint m, IntPtr n, StringBuilder s);
+    [DllImport("user32")] static extern IntPtr GetDlgItem(IntPtr w, int id);
+    [DllImport("user32")] static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
+    // Presses Yes in every message box of these processes, or OK where that is all there is. Returns their texts.
+    public static string[] PressYes(uint[] processes) {
+        var texts = new List<string>();
+        EnumWindows((w, p) => {
+            uint pid; GetWindowThreadProcessId(w, out pid);
+            var s = new StringBuilder(4000); GetClassName(w, s, 100);
+            if (Array.IndexOf(processes, pid) < 0 || s.ToString() != "#32770") return true;
+            SendMessage(GetDlgItem(w, 0xFFFF), 0x000D, (IntPtr)4000, s); texts.Add(s.ToString());
+            int yes = GetDlgItem(w, 6) != IntPtr.Zero ? 6 : 2;   // a single OK has the number of Cancel
+            PostMessage(w, 0x0111, (IntPtr)yes, GetDlgItem(w, yes));
+            return true;
+        }, IntPtr.Zero);
+        return texts.ToArray();
+    }
+}
+'@
+
+# -Quietly: with the command that Windows has on record for that, which
+# management tools use. Otherwise by hand, with Yes to every question.
 function Uninstall-OnScreen {
-    param([string]$Label)
-    $code = Invoke-Unattended "$app\unins000.exe" $Label
-    # The uninstaller goes on in a copy of itself.
-    for ($i = 0; $i -lt 60 -and (Test-Path "$app\unins000.exe"); $i++) { Start-Sleep 1 }
-    Check 'the uninstaller ends well' ($code -eq 0) $code
+    param([switch]$Quietly)
+    if ($Quietly) {
+        $entry = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{D6FCB7E2-2B5A-4E11-A9F7-OS-CR-INSTALLER}}_is1'
+        Check 'the quiet command is /SILENT' ($entry.QuietUninstallString -eq "`"$app\unins000.exe`" /SILENT") $entry.QuietUninstallString
+        $p = Start-Process "$app\unins000.exe" -ArgumentList '/SILENT' -PassThru
+    } else {
+        $p = Start-Process "$app\unins000.exe" -PassThru
+    }
+    $null = $p.Handle
+    # The uninstaller goes on in a copy of itself, also after the first one ended.
+    $asked = @()
+    for ($end = (Get-Date).AddMinutes(3); (Get-Date) -lt $end; Start-Sleep -Milliseconds 500) {
+        $running = @(Get-Process | Where-Object { $_.Name -match '^(unins000|_unins|_iu)' })
+        if (-not $running) { break }
+        if (-not $Quietly) { $asked += [MessageBoxes]::PressYes([uint32[]]$running.Id) }
+    }
+    Check 'the uninstaller ends' (-not $running) ($running.Name -join ', ')
+    Check 'and ends well' ($p.HasExited -and $p.ExitCode -eq 0) $p.ExitCode
     $left = @(Get-Service -Name OnScreen, OnScreenRedis, OnScreenPostgres -ErrorAction SilentlyContinue)
     Check 'no service is left' ($left.Count -eq 0) ($left.Name -join ', ')
     $programs = @(Get-ChildItem $app -Recurse -Include *.exe, *.dll -ErrorAction SilentlyContinue)
     Check 'no program is left' ($programs.Count -eq 0) (($programs | Select-Object -First 5).Name -join ', ')
     Check 'the firewall is closed again' (-not (Get-NetFirewallRule -DisplayName 'OnScreen Server (LAN)' -ErrorAction SilentlyContinue))
+    if ($Quietly) {
+        Check 'the data is kept' (Test-Path "$data\pgdata\PG_VERSION")
+    } else {
+        Check 'it asks about the data' ([bool]($asked -like 'Remove the OnScreen database and logs*')) ($asked -join ' / ')
+        Check 'the data is gone' (-not (Test-Path $data))
+    }
+    Stop-IfFailed
 }
 
+# ------------------------------ using OnScreen ------------------------------
+
 function Test-Running {
-    Check 'OnScreen answers' (Test-Ready 90)
-    foreach ($s in @(('OnScreen', 'LocalSystem'), ('OnScreenRedis', 'LocalSystem'), ('OnScreenPostgres', 'NT AUTHORITY\NetworkService'))) {
-        $w = Get-CimInstance Win32_Service -Filter "Name='$($s[0])'"
-        Check "$($s[0]) runs, as $($s[1]), and starts with Windows" ($w.State -eq 'Running' -and $w.StartName -eq $s[1] -and $w.StartMode -eq 'Auto') "$($w.State), $($w.StartName), $($w.StartMode)"
+    param([switch]$OwnersDatabase)
+    Check 'OnScreen answers' (Test-Ready)
+    $accounts = @{ OnScreen = 'LocalSystem'; OnScreenRedis = 'LocalSystem'; OnScreenPostgres = 'NT AUTHORITY\NetworkService' }
+    if ($OwnersDatabase) {
+        $accounts.Remove('OnScreenPostgres')
+        Check 'our own database has no service' (-not (Get-Service OnScreenPostgres -ErrorAction SilentlyContinue))
+        Check "the owner's PostgreSQL is running" ((Get-Service $owners).Status -eq 'Running')
+    }
+    foreach ($name in $accounts.Keys) {
+        $w = Get-CimInstance Win32_Service -Filter "Name='$name'"
+        Check "$name runs, as $($accounts[$name]), and starts with Windows" ($w.State -eq 'Running' -and $w.StartName -eq $accounts[$name] -and $w.StartMode -eq 'Auto') "$($w.State), $($w.StartName), $($w.StartMode)"
     }
     Check 'the web app is served' ((Invoke-WebRequest "$url/" -UseBasicParsing -TimeoutSec 15).Content -match '<html')
-    foreach ($p in "$app\.env", "$app\service-onscreen.xml", "$data\pgdata", "$data\logs\postgres") {
+    foreach ($p in "$app\.env", "$app\service-onscreen.xml", "$data\pgdata", "$data\logs") {
         $open = @((Get-Acl $p).Access | Where-Object { $_.IdentityReference -match 'Users$|Everyone' })
         Check "ordinary users can't open $p" ($open.Count -eq 0) ($open.IdentityReference -join ', ')
     }
@@ -103,7 +206,7 @@ function Add-Data {
         Start-Sleep 1
     }
     $script:film = $item.id
-    Check 'the scan finds the film' ([bool]$film)
+    Check 'a new account can be made, and the scan finds the film' ([bool]$film)
     $null = Invoke-Api PUT "/api/v1/items/$film/progress" @{ view_offset_ms = 123000; duration_ms = 300000; state = 'paused' } $token
 }
 
@@ -115,36 +218,33 @@ function Test-Data {
 
 function Get-SecretKey { (Select-String "$app\.env" -Pattern '^SECRET_KEY="?([^"]+)').Matches[0].Groups[1].Value }
 
-function Show-Logs {
-    Write-Host "`n--- services"
-    Get-CimInstance Win32_Service -Filter "Name LIKE 'OnScreen%'" | Format-Table Name, State, StartName, ExitCode, PathName -Wrap | Out-String -Width 220 | Write-Host
-    foreach ($f in @(Get-ChildItem "$data\logs" -Recurse -File -ErrorAction SilentlyContinue | Where-Object Length) + @(Get-ChildItem $env:RUNNER_TEMP -Filter '*.log')) {
-        Write-Host "--- $($f.FullName)"
-        Get-Content $f.FullName -Tail 25 | ForEach-Object { Write-Host "  $_" }
-    }
-    Write-Host '--- event log'
-    foreach ($q in @{ LogName = 'Application'; ProviderName = 'PostgreSQL' }, @{ LogName = 'System'; ProviderName = 'Service Control Manager' }) {
-        Get-WinEvent -FilterHashtable ($q + @{ StartTime = (Get-Date).AddHours(-1) }) -ErrorAction SilentlyContinue |
-            Where-Object { $_.Message -match 'postgres|OnScreen|server' } | Select-Object -First 15 |
-            ForEach-Object { Write-Host "  $($_.TimeCreated.ToString('HH:mm:ss')) $($_.Message -replace '\s+', ' ')" }
-    }
+function Stop-All { & "$PSScriptRoot\stop-onscreen.ps1" -InstallDir $app; Check 'everything stops' ($LASTEXITCODE -eq 0) $LASTEXITCODE }
+
+function Start-OwnersPostgres { Set-Service $owners -StartupType Manual; Start-Service $owners }
+
+function Test-LogSays {
+    param([string]$Pattern)
+    $end = (Get-Content "$data\logs\install.log" -Tail 14) -join "`n"
+    Check 'install.log says why' ($end -match $Pattern) $end
 }
+
+# ----------------------------------- go ------------------------------------
 
 try {
     Step 'First install'
-    $code = Invoke-Unattended $New 'install'
-    Check 'Setup ends well' ($code -eq 0) $code
+    $begin = Get-Date
+    Install $New 'first'
     Test-Running
     Add-Data
-    Check 'Postgres writes its log' (@(Get-ChildItem "$data\logs\postgres" | Where-Object Length).Count -gt 0)
+    $events = @(Get-EventLog -LogName Application -Source OnScreenPostgres -After $begin.AddSeconds(-1) -ErrorAction SilentlyContinue)
+    Check 'the database reports to the event log' ([bool]($events | Where-Object { "$($_.ReplacementStrings)" -match 'ready to accept connections' })) "$($events.Count) events"
 
     Step 'Update while a film is being converted'
     $null = Invoke-Api POST "/api/v1/items/$film/transcode" @{ height = 240; position_ms = 0 } $token @{ 'X-Client-Capabilities' = 'videoDecoder=h264,audioDecoder=aac,container=mp4' }
     Start-Sleep 3
     $before = @(Get-Process server, ffmpeg -ErrorAction SilentlyContinue)
     Check 'the server and ffmpeg are running' ($before.Name -contains 'server' -and $before.Name -contains 'ffmpeg') ($before.Name -join ', ')
-    $code = Invoke-Unattended $New 'update'
-    Check 'Setup ends well' ($code -eq 0) $code
+    Install $New 'update'
     Check 'no file was in use' (-not (Select-String "$env:RUNNER_TEMP\update.log" -Pattern 'failed; code|in use' -Quiet))
     $still = @(Get-Process server, ffmpeg -ErrorAction SilentlyContinue | Where-Object { $before.Id -contains $_.Id })
     Check 'the old programs have ended' ($still.Count -eq 0) ($still.Name -join ', ')
@@ -152,8 +252,7 @@ try {
     Test-Data
 
     Step 'Everything stopped, then started the way Windows does it'
-    & "$app\stop-onscreen.ps1" -InstallDir $app
-    Check 'everything stops' ($LASTEXITCODE -eq 0) $LASTEXITCODE
+    Stop-All
     Start-Service OnScreen   # brings the other two along
     Test-Running
     Test-Data
@@ -163,55 +262,106 @@ try {
     Start-Service OnScreen
     Test-Running
     Test-Data
+    Start-Sleep 15   # Windows itself starts what was killed after 10 s: not in the middle of the next step
 
     Step "The database can't start: Setup says so, and the next try works"
-    & "$app\stop-onscreen.ps1" -InstallDir $app
-    $taken = '127.0.0.1', '::1' | ForEach-Object { New-Object Net.Sockets.TcpListener ([Net.IPAddress]$_), 5432 }
-    $taken | ForEach-Object { $_.Start() }
-    $code = Invoke-Unattended $New 'port-taken'
-    $taken | ForEach-Object { $_.Stop() }
-    Check 'Setup says that it failed' ($code -eq 100) $code
-    $end = (Get-Content "$data\logs\install.log" -Tail 14) -join "`n"
-    Check 'install.log says why' ($end -match 'postgres: .*could not bind' -and $end -match 'FAILED: ') $end
-    $code = Invoke-Unattended $New 'next-try'
-    Check 'the next try works' ($code -eq 0) $code
+    Stop-All
+    $conf = "$data\pgdata\postgresql.conf"
+    $good = Get-Content $conf
+    Add-Content $conf 'no_such_setting = 1'
+    Install $New 'bad-setting' -Expect 100
+    Test-LogSays '(?s)postgres: [^\n]*no_such_setting.*FAILED: '
+    Set-Content $conf $good -Encoding ASCII
+    Install $New 'good-setting'
     Test-Running
     Test-Data
 
-    Step 'Uninstall, and install again with the data kept'
+    Step 'Another PostgreSQL has the port: Setup says so, and the next try works'
+    Stop-All
+    Start-OwnersPostgres
+    Install $New 'port-taken' -Expect 100
+    Test-LogSays 'FAILED: [^\n]*another program uses port 5432[^\n]*postgres'
+    Stop-Service $owners
+    Install $New 'port-free'
+    Test-Running
+    Test-Data
+
+    Step 'Uninstall quietly, and install again'
     $key = Get-SecretKey
-    Uninstall-OnScreen 'uninstall'
-    Check 'the data is kept' (Test-Path "$data\pgdata\PG_VERSION")
-    $code = Invoke-Unattended $New 'install-again'
-    Check 'Setup ends well' ($code -eq 0) $code
+    Uninstall-OnScreen -Quietly
+    Install $New 'again'
     Test-Running
     Test-Data
 
-    Step 'Uninstall, delete the data, and install again'
-    Uninstall-OnScreen 'uninstall-2'
-    Remove-Item -Recurse -Force $data
-    $code = Invoke-Unattended $New 'install-new-data'
-    Check 'Setup ends well' ($code -eq 0) $code
+    Step 'Uninstall and delete the data, and install again'
+    Uninstall-OnScreen
+    Start-OwnersPostgres
+    Install $New 'again-port-taken' -Expect 100
+    Test-LogSays 'FAILED: another program uses port 5432[^\n]*postgres'
+    Stop-Service $owners
+    Install $New 'again-new-data'
     Test-Running
     Check 'the SECRET_KEY is the same, so old backups stay readable' ((Get-SecretKey) -eq $key)
-    Add-Data   # a first account can be made again
+    Add-Data
 
-    Step 'From the last release to this one'
-    Uninstall-OnScreen 'uninstall-3'
-    Remove-Item -Recurse -Force $data, $app
-    $code = Invoke-Unattended $Old 'last-release'
-    $worked = Test-Ready 45   # not up to v3.2.1: Postgres never started there
-    Write-Host "       $(Split-Path -Leaf $Old): exit $code, OnScreen answers: $worked"
-    if ($worked) { Add-Data }
+    Step 'From v3.2.1, whose database never started'
+    Uninstall-OnScreen
+    Remove-Item -Recurse -Force $app
+    Install-Broken
     $key = Get-SecretKey
-    $code = Invoke-Unattended $New 'update-from-last-release'
-    Check 'Setup ends well' ($code -eq 0) $code
+    Install $New 'from-v3.2.1'
     Test-Running
     Check 'the SECRET_KEY is the same' ((Get-SecretKey) -eq $key)
-    if ($worked) { Test-Data } else { Add-Data }
+    Add-Data
+
+    Step "From v3.2.1 that works, because it uses its owner's PostgreSQL"
+    Uninstall-OnScreen
+    Remove-Item -Recurse -Force $app
+    Install-Broken
+    Stop-All
+    Start-OwnersPostgres
+    $password = (Select-String "$app\.env" -Pattern '^DATABASE_URL="postgres://postgres:([^@]+)@').Matches[0].Groups[1].Value
+    $env:PGPASSWORD = 'root'   # the image's
+    & "$app\pgsql\bin\psql.exe" -X -h localhost -U postgres -c "ALTER ROLE postgres PASSWORD '$password'" -c 'CREATE DATABASE onscreen'
+    if ($LASTEXITCODE -ne 0) { throw "the owner's PostgreSQL could not be prepared" }
+    Install $V321 'v3.2.1-again'
+    Check 'v3.2.1 works' (Test-Ready)
+    Add-Data
+
+    Step "Setup can't go on, because a program is in use: v3.2.1 runs again"
+    Copy-Item "$env:SystemRoot\System32\PING.EXE" "$app\redis\busy.exe"
+    $busy = Start-Process "$app\redis\busy.exe" -ArgumentList '-n 900 127.0.0.1' -WindowStyle Hidden -PassThru
+    Install $New 'busy' -Expect 7
+    Stop-Process -Id $busy.Id
+    $busy.WaitForExit()
+    Remove-Item "$app\redis\busy.exe"
+    Check 'v3.2.1 works' (Test-Ready)
+    Test-Data
+
+    Step "Now it can: the owner's PostgreSQL stays in use"
+    Install $New 'from-v3.2.1-owners'
+    Test-Running -OwnersDatabase
+    Test-Data
+    Install $New 'owners-again'
+    Test-Running -OwnersDatabase
+    Test-Data
+    Stop-Service $owners
+
+    if ($Last) {
+        Step 'From the last release'
+        Uninstall-OnScreen
+        Remove-Item -Recurse -Force $app
+        Install $Last 'last'
+        Check 'the last release works' (Test-Ready)
+        Add-Data
+        Install $New 'from-last'
+        Test-Running
+        Test-Data
+    }
 } catch {
     $script:failed++
     Write-Host "::error::stopped at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
 }
-if ($script:failed) { Show-Logs; Write-Host "`n$($script:failed) failed"; exit 1 }
+Stop-IfFailed
 Write-Host "`nall right"
+exit 0
