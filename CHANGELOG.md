@@ -140,6 +140,10 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   minutes, during which a reverse proxy showed a 502. It now does that in
   the background. A file added to a folder it hasn't reached yet is found
   by the next scan.
+- **Windows: new files are still noticed after many folders arrived at once**,
+  as when an archive is unpacked into a library. The library's folder watcher
+  could hang then, and new files only turned up with the next scan, until the
+  server was restarted.
 - **Remote access**: the port that OnScreen opens on your router no longer
   closes when the database can't be reached for a moment. That counted as the
   setting being turned off, and cut access from outside for half a minute or
