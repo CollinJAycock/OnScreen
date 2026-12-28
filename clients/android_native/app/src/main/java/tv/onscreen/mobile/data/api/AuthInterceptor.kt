@@ -100,6 +100,8 @@ class AuthInterceptor(private val prefs: ServerPrefs) : Interceptor {
 
         val authed = request.newBuilder()
             .header("Authorization", "Bearer $token")
+            // Which app this is (internal/api/linked.go on the server).
+            .header("X-OnScreen-App", "android")
             .apply {
                 // A call made ON BEHALF of another device (the Chromecast the
                 // phone casts to — OnScreenApi.playbackDecisionFor /

@@ -209,6 +209,31 @@ func TestLyrics_Get_LRCLIBHitPersistsAndReturns(t *testing.T) {
 	}
 }
 
+// ── a linked server's track isn't looked up or written to ────────────────────
+
+func TestLyrics_Get_LinkedTrackIsNotLookedUp(t *testing.T) {
+	item := lyricsTrackItem()
+	store := &fakeLyricsStore{}
+	fetcher := &fakeLyricsFetcher{res: lyrics.Result{Plain: "from elsewhere"}}
+	h := NewLyricsHandler(store, &fakeLyricsItems{item: item}, fetcher, slog.Default()).WithLibraryAccess(allowAllLibraries{}).
+		WithLinked(func(_ context.Context, id uuid.UUID) bool { return id == item.ID })
+	get := func() LyricsResponse {
+		rec := httptest.NewRecorder()
+		h.Get(rec, lyricsRequest(t, item.ID.String(), &auth.Claims{UserID: uuid.New()}))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status: %d", rec.Code)
+		}
+		return decodeLyrics(t, rec.Body.Bytes())
+	}
+	if got := get(); got != (LyricsResponse{}) || fetcher.called || store.setCalls != 0 {
+		t.Errorf("got %+v, looked up: %v, writes: %d", got, fetcher.called, store.setCalls)
+	}
+	store.plain = "came with it"
+	if got := get(); got.Plain != "came with it" {
+		t.Errorf("got %+v", got)
+	}
+}
+
 // ── nil fetcher: cache miss returns empty without fetching ───────────────────
 
 func TestLyrics_Get_NilFetcherReturnsEmpty(t *testing.T) {

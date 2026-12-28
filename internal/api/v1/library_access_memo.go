@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/onscreen/onscreen/internal/domain/library"
 )
 
 // libraryAccessMemoTTL is how long a (user, library) grant check is reused.
@@ -25,6 +27,8 @@ type libraryAccessKey struct {
 	user    uuid.UUID
 	library uuid.UUID
 	admin   bool
+	// hidden: a request that sees nothing of linked servers.
+	hidden bool
 }
 
 type libraryAccessEntry struct {
@@ -64,7 +68,7 @@ func (m *libraryAccessMemo) clock() time.Time {
 }
 
 func (m *libraryAccessMemo) CanAccessLibrary(ctx context.Context, userID, libraryID uuid.UUID, isAdmin bool) (bool, error) {
-	key := libraryAccessKey{user: userID, library: libraryID, admin: isAdmin}
+	key := libraryAccessKey{user: userID, library: libraryID, admin: isAdmin, hidden: library.LinkedHidden(ctx)}
 	now := m.clock()
 	m.mu.Lock()
 	if e, ok := m.m[key]; ok && now.Sub(e.at) < libraryAccessMemoTTL {

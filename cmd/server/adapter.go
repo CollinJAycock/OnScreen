@@ -98,6 +98,9 @@ func genLibToLib(g gen.Library) library.Library {
 		CreatedAt:               mustTimeTZ(g.CreatedAt),
 		UpdatedAt:               mustTimeTZ(g.UpdatedAt),
 		DeletedAt:               pgtimeTZ(g.DeletedAt),
+		LinkID:                  g.LinkID.Bytes, // the zero UUID when NULL
+		LinkState:               g.LinkState,
+		LinkSyncedAt:            pgtimeTZ(g.LinkSyncedAt),
 	}
 }
 

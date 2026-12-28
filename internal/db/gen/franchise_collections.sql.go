@@ -39,6 +39,7 @@ LEFT JOIN media_item_tmdb_collections l ON l.media_item_id = mi.id
 WHERE mi.type = 'movie'
   AND mi.deleted_at IS NULL
   AND mi.tmdb_id IS NOT NULL
+  AND mi.library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
   AND (l.media_item_id IS NULL OR l.tmdb_id <> mi.tmdb_id)
 `
 
@@ -166,6 +167,7 @@ FROM media_items mi
 WHERE mi.type = 'movie'
   AND mi.deleted_at IS NULL
   AND mi.tmdb_id = ANY($2::int[])
+  AND mi.library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
 ON CONFLICT (media_item_id) DO UPDATE
 SET tmdb_id = EXCLUDED.tmdb_id,
     tmdb_collection_id = EXCLUDED.tmdb_collection_id,
@@ -304,6 +306,7 @@ LEFT JOIN media_item_tmdb_collections l ON l.media_item_id = mi.id
 WHERE mi.type = 'movie'
   AND mi.deleted_at IS NULL
   AND mi.tmdb_id IS NOT NULL
+  AND mi.library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
   AND (l.media_item_id IS NULL OR l.tmdb_id <> mi.tmdb_id)
 ORDER BY mi.created_at, mi.id
 LIMIT $1::int

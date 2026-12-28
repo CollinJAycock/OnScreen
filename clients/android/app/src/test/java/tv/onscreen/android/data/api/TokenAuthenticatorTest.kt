@@ -14,6 +14,8 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
+import tv.onscreen.android.BuildConfig
+import tv.onscreen.android.data.device.isFireTv
 import tv.onscreen.android.data.model.TokenPair
 import tv.onscreen.android.data.prefs.ServerPrefs
 
@@ -84,6 +86,26 @@ class TokenAuthenticatorTest {
         .code(401)
         .message("Unauthorized")
         .build()
+
+    @Test
+    fun `the server is told which app this is, and nobody else`() {
+        val http = client(prefs(serverUrl = server.url("/").toString().trimEnd('/')), api())
+        server.enqueue(MockResponse().setResponseCode(200))
+        thirdParty.enqueue(MockResponse().setResponseCode(200))
+        for (host in listOf(server, thirdParty)) {
+            http.newCall(Request.Builder().url(host.url("/api/v1/libraries")).build()).execute().close()
+        }
+        assertThat(server.takeRequest().getHeader("X-OnScreen-App")).isEqualTo(if (BuildConfig.FLAVOR == "firetv") "firetv" else "androidtv")
+        assertThat(thirdParty.takeRequest().getHeader("X-OnScreen-App")).isNull()
+    }
+
+    @Test
+    fun `a Fire TV is told apart`() {
+        assertThat(isFireTv("Amazon", "AFTKA")).isTrue()
+        assertThat(isFireTv(null, "AFTMM")).isTrue()
+        assertThat(isFireTv("Sony", "BRAVIA XR")).isFalse()
+        assertThat(isFireTv(null, null)).isFalse()
+    }
 
     // ── The leak, end to end ────────────────────────────────────────────────
 

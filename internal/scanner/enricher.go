@@ -4,6 +4,7 @@ package scanner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/onscreen/onscreen/internal/domain/media"
+	"github.com/onscreen/onscreen/internal/mediastore"
 	"github.com/onscreen/onscreen/internal/metadata"
 	"github.com/onscreen/onscreen/internal/metadata/anilist"
 	"github.com/onscreen/onscreen/internal/metadata/animedb"
@@ -404,6 +406,17 @@ func inShowCascade(ctx context.Context) bool {
 	return v
 }
 
+// ErrLinked refuses a title of a linked server (internal/linkshare): its
+// details and artwork come from there.
+var ErrLinked = errors.New("title belongs to a linked server")
+
+func ownTitle(file *media.File) error {
+	if file != nil && mediastore.IsRemote(file.FilePath) {
+		return ErrLinked
+	}
+	return nil
+}
+
 // Enrich implements MetadataAgent. It's called for newly discovered files.
 // Errors are logged but never propagated — a metadata failure must not abort a scan.
 //
@@ -412,6 +425,9 @@ func inShowCascade(ctx context.Context) bool {
 // plugin pass runs even when the built-in pass failed or had no agent: a
 // plugin may be the only source an item has.
 func (e *Enricher) Enrich(ctx context.Context, item *media.Item, file *media.File) error {
+	if err := ownTitle(file); err != nil {
+		return err
+	}
 	ctx = e.withLibraryLanguage(ctx, item.LibraryID)
 	err := e.enrichBuiltIn(ctx, item, file)
 	fileName := ""
@@ -2418,6 +2434,10 @@ func (e *Enricher) MatchItem(ctx context.Context, itemID uuid.UUID, tmdbID int) 
 		return fmt.Errorf("no active file for item %s or its descendants", itemID)
 	}
 
+	if err := ownTitle(file); err != nil {
+		return err
+	}
+
 	switch item.Type {
 	case "show":
 		return e.matchShow(ctx, agent, item, file, tmdbID)
@@ -2840,6 +2860,9 @@ func (e *Enricher) SetItemPoster(ctx context.Context, itemID uuid.UUID, posterUR
 	}
 	if file == nil {
 		return fmt.Errorf("no active file under item %s — can't resolve art directory", itemID)
+	}
+	if err := ownTitle(file); err != nil {
+		return err
 	}
 
 	var artDir string

@@ -1121,5 +1121,13 @@
   "lib.links.unreachable": "It can't be reached. This server keeps trying.",
   "lib.links.refused": "It answered but refused this server. The other home may have ended the link.",
   "lib.links.wrongServer": "A different OnScreen server answered at its address.",
-  "lib.links.notOnScreen": "Something answered at its address, but it isn't an OnScreen link port."
+  "lib.links.notOnScreen": "Something answered at its address, but it isn't an OnScreen link port.",
+  "ui.bulkEdit.skippedLinked": "{n} on a linked server",
+  "ui.bulkEdit.reason.linked": "on a linked server",
+  "lib.links.from": "From {server}",
+  "lib.links.fromOffline": "From {server}, which isn't reachable right now",
+  "lib.links.fromWithdrawn": "{server} doesn't share this any more",
+  "lib.links.stateCopying": "Getting the list of titles…",
+  "lib.links.stateFailed": "The last update didn't finish. This server keeps trying.",
+  "lib.links.stateWithdrawn": "Not shared any more. Its titles are hidden. What people watched is kept until you delete the library."
 }

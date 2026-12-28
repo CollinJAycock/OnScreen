@@ -327,6 +327,10 @@ type Library struct {
 	NfoCollections          string             `json:"nfo_collections"`
 	EpisodeOrder            string             `json:"episode_order"`
 	SaveNfo                 bool               `json:"save_nfo"`
+	LinkID                  pgtype.UUID        `json:"link_id"`
+	LinkLibraryID           pgtype.UUID        `json:"link_library_id"`
+	LinkSyncedAt            pgtype.Timestamptz `json:"link_synced_at"`
+	LinkState               string             `json:"link_state"`
 }
 
 type LibraryAccess struct {
@@ -362,6 +366,7 @@ type Link struct {
 	LastSeenAt       pgtype.Timestamptz `json:"last_seen_at"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	Offers           []byte             `json:"offers"`
 }
 
 type LinkInvite struct {
@@ -372,6 +377,27 @@ type LinkInvite struct {
 	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
 	UsedBy     []byte             `json:"used_by"`
 	UsedAt     pgtype.Timestamptz `json:"used_at"`
+}
+
+type LinkItem struct {
+	ItemID         uuid.UUID `json:"item_id"`
+	LibraryID      uuid.UUID `json:"library_id"`
+	RemoteID       uuid.UUID `json:"remote_id"`
+	Hash           *int64    `json:"hash"`
+	Bytes          int32     `json:"bytes"`
+	ImdbRating     *float64  `json:"imdb_rating"`
+	ImdbVotes      *int32    `json:"imdb_votes"`
+	RottenTomatoes *int16    `json:"rotten_tomatoes"`
+	Metacritic     *int16    `json:"metacritic"`
+	Duplicate      bool      `json:"duplicate"`
+}
+
+type LinkShare struct {
+	LinkID        uuid.UUID          `json:"link_id"`
+	LibraryID     uuid.UUID          `json:"library_id"`
+	MaxRating     *string            `json:"max_rating"`
+	BlockedLabels []string           `json:"blocked_labels"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 }
 
 type MediaCredit struct {

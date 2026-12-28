@@ -159,13 +159,18 @@ func (s *PGStore) End(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
-// finish ends or removes a link, together with the invite it came from.
+// finish ends or removes a link, together with what was shared over it and
+// the invite it came from.
 func (s *PGStore) finish(ctx context.Context, do func(*gen.Queries) (gen.Link, error)) (Peer, error) {
 	var out Peer
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
 		var err error
 		if out, err = one(do(q)); err != nil {
+			return err
+		}
+		// Nothing stays shared: if the two link again, it starts empty.
+		if err := q.DeleteLinkShares(ctx, out.ID); err != nil {
 			return err
 		}
 		return q.DeleteLinkInvitesUsedBy(ctx, out.Fingerprint[:])

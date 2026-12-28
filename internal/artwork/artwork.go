@@ -155,6 +155,17 @@ func (m *Manager) Store() mediastore.Store {
 	return m.store
 }
 
+// LocalIn is m for pictures on this server's own disk, wherever the libraries'
+// are, that keeps the resized ones in dir.
+func (m *Manager) LocalIn(dir string) *Manager {
+	if m == nil {
+		return nil
+	}
+	l := *m
+	l.store, l.cachePath = nil, dir
+	return &l
+}
+
 // DownloadPoster downloads a poster image into absDir/poster.jpg.
 // absDir is the absolute directory path (e.g. the folder containing the media file).
 // Returns the absolute path of the saved file. Skips re-download if a file

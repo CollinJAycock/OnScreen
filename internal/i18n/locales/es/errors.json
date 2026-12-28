@@ -319,5 +319,8 @@
   "links.inviteUsed": "Esta invitación ya se usó o se retiró. Pide una nueva.",
   "links.noWayIn": "Ninguno de los dos servidores puede llegar al otro. Uno de los dos necesita un puerto abierto: activa «Permitir que otros servidores se conecten aquí» en uno de ellos.",
   "links.disabled": "Primero activa los servidores vinculados.",
-  "links.peerFailed": "Se llegó al otro servidor, pero no terminó. Inténtalo de nuevo en un momento."
+  "links.peerFailed": "Se llegó al otro servidor, pero no terminó. Inténtalo de nuevo en un momento.",
+  "links.notHere": "Este título está en un servidor vinculado, así que eso solo se puede hacer allí.",
+  "links.notShared": "El otro servidor ya no comparte esa biblioteca.",
+  "links.alreadyAdded": "Esa biblioteca ya se ha añadido."
 }

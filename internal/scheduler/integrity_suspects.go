@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/onscreen/onscreen/internal/domain/media"
+	"github.com/onscreen/onscreen/internal/mediastore"
 )
 
 // IntegritySuspectSource hands out the files a transcode flagged as possibly
@@ -81,6 +82,9 @@ func (d *IntegritySuspectDrainer) DrainOnce(ctx context.Context) int {
 		}
 		if f.IntegrityStatus != "" && f.IntegrityStatus != media.IntegrityUnchecked {
 			continue // already judged; a changed file is reset to unchecked by the scanner
+		}
+		if mediastore.IsRemote(f.FilePath) {
+			continue // the server that has the file judges it
 		}
 		var durationMS int64
 		if f.DurationMS != nil {

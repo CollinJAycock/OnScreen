@@ -4,6 +4,11 @@ import android.os.Build
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** Whether this is an Amazon Fire TV: their models all start with "AFT"
+ *  (AFTKA, AFTMM, AFTKMST12, etc.) and the manufacturer is "Amazon". */
+fun isFireTv(manufacturer: String? = Build.MANUFACTURER, model: String? = Build.MODEL): Boolean =
+    manufacturer?.trim().equals("Amazon", ignoreCase = true) || model?.trim().orEmpty().startsWith("AFT")
+
 /**
  * Stable, human-readable label for this device in the cross-device
  * picker (`/api/v1/playback/devices`) and the watch_events.client_name
@@ -44,13 +49,7 @@ class ClientName @Inject constructor(
         val model = Build.MODEL?.trim().orEmpty()
         val manufacturer = Build.MANUFACTURER?.trim().orEmpty()
 
-        val platform = when {
-            // Amazon Fire TV models all start with "AFT" (AFTKA, AFTMM,
-            // AFTKMST12, etc.). Manufacturer is "Amazon".
-            manufacturer.equals("Amazon", ignoreCase = true) ||
-                model.startsWith("AFT") -> "Fire TV"
-            else -> "Android TV"
-        }
+        val platform = if (isFireTv()) "Fire TV" else "Android TV"
 
         // Some manufacturers report MODEL with the manufacturer baked in
         // ("Sony Bravia XR-65A95K"). Avoid double-printing in that case.

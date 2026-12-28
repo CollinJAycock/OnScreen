@@ -4,25 +4,49 @@ import (
 	"context"
 	"log/slog"
 	"net/netip"
+	"slices"
+	"sync"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	v1 "github.com/onscreen/onscreen/internal/api/v1"
+	"github.com/onscreen/onscreen/internal/artwork"
 	"github.com/onscreen/onscreen/internal/audit"
 	"github.com/onscreen/onscreen/internal/config"
+	"github.com/onscreen/onscreen/internal/db/gen"
+	"github.com/onscreen/onscreen/internal/domain/library"
 	"github.com/onscreen/onscreen/internal/domain/settings"
 	"github.com/onscreen/onscreen/internal/link"
+	"github.com/onscreen/onscreen/internal/linkshare"
 	"github.com/onscreen/onscreen/internal/portmap"
 	"github.com/onscreen/onscreen/internal/valkey"
 )
 
 type linkDeps struct {
-	cfg      *config.Config
-	settings *settings.Service
-	pool     *pgxpool.Pool
-	kv       *valkey.Client
-	audit    *audit.Logger
-	logger   *slog.Logger
+	cfg       *config.Config
+	settings  *settings.Service
+	pool      *pgxpool.Pool
+	kv        *valkey.Client
+	audit     *audit.Logger
+	artwork   *artwork.Manager
+	libraries *library.Service
+	libList   *libraryListCache
+	// copied is told when a linked library's titles changed.
+	copied func(library uuid.UUID)
+	logger *slog.Logger
+}
+
+// links is what linked servers are made of. manager, mapper, sync and art are
+// nil when this server's key can't be read.
+type links struct {
+	manager *link.Manager
+	mapper  *portmap.Mapper
+	sync    *linkshare.Syncer
+	art     *linkshare.ArtCache
+	handler *v1.LinksHandler
+	servers *linkedServers
 }
 
 // buildLinks wires linked servers (Settings ▸ Linked servers). Everything is
@@ -31,12 +55,13 @@ type linkDeps struct {
 // The manager and the mapper are nil when this server's key can't be read.
 // The rest of the server runs, and the page says what to do; a new key would
 // silently break every existing link.
-func buildLinks(ctx context.Context, d linkDeps) (*link.Manager, *portmap.Mapper, *v1.LinksHandler) {
+func buildLinks(ctx context.Context, d linkDeps) links {
 	store := link.NewPGStore(d.pool)
+	servers := &linkedServers{q: gen.New(d.pool), libs: d.libList, peers: store.Peers}
 	id, err := linkIdentity(ctx, d.settings)
 	if err != nil {
 		d.logger.ErrorContext(ctx, "linked servers are unavailable", "err", err)
-		return nil, nil, v1.NewLinksHandler(d.settings, store, nil, d.cfg.ServerName, d.cfg.LinkListenAddr, d.logger).WithAudit(d.audit)
+		return links{servers: servers, handler: v1.NewLinksHandler(d.settings, store, nil, d.cfg.ServerName, d.cfg.LinkListenAddr, d.logger).WithAudit(d.audit)}
 	}
 
 	routerShared := portmap.SharedStatus{KV: d.kv, Key: "link"}
@@ -57,8 +82,27 @@ func buildLinks(ctx context.Context, d linkDeps) (*link.Manager, *portmap.Mapper
 		return portmap.Status{State: portmap.StateStandby}
 	}
 
+	// The two need each other: what this server shares is asked for over the
+	// link, and what is copied from others is asked for through it.
+	var syncer *linkshare.Syncer
+	told := func(p link.Peer) { syncer.Told(p.ID) }
+	share := linkshare.NewShare(d.pool, d.artwork, func(ctx context.Context, id uuid.UUID) []string {
+		libs, err := d.libList.Libraries(ctx)
+		if err != nil {
+			return nil
+		}
+		for _, l := range libs {
+			if l.ID == id {
+				return l.Paths
+			}
+		}
+		return nil
+	}, told, []byte(d.cfg.SecretKey), d.logger)
+
 	shared := link.SharedStatus{KV: d.kv}
 	mgr := link.New(link.Config{
+		Serve:      share.Handler,
+		Linked:     told,
 		Identity:   id,
 		Store:      store,
 		Version:    version,
@@ -83,10 +127,87 @@ func buildLinks(ctx context.Context, d linkDeps) (*link.Manager, *portmap.Mapper
 		Publish: shared.Publish,
 		Shared:  shared.Load,
 	})
+	servers.status = mgr.Status
+	art := linkshare.NewArtCache(linkArtDir(d.cfg), d.pool, mgr, d.logger)
+	syncer = linkshare.NewSyncer(d.pool, store, mgr, d.libraries, art, linkshare.Hooks{Changed: d.libList.Invalidate, Copied: d.copied}, d.logger)
 	h := v1.NewLinksHandler(d.settings, store, mgr, d.cfg.ServerName, d.cfg.LinkListenAddr, d.logger).
 		WithRouter(router, mapper.Kick).
+		WithSharing(syncer).
 		WithAudit(d.audit)
-	return mgr, mapper, h
+	return links{manager: mgr, mapper: mapper, sync: syncer, art: art, handler: h, servers: servers}
+}
+
+// linkArtDir holds the pictures fetched from linked servers.
+func linkArtDir(cfg *config.Config) string { return cfg.CacheSubdir("link-art") }
+
+// linkedServers says which linked server a library comes from, and whether
+// that server can be reached.
+type linkedServers struct {
+	q      *gen.Queries
+	libs   *libraryListCache
+	peers  func(ctx context.Context) ([]link.Peer, error)
+	status func(ctx context.Context) link.Status // nil: no links on this server
+
+	mu     sync.Mutex
+	at     time.Time
+	byLink map[uuid.UUID]v1.LinkedInfo
+}
+
+// linkedInfoFor is how long names and states are reused: every page that shows
+// a title or lists the libraries asks for them.
+const linkedInfoFor = 5 * time.Second
+
+// Info describes the server behind a linked library; nil for this server's own.
+func (s *linkedServers) Info(ctx context.Context, libraryID uuid.UUID) *v1.LinkedInfo {
+	libs, err := s.libs.Libraries(ctx)
+	if err != nil {
+		return nil
+	}
+	for _, l := range libs {
+		if l.ID != libraryID {
+			continue
+		}
+		if !l.Linked() {
+			return nil
+		}
+		info := s.server(ctx, l.LinkID)
+		if l.LinkState == linkshare.StateWithdrawn {
+			info.State = l.LinkState
+		}
+		return &info
+	}
+	return nil
+}
+
+func (s *linkedServers) server(ctx context.Context, id uuid.UUID) v1.LinkedInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.byLink == nil || time.Since(s.at) > linkedInfoFor {
+		peers, err := s.peers(ctx)
+		if err != nil {
+			return s.byLink[id]
+		}
+		online := map[uuid.UUID]bool{}
+		if s.status != nil {
+			for _, p := range s.status(ctx).Peers {
+				online[p.ID] = p.Connected
+			}
+		}
+		s.byLink, s.at = map[uuid.UUID]v1.LinkedInfo{}, time.Now()
+		for _, p := range peers {
+			s.byLink[p.ID] = v1.LinkedInfo{Server: p.DisplayName(), Online: online[p.ID] && p.Status == link.StatusActive}
+		}
+	}
+	return s.byLink[id]
+}
+
+// IsLinked reports whether a library, title or file belongs to a linked server.
+func (s *linkedServers) IsLinked(ctx context.Context, id uuid.UUID) (bool, error) {
+	// Most servers have none, and the check is on the path of every stream.
+	if libs, err := s.libs.Libraries(ctx); err == nil && !slices.ContainsFunc(libs, library.Library.Linked) {
+		return false, nil
+	}
+	return s.q.IsLinked(ctx, id)
 }
 
 // mappedAddress is the public address and port a router gave out.

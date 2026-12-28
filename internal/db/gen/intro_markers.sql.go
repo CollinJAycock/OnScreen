@@ -213,6 +213,7 @@ WITH candidates AS (
     WHERE s.library_id = $2
       AND s.type = 'season'
       AND s.deleted_at IS NULL
+      AND s.library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
       AND (
         NOT EXISTS (
           SELECT 1 FROM intro_markers im

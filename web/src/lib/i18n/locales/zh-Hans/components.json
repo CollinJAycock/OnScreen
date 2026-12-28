@@ -1078,5 +1078,13 @@
   "lib.links.unreachable": "无法连接到对方。此服务器会继续尝试。",
   "lib.links.refused": "对方有响应，但拒绝了此服务器。对方可能已终止关联。",
   "lib.links.wrongServer": "在对方地址响应的是另一台 OnScreen 服务器。",
-  "lib.links.notOnScreen": "对方地址有响应，但不是 OnScreen 关联端口。"
+  "lib.links.notOnScreen": "对方地址有响应，但不是 OnScreen 关联端口。",
+  "ui.bulkEdit.skippedLinked": "{n} 个位于已关联的服务器上",
+  "ui.bulkEdit.reason.linked": "位于已关联的服务器上",
+  "lib.links.from": "来自 {server}",
+  "lib.links.fromOffline": "来自 {server}，目前无法连接",
+  "lib.links.fromWithdrawn": "{server} 已不再共享此内容",
+  "lib.links.stateCopying": "正在获取内容列表…",
+  "lib.links.stateFailed": "上次更新未完成。此服务器会继续尝试。",
+  "lib.links.stateWithdrawn": "已不再共享。其内容已隐藏。在你删除该媒体库之前，观看记录会保留。"
 }

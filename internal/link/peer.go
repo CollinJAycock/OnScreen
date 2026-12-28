@@ -299,6 +299,9 @@ func (m *Manager) keepConnected(ctx context.Context, p *peerState) {
 		if p.connected() {
 			if up.IsZero() {
 				up = time.Now()
+				if m.cfg.Linked != nil {
+					m.cfg.Linked(p.snapshot())
+				}
 			}
 			p.setProblem("")
 			m.refresh(ctx, p)
@@ -623,6 +626,12 @@ func (m *Manager) handler(p *peerState, c *conn) http.Handler {
 		m.Kick()
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, own := mux.Handler(r); own == "" && m.cfg.Serve != nil {
+			if row := p.snapshot(); row.Status == StatusActive {
+				m.cfg.Serve(row).ServeHTTP(w, r)
+				return
+			}
+		}
 		// Per peer and not per connection, or reconnecting would reset it.
 		if !p.requests.Allow() {
 			http.Error(w, "too many requests", http.StatusTooManyRequests)

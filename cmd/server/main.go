@@ -678,6 +678,10 @@ func run() error {
 		}
 		roots := make([]api.ArtworkRoot, 0, len(libs))
 		for _, lib := range libs {
+			if lib.Linked() {
+				roots = append(roots, api.ArtworkRoot{LibraryID: lib.ID, Paths: []string{linkArtDir(cfg)}, IsPrivate: true, Linked: true})
+				continue
+			}
 			roots = append(roots, api.ArtworkRoot{
 				LibraryID: lib.ID,
 				Paths:     lib.Paths,
@@ -1410,9 +1414,20 @@ func run() error {
 		WithAudit(auditLogger)
 
 	// ── Linked servers ───────────────────────────────────────────────────────
-	linkManager, linkPortMapper, linksHandler := buildLinks(ctx, linkDeps{
+	var linkedCopied func(library uuid.UUID) // set once the music handler exists
+	links := buildLinks(ctx, linkDeps{
 		cfg: cfg, settings: settingsSvc, pool: rwPool, kv: valkeyClient, audit: auditLogger, logger: logger,
+		artwork: artworkMgr, libraries: libSvc, libList: libList,
+		copied: func(id uuid.UUID) { linkedCopied(id) },
 	})
+	libHandler.WithLinked(links.servers.Info)
+	itemHandler.WithLinked(links.servers.Info)
+	// Nothing is looked up for a linked title: its details come from its server.
+	notLookedUp := func(ctx context.Context, id uuid.UUID) bool {
+		linked, err := links.servers.IsLinked(ctx, id)
+		return linked || err != nil
+	}
+	lyricsHandler.WithLinked(notLookedUp)
 
 	// ── Email / SMTP (settings-driven) ───────────────────────────────────────
 	// Sender resolves SMTPConfig on every Send so admins can rotate creds and
@@ -1629,6 +1644,7 @@ func run() error {
 	// Similar artists and instant mixes cache each music library's artist
 	// statistics; a finished scan drops that library's copy.
 	musicHandler := v1.NewMusicHandler(gen.New(roPool), logger).WithLibraryAccess(libSvc)
+	linkedCopied = musicHandler.LibraryScanned
 	libEnqueuer.scanned = musicHandler
 
 	// Start watching all libraries that already exist (from a previous run).
@@ -1644,7 +1660,9 @@ func run() error {
 	if existingLibs, err := libSvc.List(ctx); err == nil {
 		go func() {
 			for _, lib := range existingLibs {
-				libEnqueuer.watchLibrary(lib.ID, lib.Paths)
+				if !lib.Linked() {
+					libEnqueuer.watchLibrary(lib.ID, lib.Paths)
+				}
 			}
 		}()
 	} else {
@@ -1663,9 +1681,11 @@ func run() error {
 		if err != nil {
 			return nil, err
 		}
-		ids := make([]uuid.UUID, len(libs))
-		for i, l := range libs {
-			ids[i] = l.ID
+		ids := make([]uuid.UUID, 0, len(libs))
+		for _, l := range libs {
+			if !l.Linked() {
+				ids = append(ids, l.ID)
+			}
 		}
 		return ids, nil
 	})
@@ -1910,12 +1930,18 @@ func run() error {
 		svc:      mediaSvc,
 		agentFn:  agentFn,
 		enricher: metaAgent,
+		linked:   notLookedUp,
 		logger:   logger,
 	}, logger).WithLibraryAccess(libSvc)
 	studioHandler := v1.NewStudioHandler(studioSvc, logger).WithLibraryAccess(libSvc)
 
 	// ── Router ────────────────────────────────────────────────────────────────
+	var linkedArt func(ctx context.Context, relPath string) error
+	if links.art != nil {
+		linkedArt = links.art.Ensure
+	}
 	h := &api.Handlers{
+		LinkedArt:       linkedArt,
 		Library:         libHandler,
 		Webhook:         webhookHandler,
 		Auth:            authHandler,
@@ -1989,7 +2015,8 @@ func run() error {
 		Downloads:       downloadsHandler,
 		Optimize:        optimizeHandler,
 		RemoteAccess:    remoteAccessHandler,
-		Links:           linksHandler,
+		Links:           links.handler,
+		IsLinked:        links.servers.IsLinked,
 		Imports:         importHandler,
 		Requests:        requestsHandler,
 		Discover:        discoverHandler,
@@ -2283,13 +2310,17 @@ func run() error {
 
 	// Linked servers: the master holds the connections (and the router's
 	// mapping for their port), so a cluster is one server to its peers.
-	if linkManager != nil {
+	if links.manager != nil {
 		g.Go(func() error {
-			masterLock.RunIfMaster(gCtx, linkManager.Run)
+			masterLock.RunIfMaster(gCtx, links.manager.Run)
 			return nil
 		})
 		g.Go(func() error {
-			masterLock.RunIfMaster(gCtx, linkPortMapper.Run)
+			masterLock.RunIfMaster(gCtx, links.mapper.Run)
+			return nil
+		})
+		g.Go(func() error {
+			masterLock.RunIfMaster(gCtx, links.sync.Run)
 			return nil
 		})
 	}
@@ -2529,6 +2560,10 @@ func (e *scanEnqueuer) EnqueueScan(ctx context.Context, libraryID uuid.UUID) err
 	if err != nil {
 		e.scanInFlight.Delete(libraryID)
 		return fmt.Errorf("get library for scan: %w", err)
+	}
+	if lib.Linked() {
+		e.scanInFlight.Delete(libraryID)
+		return library.ErrLinked
 	}
 	e.logger.Info("scan enqueued", "library_id", libraryID, "paths", lib.Paths)
 	go func() {

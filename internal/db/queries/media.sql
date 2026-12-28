@@ -462,17 +462,19 @@ LIMIT $3 OFFSET $4;
 -- so the in_library flag was a one-bit existence oracle per TMDB title that no
 -- other endpoint would answer. Every sibling listing injects both predicates;
 -- this one now does too. NULL on either arg = admin / unrestricted.
-SELECT id, library_id, tmdb_id
-FROM media_items
-WHERE type = $1
-  AND tmdb_id = ANY(sqlc.arg('tmdb_ids')::int[])
-  AND parent_id IS NULL
-  AND deleted_at IS NULL
+-- linked: the title is a linked server's.
+SELECT mi.id, mi.library_id, mi.tmdb_id,
+       (mi.library_id IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL))::bool AS linked
+FROM media_items mi
+WHERE mi.type = $1
+  AND mi.tmdb_id = ANY(sqlc.arg('tmdb_ids')::int[])
+  AND mi.parent_id IS NULL
+  AND mi.deleted_at IS NULL
   AND (sqlc.narg('library_ids')::uuid[] IS NULL
-       OR library_id = ANY(sqlc.narg('library_ids')::uuid[]))
+       OR mi.library_id = ANY(sqlc.narg('library_ids')::uuid[]))
   AND (sqlc.narg('max_rating_rank')::int IS NULL
-       OR content_rating_rank(content_rating) <= sqlc.narg('max_rating_rank')::int)
-  AND media_item_labels_permitted(labels, parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[]);
+       OR content_rating_rank(mi.content_rating) <= sqlc.narg('max_rating_rank')::int)
+  AND media_item_labels_permitted(mi.labels, mi.parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[]);
 
 -- name: ListMediaItemsMissingArt :many
 -- Returns top-level items (movies + shows) that have no poster so the
@@ -487,6 +489,7 @@ FROM media_items
 WHERE type IN ('movie', 'show')
   AND poster_path IS NULL
   AND deleted_at IS NULL
+  AND library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
 ORDER BY created_at DESC
 LIMIT $1;
 
@@ -501,6 +504,7 @@ FROM media_items
 WHERE type IN ('movie', 'show')
   AND poster_path IS NULL
   AND deleted_at IS NULL
+  AND library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
   AND (last_enrich_attempted_at IS NULL
        OR last_enrich_attempted_at < NOW() - make_interval(hours => sqlc.arg(retry_after_hours)::int))
 ORDER BY last_enrich_attempted_at ASC NULLS FIRST, created_at DESC
@@ -513,7 +517,8 @@ SELECT count(*)::int AS missing_art_count
 FROM media_items
 WHERE type IN ('movie', 'show')
   AND poster_path IS NULL
-  AND deleted_at IS NULL;
+  AND deleted_at IS NULL
+  AND library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL);
 
 -- name: ListTopLevelItemsWithArt :many
 -- Keyset-paged walk over top-level items (movies + shows) that CLAIM artwork,
@@ -527,8 +532,9 @@ SELECT id, library_id, type, poster_path, fanart_path
 FROM media_items
 WHERE type IN ('movie', 'show')
   AND deleted_at IS NULL
+  AND library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
   AND (poster_path IS NOT NULL OR fanart_path IS NOT NULL)
-  AND id > sqlc.arg(after_id)
+  AND media_items.id > sqlc.arg(after_id)
 ORDER BY id
 LIMIT sqlc.arg(batch_limit);
 
@@ -552,6 +558,7 @@ SELECT count(*)::int AS unmatched_count
 FROM media_items
 WHERE parent_id IS NULL
   AND deleted_at IS NULL
+  AND library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
   AND type IN ('movie', 'show')
   AND tmdb_id IS NULL
   AND tvdb_id IS NULL
@@ -620,6 +627,7 @@ SELECT id, library_id, type, title, sort_title, original_title, year,
 FROM media_items
 WHERE parent_id IS NULL
   AND deleted_at IS NULL
+  AND library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
   AND type IN ('movie', 'show')
   AND tmdb_id IS NULL
   AND tvdb_id IS NULL
@@ -793,10 +801,11 @@ RETURNING id, library_id, type, title, sort_title, original_title, year,
 -- genre lists are merged in Go from what this returns). Deleted items are
 -- left out; the caller reports them. Ordered by id so two overlapping bulk
 -- edits take their row locks in the same order.
-SELECT id, library_id, type, title, content_rating, genres, locked_fields
-FROM media_items
-WHERE id = ANY(sqlc.arg('ids')::uuid[]) AND deleted_at IS NULL
-ORDER BY id
+SELECT mi.id, mi.library_id, mi.type, mi.title, mi.content_rating, mi.genres, mi.locked_fields,
+       (mi.library_id IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL))::bool AS linked
+FROM media_items mi
+WHERE mi.id = ANY(sqlc.arg('ids')::uuid[]) AND mi.deleted_at IS NULL
+ORDER BY mi.id
 FOR UPDATE;
 
 -- name: SetMediaItemKind :exec
@@ -887,6 +896,7 @@ SET file_hash = NULL
 FROM media_items mi
 WHERE mi.id = f.media_item_id
   AND f.status = 'active'
+  AND mi.library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
   AND (sqlc.narg('library_id')::uuid IS NULL OR mi.library_id = sqlc.narg('library_id'));
 
 -- name: PurgeDeletedLibraryBatch :execrows
@@ -2053,6 +2063,7 @@ FROM media_files mf
 JOIN media_items mi ON mi.id = mf.media_item_id
 JOIN libraries l ON l.id = mi.library_id
 WHERE mf.status = 'active'
+  AND l.link_id IS NULL
   AND mf.integrity_status = 'unchecked'
   AND mf.video_codec IS NOT NULL
   AND l.type IN ('movie', 'show', 'dvr', 'home_video', 'anime', 'cartoons')
@@ -2067,6 +2078,7 @@ FROM media_files mf
 JOIN media_items mi ON mi.id = mf.media_item_id
 JOIN libraries l ON l.id = mi.library_id
 WHERE mf.status = 'active'
+  AND l.link_id IS NULL
   AND mf.integrity_status = 'unchecked'
   AND mf.video_codec IS NOT NULL
   AND l.type IN ('movie', 'show', 'dvr', 'home_video', 'anime', 'cartoons')
@@ -2084,7 +2096,8 @@ SELECT mf.id, mf.media_item_id, mf.file_path, mf.file_size, mf.container, mf.vid
        mf.edition, mf.part_index, mf.replaygain_source, mf.video_profile, mf.video_level
 FROM media_files mf
 JOIN media_items mi ON mi.id = mf.media_item_id
-WHERE mi.library_id = $1 AND mf.status = 'active';
+WHERE mi.library_id = $1 AND mf.status = 'active'
+  AND mi.library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL);
 
 -- name: ListFileScanSnapshotsForLibrary :many
 -- The scanner's per-scan view of a library's file rows, read once when a

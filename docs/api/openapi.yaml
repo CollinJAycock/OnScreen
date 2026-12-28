@@ -6511,6 +6511,100 @@ paths:
                   data: { $ref: '#/components/schemas/LinkedServer' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /api/v1/admin/links/{id}/sharing:
+    get:
+      summary: What two linked servers share with each other (admin)
+      description: Active links only. Not available to API keys.
+      tags: [Settings]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Both sides.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/LinkSharing' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/admin/links/{id}/shares:
+    put:
+      summary: Share exactly these libraries over a link (admin)
+      description: |
+        Replaces the list. Only film, show, anime, cartoon and music
+        libraries of this server's own can be shared; others are left out.
+        The other server hears about it at once. Audited as `link.share`. Not
+        available to API keys.
+      tags: [Settings]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [libraries]
+              properties:
+                libraries:
+                  type: array
+                  maxItems: 200
+                  items:
+                    type: object
+                    required: [library_id]
+                    properties:
+                      library_id:     { type: string, format: uuid }
+                      max_rating:     { type: string, example: PG-13, description: 'Titles rated above it, or not rated, are held back. Empty shares everything.' }
+                      blocked_labels: { type: array, items: { type: string }, description: Titles with one of these labels are held back. }
+      responses:
+        '200':
+          description: Both sides, as saved.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/LinkSharing' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: A rating this server doesn't know. }
+
+  /api/v1/admin/links/{id}/libraries:
+    post:
+      summary: Use a library the other server shares (admin)
+      description: |
+        Makes a private library here and copies its catalogue in the
+        background. Only admins see it until they give a user access. Audited
+        as `link.library_add`. Not available to API keys.
+      tags: [Settings]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id:   { type: string, format: uuid, description: '`theirs[].id` from the sharing view.' }
+                name: { type: string, description: 'What to call it here. Empty makes one from both names.' }
+      responses:
+        '201':
+          description: The library here.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      library_id: { type: string, format: uuid }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 'The other server doesn''t share it (`LINK_NOT_SHARED`), or it was added before (`LINK_ALREADY_ADDED`).' }
+
   /api/v1/settings/system:
     get:
       summary: Get cluster-wide System settings (admin)
@@ -9075,6 +9169,7 @@ components:
           enum: [movie, show, anime, music, photo, mixed, audiobook, podcast, music_video, home_video, book, dvr]
         scan_paths:   { type: array, items: { type: string } }
         item_count:   { type: integer, format: int64 }
+        linked:       { $ref: '#/components/schemas/LinkedInfo' }
         is_private:
           type: boolean
           description: |
@@ -9436,6 +9531,7 @@ components:
       properties:
         id:             { type: string, format: uuid }
         library_id:     { type: string, format: uuid }
+        linked_from:    { $ref: '#/components/schemas/LinkedInfo' }
         title:          { type: string }
         type:           { type: string }
         year:           { type: integer, nullable: true }
@@ -10004,6 +10100,45 @@ components:
         rtt_ms:            { type: integer }
         problem:           { type: string, enum: [no_address, unreachable, refused, wrong_server, not_onscreen, duplicate] }
         problem_at:        { type: string, format: date-time }
+    LinkSharing:
+      type: object
+      properties:
+        own:
+          type: array
+          description: This server's libraries that can be shared.
+          items:
+            type: object
+            properties:
+              id:             { type: string, format: uuid }
+              name:           { type: string }
+              type:           { type: string, enum: [movie, show, anime, cartoons, music] }
+              shared:         { type: boolean }
+              max_rating:     { type: string }
+              blocked_labels: { type: array, items: { type: string } }
+        theirs:
+          type: array
+          description: What the other server shares, and what it shared before if it was added here.
+          items:
+            type: object
+            properties:
+              id:         { type: string, format: uuid, description: Its id on the other server. }
+              name:       { type: string }
+              type:       { type: string }
+              items:      { type: integer, description: 'Films, shows or albums this server may see.' }
+              library_id: { type: string, format: uuid, description: The library here. Absent until it's added. }
+              local_name: { type: string }
+              state:      { type: string, enum: [withdrawn, failed], description: 'withdrawn: not shared any more. failed: the last copy didn''t finish.' }
+              synced_at:  { type: string, format: date-time }
+    LinkedInfo:
+      type: object
+      description: |
+        Present on a library (`linked`) or title (`linked_from`) of a linked
+        server. Requests that would change it, or read its file, are answered
+        409 `LINKED_SERVER`.
+      properties:
+        server: { type: string, description: What this server's admin calls the other one. }
+        online: { type: boolean }
+        state:  { type: string, enum: [withdrawn], description: The other server stopped sharing the library. }
     LinksView:
       type: object
       properties:

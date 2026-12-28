@@ -1114,5 +1114,8 @@
   "year.topDevice": "Dispositivo más usado",
   "year.newArtists": "Artistas nuevos descubiertos",
   "year.including": "entre ellos {names}",
-  "year.monthByMonth": "Tu año, mes a mes"
+  "year.monthByMonth": "Tu año, mes a mes",
+  "librarySettings.linkedHelp": "Aquí solo puedes cambiar su nombre. Sus títulos, imágenes y ajustes se gestionan en el otro servidor.",
+  "librarySettings.linkedDeleteSub": "Solo la quita de este servidor. En el otro no cambia nada.",
+  "librarySettings.linkedDeleteBody": "Sus títulos desaparecen de este servidor, junto con lo que cada persona ha visto de ellos. En el otro servidor no cambia nada y puedes volver a añadir la biblioteca."
 }

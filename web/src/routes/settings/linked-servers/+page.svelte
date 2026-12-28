@@ -8,6 +8,7 @@
   import { toast } from '#lib/stores/toast.ts';
   import { t, i18n } from '#lib/i18n/index.svelte.ts';
   import { externalPortError } from '#lib/remoteAccess.ts';
+  import LinkSharing from '#lib/components/LinkSharing.svelte';
   import { linkProblem, linkProblemReason, linkStateLabel, linkTone, portState } from '#lib/linkedServers.ts';
 
   let loading = $state(true);
@@ -355,6 +356,7 @@
                       l.status === 'ended' ? $i18n('settings.links.removeEnded') : $i18n('settings.links.unlink'))}
                   </div>
                 {/if}
+                {#if l.status === 'active'}<LinkSharing linkId={l.id} name={l.name || $i18n('settings.links.unnamed')} />{/if}
               </li>
             {/each}
           </ul>

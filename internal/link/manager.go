@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -40,6 +41,11 @@ type Config struct {
 	// Router reports the public address and port the router gave us, when
 	// automatic port mapping is on. Optional.
 	Router func(ctx context.Context) (netip.AddrPort, bool)
+	// Serve answers a linked server's requests that aren't about the link
+	// itself (internal/linkshare). Linked is told when a link comes up.
+	// Optional.
+	Serve  func(p Peer) http.Handler
+	Linked func(p Peer)
 	// Publish and Shared carry the live state between the nodes of a
 	// cluster (SharedStatus). Optional.
 	Publish func(ctx context.Context, st Status)
@@ -305,6 +311,37 @@ func (m *Manager) peer(fp Fingerprint) *peerState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.peers[fp]
+}
+
+// ErrNotConnected means a linked server can't be asked anything right now, or
+// that another node holds the links.
+var ErrNotConnected = errors.New("link: not connected")
+
+// Do sends a request to a linked server. The caller closes the body.
+func (m *Manager) Do(ctx context.Context, id uuid.UUID, method, path string, header http.Header, body io.Reader) (*http.Response, error) {
+	m.mu.Lock()
+	var p *peerState
+	for _, q := range m.peers {
+		if q.snapshot().ID == id {
+			p = q
+		}
+	}
+	m.mu.Unlock()
+	if p == nil {
+		return nil, ErrNotConnected
+	}
+	c := p.outgoing()
+	if c == nil {
+		return nil, ErrNotConnected
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "https://link"+path, body)
+	if err != nil {
+		return nil, err
+	}
+	if header != nil {
+		req.Header = header
+	}
+	return c.cc.RoundTrip(req)
 }
 
 // usableInvites is what the link port accepts right now, read from the

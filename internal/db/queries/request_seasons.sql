@@ -10,7 +10,9 @@
 --
 -- Scoped like ListMediaItemsByTMDBIDs: library_ids / max_rating_rank are the
 -- caller's grants and rating ceiling (checked on the show), NULL = admin /
--- unrestricted (the fulfilment reconciler passes NULL for both).
+-- unrestricted (the fulfilment reconciler passes NULL for both). A linked
+-- server's episodes count only for a caller whose grants include them: they
+-- don't fulfil a request.
 SELECT sh.tmdb_id::int AS tmdb_id,
        se.index::int AS season_number,
        COUNT(DISTINCT n.episode_number)::int AS episode_count
@@ -30,8 +32,9 @@ WHERE sh.type = 'show'
       SELECT 1 FROM media_files f
       WHERE f.media_item_id = e.id AND f.status = 'active'
   )
-  AND (sqlc.narg('library_ids')::uuid[] IS NULL
-       OR sh.library_id = ANY(sqlc.narg('library_ids')::uuid[]))
+  AND CASE WHEN sqlc.narg('library_ids')::uuid[] IS NULL
+           THEN sh.library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
+           ELSE sh.library_id = ANY(sqlc.narg('library_ids')::uuid[]) END
   AND (sqlc.narg('max_rating_rank')::int IS NULL
        OR content_rating_rank(sh.content_rating) <= sqlc.narg('max_rating_rank')::int)
   AND media_item_labels_permitted(sh.labels, sh.parent_id, sqlc.narg('blocked_labels')::text[], sqlc.narg('allowed_labels')::text[])

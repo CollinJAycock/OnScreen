@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
+  import LinkedFrom from '#lib/components/LinkedFrom.svelte';
   import { goto } from '$app/navigation';
   import { libraryApi, hubApi, userApi, itemApi, assetUrl, waitForAuthBootstrap, type Library, type HubItem, type HubData, type HubLibraryRow, type HubRowPref, type HubCollectionRow } from '#lib/api.ts';
   import { itemHref } from '#lib/itemHref.ts';
@@ -519,11 +520,13 @@
                       <span class="tile-icon">{ty.icon}</span>
                     {/if}
                     <div class="tile-actions">
+                      {#if !lib.linked}
                       <button class="tile-btn" title={$i18n('home.scan')} on:click={e => scan(lib.id, e)}>
                         <svg viewBox="0 0 16 16" fill="currentColor" width="13" height="13">
                           <path fill-rule="evenodd" d="M12.416 3.376a.75.75 0 01.208 1.04l-5 7.5a.75.75 0 01-1.154.114l-3-3a.75.75 0 011.06-1.06l2.353 2.353 4.493-6.74a.75.75 0 011.04-.207z" clip-rule="evenodd"/>
                         </svg>
                       </button>
+                      {/if}
                       <button class="tile-btn" title={$i18n('nav.settings')} on:click={e => { e.stopPropagation(); goto(`/libraries/${lib.id}/settings`); }}>
                         <svg viewBox="0 0 16 16" fill="currentColor" width="13" height="13">
                           <path d="M8 9.5a1.5 1.5 0 100-3 1.5 1.5 0 000 3z"/>
@@ -541,7 +544,9 @@
                   <div class="tile-body">
                     <div class="tile-type">{typeLabel}</div>
                     <div class="tile-name">{lib.name}</div>
-                    {#if (lib.scan_paths ?? []).length > 0}
+                    {#if lib.linked}
+                      <LinkedFrom info={lib.linked} />
+                    {:else if (lib.scan_paths ?? []).length > 0}
                       <div class="tile-path">{lib.scan_paths[0]}{lib.scan_paths.length > 1 ? ` +${lib.scan_paths.length - 1}` : ''}</div>
                     {/if}
                   </div>

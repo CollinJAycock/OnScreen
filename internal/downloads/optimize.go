@@ -16,6 +16,7 @@ import (
 
 	"github.com/onscreen/onscreen/internal/db/gen"
 	"github.com/onscreen/onscreen/internal/domain/media"
+	"github.com/onscreen/onscreen/internal/mediastore"
 )
 
 // ErrOptimizedNotFound means no such optimized version (or job).
@@ -183,6 +184,9 @@ func (s *OptimizeService) RequestItem(ctx context.Context, requestedBy, itemID u
 	f := SourceFile(files)
 	if f == nil {
 		return OptimizeSkipped, "no playable file", nil
+	}
+	if mediastore.IsRemote(f.FilePath) {
+		return OptimizeSkipped, "on a linked server", nil
 	}
 	if err := Convertible(f); err != nil {
 		return OptimizeSkipped, err.Error(), nil

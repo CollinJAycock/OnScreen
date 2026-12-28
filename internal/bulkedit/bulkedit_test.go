@@ -212,3 +212,25 @@ func TestRun_EditErrorAborts(t *testing.T) {
 		t.Error("labels applied after a failed edit")
 	}
 }
+
+// A linked server's title keeps its details; its labels are this server's.
+func TestRun_LinkedTitle(t *testing.T) {
+	own, linked := row("movie", nil, nil), row("movie", nil, nil)
+	linked.Linked = true
+	st := &fakeStore{rows: []gen.LockMediaItemsForBulkEditRow{own, linked}}
+	res, err := Run(context.Background(), st, Request{ItemIDs: []uuid.UUID{own.ID, linked.ID}, AddGenres: []string{"Heist"},
+		Lock: []string{"genres"}, AddLabels: []string{"kids"}, MaxLabels: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.edits) != 1 || st.edits[0].ID != own.ID || len(res.Skipped) != 1 || res.Skipped[0].ItemID != linked.ID || res.Skipped[0].Reason != ReasonLinked {
+		t.Errorf("edits = %+v, skipped = %+v", st.edits, res.Skipped)
+	}
+	if st.added == nil || len(st.added.Ids) != 2 {
+		t.Errorf("labels = %+v, want both titles", st.added)
+	}
+	// Labels alone skip nothing.
+	if res, err = Run(context.Background(), st, Request{ItemIDs: []uuid.UUID{linked.ID}, AddLabels: []string{"kids"}, MaxLabels: 50}); err != nil || len(res.Skipped) != 0 {
+		t.Errorf("only labels: %+v (%v)", res.Skipped, err)
+	}
+}

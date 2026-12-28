@@ -1063,5 +1063,8 @@
   "year.topDevice": "最常用的设备",
   "year.newArtists": "发现的新艺人",
   "year.including": "包括 {names}",
-  "year.monthByMonth": "你的一年，逐月回顾"
+  "year.monthByMonth": "你的一年，逐月回顾",
+  "librarySettings.linkedHelp": "在这里只能更改名称。其内容、图片和设置由另一台服务器管理。",
+  "librarySettings.linkedDeleteSub": "仅从此服务器移除。另一台服务器不受影响。",
+  "librarySettings.linkedDeleteBody": "其内容将从此服务器消失，所有人的相关观看记录也会一并删除。另一台服务器不受影响，你可以重新添加该媒体库。"
 }

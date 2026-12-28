@@ -44,6 +44,9 @@ type ArtworkRoot struct {
 	// never be marked shared-cacheable — see the PublicAssetCache handling in
 	// the /artwork route.
 	IsPrivate bool
+	// Linked: a linked server's library. Its pictures are under the one path
+	// given, in linked/<library>/, and LinkedArt fetches those not there yet.
+	Linked bool
 }
 
 // Handlers groups all handler dependencies.
@@ -155,6 +158,11 @@ type Handlers struct {
 	// closed — unlike the rating hook, there is no dev bypass, because a
 	// restriction an admin set must never silently stop applying).
 	ArtworkLabelsPermitted func(ctx context.Context, libraryID uuid.UUID, relPath string, labels itemlabel.Filter) bool
+	// IsLinked reports whether a library, title or file belongs to a linked
+	// server, for the routes that refuse those (linkedRefused). Nil: none do.
+	IsLinked func(ctx context.Context, id uuid.UUID) (bool, error)
+	// LinkedArt gets a linked title's picture onto this server's disk.
+	LinkedArt func(ctx context.Context, relPath string) error
 	// LabelGate is the per-item label check every handler reaches through
 	// the request context (v1.ItemLabelGate). nil leaves label-restricted
 	// callers refused on every single-item surface (fail closed).
@@ -226,6 +234,7 @@ func NewRouter(h *Handlers) http.Handler {
 	// Per-item label restriction lookup, on every request's context so each
 	// single-item gate can reach it without per-handler wiring.
 	r.Use(v1.ItemLabelGateMiddleware(h.LabelGate))
+	r.Use(hideLinked)
 	r.Use(middleware.Logger(h.Logger))
 	if h.Metrics != nil {
 		r.Use(middleware.Metrics(h.Metrics))
@@ -250,6 +259,7 @@ func NewRouter(h *Handlers) http.Handler {
 	// log/Referer leak trade-off — asset routes only.
 	r.Group(func(r chi.Router) {
 		r.Use(h.Auth_mw.RequiredAllowQueryToken)
+		r.Use(refuseLinked(h.IsLinked, h.Logger))
 		if h.Items != nil {
 			r.Get("/media/stream/{id}", h.Items.StreamFile)
 			// Same auth + ACL + content-rating gate as StreamFile, plus a
@@ -278,6 +288,7 @@ func NewRouter(h *Handlers) http.Handler {
 		r.Options("/media/external-subtitles/{subId}", http.NotFound)
 		r.Group(func(r chi.Router) {
 			r.Use(h.Auth_mw.RequiredAllowQueryToken)
+			r.Use(refuseLinked(h.IsLinked, h.Logger))
 			if h.Items != nil {
 				r.Get("/media/subtitles/{fileId}/{streamIndex}", h.Items.ServeSubtitle)
 			}
@@ -390,10 +401,19 @@ func NewRouter(h *Handlers) http.Handler {
 					artStore = h.Artwork.Store()
 				}
 				for _, root := range h.ArtworkRoots() {
+					artStore, artMgr := artStore, h.Artwork
+					if root.Linked {
+						if h.LinkedArt == nil || len(root.Paths) == 0 || !strings.HasPrefix(filepath.ToSlash(clean), "linked/"+root.LibraryID.String()+"/") {
+							continue
+						}
+						// Resized ones stay with the picture, and go with it.
+						artStore, artMgr = mediastore.Local{}, h.Artwork.LocalIn(filepath.Join(root.Paths[0], filepath.Dir(clean)))
+					}
 					for _, path := range root.Paths {
 						abs := filepath.Join(path, clean)
-						// A file, not a directory named poster.jpg.
-						if _, err := mediastore.StatFile(req.Context(), artStore, abs); err != nil {
+						// A file, not a directory named poster.jpg. A linked
+						// title's is looked for once the caller may have it.
+						if _, err := mediastore.StatFile(req.Context(), artStore, abs); err != nil && !root.Linked {
 							continue
 						}
 						// File exists; check whether the caller can see the
@@ -458,6 +478,12 @@ func NewRouter(h *Handlers) http.Handler {
 								continue
 							}
 						}
+						if root.Linked {
+							if err := h.LinkedArt(req.Context(), filepath.ToSlash(clean)); err != nil {
+								h.Logger.DebugContext(req.Context(), "linked servers: no picture", "path", clean, "err", err)
+								continue
+							}
+						}
 						// Shared-cacheability. A response may only be marked
 						// `public` when it is the SAME for every caller who could
 						// legitimately request it — byte-identity is not enough,
@@ -479,7 +505,7 @@ func NewRouter(h *Handlers) http.Handler {
 						shareable := !rated && !root.IsPrivate &&
 							h.PublicAssetCache != nil && h.PublicAssetCache()
 						// Serve resized variant if dimensions requested.
-						resize := (wParam > 0 || hParam > 0) && h.Artwork != nil
+						resize := (wParam > 0 || hParam > 0) && artMgr != nil
 						// A symbolic link planted under a library root can
 						// point at any file the server can read, and the
 						// extension check says nothing about its target:
@@ -493,7 +519,7 @@ func NewRouter(h *Handlers) http.Handler {
 						if !resize && !mediastore.StaysInRoots(artStore, abs, root.Paths) {
 							h.Logger.Warn("artwork: link leaves the library roots; serving it re-encoded only",
 								"path", abs)
-							if h.Artwork == nil {
+							if artMgr == nil {
 								http.NotFound(w, req)
 								return
 							}
@@ -510,7 +536,7 @@ func NewRouter(h *Handlers) http.Handler {
 							// writing gets a no-store 404 instead of a cached
 							// empty 200. See resizedArtworkWriter.
 							rw := &resizedArtworkWriter{w: w, cacheControl: resizedCC, vary: shareable}
-							if err := h.Artwork.Resize(req.Context(), rw, abs, wParam, hParam); err != nil {
+							if err := artMgr.Resize(req.Context(), rw, abs, wParam, hParam); err != nil {
 								// Client navigating off mid-resize is
 								// normal traffic on a TV remote (scroll
 								// past a card, swap rows, etc.) — log
@@ -886,6 +912,7 @@ func NewRouter(h *Handlers) http.Handler {
 			if h.Impersonate != nil {
 				r.Use(h.Auth_mw.ViewAs(h.Impersonate, h.ViewAsAuditor))
 			}
+			r.Use(refuseLinked(h.IsLinked, h.Logger))
 			r.Use(middleware.RateLimit(h.RateLimiter, middleware.SessionLimit,
 				middleware.SessionKey("ratelimit:session")))
 
@@ -1188,6 +1215,9 @@ func NewRouter(h *Handlers) http.Handler {
 					r.Post("/admin/links/{id}/approve", h.Links.Approve)
 					r.Patch("/admin/links/{id}", h.Links.Update)
 					r.Delete("/admin/links/{id}", h.Links.Delete)
+					r.Get("/admin/links/{id}/sharing", h.Links.Sharing)
+					r.Put("/admin/links/{id}/shares", h.Links.UpdateShares)
+					r.Post("/admin/links/{id}/libraries", h.Links.AddLibrary)
 				})
 			}
 

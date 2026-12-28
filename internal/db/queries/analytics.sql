@@ -6,23 +6,26 @@
 -- Counts and sums route through watch_plays so scrobble+stop pairs from one
 -- session don't double-count. The matview applies a 30-min dedupe per
 -- (user, media) — see migrations 00053 / 00004.
+-- Titles and files of linked servers aren't on this one and aren't counted.
 SELECT
-  (SELECT COUNT(*)                     FROM media_items WHERE deleted_at IS NULL)::BIGINT AS total_items,
-  (SELECT COUNT(*)                     FROM media_files WHERE status = 'active')::BIGINT  AS total_files,
-  (SELECT COALESCE(SUM(file_size), 0)  FROM media_files WHERE status = 'active')::BIGINT  AS total_size_bytes,
+  (SELECT COUNT(*)                     FROM media_items WHERE deleted_at IS NULL
+     AND library_id NOT IN (SELECT id FROM libraries WHERE link_id IS NOT NULL))::BIGINT  AS total_items,
+  (SELECT COUNT(*)                     FROM media_files WHERE status = 'active' AND file_path NOT LIKE 'link://%')::BIGINT AS total_files,
+  (SELECT COALESCE(SUM(file_size), 0)  FROM media_files WHERE status = 'active' AND file_path NOT LIKE 'link://%')::BIGINT AS total_size_bytes,
   (SELECT COUNT(*)                     FROM watch_plays)::BIGINT                          AS total_plays,
   (SELECT COALESCE(SUM(duration_ms),0) FROM watch_plays)::BIGINT                          AS total_watch_time_ms;
 
 -- name: GetLibraryAnalytics :many
 -- Resolution buckets count only video files: audio tracks and ebooks carry no
 -- resolution (previously inflating SD by tens of thousands) and photos carry
--- image dimensions (a tall photo previously counted as "4K").
+-- image dimensions (a tall photo previously counted as "4K"). LEAST: a linked
+-- server says how large its files are, and must not break the page.
 SELECT
   l.id,
   l.name,
   l.type,
   COUNT(DISTINCT mi.id)::BIGINT                                                       AS item_count,
-  COALESCE(SUM(mf.file_size), 0)::BIGINT                                              AS total_size_bytes,
+  LEAST(COALESCE(SUM(mf.file_size), 0), 9223372036854775807)::BIGINT                  AS total_size_bytes,
   (COUNT(mf.id) FILTER (WHERE mf.video_codec IS NOT NULL
                           AND mf.resolution_h >= 2160))::BIGINT                       AS res_4k,
   (COUNT(mf.id) FILTER (WHERE mf.video_codec IS NOT NULL
@@ -43,7 +46,7 @@ ORDER BY l.name;
 -- "unknown" bucket — this panel is specifically about video.
 SELECT video_codec::TEXT AS codec, COUNT(*)::BIGINT AS count
 FROM media_files
-WHERE status = 'active' AND video_codec IS NOT NULL
+WHERE status = 'active' AND video_codec IS NOT NULL AND file_path NOT LIKE 'link://%'
 GROUP BY video_codec
 ORDER BY count DESC
 LIMIT 10;
@@ -51,7 +54,7 @@ LIMIT 10;
 -- name: GetContainerBreakdown :many
 SELECT COALESCE(container, 'unknown')::TEXT AS container, COUNT(*)::BIGINT AS count
 FROM media_files
-WHERE status = 'active'
+WHERE status = 'active' AND file_path NOT LIKE 'link://%'
 GROUP BY container
 ORDER BY count DESC
 LIMIT 10;

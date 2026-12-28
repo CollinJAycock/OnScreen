@@ -3,6 +3,8 @@ package v1
 import (
 	"context"
 
+	"github.com/google/uuid"
+
 	"github.com/onscreen/onscreen/internal/db/gen"
 	"github.com/onscreen/onscreen/internal/domain/media"
 )
@@ -11,6 +13,8 @@ import (
 // scores by IMDb ID. Satisfied by *gen.Queries.
 type ItemExternalRatingsDB interface {
 	GetExternalRatings(ctx context.Context, imdbID string) (gen.ExternalRating, error)
+	// GetLinkedScores reads the scores that came with a linked server's title.
+	GetLinkedScores(ctx context.Context, itemID uuid.UUID) (gen.GetLinkedScoresRow, error)
 }
 
 // WithExternalRatings enables the "external_ratings" field on movie and
@@ -38,6 +42,12 @@ func (h *ItemHandler) externalRatingsFor(ctx context.Context, item *media.Item) 
 		return nil
 	}
 	r, err := h.externalRatings.GetExternalRatings(ctx, *item.IMDBID)
+	if (err != nil || !r.Found) && h.linked != nil && h.linked(ctx, item.LibraryID) != nil {
+		var l gen.GetLinkedScoresRow
+		l, err = h.externalRatings.GetLinkedScores(ctx, item.ID)
+		r = gen.ExternalRating{ImdbID: *item.IMDBID, ImdbRating: l.ImdbRating, ImdbVotes: l.ImdbVotes, RottenTomatoes: l.RottenTomatoes,
+			Metacritic: l.Metacritic, Found: err == nil}
+	}
 	if err != nil || !r.Found || (r.ImdbRating == nil && r.RottenTomatoes == nil && r.Metacritic == nil) {
 		return nil
 	}

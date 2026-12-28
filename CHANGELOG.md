@@ -38,6 +38,14 @@ API change lands only when every first-party client moves with it — see
   open port, addresses can change, and there is no VPN and no company in
   between. The connection uses post-quantum encryption, and each server
   accepts only the other's key. Off until you turn it on.
+- **Share libraries over a link**: choose which film, show, anime, cartoon and
+  music libraries the other home sees, up to a rating or without certain
+  labels. The other admin adds the ones they want, and gives their own users
+  access. The titles then appear in their home screen, search and libraries
+  like any others, marked with your server's name. Nothing about your users,
+  folders or labels is sent. Not shown in the Fire TV app, because of Amazon's
+  store rules; the Android TV and phone apps need the version released with
+  this one to show them.
 - **Night mode**: quieter loud scenes and clearer speech, for watching
   late. Turn it on in the player's audio menu (or the app's settings);
   each device remembers its own choice, and it is off until you do. The

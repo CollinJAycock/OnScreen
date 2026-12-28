@@ -31,8 +31,9 @@ WHERE sh.type = 'show'
       SELECT 1 FROM media_files f
       WHERE f.media_item_id = e.id AND f.status = 'active'
   )
-  AND ($2::uuid[] IS NULL
-       OR sh.library_id = ANY($2::uuid[]))
+  AND CASE WHEN $2::uuid[] IS NULL
+           THEN sh.library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
+           ELSE sh.library_id = ANY($2::uuid[]) END
   AND ($3::int IS NULL
        OR content_rating_rank(sh.content_rating) <= $3::int)
   AND media_item_labels_permitted(sh.labels, sh.parent_id, $4::text[], $5::text[])
@@ -65,7 +66,9 @@ type ListOwnedEpisodeCountsByShowTMDBRow struct {
 //
 // Scoped like ListMediaItemsByTMDBIDs: library_ids / max_rating_rank are the
 // caller's grants and rating ceiling (checked on the show), NULL = admin /
-// unrestricted (the fulfilment reconciler passes NULL for both).
+// unrestricted (the fulfilment reconciler passes NULL for both). A linked
+// server's episodes count only for a caller whose grants include them: they
+// don't fulfil a request.
 func (q *Queries) ListOwnedEpisodeCountsByShowTMDB(ctx context.Context, arg ListOwnedEpisodeCountsByShowTMDBParams) ([]ListOwnedEpisodeCountsByShowTMDBRow, error) {
 	rows, err := q.db.Query(ctx, listOwnedEpisodeCountsByShowTMDB,
 		arg.TmdbIds,

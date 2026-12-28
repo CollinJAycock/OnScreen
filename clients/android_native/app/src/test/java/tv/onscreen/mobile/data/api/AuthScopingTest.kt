@@ -125,8 +125,10 @@ class AuthScopingTest {
         server.enqueue(MockResponse().setResponseCode(200))
         val c = client(prefs(server.url("/").toString().trimEnd('/')))
         get(c, server.url("/api/v1/items/x/playback-decision").toString())
-        assertThat(server.takeRequest().getHeader("X-Client-Capabilities"))
+        val seen = server.takeRequest()
+        assertThat(seen.getHeader("X-Client-Capabilities"))
             .isEqualTo(tv.onscreen.mobile.ui.player.PlaybackHelper.clientCapabilitiesHeader())
+        assertThat(seen.getHeader("X-OnScreen-App")).isEqualTo("android")
     }
 
     @Test

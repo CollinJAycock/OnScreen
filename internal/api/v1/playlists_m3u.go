@@ -18,6 +18,7 @@ import (
 	"github.com/onscreen/onscreen/internal/api/respond"
 	"github.com/onscreen/onscreen/internal/db/gen"
 	"github.com/onscreen/onscreen/internal/m3u"
+	"github.com/onscreen/onscreen/internal/mediastore"
 )
 
 // PlaylistM3UDB is what M3U import and export need beyond PlaylistDB.
@@ -182,6 +183,9 @@ func (h *PlaylistHandler) ExportM3U(w http.ResponseWriter, r *http.Request) {
 	mw := m3u.NewWriter(&buf)
 	for _, row := range rows {
 		p := row.FilePath
+		if mediastore.IsRemote(p) {
+			continue // a linked server's title has no file to point at
+		}
 		if !absolute {
 			p = libraryRelativePath(p, row.ScanPaths)
 		}

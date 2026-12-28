@@ -12,6 +12,7 @@ import (
 
 	"github.com/onscreen/onscreen/internal/domain/media"
 	"github.com/onscreen/onscreen/internal/ffsafe"
+	"github.com/onscreen/onscreen/internal/mediastore"
 )
 
 // Store is the minimal DB surface the generator needs. It's implemented by
@@ -105,7 +106,7 @@ func (g *Generator) Generate(ctx context.Context, itemID uuid.UUID) error {
 	if err != nil {
 		return fmt.Errorf("trickplay lookup %s: %w", itemID, err)
 	}
-	if path == "" {
+	if path == "" || mediastore.IsRemote(path) {
 		return ErrNoFile
 	}
 	// A clip shorter than one sampling interval yields no frames at all

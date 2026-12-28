@@ -3,7 +3,8 @@ SELECT id, name, type, scan_paths, agent, language,
        scan_interval, scan_last_completed_at,
        metadata_refresh_interval, metadata_last_refreshed_at,
        created_at, updated_at, deleted_at, is_private, auto_grant_new_users,
-       trickplay_enabled, nfo_collections, episode_order, save_nfo
+       trickplay_enabled, nfo_collections, episode_order, save_nfo,
+       link_id, link_library_id, link_synced_at, link_state
 FROM libraries
 WHERE id = $1 AND deleted_at IS NULL;
 
@@ -12,7 +13,8 @@ SELECT id, name, type, scan_paths, agent, language,
        scan_interval, scan_last_completed_at,
        metadata_refresh_interval, metadata_last_refreshed_at,
        created_at, updated_at, deleted_at, is_private, auto_grant_new_users,
-       trickplay_enabled, nfo_collections, episode_order, save_nfo
+       trickplay_enabled, nfo_collections, episode_order, save_nfo,
+       link_id, link_library_id, link_synced_at, link_state
 FROM libraries
 WHERE deleted_at IS NULL
 ORDER BY name;
@@ -32,7 +34,8 @@ RETURNING id, name, type, scan_paths, agent, language,
           scan_interval, scan_last_completed_at,
           metadata_refresh_interval, metadata_last_refreshed_at,
           created_at, updated_at, deleted_at, is_private, auto_grant_new_users,
-          trickplay_enabled, nfo_collections, episode_order, save_nfo;
+          trickplay_enabled, nfo_collections, episode_order, save_nfo,
+          link_id, link_library_id, link_synced_at, link_state;
 
 -- name: UpdateLibrary :one
 -- is_private uses COALESCE so admins can update other fields without
@@ -58,7 +61,8 @@ RETURNING id, name, type, scan_paths, agent, language,
           scan_interval, scan_last_completed_at,
           metadata_refresh_interval, metadata_last_refreshed_at,
           created_at, updated_at, deleted_at, is_private, auto_grant_new_users,
-          trickplay_enabled, nfo_collections, episode_order, save_nfo;
+          trickplay_enabled, nfo_collections, episode_order, save_nfo,
+          link_id, link_library_id, link_synced_at, link_state;
 
 -- name: SoftDeleteLibrary :exec
 UPDATE libraries SET deleted_at = NOW(), updated_at = NOW()
@@ -79,9 +83,11 @@ SELECT id, name, type, scan_paths, agent, language,
        scan_interval, scan_last_completed_at,
        metadata_refresh_interval, metadata_last_refreshed_at,
        created_at, updated_at, deleted_at, is_private, auto_grant_new_users,
-       trickplay_enabled, nfo_collections, episode_order, save_nfo
+       trickplay_enabled, nfo_collections, episode_order, save_nfo,
+       link_id, link_library_id, link_synced_at, link_state
 FROM libraries
 WHERE deleted_at IS NULL
+  AND link_id IS NULL
   AND scan_interval IS NOT NULL
   AND (scan_last_completed_at IS NULL
        OR scan_last_completed_at + scan_interval < NOW());
@@ -91,9 +97,11 @@ SELECT id, name, type, scan_paths, agent, language,
        scan_interval, scan_last_completed_at,
        metadata_refresh_interval, metadata_last_refreshed_at,
        created_at, updated_at, deleted_at, is_private, auto_grant_new_users,
-       trickplay_enabled, nfo_collections, episode_order, save_nfo
+       trickplay_enabled, nfo_collections, episode_order, save_nfo,
+       link_id, link_library_id, link_synced_at, link_state
 FROM libraries
 WHERE deleted_at IS NULL
+  AND link_id IS NULL
   AND metadata_refresh_interval IS NOT NULL
   AND (metadata_last_refreshed_at IS NULL
        OR metadata_last_refreshed_at + metadata_refresh_interval < NOW());

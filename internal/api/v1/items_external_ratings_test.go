@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/onscreen/onscreen/internal/db/gen"
@@ -18,6 +19,11 @@ func (f fakeExternalRatings) GetExternalRatings(_ context.Context, id string) (g
 		return gen.ExternalRating{}, pgx.ErrNoRows
 	}
 	return r, nil
+}
+
+func (f fakeExternalRatings) GetLinkedScores(context.Context, uuid.UUID) (gen.GetLinkedScoresRow, error) {
+	score := int16(70)
+	return gen.GetLinkedScoresRow{Metacritic: &score}, nil
 }
 
 func TestExternalRatingsFor(t *testing.T) {
@@ -54,5 +60,23 @@ func TestExternalRatingsFor(t *testing.T) {
 	}
 	if (&ItemHandler{}).externalRatingsFor(context.Background(), &media.Item{Type: "movie", IMDBID: id("tt1")}) != nil {
 		t.Error("an unwired handler returned scores")
+	}
+
+	// A linked title shows this server's own scores, else those it came with.
+	theirs := uuid.New()
+	h.WithLinked(func(_ context.Context, library uuid.UUID) *LinkedInfo {
+		if library == theirs {
+			return &LinkedInfo{}
+		}
+		return nil
+	})
+	if got := h.externalRatingsFor(context.Background(), &media.Item{Type: "movie", IMDBID: id("tt1"), LibraryID: theirs}); got == nil || *got.IMDbRating != 8.5 {
+		t.Errorf("known here: %+v", got)
+	}
+	if got := h.externalRatingsFor(context.Background(), &media.Item{Type: "movie", IMDBID: id("tt9"), LibraryID: theirs}); got == nil || *got.Metacritic != 70 || got.IMDbID != "tt9" {
+		t.Errorf("not known here: %+v", got)
+	}
+	if h.externalRatingsFor(context.Background(), &media.Item{Type: "movie", IMDBID: id("tt9"), LibraryID: uuid.New()}) != nil {
+		t.Error("scores for a title of this server's own that has none")
 	}
 }

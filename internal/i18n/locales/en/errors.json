@@ -319,5 +319,8 @@
   "links.inviteUsed": "This invite was already used or withdrawn. Ask for a new one.",
   "links.noWayIn": "Neither server can reach the other. One of the two needs an open port: turn on \"Let other servers connect here\" on one of them.",
   "links.disabled": "Turn on linked servers first.",
-  "links.peerFailed": "The other server was reached but didn't finish. Try again in a moment."
+  "links.peerFailed": "The other server was reached but didn't finish. Try again in a moment.",
+  "links.notHere": "This title is on a linked server, so that can only be done there.",
+  "links.notShared": "The other server doesn't share that library any more.",
+  "links.alreadyAdded": "That library has already been added."
 }

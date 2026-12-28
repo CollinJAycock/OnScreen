@@ -4,6 +4,8 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.Response
+import tv.onscreen.android.BuildConfig
+import tv.onscreen.android.data.device.isFireTv
 import tv.onscreen.android.data.prefs.ServerPrefs
 import tv.onscreen.android.ui.playback.PlaybackHelper
 
@@ -93,6 +95,9 @@ class AuthInterceptor(private val prefs: ServerPrefs) : Interceptor {
         val authed = request.newBuilder()
             .header("Authorization", "Bearer $token")
             .header("X-Client-Capabilities", PlaybackHelper.clientCapabilitiesHeader())
+            // The server leaves other people's libraries out of the Fire TV
+            // app (internal/api/linked.go).
+            .header("X-OnScreen-App", if (BuildConfig.FLAVOR == "firetv" || isFireTv()) "firetv" else "androidtv")
             .build()
         return chain.proceed(authed)
     }

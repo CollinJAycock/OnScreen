@@ -42,6 +42,7 @@ type mockQuerier struct {
 	// Service.Delete has actually invoked PurgeDeletedLibraryRows,
 	// so tests can synchronise without sleeping.
 	purgeDone chan struct{}
+	updated   UpdateLibraryParams // the last UpdateLibrary
 }
 
 func newMockQuerier() *mockQuerier {
@@ -129,6 +130,7 @@ func (m *mockQuerier) UpdateLibrary(_ context.Context, p UpdateLibraryParams) (L
 	if !ok {
 		return Library{}, pgx.ErrNoRows
 	}
+	m.updated = p
 	lib.Name = p.Name
 	m.libs[p.ID] = lib
 	return lib, nil

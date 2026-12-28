@@ -22,13 +22,18 @@ type peopleItemLookup struct {
 	svc      *media.Service
 	agentFn  func() metadata.Agent
 	enricher *scanner.Enricher
-	logger   *slog.Logger
+	// linked reports a linked server's title: not looked up or changed here.
+	linked func(ctx context.Context, id uuid.UUID) bool
+	logger *slog.Logger
 }
 
 func (l *peopleItemLookup) GetItemTypeAndTMDB(ctx context.Context, id uuid.UUID) (string, *int, error) {
 	item, err := l.svc.GetItem(ctx, id)
 	if err != nil {
 		return "", nil, err
+	}
+	if l.linked != nil && l.linked(ctx, id) {
+		return item.Type, nil, nil // no id, nothing to look up
 	}
 	return item.Type, item.TMDBID, nil
 }
@@ -56,6 +61,9 @@ func (l *peopleItemLookup) ResolveTMDBID(ctx context.Context, id uuid.UUID) (*in
 	item, err := l.svc.GetItem(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if l.linked != nil && l.linked(ctx, id) {
+		return nil, nil
 	}
 	if item.TMDBID != nil && *item.TMDBID != 0 {
 		return item.TMDBID, nil

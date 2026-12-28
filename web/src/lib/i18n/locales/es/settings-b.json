@@ -864,5 +864,19 @@
   "settings.links.use": "Vincular",
   "settings.links.replyTitle": "Un paso más: envía esto de vuelta a {name}",
   "settings.links.replyHint": "Por eso su servidor se conecta al tuyo. Pega este código en su página Servidores vinculados y el vínculo se establece solo.",
-  "settings.links.replyCode": "Código de respuesta"
+  "settings.links.replyCode": "Código de respuesta",
+  "settings.links.sharingFailed": "No se pudo cargar lo que se comparte",
+  "settings.links.theyShare": "Lo que {name} comparte contigo",
+  "settings.links.theyShareNothing": "Nada todavía. El administrador de allí elige qué compartir.",
+  "settings.links.add": "Añadir",
+  "settings.links.addFailed": "No se pudo añadir la biblioteca",
+  "settings.links.added": "Añadida. Solo la ven los administradores hasta que des acceso a otras personas en {users}.",
+  "settings.links.youShare": "Lo que compartes con {name}",
+  "settings.links.youShareHint": "El administrador de allí decide quién de su casa puede verlo.",
+  "settings.links.nothingToShare": "No tienes bibliotecas de películas, series o música para compartir.",
+  "settings.links.maxRating": "Clasificación máxima",
+  "settings.links.anyRating": "Compartir todo",
+  "settings.links.maxRatingHint": "Los títulos con una clasificación más alta, o sin clasificación, no se comparten.",
+  "settings.links.keepBack": "No compartir títulos con la etiqueta",
+  "settings.links.keepBackPlaceholder": "privado, niños"
 }
