@@ -104,6 +104,17 @@ function Install-Broken {
     Check "v3.2.1 doesn't work" (-not (Test-Ready 5))
 }
 
+# What Setup does for "Worker only", which can't be chosen without its window.
+# Returns the exit code.
+function Install-Worker {
+    $conf = "$env:RUNNER_TEMP\worker.conf"
+    New-Item -ItemType Directory $app -Force | Out-Null
+    Set-Content $conf 'DATABASE_URL=postgres://onscreen:x@192.0.2.1:5432/onscreen', 'VALKEY_URL=redis://192.0.2.1:6379', 'SECRET_KEY=x', 'WORKER_ADDR=:7073'
+    Copy-Item "$PSScriptRoot\stop-onscreen.ps1", "$PSScriptRoot\postinstall.ps1" $app
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$app\postinstall.ps1" -InstallDir $app -Mode worker -WorkerConfig $conf | Out-Null
+    $LASTEXITCODE
+}
+
 Add-Type @'
 using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
 public static class MessageBoxes {
@@ -135,8 +146,9 @@ public static class MessageBoxes {
 
 # -Quietly: with the command that Windows has on record for that, which
 # management tools use. Otherwise by hand, with Yes to every question.
+# -Old: it is v3.2.1, which leaves its copies of WinSW.exe.
 function Uninstall-OnScreen {
-    param([switch]$Quietly)
+    param([switch]$Quietly, [switch]$Old)
     if ($Quietly) {
         $entry = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{D6FCB7E2-2B5A-4E11-A9F7-OS-CR-INSTALLER}}_is1'
         Check 'the quiet command is /SILENT' ($entry.QuietUninstallString -eq "`"$app\unins000.exe`" /SILENT") $entry.QuietUninstallString
@@ -156,7 +168,7 @@ function Uninstall-OnScreen {
     Check 'and ends well' ($p.HasExited -and $p.ExitCode -eq 0) $p.ExitCode
     $left = @(Get-Service -Name OnScreen, OnScreenRedis, OnScreenPostgres -ErrorAction SilentlyContinue)
     Check 'no service is left' ($left.Count -eq 0) ($left.Name -join ', ')
-    $programs = @(Get-ChildItem $app -Recurse -Include *.exe, *.dll -ErrorAction SilentlyContinue)
+    $programs = @(Get-ChildItem $app -Recurse -Include *.exe, *.dll -ErrorAction SilentlyContinue | Where-Object { -not $Old -or $_.Name -notlike 'service-*.exe' })
     Check 'no program is left' ($programs.Count -eq 0) (($programs | Select-Object -First 5).Name -join ', ')
     Check 'the firewall is closed again' (-not (Get-NetFirewallRule -DisplayName 'OnScreen Server (LAN)' -ErrorAction SilentlyContinue))
     if ($Quietly) {
@@ -224,6 +236,16 @@ function Stop-All { & "$PSScriptRoot\stop-onscreen.ps1" -InstallDir $app; Check 
 
 function Start-OwnersPostgres { Set-Service $owners -StartupType Manual; Start-Service $owners }
 
+function Invoke-OwnersSql {
+    $commands = $args | ForEach-Object { '-c'; $_ }
+    $env:PGPASSWORD = 'root'   # the image's
+    & "$app\pgsql\bin\psql.exe" -X -h localhost -U postgres -v ON_ERROR_STOP=1 $commands
+    if ($LASTEXITCODE -ne 0) { throw "the owner's PostgreSQL could not be prepared" }
+    $env:PGPASSWORD = $null
+}
+
+function Get-DatabasePassword { (Select-String "$app\.env" -Pattern '^DATABASE_URL="postgres://[^:]+:([^@]+)@').Matches[0].Groups[1].Value }
+
 # In its last line, and maybe in those before it.
 function Test-LogSays {
     param([string]$Last, [string]$Before = '')
@@ -241,19 +263,26 @@ try {
     Stop-Service $owners
 
     Step 'First install, on a PC without the Visual C++ runtime'
-    $null = [MessageBoxes]::SetErrorMode(1)
-    $runtime = 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll' | ForEach-Object { "$env:SystemRoot\System32\$_" }
+    $names = 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll'
+    $runtime = $names | ForEach-Object { "$env:SystemRoot\System32\$_" }
+    $path = $env:PATH
+    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"   # Python has it too, for example
     foreach ($f in $runtime) {
         takeown.exe /f $f | Out-Null
         icacls.exe $f /grant '*S-1-5-32-544:F' | Out-Null
         [IO.File]::Move($f, "$f.off")
     }
-    & "$env:ProgramFiles\PostgreSQL\17\bin\initdb.exe" --version | Out-Null
-    Check "the image's PostgreSQL can't start without it" ($LASTEXITCODE -eq -1073741515) $LASTEXITCODE
     $begin = Get-Date
     Install $New 'first'
     Test-Running
+    # And only because the installer brings it: the same programs without it.
+    $copy = New-Item -ItemType Directory "$env:RUNNER_TEMP\pgsql-bin"
+    Copy-Item "$app\pgsql\bin\*" $copy -Exclude $names
+    $null = [MessageBoxes]::SetErrorMode(1)
+    & "$copy\initdb.exe" --version | Out-Null
+    Check "PostgreSQL can't start without the runtime" ($LASTEXITCODE -eq -1073741515) $LASTEXITCODE
     foreach ($f in $runtime) { [IO.File]::Move("$f.off", $f) }
+    $env:PATH = $path
     Add-Data
     $events = @(Get-EventLog -LogName Application -Source OnScreenPostgres -After $begin.AddSeconds(-1) -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'ready to accept connections' })
     Check 'the database reports to the event log, and Windows can show it' ($events -and $events[0].Message -match '^20\d\d-') $(if ($events) { $events[0].Message })
@@ -295,11 +324,13 @@ try {
     Test-Running
     Test-Data
 
-    Step 'Another PostgreSQL has the port: Setup says so, and the next try works'
+    Step "Another PostgreSQL has the port, and would even accept OnScreen's login: Setup says so, and the next try works"
     Stop-All
     Start-OwnersPostgres
+    Invoke-OwnersSql "CREATE ROLE onscreen LOGIN PASSWORD '$(Get-DatabasePassword)'" 'CREATE DATABASE onscreen OWNER onscreen'
     Install $New 'port-taken' -Expect 100
-    Test-LogSays 'port 5432: postgres'
+    Test-LogSays 'needs port 5432.*: postgres'
+    Invoke-OwnersSql 'DROP DATABASE onscreen' 'DROP ROLE onscreen'
     Stop-Service $owners
     Install $New 'port-free'
     Test-Running
@@ -319,11 +350,26 @@ try {
     Check 'the SECRET_KEY is the same, so old backups stay readable' ((Get-SecretKey) -eq $key)
     Add-Data
 
-    Step "'Full server' by mistake on a worker PC: Setup says so"
+    Step "'Worker only' by mistake on a server: Setup says so, and the server is as before"
+    $code = Install-Worker
+    Check 'it ends with 1' ($code -eq 1) $code
+    Test-LogSays "set up as 'Full server'"
+    Install $New 'server-again'
+    Test-Running
+    Test-Data
+
+    Step "'Full server' by mistake on a worker PC: Setup says so, and what it says to do works"
     Uninstall-OnScreen
-    Set-Content "$app\.env" '# Auto-generated by OnScreen installer (worker-only mode). Points at the', 'DATABASE_URL="postgres://onscreen:x@192.0.2.1:5432/onscreen"'
+    Remove-Item "$app\.env"
+    $code = Install-Worker
+    Check "'Worker only' ends with 0" ($code -eq 0) $code
+    Check 'the worker starts at sign-in' ([bool](Get-ScheduledTask OnScreenWorker -ErrorAction SilentlyContinue))
     Install $New 'worker-pc' -Expect 100
-    Test-LogSays 'is a worker of another server'
+    Test-LogSays "set up as 'Worker only'"
+    Rename-Item "$app\.env" '.env.worker'
+    Install $New 'worker-to-server'   # without having uninstalled it, as somebody might
+    Test-Running
+    Check 'the worker is gone' (-not (Get-ScheduledTask OnScreenWorker -ErrorAction SilentlyContinue))
     Uninstall-OnScreen
 
     Step 'From v3.2.1, whose database never started'
@@ -334,6 +380,23 @@ try {
     Test-Running
     Check 'the SECRET_KEY is the same' ((Get-SecretKey) -eq $key)
     Add-Data
+    Uninstall-OnScreen
+
+    Step 'From v3.2.1 as the release note says: uninstall it with its data first'
+    Remove-Item -Recurse -Force $app
+    Install-Broken
+    Uninstall-OnScreen -Old
+    Install $New 'after-v3.2.1'
+    Test-Running
+    Uninstall-OnScreen
+
+    Step 'v3.2.1 once more, over a deleted database: its password is lost. Setup says what to do, and that works'
+    Install-Broken
+    Install $New 'lost-password' -Expect 100
+    Test-LogSays "doesn't accept the login.* answer Yes to deleting its data"
+    Uninstall-OnScreen
+    Install $New 'new-password'
+    Test-Running
 
     Step "From v3.2.1 that works, because it uses its owner's PostgreSQL"
     Uninstall-OnScreen
@@ -341,10 +404,7 @@ try {
     Install-Broken
     Stop-All
     Start-OwnersPostgres
-    $password = (Select-String "$app\.env" -Pattern '^DATABASE_URL="postgres://postgres:([^@]+)@').Matches[0].Groups[1].Value
-    $env:PGPASSWORD = 'root'   # the image's
-    & "$app\pgsql\bin\psql.exe" -X -h localhost -U postgres -c "ALTER ROLE postgres PASSWORD '$password'" -c 'CREATE DATABASE onscreen'
-    if ($LASTEXITCODE -ne 0) { throw "the owner's PostgreSQL could not be prepared" }
+    Invoke-OwnersSql "ALTER ROLE postgres PASSWORD '$(Get-DatabasePassword)'" 'CREATE DATABASE onscreen'
     Install $V321 'v3.2.1-again'
     Check 'v3.2.1 works' (Test-Ready)
     Add-Data
