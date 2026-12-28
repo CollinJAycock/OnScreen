@@ -154,6 +154,17 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   request waited for each other. Nothing was lost, but the new server didn't
   start until the update was run again. A server that is already on v3.2
   doesn't run this migration again.
+- **Windows: OnScreen can be installed again after its data was deleted.** The
+  `.env` file of the earlier install stays, because the keys and passwords
+  stored in an old backup can't be read without its `SECRET_KEY`. Its database
+  password didn't fit the new database, and the installer stopped before it had
+  set up the service. The new database now gets the password that is in the
+  file. If your install is stuck like that, uninstall it, delete the data once
+  more and install this version. Remote workers can connect again once you have
+  opened Postgres and Redis to your network again; those set up before v3.3
+  also need the new address, from Settings ▸ Transcode.
+- **Windows:** an update no longer stops when the `DATABASE_URL` line in `.env`
+  was edited to have `export`, blanks or single quotes in it.
 - Restoring a backup no longer reports errors when the database's
   extensions belong to another role, as on managed Postgres.
 - The Postgres health check in the compose files no longer passes while

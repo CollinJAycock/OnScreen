@@ -154,6 +154,46 @@ function New-Secret {
     [Convert]::ToBase64String($b) -replace '[+/=]',''
 }
 
+# A value from .env, in every form Set-ServiceEnv takes.
+function Get-EnvValue {
+    param([string]$Name)
+    $value = ''
+    Get-Content $envFile | ForEach-Object {
+        if ($_ -match ('^\s*(?:export\s+)?' + $Name + '\s*=\s*["'']?(.*?)["'']?\s*$')) { $value = $Matches[1] }
+    }
+    $value
+}
+
+# What follows the login in an address of the bundled cluster's database. With
+# any other, the administrator has pointed .env at another server.
+$OwnDatabase = '@(?:localhost|127\.0\.0\.1|\[::1\])(?::5432)?/onscreen(?=[?\s"'']|$)'
+
+# The login .env has for the bundled cluster ("role:password", as it is written
+# there), or nothing.
+function Get-OwnDbLogin {
+    if ((Test-Path $envFile) -and (Get-EnvValue 'DATABASE_URL') -match "^postgres(?:ql)?://([^@/]+)$OwnDatabase") { $Matches[1] }
+}
+
+# Put the login of a new cluster into the .env of an earlier install, also into
+# a DATABASE_RO_URL. All else stays as it is, above all SECRET_KEY: without it,
+# the keys and passwords stored in a backup of the old database can't be read.
+function Set-OwnDbLogin {
+    param([string]$Login)
+    if (-not (Get-OwnDbLogin)) { return }
+    # Without a byte order mark: Latin-1, which gives every byte back as it was.
+    $reader = New-Object System.IO.StreamReader($envFile, [System.Text.Encoding]::GetEncoding(28591), $true)
+    $text = $reader.ReadToEnd()
+    $encoding = $reader.CurrentEncoding
+    $reader.Close()
+    $address = '(?im)^([ \t]*(?:export[ \t]+)?DATABASE_(?:RO_)?URL[ \t]*=[ \t]*["'']?postgres(?:ql)?://)[^@/\s]+' + "(?=$OwnDatabase)"
+    # A script block: a replacement string would expand a "$" in the password.
+    $new = [regex]::Replace($text, $address, { param($m) $m.Groups[1].Value + $Login })
+    if ($new -cne $text) {
+        [System.IO.File]::WriteAllText($envFile, $new, $encoding)
+        Write-Log ".env: signs in with the role onscreen now. A remote worker that was set up with the old address needs the new one."
+    }
+}
+
 # Rewrite a WinSW service XML's <env/> block from the .env file (plus a PATH
 # entry that puts the bundled ffmpeg first), then expand {app}/{userpf}
 # placeholders. Shared by the OnScreen server and the worker service.
@@ -332,6 +372,8 @@ try {
     if (-not (Test-Path $pgInitMarker)) {
         Write-Log "Postgres: initdb $pgdata"
         if (Test-Path $pgdata) { Remove-Item -Recurse -Force $pgdata }
+        # Left over from an earlier cluster, it would skip step 2.
+        Remove-Item -Force "$dataRoot\.db-bootstrapped" -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Path $pgdata -Force | Out-Null
         # After (re)creating pgdata: the grant must sit on this directory.
         Grant-InstallerPgAccess
@@ -358,8 +400,7 @@ try {
     } else {
         Write-Log "Postgres: cluster already initialised; skipping initdb"
         if (Test-Path $envFile) {
-            $existing = Get-Content $envFile | Where-Object { $_ -match '^DATABASE_URL=' }
-            if ($existing -and $existing -match 'postgres://([^:@/]+):([^@]+)@') {
+            if ((Get-EnvValue 'DATABASE_URL') -match '^postgres(?:ql)?://([^:@/]+):([^@]+)@') {
                 $dbRole = [uri]::UnescapeDataString($Matches[1])
                 $dbPassword = [uri]::UnescapeDataString($Matches[2])
             }
@@ -424,16 +465,26 @@ try {
         try {
             $env:PGPASSWORD = $pgPassword
             $psql = "$InstallDir\pgsql\bin\psql.exe"
-            # .env already there with an onscreen role (a repair): keep its password.
-            if ($dbRole -ne 'onscreen') {
+            # With tables in it, the database is in use and only the marker is
+            # gone: .env goes on using the role it has, which owns them.
+            $inUse = & $psql -X -h localhost -U postgres -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'onscreen'"
+            if ($inUse) { $inUse = & $psql -X -h localhost -U postgres -d onscreen -tAc "SELECT to_regclass('goose_db_version')" }
+            if ($LASTEXITCODE -ne 0) { throw "looking for the onscreen database failed (exit $LASTEXITCODE)" }
+            $newDatabase = -not $inUse
+            if ($newDatabase -or -not (Test-Path $envFile)) {
+                # .env already there (a reinstall after the data was deleted): the
+                # role gets the password it has, so that a v3.3 address stays right
+                # wherever else it is used, such as on remote workers. Except for
+                # one that isn't plain ASCII, which psql would garble.
                 $dbRole = 'onscreen'
-                $dbPassword = New-Secret 24
-            }
-            # The password goes through the environment (\getenv), not argv, and
-            # statement logging is off for it. Every step can be repeated.
-            $env:ONSCREEN_DB_PASSWORD = $dbPassword
-            $bootstrapSql = "$dataRoot\bootstrap.sql"
-            [System.IO.File]::WriteAllText($bootstrapSql, @'
+                $written = [string]([string](Get-OwnDbLogin) -split ':', 2)[1]
+                $dbPassword = [uri]::UnescapeDataString($written)
+                if ($dbPassword -notmatch '^[\x21-\x7E]+$') { $dbPassword = $written = New-Secret 24 }
+                # The password goes through the environment (\getenv), not argv, and
+                # statement logging is off for it. Every step can be repeated.
+                $env:ONSCREEN_DB_PASSWORD = $dbPassword
+                $bootstrapSql = "$dataRoot\bootstrap.sql"
+                [System.IO.File]::WriteAllText($bootstrapSql, @'
 \getenv pw ONSCREEN_DB_PASSWORD
 SET log_statement = 'none';
 SET log_min_duration_statement = -1;
@@ -443,15 +494,15 @@ ALTER ROLE onscreen LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBY
 SELECT 'CREATE DATABASE onscreen OWNER onscreen' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'onscreen') \gexec
 ALTER DATABASE onscreen OWNER TO onscreen;
 '@, [System.Text.Encoding]::ASCII)
-            $prevEAP = $ErrorActionPreference
-            $ErrorActionPreference = 'Continue'
-            & $psql -X -q -h localhost -U postgres -v ON_ERROR_STOP=1 -f $bootstrapSql 2>&1 |
-                ForEach-Object { Write-Log "  psql: $_" }
-            $psqlExit = $LASTEXITCODE
-            $ErrorActionPreference = $prevEAP
-            Remove-Item -Force $bootstrapSql
-            if ($psqlExit -ne 0) { throw "creating the onscreen role and database failed (exit $psqlExit)" }
-            New-Item -ItemType File -Path "$dataRoot\.db-bootstrapped" -Force | Out-Null
+                $prevEAP = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                & $psql -X -q -h localhost -U postgres -v ON_ERROR_STOP=1 -f $bootstrapSql 2>&1 |
+                    ForEach-Object { Write-Log "  psql: $_" }
+                $psqlExit = $LASTEXITCODE
+                $ErrorActionPreference = $prevEAP
+                Remove-Item -Force $bootstrapSql
+                if ($psqlExit -ne 0) { throw "creating the onscreen role and database failed (exit $psqlExit)" }
+            }
         } finally {
             & $pgctl -D $pgdata -m fast -w stop 2>&1 |
                 ForEach-Object { Write-Log "  pg_ctl stop: $_" }
@@ -478,9 +529,14 @@ LOG_LEVEL="info"
 "@ | Set-Content -Encoding utf8 $envFile
     Write-Log ".env written"
 } else {
+    if ($newDatabase) { Set-OwnDbLogin "onscreen:$written" }
     Write-Log ".env already present; preserved"
 }
 Protect-SecretFile $envFile
+# Only now: an install that stopped before this does steps 2 and 3 again.
+if (-not (Test-Path "$dataRoot\.db-bootstrapped")) {
+    New-Item -ItemType File -Path "$dataRoot\.db-bootstrapped" -Force | Out-Null
+}
 
 # -- 4. Inject .env into the OnScreen service XML; expand placeholders in the
 #       Postgres + Redis XMLs. --
@@ -540,8 +596,7 @@ if ($pgHbaChanged) {
 }
 
 Write-Log "Applying database migrations..."
-$dbUrl = ((Get-Content $envFile | Where-Object { $_ -match '^DATABASE_URL=' }) -replace '^DATABASE_URL=', '').Trim().Trim('"')
-$env:DATABASE_URL = $dbUrl
+$env:DATABASE_URL = Get-EnvValue 'DATABASE_URL'
 # goose logs every line (even success) to stderr, which Windows PowerShell 5.1
 # turns into a terminating error under EAP=Stop - it aborted the install at the
 # first "OK 00001_init.sql". Judge by the exit code instead.
