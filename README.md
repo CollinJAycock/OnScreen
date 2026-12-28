@@ -69,7 +69,7 @@ For the full feature comparison vs Plex / Emby / Jellyfin (12 sections, plus "Wh
 - **Android TV / Google TV** (Leanback + Media3) — 1.6.0, [on Google Play](https://play.google.com/store/apps/details?id=tv.onscreen.android).
 - **Fire TV** (a `firetv` flavor of the Android TV app) — live on the Amazon Appstore since 2026-06-18; 1.5.0 is the live build, and 1.6.0 is in Amazon's review.
 - **Android phone** (Compose + Material 3) — book/comic reader (CBZ/CBR/EPUB), Chromecast casting of any video, Android Auto (music, audiobooks, podcasts), picture-in-picture, WorkManager-backed offline downloads, pair-PIN SSO bridge; on tablets and Chromebooks a navigation rail, two-pane pages and keyboard shortcuts. [On Google Play](https://play.google.com/store/apps/details?id=tv.onscreen.android), the same listing as the TV app.
-- **Meta Quest** (a `quest` flavor of the phone app, a 2D panel app) — submitted to the Meta Horizon Store and in Meta's review.
+- **Meta Quest** (a `quest` flavor of the phone app, a 2D panel app) — [in the Meta Horizon Store](https://www.meta.com/experiences/onscreen/1505662011624106/).
 - **Samsung Tizen** (SvelteKit + tizen-package) — hardware-verified on a Samsung QN75Q80B 2022 panel; AVPlay HEVC + HDR10 + audio passthrough confirmed. 1.1.1 is in Samsung's certification.
 - **LG webOS** (SvelteKit + ares-package) — runs on an LG C1 (webOS 6); 1.0.0 (app ID `com.onscreen.tv`, listed as "OnScreen", webOS 6.0 / 2021 and later) is in LG Content Store QA, with a second package for LG's Full HD models.
 - **Roku** (BrightScript + SceneGraph) — runs on a Roku Streaming Stick 4K; 1.0.0 is [in the Roku Channel Store](https://my.roku.com/account/add?channel=V5XPLDR) (US, Canada and UK; code V5XPLDR) since 2026-11-09; 1.2.0 is in Roku's review.
