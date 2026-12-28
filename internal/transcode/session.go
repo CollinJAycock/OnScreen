@@ -301,10 +301,13 @@ const (
 	// ships has the native encoders, but an older worker would hand the value
 	// to -c:a without the -ac / -b:a / start-offset handling the encode needs.
 	WorkerFeatureAudioDolbyEncode = "audio_dolby_encode"
-	// WorkerFeatureVODRemux: the worker honours TranscodeJob.CopyTS,
-	// KeyframePieces and OutputTSOffsetSec (a VOD-remux run, vodremux.go).
-	// An older one writes ordinary segments on a reset timeline, which the
-	// server can't map onto the plan, so it answers 503 for every segment.
+	// WorkerFeatureVODRemuxSeek: the worker honours TranscodeJob.CopyTS,
+	// KeyframePieces and OutputTSOffsetSec (a VOD-remux run, vodremux.go), and
+	// the run is right wherever in the file it starts. A v2.7 worker writes
+	// ordinary segments, which the server can't map onto the plan. One of v3.0
+	// to v3.2 can start a keyframe early, and gives fMP4 the wrong times.
+	WorkerFeatureVODRemuxSeek = "vod_remux_seek"
+	// WorkerFeatureVODRemux is what a server of v3.0 to v3.2 asks for instead.
 	WorkerFeatureVODRemux = "vod_remux"
 	// WorkerFeatureNightMode: the worker honours TranscodeJob.NightMode. An
 	// older one plays the sound unfiltered while the app says night mode is on.
@@ -315,10 +318,11 @@ const (
 	WorkerFeaturePlaybackRate = "playback_rate"
 )
 
-// workerFeatures is what every worker of this build advertises.
+// workerFeatures is what every worker of this build advertises (one whose
+// ffmpeg stalls on VOD-remux runs leaves out their two, see ProbeSeekStall).
 var workerFeatures = []string{
 	WorkerFeatureBurnSubtitles, WorkerFeatureAudioPassthrough, WorkerFeatureDolbyVision,
-	WorkerFeatureAudioDolbyEncode, WorkerFeatureVODRemux,
+	WorkerFeatureAudioDolbyEncode, WorkerFeatureVODRemux, WorkerFeatureVODRemuxSeek,
 	WorkerFeatureNightMode, WorkerFeaturePlaybackRate,
 }
 
@@ -1380,7 +1384,7 @@ func jobNeeds(j TranscodeJob) JobNeeds {
 		needs.Features = append(needs.Features, WorkerFeatureAudioDolbyEncode)
 	}
 	if j.CopyTS || j.KeyframePieces {
-		needs.Features = append(needs.Features, WorkerFeatureVODRemux)
+		needs.Features = append(needs.Features, WorkerFeatureVODRemuxSeek)
 	}
 	if j.NightMode {
 		needs.Features = append(needs.Features, WorkerFeatureNightMode)

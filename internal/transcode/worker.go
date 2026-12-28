@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -209,6 +210,7 @@ type Worker struct {
 	vaapiTonemap     bool              // all-VRAM VAAPI HDR→SDR (scale_vaapi→tonemap_vaapi on VA surfaces) works here (startup probe); keeps HDR tonemap on the GPU instead of CPU zscale
 	cudaHevcDecode   bool              // NVDEC HEVC decode works here (startup probe); offloads 4K HEVC decode to the GPU (system memory)
 	readrateCatchup  bool              // ffmpeg build supports -readrate_catchup (startup probe); lets a transcode that fell behind real time rebuild its lead instead of staying pinned at the live edge
+	seekStall        bool              // this ffmpeg can't do VOD-remux runs (ProbeSeekStall)
 	encoderFailover  bool              // fail a hardware ENCODER over to the next configured provider when it can't acquire the GPU (e.g. GeForce NVENC 8-session cap → Intel iGPU QSV). Default on (TRANSCODE_ENCODER_FAILOVER); only fires when the box has a second provider
 	cudaScale        atomic.Bool       // full-VRAM chain (cuvid→scale_cuda→NVENC) works here; probed in the background (cold scale_cuda JIT can take ~90s), flips on when warmed
 	nodeID           string            // NODE_ID (hostname default) — reported so the admin can find this node in Settings ▸ Nodes
@@ -395,6 +397,7 @@ func NewWorker(id, addr string, store *SessionStore, encoders []Encoder, maxSess
 		hasLibplacebo:    hasLibplacebo,
 		cudaHevcDecode:   cudaHevcDecode,
 		readrateCatchup:  readrateCatchup,
+		seekStall:        ProbeSeekStall(ctx),
 		encoderFailover:  true,         // default on; opt out via TRANSCODE_ENCODER_FAILOVER
 		qsvVRAM:          true,         // "run in VRAM when possible" default; only activates when a QSV encoder is selected, per-job software fallback covers sources/HW where it fails
 		vaapiVRAM:        true,         // same, for VAAPI; activates only when a VAAPI encoder is selected
@@ -498,6 +501,7 @@ func (w *Worker) Start(ctx context.Context) error {
 		"libfdk_aac", w.hasLibfdkAAC,
 		"libplacebo", w.hasLibplacebo,
 		"readrate_catchup", w.readrateCatchup,
+		"vod_remux", !w.seekStall,
 		"nvdec_hevc", w.cudaHevcDecode,
 		"cuda_scale", w.cudaScale.Load(), // false at startup; probed async, flips on after the scale_cuda JIT warms
 		"opencl_platforms", openclSummary,
@@ -1882,6 +1886,11 @@ func EncoderNames(encoders []Encoder) []string {
 // (workerFeatures), plus the ones that depend on what its ffmpeg can do.
 func (w *Worker) features() []string {
 	f := append([]string(nil), workerFeatures...)
+	if w.seekStall {
+		f = slices.DeleteFunc(f, func(name string) bool {
+			return name == WorkerFeatureVODRemux || name == WorkerFeatureVODRemuxSeek
+		})
+	}
 	if w.dvConvert {
 		f = append(f, WorkerFeatureDVConvert)
 	}
