@@ -48,6 +48,7 @@ func (s *Scanner) processHomeVideo(ctx context.Context, libraryID uuid.UUID, pat
 		Title:                 title,
 		SortTitle:             sortTitle(title),
 		OriginallyAvailableAt: &taken,
+		FilePath:              path,
 	}
 
 	item, err := s.media.FindOrCreateItem(ctx, p)

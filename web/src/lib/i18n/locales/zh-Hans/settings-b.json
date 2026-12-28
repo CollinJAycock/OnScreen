@@ -551,7 +551,7 @@
   "settings.system.scanner": "扫描器",
   "settings.system.scannerHint": "媒体库扫描的并行度，以及消失的文件会被记住多久。",
   "settings.system.grace": "记住缺失文件的时长",
-  "settings.system.graceHint": "— 下次扫描媒体库时会隐藏已消失的文件。如果文件在此期限内恢复，其观看进度和编辑内容也会一并恢复。",
+  "settings.system.graceHint": "— 下次扫描媒体库时会隐藏已消失的文件。如果该文件或它的另一份副本在此期限内出现，其观看进度和编辑内容也会一并恢复。",
   "settings.system.graceUnit": "单位",
   "settings.system.grace_minutes": "分钟",
   "settings.system.grace_hours": "小时",

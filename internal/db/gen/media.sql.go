@@ -5441,6 +5441,88 @@ func (q *Queries) ListRecentlyAdded(ctx context.Context, arg ListRecentlyAddedPa
 	return items, nil
 }
 
+const listRememberedItems = `-- name: ListRememberedItems :many
+WITH RECURSIVE away AS (
+    SELECT mi.id, mi.parent_id, mf.file_path
+    FROM media_files mf
+    JOIN media_items mi ON mi.id = mf.media_item_id
+    JOIN libraries l ON l.id = mi.library_id
+    WHERE mf.status = 'missing'
+      AND mi.library_id = $1
+      AND mi.deleted_at IS NOT NULL
+      AND l.type <> 'dvr'
+    UNION ALL
+    SELECT mi.id, mi.parent_id, away.file_path
+    FROM away
+    JOIN media_items mi ON mi.id = away.parent_id
+    WHERE mi.deleted_at IS NOT NULL
+),
+items AS (
+    SELECT away.id, array_agg(away.file_path ORDER BY away.file_path)::text[] AS file_paths
+    FROM away
+    GROUP BY away.id
+)
+SELECT mi.id, mi.type, mi.parent_id, mi.title, mi.original_title, mi.year,
+       mi.index, mi.disc_number, mi.tmdb_id, items.file_paths
+FROM items
+JOIN media_items mi ON mi.id = items.id
+ORDER BY (mi.tmdb_id IS NOT NULL) DESC, mi.created_at, mi.id
+`
+
+type ListRememberedItemsRow struct {
+	ID            uuid.UUID   `json:"id"`
+	Type          string      `json:"type"`
+	ParentID      pgtype.UUID `json:"parent_id"`
+	Title         string      `json:"title"`
+	OriginalTitle *string     `json:"original_title"`
+	Year          *int32      `json:"year"`
+	Index         *int32      `json:"index"`
+	DiscNumber    *int32      `json:"disc_number"`
+	TmdbID        *int32      `json:"tmdb_id"`
+	FilePaths     []string    `json:"file_paths"`
+}
+
+// The items of a library that are hidden because their files are missing, with
+// the paths of these files: their own, and those of the hidden items below them.
+// When a scan finds another copy of such a film or episode, its item is back
+// (media.FindOrCreateItem). One that was deleted in the app isn't among them: its
+// files went with it (HardDeleteMediaFilesForSubtree).
+//
+// None in a DVR library: another "News" is another recording.
+//
+// Read from the missing files upwards. They are few and have an index; the
+// hidden items have none, by parent or title. Matched items come first.
+func (q *Queries) ListRememberedItems(ctx context.Context, libraryID uuid.UUID) ([]ListRememberedItemsRow, error) {
+	rows, err := q.db.Query(ctx, listRememberedItems, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRememberedItemsRow{}
+	for rows.Next() {
+		var i ListRememberedItemsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Type,
+			&i.ParentID,
+			&i.Title,
+			&i.OriginalTitle,
+			&i.Year,
+			&i.Index,
+			&i.DiscNumber,
+			&i.TmdbID,
+			&i.FilePaths,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listScopeAncestors = `-- name: ListScopeAncestors :many
 WITH RECURSIVE scope AS (
     SELECT mi.id, mi.parent_id FROM media_items mi WHERE mi.id = ANY($3::uuid[])

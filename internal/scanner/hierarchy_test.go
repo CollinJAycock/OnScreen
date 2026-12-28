@@ -240,6 +240,10 @@ func (m *mockMediaService) UpdateItemDuration(_ context.Context, id uuid.UUID, d
 	return nil
 }
 
+func (m *mockMediaService) ClearItemArtPaths(context.Context, uuid.UUID, bool, bool) error {
+	return nil
+}
+func (m *mockMediaService) LoadRemembered(context.Context, uuid.UUID) error { return nil }
 func (m *mockMediaService) UpdateItemPosterPath(_ context.Context, id uuid.UUID, posterPath string) error {
 	if it, ok := m.items[id]; ok {
 		it.PosterPath = &posterPath

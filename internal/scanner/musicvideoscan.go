@@ -53,6 +53,7 @@ func (s *Scanner) processMusicVideo(ctx context.Context, libraryID uuid.UUID, pa
 		Title:     videoTitle,
 		SortTitle: sortTitle(videoTitle),
 		ParentID:  &artist.ID,
+		FilePath:  path,
 	})
 	if err != nil {
 		return nil, err

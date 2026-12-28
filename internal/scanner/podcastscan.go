@@ -80,6 +80,7 @@ func (s *Scanner) processPodcast(ctx context.Context, libraryID uuid.UUID, path 
 			Title:     episodeTitle,
 			SortTitle: sortTitle(episodeTitle),
 			ParentID:  &show.ID,
+			FilePath:  path,
 		})
 		if err != nil {
 			return nil, err

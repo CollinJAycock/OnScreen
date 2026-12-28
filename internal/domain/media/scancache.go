@@ -41,6 +41,18 @@ type ScanCache struct {
 	items map[string]*list.Element
 
 	hits, misses, stale atomic.Int64
+
+	// FileTitle returns the title, and of a film the year, that the scan makes
+	// of a file's name where it looks up an item of this type ("" if it doesn't
+	// go by the name). It finds a remembered item whose title has changed since
+	// (see recall). Set it before the scan starts; nil is fine.
+	FileTitle func(itemType, path string) (title string, year *int)
+	// OnRecall is called with each hidden item that a lookup brings back, before
+	// the lookup returns it. Set it before the scan starts; nil is fine.
+	OnRecall func(ctx context.Context, item *Item)
+
+	rememberedMu sync.Mutex
+	remembered   map[uuid.UUID]rememberedItems // by library
 }
 
 type scanCacheEntry struct {
@@ -133,7 +145,7 @@ const (
 // only when an uncached lookup would treat them identically.
 func scanCacheKey(kind byte, p CreateItemParams) string {
 	var b strings.Builder
-	b.Grow(128 + len(p.Title) + len(p.FolderPath))
+	b.Grow(128 + len(p.Title) + len(p.FolderPath) + len(p.FilePath))
 	b.WriteByte(kind)
 	field := func(s string) {
 		b.WriteByte(0)
@@ -159,6 +171,7 @@ func scanCacheKey(kind byte, p CreateItemParams) string {
 	intp(p.Index)
 	intp(p.DiscNumber)
 	field(p.FolderPath)
+	field(p.FilePath)
 	return b.String()
 }
 

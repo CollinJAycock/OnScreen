@@ -222,6 +222,7 @@ func (s *Scanner) processMusicHierarchy(ctx context.Context, libraryID uuid.UUID
 		Index:      trackIndex,
 		DiscNumber: discNumber,
 		Genres:     tags.Genres,
+		FilePath:   path,
 	}
 	if tags.MBRecordingID != uuid.Nil {
 		trackParams.MusicBrainzID = &tags.MBRecordingID

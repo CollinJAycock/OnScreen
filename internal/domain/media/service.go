@@ -466,6 +466,7 @@ type Querier interface {
 	GetMediaFile(ctx context.Context, id uuid.UUID) (File, error)
 	GetMediaFileByPath(ctx context.Context, path string) (File, error)
 	MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash, newPath string) (File, error)
+	ListRememberedItems(ctx context.Context, libraryID uuid.UUID) ([]RememberedItem, error)
 	ListMediaFilesForItem(ctx context.Context, itemID uuid.UUID) ([]File, error)
 	CreateMediaFile(ctx context.Context, p CreateFileParams) (File, error)
 	UpdateMediaFilePath(ctx context.Context, id uuid.UUID, newPath string) error
@@ -662,7 +663,11 @@ type CreateItemParams struct {
 	// parsed name ("The Floor US" folder vs "The Floor" row) — the find
 	// side falls back to resolving the show through existing files under
 	// the same folder instead of creating a duplicate unmatched row.
-	FolderPath                string
+	FolderPath string
+	// FilePath is another such hint: the file that the item is looked up for, if
+	// it is the item's own (a film's, not a show's). A missing one of that name,
+	// but for the extension, in the same folder was the same thing (recall).
+	FilePath                  string
 	MusicBrainzReleaseID      *uuid.UUID
 	MusicBrainzReleaseGroupID *uuid.UUID
 	MusicBrainzArtistID       *uuid.UUID
@@ -1772,7 +1777,8 @@ func (s *Service) lockCreate(p CreateItemParams) (unlock func()) {
 }
 
 // FindOrCreateItem looks up a media item by title (and year if provided) within
-// a library. If none is found it creates one with the supplied params.
+// a library. If none is found it creates one with the supplied params, unless
+// the library remembers one whose files are missing: that is back then (recall).
 // This is used by the local scanner to ensure every file has an owning item.
 // Searches on rw (not ro) to avoid creating duplicates due to replication lag.
 // Serialized per (library, type, title, year) to prevent concurrent duplicate inserts.
@@ -1797,6 +1803,11 @@ func (s *Service) FindOrCreateItem(ctx context.Context, p CreateItemParams) (*It
 
 	if found := s.findItemByTitle(ctx, p); found != nil {
 		return remember(found), nil
+	}
+	if back, err := s.recall(ctx, p); err != nil {
+		return nil, fmt.Errorf("recall media item: %w", err)
+	} else if back != nil {
+		return remember(back), nil
 	}
 	item, err := s.rw.CreateMediaItem(ctx, p)
 	if err != nil {
@@ -2004,9 +2015,9 @@ func (s *Service) FindTopLevelItem(ctx context.Context, libraryID uuid.UUID, ite
 }
 
 // FindOrCreateHierarchyItem finds an existing media item matching
-// (library_id, type, title, parent_id) or creates one. This supports the
-// artist->album->track hierarchy used by music libraries and the
-// show->season->episode hierarchy used by TV libraries.
+// (library_id, type, title, parent_id), brings back a remembered one (recall),
+// or creates one. This supports the artist->album->track hierarchy used by
+// music libraries and the show->season->episode hierarchy used by TV libraries.
 //
 // Unlike FindOrCreateItem (which uses full-text search), this method uses
 // ListMediaItemChildren for parented items and SearchMediaItems for top-level
@@ -2033,6 +2044,11 @@ func (s *Service) FindOrCreateHierarchyItem(ctx context.Context, p CreateItemPar
 
 	if found := s.findHierarchyItem(ctx, p); found != nil {
 		return remember(found), nil
+	}
+	if back, err := s.recall(ctx, p); err != nil {
+		return nil, fmt.Errorf("recall hierarchy item: %w", err)
+	} else if back != nil {
+		return remember(back), nil
 	}
 	item, err := s.rw.CreateMediaItem(ctx, p)
 	if err != nil {

@@ -118,6 +118,7 @@ type MediaService interface {
 	UpdateItemTitle(ctx context.Context, id uuid.UUID, title, sortTitle string) error
 	UpdateItemDuration(ctx context.Context, id uuid.UUID, durationMS int64) error
 	UpdateItemPosterPath(ctx context.Context, id uuid.UUID, posterPath string) error
+	ClearItemArtPaths(ctx context.Context, id uuid.UUID, clearPoster, clearFanart bool) error
 	UpdateItemTakenAt(ctx context.Context, id uuid.UUID, takenAt time.Time) error
 	StoredTrackDisc(ctx context.Context, id uuid.UUID) (*int, error)
 	SetItemKind(ctx context.Context, id uuid.UUID, kind string) error
@@ -129,6 +130,7 @@ type MediaService interface {
 	SetFileNaming(ctx context.Context, id uuid.UUID, edition *string, partIndex *int) error
 	MarkMissing(ctx context.Context, id uuid.UUID) error
 	MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash, path string) (*media.File, error)
+	LoadRemembered(ctx context.Context, libraryID uuid.UUID) error
 	DeleteFile(ctx context.Context, id uuid.UUID) error
 	SoftDeleteItemIfEmpty(ctx context.Context, id uuid.UUID) error
 	RestoreItemAncestry(ctx context.Context, id uuid.UUID) error
@@ -563,6 +565,14 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	// turns those repeat lookups into one primary-key read each (see
 	// media.ScanCache). Scoped to this run, so nothing outlives the scan.
 	itemCache := media.NewScanCache(media.DefaultScanCacheSize)
+	// It also has what the library remembers of missing files, for a new file
+	// that is another copy of one.
+	itemCache.FileTitle = fileTitle
+	itemCache.OnRecall = func(ctx context.Context, item *media.Item) {
+		s.logger.InfoContext(ctx, "another copy of a missing file has turned up; its item is back",
+			"library_id", libraryID, "item_id", item.ID, "type", item.Type, "title", item.Title)
+		s.replaceLostArt(ctx, item, parsingRoots)
+	}
 	ctx = media.WithScanCache(ctx, itemCache)
 	// And one scanState: the file-row snapshot (loaded below, full scans
 	// only) and the parent cache, so an unchanged file costs one query
@@ -655,6 +665,12 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	// from here until the file pass ends, so the goroutines share it freely.
 	if fullScan {
 		state.files = s.loadFileSnapshots(ctx, libraryID)
+	}
+	// Now, as the file pass brings back some of what is remembered, and gives the
+	// files the names they have now.
+	if err := s.media.LoadRemembered(ctx, libraryID); err != nil {
+		s.logger.WarnContext(ctx, "list the items of missing files failed; trying again with the first new file",
+			"library_id", libraryID, "err", err)
 	}
 
 	// Process files concurrently using a semaphore (ADR-024).
@@ -1282,6 +1298,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 				return nil, nil, false, err
 			}
 			recorded = recorded && displaced
+			s.replaceLostArtAbove(ctx, existing.MediaItemID, roots)
 		} else if !errors.Is(err, media.ErrNotFound) {
 			s.logger.WarnContext(ctx, "look for a moved file failed", "path", path, "err", err)
 		}
@@ -1549,6 +1566,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 			Title:     title,
 			SortTitle: title,
 			Year:      year,
+			FilePath:  path,
 		}
 		if itemType == "movie" {
 			folderIDs := ParseFolderIDs(filepath.Base(filepath.Dir(path)))

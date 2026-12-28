@@ -77,6 +77,17 @@ func (f *missingFixture) move(from, to string) {
 	}
 }
 
+// noCoverLookups creates audiobooks (author, title, author, title, ...) that
+// have a picture already, so that a scan doesn't look for one online.
+func (f *missingFixture) noCoverLookups(books ...string) {
+	f.t.Helper()
+	for i := 0; i < len(books); i += 2 {
+		var id uuid.UUID
+		f.one(&id, `INSERT INTO media_items (library_id, type, title, sort_title, poster_path) VALUES ($1, 'book_author', $2, $2, 'a.jpg') RETURNING id`, f.lib.ID, books[i])
+		f.exec(`INSERT INTO media_items (library_id, type, title, sort_title, original_title, parent_id, poster_path) VALUES ($1, 'audiobook', $2, $2, $3, $4, 'b.jpg')`, f.lib.ID, books[i+1], books[i], id)
+	}
+}
+
 // takeAway moves a file out of the library and returns what brings it back.
 func (f *missingFixture) takeAway(path string) (back func()) {
 	f.t.Helper()
@@ -186,12 +197,7 @@ func TestIntegration_MissingFile_ComesBack(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				f := newMissingFixture(t, tc.library)
 				if tc.library == "audiobook" {
-					// With art of their own no cover is looked up online.
-					for author, book := range map[string]string{"Author": "Book", "Other": "Other Book"} {
-						var id uuid.UUID
-						f.one(&id, `INSERT INTO media_items (library_id, type, title, sort_title, poster_path) VALUES ($1, 'book_author', $2, $2, 'a.jpg') RETURNING id`, f.lib.ID, author)
-						f.exec(`INSERT INTO media_items (library_id, type, title, sort_title, original_title, parent_id, poster_path) VALUES ($1, 'audiobook', $2, $2, $3, $4, 'b.jpg')`, f.lib.ID, book, author, id)
-					}
+					f.noCoverLookups("Author", "Book", "Other", "Other Book")
 				}
 				path := f.write(tc.file)
 				f.write(tc.other)
@@ -311,6 +317,20 @@ func TestIntegration_MissingFile_ComesBackElsewhere(t *testing.T) {
 		f.wantUsed("after the move", before.MediaItemID)
 		f.wantListed("after the move", f.lib.ID, "Film [Film (2020) [1080p].mkv]", "Other [Other (2021).mkv]")
 	})
+	t.Run("under another name, with another title in the metadata", func(t *testing.T) {
+		f, path, before := setup(t, "Film (2020).mkv")
+		f.exec(`UPDATE media_items SET title = 'The Movie of the Film', year = 2019 WHERE id = $1`, before.MediaItemID)
+		away, moved := filepath.Join(f.away, "x"), filepath.Join(f.root, "Film (2020)", "Film (2020) [1080p].mkv")
+		f.move(path, away)
+		f.scan()
+		f.move(away, moved)
+		f.scan()
+		if after := f.row(moved); after.ID != before.ID || after.MediaItemID != before.MediaItemID {
+			t.Errorf("the file has row %v on item %v, want %v on %v", after.ID, after.MediaItemID, before.ID, before.MediaItemID)
+		}
+		f.wantUsed("after the move", before.MediaItemID)
+		f.wantListed("after the move", f.lib.ID, "Other [Other (2021).mkv]", "The Movie of the Film [Film (2020) [1080p].mkv]")
+	})
 	t.Run("renamed without a scan in between", func(t *testing.T) {
 		f, path, before := setup(t, "Film (2020).mkv")
 		moved := filepath.Join(f.root, "Film (2020)", "Film (2020) [1080p].mkv")
@@ -367,7 +387,9 @@ func TestIntegration_MissingFile_ComesBackElsewhere(t *testing.T) {
 }
 
 // Something else can have taken the item's place while its file was away. The
-// file is one more version of that then, and not hidden for good.
+// file is one more version of that then, and not hidden for good. (Another copy
+// of a film or episode doesn't take the place: see
+// TestIntegration_ReplacedFile_KeepsItsEntry.)
 func TestIntegration_MissingFile_PlaceTakenMeanwhile(t *testing.T) {
 	for _, tc := range []struct{ library, file, other, second, want string }{
 		{"movie", "Film (2020).mkv", "Other (2021).mkv", "Film (2020) 720p.mkv", "Film [Film (2020) 720p.mkv, Film (2020).mkv]"},
@@ -400,6 +422,18 @@ func TestIntegration_MissingFile_PlaceTakenMeanwhile(t *testing.T) {
 			})
 		}
 	}
+	t.Run("movie, by one that has its title in the metadata", func(t *testing.T) {
+		f := newMissingFixture(t, "movie")
+		path, taker := f.write("Film (2020).mkv"), f.write("Flim (2021).mkv")
+		f.write("Other (2021).mkv")
+		f.scan()
+		back := f.takeAway(path)
+		f.scan()
+		f.exec(`UPDATE media_items SET title = 'Film', sort_title = 'Film', year = 2020 WHERE id = $1`, f.row(taker).MediaItemID)
+		back()
+		f.scan()
+		f.wantListed("with the file back", f.lib.ID, "Film [Film (2020).mkv, Flim (2021).mkv]", "Other [Other (2021).mkv]")
+	})
 	t.Run("dvr", func(t *testing.T) {
 		f := newDVRLibraryFixture(t)
 		r1, quiz := f.record("News", "", 0, 0, evening(0)), f.record("Quiz", "", 0, 0, evening(0))

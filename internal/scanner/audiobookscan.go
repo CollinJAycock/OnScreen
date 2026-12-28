@@ -141,7 +141,7 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 		if tagTitle != "" {
 			title = tagTitle
 		}
-		book, err := s.findOrCreateAudiobookRow(ctx, libraryID, "audiobook", title, author, bookParent)
+		book, err := s.findOrCreateAudiobookRow(ctx, libraryID, path, title, author, bookParent)
 		if err != nil {
 			return nil, err
 		}
@@ -152,7 +152,7 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 
 	// Multi-file: ensure the book row exists (one per <Book>
 	// directory), then create a chapter row pointing at it.
-	book, err := s.findOrCreateAudiobookRow(ctx, libraryID, "audiobook", bookTitle, author, bookParent)
+	book, err := s.findOrCreateAudiobookRow(ctx, libraryID, "", bookTitle, author, bookParent)
 	if err != nil {
 		return nil, err
 	}
@@ -173,6 +173,7 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 		Title:     chapterTitle,
 		SortTitle: sortTitle(chapterTitle),
 		ParentID:  &book.ID,
+		FilePath:  path,
 	})
 	if err != nil {
 		return nil, err
@@ -573,16 +574,17 @@ func (s *Scanner) findOrCreateSeries(
 
 // findOrCreateAudiobookRow centralises the "stash author on
 // OriginalTitle" detail so both the single-file and multi-file paths
-// emit the same DB shape.
+// emit the same DB shape. path is the book's file if it is in one, else "".
 func (s *Scanner) findOrCreateAudiobookRow(
 	ctx context.Context,
 	libraryID uuid.UUID,
-	itemType, title, author string,
+	path, title, author string,
 	parentID *uuid.UUID,
 ) (*media.Item, error) {
 	p := media.CreateItemParams{
 		LibraryID: libraryID,
-		Type:      itemType,
+		Type:      "audiobook",
+		FilePath:  path,
 		Title:     title,
 		SortTitle: sortTitle(title),
 		ParentID:  parentID,

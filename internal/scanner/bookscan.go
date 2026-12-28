@@ -54,6 +54,7 @@ func (s *Scanner) processBook(ctx context.Context, libraryID uuid.UUID, path str
 		Title:      title,
 		SortTitle:  sortTitle(title),
 		DurationMS: &pagesMS,
+		FilePath:   path,
 	}
 	// An EPUB names itself: its OPF's title wins over the filename, and
 	// its author and description fill the row (author in original_title,

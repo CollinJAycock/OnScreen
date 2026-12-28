@@ -39,6 +39,8 @@ type mockQuerier struct {
 	createFileErr        error
 	missingOlderErr      error
 	missingFiles         []File
+	remembered           []RememberedItem
+	rememberedErr        error
 	cleanupLeavesErr     error
 	cleanupContainersErr error
 	scopedCalls          []scopedCall // the *In (scoped) query calls, in order
@@ -390,6 +392,9 @@ func (m *mockQuerier) MoveMissingFile(_ context.Context, _ uuid.UUID, hash, newP
 		return f, nil
 	}
 	return File{}, pgx.ErrNoRows
+}
+func (m *mockQuerier) ListRememberedItems(context.Context, uuid.UUID) ([]RememberedItem, error) {
+	return m.remembered, m.rememberedErr
 }
 func (m *mockQuerier) ListMediaFilesForItem(_ context.Context, itemID uuid.UUID) ([]File, error) {
 	return m.files[itemID], nil

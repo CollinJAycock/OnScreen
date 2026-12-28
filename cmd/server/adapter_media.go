@@ -460,6 +460,25 @@ func (a *mediaAdapter) GetMediaFileByPath(ctx context.Context, path string) (med
 	return genMediaFileToFile(f), nil
 }
 
+func (a *mediaAdapter) ListRememberedItems(ctx context.Context, libraryID uuid.UUID) ([]media.RememberedItem, error) {
+	rows, err := a.q.ListRememberedItems(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.RememberedItem, len(rows))
+	for i, r := range rows {
+		out[i] = media.RememberedItem{
+			ID: r.ID, Type: r.Type, Title: r.Title, OriginalTitle: r.OriginalTitle, Year: int32PtrToIntPtr(r.Year),
+			Index: int32PtrToIntPtr(r.Index), DiscNumber: int32PtrToIntPtr(r.DiscNumber), TMDBID: int32PtrToIntPtr(r.TmdbID), FilePaths: r.FilePaths,
+		}
+		if r.ParentID.Valid {
+			parent := uuid.UUID(r.ParentID.Bytes)
+			out[i].ParentID = &parent
+		}
+	}
+	return out, nil
+}
+
 func (a *mediaAdapter) MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash, newPath string) (media.File, error) {
 	f, err := a.q.MoveMissingFile(ctx, gen.MoveMissingFileParams{NewPath: newPath, LibraryID: libraryID, FileHash: &hash})
 	if err != nil {

@@ -1931,6 +1931,43 @@ RETURNING id, media_item_id, file_path, file_size, container, video_codec,
        integrity_status, integrity_checked_at, integrity_detail, dv_profile,
        edition, part_index, replaygain_source, video_profile, video_level;
 
+-- name: ListRememberedItems :many
+-- The items of a library that are hidden because their files are missing, with
+-- the paths of these files: their own, and those of the hidden items below them.
+-- When a scan finds another copy of such a film or episode, its item is back
+-- (media.FindOrCreateItem). One that was deleted in the app isn't among them: its
+-- files went with it (HardDeleteMediaFilesForSubtree).
+--
+-- None in a DVR library: another "News" is another recording.
+--
+-- Read from the missing files upwards. They are few and have an index; the
+-- hidden items have none, by parent or title. Matched items come first.
+WITH RECURSIVE away AS (
+    SELECT mi.id, mi.parent_id, mf.file_path
+    FROM media_files mf
+    JOIN media_items mi ON mi.id = mf.media_item_id
+    JOIN libraries l ON l.id = mi.library_id
+    WHERE mf.status = 'missing'
+      AND mi.library_id = $1
+      AND mi.deleted_at IS NOT NULL
+      AND l.type <> 'dvr'
+    UNION ALL
+    SELECT mi.id, mi.parent_id, away.file_path
+    FROM away
+    JOIN media_items mi ON mi.id = away.parent_id
+    WHERE mi.deleted_at IS NOT NULL
+),
+items AS (
+    SELECT away.id, array_agg(away.file_path ORDER BY away.file_path)::text[] AS file_paths
+    FROM away
+    GROUP BY away.id
+)
+SELECT mi.id, mi.type, mi.parent_id, mi.title, mi.original_title, mi.year,
+       mi.index, mi.disc_number, mi.tmdb_id, items.file_paths
+FROM items
+JOIN media_items mi ON mi.id = items.id
+ORDER BY (mi.tmdb_id IS NOT NULL) DESC, mi.created_at, mi.id;
+
 -- name: MarkMediaFileMissing :exec
 UPDATE media_files
 SET status        = 'missing',

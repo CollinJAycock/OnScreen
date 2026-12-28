@@ -559,7 +559,7 @@
   "settings.system.scanner": "Scanner",
   "settings.system.scannerHint": "Library scan parallelism, and how long files that have disappeared are remembered.",
   "settings.system.grace": "Remember missing files for",
-  "settings.system.graceHint": "— the next library scan hides a file that has disappeared. If it is back within this time, its watch progress and edits are too.",
+  "settings.system.graceHint": "— the next library scan hides a file that has disappeared. If it, or another copy of it, is back within this time, its watch progress and edits are too.",
   "settings.system.graceUnit": "Unit",
   "settings.system.grace_minutes": "minutes",
   "settings.system.grace_hours": "hours",

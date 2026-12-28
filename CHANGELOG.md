@@ -103,6 +103,13 @@ API change lands only when every first-party client moves with it — see
   file after 30 days. Settings ▸ System has the period, under "Remember missing
   files for" (`MISSING_FILE_GRACE_PERIOD`, `720h` by default instead of `15m`).
   If that page has been saved before, it is still 15 minutes there: change it.
+- **A film or episode that is replaced keeps its watch progress.** If its file
+  was missing at a scan and another copy turned up later, say because a drive
+  had died, that copy got a new entry, without the watch progress and your
+  edits. Now the old entry is back for it, within the same 30 days, also if you
+  or the metadata have changed its title. A show whose files are all gone is
+  back when the next episode arrives. Music, audiobooks, podcasts and books
+  work the same way. What was deleted in the app stays deleted.
 - **Adding a file to a film keeps the film's match.** The server looked the film
   up by its title again, so one that you had matched by hand could get the
   details of another film of that title. It goes by the film's TMDB ID now.

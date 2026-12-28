@@ -2176,8 +2176,9 @@ func (e *Enricher) enrichMusicItem(ctx context.Context, agent metadata.MusicAgen
 		// Run album enrichment whenever AudioDB hasn't successfully returned
 		// metadata yet (Summary is set only by enrichAlbum). This lets
 		// AudioDB override wrong embedded album art, which the scanner wrote
-		// as poster.jpg before enrichment could provide a better cover.
-		if album.Summary == nil {
+		// as poster.jpg before enrichment could provide a better cover. And
+		// for an album whose cover is gone (replaceLostArt).
+		if album.Summary == nil || album.PosterPath == nil {
 			e.enrichMusicOnce(ctx, agent, album, albumDir)
 		}
 		if album.ParentID == nil {
@@ -2247,6 +2248,12 @@ func (e *Enricher) enrichMusicOnce(ctx context.Context, agent metadata.MusicAgen
 		e.logger.WarnContext(ctx, item.Type+" enrich failed",
 			item.Type+"_id", item.ID, "err", err)
 	}
+}
+
+// Forget has enrichMusicOnce look an album or artist up again: it has lost the
+// picture it got (replaceLostArt).
+func (e *Enricher) Forget(item *media.Item) {
+	e.musicAttempted.Delete(item.Type + ":" + item.ID.String())
 }
 
 func (e *Enricher) enrichArtist(ctx context.Context, agent metadata.MusicAgent, item *media.Item, artDir string) error {
