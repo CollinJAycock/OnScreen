@@ -1188,8 +1188,8 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	// time — a duplicate Info line, a second GetItem and a redundant
 	// MarkFileActive per healed file — before falling through again.
 	//
-	// A linked file whose last probe failed is the exception (see
-	// linkAwaitsProbe): it is probed again rather than skipped. So is a
+	// A linked file or a recording without probe data is the exception
+	// (see awaitsProbe): it is probed again rather than skipped. So is a
 	// link made or re-pointed since the row was last processed: the
 	// target's mtime and size say nothing about which file the link now
 	// leads to, and a scanned file replaced by a link to an older file of
@@ -1199,7 +1199,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		existing.FileHash != nil &&
 		existing.FileSize == info.Size &&
 		info.ModTime.Before(existing.ScannedAt) &&
-		!s.linkAwaitsProbe(ctx, path, existing, fromSnapshot) &&
+		!s.awaitsProbe(ctx, libraryType, path, existing, fromSnapshot) &&
 		!mediastore.LinkChangedSince(s.mediaStore(), path, existing.ScannedAt) {
 		if existing.Status != "active" {
 			if err := s.media.MarkFileActive(ctx, existing.ID); err != nil {
@@ -1476,6 +1476,11 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		if createErr != nil {
 			return nil, nil, false, fmt.Errorf("find or create item for %s: %w", path, createErr)
 		}
+	} else if own := s.recordingItem(ctx, libraryType, existing, haveExisting); own != nil {
+		item = own
+		if item.Type == "movie" {
+			_, _, naming = parseMovieFilename(path)
+		}
 	} else {
 		title, year := parseFilename(path)
 		itemType := fileTypeForLibrary(libraryType)
@@ -1521,6 +1526,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 
 	p := media.CreateFileParams{
 		MediaItemID:     item.ID,
+		KeepItem:        libraryType == "dvr",
 		FilePath:        path,
 		FileSize:        info.Size,
 		Container:       probe.Container,
@@ -1560,6 +1566,14 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	file, isNew, err := s.media.CreateOrUpdateFile(ctx, p)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("upsert file: %w", err)
+	}
+	// The DVR worker filed the recording under its own item meanwhile. The one
+	// made from the file's name is left empty, for the scan's cleanup.
+	if p.KeepItem && file.MediaItemID != item.ID {
+		if own, err := s.media.GetItem(ctx, file.MediaItemID); err == nil {
+			scanStateFrom(ctx).touch(item.ID)
+			item = own
+		}
 	}
 	replaced := haveExisting && existing.FileHash != nil && hash != nil && *existing.FileHash != *hash
 	s.confirmLater(ctx, file.ID, path, info, replaced)
@@ -2129,17 +2143,45 @@ func (s *Scanner) isAllowedPath(path string, roots []string) bool {
 	return false
 }
 
-// linkAwaitsProbe reports whether f, the indexed row for path, is a file
-// reached through a symbolic link whose last probe recorded nothing (no
-// stream, no picture size): the minimal-metadata row a failed ffprobe
-// leaves. The stream and download routes refuse such a linked file (a
-// planted link to a non-media file looks exactly like it), so for a
-// debrid / rclone mount that was briefly unreadable at scan time the mtime
-// fast skip would leave a real title unplayable for good. processFile
-// probes it again instead. Only ffprobe's kinds of file count (images and
-// books are judged another way), and the link check, an lstat, runs only
-// for an unprobed row.
-func (s *Scanner) linkAwaitsProbe(ctx context.Context, path string, f *media.File, fromSnapshot bool) bool {
+// recordingItem returns the item that a known file of a DVR library is on, and
+// nil for a new file or in another library. The DVR worker names a recording's
+// item from the programme guide and links the recording to it. The file's name
+// has only the title and the time, so for an episode an item found by that name
+// is another one: it would take the file, and the recording would lead to an
+// item that is empty and then deleted.
+func (s *Scanner) recordingItem(ctx context.Context, libraryType string, existing *media.File, known bool) *media.Item {
+	if libraryType != "dvr" || !known {
+		return nil
+	}
+	item, err := s.media.GetItem(ctx, existing.MediaItemID)
+	if err != nil {
+		// Deleted while the file was away. It is back, so the item is too.
+		if err := s.media.RestoreItemAncestry(ctx, existing.MediaItemID); err != nil {
+			s.logger.WarnContext(ctx, "restore ancestry failed", "path", existing.FilePath, "err", err)
+		}
+		if item, err = s.media.GetItem(ctx, existing.MediaItemID); err != nil {
+			return nil
+		}
+	}
+	return item
+}
+
+// awaitsProbe reports whether f, the indexed row for path, has nothing from a
+// probe (no stream, no picture size: the minimal-metadata row a failed ffprobe
+// leaves) and is a file that mustn't be left that way by the mtime fast skip.
+// processFile probes it again instead.
+//
+// One is a file reached through a symbolic link. The stream and download
+// routes refuse such a linked file (a planted link to a non-media file looks
+// exactly like it), so for a debrid / rclone mount that was briefly unreadable
+// at scan time a real title would stay unplayable for good. The other is a DVR
+// recording: up to v3.2.1, importing one that a scan had just read cleared its
+// codecs and duration. Any other file stays skipped, so that a corrupt one
+// isn't probed on every scan.
+//
+// Only ffprobe's kinds of file count (images and books are judged another
+// way), and the link check, an lstat, runs only for an unprobed row.
+func (s *Scanner) awaitsProbe(ctx context.Context, libraryType, path string, f *media.File, fromSnapshot bool) bool {
 	if f == nil || !validExtensions[strings.ToLower(filepath.Ext(path))] {
 		return false
 	}
@@ -2149,7 +2191,7 @@ func (s *Scanner) linkAwaitsProbe(ctx context.Context, path string, f *media.Fil
 			probed = p
 		}
 	}
-	return !probed && mediastore.IsSymlink(s.mediaStore(), path)
+	return !probed && (libraryType == "dvr" || mediastore.IsSymlink(s.mediaStore(), path))
 }
 
 // numericNameRE matches filenames that are purely digits (e.g. Blu-ray stream "00000").

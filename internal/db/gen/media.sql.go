@@ -6940,8 +6940,7 @@ func (q *Queries) UpdateMediaFileIntegrity(ctx context.Context, arg UpdateMediaF
 
 const updateMediaFileItemID = `-- name: UpdateMediaFileItemID :exec
 UPDATE media_files
-SET media_item_id = $2,
-    scanned_at    = NOW()
+SET media_item_id = $2
 WHERE id = $1
 `
 
@@ -6950,6 +6949,8 @@ type UpdateMediaFileItemIDParams struct {
 	MediaItemID uuid.UUID `json:"media_item_id"`
 }
 
+// Only the item. scanned_at stays: moving a file to another item doesn't read
+// it, and a scan may have cleared it to have the file read again.
 func (q *Queries) UpdateMediaFileItemID(ctx context.Context, arg UpdateMediaFileItemIDParams) error {
 	_, err := q.db.Exec(ctx, updateMediaFileItemID, arg.ID, arg.MediaItemID)
 	return err

@@ -417,18 +417,13 @@ func (c *dvrMediaCreator) CreateDVRMediaItem(ctx context.Context, p livetv.DVRMe
 	}
 	// File row points at the captured MP4. Size + container come from
 	// statting the file — scheduled scanner will re-probe codecs on its
-	// next pass so we don't shell out to ffprobe in the hot path.
+	// next pass so we don't shell out to ffprobe in the hot path. If a scan
+	// got to the file before this, it has the codecs already.
 	fi, err := os.Stat(p.FilePath)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("stat capture: %w", err)
 	}
-	container := "mp4"
-	if _, _, err := c.svc.CreateOrUpdateFile(ctx, media.CreateFileParams{
-		MediaItemID: item.ID,
-		FilePath:    p.FilePath,
-		FileSize:    fi.Size(),
-		Container:   &container,
-	}); err != nil {
+	if err := c.svc.AddRecording(ctx, item.ID, p.FilePath, fi.Size(), "mp4"); err != nil {
 		return uuid.Nil, fmt.Errorf("create dvr media file: %w", err)
 	}
 	_ = filepath.Base(p.FilePath) // filepath stays in imports for future use

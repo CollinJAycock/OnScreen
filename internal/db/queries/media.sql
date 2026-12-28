@@ -1949,9 +1949,10 @@ WHERE id = $1;
 DELETE FROM media_files WHERE id = $1;
 
 -- name: UpdateMediaFileItemID :exec
+-- Only the item. scanned_at stays: moving a file to another item doesn't read
+-- it, and a scan may have cleared it to have the file read again.
 UPDATE media_files
-SET media_item_id = $2,
-    scanned_at    = NOW()
+SET media_item_id = $2
 WHERE id = $1;
 
 -- name: UpdateMediaFileTechnicalMetadata :exec

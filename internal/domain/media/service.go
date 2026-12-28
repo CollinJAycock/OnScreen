@@ -718,7 +718,12 @@ type UpdateItemMetadataParams struct {
 
 // CreateFileParams holds the input for creating a media file record.
 type CreateFileParams struct {
-	MediaItemID     uuid.UUID
+	MediaItemID uuid.UUID
+	// KeepItem leaves a file that is known already on the item it is on;
+	// MediaItemID is then for a new file only. A scan of a DVR library sets it,
+	// because the DVR worker can file a recording under its own item while the
+	// scan is reading it.
+	KeepItem        bool
 	FilePath        string
 	FileSize        int64
 	Container       *string
@@ -1156,7 +1161,7 @@ func (s *Service) CreateOrUpdateFile(ctx context.Context, p CreateFileParams) (*
 		}
 		// Reassign to a different item if the scanner resolved a new owner
 		// (e.g. photos that were previously collapsed by title dedup).
-		if existing.MediaItemID != p.MediaItemID {
+		if existing.MediaItemID != p.MediaItemID && !p.KeepItem {
 			if err := s.rw.UpdateMediaFileItemID(ctx, existing.ID, p.MediaItemID); err != nil {
 				return nil, false, fmt.Errorf("reassign file item %s: %w", existing.ID, err)
 			}
@@ -1242,6 +1247,30 @@ func (s *Service) CreateOrUpdateFile(ctx context.Context, p CreateFileParams) (*
 		return nil, false, fmt.Errorf("restore ancestry for %s: %w", file.MediaItemID, err)
 	}
 	return &file, true, nil
+}
+
+// AddRecording files a finished DVR recording under its library item, without
+// reading it. A scan can have found the file first: then the row keeps what the
+// scan read, and only the item changes. A row of another size is from a scan
+// during the recording, and starts over. Whatever isn't known here is for the
+// next scan to read.
+func (s *Service) AddRecording(ctx context.Context, itemID uuid.UUID, path string, size int64, container string) error {
+	known, err := s.rw.GetMediaFileByPath(ctx, path)
+	if err == nil && known.Status == "active" && known.FileSize == size {
+		if err := s.rw.UpdateMediaFileItemID(ctx, known.ID, itemID); err != nil {
+			return fmt.Errorf("file recording %s under item %s: %w", known.ID, itemID, err)
+		}
+	} else if _, _, err := s.CreateOrUpdateFile(ctx, CreateFileParams{
+		MediaItemID: itemID, FilePath: path, FileSize: size, Container: &container,
+	}); err != nil {
+		return err
+	}
+	// A new item is empty until here, and a scan that ends just then deletes
+	// empty items.
+	if err := s.rw.RestoreMediaItemAncestry(ctx, itemID); err != nil {
+		return fmt.Errorf("restore ancestry for %s: %w", itemID, err)
+	}
+	return nil
 }
 
 // MarkMissing marks a file as missing (first step of grace period, ADR-011).

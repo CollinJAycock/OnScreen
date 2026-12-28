@@ -94,6 +94,12 @@ API change lands only when every first-party client moves with it — see
   unchanged. It could be left without codecs and duration, or with those of the
   half-written file. For files that are already affected, run "Re-probe
   technical metadata" in Settings ▸ Maintenance.
+- **DVR recordings keep their codecs, duration and place in the library.** When
+  a library scan found a finished recording a moment before the DVR added it,
+  the codecs and the duration were lost for good; the next scan now brings them
+  back. A recorded episode was moved to a new library entry by the next scan,
+  named after the file, and Watch on the Recordings page led nowhere. That is
+  fixed for recordings that haven't been moved yet.
 - **Remote access**: the port that OnScreen opens on your router no longer
   closes when the database can't be reached for a moment. That counted as the
   setting being turned off, and cut access from outside for half a minute or
