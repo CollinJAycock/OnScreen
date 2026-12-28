@@ -346,7 +346,12 @@ begin
     True {exclusive radio}, False);
   SetupTypePage.Add('Full server  —  bundled database + media server (default; one machine)');
   SetupTypePage.Add('Worker only  —  transcode worker that joins an existing OnScreen server''s fleet');
-  SetupTypePage.SelectedValueIndex := 0;
+  // A worker PC most likely stays one. (Not in a silent run, which can't fill in
+  // the next page.)
+  if FileExists(ExpandConstant('{sys}\Tasks\OnScreenWorker')) and not WizardSilent then
+    SetupTypePage.SelectedValueIndex := 1
+  else
+    SetupTypePage.SelectedValueIndex := 0;
 
   // Worker connection details. Shown only when "Worker only" is selected.
   WorkerPage := CreateInputQueryPage(SetupTypePage.ID,
