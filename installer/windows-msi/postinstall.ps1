@@ -127,6 +127,11 @@ function Write-Log {
     Write-Host $Msg
 }
 
+# Setup has done this before it copied the files. Here it is for a run by hand:
+# WinSW.exe can't be copied over a service program that is running.
+& "$InstallDir\stop-onscreen.ps1" -InstallDir $InstallDir
+if ($LASTEXITCODE -ne 0) { throw "OnScreen is still running" }
+
 # Applied on every run, so upgrades of older installs are fixed too.
 Set-RestrictedTreeAcl -Path $dataRoot
 Set-RestrictedTreeAcl -Path $InstallDir -UsersReadExecute
@@ -283,8 +288,12 @@ foreach ($line in Get-Content '__ENVFILE__') {
     $svcExe = "$InstallDir\service-worker.exe"
     if (Test-Path $svcExe) {
         $prevEAP = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        & $svcExe stop      2>&1 | ForEach-Object { Write-Log "  legacy-svc: $_" }
-        & $svcExe uninstall 2>&1 | ForEach-Object { Write-Log "  legacy-svc: $_" }
+        try {
+            & $svcExe stop      2>&1 | ForEach-Object { Write-Log "  legacy-svc: $_" }
+            & $svcExe uninstall 2>&1 | ForEach-Object { Write-Log "  legacy-svc: $_" }
+        } catch {
+            Write-Log "  legacy-svc: $($_.Exception.Message)"   # nothing needs that program any more
+        }
         $ErrorActionPreference = $prevEAP
     }
 

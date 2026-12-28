@@ -20,6 +20,10 @@
 ;        - registers + starts 3 Windows Services (Postgres, Redis, OnScreen)
 ;     4. Browser opens http://localhost:7070 for admin-account setup
 ;
+;   An update is the same, over the old version: before step 2,
+;   stop-onscreen.ps1 stops what is running (PrepareToInstall below), and step 3
+;   keeps the data and starts the services again.
+;
 ;   WORKER (join an existing primary's fleet, no local DB):
 ;     1. Wizard takes the primary's DATABASE_URL / VALKEY_URL / SECRET_KEY +
 ;        this node's WORKER_ADDR
@@ -78,6 +82,10 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "openbrowser"; Description: "Open OnScreen in a browser when install completes"; GroupDescription: "Post-install:"
 
 [Files]
+; First: Setup needs it before it installs anything, and has to unpack all that
+; stands before it (SolidCompression).
+Source: "stop-onscreen.ps1"; DestDir: "{app}"; Flags: ignoreversion
+
 ; Core OnScreen binaries — produced by the build script before ISCC runs.
 Source: "stage\server.exe";    DestDir: "{app}"; Flags: ignoreversion
 Source: "stage\worker.exe";    DestDir: "{app}"; Flags: ignoreversion
@@ -166,6 +174,10 @@ Type: filesandordirs; Name: "{app}\logs"
 var
   SetupTypePage: TInputOptionWizardPage;
   WorkerPage: TInputQueryWizardPage;
+  // How stop-onscreen.ps1 was called. Empty again once all files are copied.
+  StopParams: String;
+  // There is an earlier version, and Setup has begun to replace its files.
+  Updating, Copying: Boolean;
 
 // Worker-only is option index 1 on the setup-type page.
 function IsWorkerMode(): Boolean;
@@ -176,6 +188,76 @@ end;
 function IsFullMode(): Boolean;
 begin
   Result := not IsWorkerMode();
+end;
+
+// Runs one of our scripts without a window and returns its exit code, or -1 if
+// PowerShell didn't start.
+function RunScript(const Script, Params: String): Integer;
+var
+  Code: Integer;
+begin
+  Log('Running ' + Script + ' ' + Params);
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -ExecutionPolicy Bypass -File "' + Script + '" ' + Params,
+    '', SW_HIDE, ewWaitUntilTerminated, Code) then
+  begin
+    Log('PowerShell did not start: ' + SysErrorMessage(Code));
+    Code := -1;
+  end;
+  Log(Format('Exit code: %d', [Code]));
+  Result := Code;
+end;
+
+// Windows can't replace a program that is running, so an update has to stop
+// OnScreen first. Setup's own way of closing programs doesn't reach them: they
+// belong to services, in another session. A message returned here is shown to
+// the user, and Setup doesn't go on.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  MessageFile: String;
+  StillRunning: AnsiString;
+begin
+  Result := '';
+  Updating := FileExists(ExpandConstant('{app}\server.exe'));
+  ExtractTemporaryFile('stop-onscreen.ps1');
+  MessageFile := ExpandConstant('{tmp}\still-running.txt');
+  StopParams := '-InstallDir "' + ExpandConstant('{app}') + '" -StateFile "' + ExpandConstant('{tmp}\stopped.txt') + '"';
+  // Any exit code but 0 and 2 means that the script itself failed. Setup goes on
+  // then, and names the files that it can't replace.
+  if RunScript(ExpandConstant('{tmp}\stop-onscreen.ps1'), StopParams + ' -MessageFile "' + MessageFile + '"') = 2 then
+  begin
+    if LoadStringFromFile(MessageFile, StillRunning) then
+      Result := Trim(String(StillRunning))
+    else
+      Result := 'OnScreen is still running. Stop it, then run Setup again.';
+  end;
+end;
+
+// Setup ends without having copied all files (cancelled, or an error). Before it
+// copied any, what PrepareToInstall has stopped runs again. After that it can't:
+// Setup doesn't put replaced files back, and the services' XML files are bare
+// templates until postinstall.ps1 has filled them in.
+procedure DeinitializeSetup();
+begin
+  if StopParams = '' then
+    Exit;
+  if not Copying then
+  begin
+    if FileExists(ExpandConstant('{tmp}\stopped.txt')) then
+      RunScript(ExpandConstant('{tmp}\stop-onscreen.ps1'), StopParams + ' -Restart');
+  end
+  else if Updating then
+    SuppressibleMsgBox('OnScreen is only partly updated, and doesn''t run now. Run Setup again and let it finish. Your data is kept.',
+      mbError, MB_OK, IDOK);
+end;
+
+// All files are copied: postinstall.ps1 starts what it registers.
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    Copying := True;
+  if CurStep = ssPostInstall then
+    StopParams := '';
 end;
 
 procedure InitializeUninstallProgressForm();

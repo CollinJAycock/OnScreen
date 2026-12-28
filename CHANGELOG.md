@@ -154,6 +154,10 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   request waited for each other. Nothing was lost, but the new server didn't
   start until the update was run again. A server that is already on v3.2
   doesn't run this migration again.
+- **Windows: a new version can be installed while OnScreen is running.** The
+  installer couldn't replace the programs in use, unless OnScreen's services had
+  been stopped by hand. It stops them itself now. If you cancel before it copies
+  files, they start again; if it can't finish later, it says so.
 - **Windows: OnScreen can be installed again after its data was deleted.** The
   `.env` file of the earlier install stays, because the keys and passwords
   stored in an old backup can't be read without its `SECRET_KEY`. Its database
