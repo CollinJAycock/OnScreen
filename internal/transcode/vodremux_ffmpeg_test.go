@@ -112,8 +112,10 @@ func testRunsSplice(t *testing.T, audio string) {
 				if !a.Ready || !b.Ready {
 					t.Fatalf("segment %d [%v,%v): full %+v restart %+v", seg, s, e, a, b)
 				}
-				va := videoPackets(t, fullDir, a, ext, fmp4)
-				vb := videoPackets(t, reDir, b, ext, fmp4)
+				// With the first run's init segment: a player fetches it once and
+				// keeps it when the run behind the playlist changes.
+				va := videoPackets(t, fullDir, fullDir, a, ext, fmp4)
+				vb := videoPackets(t, reDir, fullDir, b, ext, fmp4)
 				if va == "" || strings.Count(va, ";") < 10 {
 					t.Fatalf("segment %d: ffprobe found almost no video packets (%q)", seg, va)
 				}
@@ -135,13 +137,13 @@ func testRunsSplice(t *testing.T, audio string) {
 
 // videoPackets returns "pts,size;..." for the video packets of pieces
 // span.First..span.Last of a run, joined the way the segment handler serves
-// them (init segment first for fMP4).
-func videoPackets(t *testing.T, sess string, span PieceSpan, ext string, fmp4 bool) string {
+// them (for fMP4, after the init segment of the run in initFrom).
+func videoPackets(t *testing.T, sess, initFrom string, span PieceSpan, ext string, fmp4 bool) string {
 	t.Helper()
 	joined := filepath.Join(sess, fmt.Sprintf("joined-%d-%d%s", span.First, span.Last, ext))
 	var buf []byte
 	if fmp4 {
-		b, err := os.ReadFile(filepath.Join(sess, "init.mp4"))
+		b, err := os.ReadFile(filepath.Join(initFrom, "init.mp4"))
 		if err != nil {
 			t.Fatal(err)
 		}

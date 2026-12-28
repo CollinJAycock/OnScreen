@@ -1142,6 +1142,12 @@ func BuildHLS(a BuildArgs) []string {
 	// Browsers never get this (they don't ask for TS).
 	if (a.TSSegments || a.KeyframePieces) && segType == "mpegts" {
 		args = append(args, "-hls_segment_options", "mpegts_copyts=1")
+	} else if a.KeyframePieces {
+		// The same for fMP4. Its fragments otherwise count from 0 in every run,
+		// and where a run starts is only in its own init segment. A player keeps
+		// the one from the first run, so the picture of a restarted run came at
+		// the wrong time.
+		args = append(args, "-hls_segment_options", "movflags=+frag_discont")
 	}
 	args = append(args, playlistPath)
 
