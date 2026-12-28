@@ -6,7 +6,8 @@
 #
 #   -StateFile    gets the names of what was running, one per line
 #   -MessageFile  gets a message for the user if something can't be stopped
-#   -Restart      starts what -StateFile names again (Setup was cancelled)
+#   -Restart      puts everything back (Setup was cancelled): starts what
+#                 -StateFile names
 #
 # Exit code 0: none of the programs that Setup replaces is running any more.
 # Exit code 2: one still is.
@@ -40,8 +41,14 @@ function Save-Stopped {
     if ($StateFile) { Add-Content -LiteralPath $StateFile -Value $Name }
 }
 
+# Up to v3.2 the database's service ran as LocalSystem, which Postgres refuses.
+# It never got going, and Windows starts it again every 30 seconds.
+$old = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\OnScreenPostgres' -ErrorAction SilentlyContinue
+$neverRan = $old.ObjectName -eq 'LocalSystem'
+
 if ($Restart) {
-    $stopped = @(Get-Content -LiteralPath $StateFile)
+    if ($neverRan) { & sc.exe config OnScreenPostgres start= auto | Out-Null }
+    $stopped = @(if (Test-Path -LiteralPath $StateFile) { Get-Content -LiteralPath $StateFile })
     [array]::Reverse($stopped)
     foreach ($name in $stopped) {
         Write-Log "starting $name again"
@@ -55,14 +62,9 @@ if ($Restart) {
     return
 }
 
-# Up to v3.2 the database's service ran as LocalSystem, which Postgres refuses,
-# so it never started, and Windows tries again every 30 seconds. Not while Setup
-# replaces its program: postinstall.ps1 registers a new one.
-$old = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\OnScreenPostgres' -ErrorAction SilentlyContinue
-if ($old.ObjectName -eq 'LocalSystem') {
-    Write-Log "removing the old database service, which never worked"
-    & sc.exe delete OnScreenPostgres | Out-Null
-}
+# Not while Setup replaces its program. (OnScreen depends on that service, so it
+# isn't deleted: Setup may be cancelled.)
+if ($neverRan) { & sc.exe config OnScreenPostgres start= disabled | Out-Null }
 
 foreach ($name in $services) {
     $service = Get-Service -Name $name -ErrorAction SilentlyContinue

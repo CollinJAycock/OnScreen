@@ -130,7 +130,7 @@ Type: files; Name: "{app}\service-postgres.exe"
 ; OnScreen and Redis run as LocalSystem, which already has full control here;
 ; postinstall.ps1 then restricts the whole tree to SYSTEM + Administrators
 ; (and strips the old grant from installs made by earlier versions), and gives
-; Postgres's account its own folders.
+; Postgres's account the database's folder.
 Name: "{commonappdata}\{#MyAppShort}"
 Name: "{commonappdata}\{#MyAppShort}\pgdata"
 Name: "{commonappdata}\{#MyAppShort}\logs"
@@ -249,10 +249,7 @@ begin
   if StopParams = '' then
     Exit;
   if not Copying then
-  begin
-    if FileExists(ExpandConstant('{tmp}\stopped.txt')) then
-      RunScript(ExpandConstant('{tmp}\stop-onscreen.ps1'), StopParams + ' -Restart');
-  end
+    RunScript(ExpandConstant('{tmp}\stop-onscreen.ps1'), StopParams + ' -Restart')
   else if Updating then
     SuppressibleMsgBox('OnScreen is only partly updated, and doesn''t run now. Run Setup again and let it finish. Your data is kept.',
       mbError, MB_OK, IDOK);
@@ -322,14 +319,15 @@ begin
   if CurUninstallStep = usPostUninstall then
   begin
     DataDir := ExpandConstant('{commonappdata}\OnScreen');
-    if DirExists(DataDir) then
+    // Without anybody to ask, the data stays. (Windows has "/SILENT" on record for
+    // that, which doesn't suppress message boxes.)
+    if DirExists(DataDir) and not UninstallSilent then
     begin
-      // An unattended uninstall keeps the data.
-      Cleanup := SuppressibleMsgBox(
+      Cleanup := MsgBox(
         'Remove the OnScreen database and logs?'#13#10#13#10 +
         DataDir + #13#10#13#10 +
         'Choose "No" to keep your library / settings for a future reinstall.',
-        mbConfirmation, MB_YESNO, IDNO);
+        mbConfirmation, MB_YESNO or MB_DEFBUTTON2);
       if Cleanup = IDYES then
       begin
         DelTree(DataDir, True, True, True);

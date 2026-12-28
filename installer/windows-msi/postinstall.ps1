@@ -266,33 +266,28 @@ function Register-WinswService {
 
 # Postgres refuses to start with administrator rights, and LocalSystem, the
 # account of the other two services, has them. So it runs as Network Service, an
-# ordinary account that gets its rights to the database's folders here, and
-# pg_ctl registers it: both as in PostgreSQL's own Windows installer.
+# ordinary account that gets its rights to the database here, and pg_ctl
+# registers it: both as in PostgreSQL's own Windows installer.
 function Register-PostgresService {
     $name = 'OnScreenPostgres'
-    $pgLogs = "$logs\postgres"
-    New-Item -ItemType Directory -Path $pgLogs -Force | Out-Null
-    foreach ($p in @($pgdata, $pgLogs)) { Invoke-Icacls @($p, '/grant', "${SidNetworkService}:(OI)(CI)M") }
-
-    # Without this, a service's messages go to the event log.
-    $conf = "$pgdata\postgresql.conf"
-    $mark = '# OnScreen installer: log files, one per weekday'
-    if (-not (Select-String -LiteralPath $conf -SimpleMatch $mark -Quiet)) {
-        Add-Content -LiteralPath $conf -Encoding ASCII -Value @(
-            '', $mark, 'logging_collector = on', "log_directory = '$($pgLogs -replace '\\', '/')'", "log_filename = 'postgres-%a.log'",
-            'log_truncate_on_rotation = on', 'log_rotation_age = 1d', 'log_rotation_size = 0')
-    }
+    Invoke-Icacls @($pgdata, '/grant', "${SidNetworkService}:(OI)(CI)M")
 
     # An earlier registration. Before v3.3 it was WinSW's, and never worked.
     if (Get-Service -Name $name -ErrorAction SilentlyContinue) {
         & sc.exe delete $name | ForEach-Object { Write-Log "  $_" }
         for ($i = 0; $i -lt 20 -and (Get-Service -Name $name -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
     }
+
+    # Its messages go to the event log. Everybody on the PC can read that, so
+    # only those about the server itself, none about queries and their data.
+    # (Not to log files: a service would lose the very messages that say why it
+    # can't start. PostgreSQL bug 18400.)
+    $options = "-c event_source=$name -c log_min_messages=log -c log_checkpoints=off"
     Write-Log "Registering service $name (via pg_ctl, as Network Service)"
     $ErrorActionPreference = 'Continue'   # judge by the exit code, not by stderr text
     # -w: the service counts as started once it takes connections, and OnScreen
     # waits for that. After a power cut it has to recover first: up to 10 minutes.
-    & "$InstallDir\pgsql\bin\pg_ctl.exe" register -N $name -U 'NT AUTHORITY\NetworkService' -D $pgdata -S auto -w -t 600 2>&1 |
+    & "$InstallDir\pgsql\bin\pg_ctl.exe" register -N $name -U 'NT AUTHORITY\NetworkService' -D $pgdata -S auto -w -t 600 -e $name -o $options 2>&1 |
         ForEach-Object { Write-Log "  pg_ctl: $_" }
     $ErrorActionPreference = 'Stop'
     if ($LASTEXITCODE -ne 0) { throw "registering the service $name failed (exit $LASTEXITCODE)" }
@@ -301,10 +296,9 @@ function Register-PostgresService {
     try {
         Start-Service -Name $name
     } catch {
-        # The reason is in its log, or in the event log if it didn't get that far.
-        $said = @(Get-ChildItem $pgLogs | Where-Object { $_.LastWriteTime -ge $begin } | Get-Content -Tail 8)
-        if (-not $said) { $said = @(Get-EventLog -LogName Application -Source PostgreSQL -After $begin -ErrorAction SilentlyContinue | ForEach-Object { $_.Message }) }
-        $said | ForEach-Object { Write-Log "  postgres: $_" }
+        # The event log says why. Its times are cut to whole seconds.
+        Get-EventLog -LogName Application -Source $name -After $begin.AddSeconds(-1) -ErrorAction SilentlyContinue | Sort-Object Index |
+            ForEach-Object { Write-Log "  postgres: $($_.ReplacementStrings -join ' ' -replace '\s+', ' ')" }
         throw
     }
 }
@@ -421,6 +415,21 @@ LOG_LEVEL="info"
 }
 
 # -------------------------------- FULL MODE --------------------------------
+
+# Nothing of ours is running now, so whoever listens on the database's port is
+# another program, most likely another PostgreSQL. Ours mustn't start beside it:
+# Windows can allow that, and then ours gets what is meant for the other one.
+$portUser = Get-NetTCPConnection -LocalPort 5432 -State Listen -ErrorAction SilentlyContinue |
+    Where-Object { $_.LocalAddress -in '0.0.0.0', '::', '127.0.0.1', '::1' } | Select-Object -First 1 |
+    ForEach-Object { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).Name }
+$portNote = ''
+if ($portUser) {
+    if (-not (Test-Path "$dataRoot\.db-bootstrapped")) { throw "another program uses port 5432, which OnScreen's database needs: $portUser" }
+    # Up to v3.2 ours never started. A server that worked all the same has its
+    # owner's PostgreSQL there, and goes on with it.
+    $portNote = ". Another program uses port 5432, so OnScreen's own database can't run: $portUser"
+    Write-Log "Using the database that .env names$portNote"
+}
 
 # Steps 1 + 2 run initdb / a pg_ctl-started postmaster, i.e. under the
 # restricted token that needs the temporary installer grant (see
@@ -602,6 +611,10 @@ if (-not (Test-Path "$dataRoot\.db-bootstrapped")) {
 # -- 4. Inject .env into the OnScreen service XML; expand placeholders in the
 #       Redis XML. --
 Set-ServiceEnv "service-onscreen.xml"
+if ($portUser) {
+    $xmlPath = "$InstallDir\service-onscreen.xml"
+    (Get-Content $xmlPath -Raw) -replace '\s*<depend>OnScreenPostgres</depend>', '' | Set-Content $xmlPath -Encoding utf8
+}
 # The XML now carries every .env value (SECRET_KEY, DATABASE_URL) in <env/>.
 Protect-SecretFile "$InstallDir\service-onscreen.xml"
 # A legacy worker XML (pre-scheduled-task installs) may hold them too.
@@ -613,7 +626,7 @@ $redisXml = "$InstallDir\service-redis.xml"
     | Set-Content -Path $redisXml -Encoding utf8
 
 # -- 5. Register Postgres + Redis (OnScreen depends on them). --
-Register-PostgresService
+if (-not $portUser) { Register-PostgresService }
 Register-WinswService "service-redis.xml"
 
 # -- 6. Apply database migrations BEFORE starting OnScreen. --
@@ -623,18 +636,18 @@ Register-WinswService "service-redis.xml"
 Write-Log "Waiting for Postgres to accept connections..."
 $pgIsReady = "$InstallDir\pgsql\bin\pg_isready.exe"
 $pgUp = $false
-for ($i = 0; $i -lt 60; $i++) {
+for ($end = (Get-Date).AddSeconds(30); (Get-Date) -lt $end;) {
     & $pgIsReady -h localhost -p 5432 2>&1 | Out-Null
     if ($LASTEXITCODE -eq 0) { $pgUp = $true; break }
     Start-Sleep -Milliseconds 500
 }
-if (-not $pgUp) { throw "Postgres did not become ready within 30 s; cannot migrate" }
+if (-not $pgUp) { throw "Postgres did not become ready within 30 s; cannot migrate$portNote" }
 
 # Confirm the .env password actually authenticates now that trust is gone. If
 # it doesn't (e.g. the role password was changed by hand without updating
 # .env), restore the previous pg_hba.conf rather than leave the server unable
 # to reach its database, and say so loudly.
-if ($pgHbaChanged) {
+if ($pgHbaChanged -and -not $portUser) {
     # psql reports an auth failure on stderr; under EAP=Stop (PS 5.1) that would
     # throw before the exit code is checked, so relax it for this probe.
     $prevEAP = $ErrorActionPreference
@@ -665,7 +678,7 @@ $ErrorActionPreference = 'Continue'
 $migrateExit = $LASTEXITCODE
 $ErrorActionPreference = $prevEAP
 $env:DATABASE_URL = $null
-if ($migrateExit -ne 0) { throw "database migration failed (exit $migrateExit)" }
+if ($migrateExit -ne 0) { throw "database migration failed (exit $migrateExit)$portNote" }
 
 # -- 6b. Open the API/UI port to the LAN. Lets other devices reach the web UI
 #       and, in a fleet, lets remote workers pull source media + transcoded
@@ -685,6 +698,10 @@ if (Get-NetFirewallRule -DisplayName $fwServer -ErrorAction SilentlyContinue) {
 }
 
 Register-WinswService "service-onscreen.xml"
+# Not earlier: until now, OnScreen's registration may have depended on it.
+if ($portUser -and (Get-Service OnScreenPostgres -ErrorAction SilentlyContinue)) {
+    & sc.exe delete OnScreenPostgres | ForEach-Object { Write-Log "  $_" }
+}
 
 Write-Log "All services up. Open http://localhost:7070 for setup."
 Write-Log "To attach remote workers, also expose Postgres (5432) + Valkey (6379) to the LAN - see Settings -> Transcode on the primary."
