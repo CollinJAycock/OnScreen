@@ -10,6 +10,13 @@
 # networking, reaching them on 127.0.0.1). The dependency ports below are
 # therefore bound to loopback only — see the postgres/valkey notes. Set a strong
 # DB_PASS (and, ideally, VALKEY_PASSWORD) in .env before first deploy.
+#
+# Give the app a storage mount at /var/backups/onscreen as well, one that the
+# image's user (onscreen, not root) can write to. The nightly database backups
+# go there, and without it they are deleted with every update of the app. If the
+# app has no such mount yet, copy the backups out of its container first (see
+# "Database backups" in docs/deployment.md): adding the mount replaces the
+# container too.
 
 name: onscreen-deps
 

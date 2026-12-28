@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -74,6 +75,61 @@ func TestContinueShortSession_CompleteSessionKeepsENDLIST(t *testing.T) {
 	if !strings.Contains(string(pl), "#EXT-X-ENDLIST") {
 		t.Fatal("complete session's playlist left UNTERMINATED — the player polls a " +
 			"finished VOD forever and never shows 'ended'")
+	}
+}
+
+// TestContinueShortSession_SpedUpAudiobook: an audiobook the server speeds up
+// (AudioRate) makes a stream shorter than its source, and one it slows down a
+// longer one. Taking the stream's length for the position in the source made
+// the end of every sped-up file look like an early stop, and the last part was
+// played again.
+func TestContinueShortSession_SpedUpAudiobook(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		codec    string
+		rate     float64
+		start    float64 // where the session began in the source
+		stream   int     // seconds in the playlist
+		source   float64
+		resumeAt float64 // where a continuation has to begin; -1 = none
+	}{
+		{"1.5x, complete", "aac", 1.5, 0, 100, 150, -1},
+		{"1.5x from the middle, complete", "aac", 1.5, 60, 60, 150, -1},
+		{"0.5x, complete", "aac", 0.5, 0, 300, 150, -1},
+		{"1.5x, stopped early", "aac", 1.5, 0, 40, 150, 60},
+		{"0.5x, stopped early", "aac", 0.5, 0, 100, 150, 50},
+		{"1.5x asked for, but the sound is copied", "copy", 1.5, 0, 100, 150, 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewSessionStore(testvalkey.New(t))
+			w := &Worker{store: store, logger: slog.Default()}
+			dir := t.TempDir()
+			pl := "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n"
+			for i := range tc.stream / 4 {
+				pl += fmt.Sprintf("#EXTINF:4.000,\nseg%05d.ts\n", i)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "index.m3u8"), []byte(pl+"#EXT-X-ENDLIST\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			stubProbeDuration(t, tc.source)
+
+			job := TranscodeJob{SessionID: "cont-rate-" + uuid.NewString(), AudioOnly: true, AudioCodec: tc.codec, AudioRate: tc.rate, StartOffsetSec: tc.start}
+			if err := store.Create(context.Background(), Session{
+				ID: job.SessionID, UserID: uuid.New(), MediaItemID: uuid.New(), FileID: uuid.New(),
+				CreatedAt: time.Now(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			got := -1.0
+			w.continueShortSession(context.Background(), job, dir, ".ts", "/media/book.m4b", false,
+				func(_ bool, startOffset float64, _ int, _ string) []string { got = startOffset; return nil },
+				func([]string) (error, bool) { return nil, false }, // as if the listener had stopped
+			)
+			if got != tc.resumeAt {
+				t.Errorf("continued at %v s of the source, want %v (-1 = not at all)", got, tc.resumeAt)
+			}
+		})
 	}
 }
 

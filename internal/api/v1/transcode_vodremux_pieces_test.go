@@ -93,7 +93,7 @@ func TestEnsureVODRemuxChild_StoreErrorDispatchesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := h.ensureVODRemuxChild(ctx, parent, transcode.RemuxPlan{}, 0, false); err == nil {
+	if err := h.ensureVODRemuxChild(ctx, parent, transcode.RemuxPlan{}, 0, nil); err == nil {
 		t.Fatal("want an error for an unreadable child record")
 	}
 	noMoreJobs(t, store)

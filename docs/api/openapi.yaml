@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: OnScreen API
-  version: "3.2.1"
+  version: "3.3.0"
   description: |
     HTTP API for the OnScreen media server.
 
@@ -2940,10 +2940,10 @@ paths:
         **Night mode (v3.3).** `night_mode: true` asks for the verdict with
         the sound filtered for late viewing (see transcode start). Filtered
         sound only exists in a session, so a file that would `directPlay`
-        gets `directStream`, or `transcode` where the picture can't be
-        copied into HLS (VP9), and no optimized version is offered. The
-        response's `night_mode` says the verdict includes it; without it the
-        verdict is the ordinary one.
+        gets `directStream` when its picture is H.264, HEVC or AV1, and
+        `transcode` otherwise (VP9, MPEG-2, VC-1, …), and no optimized
+        version is offered. The response's `night_mode` says the verdict
+        includes it; without it the verdict is the ordinary one.
       requestBody:
         required: false
         content:
@@ -4623,9 +4623,9 @@ paths:
           application/json:
             schema:
               type: object
-              required: [item_id]
+              required: [media_item_id]
               properties:
-                item_id: { type: string, format: uuid }
+                media_item_id: { type: string, format: uuid }
       responses:
         '204': { description: Added. }
 
@@ -9961,8 +9961,8 @@ components:
             v3.3. Filter a video's sound for late viewing: loud scenes
             quieter, speech clearer. The sound becomes stereo AAC (no
             passthrough, no surround). The picture is still copied when
-            `video_copy` is set and the format allows; a codec HLS can't
-            carry (VP9) is re-encoded even so. A pre-encoded ladder is not
+            `video_copy` is set and it is H.264, HEVC or AV1; any other
+            codec is re-encoded even so. A pre-encoded ladder is not
             used. Ignored for an audio-only file. The response's
             `night_mode` says whether it applies.
         playback_rate:
