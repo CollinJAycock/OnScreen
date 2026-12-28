@@ -153,6 +153,10 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   minutes, during which a reverse proxy showed a 502. It now does that in
   the background. A file added to a folder it hasn't reached yet is found
   by the next scan.
+- **Windows: new files are still noticed after many folders arrived at once**,
+  as when an archive is unpacked into a library. The library's folder watcher
+  could hang then, and new files only turned up with the next scan, until the
+  server was restarted.
 - **Remote access**: the port that OnScreen opens on your router no longer
   closes when the database can't be reached for a moment. That counted as the
   setting being turned off, and cut access from outside for half a minute or
@@ -163,6 +167,24 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   request waited for each other. Nothing was lost, but the new server didn't
   start until the update was run again. A server that is already on v3.2
   doesn't run this migration again.
+- **Windows: a new version can be installed while OnScreen is running.** The
+  installer couldn't replace the programs in use, unless OnScreen's services had
+  been stopped by hand. It stops them itself now. If you cancel before it copies
+  files, they start again; if it can't finish later, it says so.
+- **Windows: OnScreen can be installed again after its data was deleted.** The
+  `.env` file of the earlier install stays, because the keys and passwords
+  stored in an old backup can't be read without its `SECRET_KEY`. Its database
+  password didn't fit the new database, and the installer stopped before it had
+  set up the service. The new database now gets the password that is in the
+  file. If your install is stuck like that, uninstall it, delete the data once
+  more and install this version. Remote workers can connect again once you have
+  opened Postgres and Redis to your network again; those set up before v3.3
+  also need the new address, from Settings ▸ Transcode.
+- **Windows: the installer says so when it couldn't set up OnScreen**, and where
+  the reason is. It reported success before, and the reason often wasn't in its
+  log.
+- **Windows:** an update no longer stops when the `DATABASE_URL` line in `.env`
+  was edited to have `export`, blanks or single quotes in it.
 - Restoring a backup no longer reports errors when the database's
   extensions belong to another role, as on managed Postgres.
 - The Postgres health check in the compose files no longer passes while
