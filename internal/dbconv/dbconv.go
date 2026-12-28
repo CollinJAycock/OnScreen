@@ -1,18 +1,16 @@
-// Package dbconv holds the pure gen.Queries ↔ domain-type converters shared by
-// the server and worker DB adapters (cmd/server/adapter.go and
-// cmd/worker/adapters.go).
+// Package dbconv holds the pure gen.Queries ↔ domain-type converters of the
+// server's DB adapters (cmd/server/adapter*.go) and API handlers.
 //
-// These conversions previously lived in full, hand-maintained copies in both
-// adapter files. They drifted: the worker copy silently dropped bit-depth,
-// duration, channel-layout and ReplayGain on the file read/write path and the
-// MusicBrainz IDs / disc+track totals / reading-direction on the item path —
-// a latent bug waiting for scanning/enrichment to move onto the worker. Both
-// adapters now delegate here so the field mapping has exactly one home and can
-// never diverge again.
+// These conversions previously lived in full, hand-maintained copies in the
+// adapter files of the server and the worker. They drifted: the worker copy
+// silently dropped bit-depth, duration, channel-layout and ReplayGain on the
+// file read/write path and the MusicBrainz IDs / disc+track totals /
+// reading-direction on the item path. The worker has no such adapter any more;
+// one that needs it again should delegate here, so that the field mapping keeps
+// exactly one home.
 //
-// The converters take and return pgtype/gen values, so domain packages stay
-// free of pgx imports — the adapters are still the only place that bridges the
-// two, they just no longer each carry their own copy of the mapping.
+// The converters take and return pgtype/gen values, so the adapters are the
+// only place that bridges the two.
 package dbconv
 
 import (
