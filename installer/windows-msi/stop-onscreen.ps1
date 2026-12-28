@@ -55,6 +55,15 @@ if ($Restart) {
     return
 }
 
+# Up to v3.2 the database's service ran as LocalSystem, which Postgres refuses,
+# so it never started, and Windows tries again every 30 seconds. Not while Setup
+# replaces its program: postinstall.ps1 registers a new one.
+$old = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\OnScreenPostgres' -ErrorAction SilentlyContinue
+if ($old.ObjectName -eq 'LocalSystem') {
+    Write-Log "removing the old database service, which never worked"
+    & sc.exe delete OnScreenPostgres | Out-Null
+}
+
 foreach ($name in $services) {
     $service = Get-Service -Name $name -ErrorAction SilentlyContinue
     if (-not $service -or $service.Status -eq 'Stopped') { continue }

@@ -31,15 +31,16 @@ $pgAdminFile = "$dataRoot\postgres-superuser-password.txt"
 New-Item -ItemType Directory -Path $dataRoot, $logs -Force | Out-Null
 
 # -- ACL hardening ------------------------------------------------------------
-# The services (OnScreen, Postgres, Redis) run as LocalSystem, so anything a
-# non-admin user can WRITE in their binaries/config/data dirs is a path to
-# SYSTEM, and anything they can READ in .env / the service XML hands them
+# The services OnScreen and Redis run as LocalSystem, so anything a non-admin
+# user can WRITE in their binaries/config/data dirs is a path to SYSTEM, and
+# anything they can READ in .env / the service XML hands them
 # SECRET_KEY (forge admin tokens, decrypt stored API keys) and the Postgres
 # superuser DSN. Well-known SIDs, not names, so this works on non-English
 # Windows.
 $SidSystem = '*S-1-5-18'      # NT AUTHORITY\SYSTEM
 $SidAdmins = '*S-1-5-32-544'  # BUILTIN\Administrators
 $SidUsers  = '*S-1-5-32-545'  # BUILTIN\Users
+$SidNetworkService = '*S-1-5-20'  # NT AUTHORITY\NETWORK SERVICE (runs Postgres)
 
 function Invoke-Icacls {
     param([string[]]$IcaclsArgs)
@@ -261,6 +262,51 @@ function Register-WinswService {
     if ($LASTEXITCODE -ne 0) { throw "$XmlName install failed (exit $LASTEXITCODE)" }
     & $svcExe start 2>&1 | ForEach-Object { Write-Log "  $_" }
     if ($LASTEXITCODE -ne 0) { throw "$XmlName start failed (exit $LASTEXITCODE)" }
+}
+
+# Postgres refuses to start with administrator rights, and LocalSystem, the
+# account of the other two services, has them. So it runs as Network Service, an
+# ordinary account that gets its rights to the database's folders here, and
+# pg_ctl registers it: both as in PostgreSQL's own Windows installer.
+function Register-PostgresService {
+    $name = 'OnScreenPostgres'
+    $pgLogs = "$logs\postgres"
+    New-Item -ItemType Directory -Path $pgLogs -Force | Out-Null
+    foreach ($p in @($pgdata, $pgLogs)) { Invoke-Icacls @($p, '/grant', "${SidNetworkService}:(OI)(CI)M") }
+
+    # Without this, a service's messages go to the event log.
+    $conf = "$pgdata\postgresql.conf"
+    $mark = '# OnScreen installer: log files, one per weekday'
+    if (-not (Select-String -LiteralPath $conf -SimpleMatch $mark -Quiet)) {
+        Add-Content -LiteralPath $conf -Encoding ASCII -Value @(
+            '', $mark, 'logging_collector = on', "log_directory = '$($pgLogs -replace '\\', '/')'", "log_filename = 'postgres-%a.log'",
+            'log_truncate_on_rotation = on', 'log_rotation_age = 1d', 'log_rotation_size = 0')
+    }
+
+    # An earlier registration. Before v3.3 it was WinSW's, and never worked.
+    if (Get-Service -Name $name -ErrorAction SilentlyContinue) {
+        & sc.exe delete $name | ForEach-Object { Write-Log "  $_" }
+        for ($i = 0; $i -lt 20 -and (Get-Service -Name $name -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+    }
+    Write-Log "Registering service $name (via pg_ctl, as Network Service)"
+    $ErrorActionPreference = 'Continue'   # judge by the exit code, not by stderr text
+    # -w: the service counts as started once it takes connections, and OnScreen
+    # waits for that. After a power cut it has to recover first: up to 10 minutes.
+    & "$InstallDir\pgsql\bin\pg_ctl.exe" register -N $name -U 'NT AUTHORITY\NetworkService' -D $pgdata -S auto -w -t 600 2>&1 |
+        ForEach-Object { Write-Log "  pg_ctl: $_" }
+    $ErrorActionPreference = 'Stop'
+    if ($LASTEXITCODE -ne 0) { throw "registering the service $name failed (exit $LASTEXITCODE)" }
+    Set-Service -Name $name -DisplayName 'OnScreen - PostgreSQL' -Description 'PostgreSQL database for the OnScreen media server (auto-managed; do not stop directly).'
+    $begin = Get-Date
+    try {
+        Start-Service -Name $name
+    } catch {
+        # The reason is in its log, or in the event log if it didn't get that far.
+        $said = @(Get-ChildItem $pgLogs | Where-Object { $_.LastWriteTime -ge $begin } | Get-Content -Tail 8)
+        if (-not $said) { $said = @(Get-EventLog -LogName Application -Source PostgreSQL -After $begin -ErrorAction SilentlyContinue | ForEach-Object { $_.Message }) }
+        $said | ForEach-Object { Write-Log "  postgres: $_" }
+        throw
+    }
 }
 
 # Register the worker as an onlogon INTERACTIVE scheduled task - NOT a Windows
@@ -554,22 +600,20 @@ if (-not (Test-Path "$dataRoot\.db-bootstrapped")) {
 }
 
 # -- 4. Inject .env into the OnScreen service XML; expand placeholders in the
-#       Postgres + Redis XMLs. --
+#       Redis XML. --
 Set-ServiceEnv "service-onscreen.xml"
 # The XML now carries every .env value (SECRET_KEY, DATABASE_URL) in <env/>.
 Protect-SecretFile "$InstallDir\service-onscreen.xml"
 # A legacy worker XML (pre-scheduled-task installs) may hold them too.
 Protect-SecretFile "$InstallDir\service-worker.xml"
-foreach ($svc in @("service-postgres.xml", "service-redis.xml")) {
-    $p = Join-Path $InstallDir $svc
-    (Get-Content $p -Raw) `
-        -replace '\{app\}', $InstallDir `
-        -replace '\{userpf\}', $env:ProgramData `
-        | Set-Content -Path $p -Encoding utf8
-}
+$redisXml = "$InstallDir\service-redis.xml"
+(Get-Content $redisXml -Raw) `
+    -replace '\{app\}', $InstallDir `
+    -replace '\{userpf\}', $env:ProgramData `
+    | Set-Content -Path $redisXml -Encoding utf8
 
 # -- 5. Register Postgres + Redis (OnScreen depends on them). --
-Register-WinswService "service-postgres.xml"
+Register-PostgresService
 Register-WinswService "service-redis.xml"
 
 # -- 6. Apply database migrations BEFORE starting OnScreen. --

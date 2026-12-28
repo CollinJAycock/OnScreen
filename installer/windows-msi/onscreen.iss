@@ -92,17 +92,16 @@ Source: "stage\worker.exe";    DestDir: "{app}"; Flags: ignoreversion
 ; devtoken.exe is deliberately NOT shipped: it mints admin tokens from
 ; SECRET_KEY and is a developer tool (cmd/devtoken), not part of the product.
 
-; Service wrapper. Three running services share the same .exe via separate
+; Service wrapper. OnScreen and Redis share the same .exe via separate
 ; XML configs — that's how WinSW v2 works (the .exe stem matches the .xml
-; stem at runtime). We deploy three copies so each service has its own
-; <id>-named binary; renaming at install time is what binds them.
+; stem at runtime). postinstall.ps1 makes a copy for each service, with its
+; own name; that is what binds them. Postgres has pg_ctl for that.
 Source: "stage\WinSW.exe";     DestDir: "{app}"; Flags: ignoreversion
 
 ; Service XMLs — postinstall.ps1 substitutes {app}/{userpf} placeholders.
 Source: "service-onscreen.xml"; DestDir: "{app}"; Flags: ignoreversion
-Source: "service-postgres.xml"; DestDir: "{app}"; Flags: ignoreversion
 Source: "service-redis.xml";    DestDir: "{app}"; Flags: ignoreversion
-; Worker-only mode uses this instead of the three above.
+; Worker-only mode uses this instead of the two above.
 Source: "service-worker.xml";   DestDir: "{app}"; Flags: ignoreversion
 
 ; Post/pre-install scripts.
@@ -119,15 +118,19 @@ Source: "stage\redis\*";  DestDir: "{app}\redis";  Flags: ignoreversion recurses
 ; Upgrades: remove the devtoken.exe that earlier installers shipped (an admin
 ; token minting tool has no place on a production box).
 Type: files; Name: "{app}\devtoken.exe"
+; Before v3.3, Postgres was meant to run under WinSW as well.
+Type: files; Name: "{app}\service-postgres.xml"
+Type: files; Name: "{app}\service-postgres.exe"
 
 [Dirs]
 ; Pre-create %ProgramData%\OnScreen. NO "Permissions: users-modify": that let
 ; any local user read the raw database files and edit postgresql.conf /
 ; pg_hba.conf (code execution as the service account at the next restart), and
 ; plant junctions in the logs dir that the LocalSystem services write/rotate.
-; The services run as LocalSystem, which already has full control here;
+; OnScreen and Redis run as LocalSystem, which already has full control here;
 ; postinstall.ps1 then restricts the whole tree to SYSTEM + Administrators
-; (and strips the old grant from installs made by earlier versions).
+; (and strips the old grant from installs made by earlier versions), and gives
+; Postgres's account its own folders.
 Name: "{commonappdata}\{#MyAppShort}"
 Name: "{commonappdata}\{#MyAppShort}\pgdata"
 Name: "{commonappdata}\{#MyAppShort}\logs"
@@ -155,6 +158,8 @@ Filename: "powershell.exe"; \
   Flags: runhidden waituntilterminated
 
 [UninstallDelete]
+; The copies of WinSW.exe that postinstall.ps1 made.
+Type: files; Name: "{app}\service-*.exe"
 ; Clean up logs ffmpeg/Postgres might've written into the install dir.
 Type: filesandordirs; Name: "{app}\logs"
 
@@ -311,7 +316,6 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  ResultCode: Integer;
   DataDir: string;
   Cleanup: Integer;
 begin
@@ -320,11 +324,12 @@ begin
     DataDir := ExpandConstant('{commonappdata}\OnScreen');
     if DirExists(DataDir) then
     begin
-      Cleanup := MsgBox(
+      // An unattended uninstall keeps the data.
+      Cleanup := SuppressibleMsgBox(
         'Remove the OnScreen database and logs?'#13#10#13#10 +
         DataDir + #13#10#13#10 +
         'Choose "No" to keep your library / settings for a future reinstall.',
-        mbConfirmation, MB_YESNO);
+        mbConfirmation, MB_YESNO, IDNO);
       if Cleanup = IDYES then
       begin
         DelTree(DataDir, True, True, True);

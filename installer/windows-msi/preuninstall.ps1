@@ -27,6 +27,9 @@ function Stop-And-Unregister {
     & $svcExe uninstall 2>&1 | Out-Host
 }
 
+# Everything stops first, and this waits for it: Postgres may need a moment.
+try { & "$InstallDir\stop-onscreen.ps1" -InstallDir $InstallDir } catch { Write-Host $_ }
+
 # Tear down in reverse-dependency order: OnScreen first (depends on
 # the others), then Redis + Postgres. The worker isn't a Windows service
 # anymore (it's an onlogon scheduled task — see Register-WorkerTask in the
@@ -35,7 +38,7 @@ function Stop-And-Unregister {
 Stop-And-Unregister "service-onscreen.xml"
 Stop-And-Unregister "service-worker.xml"
 Stop-And-Unregister "service-redis.xml"
-Stop-And-Unregister "service-postgres.xml"
+& sc.exe delete OnScreenPostgres | Out-Host   # pg_ctl's, not WinSW's
 
 # Worker scheduled task — what newer installs register instead of the WinSW
 # service above. No-op if absent (full-mode installs don't register one).
