@@ -235,7 +235,7 @@ func TestBuildHLS_VODRemuxRunFlags(t *testing.T) {
 		SegmentPrefix:     "seg",
 	}), " ")
 	for _, want := range []string{
-		"-copyts -ss 13.340 -noaccurate_seek",
+		"-copyts -seek_timestamp 1 -ss 13.340 -noaccurate_seek",
 		"-output_ts_offset 0.175000",
 		"-hls_time " + RemuxPieceHLSTime + " ",
 		"-hls_segment_options mpegts_copyts=1",
@@ -253,7 +253,8 @@ func TestBuildHLS_VODRemuxRunFlags(t *testing.T) {
 		InputPath: "/media/x.mkv", StartOffset: 13.34, Encoder: "copy", AudioCodec: "aac",
 		AudioChannels: 2, SessionDir: "/tmp/s", SegmentPrefix: "seg",
 	}), " ")
-	if strings.Contains(plain, "-copyts") || !strings.Contains(plain, fmt.Sprintf("-hls_time %d ", SegmentDuration)) ||
+	if strings.Contains(plain, "-copyts") || strings.Contains(plain, "-seek_timestamp") ||
+		!strings.Contains(plain, fmt.Sprintf("-hls_time %d ", SegmentDuration)) ||
 		!strings.Contains(plain, "make_zero") {
 		t.Errorf("ordinary remux args changed:\n%s", plain)
 	}

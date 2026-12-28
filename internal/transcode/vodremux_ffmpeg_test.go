@@ -24,6 +24,15 @@ func TestVODRemux_RunsSplice(t *testing.T) {
 			t.Skipf("%s not available", bin)
 		}
 	}
+	// Opus has an encoder delay, which puts the start of the file at -7 ms (the
+	// other lossy codecs do the same with a recent ffmpeg). A seek has to land
+	// on the same keyframe there.
+	for _, audio := range []string{"ac3", "libopus"} {
+		t.Run(audio, func(t *testing.T) { testRunsSplice(t, audio) })
+	}
+}
+
+func testRunsSplice(t *testing.T, audio string) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src.mkv")
 	if out, err := exec.Command("ffmpeg", "-v", "error",
@@ -31,7 +40,7 @@ func TestVODRemux_RunsSplice(t *testing.T) {
 		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
 		"-t", "40", "-c:v", "libx264", "-preset", "veryfast", "-bf", "2", "-g", "1000",
 		"-force_key_frames", "0,1.5,4,4.5,9,13.2,14,20,21,27.5,30,31,38",
-		"-c:a", "ac3", "-b:a", "192k", "-y", src).CombinedOutput(); err != nil {
+		"-c:a", audio, "-b:a", "192k", "-y", src).CombinedOutput(); err != nil {
 		t.Fatalf("synthesise source: %v: %s", err, out)
 	}
 	kf, err := MKVVideoKeyframes(src)

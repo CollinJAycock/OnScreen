@@ -434,6 +434,14 @@ func BuildHLS(a BuildArgs) []string {
 		args = append(args, "-copyts")
 	}
 	if a.StartOffset > 0 {
+		if a.CopyTS {
+			// The offset is one of the container's own timestamps. By default -ss
+			// counts from the start of the file, which is a few ms below zero when
+			// a track has an encoder delay (Opus always, the other lossy codecs in
+			// files made with ffmpeg 6.0 or later): with B-frames the seek then
+			// lands a whole GOP early.
+			args = append(args, "-seek_timestamp", "1")
+		}
 		args = append(args, "-ss", fmt.Sprintf("%.3f", a.StartOffset))
 		if videoCopy {
 			args = append(args, "-noaccurate_seek")
