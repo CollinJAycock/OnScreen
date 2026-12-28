@@ -103,6 +103,9 @@ API change lands only when every first-party client moves with it — see
   file after 30 days. Settings ▸ System has the period, under "Remember missing
   files for" (`MISSING_FILE_GRACE_PERIOD`, `720h` by default instead of `15m`).
   If that page has been saved before, it is still 15 minutes there: change it.
+- **Adding a file to a film keeps the film's match.** The server looked the film
+  up by its title again, so one that you had matched by hand could get the
+  details of another film of that title. It goes by the film's TMDB ID now.
 - **DVR recordings keep their codecs, duration and place in the library.** When
   a library scan found a finished recording a moment before the DVR added it,
   the codecs and the duration were lost for good; the next scan now brings them

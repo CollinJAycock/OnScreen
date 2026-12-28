@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -716,6 +717,14 @@ func (e *Enricher) enrichMovie(ctx context.Context, agent metadata.Agent, item *
 			result = nil
 		}
 	}
+	if id := knownTMDBID(ctx, item); result == nil && id != 0 {
+		result, err = agent.RefreshMovie(ctx, id)
+		if err != nil {
+			e.logger.InfoContext(ctx, "tmdb refresh by the item's id failed; falling back to title search",
+				"item_id", item.ID, "tmdb_id", id, "err", err)
+			result = nil
+		}
+	}
 	if result == nil {
 		// The probed runtime tells apart films sharing a title and year
 		// ("Hero" 2018 is five films on TMDB) when the agent can use it.
@@ -1104,7 +1113,10 @@ func (e *Enricher) enrichShow(ctx context.Context, agent metadata.Agent, item *m
 		}
 	}
 	if result == nil {
-		result = e.searchShow(ctx, agent, searchTitle, year, e.libraryIsAnime(ctx, item.LibraryID))
+		isAnime := e.libraryIsAnime(ctx, item.LibraryID)
+		if result = e.knownShow(ctx, agent, item, isAnime); result == nil {
+			result = e.searchShow(ctx, agent, searchTitle, year, isAnime)
+		}
 	}
 	if result == nil {
 		e.logger.InfoContext(ctx, "no metadata source matched show",
@@ -2991,6 +3003,35 @@ func (e *Enricher) relPath(absPath string) string {
 		}
 	}
 	return ""
+}
+
+// knownTMDBID is the TMDB id of an item that was matched before, to look it up
+// by, or 0 to search for it by its title. The match may be one made by hand, or
+// the title an edited one, and a search would find another film. (With an id but
+// nothing else from a provider, the item is new, and the id its folder's.)
+// Refreshing by hand does search again.
+func knownTMDBID(ctx context.Context, item *media.Item) int {
+	if item.TMDBID == nil || item.OriginalTitle == nil && item.Summary == nil || shouldForceReenrich(ctx) {
+		return 0
+	}
+	return *item.TMDBID
+}
+
+// knownShow looks a show up by the id it has (see knownTMDBID). nil: search for
+// it. In an anime library that is better, as searchShow asks AniList first,
+// unless the title is an edited one.
+func (e *Enricher) knownShow(ctx context.Context, agent metadata.Agent, item *media.Item, isAnimeLibrary bool) *metadata.TVShowResult {
+	id := knownTMDBID(ctx, item)
+	if id == 0 || isAnimeLibrary && !slices.Contains(item.LockedFields, "title") {
+		return nil
+	}
+	result, err := agent.RefreshTV(ctx, id)
+	if err != nil {
+		e.logger.InfoContext(ctx, "tmdb refresh by the item's id failed; falling back to title search",
+			"item_id", item.ID, "tmdb_id", id, "err", err)
+		return nil
+	}
+	return result
 }
 
 // searchShow runs the show-metadata agent chain in the order
