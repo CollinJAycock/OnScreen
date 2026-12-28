@@ -96,7 +96,7 @@ function Install {
 # then gives up; the wait is cut short here.
 function Install-Broken {
     Install $V321 'v3.2.1' -Meanwhile {
-        if ((Test-Path "$data\logs\install.log") -and (Select-String "$data\logs\install.log" -SimpleMatch 'Waiting for Postgres' -Quiet)) {
+        if (Get-Process pg_isready -ErrorAction SilentlyContinue) {   # what it asks with
             Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*\postinstall.ps1*' } |
                 ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         }
@@ -107,6 +107,8 @@ function Install-Broken {
 Add-Type @'
 using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
 public static class MessageBoxes {
+    // 1: no message box of Windows' own when a program can't start. Its children take that over.
+    [DllImport("kernel32")] public static extern uint SetErrorMode(uint mode);
     delegate bool EachWindow(IntPtr w, IntPtr p);
     [DllImport("user32")] static extern bool EnumWindows(EachWindow f, IntPtr p);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
@@ -222,22 +224,39 @@ function Stop-All { & "$PSScriptRoot\stop-onscreen.ps1" -InstallDir $app; Check 
 
 function Start-OwnersPostgres { Set-Service $owners -StartupType Manual; Start-Service $owners }
 
+# In its last line, and maybe in those before it.
 function Test-LogSays {
-    param([string]$Pattern)
-    $end = (Get-Content "$data\logs\install.log" -Tail 14) -join "`n"
-    Check 'install.log says why' ($end -match $Pattern) $end
+    param([string]$Last, [string]$Before = '')
+    $end = Get-Content "$data\logs\install.log" -Tail 14
+    Check 'install.log says why' ($end[-1] -match "FAILED: .*$Last" -and "$end" -match $Before) ($end -join "`n")
 }
 
 # ----------------------------------- go ------------------------------------
 
 try {
-    Step 'First install'
+    Step 'First install, and another PostgreSQL has the port: Setup says so'
+    Start-OwnersPostgres
+    Install $New 'first-port-taken' -Expect 100
+    Test-LogSays 'needs port 5432.*: postgres'
+    Stop-Service $owners
+
+    Step 'First install, on a PC without the Visual C++ runtime'
+    $null = [MessageBoxes]::SetErrorMode(1)
+    $runtime = 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll' | ForEach-Object { "$env:SystemRoot\System32\$_" }
+    foreach ($f in $runtime) {
+        takeown.exe /f $f | Out-Null
+        icacls.exe $f /grant '*S-1-5-32-544:F' | Out-Null
+        [IO.File]::Move($f, "$f.off")
+    }
+    & "$env:ProgramFiles\PostgreSQL\17\bin\initdb.exe" --version | Out-Null
+    Check "the image's PostgreSQL can't start without it" ($LASTEXITCODE -eq -1073741515) $LASTEXITCODE
     $begin = Get-Date
     Install $New 'first'
     Test-Running
+    foreach ($f in $runtime) { [IO.File]::Move("$f.off", $f) }
     Add-Data
-    $events = @(Get-EventLog -LogName Application -Source OnScreenPostgres -After $begin.AddSeconds(-1) -ErrorAction SilentlyContinue)
-    Check 'the database reports to the event log' ([bool]($events | Where-Object { "$($_.ReplacementStrings)" -match 'ready to accept connections' })) "$($events.Count) events"
+    $events = @(Get-EventLog -LogName Application -Source OnScreenPostgres -After $begin.AddSeconds(-1) -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'ready to accept connections' })
+    Check 'the database reports to the event log, and Windows can show it' ($events -and $events[0].Message -match '^20\d\d-') $(if ($events) { $events[0].Message })
 
     Step 'Update while a film is being converted'
     $null = Invoke-Api POST "/api/v1/items/$film/transcode" @{ height = 240; position_ms = 0 } $token @{ 'X-Client-Capabilities' = 'videoDecoder=h264,audioDecoder=aac,container=mp4' }
@@ -270,7 +289,7 @@ try {
     $good = Get-Content $conf
     Add-Content $conf 'no_such_setting = 1'
     Install $New 'bad-setting' -Expect 100
-    Test-LogSays '(?s)postgres: [^\n]*no_such_setting.*FAILED: '
+    Test-LogSays 'Failed to start service' -Before 'postgres: .*no_such_setting'
     Set-Content $conf $good -Encoding ASCII
     Install $New 'good-setting'
     Test-Running
@@ -280,7 +299,7 @@ try {
     Stop-All
     Start-OwnersPostgres
     Install $New 'port-taken' -Expect 100
-    Test-LogSays 'FAILED: [^\n]*another program uses port 5432[^\n]*postgres'
+    Test-LogSays 'port 5432: postgres'
     Stop-Service $owners
     Install $New 'port-free'
     Test-Running
@@ -295,17 +314,19 @@ try {
 
     Step 'Uninstall and delete the data, and install again'
     Uninstall-OnScreen
-    Start-OwnersPostgres
-    Install $New 'again-port-taken' -Expect 100
-    Test-LogSays 'FAILED: another program uses port 5432[^\n]*postgres'
-    Stop-Service $owners
     Install $New 'again-new-data'
     Test-Running
     Check 'the SECRET_KEY is the same, so old backups stay readable' ((Get-SecretKey) -eq $key)
     Add-Data
 
-    Step 'From v3.2.1, whose database never started'
+    Step "'Full server' by mistake on a worker PC: Setup says so"
     Uninstall-OnScreen
+    Set-Content "$app\.env" '# Auto-generated by OnScreen installer (worker-only mode). Points at the', 'DATABASE_URL="postgres://onscreen:x@192.0.2.1:5432/onscreen"'
+    Install $New 'worker-pc' -Expect 100
+    Test-LogSays 'is a worker of another server'
+    Uninstall-OnScreen
+
+    Step 'From v3.2.1, whose database never started'
     Remove-Item -Recurse -Force $app
     Install-Broken
     $key = Get-SecretKey
@@ -338,13 +359,19 @@ try {
     Check 'v3.2.1 works' (Test-Ready)
     Test-Data
 
-    Step "Now it can: the owner's PostgreSQL stays in use"
-    Install $New 'from-v3.2.1-owners'
-    Test-Running -OwnersDatabase
-    Test-Data
-    Install $New 'owners-again'
-    Test-Running -OwnersDatabase
-    Test-Data
+    # Twice: from v3.2.1, and then as an update of the new version.
+    foreach ($from in 'v3.2.1', 'new') {
+        Step "The owner's PostgreSQL is off: Setup says so, and doesn't go on with an empty database ($from)"
+        Stop-Service $owners
+        Install $New "owners-off-$from" -Expect 100
+        Test-LogSays "not OnScreen's own: is it running"
+
+        Step "It is running again, and stays in use ($from)"
+        Start-Service $owners
+        Install $New "owners-on-$from"
+        Test-Running -OwnersDatabase
+        Test-Data
+    }
     Stop-Service $owners
 
     if ($Last) {

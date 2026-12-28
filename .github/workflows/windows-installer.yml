@@ -43,8 +43,8 @@ jobs:
         with:
           node-version: "26"
 
-      # Inno Setup 6 is part of the image. Without the progress bar, Windows
-      # PowerShell downloads many times faster.
+      # Inno Setup 6 and Visual Studio are part of the image. Without the progress
+      # bar, Windows PowerShell downloads many times faster.
       - name: Build the installer
         run: |
           $ProgressPreference = 'SilentlyContinue'
@@ -58,10 +58,16 @@ jobs:
         run: |
           gh release download v3.2.1 --repo $env:GITHUB_REPOSITORY --pattern 'OnScreen-Setup-*.exe' --dir v3.2.1
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          foreach ($tag in gh release list --repo $env:GITHUB_REPOSITORY --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName') {
+          $tags = gh release list --repo $env:GITHUB_REPOSITORY --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          foreach ($tag in $tags) {
             if ($tag -eq 'v3.2.1') { break }
-            gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern 'OnScreen-Setup-*.exe' --dir last
-            if ($LASTEXITCODE -eq 0) { break }
+            $files = gh release view $tag --repo $env:GITHUB_REPOSITORY --json assets --jq '.assets[].name'
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            if ($files -like 'OnScreen-Setup-*.exe') {
+              gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern 'OnScreen-Setup-*.exe' --dir last
+              exit $LASTEXITCODE
+            }
           }
           exit 0
 
