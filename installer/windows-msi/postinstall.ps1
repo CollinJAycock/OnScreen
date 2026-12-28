@@ -6,8 +6,8 @@
 #                      shared DATABASE_URL + VALKEY_URL and register only the
 #                      transcode worker service. Joins the primary's fleet.
 #
-# Called from Inno Setup's [Run] section. Must succeed in one pass - failures
-# roll back the whole install.
+# Setup runs it once the files are copied (CurStepChanged in onscreen.iss), and
+# tells the user if it fails. It can be run again: every step can be repeated.
 
 [CmdletBinding()]
 param(
@@ -125,6 +125,12 @@ function Write-Log {
     param([string]$Msg)
     Add-Content -Path "$logs\install.log" -Value "$(Get-Date -Format o)  $Msg"
     Write-Host $Msg
+}
+
+# The window is hidden, so the reason would be lost otherwise.
+trap {
+    Write-Log "FAILED: $($_.Exception.Message.Trim()) (line $($_.InvocationInfo.ScriptLineNumber))"
+    exit 1
 }
 
 # Setup has done this before it copied the files. Here it is for a run by hand:

@@ -138,27 +138,15 @@ Name: "{group}\OnScreen Logs";       Filename: "{commonappdata}\{#MyAppShort}\lo
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 
 [Run]
-; Full server: initialise DB + register Postgres/Redis/OnScreen services.
-Filename: "powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\postinstall.ps1"" -InstallDir ""{app}"""; \
-  StatusMsg: "Initialising database and registering services..."; \
-  Flags: runhidden waituntilterminated; \
-  Check: IsFullMode
-
-; Worker only: write a .env pointing at the primary + register the worker
-; service. The wizard wrote the connection details to {tmp}\onscreen-worker.conf.
-Filename: "powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\postinstall.ps1"" -InstallDir ""{app}"" -Mode worker -WorkerConfig ""{tmp}\onscreen-worker.conf"""; \
-  StatusMsg: "Registering transcode worker..."; \
-  Flags: runhidden waituntilterminated; \
-  Check: IsWorkerMode
-
+; postinstall.ps1 isn't here but in CurStepChanged below: [Run] doesn't look at
+; an exit code.
+;
 ; Open browser if the user opted in (full server only — a worker has no UI).
 Filename: "http://localhost:7070"; \
   Description: "Open OnScreen now"; \
   Flags: shellexec postinstall nowait skipifsilent; \
   Tasks: openbrowser; \
-  Check: IsFullMode
+  Check: IsFullMode and IsSetUp
 
 [UninstallRun]
 Filename: "powershell.exe"; \
@@ -178,6 +166,8 @@ var
   StopParams: String;
   // There is an earlier version, and Setup has begun to replace its files.
   Updating, Copying: Boolean;
+  // postinstall.ps1 failed: the files are there, but OnScreen may not run.
+  SetUpFailed: Boolean;
 
 // Worker-only is option index 1 on the setup-type page.
 function IsWorkerMode(): Boolean;
@@ -188,6 +178,18 @@ end;
 function IsFullMode(): Boolean;
 begin
   Result := not IsWorkerMode();
+end;
+
+function IsSetUp(): Boolean;
+begin
+  Result := not SetUpFailed;
+end;
+
+function FailedText(): String;
+begin
+  Result := 'The files are copied, but OnScreen could not be set up. The last lines of this file say why:'#13#10#13#10 +
+    ExpandConstant('{commonappdata}\{#MyAppShort}\logs\install.log') + #13#10#13#10 +
+    'When that is solved, run Setup again. Your data is kept.';
 end;
 
 // Runs one of our scripts without a window and returns its exit code, or -1 if
@@ -251,13 +253,49 @@ begin
       mbError, MB_OK, IDOK);
 end;
 
-// All files are copied: postinstall.ps1 starts what it registers.
+// Full server: initialise DB + register Postgres/Redis/OnScreen services.
+// Worker only: write a .env pointing at the primary + register the worker task.
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Params: String;
 begin
   if CurStep = ssInstall then
     Copying := True;
-  if CurStep = ssPostInstall then
-    StopParams := '';
+  if CurStep <> ssPostInstall then
+    Exit;
+  StopParams := ''; // postinstall.ps1 starts what it registers
+  Params := '-InstallDir "' + ExpandConstant('{app}') + '"';
+  if IsWorkerMode() then
+  begin
+    Params := Params + ' -Mode worker -WorkerConfig "' + ExpandConstant('{tmp}\onscreen-worker.conf') + '"';
+    WizardForm.StatusLabel.Caption := 'Registering transcode worker...';
+  end
+  else
+    WizardForm.StatusLabel.Caption := 'Initialising database and registering services...';
+  WizardForm.FilenameLabel.Caption := '';
+  if RunScript(ExpandConstant('{app}\postinstall.ps1'), Params) <> 0 then
+  begin
+    SetUpFailed := True;
+    SuppressibleMsgBox(FailedText(), mbError, MB_OK, IDOK);
+  end;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpFinished) and SetUpFailed then
+  begin
+    WizardForm.FinishedHeadingLabel.Caption := 'OnScreen isn''t set up yet';
+    WizardForm.FinishedLabel.Caption := FailedText();
+    WizardForm.FinishedLabel.Height := ScaleY(160); // it is made for a shorter text
+  end;
+end;
+
+// For unattended installs. Setup itself uses 1 to 8.
+function GetCustomSetupExitCode(): Integer;
+begin
+  Result := 0;
+  if SetUpFailed then
+    Result := 100;
 end;
 
 procedure InitializeUninstallProgressForm();
@@ -326,7 +364,7 @@ begin
     Result := IsFullMode();
 end;
 
-// Validate worker fields and stash them in a temp file the [Run] postinstall
+// Validate worker fields and stash them in a temp file that postinstall.ps1
 // reads (keeps the SECRET_KEY / DSN off the command line).
 function NextButtonClick(CurPageID: Integer): Boolean;
 var

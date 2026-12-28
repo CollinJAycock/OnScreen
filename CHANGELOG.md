@@ -167,6 +167,9 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   more and install this version. Remote workers can connect again once you have
   opened Postgres and Redis to your network again; those set up before v3.3
   also need the new address, from Settings ▸ Transcode.
+- **Windows: the installer says so when it couldn't set up OnScreen**, and where
+  the reason is. It reported success before, and the reason often wasn't in its
+  log.
 - **Windows:** an update no longer stops when the `DATABASE_URL` line in `.env`
   was edited to have `export`, blanks or single quotes in it.
 - Restoring a backup no longer reports errors when the database's
