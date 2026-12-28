@@ -31,6 +31,7 @@ type mockQuerier struct {
 	fileByPath      map[string]File
 	filesByHash     map[string][]File
 	live            []RememberedItem // ListItemFilePaths' result
+	showsInFolder   []ShowFiles      // ListShowsInFolder's result
 
 	searchResults        []Item
 	createItemErr        error
@@ -128,8 +129,19 @@ func (m *mockQuerier) CountUnmatchedTopLevelItems(_ context.Context) (int32, err
 func (m *mockQuerier) FindTopLevelItemsByTitleFlexible(_ context.Context, _ uuid.UUID, _, _ string) ([]Item, error) {
 	return nil, nil
 }
-func (m *mockQuerier) FindShowByFolderPrefix(_ context.Context, _ uuid.UUID, _ string) (*Item, error) {
+func (m *mockQuerier) ListShowsInFolder(context.Context, uuid.UUID, string) ([]ShowFiles, error) {
+	return m.showsInFolder, nil
+}
+func (m *mockQuerier) ListShowFiles(context.Context, uuid.UUID) ([]ShowFiles, error) { return nil, nil }
+func (m *mockQuerier) ListItemsWithSeveralFiles(context.Context, uuid.UUID) ([]ItemFiles, error) {
 	return nil, nil
+}
+func (m *mockQuerier) LeaveEventCollections(context.Context, uuid.UUID, []string) error { return nil }
+func (m *mockQuerier) MoveEpisode(_ context.Context, id, seasonID uuid.UUID, title string) error {
+	it := m.items[id]
+	it.ParentID, it.Title = &seasonID, title
+	m.items[id] = it
+	return nil
 }
 func (m *mockQuerier) ListDuplicateTopLevelItems(_ context.Context, _ string, _ *uuid.UUID) ([]DuplicatePair, error) {
 	return nil, nil
@@ -836,10 +848,10 @@ func TestMoveMissingFile_AnotherCopyWasQuicker(t *testing.T) {
 	q := &quickerQuerier{newMockQuerier(), first.ID}
 	q.filesByHash["content"] = []File{first, second}
 	svc := NewService(q, q, slog.Default())
-	if f, err := svc.MoveMissingFile(context.Background(), uuid.New(), "content", "/new.mkv"); err != nil || f.ID != second.ID {
+	if f, from, err := svc.MoveMissingFile(context.Background(), uuid.New(), "content", "/new.mkv"); err != nil || f.ID != second.ID || from != "/2.mkv" {
 		t.Errorf("got %+v, %v, want the second row", f, err)
 	}
-	if f, err := svc.MoveMissingFile(context.Background(), uuid.New(), "content", "/newer.mkv"); err != nil || f.ID != second.ID {
+	if f, from, err := svc.MoveMissingFile(context.Background(), uuid.New(), "content", "/newer.mkv"); err != nil || f.ID != second.ID || from != "/new.mkv" {
 		t.Errorf("got %+v, %v, want the second row again: its file has gone on", f, err)
 	}
 }
@@ -876,14 +888,14 @@ func TestMoveMissingFile(t *testing.T) {
 				cache.FileGone = func(_ context.Context, path string) bool { return path == renamed.FilePath }
 				ctx = WithScanCache(ctx, cache)
 			}
-			f, err := svc.MoveMissingFile(ctx, uuid.New(), "content", "/new.mkv")
+			f, from, err := svc.MoveMissingFile(ctx, uuid.New(), "content", "/new.mkv")
 			if tc.want == nil {
 				if !errors.Is(err, ErrNotFound) {
 					t.Errorf("got %+v, %v, want ErrNotFound", f, err)
 				}
 				return
 			}
-			if err != nil || f.ID != tc.want.ID || f.FilePath != "/new.mkv" || f.Status != "missing" || f.MediaItemID != item {
+			if err != nil || from != tc.want.FilePath || f.ID != tc.want.ID || f.FilePath != "/new.mkv" || f.Status != "missing" || f.MediaItemID != item {
 				t.Errorf("got %+v, %v, want the row of %s at the new path, missing until the file is stored", f, err, tc.want.FilePath)
 			}
 		})

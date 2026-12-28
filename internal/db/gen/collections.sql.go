@@ -338,6 +338,28 @@ func (q *Queries) IsKnownTMDBCollection(ctx context.Context, arg IsKnownTMDBColl
 	return exists, err
 }
 
+const leaveEventCollections = `-- name: LeaveEventCollections :exec
+DELETE FROM collection_items ci
+USING collections c
+WHERE ci.collection_id = c.id
+  AND c.type = 'event_folder'
+  AND ci.media_item_id = $1
+  AND c.name <> ALL($2::text[])
+`
+
+type LeaveEventCollectionsParams struct {
+	MediaItemID uuid.UUID `json:"media_item_id"`
+	Events      []string  `json:"events"`
+}
+
+// Takes an item out of the event_folder collections that aren't named like one of
+// these folders: the video was moved, or an older scanner had mixed it with one
+// from another folder.
+func (q *Queries) LeaveEventCollections(ctx context.Context, arg LeaveEventCollectionsParams) error {
+	_, err := q.db.Exec(ctx, leaveEventCollections, arg.MediaItemID, arg.Events)
+	return err
+}
+
 const listAutoGenreCollections = `-- name: ListAutoGenreCollections :many
 SELECT id, user_id, name, description, type, genre, poster_path, sort_order, created_at, updated_at, rules, library_id, tmdb_collection_id, item_order, poster_item_id, promoted, source, source_key
 FROM collections

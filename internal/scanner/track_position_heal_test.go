@@ -207,7 +207,7 @@ func TestProcessMusicHierarchy_FillsExistingTrackPosition(t *testing.T) {
 				return nil
 			}
 
-			got, _, err := newTestScanner(svc).processMusicHierarchy(context.Background(), uuid.New(), path, []string{root})
+			got, _, err := newTestScanner(svc).processMusicHierarchy(context.Background(), uuid.New(), path, []string{root}, nil)
 			if err != nil {
 				t.Fatalf("processMusicHierarchy: %v", err)
 			}

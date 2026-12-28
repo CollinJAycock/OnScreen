@@ -711,103 +711,6 @@ func (q *Queries) FillTrackPosition(ctx context.Context, arg FillTrackPositionPa
 	return result.RowsAffected(), nil
 }
 
-const findShowByFolderPrefix = `-- name: FindShowByFolderPrefix :one
-SELECT show.id, show.library_id, show.type, show.title, show.sort_title, show.original_title, show.year,
-       show.summary, show.tagline, show.rating, show.audience_rating, show.content_rating, show.duration_ms,
-       show.genres, show.tags, show.tmdb_id, show.tvdb_id, show.imdb_id, show.musicbrainz_id,
-       show.parent_id, show.index, show.poster_path, show.fanart_path, show.thumb_path,
-       show.originally_available_at, show.created_at, show.updated_at, show.deleted_at
-FROM media_files mf
-JOIN media_items ep     ON ep.id = mf.media_item_id AND ep.deleted_at IS NULL
-JOIN media_items season ON season.id = ep.parent_id AND season.deleted_at IS NULL
-JOIN media_items show   ON show.id = season.parent_id AND show.deleted_at IS NULL
-WHERE mf.status = 'active'
-  AND mf.file_path LIKE $1::TEXT || '%' ESCAPE '\'
-  AND show.library_id = $2
-  AND show.type = 'show'
-LIMIT 1
-`
-
-type FindShowByFolderPrefixParams struct {
-	FolderPrefix string    `json:"folder_prefix"`
-	LibraryID    uuid.UUID `json:"library_id"`
-}
-
-type FindShowByFolderPrefixRow struct {
-	ID                    uuid.UUID          `json:"id"`
-	LibraryID             uuid.UUID          `json:"library_id"`
-	Type                  string             `json:"type"`
-	Title                 string             `json:"title"`
-	SortTitle             string             `json:"sort_title"`
-	OriginalTitle         *string            `json:"original_title"`
-	Year                  *int32             `json:"year"`
-	Summary               *string            `json:"summary"`
-	Tagline               *string            `json:"tagline"`
-	Rating                pgtype.Numeric     `json:"rating"`
-	AudienceRating        pgtype.Numeric     `json:"audience_rating"`
-	ContentRating         *string            `json:"content_rating"`
-	DurationMs            *int64             `json:"duration_ms"`
-	Genres                []string           `json:"genres"`
-	Tags                  []string           `json:"tags"`
-	TmdbID                *int32             `json:"tmdb_id"`
-	TvdbID                *int32             `json:"tvdb_id"`
-	ImdbID                *string            `json:"imdb_id"`
-	MusicbrainzID         pgtype.UUID        `json:"musicbrainz_id"`
-	ParentID              pgtype.UUID        `json:"parent_id"`
-	Index                 *int32             `json:"index"`
-	PosterPath            *string            `json:"poster_path"`
-	FanartPath            *string            `json:"fanart_path"`
-	ThumbPath             *string            `json:"thumb_path"`
-	OriginallyAvailableAt pgtype.Date        `json:"originally_available_at"`
-	CreatedAt             pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
-	DeletedAt             pgtype.Timestamptz `json:"deleted_at"`
-}
-
-// Resolves the canonical show row for a show folder by walking up from any
-// active file already attached under that folder (file -> episode -> season
-// -> show). This survives Fix Match renames: the folder "The Floor US"
-// keeps resolving to the row TMDB renamed to "The Floor", because that
-// row's existing episode files live in the folder. Without it, every new
-// episode imported after a rename re-created an unmatched duplicate show
-// from the folder title. folder_prefix must be LIKE-escaped by the caller
-// and end with the path separator.
-func (q *Queries) FindShowByFolderPrefix(ctx context.Context, arg FindShowByFolderPrefixParams) (FindShowByFolderPrefixRow, error) {
-	row := q.db.QueryRow(ctx, findShowByFolderPrefix, arg.FolderPrefix, arg.LibraryID)
-	var i FindShowByFolderPrefixRow
-	err := row.Scan(
-		&i.ID,
-		&i.LibraryID,
-		&i.Type,
-		&i.Title,
-		&i.SortTitle,
-		&i.OriginalTitle,
-		&i.Year,
-		&i.Summary,
-		&i.Tagline,
-		&i.Rating,
-		&i.AudienceRating,
-		&i.ContentRating,
-		&i.DurationMs,
-		&i.Genres,
-		&i.Tags,
-		&i.TmdbID,
-		&i.TvdbID,
-		&i.ImdbID,
-		&i.MusicbrainzID,
-		&i.ParentID,
-		&i.Index,
-		&i.PosterPath,
-		&i.FanartPath,
-		&i.ThumbPath,
-		&i.OriginallyAvailableAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.DeletedAt,
-	)
-	return i, err
-}
-
 const findTopLevelItemByTitleYear = `-- name: FindTopLevelItemByTitleYear :one
 SELECT id, library_id, type, title, sort_title, original_title, year,
        summary, tagline, rating, audience_rating, content_rating, duration_ms,
@@ -2523,7 +2426,7 @@ func (q *Queries) ListFilesForIntegrityCheck(ctx context.Context, arg ListFilesF
 }
 
 const listFilesWithHash = `-- name: ListFilesWithHash :many
-SELECT mf.id, mf.file_path, mf.status
+SELECT mf.id, mf.media_item_id, mf.file_path, mf.status
 FROM media_files mf
 JOIN media_items mi ON mi.id = mf.media_item_id
 WHERE mi.library_id = $1
@@ -2538,9 +2441,10 @@ type ListFilesWithHashParams struct {
 }
 
 type ListFilesWithHashRow struct {
-	ID       uuid.UUID `json:"id"`
-	FilePath string    `json:"file_path"`
-	Status   string    `json:"status"`
+	ID          uuid.UUID `json:"id"`
+	MediaItemID uuid.UUID `json:"media_item_id"`
+	FilePath    string    `json:"file_path"`
+	Status      string    `json:"status"`
 }
 
 // What a file that is new to a scan may have been before: the library's files with
@@ -2556,7 +2460,12 @@ func (q *Queries) ListFilesWithHash(ctx context.Context, arg ListFilesWithHashPa
 	items := []ListFilesWithHashRow{}
 	for rows.Next() {
 		var i ListFilesWithHashRow
-		if err := rows.Scan(&i.ID, &i.FilePath, &i.Status); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.MediaItemID,
+			&i.FilePath,
+			&i.Status,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2718,6 +2627,56 @@ func (q *Queries) ListItemFilePaths(ctx context.Context, arg ListItemFilePathsPa
 			&i.Type,
 			&i.TmdbID,
 			&i.FilePaths,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listItemsWithSeveralFiles = `-- name: ListItemsWithSeveralFiles :many
+SELECT mi.id, mi.type, mi.index,
+       array_agg(mf.file_path ORDER BY mf.created_at, mf.file_path)::text[] AS file_paths,
+       array_agg(COALESCE(mf.file_hash, '') ORDER BY mf.created_at, mf.file_path)::text[] AS file_hashes
+FROM media_items mi
+JOIN media_files mf ON mf.media_item_id = mi.id AND mf.status = 'active'
+WHERE mi.library_id = $1
+  AND mi.deleted_at IS NULL
+GROUP BY mi.id
+HAVING count(*) > 1
+ORDER BY mi.created_at, mi.id
+`
+
+type ListItemsWithSeveralFilesRow struct {
+	ID         uuid.UUID `json:"id"`
+	Type       string    `json:"type"`
+	Index      *int32    `json:"index"`
+	FilePaths  []string  `json:"file_paths"`
+	FileHashes []string  `json:"file_hashes"`
+}
+
+// The live items of a library that have more than one active file, with these
+// files, the oldest first. They are versions of one film, or an older scanner has
+// mixed what only had a title in common (scanner.findMisfiled).
+func (q *Queries) ListItemsWithSeveralFiles(ctx context.Context, libraryID uuid.UUID) ([]ListItemsWithSeveralFilesRow, error) {
+	rows, err := q.db.Query(ctx, listItemsWithSeveralFiles, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListItemsWithSeveralFilesRow{}
+	for rows.Next() {
+		var i ListItemsWithSeveralFilesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Type,
+			&i.Index,
+			&i.FilePaths,
+			&i.FileHashes,
 		); err != nil {
 			return nil, err
 		}
@@ -5682,6 +5641,58 @@ func (q *Queries) ListScopeAncestors(ctx context.Context, arg ListScopeAncestors
 	return items, nil
 }
 
+const listShowFiles = `-- name: ListShowFiles :many
+SELECT show.id, show.title, show.original_title,
+       array_agg(mf.file_path ORDER BY mf.created_at, mf.file_path)::text[] AS file_paths,
+       array_agg(ep.id ORDER BY mf.created_at, mf.file_path)::uuid[] AS episode_ids
+FROM media_items show
+JOIN media_items season ON season.parent_id = show.id AND season.deleted_at IS NULL
+JOIN media_items ep     ON ep.parent_id = season.id AND ep.deleted_at IS NULL
+JOIN media_files mf     ON mf.media_item_id = ep.id AND mf.status = 'active'
+WHERE show.library_id = $1
+  AND show.type = 'show'
+  AND show.deleted_at IS NULL
+GROUP BY show.id
+ORDER BY show.created_at, show.id
+`
+
+type ListShowFilesRow struct {
+	ID            uuid.UUID   `json:"id"`
+	Title         string      `json:"title"`
+	OriginalTitle *string     `json:"original_title"`
+	FilePaths     []string    `json:"file_paths"`
+	EpisodeIds    []uuid.UUID `json:"episode_ids"`
+}
+
+// The live shows of a library with their active files, the oldest first, and the
+// episode that each is on. A full scan looks there for the files of another show
+// (scanner.misfiledEpisodes).
+func (q *Queries) ListShowFiles(ctx context.Context, libraryID uuid.UUID) ([]ListShowFilesRow, error) {
+	rows, err := q.db.Query(ctx, listShowFiles, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListShowFilesRow{}
+	for rows.Next() {
+		var i ListShowFilesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.OriginalTitle,
+			&i.FilePaths,
+			&i.EpisodeIds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listShowsFollowingLibraryEpisodeOrder = `-- name: ListShowsFollowingLibraryEpisodeOrder :many
 SELECT id
 FROM media_items
@@ -5708,6 +5719,66 @@ func (q *Queries) ListShowsFollowingLibraryEpisodeOrder(ctx context.Context, lib
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listShowsInFolder = `-- name: ListShowsInFolder :many
+SELECT show.id, show.title, show.original_title,
+       array_agg(mf.file_path ORDER BY mf.created_at, mf.file_path)::text[] AS file_paths
+FROM media_files mf
+JOIN media_items ep     ON ep.id = mf.media_item_id AND ep.deleted_at IS NULL
+JOIN media_items season ON season.id = ep.parent_id AND season.deleted_at IS NULL
+JOIN media_items show   ON show.id = season.parent_id AND show.deleted_at IS NULL
+WHERE mf.status = 'active'
+  AND mf.file_path LIKE $1::TEXT || '%' ESCAPE '\'
+  AND show.library_id = $2
+  AND show.type = 'show'
+GROUP BY show.id
+ORDER BY min(mf.created_at), show.id
+`
+
+type ListShowsInFolderParams struct {
+	FolderPrefix string    `json:"folder_prefix"`
+	LibraryID    uuid.UUID `json:"library_id"`
+}
+
+type ListShowsInFolderRow struct {
+	ID            uuid.UUID `json:"id"`
+	Title         string    `json:"title"`
+	OriginalTitle *string   `json:"original_title"`
+	FilePaths     []string  `json:"file_paths"`
+}
+
+// The shows that have active files under a folder (file -> episode -> season ->
+// show), with these files, the oldest first. This survives Fix Match renames: the
+// folder "The Floor US" still leads to the row that TMDB renamed to "The Floor",
+// because that row's episode files lie in the folder. Without it, every new episode
+// imported after a rename re-created an unmatched duplicate show from the folder
+// title. A folder can hold several shows; media.findShowByFolder picks the one.
+// folder_prefix must be LIKE-escaped by the caller and end with the path
+// separator.
+func (q *Queries) ListShowsInFolder(ctx context.Context, arg ListShowsInFolderParams) ([]ListShowsInFolderRow, error) {
+	rows, err := q.db.Query(ctx, listShowsInFolder, arg.FolderPrefix, arg.LibraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListShowsInFolderRow{}
+	for rows.Next() {
+		var i ListShowsInFolderRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.OriginalTitle,
+			&i.FilePaths,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -6176,6 +6247,35 @@ WHERE id = $1 AND status = 'active'
 
 func (q *Queries) MarkMediaFileMissing(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, markMediaFileMissing, id)
+	return err
+}
+
+const moveEpisode = `-- name: MoveEpisode :exec
+UPDATE media_items
+SET parent_id                = $1,
+    title                    = CASE WHEN 'title' = ANY(locked_fields) THEN title ELSE $2::text END,
+    sort_title               = CASE WHEN locked_fields && ARRAY['title', 'sort_title'] THEN sort_title ELSE $2::text END,
+    summary                  = CASE WHEN 'summary' = ANY(locked_fields) THEN summary END,
+    rating                   = CASE WHEN 'rating' = ANY(locked_fields) THEN rating END,
+    originally_available_at  = CASE WHEN 'originally_available_at' = ANY(locked_fields) THEN originally_available_at END,
+    thumb_path               = NULL,
+    last_enrich_attempted_at = NULL,
+    updated_at               = NOW()
+WHERE id = $3 AND type = 'episode' AND deleted_at IS NULL
+`
+
+type MoveEpisodeParams struct {
+	SeasonID pgtype.UUID `json:"season_id"`
+	Title    string      `json:"title"`
+	ID       uuid.UUID   `json:"id"`
+}
+
+// An older scanner has filed an episode under another show (scanner.findMisfiled).
+// It moves to a season of its own one, with its watch progress and what an admin
+// has edited (locked_fields). What it had from the other show's metadata goes, and
+// the enricher looks it up anew.
+func (q *Queries) MoveEpisode(ctx context.Context, arg MoveEpisodeParams) error {
+	_, err := q.db.Exec(ctx, moveEpisode, arg.SeasonID, arg.Title, arg.ID)
 	return err
 }
 

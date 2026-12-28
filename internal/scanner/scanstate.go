@@ -26,6 +26,10 @@ type scanState struct {
 	// indexed after the snapshot, or under another library, is still found.
 	files map[string]media.FileScanSnapshot
 
+	// misfiled are the files that a full scan has found on the wrong item, by
+	// path (findMisfiled). Read-only once the file pass has started.
+	misfiled map[string]uuid.UUID
+
 	// parents caches the parent items parentNeedsEnrich reads (a season and
 	// its show, an album and its artist), by ID. Every episode of a show
 	// asks about the same two rows, so each is read once per scan.

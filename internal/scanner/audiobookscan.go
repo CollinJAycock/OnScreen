@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -59,7 +60,9 @@ var audiobookArtFilenames = []string{
 // the chapter. The scanner pipeline attaches the file to whichever row
 // is returned, so book / author / series rows never carry files
 // directly.
-func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, path string, roots []string) (*media.Item, error) {
+//
+// former is the item that a known file is on, if no other file is.
+func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, path string, roots []string, former *uuid.UUID) (*media.Item, error) {
 	bookTitle, author, series := parseAudiobookPath(path, roots)
 	if bookTitle == "" {
 		bookTitle = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
@@ -75,11 +78,11 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 	// (taggers commonly write "Chapter 3: …") and the book row's
 	// author can override the folder guess for the no-folder case
 	// (loose .m4b at the library root, where there's no author dir).
-	var tagTitle, tagAuthor string
+	var tagTitle, tagAlbum, tagAuthor string
 	var tagTrack int
 	if f, err := os.Open(path); err == nil {
 		if m, err := readTagFrom(f); err == nil {
-			tagTitle = strings.TrimSpace(m.Title())
+			tagTitle, tagAlbum = strings.TrimSpace(m.Title()), strings.TrimSpace(m.Album())
 			tagTrack, _ = m.Track()
 			if tagTrack == 0 { // Vorbis "N/M" (see ReadMusicTags)
 				tagTrack, _ = xOfN(stringifyRaw(rawLookup(m.Raw(), "tracknumber")), 0)
@@ -160,30 +163,56 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 	s.fetchExternalAudiobookArt(ctx, book, authorRow, path, roots, author)
 
 	chapterTitle := tagTitle
-	if chapterTitle == "" {
-		chapterTitle = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	likeTheBook := slices.ContainsFunc([]string{bookTitle, book.Title, tagAlbum}, func(title string) bool {
+		return title != "" && media.SameTitle(chapterTitle, title)
+	})
+	if chapterTitle == "" || likeTheBook && s.isOneOfSeveral(ctx, path) && !s.hasTitle(ctx, former, chapterTitle) {
+		chapterTitle = fileStem(path)
+	}
+	var number *int
+	if n, ok := chapterNumber(path, tagTrack); ok {
+		number = &n
 	}
 
 	// Matched by title, as before; the number is filled in afterwards as
 	// ordering data only. Matching on it would let a bad number (every file
-	// tagged track 1) fold one chapter's file into another's row.
+	// tagged track 1) fold one chapter's file into another's row. It only tells
+	// two chapters of one title apart.
 	chapter, err := s.media.FindOrCreateHierarchyItem(ctx, media.CreateItemParams{
-		LibraryID: libraryID,
-		Type:      "audiobook_chapter",
-		Title:     chapterTitle,
-		SortTitle: sortTitle(chapterTitle),
-		ParentID:  &book.ID,
-		FilePath:  path,
+		LibraryID:  libraryID,
+		Type:       "audiobook_chapter",
+		Title:      chapterTitle,
+		SortTitle:  sortTitle(chapterTitle),
+		ParentID:   &book.ID,
+		FilePath:   path,
+		Number:     number,
+		FormerItem: former,
 	})
 	if err != nil {
 		return nil, err
 	}
-	if chapter.Index == nil {
-		if n, ok := chapterNumber(path, tagTrack); ok {
-			s.numberChapter(ctx, chapter, n, path)
-		}
+	if chapter.Index == nil && number != nil {
+		s.numberChapter(ctx, chapter, *number, path)
 	}
 	return chapter, nil
+}
+
+// isOneOfSeveral reports whether a book has other files than the one at path. In
+// many rips each of them has the book's title in its tags. That is no title for a
+// chapter then, and all would be one chapter.
+func (s *Scanner) isOneOfSeveral(ctx context.Context, path string) bool {
+	return slices.ContainsFunc(folderFileNames(ctx, s.mediaStore(), path), func(name string) bool {
+		return isAudiobookFile(name) && name != filepath.Base(path)
+	})
+}
+
+// hasTitle reports whether the item that a file is on is called so.
+func (s *Scanner) hasTitle(ctx context.Context, id *uuid.UUID, title string) bool {
+	if id == nil {
+		return false
+	}
+	item, err := s.media.GetItem(ctx, *id)
+	return err == nil && media.SameTitle(item.Title, title)
 }
 
 // chapterLeadingNumberRE matches the number a chapter file's name starts
@@ -252,6 +281,25 @@ func (s *Scanner) healUnchangedChapter(ctx context.Context, item *media.Item, fi
 	if !ok || !s.numberChapter(ctx, item, n, path) {
 		s.unnumberedTracks.Store(file.ID, struct{}{})
 	}
+}
+
+// nameUnchangedChapter names a chapter like its file if it is called like the
+// book, and is one of several. It came before the others, or an older scanner had
+// all of them there.
+func (s *Scanner) nameUnchangedChapter(ctx context.Context, item *media.Item, path string) {
+	title := fileStem(path)
+	if item.Type != "audiobook_chapter" || item.ParentID == nil || item.Title == title || slices.Contains(item.LockedFields, "title") {
+		return
+	}
+	book, err := s.parentItem(ctx, *item.ParentID)
+	if err != nil || book == nil || !media.SameTitle(item.Title, book.Title) || !s.isOneOfSeveral(ctx, path) || !s.canName(ctx, item.ID, path, fileStem) {
+		return
+	}
+	if err := s.media.UpdateItemTitle(ctx, item.ID, title, sortTitle(title)); err != nil {
+		s.logger.WarnContext(ctx, "name chapter failed", "chapter_id", item.ID, "title", title, "err", err)
+		return
+	}
+	item.Title = title
 }
 
 // extractAudiobookArt writes the audiobook's cover to {book.id}-poster.jpg

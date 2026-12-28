@@ -17,6 +17,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,6 +29,7 @@ import (
 
 	"github.com/onscreen/onscreen/internal/db/gen"
 	"github.com/onscreen/onscreen/internal/domain/media"
+	"github.com/onscreen/onscreen/internal/scanner"
 )
 
 type missingFixture struct {
@@ -45,6 +48,13 @@ func newMissingFixture(t *testing.T, libraryType string) *missingFixture {
 	}
 	f.user = user.ID
 	return f
+}
+
+// newScanner is another scanner for the library, as after a restart.
+func (f *missingFixture) newScanner(agent scanner.MetadataAgent, conc scanner.ConcurrencyProvider) *scanner.Scanner {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	a := &mediaAdapter{q: f.q}
+	return scanner.New(media.NewService(a, a, logger), agent, conc, logger).WithPhotoStore(photoScanStore{q: f.q})
 }
 
 // write puts a file into the library that differs from all others.
@@ -105,7 +115,7 @@ func (f *missingFixture) use(item uuid.UUID) {
 	f.exec(`
 		INSERT INTO watch_events (user_id, media_id, event_type, position_ms, duration_ms, occurred_at)
 		VALUES ($1, $2, 'stop', 1800000, 3600000, NOW())`, f.user, item)
-	f.exec(`UPDATE media_items SET summary = 'edited' WHERE id = $1`, item)
+	f.exec(`UPDATE media_items SET summary = 'edited', locked_fields = ARRAY(SELECT DISTINCT unnest(locked_fields || '{summary}'::text[])) WHERE id = $1`, item)
 }
 
 func (f *missingFixture) wantUsed(when string, item uuid.UUID) {

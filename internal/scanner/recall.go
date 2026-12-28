@@ -14,7 +14,7 @@ import (
 //
 // A film's name has to have the year: without it, "movie.mkv" in one folder
 // would be the "movie.mkv" that was in another.
-func fileTitle(itemType, path string) (title string, year *int) {
+func fileTitle(itemType, path string, roots []string) (title string, year *int) {
 	switch itemType {
 	case "movie":
 		if title, year, _ = parseMovieFilename(path); year == nil {
@@ -24,8 +24,23 @@ func fileTitle(itemType, path string) (title string, year *int) {
 		if identity, ok := parseEpisodeIdentity(path); ok {
 			title = identity.showTitle
 		}
+	case "home_video":
+		title = homeVideoTitles(path, roots)[0]
+	case "book":
+		if !isEPUB(path) { // which has its title inside
+			title = bookTitle(path, roots)
+		}
 	}
 	return title, year
+}
+
+// fileKey is what a file is known by where its title says too little
+// (media.ScanCache.FileKey).
+func fileKey(itemType, path string, roots []string) string {
+	if itemType == "home_video" {
+		return homeVideoKey(path, roots)
+	}
+	return ""
 }
 
 // replaceLostArt has an item that is back get new pictures if the ones it had

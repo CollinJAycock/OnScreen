@@ -298,24 +298,47 @@ func likeEscape(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
-func (a *mediaAdapter) FindShowByFolderPrefix(ctx context.Context, libraryID uuid.UUID, folderPrefix string) (*media.Item, error) {
-	row, err := a.q.FindShowByFolderPrefix(ctx, gen.FindShowByFolderPrefixParams{
-		FolderPrefix: likeEscape(folderPrefix),
+func (a *mediaAdapter) ListShowsInFolder(ctx context.Context, libraryID uuid.UUID, folderPrefix string) ([]media.ShowFiles, error) {
+	rows, err := a.q.ListShowsInFolder(ctx, gen.ListShowsInFolderParams{
 		LibraryID:    libraryID,
+		FolderPrefix: likeEscape(folderPrefix),
 	})
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil
-		}
 		return nil, err
 	}
-	item := itemFromGenFields(row.ID, row.LibraryID, row.Type, row.Title, row.SortTitle,
-		row.OriginalTitle, row.Year, row.Summary, row.Tagline,
-		row.Rating, row.AudienceRating, row.ContentRating, row.DurationMs,
-		row.Genres, row.Tags, row.TmdbID, row.TvdbID, row.ImdbID,
-		row.ParentID, row.Index, row.PosterPath, row.FanartPath, row.ThumbPath,
-		row.OriginallyAvailableAt, row.CreatedAt, row.UpdatedAt, row.DeletedAt)
-	return &item, nil
+	out := make([]media.ShowFiles, len(rows))
+	for i, r := range rows {
+		out[i] = media.ShowFiles{ID: r.ID, Title: r.Title, OriginalTitle: r.OriginalTitle, FilePaths: r.FilePaths}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListShowFiles(ctx context.Context, libraryID uuid.UUID) ([]media.ShowFiles, error) {
+	rows, err := a.q.ListShowFiles(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.ShowFiles, len(rows))
+	for i, r := range rows {
+		out[i] = media.ShowFiles{ID: r.ID, Title: r.Title, OriginalTitle: r.OriginalTitle, FilePaths: r.FilePaths, EpisodeIDs: r.EpisodeIds}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListItemsWithSeveralFiles(ctx context.Context, libraryID uuid.UUID) ([]media.ItemFiles, error) {
+	rows, err := a.q.ListItemsWithSeveralFiles(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.ItemFiles, len(rows))
+	for i, r := range rows {
+		out[i] = media.ItemFiles{ID: r.ID, Type: r.Type, Index: int32PtrToIntPtr(r.Index), FilePaths: r.FilePaths, FileHashes: r.FileHashes}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) LeaveEventCollections(ctx context.Context, itemID uuid.UUID, events []string) error {
+	return a.q.LeaveEventCollections(ctx, gen.LeaveEventCollectionsParams{MediaItemID: itemID, Events: events})
 }
 
 func (a *mediaAdapter) FindTopLevelItemsByTitleFlexible(ctx context.Context, libraryID uuid.UUID, itemType, title string) ([]media.Item, error) {
@@ -437,6 +460,10 @@ func (a *mediaAdapter) ReparentMediaItem(ctx context.Context, id uuid.UUID, newP
 	return a.q.ReparentMediaItem(ctx, gen.ReparentMediaItemParams{ID: id, ParentID: p})
 }
 
+func (a *mediaAdapter) MoveEpisode(ctx context.Context, id, seasonID uuid.UUID, title string) error {
+	return a.q.MoveEpisode(ctx, gen.MoveEpisodeParams{ID: id, SeasonID: pgtype.UUID{Bytes: seasonID, Valid: true}, Title: title})
+}
+
 func (a *mediaAdapter) ReparentMediaFilesByItem(ctx context.Context, fromItemID, toItemID uuid.UUID) error {
 	return a.q.ReparentMediaFilesByItem(ctx, gen.ReparentMediaFilesByItemParams{
 		MediaItemID:   fromItemID,
@@ -510,7 +537,7 @@ func (a *mediaAdapter) ListFilesWithHash(ctx context.Context, libraryID uuid.UUI
 	}
 	out := make([]media.File, len(rows))
 	for i, r := range rows {
-		out[i] = media.File{ID: r.ID, FilePath: r.FilePath, Status: r.Status}
+		out[i] = media.File{ID: r.ID, MediaItemID: r.MediaItemID, FilePath: r.FilePath, Status: r.Status}
 	}
 	return out, nil
 }

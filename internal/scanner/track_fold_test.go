@@ -39,7 +39,7 @@ func TestResolveUnchangedFile_FoldedTrackIsRereadOncePerFile(t *testing.T) {
 	s := newTestScanner(svc)
 	skip := func(s *Scanner, lib uuid.UUID, libType string, f *media.File) bool {
 		t.Helper()
-		_, _, skip := s.resolveUnchangedFile(ctx, lib, libType, "/music/Box/file.flac", f)
+		_, _, skip := s.resolveUnchangedFile(ctx, lib, libType, "/music/Box/file.flac", f, []string{"/music"})
 		return skip
 	}
 
@@ -148,7 +148,7 @@ func TestProcessMusicHierarchy_FoldedRowTakenByOtherDisc(t *testing.T) {
 				return &media.Item{ID: row, Type: "track", Title: "Beta", Index: ip(1)}
 			}
 
-			got, _, err := newTestScanner(svc).processMusicHierarchy(context.Background(), uuid.New(), path, []string{root})
+			got, _, err := newTestScanner(svc).processMusicHierarchy(context.Background(), uuid.New(), path, []string{root}, nil)
 			if err != nil {
 				t.Fatalf("processMusicHierarchy: %v", err)
 			}
@@ -227,7 +227,7 @@ func TestProcessMusicHierarchy_RetitlesTrackAtItsPosition(t *testing.T) {
 			if !tc.notFolded {
 				sc.foldedTracks.Store(libraryID, &trackSet{ids: map[uuid.UUID]struct{}{existing.ID: {}}})
 			}
-			got, _, err := sc.processMusicHierarchy(context.Background(), libraryID, path, []string{root})
+			got, _, err := sc.processMusicHierarchy(context.Background(), libraryID, path, []string{root}, nil)
 			if err != nil {
 				t.Fatalf("processMusicHierarchy: %v", err)
 			}

@@ -429,7 +429,7 @@ func TestTakeOver_RenamedFile(t *testing.T) {
 			cache.FileTitle = nameAndYear
 			cache.FileGone = func(_ context.Context, path string) bool { return path == tc.old }
 			ctx := WithScanCache(context.Background(), cache)
-			if _, err := svc.MoveMissingFile(ctx, uuid.Nil, "content", "/b/Film (2020) 1080p.mkv"); err != nil {
+			if _, _, err := svc.MoveMissingFile(ctx, uuid.Nil, "content", "/b/Film (2020) 1080p.mkv"); err != nil {
 				t.Fatal(err)
 			}
 			got, err := svc.FindOrCreateItem(ctx, CreateItemParams{Type: "movie", Title: "Film", Year: &year, FilePath: "/b/Film (2020) 1080p.mkv"})

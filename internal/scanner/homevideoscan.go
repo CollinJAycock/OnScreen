@@ -35,11 +35,13 @@ import (
 // route the probe result back into the create-item path here, and
 // adding that plumbing is a v2.x polish — mtime is correct for the
 // "drop a file in and rescan" workflow most users follow.
-func (s *Scanner) processHomeVideo(ctx context.Context, libraryID uuid.UUID, path string, roots []string, mtime time.Time, durationMS *int64) (*media.Item, error) {
-	title := parseHomeVideoTitle(path)
-	if title == "" {
-		title = "Home Video"
-	}
+//
+// Its title is all that a video has, and every year has its "Christmas". So a
+// video is known by its file (homeVideoKey) and not by its title. former is the
+// item that the file is on, and hash its content.
+func (s *Scanner) processHomeVideo(ctx context.Context, libraryID uuid.UUID, path string, roots []string, mtime time.Time, durationMS *int64, former *uuid.UUID, hash *string) (*media.Item, error) {
+	titles := homeVideoTitles(path, roots)
+	title := titles[0]
 
 	taken := mtime
 	p := media.CreateItemParams{
@@ -49,6 +51,10 @@ func (s *Scanner) processHomeVideo(ctx context.Context, libraryID uuid.UUID, pat
 		SortTitle:             sortTitle(title),
 		OriginallyAvailableAt: &taken,
 		FilePath:              path,
+		FileKey:               homeVideoKey(path, roots),
+		FileHash:              hash,
+		FormerItem:            former,
+		OtherTitles:           titles[1:],
 	}
 
 	item, err := s.media.FindOrCreateItem(ctx, p)
@@ -212,6 +218,58 @@ func eventFolderName(path string, roots []string) string {
 // from titles so a file named "2024-04-15 - Yellowstone hike.mp4"
 // surfaces as "Yellowstone hike" rather than the raw filename.
 var dateStemPrefix = regexp.MustCompile(`^(?:\d{4}[-_]\d{2}[-_]\d{2}|\d{8})\s*(?:[-—]\s*)?`)
+
+// videoDate is the date in front of a video's name, as "2024-04-15", or "".
+func videoDate(path string) string {
+	digits := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, dateStemPrefix.FindString(fileStem(path)))
+	date, err := time.Parse("20060102", digits)
+	if err != nil || date.Year() < 1900 || date.Year() >= 2100 {
+		return "" // a camera's number
+	}
+	return date.Format("2006-01-02")
+}
+
+// homeVideoKey is what tells a home video from others. With a date in front, the
+// file's name says enough, wherever the file lies: a copy in another folder is the
+// same video. Without, its folder belongs to it: every trip has a "Day 1".
+func homeVideoKey(path string, roots []string) string {
+	if date := videoDate(path); date != "" {
+		return date + " " + strings.ToLower(parseHomeVideoTitle(path))
+	}
+	name := strings.TrimSuffix(path, filepath.Ext(path))
+	for _, root := range roots {
+		if rel, err := filepath.Rel(root, name); err == nil && !strings.HasPrefix(rel, "..") {
+			name = rel
+			break
+		}
+	}
+	return strings.ToLower(filepath.ToSlash(name))
+}
+
+// homeVideoTitles are the title of a home video and, if another one has that
+// already, those to try instead: with its date, or else its folder.
+func homeVideoTitles(path string, roots []string) []string {
+	title := parseHomeVideoTitle(path)
+	if title == "" {
+		title = "Home Video"
+	}
+	if date := videoDate(path); date != "" {
+		return []string{title, title + " · " + date}
+	}
+	titles := []string{title}
+	if dir := filepath.Dir(path); !isLibraryRoot(dir, roots) {
+		titles = append(titles, title+" · "+filepath.Base(dir))
+		if event := eventFolderName(path, roots); event != "" && event != filepath.Base(dir) {
+			titles = append(titles, title+" · "+event)
+		}
+	}
+	return titles
+}
 
 // parseHomeVideoTitle returns a clean title from a home-video file path.
 // Strips the extension, normalises common separators, and removes any

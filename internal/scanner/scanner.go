@@ -129,9 +129,12 @@ type MediaService interface {
 	SetFileDynamicRange(ctx context.Context, id uuid.UUID, hdrType *string, dvProfile *int) error
 	SetFileNaming(ctx context.Context, id uuid.UUID, edition *string, partIndex *int) error
 	MarkMissing(ctx context.Context, id uuid.UUID) error
-	MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash, path string) (*media.File, error)
+	MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash, path string) (file *media.File, from string, err error)
 	LoadRemembered(ctx context.Context, libraryID uuid.UUID) error
 	ListVersions(ctx context.Context, itemIDs []uuid.UUID) ([]media.FileRef, error)
+	ListShowFiles(ctx context.Context, libraryID uuid.UUID) ([]media.ShowFiles, error)
+	ListItemsWithSeveralFiles(ctx context.Context, libraryID uuid.UUID) ([]media.ItemFiles, error)
+	LeaveEventCollections(ctx context.Context, itemID uuid.UUID, events []string) error
 	DeleteFile(ctx context.Context, id uuid.UUID) error
 	SoftDeleteItemIfEmpty(ctx context.Context, id uuid.UUID) error
 	RestoreItemAncestry(ctx context.Context, id uuid.UUID) error
@@ -244,6 +247,9 @@ type Scanner struct {
 	// photoChecked holds unchanged photo files photoNeedsRegroup has
 	// checked this process, keyed by file ID and pairing setting.
 	photoChecked sync.Map
+	// refiled holds the IDs of files that were on the wrong item and have been
+	// read again for that (isMisfiled), so that it is tried once in this process.
+	refiled sync.Map
 
 	// probeFile replaces ProbeFile in healDynamicRange; tests set it. nil
 	// uses ProbeFile.
@@ -568,7 +574,8 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	itemCache := media.NewScanCache(media.DefaultScanCacheSize)
 	// It also has what the library remembers of missing files, for a new file
 	// that is another copy of one.
-	itemCache.FileTitle = fileTitle
+	itemCache.FileTitle = func(itemType, path string) (string, *int) { return fileTitle(itemType, path, parsingRoots) }
+	itemCache.FileKey = func(itemType, path string) string { return fileKey(itemType, path, parsingRoots) }
 	itemCache.FileGone = func(ctx context.Context, path string) bool { return s.fileGone(ctx, path, parsingRoots) }
 	itemCache.OnRecall = func(ctx context.Context, item *media.Item) {
 		s.logger.InfoContext(ctx, "a new file replaces one that is gone; it goes to the same item",
@@ -667,6 +674,8 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	// from here until the file pass ends, so the goroutines share it freely.
 	if fullScan {
 		state.files = s.loadFileSnapshots(ctx, libraryID)
+		state.misfiled = s.findMisfiled(ctx, libraryID, libraryType, parsingRoots)
+		itemCache.Misfiled = func(path string) bool { _, ok := state.misfiled[path]; return ok }
 	}
 	// Now, as the file pass brings back some of what is remembered, and gives the
 	// files the names they have now.
@@ -1280,7 +1289,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// the single case where "unchanged on disk" must not mean
 		// "nothing to do" — resolveUnchangedFile falls through to the
 		// slow path for it instead of skipping.
-		if item, file, skip := s.resolveUnchangedFile(ctx, libraryID, libraryType, path, existing); skip {
+		if item, file, skip := s.resolveUnchangedFile(ctx, libraryID, libraryType, path, existing, roots); skip {
 			return item, s.enrichFile(ctx, path, file, fromSnapshot), false, nil
 		}
 		healing = true
@@ -1294,9 +1303,10 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	// Or it is back under another name. Its row moves along, and it is filed by
 	// the new name: usually that is the item it had, which is back for that. But
 	// the name may have been corrected.
+	renamedFrom := ""
 	if !haveExisting && hash != nil {
-		if moved, err := s.media.MoveMissingFile(ctx, libraryID, *hash, path); err == nil {
-			existing, haveExisting, wasMissing, healing = moved, true, true, true
+		if moved, from, err := s.media.MoveMissingFile(ctx, libraryID, *hash, path); err == nil {
+			existing, haveExisting, wasMissing, healing, renamedFrom = moved, true, true, true, from
 			if displaced, err = s.restoreItem(ctx, path, existing); err != nil {
 				return nil, nil, false, err
 			}
@@ -1353,7 +1363,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 			// orphan-heal gate included: an orphan episode that now
 			// parses has identical content to last scan, so it lands
 			// here too and must fall through for the same reason.
-			if item, file, skip := s.resolveUnchangedFile(ctx, libraryID, libraryType, path, existing); skip {
+			if item, file, skip := s.resolveUnchangedFile(ctx, libraryID, libraryType, path, existing, roots); skip {
 				return item, s.enrichFile(ctx, path, file, fromSnapshot), false, nil
 			}
 		}
@@ -1433,12 +1443,17 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	// prevPhotoItem is the item an indexed photo file was on before this
 	// scan, so the item it leaves can show its remaining file.
 	var prevPhotoItem uuid.UUID
+	// former is the item the file is on, for what is looked up by it.
+	var former *uuid.UUID
+	if haveExisting && !displaced {
+		former = formerItem(ctx, path, existing)
+	}
 	// naming is the edition label and stacked-part number a movie file's
 	// name carries (migration 00045); zero for every other kind of file.
 	var naming MovieNaming
 	if libraryType == "music" && isMusicFile(path) {
 		var musicErr error
-		item, musicTags, musicErr = s.processMusicHierarchy(ctx, libraryID, path, roots)
+		item, musicTags, musicErr = s.processMusicHierarchy(ctx, libraryID, path, roots, s.onlyFileOf(ctx, former))
 		if musicErr != nil {
 			return nil, nil, false, fmt.Errorf("music hierarchy for %s: %w", path, musicErr)
 		}
@@ -1458,7 +1473,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// ffprobe at playback time; a richer author/series hierarchy
 		// is planned for v2.1.
 		var abErr error
-		item, abErr = s.processAudiobook(ctx, libraryID, path, roots)
+		item, abErr = s.processAudiobook(ctx, libraryID, path, roots, s.onlyFileOf(ctx, former))
 		if abErr != nil {
 			return nil, nil, false, fmt.Errorf("audiobook for %s: %w", path, abErr)
 		}
@@ -1477,7 +1492,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// originally_available_at so the library page can sort by
 		// recording date (not scan date).
 		var hvErr error
-		item, hvErr = s.processHomeVideo(ctx, libraryID, path, roots, info.ModTime, probe.DurationMs)
+		item, hvErr = s.processHomeVideo(ctx, libraryID, path, roots, info.ModTime, probe.DurationMs, former, hash)
 		if hvErr != nil {
 			return nil, nil, false, fmt.Errorf("home video for %s: %w", path, hvErr)
 		}
@@ -1489,6 +1504,11 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// enrichment time (AniList primary instead of OpenLibrary)
 		// and at reader time (RTL / spread / vertical-scroll modes
 		// pre-selected from countryOfOrigin).
+		if former != nil { // so that it is found by the name it has now
+			if book, err := s.media.GetItem(ctx, *former); err == nil {
+				s.nameNumberedBook(ctx, book, path, roots)
+			}
+		}
 		var bkErr error
 		item, bkErr = s.processBook(ctx, libraryID, path, roots)
 		if bkErr != nil {
@@ -1653,6 +1673,15 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 			return nil, nil, false, fmt.Errorf("item of %s: %w", path, err)
 		}
 	}
+	if haveExisting && item != nil && libraryType == "home_video" && (renamedFrom != "" || file.MediaItemID != existing.MediaItemID) {
+		s.leaveOtherEvents(ctx, item.ID, path, roots)
+		if item.ID != existing.MediaItemID {
+			s.leaveOtherEvents(ctx, existing.MediaItemID, "", roots)
+		}
+	}
+	if renamedFrom != "" && file.MediaItemID == existing.MediaItemID {
+		s.followRename(ctx, libraryType, item, renamedFrom, path, roots)
+	}
 	// A file that is back can turn out to belong elsewhere, by its new name or
 	// tags. The item that came back for it is hidden again then.
 	if wasMissing && !displaced && file.MediaItemID != existing.MediaItemID {
@@ -1766,10 +1795,18 @@ func (s *Scanner) confirmLater(ctx context.Context, fileID uuid.UUID, path strin
 //
 // Both short-circuits call this so the decision can't drift between
 // them. A GetItem failure keeps today's behaviour: fast-skip.
-func (s *Scanner) resolveUnchangedFile(ctx context.Context, libraryID uuid.UUID, libraryType, path string, existing *media.File) (*media.Item, *media.File, bool) {
+func (s *Scanner) resolveUnchangedFile(ctx context.Context, libraryID uuid.UUID, libraryType, path string, existing *media.File, roots []string) (*media.Item, *media.File, bool) {
 	item, err := s.media.GetItem(ctx, existing.MediaItemID)
 	if err != nil {
 		return nil, nil, true
+	}
+	if s.isMisfiled(ctx, path, existing.ID) {
+		s.logger.InfoContext(ctx, "file shares an entry with something else — filing it anew",
+			"path", path, "item_id", item.ID, "title", item.Title)
+		return nil, nil, false
+	}
+	if s.nameNumberedBook(ctx, item, path, roots) {
+		return nil, nil, false
 	}
 	if s.orphanEpisodeNowParses(libraryType, item, path) {
 		s.logger.InfoContext(ctx, "orphan episode now parses — re-parenting",
@@ -1799,6 +1836,7 @@ func (s *Scanner) resolveUnchangedFile(ctx context.Context, libraryID uuid.UUID,
 	// numbered.
 	if libraryType == "audiobook" {
 		s.healUnchangedChapter(ctx, item, existing, path)
+		s.nameUnchangedChapter(ctx, item, path)
 	}
 	// And an EPUB scanned before the OPF's title and author were read
 	// gains them (one read per file, ever).
@@ -1847,6 +1885,18 @@ func (s *Scanner) orphanEpisodeNowParses(libraryType string, item *media.Item, p
 	}
 	_, ok := parseEpisodeIdentity(path)
 	return ok
+}
+
+// onlyFileOf returns id if the item has one file at most, else nil: which of
+// several files it was made for isn't known then.
+func (s *Scanner) onlyFileOf(ctx context.Context, id *uuid.UUID) *uuid.UUID {
+	if id == nil {
+		return nil
+	}
+	if files, err := s.media.GetFiles(ctx, *id); err != nil || len(files) > 1 {
+		return nil
+	}
+	return id
 }
 
 // loadFoldedTracks snapshots the tracks in libraryID that hold more than one
@@ -2018,6 +2068,7 @@ func (s *Scanner) processShowHierarchy(ctx context.Context, libraryID uuid.UUID,
 	//        back to a fuzzy title search that may miss.
 	showDir := showDirFromFile(path)
 	folderIDs := ParseFolderIDs(filepath.Base(showDir))
+	inSeasonFolder := filepath.Clean(showDir) != filepath.Clean(filepath.Dir(path))
 	createParams := media.CreateItemParams{
 		LibraryID: libraryID,
 		Type:      "show",
@@ -2029,7 +2080,8 @@ func (s *Scanner) processShowHierarchy(ctx context.Context, libraryID uuid.UUID,
 		// otherwise each newly imported episode re-creates an unmatched
 		// duplicate show from the folder title. Empty for a file that
 		// sits directly in a library root.
-		FolderPath: showFolderHint(showDir, roots),
+		FolderPath:   showFolderHint(showDir, roots),
+		FolderShared: !inSeasonFolder,
 	}
 	if folderIDs.TMDBID > 0 {
 		t := folderIDs.TMDBID
@@ -2073,17 +2125,22 @@ func (s *Scanner) processShowHierarchy(ctx context.Context, libraryID uuid.UUID,
 	if episodeTitle == "" {
 		episodeTitle = defaultEpisodeTitle(episodeNum, identity.episodeEnd)
 	}
+	moving := movingEpisode(ctx, path)
 	episode, err := s.media.FindOrCreateHierarchyItem(ctx, media.CreateItemParams{
-		LibraryID: libraryID,
-		Type:      "episode",
-		Title:     episodeTitle,
-		SortTitle: episodeTitle,
-		ParentID:  &season.ID,
-		Index:     &episodeNum,
+		LibraryID:  libraryID,
+		Type:       "episode",
+		Title:      episodeTitle,
+		SortTitle:  episodeTitle,
+		ParentID:   &season.ID,
+		Index:      &episodeNum,
+		FormerItem: moving,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("find or create episode %d for season %d of %q: %w",
 			episodeNum, seasonNum, showTitle, err)
+	}
+	if moving != nil && *moving == episode.ID {
+		s.dropEpisodeThumb(ctx, episode.ID, path)
 	}
 	s.applyEpisodeRange(ctx, episode, identity, path)
 
@@ -2207,7 +2264,7 @@ func (s *Scanner) healUnchangedEpisode(ctx context.Context, libraryType string, 
 // roots. A library root is never a show folder: for a file sitting
 // directly in the root (a flat fansub layout, "/anime/[Moozzi2]
 // Mushishi-01 [BD].mkv") the hint would be the root itself, and
-// FindShowByFolderPrefix with that prefix matches every chained file in
+// ListShowsInFolder with that prefix matches every chained file in
 // the library and returns an arbitrary show. Every title key misses for
 // a show none of whose files has ever parsed — exactly the all-orphan
 // set the heal gate routes through here in one scan — so without this

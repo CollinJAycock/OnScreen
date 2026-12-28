@@ -952,6 +952,7 @@ server {
   <li><strong>Multi-episode files</strong> (new in v2.6): <code>S01E01E02</code>, <code>S01E01-E02</code>, <code>S01E01-02</code>, <code>S01E01.S01E02</code>, <code>1x01-1x02</code>, <code>1x01-02</code>. Shown as &ldquo;E1&ndash;E2&rdquo; and counted as both episodes.</li>
   <li><strong>Anime</strong> absolute numbering: <code>[Group] Title - 01 [1080p].mkv</code> (spaced dash). The season comes from the <code>Season N</code> folder, else season 1.</li>
   <li>Include the year (or a Sonarr qualifier like <code>(US)</code>) in the show folder: since v2.6 a show must match its folder's name and year before it is accepted automatically.</li>
+  <li>Episodes in a folder for several shows, such as a download folder, go by the show's name in the file name.</li>
 </ul>
 <h3>Music</h3>
 <p>Tags come first (ID3, Vorbis comments, MP4; MusicBrainz IDs and ReplayGain included). Without tags the folder layout <code>Artist/Album/01 - Track.ext</code> is used. Multi-disc albums are recognised from <code>DISCNUMBER</code> tags, <code>CD1</code>/<code>Disc 2</code> folders, or <code>1-05 Title</code> file names. Featured artists come from Picard's <code>ARTISTS</code> tag or &ldquo;feat.&rdquo; in the artist or title.</p>
@@ -962,8 +963,8 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
 <p>A <code>cover.jpg</code> or <code>folder.jpg</code> in the book's folder is used as its cover.</p>
 <h3>Books, home videos, photos, podcasts</h3>
 <ul>
-  <li><strong>Books</strong>: one file (EPUB, CBZ, CBR) is one book; the title comes from the file name.</li>
-  <li><strong>Home videos</strong>: one file is one item; a leading date in the file name becomes its date, and files in a subfolder are grouped into a collection named after it.</li>
+  <li><strong>Books</strong>: one file (EPUB, CBZ, CBR) is one book; the title comes from the file name. A comic with nothing but a number for a name gets its folder's name in front: <code>Batman/01.cbz</code> is &ldquo;Batman 01&rdquo;.</li>
+  <li><strong>Home videos</strong>: one file is one item; a leading date in the file name becomes its date, and files in a subfolder are grouped into a collection named after it. If two have the same title, the second one gets its date or folder added to it.</li>
   <li><strong>Photos</strong>: JPEG, HEIC, TIFF and camera RAW (CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2, PEF). A RAW and a JPEG with the same name in the same folder become one photo unless you turn off <em>Pair RAW files with their JPEGs</em>.</li>
   <li><strong>Podcasts</strong> subscribed by RSS download into <code>&lt;podcast&gt;/&lt;date&gt; &lt;episode title&gt;.mp3</code> inside the library folder; the <em>Refresh podcast feeds</em> task checks feeds hourly. Local podcast files use folder = show, file = episode.</li>
 </ul>

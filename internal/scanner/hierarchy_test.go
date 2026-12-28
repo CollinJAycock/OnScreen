@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -100,8 +101,15 @@ type mockMediaService struct {
 	// calls, in order.
 	deletedFiles, missingFiles, hiddenItems, restoredItems []uuid.UUID
 	// restoreErr fails RestoreItemAncestry: something has the item's place.
-	restoreErr error
-	versions   []media.FileRef // ListVersions' result
+	restoreErr   error
+	versions     []media.FileRef   // ListVersions' result
+	severalFiles []media.ItemFiles // ListItemsWithSeveralFiles' result
+	showFiles    []media.ShowFiles // ListShowFiles' result
+	mixedErr     error             // of both
+	// takenTitles are the ones that UpdateItemTitle refuses: another item has them.
+	takenTitles []string
+	// events are the event folders that LeaveEventCollections left an item in.
+	events map[uuid.UUID][]string
 	// missingByHash are the missing files that MoveMissingFile can find.
 	missingByHash map[string]*media.File
 }
@@ -301,6 +309,9 @@ func (m *mockMediaService) ListFoldedTrackItemIDs(_ context.Context, libraryID u
 }
 func (m *mockMediaService) UpdateItemTitle(_ context.Context, id uuid.UUID, title, sortTitle string) error {
 	m.titleCalls = append(m.titleCalls, title)
+	if slices.Contains(m.takenTitles, title) {
+		return media.ErrConflict
+	}
 	if it, ok := m.items[id]; ok {
 		it.Title, it.SortTitle = title, sortTitle
 	}
@@ -372,14 +383,28 @@ func (m *mockMediaService) MarkMissing(_ context.Context, id uuid.UUID) error {
 }
 
 // MoveMissingFile finds the file by missingByHash.
-func (m *mockMediaService) MoveMissingFile(_ context.Context, _ uuid.UUID, hash, path string) (*media.File, error) {
+func (m *mockMediaService) MoveMissingFile(_ context.Context, _ uuid.UUID, hash, path string) (*media.File, string, error) {
 	f, ok := m.missingByHash[hash]
 	if !ok {
-		return nil, media.ErrNotFound
+		return nil, "", media.ErrNotFound
 	}
 	delete(m.missingByHash, hash)
+	from := f.FilePath
 	f.FilePath = path
-	return f, nil
+	return f, from, nil
+}
+func (m *mockMediaService) ListShowFiles(context.Context, uuid.UUID) ([]media.ShowFiles, error) {
+	return m.showFiles, m.mixedErr
+}
+func (m *mockMediaService) ListItemsWithSeveralFiles(context.Context, uuid.UUID) ([]media.ItemFiles, error) {
+	return m.severalFiles, m.mixedErr
+}
+func (m *mockMediaService) LeaveEventCollections(_ context.Context, id uuid.UUID, events []string) error {
+	if m.events == nil {
+		m.events = map[uuid.UUID][]string{}
+	}
+	m.events[id] = events
+	return nil
 }
 func (m *mockMediaService) DeleteFile(_ context.Context, id uuid.UUID) error {
 	m.deletedFiles = append(m.deletedFiles, id)
@@ -749,7 +774,7 @@ func TestProcessShowHierarchy_UnspacedDashAnime(t *testing.T) {
 // FindOrCreateHierarchyItem for the show: the show folder (trailing
 // separator included) for a file under "<root>/Show/…", and NOTHING for
 // a file sitting directly in a library root. A library root is never a
-// show folder, and FindShowByFolderPrefix with the root as its prefix
+// show folder, and ListShowsInFolder with the root as its prefix
 // matches every chained file in the library and returns an arbitrary
 // show — so an all-orphan flat-root set (every title key misses until
 // its first file parses) healed in one scan would attach itself to
@@ -850,7 +875,7 @@ func TestProcessMusicHierarchy_WithTags(t *testing.T) {
 	}
 	defer func() { readTagFrom = orig }()
 
-	track, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"})
+	track, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -906,7 +931,7 @@ func TestProcessMusicHierarchy_FallbackToPath(t *testing.T) {
 	}
 	defer func() { readTagFrom = orig }()
 
-	track, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"})
+	track, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -951,7 +976,7 @@ func TestProcessMusicHierarchy_GenrePassedToTrack(t *testing.T) {
 	}
 	defer func() { readTagFrom = orig }()
 
-	_, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"})
+	_, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -986,7 +1011,7 @@ func TestProcessMusicHierarchy_YearOnAlbumAndTrack(t *testing.T) {
 	}
 	defer func() { readTagFrom = orig }()
 
-	_, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"})
+	_, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1024,7 +1049,7 @@ func TestProcessMusicHierarchy_SortTitleStripsArticle(t *testing.T) {
 	}
 	defer func() { readTagFrom = orig }()
 
-	_, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"})
+	_, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1100,7 +1125,7 @@ func TestProcessMusicHierarchy_FlatLayout_PostersDontCollide(t *testing.T) {
 				picture: &tag.Picture{MIMEType: "image/jpeg", Data: art},
 			}, nil
 		}
-		track, _, err := s.processMusicHierarchy(context.Background(), libID, trackPath, []string{musicRoot})
+		track, _, err := s.processMusicHierarchy(context.Background(), libID, trackPath, []string{musicRoot}, nil)
 		if err != nil {
 			t.Fatalf("processMusicHierarchy %s: %v", trackPath, err)
 		}

@@ -3,6 +3,7 @@ package media
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -120,7 +121,7 @@ func (s *Service) takeOver(ctx context.Context, cache *ScanCache, p CreateItemPa
 		return nil, err
 	}
 	for _, e := range items {
-		if !slices.ContainsFunc(e.namesakes(&p, title), func(path string) bool { return cache.gone(ctx, path) }) {
+		if !slices.ContainsFunc(e.namesakes(&p, title), func(path string) bool { return !cache.isMisfiled(path) && cache.gone(ctx, path) }) {
 			continue
 		}
 		item, err := s.liveItem(ctx, e.ID)
@@ -130,6 +131,103 @@ func (s *Service) takeOver(ctx context.Context, cache *ScanCache, p CreateItemPa
 		return item, err
 	}
 	return nil, nil
+}
+
+// findByFile finds the live item of a home video. A video has no other name than
+// its file's, and only a file with that name, or the same file once more, is the
+// same video.
+func (s *Service) findByFile(ctx context.Context, p CreateItemParams) (*Item, error) {
+	cache := scanCacheFrom(ctx)
+	if p.FormerItem != nil {
+		if item, err := s.liveItem(ctx, *p.FormerItem); err != nil || item != nil && item.Type == p.Type {
+			return item, err
+		}
+	}
+	items, err := cache.liveItems(ctx, p.LibraryID, p.Type, s.rw.ListItemFilePaths)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range items {
+		if slices.ContainsFunc(e.namesakes(&p, ""), func(path string) bool { return !cache.isMisfiled(path) }) {
+			if item, err := s.liveItem(ctx, e.ID); err != nil || item != nil {
+				return item, err
+			}
+		}
+	}
+	if p.FileHash == nil || cache == nil || cache.FileTitle == nil {
+		return nil, nil
+	}
+	copies, err := s.rw.ListFilesWithHash(ctx, p.LibraryID, *p.FileHash)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range copies {
+		if title, _ := cache.FileTitle(p.Type, f.FilePath); f.Status != "active" || f.FilePath == p.FilePath || title != p.Title || cache.isMisfiled(f.FilePath) {
+			continue
+		}
+		if item, err := s.liveItem(ctx, f.MediaItemID); err != nil || item != nil && item.Type == p.Type {
+			return item, err
+		}
+	}
+	return nil, nil
+}
+
+// maxOtherTitles bounds the titles tried for one new item.
+const maxOtherTitles = 100
+
+// createItem makes a new item. If another home video has its title already, or has
+// it again as soon as its file is back, it takes one of p.OtherTitles, and as a
+// last resort a number.
+func (s *Service) createItem(ctx context.Context, p CreateItemParams) (Item, error) {
+	if p.FileKey == "" {
+		return s.rw.CreateMediaItem(ctx, p)
+	}
+	cache := scanCacheFrom(ctx)
+	remembered, err := cache.rememberedItems(ctx, p.LibraryID, s.rw.ListRememberedItems)
+	if err != nil {
+		return Item{}, err
+	}
+	first, sortFirst := p.Title, p.SortTitle
+	titles := append([]string{first}, p.OtherTitles...)
+	for n := 0; ; n++ {
+		if p.Title = titles[len(titles)-1]; n < len(titles) {
+			p.Title = titles[n]
+		} else {
+			p.Title = fmt.Sprintf("%s (%d)", p.Title, n-len(titles)+2)
+		}
+		p.SortTitle = sortFirst + strings.TrimPrefix(p.Title, first)
+		if remembered.hasTitle(p.Type, p.Title) {
+			continue
+		}
+		item, err := s.rw.CreateMediaItem(ctx, p)
+		if _, taken := takenBy(err); taken && n < maxOtherTitles {
+			continue
+		}
+		if err == nil {
+			cache.addLiveItem(p, item.ID)
+		}
+		return item, err
+	}
+}
+
+// hasTitle reports whether one of the items at the top has this title.
+func (m rememberedItems) hasTitle(itemType, title string) bool {
+	return slices.ContainsFunc(m[rememberedPlace{itemType: itemType}], func(e *rememberedEntry) bool { return e.Title == title })
+}
+
+// addLiveItem adds a new home video to those of liveItems, so that the next file
+// of its name finds it.
+func (c *ScanCache) addLiveItem(p CreateItemParams, id uuid.UUID) {
+	if c == nil {
+		return
+	}
+	e := c.entry(RememberedItem{ID: id, Type: p.Type, FilePaths: []string{p.FilePath}})
+	c.rememberedMu.Lock()
+	defer c.rememberedMu.Unlock()
+	key := liveItemsKey{p.LibraryID, p.Type}
+	if known, ok := c.live[key]; ok {
+		c.live[key] = append(known[:len(known):len(known)], e) // others may be reading known
+	}
 }
 
 // liveItem is GetMediaItem, with nil for an item that isn't there any more.
@@ -178,13 +276,16 @@ func (c *ScanCache) renamedItems(libraryID uuid.UUID, itemType string) []*rememb
 }
 
 // liveItems are the items at the top of a library with their files, as they are
-// when a scan first asks: with the first file that it knows no item for.
+// when a scan first asks: with the first file that it knows no item for. Without a
+// cache (outside a scan) they are read each time.
 func (c *ScanCache) liveItems(ctx context.Context, libraryID uuid.UUID, itemType string, list func(context.Context, uuid.UUID, string) ([]RememberedItem, error)) ([]*rememberedEntry, error) {
-	c.rememberedMu.Lock()
-	defer c.rememberedMu.Unlock()
 	key := liveItemsKey{libraryID, itemType}
-	if known, ok := c.live[key]; ok {
-		return known, nil
+	if c != nil {
+		c.rememberedMu.Lock()
+		defer c.rememberedMu.Unlock()
+		if known, ok := c.live[key]; ok {
+			return known, nil
+		}
 	}
 	items, err := list(ctx, libraryID, itemType)
 	if err != nil {
@@ -193,6 +294,9 @@ func (c *ScanCache) liveItems(ctx context.Context, libraryID uuid.UUID, itemType
 	out := make([]*rememberedEntry, len(items))
 	for i, it := range items {
 		out[i] = c.entry(it)
+	}
+	if c == nil {
+		return out, nil
 	}
 	if c.live == nil {
 		c.live = map[liveItemsKey][]*rememberedEntry{}
@@ -233,22 +337,34 @@ func (c *ScanCache) entry(it RememberedItem) *rememberedEntry {
 		e.titles = append(e.titles, rememberedTitle(*it.OriginalTitle))
 	}
 	e.names = sync.OnceValue(func() []fileName {
-		if c == nil || c.FileTitle == nil {
-			return nil
-		}
 		names := make([]fileName, len(e.FilePaths))
 		for i, path := range e.FilePaths {
-			title, year := c.FileTitle(e.Type, path)
-			names[i] = fileName{rememberedTitle(title), year}
+			if c != nil && c.FileTitle != nil {
+				title, year := c.FileTitle(e.Type, path)
+				names[i].title, names[i].year = rememberedTitle(title), year
+			}
+			names[i].key = c.fileKey(e.Type, path)
 		}
 		return names
 	})
 	return e
 }
 
+func (c *ScanCache) fileKey(itemType, path string) string {
+	if c == nil || c.FileKey == nil {
+		return ""
+	}
+	return c.FileKey(itemType, path)
+}
+
+func (c *ScanCache) isMisfiled(path string) bool {
+	return c != nil && c.Misfiled != nil && c.Misfiled(path)
+}
+
 type fileName struct {
 	title string
 	year  *int
+	key   string // see CreateItemParams.FileKey
 }
 
 // rememberedItems reads what a library remembers, once per scan. Without a
@@ -324,11 +440,12 @@ func (e *rememberedEntry) rank(p *CreateItemParams, title string) int {
 		}
 		// A track's number alone doesn't do: on another edition of the album it
 		// is another song. But of three "Interlude"s it says which.
-		if !sameTitle || e.Index != nil && p.Index != nil && *e.Index != *p.Index ||
+		number := p.number()
+		if !sameTitle || e.Index != nil && number != nil && *e.Index != *number ||
 			e.DiscNumber != nil && *e.DiscNumber != TrackDisc(p.DiscNumber) {
 			return 0
 		}
-		if sameNumber(e.Index, p.Index) {
+		if sameNumber(e.Index, number) {
 			return 2
 		}
 		return 1
@@ -360,16 +477,19 @@ func (e *rememberedEntry) sameName(p *CreateItemParams) bool {
 
 // namesakes are the files of an item that p's file is named like: the same but
 // for the extension, in the same folder, or with the same title and year in the
-// name.
+// name, or the same key where the title says too little.
 func (e *rememberedEntry) namesakes(p *CreateItemParams, title string) (paths []string) {
 	if p.TMDBID != nil && e.TMDBID != nil && *p.TMDBID != *e.TMDBID {
 		return nil // another film of that name
 	}
-	names, name := e.names(), withoutExt(p.FilePath)
-	for i, path := range e.FilePaths {
-		if withoutExt(path) == name ||
-			names != nil && title != "" && names[i].title == title && sameNumber(names[i].year, p.Year) {
-			paths = append(paths, path)
+	name := withoutExt(p.FilePath)
+	for i, n := range e.names() {
+		same := title != "" && n.title == title && sameNumber(n.year, p.Year)
+		if p.FileKey != "" {
+			same = n.key == p.FileKey
+		}
+		if same || withoutExt(e.FilePaths[i]) == name {
+			paths = append(paths, e.FilePaths[i])
 		}
 	}
 	return paths

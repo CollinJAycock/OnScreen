@@ -47,6 +47,14 @@ type ScanCache struct {
 	// go by the name). It finds a remembered item whose title has changed since
 	// (see recall). Set it before the scan starts; nil is fine.
 	FileTitle func(itemType, path string) (title string, year *int)
+	// FileKey returns what a file is known by, for an item of a type whose title
+	// says too little ("" for others); see CreateItemParams.FileKey. Set it before
+	// the scan starts; nil is fine.
+	FileKey func(itemType, path string) string
+	// Misfiled reports whether an older scanner has filed the file at path under
+	// something else. The scan files it anew, and until then its name doesn't say
+	// what the item is that it is on. Set it before the scan starts; nil is fine.
+	Misfiled func(path string) bool
 	// OnRecall is called with an item that a lookup has found for a file that
 	// replaces one that is gone (recall, takeOver), before the lookup returns it.
 	// Set it before the scan starts; nil is fine.
@@ -178,7 +186,13 @@ func scanCacheKey(kind byte, p CreateItemParams) string {
 	intp(p.Index)
 	intp(p.DiscNumber)
 	field(p.FolderPath)
+	field(strconv.FormatBool(p.FolderShared))
 	field(p.FilePath)
+	field(p.FileKey)
+	intp(p.Number)
+	if p.FormerItem != nil {
+		field(p.FormerItem.String())
+	}
 	return b.String()
 }
 
@@ -222,7 +236,7 @@ func stillMatches(it *Item, kind byte, p CreateItemParams) bool {
 		return false
 	}
 	if kind == scanKindItem || p.ParentID == nil {
-		return true // title lookups: the row is still a live item of this library and type
+		return true // title and file lookups: the row is still a live item of this library and type
 	}
 	if it.ParentID == nil || *it.ParentID != *p.ParentID {
 		return false

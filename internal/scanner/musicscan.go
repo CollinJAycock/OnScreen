@@ -117,7 +117,9 @@ func (s *Scanner) resolveArtistTitle(ctx context.Context, libraryID uuid.UUID, t
 // AlbumArtist is the binding key for the artist level — Artist changes
 // per-track on compilations and classical recordings, but AlbumArtist is
 // stable for the album. Picard-tagged libraries rely on this behaviour.
-func (s *Scanner) processMusicHierarchy(ctx context.Context, libraryID uuid.UUID, path string, roots []string) (*media.Item, *MusicTags, error) {
+//
+// former is the track that a known file is on, if no other file is.
+func (s *Scanner) processMusicHierarchy(ctx context.Context, libraryID uuid.UUID, path string, roots []string, former *uuid.UUID) (*media.Item, *MusicTags, error) {
 	tags, err := ReadMusicTagsStore(ctx, s.mediaStore(), path)
 	if err != nil {
 		return nil, nil, err
@@ -223,6 +225,7 @@ func (s *Scanner) processMusicHierarchy(ctx context.Context, libraryID uuid.UUID
 		DiscNumber: discNumber,
 		Genres:     tags.Genres,
 		FilePath:   path,
+		FormerItem: former,
 	}
 	if tags.MBRecordingID != uuid.Nil {
 		trackParams.MusicBrainzID = &tags.MBRecordingID

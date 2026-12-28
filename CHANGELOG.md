@@ -121,6 +121,19 @@ API change lands only when every first-party client moves with it — see
 - **Adding a file to a film keeps the film's match.** The server looked the film
   up by its title again, so one that you had matched by hand could get the
   details of another film of that title. It goes by the film's TMDB ID now.
+- **Different things no longer share an entry.** Some came out as versions of one
+  title: the shows in a folder that isn't named after them, home videos of one
+  title ("2023-12-24 Christmas" and "2024-12-24 Christmas"), comics that only
+  have a number ("Batman/01" and "Superman/01"), two songs of one title on an
+  album, and an audiobook's files if they all carry the book's title. Each has
+  its own entry now. A second home video of a title has its date or folder in the
+  title, a comic with nothing but a number has its folder's name in front, and a
+  chapter that was called like the book is called like its file. The first full
+  scan after the update takes the old entries apart. An entry stays with its
+  oldest file, and so do the watch progress and your edits. In a folder with
+  several shows, the scan only does that where an episode is there under both
+  names, or the library has a show with the other name; else it may be one show
+  with two names.
 - **DVR recordings keep their codecs, duration and place in the library.** When
   a library scan found a finished recording a moment before the DVR added it,
   the codecs and the duration were lost for good; the next scan now brings them

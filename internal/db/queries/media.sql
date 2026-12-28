@@ -429,6 +429,23 @@ SET parent_id  = $2,
     updated_at = NOW()
 WHERE id = $1;
 
+-- name: MoveEpisode :exec
+-- An older scanner has filed an episode under another show (scanner.findMisfiled).
+-- It moves to a season of its own one, with its watch progress and what an admin
+-- has edited (locked_fields). What it had from the other show's metadata goes, and
+-- the enricher looks it up anew.
+UPDATE media_items
+SET parent_id                = @season_id,
+    title                    = CASE WHEN 'title' = ANY(locked_fields) THEN title ELSE @title::text END,
+    sort_title               = CASE WHEN locked_fields && ARRAY['title', 'sort_title'] THEN sort_title ELSE @title::text END,
+    summary                  = CASE WHEN 'summary' = ANY(locked_fields) THEN summary END,
+    rating                   = CASE WHEN 'rating' = ANY(locked_fields) THEN rating END,
+    originally_available_at  = CASE WHEN 'originally_available_at' = ANY(locked_fields) THEN originally_available_at END,
+    thumb_path               = NULL,
+    last_enrich_attempted_at = NULL,
+    updated_at               = NOW()
+WHERE id = @id AND type = 'episode' AND deleted_at IS NULL;
+
 -- name: ReparentMediaFilesByItem :exec
 -- Reassigns every media_file pointing at $1 to point at $2 instead.
 -- Used when merging two duplicate episode rows.
@@ -1909,7 +1926,7 @@ WHERE id = $1;
 -- this content, the missing ones first. For the others the scan looks whether they
 -- are still there (media.MoveMissingFile). Only within a library: in another one
 -- the file is new. And only a few, as many files can have the same content.
-SELECT mf.id, mf.file_path, mf.status
+SELECT mf.id, mf.media_item_id, mf.file_path, mf.status
 FROM media_files mf
 JOIN media_items mi ON mi.id = mf.media_item_id
 WHERE mi.library_id = $1
@@ -2549,20 +2566,17 @@ WITH RECURSIVE subtree AS (
 DELETE FROM media_files
 WHERE media_files.media_item_id IN (SELECT subtree.id FROM subtree);
 
--- name: FindShowByFolderPrefix :one
--- Resolves the canonical show row for a show folder by walking up from any
--- active file already attached under that folder (file -> episode -> season
--- -> show). This survives Fix Match renames: the folder "The Floor US"
--- keeps resolving to the row TMDB renamed to "The Floor", because that
--- row's existing episode files live in the folder. Without it, every new
--- episode imported after a rename re-created an unmatched duplicate show
--- from the folder title. folder_prefix must be LIKE-escaped by the caller
--- and end with the path separator.
-SELECT show.id, show.library_id, show.type, show.title, show.sort_title, show.original_title, show.year,
-       show.summary, show.tagline, show.rating, show.audience_rating, show.content_rating, show.duration_ms,
-       show.genres, show.tags, show.tmdb_id, show.tvdb_id, show.imdb_id, show.musicbrainz_id,
-       show.parent_id, show.index, show.poster_path, show.fanart_path, show.thumb_path,
-       show.originally_available_at, show.created_at, show.updated_at, show.deleted_at
+-- name: ListShowsInFolder :many
+-- The shows that have active files under a folder (file -> episode -> season ->
+-- show), with these files, the oldest first. This survives Fix Match renames: the
+-- folder "The Floor US" still leads to the row that TMDB renamed to "The Floor",
+-- because that row's episode files lie in the folder. Without it, every new episode
+-- imported after a rename re-created an unmatched duplicate show from the folder
+-- title. A folder can hold several shows; media.findShowByFolder picks the one.
+-- folder_prefix must be LIKE-escaped by the caller and end with the path
+-- separator.
+SELECT show.id, show.title, show.original_title,
+       array_agg(mf.file_path ORDER BY mf.created_at, mf.file_path)::text[] AS file_paths
 FROM media_files mf
 JOIN media_items ep     ON ep.id = mf.media_item_id AND ep.deleted_at IS NULL
 JOIN media_items season ON season.id = ep.parent_id AND season.deleted_at IS NULL
@@ -2571,7 +2585,40 @@ WHERE mf.status = 'active'
   AND mf.file_path LIKE sqlc.arg(folder_prefix)::TEXT || '%' ESCAPE '\'
   AND show.library_id = sqlc.arg(library_id)
   AND show.type = 'show'
-LIMIT 1;
+GROUP BY show.id
+ORDER BY min(mf.created_at), show.id;
+
+-- name: ListShowFiles :many
+-- The live shows of a library with their active files, the oldest first, and the
+-- episode that each is on. A full scan looks there for the files of another show
+-- (scanner.misfiledEpisodes).
+SELECT show.id, show.title, show.original_title,
+       array_agg(mf.file_path ORDER BY mf.created_at, mf.file_path)::text[] AS file_paths,
+       array_agg(ep.id ORDER BY mf.created_at, mf.file_path)::uuid[] AS episode_ids
+FROM media_items show
+JOIN media_items season ON season.parent_id = show.id AND season.deleted_at IS NULL
+JOIN media_items ep     ON ep.parent_id = season.id AND ep.deleted_at IS NULL
+JOIN media_files mf     ON mf.media_item_id = ep.id AND mf.status = 'active'
+WHERE show.library_id = $1
+  AND show.type = 'show'
+  AND show.deleted_at IS NULL
+GROUP BY show.id
+ORDER BY show.created_at, show.id;
+
+-- name: ListItemsWithSeveralFiles :many
+-- The live items of a library that have more than one active file, with these
+-- files, the oldest first. They are versions of one film, or an older scanner has
+-- mixed what only had a title in common (scanner.findMisfiled).
+SELECT mi.id, mi.type, mi.index,
+       array_agg(mf.file_path ORDER BY mf.created_at, mf.file_path)::text[] AS file_paths,
+       array_agg(COALESCE(mf.file_hash, '') ORDER BY mf.created_at, mf.file_path)::text[] AS file_hashes
+FROM media_items mi
+JOIN media_files mf ON mf.media_item_id = mi.id AND mf.status = 'active'
+WHERE mi.library_id = $1
+  AND mi.deleted_at IS NULL
+GROUP BY mi.id
+HAVING count(*) > 1
+ORDER BY mi.created_at, mi.id;
 
 -- name: GetArtworkContentRating :one
 -- Resolves the content_rating of the item that owns a given artwork file,

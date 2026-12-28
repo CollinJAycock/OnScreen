@@ -153,6 +153,17 @@ ON CONFLICT (library_id, name) WHERE type = 'event_folder'
 DO UPDATE SET updated_at = collections.updated_at
 RETURNING id, library_id, user_id, name, description, type, genre, poster_path, sort_order, created_at, updated_at, rules;
 
+-- name: LeaveEventCollections :exec
+-- Takes an item out of the event_folder collections that aren't named like one of
+-- these folders: the video was moved, or an older scanner had mixed it with one
+-- from another folder.
+DELETE FROM collection_items ci
+USING collections c
+WHERE ci.collection_id = c.id
+  AND c.type = 'event_folder'
+  AND ci.media_item_id = $1
+  AND c.name <> ALL(@events::text[]);
+
 -- name: ListEventCollectionsForLibrary :many
 -- Auto-created event collections under one library, used by the
 -- home_video library page to render the "Events" shelf above the

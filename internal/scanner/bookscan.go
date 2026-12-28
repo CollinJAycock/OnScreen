@@ -4,12 +4,15 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"image/jpeg"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -41,6 +44,9 @@ const maxBookEntryBytes = 100 << 20
 // rendered as "empty" in the reader.
 func (s *Scanner) processBook(ctx context.Context, libraryID uuid.UUID, path string, roots []string) (*media.Item, error) {
 	title := parseBookTitle(path)
+	if !isEPUB(path) {
+		title = bookTitle(path, roots)
+	}
 	if title == "" {
 		title = filepath.Base(path)
 	}
@@ -396,6 +402,59 @@ func (s *Scanner) healUnchangedBook(ctx context.Context, libraryType string, ite
 	}
 	*item = *updated
 	s.logger.InfoContext(ctx, "book named from its EPUB metadata", "item_id", item.ID, "title", item.Title)
+}
+
+// bookTitle is the title of a comic by its file. If that has nothing but a number
+// for a name, the folder says what it is the number of: "Batman/01.cbz" is
+// "Batman 01", and "One Piece/Volume 2/Chapter 12.cbz" "One Piece Volume 2
+// Chapter 12".
+func bookTitle(path string, roots []string) string {
+	title := parseBookTitle(path)
+	name := title
+	for dir := filepath.Dir(path); isNumberOnly(name) && !isLibraryRoot(dir, roots) && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		name = strings.Join(strings.Fields(strings.ReplaceAll(filepath.Base(dir), "_", " ")), " ")
+		title = name + " " + title
+	}
+	return title
+}
+
+// isNumberOnly reports whether a comic's name only says which one of a series it
+// is: "01", "Vol. 3", "v01c005", "Annual 2011", "第12話".
+func isNumberOnly(name string) bool {
+	words := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return !unicode.IsLetter(r) })
+	for _, word := range words {
+		switch word {
+		case "v", "vol", "volume", "c", "ch", "chap", "chapter", "issue", "no", "nr", "of", "book", "bk", "part", "pt",
+			"annual", "special", "extra", "omake", "prologue", "epilogue",
+			"第", "巻", "話", "回", "卷", "话", "集", "제", "권", "화":
+		default:
+			return false
+		}
+	}
+	return len(words) > 0 || strings.ContainsFunc(name, unicode.IsDigit)
+}
+
+// nameNumberedBook gives a comic that an older scanner has called "01", like its
+// file, its folder's name too (bookTitle). It reports whether the file has to be
+// read again: another item has that name already, and the file belongs there.
+func (s *Scanner) nameNumberedBook(ctx context.Context, item *media.Item, path string, roots []string) (again bool) {
+	if item.Type != "book" || isEPUB(path) || item.Title != parseBookTitle(path) || slices.Contains(item.LockedFields, "title") {
+		return false
+	}
+	title := bookTitle(path, roots)
+	if title == item.Title || !s.canName(ctx, item.ID, path, func(path string) string { return bookTitle(path, roots) }) {
+		return false
+	}
+	err := s.media.UpdateItemTitle(ctx, item.ID, title, sortTitle(title))
+	if errors.Is(err, media.ErrConflict) {
+		return true
+	}
+	if err != nil {
+		s.logger.WarnContext(ctx, "name comic failed", "item_id", item.ID, "title", title, "err", err)
+		return false
+	}
+	item.Title = title
+	return false
 }
 
 // parseBookTitle returns a clean title from a book file path. Strips

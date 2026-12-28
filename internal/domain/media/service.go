@@ -447,7 +447,9 @@ type Querier interface {
 	SearchMediaItems(ctx context.Context, libraryID uuid.UUID, query string, limit int32) ([]Item, error)
 	FindTopLevelItemByTitleYear(ctx context.Context, libraryID uuid.UUID, itemType, title string, year *int) (*Item, error)
 	FindTopLevelItemsByTitleFlexible(ctx context.Context, libraryID uuid.UUID, itemType, title string) ([]Item, error)
-	FindShowByFolderPrefix(ctx context.Context, libraryID uuid.UUID, folderPrefix string) (*Item, error)
+	// ListShowsInFolder returns the live shows that have active files below a
+	// folder, with these files, the show with the oldest one first.
+	ListShowsInFolder(ctx context.Context, libraryID uuid.UUID, folderPrefix string) ([]ShowFiles, error)
 	ListDuplicateTopLevelItems(ctx context.Context, itemType string, libraryID *uuid.UUID) ([]DuplicatePair, error)
 	ListDuplicateChildItems(ctx context.Context, itemType string, parentID *uuid.UUID) ([]DuplicatePair, error)
 	ListLibraryAudiobookDuplicates(ctx context.Context, libraryID uuid.UUID) ([]DuplicatePair, error)
@@ -466,11 +468,17 @@ type Querier interface {
 	GetMediaFile(ctx context.Context, id uuid.UUID) (File, error)
 	GetMediaFileByPath(ctx context.Context, path string) (File, error)
 	// ListFilesWithHash returns the files of a library with this content; of
-	// each only the ID, FilePath and Status.
+	// each only the ID, MediaItemID, FilePath and Status.
 	ListFilesWithHash(ctx context.Context, libraryID uuid.UUID, hash string) ([]File, error)
 	MoveMissingFile(ctx context.Context, id uuid.UUID, oldPath, newPath string) (File, error)
 	ListRememberedItems(ctx context.Context, libraryID uuid.UUID) ([]RememberedItem, error)
 	ListVersionsOfItems(ctx context.Context, itemIDs []uuid.UUID) ([]FileRef, error)
+	ListShowFiles(ctx context.Context, libraryID uuid.UUID) ([]ShowFiles, error)
+	ListItemsWithSeveralFiles(ctx context.Context, libraryID uuid.UUID) ([]ItemFiles, error)
+	LeaveEventCollections(ctx context.Context, itemID uuid.UUID, events []string) error
+	// MoveEpisode puts an episode in a season of another show, without the
+	// metadata it had from the old one.
+	MoveEpisode(ctx context.Context, id, seasonID uuid.UUID, title string) error
 	// ListItemFilePaths returns the live items of one type at the top of a
 	// library; of each only the ID, Type, TMDBID and FilePaths.
 	ListItemFilePaths(ctx context.Context, libraryID uuid.UUID, itemType string) ([]RememberedItem, error)
@@ -671,10 +679,31 @@ type CreateItemParams struct {
 	// side falls back to resolving the show through existing files under
 	// the same folder instead of creating a duplicate unmatched row.
 	FolderPath string
+	// FolderShared says that the show's file lies in FolderPath itself, and not in
+	// the folder of a season below it. The folder may be one for anything then
+	// (findShowByFolder).
+	FolderShared bool
 	// FilePath is another such hint: the file that the item is looked up for, if
 	// it is the item's own (a film's, not a show's). A missing one of that name,
 	// but for the extension, in the same folder was the same thing (recall).
-	FilePath                  string
+	FilePath string
+	// FileKey is what a home video is known by instead of its title, which says
+	// too little: every year has its "Christmas". Files with one key are one video
+	// (ScanCache.FileKey), and so are copies of one file (FileHash).
+	FileKey  string
+	FileHash *string
+	// Number is the number of an audiobook chapter, which isn't in Index: too many
+	// are wrong (every file tagged as track 1) for finding one by it. But with
+	// another number, it is another chapter of that title.
+	Number *int
+	// FormerItem is the item that the file is on, if it is one the library knows.
+	// A home video stays on it. So does a song or chapter with its title, whatever
+	// the number: the tags were corrected. And an episode that is found on another
+	// show takes it along (moveOrCreate).
+	FormerItem *uuid.UUID
+	// OtherTitles are the titles to try for a new item if another one has Title
+	// already, which can't be there twice at the top of a library.
+	OtherTitles               []string
 	MusicBrainzReleaseID      *uuid.UUID
 	MusicBrainzReleaseGroupID *uuid.UUID
 	MusicBrainzArtistID       *uuid.UUID
@@ -1190,11 +1219,11 @@ func (s *Service) GetFile(ctx context.Context, id uuid.UUID) (*File, error) {
 // longer where it was, and moves its row to path, where the content has turned
 // up. It went missing at an earlier scan, or it was only renamed since the last
 // one. The row is missing until CreateOrUpdateFile stores the file. ErrNotFound
-// when there is none.
-func (s *Service) MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash, path string) (*File, error) {
+// when there is none. from is where the file was.
+func (s *Service) MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash, path string) (file *File, from string, err error) {
 	files, err := s.rw.ListFilesWithHash(ctx, libraryID, hash)
 	if err != nil {
-		return nil, fmt.Errorf("list files with the content of %s: %w", path, err)
+		return nil, "", fmt.Errorf("list files with the content of %s: %w", path, err)
 	}
 	cache := scanCacheFrom(ctx)
 	for _, f := range files {
@@ -1207,17 +1236,17 @@ func (s *Service) MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash
 			continue // another copy was quicker
 		}
 		if err != nil {
-			return nil, fmt.Errorf("move missing file to %s: %w", path, err)
+			return nil, "", fmt.Errorf("move missing file to %s: %w", path, err)
 		}
 		if renamed {
 			if err := s.rememberName(ctx, cache, libraryID, moved.MediaItemID, f.FilePath); err != nil {
-				return nil, fmt.Errorf("items of %s: %w", f.FilePath, err)
+				return nil, "", fmt.Errorf("items of %s: %w", f.FilePath, err)
 			}
 		}
 		s.logger.InfoContext(ctx, "file move detected", "file_id", moved.ID, "old_path", f.FilePath, "new_path", path)
-		return &moved, nil
+		return &moved, f.FilePath, nil
 	}
-	return nil, fmt.Errorf("move missing file to %s: %w", path, ErrNotFound)
+	return nil, "", fmt.Errorf("move missing file to %s: %w", path, ErrNotFound)
 }
 
 // CreateOrUpdateFile upserts a media file record during a scan pass.
@@ -1328,11 +1357,20 @@ func (s *Service) SoftDeleteItemIfEmpty(ctx context.Context, id uuid.UUID) error
 // with the title of one of them, or the same episode or track.
 func (s *Service) RestoreItemAncestry(ctx context.Context, id uuid.UUID) error {
 	err := s.rw.RestoreMediaItemAncestry(ctx, id)
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		return fmt.Errorf("restore item %s: %w (%s)", id, ErrConflict, pgErr.ConstraintName)
+	if name, taken := takenBy(err); taken {
+		return fmt.Errorf("restore item %s: %w (%s)", id, ErrConflict, name)
 	}
 	return err
+}
+
+// takenBy reports whether err says that another item has the place already, the
+// title or the number, and which constraint has seen to it.
+func takenBy(err error) (constraint string, taken bool) {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return pgErr.ConstraintName, true
+	}
+	return "", false
 }
 
 // ListActiveFilesForLibrary returns all active files whose parent item belongs
@@ -1351,6 +1389,43 @@ func (s *Service) ListFileScanSnapshots(ctx context.Context, libraryID uuid.UUID
 		return nil, fmt.Errorf("list file scan snapshots for library %s: %w", libraryID, err)
 	}
 	return snaps, nil
+}
+
+// ListShowFiles returns the live shows of a library with all their active files.
+func (s *Service) ListShowFiles(ctx context.Context, libraryID uuid.UUID) ([]ShowFiles, error) {
+	shows, err := s.rw.ListShowFiles(ctx, libraryID)
+	if err != nil {
+		return nil, fmt.Errorf("list the files of the shows of %s: %w", libraryID, err)
+	}
+	return shows, nil
+}
+
+// ItemFiles is an item with several active files, the oldest first.
+type ItemFiles struct {
+	ID         uuid.UUID
+	Type       string
+	Index      *int
+	FilePaths  []string
+	FileHashes []string // "" for a file that couldn't be read
+}
+
+// ListItemsWithSeveralFiles returns the live items of a library that have more
+// than one active file.
+func (s *Service) ListItemsWithSeveralFiles(ctx context.Context, libraryID uuid.UUID) ([]ItemFiles, error) {
+	items, err := s.rw.ListItemsWithSeveralFiles(ctx, libraryID)
+	if err != nil {
+		return nil, fmt.Errorf("list items with several files %s: %w", libraryID, err)
+	}
+	return items, nil
+}
+
+// LeaveEventCollections takes an item out of the event folders that aren't named
+// like one of these.
+func (s *Service) LeaveEventCollections(ctx context.Context, itemID uuid.UUID, events []string) error {
+	if err := s.rw.LeaveEventCollections(ctx, itemID, events); err != nil {
+		return fmt.Errorf("event collections of %s: %w", itemID, err)
+	}
+	return nil
 }
 
 // ListVersions returns the active files of those of the items that have several.
@@ -1841,7 +1916,11 @@ func (s *Service) FindOrCreateItem(ctx context.Context, p CreateItemParams) (*It
 		return it
 	}
 
-	if found := s.findItemByTitle(ctx, p); found != nil {
+	found, err := s.findItem(ctx, p)
+	if err != nil {
+		return nil, fmt.Errorf("find media item: %w", err)
+	}
+	if found != nil {
 		return remember(found), nil
 	}
 	if back, err := s.recall(ctx, p); err != nil {
@@ -1849,15 +1928,23 @@ func (s *Service) FindOrCreateItem(ctx context.Context, p CreateItemParams) (*It
 	} else if back != nil {
 		return remember(back), nil
 	}
-	item, err := s.rw.CreateMediaItem(ctx, p)
+	item, err := s.createItem(ctx, p)
 	if err != nil {
 		// If a concurrent goroutine just created the same item, retry search.
-		if found := s.findItemByTitle(ctx, p); found != nil {
+		if found, ferr := s.findItem(ctx, p); ferr == nil && found != nil {
 			return remember(found), nil
 		}
 		return nil, fmt.Errorf("create media item: %w", err)
 	}
 	return remember(&item), nil
+}
+
+// findItem looks an item up by its title, or a home video by its file.
+func (s *Service) findItem(ctx context.Context, p CreateItemParams) (*Item, error) {
+	if p.FileKey != "" {
+		return s.findByFile(ctx, p)
+	}
+	return s.findItemByTitle(ctx, p), nil
 }
 
 // scanCacheFor returns the scan cache on ctx and p's key in it, or nil when
@@ -1991,8 +2078,13 @@ func (s *Service) ListFoldedTrackItemIDs(ctx context.Context, libraryID uuid.UUI
 // UpdateItemTitle sets an item's title and sort title and nothing else.
 // UpdateItemMetadata would also rewrite year, genres, duration and the rest
 // from its params, which a caller holding only a new title doesn't have.
+// ErrConflict when another item has that title already (see createItem).
 func (s *Service) UpdateItemTitle(ctx context.Context, id uuid.UUID, title, sortTitle string) error {
-	if err := s.rw.UpdateMediaItemTitle(ctx, id, title, sortTitle); err != nil {
+	err := s.rw.UpdateMediaItemTitle(ctx, id, title, sortTitle)
+	if name, taken := takenBy(err); taken {
+		return fmt.Errorf("update item title %s: %w (%s)", id, ErrConflict, name)
+	}
+	if err != nil {
 		return fmt.Errorf("update item title %s: %w", id, err)
 	}
 	return nil
@@ -2090,7 +2182,7 @@ func (s *Service) FindOrCreateHierarchyItem(ctx context.Context, p CreateItemPar
 	} else if back != nil {
 		return remember(back), nil
 	}
-	item, err := s.rw.CreateMediaItem(ctx, p)
+	item, err := s.moveOrCreate(ctx, p)
 	if err != nil {
 		// Concurrent insert race — retry search.
 		if found := s.findHierarchyItem(ctx, p); found != nil {
@@ -2123,6 +2215,12 @@ func (s *Service) FindOrCreateHierarchyItem(ctx context.Context, p CreateItemPar
 // and the first one in index order must not take a file that plainly
 // belongs to the other.
 //
+// With one title and two numbers they are two items: an album can have two
+// "Interlude"s, and an episode be called like its neighbour's number. Unless
+// the file is on that one already, and its tags were corrected. Or another
+// song has the number: then this one is from an edition of the album that has
+// them in another order.
+//
 // Titles compare as SameTitle has them. normalizeTitle alone folds a title
 // in another script ("東京", "Кино") to nothing, so each such sibling
 // matched every other by title: every file of a Japanese album resolved to
@@ -2136,19 +2234,28 @@ func (s *Service) findHierarchyItem(ctx context.Context, p CreateItemParams) *It
 		}
 		pKey := titleKeyOf(p.Title) // loop-invariant; hoist out (see findItemByTitle)
 		pDisc := TrackDisc(p.DiscNumber)
-		var partial *Item
+		number := p.number()
+		var partial, namesake *Item
 		for i := range children {
 			c := &children[i]
 			if c.Type != p.Type {
 				continue
 			}
 			byIndex, byTitle := siblingMatch(c, p, pKey, pDisc)
-			if byIndex && byTitle {
+			switch {
+			case byIndex && byTitle:
 				return c
-			}
-			if partial == nil && (byIndex || byTitle) {
+			case byTitle && number != nil && c.Index != nil && *c.Index != *number:
+				if former := p.FormerItem != nil && *p.FormerItem == c.ID; former || namesake == nil {
+					namesake = c
+				}
+			case partial == nil && (byIndex || byTitle):
 				partial = c
 			}
+		}
+		if namesake != nil && (p.FormerItem != nil && *p.FormerItem == namesake.ID ||
+			p.Type == "track" && partial != nil && titleKeyOf(partial.Title) != pKey) {
+			return namesake
 		}
 		return partial
 	}
@@ -2164,9 +2271,7 @@ func (s *Service) findHierarchyItem(ctx context.Context, p CreateItemParams) *It
 	// rename, but the canonical row's existing episode files still live in
 	// this folder — resolve through them rather than creating a duplicate.
 	if p.Type == "show" && p.FolderPath != "" {
-		if found, err := s.rw.FindShowByFolderPrefix(ctx, p.LibraryID, p.FolderPath); err == nil && found != nil {
-			return found
-		}
+		return s.findShowByFolder(ctx, p)
 	}
 	return nil
 }
@@ -2183,6 +2288,33 @@ func siblingMatch(c *Item, p CreateItemParams, pKey titleKey, pDisc int) (byInde
 	byTitle = p.Title != "" && titleKeyOf(c.Title) == pKey &&
 		(c.DiscNumber == nil || *c.DiscNumber == pDisc)
 	return byIndex, byTitle
+}
+
+// number is the number that p has among its siblings, if it is known.
+func (p *CreateItemParams) number() *int {
+	if p.Index != nil {
+		return p.Index
+	}
+	return p.Number
+}
+
+// moveOrCreate makes a new item. But an episode that was on another show by
+// mistake, with nothing else on its item, moves that one: the watch progress is
+// the episode's.
+func (s *Service) moveOrCreate(ctx context.Context, p CreateItemParams) (Item, error) {
+	if p.Type == "episode" && p.FormerItem != nil && p.ParentID != nil {
+		item, err := s.liveItem(ctx, *p.FormerItem)
+		if err != nil {
+			return Item{}, err
+		}
+		if item != nil && item.Type == p.Type && sameNumber(item.Index, p.Index) {
+			if err := s.rw.MoveEpisode(ctx, item.ID, *p.ParentID, p.Title); err != nil {
+				return Item{}, err
+			}
+			return s.rw.GetMediaItem(ctx, item.ID)
+		}
+	}
+	return s.rw.CreateMediaItem(ctx, p)
 }
 
 func mapNotFound(err error) error {

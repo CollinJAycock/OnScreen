@@ -30,10 +30,13 @@ func TestFileTitle(t *testing.T) {
 		{"show", "/tv/Show/Season 01/Show - S01E02.mkv", "Show", 0},
 		{"show", "/tv/[Group] Mushishi-01 [BD].mkv", "Mushishi", 0},
 		{"show", "/tv/Show/Season 01/extra.mkv", "", 0},
-		{"book", "/books/Comic 01.cbz", "", 0},
-		{"home_video", "/home/Film (2020).mkv", "", 0},
+		{"book", "/books/Comic 01.cbz", "Comic 01", 0},
+		{"book", "/books/Batman/01.cbz", "Batman 01", 0},
+		{"book", "/books/Book.epub", "", 0},
+		{"home_video", "/home/2024-05-01 Beach.mkv", "Beach", 0},
+		{"episode", "/tv/Show/Season 01/Show - S01E02.mkv", "", 0},
 	} {
-		title, year := fileTitle(tc.itemType, tc.path)
+		title, year := fileTitle(tc.itemType, tc.path, []string{"/books", "/home"})
 		if got := year; title != tc.title || (got == nil) != (tc.year == 0) || got != nil && *got != tc.year {
 			t.Errorf("%s %s: %q, %v; want %q, %d", tc.itemType, tc.path, title, got, tc.title, tc.year)
 		}
