@@ -2205,7 +2205,7 @@ func TestSearchShow_AnimeCrossHarvestsTMDBID(t *testing.T) {
 	)
 	enricher.SetAniListFn(func() AniListAgent { return anilist })
 
-	res := enricher.searchShow(context.Background(), tmdb, "Solo Leveling", 2024, true)
+	res := enricher.searchShow(context.Background(), tmdb, "Solo Leveling", 2024, true, folderName{})
 	if res == nil {
 		t.Fatal("expected non-nil result, got nil")
 	}
@@ -2248,7 +2248,7 @@ func TestSearchShow_NonAnimeStaysFirstMatch(t *testing.T) {
 		return anilist
 	})
 
-	res := enricher.searchShow(context.Background(), tmdb, "Show", 2020, false)
+	res := enricher.searchShow(context.Background(), tmdb, "Show", 2020, false, folderName{})
 	if res == nil || res.TMDBID != 100 {
 		t.Fatalf("got %+v, want TMDB result", res)
 	}
@@ -2289,7 +2289,7 @@ func TestSearchShow_AnimeCrossRefTriesAniListNames(t *testing.T) {
 	e := NewEnricher(func() metadata.Agent { return tmdb }, nil, nil, nil, slog.Default())
 	e.SetAniListFn(func() AniListAgent { return anilist })
 
-	res := e.searchShow(context.Background(), tmdb, "Shingeki no Kyojin", 2013, true)
+	res := e.searchShow(context.Background(), tmdb, "Shingeki no Kyojin", 2013, true, folderName{})
 	if res == nil || res.AniListID != 16498 || res.TMDBID != 1429 {
 		t.Fatalf("got %+v, want AniList 16498 with TMDB 1429 harvested", res)
 	}
@@ -2319,7 +2319,7 @@ func TestSearchShow_NonAnimeAniListMustNameTheShow(t *testing.T) {
 			e.SetAniListFn(func() AniListAgent { return &stubAniListAgent{result: monster} })
 			e.SetTVDBFallbackFn(func() TVDBFallback { return &mockTVDB{searchSeriesResult: tvdbShow} })
 
-			res := e.searchShow(context.Background(), tmdb, "Monster", tc.year, false)
+			res := e.searchShow(context.Background(), tmdb, "Monster", tc.year, false, folderName{})
 			if res == nil || res.AniListID != tc.wantAL || res.TVDBID != tc.wantTVD {
 				t.Fatalf("got %+v, want AniList %d / TVDB %d", res, tc.wantAL, tc.wantTVD)
 			}

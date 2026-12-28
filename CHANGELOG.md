@@ -121,6 +121,13 @@ API change lands only when every first-party client moves with it — see
 - **Adding a file to a film keeps the film's match.** The server looked the film
   up by its title again, so one that you had matched by hand could get the
   details of another film of that title. It goes by the film's TMDB ID now.
+- **The TMDB ID in a folder's name is used.** A new film or show in "Hero (2018)
+  {tmdb-123}" was looked up by its title all the same. That could find another one
+  of that name, whose ID then replaced the folder's. It goes by the ID now. If
+  TMDB doesn't know it, or has something with another title and another year under
+  it, the title decides as before. Anime libraries still ask AniList first; there,
+  `[anilist-123]` in the folder's name says which one it is. TVDB and IMDb IDs
+  aren't looked up yet, and what is matched already stays so: use Fix Match.
 - **Different things no longer share an entry.** Some came out as versions of one
   title: the shows in a folder that isn't named after them, home videos of one
   title ("2023-12-24 Christmas" and "2024-12-24 Christmas"), comics that only

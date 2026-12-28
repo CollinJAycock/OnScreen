@@ -41,7 +41,7 @@ func TestEnrich_ByTheIDItHas(t *testing.T) {
 		{name: "matched before", item: media.Item{TMDBID: &id, OriginalTitle: str("O")}, want: "by id"},
 		{name: "matched before, no original title", item: media.Item{TMDBID: &id, Summary: str("S")}, want: "by id"},
 		{name: "not matched", item: media.Item{Summary: str("S")}, want: "by title"},
-		{name: "new, with the id of its folder", item: media.Item{TMDBID: &id}, want: "by title"},
+		{name: "new, with an id that its folder hasn't got any more", item: media.Item{TMDBID: &id}, want: "by title"},
 		{name: "the id is gone", item: media.Item{TMDBID: &id, OriginalTitle: str("O")}, byIDErr: errors.New("404"), want: "by title"},
 		{name: "refreshed by hand", item: media.Item{TMDBID: &id, OriginalTitle: str("O")}, byHand: true, want: "by title"},
 		{name: "anime", item: media.Item{TMDBID: &id, OriginalTitle: str("O")}, anime: true, want: "by title"},

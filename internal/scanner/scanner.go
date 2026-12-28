@@ -2063,9 +2063,10 @@ func (s *Scanner) processShowHierarchy(ctx context.Context, libraryID uuid.UUID,
 	//        twice as `[ToonsHub] My Hero Academia` and then later
 	//        renamed to `My Hero Academia {tmdb-65930}` collapses
 	//        onto a single row);
-	//      - a fresh insert starts with the IDs already set, so the
-	//        enricher can `RefreshTV` directly instead of falling
-	//        back to a fuzzy title search that may miss.
+	//      - a fresh insert starts with the IDs already set. The
+	//        enricher reads the folder's name as well (inFolderName)
+	//        and looks the show up by its TMDB or AniList ID, instead
+	//        of a fuzzy title search that may miss.
 	showDir := showDirFromFile(path)
 	folderIDs := ParseFolderIDs(filepath.Base(showDir))
 	inSeasonFolder := filepath.Clean(showDir) != filepath.Clean(filepath.Dir(path))

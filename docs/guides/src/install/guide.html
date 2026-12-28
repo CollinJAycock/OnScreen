@@ -936,6 +936,7 @@ server {
     Some Movie (2001) cd1.mkv
     Some Movie (2001) cd2.mkv</code></pre>
 <ul>
+  <li><strong>IDs</strong>: <code>{tmdb-123}</code> or <code>[tmdbid-123]</code> in the folder's name says which movie it is, where the title alone could find another one. It works for shows too, and in anime libraries <code>{anilist-123}</code> does.</li>
   <li><strong>Editions</strong> (labels in the version picker): Plex's <code>{edition-...}</code> in the file or folder name, Jellyfin's <code>Title (Year) - Label</code> suffix, and common tags after the year such as <code>[Extended]</code>, Director's Cut, Extended Edition, Theatrical, Unrated, Uncut, IMAX, Remastered.</li>
   <li><strong>Multi-part movies</strong>: <code>cd</code>, <code>part</code>, <code>pt</code>, <code>disc</code>, <code>disk</code> or <code>dvd</code> with a number, or <code>-a</code>/<code>-b</code>, after the year. They play as one movie on every app (the server joins the parts, so they are remuxed or transcoded, never direct-played). Part words <em>before</em> the year (&ldquo;Dune Part One (2021)&rdquo;) are part of the title.</li>
 </ul>

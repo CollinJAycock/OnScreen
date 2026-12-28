@@ -725,6 +725,14 @@ func (e *Enricher) enrichMovie(ctx context.Context, agent metadata.Agent, item *
 			result = nil
 		}
 	}
+	if folder := inFolderName(ctx, filepath.Dir(file.FilePath), searchTitle, year); result == nil && folder.TMDBID != 0 {
+		result, err = agent.RefreshMovie(ctx, folder.TMDBID)
+		if err != nil || result == nil || !folder.fits(result.Year, result.Title, result.OriginalTitle) {
+			e.logger.InfoContext(ctx, "the id in the folder's name leads to no film, or another one; falling back to title search",
+				"item_id", item.ID, "title", searchTitle, "tmdb_id", folder.TMDBID, "err", err)
+			result = nil
+		}
+	}
 	if result == nil {
 		// The probed runtime tells apart films sharing a title and year
 		// ("Hero" 2018 is five films on TMDB) when the agent can use it.
@@ -1115,7 +1123,7 @@ func (e *Enricher) enrichShow(ctx context.Context, agent metadata.Agent, item *m
 	if result == nil {
 		isAnime := e.libraryIsAnime(ctx, item.LibraryID)
 		if result = e.knownShow(ctx, agent, item, isAnime); result == nil {
-			result = e.searchShow(ctx, agent, searchTitle, year, isAnime)
+			result = e.searchShow(ctx, agent, searchTitle, year, isAnime, inFolderName(ctx, showDir, searchTitle, year))
 		}
 	}
 	if result == nil {
@@ -3015,8 +3023,9 @@ func (e *Enricher) relPath(absPath string) string {
 // knownTMDBID is the TMDB id of an item that was matched before, to look it up
 // by, or 0 to search for it by its title. The match may be one made by hand, or
 // the title an edited one, and a search would find another film. (With an id but
-// nothing else from a provider, the item is new, and the id its folder's.)
-// Refreshing by hand does search again.
+// nothing else from a provider, the item is new, and the id its folder's. That is
+// looked up as well, but checked: see folderName.) Refreshing by hand does search
+// again.
 func knownTMDBID(ctx context.Context, item *media.Item) int {
 	if item.TMDBID == nil || item.OriginalTitle == nil && item.Summary == nil || shouldForceReenrich(ctx) {
 		return 0
@@ -3041,6 +3050,66 @@ func (e *Enricher) knownShow(ctx context.Context, agent metadata.Agent, item *me
 	return result
 }
 
+// folderName is what the name of a film's or show's folder says about it:
+// "Film (2020) {tmdb-123}".
+type folderName struct {
+	FolderIDs
+	titles []string // the folder's title, and the file's
+	years  []int    // and their years; 0: it has none
+}
+
+// inFolderName reads the name of a film's or show's folder. title and year are
+// what its file says. An id there is as good as one in an NFO: somebody, or
+// Radarr, has looked it up. But refreshing by hand searches by title.
+func inFolderName(ctx context.Context, dir, title string, year int) folderName {
+	if shouldForceReenrich(ctx) {
+		return folderName{}
+	}
+	name := filepath.Base(dir)
+	folder := folderName{FolderIDs: ParseFolderIDs(name), titles: []string{title}, years: []int{year}}
+	if t, y := cleanTitle(StripFolderIDMarkers(name)); y != nil {
+		folder.titles, folder.years = append(folder.titles, t), append(folder.years, *y)
+	} else {
+		folder.titles = append(folder.titles, t)
+	}
+	return folder
+}
+
+// fits reports whether what a provider has under an id in the folder's name can be
+// what lies in the folder. The id can be wrong, or of the wrong kind, such as a
+// film's on the folder of a show. A title says little: it may be in another
+// language. So the year has to be another one as well.
+func (f folderName) fits(year int, titles ...string) bool {
+	if slices.ContainsFunc(f.titles, func(title string) bool { return metadata.HasTitle(titles, title) }) {
+		return true
+	}
+	known := false
+	for _, y := range f.years {
+		if y != 0 && year != 0 {
+			known = true
+			if metadata.YearDistance(year, y) <= 1 {
+				return true
+			}
+		}
+	}
+	return !known
+}
+
+// showWithID asks a provider for the show with an id from the folder's name. nil:
+// there is none, or it leads to no show, or to another one.
+func (e *Enricher) showWithID(ctx context.Context, folder folderName, provider string, id int, look func(context.Context, int) (*metadata.TVShowResult, error)) *metadata.TVShowResult {
+	if id == 0 {
+		return nil
+	}
+	r, err := look(ctx, id)
+	if err != nil || r == nil || !folder.fits(r.FirstAirYear, r.Title, r.OriginalTitle) {
+		e.logger.InfoContext(ctx, "the id in the folder's name leads to no show, or another one; falling back to title search",
+			"titles", folder.titles, "provider", provider, "id", id, "err", err)
+		return nil
+	}
+	return r
+}
+
 // searchShow runs the show-metadata agent chain in the order
 // dictated by the library's is_anime flag and returns the first
 // non-nil result, or nil when every agent missed.
@@ -3053,8 +3122,16 @@ func (e *Enricher) knownShow(ctx context.Context, agent metadata.Agent, item *me
 // non-anime libraries it stays as a fallback to avoid spurious
 // matches against Western shows that share a title with an anime.
 // TVDB stays the universal last-ditch fallback in both orders.
-func (e *Enricher) searchShow(ctx context.Context, agent metadata.Agent, title string, year int, isAnimeLibrary bool) *metadata.TVShowResult {
+//
+// Where the show's folder has TMDB's or AniList's id in its name, TMDB or AniList
+// isn't searched, but asked for that. In an anime library with TMDB's id, AniList
+// still comes first, as long as its best guess can be the show with that id.
+func (e *Enricher) searchShow(ctx context.Context, agent metadata.Agent, title string, year int, isAnimeLibrary bool, folder folderName) *metadata.TVShowResult {
+	byID := e.showWithID(ctx, folder, "tmdb", folder.TMDBID, agent.RefreshTV)
 	tryTMDB := func(name string) *metadata.TVShowResult {
+		if byID != nil {
+			return byID
+		}
 		r, err := agent.SearchTV(ctx, name, year)
 		if err != nil || r == nil {
 			e.logger.InfoContext(ctx, "tmdb tv search found no result",
@@ -3063,8 +3140,24 @@ func (e *Enricher) searchShow(ctx context.Context, agent metadata.Agent, title s
 		}
 		return r
 	}
-	tryAniList := func() *metadata.TVShowResult {
-		return e.anilistShowFallback(ctx, title, year, nil)
+	tryAniList := func() (r *metadata.TVShowResult, certain bool) {
+		if folder.AniListID != 0 && e.anilistFn != nil {
+			if client := e.anilistFn(); client != nil {
+				if r := e.showWithID(ctx, folder, "anilist", folder.AniListID, client.GetAnimeByID); r != nil {
+					return r, true
+				}
+			}
+		}
+		r = e.anilistShowFallback(ctx, title, year, nil)
+		if r != nil && byID != nil {
+			onTMDB := folderName{titles: []string{byID.Title, byID.OriginalTitle}, years: []int{byID.FirstAirYear}}
+			if !onTMDB.fits(r.FirstAirYear, r.Title, r.OriginalTitle) {
+				e.logger.InfoContext(ctx, "anilist match refused: not the show with the id in the folder's name",
+					"title", title, "tmdb_id", byID.TMDBID, "tmdb_title", byID.Title, "anilist_title", r.Title, "anilist_year", r.FirstAirYear)
+				return nil, false
+			}
+		}
+		return r, false
 	}
 	tryTVDB := func(name string) *metadata.TVShowResult {
 		return e.tvdbShowFallback(ctx, name, year, nil)
@@ -3078,7 +3171,7 @@ func (e *Enricher) searchShow(ctx context.Context, agent metadata.Agent, title s
 		// time. Without harvesting these IDs at show-match time, the
 		// episode rows have no description / air date / rating
 		// because there's no agent ID to dispatch GetEpisode against.
-		if primary := tryAniList(); primary != nil {
+		if primary, _ := tryAniList(); primary != nil {
 			// Best-effort cross-references. Each agent miss leaves the
 			// corresponding ID at 0; the show row still gets the
 			// AniList text fields and IDs we already have. TMDB and
@@ -3099,8 +3192,11 @@ func (e *Enricher) searchShow(ctx context.Context, agent metadata.Agent, title s
 					primary.Studios, primary.StudiosChecked = tmdb.Studios, true
 				}
 			}
-			if tvdb := firstShow(names, tryTVDB); tvdb != nil {
-				if primary.TVDBID == 0 {
+			if byID != nil && primary.TVDBID == 0 {
+				primary.TVDBID = byID.TVDBID // surer than a search
+			}
+			if primary.TVDBID == 0 {
+				if tvdb := firstShow(names, tryTVDB); tvdb != nil {
 					primary.TVDBID = tvdb.TVDBID
 				}
 			}
@@ -3121,13 +3217,13 @@ func (e *Enricher) searchShow(ctx context.Context, agent metadata.Agent, title s
 	if r := tryTMDB(title); r != nil {
 		return r
 	}
-	if r := tryAniList(); r != nil {
+	if r, certain := tryAniList(); r != nil {
 		// AniList answers with its single best guess, fuzzy by design:
 		// right where it is the primary source, but here it is only a
 		// fallback and must name the same show, as TMDB and TVDB must.
 		name, _, _ := metadata.SplitShowQualifier(title)
 		cand := metadata.Candidate{Titles: []string{r.Title, r.OriginalTitle}, Year: r.FirstAirYear}
-		if len(metadata.MatchTitle(name, year, []metadata.Candidate{cand})) > 0 {
+		if certain || len(metadata.MatchTitle(name, year, []metadata.Candidate{cand})) > 0 {
 			return r
 		}
 		e.logger.InfoContext(ctx, "anilist match refused outside an anime library: different show",

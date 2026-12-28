@@ -504,12 +504,18 @@ func (p provider) SearchMovie(ctx context.Context, title string, _ int) (*metada
 	return p.RefreshMovie(ctx, p.id(title))
 }
 func (p provider) RefreshMovie(_ context.Context, id int) (*metadata.MovieResult, error) {
+	if id >= len(*p.titles) {
+		return nil, fmt.Errorf("movie %d: 404", id)
+	}
 	return &metadata.MovieResult{TMDBID: id, Title: (*p.titles)[id], Year: 2020, Summary: "about " + (*p.titles)[id], PosterURL: "poster", FanartURL: "fanart"}, nil
 }
 func (p provider) SearchTV(ctx context.Context, title string, _ int) (*metadata.TVShowResult, error) {
 	return p.RefreshTV(ctx, p.id(title))
 }
 func (p provider) RefreshTV(_ context.Context, id int) (*metadata.TVShowResult, error) {
+	if id >= len(*p.titles) {
+		return nil, fmt.Errorf("show %d: 404", id)
+	}
 	return &metadata.TVShowResult{TMDBID: id, Title: (*p.titles)[id], Summary: "about " + (*p.titles)[id], PosterURL: "poster", FanartURL: "fanart"}, nil
 }
 func (provider) GetSeason(_ context.Context, _, season int) (*metadata.SeasonResult, error) {
