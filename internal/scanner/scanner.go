@@ -152,6 +152,12 @@ type MediaService interface {
 	MergeCrossParentAudiobooks(ctx context.Context, libraryID uuid.UUID) (media.DedupeResult, error)
 	PrunePhantomAudiobooks(ctx context.Context, libraryID uuid.UUID) (int, error)
 	RepairMergedAudiobooks(ctx context.Context, libraryID uuid.UUID) (int, int64, error)
+	// FindRecording says which DVR recording a file is, AddRecording files it
+	// under an item of its own, and GiveRecordingsOwnItems splits up those that
+	// share one.
+	FindRecording(ctx context.Context, libraryID uuid.UUID, path string) (media.Recording, bool, error)
+	AddRecording(ctx context.Context, r media.Recording, p media.CreateFileParams) (*media.File, bool, error)
+	GiveRecordingsOwnItems(ctx context.Context, libraryID uuid.UUID) (int, error)
 	PruneEmptyBookAuthors(ctx context.Context, libraryID uuid.UUID) (int, error)
 	UpsertEventCollection(ctx context.Context, libraryID uuid.UUID, name string) (uuid.UUID, error)
 	AddItemToCollection(ctx context.Context, collectionID, mediaItemID uuid.UUID) error
@@ -603,6 +609,19 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 		} else if restored > 0 {
 			s.logger.InfoContext(ctx, "audiobook merge repair: restored books merged by the old dedupe",
 				"library_id", libraryID, "books", restored, "files_to_reimport", reimport)
+		}
+	}
+
+	// DVR: recordings that releases up to 3.2.1 filed under one item get one
+	// each, and those a scan has moved are linked to the item they're on.
+	// Before the file pass, so that it sees the items as they are then, and
+	// TMDB isn't asked about a title that an item no longer has.
+	if libraryType == "dvr" {
+		if moved, err := s.media.GiveRecordingsOwnItems(ctx, libraryID); err != nil {
+			s.logger.WarnContext(ctx, "give recordings their own items", "library_id", libraryID, "err", err)
+		} else if moved > 0 {
+			s.logger.InfoContext(ctx, "recordings that shared a library item have their own now",
+				"library_id", libraryID, "recordings", moved)
 		}
 	}
 
@@ -1156,6 +1175,24 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	existing, fromSnapshot, existingErr := s.existingFile(ctx, path)
 	haveExisting := existingErr == nil
 
+	// A new file in a DVR library is a recording, unless somebody has put it
+	// there. One that is still running is left to the DVR worker, which adds it
+	// when it has finished, and asks for a scan then. Until then it can't be
+	// played, and in a watched library this scan runs seconds after the
+	// recording has started.
+	var (
+		recording media.Recording
+		recorded  bool // and not in the library yet
+	)
+	if libraryType == "dvr" && !haveExisting {
+		if recording, recorded, err = s.media.FindRecording(ctx, libraryID, path); err != nil {
+			return nil, nil, false, err
+		}
+		if recorded && recording.Running() {
+			return nil, nil, false, nil
+		}
+	}
+
 	// (Sticky-tombstone gate removed when "delete = hard delete"
 	// landed. status='deleted' rows can't exist anymore — a deletion
 	// is a real DELETE, so a known path always reflects an active or
@@ -1481,7 +1518,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		if item.Type == "movie" {
 			_, _, naming = parseMovieFilename(path)
 		}
-	} else {
+	} else if !recorded { // AddRecording below has the item for one
 		title, year := parseFilename(path)
 		itemType := fileTypeForLibrary(libraryType)
 		if itemType == "movie" {
@@ -1525,7 +1562,6 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	}
 
 	p := media.CreateFileParams{
-		MediaItemID:     item.ID,
 		KeepItem:        libraryType == "dvr",
 		FilePath:        path,
 		FileSize:        info.Size,
@@ -1563,17 +1599,34 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		p.ReplayGainKnown = musicTags.TagsRead
 	}
 
-	file, isNew, err := s.media.CreateOrUpdateFile(ctx, p)
+	var (
+		file  *media.File
+		isNew bool
+	)
+	if recorded {
+		// The DVR worker didn't add it: the recording failed, or there was no
+		// DVR library then.
+		file, isNew, err = s.media.AddRecording(ctx, recording, p)
+	} else {
+		p.MediaItemID = item.ID
+		file, isNew, err = s.media.CreateOrUpdateFile(ctx, p)
+	}
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("upsert file: %w", err)
 	}
-	// The DVR worker filed the recording under its own item meanwhile. The one
-	// made from the file's name is left empty, for the scan's cleanup.
-	if p.KeepItem && file.MediaItemID != item.ID {
-		if own, err := s.media.GetItem(ctx, file.MediaItemID); err == nil {
-			scanStateFrom(ctx).touch(item.ID)
-			item = own
+	// AddRecording has picked the item. And a known recording can have been
+	// filed under one of its own meanwhile, by the DVR worker or another scan.
+	if p.KeepItem && (item == nil || file.MediaItemID != item.ID) {
+		if item, err = s.media.GetItem(ctx, file.MediaItemID); err != nil {
+			return nil, nil, false, fmt.Errorf("item of %s: %w", path, err)
 		}
+	}
+	// The DVR worker adds a recording unread. To what waits for a scan to find
+	// something new (seek-bar thumbnails, the message about new content), it is
+	// new when it is first read.
+	if libraryType == "dvr" && haveExisting && existing.FileHash == nil &&
+		s.awaitsProbe(ctx, libraryType, path, existing, fromSnapshot) {
+		isNew = true
 	}
 	replaced := haveExisting && existing.FileHash != nil && hash != nil && *existing.FileHash != *hash
 	s.confirmLater(ctx, file.ID, path, info, replaced)

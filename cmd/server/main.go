@@ -1226,7 +1226,14 @@ func run() error {
 			}
 			return uuid.Nil, nil
 		},
-		&dvrMediaCreator{svc: mediaSvc},
+		&dvrMediaCreator{svc: mediaSvc, logger: logger, scan: scanRecording(
+			func(ctx context.Context, id uuid.UUID) ([]string, error) {
+				lib, err := libSvc.Get(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				return lib.Paths, nil
+			}, libEnqueuer.TriggerDirectoryScan)},
 		logger)
 
 	// DVR post-processing (remux / transcode / commercials / script). Queued

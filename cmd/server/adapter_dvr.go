@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/google/uuid"
@@ -385,49 +385,51 @@ func (a *dvrAdapter) ListTunerDevices(ctx context.Context) ([]livetv.TunerDevice
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 // dvrMediaCreator wires livetv.DVRWorker into media.Service so a
-// finalized recording lands in a media_items row (+ media_files row for
-// its on-disk .mp4) that the existing player/library paths can surface.
+// finalized recording lands in a media_items row of its own (+ media_files
+// row for its on-disk .mp4) that the existing player/library paths can surface.
 type dvrMediaCreator struct {
 	svc *media.Service
+	// scan asks for a scan of an added recording (see scanRecording). nil: the
+	// next scheduled one reads it.
+	scan   func(ctx context.Context, libraryID uuid.UUID, path string) error
+	logger *slog.Logger
 }
 
 func (c *dvrMediaCreator) CreateDVRMediaItem(ctx context.Context, p livetv.DVRMediaItemParams) (uuid.UUID, error) {
-	mediaType := "movie"
-	if p.SeasonNum != nil && p.EpisodeNum != nil {
-		mediaType = "episode"
-	}
-	// Convert pointer-to-int32 → *int for media.CreateItemParams.
-	var year *int
-	if p.AiredAt != nil {
-		y := p.AiredAt.Year()
-		year = &y
-	}
-	// FindOrCreateItem is idempotent on title/type/library so a second
-	// finalize after retry doesn't produce duplicate media_items rows.
-	item, err := c.svc.FindOrCreateItem(ctx, media.CreateItemParams{
-		LibraryID:             p.LibraryID,
-		Type:                  mediaType,
-		Title:                 p.Title,
-		SortTitle:             p.Title,
-		Year:                  year,
-		OriginallyAvailableAt: p.AiredAt,
-	})
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("create dvr media item: %w", err)
-	}
-	// File row points at the captured MP4. Size + container come from
-	// statting the file — scheduled scanner will re-probe codecs on its
-	// next pass so we don't shell out to ffprobe in the hot path. If a scan
-	// got to the file before this, it has the codecs already.
 	fi, err := os.Stat(p.FilePath)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("stat capture: %w", err)
 	}
-	if err := c.svc.AddRecording(ctx, item.ID, p.FilePath, fi.Size(), "mp4"); err != nil {
-		return uuid.Nil, fmt.Errorf("create dvr media file: %w", err)
+	r := media.Recording{
+		LibraryID: p.LibraryID,
+		Title:     p.Title,
+		Season:    int32PtrToIntPtr(p.SeasonNum),
+		Episode:   int32PtrToIntPtr(p.EpisodeNum),
+		StartsAt:  fi.ModTime(),
 	}
-	_ = filepath.Base(p.FilePath) // filepath stays in imports for future use
-	return item.ID, nil
+	if p.Subtitle != nil {
+		r.Subtitle = *p.Subtitle
+	}
+	if p.AiredAt != nil {
+		r.StartsAt = *p.AiredAt
+	}
+	// File row points at the captured MP4. Size + container come from
+	// statting the file — the scan asked for below probes the codecs, so we
+	// don't shell out to ffprobe in the hot path. If a scan got to the file
+	// before this, it has the codecs already.
+	container := "mp4"
+	file, _, err := c.svc.AddRecording(ctx, r, media.CreateFileParams{
+		FilePath: p.FilePath, FileSize: fi.Size(), Container: &container,
+	})
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("add dvr recording: %w", err)
+	}
+	if c.scan != nil {
+		if err := c.scan(ctx, p.LibraryID, p.FilePath); err != nil {
+			c.logger.WarnContext(ctx, "scan of a new recording not started", "path", p.FilePath, "err", err)
+		}
+	}
+	return file.MediaItemID, nil
 }
 
 // uuidPtrToPg converts a *uuid.UUID (nil = NULL) to the pgtype.UUID

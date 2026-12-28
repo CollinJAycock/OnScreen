@@ -30,6 +30,12 @@ type mockMediaService struct {
 	hierarchyCalls []media.CreateItemParams
 	// repairCalls counts RepairMergedAudiobooks calls.
 	repairCalls int
+	// ownItemCalls has, for each GiveRecordingsOwnItems call, how many files
+	// had been stored before it.
+	ownItemCalls []int
+	// recordings is the DVR's list, by file. recordingCalls are AddRecording's.
+	recordings     map[string]media.Recording
+	recordingCalls []media.Recording
 	// hierarchyFind, when set, lets FindOrCreateHierarchyItem return an
 	// existing item (non-nil result) instead of always creating one.
 	hierarchyFind func(p media.CreateItemParams) *media.Item
@@ -477,6 +483,25 @@ func (m *mockMediaService) MergeCrossParentAudiobooks(_ context.Context, library
 	return m.dedupeResult, m.dedupeErr
 }
 func (m *mockMediaService) PrunePhantomAudiobooks(_ context.Context, _ uuid.UUID) (int, error) {
+	return 0, nil
+}
+func (m *mockMediaService) FindRecording(_ context.Context, libraryID uuid.UUID, path string) (media.Recording, bool, error) {
+	r, ok := m.recordings[path]
+	if !ok {
+		r, ok = media.RecordingFromFileName(path)
+	}
+	r.LibraryID = libraryID
+	return r, ok, nil
+}
+func (m *mockMediaService) AddRecording(ctx context.Context, r media.Recording, p media.CreateFileParams) (*media.File, bool, error) {
+	m.recordingCalls = append(m.recordingCalls, r)
+	it := &media.Item{ID: uuid.New(), LibraryID: r.LibraryID, Type: "movie", Title: r.Title}
+	m.items[it.ID] = it
+	p.MediaItemID = it.ID
+	return m.CreateOrUpdateFile(ctx, p)
+}
+func (m *mockMediaService) GiveRecordingsOwnItems(_ context.Context, _ uuid.UUID) (int, error) {
+	m.ownItemCalls = append(m.ownItemCalls, len(m.fileCalls))
 	return 0, nil
 }
 func (m *mockMediaService) RepairMergedAudiobooks(_ context.Context, _ uuid.UUID) (int, int64, error) {

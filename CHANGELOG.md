@@ -98,8 +98,17 @@ API change lands only when every first-party client moves with it — see
   a library scan found a finished recording a moment before the DVR added it,
   the codecs and the duration were lost for good; the next scan now brings them
   back. A recorded episode was moved to a new library entry by the next scan,
-  named after the file, and Watch on the Recordings page led nowhere. That is
-  fixed for recordings that haven't been moved yet.
+  named after the file, and Watch on the Recordings page led nowhere.
+- **Each DVR recording has its own library entry.** Episodes of one show
+  recorded in the same year shared one, and so did programmes with the same
+  title, so Watch on the Recordings page could open another recording. The
+  entries say which one they are now, such as "Evening Show · S02E05 · The Big
+  Day", or "News · 2026-12-27" when there is another "News". The first scan of
+  the DVR library after the update splits up and names the old recordings, and
+  repairs Watch where it led nowhere. Watch progress stays with the recording
+  that Watch has been opening.
+- **The DVR library's page lists the recordings.** It was always empty. A
+  recording appears there once it has finished, no longer while it is running.
 - **Remote access**: the port that OnScreen opens on your router no longer
   closes when the database can't be reached for a moment. That counted as the
   setting being turned off, and cut access from outside for half a minute or

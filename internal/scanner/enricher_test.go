@@ -1688,6 +1688,34 @@ func TestEnrichMovie_LockedRowIsNotMergedAway(t *testing.T) {
 	}
 }
 
+// A film that was recorded twice, with slightly different titles in the
+// programme guide, is one film to TMDB. The recordings keep an item each all the
+// same, so that Watch opens the right one.
+func TestEnrichMovie_RecordingIsNotMergedIntoAnother(t *testing.T) {
+	year := 2010
+	for _, known := range []string{"TMDB id", "title and year"} {
+		t.Run(known, func(t *testing.T) {
+			updater := newMockUpdater()
+			first := &media.Item{ID: uuid.New(), Type: "movie", Title: "The Way", Year: &year}
+			again := &media.Item{ID: uuid.New(), Type: "movie", Title: "The Way (2010)"}
+			updater.items[first.ID], updater.items[again.ID] = first, again
+			if known == "TMDB id" {
+				updater.itemByTMDB = map[int]*media.Item{41442: first}
+			} else {
+				updater.titleYearMatch = first
+			}
+			agent := &mockAgent{searchMovieResult: &metadata.MovieResult{TMDBID: 41442, Title: "The Way", Year: year}}
+			file := &media.File{ID: uuid.New(), MediaItemID: again.ID, FilePath: "/dvr/The Way (2010) - 2026-12-26 2000 [abcd1234].mp4", Status: "active"}
+			if err := newTestEnricher(agent, updater, nil).enrichMovie(context.Background(), agent, again, file); err != nil {
+				t.Fatalf("enrichMovie: %v", err)
+			}
+			if len(updater.mergeCalls) != 0 || len(updater.updateCalls) != 0 {
+				t.Errorf("merged %+v and updated %+v, want neither", updater.mergeCalls, updater.updateCalls)
+			}
+		})
+	}
+}
+
 // TestMatchItem_Movie_MergesWhenTitleYearSiblingExists guards the
 // second pre-flight: an NFO-only sibling already owns the canonical
 // (title, year) tuple but has no TMDB id, so the by-tmdb pre-flight

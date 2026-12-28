@@ -817,8 +817,18 @@ func (e *Enricher) enrichMovie(ctx context.Context, agent metadata.Agent, item *
 	// See mergeIsSafe for the accepted shapes (year-suffix variant or
 	// TMDB-known original-title alias). Vague TMDB matches stay
 	// unmatched and surface for manual Fix Match.
+	//
+	// Not for a DVR recording: each has an item of its own (media.Recording),
+	// also one of a film that was recorded before under a slightly different
+	// title. It keeps that title, unmatched.
+	_, recording := media.RecordingFromFileName(file.FilePath)
 	if result.TMDBID != 0 {
 		if survivor, sErr := e.updater.GetItemByTMDBID(ctx, item.LibraryID, result.TMDBID); sErr == nil && survivor != nil && survivor.ID != item.ID {
+			if recording {
+				e.logger.InfoContext(ctx, "enrich: another item is this film already; leaving the recording unmatched",
+					"item_id", item.ID, "title", item.Title, "other_id", survivor.ID, "tmdb_id", result.TMDBID)
+				return nil
+			}
 			survivorOrig := ""
 			if survivor.OriginalTitle != nil {
 				survivorOrig = *survivor.OriginalTitle
@@ -862,6 +872,11 @@ func (e *Enricher) enrichMovie(ctx context.Context, agent metadata.Agent, item *
 			canonYear = &y
 		}
 		if survivor, sErr := e.updater.FindTopLevelItemByTitleYear(ctx, item.LibraryID, item.Type, p.Title, canonYear); sErr == nil && survivor != nil && survivor.ID != item.ID {
+			if recording {
+				e.logger.InfoContext(ctx, "enrich: another item has this film's title and year; leaving the recording unmatched",
+					"item_id", item.ID, "title", item.Title, "other_id", survivor.ID, "tmdb_id", result.TMDBID)
+				return nil
+			}
 			survivorOrig := ""
 			if survivor.OriginalTitle != nil {
 				survivorOrig = *survivor.OriginalTitle

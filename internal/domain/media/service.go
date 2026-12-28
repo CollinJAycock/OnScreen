@@ -515,6 +515,13 @@ type Querier interface {
 	ListPhotoTimelineBuckets(ctx context.Context, libraryID uuid.UUID, maxRatingRank *int, labels itemlabel.Filter) ([]PhotoTimelineBucket, error)
 	ListPhotoMapPoints(ctx context.Context, p ListPhotoMapPointsParams) ([]PhotoMapPoint, error)
 	CountPhotoMapPoints(ctx context.Context, libraryID uuid.UUID, maxRatingRank *int, labels itemlabel.Filter) (int64, error)
+
+	// DVR recordings, and the library items they are filed under (see Recording).
+	GetRecordingByFile(ctx context.Context, path string) (Recording, error)
+	ListRecordingFiles(ctx context.Context, libraryID uuid.UUID) ([]RecordingFile, error)
+	MoveRecordingFile(ctx context.Context, fileID, itemID uuid.UUID) error
+	RenameRecordingItem(ctx context.Context, itemID uuid.UUID, itemType, title string, airedOn time.Time) error
+	SetRecordingItem(ctx context.Context, recordingID, itemID uuid.UUID) error
 }
 
 // EventCollection is a thin domain view of one event_folder collection
@@ -851,6 +858,9 @@ func (s *Service) GetItem(ctx context.Context, id uuid.UUID) (*Item, error) {
 
 // ListItems returns media items in a library with pagination.
 func (s *Service) ListItems(ctx context.Context, libraryID uuid.UUID, itemType string, limit, offset int32) ([]Item, error) {
+	if itemType == RecordingType {
+		return s.listRecordingsPage(ctx, libraryID, limit, offset, FilterParams{Sort: "title", SortAsc: true})
+	}
 	items, err := s.ro.ListMediaItems(ctx, libraryID, itemType, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("list media items: %w", err)
@@ -945,6 +955,9 @@ func (s *Service) ListChildren(ctx context.Context, parentID uuid.UUID) ([]Item,
 
 // CountItems returns the total number of items of a given type in a library.
 func (s *Service) CountItems(ctx context.Context, libraryID uuid.UUID, itemType string) (int64, error) {
+	if itemType == RecordingType {
+		return countRecordings(func(t string) (int64, error) { return s.ro.CountMediaItems(ctx, libraryID, t) })
+	}
 	n, err := s.ro.CountMediaItems(ctx, libraryID, itemType)
 	if err != nil {
 		return 0, fmt.Errorf("count media items: %w", err)
@@ -954,6 +967,9 @@ func (s *Service) CountItems(ctx context.Context, libraryID uuid.UUID, itemType 
 
 // ListItemsFiltered returns media items with server-side filtering and sorting.
 func (s *Service) ListItemsFiltered(ctx context.Context, libraryID uuid.UUID, itemType string, limit, offset int32, f FilterParams) ([]Item, error) {
+	if itemType == RecordingType {
+		return s.listRecordingsPage(ctx, libraryID, limit, offset, f)
+	}
 	items, err := s.ro.ListMediaItemsFiltered(ctx, libraryID, itemType, limit, offset, f)
 	if err != nil {
 		return nil, fmt.Errorf("list media items filtered: %w", err)
@@ -963,6 +979,9 @@ func (s *Service) ListItemsFiltered(ctx context.Context, libraryID uuid.UUID, it
 
 // CountItemsFiltered returns the count of items matching the given filters.
 func (s *Service) CountItemsFiltered(ctx context.Context, libraryID uuid.UUID, itemType string, f FilterParams) (int64, error) {
+	if itemType == RecordingType {
+		return countRecordings(func(t string) (int64, error) { return s.ro.CountMediaItemsFiltered(ctx, libraryID, t, f) })
+	}
 	n, err := s.ro.CountMediaItemsFiltered(ctx, libraryID, itemType, f)
 	if err != nil {
 		return 0, fmt.Errorf("count media items filtered: %w", err)
@@ -973,6 +992,9 @@ func (s *Service) CountItemsFiltered(ctx context.Context, libraryID uuid.UUID, i
 // ListItemLetters returns the A-Z jump index of a library's listing under
 // the given filters, in title order (see LetterIndex).
 func (s *Service) ListItemLetters(ctx context.Context, libraryID uuid.UUID, itemType string, f FilterParams) ([]LetterIndex, error) {
+	if itemType == RecordingType {
+		return s.recordingLetters(ctx, libraryID, f)
+	}
 	rows, err := s.ro.ListMediaItemLetters(ctx, libraryID, itemType, f)
 	if err != nil {
 		return nil, fmt.Errorf("list media item letters: %w", err)
@@ -983,6 +1005,9 @@ func (s *Service) ListItemLetters(ctx context.Context, libraryID uuid.UUID, item
 // ItemPosition is itemID's row in ListItems for the library and type, and
 // the listing's total. ErrNotFound when the item is not in that listing.
 func (s *Service) ItemPosition(ctx context.Context, libraryID uuid.UUID, itemType string, itemID uuid.UUID) (ListPosition, error) {
+	if itemType == RecordingType {
+		return s.recordingPosition(ctx, libraryID, itemID, FilterParams{Sort: "title", SortAsc: true})
+	}
 	p, err := s.ro.MediaItemPosition(ctx, libraryID, itemType, itemID)
 	if err != nil {
 		return ListPosition{}, fmt.Errorf("media item position: %w", err)
@@ -994,6 +1019,9 @@ func (s *Service) ItemPosition(ctx context.Context, libraryID uuid.UUID, itemTyp
 // given filters and sort, and the listing's total. ErrNotFound when the
 // item is not in that listing.
 func (s *Service) ItemPositionFiltered(ctx context.Context, libraryID uuid.UUID, itemType string, itemID uuid.UUID, f FilterParams) (ListPosition, error) {
+	if itemType == RecordingType {
+		return s.recordingPosition(ctx, libraryID, itemID, f)
+	}
 	p, err := s.ro.MediaItemPositionFiltered(ctx, libraryID, itemType, itemID, f)
 	if err != nil {
 		return ListPosition{}, fmt.Errorf("media item position filtered: %w", err)
@@ -1013,6 +1041,9 @@ func (s *Service) ListDistinctGenres(ctx context.Context, libraryID uuid.UUID) (
 // ListGenresWithCounts returns each genre and the number of root-type items
 // carrying it, suitable for a browse page.
 func (s *Service) ListGenresWithCounts(ctx context.Context, libraryID uuid.UUID, itemType string, maxRatingRank *int, labels itemlabel.Filter) ([]GenreCount, error) {
+	if itemType == RecordingType {
+		return s.recordingGenres(ctx, libraryID, maxRatingRank, labels)
+	}
 	rows, err := s.ro.ListGenresWithCounts(ctx, libraryID, itemType, maxRatingRank, labels)
 	if err != nil {
 		return nil, fmt.Errorf("list genres with counts: %w", err)
@@ -1022,6 +1053,9 @@ func (s *Service) ListGenresWithCounts(ctx context.Context, libraryID uuid.UUID,
 
 // ListYearsWithCounts returns each release year and item count for a library.
 func (s *Service) ListYearsWithCounts(ctx context.Context, libraryID uuid.UUID, itemType string, maxRatingRank *int, labels itemlabel.Filter) ([]YearCount, error) {
+	if itemType == RecordingType {
+		return s.recordingYears(ctx, libraryID, maxRatingRank, labels)
+	}
 	rows, err := s.ro.ListYearsWithCounts(ctx, libraryID, itemType, maxRatingRank, labels)
 	if err != nil {
 		return nil, fmt.Errorf("list years with counts: %w", err)
@@ -1247,30 +1281,6 @@ func (s *Service) CreateOrUpdateFile(ctx context.Context, p CreateFileParams) (*
 		return nil, false, fmt.Errorf("restore ancestry for %s: %w", file.MediaItemID, err)
 	}
 	return &file, true, nil
-}
-
-// AddRecording files a finished DVR recording under its library item, without
-// reading it. A scan can have found the file first: then the row keeps what the
-// scan read, and only the item changes. A row of another size is from a scan
-// during the recording, and starts over. Whatever isn't known here is for the
-// next scan to read.
-func (s *Service) AddRecording(ctx context.Context, itemID uuid.UUID, path string, size int64, container string) error {
-	known, err := s.rw.GetMediaFileByPath(ctx, path)
-	if err == nil && known.Status == "active" && known.FileSize == size {
-		if err := s.rw.UpdateMediaFileItemID(ctx, known.ID, itemID); err != nil {
-			return fmt.Errorf("file recording %s under item %s: %w", known.ID, itemID, err)
-		}
-	} else if _, _, err := s.CreateOrUpdateFile(ctx, CreateFileParams{
-		MediaItemID: itemID, FilePath: path, FileSize: size, Container: &container,
-	}); err != nil {
-		return err
-	}
-	// A new item is empty until here, and a scan that ends just then deletes
-	// empty items.
-	if err := s.rw.RestoreMediaItemAncestry(ctx, itemID); err != nil {
-		return fmt.Errorf("restore ancestry for %s: %w", itemID, err)
-	}
-	return nil
 }
 
 // MarkMissing marks a file as missing (first step of grace period, ADR-011).

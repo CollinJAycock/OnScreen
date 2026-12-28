@@ -402,18 +402,7 @@ func (w *DVRWorker) beginCapture(ctx context.Context, r Recording) error {
 	if err := os.MkdirAll(w.cfg.RecordDir, 0o755); err != nil {
 		return fmt.Errorf("record dir: %w", err)
 	}
-	// Destination filename: title + start time, colons replaced with
-	// dashes for Windows compatibility. Scanner uses filename-based
-	// matching, so keep it descriptive.
-	//
-	// The recording ID is part of the name: two users recording the same
-	// programme used to get the SAME path, so the second ffmpeg failed (or
-	// overwrote the first), and a capture standing down removed a file another
-	// capture was still writing. A per-recording name makes every capture own
-	// its file exclusively.
-	safeTitle := safeFilename(r.Title)
-	path := filepath.Join(w.cfg.RecordDir,
-		fmt.Sprintf("%s - %s [%s].mp4", safeTitle, r.StartsAt.UTC().Format("2006-01-02 1504"), r.ID.String()[:8]))
+	path := filepath.Join(w.cfg.RecordDir, captureName(r))
 
 	// Claim the row BEFORE tuning. Every replica sees the same due
 	// recording; tuning first made each of them open a tuner (an HDHomeRun
@@ -777,6 +766,20 @@ func (w *DVRWorker) shutdownActive() {
 		w.logger.WarnContext(ctx, "dvr: mark interrupted captures failed at shutdown",
 			"count", len(ids), "err", err)
 	}
+}
+
+// captureName is the file name of a recording's capture: title + start time,
+// colons replaced with dashes for Windows compatibility. A scan reads both back
+// from the name of a capture whose recording was deleted, so
+// media.RecordingFromFileName has to know the format.
+//
+// The recording ID is part of the name: two users recording the same
+// programme used to get the SAME path, so the second ffmpeg failed (or
+// overwrote the first), and a capture standing down removed a file another
+// capture was still writing. A per-recording name makes every capture own
+// its file exclusively.
+func captureName(r Recording) string {
+	return fmt.Sprintf("%s - %s [%s].mp4", safeFilename(r.Title), r.StartsAt.UTC().Format("2006-01-02 1504"), r.ID.String()[:8])
 }
 
 // safeFilename replaces characters that are problematic on Windows or

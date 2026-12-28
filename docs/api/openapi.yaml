@@ -1036,6 +1036,9 @@ paths:
         filters in SQL, so paging, sort and `meta.total` stay consistent.
         Rows below the top level (listed via `type`) also carry
         `parent_id` / `parent_title` — an album's artist.
+
+        A DVR library lists its recordings, one item each: a `movie`, or an
+        `episode` without a parent.
       tags: [Libraries]
       responses:
         '200':

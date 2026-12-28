@@ -914,6 +914,20 @@ func (a *mediaAdapter) GetPhotoMetadata(ctx context.Context, itemID uuid.UUID) (
 	return out, nil
 }
 
+// Stub methods for media.Querier — recordings are imported and scanned by the
+// server.
+func (a *mediaAdapter) GetRecordingByFile(context.Context, string) (media.Recording, error) {
+	return media.Recording{}, media.ErrNotFound
+}
+func (a *mediaAdapter) ListRecordingFiles(context.Context, uuid.UUID) ([]media.RecordingFile, error) {
+	return nil, nil
+}
+func (a *mediaAdapter) MoveRecordingFile(context.Context, uuid.UUID, uuid.UUID) error { return nil }
+func (a *mediaAdapter) RenameRecordingItem(context.Context, uuid.UUID, string, string, time.Time) error {
+	return nil
+}
+func (a *mediaAdapter) SetRecordingItem(context.Context, uuid.UUID, uuid.UUID) error { return nil }
+
 // Stub methods for media.Querier — worker doesn't need filtered listing.
 func (a *mediaAdapter) ListMediaItemsFiltered(ctx context.Context, libraryID uuid.UUID, itemType string, limit, offset int32, f media.FilterParams) ([]media.Item, error) {
 	return a.ListMediaItems(ctx, libraryID, itemType, limit, offset)

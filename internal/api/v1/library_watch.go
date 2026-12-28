@@ -3,6 +3,8 @@ package v1
 import (
 	"context"
 	"errors"
+	"math"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -234,6 +236,25 @@ func (h *LibraryHandler) Random(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		itemType = t
+	}
+
+	if itemType == media.RecordingType && h.media != nil {
+		fp.MaxRatingRank = contentrating.MaxRatingRank(claims.MaxContentRating)
+		fp.Labels = claims.LabelFilter()
+		fp.Watch, fp.WatchUserID = watch, claims.UserID
+		items, err := h.media.ListItemsFiltered(r.Context(), id, itemType, math.MaxInt32, 0, fp)
+		if err != nil {
+			h.logger.ErrorContext(r.Context(), "random recording", "library_id", id, "err", err)
+			respond.InternalError(w, r)
+			return
+		}
+		if len(items) == 0 {
+			respond.NotFound(w, r)
+			return
+		}
+		pick := items[rand.IntN(len(items))]
+		respond.Success(w, r, RandomItemResponse{ID: pick.ID.String(), Type: pick.Type})
+		return
 	}
 
 	row, err := h.watchDB.PickRandomLibraryItem(r.Context(), gen.PickRandomLibraryItemParams{

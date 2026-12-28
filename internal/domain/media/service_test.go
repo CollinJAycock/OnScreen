@@ -78,6 +78,17 @@ func (m *mockQuerier) GetMediaItem(_ context.Context, id uuid.UUID) (Item, error
 	}
 	return Item{}, pgx.ErrNoRows
 }
+func (m *mockQuerier) GetRecordingByFile(context.Context, string) (Recording, error) {
+	return Recording{}, pgx.ErrNoRows
+}
+func (m *mockQuerier) ListRecordingFiles(context.Context, uuid.UUID) ([]RecordingFile, error) {
+	return nil, nil
+}
+func (m *mockQuerier) MoveRecordingFile(context.Context, uuid.UUID, uuid.UUID) error { return nil }
+func (m *mockQuerier) RenameRecordingItem(context.Context, uuid.UUID, string, string, time.Time) error {
+	return nil
+}
+func (m *mockQuerier) SetRecordingItem(context.Context, uuid.UUID, uuid.UUID) error { return nil }
 func (m *mockQuerier) GetMediaItemByTMDBID(_ context.Context, _ uuid.UUID, _ int) (Item, error) {
 	return Item{}, pgx.ErrNoRows
 }
@@ -939,45 +950,6 @@ func TestCreateOrUpdateFile_KeepItem(t *testing.T) {
 			t.Errorf("keep %v: what the scan read was stored %d times, want once", keep, len(q.techUpdates))
 		}
 	}
-}
-
-// The DVR worker files a recording without reading it, so it must not store
-// that it found no codecs: a scan can have been there first.
-func TestAddRecording(t *testing.T) {
-	ctx, path, hash := context.Background(), "/dvr/show.mp4", "h1"
-	t.Run("new", func(t *testing.T) {
-		svc, q := newService(t)
-		item := uuid.New()
-		if err := svc.AddRecording(ctx, item, path, 200, "mp4"); err != nil {
-			t.Fatal(err)
-		}
-		if f := q.fileByPath[path]; f.MediaItemID != item || f.FileSize != 200 {
-			t.Errorf("file = %+v, want it on %v with 200 bytes", f, item)
-		}
-	})
-	t.Run("scanned already", func(t *testing.T) {
-		svc, q := newService(t)
-		item := uuid.New()
-		q.fileByPath[path] = File{ID: uuid.New(), MediaItemID: uuid.New(), FilePath: path, FileSize: 200, FileHash: &hash, Status: "active"}
-		if err := svc.AddRecording(ctx, item, path, 200, "mp4"); err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(q.itemUpdates, []uuid.UUID{item}) || len(q.techUpdates) != 0 {
-			t.Errorf("moved to %v with %d updates of what was read; want only the move to %v", q.itemUpdates, len(q.techUpdates), item)
-		}
-	})
-	t.Run("scanned during the recording", func(t *testing.T) {
-		svc, q := newService(t)
-		item := uuid.New()
-		q.fileByPath[path] = File{ID: uuid.New(), MediaItemID: uuid.New(), FilePath: path, FileSize: 90, FileHash: &hash, Status: "active"}
-		if err := svc.AddRecording(ctx, item, path, 200, "mp4"); err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(q.itemUpdates, []uuid.UUID{item}) || len(q.techUpdates) != 1 ||
-			q.techUpdates[0].FileSize != 200 || q.techUpdates[0].FileHash != nil {
-			t.Errorf("moved to %v, updates %+v; want the new size and no hash, for the next scan to read it", q.itemUpdates, q.techUpdates)
-		}
-	})
 }
 
 func TestCreateOrUpdateFile_NewFile(t *testing.T) {
