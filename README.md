@@ -127,6 +127,7 @@ docker run -p 7070:7070 \
   -e VALKEY_URL="redis://valkey:6379" \
   -e SECRET_KEY="$(openssl rand -hex 32)" \
   -v /your/media:/media:ro \
+  -v onscreen-backups:/var/backups/onscreen \
   ghcr.io/collinjaycock/onscreen:3.3.0
 
 # Prometheus metrics (and /debug/pprof) bind to 127.0.0.1:7071 inside the

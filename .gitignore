@@ -90,3 +90,9 @@ installer/linux/.stage/
 
 # Local-only Docker Desktop GPU override (mounts WSL codec libs; Windows-only)
 docker/docker-compose.local-gpu.yml
+
+# Copies of the nightly database backups (docs/deployment.md)
+onscreen-backups*/
+# The folders docker-compose.truenas.yml puts beside the checkout's files
+/postgres/
+/backups/
