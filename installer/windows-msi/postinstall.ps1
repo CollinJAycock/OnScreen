@@ -368,6 +368,22 @@ foreach ($line in Get-Content '__ENVFILE__') {
     Write-Log "Worker registered as scheduled task '$taskName' (onlogon, interactive, as $user) and started."
 }
 
+# A PC is a server or a worker, and its .env says how. "Worker only" would
+# overwrite a server's, and with it the only copy of its SECRET_KEY. "Full
+# server" would run a second server on the database that the worker's names.
+$chosen = if ($Mode -eq 'worker') { 'Worker only' } else { 'Full server' }
+$setUpAs = $chosen
+if (Test-Path $envFile) {
+    if (Select-String -LiteralPath $envFile -SimpleMatch 'worker-only mode' -Quiet) {
+        $setUpAs = 'Worker only'
+    } elseif (Get-Service OnScreen -ErrorAction SilentlyContinue) {
+        $setUpAs = 'Full server'
+    }
+}
+if ($setUpAs -ne $chosen) {
+    throw "this PC is set up as '$setUpAs'. Run Setup again and choose that. To change it, uninstall OnScreen, rename $envFile, and install OnScreen again"
+}
+
 # ------------------------------- WORKER MODE -------------------------------
 if ($Mode -eq "worker") {
     Write-Log "Worker-only install."
@@ -419,10 +435,6 @@ LOG_LEVEL="info"
 }
 
 # -------------------------------- FULL MODE --------------------------------
-
-if ((Test-Path $envFile) -and (Select-String -LiteralPath $envFile -SimpleMatch 'worker-only mode' -Quiet)) {
-    throw "this PC is a worker of another server. Run Setup again and choose 'Worker only'. To make it a server of its own, delete $envFile first"
-}
 
 # Nothing of ours is running now, so whoever listens on the database's port is
 # another program, most likely another PostgreSQL. Ours mustn't start beside it:
@@ -615,6 +627,9 @@ ALTER DATABASE onscreen OWNER TO onscreen;
 
 # -- 3. Generate .env (fresh only). --
 if (-not (Test-Path $envFile)) {
+    # If this PC was a worker: that one would use this .env from now on, and
+    # nobody could play what it converts.
+    Unregister-ScheduledTask -TaskName 'OnScreenWorker' -Confirm:$false -ErrorAction SilentlyContinue
     $secretKey = New-Secret 32
     $pgUrl = "postgres://${dbRole}:$([uri]::EscapeDataString($dbPassword))@localhost:5432/onscreen?sslmode=disable"
     @"
