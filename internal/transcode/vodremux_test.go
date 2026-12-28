@@ -306,3 +306,30 @@ func TestRemuxPlan_WritePlaylistMatchesPlaylist(t *testing.T) {
 		t.Fatalf("streamed playlist differs:\n%s", b.String())
 	}
 }
+
+// ffmpeg 8.0 to 8.0.3 stalls on every VOD-remux run that doesn't start at 0, so
+// a worker that has it doesn't offer these runs.
+func TestSeekStall_LeavesOutVODRemux(t *testing.T) {
+	for line, want := range map[string]bool{
+		"ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers": true,
+		"ffmpeg version 8.0 Copyright (c) 2000-2025 the FFmpeg developers":            true,
+		"ffmpeg version n8.0.1 Copyright (c) 2000-2025 the FFmpeg developers":         true,
+		"ffmpeg version 8.0.3-1 Copyright (c) 2000-2026 the FFmpeg developers":        true,
+		"ffmpeg version 8.0.4 Copyright (c) 2000-2026 the FFmpeg developers":          false,
+		"ffmpeg version 8.0.14 Copyright (c) 2000-2028 the FFmpeg developers":         false,
+		"ffmpeg version 8.1 Copyright (c) 2000-2026 the FFmpeg developers":            false,
+		"ffmpeg version 7.1.1-essentials_build Copyright (c) 2000-2025":               false,
+		"ffmpeg version 18.0 Copyright (c) 2000-2040 the FFmpeg developers":           false,
+		"ffmpeg version N-118000-g0123456789 Copyright (c) 2000-2025":                 false,
+	} {
+		if got := stallsOnSeek.MatchString(line); got != want {
+			t.Errorf("%q: %v, want %v", line, got, want)
+		}
+	}
+	for _, stall := range []bool{false, true} {
+		w := &Worker{seekStall: stall}
+		if got := slices.Contains(w.features(), WorkerFeatureVODRemux); got == stall {
+			t.Errorf("stall %v: offers VOD remux = %v", stall, got)
+		}
+	}
+}

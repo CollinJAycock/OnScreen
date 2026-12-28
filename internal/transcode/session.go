@@ -315,7 +315,8 @@ const (
 	WorkerFeaturePlaybackRate = "playback_rate"
 )
 
-// workerFeatures is what every worker of this build advertises.
+// workerFeatures is what every worker of this build advertises (one whose
+// ffmpeg stalls on it leaves out vod_remux, see ProbeSeekStall).
 var workerFeatures = []string{
 	WorkerFeatureBurnSubtitles, WorkerFeatureAudioPassthrough, WorkerFeatureDolbyVision,
 	WorkerFeatureAudioDolbyEncode, WorkerFeatureVODRemux,
