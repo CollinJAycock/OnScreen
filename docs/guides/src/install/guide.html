@@ -393,6 +393,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   valkey:
     image: valkey/valkey:8-alpine
@@ -403,6 +404,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   # Runs the goose binary and migrations bundled in the image,
   # so the schema always matches the image version.
@@ -850,7 +852,7 @@ server {
 
     location /metrics { deny all; }
 }</code></pre>
-<p>For a fuller configuration start from <code>docker/nginx.conf</code> in the repository. It keeps every <code>proxy_set_header</code> at server level, because nginx drops all inherited <code>proxy_set_header</code> lines in a location that sets one of its own. Losing <code>X-Forwarded-For</code> that way makes every client look like nginx's private address, which opens the local-only setup gate to the internet and collapses all per-IP rate limits into one bucket. Don't add <code>proxy_set_header</code> or <code>add_header</code> inside a location. Behind a CDN in front of nginx, use <code>real_ip_header</code> / <code>set_real_ip_from</code>.</p>
+<p>For a fuller configuration start from <code>docker/nginx.conf</code> in the repository. Outside Docker, put your server's address in its <code>upstream</code> block and leave out both <code>resolver</code> lines and the word <code>resolve</code>, which nginx knows only from 1.27.3 on. The file keeps every <code>proxy_set_header</code> at server level, because nginx drops all inherited <code>proxy_set_header</code> lines in a location that sets one of its own. Losing <code>X-Forwarded-For</code> that way makes every client look like nginx's private address, which opens the local-only setup gate to the internet and collapses all per-IP rate limits into one bucket. Don't add <code>proxy_set_header</code> or <code>add_header</code> inside a location. Behind a CDN in front of nginx, use <code>real_ip_header</code> / <code>set_real_ip_from</code>.</p>
 <h3>Caddy</h3>
 <pre><code>media.example.com {
     reverse_proxy localhost:7070 {
@@ -1380,7 +1382,8 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
 <p>Settings &#9656; Observability &#9656; <strong>Backup</strong>: <em>Download backup</em> saves a PostgreSQL custom-format dump whose file name includes the schema version (<code>-vN.dump</code>); it asks for your password (and 2FA code) first, because a dump holds every account's password hash. <em>Restore database</em> uploads such a dump and <strong>wipes and replaces</strong> the database, or changes nothing if the restore fails; it asks you to type RESTORE and confirm your password (and 2FA code). The server answers nothing else meanwhile, and once the file has been sent, the restore goes on even if you close the page. Until it is done, the database's disk needs room for a second copy of the database. Restart the server afterwards: some settings, such as the public URL and HTTPS, are read only at startup. A dump from an older schema is migrated after the restore; a dump from a newer server is refused (409 <code>DUMP_NEWER_THAN_SERVER</code>) unless you override.</p>
 <figure class="short"><img src="img/settings-backup.jpg" alt="Backup page"><figcaption><b>Figure 10-2.</b> Settings &#9656; Observability &#9656; Backup.</figcaption></figure>
 <h3>Scheduled backups</h3>
-<p>A new install has a <em>Database backup</em> task: every night at 03:11 it writes a dump to <code>/var/backups/onscreen</code> and keeps the newest 7. A server upgraded from before v2.7 doesn't get one: add a <code>backup_database</code> task on the Tasks page with an <em>Output directory</em> and <em>Keep last N backups</em>. It needs <code>pg_dump</code> (looked for in <code>&lt;exe dir&gt;/pgsql/bin</code>, then <code>PATH</code>; the Docker image includes the PostgreSQL 17 client and a <code>/var/backups/onscreen</code> directory). Dumps are written owner-only. Mount the output directory on persistent storage.</p>
+<p>A new install has a <em>Database backup</em> task: every night at 03:11 it writes a dump to <code>/var/backups/onscreen</code> and keeps the newest 7. A server upgraded from before v2.7 doesn't get one: add a <code>backup_database</code> task on the Tasks page with an <em>Output directory</em> and <em>Keep last N backups</em>. It needs <code>pg_dump</code> (looked for in <code>&lt;exe dir&gt;/pgsql/bin</code>, then <code>PATH</code>; the Docker image includes the PostgreSQL 17 client and a <code>/var/backups/onscreen</code> directory). Dumps are written owner-only.</p>
+<p><strong>In Docker, mount a volume at <code>/var/backups/onscreen</code></strong>, as in the Compose file in <a href="#s2-2">2.2</a>: without one, every update deletes the dumps together with the old container. Where there is none yet (<code>docker-compose.truenas.yml</code> and <code>docker-compose.ha.yml</code> had none before v3.3), copy the dumps out first: <code>docker compose cp server:/var/backups/onscreen ./onscreen-backups</code>, or without Compose <code>docker cp CONTAINER:/var/backups/onscreen ./onscreen-backups</code>. In the high-availability stack the service is <code>onscreen</code>, and each of its three containers may hold some: add <code>--index 1</code>, <code>2</code> and <code>3</code>, and copy into a folder for each.</p>
 <p>An output directory that is a network share (<code>\\nas\backups</code>, <code>//nas/backups</code>) or a <code>\\?\</code> / <code>\\.\</code> device path is refused unless the server's <code>BACKUP_ALLOWED_DIRS</code> lists it (or a directory above it): a dump holds every credential hash, and on Windows writing to a share also sends the service account's sign-in to that host, so only whoever controls the server's environment can name one. Local directories need no entry. Saving such a task is refused (422), and an existing one fails its runs with that reason (and sends the <em>backup failed</em> notification) until the directory is changed or allowed. Personal API keys can't create, change or run scheduled tasks (403 <code>API_KEY_NOT_ALLOWED</code>).</p>
 <h3>From the command line</h3>
 <pre><code># Docker
@@ -1399,7 +1402,7 @@ dropdb -U postgres onscreen &amp;&amp; createdb -U postgres -O onscreen onscreen
 <h2 id="s10-3"><span class="num">10.3</span>Upgrading</h2>
 <ol>
   <li><strong>Read the upgrade notes</strong> of every version you pass, in <code>CHANGELOG.md</code> or under &ldquo;Upgrading&rdquo; in <code>docs/deployment.md</code>.</li>
-  <li><strong>Back up the database</strong> (<a href="#s10-2">10.2</a>), and check that you have your <code>SECRET_KEY</code>.</li>
+  <li><strong>Back up the database</strong> (<a href="#s10-2">10.2</a>), and check that you have your <code>SECRET_KEY</code>. With Docker, if nothing is mounted at <code>/var/backups/onscreen</code>, also copy the nightly backups out of the container now: the next step deletes them.</li>
   <li><strong>Get the new version.</strong> With Docker, change the image tag if it names an older version, then:
 <pre><code>docker compose pull &amp;&amp; docker compose up -d</code></pre>
   The <code>migrate</code> service (or <code>AUTO_MIGRATE</code>) applies pending migrations first; <code>/health/ready</code> stays unready until they are in. If you built the GPU image, rebuild it. With the Windows installer, run the new one over the old.</li>
@@ -1409,6 +1412,8 @@ dropdb -U postgres onscreen &amp;&amp; createdb -U postgres -O onscreen onscreen
 <h3>To v3.3</h3>
 <p>From v3.2 there are no migrations and nothing you have to change, and you can go back to v3.2.1 if you need to.</p>
 <ul>
+  <li><strong>Before you update,</strong> copy the nightly backups out of the container if nothing is mounted at <code>/var/backups/onscreen</code>, as with <code>docker-compose.truenas.yml</code>, <code>docker-compose.ha.yml</code> and the Compose file in this guide until now (<a href="#s10-2">10.2</a>). Updating deletes them, and so does adding a mount, because either replaces the container.</li>
+  <li><strong>In a Compose file of your own,</strong> or one copied from an earlier version of this guide, add <code>restart: unless-stopped</code> to <code>postgres</code> and <code>valkey</code>. Without it they stay off after a reboot, and OnScreen with them.</li>
   <li><strong>Optional:</strong> stop the database role being a superuser (<a href="#s3-4">3.4</a>).</li>
   <li><strong>The Compose files in <code>docker/</code> mount <code>postgres/init-app-role.sql</code></strong> from the folder they are in. If you copy one of them elsewhere, copy that file to the same place beside it and leave it there. A Compose file you already have keeps working as it is.</li>
   <li><strong>Update the desktop app</strong> too. The apps from a store, except Xbox, get night mode, the scores and, where the device can do it, playback speed with a later update of their own.</li>

@@ -310,6 +310,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   valkey:
     image: valkey/valkey:8-alpine
@@ -320,6 +321,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   # Runs the goose binary and migrations bundled in the OnScreen image, so
   # the schema always matches the image version.
@@ -947,7 +949,13 @@ Back up the database first (see [Database backups](#database-backups)).
 ### v3.2.x → v3.3.0
 
 1. **Back up** the database (above). There are no migrations, so you can go
-   back to v3.2.1 if you need to.
+   back to v3.2.1 if you need to. If nothing is mounted at
+   `/var/backups/onscreen`, the nightly backups are inside the container, and
+   updating deletes them: [copy them out first](#database-backups), then add
+   the volume. That is so with `docker-compose.truenas.yml`,
+   `docker-compose.ha.yml` and the Compose file in the admin guide until now
+   (the new ones have it), and perhaps with a compose file, a `docker run`
+   command or a TrueNAS app of your own.
 2. **Pull the new image** (`ghcr.io/collinjaycock/onscreen:3.3`, or `:3.3.0`;
    `:3` follows it too) or install the new binaries. Nothing has to be
    configured, and a compose file you already have keeps working. In the file
@@ -972,11 +980,14 @@ Back up the database first (see [Database backups](#database-backups)).
 7. **Copies of our compose files:** they now mount `postgres/init-app-role.sql`
    from the folder they are in. Copy it to the same place beside yours and
    leave it there, even for a database you already have: without it, the
-   Postgres container doesn't start.
-8. **High-availability stack:** take the new `docker-compose.ha.yml`; the old
-   one can't download its images. Its database connections are unencrypted
-   unless you set `DB_SSLMODE=require`: do that if you gave Postgres and
-   pgBouncer certificates. pgBouncer's settings have other names now.
+   Postgres container doesn't start. In a file you keep, add
+   `restart: unless-stopped` to `postgres` and `valkey`, unless they have it:
+   without it they stay off after a reboot, and OnScreen with them.
+8. **High-availability stack:** take the new `docker-compose.ha.yml` and
+   `nginx.conf`; the old compose file can't download its images. The database
+   connections are unencrypted now unless you set `DB_SSLMODE=require`: do that
+   if you gave Postgres and pgBouncer certificates. pgBouncer's settings have
+   other names now.
 9. **Unraid:** the template now installs version 3; until now it still named
    version 2. If your container's Repository ends in `:2`, follow the steps
    from v2.7.x → v3.0.0 on, then change it to `:3`.
@@ -1327,7 +1338,9 @@ For a fuller nginx setup, start from `docker/nginx.conf` in the repository. It
 keeps every `proxy_set_header` at server level: nginx drops inherited
 `proxy_set_header` lines for any location that sets one of its own, which loses
 `X-Forwarded-For` and `X-Forwarded-Proto` for that location. Set
-`TRUSTED_PROXIES` to the proxy's address either way.
+`TRUSTED_PROXIES` to the proxy's address either way. Outside Docker, put your
+server's address in the `upstream` block and leave out both `resolver` lines
+and the word `resolve`, which nginx knows only from 1.27.3 on.
 
 If you use Caddy instead:
 
@@ -1430,7 +1443,23 @@ notification.
 
 - **Docker:** the images pre-create `/var/backups/onscreen`; mount a volume
   there (`backup_data:/var/backups/onscreen`, as in the compose files above),
-  or dumps are lost when the container is recreated.
+  or every update deletes the dumps together with the old container.
+  `docker-compose.truenas.yml`, `docker-compose.ha.yml` and the Compose file in
+  the admin guide have that volume since v3.3. Where there is none yet, copy the
+  dumps out of the running container before you change or update anything. Adding
+  the mount replaces the container too:
+
+  ```bash
+  docker compose cp server:/var/backups/onscreen ./onscreen-backups
+  ```
+
+  (Add `-f` and the file's name if it isn't `docker-compose.yml`. In the
+  high-availability stack the service is `onscreen`, and each of its three
+  containers may hold some: run it with `--index 1`, `2` and `3` and a folder
+  for each. Without Compose: `docker cp CONTAINER:/var/backups/onscreen
+  ./onscreen-backups`. That works on a stopped container as well, so an old one
+  that you haven't removed still has its dumps.) A TrueNAS app gets the folder in its storage settings;
+  the image's user, `onscreen`, has to be able to write there.
 - **Linux installer:** `install-service.sh` creates the directory for the
   service user.
 - **Windows:** the path resolves to `\var\backups\onscreen` on the install

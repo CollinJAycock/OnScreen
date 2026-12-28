@@ -28,6 +28,18 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   phone, Quest and LG get them with a later store update, and so do Samsung
   and Roku and, with the add-on's next version, Kodi, but without video
   speed. Until then those apps work with this server as before.
+- **Before you update, copy your nightly backups out of the container** if
+  nothing is mounted at `/var/backups/onscreen`. They are inside the container
+  then, and updating deletes them. That is so with
+  `docker-compose.truenas.yml` and `docker-compose.ha.yml` until now (the new
+  files have a volume there), with the Compose file in the admin guide and the
+  `docker run` command in the README from before v3.3, and perhaps with a compose
+  file or a TrueNAS app of your own. Adding the missing mount replaces the
+  container too, so copy them out before that. See "Database backups" in
+  [docs/deployment.md](docs/deployment.md).
+- **In a compose file of your own, or one copied from our docs,** add
+  `restart: unless-stopped` to `postgres` and `valkey`. Without it they stay
+  off after a reboot, and OnScreen with them.
 - **Upgrade separate transcode workers with the server.** Night mode,
   converted video above normal speed and the two fixes for sped-up
   audiobooks need a worker of this version. With only older workers, night
@@ -63,8 +75,8 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   that file to the same place beside it and leave it there, even for a
   database you already have: without it, the Postgres container doesn't
   start.
-- **High-availability stack:** take the new `docker-compose.ha.yml`. Its
-  database connections are unencrypted now unless you set
+- **High-availability stack:** take the new `docker-compose.ha.yml` and
+  `nginx.conf`. Its database connections are unencrypted now unless you set
   `DB_SSLMODE=require`: do that if you gave Postgres and pgBouncer
   certificates. pgBouncer comes from another image, whose settings have
   other names (`POOL_MODE`, `DEFAULT_POOL_SIZE`).
@@ -154,6 +166,15 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   extensions belong to another role, as on managed Postgres.
 - The Postgres health check in the compose files no longer passes while
   the database is still being set up on the first start.
+- **Nightly backups are kept when the container is updated**, also with
+  `docker-compose.truenas.yml`. It had no volume for them, so each update deleted
+  the backups made until then. `docker-compose.ha.yml` had none either.
+- **After a reboot, Postgres and Valkey start again** with
+  `docker-compose.yml` and the Compose files in the docs. Only the server and
+  its worker did, and kept restarting without a database. In the
+  high-availability stack nothing did; there, nginx also finds the servers
+  again when their addresses change. A file you already have needs the line
+  above.
 - **Audiobooks played faster than normal on Samsung and Roku** no longer stop
   to buffer: the server, which does the speeding up there, was still
   preparing them at normal speed. They also no longer play the last part of a
