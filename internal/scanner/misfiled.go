@@ -1,8 +1,11 @@
 package scanner
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -39,9 +42,7 @@ func (s *Scanner) findMisfiled(ctx context.Context, libraryID uuid.UUID, library
 		}
 		for _, item := range items {
 			for _, path := range misfiledVersions(item, roots) {
-				if _, ok := misfiled[path]; !ok {
-					misfiled[path] = uuid.Nil
-				}
+				misfiled[path] = uuid.Nil
 			}
 		}
 	}
@@ -112,23 +113,23 @@ func misfiledEpisodes(shows []media.ShowFiles) map[string]uuid.UUID {
 		}
 		return k
 	}
-	titled := map[string][]uuid.UUID{} // the shows that have a title
+	titles := map[string]bool{} // the keys of all shows' titles
 	for _, show := range shows {
 		for _, title := range show.Titles() {
-			titled[key(title)] = append(titled[key(title)], show.ID)
+			titles[key(title)] = true
 		}
 	}
 	for _, show := range shows {
-		for path, item := range misfiledOnShow(show, key, titled) {
+		for path, item := range misfiledOnShow(show, key, titles) {
 			misfiled[path] = item
 		}
 	}
 	return misfiled
 }
 
-// misfiledOnShow is misfiledEpisodes for one show. key is media.ShowKey, and titled
-// has the shows of the library by their titles' keys.
-func misfiledOnShow(show media.ShowFiles, key func(name string) string, titled map[string][]uuid.UUID) map[string]uuid.UUID {
+// misfiledOnShow is misfiledEpisodes for one show. key is media.ShowKey, and titles
+// has it for the titles of all the library's shows.
+func misfiledOnShow(show media.ShowFiles, key func(name string) string, titles map[string]bool) map[string]uuid.UUID {
 	nameOf := func(path string) string {
 		identity, _ := parseEpisodeIdentity(path)
 		return identity.showTitle
@@ -170,7 +171,7 @@ func misfiledOnShow(show media.ShowFiles, key func(name string) string, titled m
 		}
 		g := group{folder, key(name)}
 		groups[g] = append(groups[g], i)
-		if ownEpisodes[show.EpisodeIDs[i]] || slices.ContainsFunc(titled[g.name], func(id uuid.UUID) bool { return id != show.ID }) {
+		if ownEpisodes[show.EpisodeIDs[i]] || titles[g.name] { // it isn't a title of this one
 			others[g] = true
 			shared[folder] = shared[folder] || !ofShow
 		}
@@ -204,11 +205,7 @@ func misfiledOnShow(show media.ShowFiles, key func(name string) string, titled m
 // isMisfiled reports whether a file is on the wrong item, and hasn't been read
 // again for that since the server started.
 func (s *Scanner) isMisfiled(ctx context.Context, path string, fileID uuid.UUID) bool {
-	st := scanStateFrom(ctx)
-	if st == nil {
-		return false
-	}
-	if _, ok := st.misfiled[path]; !ok {
+	if !scanStateFrom(ctx).hasMisfiled(path) {
 		return false
 	}
 	_, done := s.refiled.LoadOrStore(fileID, struct{}{})
@@ -218,10 +215,8 @@ func (s *Scanner) isMisfiled(ctx context.Context, path string, fileID uuid.UUID)
 // formerItem is the item that a known file is on, for media.CreateItemParams;
 // nil if it is the wrong one.
 func formerItem(ctx context.Context, path string, existing *media.File) *uuid.UUID {
-	if st := scanStateFrom(ctx); st != nil {
-		if _, ok := st.misfiled[path]; ok {
-			return nil
-		}
+	if scanStateFrom(ctx).hasMisfiled(path) {
+		return nil
 	}
 	id := existing.MediaItemID
 	return &id
@@ -241,14 +236,99 @@ func movingEpisode(ctx context.Context, path string) *uuid.UUID {
 // dropEpisodeThumb deletes the picture that the metadata agent has loaded for an
 // episode, as another show's. It would keep a file of that name.
 func (s *Scanner) dropEpisodeThumb(ctx context.Context, episodeID uuid.UUID, path string) {
+	s.deletePicture(ctx, filepath.Join(filepath.Dir(path), episodeID.String()+".jpg"))
+}
+
+// deletePicture deletes a picture that OnScreen has made or loaded itself.
+func (s *Scanner) deletePicture(ctx context.Context, path string) {
 	store, ok := s.mediaStore().(mediastore.Deleter)
 	if !ok {
 		return
 	}
-	thumb := filepath.Join(filepath.Dir(path), episodeID.String()+".jpg")
-	if err := store.Delete(ctx, thumb); err != nil {
-		s.logger.WarnContext(ctx, "delete the picture of an episode failed", "episode_id", episodeID, "path", thumb, "err", err)
+	if err := store.Delete(ctx, path); err != nil {
+		s.logger.WarnContext(ctx, "delete picture failed", "path", path, "err", err)
 	}
+}
+
+// redrawAfter gives a home video or comic a new picture if it has the one of a file
+// that has just left it for another item, left. An older scanner had put that file
+// there, and made the picture from it. They are the same then. Another picture stays:
+// somebody may have chosen it.
+func (s *Scanner) redrawAfter(ctx context.Context, itemID uuid.UUID, left *media.Item, roots []string) {
+	item, err := s.media.GetItem(ctx, itemID)
+	if err != nil || item.Type != "home_video" && item.Type != "book" {
+		return
+	}
+	path, picture := s.readPoster(ctx, item, roots)
+	if _, other := s.readPoster(ctx, left, roots); !samePicture(picture, other) {
+		return
+	}
+	files, err := s.media.GetFiles(ctx, itemID)
+	own := slices.IndexFunc(files, func(f media.File) bool {
+		return f.Status == "active" && !scanStateFrom(ctx).hasMisfiled(f.FilePath)
+	})
+	if err != nil || own < 0 {
+		return
+	}
+	if err := s.media.ClearItemArtPaths(ctx, itemID, true, false); err != nil {
+		s.logger.WarnContext(ctx, "clear the path of a picture failed", "item_id", itemID, "err", err)
+		return
+	}
+	item.PosterPath = nil
+	s.deletePicture(ctx, path)
+	if item.Type == "book" {
+		s.extractBookCover(ctx, item, files[own].FilePath, roots)
+	} else {
+		s.extractHomeVideoArt(ctx, item, files[own].FilePath, roots, files[own].DurationMS)
+	}
+}
+
+// readPoster reads an item's picture; nil if it has none.
+func (s *Scanner) readPoster(ctx context.Context, item *media.Item, roots []string) (path string, picture []byte) {
+	if item.PosterPath == nil || *item.PosterPath == "" {
+		return "", nil
+	}
+	for _, root := range roots {
+		path = filepath.Join(root, filepath.FromSlash(*item.PosterPath))
+		f, err := s.mediaStore().Open(ctx, path)
+		if err != nil {
+			continue
+		}
+		picture, err = io.ReadAll(f)
+		_ = f.Close()
+		if err == nil {
+			return path, picture
+		}
+	}
+	return "", nil
+}
+
+// samePicture reports whether two pictures show the same. One frame looks a bit
+// different when two versions of ffmpeg have saved it.
+func samePicture(a, b []byte) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	if bytes.Equal(a, b) {
+		return true
+	}
+	x, errX := decodeImageBytes(a)
+	y, errY := decodeImageBytes(b)
+	if errX != nil || errY != nil || x.Bounds().Size() != y.Bounds().Size() {
+		return false
+	}
+	const steps, tolerance = 16, 8 // points a side, and how far a colour may be off on average, of 255
+	size, off := x.Bounds().Size(), 0
+	for i := range steps * steps {
+		at := image.Pt(size.X*(i%steps)/steps, size.Y*(i/steps)/steps)
+		p, q := at.Add(x.Bounds().Min), at.Add(y.Bounds().Min)
+		r1, g1, b1, _ := x.At(p.X, p.Y).RGBA()
+		r2, g2, b2, _ := y.At(q.X, q.Y).RGBA()
+		for _, d := range []int{int(r1>>8) - int(r2>>8), int(g1>>8) - int(g2>>8), int(b1>>8) - int(b2>>8)} {
+			off += max(d, -d)
+		}
+	}
+	return off <= steps*steps*3*tolerance
 }
 
 // canName reports whether an item can be named after the file at path: none of
@@ -259,16 +339,8 @@ func (s *Scanner) canName(ctx context.Context, itemID uuid.UUID, path string, ti
 	if err != nil {
 		return false
 	}
-	st := scanStateFrom(ctx)
 	return !slices.ContainsFunc(files, func(f media.File) bool {
-		if f.Status != "active" || title(f.FilePath) == title(path) {
-			return false
-		}
-		misfiled := false
-		if st != nil {
-			_, misfiled = st.misfiled[f.FilePath]
-		}
-		return !misfiled
+		return f.Status == "active" && title(f.FilePath) != title(path) && !scanStateFrom(ctx).hasMisfiled(f.FilePath)
 	})
 }
 

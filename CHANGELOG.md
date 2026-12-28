@@ -137,10 +137,10 @@ API change lands only when every first-party client moves with it — see
   title, a comic with nothing but a number has its folder's name in front, and a
   chapter that was called like the book is called like its file. The first full
   scan after the update takes the old entries apart. An entry stays with its
-  oldest file, and so do the watch progress and your edits. In a folder with
-  several shows, the scan only does that where an episode is there under both
-  names, or the library has a show with the other name; else it may be one show
-  with two names.
+  oldest file, and so do the watch progress and your edits; a picture that was made
+  from another file is made anew. In a folder with several shows, the scan only
+  takes them apart where an episode is there under both names, or the library has a
+  show with the other name; else it may be one show with two names.
 - **DVR recordings keep their codecs, duration and place in the library.** When
   a library scan found a finished recording a moment before the DVR added it,
   the codecs and the duration were lost for good; the next scan now brings them

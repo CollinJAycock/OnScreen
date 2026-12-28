@@ -13,12 +13,20 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -230,6 +238,97 @@ func (f *missingFixture) mix(into uuid.UUID, paths ...string) {
 		if title == "01 Prologue" {
 			f.exec(`UPDATE media_items SET title = 'Book', sort_title = 'Book' WHERE id = $1`, into)
 		}
+	}
+}
+
+// The picture of a comic or home video is made from its file. An entry that others
+// were mixed into can have the picture of one of those: it gets its own then.
+func TestIntegration_SharedEntry_Pictures(t *testing.T) {
+	colours := map[string]color.RGBA{"red": {200, 0, 0, 255}, "blue": {0, 0, 200, 255}}
+	for _, library := range []string{"book", "home_video"} {
+		t.Run(library, func(t *testing.T) {
+			f := newMissingFixture(t, library)
+			f.sc = f.newScanner(nil, oneByOne{})
+			add := func(name, colour string) string {
+				path := filepath.Join(f.root, filepath.FromSlash(name))
+				if library == "home_video" {
+					if _, err := exec.LookPath("ffmpeg"); err != nil {
+						t.Skip("ffmpeg isn't installed")
+					}
+					if out, err := exec.Command("ffmpeg", "-y", "-f", "lavfi", "-i", fmt.Sprintf("color=0x%02x%02x%02x:size=64x64:duration=1", colours[colour].R, colours[colour].G, colours[colour].B), path).CombinedOutput(); err != nil {
+						t.Fatalf("ffmpeg: %v: %s", err, out)
+					}
+					past := time.Now().Add(-time.Hour)
+					if err := os.Chtimes(path, past, past); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					img := image.NewRGBA(image.Rect(0, 0, 40, 60))
+					draw.Draw(img, img.Bounds(), image.NewUniform(colours[colour]), image.Point{}, draw.Src)
+					var archive bytes.Buffer
+					zw := zip.NewWriter(&archive)
+					for i := range 3 {
+						w, err := zw.CreateHeader(&zip.FileHeader{Name: fmt.Sprintf("%03d.jpg", i), Method: zip.Deflate})
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := jpeg.Encode(w, img, nil); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := zw.Close(); err != nil {
+						t.Fatal(err)
+					}
+					writeOld(t, path, archive.Bytes())
+				}
+				f.scan()
+				return path
+			}
+			names := map[string][2]string{"book": {"Batman/01.cbz", "Superman/01.cbz"}, "home_video": {"2023-12-24 Christmas.mp4", "2024-12-24 Christmas.mp4"}}[library]
+			first, second := add(names[0], "red"), add(names[1], "blue")
+			wantPicture := func(path, colour string) {
+				t.Helper()
+				var poster *string
+				f.one(&poster, `SELECT poster_path FROM media_items WHERE id = $1`, f.row(path).MediaItemID)
+				if poster == nil {
+					t.Errorf("%s has no picture", filepath.Base(path))
+					return
+				}
+				data, err := os.Open(filepath.Join(f.root, filepath.FromSlash(*poster)))
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer data.Close()
+				img, err := jpeg.Decode(data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if r, _, b, _ := img.At(1, 1).RGBA(); (r > b) != (colour == "red") {
+					t.Errorf("%s has another picture than its own", filepath.Base(path))
+				}
+			}
+			wantPicture(first, "red")
+			wantPicture(second, "blue")
+
+			// The old scanner made it from the file it had read last.
+			item := f.row(first).MediaItemID
+			var from string
+			f.one(&from, `SELECT poster_path FROM media_items WHERE id = $1`, f.row(second).MediaItemID)
+			mixed := filepath.ToSlash(filepath.Join(filepath.Dir(filepath.FromSlash(from)), item.String()+"-poster.jpg"))
+			if err := os.Rename(filepath.Join(f.root, filepath.FromSlash(from)), filepath.Join(f.root, filepath.FromSlash(mixed))); err != nil {
+				t.Fatal(err)
+			}
+			f.exec(`UPDATE media_items SET poster_path = $2 WHERE id = $1`, item, mixed)
+			f.mix(item, second)
+			f.sc = f.newScanner(nil, oneByOne{})
+			f.scan()
+			if f.row(second).MediaItemID == item {
+				t.Fatal("they still share an entry")
+			}
+			wantPicture(first, "red")
+			wantPicture(second, "blue")
+		})
 	}
 }
 

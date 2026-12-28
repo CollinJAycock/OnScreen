@@ -115,6 +115,21 @@ func TestFindOrCreateHierarchyItem_OneTitleTwoNumbers(t *testing.T) {
 	}
 }
 
+// The item that a file was on comes before another one of that title.
+func TestFindOrCreateHierarchyItem_FormerItemFirst(t *testing.T) {
+	n := func(i int) *int { return &i }
+	parent := uuid.New()
+	q := &oneEach{mockQuerier: newMockQuerier()}
+	q.add(Item{Type: "track", ParentID: &parent, Title: "Interlude", Index: n(3)})
+	former := q.add(Item{Type: "track", ParentID: &parent, Title: "Interlude", Index: n(5)})
+	q.add(Item{Type: "track", ParentID: &parent, Title: "Interlude", Index: n(8)})
+	got, err := NewService(q, q, slog.Default()).FindOrCreateHierarchyItem(context.Background(),
+		CreateItemParams{Type: "track", ParentID: &parent, Title: "Interlude", Index: n(6), FormerItem: &former})
+	if err != nil || got.ID != former {
+		t.Errorf("got %+v, %v, want the item it was on", got, err)
+	}
+}
+
 // An episode that was on another show takes its item along, if it is this one.
 func TestFindOrCreateHierarchyItem_EpisodeOfAnotherShow(t *testing.T) {
 	n := func(i int) *int { return &i }
@@ -278,6 +293,17 @@ func TestHomeVideo_WhichItem(t *testing.T) {
 			}
 		})
 	}
+	t.Run("one was deleted during the scan, and another one is there", func(t *testing.T) {
+		l := newVideoLibrary()
+		first, second := l.video("Christmas", "/2023 Christmas.mp4"), l.video("Christmas · 2023", "/x/2023 Christmas.mp4")
+		if _, err := l.cache.liveItems(l.ctx, uuid.Nil, "home_video", l.ListItemFilePaths); err != nil {
+			t.Fatal(err)
+		}
+		delete(l.items, first)
+		if got := l.find(t, "/2023 Christmas.mkv"); got.ID != second {
+			t.Errorf("got %q, want the one that is there", got.Title)
+		}
+	})
 	t.Run("if the videos can't be read, none is made", func(t *testing.T) {
 		q := unreadable{newVideoLibrary(), errors.New("connection lost")}
 		p := CreateItemParams{Type: "home_video", Title: "Christmas", FileKey: "2024 Christmas"}
@@ -357,6 +383,26 @@ func TestUpdateItemTitle_Taken(t *testing.T) {
 	q := titleTaken{newMockQuerier()}
 	if err := NewService(q, q, slog.Default()).UpdateItemTitle(context.Background(), uuid.New(), "Film", "film"); !errors.Is(err, ErrConflict) {
 		t.Errorf("got %v, want ErrConflict", err)
+	}
+}
+
+// A file that doesn't belong on an item doesn't hand the item over when it is
+// replaced.
+func TestTakeOver_MisfiledFile(t *testing.T) {
+	for _, misfiled := range []bool{false, true} {
+		q := newMockQuerier()
+		svc := NewService(q, q, slog.Default())
+		id := uuid.New()
+		q.items[id] = Item{ID: id, Type: "book", Title: "Batman 01"}
+		q.live = []RememberedItem{{ID: id, Type: "book", FilePaths: []string{"/Batman 01.cbz", "/Superman 01.cbz"}}}
+		cache := NewScanCache(0)
+		cache.FileTitle = func(_, file string) (string, *int) { return strings.TrimSuffix(path.Base(file), path.Ext(file)), nil }
+		cache.FileGone = func(_ context.Context, path string) bool { return path == "/Superman 01.cbz" }
+		cache.Misfiled = func(path string) bool { return misfiled && path == "/Superman 01.cbz" }
+		got, err := svc.FindOrCreateItem(WithScanCache(context.Background(), cache), CreateItemParams{Type: "book", Title: "Superman 01", FilePath: "/new/Superman 01.cbz"})
+		if err != nil || (got.ID == id) == misfiled {
+			t.Errorf("misfiled %v: got %+v, %v", misfiled, got, err)
+		}
 	}
 }
 

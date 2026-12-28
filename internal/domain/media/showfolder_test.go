@@ -138,6 +138,21 @@ func TestShowInFolder(t *testing.T) {
 			}
 		})
 	}
+	t.Run("in the folder, after one in the folder of a season", func(t *testing.T) {
+		q := newMockQuerier()
+		show := uuid.New()
+		q.items[show] = Item{ID: show, Type: "show", Title: "Show A"}
+		q.showsInFolder = []ShowFiles{{ID: show, Title: "Show A", FilePaths: []string{"/incoming/Show A.mkv"}}}
+		cache := NewScanCache(0)
+		cache.FileTitle = func(string, string) (string, *int) { return "Show A", nil }
+		ctx, svc := WithScanCache(context.Background(), cache), NewService(q, q, slog.Default())
+		for _, shared := range []bool{false, true} {
+			got, err := svc.FindOrCreateHierarchyItem(ctx, CreateItemParams{Type: "show", Title: "Show B", FolderPath: "/incoming/", FolderShared: shared})
+			if err != nil || (got.ID == show) == shared {
+				t.Errorf("shared %v: got %+v, %v", shared, got, err)
+			}
+		}
+	})
 	t.Run("deleted meanwhile", func(t *testing.T) {
 		q := newMockQuerier()
 		q.showsInFolder = []ShowFiles{{ID: uuid.New(), Title: "Show"}}

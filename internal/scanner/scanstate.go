@@ -60,6 +60,15 @@ type scanState struct {
 	artLookups sync.Map
 }
 
+// hasMisfiled reports whether the file at path is on the wrong item.
+func (st *scanState) hasMisfiled(path string) bool {
+	if st == nil {
+		return false
+	}
+	_, ok := st.misfiled[path]
+	return ok
+}
+
 // touch records ids as touched by this run; uuid.Nil is ignored.
 func (st *scanState) touch(ids ...uuid.UUID) {
 	if st == nil {

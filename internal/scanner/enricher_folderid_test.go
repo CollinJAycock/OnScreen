@@ -92,6 +92,8 @@ func TestEnrich_ByTheIDInTheFoldersName(t *testing.T) {
 
 		{name: "a title in another language", folder: "El Nombre (2020) {tmdb-42}", byID: map[int]found{42: {"Der Name", "Il Nome", 2020}}, want: 42},
 		{name: "the original title", folder: "Il Nome (2010) {tmdb-42}", byID: map[int]found{42: {"Der Name", "Il Nome", 2020}}, want: 42},
+		{name: "the original title, and only the file has a year", folder: "Il Nome {tmdb-42}", byID: map[int]found{42: {"Der Name", "Il Nome", 2020}}, item: media.Item{Year: ip(2010)}, want: 42},
+		{name: "another title, and the file has another year", folder: "El Nombre {tmdb-42}", byID: map[int]found{42: {"Der Name", "", 2020}}, item: media.Item{Year: ip(2010)}, want: 7},
 		{name: "the file's title", folder: "tn (2010) {tmdb-42}", byID: right, want: 42},
 		{name: "another year", folder: "The Name (2010) {tmdb-42}", byID: right, want: 42},
 		{name: "another title, and one year off", folder: "El Nombre (2021) {tmdb-42}", byID: map[int]found{42: {"Der Name", "", 2020}}, want: 42},

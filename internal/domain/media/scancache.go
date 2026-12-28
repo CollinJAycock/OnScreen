@@ -190,9 +190,6 @@ func scanCacheKey(kind byte, p CreateItemParams) string {
 	field(p.FilePath)
 	field(p.FileKey)
 	intp(p.Number)
-	if p.FormerItem != nil {
-		field(p.FormerItem.String())
-	}
 	return b.String()
 }
 

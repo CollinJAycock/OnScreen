@@ -675,7 +675,7 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	if fullScan {
 		state.files = s.loadFileSnapshots(ctx, libraryID)
 		state.misfiled = s.findMisfiled(ctx, libraryID, libraryType, parsingRoots)
-		itemCache.Misfiled = func(path string) bool { _, ok := state.misfiled[path]; return ok }
+		itemCache.Misfiled = state.hasMisfiled
 	}
 	// Now, as the file pass brings back some of what is remembered, and gives the
 	// files the names they have now.
@@ -1672,6 +1672,9 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		if item, err = s.media.GetItem(ctx, file.MediaItemID); err != nil {
 			return nil, nil, false, fmt.Errorf("item of %s: %w", path, err)
 		}
+	}
+	if haveExisting && item != nil && file.MediaItemID != existing.MediaItemID && scanStateFrom(ctx).hasMisfiled(path) {
+		s.redrawAfter(ctx, existing.MediaItemID, item, roots)
 	}
 	if haveExisting && item != nil && libraryType == "home_video" && (renamedFrom != "" || file.MediaItemID != existing.MediaItemID) {
 		s.leaveOtherEvents(ctx, item.ID, path, roots)
