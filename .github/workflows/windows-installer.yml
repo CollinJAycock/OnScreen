@@ -1,0 +1,62 @@
+name: Windows installer
+
+# Builds the all-in-one installer as a release does, then installs, uses,
+# updates and uninstalls it for real, on a machine that is thrown away. Run it
+# by hand before a release; by itself it runs when the installer changes.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'installer/windows-msi/**'
+      - '.github/workflows/windows-installer.yml'
+  # Until there is a pull request for this branch.
+  push:
+    branches: [claude/windows-full-server]
+
+# Only reads the repo; see ci.yml.
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: install, update, uninstall
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        # What the installer itself uses, not PowerShell 7.
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+
+      # Inno Setup 6 is part of the image. Without the progress bar, Windows
+      # PowerShell downloads many times faster.
+      - name: Build the installer
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          installer\windows-msi\build.ps1
+
+      - name: Get the last release's installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download --repo $env:GITHUB_REPOSITORY --pattern 'OnScreen-Setup-*.exe' --dir last-release
+
+      - name: Install, use, update, uninstall
+        run: >
+          installer\windows-msi\test-install.ps1
+          -New (Get-Item dist\OnScreen-Setup-*.exe).FullName
+          -Old (Get-Item last-release\OnScreen-Setup-*.exe).FullName
