@@ -2522,6 +2522,51 @@ func (q *Queries) ListFilesForIntegrityCheck(ctx context.Context, arg ListFilesF
 	return items, nil
 }
 
+const listFilesWithHash = `-- name: ListFilesWithHash :many
+SELECT mf.id, mf.file_path, mf.status
+FROM media_files mf
+JOIN media_items mi ON mi.id = mf.media_item_id
+WHERE mi.library_id = $1
+  AND mf.file_hash = $2
+ORDER BY (mf.status = 'missing') DESC, mf.missing_since DESC, mf.created_at DESC
+LIMIT 10
+`
+
+type ListFilesWithHashParams struct {
+	LibraryID uuid.UUID `json:"library_id"`
+	FileHash  *string   `json:"file_hash"`
+}
+
+type ListFilesWithHashRow struct {
+	ID       uuid.UUID `json:"id"`
+	FilePath string    `json:"file_path"`
+	Status   string    `json:"status"`
+}
+
+// What a file that is new to a scan may have been before: the library's files with
+// this content, the missing ones first. For the others the scan looks whether they
+// are still there (media.MoveMissingFile). Only within a library: in another one
+// the file is new. And only a few, as many files can have the same content.
+func (q *Queries) ListFilesWithHash(ctx context.Context, arg ListFilesWithHashParams) ([]ListFilesWithHashRow, error) {
+	rows, err := q.db.Query(ctx, listFilesWithHash, arg.LibraryID, arg.FileHash)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListFilesWithHashRow{}
+	for rows.Next() {
+		var i ListFilesWithHashRow
+		if err := rows.Scan(&i.ID, &i.FilePath, &i.Status); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listFoldedTrackItemIDs = `-- name: ListFoldedTrackItemIDs :many
 SELECT mf.media_item_id
 FROM media_files mf
@@ -2605,6 +2650,75 @@ func (q *Queries) ListGenresWithCounts(ctx context.Context, arg ListGenresWithCo
 	for rows.Next() {
 		var i ListGenresWithCountsRow
 		if err := rows.Scan(&i.Genre, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listItemFilePaths = `-- name: ListItemFilePaths :many
+WITH RECURSIVE below AS (
+    SELECT mi.id AS item_id, mi.id
+    FROM media_items mi
+    JOIN libraries l ON l.id = mi.library_id
+    WHERE mi.library_id = $1
+      AND mi.type = $2
+      AND mi.parent_id IS NULL
+      AND mi.deleted_at IS NULL
+      AND l.type <> 'dvr'
+    UNION ALL
+    SELECT below.item_id, mi.id
+    FROM below
+    JOIN media_items mi ON mi.parent_id = below.id AND mi.deleted_at IS NULL
+),
+items AS (
+    SELECT below.item_id, array_agg(mf.file_path ORDER BY mf.file_path)::text[] AS file_paths
+    FROM below
+    JOIN media_files mf ON mf.media_item_id = below.id AND mf.status = 'active'
+    GROUP BY below.item_id
+)
+SELECT mi.id, mi.type, mi.tmdb_id, items.file_paths
+FROM items
+JOIN media_items mi ON mi.id = items.item_id
+ORDER BY (mi.tmdb_id IS NOT NULL) DESC, mi.created_at, mi.id
+`
+
+type ListItemFilePathsParams struct {
+	LibraryID uuid.UUID `json:"library_id"`
+	Type      string    `json:"type"`
+}
+
+type ListItemFilePathsRow struct {
+	ID        uuid.UUID `json:"id"`
+	Type      string    `json:"type"`
+	TmdbID    *int32    `json:"tmdb_id"`
+	FilePaths []string  `json:"file_paths"`
+}
+
+// The live items of one type at the top of a library, with the paths of their
+// active files or of those of the items below them. A new file that is named like
+// one of these, which isn't there any more, has replaced it (media.takeOver).
+//
+// None in a DVR library, as in ListRememberedItems.
+func (q *Queries) ListItemFilePaths(ctx context.Context, arg ListItemFilePathsParams) ([]ListItemFilePathsRow, error) {
+	rows, err := q.db.Query(ctx, listItemFilePaths, arg.LibraryID, arg.Type)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListItemFilePathsRow{}
+	for rows.Next() {
+		var i ListItemFilePathsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Type,
+			&i.TmdbID,
+			&i.FilePaths,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -5894,6 +6008,48 @@ func (q *Queries) ListUnmatchedTopLevelItems(ctx context.Context, arg ListUnmatc
 	return items, nil
 }
 
+const listVersionsOfItems = `-- name: ListVersionsOfItems :many
+SELECT mf.id, mf.media_item_id, mf.file_path
+FROM media_files mf
+WHERE mf.status = 'active'
+  AND mf.media_item_id = ANY($1::uuid[])
+  AND EXISTS (
+      SELECT 1 FROM media_files other
+      WHERE other.media_item_id = mf.media_item_id
+        AND other.status = 'active'
+        AND other.id <> mf.id
+  )
+`
+
+type ListVersionsOfItemsRow struct {
+	ID          uuid.UUID `json:"id"`
+	MediaItemID uuid.UUID `json:"media_item_id"`
+	FilePath    string    `json:"file_path"`
+}
+
+// The active files of those of the given items that have several. A directory scan
+// looks whether they are all still there: a version that another one has replaced
+// would be offered until the next full scan.
+func (q *Queries) ListVersionsOfItems(ctx context.Context, itemIds []uuid.UUID) ([]ListVersionsOfItemsRow, error) {
+	rows, err := q.db.Query(ctx, listVersionsOfItems, itemIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListVersionsOfItemsRow{}
+	for rows.Next() {
+		var i ListVersionsOfItemsRow
+		if err := rows.Scan(&i.ID, &i.MediaItemID, &i.FilePath); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listYearsWithCounts = `-- name: ListYearsWithCounts :many
 SELECT year::int AS year, COUNT(*)::bigint AS count
 FROM media_items
@@ -6025,17 +6181,11 @@ func (q *Queries) MarkMediaFileMissing(ctx context.Context, id uuid.UUID) error 
 
 const moveMissingFile = `-- name: MoveMissingFile :one
 UPDATE media_files
-SET file_path = $1
-WHERE id = (
-    SELECT mf.id
-    FROM media_files mf
-    JOIN media_items mi ON mi.id = mf.media_item_id
-    WHERE mi.library_id = $2
-      AND mf.file_hash = $3
-      AND mf.status = 'missing'
-    ORDER BY mf.missing_since DESC
-    LIMIT 1
-)
+SET file_path     = $1,
+    status        = 'missing',
+    missing_since = COALESCE(missing_since, NOW())
+WHERE id = $2
+  AND file_path = $3
 RETURNING id, media_item_id, file_path, file_size, container, video_codec,
        audio_codec, resolution_w, resolution_h, bitrate, hdr_type, frame_rate,
        audio_streams, subtitle_streams, chapters, file_hash,
@@ -6048,17 +6198,16 @@ RETURNING id, media_item_id, file_path, file_size, container, video_codec,
 `
 
 type MoveMissingFileParams struct {
-	NewPath   string    `json:"new_path"`
-	LibraryID uuid.UUID `json:"library_id"`
-	FileHash  *string   `json:"file_hash"`
+	NewPath string    `json:"new_path"`
+	ID      uuid.UUID `json:"id"`
+	OldPath string    `json:"old_path"`
 }
 
-// A file that is new to a scan can be one that went missing and is back under
-// another name. Its row then moves along, and all that hangs on it. The row stays
-// missing until the file has been stored. Only within a library: in another one
-// the file is new.
+// Moves the row of a file to where the file is now, with all that hangs on it. The
+// row is missing until the file has been stored. No row if another file of the
+// same content has got it first.
 func (q *Queries) MoveMissingFile(ctx context.Context, arg MoveMissingFileParams) (MediaFile, error) {
-	row := q.db.QueryRow(ctx, moveMissingFile, arg.NewPath, arg.LibraryID, arg.FileHash)
+	row := q.db.QueryRow(ctx, moveMissingFile, arg.NewPath, arg.ID, arg.OldPath)
 	var i MediaFile
 	err := row.Scan(
 		&i.ID,

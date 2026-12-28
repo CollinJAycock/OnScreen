@@ -47,12 +47,19 @@ type ScanCache struct {
 	// go by the name). It finds a remembered item whose title has changed since
 	// (see recall). Set it before the scan starts; nil is fine.
 	FileTitle func(itemType, path string) (title string, year *int)
-	// OnRecall is called with each hidden item that a lookup brings back, before
-	// the lookup returns it. Set it before the scan starts; nil is fine.
+	// OnRecall is called with an item that a lookup has found for a file that
+	// replaces one that is gone (recall, takeOver), before the lookup returns it.
+	// Set it before the scan starts; nil is fine.
 	OnRecall func(ctx context.Context, item *Item)
+	// FileGone reports whether there is no file at a path any more. It tells a
+	// file that was renamed or replaced from one that was copied (MoveMissingFile,
+	// takeOver). Set it before the scan starts; nil means that none is gone.
+	FileGone func(ctx context.Context, path string) bool
 
 	rememberedMu sync.Mutex
-	remembered   map[uuid.UUID]rememberedItems // by library
+	remembered   map[uuid.UUID]rememberedItems       // by library
+	live         map[liveItemsKey][]*rememberedEntry // see liveItems
+	renamed      map[liveItemsKey][]*rememberedEntry // see rememberName
 }
 
 type scanCacheEntry struct {

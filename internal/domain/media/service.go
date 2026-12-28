@@ -465,8 +465,15 @@ type Querier interface {
 
 	GetMediaFile(ctx context.Context, id uuid.UUID) (File, error)
 	GetMediaFileByPath(ctx context.Context, path string) (File, error)
-	MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash, newPath string) (File, error)
+	// ListFilesWithHash returns the files of a library with this content; of
+	// each only the ID, FilePath and Status.
+	ListFilesWithHash(ctx context.Context, libraryID uuid.UUID, hash string) ([]File, error)
+	MoveMissingFile(ctx context.Context, id uuid.UUID, oldPath, newPath string) (File, error)
 	ListRememberedItems(ctx context.Context, libraryID uuid.UUID) ([]RememberedItem, error)
+	ListVersionsOfItems(ctx context.Context, itemIDs []uuid.UUID) ([]FileRef, error)
+	// ListItemFilePaths returns the live items of one type at the top of a
+	// library; of each only the ID, Type, TMDBID and FilePaths.
+	ListItemFilePaths(ctx context.Context, libraryID uuid.UUID, itemType string) ([]RememberedItem, error)
 	ListMediaFilesForItem(ctx context.Context, itemID uuid.UUID) ([]File, error)
 	CreateMediaFile(ctx context.Context, p CreateFileParams) (File, error)
 	UpdateMediaFilePath(ctx context.Context, id uuid.UUID, newPath string) error
@@ -1179,17 +1186,38 @@ func (s *Service) GetFile(ctx context.Context, id uuid.UUID) (*File, error) {
 	return &f, nil
 }
 
-// MoveMissingFile looks for a file of the library that went missing and has this
-// content, and moves its row to path, where the content has turned up. The row
-// stays missing until CreateOrUpdateFile stores the file. ErrNotFound when there
-// is none.
+// MoveMissingFile looks for a file of the library that has this content and is no
+// longer where it was, and moves its row to path, where the content has turned
+// up. It went missing at an earlier scan, or it was only renamed since the last
+// one. The row is missing until CreateOrUpdateFile stores the file. ErrNotFound
+// when there is none.
 func (s *Service) MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash, path string) (*File, error) {
-	f, err := s.rw.MoveMissingFile(ctx, libraryID, hash, path)
+	files, err := s.rw.ListFilesWithHash(ctx, libraryID, hash)
 	if err != nil {
-		return nil, fmt.Errorf("move missing file to %s: %w", path, mapNotFound(err))
+		return nil, fmt.Errorf("list files with the content of %s: %w", path, err)
 	}
-	s.logger.InfoContext(ctx, "file move detected", "file_id", f.ID, "new_path", path)
-	return &f, nil
+	cache := scanCacheFrom(ctx)
+	for _, f := range files {
+		renamed := f.Status != "missing"
+		if renamed && !cache.gone(ctx, f.FilePath) {
+			continue // the new file is a copy
+		}
+		moved, err := s.rw.MoveMissingFile(ctx, f.ID, f.FilePath, path)
+		if errors.Is(mapNotFound(err), ErrNotFound) {
+			continue // another copy was quicker
+		}
+		if err != nil {
+			return nil, fmt.Errorf("move missing file to %s: %w", path, err)
+		}
+		if renamed {
+			if err := s.rememberName(ctx, cache, libraryID, moved.MediaItemID, f.FilePath); err != nil {
+				return nil, fmt.Errorf("items of %s: %w", f.FilePath, err)
+			}
+		}
+		s.logger.InfoContext(ctx, "file move detected", "file_id", moved.ID, "old_path", f.FilePath, "new_path", path)
+		return &moved, nil
+	}
+	return nil, fmt.Errorf("move missing file to %s: %w", path, ErrNotFound)
 }
 
 // CreateOrUpdateFile upserts a media file record during a scan pass.
@@ -1323,6 +1351,18 @@ func (s *Service) ListFileScanSnapshots(ctx context.Context, libraryID uuid.UUID
 		return nil, fmt.Errorf("list file scan snapshots for library %s: %w", libraryID, err)
 	}
 	return snaps, nil
+}
+
+// ListVersions returns the active files of those of the items that have several.
+func (s *Service) ListVersions(ctx context.Context, itemIDs []uuid.UUID) ([]FileRef, error) {
+	if len(itemIDs) == 0 {
+		return nil, nil
+	}
+	files, err := s.rw.ListVersionsOfItems(ctx, itemIDs)
+	if err != nil {
+		return nil, fmt.Errorf("list versions: %w", err)
+	}
+	return files, nil
 }
 
 // ListActiveFileRefs returns the id, item and path of every active file in

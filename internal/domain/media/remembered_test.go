@@ -357,3 +357,127 @@ func TestRecall_NoPhotos(t *testing.T) {
 		t.Errorf("got %v, %v, want a new item", got, err)
 	}
 }
+
+// A file that was renamed or replaced since the last scan is found by what it was
+// called, once it is gone, whatever its item is called by now.
+func TestTakeOver(t *testing.T) {
+	n := func(i int) *int { return &i }
+	for _, tc := range []struct {
+		name string
+		live RememberedItem
+		p    CreateItemParams
+		gone string // the file that isn't there any more
+		want bool
+	}{
+		{"film", RememberedItem{Type: "movie", FilePaths: []string{"/a/Film (2020).mkv"}}, CreateItemParams{Type: "movie", Title: "Film", Year: n(2020)}, "/a/Film (2020).mkv", true},
+		{"film that is still there", RememberedItem{Type: "movie", FilePaths: []string{"/a/Film (2020).mkv"}}, CreateItemParams{Type: "movie", Title: "Film", Year: n(2020)}, "/a/else.mkv", false},
+		{"film with one version that is gone", RememberedItem{Type: "movie", FilePaths: []string{"/a/Film (2020).mkv", "/b/Film (2020).mkv"}}, CreateItemParams{Type: "movie", Title: "Film", Year: n(2020)}, "/b/Film (2020).mkv", true},
+		{"film with another version that is gone", RememberedItem{Type: "movie", FilePaths: []string{"/a/Film (2020).mkv", "/b/Another (2020).mkv"}}, CreateItemParams{Type: "movie", Title: "Film", Year: n(2020)}, "/b/Another (2020).mkv", false},
+		{"film of another year", RememberedItem{Type: "movie", FilePaths: []string{"/a/Film (1984).mkv"}}, CreateItemParams{Type: "movie", Title: "Film", Year: n(2020)}, "/a/Film (1984).mkv", false},
+		{"film with another TMDB id", RememberedItem{Type: "movie", TMDBID: n(6), FilePaths: []string{"/a/Film (2020).mkv"}}, CreateItemParams{Type: "movie", Title: "Film", Year: n(2020), TMDBID: n(5)}, "/a/Film (2020).mkv", false},
+		{"film with that file name, but for the extension", RememberedItem{Type: "movie", FilePaths: []string{"/a/movie.avi"}}, CreateItemParams{Type: "movie", Title: "movie", FilePath: "/a/movie.mkv"}, "/a/movie.avi", true},
+		{"show", RememberedItem{Type: "show", FilePaths: []string{"/a/Show/1.mkv", "/a/Show/2.mkv"}}, CreateItemParams{Type: "show", Title: "Show"}, "/a/Show/2.mkv", true},
+		{"home video", RememberedItem{Type: "home_video", FilePaths: []string{"/2024 Birthday.avi"}}, CreateItemParams{Type: "home_video", Title: "Birthday", FilePath: "/2024 Birthday.mp4"}, "/2024 Birthday.avi", true},
+		{"book", RememberedItem{Type: "book", FilePaths: []string{"/1.cbr"}}, CreateItemParams{Type: "book", Title: "1", FilePath: "/1.cbz"}, "/1.cbr", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newMockQuerier()
+			svc := NewService(q, q, slog.Default())
+			tc.live.ID = uuid.New()
+			q.items[tc.live.ID] = Item{ID: tc.live.ID, Type: tc.live.Type, Title: "Renamed"}
+			q.live = []RememberedItem{tc.live}
+			cache, told := NewScanCache(0), 0
+			cache.FileTitle = nameAndYear
+			cache.FileGone = func(_ context.Context, path string) bool { return path == tc.gone }
+			cache.OnRecall = func(_ context.Context, item *Item) { told++ }
+			got, err := lookUp(WithScanCache(context.Background(), cache), svc, tc.p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (got.ID == tc.live.ID) != tc.want || (told == 1) != tc.want {
+				t.Errorf("on the old item: %v, told the scan %d times; want %v", got.ID == tc.live.ID, told, tc.want)
+			}
+
+			// Nobody looks whether files are there: every item stays what it is.
+			if tc.want {
+				if got, err := lookUp(context.Background(), NewService(q, q, slog.Default()), tc.p); err != nil || got.ID == tc.live.ID {
+					t.Errorf("without a scan: %v, %v, want a new item", got, err)
+				}
+			}
+		})
+	}
+}
+
+// When a renamed file's row has moved, its old name still says what it was. And
+// the new one says so too, if it was wrong.
+func TestTakeOver_RenamedFile(t *testing.T) {
+	year := 2020
+	for _, tc := range []struct {
+		name, old string
+		want      bool
+	}{
+		{"the same film", "/a/Film (2020).mkv", true},
+		{"a corrected name", "/a/Flim (2002).mkv", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newMockQuerier()
+			svc := NewService(q, q, slog.Default())
+			item := uuid.New()
+			q.items[item] = Item{ID: item, Type: "movie", Title: "Renamed"}
+			q.filesByHash["content"] = []File{{ID: uuid.New(), MediaItemID: item, FilePath: tc.old, Status: "active"}}
+			cache := NewScanCache(0)
+			cache.FileTitle = nameAndYear
+			cache.FileGone = func(_ context.Context, path string) bool { return path == tc.old }
+			ctx := WithScanCache(context.Background(), cache)
+			if _, err := svc.MoveMissingFile(ctx, uuid.Nil, "content", "/b/Film (2020) 1080p.mkv"); err != nil {
+				t.Fatal(err)
+			}
+			got, err := svc.FindOrCreateItem(ctx, CreateItemParams{Type: "movie", Title: "Film", Year: &year, FilePath: "/b/Film (2020) 1080p.mkv"})
+			if err != nil || (got.ID == item) != tc.want {
+				t.Errorf("got %+v, %v; on its old item: want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// The files of a library are only listed when a scan needs them, and once.
+func TestTakeOver_ListsFilesOnce(t *testing.T) {
+	q := &pathsQuerier{mockQuerier: newMockQuerier()}
+	svc := NewService(q, q, slog.Default())
+	cache := NewScanCache(0)
+	cache.FileGone = func(context.Context, string) bool { return true }
+	ctx := WithScanCache(context.Background(), cache)
+	parent, index := uuid.New(), 1
+	for _, p := range []CreateItemParams{{Type: "episode", Title: "A", ParentID: &parent, Index: &index}, {Type: "track", Title: "A", ParentID: &parent}, {Type: "artist", Title: "A"}} {
+		if _, err := lookUp(ctx, svc, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(q.asked) != 0 {
+		t.Errorf("listed files for %v, which are found by number or tags", q.asked)
+	}
+	for _, title := range []string{"A", "B", "C"} {
+		if _, err := lookUp(ctx, svc, CreateItemParams{Type: "movie", Title: title}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(q.asked) != 1 || q.asked[0] != "movie" {
+		t.Errorf("listed files for %v, want once for films", q.asked)
+	}
+	q.err = errors.New("connection lost")
+	before := len(q.items)
+	if _, err := lookUp(ctx, svc, CreateItemParams{Type: "show", Title: "A"}); !errors.Is(err, q.err) || len(q.items) != before {
+		t.Errorf("when they can't be listed: %v and %d new items, want the error and none", err, len(q.items)-before)
+	}
+}
+
+type pathsQuerier struct {
+	*mockQuerier
+	asked []string
+	err   error
+}
+
+func (q *pathsQuerier) ListItemFilePaths(_ context.Context, _ uuid.UUID, itemType string) ([]RememberedItem, error) {
+	q.asked = append(q.asked, itemType)
+	return nil, q.err
+}

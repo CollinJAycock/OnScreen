@@ -7,6 +7,8 @@ package gen_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -45,24 +47,79 @@ func TestMissingFiles_Integration(t *testing.T) {
 		}
 		return id, item
 	}
-	move := func(library uuid.UUID, hash, to string) (gen.MediaFile, error) {
-		return q.MoveMissingFile(ctx, gen.MoveMissingFileParams{LibraryID: library, FileHash: &hash, NewPath: to})
+	withHash := func(library uuid.UUID, hash string) (ids []uuid.UUID) {
+		t.Helper()
+		rows, err := q.ListFilesWithHash(ctx, gen.ListFilesWithHashParams{LibraryID: library, FileHash: &hash})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			ids = append(ids, r.ID)
+		}
+		return ids
 	}
 
+	t.Run("ListFilesWithHash", func(t *testing.T) {
+		newer, _ := file(movies, "/m/new.mkv", "same", 1)
+		old, _ := file(movies, "/m/old.mkv", "same", 9)
+		there, _ := file(movies, "/m/there.mkv", "same", -1)
+		file(movies, "/m/other.mkv", "other", 1)
+		file(kids, "/k/same.mkv", "same", 1)
+		if got := withHash(movies, "same"); !slices.Equal(got, []uuid.UUID{newer, old, there}) {
+			t.Errorf("got %v, want the library's own: the one that went missing last, the other one, the one that is there: %v", got, []uuid.UUID{newer, old, there})
+		}
+		for i := range 12 {
+			file(movies, fmt.Sprintf("/m/many-%d.mkv", i), "many", -1)
+		}
+		if got := withHash(movies, "many"); len(got) != 10 {
+			t.Errorf("%d of 12 files, want a few of them, 10", len(got))
+		}
+	})
+
 	t.Run("MoveMissingFile", func(t *testing.T) {
-		file(movies, "/m/there.mkv", "there", -1)
-		if _, err := move(movies, "there", "/m/x.mkv"); !errors.Is(err, pgx.ErrNoRows) {
-			t.Errorf("a file that isn't missing: %v, want no rows", err)
+		move := func(id uuid.UUID, from, to string) (gen.MediaFile, error) {
+			return q.MoveMissingFile(ctx, gen.MoveMissingFileParams{ID: id, OldPath: from, NewPath: to})
 		}
-		file(movies, "/m/old.mkv", "gone", 9)
-		newer, item := file(movies, "/m/new.mkv", "gone", 1)
-		if _, err := move(kids, "gone", "/k/x.mkv"); !errors.Is(err, pgx.ErrNoRows) {
-			t.Errorf("a file that is missing in another library: %v, want no rows", err)
-		}
+		id, item := file(movies, "/m/gone.mkv", "gone", 3)
 		exec(`UPDATE media_items SET deleted_at = NOW() WHERE id = $1`, item) // as it is when its file is missing
-		got, err := move(movies, "gone", "/m/moved.mkv")
-		if err != nil || got.ID != newer || got.MediaItemID != item || got.FilePath != "/m/moved.mkv" || got.Status != "missing" || !got.MissingSince.Valid {
-			t.Errorf("moved %+v, %v; want the one missing since yesterday, still missing", got, err)
+		before, err := q.GetMediaFile(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := move(id, "/m/gone.mkv", "/m/moved.mkv")
+		if err != nil || got.ID != id || got.MediaItemID != item || got.FilePath != "/m/moved.mkv" || got.Status != "missing" || got.MissingSince != before.MissingSince {
+			t.Errorf("moved %+v, %v; want it missing as before", got, err)
+		}
+		if _, err := move(id, "/m/gone.mkv", "/m/x.mkv"); !errors.Is(err, pgx.ErrNoRows) {
+			t.Errorf("a file that isn't there any more: %v, want no rows", err)
+		}
+		renamed, _ := file(movies, "/m/name.mkv", "name", -1)
+		if got, err := move(renamed, "/m/name.mkv", "/m/new name.mkv"); err != nil || got.Status != "missing" || !got.MissingSince.Valid {
+			t.Errorf("a file that wasn't missing: %+v, %v; want it missing until it has been stored", got, err)
+		}
+	})
+
+	t.Run("ListVersionsOfItems", func(t *testing.T) {
+		_, one := file(movies, "/m/one.mkv", "v0", -1)
+		first, two := file(movies, "/m/two-a.mkv", "v1", -1)
+		second := seedMediaFile(ctx, t, q, two, "/m/two-b.mkv")
+		_, half := file(movies, "/m/half-a.mkv", "v2", 1)
+		seedMediaFile(ctx, t, q, half, "/m/half-b.mkv")
+		_, unasked := file(movies, "/m/unasked-a.mkv", "v3", -1)
+		seedMediaFile(ctx, t, q, unasked, "/m/unasked-b.mkv")
+		rows, err := q.ListVersionsOfItems(ctx, []uuid.UUID{one, two, half})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[uuid.UUID]string{}
+		for _, r := range rows {
+			if r.MediaItemID != two {
+				t.Errorf("%s is listed, but it is the only one of its item, or wasn't asked for", r.FilePath)
+			}
+			got[r.ID] = r.FilePath
+		}
+		if len(got) != 2 || got[first] != "/m/two-a.mkv" || got[second] != "/m/two-b.mkv" {
+			t.Errorf("got %v, want both versions", got)
 		}
 	})
 

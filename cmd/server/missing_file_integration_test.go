@@ -81,6 +81,9 @@ func (f *missingFixture) move(from, to string) {
 // have a picture already, so that a scan doesn't look for one online.
 func (f *missingFixture) noCoverLookups(books ...string) {
 	f.t.Helper()
+	for _, name := range []string{"a.jpg", "b.jpg"} { // a picture that isn't there is looked for again
+		writeOld(f.t, filepath.Join(f.root, name), photoTestJPEG(f.t, 8, 8))
+	}
 	for i := 0; i < len(books); i += 2 {
 		var id uuid.UUID
 		f.one(&id, `INSERT INTO media_items (library_id, type, title, sort_title, poster_path) VALUES ($1, 'book_author', $2, $2, 'a.jpg') RETURNING id`, f.lib.ID, books[i])

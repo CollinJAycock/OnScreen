@@ -1,7 +1,8 @@
 //go:build integration
 
-// What a library remembers of the items that it has hidden, as their files are
-// missing (ListRememberedItems).
+// What a library knows of its items by which another copy of one is recognized:
+// of those that it has hidden, as their files are missing (ListRememberedItems),
+// and of those that are there (ListItemFilePaths).
 // Run with: go test -tags=integration ./internal/db/gen/...
 package gen_test
 
@@ -109,6 +110,24 @@ func TestRememberedItems_Integration(t *testing.T) {
 	}
 	if r := got[e2]; r.Type != "episode" || r.Index == nil || *r.Index != 2 || !r.ParentID.Valid || r.ParentID.Bytes != goneS1 || r.DiscNumber != nil {
 		t.Errorf("the episode is %+v", r)
+	}
+
+	// Of a live show, the files of its episodes that are there count.
+	exec(`UPDATE media_items SET tmdb_id = 8 WHERE id = $1`, there)
+	item(shows, nil, "show", "No files", nil, false)
+	live, err := q.ListItemFilePaths(ctx, gen.ListItemFilePathsParams{LibraryID: shows, Type: "show"})
+	if err != nil || len(live) != 1 || live[0].ID != there || live[0].Type != "show" || live[0].TmdbID == nil || *live[0].TmdbID != 8 || !slices.Equal(live[0].FilePaths, path("3.mkv")) {
+		t.Errorf("live shows: %+v, %v; want the one with its episode's file", live, err)
+	}
+	films := library("movie")
+	film := item(films, nil, "movie", "Film", nil, false, "+8.mkv", "+9.mkv", "-10.mkv")
+	item(films, nil, "home_video", "Another type", nil, false, "+11.mkv")
+	if live, err := q.ListItemFilePaths(ctx, gen.ListItemFilePathsParams{LibraryID: films, Type: "movie"}); err != nil || len(live) != 1 || live[0].ID != film || len(live[0].FilePaths) != 2 || live[0].TmdbID != nil {
+		t.Errorf("live films: %+v, %v; want the one with two files", live, err)
+	}
+	item(recordings, nil, "movie", "Quiz", nil, false, "+12.mkv")
+	if live, err := q.ListItemFilePaths(ctx, gen.ListItemFilePathsParams{LibraryID: recordings, Type: "movie"}); err != nil || len(live) != 0 {
+		t.Errorf("%d live recordings (%v), want none", len(live), err)
 	}
 
 	// Another "News" is another recording.

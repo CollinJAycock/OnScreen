@@ -1904,23 +1904,29 @@ SET file_path     = $2,
     scanned_at    = NOW()
 WHERE id = $1;
 
+-- name: ListFilesWithHash :many
+-- What a file that is new to a scan may have been before: the library's files with
+-- this content, the missing ones first. For the others the scan looks whether they
+-- are still there (media.MoveMissingFile). Only within a library: in another one
+-- the file is new. And only a few, as many files can have the same content.
+SELECT mf.id, mf.file_path, mf.status
+FROM media_files mf
+JOIN media_items mi ON mi.id = mf.media_item_id
+WHERE mi.library_id = $1
+  AND mf.file_hash = $2
+ORDER BY (mf.status = 'missing') DESC, mf.missing_since DESC, mf.created_at DESC
+LIMIT 10;
+
 -- name: MoveMissingFile :one
--- A file that is new to a scan can be one that went missing and is back under
--- another name. Its row then moves along, and all that hangs on it. The row stays
--- missing until the file has been stored. Only within a library: in another one
--- the file is new.
+-- Moves the row of a file to where the file is now, with all that hangs on it. The
+-- row is missing until the file has been stored. No row if another file of the
+-- same content has got it first.
 UPDATE media_files
-SET file_path = sqlc.arg('new_path')
-WHERE id = (
-    SELECT mf.id
-    FROM media_files mf
-    JOIN media_items mi ON mi.id = mf.media_item_id
-    WHERE mi.library_id = sqlc.arg('library_id')
-      AND mf.file_hash = sqlc.arg('file_hash')
-      AND mf.status = 'missing'
-    ORDER BY mf.missing_since DESC
-    LIMIT 1
-)
+SET file_path     = sqlc.arg('new_path'),
+    status        = 'missing',
+    missing_since = COALESCE(missing_since, NOW())
+WHERE id = sqlc.arg('id')
+  AND file_path = sqlc.arg('old_path')
 RETURNING id, media_item_id, file_path, file_size, container, video_codec,
        audio_codec, resolution_w, resolution_h, bitrate, hdr_type, frame_rate,
        audio_streams, subtitle_streams, chapters, file_hash,
@@ -1966,6 +1972,37 @@ SELECT mi.id, mi.type, mi.parent_id, mi.title, mi.original_title, mi.year,
        mi.index, mi.disc_number, mi.tmdb_id, items.file_paths
 FROM items
 JOIN media_items mi ON mi.id = items.id
+ORDER BY (mi.tmdb_id IS NOT NULL) DESC, mi.created_at, mi.id;
+
+-- name: ListItemFilePaths :many
+-- The live items of one type at the top of a library, with the paths of their
+-- active files or of those of the items below them. A new file that is named like
+-- one of these, which isn't there any more, has replaced it (media.takeOver).
+--
+-- None in a DVR library, as in ListRememberedItems.
+WITH RECURSIVE below AS (
+    SELECT mi.id AS item_id, mi.id
+    FROM media_items mi
+    JOIN libraries l ON l.id = mi.library_id
+    WHERE mi.library_id = $1
+      AND mi.type = $2
+      AND mi.parent_id IS NULL
+      AND mi.deleted_at IS NULL
+      AND l.type <> 'dvr'
+    UNION ALL
+    SELECT below.item_id, mi.id
+    FROM below
+    JOIN media_items mi ON mi.parent_id = below.id AND mi.deleted_at IS NULL
+),
+items AS (
+    SELECT below.item_id, array_agg(mf.file_path ORDER BY mf.file_path)::text[] AS file_paths
+    FROM below
+    JOIN media_files mf ON mf.media_item_id = below.id AND mf.status = 'active'
+    GROUP BY below.item_id
+)
+SELECT mi.id, mi.type, mi.tmdb_id, items.file_paths
+FROM items
+JOIN media_items mi ON mi.id = items.item_id
 ORDER BY (mi.tmdb_id IS NOT NULL) DESC, mi.created_at, mi.id;
 
 -- name: MarkMediaFileMissing :exec
@@ -2201,6 +2238,21 @@ SELECT mf.id, mf.media_item_id, mf.file_path
 FROM media_files mf
 JOIN media_items mi ON mi.id = mf.media_item_id
 WHERE mi.library_id = $1 AND mf.status = 'active';
+
+-- name: ListVersionsOfItems :many
+-- The active files of those of the given items that have several. A directory scan
+-- looks whether they are all still there: a version that another one has replaced
+-- would be offered until the next full scan.
+SELECT mf.id, mf.media_item_id, mf.file_path
+FROM media_files mf
+WHERE mf.status = 'active'
+  AND mf.media_item_id = ANY(@item_ids::uuid[])
+  AND EXISTS (
+      SELECT 1 FROM media_files other
+      WHERE other.media_item_id = mf.media_item_id
+        AND other.status = 'active'
+        AND other.id <> mf.id
+  );
 
 -- name: GetMediaItemEnrichAttemptedAt :one
 -- Returns the timestamp of the last metadata-enrichment attempt (TMDB/TVDB

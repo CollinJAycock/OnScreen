@@ -131,6 +131,7 @@ type MediaService interface {
 	MarkMissing(ctx context.Context, id uuid.UUID) error
 	MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash, path string) (*media.File, error)
 	LoadRemembered(ctx context.Context, libraryID uuid.UUID) error
+	ListVersions(ctx context.Context, itemIDs []uuid.UUID) ([]media.FileRef, error)
 	DeleteFile(ctx context.Context, id uuid.UUID) error
 	SoftDeleteItemIfEmpty(ctx context.Context, id uuid.UUID) error
 	RestoreItemAncestry(ctx context.Context, id uuid.UUID) error
@@ -568,8 +569,9 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	// It also has what the library remembers of missing files, for a new file
 	// that is another copy of one.
 	itemCache.FileTitle = fileTitle
+	itemCache.FileGone = func(ctx context.Context, path string) bool { return s.fileGone(ctx, path, parsingRoots) }
 	itemCache.OnRecall = func(ctx context.Context, item *media.Item) {
-		s.logger.InfoContext(ctx, "another copy of a missing file has turned up; its item is back",
+		s.logger.InfoContext(ctx, "a new file replaces one that is gone; it goes to the same item",
 			"library_id", libraryID, "item_id", item.ID, "type", item.Type, "title", item.Title)
 		s.replaceLostArt(ctx, item, parsingRoots)
 	}
@@ -828,6 +830,7 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 		// same thing — a 4-file folder event in the 48k-track Music library.)
 		s.logger.DebugContext(ctx, "scoped scan — orphan detection skipped",
 			"library_id", libraryID, "walked", len(walked))
+		s.markReplacedFiles(ctx, walked, state.scopeIDs(), paths)
 	}
 
 	// A directory scan cleans up only what it touched (each processed file's
@@ -2219,6 +2222,16 @@ func showFolderHint(showDir string, roots []string) string {
 	return showDir + string(filepath.Separator)
 }
 
+// fileGone reports whether a library no longer has a file: it isn't there any
+// more, or it lies outside the library's folders, as these were changed.
+func (s *Scanner) fileGone(ctx context.Context, path string, roots []string) bool {
+	if !s.isAllowedPath(path, roots) {
+		return true
+	}
+	_, err := mediastore.StatFile(ctx, s.mediaStore(), path)
+	return errors.Is(err, mediastore.ErrNotFound)
+}
+
 // isAllowedPath validates that a path is under one of the library roots.
 // Prevents path traversal (OWASP A01).
 func (s *Scanner) isAllowedPath(path string, roots []string) bool {
@@ -2688,6 +2701,33 @@ func (s *Scanner) restoreItem(ctx context.Context, path string, f *media.File) (
 		return true, nil
 	}
 	return false, err
+}
+
+// markReplacedFiles is what a directory scan does about files that are gone: of
+// the items it has touched, it looks for versions that aren't there any more. That
+// is the old file when a better copy of a film has come. It would still be offered
+// otherwise, and perhaps be the one to play, until the next full scan.
+func (s *Scanner) markReplacedFiles(ctx context.Context, seenPaths []string, items []uuid.UUID, roots []string) {
+	versions, err := s.media.ListVersions(ctx, items)
+	if err != nil {
+		s.logger.WarnContext(ctx, "look for replaced files failed", "err", err)
+		return
+	}
+	seen := make(map[string]struct{}, len(seenPaths))
+	for _, p := range seenPaths {
+		seen[p] = struct{}{}
+	}
+	for _, f := range versions {
+		if _, ok := seen[f.FilePath]; ok || !s.fileGone(ctx, f.FilePath, roots) {
+			continue
+		}
+		if err := s.media.MarkMissing(ctx, f.ID); err != nil {
+			s.logger.WarnContext(ctx, "mark replaced file missing failed", "file_id", f.ID, "path", f.FilePath, "err", err)
+			continue
+		}
+		s.logger.InfoContext(ctx, "a version of an item is gone; marked it missing",
+			"file_id", f.ID, "path", f.FilePath, "item_id", f.MediaItemID)
+	}
 }
 
 // markOrphanedFiles takes the library's DB-active files (active, as listed

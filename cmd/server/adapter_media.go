@@ -479,8 +479,44 @@ func (a *mediaAdapter) ListRememberedItems(ctx context.Context, libraryID uuid.U
 	return out, nil
 }
 
-func (a *mediaAdapter) MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash, newPath string) (media.File, error) {
-	f, err := a.q.MoveMissingFile(ctx, gen.MoveMissingFileParams{NewPath: newPath, LibraryID: libraryID, FileHash: &hash})
+func (a *mediaAdapter) ListItemFilePaths(ctx context.Context, libraryID uuid.UUID, itemType string) ([]media.RememberedItem, error) {
+	rows, err := a.q.ListItemFilePaths(ctx, gen.ListItemFilePathsParams{LibraryID: libraryID, Type: itemType})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.RememberedItem, len(rows))
+	for i, r := range rows {
+		out[i] = media.RememberedItem{ID: r.ID, Type: r.Type, TMDBID: int32PtrToIntPtr(r.TmdbID), FilePaths: r.FilePaths}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListVersionsOfItems(ctx context.Context, itemIDs []uuid.UUID) ([]media.FileRef, error) {
+	rows, err := a.q.ListVersionsOfItems(ctx, itemIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.FileRef, len(rows))
+	for i, r := range rows {
+		out[i] = media.FileRef{ID: r.ID, MediaItemID: r.MediaItemID, FilePath: r.FilePath}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListFilesWithHash(ctx context.Context, libraryID uuid.UUID, hash string) ([]media.File, error) {
+	rows, err := a.q.ListFilesWithHash(ctx, gen.ListFilesWithHashParams{LibraryID: libraryID, FileHash: &hash})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.File, len(rows))
+	for i, r := range rows {
+		out[i] = media.File{ID: r.ID, FilePath: r.FilePath, Status: r.Status}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) MoveMissingFile(ctx context.Context, id uuid.UUID, oldPath, newPath string) (media.File, error) {
+	f, err := a.q.MoveMissingFile(ctx, gen.MoveMissingFileParams{ID: id, OldPath: oldPath, NewPath: newPath})
 	if err != nil {
 		return media.File{}, err
 	}

@@ -29,7 +29,8 @@ type mockQuerier struct {
 	lastEdit        *EditItemMetadataParams // EditMediaItemMetadata's last call
 	files           map[uuid.UUID][]File    // keyed by MediaItemID
 	fileByPath      map[string]File
-	fileByHash      map[string]File
+	filesByHash     map[string][]File
+	live            []RememberedItem // ListItemFilePaths' result
 
 	searchResults        []Item
 	createItemErr        error
@@ -67,10 +68,10 @@ type mockQuerier struct {
 
 func newMockQuerier() *mockQuerier {
 	return &mockQuerier{
-		items:      make(map[uuid.UUID]Item),
-		files:      make(map[uuid.UUID][]File),
-		fileByPath: make(map[string]File),
-		fileByHash: make(map[string]File),
+		items:       make(map[uuid.UUID]Item),
+		files:       make(map[uuid.UUID][]File),
+		fileByPath:  make(map[string]File),
+		filesByHash: make(map[string][]File),
 	}
 }
 
@@ -386,12 +387,25 @@ func (m *mockQuerier) GetMediaFileByPath(_ context.Context, path string) (File, 
 	}
 	return File{}, pgx.ErrNoRows
 }
-func (m *mockQuerier) MoveMissingFile(_ context.Context, _ uuid.UUID, hash, newPath string) (File, error) {
-	if f, ok := m.fileByHash[hash]; ok {
-		f.FilePath = newPath
-		return f, nil
+func (m *mockQuerier) ListFilesWithHash(_ context.Context, _ uuid.UUID, hash string) ([]File, error) {
+	return m.filesByHash[hash], nil
+}
+func (m *mockQuerier) MoveMissingFile(_ context.Context, id uuid.UUID, oldPath, newPath string) (File, error) {
+	for _, files := range m.filesByHash {
+		for i := range files {
+			if f := &files[i]; f.ID == id && f.FilePath == oldPath {
+				f.FilePath, f.Status = newPath, "missing"
+				return *f, nil
+			}
+		}
 	}
 	return File{}, pgx.ErrNoRows
+}
+func (m *mockQuerier) ListVersionsOfItems(context.Context, []uuid.UUID) ([]FileRef, error) {
+	return nil, nil
+}
+func (m *mockQuerier) ListItemFilePaths(context.Context, uuid.UUID, string) ([]RememberedItem, error) {
+	return m.live, nil
 }
 func (m *mockQuerier) ListRememberedItems(context.Context, uuid.UUID) ([]RememberedItem, error) {
 	return m.remembered, m.rememberedErr
@@ -804,28 +818,75 @@ func TestCreateOrUpdateFile_ExistingPath_MarksActive(t *testing.T) {
 	}
 }
 
-// A file that is new at its path isn't matched with a missing one here: the scan
-// does that first (MoveMissingFile), before it picks an item by the new name.
+// quickerQuerier has another copy of the file take the first row.
+type quickerQuerier struct {
+	*mockQuerier
+	taken uuid.UUID
+}
+
+func (q *quickerQuerier) MoveMissingFile(ctx context.Context, id uuid.UUID, oldPath, newPath string) (File, error) {
+	if id == q.taken {
+		return File{}, pgx.ErrNoRows
+	}
+	return q.mockQuerier.MoveMissingFile(ctx, id, oldPath, newPath)
+}
+
+func TestMoveMissingFile_AnotherCopyWasQuicker(t *testing.T) {
+	first, second := File{ID: uuid.New(), FilePath: "/1.mkv", Status: "missing"}, File{ID: uuid.New(), FilePath: "/2.mkv", Status: "missing"}
+	q := &quickerQuerier{newMockQuerier(), first.ID}
+	q.filesByHash["content"] = []File{first, second}
+	svc := NewService(q, q, slog.Default())
+	if f, err := svc.MoveMissingFile(context.Background(), uuid.New(), "content", "/new.mkv"); err != nil || f.ID != second.ID {
+		t.Errorf("got %+v, %v, want the second row", f, err)
+	}
+	if f, err := svc.MoveMissingFile(context.Background(), uuid.New(), "content", "/newer.mkv"); err != nil || f.ID != second.ID {
+		t.Errorf("got %+v, %v, want the second row again: its file has gone on", f, err)
+	}
+}
+
+// A file that is new to a scan can be one of the library's that isn't where it was.
+// Its row moves along then; for one that is still there the new file is a copy.
 func TestMoveMissingFile(t *testing.T) {
-	svc, q := newService(t)
-	itemID, movedID := uuid.New(), uuid.New()
-	q.fileByHash["contenthash"] = File{ID: movedID, MediaItemID: itemID, FilePath: "/old.mkv", Status: "missing"}
-
-	f, err := svc.MoveMissingFile(context.Background(), uuid.New(), "contenthash", "/new.mkv")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	item := uuid.New()
+	file := func(path, status string) File {
+		return File{ID: uuid.New(), MediaItemID: item, FilePath: path, Status: status}
 	}
-	if f.ID != movedID || f.MediaItemID != itemID || f.FilePath != "/new.mkv" {
-		t.Errorf("moved %+v, want the missing file at /new.mkv", f)
-	}
-	if _, err := svc.MoveMissingFile(context.Background(), uuid.New(), "other", "/new.mkv"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("content that no missing file has: %v, want ErrNotFound", err)
-	}
-
-	hash := "contenthash"
-	created, isNew, err := svc.CreateOrUpdateFile(context.Background(), CreateFileParams{MediaItemID: uuid.New(), FilePath: "/another.mkv", FileHash: &hash})
-	if err != nil || !isNew || created.ID == movedID {
-		t.Errorf("CreateOrUpdateFile took %+v (new %v, %v), want a new file", created, isNew, err)
+	missing, renamed, there := file("/missing.mkv", "missing"), file("/renamed.mkv", "active"), file("/there.mkv", "active")
+	for _, tc := range []struct {
+		name  string
+		files []File
+		scan  bool // which looks whether a file is there
+		want  *File
+	}{
+		{"one that is missing", []File{missing}, false, &missing},
+		{"one that was renamed", []File{renamed}, true, &renamed},
+		{"one that was renamed, and nobody looks", []File{renamed}, false, nil},
+		{"one that is still there", []File{there}, true, nil},
+		{"the second one", []File{there, renamed}, true, &renamed},
+		{"none", nil, true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newMockQuerier()
+			q.items[item] = Item{ID: item, Type: "movie"}
+			q.filesByHash["content"] = slices.Clone(tc.files)
+			svc := NewService(q, q, slog.Default())
+			ctx := context.Background()
+			if tc.scan {
+				cache := NewScanCache(0)
+				cache.FileGone = func(_ context.Context, path string) bool { return path == renamed.FilePath }
+				ctx = WithScanCache(ctx, cache)
+			}
+			f, err := svc.MoveMissingFile(ctx, uuid.New(), "content", "/new.mkv")
+			if tc.want == nil {
+				if !errors.Is(err, ErrNotFound) {
+					t.Errorf("got %+v, %v, want ErrNotFound", f, err)
+				}
+				return
+			}
+			if err != nil || f.ID != tc.want.ID || f.FilePath != "/new.mkv" || f.Status != "missing" || f.MediaItemID != item {
+				t.Errorf("got %+v, %v, want the row of %s at the new path, missing until the file is stored", f, err, tc.want.FilePath)
+			}
+		})
 	}
 }
 

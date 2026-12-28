@@ -729,3 +729,237 @@ func TestIntegration_ReplacedFile_OldFileIsForgotten(t *testing.T) {
 	f.wantUsed("with the new copy", item)
 	f.wantListed("with the new copy", f.lib.ID, "Film [Film (2020) 1080p.mkv]", "Other [Other (2021).mkv]")
 }
+
+// A file is renamed or replaced between two scans, as Radarr does it with a
+// better copy, and no scan has seen it missing. The entry stays, also when it
+// has another title than the file's name says.
+func TestIntegration_ReplacedFile_BetweenTwoScans(t *testing.T) {
+	other := func(title string, year any) func(f *missingFixture, top uuid.UUID) {
+		return func(f *missingFixture, top uuid.UUID) { f.rename(top, title, year) }
+	}
+	for _, tc := range []struct {
+		name, library string
+		old           []string
+		replacement   []string
+		stays         string
+		as            func(f *missingFixture, top uuid.UUID)
+	}{
+		{name: "film", library: "movie", as: other("Film", 2020),
+			old: []string{"Film (2020)/Film (2020) 720p.mkv"}, replacement: []string{"Film (2020)/Film (2020) 1080p.mkv"}, stays: "Other (2021).mkv"},
+		{name: "film with an edited title", library: "movie", as: other("Our favourite", 2020),
+			old: []string{"Film (2020)/Film (2020) 720p.mkv"}, replacement: []string{"Film (2020)/Film (2020) 1080p.mkv"}, stays: "Other (2021).mkv"},
+		{name: "film with another year in the metadata, in a new folder", library: "movie", as: other("The Movie of the Film", 2019),
+			old: []string{"Film (2020) 720p/Film (2020) 720p.mkv"}, replacement: []string{"Film (2020) 1080p/Film.2020.1080p.mkv"}, stays: "Other (2021).mkv"},
+		{name: "film with a name that says nothing", library: "movie", as: other("Film", 2020),
+			old: []string{"Film/movie.avi"}, replacement: []string{"Film/movie.mkv"}, stays: "Other (2021).mkv"},
+		{name: "show with another title in the metadata, in a new folder", library: "show", as: other("The Floor", 2024),
+			old:         []string{"The Floor US/Season 01/The Floor US - S01E01.mkv", "The Floor US/Season 01/The Floor US - S01E02.mkv"},
+			replacement: []string{"new/The Floor US/The.Floor.US.S01E01.1080p.mkv", "new/The Floor US/The.Floor.US.S01E02.1080p.mkv"}, stays: "Other/Season 01/Other - S01E01.mkv"},
+		{name: "home video with an edited title", library: "home_video", as: other("Emma is five", nil),
+			old: []string{"2024-05-01 Birthday.avi"}, replacement: []string{"2024-05-01 Birthday.mp4"}, stays: "2024-05-02 Beach.mp4"},
+		{name: "comic with an edited title", library: "book", as: other("The first one", nil),
+			old: []string{"Comic 01.cbr"}, replacement: []string{"Comic 01.cbz"}, stays: "Another Comic 02.cbz"},
+	} {
+		for _, itself := range []bool{false, true} { // renamed, or another copy
+			for _, folderScan := range []bool{false, true} {
+				if itself && filepath.Ext(tc.old[0]) != filepath.Ext(tc.replacement[0]) {
+					continue
+				}
+				t.Run(fmt.Sprintf("%s, renamed %v, folder scan %v", tc.name, itself, folderScan), func(t *testing.T) {
+					f := newMissingFixture(t, tc.library)
+					at := func(name string) string { return filepath.Join(f.root, filepath.FromSlash(name)) }
+					f.write(tc.stays)
+					for _, name := range tc.old {
+						f.write(name)
+					}
+					f.scan()
+					var items, files []uuid.UUID
+					for _, name := range tc.old {
+						row := f.row(at(name))
+						items, files = append(items, row.MediaItemID), append(files, row.ID)
+						f.use(row.MediaItemID)
+					}
+					top := items[0]
+					if above := f.above(top); len(above) > 0 {
+						top = above[len(above)-1]
+					}
+					tc.as(f, top)
+
+					for i, name := range tc.old {
+						if itself {
+							f.move(at(name), at(tc.replacement[i]))
+							continue
+						}
+						f.takeAway(at(name))
+						f.copyOf(tc.replacement[i])
+					}
+					check := func(when string) {
+						t.Helper()
+						for i, name := range tc.replacement {
+							row := f.row(at(name))
+							if row.MediaItemID != items[i] {
+								t.Errorf("%s: %s is on item %v, want %v; the library has %q", when, name, row.MediaItemID, items[i], f.listed(f.lib.ID))
+							}
+							if itself && row.ID != files[i] {
+								t.Errorf("%s: the renamed file has a new row", when)
+							}
+							f.wantUsed(when, items[i])
+							var versions int
+							f.one(&versions, `SELECT count(*) FROM media_files WHERE media_item_id = $1 AND status = 'active'`, items[i])
+							if versions != 1 {
+								t.Errorf("%s: %d versions to play, want the new one", when, versions)
+							}
+						}
+						if above := f.above(f.row(at(tc.replacement[0])).MediaItemID); len(above) > 0 && above[len(above)-1] != top {
+							t.Errorf("%s: the episodes are in another show; the library has %q", when, f.listed(f.lib.ID))
+						}
+					}
+					if folderScan {
+						for _, name := range tc.replacement {
+							f.scanFolder(at(name))
+						}
+						check("after the folder scan")
+					}
+					f.scan()
+					check("after the full scan")
+					if got := f.listed(f.lib.ID); len(got) != len(tc.old)+1 {
+						t.Errorf("the library has %q", got)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A renamed file keeps its row, with all that hangs on it, in every type of
+// library. Its item is the one that its new name or its tags say.
+func TestIntegration_ReplacedFile_RenamedKeepsItsRow(t *testing.T) {
+	for _, tc := range []struct {
+		library, old, stays, renamed string
+		sameItem                     bool
+	}{
+		{"movie", "Film (2020).mkv", "Other (2021).mkv", "Film (2020)/Film (2020) [1080p].mkv", true},
+		{"movie", "Flim (2002).mkv", "Other (2021).mkv", "Film (2020).mkv", false}, // it was wrong
+		{"show", "Show/Season 01/Show - S01E01.mkv", "Other/Season 01/Other - S01E01.mkv", "Show/Season 01/S01E01 - Pilot.mkv", true},
+		{"show", "Wrong/Season 01/Wrong - S01E01.mkv", "Other/Season 01/Other - S01E01.mkv", "Right/Season 01/Right - S01E01.mkv", false},
+		{"music", "Artist/Album/01 Track.flac", "Other/Album/01 Track 1.flac", "Artist/The Album/Track.flac", true},
+		{"audiobook", "Author/Book.m4b", "Other/Other Book.m4b", "Author/The Book.m4b", true},
+		{"audiobook", "Author/Book.m4b", "Other/Other Book.m4b", "Author/Another Title.m4b", false},
+		{"podcast", "Cast/2024-05-01 Episode.mp3", "Other/2024-05-02 Episode.mp3", "new/Cast/2024-05-01 Episode.mp3", true},
+		{"home_video", "2024-05-01 Birthday.mp4", "2024-05-02 Beach.mp4", "2024/2024-05-01 Birthday.mp4", true},
+		{"book", "Comic 01.cbz", "Another Comic 02.cbz", "comics/Comic_01.cbz", true},
+		{"photo", "2024/IMG_1.jpg", "2024/IMG_02.jpg", "2024/Beach.jpg", true},
+	} {
+		t.Run(tc.library+", "+filepath.Base(tc.renamed), func(t *testing.T) {
+			f := newMissingFixture(t, tc.library)
+			if tc.library == "audiobook" {
+				f.noCoverLookups("Author", "Book", "Other", "Other Book")
+			}
+			old := f.write(tc.old)
+			f.write(tc.stays)
+			f.scan()
+			f.exec(`INSERT INTO media_items (library_id, type, title, sort_title, parent_id, poster_path)
+				SELECT library_id, type, 'Another Title', 'Another Title', parent_id, poster_path FROM media_items WHERE title = 'Book' AND type = 'audiobook'`)
+			before := f.row(old)
+			f.use(before.MediaItemID)
+			f.exec(`INSERT INTO external_subtitles (file_id, language, storage_path, source) VALUES ($1, 'en', 'x.srt', 'test')`, before.ID)
+			renamed := filepath.Join(f.root, filepath.FromSlash(tc.renamed))
+			f.move(old, renamed)
+			f.scan()
+			after := f.row(renamed)
+			if after.ID != before.ID || after.Status != "active" || f.known(old) {
+				t.Errorf("the file has row %v (%s), want %v; the old name is still known: %v", after.ID, after.Status, before.ID, f.known(old))
+			}
+			var subtitles int
+			f.one(&subtitles, `SELECT count(*) FROM external_subtitles WHERE file_id = $1`, after.ID)
+			if subtitles != 1 {
+				t.Errorf("the file has %d subtitles, want its one", subtitles)
+			}
+			if same := after.MediaItemID == before.MediaItemID; same != tc.sameItem {
+				t.Errorf("on the same item: %v, want %v; the library has %q", same, tc.sameItem, f.listed(f.lib.ID))
+			} else if same {
+				f.wantUsed("after the rename", after.MediaItemID)
+			}
+			if got := f.listed(f.lib.ID); len(got) != 2 {
+				t.Errorf("the library has %q, want two items", got)
+			}
+		})
+	}
+}
+
+// A copy isn't a rename, and the old file stays where it is.
+func TestIntegration_ReplacedFile_ACopyHasItsOwnRow(t *testing.T) {
+	f := newMissingFixture(t, "movie")
+	old := f.write("Film (2020)/Film (2020).mkv")
+	f.write("Other (2021).mkv")
+	f.scan()
+	before := f.row(old)
+	data, err := os.ReadFile(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := filepath.Join(f.root, "copy", "Film (2020).mkv")
+	writeOld(t, next, data)
+	f.scan()
+	if a, b := f.row(old), f.row(next); a.ID != before.ID || b.ID == a.ID || a.MediaItemID != b.MediaItemID {
+		t.Errorf("rows %v and %v on %v and %v, want two rows on one item", a.ID, b.ID, a.MediaItemID, b.MediaItemID)
+	}
+}
+
+// The library's folder was changed for another one, to which its files were
+// copied. The entries stay.
+func TestIntegration_ReplacedFile_InAnotherFolderOfTheLibrary(t *testing.T) {
+	f := newMissingFixture(t, "movie")
+	old := f.write("Film (2020).mkv")
+	f.write("Other (2021).mkv")
+	f.scan()
+	before := f.row(old)
+	f.use(before.MediaItemID)
+	f.rename(before.MediaItemID, "Our favourite", 2020)
+	root := t.TempDir()
+	for _, name := range []string{"Film (2020).mkv", "Other (2021).mkv"} {
+		data, err := os.ReadFile(filepath.Join(f.root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeOld(t, filepath.Join(root, name), data)
+	}
+	for range 2 {
+		f.scanAs(f.lib, root)
+		if after := f.row(filepath.Join(root, "Film (2020).mkv")); after.ID != before.ID || after.MediaItemID != before.MediaItemID {
+			t.Errorf("the film has row %v on item %v, want %v on %v", after.ID, after.MediaItemID, before.ID, before.MediaItemID)
+		}
+		f.wantUsed("in the new folder", before.MediaItemID)
+		f.wantListed("in the new folder", f.lib.ID, "Other [Other (2021).mkv]", "Our favourite [Film (2020).mkv]")
+	}
+}
+
+// As long as the old file is there, it hasn't been replaced: the new one is what
+// its name says.
+func TestIntegration_ReplacedFile_TheOldOneIsStillThere(t *testing.T) {
+	for _, tc := range []struct{ library, old, stays, next string }{
+		{"movie", "Film (2020)/Film (2020) 720p.mkv", "Other (2021).mkv", "Film (2020)/Film (2020) 1080p.mkv"},
+		{"show", "The Office/The Office - S01E01.mkv", "Other/Season 01/Other - S01E01.mkv", "The Office US/The Office - S01E01.mkv"},
+	} {
+		t.Run(tc.library, func(t *testing.T) {
+			f := newMissingFixture(t, tc.library)
+			old := f.write(tc.old)
+			f.write(tc.stays)
+			f.scan()
+			item := f.row(old).MediaItemID
+			top := item
+			if above := f.above(item); len(above) > 0 {
+				top = above[len(above)-1]
+			}
+			f.rename(top, "Something else", 1999)
+			next := f.copyOf(tc.next)
+			f.scan()
+			if got := f.row(next).MediaItemID; got == item {
+				t.Errorf("the new file is on the old one's entry; the library has %q", f.listed(f.lib.ID))
+			}
+			if f.row(old).MediaItemID != item || len(f.listed(f.lib.ID)) != 3 {
+				t.Errorf("the library has %q, want both and the other one", f.listed(f.lib.ID))
+			}
+		})
+	}
+}

@@ -17,9 +17,12 @@ import (
 // there is another copy of the film or episode. Where a scan would make a new
 // item for it, recall brings the remembered one back, with the watch progress
 // and everything that was edited.
+//
+// A file can also be renamed or replaced between two scans, so that none has
+// seen it missing. Its item is still there then (takeOver).
 
-// RememberedItem is an item that is hidden because its files are missing: what
-// another copy of it is recognized by.
+// RememberedItem is what another copy of an item is recognized by. The item is
+// hidden, as its files are missing, or it is live (ListItemFilePaths).
 type RememberedItem struct {
 	ID            uuid.UUID
 	Type          string
@@ -30,7 +33,7 @@ type RememberedItem struct {
 	Index         *int
 	DiscNumber    *int
 	TMDBID        *int
-	FilePaths     []string // the missing files, also those of the items below it
+	FilePaths     []string // its (missing) files, also those of the items below it
 }
 
 // LoadRemembered reads what a library remembers into the scan's cache. A scan
@@ -54,7 +57,7 @@ func (s *Service) recall(ctx context.Context, p CreateItemParams) (*Item, error)
 	}
 	r := remembered.find(p)
 	if r == nil {
-		return nil, nil
+		return s.takeOver(ctx, cache, p)
 	}
 
 	// It can be back already, for another file of this scan.
@@ -87,6 +90,122 @@ func (s *Service) recall(ctx context.Context, p CreateItemParams) (*Item, error)
 	return &item, nil
 }
 
+// takeOver finds the live item whose file p's file has replaced, or was, since
+// the last scan. It is nil if there is none.
+//
+// Mostly the item is found by its title before. This is for one that has another
+// title than its file's name says, from the metadata or an edit. So the names
+// decide here, and that the old file is gone: as long as it is there, the item is
+// what somebody has made of that file, and the new one is what its name says.
+//
+// Episodes and songs are found by their number, so only the items at the top of a
+// library matter.
+func (s *Service) takeOver(ctx context.Context, cache *ScanCache, p CreateItemParams) (*Item, error) {
+	if cache == nil || cache.FileGone == nil {
+		return nil, nil
+	}
+	switch p.Type {
+	case "movie", "show", "home_video", "book":
+	default:
+		return nil, nil
+	}
+	title := rememberedTitle(p.Title)
+	for _, e := range cache.renamedItems(p.LibraryID, p.Type) {
+		if len(e.namesakes(&p, title)) > 0 {
+			return s.liveItem(ctx, e.ID)
+		}
+	}
+	items, err := cache.liveItems(ctx, p.LibraryID, p.Type, s.rw.ListItemFilePaths)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range items {
+		if !slices.ContainsFunc(e.namesakes(&p, title), func(path string) bool { return cache.gone(ctx, path) }) {
+			continue
+		}
+		item, err := s.liveItem(ctx, e.ID)
+		if item != nil && cache.OnRecall != nil {
+			cache.OnRecall(ctx, item)
+		}
+		return item, err
+	}
+	return nil, nil
+}
+
+// liveItem is GetMediaItem, with nil for an item that isn't there any more.
+func (s *Service) liveItem(ctx context.Context, id uuid.UUID) (*Item, error) {
+	item, err := s.rw.GetMediaItem(ctx, id)
+	if errors.Is(mapNotFound(err), ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &item, nil
+}
+
+// rememberName keeps what a file was called that has just moved, for the item at
+// the top that it belongs to. Its row has the new name by now, and that alone
+// doesn't say whether the file is still what it was: the name may have been
+// corrected.
+func (s *Service) rememberName(ctx context.Context, cache *ScanCache, libraryID, itemID uuid.UUID, path string) error {
+	item, err := s.liveItem(ctx, itemID)
+	for err == nil && item != nil && item.ParentID != nil {
+		item, err = s.liveItem(ctx, *item.ParentID)
+	}
+	if err != nil || item == nil {
+		return err
+	}
+	cache.rememberedMu.Lock()
+	defer cache.rememberedMu.Unlock()
+	if cache.renamed == nil {
+		cache.renamed = map[liveItemsKey][]*rememberedEntry{}
+	}
+	key := liveItemsKey{libraryID, item.Type}
+	cache.renamed[key] = append(cache.renamed[key], cache.entry(RememberedItem{ID: item.ID, Type: item.Type, TMDBID: item.TMDBID, FilePaths: []string{path}}))
+	return nil
+}
+
+type liveItemsKey struct {
+	libraryID uuid.UUID
+	itemType  string
+}
+
+func (c *ScanCache) renamedItems(libraryID uuid.UUID, itemType string) []*rememberedEntry {
+	c.rememberedMu.Lock()
+	defer c.rememberedMu.Unlock()
+	return c.renamed[liveItemsKey{libraryID, itemType}]
+}
+
+// liveItems are the items at the top of a library with their files, as they are
+// when a scan first asks: with the first file that it knows no item for.
+func (c *ScanCache) liveItems(ctx context.Context, libraryID uuid.UUID, itemType string, list func(context.Context, uuid.UUID, string) ([]RememberedItem, error)) ([]*rememberedEntry, error) {
+	c.rememberedMu.Lock()
+	defer c.rememberedMu.Unlock()
+	key := liveItemsKey{libraryID, itemType}
+	if known, ok := c.live[key]; ok {
+		return known, nil
+	}
+	items, err := list(ctx, libraryID, itemType)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*rememberedEntry, len(items))
+	for i, it := range items {
+		out[i] = c.entry(it)
+	}
+	if c.live == nil {
+		c.live = map[liveItemsKey][]*rememberedEntry{}
+	}
+	c.live[key] = out
+	return out, nil
+}
+
+// gone reports whether there is no file at path any more.
+func (c *ScanCache) gone(ctx context.Context, path string) bool {
+	return c != nil && c.FileGone != nil && c.FileGone(ctx, path)
+}
+
 // rememberedItems is what a library remembers, laid out for looking it up: a
 // scan can add thousands of files while the items of thousands more are
 // remembered.
@@ -100,9 +219,31 @@ type rememberedPlace struct {
 type rememberedEntry struct {
 	RememberedItem
 	titles []string // as rememberedTitle has them
-	// names are the titles and years that a scan makes of the missing files'
-	// names. Only read when they are needed.
+	// names are the titles and years that a scan makes of its files' names, in
+	// the order of FilePaths; without a title where the scan doesn't go by the
+	// name. Only read when they are needed.
 	names func() []fileName
+}
+
+// entry gets an item ready for looking it up.
+func (c *ScanCache) entry(it RememberedItem) *rememberedEntry {
+	e := &rememberedEntry{RememberedItem: it, titles: []string{rememberedTitle(it.Title)}}
+	// Of a book, the original title is the author.
+	if it.OriginalTitle != nil && (it.Type == "movie" || it.Type == "show") {
+		e.titles = append(e.titles, rememberedTitle(*it.OriginalTitle))
+	}
+	e.names = sync.OnceValue(func() []fileName {
+		if c == nil || c.FileTitle == nil {
+			return nil
+		}
+		names := make([]fileName, len(e.FilePaths))
+		for i, path := range e.FilePaths {
+			title, year := c.FileTitle(e.Type, path)
+			names[i] = fileName{rememberedTitle(title), year}
+		}
+		return names
+	})
+	return e
 }
 
 type fileName struct {
@@ -113,14 +254,12 @@ type fileName struct {
 // rememberedItems reads what a library remembers, once per scan. Without a
 // cache (outside a scan) it is read each time.
 func (c *ScanCache) rememberedItems(ctx context.Context, libraryID uuid.UUID, list func(context.Context, uuid.UUID) ([]RememberedItem, error)) (rememberedItems, error) {
-	var fileTitle func(itemType, path string) (string, *int)
 	if c != nil {
 		c.rememberedMu.Lock()
 		defer c.rememberedMu.Unlock()
 		if known, ok := c.remembered[libraryID]; ok {
 			return known, nil
 		}
-		fileTitle = c.FileTitle
 	}
 	items, err := list(ctx, libraryID)
 	if err != nil {
@@ -128,29 +267,11 @@ func (c *ScanCache) rememberedItems(ctx context.Context, libraryID uuid.UUID, li
 	}
 	out := rememberedItems{}
 	for _, it := range items {
-		e := &rememberedEntry{RememberedItem: it, titles: []string{rememberedTitle(it.Title)}}
-		// Of a book, the original title is the author.
-		if it.OriginalTitle != nil && (it.Type == "movie" || it.Type == "show") {
-			e.titles = append(e.titles, rememberedTitle(*it.OriginalTitle))
-		}
-		e.names = sync.OnceValue(func() (names []fileName) {
-			if fileTitle == nil {
-				return nil
-			}
-			for _, path := range e.FilePaths {
-				title, year := fileTitle(e.Type, path)
-				n := fileName{rememberedTitle(title), year}
-				if title != "" && !slices.ContainsFunc(names, func(o fileName) bool { return o.title == n.title && sameNumber(o.year, n.year) }) {
-					names = append(names, n)
-				}
-			}
-			return names
-		})
 		place := rememberedPlace{itemType: it.Type}
 		if it.ParentID != nil {
 			place.parent = *it.ParentID
 		}
-		out[place] = append(out[place], e)
+		out[place] = append(out[place], c.entry(it))
 	}
 	if c != nil {
 		if c.remembered == nil {
@@ -214,13 +335,11 @@ func (e *rememberedEntry) rank(p *CreateItemParams, title string) int {
 
 	case p.TMDBID != nil && e.TMDBID != nil:
 		if *p.TMDBID == *e.TMDBID {
-			return 5
+			return 4
 		}
 		return 0
 
-	case e.sameName(p):
-		return 4
-	case slices.ContainsFunc(e.names(), func(n fileName) bool { return n.title == title && sameNumber(n.year, p.Year) }):
+	case len(e.namesakes(p, title)) > 0:
 		return 3
 
 	case !sameTitle, p.Type == "home_video": // every year has its "Birthday"
@@ -233,14 +352,30 @@ func (e *rememberedEntry) rank(p *CreateItemParams, title string) int {
 	return 0
 }
 
-// sameName reports whether one of the missing files had the new one's name, but
+// sameName reports whether one of the item's files had the new one's name, but
 // for the extension, in the same folder.
 func (e *rememberedEntry) sameName(p *CreateItemParams) bool {
-	name := strings.TrimSuffix(p.FilePath, filepath.Ext(p.FilePath))
-	return slices.ContainsFunc(e.FilePaths, func(path string) bool {
-		return strings.TrimSuffix(path, filepath.Ext(path)) == name
-	})
+	return slices.ContainsFunc(e.FilePaths, func(path string) bool { return withoutExt(path) == withoutExt(p.FilePath) })
 }
+
+// namesakes are the files of an item that p's file is named like: the same but
+// for the extension, in the same folder, or with the same title and year in the
+// name.
+func (e *rememberedEntry) namesakes(p *CreateItemParams, title string) (paths []string) {
+	if p.TMDBID != nil && e.TMDBID != nil && *p.TMDBID != *e.TMDBID {
+		return nil // another film of that name
+	}
+	names, name := e.names(), withoutExt(p.FilePath)
+	for i, path := range e.FilePaths {
+		if withoutExt(path) == name ||
+			names != nil && title != "" && names[i].title == title && sameNumber(names[i].year, p.Year) {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+func withoutExt(path string) string { return strings.TrimSuffix(path, filepath.Ext(path)) }
 
 // rememberedTitle is what titles are compared by, as SameTitle does. A title
 // without any letter or digit ("???") is only the same as itself.

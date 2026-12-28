@@ -101,6 +101,7 @@ type mockMediaService struct {
 	deletedFiles, missingFiles, hiddenItems, restoredItems []uuid.UUID
 	// restoreErr fails RestoreItemAncestry: something has the item's place.
 	restoreErr error
+	versions   []media.FileRef // ListVersions' result
 	// missingByHash are the missing files that MoveMissingFile can find.
 	missingByHash map[string]*media.File
 }
@@ -244,6 +245,9 @@ func (m *mockMediaService) ClearItemArtPaths(context.Context, uuid.UUID, bool, b
 	return nil
 }
 func (m *mockMediaService) LoadRemembered(context.Context, uuid.UUID) error { return nil }
+func (m *mockMediaService) ListVersions(context.Context, []uuid.UUID) ([]media.FileRef, error) {
+	return m.versions, nil
+}
 func (m *mockMediaService) UpdateItemPosterPath(_ context.Context, id uuid.UUID, posterPath string) error {
 	if it, ok := m.items[id]; ok {
 		it.PosterPath = &posterPath

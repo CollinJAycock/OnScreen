@@ -110,6 +110,14 @@ API change lands only when every first-party client moves with it — see
   or the metadata have changed its title. A show whose files are all gone is
   back when the next episode arrives. Music, audiobooks, podcasts and books
   work the same way. What was deleted in the app stays deleted.
+- **Renaming or upgrading a file keeps its entry.** If you or the metadata had
+  given a film, show, home video or book another title than its file's name
+  says, a renamed file, or a better copy from Radarr, got a new entry. The old
+  one disappeared, with its watch progress and edits. A renamed file now keeps
+  its downloaded subtitles too, also if the whole library has moved to another
+  folder.
+- **A film that was upgraded no longer offers the old file.** It was still there
+  as a version to play, although it was gone, until the next full scan.
 - **Adding a file to a film keeps the film's match.** The server looked the film
   up by its title again, so one that you had matched by hand could get the
   details of another film of that title. It goes by the film's TMDB ID now.

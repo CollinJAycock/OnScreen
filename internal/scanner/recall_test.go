@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/onscreen/onscreen/internal/domain/media"
+	"github.com/onscreen/onscreen/internal/mediastore"
 	"github.com/onscreen/onscreen/internal/metadata"
 )
 
@@ -186,5 +188,44 @@ func TestProcessFile_LooksItemsUpWithTheirFile(t *testing.T) {
 				t.Errorf("%d items are looked up with the file: %+v", with, append(svc.flatCalls, svc.hierarchyCalls...))
 			}
 		})
+	}
+}
+
+// hangingStore can't say whether there is a file at one path.
+type hangingStore struct {
+	mediastore.Local
+	hangs string
+}
+
+func (s hangingStore) Stat(ctx context.Context, key string) (mediastore.FileInfo, error) {
+	if key == s.hangs {
+		return mediastore.FileInfo{}, errors.New("input/output error")
+	}
+	return s.Local.Stat(ctx, key)
+}
+
+// A folder scan looks at the other versions of what it has touched. One that is
+// gone, or lies outside the library's folders, isn't offered any more.
+func TestMarkReplacedFiles(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	ref := func(dir, name string, there bool) media.FileRef {
+		path := filepath.Join(dir, name)
+		if there {
+			if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return media.FileRef{ID: uuid.New(), MediaItemID: uuid.New(), FilePath: path}
+	}
+	fresh, there := ref(root, "new.mkv", true), ref(root, "there.mkv", true)
+	gone, elsewhere := ref(root, "gone.mkv", false), ref(outside, "elsewhere.mkv", true)
+	seen := ref(root, "seen, but gone by now.mkv", false) // the next scan will notice
+	unknown := ref(root, "on a drive that hangs.mkv", false)
+	svc := newMockMediaService()
+	svc.versions = []media.FileRef{fresh, there, gone, elsewhere, seen, unknown}
+	s := New(svc, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil))).WithMediaStore(hangingStore{hangs: unknown.FilePath})
+	s.markReplacedFiles(context.Background(), []string{fresh.FilePath, seen.FilePath}, []uuid.UUID{uuid.New()}, []string{root})
+	if !slices.Equal(svc.missingFiles, []uuid.UUID{gone.ID, elsewhere.ID}) {
+		t.Errorf("marked %v missing, want %v (gone) and %v (elsewhere)", svc.missingFiles, gone.ID, elsewhere.ID)
 	}
 }
