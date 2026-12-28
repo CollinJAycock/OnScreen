@@ -54,6 +54,8 @@ func TestPlanRemux_Refusals(t *testing.T) {
 		"no keyframes":       {nil, 100},
 		"unknown duration":   {[]float64{0, 5, 10}, 0},
 		"late first frame":   {[]float64{10, 15, 20}, 100},
+		"a bit late":         {[]float64{0.3, 5, 10}, 100},
+		"just too late":      {[]float64{0.1, 4.2, 8.3}, 100},
 		"intra only (dense)": {intraOnly(24, 60), 60},
 	}
 	for name, c := range cases {
