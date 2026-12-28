@@ -430,26 +430,33 @@ if ((Test-Path $envFile) -and (Select-String -LiteralPath $envFile -SimpleMatch 
 $portUser = Get-NetTCPConnection -LocalPort 5432 -State Listen -ErrorAction SilentlyContinue |
     Where-Object { $_.LocalAddress -in '0.0.0.0', '::', '127.0.0.1', '::1' } | Select-Object -First 1 |
     ForEach-Object { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).Name }
-$portNote = if ($portUser) { " Another program uses port 5432: $portUser" }
+$portNote = if ($portUser) { " Another program uses port 5432: $portUser." }
 
 # Does .env name OnScreen's own database, or one that its owner has set up? An
-# address elsewhere is the owner's. On port 5432 of this PC it is if another
-# program has the port, or if OnScreen has worked with one there: its service
-# doesn't depend on ours then, or, up to v3.2, ours never got going. That counts
-# also while the owner's isn't running, or people would find an empty library.
+# address elsewhere is the owner's. For port 5432 of this PC, Windows knows which
+# one OnScreen works with: ours if its service depends on it, except up to v3.2,
+# where ours ran as LocalSystem and never got going. The other one is never used
+# instead, not even if it is the only one that runs, or people would find an empty
+# or an old library. After an uninstall, it is whichever has the port.
 $otherDb = $false
 if ((Test-Path $envFile) -and (Get-EnvValue 'DATABASE_URL') -match '^postgres(?:ql)?://(.*)') {
+    $portHere = $Matches[1] -match '@(?:localhost|127\.0\.0\.1|\[::1\])(?::5432)?(?:[/?]|$)'
     $services = 'HKLM:\SYSTEM\CurrentControlSet\Services'
     $server = Get-ItemProperty "$services\OnScreen" -ErrorAction SilentlyContinue
     $ours = Get-ItemProperty "$services\OnScreenPostgres" -ErrorAction SilentlyContinue
-    $otherDb = $Matches[1] -notmatch '@(?:localhost|127\.0\.0\.1|\[::1\])(?::5432)?(?:[/?]|$)' -or $portUser -or
-        ($server -and ($server.DependOnService -notcontains 'OnScreenPostgres' -or $ours.ObjectName -eq 'LocalSystem'))
+    # Ours alone: a first install that stopped before the end.
+    $usesOurs = $ours.ObjectName -ne 'LocalSystem' -and $(if ($server) { $server.DependOnService -contains 'OnScreenPostgres' } else { $ours })
+    $otherDb = -not $portHere -or (-not $usesOurs -and ($portUser -or $server))
 }
 if ($otherDb) {
     Write-Log "Using the database that .env names, not OnScreen's own.$portNote"
 } elseif ($portUser) {
     throw "OnScreen's database needs port 5432.$portNote"
 }
+
+# For a database whose password we don't have. Up to v3.2, that is also what is
+# left of an install that never worked.
+$noPassword = "If you had a library on this PC, it is in that database: put the old .env back. If not, uninstall OnScreen, answer Yes to deleting its data, and install it again"
 
 # Steps 1 + 2 run initdb / a pg_ctl-started postmaster, i.e. under the
 # restricted token that needs the temporary installer grant (see
@@ -505,7 +512,7 @@ try {
         }
         $bootstrapped = Test-Path "$dataRoot\.db-bootstrapped"
         if (($bootstrapped -and -not $dbPassword) -or (-not $bootstrapped -and -not $pgPassword)) {
-            throw "Existing Postgres cluster found but no recoverable password in .env; cannot proceed safely"
+            throw "there is a database of an earlier install in $pgdata, but its password isn't in $envFile. $noPassword"
         }
     }
 
@@ -633,10 +640,11 @@ if (-not $otherDb -and -not (Test-Path "$dataRoot\.db-bootstrapped")) {
 # -- 4. Inject .env into the OnScreen service XML; expand placeholders in the
 #       Redis XML. --
 Set-ServiceEnv "service-onscreen.xml"
-if ($otherDb) {
-    $xmlPath = "$InstallDir\service-onscreen.xml"
-    (Get-Content $xmlPath -Raw) -replace '\s*<depend>OnScreenPostgres</depend>', '' | Set-Content $xmlPath -Encoding utf8
-}
+# It waits for our database only if that is the one it uses.
+$xmlPath = "$InstallDir\service-onscreen.xml"
+$xml = (Get-Content $xmlPath -Raw) -replace '<depend>OnScreenPostgres</depend>\s*', ''
+if (-not $otherDb) { $xml = $xml -replace '(?=<depend>)', "<depend>OnScreenPostgres</depend>`n  " }
+Set-Content $xmlPath $xml -Encoding utf8
 # The XML now carries every .env value (SECRET_KEY, DATABASE_URL) in <env/>.
 Protect-SecretFile "$InstallDir\service-onscreen.xml"
 # A legacy worker XML (pre-scheduled-task installs) may hold them too.
@@ -687,13 +695,19 @@ $env:DATABASE_URL = Get-EnvValue 'DATABASE_URL'
 # first "OK 00001_init.sql". Judge by the exit code instead.
 $prevEAP = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
-& "$InstallDir\server.exe" migrate 2>&1 | ForEach-Object { Write-Log "  migrate: $_" }
+$said = & "$InstallDir\server.exe" migrate 2>&1 | ForEach-Object { Write-Log "  migrate: $_"; "$_" }
 $migrateExit = $LASTEXITCODE
 $ErrorActionPreference = $prevEAP
 $env:DATABASE_URL = $null
 if ($migrateExit -ne 0) {
-    $hint = if ($otherDb) { ". The database is the one that .env names, not OnScreen's own: is it running, and does it accept that login?$portNote" }
-    throw "database migration failed (exit $migrateExit)$hint"
+    $hint = ''
+    if ($otherDb) {
+        $hint = " Setup used the database that .env names, not OnScreen's own: is it running, and does it accept that login?"
+        if ($portHere) { $hint += "$portNote If OnScreen isn't meant to use a PostgreSQL of yours, uninstall it, keep the data, and install it again while nothing else uses port 5432." }
+    } elseif ("$said" -match '28P01') {   # PostgreSQL's code for a wrong login
+        $hint = " The database in $pgdata doesn't accept the login in $envFile. $noPassword"
+    }
+    throw "database migration failed (exit $migrateExit).$hint"
 }
 
 # -- 6b. Open the API/UI port to the LAN. Lets other devices reach the web UI
