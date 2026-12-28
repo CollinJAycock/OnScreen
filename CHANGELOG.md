@@ -127,6 +127,9 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 - **A failed restore can no longer reopen first-run setup, and an uploaded
   backup no longer stays in the server's temp folder.** Both are described
   under Fixed.
+- **Desktop app on Linux: `zbus` 5.19.1** fixes RUSTSEC-2026-0724, published
+  2026-12-26: with some versions of the message bus, another program could cut
+  the app off from it, and so from notifications and the saved sign-in.
 
 ### Fixed
 
