@@ -7,6 +7,8 @@
 //   - a file replaced under its path takes the new size at the next scan; the
 //     one after that confirms the content, and later ones skip the file as
 //     unchanged;
+//   - a file, new or replaced, that a scan catches half-way through a copy is
+//     read again when the copy is done;
 //   - a row an older release left with the wrong size is put right by the next
 //     scan, without the file being probed again;
 //   - a library file that is a symbolic link plays again after either;
@@ -126,6 +128,18 @@ func writeOld(t *testing.T, path string, data []byte) {
 	}
 }
 
+// writeNow writes data to path as something that is still writing it leaves it:
+// dated now.
+func writeNow(t *testing.T, path string, data []byte) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func fileSize(t *testing.T, path string) int64 {
 	t.Helper()
 	fi, err := os.Stat(path)
@@ -177,33 +191,93 @@ func TestIntegration_FileSize_ReplacedFile(t *testing.T) {
 	}
 }
 
-// A copy over the old file can reserve the full size before it writes the
-// content, and set the original's date when it is done (Windows Explorer does,
-// on a share). A scan half-way through it then stores a hash and streams that
-// were never the file's, and the finished file has the size and an older date
-// than that scan: it must not be skipped as unchanged.
-func TestIntegration_FileSize_HalfCopiedReplacementIsReadAgain(t *testing.T) {
-	f := newSizeFixture(t, "movie")
-	path := filepath.Join(f.root, "X (2024)", "X (2024).mkv")
-	writeOld(t, path, bytes.Repeat([]byte("a"), 1000))
-	f.scan()
+// A copy can reserve the full size before it writes the content, and set the
+// original's date when it is done (Windows Explorer does, on a share). A scan
+// half-way through it then stores a hash and streams that were never the
+// file's, and the finished file has the size and an older date than that scan:
+// it must not be skipped as unchanged. Two scans find the copy at the same
+// point, as when it stalls.
+func TestIntegration_FileSize_HalfCopiedFileIsReadAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name, libraryType, file string
+		replaces                bool
+	}{
+		{"new film", "movie", "X (2024)/X (2024).mkv", false},
+		{"film replacing another", "movie", "X (2024)/X (2024).mkv", true},
+		{"new home video", "home_video", "Trip.mkv", false},
+		{"new track", "music", "Artist/Album/01 - Song.flac", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSizeFixture(t, tc.libraryType)
+			path := filepath.Join(f.root, filepath.FromSlash(tc.file))
+			if tc.replaces {
+				writeOld(t, path, bytes.Repeat([]byte("a"), 1000))
+				f.scan()
+			}
+			full := bytes.Repeat([]byte("b"), 5000)
+			want, err := scanner.HashReader(context.Background(), bytes.NewReader(full), 5000)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	film := bytes.Repeat([]byte("b"), 5000)
-	if err := os.WriteFile(path, append(bytes.Repeat([]byte("b"), 2500), make([]byte, 2500)...), 0o644); err != nil {
-		t.Fatal(err)
+			writeNow(t, path, append(bytes.Repeat([]byte("b"), 2500), make([]byte, 2500)...))
+			f.scan()
+			f.scan()
+			if half := f.row(path); half.FileSize != 5000 || half.FileHash == nil || *half.FileHash == want {
+				t.Fatalf("half-way: size %d, hash %v; want the full size and the half's hash", half.FileSize, half.FileHash)
+			}
+			writeOld(t, path, full)
+			f.scan()
+			if row := f.row(path); row.FileHash == nil || *row.FileHash != want {
+				t.Error("the finished copy was taken for the half-written one")
+			}
+		})
 	}
-	f.scan()
-	half := f.row(path)
-	writeOld(t, path, film)
-	f.scan()
+}
 
-	want, err := scanner.HashReader(context.Background(), bytes.NewReader(film), 5000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row := f.row(path); half.FileSize != 5000 || row.FileSize != 5000 || row.FileHash == nil || *row.FileHash != want {
-		t.Errorf("the finished copy was taken for the half-written one: sizes %d, %d, hash of the half %v",
-			half.FileSize, row.FileSize, row.FileHash != nil && half.FileHash != nil && *row.FileHash == *half.FileHash)
+// Reading a file twice is for the ones that may have been caught in a copy.
+// One with an older date is skipped from the second scan on, or a large music
+// library would be probed twice; and the second read of a fresh one compares
+// its content and doesn't probe it again.
+func TestIntegration_FileSize_SecondReadOnlyForFreshFiles(t *testing.T) {
+	for _, tc := range []struct{ libraryType, file string }{
+		{"movie", "X (2024)/X (2024).mkv"},
+		{"home_video", "Trip.mkv"},
+		{"music", "Artist/Album/01 - Song.flac"},
+	} {
+		t.Run(tc.libraryType, func(t *testing.T) {
+			f := newSizeFixture(t, tc.libraryType)
+			path := filepath.Join(f.root, filepath.FromSlash(tc.file))
+			read := func() time.Time { f.t.Helper(); f.scan(); return f.row(path).ScannedAt.Time }
+
+			writeOld(t, path, bytes.Repeat([]byte("a"), 5000))
+			first := read()
+			if again := read(); !again.Equal(first) || first.Unix() == 0 {
+				t.Errorf("a new file with an old date was read by the second scan too (%v, then %v)", first, again)
+			}
+
+			writeNow(t, path, bytes.Repeat([]byte("b"), 5000))
+			read()
+			// What a probe of a real file would have stored: this one has nothing
+			// to probe, so another probe would show by clearing it.
+			f.exec(`UPDATE media_files SET audio_codec = 'flac', duration_ms = 1000 WHERE file_path = $1`, path)
+			for i := 0; i < 2; i++ {
+				if at := read(); at.Unix() != 0 {
+					t.Errorf("a scan vouches for a file written moments ago")
+				}
+			}
+			past := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(path, past, past); err != nil {
+				t.Fatal(err)
+			}
+			settled := read()
+			if again := read(); !again.Equal(settled) || settled.Unix() == 0 {
+				t.Errorf("the file is still read by every scan (%v, then %v)", settled, again)
+			}
+			if row := f.row(path); row.AudioCodec == nil {
+				t.Error("the unchanged file was probed again")
+			}
+		})
 	}
 }
 

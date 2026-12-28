@@ -235,6 +235,7 @@ func (m rescanMedia) SetFileSize(_ context.Context, _ uuid.UUID, size int64) err
 	return nil
 }
 func (rescanMedia) MarkFileActive(context.Context, uuid.UUID) error { return nil }
+func (rescanMedia) RecheckFile(context.Context, uuid.UUID) error    { return nil }
 func (rescanMedia) GetEnrichAttemptedAt(context.Context, uuid.UUID) (*time.Time, error) {
 	now := time.Now()
 	return &now, nil

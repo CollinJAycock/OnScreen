@@ -603,6 +603,10 @@ func (a *mediaAdapter) MarkMediaFileActive(ctx context.Context, id uuid.UUID) er
 	return a.q.MarkMediaFileActive(ctx, id)
 }
 
+func (a *mediaAdapter) ClearMediaFileScannedAt(ctx context.Context, id uuid.UUID) error {
+	return a.q.ClearMediaFileScannedAt(ctx, id)
+}
+
 func (a *mediaAdapter) HardDeleteMediaFile(ctx context.Context, id uuid.UUID) (int64, error) {
 	return a.q.HardDeleteMediaFile(ctx, id)
 }

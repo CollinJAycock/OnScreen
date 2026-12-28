@@ -88,6 +88,12 @@ API change lands only when every first-party client moves with it — see
   measured loudness. Where the file is a symbolic link (debrid and rclone
   libraries), direct play and downloads have answered 404 since v3.2.0. The next
   scan also puts right the sizes that are already wrong.
+- **A file that a scan catches in the middle of being copied in is read again
+  once the copy is done.** Windows, for one, reserves the full size first and
+  sets the original's old date at the end, so the finished file looked
+  unchanged. It could be left without codecs and duration, or with those of the
+  half-written file. For files that are already affected, run "Re-probe
+  technical metadata" in Settings ▸ Maintenance.
 - **Remote access**: the port that OnScreen opens on your router no longer
   closes when the database can't be reached for a moment. That counted as the
   setting being turned off, and cut access from outside for half a minute or

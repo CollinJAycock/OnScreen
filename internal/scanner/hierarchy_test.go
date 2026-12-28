@@ -77,6 +77,8 @@ type mockMediaService struct {
 	// active file the mtime fast skip passes over never reaches it).
 	sizeCalls       []sizeCall
 	markActiveCalls int
+	// RecheckFile calls, in order.
+	recheckCalls []uuid.UUID
 
 	// Per-scan reads: GetFileByPath / ListFileScanSnapshots /
 	// ListActiveFileRefs call counts, what ListActiveFileRefs returns, and
@@ -316,6 +318,11 @@ func (m *mockMediaService) SetItemKind(_ context.Context, _ uuid.UUID, _ string)
 }
 func (m *mockMediaService) MarkFileActive(_ context.Context, _ uuid.UUID) error {
 	m.markActiveCalls++
+	return nil
+}
+
+func (m *mockMediaService) RecheckFile(_ context.Context, id uuid.UUID) error {
+	m.recheckCalls = append(m.recheckCalls, id)
 	return nil
 }
 

@@ -470,6 +470,7 @@ type Querier interface {
 	UpdateMediaFilePath(ctx context.Context, id uuid.UUID, newPath string) error
 	MarkMediaFileMissing(ctx context.Context, id uuid.UUID) error
 	MarkMediaFileActive(ctx context.Context, id uuid.UUID) error
+	ClearMediaFileScannedAt(ctx context.Context, id uuid.UUID) error
 	HardDeleteMediaFile(ctx context.Context, id uuid.UUID) (int64, error)
 	UpdateMediaFileItemID(ctx context.Context, id uuid.UUID, itemID uuid.UUID) error
 	// UpdateMediaFileTechnicalMetadata stores what a scan read from the file:
@@ -1058,6 +1059,15 @@ func (s *Service) GetFileByPath(ctx context.Context, path string) (*File, error)
 // MarkFileActive marks a media file as active (used by the scanner fast path).
 func (s *Service) MarkFileActive(ctx context.Context, id uuid.UUID) error {
 	return s.rw.MarkMediaFileActive(ctx, id)
+}
+
+// RecheckFile has the next scan read a file again, even if its size and date
+// say that it hasn't changed.
+func (s *Service) RecheckFile(ctx context.Context, id uuid.UUID) error {
+	if err := s.rw.ClearMediaFileScannedAt(ctx, id); err != nil {
+		return fmt.Errorf("recheck file %s: %w", id, err)
+	}
+	return nil
 }
 
 // SetFileSize corrects the stored size of a file whose content hash says its

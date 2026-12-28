@@ -1932,6 +1932,13 @@ SET status        = 'active',
     scanned_at    = NOW()
 WHERE id = $1;
 
+-- name: ClearMediaFileScannedAt :exec
+-- Has the next scan read the file again: its mtime + size skip is only for a
+-- file whose date lies before scanned_at.
+UPDATE media_files
+SET scanned_at = 'epoch'
+WHERE id = $1;
+
 -- name: HardDeleteMediaFile :execrows
 -- Hard-removes one media_files row. FK CASCADE/SET NULL on the five
 -- referencing tables (watch_events, intro_markers, trickplay,
@@ -1951,11 +1958,6 @@ WHERE id = $1;
 -- Everything a scan read from the file: its size, content hash and streams.
 -- They are written together because the next scan takes a row whose size or
 -- hash matches the file to be up to date in all of them.
---
--- Changed content also clears scanned_at, so the next scan reads the file once
--- more before the mtime + size skip applies to it. This scan may have caught it
--- half-way through a copy, and one that reserves the full size first and sets
--- the original's date last leaves nothing else to tell by.
 --
 -- Also resets the integrity verdict: this update only runs when the scanner
 -- decided the file needs re-probing (content changed on disk, or an admin
@@ -1987,7 +1989,7 @@ SET container            = $2,
     integrity_status     = 'unchecked',
     integrity_checked_at = NULL,
     integrity_detail     = NULL,
-    scanned_at           = CASE WHEN file_hash <> $21 THEN 'epoch'::timestamptz ELSE NOW() END
+    scanned_at           = NOW()
 WHERE id = $1;
 
 -- name: UpdateMediaFileSize :exec

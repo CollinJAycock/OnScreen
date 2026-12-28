@@ -123,6 +123,7 @@ type MediaService interface {
 	SetItemKind(ctx context.Context, id uuid.UUID, kind string) error
 	SetEpisodeIndexEnd(ctx context.Context, id uuid.UUID, indexEnd *int) (bool, error)
 	MarkFileActive(ctx context.Context, id uuid.UUID) error
+	RecheckFile(ctx context.Context, id uuid.UUID) error
 	SetFileSize(ctx context.Context, id uuid.UUID, size int64) error
 	SetFileDynamicRange(ctx context.Context, id uuid.UUID, hdrType *string, dvProfile *int) error
 	SetFileNaming(ctx context.Context, id uuid.UUID, edition *string, partIndex *int) error
@@ -1176,10 +1177,9 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	// Mtime is compared against the previous ScannedAt. Both UPSERT
 	// (CreateMediaFile / UpdateMediaFileTechnicalMetadata) and
 	// MarkMediaFileActive set scanned_at = NOW(), so the timestamp
-	// always reflects the most recent successful processing of this row.
-	// The one exception is an update with changed content, which clears it:
-	// the next scan reads the file once more, and this skip applies from
-	// then on (see UpdateMediaFileTechnicalMetadata).
+	// always reflects the most recent successful processing of this row,
+	// except where that may have caught the file half-way through a copy:
+	// confirmLater clears it then, so that the next scan doesn't stop here.
 	//
 	// healing records that this skip stood down for an orphan episode
 	// whose filename now parses. Such a file is byte-identical to last
@@ -1249,9 +1249,15 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	// processHomeVideo, same shape as the prior audiobook bug).
 	// A heal decided by the mtime skip above goes straight to the slow
 	// path: this block would only re-run the same gate.
-	if hash != nil && !healing && libraryType != "photo" && libraryType != "music" &&
+	//
+	// A file that the last scan left to be confirmed (confirmLater) comes
+	// here in every library: that scan did all the rest, and only its content
+	// is in question. Not in an audiobook library, where a cleared scanned_at
+	// can also ask for a new import (ForceReimportAudiobookFiles).
+	confirming := haveExisting && existing.ScannedAt.Unix() == 0 && libraryType != "audiobook"
+	if hash != nil && !healing && (confirming || (libraryType != "photo" && libraryType != "music" &&
 		libraryType != "audiobook" && libraryType != "book" &&
-		libraryType != "manga" && libraryType != "home_video" {
+		libraryType != "manga" && libraryType != "home_video")) {
 		if haveExisting &&
 			existing.FileHash != nil && *existing.FileHash == *hash &&
 			(existing.DurationMS != nil || isImageFile(path)) {
@@ -1259,6 +1265,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 			if err := s.media.MarkFileActive(ctx, existing.ID); err != nil {
 				s.logger.WarnContext(ctx, "mark file active failed", "path", path, "err", err)
 			}
+			s.confirmLater(ctx, existing.ID, path, info, false)
 			if wasInactive {
 				if err := s.media.RestoreItemAncestry(ctx, existing.MediaItemID); err != nil {
 					s.logger.WarnContext(ctx, "restore ancestry failed", "path", path, "err", err)
@@ -1554,6 +1561,8 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("upsert file: %w", err)
 	}
+	replaced := haveExisting && existing.FileHash != nil && hash != nil && *existing.FileHash != *hash
+	s.confirmLater(ctx, file.ID, path, info, replaced)
 	// The track's artist credits were stored from this read of its tags;
 	// remember that so an unchanged file isn't read again for them.
 	if musicTags != nil && musicTags.creditsStored && musicTags.TagsRead && s.credits != nil {
@@ -1615,6 +1624,26 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	}
 
 	return item, file, isNew, nil
+}
+
+// copySettleTime is how long ago a file must have been written for one read of
+// it to count (see confirmLater). It allows for a copy that stalls.
+const copySettleTime = 10 * time.Minute
+
+// confirmLater has the next scan read a file again if this one may have caught
+// it half-way through a copy: it was written only minutes ago, or it replaces
+// the file that was at its path. The finished copy can look like the file that
+// was read here, because some programs reserve the full size before they write
+// the content, and set the original's old date at the end (Windows does). The
+// mtime fast skip would then keep the hash and streams of the half-written
+// file for good.
+func (s *Scanner) confirmLater(ctx context.Context, fileID uuid.UUID, path string, info mediastore.FileInfo, replaced bool) {
+	if !replaced && time.Since(info.ModTime) >= copySettleTime {
+		return
+	}
+	if err := s.media.RecheckFile(ctx, fileID); err != nil {
+		s.logger.WarnContext(ctx, "recheck file failed", "path", path, "file_id", fileID, "err", err)
+	}
 }
 
 // resolveUnchangedFile decides what processFile does with a file that

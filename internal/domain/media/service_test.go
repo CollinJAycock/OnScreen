@@ -432,6 +432,7 @@ func (m *mockQuerier) MarkMediaFileActive(_ context.Context, id uuid.UUID) error
 	}
 	return nil
 }
+func (m *mockQuerier) ClearMediaFileScannedAt(_ context.Context, _ uuid.UUID) error { return nil }
 func (m *mockQuerier) HardDeleteMediaFile(_ context.Context, id uuid.UUID) (int64, error) {
 	for itemID, files := range m.files {
 		for i, f := range files {
