@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -54,6 +55,9 @@ var vodRemuxUnreadableAfter = 15 * time.Second
 // without a heartbeat and without a new piece takes it for dead. Longer than
 // the 2 s that ffmpeg runs before its first heartbeat.
 var vodRemuxSilentFor = 3 * time.Second
+
+// errVODRemuxTooSoon: the run was restarted less than abrMinRestartInterval ago.
+var errVODRemuxTooSoon = errors.New("VOD remux run restarted a moment ago")
 
 // vodRemuxPlan returns the plan when this Start can be a VOD remux: the
 // server allows it, the client declared vodRemux=1, the video is being
@@ -145,8 +149,10 @@ func (h *NativeTranscodeHandler) serveVODRemuxPlaylist(w http.ResponseWriter, r 
 // dead run; nil for none). seg abrAnySeg (the fMP4 init) takes any running
 // child, and starts a missing one at the parent's resume point.
 //
-// It returns an error only when the session store can't say whether a child
-// exists; the caller answers 503 rather than wait on a run nobody started.
+// It returns an error when the session store can't say whether a child exists
+// (the caller answers 503 rather than wait on a run nobody started), and
+// errVODRemuxTooSoon when replace has to stay for a moment: the caller waits
+// and asks again.
 func (h *NativeTranscodeHandler) ensureVODRemuxChild(ctx context.Context, parent *transcode.Session, plan transcode.RemuxPlan, seg int, replace *transcode.Session) error {
 	childID := vodRemuxChildID(parent.ID)
 	unlock, ok := h.lockRungChild(ctx, childID)
@@ -173,7 +179,7 @@ func (h *NativeTranscodeHandler) ensureVODRemuxChild(ctx context.Context, parent
 			return nil
 		}
 		if !h.claimForcedRestart(ctx, childID) {
-			return nil // same restart floor as an ABR rung
+			return errVODRemuxTooSoon // same restart floor as an ABR rung
 		}
 	}
 	startSeg := seg
@@ -191,7 +197,9 @@ func (h *NativeTranscodeHandler) ensureVODRemuxChild(ctx context.Context, parent
 			h.killer.KillSession(childID)
 		}
 		_ = h.sessions.Delete(ctx, childID)
-		_ = os.RemoveAll(transcode.SessionDirFor(childID, child.Incarnation))
+		// Last: a long run has thousands of pieces, and until the new session is
+		// there, a waiting request finds none.
+		defer func() { _ = os.RemoveAll(transcode.SessionDirFor(childID, child.Incarnation)) }()
 	}
 	childSess := transcode.Session{
 		ID:          childID,
@@ -326,24 +334,40 @@ func (h *NativeTranscodeHandler) VODRemuxSegment(w http.ResponseWriter, r *http.
 		return
 	}
 
-	restarted := false
+	// left: it isn't the run this request found, but one far from here, which
+	// another has started since. As a rule that one is newer: the player has left
+	// this place, and mustn't lose the run that it is waiting for now.
+	var found time.Time // that run's CreatedAt
+	left := func(child *transcode.Session) bool {
+		return !child.CreatedAt.Equal(found) && math.Abs(segStart-plan.Starts[child.StartSeg]) > vodRemuxSeekAhead
+	}
+	restarted, missing := false, false
 	var silent silentRun
 	deadline := time.Now().Add(abrColdStartWait)
 	for {
 		child, err := h.sessions.Get(ctx, childID)
+		if err == nil {
+			missing = false
+			if found.IsZero() {
+				found = child.CreatedAt
+			}
+		}
 		if err == nil && child.StartSeg >= 0 && child.StartSeg < plan.Count() {
 			text, ok := readRunPlaylist(ctx, child)
-			if !ok && !restarted && time.Since(child.CreatedAt) > vodRemuxUnreadableAfter {
+			if !ok && !restarted && !left(child) && time.Since(child.CreatedAt) > vodRemuxUnreadableAfter {
 				// A run that should long since have written its playlist
 				// hasn't, or it's gone (its directory outlived by a very long
 				// pause): start a fresh one here rather than wait it out.
-				if err := h.ensureVODRemuxChild(ctx, parent, plan, seg, child); err != nil {
+				err := h.ensureVODRemuxChild(ctx, parent, plan, seg, child)
+				if err == nil {
+					restarted = true
+					deadline = time.Now().Add(abrColdStartWait)
+					continue
+				}
+				if !errors.Is(err, errVODRemuxTooSoon) {
 					storeUnavailable(w)
 					return
 				}
-				restarted = true
-				deadline = time.Now().Add(abrColdStartWait)
-				continue
 			}
 			if ok {
 				durs, ended := transcode.ParseRunPieces(text)
@@ -367,6 +391,11 @@ func (h *NativeTranscodeHandler) VODRemuxSegment(w http.ResponseWriter, r *http.
 					dead = silent.tooLong(child, len(durs), err != nil || alive)
 				}
 				if dead || span.Mismatch || segStart-head > vodRemuxSeekAhead {
+					if left(child) {
+						w.Header().Set("Retry-After", "1")
+						http.Error(w, "segment unavailable", http.StatusServiceUnavailable)
+						return
+					}
 					if restarted {
 						if span.Mismatch {
 							h.logger.WarnContext(ctx, "VOD remux pieces don't match the plan",
@@ -375,15 +404,20 @@ func (h *NativeTranscodeHandler) VODRemuxSegment(w http.ResponseWriter, r *http.
 						http.Error(w, "segment unavailable", http.StatusServiceUnavailable)
 						return
 					}
-					if err := h.ensureVODRemuxChild(ctx, parent, plan, seg, child); err != nil {
+					err := h.ensureVODRemuxChild(ctx, parent, plan, seg, child)
+					if err == nil {
+						restarted = true
+						deadline = time.Now().Add(abrColdStartWait)
+						continue
+					}
+					if !errors.Is(err, errVODRemuxTooSoon) {
 						storeUnavailable(w)
 						return
 					}
-					restarted = true
-					deadline = time.Now().Add(abrColdStartWait)
-					continue
 				}
 			}
+		} else if errors.Is(err, valkey.ErrNotFound) && !restarted && !missing {
+			missing = true // for good, or is another request replacing it just now?
 		} else if errors.Is(err, valkey.ErrNotFound) && !restarted {
 			// The child's session has expired. (Any other lookup error is the
 			// store failing, not a missing child: keep polling until the
