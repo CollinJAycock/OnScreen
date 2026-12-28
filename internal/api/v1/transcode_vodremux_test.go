@@ -85,10 +85,10 @@ func vodTestPlan(t *testing.T, path string) transcode.RemuxPlan {
 }
 
 // vodTestFleet registers a worker of this build: DispatchJob gives a
-// VOD-remux run only to a worker that advertises vod_remux.
+// VOD-remux run only to a worker that advertises vod_remux_seek.
 func vodTestFleet(t *testing.T, store *transcode.SessionStore) {
 	t.Helper()
-	registerWorker(t, store, []string{transcode.WorkerFeatureVODRemux})
+	registerWorker(t, store, []string{transcode.WorkerFeatureVODRemuxSeek})
 }
 
 func noMoreJobs(t *testing.T, store *transcode.SessionStore) {
@@ -312,11 +312,13 @@ func TestStart_VODRemuxIsOptIn(t *testing.T) {
 		features []string // what the fleet's one worker advertises
 		wantVOD  bool
 	}{
-		{"vodRemux=1", true, []string{transcode.WorkerFeatureVODRemux}, true},
-		{"no opt-in", false, []string{transcode.WorkerFeatureVODRemux}, false},
-		// Only v2.7 workers, which can't run it: the client gets the
-		// ordinary EVENT remux, not a playlist whose segments all 503.
+		{"vodRemux=1", true, []string{transcode.WorkerFeatureVODRemuxSeek}, true},
+		{"no opt-in", false, []string{transcode.WorkerFeatureVODRemuxSeek}, false},
+		// Only older workers, which can't run it (v2.7) or not from the middle
+		// (v3.0 to v3.2): the client gets the ordinary EVENT remux, not a
+		// playlist whose segments all 503.
 		{"vodRemux=1 on a v2.7 fleet", true, allWorkerFeatures, false},
+		{"vodRemux=1 on a v3.2 fleet", true, []string{transcode.WorkerFeatureVODRemux}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			v := testvalkey.New(t)

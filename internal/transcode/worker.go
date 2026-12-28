@@ -1887,7 +1887,9 @@ func EncoderNames(encoders []Encoder) []string {
 func (w *Worker) features() []string {
 	f := append([]string(nil), workerFeatures...)
 	if w.seekStall {
-		f = slices.DeleteFunc(f, func(name string) bool { return name == WorkerFeatureVODRemux })
+		f = slices.DeleteFunc(f, func(name string) bool {
+			return name == WorkerFeatureVODRemux || name == WorkerFeatureVODRemuxSeek
+		})
 	}
 	if w.dvConvert {
 		f = append(f, WorkerFeatureDVConvert)

@@ -1,11 +1,15 @@
 package transcode
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/onscreen/onscreen/internal/testvalkey"
 )
 
 // The irregular keyframes of the experiment file (ffmpeg -force_key_frames).
@@ -260,19 +264,37 @@ func TestBuildHLS_VODRemuxRunFlags(t *testing.T) {
 	}
 }
 
-// A VOD-remux run only goes to a worker that advertises vod_remux: a v2.7
-// worker ignores CopyTS / KeyframePieces and writes segments the server
-// can't map onto the plan.
+// A VOD-remux run only goes to a worker that advertises vod_remux_seek: a v2.7
+// worker ignores CopyTS / KeyframePieces and writes segments the server can't
+// map onto the plan, and with one of v3.0 to v3.2 a run that doesn't start at 0
+// can be wrong. Not even when that one has a graphics card and is idle.
 func TestJobNeeds_VODRemux(t *testing.T) {
-	run := TranscodeJob{Decision: "remux", Encoder: string(EncoderCopy), CopyTS: true, KeyframePieces: true}
-	if !slices.Contains(jobNeeds(run).Features, WorkerFeatureVODRemux) {
-		t.Error("a VOD-remux run must need vod_remux")
-	}
-	if f := jobNeeds(TranscodeJob{Decision: "remux", Encoder: string(EncoderCopy)}).Features; slices.Contains(f, WorkerFeatureVODRemux) {
+	ctx := context.Background()
+	run := TranscodeJob{SessionID: "p-vr", Decision: "remux", Encoder: string(EncoderCopy), CopyTS: true, KeyframePieces: true}
+	if f := jobNeeds(TranscodeJob{Decision: "remux", Encoder: string(EncoderCopy)}).Features; len(f) != 0 {
 		t.Errorf("an ordinary remux needs %v", f)
 	}
-	if !slices.Contains(workerFeatures, WorkerFeatureVODRemux) {
-		t.Error("this build's workers must advertise vod_remux")
+	for _, f := range []string{WorkerFeatureVODRemuxSeek, WorkerFeatureVODRemux} { // the second for older servers
+		if !slices.Contains(workerFeatures, f) {
+			t.Errorf("this build's workers must advertise %s", f)
+		}
+	}
+	store := NewSessionStore(testvalkey.New(t))
+	register := func(addr string, features []string, encoders ...string) {
+		t.Helper()
+		if err := store.RegisterWorker(ctx, WorkerRegistration{ID: addr, Addr: addr, Capabilities: encoders,
+			MaxSessions: 8, Features: features, RegisteredAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	register("v3.2 with a graphics card", []string{WorkerFeatureBurnSubtitles, WorkerFeatureAudioPassthrough,
+		WorkerFeatureDolbyVision, WorkerFeatureAudioDolbyEncode, WorkerFeatureVODRemux}, string(EncoderNVENC), "libx264")
+	if addr, err := store.DispatchJob(ctx, run); err == nil {
+		t.Errorf("only an older worker there: the run went to %q", addr)
+	}
+	register("this build", (&Worker{}).features(), "libx264")
+	if addr, err := store.DispatchJob(ctx, run); err != nil || addr != "this build" {
+		t.Errorf("the run went to %q (%v), want this build's worker", addr, err)
 	}
 }
 
@@ -328,8 +350,10 @@ func TestSeekStall_LeavesOutVODRemux(t *testing.T) {
 	}
 	for _, stall := range []bool{false, true} {
 		w := &Worker{seekStall: stall}
-		if got := slices.Contains(w.features(), WorkerFeatureVODRemux); got == stall {
-			t.Errorf("stall %v: offers VOD remux = %v", stall, got)
+		for _, f := range []string{WorkerFeatureVODRemuxSeek, WorkerFeatureVODRemux} {
+			if got := slices.Contains(w.features(), f); got == stall {
+				t.Errorf("stall %v: offers %s = %v", stall, f, got)
+			}
 		}
 	}
 }
