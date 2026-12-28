@@ -645,3 +645,28 @@ func TestVODRemuxSegment_SecondSkipWaits(t *testing.T) {
 	}
 	noMoreJobs(t, store)
 }
+
+// ffmpeg creates init.mp4 a moment before it has anything to write to it, and a
+// player asks for it first thing.
+func TestWorkerReady_NotWhileTheFileIsEmpty(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewServer(http.StripPrefix("/segments/s/", http.FileServer(http.Dir(dir))))
+	defer srv.Close()
+	local := filepath.Join(dir, "init.mp4")
+	for _, tc := range []struct {
+		step string
+		body *string
+		want bool
+	}{{"missing", nil, false}, {"empty", strPtr(""), false}, {"written", strPtr("moov"), true}} {
+		if tc.body != nil {
+			if err := os.WriteFile(local, []byte(*tc.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for where, addr := range map[string]string{"local": "", "remote": strings.TrimPrefix(srv.URL, "http://")} {
+			if got := workerReady(context.Background(), addr, "s", "init.mp4", local); got != tc.want {
+				t.Errorf("%s, %s: ready = %v, want %v", tc.step, where, got, tc.want)
+			}
+		}
+	}
+}
