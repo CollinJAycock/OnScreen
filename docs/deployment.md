@@ -954,10 +954,10 @@ Back up the database first (see [Database backups](#database-backups)).
    from on-screen.tv, change the number after `onscreen:`.
 3. **Remote transcode workers:** upgrade them with the server. Night mode,
    converted video above normal speed and the fixes for sped-up audiobooks on
-   Samsung and Roku need a v3.3 worker. With only older workers, night mode
-   and those speeds are declined and the title plays as before. If the
-   server's own worker is on (the default), it takes those jobs itself, even
-   when an older worker with a graphics card is free.
+   Samsung and Roku and for resuming films on Roku need a v3.3 worker. With
+   only older workers, night mode and those speeds are declined and the title
+   plays as before. If the server's own worker is on (the default), it takes
+   those jobs itself, even when an older worker with a graphics card is free.
 4. **Apps:** the web app, the Xbox app and Steam Deck TV mode come with the
    server. Update the desktop app too; it carries its own copy of the web app.
    The other apps keep working as they are. They get night mode, the scores

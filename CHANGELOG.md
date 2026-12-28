@@ -29,11 +29,12 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   and Roku and, with the add-on's next version, Kodi, but without video
   speed. Until then those apps work with this server as before.
 - **Upgrade separate transcode workers with the server.** Night mode,
-  converted video above normal speed and the two fixes for sped-up
-  audiobooks need a worker of this version. With only older workers, night
-  mode and those speeds are declined and everything else plays as before. If
-  the server's own worker is on (the default), it takes those jobs itself,
-  even when an older worker with a graphics card is free.
+  converted video above normal speed, the two fixes for sped-up audiobooks
+  and those for resuming on Roku need a worker of this version. With only
+  older workers, night mode and those speeds are declined, Roku and Kodi get
+  repackaged films the older way, and everything else plays as before. If the
+  server's own worker is on (the default), it takes those jobs itself, even
+  when an older worker with a graphics card is free.
 - **Night mode runs on the server**, also for a title the device could play
   by itself. Each stream takes a transcode slot (`TRANSCODE_MAX_SESSIONS`),
   counts toward the 5 server sessions a user may have by default, and writes
@@ -158,6 +159,22 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   to buffer: the server, which does the speeding up there, was still
   preparing them at normal speed. They also no longer play the last part of a
   file again before going on to the next. The apps need no update for this.
+- **Roku: an MKV that the server repackages can be resumed, skipped through
+  and paused.** The same goes for Kodi when the server repackages the film, as
+  with night mode on. The apps need no update for this.
+  - After a pause of between about one minute and half an hour, any such film
+    stopped soon after.
+  - With Opus sound, or AAC, MP3, AC-3 or E-AC-3 in a file made with ffmpeg
+    6.0 or later, the server started one keyframe too early. Mostly the film
+    then stopped with an error, sometimes a few seconds came twice.
+  - With an HEVC picture, the film could fail to start, and the position was
+    wrong after a skip.
+  - A film whose picture starts a fraction of a second late couldn't be played
+    from its beginning.
+  - With ffmpeg 8.0 to 8.0.3, as in Ubuntu 26.04, the server repackages such
+    films the older way: that ffmpeg can't start in the middle of them. The
+    Docker images and the Windows installer have other versions.
+  - Skipping twice within two seconds got an error from the server.
 - In a phone's browser, the app's menu bar no longer covers the video
   player's buttons, and the ones that didn't fit now go on a second row.
 - **A converted video that was paused for more than half an hour** could stop
