@@ -10599,7 +10599,7 @@ components:
         tmdb_rate_limit:            { type: integer, description: 'TMDB API requests per second.' }
         public_asset_cache:         { type: boolean, description: '`Cache-Control: public` on immutable artwork so a CDN can cache it.' }
         static_abr_enabled:         { type: boolean, description: 'Pre-encode popular titles'' ABR ladders to object storage.' }
-        missing_file_grace_minutes: { type: integer, description: 'Minutes a missing file waits before being marked unavailable.' }
+        missing_file_grace_minutes: { type: integer, description: 'Minutes a file that has disappeared is remembered (43200, 30 days, by default): hidden, but back with its watch progress and edits if it is found again.' }
         scan_file_concurrency:      { type: integer, description: 'Concurrent file-scan goroutines (0 = NumCPU * 2).' }
         scan_library_concurrency:   { type: integer, description: 'Concurrent library scans.' }
         discovery_enabled:          { type: boolean, description: 'Whether the server broadcasts itself over UDP LAN discovery.' }

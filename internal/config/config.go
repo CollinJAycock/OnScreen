@@ -158,7 +158,7 @@ type Config struct {
 	// ScanFileConcurrency defaults to runtime.NumCPU()*2 (I/O-bound).
 	ScanFileConcurrency    int           `env:"SCAN_FILE_CONCURRENCY"`
 	ScanLibraryConcurrency int           `env:"SCAN_LIBRARY_CONCURRENCY" envDefault:"2"`
-	MissingFileGracePeriod time.Duration `env:"MISSING_FILE_GRACE_PERIOD" envDefault:"15m"`
+	MissingFileGracePeriod time.Duration `env:"MISSING_FILE_GRACE_PERIOD" envDefault:"720h"` // 30 days
 
 	// ── Transcoding (hot-reloadable via SIGHUP) ───────────────────────────────
 	// TranscodeMaxSessions defaults to max(1, runtime.NumCPU()/2) for software;

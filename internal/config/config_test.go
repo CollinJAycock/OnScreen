@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/caarlos0/env/v11"
 )
@@ -247,6 +248,20 @@ func TestDisableEmbeddedWorker_SetTrue(t *testing.T) {
 	}
 	if !cfg.DisableEmbeddedWorker {
 		t.Error("DisableEmbeddedWorker: want true when explicitly set")
+	}
+}
+
+// TestMissingFileGracePeriodDefault: libraries are scanned daily, so a period of
+// minutes lost the watch progress of a drive that was off for two days.
+func TestMissingFileGracePeriodDefault(t *testing.T) {
+	var cfg Config
+	if err := env.ParseWithOptions(&cfg, env.Options{Environment: map[string]string{
+		"DATABASE_URL": "postgres://test", "VALKEY_URL": "redis://test", "SECRET_KEY": string(realKey()),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if want := 30 * 24 * time.Hour; cfg.MissingFileGracePeriod != want {
+		t.Errorf("MissingFileGracePeriod = %v, want %v", cfg.MissingFileGracePeriod, want)
 	}
 }
 

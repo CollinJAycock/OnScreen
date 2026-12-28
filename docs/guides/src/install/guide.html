@@ -717,7 +717,7 @@ WantedBy=multi-user.target</code></pre>
   <thead><tr><th>Variable</th><th>Default</th><th>Meaning</th></tr></thead>
   <tr><td><code>SCAN_FILE_CONCURRENCY</code></td><td><code>cores &times; 2</code></td><td>Concurrent file-scan goroutines (initial default; Settings &#9656; System).</td></tr>
   <tr><td><code>SCAN_LIBRARY_CONCURRENCY</code></td><td><code>2</code></td><td>Libraries scanned at once.</td></tr>
-  <tr><td><code>MISSING_FILE_GRACE_PERIOD</code></td><td><code>15m</code></td><td>Wait before a missing file is marked unavailable.</td></tr>
+  <tr><td><code>MISSING_FILE_GRACE_PERIOD</code></td><td><code>720h</code></td><td>How long a file that has disappeared is remembered (30 days).</td></tr>
   <tr><td><code>TMDB_API_KEY</code></td><td>(none)</td><td>TMDB v3 key; seeded into Settings on first run.</td></tr>
   <tr><td><code>TMDB_RATE_LIMIT</code></td><td><code>5</code></td><td>TMDB requests per second.</td></tr>
   <tr><td><code>TVDB_API_KEY</code></td><td>(none)</td><td>TheTVDB v4 key; seeded into Settings on first run.</td></tr>
@@ -971,7 +971,7 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
 <h2 id="s5-4"><span class="num">5.4</span>Scanning</h2>
 <ul>
   <li>Scan a library with <strong>Scan</strong> on its page, or let its <em>Scan interval</em> run it. A <code>scan_library</code> scheduled task can also scan all or one library on a cron schedule.</li>
-  <li>A file that disappears is marked unavailable after <code>MISSING_FILE_GRACE_PERIOD</code> (15 minutes).</li>
+  <li>A file that has disappeared, or whose drive is offline, leaves the library at the next full scan. If it is found again within 30 days, it is back with its watch progress and your edits. Settings &#9656; System &#9656; <em>Remember missing files for</em> changes the period. A scan that finds less than half of the known files hides nothing.</li>
   <li>Files that are really HLS/DASH/concat/SDP playlists are refused at scan and playback (<code>UNSUPPORTED_CONTAINER</code>).</li>
   <li>The banner at the top of the web app (&ldquo;Filling in artwork&rdquo;) reports items still waiting for artwork; the <em>Refresh missing artwork</em> task runs every two hours and retries each item at most once a day, longest-waiting first. After fixing an API key, set the task's config to <code>{"retry_after_hours": 0}</code> in Settings &#9656; Tasks, use <strong>Run now</strong>, then remove it again, to retry everything at once.</li>
 </ul>

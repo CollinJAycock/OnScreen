@@ -23,7 +23,8 @@ API change lands only when every first-party client moves with it — see
   copy a compose file elsewhere, copy that file with it.
 - Separate transcode workers need this version too for night mode and for
   converted video above normal speed; until one has it, those are declined
-  and everything else plays as before.
+  and everything else plays as before. An older worker also still deletes the
+  entries of missing files, 15 minutes after a scan (see Fixed).
 
 ### Added
 
@@ -94,6 +95,14 @@ API change lands only when every first-party client moves with it — see
   unchanged. It could be left without codecs and duration, or with those of the
   half-written file. For files that are already affected, run "Re-probe
   technical metadata" in Settings ▸ Maintenance.
+- **A file that is only away for a while keeps its watch progress.** If a drive
+  was offline during a library scan, the scan deleted the entries of its files,
+  and the next one added them as new, without watch progress and your edits. A
+  scan only hides such entries now, and they are back when the files are, also
+  under another name. An entry is deleted when a scan still doesn't find the
+  file after 30 days. Settings ▸ System has the period, under "Remember missing
+  files for" (`MISSING_FILE_GRACE_PERIOD`, `720h` by default instead of `15m`).
+  If that page has been saved before, it is still 15 minutes there: change it.
 - **DVR recordings keep their codecs, duration and place in the library.** When
   a library scan found a finished recording a moment before the DVR added it,
   the codecs and the duration were lost for good; the next scan now brings them

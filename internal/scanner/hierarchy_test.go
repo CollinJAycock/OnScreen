@@ -96,8 +96,13 @@ type mockMediaService struct {
 	activeRefs         []media.FileRef
 	activeRefsErr      error
 	creditsScanned     map[uuid.UUID]bool
-	// DeleteFile calls, in order.
-	deletedFiles []uuid.UUID
+	// DeleteFile, MarkMissing, SoftDeleteItemIfEmpty and RestoreItemAncestry
+	// calls, in order.
+	deletedFiles, missingFiles, hiddenItems, restoredItems []uuid.UUID
+	// restoreErr fails RestoreItemAncestry: something has the item's place.
+	restoreErr error
+	// missingByHash are the missing files that MoveMissingFile can find.
+	missingByHash map[string]*media.File
 }
 
 type namingCall struct {
@@ -353,13 +358,33 @@ func (m *mockMediaService) SetFileNaming(_ context.Context, id uuid.UUID, editio
 	}
 	return nil
 }
-func (m *mockMediaService) MarkMissing(_ context.Context, _ uuid.UUID) error { return nil }
+func (m *mockMediaService) MarkMissing(_ context.Context, id uuid.UUID) error {
+	m.missingFiles = append(m.missingFiles, id)
+	return nil
+}
+
+// MoveMissingFile finds the file by missingByHash.
+func (m *mockMediaService) MoveMissingFile(_ context.Context, _ uuid.UUID, hash, path string) (*media.File, error) {
+	f, ok := m.missingByHash[hash]
+	if !ok {
+		return nil, media.ErrNotFound
+	}
+	delete(m.missingByHash, hash)
+	f.FilePath = path
+	return f, nil
+}
 func (m *mockMediaService) DeleteFile(_ context.Context, id uuid.UUID) error {
 	m.deletedFiles = append(m.deletedFiles, id)
 	return nil
 }
-func (m *mockMediaService) SoftDeleteItemIfEmpty(_ context.Context, _ uuid.UUID) error { return nil }
-func (m *mockMediaService) RestoreItemAncestry(_ context.Context, _ uuid.UUID) error   { return nil }
+func (m *mockMediaService) SoftDeleteItemIfEmpty(_ context.Context, id uuid.UUID) error {
+	m.hiddenItems = append(m.hiddenItems, id)
+	return nil
+}
+func (m *mockMediaService) RestoreItemAncestry(_ context.Context, id uuid.UUID) error {
+	m.restoredItems = append(m.restoredItems, id)
+	return m.restoreErr
+}
 func (m *mockMediaService) GetFiles(_ context.Context, itemID uuid.UUID) ([]media.File, error) {
 	if m.filesByItem != nil {
 		return m.filesByItem[itemID], nil
@@ -402,7 +427,7 @@ func (m *mockMediaService) ListActiveFileRefs(_ context.Context, _ uuid.UUID) ([
 	m.activeRefsCalls++
 	return m.activeRefs, m.activeRefsErr
 }
-func (m *mockMediaService) PromoteExpiredMissing(_ context.Context, _ time.Duration) (int, error) {
+func (m *mockMediaService) PromoteExpiredMissing(_ context.Context, _ uuid.UUID, _ time.Duration) (int, error) {
 	return 0, nil
 }
 func (m *mockMediaService) UpsertPhotoMetadata(_ context.Context, _ media.PhotoMetadataParams) error {

@@ -460,8 +460,8 @@ func (a *mediaAdapter) GetMediaFileByPath(ctx context.Context, path string) (med
 	return genMediaFileToFile(f), nil
 }
 
-func (a *mediaAdapter) GetMediaFileByHash(ctx context.Context, hash string) (media.File, error) {
-	f, err := a.q.GetMediaFileByHash(ctx, &hash)
+func (a *mediaAdapter) MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash, newPath string) (media.File, error) {
+	f, err := a.q.MoveMissingFile(ctx, gen.MoveMissingFileParams{NewPath: newPath, LibraryID: libraryID, FileHash: &hash})
 	if err != nil {
 		return media.File{}, err
 	}
@@ -674,10 +674,6 @@ func snapshotSmallInt(v *int16) *int {
 	}
 	n := int(*v)
 	return &n
-}
-
-func (a *mediaAdapter) DeleteMissingFilesByLibrary(ctx context.Context, libraryID uuid.UUID) (int64, error) {
-	return a.q.DeleteMissingFilesByLibrary(ctx, libraryID)
 }
 
 func (a *mediaAdapter) GetMediaItemEnrichAttemptedAt(ctx context.Context, id uuid.UUID) (*time.Time, error) {
@@ -970,8 +966,10 @@ func photoMetadataParamsToGen(p media.PhotoMetadataParams) gen.UpsertPhotoMetada
 	return out
 }
 
-func (a *mediaAdapter) ListMissingFilesOlderThan(ctx context.Context, before time.Time) ([]media.File, error) {
-	fs, err := a.q.ListMissingFilesOlderThan(ctx, pgtype.Timestamptz{Time: before, Valid: true})
+func (a *mediaAdapter) ListMissingFilesOlderThan(ctx context.Context, libraryID uuid.UUID, before time.Time) ([]media.File, error) {
+	fs, err := a.q.ListMissingFilesOlderThan(ctx, gen.ListMissingFilesOlderThanParams{
+		LibraryID: libraryID, MissingSince: pgtype.Timestamptz{Time: before, Valid: true},
+	})
 	if err != nil {
 		return nil, err
 	}

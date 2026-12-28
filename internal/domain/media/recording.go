@@ -217,26 +217,17 @@ func (s *Service) itemsTitled(ctx context.Context, libraryID uuid.UUID, title, p
 // over. Returns the file, and whether it wasn't known before.
 func (s *Service) AddRecording(ctx context.Context, r Recording, p CreateFileParams) (*File, bool, error) {
 	defer s.lockRecordings(r.LibraryID)()
-	known, err := s.rw.GetMediaFileByPath(ctx, p.FilePath)
-	if err != nil && p.FileHash != nil {
-		if moved, err := s.rw.GetMediaFileByHash(ctx, *p.FileHash); err == nil {
-			// It has only been renamed, or its folder has. CreateOrUpdateFile sees
-			// that too, and the file stays on its item. A new one would have the
-			// title that this item gets back.
-			p.MediaItemID = moved.MediaItemID
-			return s.CreateOrUpdateFile(ctx, p)
-		}
-	}
-	item, itemErr := s.recordingItem(ctx, r, p.FilePath)
-	if itemErr != nil {
-		return nil, false, itemErr
+	item, err := s.recordingItem(ctx, r, p.FilePath)
+	if err != nil {
+		return nil, false, err
 	}
 	p.MediaItemID = item.ID
 	var (
 		file  *File
 		isNew bool
-		was   = known.MediaItemID
 	)
+	known, err := s.rw.GetMediaFileByPath(ctx, p.FilePath)
+	was := known.MediaItemID
 	if err == nil && !p.KeepItem && p.FileHash == nil && known.Status == "active" && known.FileSize == p.FileSize {
 		if err := s.rw.UpdateMediaFileItemID(ctx, known.ID, item.ID); err != nil {
 			return nil, false, fmt.Errorf("file recording %s under item %s: %w", known.ID, item.ID, err)
@@ -351,8 +342,10 @@ func (s *Service) ownRecordingItem(ctx context.Context, f RecordingFile, opens m
 		keeps = f.FileID == opens[f.ItemID]
 	}
 	if keeps && f.ItemDeleted {
-		// This fails if another recording has the title by now.
-		keeps = s.rw.RestoreMediaItemAncestry(ctx, f.ItemID) == nil
+		err := s.RestoreItemAncestry(ctx, f.ItemID)
+		if keeps = !errors.Is(err, ErrConflict); keeps && err != nil { // conflict: another recording has the title by now
+			return uuid.Nil, fmt.Errorf("restore item %s: %w", f.ItemID, err)
+		}
 	}
 	item := f.ItemID
 	if !keeps {

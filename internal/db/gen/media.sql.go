@@ -542,27 +542,6 @@ func (q *Queries) CreateMediaItem(ctx context.Context, arg CreateMediaItemParams
 	return i, err
 }
 
-const deleteMissingFilesByLibrary = `-- name: DeleteMissingFilesByLibrary :execrows
-DELETE FROM media_files
-WHERE status = 'missing'
-  AND media_item_id IN (
-      SELECT id FROM media_items WHERE library_id = $1 AND deleted_at IS NULL
-  )
-`
-
-// Promotes every status='missing' file in the library to gone:
-// hard-deletes it. This is the auto-cleanup arm of the missing-grace-
-// period flow — once a file has been gone from disk past the grace
-// window, its row is removed so it stops showing in admin views.
-// Returns the count for log surfacing.
-func (q *Queries) DeleteMissingFilesByLibrary(ctx context.Context, libraryID uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteMissingFilesByLibrary, libraryID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const editMediaItemMetadata = `-- name: EditMediaItemMetadata :one
 UPDATE media_items
 SET title          = CASE WHEN 'title' = ANY($1::text[]) THEN $2::text ELSE title END,
@@ -1134,72 +1113,6 @@ WHERE id = $1
 // ── Media Files ───────────────────────────────────────────────────────────────
 func (q *Queries) GetMediaFile(ctx context.Context, id uuid.UUID) (MediaFile, error) {
 	row := q.db.QueryRow(ctx, getMediaFile, id)
-	var i MediaFile
-	err := row.Scan(
-		&i.ID,
-		&i.MediaItemID,
-		&i.FilePath,
-		&i.FileSize,
-		&i.Container,
-		&i.VideoCodec,
-		&i.AudioCodec,
-		&i.ResolutionW,
-		&i.ResolutionH,
-		&i.Bitrate,
-		&i.HdrType,
-		&i.FrameRate,
-		&i.AudioStreams,
-		&i.SubtitleStreams,
-		&i.Chapters,
-		&i.FileHash,
-		&i.Status,
-		&i.MissingSince,
-		&i.ScannedAt,
-		&i.CreatedAt,
-		&i.DurationMs,
-		&i.BitDepth,
-		&i.SampleRate,
-		&i.ChannelLayout,
-		&i.Lossless,
-		&i.ReplaygainTrackGain,
-		&i.ReplaygainTrackPeak,
-		&i.ReplaygainAlbumGain,
-		&i.ReplaygainAlbumPeak,
-		&i.VideoBitDepth,
-		&i.IntegrityStatus,
-		&i.IntegrityCheckedAt,
-		&i.IntegrityDetail,
-		&i.DvProfile,
-		&i.Edition,
-		&i.PartIndex,
-		&i.ReplaygainSource,
-		&i.VideoProfile,
-		&i.VideoLevel,
-	)
-	return i, err
-}
-
-const getMediaFileByHash = `-- name: GetMediaFileByHash :one
-SELECT id, media_item_id, file_path, file_size, container, video_codec,
-       audio_codec, resolution_w, resolution_h, bitrate, hdr_type, frame_rate,
-       audio_streams, subtitle_streams, chapters, file_hash,
-       status, missing_since, scanned_at, created_at, duration_ms,
-       bit_depth, sample_rate, channel_layout, lossless,
-       replaygain_track_gain, replaygain_track_peak,
-       replaygain_album_gain, replaygain_album_peak, video_bit_depth,
-       integrity_status, integrity_checked_at, integrity_detail, dv_profile,
-       edition, part_index, replaygain_source, video_profile, video_level
-FROM media_files
-WHERE file_hash = $1 AND status = 'missing'
-ORDER BY created_at DESC
-LIMIT 1
-`
-
-// Move detection only matches against status='missing' rows now —
-// the 'deleted' arm went away when "delete = hard delete" landed
-// (those rows are gone, can't be matched).
-func (q *Queries) GetMediaFileByHash(ctx context.Context, fileHash *string) (MediaFile, error) {
-	row := q.db.QueryRow(ctx, getMediaFileByHash, fileHash)
 	var i MediaFile
 	err := row.Scan(
 		&i.ID,
@@ -5193,12 +5106,19 @@ SELECT id, media_item_id, file_path, file_size, container, video_codec,
        integrity_status, integrity_checked_at, integrity_detail, dv_profile,
        edition, part_index, replaygain_source, video_profile, video_level
 FROM media_files
-WHERE status = 'missing' AND missing_since < $1
+WHERE status = 'missing' AND missing_since < $2
+  AND media_item_id IN (SELECT id FROM media_items WHERE library_id = $1)
 LIMIT 5000
 `
 
-func (q *Queries) ListMissingFilesOlderThan(ctx context.Context, missingSince pgtype.Timestamptz) ([]MediaFile, error) {
-	rows, err := q.db.Query(ctx, listMissingFilesOlderThan, missingSince)
+type ListMissingFilesOlderThanParams struct {
+	LibraryID    uuid.UUID          `json:"library_id"`
+	MissingSince pgtype.Timestamptz `json:"missing_since"`
+}
+
+// The files of a library that have been missing since before a given time.
+func (q *Queries) ListMissingFilesOlderThan(ctx context.Context, arg ListMissingFilesOlderThanParams) ([]MediaFile, error) {
+	rows, err := q.db.Query(ctx, listMissingFilesOlderThan, arg.LibraryID, arg.MissingSince)
 	if err != nil {
 		return nil, err
 	}
@@ -6021,6 +5941,87 @@ func (q *Queries) MarkMediaFileMissing(ctx context.Context, id uuid.UUID) error 
 	return err
 }
 
+const moveMissingFile = `-- name: MoveMissingFile :one
+UPDATE media_files
+SET file_path = $1
+WHERE id = (
+    SELECT mf.id
+    FROM media_files mf
+    JOIN media_items mi ON mi.id = mf.media_item_id
+    WHERE mi.library_id = $2
+      AND mf.file_hash = $3
+      AND mf.status = 'missing'
+    ORDER BY mf.missing_since DESC
+    LIMIT 1
+)
+RETURNING id, media_item_id, file_path, file_size, container, video_codec,
+       audio_codec, resolution_w, resolution_h, bitrate, hdr_type, frame_rate,
+       audio_streams, subtitle_streams, chapters, file_hash,
+       status, missing_since, scanned_at, created_at, duration_ms,
+       bit_depth, sample_rate, channel_layout, lossless,
+       replaygain_track_gain, replaygain_track_peak,
+       replaygain_album_gain, replaygain_album_peak, video_bit_depth,
+       integrity_status, integrity_checked_at, integrity_detail, dv_profile,
+       edition, part_index, replaygain_source, video_profile, video_level
+`
+
+type MoveMissingFileParams struct {
+	NewPath   string    `json:"new_path"`
+	LibraryID uuid.UUID `json:"library_id"`
+	FileHash  *string   `json:"file_hash"`
+}
+
+// A file that is new to a scan can be one that went missing and is back under
+// another name. Its row then moves along, and all that hangs on it. The row stays
+// missing until the file has been stored. Only within a library: in another one
+// the file is new.
+func (q *Queries) MoveMissingFile(ctx context.Context, arg MoveMissingFileParams) (MediaFile, error) {
+	row := q.db.QueryRow(ctx, moveMissingFile, arg.NewPath, arg.LibraryID, arg.FileHash)
+	var i MediaFile
+	err := row.Scan(
+		&i.ID,
+		&i.MediaItemID,
+		&i.FilePath,
+		&i.FileSize,
+		&i.Container,
+		&i.VideoCodec,
+		&i.AudioCodec,
+		&i.ResolutionW,
+		&i.ResolutionH,
+		&i.Bitrate,
+		&i.HdrType,
+		&i.FrameRate,
+		&i.AudioStreams,
+		&i.SubtitleStreams,
+		&i.Chapters,
+		&i.FileHash,
+		&i.Status,
+		&i.MissingSince,
+		&i.ScannedAt,
+		&i.CreatedAt,
+		&i.DurationMs,
+		&i.BitDepth,
+		&i.SampleRate,
+		&i.ChannelLayout,
+		&i.Lossless,
+		&i.ReplaygainTrackGain,
+		&i.ReplaygainTrackPeak,
+		&i.ReplaygainAlbumGain,
+		&i.ReplaygainAlbumPeak,
+		&i.VideoBitDepth,
+		&i.IntegrityStatus,
+		&i.IntegrityCheckedAt,
+		&i.IntegrityDetail,
+		&i.DvProfile,
+		&i.Edition,
+		&i.PartIndex,
+		&i.ReplaygainSource,
+		&i.VideoProfile,
+		&i.VideoLevel,
+	)
+	return i, err
+}
+
 const purgeDeletedLibraryBatch = `-- name: PurgeDeletedLibraryBatch :execrows
 WITH batch AS (
     SELECT mi.id
@@ -6832,12 +6833,15 @@ const softDeleteMediaItemIfAllFilesDeleted = `-- name: SoftDeleteMediaItemIfAllF
 UPDATE media_items
 SET deleted_at = NOW(), updated_at = NOW()
 WHERE media_items.id = $1
+  AND media_items.deleted_at IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM media_files
-      WHERE media_files.media_item_id = $1
+      WHERE media_files.media_item_id = $1 AND media_files.status = 'active'
   )
 `
 
+// Hides an item when none of its files is there. A missing one brings it back
+// when it is found again (RestoreMediaItemAncestry).
 func (q *Queries) SoftDeleteMediaItemIfAllFilesDeleted(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, softDeleteMediaItemIfAllFilesDeleted, id)
 	return err

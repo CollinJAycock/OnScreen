@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // dvrLibrary is a DVR library in memory: its items, its files, and the DVR's
@@ -110,14 +111,6 @@ func (d *dvrLibrary) GetMediaFileByPath(_ context.Context, path string) (File, e
 	}
 	return File{}, pgx.ErrNoRows
 }
-func (d *dvrLibrary) GetMediaFileByHash(_ context.Context, hash string) (File, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if f := d.file(func(f *File) bool { return f.Status == "missing" && f.FileHash != nil && *f.FileHash == hash }); f != nil {
-		return *f, nil
-	}
-	return File{}, pgx.ErrNoRows
-}
 func (d *dvrLibrary) CreateMediaFile(_ context.Context, p CreateFileParams) (File, error) {
 	time.Sleep(time.Millisecond) // for others to see the item without its file
 	d.mu.Lock()
@@ -158,7 +151,10 @@ func (d *dvrLibrary) RestoreMediaItemAncestry(_ context.Context, id uuid.UUID) e
 	defer d.mu.Unlock()
 	it := d.item(id)
 	if it.DeletedAt != nil && d.taken(it.Type, it.Title, it.Year) {
-		return fmt.Errorf("duplicate key: %s", it.Title)
+		return &pgconn.PgError{Code: "23505", ConstraintName: "title"}
+	}
+	if err := d.fail("restore", it.Title); err != nil {
+		return err
 	}
 	it.DeletedAt = nil
 	return nil
@@ -166,7 +162,7 @@ func (d *dvrLibrary) RestoreMediaItemAncestry(_ context.Context, id uuid.UUID) e
 func (d *dvrLibrary) SoftDeleteMediaItemIfAllFilesDeleted(_ context.Context, id uuid.UUID) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if now := time.Now(); d.file(func(f *File) bool { return f.MediaItemID == id }) == nil {
+	if now := time.Now(); d.file(func(f *File) bool { return f.MediaItemID == id && f.Status == "active" }) == nil {
 		d.item(id).DeletedAt = &now
 	}
 	return nil
@@ -460,18 +456,6 @@ func TestAddRecording(t *testing.T) {
 		add(t, svc, d, "s6", episode("Evening Show", "", 2, 6, 27))
 		d.wantLayout(t, `episode "Evening Show · S02E05": s5`, `episode "Evening Show · S02E06": s6`)
 	})
-	t.Run("found under another name", func(t *testing.T) {
-		svc, d := newDVRLibrary()
-		item, now := d.add("movie", "News", "old"), time.Now()
-		d.files[0].Status, item.DeletedAt = "missing", &now
-		hash := "old"
-		f, isNew, err := svc.AddRecording(ctx, Recording{LibraryID: d.id, Title: "News", StartsAt: aired(26)},
-			CreateFileParams{FilePath: dvrPath("new"), FileSize: 200, FileHash: &hash, KeepItem: true})
-		if err != nil || isNew || f.MediaItemID != item.ID {
-			t.Errorf("file = %+v (new: %v, %v), want it on the item it had", f, isNew, err)
-		}
-		d.wantLayout(t, `movie "News": new`)
-	})
 	t.Run("added by the DVR worker during a scan", func(t *testing.T) {
 		codec, hash := "h264", "h"
 		for _, read := range []*string{&hash, nil} { // nil: the scan got no hash
@@ -616,6 +600,22 @@ func TestGiveRecordingsOwnItems(t *testing.T) {
 		d.linked[d.records("q1", completed, oneOff("Quiz", 26)).ID] = quiz.ID
 		give(t, svc, d, 1)
 		d.wantLayout(t, `movie "News": n2`, `episode "News · 2026-12-26": n1`, `movie "Quiz": q1`)
+	})
+	t.Run("back, but the database hiccups", func(t *testing.T) {
+		svc, d := newDVRLibrary()
+		now := time.Now()
+		quiz := d.add("movie", "Quiz", "q1")
+		quiz.DeletedAt = &now
+		d.records("q1", completed, oneOff("Quiz", 26))
+		d.fail = func(op, _ string) error {
+			if op == "restore" {
+				return errors.New("deadlock")
+			}
+			return nil
+		}
+		if n, err := svc.GiveRecordingsOwnItems(ctx, d.id); err != nil || n != 0 || d.files[0].MediaItemID != quiz.ID {
+			t.Errorf("moved %d (%v), want the file on its item until the next scan", n, err)
+		}
 	})
 	t.Run("the long title stays when the short one is free again", func(t *testing.T) {
 		svc, d := newDVRLibrary()

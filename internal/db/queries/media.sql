@@ -925,12 +925,15 @@ DELETE FROM media_items mi USING batch
 WHERE mi.id = batch.id;
 
 -- name: SoftDeleteMediaItemIfAllFilesDeleted :exec
+-- Hides an item when none of its files is there. A missing one brings it back
+-- when it is found again (RestoreMediaItemAncestry).
 UPDATE media_items
 SET deleted_at = NOW(), updated_at = NOW()
 WHERE media_items.id = $1
+  AND media_items.deleted_at IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM media_files
-      WHERE media_files.media_item_id = $1
+      WHERE media_files.media_item_id = $1 AND media_files.status = 'active'
   );
 
 -- name: PurgeExpiredMissingFiles :one
@@ -1847,24 +1850,6 @@ SELECT id, media_item_id, file_path, file_size, container, video_codec,
 FROM media_files
 WHERE file_path = $1;
 
--- name: GetMediaFileByHash :one
-SELECT id, media_item_id, file_path, file_size, container, video_codec,
-       audio_codec, resolution_w, resolution_h, bitrate, hdr_type, frame_rate,
-       audio_streams, subtitle_streams, chapters, file_hash,
-       status, missing_since, scanned_at, created_at, duration_ms,
-       bit_depth, sample_rate, channel_layout, lossless,
-       replaygain_track_gain, replaygain_track_peak,
-       replaygain_album_gain, replaygain_album_peak, video_bit_depth,
-       integrity_status, integrity_checked_at, integrity_detail, dv_profile,
-       edition, part_index, replaygain_source, video_profile, video_level
-FROM media_files
--- Move detection only matches against status='missing' rows now —
--- the 'deleted' arm went away when "delete = hard delete" landed
--- (those rows are gone, can't be matched).
-WHERE file_hash = $1 AND status = 'missing'
-ORDER BY created_at DESC
-LIMIT 1;
-
 -- name: ListMediaFilesForItem :many
 SELECT id, media_item_id, file_path, file_size, container, video_codec,
        audio_codec, resolution_w, resolution_h, bitrate, hdr_type, frame_rate,
@@ -1918,6 +1903,33 @@ SET file_path     = $2,
     missing_since = NULL,
     scanned_at    = NOW()
 WHERE id = $1;
+
+-- name: MoveMissingFile :one
+-- A file that is new to a scan can be one that went missing and is back under
+-- another name. Its row then moves along, and all that hangs on it. The row stays
+-- missing until the file has been stored. Only within a library: in another one
+-- the file is new.
+UPDATE media_files
+SET file_path = sqlc.arg('new_path')
+WHERE id = (
+    SELECT mf.id
+    FROM media_files mf
+    JOIN media_items mi ON mi.id = mf.media_item_id
+    WHERE mi.library_id = sqlc.arg('library_id')
+      AND mf.file_hash = sqlc.arg('file_hash')
+      AND mf.status = 'missing'
+    ORDER BY mf.missing_since DESC
+    LIMIT 1
+)
+RETURNING id, media_item_id, file_path, file_size, container, video_codec,
+       audio_codec, resolution_w, resolution_h, bitrate, hdr_type, frame_rate,
+       audio_streams, subtitle_streams, chapters, file_hash,
+       status, missing_since, scanned_at, created_at, duration_ms,
+       bit_depth, sample_rate, channel_layout, lossless,
+       replaygain_track_gain, replaygain_track_peak,
+       replaygain_album_gain, replaygain_album_peak, video_bit_depth,
+       integrity_status, integrity_checked_at, integrity_detail, dv_profile,
+       edition, part_index, replaygain_source, video_profile, video_level;
 
 -- name: MarkMediaFileMissing :exec
 UPDATE media_files
@@ -2153,18 +2165,6 @@ FROM media_files mf
 JOIN media_items mi ON mi.id = mf.media_item_id
 WHERE mi.library_id = $1 AND mf.status = 'active';
 
--- name: DeleteMissingFilesByLibrary :execrows
--- Promotes every status='missing' file in the library to gone:
--- hard-deletes it. This is the auto-cleanup arm of the missing-grace-
--- period flow — once a file has been gone from disk past the grace
--- window, its row is removed so it stops showing in admin views.
--- Returns the count for log surfacing.
-DELETE FROM media_files
-WHERE status = 'missing'
-  AND media_item_id IN (
-      SELECT id FROM media_items WHERE library_id = $1 AND deleted_at IS NULL
-  );
-
 -- name: GetMediaItemEnrichAttemptedAt :one
 -- Returns the timestamp of the last metadata-enrichment attempt (TMDB/TVDB
 -- lookup + artwork fetch), or NULL if never attempted. Used by the scanner
@@ -2180,11 +2180,6 @@ WHERE id = $1;
 UPDATE media_items
 SET last_enrich_attempted_at = NOW()
 WHERE id = $1;
-
--- (Removed: HardDeleteSoftDeletedFilesByLibrary. The two-phase
--- "soft-delete then purge" flow collapsed to a single hard-delete
--- when the "delete = hard delete" rule landed. DeleteMissingFilesByLibrary
--- now hard-removes rows directly so there's nothing to second-pass.)
 
 -- name: SoftDeleteItemsWithNoActiveFiles :exec
 -- Soft-delete leaf items (those that own files directly) with no active files.
@@ -2338,6 +2333,7 @@ WHERE parent.library_id = @library_id
   ));
 
 -- name: ListMissingFilesOlderThan :many
+-- The files of a library that have been missing since before a given time.
 SELECT id, media_item_id, file_path, file_size, container, video_codec,
        audio_codec, resolution_w, resolution_h, bitrate, hdr_type, frame_rate,
        audio_streams, subtitle_streams, chapters, file_hash,
@@ -2348,7 +2344,8 @@ SELECT id, media_item_id, file_path, file_size, container, video_codec,
        integrity_status, integrity_checked_at, integrity_detail, dv_profile,
        edition, part_index, replaygain_source, video_profile, video_level
 FROM media_files
-WHERE status = 'missing' AND missing_since < $1
+WHERE status = 'missing' AND missing_since < $2
+  AND media_item_id IN (SELECT id FROM media_items WHERE library_id = $1)
 LIMIT 5000;
 
 -- name: GetMediaItemLyrics :one

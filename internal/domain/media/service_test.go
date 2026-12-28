@@ -384,8 +384,9 @@ func (m *mockQuerier) GetMediaFileByPath(_ context.Context, path string) (File, 
 	}
 	return File{}, pgx.ErrNoRows
 }
-func (m *mockQuerier) GetMediaFileByHash(_ context.Context, hash string) (File, error) {
+func (m *mockQuerier) MoveMissingFile(_ context.Context, _ uuid.UUID, hash, newPath string) (File, error) {
 	if f, ok := m.fileByHash[hash]; ok {
+		f.FilePath = newPath
 		return f, nil
 	}
 	return File{}, pgx.ErrNoRows
@@ -487,7 +488,7 @@ func (m *mockQuerier) ListFilesForIntegrityCheck(_ context.Context, _ *uuid.UUID
 func (m *mockQuerier) CountFilesForIntegrityCheck(_ context.Context, _ *uuid.UUID) (int64, error) {
 	return 0, nil
 }
-func (m *mockQuerier) ListMissingFilesOlderThan(_ context.Context, _ time.Time) ([]File, error) {
+func (m *mockQuerier) ListMissingFilesOlderThan(_ context.Context, _ uuid.UUID, _ time.Time) ([]File, error) {
 	if m.missingOlderErr != nil {
 		return nil, m.missingOlderErr
 	}
@@ -525,9 +526,6 @@ func (m *mockQuerier) ListFileScanSnapshotsForLibrary(_ context.Context, _ uuid.
 }
 func (m *mockQuerier) ListActiveFileRefsForLibrary(_ context.Context, _ uuid.UUID) ([]FileRef, error) {
 	return nil, nil
-}
-func (m *mockQuerier) DeleteMissingFilesByLibrary(_ context.Context, _ uuid.UUID) (int64, error) {
-	return 0, nil
 }
 func (m *mockQuerier) GetMediaItemEnrichAttemptedAt(_ context.Context, _ uuid.UUID) (*time.Time, error) {
 	return nil, nil
@@ -801,28 +799,28 @@ func TestCreateOrUpdateFile_ExistingPath_MarksActive(t *testing.T) {
 	}
 }
 
-func TestCreateOrUpdateFile_MoveDetection(t *testing.T) {
+// A file that is new at its path isn't matched with a missing one here: the scan
+// does that first (MoveMissingFile), before it picks an item by the new name.
+func TestMoveMissingFile(t *testing.T) {
 	svc, q := newService(t)
-	itemID := uuid.New()
-	movedID := uuid.New()
-	hash := "contenthash"
-	moved := File{ID: movedID, MediaItemID: itemID, FilePath: "/old.mkv", Status: "missing"}
-	q.files[itemID] = []File{moved}
-	q.fileByHash[hash] = moved
+	itemID, movedID := uuid.New(), uuid.New()
+	q.fileByHash["contenthash"] = File{ID: movedID, MediaItemID: itemID, FilePath: "/old.mkv", Status: "missing"}
 
-	f, isNew, err := svc.CreateOrUpdateFile(context.Background(), CreateFileParams{
-		MediaItemID: itemID,
-		FilePath:    "/new.mkv",
-		FileHash:    &hash,
-	})
+	f, err := svc.MoveMissingFile(context.Background(), uuid.New(), "contenthash", "/new.mkv")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if isNew {
-		t.Error("want isNew=false for moved file")
+	if f.ID != movedID || f.MediaItemID != itemID || f.FilePath != "/new.mkv" {
+		t.Errorf("moved %+v, want the missing file at /new.mkv", f)
 	}
-	if f.FilePath != "/new.mkv" {
-		t.Errorf("want path /new.mkv, got %s", f.FilePath)
+	if _, err := svc.MoveMissingFile(context.Background(), uuid.New(), "other", "/new.mkv"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("content that no missing file has: %v, want ErrNotFound", err)
+	}
+
+	hash := "contenthash"
+	created, isNew, err := svc.CreateOrUpdateFile(context.Background(), CreateFileParams{MediaItemID: uuid.New(), FilePath: "/another.mkv", FileHash: &hash})
+	if err != nil || !isNew || created.ID == movedID {
+		t.Errorf("CreateOrUpdateFile took %+v (new %v, %v), want a new file", created, isNew, err)
 	}
 }
 
@@ -900,30 +898,6 @@ func TestCreateOrUpdateFile_ReplacedTrackDropsMeasuredReplayGain(t *testing.T) {
 	}
 }
 
-// A moved file is recognised by its hash, which covers the size: a row an
-// older release left with another size is put right on the way.
-func TestCreateOrUpdateFile_MoveCorrectsWrongSize(t *testing.T) {
-	for _, tc := range []struct {
-		rowSize int64
-		want    []int64
-	}{{100, []int64{200}}, {200, nil}} {
-		svc, q := newService(t)
-		itemID, hash := uuid.New(), "contenthash"
-		q.fileByHash[hash] = File{ID: uuid.New(), MediaItemID: itemID, FilePath: "/old.mkv",
-			FileSize: tc.rowSize, FileHash: &hash, Status: "missing"}
-
-		f, _, err := svc.CreateOrUpdateFile(context.Background(), CreateFileParams{
-			MediaItemID: itemID, FilePath: "/new.mkv", FileSize: 200, FileHash: &hash,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if f.FileSize != 200 || !slices.Equal(q.sizeUpdates, tc.want) {
-			t.Errorf("row size %d: returned %d, size writes %v; want 200, %v", tc.rowSize, f.FileSize, q.sizeUpdates, tc.want)
-		}
-	}
-}
-
 // A scan of a DVR library names an item after the file, and the DVR worker can
 // have filed the recording under its own while the scan was reading it. With
 // KeepItem the file stays there.
@@ -995,7 +969,7 @@ func TestMarkMissing(t *testing.T) {
 
 func TestPromoteExpiredMissing_NoFiles(t *testing.T) {
 	svc, _ := newService(t)
-	n, err := svc.PromoteExpiredMissing(context.Background(), 24*time.Hour)
+	n, err := svc.PromoteExpiredMissing(context.Background(), uuid.New(), 24*time.Hour)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1018,7 +992,7 @@ func TestPromoteExpiredMissing_PromotesFiles(t *testing.T) {
 		{ID: fid2, Status: "missing"},
 	}
 
-	n, err := svc.PromoteExpiredMissing(context.Background(), 24*time.Hour)
+	n, err := svc.PromoteExpiredMissing(context.Background(), uuid.New(), 24*time.Hour)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1030,7 +1004,7 @@ func TestPromoteExpiredMissing_PromotesFiles(t *testing.T) {
 func TestPromoteExpiredMissing_ListError(t *testing.T) {
 	svc, q := newService(t)
 	q.missingOlderErr = errors.New("db down")
-	_, err := svc.PromoteExpiredMissing(context.Background(), 24*time.Hour)
+	_, err := svc.PromoteExpiredMissing(context.Background(), uuid.New(), 24*time.Hour)
 	if err == nil {
 		t.Fatal("expected error")
 	}

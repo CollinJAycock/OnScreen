@@ -128,13 +128,14 @@ type MediaService interface {
 	SetFileDynamicRange(ctx context.Context, id uuid.UUID, hdrType *string, dvProfile *int) error
 	SetFileNaming(ctx context.Context, id uuid.UUID, edition *string, partIndex *int) error
 	MarkMissing(ctx context.Context, id uuid.UUID) error
+	MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash, path string) (*media.File, error)
 	DeleteFile(ctx context.Context, id uuid.UUID) error
 	SoftDeleteItemIfEmpty(ctx context.Context, id uuid.UUID) error
 	RestoreItemAncestry(ctx context.Context, id uuid.UUID) error
 	GetFiles(ctx context.Context, itemID uuid.UUID) ([]media.File, error)
 	ListFileScanSnapshots(ctx context.Context, libraryID uuid.UUID) ([]media.FileScanSnapshot, error)
 	ListActiveFileRefs(ctx context.Context, libraryID uuid.UUID) ([]media.FileRef, error)
-	PromoteExpiredMissing(ctx context.Context, gracePeriod time.Duration) (int, error)
+	PromoteExpiredMissing(ctx context.Context, libraryID uuid.UUID, gracePeriod time.Duration) (int, error)
 	CleanupEmptyItems(ctx context.Context, libraryID uuid.UUID) error
 	// CleanupEmptyItemsIn is CleanupEmptyItems limited to the given items
 	// and their ancestors (a directory scan's touched items).
@@ -181,7 +182,7 @@ const probeURLTTL = time.Hour
 // defaultMissingFileGrace is the grace a status=missing file gets before a full
 // scan hard-deletes it, when WithMissingFileGrace wasn't called. Mirrors the
 // MISSING_FILE_GRACE_PERIOD default (config.MissingFileGracePeriod).
-const defaultMissingFileGrace = 15 * time.Minute
+const defaultMissingFileGrace = 30 * 24 * time.Hour
 
 type Scanner struct {
 	media   MediaService
@@ -733,8 +734,9 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	state.files = nil
 
 	// Post-scan stale-file detection: any file the DB thinks is active but
-	// wasn't encountered on disk (e.g. after a scan-path change) gets marked
-	// missing so the frontend stops serving broken stream URLs.
+	// wasn't encountered on disk gets marked missing so the frontend stops
+	// serving broken stream URLs. It is only deleted when a later scan, after
+	// the grace period, doesn't find it either (ADR-011).
 	//
 	// Two safeguards layered:
 	//
@@ -789,7 +791,14 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 		s.logger.WarnContext(ctx, "skipping orphan detection — active files could not be listed",
 			"library_id", libraryID, "err", activeErr)
 	case fullScan && (len(activeFiles) == 0 || len(walked) >= len(activeFiles)/2):
-		s.markOrphanedFiles(ctx, walked, activeFiles)
+		s.markOrphanedFiles(ctx, walked, activeFiles, paths)
+		// The file pass has brought back every missing file that is there again
+		// (see restoreItem). So this scan is the second one, at least, that
+		// didn't find what is still missing, and past the grace period those files
+		// are deleted. Only this library's: for the others nothing has looked.
+		if _, err := s.media.PromoteExpiredMissing(ctx, libraryID, s.missingFileGrace()); err != nil {
+			s.logger.WarnContext(ctx, "purge expired missing files failed", "library_id", libraryID, "err", err)
+		}
 	case fullScan:
 		s.logger.WarnContext(ctx, "skipping orphan detection — walk found far fewer files than expected (possible mount issue)",
 			"library_id", libraryID, "walked", len(walked), "db_active", len(activeFiles))
@@ -805,23 +814,6 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 			"library_id", libraryID, "walked", len(walked))
 	}
 
-	// Hard-delete files that have stayed status=missing past the grace period
-	// (ADR-011), then soft-delete items with no active files left. This used to
-	// hard-delete EVERY missing file at the end of every scan, scoped watcher
-	// scans included, so a file marked missing earlier in the same scan (an
-	// indexed file swapped in place for a playlist) was gone at once: no grace,
-	// and restoring the real file created a new item, leaving the old one —
-	// and its watch history — soft-deleted. Within the grace the file stays
-	// hidden (its item is soft-deleted below), and when the same content comes
-	// back processFile's unchanged-file paths heal the row and item in place
-	// (MarkFileActive + RestoreItemAncestry).
-	// Full scans only: PromoteExpiredMissing sweeps all libraries at once, and
-	// a burst of scoped scans shouldn't each repeat it. It logs its own count.
-	if fullScan {
-		if _, err := s.media.PromoteExpiredMissing(ctx, s.missingFileGrace()); err != nil {
-			s.logger.WarnContext(ctx, "purge expired missing files failed", "library_id", libraryID, "err", err)
-		}
-	}
 	// A directory scan cleans up only what it touched (each processed file's
 	// owner before and after, and their ancestors): the library-wide pass
 	// anti-joins every file of the library, and a burst of watcher or arr
@@ -1175,6 +1167,17 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	existing, fromSnapshot, existingErr := s.existingFile(ctx, path)
 	haveExisting := existingErr == nil
 
+	// A file that had gone missing is back, and its item with it: right away,
+	// as whatever looks for an item by name below would make a new one. If
+	// something else has the item's place by now, the file is filed there like
+	// a new one (displaced).
+	wasMissing, displaced := haveExisting && existing.Status != "active", false
+	if wasMissing {
+		if displaced, err = s.restoreItem(ctx, path, existing); err != nil {
+			return nil, nil, false, err
+		}
+	}
+
 	// A new file in a DVR library is a recording, unless somebody has put it
 	// there. One that is still running is left to the DVR worker, which adds it
 	// when it has finished, and asks for a scan then. Until then it can't be
@@ -1184,7 +1187,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		recording media.Recording
 		recorded  bool // and not in the library yet
 	)
-	if libraryType == "dvr" && !haveExisting {
+	if libraryType == "dvr" && (!haveExisting || displaced) {
 		if recording, recorded, err = s.media.FindRecording(ctx, libraryID, path); err != nil {
 			return nil, nil, false, err
 		}
@@ -1232,18 +1235,15 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	// leads to, and a scanned file replaced by a link to an older file of
 	// the same size would otherwise keep the old file's probe data for good.
 	healing := false
-	if haveExisting &&
+	if haveExisting && !displaced &&
 		existing.FileHash != nil &&
 		existing.FileSize == info.Size &&
 		info.ModTime.Before(existing.ScannedAt) &&
 		!s.awaitsProbe(ctx, libraryType, path, existing, fromSnapshot) &&
 		!mediastore.LinkChangedSince(s.mediaStore(), path, existing.ScannedAt) {
-		if existing.Status != "active" {
+		if wasMissing {
 			if err := s.media.MarkFileActive(ctx, existing.ID); err != nil {
 				s.logger.WarnContext(ctx, "mark file active failed", "path", path, "err", err)
-			}
-			if err := s.media.RestoreItemAncestry(ctx, existing.MediaItemID); err != nil {
-				s.logger.WarnContext(ctx, "restore ancestry failed", "path", path, "err", err)
 			}
 		}
 		// Even though the file is unchanged, the parent item may still
@@ -1272,6 +1272,21 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		s.logger.WarnContext(ctx, "hash failed, proceeding without", "path", path, "err", err)
 	}
 
+	// Or it is back under another name. Its row moves along, and it is filed by
+	// the new name: usually that is the item it had, which is back for that. But
+	// the name may have been corrected.
+	if !haveExisting && hash != nil {
+		if moved, err := s.media.MoveMissingFile(ctx, libraryID, *hash, path); err == nil {
+			existing, haveExisting, wasMissing, healing = moved, true, true, true
+			if displaced, err = s.restoreItem(ctx, path, existing); err != nil {
+				return nil, nil, false, err
+			}
+			recorded = recorded && displaced
+		} else if !errors.Is(err, media.ErrNotFound) {
+			s.logger.WarnContext(ctx, "look for a moved file failed", "path", path, "err", err)
+		}
+	}
+
 	// Hash-based fast path: when mtime advanced (file was touched / synced)
 	// but the cryptographic content is identical to what we already have,
 	// we can still skip ffprobe and item creation. Catches restore-from-
@@ -1292,22 +1307,16 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	// is in question. Not in an audiobook library, where a cleared scanned_at
 	// can also ask for a new import (ForceReimportAudiobookFiles).
 	confirming := haveExisting && existing.ScannedAt.Unix() == 0 && libraryType != "audiobook"
-	if hash != nil && !healing && (confirming || (libraryType != "photo" && libraryType != "music" &&
+	if hash != nil && !healing && !displaced && (confirming || (libraryType != "photo" && libraryType != "music" &&
 		libraryType != "audiobook" && libraryType != "book" &&
 		libraryType != "manga" && libraryType != "home_video")) {
 		if haveExisting &&
 			existing.FileHash != nil && *existing.FileHash == *hash &&
 			(existing.DurationMS != nil || isImageFile(path)) {
-			wasInactive := existing.Status != "active"
 			if err := s.media.MarkFileActive(ctx, existing.ID); err != nil {
 				s.logger.WarnContext(ctx, "mark file active failed", "path", path, "err", err)
 			}
 			s.confirmLater(ctx, existing.ID, path, info, false)
-			if wasInactive {
-				if err := s.media.RestoreItemAncestry(ctx, existing.MediaItemID); err != nil {
-					s.logger.WarnContext(ctx, "restore ancestry failed", "path", path, "err", err)
-				}
-			}
 			// The hash covers the size, so a row with another size is wrong
 			// about the size alone: up to v3.2.1 a file replaced under its
 			// path kept its old one. Nothing past this point would put it
@@ -1377,6 +1386,8 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 					"path", path, "file_id", existing.ID)
 				if err := s.media.MarkMissing(ctx, existing.ID); err != nil {
 					s.logger.WarnContext(ctx, "mark missing failed", "path", path, "file_id", existing.ID, "err", err)
+				} else if err := s.media.SoftDeleteItemIfEmpty(ctx, existing.MediaItemID); err != nil {
+					s.logger.WarnContext(ctx, "hide item failed", "path", path, "item_id", existing.MediaItemID, "err", err)
 				}
 			}
 			return nil, nil, false, fmt.Errorf("refusing to index %s: %w", path, probeErr)
@@ -1513,7 +1524,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		if createErr != nil {
 			return nil, nil, false, fmt.Errorf("find or create item for %s: %w", path, createErr)
 		}
-	} else if own := s.recordingItem(ctx, libraryType, existing, haveExisting); own != nil {
+	} else if own := s.recordingItem(ctx, libraryType, existing, haveExisting && !displaced); own != nil {
 		item = own
 		if item.Type == "movie" {
 			_, _, naming = parseMovieFilename(path)
@@ -1562,7 +1573,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	}
 
 	p := media.CreateFileParams{
-		KeepItem:        libraryType == "dvr",
+		KeepItem:        libraryType == "dvr" && !displaced,
 		FilePath:        path,
 		FileSize:        info.Size,
 		Container:       probe.Container,
@@ -1616,9 +1627,16 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	}
 	// AddRecording has picked the item. And a known recording can have been
 	// filed under one of its own meanwhile, by the DVR worker or another scan.
-	if p.KeepItem && (item == nil || file.MediaItemID != item.ID) {
+	if item == nil || (p.KeepItem && file.MediaItemID != item.ID) {
 		if item, err = s.media.GetItem(ctx, file.MediaItemID); err != nil {
 			return nil, nil, false, fmt.Errorf("item of %s: %w", path, err)
+		}
+	}
+	// A file that is back can turn out to belong elsewhere, by its new name or
+	// tags. The item that came back for it is hidden again then.
+	if wasMissing && !displaced && file.MediaItemID != existing.MediaItemID {
+		if err := s.media.SoftDeleteItemIfEmpty(ctx, existing.MediaItemID); err != nil {
+			s.logger.WarnContext(ctx, "hide item failed", "path", path, "item_id", existing.MediaItemID, "err", err)
 		}
 	}
 	// The DVR worker adds a recording unread. To what waits for a scan to find
@@ -2640,11 +2658,31 @@ func (s *Scanner) parentNeedsEnrich(ctx context.Context, item *media.Item) bool 
 	return false
 }
 
-// markOrphanedFiles deletes the library's DB-active files (active, as listed
+// restoreItem brings back the item of a file that had gone missing, with the
+// items above it. displaced: something else has its place by now, a new item of
+// the same title or a new episode of the same number, and there can't be two. On
+// an error the file stays missing, for the next scan.
+func (s *Scanner) restoreItem(ctx context.Context, path string, f *media.File) (displaced bool, err error) {
+	err = s.media.RestoreItemAncestry(ctx, f.MediaItemID)
+	if errors.Is(err, media.ErrConflict) {
+		s.logger.InfoContext(ctx, "a file is back, but something else has the place of its item; filing it by its name",
+			"path", path, "item_id", f.MediaItemID, "err", err)
+		return true, nil
+	}
+	return false, err
+}
+
+// markOrphanedFiles takes the library's DB-active files (active, as listed
 // once the file pass finished) that were not seen during the current scan
-// pass, and soft-deletes parent items that have no remaining files. This
-// handles scan-path changes and removed media.
-func (s *Scanner) markOrphanedFiles(ctx context.Context, seenPaths []string, active []media.FileRef) {
+// pass out of the library, and hides the items that have no other file.
+//
+// A file that should be in the library's folders is missing. It may only be
+// away, with its drive or mount, so its row stays for the grace period
+// (PromoteExpiredMissing), and when it is found again, its item is back with
+// the watch progress and all edits. A file outside the folders is one because
+// they were changed. It is deleted: the row would keep the file from another
+// library that has the folder now.
+func (s *Scanner) markOrphanedFiles(ctx context.Context, seenPaths []string, active []media.FileRef, roots []string) {
 	seen := make(map[string]struct{}, len(seenPaths))
 	for _, p := range seenPaths {
 		seen[p] = struct{}{}
@@ -2653,18 +2691,22 @@ func (s *Scanner) markOrphanedFiles(ctx context.Context, seenPaths []string, act
 	affected := map[uuid.UUID]struct{}{}
 	for _, f := range active {
 		if _, ok := seen[f.FilePath]; !ok {
-			if err := s.media.DeleteFile(ctx, f.ID); err != nil {
-				s.logger.WarnContext(ctx, "delete orphaned file",
-					"file_id", f.ID, "path", f.FilePath, "err", err)
+			missing, retire := s.isAllowedPath(f.FilePath, roots), s.media.DeleteFile
+			if missing {
+				retire = s.media.MarkMissing
+			}
+			if err := retire(ctx, f.ID); err != nil {
+				s.logger.WarnContext(ctx, "take orphaned file out of the library",
+					"file_id", f.ID, "path", f.FilePath, "missing", missing, "err", err)
 			} else {
-				s.logger.InfoContext(ctx, "deleted orphaned file",
-					"file_id", f.ID, "path", f.FilePath)
+				s.logger.InfoContext(ctx, "took orphaned file out of the library",
+					"file_id", f.ID, "path", f.FilePath, "missing", missing)
 				affected[f.MediaItemID] = struct{}{}
 			}
 		}
 	}
 
-	// Cascade: soft-delete parent items with no remaining files.
+	// Cascade: soft-delete parent items with no file left that is there.
 	for itemID := range affected {
 		if err := s.media.SoftDeleteItemIfEmpty(ctx, itemID); err != nil {
 			s.logger.WarnContext(ctx, "soft-delete empty item after orphan removal",

@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"golang.org/x/text/runes"
 	"golang.org/x/text/transform"
@@ -464,7 +465,7 @@ type Querier interface {
 
 	GetMediaFile(ctx context.Context, id uuid.UUID) (File, error)
 	GetMediaFileByPath(ctx context.Context, path string) (File, error)
-	GetMediaFileByHash(ctx context.Context, hash string) (File, error)
+	MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash, newPath string) (File, error)
 	ListMediaFilesForItem(ctx context.Context, itemID uuid.UUID) ([]File, error)
 	CreateMediaFile(ctx context.Context, p CreateFileParams) (File, error)
 	UpdateMediaFilePath(ctx context.Context, id uuid.UUID, newPath string) error
@@ -483,11 +484,10 @@ type Querier interface {
 	UpdateMediaFileIntegrity(ctx context.Context, id uuid.UUID, status string, detail *string) error
 	ListFilesForIntegrityCheck(ctx context.Context, libraryID *uuid.UUID, limit int32) ([]File, error)
 	CountFilesForIntegrityCheck(ctx context.Context, libraryID *uuid.UUID) (int64, error)
-	ListMissingFilesOlderThan(ctx context.Context, before time.Time) ([]File, error)
+	ListMissingFilesOlderThan(ctx context.Context, libraryID uuid.UUID, before time.Time) ([]File, error)
 	ListActiveFilesForLibrary(ctx context.Context, libraryID uuid.UUID) ([]File, error)
 	ListFileScanSnapshotsForLibrary(ctx context.Context, libraryID uuid.UUID) ([]FileScanSnapshot, error)
 	ListActiveFileRefsForLibrary(ctx context.Context, libraryID uuid.UUID) ([]FileRef, error)
-	DeleteMissingFilesByLibrary(ctx context.Context, libraryID uuid.UUID) (int64, error)
 	GetMediaItemEnrichAttemptedAt(ctx context.Context, id uuid.UUID) (*time.Time, error)
 	TouchMediaItemEnrichAttempt(ctx context.Context, id uuid.UUID) error
 	SoftDeleteItemsWithNoActiveFiles(ctx context.Context, libraryID uuid.UUID) error
@@ -1174,10 +1174,22 @@ func (s *Service) GetFile(ctx context.Context, id uuid.UUID) (*File, error) {
 	return &f, nil
 }
 
+// MoveMissingFile looks for a file of the library that went missing and has this
+// content, and moves its row to path, where the content has turned up. The row
+// stays missing until CreateOrUpdateFile stores the file. ErrNotFound when there
+// is none.
+func (s *Service) MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash, path string) (*File, error) {
+	f, err := s.rw.MoveMissingFile(ctx, libraryID, hash, path)
+	if err != nil {
+		return nil, fmt.Errorf("move missing file to %s: %w", path, mapNotFound(err))
+	}
+	s.logger.InfoContext(ctx, "file move detected", "file_id", f.ID, "new_path", path)
+	return &f, nil
+}
+
 // CreateOrUpdateFile upserts a media file record during a scan pass.
 // If the path already exists, it updates what the scan read from the file
 // (size, hash, streams) and the scan time.
-// If a hash match is found in missing/deleted files, it performs move detection.
 // Returns the file record and whether this was a newly discovered file.
 func (s *Service) CreateOrUpdateFile(ctx context.Context, p CreateFileParams) (*File, bool, error) {
 	// Check if path already known.
@@ -1231,42 +1243,7 @@ func (s *Service) CreateOrUpdateFile(ctx context.Context, p CreateFileParams) (*
 		return &existing, false, nil
 	}
 
-	// New path — check for move detection via hash.
-	if p.FileHash != nil {
-		if moved, err := s.rw.GetMediaFileByHash(ctx, *p.FileHash); err == nil {
-			// Hash match in missing/deleted — this is a moved file (ADR-011).
-			if err := s.rw.UpdateMediaFilePath(ctx, moved.ID, p.FilePath); err != nil {
-				return nil, false, fmt.Errorf("update file path (move): %w", err)
-			}
-			if err := s.rw.RestoreMediaItemAncestry(ctx, moved.MediaItemID); err != nil {
-				return nil, false, fmt.Errorf("restore ancestry for %s: %w", moved.MediaItemID, err)
-			}
-			// The new name may say something else about the file ("cd1"
-			// added, an edition tag dropped); the move keeps every other
-			// stored field, so carry the naming across explicitly.
-			if !samePtr(moved.Edition, p.Edition) || !samePtr(moved.PartIndex, p.PartIndex) {
-				if err := s.rw.UpdateMediaFileNaming(ctx, moved.ID, p.Edition, p.PartIndex); err != nil {
-					return nil, false, fmt.Errorf("update file naming (move): %w", err)
-				}
-				moved.Edition, moved.PartIndex = p.Edition, p.PartIndex
-			}
-			// The same hash means the same size, whatever an older release
-			// left in the row (see UpdateMediaFileSize).
-			if moved.FileSize != p.FileSize {
-				if err := s.rw.UpdateMediaFileSize(ctx, moved.ID, p.FileSize); err != nil {
-					return nil, false, fmt.Errorf("update file size (move): %w", err)
-				}
-				moved.FileSize = p.FileSize
-			}
-			s.logger.InfoContext(ctx, "file move detected",
-				"old_path", moved.FilePath, "new_path", p.FilePath)
-			moved.FilePath = p.FilePath
-			moved.Status = "active"
-			return &moved, false, nil
-		}
-	}
-
-	// Genuinely new file. Any ReplayGain it arrives with came from its tags.
+	// A new file. Any ReplayGain it arrives with came from its tags.
 	p.ReplayGainSource = nil
 	if p.ReplayGainTrackGain != nil || p.ReplayGainTrackPeak != nil ||
 		p.ReplayGainAlbumGain != nil || p.ReplayGainAlbumPeak != nil {
@@ -1283,7 +1260,8 @@ func (s *Service) CreateOrUpdateFile(ctx context.Context, p CreateFileParams) (*
 	return &file, true, nil
 }
 
-// MarkMissing marks a file as missing (first step of grace period, ADR-011).
+// MarkMissing marks a file as missing (first step of grace period, ADR-011): it
+// isn't there, but may be back. SoftDeleteItemIfEmpty hides its item then.
 func (s *Service) MarkMissing(ctx context.Context, id uuid.UUID) error {
 	if err := s.rw.MarkMediaFileMissing(ctx, id); err != nil {
 		return fmt.Errorf("mark missing %s: %w", id, err)
@@ -1303,11 +1281,9 @@ func (s *Service) DeleteFile(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
-// SoftDeleteItemIfEmpty soft-deletes a media item if it has no
-// remaining files. With the "delete = hard delete" rule, a file
-// row is either present-and-active (or missing during the grace
-// window) or gone, so checking absence is enough — no need to
-// filter status='deleted' anymore.
+// SoftDeleteItemIfEmpty hides a media item if none of its files is
+// there. Their rows can be: a missing file brings its item back
+// (RestoreItemAncestry) when it is found again.
 func (s *Service) SoftDeleteItemIfEmpty(ctx context.Context, id uuid.UUID) error {
 	return s.rw.SoftDeleteMediaItemIfAllFilesDeleted(ctx, id)
 }
@@ -1315,9 +1291,15 @@ func (s *Service) SoftDeleteItemIfEmpty(ctx context.Context, id uuid.UUID) error
 // RestoreItemAncestry clears deleted_at on the item and all its soft-deleted
 // ancestors. Called when a file re-appears so that a previously orphaned
 // show/season/album is visible again instead of stuck in the soft-deleted
-// graveyard.
+// graveyard. ErrConflict when something else has its place by now: a live item
+// with the title of one of them, or the same episode or track.
 func (s *Service) RestoreItemAncestry(ctx context.Context, id uuid.UUID) error {
-	return s.rw.RestoreMediaItemAncestry(ctx, id)
+	err := s.rw.RestoreMediaItemAncestry(ctx, id)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return fmt.Errorf("restore item %s: %w (%s)", id, ErrConflict, pgErr.ConstraintName)
+	}
+	return err
 }
 
 // ListActiveFilesForLibrary returns all active files whose parent item belongs
@@ -1396,15 +1378,18 @@ func (s *Service) CleanupEmptyItemsIn(ctx context.Context, libraryID uuid.UUID, 
 	return s.rw.SoftDeleteEmptyContainerItemsIn(ctx, libraryID, itemIDs)
 }
 
-// PromoteExpiredMissing finds files that have been missing longer
-// than the grace period and hard-deletes them, then soft-deletes
-// any media_items left without files. Returns the count of files
-// removed. Per "delete = hard delete," missing-grace expiration
-// goes straight to DELETE — no intermediate status='deleted'
-// tombstone.
-func (s *Service) PromoteExpiredMissing(ctx context.Context, gracePeriod time.Duration) (int, error) {
+// PromoteExpiredMissing finds the library's files that have been
+// missing longer than the grace period and hard-deletes them, then
+// soft-deletes any media_items left without files. Returns the count
+// of files removed. Per "delete = hard delete," missing-grace
+// expiration goes straight to DELETE — no intermediate
+// status='deleted' tombstone.
+//
+// For a full scan of the library, once it has looked for the files:
+// nothing else notices when they are back.
+func (s *Service) PromoteExpiredMissing(ctx context.Context, libraryID uuid.UUID, gracePeriod time.Duration) (int, error) {
 	cutoff := time.Now().Add(-gracePeriod)
-	files, err := s.rw.ListMissingFilesOlderThan(ctx, cutoff)
+	files, err := s.rw.ListMissingFilesOlderThan(ctx, libraryID, cutoff)
 	if err != nil {
 		return 0, fmt.Errorf("list missing files: %w", err)
 	}

@@ -240,8 +240,10 @@ func (rescanMedia) GetEnrichAttemptedAt(context.Context, uuid.UUID) (*time.Time,
 	now := time.Now()
 	return &now, nil
 }
-func (rescanMedia) PromoteExpiredMissing(context.Context, time.Duration) (int, error) { return 0, nil }
-func (rescanMedia) CleanupEmptyItems(context.Context, uuid.UUID) error                { return nil }
+func (rescanMedia) PromoteExpiredMissing(context.Context, uuid.UUID, time.Duration) (int, error) {
+	return 0, nil
+}
+func (rescanMedia) CleanupEmptyItems(context.Context, uuid.UUID) error { return nil }
 func (rescanMedia) DedupeTopLevelItems(context.Context, string, *uuid.UUID) (media.DedupeResult, error) {
 	return media.DedupeResult{}, nil
 }
