@@ -159,6 +159,18 @@ API change lands only when every first-party client moves with it — see
   the title in the tags, found none, and made a new one: the plays and your edits were
   gone. If you had renamed the artist, a restart was enough for songs that you have in
   two formats.
+- **Artists and albums get their pictures and descriptions again.** Artist pictures,
+  biographies, album covers, descriptions and genres come from TheAudioDB. It no
+  longer takes the key that came with OnScreen, and its English texts have another
+  name, so nothing arrived. What went without is looked up by a new scheduled task,
+  "Look up albums and artists". TheAudioDB allows 30 lookups a minute: a thousand
+  albums take about an hour. A few new albums still get everything during the scan.
+  As before, a cover from there takes the place of the one from the files, but only
+  the first time an album is looked up. If TheAudioDB refuses the key again, the log
+  says so once.
+- **An error from TheAudioDB no longer keeps an album from its other source of
+  covers**, Cover Art Archive, which has them for albums with MusicBrainz tags. And
+  music is looked up without a TMDB key too, which it never needed.
 - **Some comics, phone videos and songs can be opened now.** They were in the
   library as an entry that nothing opened, or not at all, because one odd value
   kept the scan from storing the file. It took the uncompressed pages of a CBZ or

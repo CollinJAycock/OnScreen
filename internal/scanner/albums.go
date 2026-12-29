@@ -236,8 +236,10 @@ func (s *Scanner) giveOwnMetadata(ctx context.Context, libraryID uuid.UUID, root
 		s.logger.InfoContext(ctx, "an album had the metadata of another one with its title; it has its own now",
 			"library_id", libraryID, "album_id", album.ID, "title", album.Title, "year", tags.Year)
 		s.giveOwnCover(ctx, album, pair.OtherID, path, tags, roots)
-		if agent, ok := s.agent.(interface{ Forget(*media.Item) }); ok {
-			agent.Forget(album)
+		if agent, ok := s.agent.(interface {
+			Forget(context.Context, *media.Item)
+		}); ok {
+			agent.Forget(ctx, album)
 		}
 	}
 }

@@ -118,8 +118,10 @@ func (s *Scanner) replaceLostArt(ctx context.Context, item *media.Item, roots []
 	if fanart {
 		item.FanartPath = nil
 	}
-	if agent, ok := s.agent.(interface{ Forget(*media.Item) }); ok {
-		agent.Forget(item)
+	if agent, ok := s.agent.(interface {
+		Forget(context.Context, *media.Item)
+	}); ok {
+		agent.Forget(ctx, item)
 	}
 }
 

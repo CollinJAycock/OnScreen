@@ -73,6 +73,18 @@ func (q *Queries) ClearMediaItemArtPaths(ctx context.Context, arg ClearMediaItem
 	return err
 }
 
+const clearMediaItemEnrichAttempt = `-- name: ClearMediaItemEnrichAttempt :exec
+UPDATE media_items
+SET last_enrich_attempted_at = NULL
+WHERE id = $1
+`
+
+// Has an item looked up again as if it never had been.
+func (q *Queries) ClearMediaItemEnrichAttempt(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearMediaItemEnrichAttempt, id)
+	return err
+}
+
 const countFilesForIntegrityCheck = `-- name: CountFilesForIntegrityCheck :one
 SELECT COUNT(*)
 FROM media_files mf
@@ -561,6 +573,10 @@ SET title          = CASE WHEN 'title' = ANY($1::text[]) THEN $2::text ELSE titl
         FROM unnest(locked_fields || $12::text[]) AS f
         WHERE f <> ALL($13::text[])
         ORDER BY f),
+    -- An album or artist that nothing was found for may be known by its new title.
+    last_enrich_attempted_at = CASE WHEN type IN ('album', 'artist')
+                                         AND 'title' = ANY($1::text[]) AND title <> $2::text
+                                    THEN NULL ELSE last_enrich_attempted_at END,
     updated_at     = NOW()
 WHERE id = $14 AND deleted_at IS NULL
 RETURNING id, library_id, type, title, sort_title, original_title, year,
@@ -5355,6 +5371,55 @@ func (q *Queries) ListMissingFilesOlderThan(ctx context.Context, arg ListMissing
 			&i.VideoProfile,
 			&i.VideoLevel,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMusicToLookUp = `-- name: ListMusicToLookUp :many
+SELECT mi.id, count(*) OVER () AS due
+FROM media_items mi
+WHERE mi.type IN ('album', 'artist')
+  AND mi.deleted_at IS NULL
+  AND (mi.poster_path IS NULL OR (mi.type = 'album' AND mi.summary IS NULL))
+  AND (mi.last_enrich_attempted_at IS NULL
+       OR mi.last_enrich_attempted_at < NOW() - make_interval(hours => $1::int))
+  AND EXISTS (SELECT 1 FROM media_items child
+              WHERE child.parent_id = mi.id AND child.deleted_at IS NULL)
+ORDER BY mi.poster_path IS NOT NULL, mi.last_enrich_attempted_at NULLS FIRST, mi.created_at DESC, mi.id
+LIMIT $2
+`
+
+type ListMusicToLookUpParams struct {
+	RetryAfterHours int32 `json:"retry_after_hours"`
+	BatchLimit      int32 `json:"batch_limit"`
+}
+
+type ListMusicToLookUpRow struct {
+	ID  uuid.UUID `json:"id"`
+	Due int64     `json:"due"`
+}
+
+// The albums without a cover or description, and the artists without a picture,
+// that weren't looked up within the retry interval. The ones without a picture
+// come first, then the ones that were never looked up, then the newest. An artist
+// that is only named on others' tracks has no folder for a picture, and isn't in
+// the list. due is how many there are in all, also over the limit.
+func (q *Queries) ListMusicToLookUp(ctx context.Context, arg ListMusicToLookUpParams) ([]ListMusicToLookUpRow, error) {
+	rows, err := q.db.Query(ctx, listMusicToLookUp, arg.RetryAfterHours, arg.BatchLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMusicToLookUpRow{}
+	for rows.Next() {
+		var i ListMusicToLookUpRow
+		if err := rows.Scan(&i.ID, &i.Due); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

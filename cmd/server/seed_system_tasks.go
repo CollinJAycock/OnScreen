@@ -80,6 +80,18 @@ var requiredSystemTasks = []systemTask{
 		enabled:  true,
 	},
 	{
+		name:     "Look up albums and artists",
+		taskType: "music_metadata",
+		// At :11 and :41: TheAudioDB may be asked 30 times a minute, so a scan
+		// leaves most of a large music library to this. Each run asks for up
+		// to 25 minutes about the albums and artists that lack a picture or
+		// description, the ones without a picture first, and each of them at
+		// most once a month (scanner.LookUpMusic). With none left it is one
+		// query.
+		cronExpr: "11,41 * * * *",
+		enabled:  true,
+	},
+	{
 		name:     "Refresh analytics (watch_plays)",
 		taskType: "refresh_watch_plays",
 		// Every 10 min: rebuilds the watch_plays materialized view that the

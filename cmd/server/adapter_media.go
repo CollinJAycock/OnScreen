@@ -83,6 +83,22 @@ func (a *mediaAdapter) ListMediaItemsMissingArtDue(ctx context.Context, limit in
 	return out, nil
 }
 
+// ListMusicToLookUp backs the scheduled lookup of albums and artists.
+func (a *mediaAdapter) ListMusicToLookUp(ctx context.Context, limit int32, retryAfter time.Duration) ([]uuid.UUID, int, error) {
+	rows, err := a.q.ListMusicToLookUp(ctx, gen.ListMusicToLookUpParams{
+		RetryAfterHours: int32(retryAfter / time.Hour),
+		BatchLimit:      limit,
+	})
+	if err != nil || len(rows) == 0 {
+		return nil, 0, err
+	}
+	ids := make([]uuid.UUID, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+	}
+	return ids, int(rows[0].Due), nil
+}
+
 func (a *mediaAdapter) CountMediaItemsMissingArt(ctx context.Context) (int32, error) {
 	return a.q.CountMediaItemsMissingArt(ctx)
 }
@@ -841,6 +857,10 @@ func (a *mediaAdapter) GetMediaItemEnrichAttemptedAt(ctx context.Context, id uui
 
 func (a *mediaAdapter) TouchMediaItemEnrichAttempt(ctx context.Context, id uuid.UUID) error {
 	return a.q.TouchMediaItemEnrichAttempt(ctx, id)
+}
+
+func (a *mediaAdapter) ClearMediaItemEnrichAttempt(ctx context.Context, id uuid.UUID) error {
+	return a.q.ClearMediaItemEnrichAttempt(ctx, id)
 }
 
 func (a *mediaAdapter) SoftDeleteItemsWithNoActiveFiles(ctx context.Context, libraryID uuid.UUID) error {

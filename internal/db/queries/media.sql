@@ -526,6 +526,24 @@ WHERE type IN ('movie', 'show')
 ORDER BY last_enrich_attempted_at ASC NULLS FIRST, created_at DESC
 LIMIT sqlc.arg(batch_limit);
 
+-- name: ListMusicToLookUp :many
+-- The albums without a cover or description, and the artists without a picture,
+-- that weren't looked up within the retry interval. The ones without a picture
+-- come first, then the ones that were never looked up, then the newest. An artist
+-- that is only named on others' tracks has no folder for a picture, and isn't in
+-- the list. due is how many there are in all, also over the limit.
+SELECT mi.id, count(*) OVER () AS due
+FROM media_items mi
+WHERE mi.type IN ('album', 'artist')
+  AND mi.deleted_at IS NULL
+  AND (mi.poster_path IS NULL OR (mi.type = 'album' AND mi.summary IS NULL))
+  AND (mi.last_enrich_attempted_at IS NULL
+       OR mi.last_enrich_attempted_at < NOW() - make_interval(hours => sqlc.arg(retry_after_hours)::int))
+  AND EXISTS (SELECT 1 FROM media_items child
+              WHERE child.parent_id = mi.id AND child.deleted_at IS NULL)
+ORDER BY mi.poster_path IS NOT NULL, mi.last_enrich_attempted_at NULLS FIRST, mi.created_at DESC, mi.id
+LIMIT sqlc.arg(batch_limit);
+
 -- name: CountMediaItemsMissingArt :one
 -- Snapshot count for the /api/v1/jobs status surface. Same predicate as
 -- ListMediaItemsMissingArt above so the count and the list always agree.
@@ -817,6 +835,10 @@ SET title          = CASE WHEN 'title' = ANY(@set_fields::text[]) THEN @title::t
         FROM unnest(locked_fields || @lock_fields::text[]) AS f
         WHERE f <> ALL(@unlock_fields::text[])
         ORDER BY f),
+    -- An album or artist that nothing was found for may be known by its new title.
+    last_enrich_attempted_at = CASE WHEN type IN ('album', 'artist')
+                                         AND 'title' = ANY(@set_fields::text[]) AND title <> @title::text
+                                    THEN NULL ELSE last_enrich_attempted_at END,
     updated_at     = NOW()
 WHERE id = @id AND deleted_at IS NULL
 RETURNING id, library_id, type, title, sort_title, original_title, year,
@@ -2309,6 +2331,12 @@ WHERE id = $1;
 -- cache ticks forward and we don't hammer TMDB for titles it doesn't have.
 UPDATE media_items
 SET last_enrich_attempted_at = NOW()
+WHERE id = $1;
+
+-- name: ClearMediaItemEnrichAttempt :exec
+-- Has an item looked up again as if it never had been.
+UPDATE media_items
+SET last_enrich_attempted_at = NULL
 WHERE id = $1;
 
 -- name: SoftDeleteItemsWithNoActiveFiles :exec

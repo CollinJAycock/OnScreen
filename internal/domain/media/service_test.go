@@ -114,6 +114,9 @@ func (m *mockQuerier) ListMediaItemsMissingArt(_ context.Context, _ int32) ([]It
 func (m *mockQuerier) ListMediaItemsMissingArtDue(_ context.Context, _ int32, _ time.Duration) ([]ArtBackfillItem, error) {
 	return nil, nil
 }
+func (m *mockQuerier) ListMusicToLookUp(_ context.Context, _ int32, _ time.Duration) ([]uuid.UUID, int, error) {
+	return nil, 0, nil
+}
 func (m *mockQuerier) CountMediaItemsMissingArt(_ context.Context) (int32, error) {
 	return 0, nil
 }
@@ -574,6 +577,9 @@ func (m *mockQuerier) ListActiveFileRefsForLibrary(_ context.Context, _ uuid.UUI
 }
 func (m *mockQuerier) GetMediaItemEnrichAttemptedAt(_ context.Context, _ uuid.UUID) (*time.Time, error) {
 	return nil, nil
+}
+func (m *mockQuerier) ClearMediaItemEnrichAttempt(_ context.Context, _ uuid.UUID) error {
+	return nil
 }
 func (m *mockQuerier) TouchMediaItemEnrichAttempt(_ context.Context, _ uuid.UUID) error {
 	return nil

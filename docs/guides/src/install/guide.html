@@ -909,7 +909,7 @@ server {
   <tr><td>TV Shows</td><td>Show &rarr; season &rarr; episode</td><td>TMDB, TheTVDB fallback</td></tr>
   <tr><td>Anime</td><td>Shows with anime naming rules</td><td>AniList first, then TMDB/TheTVDB</td></tr>
   <tr><td>Cartoons</td><td>Shows, kept as their own library type</td><td>TMDB</td></tr>
-  <tr><td>Music</td><td>Artist &rarr; album &rarr; track</td><td>File tags, MusicBrainz, Cover Art Archive</td></tr>
+  <tr><td>Music</td><td>Artist &rarr; album &rarr; track</td><td>File tags, TheAudioDB, Cover Art Archive</td></tr>
   <tr><td>Audiobooks</td><td>Author &rarr; series &rarr; book &rarr; chapter</td><td>File tags and folders</td></tr>
   <tr><td>Podcasts</td><td>RSS subscriptions or local files</td><td>The feed</td></tr>
   <tr><td>Photos</td><td>Photos and camera RAW, with EXIF</td><td>EXIF</td></tr>
@@ -979,6 +979,7 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
   <li>A file that has disappeared, or whose drive is offline, leaves the library at the next full scan. If it, or another copy of it, is there within 30 days, it is back with its watch progress and your edits. Settings &#9656; System &#9656; <em>Remember missing files for</em> changes the period. A scan that finds less than half of the known files hides nothing.</li>
   <li>Files that are really HLS/DASH/concat/SDP playlists are refused at scan and playback (<code>UNSUPPORTED_CONTAINER</code>).</li>
   <li>The banner at the top of the web app (&ldquo;Filling in artwork&rdquo;) reports items still waiting for artwork; the <em>Refresh missing artwork</em> task runs every two hours and retries each item at most once a day, longest-waiting first. After fixing an API key, set the task's config to <code>{"retry_after_hours": 0}</code> in Settings &#9656; Tasks, use <strong>Run now</strong>, then remove it again, to retry everything at once. What is left of a run's limit of 200 items goes to titles that share one picture, until each has its own.</li>
+  <li>Artist pictures and biographies, album covers and descriptions come from TheAudioDB, which allows 30 lookups a minute. That is enough for a scan that finds a few new albums. After a larger one, the <em>Look up albums and artists</em> task goes through the rest, about a thousand an hour. An album or artist that TheAudioDB doesn't know is looked up again after a month, or when its title changes. If there is no cover, albums with MusicBrainz IDs in their tags get the one from Cover Art Archive.</li>
 </ul>
 
 <h2 id="s5-5"><span class="num">5.5</span>Metadata agents and API keys</h2>
@@ -994,7 +995,7 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
   <tr><td>Arr Notifications API Key</td><td>Authenticates Radarr/Sonarr webhooks to OnScreen</td><td>No arr webhooks.</td></tr>
   <tr><td>Scrobbling apps (Last.fm, Trakt)</td><td>App credentials users' scrobbling links run under</td><td>No Last.fm/Trakt.</td></tr>
 </table>
-<p>AniList (anime) and MusicBrainz (music) need no key. Logos, banners and disc art are taken first from files in a title's own folder with Kodi's names (<code>clearlogo.png</code>/<code>logo.png</code>, <code>banner.jpg</code>, <code>disc.png</code>/<code>discart.png</code>/<code>cdart.png</code>).</p>
+<p>AniList (anime), TheAudioDB and Cover Art Archive (music) need no key. Logos, banners and disc art are taken first from files in a title's own folder with Kodi's names (<code>clearlogo.png</code>/<code>logo.png</code>, <code>banner.jpg</code>, <code>disc.png</code>/<code>discart.png</code>/<code>cdart.png</code>).</p>
 
 <h2 id="s5-6"><span class="num">5.6</span>Language and episode order</h2>
 <p><strong>Metadata language</strong> (library settings): movie and TV titles, summaries, genres, seasons and episodes come from TMDB in this language where TMDB has a translation; a missing summary falls back to English. Searches stay in English, so automatic matching is unaffected.</p>
@@ -1352,6 +1353,7 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
   <tr><td>EPG refresh</td><td>every 15 min</td><td>on</td></tr>
   <tr><td>DVR retention purge</td><td>daily 03:17</td><td>on</td></tr>
   <tr><td>Refresh missing artwork</td><td>every 2 h</td><td>on</td></tr>
+  <tr><td>Look up albums and artists</td><td>every 30 min</td><td>on</td></tr>
   <tr><td>Refresh analytics (watch_plays)</td><td>every 10 min</td><td>on</td></tr>
   <tr><td>Request download status (Radarr/Sonarr)</td><td>every 5 min</td><td>on</td></tr>
   <tr><td>Refresh smart collections</td><td>hourly</td><td>on</td></tr>

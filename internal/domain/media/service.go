@@ -388,6 +388,9 @@ type Querier interface {
 	// poster, last enrichment attempt older than retryAfter (or never),
 	// least recently attempted first.
 	ListMediaItemsMissingArtDue(ctx context.Context, limit int32, retryAfter time.Duration) ([]ArtBackfillItem, error)
+	// ListMusicToLookUp is the pool of the scheduled lookup of albums and artists, and
+	// how many are in it over the limit.
+	ListMusicToLookUp(ctx context.Context, limit int32, retryAfter time.Duration) (ids []uuid.UUID, all int, err error)
 	CountMediaItemsMissingArt(ctx context.Context) (int32, error)
 	ListTopLevelItemsWithArt(ctx context.Context, afterID uuid.UUID, limit int32) ([]ArtPathsItem, error)
 	ClearMediaItemArtPaths(ctx context.Context, id uuid.UUID, clearPoster, clearFanart bool) error
@@ -515,6 +518,7 @@ type Querier interface {
 	ListActiveFileRefsForLibrary(ctx context.Context, libraryID uuid.UUID) ([]FileRef, error)
 	GetMediaItemEnrichAttemptedAt(ctx context.Context, id uuid.UUID) (*time.Time, error)
 	TouchMediaItemEnrichAttempt(ctx context.Context, id uuid.UUID) error
+	ClearMediaItemEnrichAttempt(ctx context.Context, id uuid.UUID) error
 	SoftDeleteItemsWithNoActiveFiles(ctx context.Context, libraryID uuid.UUID) error
 	SoftDeleteEmptyContainerItems(ctx context.Context, libraryID uuid.UUID) error
 	// The *In variants limit a pass to a scope: the given items and their
@@ -943,6 +947,16 @@ func (s *Service) ListItemsMissingArtDue(ctx context.Context, limit int32, retry
 		return nil, fmt.Errorf("list media items missing art (due): %w", err)
 	}
 	return items, nil
+}
+
+// ListMusicToLookUp returns the albums without a cover or description and the artists without
+// a picture that weren't looked up within retryAfter, up to limit, and how many there are in
+// all.
+func (s *Service) ListMusicToLookUp(ctx context.Context, limit int32, retryAfter time.Duration) (ids []uuid.UUID, all int, err error) {
+	if ids, all, err = s.ro.ListMusicToLookUp(ctx, limit, retryAfter); err != nil {
+		return nil, 0, fmt.Errorf("list albums and artists to look up: %w", err)
+	}
+	return ids, all, nil
 }
 
 // ListItemsWithArt returns one keyset page of top-level items (movies +
@@ -1526,6 +1540,11 @@ func (s *Service) GetEnrichAttemptedAt(ctx context.Context, id uuid.UUID) (*time
 // doesn't re-query TMDB for titles it can't match on every subsequent scan.
 func (s *Service) TouchEnrichAttempt(ctx context.Context, id uuid.UUID) error {
 	return s.rw.TouchMediaItemEnrichAttempt(ctx, id)
+}
+
+// ForgetEnrichAttempt has an item looked up again as if it never had been.
+func (s *Service) ForgetEnrichAttempt(ctx context.Context, id uuid.UUID) error {
+	return s.rw.ClearMediaItemEnrichAttempt(ctx, id)
 }
 
 // CleanupEmptyItems soft-deletes leaf items with no active files, then

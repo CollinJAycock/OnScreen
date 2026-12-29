@@ -61,7 +61,7 @@ func (m *artMedia) ClearItemArtPaths(_ context.Context, id uuid.UUID, poster, fa
 type forgetful struct{ forgot []uuid.UUID }
 
 func (*forgetful) Enrich(context.Context, *media.Item, *media.File) error { return nil }
-func (f *forgetful) Forget(item *media.Item)                              { f.forgot = append(f.forgot, item.ID) }
+func (f *forgetful) Forget(_ context.Context, item *media.Item)           { f.forgot = append(f.forgot, item.ID) }
 
 func TestReplaceLostArt(t *testing.T) {
 	first, second := t.TempDir(), t.TempDir()
@@ -141,7 +141,7 @@ func TestEnrichMusic_AgainWhenThePictureIsGone(t *testing.T) {
 	}
 	enrich("the first track", 1)
 	enrich("the next track", 1)
-	e.Forget(&artist)
+	e.Forget(context.Background(), &artist)
 	enrich("the artist's picture is gone", 2)
 	album.PosterPath = nil
 	enrich("the album's picture is gone", 3)

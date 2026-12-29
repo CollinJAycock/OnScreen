@@ -1916,7 +1916,7 @@ func (m *mockMusicAgent) calls() int {
 // TestEnricher_enrichMusicOnce_ForceReenrichBypassesCache locks the
 // QA-driven fix: a manual /items/{id}/enrich on an artist after data
 // corruption (NULL'd poster_path, wrong match) was silently no-op'ing
-// because the in-process musicAttempted cache from a prior scan was
+// because the in-process memory of the lookups (musicAnswered) from a prior scan was
 // outliving the original scan. Operator override (force-reenrich in
 // ctx) must bypass the cache; scan-time callers without the override
 // still benefit from coalescing.

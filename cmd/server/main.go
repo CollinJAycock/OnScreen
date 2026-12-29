@@ -1727,6 +1727,7 @@ func run() error {
 			WithArtVerification(mediaSvc, artLibraryRoots, func(ctx context.Context, absPath string) (mediastore.FileInfo, error) {
 				return artworkMgr.Store().Stat(ctx, absPath)
 			}, func() bool { return mediastore.IsLocal(artworkMgr.Store()) }))
+	schedRegistry.Register("music_metadata", scheduler.NewMusicMetadataHandler(metaAgent))
 	// Deep-decode integrity probe: spot-decodes a few frames at several
 	// offsets of each video file with the software decoder and marks the
 	// media_files row ok/damaged, so fake/damaged releases (header parses,

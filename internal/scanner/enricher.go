@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -187,12 +189,19 @@ type Enricher struct {
 	// each walk up to the same album. Without singleflight they all fire
 	// SearchAlbum in parallel and blow the AudioDB rate limit.
 	musicSF singleflight.Group
-	// musicAttempted records music item IDs that have already been attempted
-	// for enrichment in this process (success or failure). Prevents hammering
-	// AudioDB with repeat calls for the same album/artist across the thousands
-	// of tracks that walk up to them. Cleared only on process restart — a
-	// rescan after a restart will retry previously failed items.
-	musicAttempted sync.Map
+	// musicAnswered has when an album or artist was last looked up, by its ID, as far
+	// as this process has done it or asked the database (lastAnswer). It keeps the
+	// thousands of tracks that walk up to them from asking again.
+	musicAnswered sync.Map
+	// musicTried has the ones without an answer: a musicAttempt.
+	musicTried sync.Map
+	// musicPlugged has the ones that the metadata plugins have seen in this process.
+	musicPlugged sync.Map
+	// keyRefused says that the log has it that TheAudioDB refuses the key.
+	keyRefused atomic.Bool
+	// archiveAway is until when Cover Art Archive isn't asked, as it didn't answer
+	// (Unix time).
+	archiveAway atomic.Int64
 
 	// aniListEpsSF + aniListEpsCache collapse and memoize AniList
 	// streamingEpisodes lookups. Without these, a 13-episode anime
@@ -428,6 +437,12 @@ func (e *Enricher) Enrich(ctx context.Context, item *media.Item, file *media.Fil
 
 // enrichBuiltIn is the built-in agents' pass for one item (see Enrich).
 func (e *Enricher) enrichBuiltIn(ctx context.Context, item *media.Item, file *media.File) error {
+	if isMusic(item) { // has nothing to do with TMDB, or its key
+		if agent := e.musicAgent(); agent != nil {
+			return e.enrichMusicItem(ctx, agent, item, file)
+		}
+		return nil
+	}
 	agent := e.agentFn()
 	if agent == nil {
 		// No metadata agent, but a movie's NFO collections are still
@@ -451,13 +466,6 @@ func (e *Enricher) enrichBuiltIn(ctx context.Context, item *media.Item, file *me
 		// admin "re-enrich item"). No prefetched season data — pay the
 		// per-episode TMDB round-trip; this is rare and one-off.
 		return e.enrichEpisode(ctx, agent, item, file, nil)
-	case "artist", "album", "track":
-		if e.musicAgentFn != nil {
-			if ma := e.musicAgentFn(); ma != nil {
-				return e.enrichMusicItem(ctx, ma, item, file)
-			}
-		}
-		return nil
 	case "book":
 		// Books only get enriched when their library is a manga
 		// library — the AniList agent is the only book-side
@@ -2163,63 +2171,39 @@ func (e *Enricher) enrichMusicItem(ctx context.Context, agent metadata.MusicAgen
 		}
 		return nil
 
-	case "artist":
-		return e.enrichArtist(ctx, agent, item, artDir)
-
-	case "album":
-		return e.enrichAlbum(ctx, agent, item, artDir)
+	case "artist", "album":
+		return e.lookUp(ctx, agent, item, artDir)
 	}
 	return nil
 }
 
-// enrichMusicOnce enriches an album or artist, coalescing concurrent callers
-// via singleflight and skipping items already attempted in this process.
-// Errors are logged but not propagated — a per-track enrichment pass must
-// never fail the scan.
+// enrichMusicOnce looks an album or artist up that a track belongs to, if that wasn't
+// done lately. Concurrent callers are coalesced via singleflight. Errors are logged but
+// not propagated — a per-track enrichment pass must never fail the scan. What can't be
+// asked right now is left to LookUpMusic.
 //
 // Manual refresh (forceReenrich set in ctx, e.g. EnrichItem on an artist
-// row) bypasses the per-process attempted-cache. Without this, a manual
-// re-enrich after data corruption (NULL'd poster_path, wrong artist
-// match, etc.) would silently no-op for the rest of the container's
-// lifetime — the cache intentionally outlives a single scan but should
-// not outlive an explicit operator override.
+// row) looks it up in any case. Without this, a manual re-enrich after data
+// corruption (NULL'd poster_path, wrong artist match, etc.) would silently
+// no-op.
 func (e *Enricher) enrichMusicOnce(ctx context.Context, agent metadata.MusicAgent, item *media.Item, artDir string) {
-	key := item.Type + ":" + item.ID.String()
 	force := shouldForceReenrich(ctx)
-	if !force {
-		if _, ok := e.musicAttempted.Load(key); ok {
-			return
-		}
+	due := func() bool { return force || !e.musicAsked(ctx, item) && !e.triedJustNow(item) }
+	if _, plugged := e.musicPlugged.Load(item.ID); plugged && !due() {
+		return
 	}
-	_, err, _ := e.musicSF.Do(key, func() (any, error) {
-		if !force {
-			if _, ok := e.musicAttempted.Load(key); ok {
-				return nil, nil
-			}
-		}
-		var innerErr error
-		switch item.Type {
-		case "album":
-			innerErr = e.enrichAlbum(ctx, agent, item, artDir)
-		case "artist":
-			innerErr = e.enrichArtist(ctx, agent, item, artDir)
+	_, _, _ = e.musicSF.Do(item.ID.String(), func() (any, error) {
+		if due() {
+			err := e.lookUp(ctx, agent, item, artDir)
+			e.logMusicError(ctx, item.Type+" enrich failed", err, item.Type+"_id", item.ID)
 		}
 		// Tracks walk up to their album and artist here, so this is
 		// where those meet the metadata plugins during a scan.
-		e.runMetadataPlugins(ctx, item.ID, artDir, "")
-		e.musicAttempted.Store(key, struct{}{})
-		return nil, innerErr
+		if _, plugged := e.musicPlugged.LoadOrStore(item.ID, struct{}{}); force || !plugged {
+			e.runMetadataPlugins(ctx, item.ID, artDir, "")
+		}
+		return nil, nil
 	})
-	if err != nil {
-		e.logger.WarnContext(ctx, item.Type+" enrich failed",
-			item.Type+"_id", item.ID, "err", err)
-	}
-}
-
-// Forget has enrichMusicOnce look an album or artist up again: it has lost the
-// picture it got (replaceLostArt).
-func (e *Enricher) Forget(item *media.Item) {
-	e.musicAttempted.Delete(item.Type + ":" + item.ID.String())
 }
 
 func (e *Enricher) enrichArtist(ctx context.Context, agent metadata.MusicAgent, item *media.Item, artDir string) error {
@@ -2230,18 +2214,18 @@ func (e *Enricher) enrichArtist(ctx context.Context, agent metadata.MusicAgent, 
 	if result == nil {
 		return nil
 	}
-	p := media.UpdateItemMetadataParams{
-		ID:        item.ID,
-		Title:     item.Title,
-		SortTitle: item.SortTitle,
-	}
+	item = e.reread(ctx, item)
+	p := currentMetadata(item)
 	if result.Biography != "" {
 		p.Summary = &result.Biography
 	}
+	var pictureErr error
 	if result.ThumbURL != "" && artDir != "" && e.artwork != nil {
-		if abs, err := e.artwork.DownloadArtistPoster(ctx, item.ID, result.ThumbURL, artDir); err == nil {
+		abs, err := e.artwork.DownloadArtistPoster(ctx, item.ID, result.ThumbURL, artDir)
+		if err == nil {
 			e.setRelPath(&p.PosterPath, abs)
 		}
+		pictureErr = laterPicture(err)
 	}
 	if result.FanartURL != "" && artDir != "" && e.artwork != nil {
 		if abs, err := e.artwork.DownloadArtistFanart(ctx, item.ID, result.FanartURL, artDir); err == nil {
@@ -2250,6 +2234,9 @@ func (e *Enricher) enrichArtist(ctx context.Context, agent metadata.MusicAgent, 
 	}
 	if _, err := e.updater.UpdateItemMetadata(ctx, p); err != nil {
 		return fmt.Errorf("update artist metadata: %w", err)
+	}
+	if pictureErr != nil {
+		return fmt.Errorf("picture of artist %q: %w", item.Title, pictureErr)
 	}
 	e.finishMusic(ctx, item, artDir)
 	e.logger.InfoContext(ctx, "artist enriched", "item_id", item.ID, "name", item.Title)
@@ -2263,24 +2250,19 @@ func (e *Enricher) enrichAlbum(ctx context.Context, agent metadata.MusicAgent, i
 			artistName = parent.Title
 		}
 	}
-	// A nil result is "TheAudioDB didn't find this album" — not a hard
-	// stop. We still want to try Cover Art Archive when the album has
-	// MusicBrainz IDs, so use an empty result shell and fall through.
-	results, err := agent.SearchAlbums(ctx, artistName, item.Title)
-	if err != nil {
-		return fmt.Errorf("audiodb search album %q/%q: %w", artistName, item.Title, err)
+	// No result is "TheAudioDB didn't find this album", an error that it couldn't be
+	// asked. Neither is a hard stop. We still want to try Cover Art Archive when the
+	// album has MusicBrainz IDs, so use an empty result shell and fall through.
+	results, lookupErr := agent.SearchAlbums(ctx, artistName, item.Title)
+	if lookupErr != nil {
+		lookupErr = fmt.Errorf("audiodb search album %q/%q: %w", artistName, item.Title, lookupErr)
 	}
+	item = e.reread(ctx, item)
 	result := e.albumResult(ctx, item, results)
 	if result == nil {
 		result = &metadata.AlbumResult{}
 	}
-	p := media.UpdateItemMetadataParams{
-		ID:        item.ID,
-		Title:     item.Title,
-		SortTitle: item.SortTitle,
-		Year:      item.Year,
-		Genres:    item.Genres,
-	}
+	p := currentMetadata(item)
 	if result.Description != "" {
 		p.Summary = &result.Description
 	}
@@ -2293,37 +2275,35 @@ func (e *Enricher) enrichAlbum(ctx context.Context, agent metadata.MusicAgent, i
 	// Resolve cover URL: TheAudioDB first (authoritative for the popular
 	// catalog), then Cover Art Archive via MusicBrainz release IDs
 	// (catches indie / classical / compilations TheAudioDB doesn't have).
-	coverURL := result.ThumbURL
-	if coverURL == "" && e.caaFn != nil {
-		if caa := e.caaFn(); caa != nil {
-			relID := uuid.Nil
-			if item.MusicBrainzReleaseID != nil {
-				relID = *item.MusicBrainzReleaseID
+	var coverErr error
+	if artDir != "" && e.artwork != nil && e.mayReplaceCover(ctx, item) {
+		coverURL := result.ThumbURL
+		if coverURL == "" && (lookupErr == nil || item.PosterPath == nil) {
+			coverURL, coverErr = e.archivedCover(ctx, item)
+		}
+		if coverURL != "" {
+			// Overwrite {id}-poster.jpg — if a scan wrote embedded art for
+			// this album, the enricher's cover should take precedence.
+			abs, err := e.artwork.ReplacePoster(ctx, item.ID, coverURL, artDir)
+			if err == nil {
+				e.setRelPath(&p.PosterPath, abs)
 			}
-			rgID := uuid.Nil
-			if item.MusicBrainzReleaseGroupID != nil {
-				rgID = *item.MusicBrainzReleaseGroupID
-			}
-			if relID != uuid.Nil || rgID != uuid.Nil {
-				if u, err := caa.FrontCoverURL(ctx, relID, rgID); err == nil && u != "" {
-					coverURL = u
-					e.logger.InfoContext(ctx, "album cover from CAA fallback",
-						"item_id", item.ID, "title", item.Title,
-						"release_id", relID, "release_group_id", rgID,
-					)
-				}
-			}
+			coverErr = laterPicture(err)
 		}
 	}
-	if coverURL != "" && artDir != "" && e.artwork != nil {
-		// Overwrite {id}-poster.jpg — if a scan wrote embedded art for
-		// this album, the enricher's cover should take precedence.
-		if abs, err := e.artwork.ReplacePoster(ctx, item.ID, coverURL, artDir); err == nil {
-			e.setRelPath(&p.PosterPath, abs)
+	if lookupErr != nil && p.PosterPath == nil {
+		return lookupErr // there is nothing to store
+	}
+	if !reflect.DeepEqual(p, currentMetadata(item)) {
+		if _, err := e.updater.UpdateItemMetadata(ctx, p); err != nil {
+			return fmt.Errorf("update album metadata: %w", err)
 		}
 	}
-	if _, err := e.updater.UpdateItemMetadata(ctx, p); err != nil {
-		return fmt.Errorf("update album metadata: %w", err)
+	if lookupErr != nil {
+		return lookupErr
+	}
+	if coverErr != nil {
+		return fmt.Errorf("cover of album %q: %w", item.Title, coverErr)
 	}
 	e.finishMusic(ctx, item, artDir)
 	e.logger.InfoContext(ctx, "album enriched", "item_id", item.ID, "title", item.Title)
@@ -2380,7 +2360,7 @@ func (e *Enricher) enrichItemByID(ctx context.Context, itemID uuid.UUID, force b
 	// just landed correct per-season anilist_ids, etc. Mark the ctx
 	// and let the cascade-level skip honour it.
 	if force {
-		ctx = withForceReenrich(ctx)
+		ctx = metadata.WithPatience(withForceReenrich(ctx))
 	}
 	return e.Enrich(ctx, item, file)
 }
@@ -2842,7 +2822,20 @@ func (e *Enricher) SetItemPoster(ctx context.Context, itemID uuid.UUID, posterUR
 	// through and change only the poster. Passing just title / year /
 	// genres here used to wipe the summary, tagline, ratings, content
 	// rating, runtime, tags and release date of whatever was unlocked.
-	p := media.UpdateItemMetadataParams{
+	p := currentMetadata(item)
+	p.PosterPath = &rel
+	if _, err := e.updater.UpdateItemMetadata(ctx, p); err != nil {
+		return fmt.Errorf("update poster_path: %w", err)
+	}
+	e.logger.InfoContext(ctx, "poster updated via manual picker",
+		"item_id", item.ID, "poster_url", posterURL, "rel_path", rel)
+	return nil
+}
+
+// currentMetadata is a write that changes nothing. UpdateItemMetadata stores every value it is
+// given, also an empty one.
+func currentMetadata(item *media.Item) media.UpdateItemMetadataParams {
+	return media.UpdateItemMetadataParams{
 		ID:                    item.ID,
 		Title:                 item.Title,
 		SortTitle:             item.SortTitle,
@@ -2856,15 +2849,8 @@ func (e *Enricher) SetItemPoster(ctx context.Context, itemID uuid.UUID, posterUR
 		DurationMS:            item.DurationMS,
 		Genres:                item.Genres,
 		Tags:                  item.Tags,
-		PosterPath:            &rel,
 		OriginallyAvailableAt: item.OriginallyAvailableAt,
 	}
-	if _, err := e.updater.UpdateItemMetadata(ctx, p); err != nil {
-		return fmt.Errorf("update poster_path: %w", err)
-	}
-	e.logger.InfoContext(ctx, "poster updated via manual picker",
-		"item_id", item.ID, "poster_url", posterURL, "rel_path", rel)
-	return nil
 }
 
 // relPath converts an absolute artwork path to a path relative to the first
