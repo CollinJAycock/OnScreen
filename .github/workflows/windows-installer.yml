@@ -9,9 +9,6 @@ on:
     paths:
       - 'installer/windows-msi/**'
       - '.github/workflows/windows-installer.yml'
-  # Until there is a pull request for this branch.
-  push:
-    branches: [claude/windows-full-server]
 
 # Only reads the repo; see ci.yml.
 permissions:
