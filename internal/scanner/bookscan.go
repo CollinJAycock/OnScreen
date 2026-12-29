@@ -131,6 +131,22 @@ func countBookPages(path string) int {
 	}
 }
 
+// HasBookPages reports whether an open file is a comic or an EPUB with a page in it. It
+// goes by what is in the file: many a .cbr is a ZIP archive.
+func HasBookPages(f interface {
+	io.ReadSeeker
+	io.ReaderAt
+}, size int64) bool {
+	if r, err := zip.NewReader(f, size); err == nil {
+		if pkg, _, ok := readEpubPackage(r); ok && len(pkg.Spine.ItemRefs) > 0 {
+			return true
+		}
+		return slices.ContainsFunc(r.File, func(entry *zip.File) bool { return isCBZPageEntry(entry.Name) })
+	}
+	_, err := f.Seek(0, io.SeekStart)
+	return err == nil && rarHasPage(f)
+}
+
 // readFirstBookCover dispatches cover extraction by extension. EPUB
 // pulls from the OPF manifest's cover-image item; CBR + CBZ take the
 // first alphabetically-sorted image entry. Returns ok=false when the

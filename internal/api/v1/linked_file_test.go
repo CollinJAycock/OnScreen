@@ -42,11 +42,18 @@ func scannedAs(t *testing.T, file *media.File, path string) {
 // linkedFileHandler serves file (at a symlink to a regular file holding
 // secretBody) as an item of itemType. With vouched, the row records the
 // target's size and hash, as a scan that probed it would have.
-func linkedFileHandler(t *testing.T, itemType string, file media.File, itemPages *int64, vouched bool) (*ItemHandler, string) {
+func linkedFileHandler(t *testing.T, itemType string, file media.File, vouched bool) (*ItemHandler, string) {
+	t.Helper()
+	return linkTo(t, []byte(secretBody), itemType, file, nil, vouched)
+}
+
+// linkTo is linkedFileHandler for a link that leads to a file with this content.
+// itemPages is the page count of the library entry.
+func linkTo(t *testing.T, content []byte, itemType string, file media.File, itemPages *int64, vouched bool) (*ItemHandler, string) {
 	t.Helper()
 	dir := t.TempDir()
 	target := filepath.Join(t.TempDir(), ".env")
-	if err := os.WriteFile(target, []byte(secretBody), 0o600); err != nil {
+	if err := os.WriteFile(target, content, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(dir, "X (2024).mkv")
@@ -83,7 +90,7 @@ func serveLinked(h *ItemHandler, download bool) *httptest.ResponseRecorder {
 // the scan found media in it.
 func TestStreamFile_RefusesLinkWithNoProbedMedia(t *testing.T) {
 	for _, download := range []bool{false, true} {
-		h, _ := linkedFileHandler(t, "movie", media.File{}, nil, true)
+		h, _ := linkedFileHandler(t, "movie", media.File{}, true)
 		rec := serveLinked(h, download)
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("download=%v: status %d body %q, want 404", download, rec.Code, rec.Body.String())
@@ -93,17 +100,14 @@ func TestStreamFile_RefusesLinkWithNoProbedMedia(t *testing.T) {
 
 func TestStreamFile_ServesLinkWithProbedMedia(t *testing.T) {
 	codec := "h264"
-	pages := int64(12)
 	for name, tc := range map[string]struct {
 		itemType string
 		file     media.File
-		pages    *int64
 	}{
-		"probed video (debrid / rclone link)": {"movie", media.File{VideoCodec: &codec}, nil},
-		"probed audio":                        {"track", media.File{AudioCodec: &codec}, nil},
-		"book with a page count":              {"book", media.File{}, &pages},
+		"probed video (debrid / rclone link)": {"movie", media.File{VideoCodec: &codec}},
+		"probed audio":                        {"track", media.File{AudioCodec: &codec}},
 	} {
-		h, _ := linkedFileHandler(t, tc.itemType, tc.file, tc.pages, true)
+		h, _ := linkedFileHandler(t, tc.itemType, tc.file, true)
 		for _, download := range []bool{false, true} {
 			rec := serveLinked(h, download)
 			if rec.Code != http.StatusOK || rec.Body.String() != secretBody {
@@ -165,7 +169,7 @@ func TestStreamFile_RefusesLinkSwappedInAfterScan(t *testing.T) {
 // size, it is refused, and pointed back, served again.
 func TestStreamFile_RefusesLinkRepointedAfterVerification(t *testing.T) {
 	codec := "h264"
-	h, link := linkedFileHandler(t, "movie", media.File{VideoCodec: &codec}, nil, true)
+	h, link := linkedFileHandler(t, "movie", media.File{VideoCodec: &codec}, true)
 	if rec := serveLinked(h, false); rec.Code != http.StatusOK {
 		t.Fatalf("vouched link: status %d, want 200", rec.Code)
 	}
@@ -206,7 +210,7 @@ func TestStreamFile_RefusesLinkRepointedAfterVerification(t *testing.T) {
 // failed) can't be vouched for and is refused until a rescan records one.
 func TestStreamFile_RefusesLinkWithNoRecordedHash(t *testing.T) {
 	codec := "h264"
-	h, _ := linkedFileHandler(t, "movie", media.File{VideoCodec: &codec}, nil, false)
+	h, _ := linkedFileHandler(t, "movie", media.File{VideoCodec: &codec}, false)
 	if rec := serveLinked(h, false); rec.Code != http.StatusNotFound {
 		t.Errorf("status %d, want 404", rec.Code)
 	}
@@ -259,7 +263,7 @@ func (rescanMedia) ScanLibraryConcurrency() int { return 1 }
 // puts such a row right, and the film plays again.
 func TestStreamFile_LinkWithStaleSizePlaysAfterRescan(t *testing.T) {
 	codec, durationMS := "h264", int64(90*60*1000)
-	h, link := linkedFileHandler(t, "movie", media.File{VideoCodec: &codec, DurationMS: &durationMS}, nil, true)
+	h, link := linkedFileHandler(t, "movie", media.File{VideoCodec: &codec, DurationMS: &durationMS}, true)
 	ms := h.media.(*mockItemMedia)
 	ms.file.FileSize += 1000 // the size of the file it replaced
 	ms.file.ScannedAt = time.Now().Add(time.Second)
@@ -333,9 +337,9 @@ func TestLinkVerdictCache(t *testing.T) {
 	}
 	c := &linkVerdictCache{m: map[uuid.UUID]linkVerdict{}}
 	id := uuid.New()
-	c.store(id, "h1", stat(a), true)
-	if ok, known := c.lookup(id, "h1", stat(a)); !known || !ok {
-		t.Fatalf("same file: ok=%v known=%v", ok, known)
+	c.store(id, "h1", stat(a), "a reason")
+	if reason, known := c.lookup(id, "h1", stat(a)); !known || reason != "a reason" {
+		t.Fatalf("same file: reason=%q known=%v", reason, known)
 	}
 	if _, known := c.lookup(id, "h2", stat(a)); known {
 		t.Error("a new file_hash was answered from the cache")

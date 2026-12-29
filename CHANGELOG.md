@@ -57,6 +57,17 @@ API change lands only when every first-party client moves with it — see
   host. The superuser, `postgres`, can't log in over the network in the
   Docker installs; the Windows installer keeps its password in a file only
   administrators can read.
+- **A link planted beside a comic could give away a file of the server.** Somebody who
+  can write to the folder of a book library, over a network share, say, could put a
+  symbolic link there with the name of a comic that is already in it, such as
+  `Batman 01.cbr` beside `Batman 01.cbz`. If it led to a file like the server's `.env`
+  or its TLS key, the next scan filed that as another version of the comic, and every
+  account with access to that library could download it. Now a linked file in a book
+  library is only served if it is a comic or an EPUB itself. Linked films, music and
+  photos weren't affected: for them, each file already had to be one. If other people
+  can write to your book folders, look for links there that you haven't made. If one
+  led to `.env`, change the secrets in it; for `SECRET_KEY`, see
+  [docs/key-rotation.md](docs/key-rotation.md#if-the-old-key-leaked).
 
 ### Fixed
 
@@ -189,6 +200,9 @@ API change lands only when every first-party client moves with it — see
 - **An EPUB with uncompressed pictures opens in the right reader.** The web and
   phone apps opened it as a comic, which failed. Comics no longer count as videos
   on the Analytics page either.
+- **A damaged file no longer hides a comic.** If a comic has several files, the reader
+  took one of them, and showed empty pages if that was damaged, or an EPUB. It takes
+  the first one that is a comic now.
 - **The reader shows all pages of a comic.** The page count was only read once, so
   one that was replaced by a longer copy ended too early, and one that a scan had
   found half copied had a single page and no cover. The next scan puts right the
