@@ -126,6 +126,9 @@ func TestAlbumFile(t *testing.T) {
 				if !slices.Equal(got, want) {
 					t.Errorf("beside %s are %q, want %q", filepath.Base(file.Path), got, want)
 				}
+				if title, gone := file.TitleIn(file.Path), file.TitleIn(file.Path+".gone"); title != "Weezer" || gone != "" {
+					t.Errorf("the album is called %q in its file, and %q in one that is gone", title, gone)
+				}
 			}
 		})
 	}
@@ -249,7 +252,9 @@ func TestTakeAlbumsApart(t *testing.T) {
 				}
 				return nil
 			}
-			svc.items[album] = &media.Item{ID: album, Type: "album"}
+			// Its cover lies with the songs of the other album. None of them has one itself.
+			cover := "Green/" + album.String() + "-poster.jpg"
+			svc.items[album] = &media.Item{ID: album, Type: "album", PosterPath: &cover}
 			s, st := newTestScanner(svc), &scanState{misfiled: map[string]uuid.UUID{}}
 			ctx := withScanState(context.Background(), st)
 			s.takeAlbumsApart(ctx, uuid.New(), st, []string{root})
@@ -270,6 +275,9 @@ func TestTakeAlbumsApart(t *testing.T) {
 			}
 			if apart := len(st.apart); (apart == 0) != (len(tc.wrong) == 0) || apart > 0 && apart != len(tc.files) {
 				t.Errorf("the albums of %d files are to be measured again, want %d or none", apart, len(tc.files))
+			}
+			if left := svc.items[album].PosterPath != nil; left != (len(tc.wrong) == 0) {
+				t.Errorf("the album has the cover of the other one: %v", left)
 			}
 			moves := len(svc.trackMoves)
 			s.takeAlbumsApart(ctx, uuid.New(), st, []string{root}) // nothing has changed
@@ -385,6 +393,56 @@ func TestGiveOwnMetadata(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("its cover is %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A song that the library knows stays with its artist and album, also if somebody has given
+// them other titles.
+func TestAlbumOf_KnownSong(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		artist, album string   // what they are called
+		edited        []string // "artist", "album"
+		others        []string // other artists
+		misfiled      bool
+		sameArtist    bool
+		sameAlbum     bool
+	}{
+		{name: "nothing has changed", artist: "Weezer", album: "Weezer", sameArtist: true, sameAlbum: true},
+		{name: "the artist was renamed", artist: "Our Weezer", album: "Weezer", edited: []string{"artist"}, sameArtist: true, sameAlbum: true},
+		{name: "the tags have another artist now", artist: "Pixies", album: "Weezer"},
+		{name: "the artist was renamed, and there is one with the title in the tags", artist: "Our Weezer", album: "Weezer", edited: []string{"artist"}, others: []string{"Weezer"}},
+		{name: "the tags have another album now", artist: "Weezer", album: "Pinkerton", sameArtist: true},
+		{name: "it is on a wrong entry", artist: "Our Weezer", album: "Weezer", edited: []string{"artist"}, misfiled: true, sameArtist: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, library := newMockMediaService(), uuid.New()
+			locked := func(kind string) []string {
+				if slices.Contains(tc.edited, kind) {
+					return []string{media.FieldTitle}
+				}
+				return nil
+			}
+			artist := &media.Item{ID: uuid.New(), LibraryID: library, Type: "artist", Title: tc.artist, LockedFields: locked("artist")}
+			album := &media.Item{ID: uuid.New(), LibraryID: library, Type: "album", Title: tc.album, ParentID: &artist.ID, LockedFields: locked("album")}
+			song := &media.Item{ID: uuid.New(), LibraryID: library, Type: "track", Title: "A", ParentID: &album.ID}
+			svc.items[artist.ID], svc.items[album.ID], svc.items[song.ID] = artist, album, song
+			for _, title := range tc.others {
+				id := uuid.New()
+				svc.items[id] = &media.Item{ID: id, LibraryID: library, Type: "artist", Title: title}
+			}
+			st := &scanState{misfiled: map[string]uuid.UUID{}}
+			if tc.misfiled {
+				st.misfiled["/m/a/01 A.flac"] = uuid.Nil
+			}
+			gotArtist, gotAlbum, err := newTestScanner(svc).albumOf(withScanState(context.Background(), st), library, "/m/a/01 A.flac", &MusicTags{AlbumArtist: "Weezer", Album: "Weezer", Title: "A", Track: 1}, &song.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (gotArtist.ID == artist.ID) != tc.sameArtist || (gotAlbum.ID == album.ID) != tc.sameAlbum {
+				t.Errorf("same artist %v, same album %v; want %v and %v", gotArtist.ID == artist.ID, gotAlbum.ID == album.ID, tc.sameArtist, tc.sameAlbum)
 			}
 		})
 	}

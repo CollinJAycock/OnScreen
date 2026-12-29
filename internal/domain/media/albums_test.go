@@ -235,6 +235,17 @@ type albumShelf struct {
 	songs    []AlbumTrack
 	misfiled []AlbumSong
 	songsErr error
+	pairs    []DuplicatePair // that ListDuplicateChildItems returns
+	merged   [][2]uuid.UUID  // the files of an album's songs went from one to another
+}
+
+func (q *albumShelf) ListDuplicateChildItems(context.Context, string, *uuid.UUID) ([]DuplicatePair, error) {
+	return q.pairs, nil
+}
+
+func (q *albumShelf) ReparentMediaFilesByItem(_ context.Context, from, to uuid.UUID) error {
+	q.merged = append(q.merged, [2]uuid.UUID{from, to})
+	return nil
 }
 
 func (q *albumShelf) ListMediaItemChildren(context.Context, uuid.UUID) (out []Item, err error) {
@@ -450,6 +461,34 @@ func TestFindAlbum_Hidden(t *testing.T) {
 	}
 }
 
+// Most songs of an album can be hidden, as their files are missing. They still say which it is.
+func TestFindAlbum_MostSongsHidden(t *testing.T) {
+	number := func(n int) *int { return &n }
+	for _, tc := range []struct {
+		name  string
+		files []AlbumSong
+		want  bool
+	}{
+		{"the songs that are missing", filesIn("/m/New", 2016, "2 B", "3 C"), true},
+		{"other songs", filesIn("/m/New", 2016, "2 X", "3 Y"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q, svc := newAlbumShelf()
+			album := q.album("Weezer", 1994, filesIn("/m/Blue", 1994, "1 A"))
+			for i, title := range []string{"B", "C"} {
+				q.remember(RememberedItem{Type: "track", ParentID: &album, Title: title, Index: number(i + 2), Year: number(1994), FilePaths: []string{fmt.Sprintf("/m/Blue/%d %s.flac", i+2, title)}})
+			}
+			got, err := svc.FindOrCreateHierarchyItem(WithScanCache(context.Background(), NewScanCache(0)), q.from("Weezer", "key", tc.files))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (got.ID == album) != tc.want {
+				t.Errorf("they are on that album: %v, want %v", got.ID == album, tc.want)
+			}
+		})
+	}
+}
+
 func TestDedupeChildItems_Albums(t *testing.T) {
 	blue, green := filesIn("/m/Blue", 1994, "1 A", "2 B", "3 C"), filesIn("/m/Green", 2001, "1 D", "2 E", "3 F")
 	for _, tc := range []struct {
@@ -488,27 +527,29 @@ func TestDedupeChildItems_Albums(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			q, svc := newAlbumShelf()
 			ids := tc.albums(q)
-			var pairs []DuplicatePair
 			for _, id := range ids[1:] {
-				pairs = append(pairs, DuplicatePair{LoserID: id, SurvivorID: ids[0]})
+				q.pairs = append(q.pairs, DuplicatePair{LoserID: id, SurvivorID: ids[0]})
 			}
-			same, err := svc.sameAlbums(context.Background(), pairs)
+			res, err := svc.DedupeChildItems(context.Background(), "album", &q.artist)
 			if err != nil {
 				t.Fatal(err)
 			}
 			var got []string
-			for _, pair := range same {
-				got = append(got, fmt.Sprintf("%d into %d", slices.Index(ids, pair.LoserID), slices.Index(ids, pair.SurvivorID)))
+			for _, m := range q.merged {
+				got = append(got, fmt.Sprintf("%d into %d", slices.Index(ids, m[0]), slices.Index(ids, m[1])))
+				if _, live := q.items[m[0]]; live {
+					t.Errorf("album %d is still there", slices.Index(ids, m[0]))
+				}
 			}
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("merges %q, want %q", got, tc.want)
+			if !slices.Equal(got, tc.want) || res.MergedItems != len(tc.want) {
+				t.Errorf("merged %d, %q, want %q", res.MergedItems, got, tc.want)
 			}
 		})
 	}
 	q, svc := newAlbumShelf()
-	pairs := []DuplicatePair{{LoserID: q.album("Weezer", 1994, blue), SurvivorID: q.album("Weezer", 1994, blue)}}
+	q.pairs = []DuplicatePair{{LoserID: q.album("Weezer", 1994, blue), SurvivorID: q.album("Weezer", 1994, blue)}}
 	q.songsErr = errors.New("connection lost")
-	if _, err := svc.sameAlbums(context.Background(), pairs); err == nil {
+	if _, err := svc.DedupeChildItems(context.Background(), "album", &q.artist); err == nil {
 		t.Error("the songs can't be read, and nobody hears of it")
 	}
 }
