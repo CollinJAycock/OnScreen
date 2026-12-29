@@ -22,6 +22,9 @@ $dataRoot = "$env:ProgramData\OnScreen"
 $pgdata   = "$dataRoot\pgdata"
 $logs     = "$dataRoot\logs"
 $envFile  = "$InstallDir\.env"
+# A copy of a server's .env, beside the database that is of no use without it.
+# The original is in the program folder, which people delete after an uninstall.
+$envCopy  = "$dataRoot\server.env"
 # Password of the cluster's superuser, "postgres", for the administrator.
 # OnScreen doesn't use it: it connects as "onscreen", an ordinary role that
 # owns the database, with the password in .env. (Clusters from before v3.3
@@ -142,7 +145,8 @@ if ($LASTEXITCODE -ne 0) { throw "OnScreen is still running" }
 # Applied on every run, so upgrades of older installs are fixed too.
 Set-RestrictedTreeAcl -Path $dataRoot
 Set-RestrictedTreeAcl -Path $InstallDir -UsersReadExecute
-Protect-SecretFile $envFile
+# Also one that somebody has renamed: the message further down says to.
+Get-ChildItem -LiteralPath $InstallDir -Filter '*.env*' -File -Force | ForEach-Object { Protect-SecretFile $_.FullName }
 Write-Log "ACLs: $dataRoot and $InstallDir restricted (SYSTEM/Administrators; Users read-only on the install dir)"
 
 # The scheduled database backup's default output_dir, "/var/backups/onscreen"
@@ -369,19 +373,13 @@ foreach ($line in Get-Content '__ENVFILE__') {
 }
 
 # A PC is a server or a worker, and its .env says how. "Worker only" would
-# overwrite a server's, and with it the only copy of its SECRET_KEY. "Full
-# server" would run a second server on the database that the worker's names.
+# overwrite a server's and leave its services without one. "Full server" would
+# run a second server on the database that the worker's names.
+$workersEnv = (Test-Path $envFile) -and (Select-String -LiteralPath $envFile -SimpleMatch 'worker-only mode' -Quiet)
 $chosen = if ($Mode -eq 'worker') { 'Worker only' } else { 'Full server' }
-$setUpAs = $chosen
-if (Test-Path $envFile) {
-    if (Select-String -LiteralPath $envFile -SimpleMatch 'worker-only mode' -Quiet) {
-        $setUpAs = 'Worker only'
-    } elseif (Get-Service OnScreen -ErrorAction SilentlyContinue) {
-        $setUpAs = 'Full server'
-    }
-}
+$setUpAs = if ($workersEnv) { 'Worker only' } elseif ((Test-Path $envFile) -and (Get-Service OnScreen -ErrorAction SilentlyContinue)) { 'Full server' } else { $chosen }
 if ($setUpAs -ne $chosen) {
-    throw "this PC is set up as '$setUpAs'. Run Setup again and choose that. To change it, uninstall OnScreen, rename $envFile, and install OnScreen again"
+    throw "this PC is set up as '$setUpAs'. Run Setup again and choose that. To change it, uninstall OnScreen, rename $envFile to .env.old, and install OnScreen again"
 }
 
 # ------------------------------- WORKER MODE -------------------------------
@@ -396,6 +394,12 @@ if ($Mode -eq "worker") {
     }
     foreach ($k in @("DATABASE_URL", "VALKEY_URL", "SECRET_KEY", "WORKER_ADDR")) {
         if (-not $cfg.ContainsKey($k) -or -not $cfg[$k]) { throw "worker config missing $k" }
+    }
+
+    # Left over from a server that was uninstalled: for when it comes back.
+    if ((Test-Path $envFile) -and -not $workersEnv) {
+        if (-not (Test-Path $envCopy)) { Copy-Item -LiteralPath $envFile $envCopy }
+        Write-Log "this PC was a server: its .env is kept as $envCopy"
     }
 
     # Write .env - the worker connects to the PRIMARY's shared DB + Valkey.
@@ -435,6 +439,17 @@ LOG_LEVEL="info"
 }
 
 # -------------------------------- FULL MODE --------------------------------
+
+if (-not (Test-Path $envFile)) {
+    # If this PC was a worker: that one would use the server's .env from now on,
+    # and nobody could play what it converts.
+    Unregister-ScheduledTask -TaskName 'OnScreenWorker' -Confirm:$false -ErrorAction SilentlyContinue
+    if (Test-Path $envCopy) {
+        Copy-Item -LiteralPath $envCopy $envFile
+        Protect-SecretFile $envFile
+        Write-Log ".env is missing; using the copy $envCopy"
+    }
+}
 
 # Nothing of ours is running now, so whoever listens on the database's port is
 # another program, most likely another PostgreSQL. Ours mustn't start beside it:
@@ -627,9 +642,6 @@ ALTER DATABASE onscreen OWNER TO onscreen;
 
 # -- 3. Generate .env (fresh only). --
 if (-not (Test-Path $envFile)) {
-    # If this PC was a worker: that one would use this .env from now on, and
-    # nobody could play what it converts.
-    Unregister-ScheduledTask -TaskName 'OnScreenWorker' -Confirm:$false -ErrorAction SilentlyContinue
     $secretKey = New-Secret 32
     $pgUrl = "postgres://${dbRole}:$([uri]::EscapeDataString($dbPassword))@localhost:5432/onscreen?sslmode=disable"
     @"
@@ -724,6 +736,8 @@ if ($migrateExit -ne 0) {
     }
     throw "database migration failed (exit $migrateExit).$hint"
 }
+# Only now: its login has worked.
+Copy-Item -LiteralPath $envFile $envCopy -Force
 
 # -- 6b. Open the API/UI port to the LAN. Lets other devices reach the web UI
 #       and, in a fleet, lets remote workers pull source media + transcoded
