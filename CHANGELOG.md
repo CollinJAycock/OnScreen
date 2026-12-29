@@ -158,6 +158,22 @@ API change lands only when every first-party client moves with it — see
   found half copied had a single page and no cover. The next scan puts right the
   comics without a page count. For one that was replaced before this update, run
   "Re-probe technical metadata" in Settings ▸ Maintenance.
+- **Titles in one folder have their own posters.** Films that lie in one folder, for
+  instance directly in the library's folder, all showed the poster and backdrop of
+  the first one, and so did shows. Fix Match on one of them changed them for all.
+  A title with a folder to itself still has `poster.jpg` and `fanart.jpg` there. In
+  a shared folder, a picture has the title's ID in its name, and a picture of your
+  own that is called like the film's file is used: `Film (2020)-poster.jpg`.
+- **Each season has its own poster.** If several seasons of a show were added at
+  once, all of them got the same one, often that of the specials. Seasons without
+  a folder of their own had the show's.
+- Titles that share a picture get their own from the scheduled task "Refresh
+  missing artwork": up to 200 every two hours, each a lookup and one or two
+  pictures. Until then, the old picture stays.
+- **Refreshing a show keeps its episodes' own titles.** If the episodes had NFO
+  files, refreshing the show gave all of them the title and description of the
+  first one. Refresh such a show once more to put it right. Thumbnails of later
+  seasons are no longer stored in the first season's folder either.
 - **DVR recordings keep their codecs, duration and place in the library.** When
   a library scan found a finished recording a moment before the DVR added it,
   the codecs and the duration were lost for good; the next scan now brings them

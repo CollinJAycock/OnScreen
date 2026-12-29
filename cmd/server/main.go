@@ -1723,6 +1723,7 @@ func run() error {
 	}
 	schedRegistry.Register("refresh_missing_art",
 		scheduler.NewRefreshMissingArtHandler(mediaSvc, metaAgent, logger).
+			WithSharedArt(metaAgent).
 			WithArtVerification(mediaSvc, artLibraryRoots, func(ctx context.Context, absPath string) (mediastore.FileInfo, error) {
 				return artworkMgr.Store().Stat(ctx, absPath)
 			}, func() bool { return mediastore.IsLocal(artworkMgr.Store()) }))

@@ -549,6 +549,25 @@ WHERE type IN ('movie', 'show')
 ORDER BY id
 LIMIT sqlc.arg(batch_limit);
 
+-- name: ListSharedArt :many
+-- The live films, shows, seasons and books whose picture is also that of another one
+-- of their library, a row for each such picture, those of one picture together. Up to
+-- v3.2.1, films in one folder all got the first one's poster.jpg, and the seasons of a
+-- new show that of the season whose file was looked up first.
+SELECT shared.id, shared.library_id, shared.kind::text AS kind, shared.path::text AS path, shared.last_enrich_attempted_at
+FROM (
+    SELECT mi.id, mi.library_id, mi.type, mi.index, mi.created_at, mi.last_enrich_attempted_at, art.kind, art.path,
+           COUNT(*) OVER (PARTITION BY mi.library_id, art.kind, art.path) AS titles
+    FROM media_items mi
+    CROSS JOIN LATERAL (VALUES ('poster', mi.poster_path), ('fanart', mi.fanart_path), ('logo', mi.logo_path),
+                               ('banner', mi.banner_path), ('disc', mi.disc_art_path)) AS art(kind, path)
+    WHERE mi.type IN ('movie', 'show', 'season', 'book')
+      AND mi.deleted_at IS NULL
+      AND art.path <> ''
+) shared
+WHERE shared.titles > 1
+ORDER BY shared.library_id, shared.path, shared.kind, shared.type, shared.index, shared.created_at, shared.id;
+
 -- name: ClearMediaItemArtPaths :exec
 -- Selectively NULLs artwork paths whose files were verified missing on disk,
 -- so clients fall back to a titled placeholder instead of a 404 tile and the
@@ -669,11 +688,12 @@ WHERE id = sqlc.arg(id);
 -- A NULL argument keeps the stored path, the same COALESCE rule
 -- UpdateMediaItemMetadata applies to poster and fanart, so a provider that
 -- has no logo this time doesn't wipe the one a previous pass (or the
--- operator's own clearlogo.png) supplied. Artwork isn't lockable.
+-- operator's own clearlogo.png) supplied. An empty one clears it: that is for a
+-- picture that belongs to another title. Artwork isn't lockable.
 UPDATE media_items
-SET logo_path     = COALESCE(sqlc.narg(logo_path)::text, logo_path),
-    banner_path   = COALESCE(sqlc.narg(banner_path)::text, banner_path),
-    disc_art_path = COALESCE(sqlc.narg(disc_art_path)::text, disc_art_path),
+SET logo_path     = NULLIF(COALESCE(sqlc.narg(logo_path)::text, logo_path), ''),
+    banner_path   = NULLIF(COALESCE(sqlc.narg(banner_path)::text, banner_path), ''),
+    disc_art_path = NULLIF(COALESCE(sqlc.narg(disc_art_path)::text, disc_art_path), ''),
     updated_at    = NOW()
 WHERE id = sqlc.arg(id) AND deleted_at IS NULL;
 
@@ -2589,6 +2609,24 @@ WHERE mf.status = 'active'
   AND show.type = 'show'
 GROUP BY show.id
 ORDER BY min(mf.created_at), show.id;
+
+-- name: ListTitlesInFolder :many
+-- The live films, shows and books of a library with an active file below a folder, each
+-- with one of them, the oldest. A title that has a folder to itself keeps its pictures
+-- there as poster.jpg and fanart.jpg. In a folder with others, these would be all of
+-- theirs (scanner.artPlace). Whose folder it is takes no more than 50 of them.
+-- folder_prefix must be LIKE-escaped by the caller and end with the path separator.
+SELECT DISTINCT ON (top.id) top.id, top.title, top.original_title, top.year, mf.file_path
+FROM media_files mf
+JOIN media_items mi          ON mi.id = mf.media_item_id AND mi.deleted_at IS NULL
+LEFT JOIN media_items season ON season.id = mi.parent_id
+JOIN media_items top         ON top.id = COALESCE(season.parent_id, mi.id) AND top.deleted_at IS NULL
+WHERE mf.status = 'active'
+  AND mf.file_path LIKE sqlc.arg(folder_prefix)::TEXT || '%' ESCAPE '\'
+  AND top.library_id = sqlc.arg(library_id)
+  AND top.type IN ('movie', 'show', 'book')
+ORDER BY top.id, mf.created_at, mf.file_path
+LIMIT 50;
 
 -- name: ListShowFiles :many
 -- The live shows of a library with their active files, the oldest first, and the

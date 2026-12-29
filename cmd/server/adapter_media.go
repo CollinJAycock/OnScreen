@@ -313,6 +313,30 @@ func (a *mediaAdapter) ListShowsInFolder(ctx context.Context, libraryID uuid.UUI
 	return out, nil
 }
 
+func (a *mediaAdapter) ListTitlesInFolder(ctx context.Context, libraryID uuid.UUID, folderPrefix string) ([]media.FolderTitle, error) {
+	rows, err := a.q.ListTitlesInFolder(ctx, gen.ListTitlesInFolderParams{LibraryID: libraryID, FolderPrefix: likeEscape(folderPrefix)})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.FolderTitle, len(rows))
+	for i, r := range rows {
+		out[i] = media.FolderTitle{ID: r.ID, Title: r.Title, OriginalTitle: r.OriginalTitle, Year: int32PtrToIntPtr(r.Year), FilePath: r.FilePath}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListSharedArt(ctx context.Context) ([]media.SharedArt, error) {
+	rows, err := a.q.ListSharedArt(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.SharedArt, len(rows))
+	for i, r := range rows {
+		out[i] = media.SharedArt{ItemID: r.ID, LibraryID: r.LibraryID, Kind: r.Kind, Path: r.Path, AttemptedAt: pgtimeTZ(r.LastEnrichAttemptedAt)}
+	}
+	return out, nil
+}
+
 func (a *mediaAdapter) ListShowFiles(ctx context.Context, libraryID uuid.UUID) ([]media.ShowFiles, error) {
 	rows, err := a.q.ListShowFiles(ctx, libraryID)
 	if err != nil {

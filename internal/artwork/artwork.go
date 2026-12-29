@@ -4,6 +4,7 @@
 package artwork
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -200,6 +201,11 @@ func (m *Manager) ReplacePoster(ctx context.Context, itemID uuid.UUID, url strin
 	return m.download(ctx, url, filepath.Join(absDir, itemID.String()+"-poster.jpg"), true)
 }
 
+// ReplaceFanart is ReplacePoster for absDir/{itemID}-fanart.jpg.
+func (m *Manager) ReplaceFanart(ctx context.Context, itemID uuid.UUID, url string, absDir string) (string, error) {
+	return m.download(ctx, url, filepath.Join(absDir, itemID.String()+"-fanart.jpg"), true)
+}
+
 // ReplaceShowPoster overwrites absDir/poster.jpg atomically. Used by
 // the manual Fix Match flow on shows + movies to swap out the on-disk
 // poster.jpg the previous match downloaded — without force, the
@@ -229,6 +235,30 @@ func (m *Manager) ArtFileExists(ctx context.Context, absPath string) bool {
 	info, err := mediastore.StatFile(ctx, m.Store(), absPath)
 	return err == nil && info.Size > 0
 }
+
+// SameArtFile reports whether two artwork files have the same content.
+func (m *Manager) SameArtFile(ctx context.Context, a, b string) bool {
+	x, errX := mediastore.StatFile(ctx, m.Store(), a)
+	y, errY := mediastore.StatFile(ctx, m.Store(), b)
+	if errX != nil || errY != nil || x.Size != y.Size || x.Size > maxArtFileBytes {
+		return false
+	}
+	contentA, errA := m.readArtFile(ctx, a)
+	contentB, errB := m.readArtFile(ctx, b)
+	return errA == nil && errB == nil && bytes.Equal(contentA, contentB)
+}
+
+func (m *Manager) readArtFile(ctx context.Context, path string) ([]byte, error) {
+	f, err := m.Store().Open(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxArtFileBytes))
+}
+
+// maxArtFileBytes is the most that is read of a picture.
+const maxArtFileBytes = 50 * 1024 * 1024
 
 // download fetches url and writes to absPath (absolute file path).
 // Returns the absolute path. When force is false, skips re-download if a
@@ -263,7 +293,7 @@ func (m *Manager) download(ctx context.Context, url, absPath string, force bool)
 	// Buffer the image (capped) and write it through the store, so artwork lands
 	// next to media on disk or in object storage. Local.Put still writes
 	// atomically (temp file + rename) and creates parent dirs.
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 50*1024*1024))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxArtFileBytes))
 	if err != nil {
 		return "", fmt.Errorf("artwork read: %w", err)
 	}

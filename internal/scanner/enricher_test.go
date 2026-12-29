@@ -226,6 +226,13 @@ func (m *mockArtwork) ReplacePoster(_ context.Context, _ uuid.UUID, _, _ string)
 	return m.posterPath, nil
 }
 
+func (m *mockArtwork) ReplaceFanart(_ context.Context, _ uuid.UUID, _, _ string) (string, error) {
+	if m.fanartErr != nil {
+		return "", m.fanartErr
+	}
+	return m.fanartPath, nil
+}
+
 func (m *mockArtwork) ReplaceShowPoster(_ context.Context, _ uuid.UUID, _, _ string) (string, error) {
 	if m.posterErr != nil {
 		return "", m.posterErr

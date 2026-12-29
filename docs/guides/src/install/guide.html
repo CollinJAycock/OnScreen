@@ -939,6 +939,7 @@ server {
   <li><strong>IDs</strong>: <code>{tmdb-123}</code> or <code>[tmdbid-123]</code> in the folder's name says which movie it is, where the title alone could find another one. It works for shows too, and in anime libraries <code>{anilist-123}</code> does.</li>
   <li><strong>Editions</strong> (labels in the version picker): Plex's <code>{edition-...}</code> in the file or folder name, Jellyfin's <code>Title (Year) - Label</code> suffix, and common tags after the year such as <code>[Extended]</code>, Director's Cut, Extended Edition, Theatrical, Unrated, Uncut, IMAX, Remastered.</li>
   <li><strong>Multi-part movies</strong>: <code>cd</code>, <code>part</code>, <code>pt</code>, <code>disc</code>, <code>disk</code> or <code>dvd</code> with a number, or <code>-a</code>/<code>-b</code>, after the year. They play as one movie on every app (the server joins the parts, so they are remuxed or transcoded, never direct-played). Part words <em>before</em> the year (&ldquo;Dune Part One (2021)&rdquo;) are part of the title.</li>
+  <li><strong>Pictures</strong>: a movie with a folder to itself has its poster and backdrop there, as <code>poster.jpg</code> and <code>fanart.jpg</code>. If you have put your own there, those are used. In a folder with several movies, each movie's pictures have its ID in their names, and your own have to be called like the movie's file: <code>Some Movie (2001)-poster.jpg</code>, <code>Some Movie (2001)-fanart.jpg</code>.</li>
 </ul>
 <h3>TV shows, anime and cartoons</h3>
 <pre><code>TV Shows/
@@ -954,6 +955,7 @@ server {
   <li><strong>Anime</strong> absolute numbering: <code>[Group] Title - 01 [1080p].mkv</code> (spaced dash). The season comes from the <code>Season N</code> folder, else season 1.</li>
   <li>Include the year (or a Sonarr qualifier like <code>(US)</code>) in the show folder: since v2.6 a show must match its folder's name and year before it is accepted automatically.</li>
   <li>Episodes in a folder for several shows, such as a download folder, go by the show's name in the file name.</li>
+  <li>A show's <code>poster.jpg</code> and <code>fanart.jpg</code> are in its folder, and a season's <code>poster.jpg</code> in the season's.</li>
 </ul>
 <h3>Music</h3>
 <p>Tags come first (ID3, Vorbis comments, MP4; MusicBrainz IDs and ReplayGain included). Without tags the folder layout <code>Artist/Album/01 - Track.ext</code> is used. Multi-disc albums are recognised from <code>DISCNUMBER</code> tags, <code>CD1</code>/<code>Disc 2</code> folders, or <code>1-05 Title</code> file names. Featured artists come from Picard's <code>ARTISTS</code> tag or &ldquo;feat.&rdquo; in the artist or title.</p>
@@ -975,7 +977,7 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
   <li>Scan a library with <strong>Scan</strong> on its page, or let its <em>Scan interval</em> run it. A <code>scan_library</code> scheduled task can also scan all or one library on a cron schedule.</li>
   <li>A file that has disappeared, or whose drive is offline, leaves the library at the next full scan. If it, or another copy of it, is there within 30 days, it is back with its watch progress and your edits. Settings &#9656; System &#9656; <em>Remember missing files for</em> changes the period. A scan that finds less than half of the known files hides nothing.</li>
   <li>Files that are really HLS/DASH/concat/SDP playlists are refused at scan and playback (<code>UNSUPPORTED_CONTAINER</code>).</li>
-  <li>The banner at the top of the web app (&ldquo;Filling in artwork&rdquo;) reports items still waiting for artwork; the <em>Refresh missing artwork</em> task runs every two hours and retries each item at most once a day, longest-waiting first. After fixing an API key, set the task's config to <code>{"retry_after_hours": 0}</code> in Settings &#9656; Tasks, use <strong>Run now</strong>, then remove it again, to retry everything at once.</li>
+  <li>The banner at the top of the web app (&ldquo;Filling in artwork&rdquo;) reports items still waiting for artwork; the <em>Refresh missing artwork</em> task runs every two hours and retries each item at most once a day, longest-waiting first. After fixing an API key, set the task's config to <code>{"retry_after_hours": 0}</code> in Settings &#9656; Tasks, use <strong>Run now</strong>, then remove it again, to retry everything at once. What is left of a run's limit of 200 items goes to titles that share one picture, until each has its own.</li>
 </ul>
 
 <h2 id="s5-5"><span class="num">5.5</span>Metadata agents and API keys</h2>
@@ -991,7 +993,7 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
   <tr><td>Arr Notifications API Key</td><td>Authenticates Radarr/Sonarr webhooks to OnScreen</td><td>No arr webhooks.</td></tr>
   <tr><td>Scrobbling apps (Last.fm, Trakt)</td><td>App credentials users' scrobbling links run under</td><td>No Last.fm/Trakt.</td></tr>
 </table>
-<p>AniList (anime) and MusicBrainz (music) need no key. Logos, banners and disc art are taken first from files next to your media with Kodi's names (<code>clearlogo.png</code>/<code>logo.png</code>, <code>banner.jpg</code>, <code>disc.png</code>/<code>discart.png</code>/<code>cdart.png</code>).</p>
+<p>AniList (anime) and MusicBrainz (music) need no key. Logos, banners and disc art are taken first from files in a title's own folder with Kodi's names (<code>clearlogo.png</code>/<code>logo.png</code>, <code>banner.jpg</code>, <code>disc.png</code>/<code>discart.png</code>/<code>cdart.png</code>).</p>
 
 <h2 id="s5-6"><span class="num">5.6</span>Language and episode order</h2>
 <p><strong>Metadata language</strong> (library settings): movie and TV titles, summaries, genres, seasons and episodes come from TMDB in this language where TMDB has a translation; a missing summary falls back to English. Searches stay in English, so automatic matching is unaffected.</p>

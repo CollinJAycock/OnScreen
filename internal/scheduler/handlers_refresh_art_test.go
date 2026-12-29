@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +34,64 @@ func (s *stubMissingArtLister) ListItemsMissingArtDue(_ context.Context, limit i
 func (s *stubMissingArtLister) TouchEnrichAttempt(_ context.Context, id uuid.UUID) error {
 	s.touched = append(s.touched, id)
 	return nil
+}
+
+// stubSharedArt records how many titles a run had room for.
+type stubSharedArt struct {
+	limits []int
+	retry  time.Duration
+	result [3]int
+	err    error
+}
+
+func (s *stubSharedArt) GiveOwnPictures(_ context.Context, limit int, retryAfter time.Duration) (settled, failed, left int, err error) {
+	s.limits, s.retry = append(s.limits, limit), retryAfter
+	return s.result[0], s.result[1], s.result[2], s.err
+}
+
+// Titles that share a picture get what is left of a run's limit.
+func TestRefreshMissingArt_SharedArt(t *testing.T) {
+	items := func(n int) (out []media.ArtBackfillItem) {
+		for range n {
+			out = append(out, media.ArtBackfillItem{ID: uuid.New()})
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name    string
+		missing int
+		result  [3]int
+		err     error
+		limits  []int
+		want    string
+	}{
+		{"nothing else to do", 0, [3]int{3, 1, 7}, nil, []int{10}, "no items missing art; own_pictures=3 failed=1 left=7"},
+		{"after the missing ones", 4, [3]int{6, 0, 2}, nil, []int{6}, "candidates=4 refreshed=4 failed=0; own_pictures=6 failed=0 left=2"},
+		{"no room", 10, [3]int{9, 9, 9}, nil, nil, "candidates=10 refreshed=10 failed=0"},
+		{"none shares a picture", 0, [3]int{}, nil, []int{10}, "no items missing art"},
+		{"it fails", 0, [3]int{}, errors.New("connection lost"), []int{10}, "no items missing art"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shared := &stubSharedArt{result: tc.result, err: tc.err}
+			h := NewRefreshMissingArtHandler(&stubMissingArtLister{items: items(tc.missing)}, &stubMissingArtEnricher{}, slog.Default()).WithSharedArt(shared)
+			got, err := h.Run(context.Background(), []byte(`{"limit": 10, "retry_after_hours": 5}`))
+			if err != nil || got != tc.want {
+				t.Errorf("%q, %v; want %q", got, err, tc.want)
+			}
+			if !slices.Equal(shared.limits, tc.limits) || len(tc.limits) > 0 && shared.retry != 5*time.Hour {
+				t.Errorf("room for %v, resting %v; want %v", shared.limits, shared.retry, tc.limits)
+			}
+		})
+	}
+	t.Run("the server is stopping", func(t *testing.T) {
+		ctx, stop := context.WithCancel(context.Background())
+		stop()
+		shared := &stubSharedArt{}
+		h := NewRefreshMissingArtHandler(&stubMissingArtLister{}, &stubMissingArtEnricher{}, slog.Default()).WithSharedArt(shared)
+		if _, err := h.Run(ctx, nil); err != nil || len(shared.limits) > 0 {
+			t.Errorf("went on: %v, %v", shared.limits, err)
+		}
+	})
 }
 
 type stubMissingArtEnricher struct {

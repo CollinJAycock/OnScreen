@@ -74,6 +74,8 @@ var requiredSystemTasks = []systemTask{
 		// library's movies + shows, cheap enough at this cadence —
 		// and clears confirmed-dangling references so they re-enter
 		// the missing-art pool instead of 404ing on every client.
+		// What is left of a run's limit goes to titles that share a
+		// picture, until each has its own (scanner.GiveOwnPictures).
 		cronExpr: "23 */2 * * *",
 		enabled:  true,
 	},

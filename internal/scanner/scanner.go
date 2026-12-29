@@ -869,6 +869,7 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	}
 
 	if s.agent != nil && len(enrichQueue) > 0 {
+		ctx := withFolderMemo(ctx) // the scan adds no more files
 		enrichConc := fileConcurrency
 		if enrichConc > 4 {
 			enrichConc = 4

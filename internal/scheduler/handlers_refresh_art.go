@@ -38,6 +38,14 @@ type MissingArtEnricher interface {
 	BackfillItem(ctx context.Context, itemID uuid.UUID) error
 }
 
+// SharedArtFixer gives titles that have one picture between them their own. A few
+// at a time: for a library whose films all lie in one folder, that is a lookup and two
+// pictures for each. It returns how many are settled, how many couldn't be looked up,
+// and how many are left for other runs. Satisfied by *scanner.Enricher.
+type SharedArtFixer interface {
+	GiveOwnPictures(ctx context.Context, limit int, retryAfter time.Duration) (settled, failed, left int, err error)
+}
+
 // defaultArtRetryAfter is how long a poster-less item rests after an
 // enrichment attempt before the scheduled backfill retries it. The task
 // runs every 2 h; without a rest the same newest 200 titles were re-run 12
@@ -130,6 +138,9 @@ type RefreshMissingArtHandler struct {
 	statDirs func() bool
 	// batchSize overrides artVerifyBatchSize in tests.
 	batchSize int32
+
+	// shared is set via WithSharedArt; nil leaves shared pictures alone.
+	shared SharedArtFixer
 }
 
 // NewRefreshMissingArtHandler constructs the handler.
@@ -161,6 +172,29 @@ func (h *RefreshMissingArtHandler) WithArtVerification(
 	h.stat = stat
 	h.statDirs = statDirs
 	return h
+}
+
+// WithSharedArt has each run also give titles that share a picture their own, as far
+// as the run's limit has room for them. Returns the handler for chaining.
+func (h *RefreshMissingArtHandler) WithSharedArt(fixer SharedArtFixer) *RefreshMissingArtHandler {
+	h.shared = fixer
+	return h
+}
+
+// giveOwnPictures is the last step of a run that has looked up as many items as used.
+// It returns what to add to the task's result line.
+func (h *RefreshMissingArtHandler) giveOwnPictures(ctx context.Context, limit, used int, retryAfter time.Duration) string {
+	if h.shared == nil || used >= limit || ctx.Err() != nil {
+		return ""
+	}
+	settled, failed, left, err := h.shared.GiveOwnPictures(ctx, limit-used, retryAfter)
+	if err != nil {
+		h.logger.WarnContext(ctx, "refresh_missing_art: give titles their own pictures", "err", err)
+	}
+	if settled+failed+left == 0 {
+		return ""
+	}
+	return fmt.Sprintf("; own_pictures=%d failed=%d left=%d", settled, failed, left)
 }
 
 func (h *RefreshMissingArtHandler) verificationWired() bool {
@@ -246,7 +280,7 @@ func (h *RefreshMissingArtHandler) Run(ctx context.Context, rawCfg json.RawMessa
 	}
 
 	if len(cands) == 0 {
-		return verifySummary + "no items missing art", nil
+		return verifySummary + "no items missing art" + h.giveOwnPictures(ctx, int(cfg.Limit), 0, retryAfter), nil
 	}
 
 	var refreshed, failed int
@@ -278,7 +312,8 @@ func (h *RefreshMissingArtHandler) Run(ctx context.Context, rawCfg json.RawMessa
 		refreshed++
 	}
 
-	return fmt.Sprintf("%scandidates=%d refreshed=%d failed=%d", verifySummary, len(cands), refreshed, failed), nil
+	return fmt.Sprintf("%scandidates=%d refreshed=%d failed=%d", verifySummary, len(cands), refreshed, failed) +
+		h.giveOwnPictures(ctx, int(cfg.Limit), len(cands), retryAfter), nil
 }
 
 // artVerifyStats aggregates one verification sweep for the task's result line.

@@ -480,6 +480,10 @@ type Querier interface {
 	// MoveEpisode puts an episode in a season of another show, without the
 	// metadata it had from the old one.
 	MoveEpisode(ctx context.Context, id, seasonID uuid.UUID, title string) error
+	// ListTitlesInFolder returns the live films, shows and books with active files
+	// below a folder. ListSharedArt returns the titles that have a picture in common.
+	ListTitlesInFolder(ctx context.Context, libraryID uuid.UUID, folderPrefix string) ([]FolderTitle, error)
+	ListSharedArt(ctx context.Context) ([]SharedArt, error)
 	// ListItemFilePaths returns the live items of one type at the top of a
 	// library; of each only the ID, Type, TMDBID and FilePaths.
 	ListItemFilePaths(ctx context.Context, libraryID uuid.UUID, itemType string) ([]RememberedItem, error)
@@ -946,6 +950,46 @@ func (s *Service) ListItemsWithArt(ctx context.Context, afterID uuid.UUID, limit
 		return nil, fmt.Errorf("list media items with art: %w", err)
 	}
 	return items, nil
+}
+
+// FolderTitle is a film, show or book, and one of the files that it has below a folder.
+type FolderTitle struct {
+	ID            uuid.UUID
+	Title         string
+	OriginalTitle *string
+	Year          *int
+	FilePath      string
+}
+
+// ListTitlesInFolder returns the films, shows and books of a library that have files
+// below a folder. Read from the primary: a scan asks it about files that it has just
+// added.
+func (s *Service) ListTitlesInFolder(ctx context.Context, libraryID uuid.UUID, folder string) ([]FolderTitle, error) {
+	titles, err := s.rw.ListTitlesInFolder(ctx, libraryID, strings.TrimRight(folder, `/\`)+string(filepath.Separator))
+	if err != nil {
+		return nil, fmt.Errorf("list the titles in %s: %w", folder, err)
+	}
+	return titles, nil
+}
+
+// SharedArt is a film, show, season or book, and a picture that it has together with
+// another one.
+type SharedArt struct {
+	ItemID      uuid.UUID
+	LibraryID   uuid.UUID
+	Kind        string // "poster", "fanart", "logo", "banner" or "disc"
+	Path        string
+	AttemptedAt *time.Time // when the item was last looked up
+}
+
+// ListSharedArt returns the titles that have a picture in common, those of one
+// picture together.
+func (s *Service) ListSharedArt(ctx context.Context) ([]SharedArt, error) {
+	shared, err := s.ro.ListSharedArt(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the titles that share pictures: %w", err)
+	}
+	return shared, nil
 }
 
 // ClearItemArtPaths NULLs the selected artwork paths on an item whose files

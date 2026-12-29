@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -493,7 +494,12 @@ type provider struct {
 	titles *[]string // by id
 }
 
+// titlesMu guards the titles of all providers: a scan looks several up at once.
+var titlesMu sync.Mutex
+
 func (p provider) id(title string) int {
+	titlesMu.Lock()
+	defer titlesMu.Unlock()
 	if i := slices.Index(*p.titles, title); i >= 0 {
 		return i
 	}
@@ -503,20 +509,30 @@ func (p provider) id(title string) int {
 func (p provider) SearchMovie(ctx context.Context, title string, _ int) (*metadata.MovieResult, error) {
 	return p.RefreshMovie(ctx, p.id(title))
 }
+func (p provider) title(id int) string {
+	titlesMu.Lock()
+	defer titlesMu.Unlock()
+	if id < 0 || id >= len(*p.titles) {
+		return ""
+	}
+	return (*p.titles)[id]
+}
 func (p provider) RefreshMovie(_ context.Context, id int) (*metadata.MovieResult, error) {
-	if id >= len(*p.titles) {
+	title := p.title(id)
+	if title == "" {
 		return nil, fmt.Errorf("movie %d: 404", id)
 	}
-	return &metadata.MovieResult{TMDBID: id, Title: (*p.titles)[id], Year: 2020, Summary: "about " + (*p.titles)[id], PosterURL: "poster", FanartURL: "fanart"}, nil
+	return &metadata.MovieResult{TMDBID: id, Title: title, Year: 2020, Summary: "about " + title, PosterURL: "poster", FanartURL: "fanart"}, nil
 }
 func (p provider) SearchTV(ctx context.Context, title string, _ int) (*metadata.TVShowResult, error) {
 	return p.RefreshTV(ctx, p.id(title))
 }
 func (p provider) RefreshTV(_ context.Context, id int) (*metadata.TVShowResult, error) {
-	if id >= len(*p.titles) {
+	title := p.title(id)
+	if title == "" {
 		return nil, fmt.Errorf("show %d: 404", id)
 	}
-	return &metadata.TVShowResult{TMDBID: id, Title: (*p.titles)[id], Summary: "about " + (*p.titles)[id], PosterURL: "poster", FanartURL: "fanart"}, nil
+	return &metadata.TVShowResult{TMDBID: id, Title: title, Summary: "about " + title, PosterURL: "poster", FanartURL: "fanart"}, nil
 }
 func (provider) GetSeason(_ context.Context, _, season int) (*metadata.SeasonResult, error) {
 	return &metadata.SeasonResult{Number: season, Name: fmt.Sprintf("Season %d", season), PosterURL: "poster"}, nil

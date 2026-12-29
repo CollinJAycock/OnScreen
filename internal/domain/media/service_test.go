@@ -416,6 +416,10 @@ func (m *mockQuerier) MoveMissingFile(_ context.Context, id uuid.UUID, oldPath, 
 func (m *mockQuerier) ListVersionsOfItems(context.Context, []uuid.UUID) ([]FileRef, error) {
 	return nil, nil
 }
+func (m *mockQuerier) ListTitlesInFolder(context.Context, uuid.UUID, string) ([]FolderTitle, error) {
+	return nil, nil
+}
+func (m *mockQuerier) ListSharedArt(context.Context) ([]SharedArt, error) { return nil, nil }
 func (m *mockQuerier) ListItemFilePaths(context.Context, uuid.UUID, string) ([]RememberedItem, error) {
 	return m.live, nil
 }

@@ -5641,6 +5641,60 @@ func (q *Queries) ListScopeAncestors(ctx context.Context, arg ListScopeAncestors
 	return items, nil
 }
 
+const listSharedArt = `-- name: ListSharedArt :many
+SELECT shared.id, shared.library_id, shared.kind::text AS kind, shared.path::text AS path, shared.last_enrich_attempted_at
+FROM (
+    SELECT mi.id, mi.library_id, mi.type, mi.index, mi.created_at, mi.last_enrich_attempted_at, art.kind, art.path,
+           COUNT(*) OVER (PARTITION BY mi.library_id, art.kind, art.path) AS titles
+    FROM media_items mi
+    CROSS JOIN LATERAL (VALUES ('poster', mi.poster_path), ('fanart', mi.fanart_path), ('logo', mi.logo_path),
+                               ('banner', mi.banner_path), ('disc', mi.disc_art_path)) AS art(kind, path)
+    WHERE mi.type IN ('movie', 'show', 'season', 'book')
+      AND mi.deleted_at IS NULL
+      AND art.path <> ''
+) shared
+WHERE shared.titles > 1
+ORDER BY shared.library_id, shared.path, shared.kind, shared.type, shared.index, shared.created_at, shared.id
+`
+
+type ListSharedArtRow struct {
+	ID                    uuid.UUID          `json:"id"`
+	LibraryID             uuid.UUID          `json:"library_id"`
+	Kind                  string             `json:"kind"`
+	Path                  string             `json:"path"`
+	LastEnrichAttemptedAt pgtype.Timestamptz `json:"last_enrich_attempted_at"`
+}
+
+// The live films, shows, seasons and books whose picture is also that of another one
+// of their library, a row for each such picture, those of one picture together. Up to
+// v3.2.1, films in one folder all got the first one's poster.jpg, and the seasons of a
+// new show that of the season whose file was looked up first.
+func (q *Queries) ListSharedArt(ctx context.Context) ([]ListSharedArtRow, error) {
+	rows, err := q.db.Query(ctx, listSharedArt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSharedArtRow{}
+	for rows.Next() {
+		var i ListSharedArtRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.LibraryID,
+			&i.Kind,
+			&i.Path,
+			&i.LastEnrichAttemptedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listShowFiles = `-- name: ListShowFiles :many
 SELECT show.id, show.title, show.original_title,
        array_agg(mf.file_path ORDER BY mf.created_at, mf.file_path)::text[] AS file_paths,
@@ -5775,6 +5829,64 @@ func (q *Queries) ListShowsInFolder(ctx context.Context, arg ListShowsInFolderPa
 			&i.Title,
 			&i.OriginalTitle,
 			&i.FilePaths,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTitlesInFolder = `-- name: ListTitlesInFolder :many
+SELECT DISTINCT ON (top.id) top.id, top.title, top.original_title, top.year, mf.file_path
+FROM media_files mf
+JOIN media_items mi          ON mi.id = mf.media_item_id AND mi.deleted_at IS NULL
+LEFT JOIN media_items season ON season.id = mi.parent_id
+JOIN media_items top         ON top.id = COALESCE(season.parent_id, mi.id) AND top.deleted_at IS NULL
+WHERE mf.status = 'active'
+  AND mf.file_path LIKE $1::TEXT || '%' ESCAPE '\'
+  AND top.library_id = $2
+  AND top.type IN ('movie', 'show', 'book')
+ORDER BY top.id, mf.created_at, mf.file_path
+LIMIT 50
+`
+
+type ListTitlesInFolderParams struct {
+	FolderPrefix string    `json:"folder_prefix"`
+	LibraryID    uuid.UUID `json:"library_id"`
+}
+
+type ListTitlesInFolderRow struct {
+	ID            uuid.UUID `json:"id"`
+	Title         string    `json:"title"`
+	OriginalTitle *string   `json:"original_title"`
+	Year          *int32    `json:"year"`
+	FilePath      string    `json:"file_path"`
+}
+
+// The live films, shows and books of a library with an active file below a folder, each
+// with one of them, the oldest. A title that has a folder to itself keeps its pictures
+// there as poster.jpg and fanart.jpg. In a folder with others, these would be all of
+// theirs (scanner.artPlace). Whose folder it is takes no more than 50 of them.
+// folder_prefix must be LIKE-escaped by the caller and end with the path separator.
+func (q *Queries) ListTitlesInFolder(ctx context.Context, arg ListTitlesInFolderParams) ([]ListTitlesInFolderRow, error) {
+	rows, err := q.db.Query(ctx, listTitlesInFolder, arg.FolderPrefix, arg.LibraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTitlesInFolderRow{}
+	for rows.Next() {
+		var i ListTitlesInFolderRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.OriginalTitle,
+			&i.Year,
+			&i.FilePath,
 		); err != nil {
 			return nil, err
 		}
@@ -6960,9 +7072,9 @@ func (q *Queries) SetEpisodeIndexEnd(ctx context.Context, arg SetEpisodeIndexEnd
 
 const setMediaItemExtraArt = `-- name: SetMediaItemExtraArt :exec
 UPDATE media_items
-SET logo_path     = COALESCE($1::text, logo_path),
-    banner_path   = COALESCE($2::text, banner_path),
-    disc_art_path = COALESCE($3::text, disc_art_path),
+SET logo_path     = NULLIF(COALESCE($1::text, logo_path), ''),
+    banner_path   = NULLIF(COALESCE($2::text, banner_path), ''),
+    disc_art_path = NULLIF(COALESCE($3::text, disc_art_path), ''),
     updated_at    = NOW()
 WHERE id = $4 AND deleted_at IS NULL
 `
@@ -6978,7 +7090,8 @@ type SetMediaItemExtraArtParams struct {
 // A NULL argument keeps the stored path, the same COALESCE rule
 // UpdateMediaItemMetadata applies to poster and fanart, so a provider that
 // has no logo this time doesn't wipe the one a previous pass (or the
-// operator's own clearlogo.png) supplied. Artwork isn't lockable.
+// operator's own clearlogo.png) supplied. An empty one clears it: that is for a
+// picture that belongs to another title. Artwork isn't lockable.
 func (q *Queries) SetMediaItemExtraArt(ctx context.Context, arg SetMediaItemExtraArtParams) error {
 	_, err := q.db.Exec(ctx, setMediaItemExtraArt,
 		arg.LogoPath,
