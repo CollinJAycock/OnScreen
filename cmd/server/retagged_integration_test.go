@@ -207,6 +207,45 @@ func TestIntegration_Retagged_KeepsTheEntries(t *testing.T) {
 	}
 }
 
+// Two discs were two albums by their titles, "Blue Moves (Disc 1)" and "(Disc 2)", and get one
+// title. That is one album, if the tags have the numbers of the discs. If not, the songs say
+// that they are two.
+func TestIntegration_Retagged_TwoDiscs(t *testing.T) {
+	first, second := []string{"01 Tonight", "02 Chameleon"}, []string{"01 Crazy Water", "02 Shoulder Holster"}
+	for _, numbered := range []bool{true, false} {
+		t.Run(fmt.Sprintf("numbered %v", numbered), func(t *testing.T) {
+			f := newMissingFixture(t, "music")
+			tag := func(titles [2]string) (paths []string) {
+				for disc, songs := range [][]string{first, second} {
+					for _, song := range songs {
+						tags := []string{"ARTIST=Elton John", "ALBUM=" + titles[disc], "TRACKNUMBER=" + song[:2], "TITLE=" + song[3:]}
+						if numbered {
+							tags = append(tags, fmt.Sprint("DISCNUMBER=", disc+1))
+						}
+						paths = append(paths, f.put(fmt.Sprintf("Blue Moves/%c/%s.flac", 'A'+disc, song), tags...))
+					}
+				}
+				return paths
+			}
+			paths := tag([2]string{"Blue Moves (Disc 1)", "Blue Moves (Disc 2)"})
+			f.scan()
+			entries := f.entriesOf(paths)
+			f.use(entries[0])
+			f.use(entries[2])
+			tag([2]string{"Blue Moves", "Blue Moves"})
+			f.scan()
+			want := []string{"Elton John / Blue Moves: 1-01 Tonight, 1-02 Chameleon, 2-01 Crazy Water, 2-02 Shoulder Holster"}
+			if !numbered {
+				want = []string{"Elton John / Blue Moves: 01 Tonight, 02 Chameleon", "Elton John / Blue Moves: 01 Crazy Water, 02 Shoulder Holster"}
+			}
+			f.wantMusic("with one title", want...)
+			f.wantEntriesOf("with one title", paths, entries)
+			f.wantUsed("with one title", entries[0])
+			f.wantUsed("with one title", entries[2])
+		})
+	}
+}
+
 // A CD was ripped without titles, and gets them later.
 func TestIntegration_Retagged_FirstTitles(t *testing.T) {
 	f := newMissingFixture(t, "music")
