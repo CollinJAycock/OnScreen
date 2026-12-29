@@ -669,6 +669,8 @@ export TMDB_API_KEY="your-key"
 ```
 
 Or place these in an environment file and load with your init system (see systemd example below).
+Either way, make `SECRET_KEY` only once and keep it: with another key the server
+[can't read what it has stored](key-rotation.md).
 
 ### 4. Run migrations
 
@@ -955,7 +957,9 @@ Back up the database first (see [Database backups](#database-backups)).
    the volume. That is so with `docker-compose.truenas.yml`,
    `docker-compose.ha.yml` and the Compose file in the admin guide until now
    (the new ones have it), and perhaps with a compose file, a `docker run`
-   command or a TrueNAS app of your own.
+   command or a TrueNAS app of your own. If you used the README's `docker run`
+   command, the `SECRET_KEY` is only in the container as well:
+   [save it](../README.md#docker-recommended) before you remove that.
 2. **Pull the new image** (`ghcr.io/collinjaycock/onscreen:3.3`, or `:3.3.0`;
    `:3` follows it too) or install the new binaries. Nothing has to be
    configured, and a compose file you already have keeps working. In the file
@@ -1258,6 +1262,10 @@ TLS_KEY_FILE=/etc/onscreen/tls/privkey.pem
 ```
 
 When both are set the server uses `ListenAndServeTLS` on `LISTEN_ADDR` (commonly retargeted to `:443`). Setting only one is a startup error so you don't accidentally deploy thinking HTTPS is on.
+
+With Docker, mount both files into the container, readable for the user it runs as, and name both variables under the server's `environment:` in the Compose file, or in the app's settings. In `.env` alone they do nothing. The container then counts as unhealthy although the server works, with an uploaded certificate too, because its health check asks port 7070 over plain HTTP. Let it ask the metrics port instead, which stays plain HTTP: under the server's `healthcheck:`, write `test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:7071/health/live || exit 1"]`.
+
+On Windows, restart the service after you have added them to `.env`. If you change them later, run the installer, or `install-service.ps1`, again: the service may have a copy of its own by then.
 
 **Or upload a cert in the UI.** If you'd rather not put cert files on disk, leave the env vars unset and paste the certificate + key under **Settings ▸ Security ▸ HTTPS / TLS** instead. They're stored encrypted in the database and loaded into memory at startup (restart-required). The env file paths, when set, take precedence. This is cluster-wide — the common single-host / wildcard-cert case; for per-host certs across a cluster, use the env path on each node or a reverse proxy. The same renewal caveat applies: the server doesn't auto-renew, so re-upload and restart on renewal.
 

@@ -37,6 +37,11 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   file or a TrueNAS app of your own. Adding the missing mount replaces the
   container too, so copy them out before that. See "Database backups" in
   [docs/deployment.md](docs/deployment.md).
+- **If you started OnScreen with the `docker run` command in the README** from
+  before v3.3, its `SECRET_KEY` is only in that container. Save it before you
+  remove the container; the [README](README.md#docker-recommended) says how.
+  Without it the server can't read the API keys and passwords entered in
+  Settings, and codes from authenticator apps stop working.
 - **In a compose file of your own, or one copied from our docs,** add
   `restart: unless-stopped` to `postgres` and `valkey`. Without it they stay
   off after a reboot, and OnScreen with them.

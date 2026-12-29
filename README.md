@@ -122,10 +122,17 @@ For the full feature comparison vs Plex / Emby / Jellyfin (14 sections, plus "Wh
 Release images are published to `ghcr.io/collinjaycock/onscreen` (tags `3.3.0`, `3.3`, `3`). The quickest start is the Compose file at [on-screen.tv/install.html](https://on-screen.tv/install.html), which brings PostgreSQL and Valkey with it. To build your own instead: `docker build -f docker/Dockerfile -t onscreen .`
 
 ```bash
+# Make the key once, keep the file, and run this in the folder it is in:
+# OnScreen encrypts the API keys and passwords you enter in Settings with it,
+# and can't read them with another key.
+# Updating a container that you started without this file? Save its key first:
+#   docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' CONTAINER | grep '^SECRET_KEY=' > onscreen.env
+grep -qs '^SECRET_KEY=.' onscreen.env || echo "SECRET_KEY=$(openssl rand -hex 32)" > onscreen.env
+
 docker run -p 7070:7070 \
+  --env-file onscreen.env \
   -e DATABASE_URL="postgres://onscreen:${DB_PASS}@postgres:5432/onscreen?sslmode=disable" \
   -e VALKEY_URL="redis://valkey:6379" \
-  -e SECRET_KEY="$(openssl rand -hex 32)" \
   -v /your/media:/media:ro \
   -v onscreen-backups:/var/backups/onscreen \
   ghcr.io/collinjaycock/onscreen:3.3.0

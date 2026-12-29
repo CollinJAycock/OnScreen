@@ -21,6 +21,7 @@ clients/xbox/shell/
 **/.env
 **/.env.*
 .onscreen-deploy.env
+**/onscreen.env
 **/*.pem
 **/*.key
 **/*.p12
