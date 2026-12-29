@@ -147,6 +147,11 @@
         // recovery code still does (or an admin's reset): switch to it.
         useRecoveryCode = true;
         error = t('login.totpLocked');
+      } else if (e instanceof ApiRequestError && e.code === 'TOTP_SECRET_UNREADABLE') {
+        // The server's SECRET_KEY isn't the one this account's authenticator
+        // was set up under: the right code can't work here either.
+        useRecoveryCode = true;
+        error = t('login.totpUnreadable');
       } else {
         error = e instanceof Error ? e.message : t('login.verificationFailed');
       }

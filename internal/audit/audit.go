@@ -60,7 +60,9 @@ const (
 	// session waits on /auth/totp/verify. user_id/target are the account.
 	ActionLoginTOTPPending = "auth.login_totp_pending"
 	// ActionTOTPFailed: a wrong (or capped) second factor at sign-in for a
-	// valid challenge. detail.locked is true when a guess cap refused it.
+	// valid challenge. detail.locked is true when a guess cap refused it;
+	// detail.secret_unreadable when it was an authenticator code and the
+	// account's stored secret doesn't open with this server's SECRET_KEY.
 	ActionTOTPFailed     = "auth.totp_failed"
 	ActionItemEnrich     = "item.enrich"
 	ActionItemMatchApply = "item.match_apply"

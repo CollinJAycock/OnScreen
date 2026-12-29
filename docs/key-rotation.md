@@ -1,11 +1,11 @@
 # Rotating `SECRET_KEY`
 
-`SECRET_KEY` does double duty: it signs PASETO access tokens / HLS segment
+`SECRET_KEY` does double duty: it protects the PASETO access, asset and stream
 tokens **and** it's the AES-256-GCM key for the secrets OnScreen stores at rest:
 
-- secret-bearing **server settings** — TMDB / TVDB / arr / OpenSubtitles API
-  keys, OIDC / SAML / LDAP / SMTP configs, object-storage credentials, and the
-  uploaded TLS private key (stored with an `encv2:` prefix in `server_settings`;
+- secret-bearing **server settings** — TMDB / TVDB / OMDb / fanart.tv / arr /
+  OpenSubtitles API keys, OIDC / SAML / LDAP / SMTP configs, object-storage
+  credentials, and the uploaded TLS private key (stored with an `encv2:` prefix in `server_settings`;
   legacy `encv1:` rows are still read and are upgraded on rotation);
 - **webhook signing secrets** (`webhook_endpoints.secret`), per-user **TOTP
   secrets** (`users.totp_secret`) and per-user **ListenBrainz scrobble
@@ -31,10 +31,35 @@ tokens **and** it's the AES-256-GCM key for the secrets OnScreen stores at rest:
   row id.
 
 So you can't just swap `SECRET_KEY` and restart — the new key can't decrypt the
-old ciphertext, webhook delivery refuses to send unsigned, and 2FA logins break.
-Use the `rotate-key` tool to re-encrypt everything old-key → new-key first.
+old ciphertext, webhook delivery refuses to send unsigned, and two-factor
+sign-in takes only recovery codes, no codes from an authenticator app.
+Use the `rotate-key` tool to re-encrypt everything old-key → new-key first. If
+the key has already been swapped, or a backup was restored on a server with
+another key, see
+[If the key was changed without `rotate-key`](#if-the-key-was-changed-without-rotate-key).
 
 ## Procedure
+
+`rotate-key` isn't in the images and installers. Get the source of the version
+your server runs, and run the commands below in it, with Go installed:
+
+```sh
+git clone --branch v3.3.0 https://github.com/CollinJAycock/OnScreen
+cd OnScreen
+```
+
+`<address>` is the server's `DATABASE_URL`. With Docker Compose the `postgres` in
+it is a name that only the containers know. If your Compose file publishes port
+5432, write `localhost` instead. If it doesn't, put this in front of the
+commands, on the same line. It needs no Go:
+
+```sh
+docker run --rm --network onscreen_default -v "${PWD}:/src" -w /src golang:1.26
+```
+
+On Windows, use PowerShell for that, because Git Bash rewrites `/src`.
+`onscreen_default` is the network of our Compose files; `docker network ls`
+shows yours.
 
 1. **Generate the new key:**
 
@@ -45,31 +70,26 @@ Use the `rotate-key` tool to re-encrypt everything old-key → new-key first.
 2. **Dry run** (reads only — reports what it would change, commits nothing):
 
    ```sh
-   OLD_SECRET_KEY=<current> SECRET_KEY=<new> DATABASE_URL=<dsn> \
-     go run ./cmd/rotate-key
+   go run ./cmd/rotate-key -old-key '<current>' -new-key '<new>' -database-url '<address>'
    ```
 
    Expect a per-table summary like `rotated=3 skipped=0`. If everything shows
-   `rotated=0 skipped=N`, `OLD_SECRET_KEY` isn't the key currently in use —
+   `rotated=0 skipped=N`, `-old-key` isn't the key currently in use —
    stop and fix it before applying.
 
 3. **Apply** (single transaction; rolls back on any error):
 
    ```sh
-   OLD_SECRET_KEY=<current> SECRET_KEY=<new> DATABASE_URL=<dsn> \
-     go run ./cmd/rotate-key -apply
+   go run ./cmd/rotate-key -old-key '<current>' -new-key '<new>' -database-url '<address>' -apply
    ```
 
    If the old key **leaked** (a placeholder or default key, an exposed `.env`,
    a compromised host), add `-revoke-sessions`; see
-   [If the old key leaked](#if-the-old-key-leaked):
+   [If the old key leaked](#if-the-old-key-leaked).
 
-   ```sh
-   OLD_SECRET_KEY=<current> SECRET_KEY=<new> DATABASE_URL=<dsn> \
-     go run ./cmd/rotate-key -apply -revoke-sessions
-   ```
-
-4. **Restart** every server and worker with the **new** `SECRET_KEY`.
+4. **Restart** every server and worker with the **new** `SECRET_KEY`. A restart
+   alone doesn't give it to them everywhere: see
+   [Giving a server another key](#giving-a-server-another-key).
 
 Run steps 3–4 in a maintenance window with the server stopped (or briefly
 after) — it avoids a race where the running server re-encrypts a setting with
@@ -85,11 +105,143 @@ the old key between the dry run and the apply.
   `SECRET_KEY`, so every device stays signed in (its next refresh mints tokens
   under the new key) and every API key keeps working. Users are **not** signed
   out unless you pass `-revoke-sessions`.
-- **In-flight HLS streams reconnect** — segment tokens were signed by the old
-  key.
+- **Videos that the server is converting break off** at the restart, as at any
+  other restart.
 - Values the old key can't decrypt are **left untouched and reported as
-  skipped** — the tool never clobbers data, so a wrong `OLD_SECRET_KEY` is safe
+  skipped** — the tool never clobbers data, so a wrong `-old-key` is safe
   (it just rotates nothing).
+
+## Giving a server another key
+
+| Install | What to do |
+|---|---|
+| Docker Compose | Change it in `.env`, then run the `docker compose … up -d` you always start it with, including its `-f` options. `restart` keeps the key from before. |
+| `docker run` | Remove the container and create it again with the other key. In a file for `--env-file`, write it without quotation marks. |
+| Unraid, TrueNAS app | Change it in the settings of the container or app, without quotation marks, and save them. |
+| Windows installer, full server | Change it in `.env` in the install folder, then run the installer again: the service has a copy of its own. |
+| Windows installer, worker only | Change it in `.env` in the install folder, then restart the PC and sign in. |
+| Windows zip | Change it in `.env`, then run `install-service.ps1` again: the service has a copy of its own. |
+| Linux | Change it in `.env`, or in the file that the service names as `EnvironmentFile`, then restart the service. |
+
+Separate workers need the same key as the server.
+
+With Docker, Unraid and TrueNAS this replaces the container. If nothing is
+mounted at `/var/backups/onscreen`, copy the nightly backups out first
+([how](deployment.md#database-backups)).
+
+## If the key was changed without `rotate-key`
+
+The server has another key than before: it was changed or lost, or a backup was
+restored on a server with a key of its own. What was stored under the old key is
+still there, but the server can't read it. That is everything in the list at the
+top of this page, two-factor secrets and the keys and passwords entered in
+Settings among it. Accounts, their passwords and the watch history aren't
+affected.
+
+### If you have the old key
+
+Look for it before you give it up. It is the value of `SECRET_KEY`, without the
+quotation marks around it:
+
+- in the old server's `.env` file, or in a backup of it. Uninstalling OnScreen on
+  Windows leaves the file behind; open it as administrator.
+- in the settings of the old container, a stopped one too:
+  `docker inspect CONTAINER`.
+- in the `.env` file of a separate worker.
+- under **Settings ▸ Transcode**, if the old server still runs.
+
+[Give it back to the server](#giving-a-server-another-key) before anyone opens
+Settings. Everything stored under it can be read again then, and codes from
+authenticator apps work. What was stored under the new key can't be read any
+more, and that includes two-factor sign-in that somebody has set up again
+meanwhile.
+
+Opening Settings replaces the key for the notifications from Radarr, Sonarr and
+Lidarr, and saving **Settings ▸ General** empties the other API keys on that
+page. What was replaced has to be entered again.
+
+Keep the new key and run `rotate-key` instead if something under it is worth
+keeping, if the old key has leaked, or if the server refuses the old key as a
+placeholder. Stop the server first:
+
+```sh
+go run ./cmd/rotate-key -old-key '<the old key>' -new-key '<the key the server has now>' -database-url '<address>' -apply
+```
+
+It skips what is already under the new key, so a few skipped values are normal
+here. If the old key leaked or is a placeholder, add `-revoke-sessions`: everyone
+signs in again, and API keys have to be made again
+([why](#if-the-old-key-leaked)).
+
+### If the old key is gone
+
+[Look for it](#if-you-have-the-old-key) first, because what was stored under it
+has to be set up again, and for that an admin has to sign in. If none can,
+because they only had single sign-on or LDAP, or have no recovery code left,
+start with [If no admin can get in](#if-no-admin-can-get-in). This order is best:
+
+1. **HTTPS, if you uploaded the certificate in Settings.** The server answers
+   with plain HTTP now. Open it in a private window, with `http://` instead of
+   `https://` and on the same port (add `:443` if the address had none), on the
+   server itself or in your home network, because nothing is encrypted. Don't use
+   a normal window: a browser that has used the server over HTTPS may refuse to
+   open it, or it takes your sign-in, shows the sign-in page again and has used
+   up a recovery code. Do step 2 in the private window, then upload the
+   certificate again under **Settings ▸ Security** and restart the server. Or
+   bring HTTPS back without signing in, with
+   [certificate files](deployment.md#built-in-https).
+2. **Two-factor sign-in.** The server can't check codes from an authenticator app
+   any more. Recovery codes still work, each of them once. (Servers before v3.3
+   refuse them too: update first.) Sign in with one, turn two-factor off with a
+   second one under **Settings ▸ Security** or **Account**, and set it up again.
+   If you are the only admin and have a single code left, sign in with it and
+   create a second admin under **Settings ▸ Users**: that one can reset yours.
+
+   Then turn two-factor off for the others with **Settings ▸ Users ▸ Reset
+   two-factor…**. Do your own first: while it is on, that dialog wants a recovery
+   code each time, and answers a code from the app with "password (or 2FA code)
+   incorrect". **Settings ▸ Audit Log** shows who was refused, with
+   `secret_unreadable: true`.
+3. **Single sign-on, LDAP and e-mail** are off until an admin enters their
+   settings again. Until then there are no password-reset mails either. With
+   SAML, also give OnScreen's metadata to the identity provider again: it has a
+   new certificate.
+4. **The other secrets** in the list at the top of this page. The key for the
+   notifications from Radarr, Sonarr and Lidarr looks as if it were still set
+   (`****`), but it's a new one that nobody knows, so enter yours again.
+   Last.fm and Trakt can't be linked again while the old links are stored:
+   `DELETE FROM user_scrobble;` [in the database](#getting-to-the-database)
+   removes them for everybody, ListenBrainz too.
+
+### If no admin can get in
+
+Change one admin's account [in the database](#getting-to-the-database). The
+answer has to be `UPDATE 1`. This turns two-factor off, for admins who have no
+recovery code left:
+
+```sql
+UPDATE users SET totp_secret = NULL, totp_enabled = false WHERE username = 'NAME';
+```
+
+This sets a password, for admins who only had single sign-on or LDAP:
+
+```sql
+UPDATE users SET password_hash = crypt('NEW PASSWORD', gen_salt('bf', 12)) WHERE username = 'NAME';
+```
+
+### Getting to the database
+
+- **Docker Compose:** `docker compose exec postgres psql -U postgres -d onscreen`,
+  with the `-f` options you always use. For the Linux bundle and the Windows zip
+  that is `docker compose -f docker-compose.deps.yml exec …`.
+- **`docker run`, Unraid, TrueNAS app:** `psql -U postgres -d onscreen` in the
+  console of the PostgreSQL container.
+- **Windows installer:** in PowerShell as administrator, with the address from
+  `.env`: `& "C:\Program Files\OnScreen\pgsql\bin\psql.exe" -d "<DATABASE_URL>"`.
+- **A PostgreSQL of your own:** `psql -d "<DATABASE_URL>"`, without `pool_…`
+  parameters in the address.
+
+In a Docker install from before v3.3 that wasn't converted, write `-U onscreen`.
 
 ## If the old key leaked
 
@@ -128,12 +280,7 @@ leaked, and check by hand:
 
 A `v1` row upgrades to `v2` the next time it is written — either by re-saving
 the setting in the admin UI, or by running `rotate-key`, which rewrites every
-row it touches in the current format. Rotating to the *same* key is therefore a
-safe way to upgrade the whole table:
-
-```sh
-OLD_SECRET_KEY=<current> SECRET_KEY=<current> DATABASE_URL=<dsn>   go run ./cmd/rotate-key -apply
-```
+row it touches in the current format.
 
 ## What it does NOT touch
 

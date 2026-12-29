@@ -167,6 +167,17 @@ func TestTOTPVerify_FailureIsAudited(t *testing.T) {
 	if detail["locked"] != true {
 		t.Errorf("detail.locked = %v, want true", detail["locked"])
 	}
+	if _, ok := detail["secret_unreadable"]; ok {
+		t.Errorf("detail = %v, want no secret_unreadable", detail)
+	}
+
+	// A code the server couldn't check, for want of the right SECRET_KEY, says
+	// so: this row is not somebody guessing.
+	svc.verifyErr = &TOTPFailedError{UserID: uid, Username: "alice", SecretUnreadable: true}
+	h.Verify(httptest.NewRecorder(), totpReq("POST", "/auth/totp/verify", `{"login_challenge_token":"c","code":"123456"}`, false))
+	if p, detail := awaitAudit(t, capture.ch); p.Action != audit.ActionTOTPFailed || detail["secret_unreadable"] != true || detail["locked"] != false {
+		t.Errorf("action %q, detail %v, want %q with secret_unreadable", p.Action, detail, audit.ActionTOTPFailed)
+	}
 
 	// A bad challenge names nobody, so it isn't audited.
 	svc.verifyErr = ErrInvalidTOTPChallenge

@@ -729,7 +729,11 @@ paths:
                     properties:
                       enabled: { type: boolean, enum: [false] }
         '400':
-          description: '`TOTP_BAD_CODE`: the code didn''t match (2FA is still on).'
+          description: |
+            `TOTP_BAD_CODE`: the code didn't match (2FA is still on).
+            `TOTP_SECRET_UNREADABLE`: it was an authenticator code, and the
+            account's stored secret doesn't open with the server's
+            `SECRET_KEY`; use a recovery code.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
@@ -753,6 +757,11 @@ paths:
         recovery code still signs in, and an admin can reset the account's
         2FA (`POST /users/{id}/totp/reset`). Refusals for a real account
         are audited as `auth.totp_failed`.
+
+        If the account's stored secret doesn't open with the server's
+        `SECRET_KEY`, authenticator codes can't be checked: they are refused
+        (`TOTP_SECRET_UNREADABLE`) and not counted. Recovery codes and an
+        admin's reset work as usual.
       tags: [Auth]
       security: []
       requestBody:
@@ -776,6 +785,9 @@ paths:
           description: |
             `TOTP_LOCKED`: the daily cap above; only with a valid challenge,
             i.e. after the right password. Use a recovery code.
+            `TOTP_SECRET_UNREADABLE`: an authenticator code the server can't
+            check, see above; also only with a valid challenge. Use a
+            recovery code.
             `UNAUTHORIZED`: any other refusal (a wrong code, the 15-minute
             cap, an invalid, spent or expired challenge); which one is not
             said, by design.

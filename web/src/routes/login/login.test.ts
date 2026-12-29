@@ -174,6 +174,29 @@ describe('Login page', () => {
     expect(mockTotpVerify).toHaveBeenCalledWith('c', '123456');
   });
 
+  // The server can't open the account's stored secret (its SECRET_KEY changed,
+  // or a backup came from another server): the right authenticator code is
+  // refused there too, and a recovery code still signs in.
+  it('switches to the recovery code when the server cannot check authenticator codes', async () => {
+    mockLogin.mockResolvedValue({ totp_required: true, login_challenge_token: 'c' });
+    mockTotpVerify.mockRejectedValueOnce(new ApiRequestError('unreadable', 401, 'TOTP_SECRET_UNREADABLE'));
+    render(Page);
+    await fireEvent.submit(screen.getByRole('button', { name: /sign in/i }).closest('form')!);
+    await fireEvent.input(await screen.findByLabelText(/authentication code/i), { target: { value: '123456' } });
+    await fireEvent.submit(screen.getByRole('button', { name: /^verify$/i }).closest('form')!);
+    expect(await screen.findByText(/can't check the codes from your authenticator app/i)).toBeInTheDocument();
+
+    // The field is empty, takes letters, and the challenge is still good.
+    const recovery = screen.getByLabelText(/recovery code/i);
+    expect(recovery).toHaveValue('');
+    expect(recovery).toHaveAttribute('inputmode', 'text');
+    mockTotpVerify.mockResolvedValueOnce({ user_id: '1', username: 'admin', is_admin: true });
+    await fireEvent.input(recovery, { target: { value: 'ABCDE-FGHJK' } });
+    await fireEvent.submit(screen.getByRole('button', { name: /^verify$/i }).closest('form')!);
+    await waitFor(() => expect(mockGoto).toHaveBeenCalledWith('/'));
+    expect(mockTotpVerify).toHaveBeenLastCalledWith('c', 'ABCDE-FGHJK');
+  });
+
   it('shows the server message for an ordinary wrong code', async () => {
     mockLogin.mockResolvedValue({ totp_required: true, login_challenge_token: 'c' });
     mockTotpVerify.mockRejectedValue(new ApiRequestError('invalid code', 401, 'UNAUTHORIZED'));

@@ -25,9 +25,11 @@ regenerable.
 - **The `SECRET_KEY` of the production server.** Stored API keys, SMTP
   credentials, OIDC secrets and the like are encrypted with a key derived from
   it. Restore with a different `SECRET_KEY` and the data restores fine, but
-  every encrypted setting comes back unreadable. Keep `SECRET_KEY` in your
+  every encrypted setting comes back unreadable, and accounts with two-factor on
+  can sign in only with a recovery code. Keep `SECRET_KEY` in your
   password manager alongside where the dumps go: the dump without it is a
-  partial restore.
+  partial restore. If it is gone, see
+  [what to do then](key-rotation.md#if-the-old-key-is-gone).
 - An admin account on production with a **local password** (restore asks for
   it again). Single-sign-on admins can restore too; the step-up check is
   skipped for them. With two-factor on, the code is checked when the file has
@@ -223,11 +225,13 @@ All of these should pass before you call the drill done:
    Watch events and items taken after the dump are the only acceptable
    difference.
 3. A production account signs in, sees its libraries, its Continue Watching
-   row and its watch history.
-4. The `SECRET_KEY` check: **Settings ▸ General** shows the TMDB key as set,
-   **Refresh metadata** on one title succeeds, and the server log has no
-   `settings get: decrypt failed` lines. A decryption failure means the key
-   in your password manager is not the production one.
+   row and its watch history. Take one with two-factor on if you have it: a
+   code from its authenticator app is accepted only under the right `SECRET_KEY`.
+4. The `SECRET_KEY` check: the server log has no `settings get: decrypt failed`
+   lines, **Settings ▸ General** shows the TMDB key as set, and **Refresh
+   metadata** on one title succeeds. A decryption failure means the key in your
+   password manager is not the production one. Put that right before anyone
+   opens Settings ([why](key-rotation.md#if-you-have-the-old-key)).
 5. A title plays (with media mounted), or at least its detail page shows
    artwork and file info.
 6. **Settings ▸ Tasks** lists production's tasks, including the backup task.

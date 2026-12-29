@@ -1506,7 +1506,8 @@ restore is refused, and the message names it.
 restoring a backup into a throwaway server and checking it, via the API and by
 hand with `pg_restore`. Run it quarterly and after major upgrades. Keep
 `SECRET_KEY` with your backups: encrypted settings in a dump are unreadable
-without it.
+without it, and accounts with two-factor on can sign in only with a recovery
+code ([what to do then](key-rotation.md#if-the-old-key-is-gone)).
 
 **Manually, or for larger setups:** `pg_dump -Fc` from cron, or
 [pgBackRest](https://pgbackrest.org/) for point-in-time recovery.
