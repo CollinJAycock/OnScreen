@@ -54,13 +54,21 @@
   // The S3 fields only matter when object storage is the chosen backend.
   $: showS3 = storage.enabled && storage.backend === 's3';
 
+  function show(s: StorageSettings) {
+    // Where nothing is stored, the form starts with its own defaults.
+    storage = { ...s, backend: s.backend || 'local', use_ssl: s.endpoint ? s.use_ssl : true };
+    unreadable = s.unreadable ? ['storage'] : [];
+    secretMasked = storage.secret_key === '****';
+    pathMapText = mapToText(storage.path_mappings);
+  }
+
   onMount(async () => {
     try {
       const s = await settingsApi.getStorage();
-      storage = { ...s };
-      unreadable = s.unreadable ? ['storage'] : [];
-      secretMasked = storage.secret_key === '****';
-      pathMapText = mapToText(storage.path_mappings);
+      // A server before v3.3 sends it in a form this page can't read. Saving
+      // the empty form would delete what is stored.
+      if (!s) throw new Error(t('settings.storage.loadFailed'));
+      show(s);
     } catch (e: unknown) {
       error = e instanceof Error ? e.message : t('settings.storage.loadFailed');
     } finally {
@@ -78,16 +86,17 @@
       storage.path_mappings = textToMap(pathMapText);
       await settingsApi.updateStorage(storage);
       toast.success(t('settings.storage.saved'));
-      const s = await settingsApi.getStorage();
-      storage = { ...s };
-      unreadable = s.unreadable ? ['storage'] : [];
-      secretMasked = storage.secret_key === '****';
-      pathMapText = mapToText(storage.path_mappings);
+      show(await settingsApi.getStorage());
     } catch (e: unknown) {
       if (e instanceof ApiRequestError && e.code === 'PATH_MAPPING_INVALID') {
         mappingError = e.message;
       }
       toast.error(e instanceof Error ? e.message : t('settings.storage.saveFailed'));
+      // If only the backend didn't start, it has been stored all the same, and
+      // the note about an entry that can't be read is out of date.
+      if (unreadable.length) {
+        unreadable = await settingsApi.getStorage().then((s) => (s.unreadable ? ['storage'] : []), () => unreadable);
+      }
     } finally {
       saving = false;
     }

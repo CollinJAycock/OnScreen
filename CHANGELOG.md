@@ -161,6 +161,12 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 - API: `POST /admin/restore` now answers with an error status when nothing was
   restored, instead of a 200 with `exit_error` and `stderr`. These two fields
   and `suppressed_partition_warnings` are gone.
+- **Settings ▸ Storage shows what is stored.** The page always opened empty, and
+  saving it then deleted the connection to the object storage, its secret key
+  included, or the path mappings. "Test connection" always failed. If you have
+  opened that page and saved it, check your storage settings. API: `GET
+  /settings/storage` and `POST /settings/storage/test` have their fields under
+  `data` too, like every other answer.
 - **Settings keeps the API keys and passwords it can't read.** They look empty
   on a server with another `SECRET_KEY`, as after a backup was restored on a new
   server, but they would be back with the old key. Opening Settings replaced the key for the notifications from Radarr, Sonarr

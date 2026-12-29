@@ -29,9 +29,22 @@ func TestGetStorage_MasksSecretKey(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
-	var dto storageSettingDTO
-	if err := json.Unmarshal(rec.Body.Bytes(), &dto); err != nil {
-		t.Fatal(err)
+	// The web app reads an answer's "data". Without it the page opened empty, and
+	// saving it deleted the stored connection.
+	var out struct{ Data *storageSettingDTO }
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Data == nil {
+		t.Fatalf("no data in %s (%v)", rec.Body, err)
+	}
+	dto := *out.Data
+	if !dto.Enabled || dto.Bucket != "media" {
+		t.Errorf("not the stored config: %+v", dto)
+	}
+	// Scripts know the fields at the top level. One that sends the answer back
+	// must not clear the settings.
+	put := httptest.NewRecorder()
+	h.UpdateStorage(put, httptest.NewRequest(http.MethodPut, "/settings/storage", strings.NewReader(rec.Body.String())))
+	if got := svc.storage; put.Code != http.StatusNoContent || !got.Enabled || got.Bucket != "media" || got.SecretKey != "super-secret" {
+		t.Errorf("sent back as it came: status %d, stored %+v", put.Code, got)
 	}
 	if dto.SecretKey != secretMask {
 		t.Errorf("SecretKey = %q, want mask %q (secret leaked?)", dto.SecretKey, secretMask)
@@ -200,11 +213,14 @@ func TestTestStorage_LocalBackendReportsOK(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
-	var res storageTestResult
-	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
-		t.Fatal(err)
+	var out struct {
+		OK   bool
+		Data *storageTestResult
 	}
-	if !res.OK {
-		t.Errorf("local test: ok=false (err=%q), want ok=true", res.Error)
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Data == nil {
+		t.Fatalf("no data in %s (%v)", rec.Body, err)
+	}
+	if !out.Data.OK || !out.OK {
+		t.Errorf("local test: %s, want ok=true in both places", rec.Body)
 	}
 }

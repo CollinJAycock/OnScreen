@@ -43,6 +43,25 @@ type storageSettingDTO struct {
 	Unreadable   bool              `json:"unreadable,omitempty"` // stored, but not with this SECRET_KEY; read-only
 }
 
+// storageBody and storageTestBody are the answers of GET /settings/storage and
+// POST /settings/storage/test: the fields under "data", like every other answer,
+// and again at the top level (as in watchStatusBody). Until v3.3 they were only
+// there. The web app reads "data", so its page opened empty. A script that sends
+// back what it got would clear the settings if the old form were gone.
+type storageBody struct {
+	storageSettingDTO
+	Data storageSettingDTO `json:"data"`
+}
+
+type storageTestBody struct {
+	storageTestResult
+	Data storageTestResult `json:"data"`
+}
+
+func writeStorageTest(w http.ResponseWriter, r *http.Request, res storageTestResult) {
+	respond.JSON(w, r, http.StatusOK, storageTestBody{storageTestResult: res, Data: res})
+}
+
 func toStorageDTO(cfg settings.StorageConfig) storageSettingDTO {
 	sk := ""
 	if cfg.SecretKey != "" {
@@ -294,7 +313,7 @@ func (h *SettingsHandler) GetStorage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dto.Unreadable = slices.Contains(unreadable, "storage")
-	respond.JSON(w, r, http.StatusOK, dto)
+	respond.JSON(w, r, http.StatusOK, storageBody{storageSettingDTO: dto, Data: dto})
 }
 
 // UpdateStorage handles PUT /settings/storage. It persists the config, then
@@ -385,7 +404,7 @@ func (h *SettingsHandler) TestStorage(w http.ResponseWriter, r *http.Request) {
 
 	store, err := BuildMediaStore(cfg)
 	if err != nil {
-		respond.JSON(w, r, http.StatusOK, storageTestResult{Error: err.Error()})
+		writeStorageTest(w, r, storageTestResult{Error: err.Error()})
 		return
 	}
 
@@ -394,15 +413,15 @@ func (h *SettingsHandler) TestStorage(w http.ResponseWriter, r *http.Request) {
 		Ping(context.Context) error
 	})
 	if !ok {
-		respond.JSON(w, r, http.StatusOK, storageTestResult{OK: true})
+		writeStorageTest(w, r, storageTestResult{OK: true})
 		return
 	}
 
 	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := pinger.Ping(pctx); err != nil {
-		respond.JSON(w, r, http.StatusOK, storageTestResult{Error: err.Error()})
+		writeStorageTest(w, r, storageTestResult{Error: err.Error()})
 		return
 	}
-	respond.JSON(w, r, http.StatusOK, storageTestResult{OK: true})
+	writeStorageTest(w, r, storageTestResult{OK: true})
 }
