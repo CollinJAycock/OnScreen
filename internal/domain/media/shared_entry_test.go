@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -348,6 +349,54 @@ func TestHomeVideo_Titles(t *testing.T) {
 	if a, b := l.find(t, "/2025 Christmas.mp4"), l.find(t, "/2026 Christmas.mp4"); a.Title != "Christmas · 2025" || b.Title != "Christmas · 2026" {
 		t.Errorf("without a scan: %q and %q", a.Title, b.Title)
 	}
+}
+
+// An older scan has made an entry for a video that it couldn't store. That one gets it.
+func TestHomeVideo_EntryWithoutAFile(t *testing.T) {
+	day := func(d int) *time.Time { at := time.Date(2024, 12, d, 23, 30, 0, 0, time.Local); return &at }
+	for _, tc := range []struct {
+		name   string
+		change func(l *videoLibrary, left *Item, p *CreateItemParams)
+		want   bool
+	}{
+		{"of this video", nil, true},
+		{"of another day", func(_ *videoLibrary, left *Item, _ *CreateItemParams) { left.OriginallyAvailableAt = day(25) }, false},
+		{"without a day", func(_ *videoLibrary, left *Item, _ *CreateItemParams) { left.OriginallyAvailableAt = nil }, false},
+		{"for a video without a day", func(_ *videoLibrary, _ *Item, p *CreateItemParams) { p.OriginallyAvailableAt = nil }, false},
+		{"that was made just now", func(_ *videoLibrary, left *Item, _ *CreateItemParams) { left.CreatedAt = time.Now() }, false},
+		{"with a file after all", func(l *videoLibrary, left *Item, _ *CreateItemParams) {
+			l.files[left.ID] = []File{{ID: uuid.New(), MediaItemID: left.ID, FilePath: "/x.mp4", Status: "active"}}
+		}, false},
+	} {
+		for _, scan := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, in a scan %v", tc.name, scan), func(t *testing.T) {
+				l := newVideoLibrary()
+				if !scan {
+					l.ctx = context.Background()
+				}
+				id := l.add(Item{Type: "home_video", Title: "Christmas", OriginallyAvailableAt: day(24), CreatedAt: time.Now().Add(-2 * time.Hour)})
+				got := l.find(t, "/2024 Christmas.mp4", func(p *CreateItemParams) {
+					p.OriginallyAvailableAt = day(24)
+					if left := l.items[id]; tc.change != nil {
+						tc.change(l, &left, p)
+						l.items[id] = left
+					}
+				})
+				if (got.ID == id) != tc.want {
+					t.Errorf("got %q, that entry: %v, want %v", got.Title, got.ID == id, tc.want)
+				}
+			})
+		}
+	}
+	t.Run("for the first of two videos", func(t *testing.T) {
+		l := newVideoLibrary()
+		id := l.add(Item{Type: "home_video", Title: "Christmas", OriginallyAvailableAt: day(24)})
+		at := func(p *CreateItemParams) { p.OriginallyAvailableAt = day(24) }
+		first, second, again := l.find(t, "/2023 Christmas.mp4", at), l.find(t, "/2024 Christmas.mp4", at), l.find(t, "/2023 Christmas.mkv", at)
+		if first.ID != id || second.ID == id || again.ID != id {
+			t.Errorf("got %q, %q and %q, want the entry for the first one, in both formats", first.Title, second.Title, again.Title)
+		}
+	})
 }
 
 // createFails refuses every new item.

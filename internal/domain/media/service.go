@@ -1170,6 +1170,17 @@ func (s *Service) SetFileDynamicRange(ctx context.Context, id uuid.UUID, hdrType
 	return nil
 }
 
+// ClearFileStreams drops the streams that are stored for a file which has none. f is
+// its row: its content is the same, so the size and the hash stay.
+func (s *Service) ClearFileStreams(ctx context.Context, f *File) error {
+	if err := s.rw.UpdateMediaFileTechnicalMetadata(ctx, f.ID, CreateFileParams{
+		FileSize: f.FileSize, FileHash: f.FileHash, Edition: f.Edition, PartIndex: f.PartIndex,
+	}); err != nil {
+		return fmt.Errorf("clear file streams %s: %w", f.ID, err)
+	}
+	return nil
+}
+
 // SetFileNaming records what a file's name says about it (edition label,
 // stacked-part number) and nothing else; see migration 00045.
 func (s *Service) SetFileNaming(ctx context.Context, id uuid.UUID, edition *string, partIndex *int) error {

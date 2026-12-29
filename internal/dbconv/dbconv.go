@@ -78,7 +78,7 @@ func numericToFloat64Ptr(n pgtype.Numeric) *float64 {
 		return nil
 	}
 	f8, err := n.Float64Value()
-	if err != nil || !f8.Valid {
+	if err != nil || !f8.Valid || math.IsNaN(f8.Float64) || math.IsInf(f8.Float64, 0) {
 		return nil
 	}
 	v := f8.Float64
@@ -86,7 +86,8 @@ func numericToFloat64Ptr(n pgtype.Numeric) *float64 {
 }
 
 // NumericToFloat64Ptr converts a nullable numeric column to *float64 (nil
-// for NULL).
+// for NULL, and for a "NaN", which JSON has no word for: scans up to v3.2.1
+// stored a ReplayGain tag that said so).
 func NumericToFloat64Ptr(n pgtype.Numeric) *float64 { return numericToFloat64Ptr(n) }
 
 func Float64PtrToNumeric(f *float64) pgtype.Numeric {

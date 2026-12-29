@@ -38,11 +38,7 @@ func (s *Scanner) healDynamicRange(ctx context.Context, file *media.File, path s
 	if u != "" {
 		source = u
 	}
-	probe := s.probeFile
-	if probe == nil {
-		probe = ProbeFile
-	}
-	res, err := probe(ctx, source)
+	res, err := s.ffprobe(ctx, source)
 	if err != nil || res == nil || res.VideoCodec == nil {
 		s.logger.WarnContext(ctx, "dynamic range not re-read; file could not be probed",
 			"path", path, "file_id", file.ID, "err", err)

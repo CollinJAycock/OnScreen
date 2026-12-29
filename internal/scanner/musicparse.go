@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -495,7 +496,9 @@ func withID3UserText(raw map[string]interface{}) map[string]interface{} {
 
 // parseReplayGain parses a ReplayGain gain value like "-7.89 dB" or "-7.89"
 // or "+2.15 dB". Returns nil when the tag is absent or unparseable — the
-// caller keeps ReplayGain NULL in DB so clients know no gain was computed.
+// caller keeps ReplayGain NULL in DB so clients know no gain was computed. So
+// is a value that can't be a gain: some taggers write "nan dB" for silence, and
+// more than the column holds would keep the song out of the library.
 func parseReplayGain(v interface{}) *float64 {
 	s := cleanTag(stringifyRaw(v))
 	if s == "" {
@@ -506,11 +509,15 @@ func parseReplayGain(v interface{}) *float64 {
 	s = strings.TrimSuffix(strings.TrimSuffix(s, "dB"), "db")
 	s = strings.TrimSpace(s)
 	f, err := strconv.ParseFloat(s, 64)
-	if err != nil {
+	if err != nil || !(math.Abs(f) <= maxReplayGain) {
 		return nil
 	}
 	return &f
 }
+
+// More than these isn't a gain in dB, or a peak where 1.0 is full scale. A peak that is
+// counted in samples (32767) is one such.
+const maxReplayGain, maxReplayGainPeak = 200, 99
 
 // parseReplayGainPeak parses a linear peak like "0.988734" or "1.024". Peaks
 // over 1.0 are legal (intersample peaks) and must not be clamped.
@@ -520,7 +527,7 @@ func parseReplayGainPeak(v interface{}) *float64 {
 		return nil
 	}
 	f, err := strconv.ParseFloat(s, 64)
-	if err != nil {
+	if err != nil || !(f >= 0 && f <= maxReplayGainPeak) {
 		return nil
 	}
 	return &f

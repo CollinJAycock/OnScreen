@@ -143,6 +143,21 @@ API change lands only when every first-party client moves with it — see
   from another file is made anew. In a folder with several shows, the scan only
   takes them apart where an episode is there under both names, or the library has a
   show with the other name; else it may be one show with two names.
+- **Some comics, phone videos and songs can be opened now.** They were in the
+  library as an entry that nothing opened, or not at all, because one odd value
+  kept the scan from storing the file. It took the uncompressed pages of a CBZ or
+  EPUB for a video with 1,200,000 frames a second. For a video whose frames come at
+  uneven times, as some phones record them, it read the clock, 90,000 ticks a
+  second, as the frame rate. And a song could have a ReplayGain tag that makes no
+  sense. The next scan adds them, to the entries that are there.
+- **An EPUB with uncompressed pictures opens in the right reader.** The web and
+  phone apps opened it as a comic, which failed. Comics no longer count as videos
+  on the Analytics page either.
+- **The reader shows all pages of a comic.** The page count was only read once, so
+  one that was replaced by a longer copy ended too early, and one that a scan had
+  found half copied had a single page and no cover. The next scan puts right the
+  comics without a page count. For one that was replaced before this update, run
+  "Re-probe technical metadata" in Settings ▸ Maintenance.
 - **DVR recordings keep their codecs, duration and place in the library.** When
   a library scan found a finished recording a moment before the DVR added it,
   the codecs and the duration were lost for good; the next scan now brings them

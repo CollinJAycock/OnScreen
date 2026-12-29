@@ -5,6 +5,7 @@ package gen_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -231,6 +232,78 @@ func TestCleanupEmptyPodcastItems_Integration(t *testing.T) {
 		}
 		if deleted != wantDeleted {
 			t.Errorf("item %s deleted = %v, want %v", id, deleted, wantDeleted)
+		}
+	}
+}
+
+// TestCleanupEmptyLeafItems_Integration: a scan leaves no item without a file, of any
+// type that has its files directly. Home videos, music videos and books were left out:
+// one whose file had moved to another item stayed as an entry that nothing opens.
+// An audiobook can have its files on chapters, so it has a clean-up of its own.
+func TestCleanupEmptyLeafItems_Integration(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	q := gen.New(pool)
+	var lib uuid.UUID
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO libraries (name, type, scan_paths) VALUES ('Books', 'book', '{/media/books}') RETURNING id`,
+	).Scan(&lib); err != nil {
+		t.Fatalf("insert library: %v", err)
+	}
+	items := map[string][2][3]uuid.UUID{} // by type: for either query, without a file, with a missing one, with one
+	for _, typ := range []string{"movie", "episode", "track", "photo", "audiobook_chapter", "podcast_episode", "home_video", "music_video", "book", "audiobook"} {
+		var ids [2][3]uuid.UUID
+		for i := range ids {
+			for j, status := range []string{"", "missing", "active"} {
+				title := fmt.Sprintf("%s %d %d", typ, i, j)
+				if err := pool.QueryRow(ctx, `INSERT INTO media_items (library_id, type, title, sort_title) VALUES ($1, $2, $3, $3) RETURNING id`,
+					lib, typ, title).Scan(&ids[i][j]); err != nil {
+					t.Fatalf("insert %s: %v", typ, err)
+				}
+				if status == "" {
+					continue
+				}
+				if _, err := pool.Exec(ctx, `INSERT INTO media_files (media_item_id, file_path, file_size, status) VALUES ($1, $2, 1, $3)`, ids[i][j], "/media/books/"+title, status); err != nil {
+					t.Fatalf("insert file: %v", err)
+				}
+			}
+		}
+		items[typ] = ids
+	}
+	hidden := func(id uuid.UUID) (hidden bool) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT deleted_at IS NOT NULL FROM media_items WHERE id = $1`, id).Scan(&hidden); err != nil {
+			t.Fatalf("read item: %v", err)
+		}
+		return hidden
+	}
+
+	// A folder scan has only seen the first three of each type.
+	var seen []uuid.UUID
+	for _, ids := range items {
+		seen = append(seen, ids[0][:]...)
+	}
+	if err := q.SoftDeleteItemsWithNoActiveFilesIn(ctx, gen.SoftDeleteItemsWithNoActiveFilesInParams{LibraryID: lib, ItemIds: seen}); err != nil {
+		t.Fatalf("SoftDeleteItemsWithNoActiveFilesIn: %v", err)
+	}
+	for typ, ids := range items {
+		for j, id := range ids[0] {
+			if got, want := hidden(id), j < 2 && typ != "audiobook"; got != want {
+				t.Errorf("%s %d, seen by a folder scan: hidden %v, want %v", typ, j, got, want)
+			}
+			if hidden(ids[1][j]) {
+				t.Errorf("%s %d: hidden, but the folder scan hasn't seen it", typ, j)
+			}
+		}
+	}
+	if err := q.SoftDeleteItemsWithNoActiveFiles(ctx, lib); err != nil {
+		t.Fatalf("SoftDeleteItemsWithNoActiveFiles: %v", err)
+	}
+	for typ, ids := range items {
+		for j, id := range ids[1] {
+			if got, want := hidden(id), j < 2 && typ != "audiobook"; got != want {
+				t.Errorf("%s %d, after a full scan: hidden %v, want %v", typ, j, got, want)
+			}
 		}
 	}
 }

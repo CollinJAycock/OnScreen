@@ -127,6 +127,7 @@ type MediaService interface {
 	RecheckFile(ctx context.Context, id uuid.UUID) error
 	SetFileSize(ctx context.Context, id uuid.UUID, size int64) error
 	SetFileDynamicRange(ctx context.Context, id uuid.UUID, hdrType *string, dvProfile *int) error
+	ClearFileStreams(ctx context.Context, f *media.File) error
 	SetFileNaming(ctx context.Context, id uuid.UUID, edition *string, partIndex *int) error
 	MarkMissing(ctx context.Context, id uuid.UUID) error
 	MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash, path string) (file *media.File, from string, err error)
@@ -251,9 +252,19 @@ type Scanner struct {
 	// read again for that (isMisfiled), so that it is tried once in this process.
 	refiled sync.Map
 
-	// probeFile replaces ProbeFile in healDynamicRange; tests set it. nil
-	// uses ProbeFile.
+	// pagesCounted holds the IDs of the files that healPageCount has looked into.
+	pagesCounted sync.Map
+
+	// probeFile replaces ProbeFile; tests set it. nil uses ProbeFile.
 	probeFile func(ctx context.Context, path string) (*ProbeResult, error)
+}
+
+// ffprobe is ProbeFile, or what a test has put in its place.
+func (s *Scanner) ffprobe(ctx context.Context, path string) (*ProbeResult, error) {
+	if s.probeFile != nil {
+		return s.probeFile(ctx, path)
+	}
+	return ProbeFile(ctx, path)
 }
 
 // trackSet is a snapshot of track item IDs. Held by pointer so a scan can
@@ -1394,8 +1405,15 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		var probeErr error
 		if errors.Is(uerr, mediastore.ErrReferenceObject) {
 			probeErr = fmt.Errorf("%w: %w", ErrUnsafeContainer, uerr)
+		} else if isBookFile(path) {
+			// A book has no streams, and ffprobe takes the pages of an
+			// uncompressed comic for a video. What it is, its extension says, and
+			// processBook counts the pages.
+			if probe = (&ProbeResult{}); looksLikeReferenceContainer(path) {
+				probeErr = ErrUnsafeContainer
+			}
 		} else {
-			probe, probeErr = ProbeFile(ctx, probeSource)
+			probe, probeErr = s.ffprobe(ctx, probeSource)
 		}
 		if errors.Is(probeErr, ErrUnsafeContainer) {
 			// A playlist/reference file wearing a media extension. Unlike an
@@ -1855,6 +1873,10 @@ func (s *Scanner) resolveUnchangedFile(ctx context.Context, libraryID uuid.UUID,
 	// And one whose cover was saved as raw SVG (an advanced EPUB) gets
 	// the image the SVG embeds.
 	s.healBookPoster(ctx, libraryType, item, path)
+	// And one that ffprobe was asked about loses what it has made of the pages,
+	// and one without a page count gets it.
+	s.healBookStreams(ctx, existing, path)
+	s.healPageCount(ctx, item, existing, path, roots)
 	// And an episode filed before multi-episode names were read gains its
 	// range ("S01E01-E02" → index_end 2).
 	s.healUnchangedEpisode(ctx, libraryType, item, path)

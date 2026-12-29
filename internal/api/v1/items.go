@@ -1055,13 +1055,13 @@ func (h *ItemHandler) Get(w http.ResponseWriter, r *http.Request) {
 				h.logger.WarnContext(r.Context(), "issue stream token", "err", err, "user_id", claims.UserID, "file_id", f.ID)
 			}
 		}
-		// ffprobe doesn't surface a useful container for the
-		// archive-shaped book formats (cbz/cbr/epub), so fall back
-		// to the file extension when the DB Container is empty —
-		// the web reader uses this to dispatch to image-page mode
-		// (cbz/cbr) vs epub.js (epub).
+		// A book's format is its file's extension: the web reader
+		// uses this to dispatch to image-page mode (cbz/cbr) vs
+		// epub.js (epub). Nothing is stored for it. Up to v3.2.1,
+		// ffprobe was asked, and called some of them "mjpeg", by
+		// their pages; the comic reader opened such an EPUB then.
 		container := f.Container
-		if (container == nil || *container == "") && item.Type == "book" {
+		if item.Type == "book" {
 			ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(f.FilePath), "."))
 			if ext != "" {
 				container = &ext

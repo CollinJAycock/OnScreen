@@ -39,6 +39,30 @@ func TestIsFaststartReader(t *testing.T) {
 	}
 }
 
+func TestStreamFrameRate(t *testing.T) {
+	for _, tc := range []struct {
+		r, avg string
+		want   float64
+	}{
+		{"24000/1001", "24000/1001", 24000.0 / 1001},
+		{"25/1", "0/0", 25},
+		{"960/1", "30/1", 960}, // slow motion
+		{"50/1", "25/1", 50},
+		{"90000/1", "54000/1801", 54000.0 / 1801}, // uneven frame times
+		{"1000/1", "1/1", 1},
+		{"1200000/1", "25/1", 25},
+		{"90000/1", "0/0", 0},
+		{"90000/1", "90000/1", 0},
+		{"0/0", "30/1", 30},
+		{"", "", 0},
+		{"x", "-5/1", 0},
+	} {
+		if got := streamFrameRate(&ffprobeStream{RFrameRate: tc.r, AvgFrameRate: tc.avg}); got != tc.want {
+			t.Errorf("%s, on average %s: %v frames a second, want %v", tc.r, tc.avg, got, tc.want)
+		}
+	}
+}
+
 func TestStreamBitDepth(t *testing.T) {
 	cases := []struct {
 		name string

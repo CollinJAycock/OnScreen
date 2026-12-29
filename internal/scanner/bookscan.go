@@ -88,8 +88,33 @@ func (s *Scanner) processBook(ctx context.Context, libraryID uuid.UUID, path str
 			return nil, err
 		}
 	}
+	s.setPageCount(ctx, item, path, pagesMS)
 	s.extractBookCover(ctx, item, path, roots)
 	return item, nil
+}
+
+// setPageCount gives a book the page count of its file as that is now: it can have
+// been replaced, or was half copied when it was first read. The readers show no page
+// past the count. A book with other files too keeps the count that it has, if any:
+// theirs can differ, and only one is stored.
+func (s *Scanner) setPageCount(ctx context.Context, book *media.Item, path string, pages int64) {
+	if book.DurationMS != nil && *book.DurationMS == pages {
+		return
+	}
+	files, err := s.media.GetFiles(ctx, book.ID)
+	if err != nil {
+		s.logger.WarnContext(ctx, "files of a book failed", "book_id", book.ID, "err", err)
+		return
+	}
+	others := slices.ContainsFunc(files, func(f media.File) bool { return f.FilePath != path })
+	if others && (pages == 0 || book.DurationMS != nil && *book.DurationMS > 0) {
+		return
+	}
+	if err := s.media.UpdateItemDuration(ctx, book.ID, pages); err != nil {
+		s.logger.WarnContext(ctx, "update page count failed", "book_id", book.ID, "pages", pages, "err", err)
+		return
+	}
+	book.DurationMS = &pages
 }
 
 // countBookPages dispatches on extension to the right counter. CBZ +
@@ -354,6 +379,42 @@ func (s *Scanner) healBookPoster(ctx context.Context, libraryType string, item *
 		return
 	}
 	s.logger.InfoContext(ctx, "book cover rewritten from the EPUB's embedded image", "book_id", item.ID)
+}
+
+// healPageCount counts the pages of a book that has none, for a file that the scan is
+// otherwise skipping. Up to v3.2.1, one that was half copied when it was first read
+// never got its page count, nor its cover. A file that can't be read is tried once per
+// process.
+func (s *Scanner) healPageCount(ctx context.Context, book *media.Item, file *media.File, path string, roots []string) {
+	if book.Type != "book" || !isBookFile(path) || book.DurationMS != nil && *book.DurationMS > 0 {
+		return
+	}
+	if _, seen := s.pagesCounted.LoadOrStore(file.ID, struct{}{}); seen {
+		return
+	}
+	if pages := countBookPages(path); pages > 0 {
+		s.setPageCount(ctx, book, path, int64(pages))
+		s.extractBookCover(ctx, book, path, roots)
+	}
+}
+
+// healBookStreams drops what ffprobe has said about a book. Up to v3.2.1 a scan asked it
+// about books too. An uncompressed comic was a video then ("mjpeg", with the size of a
+// page), and counted as one in the statistics.
+func (s *Scanner) healBookStreams(ctx context.Context, file *media.File, path string) {
+	if !isBookFile(path) {
+		return
+	}
+	probed, known := snapshotProbed(ctx, path, file.ID)
+	if !known {
+		probed = file.VideoCodec != nil || file.AudioCodec != nil || file.ResolutionW != nil
+	}
+	if !probed {
+		return
+	}
+	if err := s.media.ClearFileStreams(ctx, file); err != nil {
+		s.logger.WarnContext(ctx, "clear the streams of a book failed", "path", path, "file_id", file.ID, "err", err)
+	}
 }
 
 // healUnchangedBook gives an EPUB scanned before the scanner read OPF

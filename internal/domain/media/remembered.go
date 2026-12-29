@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -201,13 +202,37 @@ func (s *Service) createItem(ctx context.Context, p CreateItemParams) (Item, err
 		}
 		item, err := s.rw.CreateMediaItem(ctx, p)
 		if _, taken := takenBy(err); taken && n < maxOtherTitles {
-			continue
+			left := s.leftWithoutFile(ctx, cache, p)
+			if left == nil {
+				continue
+			}
+			item, err = *left, nil
 		}
 		if err == nil {
 			cache.addLiveItem(p, item.ID)
 		}
 		return item, err
 	}
+}
+
+// leftWithoutFile returns the item with p's title and date if it has no file: an older
+// scan has made it for this video, and couldn't store the file. Up to v3.2.1, that was
+// so with a video whose frames come at uneven times. An item that this scan has made for
+// another file may not have that yet. So it takes an hour, and is only given out once.
+func (s *Service) leftWithoutFile(ctx context.Context, cache *ScanCache, p CreateItemParams) *Item {
+	item, err := s.rw.FindTopLevelItemByTitleYear(ctx, p.LibraryID, p.Type, p.Title, p.Year)
+	if err != nil || item == nil || time.Since(item.CreatedAt) < time.Hour ||
+		!sameDate(item.OriginallyAvailableAt, p.OriginallyAvailableAt) || cache.hasLiveItem(p, item.ID) {
+		return nil
+	}
+	if files, err := s.rw.ListMediaFilesForItem(ctx, item.ID); err != nil || len(files) > 0 {
+		return nil
+	}
+	return item
+}
+
+func sameDate(a, b *time.Time) bool {
+	return a != nil && b != nil && a.Format(time.DateOnly) == b.Format(time.DateOnly)
 }
 
 // hasTitle reports whether one of the items at the top has this title.
@@ -228,6 +253,16 @@ func (c *ScanCache) addLiveItem(p CreateItemParams, id uuid.UUID) {
 	if known, ok := c.live[key]; ok {
 		c.live[key] = append(known[:len(known):len(known)], e) // others may be reading known
 	}
+}
+
+// hasLiveItem reports whether liveItems has this item.
+func (c *ScanCache) hasLiveItem(p CreateItemParams, id uuid.UUID) bool {
+	if c == nil {
+		return false
+	}
+	c.rememberedMu.Lock()
+	defer c.rememberedMu.Unlock()
+	return slices.ContainsFunc(c.live[liveItemsKey{p.LibraryID, p.Type}], func(e *rememberedEntry) bool { return e.ID == id })
 }
 
 // liveItem is GetMediaItem, with nil for an item that isn't there any more.

@@ -7104,7 +7104,8 @@ UPDATE media_items
 SET deleted_at = NOW(), updated_at = NOW()
 WHERE library_id = $1
   AND deleted_at IS NULL
-  AND type IN ('movie', 'episode', 'track', 'photo', 'audiobook_chapter', 'podcast_episode')
+  AND type IN ('movie', 'episode', 'track', 'photo', 'audiobook_chapter', 'podcast_episode',
+               'home_video', 'music_video', 'book')
   AND NOT EXISTS (
       SELECT 1 FROM media_files
       WHERE media_files.media_item_id = media_items.id AND media_files.status = 'active'
@@ -7129,7 +7130,8 @@ SET deleted_at = NOW(), updated_at = NOW()
 WHERE library_id = $1
   AND id = ANY($2::uuid[])
   AND deleted_at IS NULL
-  AND type IN ('movie', 'episode', 'track', 'photo', 'audiobook_chapter', 'podcast_episode')
+  AND type IN ('movie', 'episode', 'track', 'photo', 'audiobook_chapter', 'podcast_episode',
+               'home_video', 'music_video', 'book')
   AND NOT EXISTS (
       SELECT 1 FROM media_files
       WHERE media_files.media_item_id = media_items.id AND media_files.status = 'active'

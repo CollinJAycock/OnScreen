@@ -72,6 +72,8 @@ type mockMediaService struct {
 	// SetFileDynamicRange calls, in order; dynamicRangeErr fails them.
 	dynamicRangeCalls []dynamicRangeCall
 	dynamicRangeErr   error
+	// clearedStreams are the files that ClearFileStreams was called with.
+	clearedStreams []media.File
 
 	// SetEpisodeIndexEnd calls, in order.
 	indexEndCalls []indexEndCall
@@ -366,6 +368,11 @@ func (m *mockMediaService) SetFileSize(_ context.Context, id uuid.UUID, size int
 	}
 	return nil
 }
+func (m *mockMediaService) ClearFileStreams(_ context.Context, f *media.File) error {
+	m.clearedStreams = append(m.clearedStreams, *f)
+	return nil
+}
+
 func (m *mockMediaService) SetFileDynamicRange(_ context.Context, id uuid.UUID, hdrType *string, dvProfile *int) error {
 	m.dynamicRangeCalls = append(m.dynamicRangeCalls, dynamicRangeCall{id: id, hdrType: hdrType, dvProfile: dvProfile})
 	return m.dynamicRangeErr
