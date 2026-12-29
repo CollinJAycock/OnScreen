@@ -221,7 +221,8 @@ API change lands only when every first-party client moves with it — see
   `cover.jpg` beside them. The next scan now shows the new one, and the same goes for an
   artist's `artist.jpg`. If the songs have several pictures, the cover only changes when
   none of them has the old one any more. A cover from TheAudioDB or Cover Art Archive
-  stays, and so does one that was set through the API.
+  stays, and so does one that was set through the API. If you replaced pictures before
+  this version, run "Re-probe technical metadata" in Settings ▸ Maintenance once.
 - **An album keeps a cover from elsewhere when its songs are read again.** If they lie in
   two folders, such as `CD1` and `CD2`, or were moved to another one, the server went back
   to the picture in the files, and the one from TheAudioDB was gone. An album now has one
