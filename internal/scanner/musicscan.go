@@ -190,6 +190,7 @@ func (s *Scanner) processMusicHierarchy(ctx context.Context, libraryID uuid.UUID
 	if entry != nil && track.ID == *entry && tags.TagsRead {
 		s.takesSongTitle(ctx, track, path, tags.Title)
 		s.takesSongNumber(ctx, track, path, tags)
+		s.takesYearAndGenres(ctx, track, path, tags, roots)
 	}
 	// An existing track is returned as stored: one imported before its
 	// number could be read (a Vorbis "02/12" tag, a number only in the

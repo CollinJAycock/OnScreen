@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -118,6 +120,11 @@ type mockMediaService struct {
 	moveErr          error
 	// takenTitles are the ones that UpdateItemTitle refuses: another item has them.
 	takenTitles []string
+	// corrected are the songs that CorrectSong was called with, as "Tonight: 1976 Rock", and
+	// redated is its result.
+	corrected  []string
+	redated    *media.Item
+	correctErr error
 	// events are the event folders that LeaveEventCollections left an item in.
 	events map[uuid.UUID][]string
 	// missingByHash are the missing files that MoveMissingFile can find.
@@ -425,6 +432,14 @@ func (m *mockMediaService) ScannedSongs(context.Context, []media.AlbumSong) ([]m
 }
 func (m *mockMediaService) RenumberTracks(context.Context, uuid.UUID, []media.TrackNumber) error {
 	return nil
+}
+func (m *mockMediaService) CorrectSong(_ context.Context, song *media.Item, year *int, genres []string) (*media.Item, error) {
+	value := song.Title + ":"
+	if year != nil {
+		value += fmt.Sprint(" ", *year)
+	}
+	m.corrected = append(m.corrected, strings.Join(append([]string{value}, genres...), " "))
+	return m.redated, m.correctErr
 }
 func (m *mockMediaService) RecallSong(context.Context, media.AlbumTrack) (bool, error) {
 	return true, nil

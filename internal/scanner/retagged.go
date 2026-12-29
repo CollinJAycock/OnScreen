@@ -120,6 +120,38 @@ func (s *Scanner) takesSongTitle(ctx context.Context, song *media.Item, path, ti
 	}
 }
 
+// takesYearAndGenres gives a song the year and the genres that its file at path has now, unless
+// somebody has edited them. If it has more files, they have to have them too, but for one that has
+// none. The song's album can follow (media.CorrectSong).
+func (s *Scanner) takesYearAndGenres(ctx context.Context, song *media.Item, path string, tags *MusicTags, roots []string) {
+	year, genres := numberOrNil(tags.Year), tags.Genres
+	if slices.Contains(song.LockedFields, media.FieldYear) || year != nil && song.Year != nil && *song.Year == *year {
+		year = nil
+	}
+	if slices.Contains(song.LockedFields, media.FieldGenres) || slices.Equal(song.Genres, genres) {
+		genres = nil
+	}
+	if year == nil && genres == nil || !s.othersSay(ctx, song.ID, path, func(_ string, other *MusicTags) bool {
+		if year != nil && other.Year > 0 && other.Year != *year {
+			year = nil
+		}
+		if len(other.Genres) > 0 && !slices.Equal(other.Genres, genres) {
+			genres = nil
+		}
+		return year != nil || genres != nil
+	}) {
+		return
+	}
+	was, err := s.media.CorrectSong(ctx, song, year, genres)
+	if err != nil {
+		s.logger.WarnContext(ctx, "give a song the year and genres in its tags failed", "track_id", song.ID, "path", path, "err", err)
+		return
+	}
+	if was != nil {
+		s.redated(ctx, was, path, tags, roots)
+	}
+}
+
 // numberOn is the number of a song on an album.
 type numberOn struct {
 	album uuid.UUID

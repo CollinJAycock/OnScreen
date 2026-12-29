@@ -36,6 +36,8 @@ type missingFixture struct {
 	*sizeFixture
 	user uuid.UUID
 	away string // a folder outside the library
+	// tagged is how often tagSongs has written songs.
+	tagged int
 }
 
 func newMissingFixture(t *testing.T, libraryType string) *missingFixture {

@@ -662,6 +662,10 @@ func TestIntegration_Albums_Metadata(t *testing.T) {
 			f.exec(`UPDATE media_items SET summary = 'edited', year = 2002, locked_fields = '{summary,year}' WHERE id = $1`, green)
 		}, blue: itsOwn, green: "2002, the blue cover, edited"},
 		{name: "the green one alone, with its release group", come: [][]taggedFile{songsIn("Weezer/Green", "DATE=2001|"+greenGroup, green()...)}, cover: "the green cover", green: theirs},
+		{name: "the green one had the year of the blue one", come: [][]taggedFile{blueFiles, songsIn("Weezer/Green", "DATE=1994|NOTE=wrong", green()...), greenFiles},
+			cover: "the green cover", blue: itsOwn, green: theirs},
+		{name: "the green one had the year of the blue one, without a cover", come: [][]taggedFile{blueFiles, songsIn("Weezer/Green", "DATE=1994|NOTE=wrong", green()...), greenFiles},
+			blue: itsOwn, green: "2001, , "},
 		{name: "one that an older scanner has mixed, the green one first", come: [][]taggedFile{greenFiles, blueFiles}, cover: "the green cover", mixed: true, blue: itsOwn, green: theirs},
 		{name: "one that an older scanner has mixed", come: [][]taggedFile{blueFiles, greenFiles}, cover: "the green cover", mixed: true, blue: itsOwn, green: theirs},
 	} {

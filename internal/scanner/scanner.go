@@ -142,6 +142,7 @@ type MediaService interface {
 	ListUnevenAlbums(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error)
 	MoveTrack(ctx context.Context, id, albumID uuid.UUID) error
 	RenumberTracks(ctx context.Context, albumID uuid.UUID, numbers []media.TrackNumber) error
+	CorrectSong(ctx context.Context, song *media.Item, year *int, genres []string) (redated *media.Item, err error)
 	ListChildren(ctx context.Context, parentID uuid.UUID) ([]media.Item, error)
 	ListRetitledArtists(ctx context.Context, libraryID uuid.UUID) ([]media.RetitledArtist, error)
 	ListAlbumsDatedLikeAnother(ctx context.Context, libraryID uuid.UUID) ([]media.AlbumPair, error)

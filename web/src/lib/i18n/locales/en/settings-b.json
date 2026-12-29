@@ -718,7 +718,7 @@
   "settings.maintenance.title": "Re-probe technical metadata",
   "settings.maintenance.hint": "Re-runs {tool} on existing files to backfill technical metadata that older scans didn't persist — notably {fps} (which the adaptive-bitrate ladder needs to align segments) and audio {rg} tags. It clears the scanner's content hashes so the next scan can't fast-skip unchanged files, then queues that scan; the re-probe runs in the background. Safe to run anytime — it doesn't change your files, only re-reads them.",
   "settings.maintenance.frameRate": "frame rate",
-  "settings.maintenance.subtle": "This covers probe-derived fields only. Missing posters and TMDB ratings come from metadata enrichment — use {setPoster} or {fixMatch} for those.",
+  "settings.maintenance.subtle": "This covers only what is in the files: the technical fields and, for music, the tags. Missing posters and TMDB ratings come from metadata enrichment — use {setPoster} or {fixMatch} for those.",
   "settings.maintenance.setPoster": "Set Poster",
   "settings.maintenance.fixMatch": "Fix Match",
   "settings.maintenance.scope": "Scope",

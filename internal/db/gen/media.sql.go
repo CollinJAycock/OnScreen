@@ -6986,23 +6986,21 @@ UPDATE media_items
 SET parent_id                    = $1::uuid,
     title                        = CASE WHEN 'title' = ANY(locked_fields) THEN title ELSE $2::text END,
     sort_title                   = CASE WHEN locked_fields && ARRAY['title', 'sort_title'] THEN sort_title ELSE $3::text END,
-    year                         = CASE WHEN type = 'album' OR 'year' = ANY(locked_fields) THEN year ELSE $4::int END,
-    index                        = $5::int,
-    disc_number                  = $6::int,
-    musicbrainz_id               = $7::uuid,
-    musicbrainz_release_id       = $8::uuid,
-    musicbrainz_release_group_id = $9::uuid,
-    musicbrainz_artist_id        = $10::uuid,
-    musicbrainz_album_artist_id  = $11::uuid,
+    index                        = $4::int,
+    disc_number                  = $5::int,
+    musicbrainz_id               = $6::uuid,
+    musicbrainz_release_id       = $7::uuid,
+    musicbrainz_release_group_id = $8::uuid,
+    musicbrainz_artist_id        = $9::uuid,
+    musicbrainz_album_artist_id  = $10::uuid,
     updated_at                   = NOW()
-WHERE id = $12 AND type IN ('album', 'track') AND deleted_at IS NULL
+WHERE id = $11 AND type IN ('album', 'track') AND deleted_at IS NULL
 `
 
 type RefileMusicItemParams struct {
 	ParentID                  pgtype.UUID `json:"parent_id"`
 	Title                     string      `json:"title"`
 	SortTitle                 string      `json:"sort_title"`
-	Year                      *int32      `json:"year"`
 	Index                     *int32      `json:"index"`
 	DiscNumber                *int32      `json:"disc_number"`
 	MusicbrainzID             pgtype.UUID `json:"musicbrainz_id"`
@@ -7015,13 +7013,12 @@ type RefileMusicItemParams struct {
 
 // Somebody has corrected the tags of a song, or those of all songs of an album. The item
 // gets the title, the place and the MusicBrainz IDs that they have now. It keeps the rest,
-// and what an admin has edited (locked_fields).
+// and what an admin has edited (locked_fields). SetYearAndGenres is for the year.
 func (q *Queries) RefileMusicItem(ctx context.Context, arg RefileMusicItemParams) error {
 	_, err := q.db.Exec(ctx, refileMusicItem,
 		arg.ParentID,
 		arg.Title,
 		arg.SortTitle,
-		arg.Year,
 		arg.Index,
 		arg.DiscNumber,
 		arg.MusicbrainzID,
@@ -7690,6 +7687,29 @@ type SetTrackNumberParams struct {
 // Gives a song another number, or none for the moment (media.RenumberTracks).
 func (q *Queries) SetTrackNumber(ctx context.Context, arg SetTrackNumberParams) error {
 	_, err := q.db.Exec(ctx, setTrackNumber, arg.TrackIndex, arg.DiscNumber, arg.ID)
+	return err
+}
+
+const setYearAndGenres = `-- name: SetYearAndGenres :exec
+UPDATE media_items
+SET year       = CASE WHEN 'year' = ANY(locked_fields) THEN year ELSE COALESCE($1::int, year) END,
+    genres     = CASE WHEN 'genres' = ANY(locked_fields) THEN genres ELSE COALESCE($2::text[], genres) END,
+    updated_at = NOW()
+WHERE id = $3
+  AND type IN ('album', 'track')
+  AND deleted_at IS NULL
+`
+
+type SetYearAndGenresParams struct {
+	Year   *int32    `json:"year"`
+	Genres []string  `json:"genres"`
+	ID     uuid.UUID `json:"id"`
+}
+
+// Gives a song the year and the genres that are in its tags now, or an album those of its
+// songs (media.CorrectSong). NULL is for what stays. What an admin has edited stays too.
+func (q *Queries) SetYearAndGenres(ctx context.Context, arg SetYearAndGenresParams) error {
+	_, err := q.db.Exec(ctx, setYearAndGenres, arg.Year, arg.Genres, arg.ID)
 	return err
 }
 

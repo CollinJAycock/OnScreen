@@ -408,6 +408,7 @@ type Querier interface {
 	// alone. Reports whether the row changed.
 	FillTrackPosition(ctx context.Context, id uuid.UUID, index, disc *int) (bool, error)
 	SetTrackNumber(ctx context.Context, id uuid.UUID, number, disc *int) error
+	SetYearAndGenres(ctx context.Context, id uuid.UUID, year *int, genres []string) error
 	// ListFoldedTrackItemIDs lists the tracks in a library that hold two or
 	// more active files.
 	ListFoldedTrackItemIDs(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error)
@@ -869,6 +870,8 @@ type Service struct {
 	// createMu serializes FindOrCreate* calls for the same (library, title, year)
 	// to prevent duplicate items from concurrent scan goroutines.
 	createMu keyedMutex
+	// formerTags has the *formerTags of albums, by their IDs (CorrectSong).
+	formerTags sync.Map
 }
 
 // keyedMutex is a mutex per key that exists only while someone holds or waits

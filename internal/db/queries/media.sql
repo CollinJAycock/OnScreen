@@ -454,12 +454,11 @@ WHERE id = @id AND type = 'episode' AND deleted_at IS NULL;
 -- name: RefileMusicItem :exec
 -- Somebody has corrected the tags of a song, or those of all songs of an album. The item
 -- gets the title, the place and the MusicBrainz IDs that they have now. It keeps the rest,
--- and what an admin has edited (locked_fields).
+-- and what an admin has edited (locked_fields). SetYearAndGenres is for the year.
 UPDATE media_items
 SET parent_id                    = sqlc.narg(parent_id)::uuid,
     title                        = CASE WHEN 'title' = ANY(locked_fields) THEN title ELSE @title::text END,
     sort_title                   = CASE WHEN locked_fields && ARRAY['title', 'sort_title'] THEN sort_title ELSE @sort_title::text END,
-    year                         = CASE WHEN type = 'album' OR 'year' = ANY(locked_fields) THEN year ELSE sqlc.narg(year)::int END,
     index                        = sqlc.narg(index)::int,
     disc_number                  = sqlc.narg(disc_number)::int,
     musicbrainz_id               = sqlc.narg(musicbrainz_id)::uuid,
@@ -2646,6 +2645,17 @@ SET index       = sqlc.narg('track_index')::int,
     updated_at  = NOW()
 WHERE id = sqlc.arg('id')
   AND type = 'track'
+  AND deleted_at IS NULL;
+
+-- name: SetYearAndGenres :exec
+-- Gives a song the year and the genres that are in its tags now, or an album those of its
+-- songs (media.CorrectSong). NULL is for what stays. What an admin has edited stays too.
+UPDATE media_items
+SET year       = CASE WHEN 'year' = ANY(locked_fields) THEN year ELSE COALESCE(sqlc.narg(year)::int, year) END,
+    genres     = CASE WHEN 'genres' = ANY(locked_fields) THEN genres ELSE COALESCE(sqlc.narg(genres)::text[], genres) END,
+    updated_at = NOW()
+WHERE id = @id
+  AND type IN ('album', 'track')
   AND deleted_at IS NULL;
 
 -- name: ListFoldedTrackItemIDs :many

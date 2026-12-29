@@ -190,11 +190,20 @@ API change lands only when every first-party client moves with it — see
   the old files are gone. It takes most songs of an album for that. When it isn't sure,
   it still makes a new album: a loose song that had both another artist and another album
   loses its plays, and so does an album whose songs had no titles.
+- **A corrected year and corrected genres are taken over from the tags.** Only new songs
+  and albums got them until now. A song now gets those of its file with the next scan, and
+  its album follows: it gets the year when all of its songs have the same, and the genres
+  when none has the old ones any more. What you have edited stays, and so does what
+  TheAudioDB says about an album. If an album had the cover and text of another one with
+  its title, because the year was wrong, it loses them and is looked up again. If you
+  corrected files before this version, run "Re-probe technical metadata" in Settings ▸
+  Maintenance: for music, that reads the tags again too.
 - **Several genres in one file are told apart.** An MP3 with the genres Rock and Pop, as
   MusicBrainz Picard writes them, came out as "RockPop", an M4A as "Rock" and "Pop" with
   unreadable characters in between, and of a FLAC or Ogg file only the last one counted.
   Unusual dates are read too: 1976-00-00 was the year 1 in a FLAC file, and an MP3 with
-  1976-10 had no year.
+  1976-10 had no year. For songs that are in the library already, run "Re-probe technical
+  metadata" as well.
 - **Artists and albums get their pictures and descriptions again.** Artist pictures,
   biographies, album covers, descriptions and genres come from TheAudioDB. It no
   longer takes the key that came with OnScreen, and its English texts have another

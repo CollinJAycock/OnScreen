@@ -199,9 +199,12 @@ func (e *Enricher) hasNamesake(ctx context.Context, album *media.Item) bool {
 	if err != nil {
 		e.logger.WarnContext(ctx, "list the albums of an artist failed", "artist_id", *album.ParentID, "err", err)
 	}
-	return slices.ContainsFunc(albums, func(other media.Item) bool {
-		return other.ID != album.ID && other.Type == "album" && media.SameTitle(other.Title, album.Title)
-	})
+	return slices.ContainsFunc(albums, func(other media.Item) bool { return areNamesakes(&other, album) })
+}
+
+// areNamesakes reports whether two albums of an artist have one title.
+func areNamesakes(a, b *media.Item) bool {
+	return a.ID != b.ID && a.Type == "album" && b.Type == "album" && media.SameTitle(a.Title, b.Title)
 }
 
 // giveOwnMetadata gives albums their own year and cover back that have those of another one
@@ -222,21 +225,49 @@ func (s *Scanner) giveOwnMetadata(ctx context.Context, libraryID uuid.UUID, root
 		if err != nil || len(songs) == 0 {
 			continue
 		}
-		path := songs[0].Path
-		tags := s.readMusicTags(ctx, []string{path})[0]
-		if tags == nil || tags.Year == 0 {
-			continue
+		if tags := s.readMusicTags(ctx, []string{songs[0].Path})[0]; tags != nil && tags.Year > 0 {
+			s.giveOwn(ctx, album, pair.OtherID, songs[0].Path, tags, roots)
 		}
-		if _, err := s.media.UpdateItemMetadata(ctx, media.UpdateItemMetadataParams{
-			ID: album.ID, Title: album.Title, SortTitle: album.SortTitle, Year: &tags.Year, Genres: tags.Genres,
-		}); err != nil {
-			s.logger.WarnContext(ctx, "give an album its own metadata failed", "album_id", album.ID, "err", err)
-			continue
+	}
+}
+
+// giveOwn is giveOwnMetadata for one album. path and tags are those of one of its songs.
+func (s *Scanner) giveOwn(ctx context.Context, album *media.Item, otherID uuid.UUID, path string, tags *MusicTags, roots []string) {
+	if _, err := s.media.UpdateItemMetadata(ctx, media.UpdateItemMetadataParams{
+		ID: album.ID, Title: album.Title, SortTitle: album.SortTitle, Year: &tags.Year, Genres: tags.Genres,
+	}); err != nil {
+		s.logger.WarnContext(ctx, "give an album its own metadata failed", "album_id", album.ID, "err", err)
+		return
+	}
+	s.logger.InfoContext(ctx, "an album had the metadata of another one with its title; it has its own now",
+		"library_id", album.LibraryID, "album_id", album.ID, "title", album.Title, "year", tags.Year)
+	s.giveOwnCover(ctx, album, otherID, path, tags, roots)
+	s.lookUpAgain(ctx, album)
+}
+
+// redated is for an album whose year was corrected in the tags. was is how it was before. If the
+// artist has several with its title, the year says which one it is (albumResult). So it can have
+// what was found for the one with the old year, and gets its own. Or nothing was found.
+func (s *Scanner) redated(ctx context.Context, was *media.Item, path string, tags *MusicTags, roots []string) {
+	albums, err := s.media.ListChildren(ctx, *was.ParentID)
+	var others []uuid.UUID
+	for i := range albums {
+		if areNamesakes(&albums[i], was) {
+			others = append(others, albums[i].ID)
 		}
-		s.logger.InfoContext(ctx, "an album had the metadata of another one with its title; it has its own now",
-			"library_id", libraryID, "album_id", album.ID, "title", album.Title, "year", tags.Year)
-		s.giveOwnCover(ctx, album, pair.OtherID, path, tags, roots)
-		s.lookUpAgain(ctx, album)
+	}
+	var songs []media.AlbumTrack
+	if err == nil && len(others) > 0 {
+		songs, err = s.media.ListAlbumSongs(ctx, others)
+	}
+	if err != nil {
+		s.logger.WarnContext(ctx, "look for albums with the title of one failed", "album_id", was.ID, "err", err)
+		return
+	}
+	if i := slices.IndexFunc(songs, func(song media.AlbumTrack) bool { return was.Year != nil && song.Year == *was.Year }); i >= 0 {
+		s.giveOwn(ctx, was, songs[i].AlbumID, path, tags, roots)
+	} else if len(others) > 0 && was.Summary == nil {
+		s.lookUpAgain(ctx, was)
 	}
 }
 

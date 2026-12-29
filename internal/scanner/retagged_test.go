@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -476,5 +477,146 @@ func TestIsSong_WithoutProbe(t *testing.T) {
 	n := (200 * time.Second).Milliseconds()
 	if s.isSong(context.Background(), &media.Item{Title: "Pi", DurationMS: &n}, "/m/a.flac", &MusicTags{Title: "Tonight"}) {
 		t.Error("a file whose length isn't known passes for another song")
+	}
+}
+
+// A song gets the year and the genres that all of its files have now, if it has others.
+func TestTakesYearAndGenres(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		tags   []string
+		others [][]string // the tags of its other files; nil for one that is gone
+		unread bool       // the other file can't be read
+		locked []string
+		want   string // "" if there is nothing to do
+	}{
+		{name: "both", tags: []string{"DATE=1976", "GENRE=Rock", "GENRE=Soul"}, want: "Tonight: 1976 Rock Soul"},
+		{name: "the year", tags: []string{"DATE=1976", "GENRE=Pop"}, want: "Tonight: 1976"},
+		{name: "the genres", tags: []string{"DATE=2014", "GENRE=Rock"}, want: "Tonight: Rock"},
+		{name: "the same", tags: []string{"DATE=2014", "GENRE=Pop"}},
+		{name: "none", tags: []string{"NOTE=none"}},
+		{name: "the year is edited", tags: []string{"DATE=1976", "GENRE=Rock"}, locked: []string{media.FieldYear}, want: "Tonight: Rock"},
+		{name: "the genres are edited", tags: []string{"DATE=1976", "GENRE=Rock"}, locked: []string{media.FieldGenres}, want: "Tonight: 1976"},
+		{name: "both are edited", tags: []string{"DATE=1976", "GENRE=Rock"}, locked: []string{media.FieldGenres, media.FieldYear}},
+		{name: "another file has them", tags: []string{"DATE=1976", "GENRE=Rock"}, others: [][]string{{"DATE=1976", "GENRE=Rock"}}, want: "Tonight: 1976 Rock"},
+		{name: "another file has the old year", tags: []string{"DATE=1976", "GENRE=Rock"}, others: [][]string{{"DATE=2014", "GENRE=Rock"}}, want: "Tonight: Rock"},
+		{name: "another file has the old genres", tags: []string{"DATE=1976", "GENRE=Rock"}, others: [][]string{{"DATE=1976", "GENRE=Pop"}}, want: "Tonight: 1976"},
+		{name: "two files have something old", tags: []string{"DATE=1976", "GENRE=Rock"}, others: [][]string{{"DATE=2014", "GENRE=Rock"}, {"DATE=1976", "GENRE=Pop"}}},
+		{name: "another file has none", tags: []string{"DATE=1976", "GENRE=Rock"}, others: [][]string{{"NOTE=none"}}, want: "Tonight: 1976 Rock"},
+		{name: "another file is gone", tags: []string{"DATE=1976", "GENRE=Rock"}, others: [][]string{nil}, want: "Tonight: 1976 Rock"},
+		{name: "another file can't be read", tags: []string{"DATE=1976", "GENRE=Rock"}, others: [][]string{{"DATE=1976", "GENRE=Rock"}}, unread: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newTaggedLibrary(t)
+			song, path := l.song(l.add("album", "Blue Moves", l.add("artist", "Elton John", nil)), "Blue Moves/01 Tonight.flac", "")
+			year := 2014
+			song.Year, song.Genres, song.LockedFields = &year, []string{"Pop"}, tc.locked
+			writeTaggedFLAC(t, path, append(tc.tags, "TITLE=Tonight")...)
+			for i, tags := range tc.others {
+				other := filepath.Join(l.root, "Copies", fmt.Sprintf("%02d Tonight.flac", i))
+				l.files[song.ID] = append(l.files[song.ID], media.File{MediaItemID: song.ID, FilePath: other, Status: "active"})
+				if tags != nil {
+					writeTaggedFLAC(t, other, append(tags, "TITLE=Tonight")...)
+				}
+			}
+			tags, err := ReadMusicTags(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := l.scanner()
+			if tc.unread {
+				s.WithMediaStore(lockedStore{s.mediaStore(), "Copies"})
+			}
+			s.takesYearAndGenres(context.Background(), song, path, tags, []string{l.root})
+			if got := strings.Join(l.corrected, "; "); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Only a song that a file was on already is corrected by it. A new copy of a song can have other
+// tags, and so can a file that has become another song.
+func TestProcessMusicHierarchy_YearAndGenres(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		was  func(tonight, cage uuid.UUID) *uuid.UUID // the song that the file was on
+		want string
+	}{
+		{"its own", func(tonight, _ uuid.UUID) *uuid.UUID { return &tonight }, "Tonight: 1976 Rock"},
+		{"a new file", func(uuid.UUID, uuid.UUID) *uuid.UUID { return nil }, ""},
+		{"another song", func(_, cage uuid.UUID) *uuid.UUID { return &cage }, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newTaggedLibrary(t)
+			album := l.add("album", "Blue Moves", l.add("artist", "Elton John", nil))
+			tonight, path := l.song(album, "Blue Moves/01 Tonight.flac", "")
+			cage, _ := l.song(album, "Blue Moves/02 Cage.flac", "")
+			writeTaggedFLAC(t, path, "ARTIST=Elton John", "ALBUM=Blue Moves", "TITLE=Tonight", "TRACKNUMBER=1", "DATE=1976", "GENRE=Rock")
+			got, _, err := l.scanner().processMusicHierarchy(context.Background(), l.id, path, []string{l.root}, tc.was(tonight.ID, cage.ID))
+			if err != nil || got.ID != tonight.ID {
+				t.Fatalf("got %+v, %v", got, err)
+			}
+			if got := strings.Join(l.corrected, "; "); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The year says which one of several albums with one title it is. With another year, it can have
+// what was looked up for another one.
+func TestTakesYearAndGenres_AlbumWithANamesake(t *testing.T) {
+	const theirs, own = "The first one.", ""
+	for _, tc := range []struct {
+		name    string
+		title   string // of the other album
+		year    int    // of its songs
+		had     int    // the album's year before; 0 for none
+		summary string // the album's
+		as      func(l *taggedLibrary)
+		want    string
+		forgot  bool // it is looked up again
+	}{
+		{name: "it had the year of that one", title: "Weezer", year: 1994, had: 1994, summary: theirs, want: own, forgot: true},
+		{name: "it had a year of its own", title: "Weezer", year: 1996, had: 1994, summary: theirs, want: theirs},
+		{name: "it had a year of its own, and nothing was found", title: "Weezer", year: 1996, had: 1994, summary: own, want: own, forgot: true},
+		{name: "it had no year", title: "Weezer", year: 0, had: 0, summary: theirs, want: theirs},
+		{name: "no other album has its title", title: "Pinkerton", year: 1994, had: 1994, summary: theirs, want: theirs},
+		{name: "no other album has its title, and nothing was found", title: "Pinkerton", year: 1994, had: 1994, summary: own, want: own},
+		{name: "the songs of the other one can't be read", title: "Weezer", year: 1994, had: 1994, summary: theirs, want: theirs,
+			as: func(l *taggedLibrary) { l.mixedErr = errors.New("connection lost") }},
+		{name: "the song wasn't corrected", title: "Weezer", year: 1994, had: 1994, summary: theirs, want: theirs,
+			as: func(l *taggedLibrary) { l.correctErr = errors.New("connection lost") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newTaggedLibrary(t)
+			artist := l.add("artist", "Weezer", nil)
+			other, album := l.add("album", tc.title, artist), l.add("album", "Weezer", artist)
+			l.song(other, "Other/01 My Name Is Jonas.flac", "")
+			l.songs[0].Year = tc.year
+			song, path := l.song(album, "Green/01 Don't Let Go.flac", "")
+			writeTaggedFLAC(t, path, "DATE=2001", "GENRE=Rock")
+			album.Year = numberOrNil(tc.had)
+			if tc.summary != "" {
+				album.Summary = &tc.summary
+			}
+			before := *album
+			l.redated = &before
+			if tc.as != nil {
+				tc.as(l)
+			}
+			tags, err := ReadMusicTags(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.scanner().takesYearAndGenres(context.Background(), song, path, tags, []string{l.root})
+			if got := derefStr(album.Summary); got != tc.want {
+				t.Errorf("the album has the text %q, want %q", got, tc.want)
+			}
+			if forgot := slices.Contains(l.forgot, album.ID); forgot != tc.forgot || len(l.forgot) > 1 {
+				t.Errorf("it is looked up again: %v (%d), want %v", forgot, len(l.forgot), tc.forgot)
+			}
+		})
 	}
 }

@@ -178,6 +178,10 @@ func (a *mediaAdapter) SetTrackNumber(ctx context.Context, id uuid.UUID, number,
 	return a.q.SetTrackNumber(ctx, gen.SetTrackNumberParams{ID: id, TrackIndex: intPtrToInt32Ptr(number), DiscNumber: intPtrToInt32Ptr(disc)})
 }
 
+func (a *mediaAdapter) SetYearAndGenres(ctx context.Context, id uuid.UUID, year *int, genres []string) error {
+	return a.q.SetYearAndGenres(ctx, gen.SetYearAndGenresParams{ID: id, Year: intPtrToInt32Ptr(year), Genres: genres})
+}
+
 func (a *mediaAdapter) FillTrackPosition(ctx context.Context, id uuid.UUID, index, disc *int) (bool, error) {
 	n, err := a.q.FillTrackPosition(ctx, gen.FillTrackPositionParams{
 		ID:         id,
@@ -582,7 +586,6 @@ func (a *mediaAdapter) RefileMusicItem(ctx context.Context, id uuid.UUID, p medi
 		ParentID:                  uuidPtrToPgtype(p.ParentID),
 		Title:                     p.Title,
 		SortTitle:                 p.SortTitle,
-		Year:                      intPtrToInt32Ptr(p.Year),
 		Index:                     intPtrToInt32Ptr(p.Index),
 		DiscNumber:                intPtrToInt32Ptr(p.DiscNumber),
 		MusicbrainzID:             uuidPtrToPgtype(p.MusicBrainzID),

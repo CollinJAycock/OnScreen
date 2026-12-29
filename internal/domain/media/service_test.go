@@ -172,6 +172,9 @@ func (m *mockQuerier) IsArtistRenamed(context.Context, uuid.UUID, uuid.UUID) (bo
 	return false, nil
 }
 func (m *mockQuerier) SetTrackNumber(context.Context, uuid.UUID, *int, *int) error { return nil }
+func (m *mockQuerier) SetYearAndGenres(context.Context, uuid.UUID, *int, []string) error {
+	return nil
+}
 func (m *mockQuerier) ListRetitledArtists(context.Context, uuid.UUID) ([]RetitledArtist, error) {
 	return nil, nil
 }
