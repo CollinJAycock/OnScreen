@@ -517,8 +517,12 @@ try {
         # local process connect as the postgres superuser with no password (and
         # from there run OS commands via COPY ... TO PROGRAM as the service
         # account). Require the generated password for every connection instead.
+        # Judge by the exit code: a warning goes to stderr as well, and would end
+        # the script here. In v2.2 to v2.4, one did so on every PC.
+        $ErrorActionPreference = 'Continue'
         & $initdb -D $pgdata -U postgres --pwfile $pwFile --auth=scram-sha-256 -E UTF8 --locale=C 2>&1 |
             ForEach-Object { Write-Log "  initdb: $_" }
+        $ErrorActionPreference = 'Stop'
         if ($LASTEXITCODE -ne 0) { throw "initdb failed (exit $LASTEXITCODE)" }
         Remove-Item -Force $pwFile
 
