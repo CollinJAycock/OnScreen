@@ -205,7 +205,8 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 - **Windows: a library that you keep when you uninstall can be opened again,**
   even if you delete the rest of the program folder. `.env` was only there, with
   the database's password and the `SECRET_KEY`. A copy is now kept with the data,
-  in `%ProgramData%\OnScreen\server.env`.
+  in `%ProgramData%\OnScreen\server.env`. This version makes it when it is
+  installed, so don't delete the `.env` of an earlier one before that.
 - **Windows: the installer says so when it couldn't set up OnScreen**, and where
   the reason is. It reported success before, and the reason often wasn't in its
   log.
