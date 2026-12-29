@@ -186,17 +186,25 @@ func misfiledOnShow(show media.ShowFiles, key func(name string) string, titles m
 			misfiled[show.FilePaths[i]] = uuid.Nil
 		}
 	}
-	// An episode that only has files of another show goes there, with the oldest
-	// of them.
+	// An episode that only has files of other shows goes with the oldest of them, and
+	// with the other versions of it: any of them can be the first that is filed.
 	stays := map[uuid.UUID]bool{}
 	for i, path := range show.FilePaths {
 		if _, ok := misfiled[path]; !ok {
 			stays[show.EpisodeIDs[i]] = true
 		}
 	}
+	goesTo := map[uuid.UUID]string{}
 	for i, path := range show.FilePaths {
-		if id := show.EpisodeIDs[i]; !stays[id] {
-			misfiled[path], stays[id] = id, true
+		id := show.EpisodeIDs[i]
+		if stays[id] {
+			continue
+		}
+		if _, known := goesTo[id]; !known {
+			goesTo[id] = key(names[i])
+		}
+		if goesTo[id] == key(names[i]) {
+			misfiled[path] = id
 		}
 	}
 	return misfiled

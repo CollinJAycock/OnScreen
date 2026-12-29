@@ -461,8 +461,9 @@ func TestIntegration_SharedEntry_EpisodeWithANeighboursNumberInItsTitle(t *testi
 func TestIntegration_SharedEntry_EpisodesTakeTheirEntryAlong(t *testing.T) {
 	f := newMissingFixture(t, "show")
 	a1, b1 := f.put("incoming/Show A - S01E01.mkv"), f.put("incoming/Show B - S01E01.mkv")
-	b2, copyOfB2 := f.put("incoming/Show B - S01E02.mkv"), f.put("incoming/Show B - S01E02 1080p.mkv")
-	b3 := f.put("incoming/Show B - S01E03.mkv")
+	b2, b3 := f.put("incoming/Show B - S01E02.mkv"), f.put("incoming/Show B - S01E03.mkv")
+	f.scan()
+	copyOfB2 := f.put("incoming/Show B - S01E02 1080p.mkv") // the first by name, and not the oldest
 	f.scan()
 	first, second, third := f.row(a1).MediaItemID, f.row(b2).MediaItemID, f.row(b3).MediaItemID
 	for _, id := range []uuid.UUID{second, third} {
