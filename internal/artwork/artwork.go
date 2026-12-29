@@ -301,7 +301,7 @@ func (m *Manager) download(ctx context.Context, url, absPath string, force bool)
 	if !ok {
 		return "", fmt.Errorf("artwork: media store is read-only, cannot write %s", absPath)
 	}
-	if err := putter.Put(ctx, absPath, data); err != nil {
+	if err := putter.Put(ctx, absPath, asLoaded(data)); err != nil {
 		return "", fmt.Errorf("artwork put: %w", err)
 	}
 
