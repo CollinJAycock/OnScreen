@@ -1613,6 +1613,116 @@ func (q *Queries) ListActiveFilesForLibrary(ctx context.Context, libraryID uuid.
 	return items, nil
 }
 
+const listAlbumSongs = `-- name: ListAlbumSongs :many
+SELECT t.parent_id::uuid AS album_id, t.id AS track_id, t.title, t.index, t.disc_number,
+       t.year, t.musicbrainz_release_group_id, mf.file_path, mf.duration_ms
+FROM media_items t
+JOIN media_files mf ON mf.media_item_id = t.id AND mf.status = 'active'
+WHERE t.parent_id = ANY($1::uuid[])
+  AND t.type = 'track'
+  AND t.deleted_at IS NULL
+ORDER BY mf.created_at, mf.file_path
+`
+
+type ListAlbumSongsRow struct {
+	AlbumID                   uuid.UUID   `json:"album_id"`
+	TrackID                   uuid.UUID   `json:"track_id"`
+	Title                     string      `json:"title"`
+	Index                     *int32      `json:"index"`
+	DiscNumber                *int32      `json:"disc_number"`
+	Year                      *int32      `json:"year"`
+	MusicbrainzReleaseGroupID pgtype.UUID `json:"musicbrainz_release_group_id"`
+	FilePath                  string      `json:"file_path"`
+	DurationMs                *int64      `json:"duration_ms"`
+}
+
+// The active files of these albums, the oldest first, with what they say about the
+// album that they are from (media.sameAlbum).
+func (q *Queries) ListAlbumSongs(ctx context.Context, albumIds []uuid.UUID) ([]ListAlbumSongsRow, error) {
+	rows, err := q.db.Query(ctx, listAlbumSongs, albumIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAlbumSongsRow{}
+	for rows.Next() {
+		var i ListAlbumSongsRow
+		if err := rows.Scan(
+			&i.AlbumID,
+			&i.TrackID,
+			&i.Title,
+			&i.Index,
+			&i.DiscNumber,
+			&i.Year,
+			&i.MusicbrainzReleaseGroupID,
+			&i.FilePath,
+			&i.DurationMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAlbumsDatedLikeAnother = `-- name: ListAlbumsDatedLikeAnother :many
+SELECT DISTINCT ON (a.id) a.id, other.id AS other_id
+FROM media_items a
+JOIN media_items other ON other.parent_id = a.parent_id
+                      AND other.title_fold = a.title_fold
+                      AND other.type = 'album'
+                      AND other.deleted_at IS NULL
+                      AND other.id <> a.id
+JOIN media_items theirs ON theirs.parent_id = other.id
+                       AND theirs.type = 'track'
+                       AND theirs.deleted_at IS NULL
+                       AND theirs.year = a.year
+WHERE a.library_id = $1
+  AND a.type = 'album'
+  AND a.deleted_at IS NULL
+  AND NOT ('year' = ANY(a.locked_fields))
+  AND EXISTS (
+      SELECT 1 FROM media_items own
+      WHERE own.parent_id = a.id AND own.type = 'track' AND own.deleted_at IS NULL AND own.year IS NOT NULL
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM media_items own
+      WHERE own.parent_id = a.id AND own.type = 'track' AND own.deleted_at IS NULL AND own.year = a.year
+  )
+ORDER BY a.id, other.created_at, other.id
+`
+
+type ListAlbumsDatedLikeAnotherRow struct {
+	ID      uuid.UUID `json:"id"`
+	OtherID uuid.UUID `json:"other_id"`
+}
+
+// The albums of a library that have the year of another one with their title and artist,
+// and none of their own songs has it. TheAudioDB mostly knows one album of a title, and
+// up to v3.2.1 all of them got what it says about that one (scanner.giveOwnMetadata).
+func (q *Queries) ListAlbumsDatedLikeAnother(ctx context.Context, libraryID uuid.UUID) ([]ListAlbumsDatedLikeAnotherRow, error) {
+	rows, err := q.db.Query(ctx, listAlbumsDatedLikeAnother, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAlbumsDatedLikeAnotherRow{}
+	for rows.Next() {
+		var i ListAlbumsDatedLikeAnotherRow
+		if err := rows.Scan(&i.ID, &i.OtherID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCollabArtistMerges = `-- name: ListCollabArtistMerges :many
 WITH collabs AS (
     SELECT c.id AS collab_id,
@@ -1969,7 +2079,7 @@ WITH normalized AS (
       AND ($2::uuid IS NULL OR parent_id = $2)
 ),
 ranked AS (
-    SELECT id, parent_id, norm, year,
+    SELECT id, parent_id, type, norm, year,
            FIRST_VALUE(id)   OVER w AS survivor_id,
            FIRST_VALUE(year) OVER w AS survivor_year,
            ROW_NUMBER()      OVER w AS rn
@@ -1987,7 +2097,8 @@ ranked AS (
 SELECT id AS loser_id, survivor_id::uuid AS survivor_id
 FROM ranked
 WHERE rn > 1
-  AND (year IS NULL OR survivor_year IS NULL OR year = survivor_year)
+  AND (type = 'album' OR year IS NULL OR survivor_year IS NULL OR year = survivor_year)
+ORDER BY parent_id, norm, rn
 `
 
 type ListDuplicateChildItemsParams struct {
@@ -2008,6 +2119,8 @@ type ListDuplicateChildItemsRow struct {
 // ampersand/and, and non-alphanumeric characters. Survivor is the most
 // enriched row (external ids > poster > year > oldest). Year mismatches
 // block the merge so a re-release with a different year stays distinct.
+// Except albums: their songs say whether they are one (media.sameAlbums),
+// and those of one album can have several years.
 // Child rows can rely on original_title (album-tag spellings vary), so
 // coalesce to original_title first. The bracket-strip and season-marker
 // regexes inside normalize_dedupe_title() are no-ops on child titles
@@ -2852,7 +2965,7 @@ SELECT id, library_id, type, title, sort_title, original_title, year,
        genres, tags, tmdb_id, tvdb_id, imdb_id, musicbrainz_id,
        anilist_id, mal_id, kind,
        parent_id, index, index_end, disc_number, poster_path, fanart_path, thumb_path,
-       originally_available_at, created_at, updated_at, deleted_at
+       originally_available_at, created_at, updated_at, deleted_at, locked_fields
 FROM media_items
 WHERE parent_id = $1 AND deleted_at IS NULL
 ORDER BY COALESCE(disc_number, 1), index, sort_title, id
@@ -2893,6 +3006,7 @@ type ListMediaItemChildrenRow struct {
 	CreatedAt             pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
 	DeletedAt             pgtype.Timestamptz `json:"deleted_at"`
+	LockedFields          []string           `json:"locked_fields"`
 }
 
 // Ordered by (disc, track): a track with no disc number sorts as disc 1, and
@@ -2942,6 +3056,7 @@ func (q *Queries) ListMediaItemChildren(ctx context.Context, parentID pgtype.UUI
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DeletedAt,
+			&i.LockedFields,
 		); err != nil {
 			return nil, err
 		}
@@ -5536,23 +5651,26 @@ items AS (
     GROUP BY away.id
 )
 SELECT mi.id, mi.type, mi.parent_id, mi.title, mi.original_title, mi.year,
-       mi.index, mi.disc_number, mi.tmdb_id, items.file_paths
+       mi.index, mi.disc_number, mi.tmdb_id, mi.musicbrainz_release_group_id,
+       ('title' = ANY(mi.locked_fields))::boolean AS title_edited, items.file_paths
 FROM items
 JOIN media_items mi ON mi.id = items.id
 ORDER BY (mi.tmdb_id IS NOT NULL) DESC, mi.created_at, mi.id
 `
 
 type ListRememberedItemsRow struct {
-	ID            uuid.UUID   `json:"id"`
-	Type          string      `json:"type"`
-	ParentID      pgtype.UUID `json:"parent_id"`
-	Title         string      `json:"title"`
-	OriginalTitle *string     `json:"original_title"`
-	Year          *int32      `json:"year"`
-	Index         *int32      `json:"index"`
-	DiscNumber    *int32      `json:"disc_number"`
-	TmdbID        *int32      `json:"tmdb_id"`
-	FilePaths     []string    `json:"file_paths"`
+	ID                        uuid.UUID   `json:"id"`
+	Type                      string      `json:"type"`
+	ParentID                  pgtype.UUID `json:"parent_id"`
+	Title                     string      `json:"title"`
+	OriginalTitle             *string     `json:"original_title"`
+	Year                      *int32      `json:"year"`
+	Index                     *int32      `json:"index"`
+	DiscNumber                *int32      `json:"disc_number"`
+	TmdbID                    *int32      `json:"tmdb_id"`
+	MusicbrainzReleaseGroupID pgtype.UUID `json:"musicbrainz_release_group_id"`
+	TitleEdited               bool        `json:"title_edited"`
+	FilePaths                 []string    `json:"file_paths"`
 }
 
 // The items of a library that are hidden because their files are missing, with
@@ -5584,6 +5702,8 @@ func (q *Queries) ListRememberedItems(ctx context.Context, libraryID uuid.UUID) 
 			&i.Index,
 			&i.DiscNumber,
 			&i.TmdbID,
+			&i.MusicbrainzReleaseGroupID,
+			&i.TitleEdited,
 			&i.FilePaths,
 		); err != nil {
 			return nil, err
@@ -6074,6 +6194,44 @@ func (q *Queries) ListTrending(ctx context.Context, arg ListTrendingParams) ([]L
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnevenAlbums = `-- name: ListUnevenAlbums :many
+SELECT t.parent_id::uuid AS album_id
+FROM media_items t
+JOIN media_files mf ON mf.media_item_id = t.id AND mf.status = 'active'
+WHERE t.library_id = $1
+  AND t.type = 'track'
+  AND t.parent_id IS NOT NULL
+  AND t.deleted_at IS NULL
+GROUP BY t.parent_id
+HAVING count(*) > count(DISTINCT t.id)
+    OR count(DISTINCT t.year) > 1
+    OR count(DISTINCT t.musicbrainz_release_group_id) > 1
+ORDER BY t.parent_id
+`
+
+// The albums of a library where a song has several files, or the songs have several
+// years or release groups. Up to v3.2.1, two albums with one title came out as one;
+// a full scan looks for them among these (scanner.takeAlbumsApart).
+func (q *Queries) ListUnevenAlbums(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listUnevenAlbums, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var album_id uuid.UUID
+		if err := rows.Scan(&album_id); err != nil {
+			return nil, err
+		}
+		items = append(items, album_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

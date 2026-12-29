@@ -68,6 +68,8 @@ type ScanCache struct {
 	remembered   map[uuid.UUID]rememberedItems       // by library
 	live         map[liveItemsKey][]*rememberedEntry // see liveItems
 	renamed      map[liveItemsKey][]*rememberedEntry // see rememberName
+
+	added map[uuid.UUID]map[string]*AlbumFile // see addToAlbum
 }
 
 type scanCacheEntry struct {
@@ -190,6 +192,9 @@ func scanCacheKey(kind byte, p CreateItemParams) string {
 	field(p.FilePath)
 	field(p.FileKey)
 	intp(p.Number)
+	if p.Album != nil {
+		field(p.Album.Key)
+	}
 	return b.String()
 }
 
@@ -237,6 +242,9 @@ func stillMatches(it *Item, kind byte, p CreateItemParams) bool {
 	}
 	if it.ParentID == nil || *it.ParentID != *p.ParentID {
 		return false
+	}
+	if p.Album != nil {
+		return true // its title can be another one than the files have
 	}
 	byIndex, byTitle := siblingMatch(it, p, titleKeyOf(p.Title), TrackDisc(p.DiscNumber))
 	return byIndex || byTitle

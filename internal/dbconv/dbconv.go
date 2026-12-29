@@ -294,6 +294,7 @@ func GenListChildrenRowToItem(r gen.ListMediaItemChildrenRow) media.Item {
 	item.Kind = r.Kind
 	item.DiscNumber = int32PtrToIntPtr(r.DiscNumber)
 	item.IndexEnd = int32PtrToIntPtr(r.IndexEnd)
+	item.LockedFields = r.LockedFields
 	return item
 }
 

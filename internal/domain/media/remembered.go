@@ -35,7 +35,9 @@ type RememberedItem struct {
 	Index         *int
 	DiscNumber    *int
 	TMDBID        *int
-	FilePaths     []string // its (missing) files, also those of the items below it
+	ReleaseGroup  *uuid.UUID // of a song: its album in MusicBrainz
+	TitleEdited   bool       // somebody has given it its title
+	FilePaths     []string   // its (missing) files, also those of the items below it
 }
 
 // LoadRemembered reads what a library remembers into the scan's cache. A scan
@@ -64,7 +66,9 @@ func (s *Service) recall(ctx context.Context, p CreateItemParams) (*Item, error)
 
 	// It can be back already, for another file of this scan.
 	item, err := s.rw.GetMediaItem(ctx, r.ID)
-	if err == nil {
+	if err == nil && p.Album != nil {
+		return nil, nil // findAlbum knows more songs of it by now, and hasn't taken it
+	} else if err == nil {
 		return &item, nil
 	}
 	if !errors.Is(mapNotFound(err), ErrNotFound) {
@@ -435,6 +439,9 @@ func (c *ScanCache) rememberedItems(ctx context.Context, libraryID uuid.UUID, li
 
 // find returns the item that p looks up, the surest match first, or nil.
 func (m rememberedItems) find(p CreateItemParams) (best *rememberedEntry) {
+	if p.Album != nil && p.ParentID != nil {
+		return m.findAlbum(p)
+	}
 	place := rememberedPlace{itemType: p.Type}
 	if p.ParentID != nil {
 		place.parent = *p.ParentID

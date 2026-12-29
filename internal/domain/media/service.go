@@ -476,6 +476,10 @@ type Querier interface {
 	ListVersionsOfItems(ctx context.Context, itemIDs []uuid.UUID) ([]FileRef, error)
 	ListShowFiles(ctx context.Context, libraryID uuid.UUID) ([]ShowFiles, error)
 	ListItemsWithSeveralFiles(ctx context.Context, libraryID uuid.UUID) ([]ItemFiles, error)
+	ListAlbumSongs(ctx context.Context, albums []uuid.UUID) ([]AlbumTrack, error)
+	ListUnevenAlbums(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error)
+	ListAlbumsDatedLikeAnother(ctx context.Context, libraryID uuid.UUID) ([]AlbumPair, error)
+	RemeasureAlbumsOf(ctx context.Context, paths []string) error
 	LeaveEventCollections(ctx context.Context, itemID uuid.UUID, events []string) error
 	// MoveEpisode puts an episode in a season of another show, without the
 	// metadata it had from the old one.
@@ -705,11 +709,14 @@ type CreateItemParams struct {
 	// A home video stays on it. So does a song or chapter with its title, whatever
 	// the number: the tags were corrected. Or a song without a number, whatever the
 	// title. And an episode that is found on another show takes it along
-	// (moveOrCreate).
+	// (moveOrCreate). For an album, it is the one that the song is on.
 	FormerItem *uuid.UUID
 	// OtherTitles are the titles to try for a new item if another one has Title
 	// already, which can't be there twice at the top of a library.
-	OtherTitles               []string
+	OtherTitles []string
+	// Album is another hint, for an album: the file that it is looked up for. An
+	// artist can have several albums of one title. Without it, any of them will do.
+	Album                     *AlbumFile
 	MusicBrainzReleaseID      *uuid.UUID
 	MusicBrainzReleaseGroupID *uuid.UUID
 	MusicBrainzArtistID       *uuid.UUID
@@ -1938,10 +1945,10 @@ func otherScriptLetters(s string) string {
 
 // lockCreate takes the per-key lock that serializes FindOrCreate* calls for
 // the same (library, type, title, year) tuple, preventing duplicate inserts,
-// and returns its release.
+// and returns its release. The songs of one album can have several years.
 func (s *Service) lockCreate(p CreateItemParams) (unlock func()) {
 	year := ""
-	if p.Year != nil {
+	if p.Year != nil && p.Album == nil {
 		year = fmt.Sprint(*p.Year)
 	}
 	key := fmt.Sprintf("%s:%s:%s:%s", p.LibraryID, p.Type, normalizeTitle(p.Title), year)
@@ -2219,16 +2226,19 @@ func (s *Service) FindOrCreateHierarchyItem(ctx context.Context, p CreateItemPar
 	defer s.lockCreate(p)()
 
 	cache, key := s.scanCacheFor(ctx, scanKindHierarchy, p)
-	if cache != nil {
-		if it := s.cachedItem(ctx, cache, scanKindHierarchy, key, p); it != nil {
-			return it, nil
-		}
-	}
 	remember := func(it *Item) *Item {
 		if cache != nil {
 			cache.put(key, it.ID)
+			if p.Album != nil {
+				cache.addToAlbum(it.ID, p.Album)
+			}
 		}
 		return it
+	}
+	if cache != nil {
+		if it := s.cachedItem(ctx, cache, scanKindHierarchy, key, p); it != nil {
+			return remember(it), nil
+		}
 	}
 
 	if found := s.findHierarchyItem(ctx, p); found != nil {
@@ -2289,6 +2299,9 @@ func (s *Service) findHierarchyItem(ctx context.Context, p CreateItemParams) *It
 		children, err := s.rw.ListMediaItemChildren(ctx, *p.ParentID)
 		if err != nil {
 			return nil
+		}
+		if p.Album != nil {
+			return s.findAlbum(ctx, p, children)
 		}
 		pKey := titleKeyOf(p.Title) // loop-invariant; hoist out (see findItemByTitle)
 		pDisc := TrackDisc(p.DiscNumber)
@@ -2511,12 +2524,18 @@ func (s *Service) MergeCollabArtists(ctx context.Context, libraryID *uuid.UUID) 
 // specific parent — or every parent if parentID is nil — and merges each into
 // the most-enriched survivor. Use case: collapse duplicate album rows under
 // one artist caused by inconsistent tag spellings across a release's tracks.
+// Two albums that only have the title in common stay two (sameAlbums).
 // Safe to run repeatedly.
 func (s *Service) DedupeChildItems(ctx context.Context, itemType string, parentID *uuid.UUID) (DedupeResult, error) {
 	var res DedupeResult
 	pairs, err := s.rw.ListDuplicateChildItems(ctx, itemType, parentID)
 	if err != nil {
 		return res, fmt.Errorf("list duplicate child items: %w", err)
+	}
+	if itemType == "album" {
+		if pairs, err = s.sameAlbums(ctx, pairs); err != nil {
+			return res, fmt.Errorf("tell albums of one title apart: %w", err)
+		}
 	}
 	if err := s.applyDedupePairs(ctx, pairs, itemType, &res); err != nil {
 		return res, err

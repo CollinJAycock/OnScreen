@@ -959,6 +959,7 @@ server {
 </ul>
 <h3>Music</h3>
 <p>Tags come first (ID3, Vorbis comments, MP4; MusicBrainz IDs and ReplayGain included). Without tags the folder layout <code>Artist/Album/01 - Track.ext</code> is used. Multi-disc albums are recognised from <code>DISCNUMBER</code> tags, <code>CD1</code>/<code>Disc 2</code> folders, or <code>1-05 Title</code> file names. Featured artists come from Picard's <code>ARTISTS</code> tag or &ldquo;feat.&rdquo; in the artist or title.</p>
+<p>An artist can have several albums with the same title. If the files have MusicBrainz tags, the release group says which is which. If not, the songs do: folders with different songs under the same track numbers are different albums, and folders with the same songs are copies of one. To tell them apart in the app, give one of them another title there; its files don't have to change.</p>
 <h3>Audiobooks</h3>
 <pre><code>Audiobooks/Author/Series/Book/01 - Chapter.mp3   author &rarr; series &rarr; book &rarr; chapters
 Audiobooks/Author/Book/...                       author &rarr; book

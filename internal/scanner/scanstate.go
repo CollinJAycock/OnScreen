@@ -30,6 +30,9 @@ type scanState struct {
 	// path (findMisfiled). Read-only once the file pass has started.
 	misfiled map[string]uuid.UUID
 
+	// apart are the files of the albums that takeAlbumsApart has taken apart.
+	apart []string
+
 	// parents caches the parent items parentNeedsEnrich reads (a season and
 	// its show, an album and its artist), by ID. Every episode of a show
 	// asks about the same two rows, so each is read once per scan.
@@ -41,6 +44,10 @@ type scanState struct {
 	// enrichment anyway, so the extra read is noise next to the lookup that
 	// follows. Values are *media.Item and are read-only.
 	parents sync.Map
+
+	// folderSongs and numberedOnce hold what this run has read of folders with music,
+	// by their paths (Scanner.folderSongs, Scanner.numberedOnce).
+	folderSongs, numberedOnce sync.Map
 
 	// touched collects the items this run touched: each processed file's
 	// owner before the scan (the row it was found on) and after it. A

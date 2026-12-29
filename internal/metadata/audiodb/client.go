@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/onscreen/onscreen/internal/metadata"
 	"github.com/onscreen/onscreen/internal/safehttp"
 )
@@ -60,8 +62,8 @@ func (c *Client) SearchArtist(ctx context.Context, name string) (*metadata.Artis
 	}, nil
 }
 
-// SearchAlbum implements metadata.MusicAgent.
-func (c *Client) SearchAlbum(ctx context.Context, artistName, albumName string) (*metadata.AlbumResult, error) {
+// SearchAlbums implements metadata.MusicAgent.
+func (c *Client) SearchAlbums(ctx context.Context, artistName, albumName string) ([]metadata.AlbumResult, error) {
 	q := "/searchalbum.php?s=" + url.QueryEscape(artistName) + "&a=" + url.QueryEscape(albumName)
 	var resp struct {
 		Albums []struct {
@@ -70,27 +72,31 @@ func (c *Client) SearchAlbum(ctx context.Context, artistName, albumName string) 
 			Description string `json:"strDescriptionEN"`
 			Year        string `json:"intYearReleased"`
 			Genre       string `json:"strGenre"`
+			// The release group, not a release.
+			MusicBrainzID string `json:"strMusicBrainzID"`
 		} `json:"album"`
 	}
 	if err := c.get(ctx, q, &resp); err != nil {
 		return nil, err
 	}
-	if len(resp.Albums) == 0 {
-		return nil, nil
+	var albums []metadata.AlbumResult
+	for _, a := range resp.Albums {
+		year, _ := strconv.Atoi(strings.TrimSpace(a.Year))
+		group, _ := uuid.Parse(strings.TrimSpace(a.MusicBrainzID))
+		var genres []string
+		if g := strings.TrimSpace(a.Genre); g != "" {
+			genres = []string{g}
+		}
+		albums = append(albums, metadata.AlbumResult{
+			Name:           a.Name,
+			ThumbURL:       a.Thumb,
+			Description:    strings.TrimSpace(a.Description),
+			Year:           year,
+			Genres:         genres,
+			ReleaseGroupID: group,
+		})
 	}
-	a := resp.Albums[0]
-	year, _ := strconv.Atoi(strings.TrimSpace(a.Year))
-	var genres []string
-	if g := strings.TrimSpace(a.Genre); g != "" {
-		genres = []string{g}
-	}
-	return &metadata.AlbumResult{
-		Name:        a.Name,
-		ThumbURL:    a.Thumb,
-		Description: strings.TrimSpace(a.Description),
-		Year:        year,
-		Genres:      genres,
-	}, nil
+	return albums, nil
 }
 
 func (c *Client) get(ctx context.Context, path string, dst any) error {

@@ -1904,7 +1904,7 @@ func (m *mockMusicAgent) SearchArtist(_ context.Context, _ string) (*metadata.Ar
 	m.searches++
 	return &metadata.ArtistResult{Name: "X", ThumbURL: "https://example/thumb.jpg"}, nil
 }
-func (m *mockMusicAgent) SearchAlbum(_ context.Context, _, _ string) (*metadata.AlbumResult, error) {
+func (m *mockMusicAgent) SearchAlbums(_ context.Context, _, _ string) ([]metadata.AlbumResult, error) {
 	return nil, nil
 }
 func (m *mockMusicAgent) calls() int {

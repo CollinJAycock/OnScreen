@@ -114,7 +114,7 @@ func TestReplaceLostArt(t *testing.T) {
 // countingMusicAgent counts the lookups of albums as well.
 type countingMusicAgent struct{ mockMusicAgent }
 
-func (a *countingMusicAgent) SearchAlbum(ctx context.Context, _, _ string) (*metadata.AlbumResult, error) {
+func (a *countingMusicAgent) SearchAlbums(ctx context.Context, _, _ string) ([]metadata.AlbumResult, error) {
 	_, err := a.SearchArtist(ctx, "")
 	return nil, err
 }

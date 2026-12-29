@@ -543,8 +543,8 @@ func (provider) GetEpisode(_ context.Context, _, season, episode int) (*metadata
 func (provider) SearchArtist(context.Context, string) (*metadata.ArtistResult, error) {
 	return &metadata.ArtistResult{ThumbURL: "poster"}, nil
 }
-func (provider) SearchAlbum(context.Context, string, string) (*metadata.AlbumResult, error) {
-	return &metadata.AlbumResult{ThumbURL: "poster", Description: "d"}, nil
+func (provider) SearchAlbums(context.Context, string, string) ([]metadata.AlbumResult, error) {
+	return []metadata.AlbumResult{{ThumbURL: "poster", Description: "d"}}, nil
 }
 
 // pictures answers each download with a picture.

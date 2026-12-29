@@ -143,6 +143,22 @@ API change lands only when every first-party client moves with it — see
   from another file is made anew. In a folder with several shows, the scan only
   takes them apart where an episode is there under both names, or the library has a
   show with the other name; else it may be one show with two names.
+- **Two albums with one title are two.** If an artist has several albums of a title,
+  like "Weezer" of 1994 and of 2001, or two editions with different songs, they came
+  out as one, and songs with the same number as versions of each other. The songs
+  decide now: if two folders have different ones under the same numbers, they are two
+  albums, and so are two in one folder if their years differ. With MusicBrainz tags,
+  different release groups are different albums. An album in two formats or on several
+  discs, one with songs of many years, and a new edition of the same songs are still
+  one. The first full scan after the update takes the mixed ones apart. The album and
+  the entry of each song stay with their oldest file, and so do plays, favourites and
+  your edits. Each has its own year, cover and description too; these came from
+  TheAudioDB for the title, which mostly knows only one of them.
+- **An album that you have renamed keeps its songs.** When the server read a song
+  again, because its tags had changed or it was replaced, it looked for an album with
+  the title in the tags, found none, and made a new one: the plays and your edits were
+  gone. If you had renamed the artist, a restart was enough for songs that you have in
+  two formats.
 - **Some comics, phone videos and songs can be opened now.** They were in the
   library as an entry that nothing opened, or not at all, because one odd value
   kept the scan from storing the file. It took the uncompressed pages of a CBZ or

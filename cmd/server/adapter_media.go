@@ -361,6 +361,50 @@ func (a *mediaAdapter) ListItemsWithSeveralFiles(ctx context.Context, libraryID 
 	return out, nil
 }
 
+func (a *mediaAdapter) ListAlbumSongs(ctx context.Context, albums []uuid.UUID) ([]media.AlbumTrack, error) {
+	rows, err := a.q.ListAlbumSongs(ctx, albums)
+	if err != nil {
+		return nil, err
+	}
+	number := func(n *int32) int {
+		if n == nil {
+			return 0
+		}
+		return int(*n)
+	}
+	out := make([]media.AlbumTrack, len(rows))
+	for i, r := range rows {
+		out[i] = media.AlbumTrack{AlbumID: r.AlbumID, TrackID: r.TrackID, AlbumSong: media.AlbumSong{
+			Path: r.FilePath, Title: r.Title, Disc: number(r.DiscNumber), Number: number(r.Index), Year: number(r.Year),
+			ReleaseGroup: r.MusicbrainzReleaseGroupID.Bytes, // all zero for NULL
+		}}
+		if ms := r.DurationMs; ms != nil {
+			out[i].Length = func() time.Duration { return time.Duration(*ms) * time.Millisecond }
+		}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListUnevenAlbums(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error) {
+	return a.q.ListUnevenAlbums(ctx, libraryID)
+}
+
+func (a *mediaAdapter) RemeasureAlbumsOf(ctx context.Context, paths []string) error {
+	return a.q.RemeasureAlbumsOf(ctx, paths)
+}
+
+func (a *mediaAdapter) ListAlbumsDatedLikeAnother(ctx context.Context, libraryID uuid.UUID) ([]media.AlbumPair, error) {
+	rows, err := a.q.ListAlbumsDatedLikeAnother(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.AlbumPair, len(rows))
+	for i, r := range rows {
+		out[i] = media.AlbumPair{ID: r.ID, OtherID: r.OtherID}
+	}
+	return out, nil
+}
+
 func (a *mediaAdapter) LeaveEventCollections(ctx context.Context, itemID uuid.UUID, events []string) error {
 	return a.q.LeaveEventCollections(ctx, gen.LeaveEventCollectionsParams{MediaItemID: itemID, Events: events})
 }
@@ -520,7 +564,12 @@ func (a *mediaAdapter) ListRememberedItems(ctx context.Context, libraryID uuid.U
 	for i, r := range rows {
 		out[i] = media.RememberedItem{
 			ID: r.ID, Type: r.Type, Title: r.Title, OriginalTitle: r.OriginalTitle, Year: int32PtrToIntPtr(r.Year),
-			Index: int32PtrToIntPtr(r.Index), DiscNumber: int32PtrToIntPtr(r.DiscNumber), TMDBID: int32PtrToIntPtr(r.TmdbID), FilePaths: r.FilePaths,
+			Index: int32PtrToIntPtr(r.Index), DiscNumber: int32PtrToIntPtr(r.DiscNumber), TMDBID: int32PtrToIntPtr(r.TmdbID),
+			TitleEdited: r.TitleEdited, FilePaths: r.FilePaths,
+		}
+		if r.MusicbrainzReleaseGroupID.Valid {
+			group := uuid.UUID(r.MusicbrainzReleaseGroupID.Bytes)
+			out[i].ReleaseGroup = &group
 		}
 		if r.ParentID.Valid {
 			parent := uuid.UUID(r.ParentID.Bytes)

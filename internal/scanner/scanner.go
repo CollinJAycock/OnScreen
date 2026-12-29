@@ -135,6 +135,11 @@ type MediaService interface {
 	ListVersions(ctx context.Context, itemIDs []uuid.UUID) ([]media.FileRef, error)
 	ListShowFiles(ctx context.Context, libraryID uuid.UUID) ([]media.ShowFiles, error)
 	ListItemsWithSeveralFiles(ctx context.Context, libraryID uuid.UUID) ([]media.ItemFiles, error)
+	ListAlbumSongs(ctx context.Context, albums []uuid.UUID) ([]media.AlbumTrack, error)
+	ListUnevenAlbums(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error)
+	MoveTrack(ctx context.Context, id, albumID uuid.UUID) error
+	ListAlbumsDatedLikeAnother(ctx context.Context, libraryID uuid.UUID) ([]media.AlbumPair, error)
+	RemeasureAlbumsOf(ctx context.Context, paths []string) error
 	LeaveEventCollections(ctx context.Context, itemID uuid.UUID, events []string) error
 	DeleteFile(ctx context.Context, id uuid.UUID) error
 	SoftDeleteItemIfEmpty(ctx context.Context, id uuid.UUID) error
@@ -251,6 +256,9 @@ type Scanner struct {
 	// refiled holds the IDs of files that were on the wrong item and have been
 	// read again for that (isMisfiled), so that it is tried once in this process.
 	refiled sync.Map
+	// albumsRead holds, by ID, a sum of the files of the albums that a full scan has
+	// looked at to see whether they are two (albumChanged).
+	albumsRead sync.Map
 
 	// pagesCounted holds the IDs of the files that healPageCount has looked into.
 	pagesCounted sync.Map
@@ -694,6 +702,9 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 		s.logger.WarnContext(ctx, "list the items of missing files failed; trying again with the first new file",
 			"library_id", libraryID, "err", err)
 	}
+	if fullScan && libraryType == "music" {
+		s.takeAlbumsApart(ctx, libraryID, state, parsingRoots)
+	}
 
 	// Process files concurrently using a semaphore (ADR-024).
 	// We use sync.WaitGroup instead of errgroup so that one file's error
@@ -770,6 +781,11 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	// drop it so a long enrichment phase doesn't hold a row per file. (Every
 	// reader was a file goroutine, and wg.Wait has seen them all finish.)
 	state.files = nil
+	if len(state.apart) > 0 {
+		if err := s.media.RemeasureAlbumsOf(ctx, state.apart); err != nil {
+			s.logger.WarnContext(ctx, "have albums measured again failed", "library_id", libraryID, "err", err)
+		}
+	}
 
 	// Post-scan stale-file detection: any file the DB thinks is active but
 	// wasn't encountered on disk gets marked missing so the frontend stops
@@ -901,6 +917,9 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	// regrouping the whole library.
 	if fullScan {
 		s.dedupeLibrary(ctx, libraryID, libraryType)
+		if libraryType == "music" {
+			s.giveOwnMetadata(ctx, libraryID, parsingRoots)
+		}
 	} else {
 		s.dedupeScope(ctx, libraryID, libraryType, state.scopeIDs())
 	}
@@ -1476,7 +1495,11 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	var naming MovieNaming
 	if libraryType == "music" && isMusicFile(path) {
 		var musicErr error
-		item, musicTags, musicErr = s.processMusicHierarchy(ctx, libraryID, path, roots, s.onlyFileOf(ctx, former))
+		var entry *uuid.UUID
+		if haveExisting && !displaced {
+			entry = &existing.MediaItemID
+		}
+		item, musicTags, musicErr = s.processMusicHierarchy(ctx, libraryID, path, roots, entry)
 		if musicErr != nil {
 			return nil, nil, false, fmt.Errorf("music hierarchy for %s: %w", path, musicErr)
 		}

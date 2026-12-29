@@ -108,6 +108,14 @@ type mockMediaService struct {
 	severalFiles []media.ItemFiles // ListItemsWithSeveralFiles' result
 	showFiles    []media.ShowFiles // ListShowFiles' result
 	mixedErr     error             // of both
+	// unevenAlbums, albumSongs and datedLikeAnother are the results of the queries of
+	// that name, and trackMoves the songs that MoveTrack was called with, and their albums.
+	unevenAlbums     []uuid.UUID
+	albumSongs       []media.AlbumTrack
+	datedLikeAnother []media.AlbumPair
+	trackMoves       [][2]uuid.UUID
+	remeasured       []string // RemeasureAlbumsOf's files
+	moveErr          error
 	// takenTitles are the ones that UpdateItemTitle refuses: another item has them.
 	takenTitles []string
 	// events are the event folders that LeaveEventCollections left an item in.
@@ -251,7 +259,10 @@ func (m *mockMediaService) UpdateItemDuration(_ context.Context, id uuid.UUID, d
 	return nil
 }
 
-func (m *mockMediaService) ClearItemArtPaths(context.Context, uuid.UUID, bool, bool) error {
+func (m *mockMediaService) ClearItemArtPaths(_ context.Context, id uuid.UUID, clearPoster, _ bool) error {
+	if it, ok := m.items[id]; ok && clearPoster {
+		it.PosterPath = nil
+	}
 	return nil
 }
 func (m *mockMediaService) LoadRemembered(context.Context, uuid.UUID) error { return nil }
@@ -402,6 +413,23 @@ func (m *mockMediaService) MoveMissingFile(_ context.Context, _ uuid.UUID, hash,
 }
 func (m *mockMediaService) ListShowFiles(context.Context, uuid.UUID) ([]media.ShowFiles, error) {
 	return m.showFiles, m.mixedErr
+}
+func (m *mockMediaService) ListAlbumSongs(context.Context, []uuid.UUID) ([]media.AlbumTrack, error) {
+	return m.albumSongs, m.mixedErr
+}
+func (m *mockMediaService) ListUnevenAlbums(context.Context, uuid.UUID) ([]uuid.UUID, error) {
+	return m.unevenAlbums, m.mixedErr
+}
+func (m *mockMediaService) MoveTrack(_ context.Context, id, albumID uuid.UUID) error {
+	m.trackMoves = append(m.trackMoves, [2]uuid.UUID{id, albumID})
+	return m.moveErr
+}
+func (m *mockMediaService) RemeasureAlbumsOf(_ context.Context, paths []string) error {
+	m.remeasured = append(m.remeasured, paths...)
+	return m.mixedErr
+}
+func (m *mockMediaService) ListAlbumsDatedLikeAnother(context.Context, uuid.UUID) ([]media.AlbumPair, error) {
+	return m.datedLikeAnother, m.mixedErr
 }
 func (m *mockMediaService) ListItemsWithSeveralFiles(context.Context, uuid.UUID) ([]media.ItemFiles, error) {
 	return m.severalFiles, m.mixedErr

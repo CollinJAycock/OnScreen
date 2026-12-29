@@ -20,6 +20,7 @@ import (
 	"github.com/dhowden/tag"
 	"github.com/google/uuid"
 
+	"github.com/onscreen/onscreen/internal/domain/media"
 	"github.com/onscreen/onscreen/internal/mediastore"
 )
 
@@ -98,11 +99,6 @@ var discTrackRE = regexp.MustCompile(`^(\d{1,2})[-.](\d{2})(?:\s*[-.]\s*|\s+|$)`
 // number ("1901.flac", a title) doesn't count. The rest of its set uses the
 // same separator. See discFromFusedName.
 var fusedDiscTrackRE = regexp.MustCompile(`^(\d{3})([\s._-]+)`)
-
-// discDirRE finds a disc marker in the name of the folder holding a track:
-// "CD1", "CD 2", "Disc 3", "disk_04", "Album (Disc 2)", "Album [CD2]". The
-// marker must stand on its own ("Disco 2000", "ABCD 1" don't count).
-var discDirRE = regexp.MustCompile(`(?i)(?:^|[\s(\[_.-])(?:cd|dis[ck])[\s_.-]*(\d{1,2})(?:$|[\s)\]_.-])`)
 
 // cleanTag sanitizes a tag string for safe DB storage. ID3 tags can return
 // Latin-1 or other non-UTF8 byte sequences that Postgres rejects; we scrub
@@ -755,9 +751,7 @@ func parseMusicPath(filePath string) *MusicTags {
 		stem = stem[len(m[0]):]
 	}
 	if mt.Disc == 0 {
-		if m := discDirRE.FindStringSubmatch(filepath.Base(filepath.Dir(filePath))); m != nil {
-			mt.Disc, _ = strconv.Atoi(m[1])
-		}
+		_, mt.Disc = media.DiscFolder(filepath.Base(filepath.Dir(filePath)))
 	}
 
 	// The remaining stem is the track title.

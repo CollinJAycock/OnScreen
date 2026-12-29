@@ -118,91 +118,21 @@ func (s *Scanner) resolveArtistTitle(ctx context.Context, libraryID uuid.UUID, t
 // per-track on compilations and classical recordings, but AlbumArtist is
 // stable for the album. Picard-tagged libraries rely on this behaviour.
 //
-// former is the track that a known file is on, if no other file is.
-func (s *Scanner) processMusicHierarchy(ctx context.Context, libraryID uuid.UUID, path string, roots []string, former *uuid.UUID) (*media.Item, *MusicTags, error) {
+// entry is the track that a known file is on. It can be the wrong one (hasMisfiled).
+func (s *Scanner) processMusicHierarchy(ctx context.Context, libraryID uuid.UUID, path string, roots []string, entry *uuid.UUID) (*media.Item, *MusicTags, error) {
 	tags, err := ReadMusicTagsStore(ctx, s.mediaStore(), path)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	// 1. Find or create the artist (top-level, parent_id=null). Use the
-	//    album artist so compilations group under one parent rather than
-	//    fanning out to one artist per track.
-	// A featured clause in the album artist tag ("Jay-Z feat. Rihanna",
-	// common when ALBUMARTIST is missing and defaults to ARTIST) is a
-	// credit on the track, not part of the artist the album hangs under.
-	artistTitle := s.resolveArtistTitle(ctx, libraryID, albumArtistName(tags.AlbumArtist))
-	artistParams := media.CreateItemParams{
-		LibraryID: libraryID,
-		Type:      "artist",
-		Title:     artistTitle,
-		SortTitle: sortTitle(artistTitle),
-	}
-	if tags.MBAlbumArtistID != uuid.Nil {
-		artistParams.MusicBrainzID = &tags.MBAlbumArtistID
-		artistParams.MusicBrainzArtistID = &tags.MBAlbumArtistID
-	} else if tags.MBArtistID != uuid.Nil {
-		artistParams.MusicBrainzID = &tags.MBArtistID
-		artistParams.MusicBrainzArtistID = &tags.MBArtistID
-	}
-	artist, err := s.media.FindOrCreateHierarchyItem(ctx, artistParams)
+	// 1. and 2. Find or create the artist and the album.
+	artist, album, err := s.albumOf(ctx, libraryID, path, tags, entry)
 	if err != nil {
 		return nil, nil, err
 	}
-
-	// 2. Find or create the album (parent_id=artist.id).
-	// When tags.Album is empty (untagged file) the album row would land
-	// with title="" — multiple such files under one artist all collide
-	// into the same nameless album, and the UI shows a row with no
-	// title. Fall back to deriving a title from the file path: the
-	// parent folder's basename is almost always the album folder name
-	// for any sanely-organized library, and even on flat layouts where
-	// the parent folder equals the artist's name, grouping still works
-	// because every same-artist file lands in one bucket.
-	albumTitle := albumTitleOrFallback(tags.Album, path, artistTitle)
-	var albumYear *int
-	if tags.Year != 0 {
-		albumYear = &tags.Year
-	}
-	var origYear *int
-	if tags.OriginalYear != 0 {
-		origYear = &tags.OriginalYear
-	}
-	var discTotal *int
-	if tags.DiscTotal > 0 {
-		discTotal = &tags.DiscTotal
-	}
-	var trackTotal *int
-	if tags.TrackTotal > 0 {
-		trackTotal = &tags.TrackTotal
-	}
-	albumParams := media.CreateItemParams{
-		LibraryID:    libraryID,
-		Type:         "album",
-		Title:        albumTitle,
-		SortTitle:    sortTitle(albumTitle),
-		Year:         albumYear,
-		OriginalYear: origYear,
-		ParentID:     &artist.ID,
-		Genres:       tags.Genres,
-		Compilation:  tags.Compilation,
-		ReleaseType:  tags.ReleaseType,
-		DiscTotal:    discTotal,
-		TrackTotal:   trackTotal,
-	}
-	if tags.MBReleaseID != uuid.Nil {
-		albumParams.MusicBrainzID = &tags.MBReleaseID
-		albumParams.MusicBrainzReleaseID = &tags.MBReleaseID
-	}
-	if tags.MBReleaseGroupID != uuid.Nil {
-		albumParams.MusicBrainzReleaseGroupID = &tags.MBReleaseGroupID
-	}
-	if tags.MBAlbumArtistID != uuid.Nil {
-		albumParams.MusicBrainzAlbumArtistID = &tags.MBAlbumArtistID
-	}
-	album, err := s.media.FindOrCreateHierarchyItem(ctx, albumParams)
-	if err != nil {
-		return nil, nil, err
+	var former *uuid.UUID // the entry, if it is only this file's
+	if !scanStateFrom(ctx).hasMisfiled(path) {
+		former = s.onlyFileOf(ctx, entry)
 	}
 
 	// 3. Find or create the track (parent_id=album.id, index=track number,
@@ -219,7 +149,7 @@ func (s *Scanner) processMusicHierarchy(ctx context.Context, libraryID uuid.UUID
 		Type:       "track",
 		Title:      tags.Title,
 		SortTitle:  sortTitle(tags.Title),
-		Year:       albumYear,
+		Year:       numberOrNil(tags.Year),
 		ParentID:   &album.ID,
 		Index:      trackIndex,
 		DiscNumber: discNumber,

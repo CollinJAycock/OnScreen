@@ -2266,10 +2266,11 @@ func (e *Enricher) enrichAlbum(ctx context.Context, agent metadata.MusicAgent, i
 	// A nil result is "TheAudioDB didn't find this album" — not a hard
 	// stop. We still want to try Cover Art Archive when the album has
 	// MusicBrainz IDs, so use an empty result shell and fall through.
-	result, err := agent.SearchAlbum(ctx, artistName, item.Title)
+	results, err := agent.SearchAlbums(ctx, artistName, item.Title)
 	if err != nil {
 		return fmt.Errorf("audiodb search album %q/%q: %w", artistName, item.Title, err)
 	}
+	result := e.albumResult(ctx, item, results)
 	if result == nil {
 		result = &metadata.AlbumResult{}
 	}

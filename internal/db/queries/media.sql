@@ -205,6 +205,8 @@ ORDER BY mi.id;
 -- ampersand/and, and non-alphanumeric characters. Survivor is the most
 -- enriched row (external ids > poster > year > oldest). Year mismatches
 -- block the merge so a re-release with a different year stays distinct.
+-- Except albums: their songs say whether they are one (media.sameAlbums),
+-- and those of one album can have several years.
 -- Child rows can rely on original_title (album-tag spellings vary), so
 -- coalesce to original_title first. The bracket-strip and season-marker
 -- regexes inside normalize_dedupe_title() are no-ops on child titles
@@ -225,7 +227,7 @@ WITH normalized AS (
       AND (sqlc.narg('parent_id')::uuid IS NULL OR parent_id = sqlc.narg('parent_id'))
 ),
 ranked AS (
-    SELECT id, parent_id, norm, year,
+    SELECT id, parent_id, type, norm, year,
            FIRST_VALUE(id)   OVER w AS survivor_id,
            FIRST_VALUE(year) OVER w AS survivor_year,
            ROW_NUMBER()      OVER w AS rn
@@ -243,7 +245,8 @@ ranked AS (
 SELECT id AS loser_id, survivor_id::uuid AS survivor_id
 FROM ranked
 WHERE rn > 1
-  AND (year IS NULL OR survivor_year IS NULL OR year = survivor_year);
+  AND (type = 'album' OR year IS NULL OR survivor_year IS NULL OR year = survivor_year)
+ORDER BY parent_id, norm, rn;
 
 -- name: ListLibraryAudiobookDuplicates :many
 -- Cross-parent dedup for audiobook rows in one library: finds
@@ -603,7 +606,7 @@ SELECT id, library_id, type, title, sort_title, original_title, year,
        genres, tags, tmdb_id, tvdb_id, imdb_id, musicbrainz_id,
        anilist_id, mal_id, kind,
        parent_id, index, index_end, disc_number, poster_path, fanart_path, thumb_path,
-       originally_available_at, created_at, updated_at, deleted_at
+       originally_available_at, created_at, updated_at, deleted_at, locked_fields
 FROM media_items
 WHERE parent_id = $1 AND deleted_at IS NULL
 ORDER BY COALESCE(disc_number, 1), index, sort_title, id
@@ -2006,7 +2009,8 @@ items AS (
     GROUP BY away.id
 )
 SELECT mi.id, mi.type, mi.parent_id, mi.title, mi.original_title, mi.year,
-       mi.index, mi.disc_number, mi.tmdb_id, items.file_paths
+       mi.index, mi.disc_number, mi.tmdb_id, mi.musicbrainz_release_group_id,
+       ('title' = ANY(mi.locked_fields))::boolean AS title_edited, items.file_paths
 FROM items
 JOIN media_items mi ON mi.id = items.id
 ORDER BY (mi.tmdb_id IS NOT NULL) DESC, mi.created_at, mi.id;
@@ -2527,6 +2531,64 @@ WHERE mi.library_id = $1
   AND mf.status = 'active'
 GROUP BY mf.media_item_id
 HAVING count(*) > 1;
+
+-- name: ListAlbumSongs :many
+-- The active files of these albums, the oldest first, with what they say about the
+-- album that they are from (media.sameAlbum).
+SELECT t.parent_id::uuid AS album_id, t.id AS track_id, t.title, t.index, t.disc_number,
+       t.year, t.musicbrainz_release_group_id, mf.file_path, mf.duration_ms
+FROM media_items t
+JOIN media_files mf ON mf.media_item_id = t.id AND mf.status = 'active'
+WHERE t.parent_id = ANY(sqlc.arg('album_ids')::uuid[])
+  AND t.type = 'track'
+  AND t.deleted_at IS NULL
+ORDER BY mf.created_at, mf.file_path;
+
+-- name: ListUnevenAlbums :many
+-- The albums of a library where a song has several files, or the songs have several
+-- years or release groups. Up to v3.2.1, two albums with one title came out as one;
+-- a full scan looks for them among these (scanner.takeAlbumsApart).
+SELECT t.parent_id::uuid AS album_id
+FROM media_items t
+JOIN media_files mf ON mf.media_item_id = t.id AND mf.status = 'active'
+WHERE t.library_id = $1
+  AND t.type = 'track'
+  AND t.parent_id IS NOT NULL
+  AND t.deleted_at IS NULL
+GROUP BY t.parent_id
+HAVING count(*) > count(DISTINCT t.id)
+    OR count(DISTINCT t.year) > 1
+    OR count(DISTINCT t.musicbrainz_release_group_id) > 1
+ORDER BY t.parent_id;
+
+-- name: ListAlbumsDatedLikeAnother :many
+-- The albums of a library that have the year of another one with their title and artist,
+-- and none of their own songs has it. TheAudioDB mostly knows one album of a title, and
+-- up to v3.2.1 all of them got what it says about that one (scanner.giveOwnMetadata).
+SELECT DISTINCT ON (a.id) a.id, other.id AS other_id
+FROM media_items a
+JOIN media_items other ON other.parent_id = a.parent_id
+                      AND other.title_fold = a.title_fold
+                      AND other.type = 'album'
+                      AND other.deleted_at IS NULL
+                      AND other.id <> a.id
+JOIN media_items theirs ON theirs.parent_id = other.id
+                       AND theirs.type = 'track'
+                       AND theirs.deleted_at IS NULL
+                       AND theirs.year = a.year
+WHERE a.library_id = $1
+  AND a.type = 'album'
+  AND a.deleted_at IS NULL
+  AND NOT ('year' = ANY(a.locked_fields))
+  AND EXISTS (
+      SELECT 1 FROM media_items own
+      WHERE own.parent_id = a.id AND own.type = 'track' AND own.deleted_at IS NULL AND own.year IS NOT NULL
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM media_items own
+      WHERE own.parent_id = a.id AND own.type = 'track' AND own.deleted_at IS NULL AND own.year = a.year
+  )
+ORDER BY a.id, other.created_at, other.id;
 
 -- name: GetShowPostersForEpisodes :many
 -- Resolves the show ancestor poster for a batch of episode IDs.

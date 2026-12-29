@@ -1,6 +1,10 @@
 package metadata
 
-import "context"
+import (
+	"context"
+
+	"github.com/google/uuid"
+)
 
 // ArtistResult holds artist metadata from a music metadata provider.
 type ArtistResult struct {
@@ -17,10 +21,13 @@ type AlbumResult struct {
 	Description string
 	Year        int
 	Genres      []string
+	// ReleaseGroupID is the album in MusicBrainz; uuid.Nil if the provider doesn't say.
+	ReleaseGroupID uuid.UUID
 }
 
 // MusicAgent is implemented by music metadata providers (e.g. TheAudioDB).
 type MusicAgent interface {
 	SearchArtist(ctx context.Context, name string) (*ArtistResult, error)
-	SearchAlbum(ctx context.Context, artistName, albumName string) (*AlbumResult, error)
+	// SearchAlbums returns the artist's albums with this title that the provider knows.
+	SearchAlbums(ctx context.Context, artistName, albumName string) ([]AlbumResult, error)
 }

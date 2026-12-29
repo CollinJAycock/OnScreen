@@ -133,6 +133,16 @@ func (m *mockQuerier) ListShowsInFolder(context.Context, uuid.UUID, string) ([]S
 	return m.showsInFolder, nil
 }
 func (m *mockQuerier) ListShowFiles(context.Context, uuid.UUID) ([]ShowFiles, error) { return nil, nil }
+func (m *mockQuerier) ListAlbumSongs(context.Context, []uuid.UUID) ([]AlbumTrack, error) {
+	return nil, nil
+}
+func (m *mockQuerier) ListUnevenAlbums(context.Context, uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
+}
+func (m *mockQuerier) RemeasureAlbumsOf(context.Context, []string) error { return nil }
+func (m *mockQuerier) ListAlbumsDatedLikeAnother(context.Context, uuid.UUID) ([]AlbumPair, error) {
+	return nil, nil
+}
 func (m *mockQuerier) ListItemsWithSeveralFiles(context.Context, uuid.UUID) ([]ItemFiles, error) {
 	return nil, nil
 }
