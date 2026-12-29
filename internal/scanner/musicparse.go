@@ -288,6 +288,12 @@ func (m *MusicTags) enrichFromRaw(raw map[string]interface{}) {
 		"MusicBrainz Track Id",
 		"----:com.apple.iTunes:MusicBrainz Track Id",
 	))
+	// An MP3 has that one in a frame for IDs of all kinds.
+	for _, frame := range raw {
+		if id, ok := frame.(*tag.UFID); ok && m.MBRecordingID == uuid.Nil && strings.Contains(id.Provider, "musicbrainz.org") {
+			m.MBRecordingID = parseMBID(id.Identifier)
+		}
+	}
 	m.MBReleaseID = parseMBID(rawLookup(raw,
 		"MUSICBRAINZ_ALBUMID",
 		"MusicBrainz Album Id",
@@ -335,12 +341,15 @@ func (m *MusicTags) enrichFromRaw(raw map[string]interface{}) {
 	// Vorbis: COMPILATION. Values are truthy strings or ints.
 	m.Compilation = parseTruthy(rawLookup(raw, "COMPILATION", "TCMP", "cpil"))
 
-	// Release type. MusicBrainz vocabulary.
-	m.ReleaseType = strings.ToLower(cleanTag(stringifyRaw(rawLookup(raw,
+	// Release type. MusicBrainz vocabulary. If there are several, "album" and
+	// "live", say, the last one says the most.
+	if types := splitMultiValue(rawLookup(raw,
 		"RELEASETYPE",
 		"MusicBrainz Album Type",
 		"----:com.apple.iTunes:MusicBrainz Album Type",
-	))))
+	), true); len(types) > 0 {
+		m.ReleaseType = strings.ToLower(types[len(types)-1])
+	}
 
 	// Original release year. ID3 v2.4: TDOR; v2.3: TORY; Vorbis:
 	// ORIGINALDATE / ORIGINALYEAR; MP4: ©day in some taggers.

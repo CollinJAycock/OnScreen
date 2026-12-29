@@ -204,6 +204,9 @@ API change lands only when every first-party client moves with it — see
   Unusual dates are read too: 1976-00-00 was the year 1 in a FLAC file, and an MP3 with
   1976-10 had no year. For songs that are in the library already, run "Re-probe technical
   metadata" as well.
+- **MP3 files have the ID of their recording.** MusicBrainz Picard writes it into another
+  field there than in other formats, and the server didn't look there, so scrobbles of an
+  MP3 went without it. And a live album came out as "albumlive" in an MP3.
 - **Artists and albums get their pictures and descriptions again.** Artist pictures,
   biographies, album covers, descriptions and genres come from TheAudioDB. It no
   longer takes the key that came with OnScreen, and its English texts have another
