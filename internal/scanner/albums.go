@@ -617,8 +617,8 @@ func (s *Scanner) takeAlbumApart(ctx context.Context, libraryID, id uuid.UUID, f
 		}
 	}
 	s.keepOwnCover(ctx, id, albums[0], roots)
-	if i := slices.IndexFunc(files, func(file media.AlbumTrack) bool { return file.Path == albums[0][0].Path }); tags[i] != nil {
-		s.takesAlbumValues(ctx, libraryID, id, files[i].Path, tags[i])
+	if tags[0] != nil { // the oldest file is one of its own
+		s.takesAlbumValues(ctx, libraryID, id, files[0].Path, tags[0])
 	}
 }
 

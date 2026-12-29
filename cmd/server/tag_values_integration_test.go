@@ -111,6 +111,13 @@ func TestIntegration_TagValues(t *testing.T) {
 		want  []string
 	}{
 		{"added", []step{bare, from("A1")}, all("A1")},
+		{"added, and the files get other names", []step{bare, func(f *missingFixture) {
+			if err := os.RemoveAll(filepath.Join(f.root, "Blue Moves")); err != nil {
+				f.t.Fatal(err)
+			}
+			f.move(f.putWith(tonight, pressing("A1", "tonight", "elton")...), filepath.Join(f.root, "Blue Moves", "Elton John - Tonight.flac"))
+			f.move(f.putWith(cage, pressing("A1", "cage", "elton")...), filepath.Join(f.root, "Blue Moves", "Elton John - Cage.flac"))
+		}}, all("A1")},
 		{"added to one song after the other", []step{bare, put(tonight, pressing("A1", "tonight", "elton")...), put(cage, pressing("A1", "cage", "elton")...)}, all("A1")},
 		{"added to one song", []step{bare, put(cage, pressing("A1", "cage", "elton")...)},
 			[]string{"album Blue Moves: A1 A1 group A elton", "artist Elton John: elton elton", "track Cage: cage A1 group A elton elton", "track Tonight:"}},
