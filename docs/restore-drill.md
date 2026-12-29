@@ -95,9 +95,18 @@ file, so a download that broke off passes.
 
 ## 3. Bring up a throwaway server
 
+**First look where your compose file keeps the database.** If it is a folder of
+the host, as with `docker-compose.truenas.yml` and
+`docker-compose.truenas-deps.yml` (`/mnt/apps/OnScreen/postgres`), name a new,
+empty folder in the drill copy before you start it. A project name of its own
+gives the drill its own network and its own named volumes, but a folder of the
+host stays the same folder. A second PostgreSQL would run on production's files
+and destroy the database. The same goes for a host folder at
+`/var/backups/onscreen`: the drill's own nightly backup would push out
+production's oldest there.
+
 Use the same image tag as production (or newer, never older) and the
-production `SECRET_KEY`, on a separate Compose project so nothing is shared
-with the real stack:
+production `SECRET_KEY`, on a separate Compose project:
 
 ```bash
 mkdir restore-drill && cd restore-drill
@@ -114,15 +123,25 @@ DEBUG_PORT=7091
 PG_PORT=5433
 VALKEY_PORT=6380
 EOF
-docker compose -p onscreen-drill up -d
 ```
 
 `SERVER_PORT`, `DEBUG_PORT`, `PG_PORT` and `VALKEY_PORT` are read by the
 repository's `docker/docker-compose.yml`. If your compose file has the ports
 written out, change the first number of each in the drill copy (`7070:7070` to
 `7090:7070`, and the same for 7071, 5432 and 6379 where they are published), so
-that it doesn't collide with production on the same host. The `-p
-onscreen-drill` project name gives the drill its own volumes and network.
+that it doesn't collide with production on the same host.
+
+The repository's `docker-compose.yml` and `docker-compose.truenas.yml` build the
+image from the folder above them, so make `restore-drill` in the repository's
+root. The file from on-screen.tv needs a `MEDIA=` line in `.env` too (any
+folder), and it has no `worker` and no `migrate` service: leave those out of the
+commands below.
+
+Then start it:
+
+```bash
+docker compose -p onscreen-drill up -d
+```
 
 Open `http://localhost:7090`, complete first-run setup with a throwaway admin
 (this account is about to be replaced by the restore), and sign in.
@@ -219,7 +238,10 @@ server or run `goose -dir internal/db/migrations postgres "$DATABASE_URL" up`.
 All of these should pass before you call the drill done:
 
 1. `curl -fsS http://localhost:7090/health/ready` returns 200 (database and
-   Valkey reachable, no pending migrations).
+   Valkey reachable, no pending migrations). If production's certificate was
+   uploaded in Settings, the drill server speaks HTTPS after the restart too:
+   `curl -kfsS https://localhost:7090/health/ready`, and `https://` in the
+   browser.
 2. The counts from step 1 match, run against the drill database
    (`docker compose -p onscreen-drill exec postgres psql -U onscreen onscreen`).
    Watch events and items taken after the dump are the only acceptable
@@ -245,7 +267,8 @@ anything that failed. That time is your real recovery time.
 docker compose -p onscreen-drill down -v
 ```
 
-`-v` deletes the drill's volumes, including its copy of the database. The
+`-v` deletes the drill's volumes, including its copy of the database. If you gave
+the drill a folder of the host for its database, delete that yourself. The
 drill server held production data (password hashes included), so don't leave
 it running.
 

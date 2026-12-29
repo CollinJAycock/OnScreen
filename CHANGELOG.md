@@ -148,6 +148,12 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   is closed. While it runs, the server answers nothing else, and the database's
   disk needs room for a second copy. The instructions for restoring by hand had
   the same trap; see [docs/restore-drill.md](docs/restore-drill.md).
+- **The restore drill no longer runs on the real database with
+  `docker-compose.truenas.yml`.** That file keeps the database in a folder of the
+  host, and the drill's copy, started as
+  [docs/restore-drill.md](docs/restore-drill.md) said, used the same folder. A
+  second PostgreSQL on the same files destroys them. The page now says to name
+  another folder first.
 - **A restore leaves no copy of the backup behind.** An uploaded backup of more
   than 32 MB stayed in the server's temp folder, with every account's password
   hash in it. Files named `multipart-…` there are left over from that and can
