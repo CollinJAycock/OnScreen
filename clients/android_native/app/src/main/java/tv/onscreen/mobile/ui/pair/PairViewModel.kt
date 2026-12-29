@@ -1,5 +1,6 @@
 package tv.onscreen.mobile.ui.pair
 
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -72,6 +73,12 @@ class PairViewModel @Inject constructor(
 
     private var pollJob: Job? = null
 
+    /** When the server handed out the current sign-in challenge ([clock]). */
+    private var challengeAt: Long? = null
+
+    /** Milliseconds, counting while the phone sleeps. Tests set their own. */
+    internal var clock: () -> Long = SystemClock::elapsedRealtime
+
     fun submitServerUrl(url: String) {
         if (url.isBlank()) return
         val normalized = normalizeServerUrl(url)
@@ -117,6 +124,7 @@ class PairViewModel @Inject constructor(
             try {
                 val pair = authRepo.login(username, password)
                 _state.value = if (pair.totp_required) {
+                    challengeAt = clock()
                     PairState.TotpRequired(pair.login_challenge_token.orEmpty())
                 } else {
                     PairState.Done
@@ -132,7 +140,10 @@ class PairViewModel @Inject constructor(
 
     /** Second step of a two-factor login. On a wrong code we stay in the
      *  TotpRequired state (with an inline error) so the user can retry
-     *  without re-entering their password. */
+     *  without re-entering their password. Five minutes after the password
+     *  the server refuses every code, good ones too, and doesn't say why;
+     *  looking for a recovery code can take that long. Then it's back to the
+     *  sign-in step, which still has the password. */
     fun verifyTotp(challengeToken: String, code: String) {
         viewModelScope.launch {
             _state.value = PairState.LoggingIn
@@ -140,7 +151,12 @@ class PairViewModel @Inject constructor(
                 authRepo.verifyTotp(challengeToken, code)
                 _state.value = PairState.Done
             } catch (e: Exception) {
-                _state.value = totpVerifyError(challengeToken, e)
+                val late = challengeAt?.let { clock() - it >= CHALLENGE_TTL_MS } == true
+                _state.value = if (late && (e as? HttpException)?.code() == 401) {
+                    PairState.ServerReady(UiText.res(R.string.pair_error_totp_late))
+                } else {
+                    totpVerifyError(challengeToken, e)
+                }
             }
         }
     }
@@ -267,6 +283,9 @@ class PairViewModel @Inject constructor(
     }
 
     internal companion object {
+        /** How long the server takes codes after the password. */
+        const val CHALLENGE_TTL_MS = 5 * 60 * 1000L
+
         const val MIN_POLL_S = 1
         const val MAX_POLL_S = 3
 

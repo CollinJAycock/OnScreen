@@ -171,9 +171,10 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   [docs/key-rotation.md](docs/key-rotation.md#if-the-key-was-changed-without-rotate-key).
   API: `TOTP_SECRET_UNREADABLE` is a new error code of `POST /auth/totp/verify`
   and `POST /auth/totp/disable`.
-- **Web sign-in: a code entered more than five minutes after the password** got
-  "invalid code", a good recovery code too, however often you tried. The page
-  now says that it took too long and asks for the password again.
+- **Web and phone sign-in: a code entered more than five minutes after the
+  password** got "invalid code" (on the phone "HTTP 401"), a good recovery code too,
+  however often you tried. Both now say that it took too long and go back to the
+  password, the phone app with its next update.
 - **Recovery codes can be typed on a phone.** They have letters, but some of the
   fields that take one opened the keypad with digits only, so a code could only be
   pasted. The phone app gets a "Use a recovery code instead" button with its next

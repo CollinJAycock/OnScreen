@@ -193,6 +193,39 @@ class PairViewModelTest {
     }
 
     @Test
+    fun `a code that comes too late goes back to the password`() = runTest(dispatcher) {
+        val auth = mockk<AuthRepository>()
+        coEvery { auth.login("u", "p") } returns
+            tokenPair().copy(totp_required = true, login_challenge_token = "c")
+        // The error body can be read only once, so each try gets its own.
+        coEvery { auth.verifyTotp("c", any()) } answers {
+            throw HttpException(
+                Response.error<Any>(
+                    401,
+                    """{"error":{"code":"UNAUTHORIZED","message":"invalid code"}}"""
+                        .toResponseBody("application/json".toMediaTypeOrNull()),
+                ),
+            )
+        }
+        var now = 1_000L
+        val vm = vm(auth)
+        vm.clock = { now }
+        vm.loginWithPassword("u", "p")
+        advanceUntilIdle()
+
+        now += PairViewModel.CHALLENGE_TTL_MS - 1
+        vm.verifyTotp("c", "KTX4M-9QRWD")
+        advanceUntilIdle()
+        assertThat(vm.state.value).isEqualTo(PairState.TotpRequired("c", UiText.raw("invalid code")))
+
+        now += 1
+        vm.verifyTotp("c", "KTX4M-9QRWD")
+        advanceUntilIdle()
+        assertThat(vm.state.value)
+            .isEqualTo(PairState.ServerReady(UiText.res(R.string.pair_error_totp_late)))
+    }
+
+    @Test
     fun `loginWithPassword failure without a message falls back to the translated line`() = runTest(dispatcher) {
         val auth = mockk<AuthRepository>()
         coEvery { auth.login(any(), any()) } throws RuntimeException()
