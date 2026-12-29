@@ -189,7 +189,7 @@
 
   {#if loading}
     <div class="skeleton-block"></div>
-  {:else}
+  {:else if !error}
     <UnreadableSettings bind:names={unreadable} />
     <form on:submit|preventDefault={save}>
       <section>

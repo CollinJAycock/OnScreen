@@ -58,12 +58,16 @@ describe('Settings page', () => {
     });
   });
 
-  it('shows load error banner when settings fetch fails', async () => {
+  // An empty form under the error could be saved, and that deleted everything on
+  // this page. It took no more than "View as" in another tab.
+  it('shows the error and no form to save when the settings can\'t be loaded', async () => {
     mockSettingsGet.mockRejectedValueOnce(new Error('boom'));
     render(Page);
     await waitFor(() => {
       expect(screen.getByText('boom')).toBeTruthy();
     });
+    expect(screen.queryByRole('button', { name: 'Save Changes' })).toBeNull();
+    expect(screen.queryByLabelText(/TMDB API Key/i)).toBeNull();
   });
 
   it('saves settings with trimmed values and path mappings', async () => {

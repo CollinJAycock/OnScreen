@@ -161,6 +161,9 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 - API: `POST /admin/restore` now answers with an error status when nothing was
   restored, instead of a 200 with `exit_error` and `stderr`. These two fields
   and `suppressed_partition_warnings` are gone.
+- **Settings ▸ General no longer shows an empty form when it can't load.** It came
+  up under the error message, also in a tab with "View as" on, and saving it deleted
+  the API keys, the public URL and everything else on that page.
 - **Settings ▸ Storage shows what is stored.** The page always opened empty, and
   saving it then deleted the connection to the object storage, its secret key
   included, or the path mappings. "Test connection" always failed. If you have
