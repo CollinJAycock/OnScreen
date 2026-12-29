@@ -246,6 +246,12 @@ func TestGoneFromFolder(t *testing.T) {
 			t.Errorf("%s is gone: %v, want %v", name, got, want)
 		}
 	}
+	link := filepath.Join(root, "Other", "03 Link.flac")
+	if err := os.Symlink(filepath.Join(root, "Drive", "03 Link.flac"), link); err != nil {
+		t.Logf("no links here: %v", err)
+	} else if s.goneFromFolder(context.Background(), link, []string{root}) {
+		t.Error("a link is gone whose file is only away")
+	}
 	away := filepath.Join(root, "Unplugged")
 	if s.goneFromFolder(context.Background(), filepath.Join(away, "Album", "01 Away.flac"), []string{root + "/Other", away}) {
 		t.Error("a file is gone whose library folder isn't there")

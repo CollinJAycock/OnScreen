@@ -1615,7 +1615,9 @@ paths:
 
         Setting `title` also sets the sort title to it, unless the body
         carries `sort_title` or the item has a locked sort title; that
-        derived sort title isn't locked itself.
+        derived sort title isn't locked itself. For an artist, album or
+        track it is in lower case and without a leading article, as the
+        scanner has it.
 
         For home_video and photo items, setting `title` also renames the
         file on disk (sanitized + collision-suffixed) and `taken_at`

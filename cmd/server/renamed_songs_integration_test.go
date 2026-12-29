@@ -349,3 +349,32 @@ func TestIntegration_RenamedSongs_AnotherAlbum(t *testing.T) {
 		}
 	}
 }
+
+// Another edition has taken the entries of an album whose files were gone, and then these are
+// back. The songs are read again, and are an album of their own; the plays stay where they are.
+func TestIntegration_RenamedSongs_OldFilesComeBack(t *testing.T) {
+	f := newMissingFixture(t, "music")
+	songs := []string{"01 Tonight 47", "02 Chameleon 32", "03 Cage 20"}
+	const standard, deluxe = "Elton John / Blue Moves: 01 Tonight, 02 Chameleon, 03 Cage", "Elton John / Blue Moves (Deluxe): 01 Tonight, 02 Chameleon, 03 Cage, 04 Levon"
+	old := f.putDiscs("%s.flac", disc{"Blue Moves", "Elton John", "Blue Moves", songs})
+	f.scan()
+	entries := f.entriesOf(old)
+	f.use(entries[0])
+	var back []func()
+	for _, path := range old {
+		back = append(back, f.takeAway(path))
+	}
+	now := f.putDiscs("%s.flac", disc{"Blue Moves (Deluxe)", "Elton John", "Blue Moves (Deluxe)", append(songs, "04 Levon 31")})
+	f.scan()
+	f.wantMusic("the other edition", deluxe)
+	for _, file := range back {
+		file()
+	}
+	f.scan() // two copies of one album
+	for range 2 {
+		f.scan()
+		f.wantMusic("both", standard, deluxe)
+		f.wantEntriesOf("both", now[:len(entries)], entries)
+	}
+	f.wantUsed("both", entries[0])
+}

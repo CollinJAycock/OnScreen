@@ -100,13 +100,17 @@ func (s *Scanner) formerSongs(ctx context.Context, libraryID uuid.UUID, of folde
 }
 
 // goneFromFolder is fileGone for a file that is gone for good, as far as one can tell. If its
-// drive is only away, its folder is too, and the last one that is left of its path is empty.
+// drive is only away, its folder is too, and the last one that is left of its path is empty. Or
+// there is a link, and it leads to nothing.
 func (s *Scanner) goneFromFolder(ctx context.Context, path string, roots []string) bool {
 	if !s.fileGone(ctx, path, roots) {
 		return false
 	}
 	if !mediastore.IsLocal(s.mediaStore()) || !s.isAllowedPath(path, roots) {
 		return true
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return false
 	}
 	for dir := filepath.Dir(path); s.isAllowedPath(dir, roots); dir = filepath.Dir(dir) {
 		folder, err := os.Open(dir)
