@@ -1138,6 +1138,14 @@ area, each finding verified against the code before it was fixed).
   `multipart-…` in the server's temp folder are left over from that and can be
   deleted. A server that is stopped in the middle of a restore can still leave
   an `onscreen-restore-….dump` behind.
+- **Windows installer: the database runs as Network Service,** without that
+  account's special privileges, and no longer as LocalSystem (with which it
+  never started). Other Windows services that use this account can change the
+  database's files; ordinary users can't even read them. The database reports to
+  the Windows event log, which every user of the PC can read, so errors in
+  queries and the text of queries are left out. Two rare messages can still
+  quote something: after a crash, the query that was running, and when it is
+  stopped in the middle of a restore, the row it was at.
 - **The high-availability stack's database connections are unencrypted by
   default** (`DB_SSLMODE`, now `disable`). They stay on the stack's own network,
   and neither the Postgres nor the pgBouncer image has a certificate. Set
@@ -1205,10 +1213,11 @@ Items marked **upgrade** need operator action on existing installs.
   roll back with a logged warning if it doesn't.
 - MSI: `%ProgramData%\OnScreen` (pgdata, logs) is no longer `Users: Modify`;
   it and the install directory are reset to SYSTEM + Administrators (Users
-  read/execute on the install dir), including on upgrade. `.env` and the
-  service XMLs (which carry `SECRET_KEY` and the DB DSN) are SYSTEM +
-  Administrators only. Opening the logs folder from a non-elevated Explorer
-  now prompts for admin.
+  read/execute on the install dir, Network Service, which runs Postgres, modify
+  on pgdata), including on upgrade. `.env` (also a renamed one), its copy with
+  the data, `server.env`, and the service XMLs (which carry `SECRET_KEY` and the
+  DB DSN) are SYSTEM + Administrators only. Opening the logs folder from a
+  non-elevated Explorer now prompts for admin.
 - Portable zip: `install-service.ps1` applies the same ACLs to its folder (a
   folder under `C:\` inherits *Authenticated Users: Modify*, which let any user
   replace the LocalSystem service's binaries).
@@ -1266,7 +1275,8 @@ Items marked **upgrade** need operator action on existing installs.
   [`docker/postgres/convert-app-role.sql`](../docker/postgres/convert-app-role.sql)
   ([how](deployment.md#run-as-an-ordinary-database-role)); existing Windows
   (MSI) installs have no conversion yet.
-- **Windows services run as LocalSystem** (OnScreen, Postgres, Redis). Plan:
+- **Windows services run as LocalSystem** (OnScreen, Redis) or as Network
+  Service, which other Windows services use too (Postgres). Plan:
   `<serviceaccount>` = a virtual account (`NT SERVICE\OnScreen`), with modify
   on its data/log dirs and read on media; test NVENC/QSV probing and network
   share access under that account first. The worker scheduled task still runs
