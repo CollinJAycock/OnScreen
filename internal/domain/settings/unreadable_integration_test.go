@@ -60,6 +60,23 @@ func TestService_Unreadable_Integration(t *testing.T) {
 	put(keyTranscodeEncoders, encPrefix+legacy)
 	list("arr_api_key", "oidc", "tmdb_api_key", "tvdb_api_key")
 
+	// Nobody entered these: a row from before v3.3, and one saved now.
+	blank, _ := other.EncryptContext(blankConfigs[keyLastFMConfig], keyLastFMConfig)
+	put(keyLastFMConfig, encPrefixV2+blank)
+	for _, err := range []error{foreign.SetTrakt(ctx, TraktConfig{}), foreign.SetLDAP(ctx, LDAPConfig{}),
+		foreign.SetStorage(ctx, StorageConfig{Backend: "local", UseSSL: true, PathMappings: map[string]string{}})} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	list("arr_api_key", "oidc", "tmdb_api_key", "tvdb_api_key")
+	// But this is all that a standby site enters.
+	if err := foreign.SetStorage(ctx, StorageConfig{PathMappings: map[string]string{"/a": "/b"}}); err != nil {
+		t.Fatal(err)
+	}
+	list("arr_api_key", "oidc", "storage", "tmdb_api_key", "tvdb_api_key")
+	put(keyStorageConfig, "")
+
 	// Entering another value takes a setting off the list.
 	if err := svc.SetTMDBAPIKey(ctx, "new"); err != nil {
 		t.Fatal(err)

@@ -317,6 +317,18 @@ func TestSettings_ForgetUnreadable(t *testing.T) {
 	}
 }
 
+// With TLS_CERT_FILE an uploaded certificate isn't used, and its page has no form.
+func TestSettings_UnusedCertificateIsntNamed(t *testing.T) {
+	for env, want := range map[bool]string{false: `"unreadable":["oidc","tls"]`, true: `"unreadable":["oidc"]`} {
+		h := NewSettingsHandler(&mockSettingsService{unreadable: []string{"oidc", "tls"}}, slog.Default()).SetTLSEnvConfigured(env)
+		rec := httptest.NewRecorder()
+		h.Get(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("certificate files %v: want %s in %s", env, want, rec.Body)
+		}
+	}
+}
+
 func TestGetTLS_SaysThatTheCertificateCantBeRead(t *testing.T) {
 	for _, c := range []struct {
 		env, want  bool

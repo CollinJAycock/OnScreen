@@ -159,9 +159,9 @@ from before v3.3 would store the empty fields that it shows.
 
 Until then nothing is lost: OnScreen keeps what it can't read, unless somebody
 enters another value. Servers before v3.3 don't. There, opening Settings replaces
-the key for the notifications from Radarr, Sonarr and Lidarr, and saving
-**Settings ▸ General** empties the other API keys on that page. What was replaced
-has to be entered again.
+the key for the notifications from Radarr, Sonarr and Lidarr, and saving a page
+empties what is entered on it: **General**, **SSO**, **Email** or **Storage**.
+What was replaced has to be entered again.
 
 Keep the new key and run `rotate-key` instead if something under it is worth
 keeping, if the old key has leaked, or if the server refuses the old key as a
@@ -212,9 +212,12 @@ start with [If no admin can get in](#if-no-admin-can-get-in). This order is best
 4. **The other secrets** in the list at the top of this page. **Settings ▸
    General** names the settings that can't be read, also those of steps 1 and 3.
    They stay on that list until you enter new values; **Remove them** drops what
-   you don't need any more. Webhooks, notification agents and the services for
-   Radarr and Sonarr aren't on it: enter their secrets and API keys again under
-   **Settings ▸ Integrations**.
+   you don't need any more. Two things aren't on it:
+   - Webhooks, notification agents and the services for Radarr and Sonarr. Enter
+     their secrets and API keys again under **Settings ▸ Integrations**.
+   - The key for the notifications from Radarr, Sonarr and Lidarr, if somebody
+     opened Settings with the new key before the update to v3.3. The field shows
+     `****`, but that is a key nobody knows, so enter yours again.
 5. **Scrobbling.** Last.fm, Trakt and ListenBrainz show as not linked. Each user
    links their own accounts again under **Account ▸ Scrobbling**; for Last.fm and
    Trakt that works once their credentials are back in **Settings ▸ General**.

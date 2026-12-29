@@ -189,11 +189,38 @@ func IsSecretKey(key string) bool {
 	return ok
 }
 
+// blankConfigs has the JSON of each secret-bearing config with nothing in it.
+// Settings ▸ General sends all its sections with every save, so until v3.3 one of
+// these was stored, sealed like a real one, for each that nobody had filled in.
+var blankConfigs = func() map[string]string {
+	out := map[string]string{}
+	for key, cfg := range map[string]any{
+		keyOpenSubtitlesConfig: OpenSubtitlesConfig{}, keyLastFMConfig: LastFMConfig{}, keyTraktConfig: TraktConfig{},
+		keyOIDCConfig: OIDCConfig{}, keySAMLConfig: SAMLConfig{}, keyLDAPConfig: LDAPConfig{},
+		keySMTPConfig: SMTPConfig{}, keyStorageConfig: StorageConfig{},
+	} {
+		b, err := json.Marshal(cfg)
+		if err != nil {
+			panic(err) // plain structs of strings, bools and numbers
+		}
+		out[key] = string(b)
+	}
+	return out
+}()
+
+// holdsBlank reports whether val, which can't be opened, is a config with nothing
+// in it. Its length tells: anything entered makes the JSON longer.
+func holdsBlank(key, val string) bool {
+	blank, ok := blankConfigs[key]
+	return ok && auth.PlaintextLen(strings.TrimPrefix(strings.TrimPrefix(val, encPrefixV2), encPrefix)) == len(blank)
+}
+
 // Unreadable names the settings whose stored value can't be opened, because it
 // was sealed under another SECRET_KEY or is damaged: "tmdb_api_key", "oidc" and
 // so on, as in GET /settings. To every other read they look like "not set", but
 // with the old key, or after rotate-key, they are there again. So whoever writes
 // has to ask here first, and leave them alone until an admin enters new ones.
+// Configs with nothing in them aren't named.
 //
 // Nothing that is read from here on comes from the cache any more. Another server
 // may just have stored it, and a page that is shown the value from before sends
@@ -211,7 +238,7 @@ func (s *Service) Unreadable(ctx context.Context) ([]string, error) {
 	names := []string{}
 	var key, val string
 	_, err = pgx.ForEachRow(rows, []any{&key, &val}, func() error {
-		if _, err := s.open(key, val); err != nil {
+		if _, err := s.open(key, val); err != nil && !holdsBlank(key, val) {
 			names = append(names, publicName(key))
 		}
 		return nil
@@ -1015,6 +1042,11 @@ func (s *Service) Storage(ctx context.Context) StorageConfig {
 
 // SetStorage persists the storage config as JSON.
 func (s *Service) SetStorage(ctx context.Context, cfg StorageConfig) error {
+	// Local disk and TLS are how the form starts, not something entered.
+	if !cfg.Enabled && len(cfg.PathMappings) == 0 && cfg.Endpoint+cfg.Region+cfg.Bucket+cfg.AccessKey+
+		cfg.SecretKey+cfg.MediaRoot+cfg.PathPrefix+cfg.CDNBaseURL == "" {
+		cfg = StorageConfig{}
+	}
 	b, err := json.Marshal(cfg)
 	if err != nil {
 		return err
@@ -1361,7 +1393,9 @@ func (s *Service) load(ctx context.Context, key string) (val string, ok bool) {
 func (s *Service) decodeStored(ctx context.Context, key, val string) string {
 	plain, err := s.open(key, val)
 	if err != nil {
-		s.logger.ErrorContext(ctx, "settings get: decrypt failed", "key", key, "err", err)
+		if !holdsBlank(key, val) { // with that one, nothing is lost
+			s.logger.ErrorContext(ctx, "settings get: decrypt failed", "key", key, "err", err)
+		}
 		return ""
 	}
 	// Legacy plaintext on a secret-bearing key: keep working, but flag
@@ -1413,9 +1447,9 @@ func (s *Service) set(ctx context.Context, key, value string) error {
 
 // encodeForStore returns the form of value stored for key. Secret-bearing keys
 // are encrypted when an Encryptor is wired, binding the key name so the
-// ciphertext only decrypts in the row it was written for; an empty value is
-// stored empty (lets the admin clear a secret without leaving a ciphertext
-// blob). A plain key refuses a value carrying an encryption sentinel
+// ciphertext only decrypts in the row it was written for; an empty value, or a
+// config with nothing in it, is stored empty (lets the admin clear a secret
+// without leaving a ciphertext blob). A plain key refuses a value carrying an encryption sentinel
 // (ErrInvalidSetting): no real plain setting starts with one, and a pasted
 // ciphertext must never sit where a read, rotate-key or a later move of the
 // key onto secretKeys could decrypt it.
@@ -1426,7 +1460,10 @@ func (s *Service) encodeForStore(ctx context.Context, key, value string) (string
 		}
 		return value, nil
 	}
-	if value == "" || s.enc == nil {
+	if value == "" || value == blankConfigs[key] {
+		return "", nil
+	}
+	if s.enc == nil {
 		return value, nil
 	}
 	ct, err := s.enc.EncryptContext(value, key)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/onscreen/onscreen/internal/config"
@@ -56,6 +57,30 @@ func (f *fakeTMDBKeyStore) SetTMDBAPIKey(_ context.Context, key string) error {
 	return nil
 }
 func (f *fakeTMDBKeyStore) Unreadable(context.Context) ([]string, error) { return f.unreadable, f.err }
+
+// The log names what can't be read, once and at the start. An uploaded certificate
+// doesn't count while certificate files are in use: Settings has no form for it then,
+// so the line would come back with every start.
+func TestLogUnreadableSettings(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		store fakeTMDBKeyStore
+		files bool
+		want  string
+	}{
+		{"everything can be read", fakeTMDBKeyStore{}, false, ""},
+		{"two can't", fakeTMDBKeyStore{unreadable: []string{"oidc", "tls"}}, false, `level=ERROR msg="settings are stored that can't be read with this SECRET_KEY; they are kept, see docs/key-rotation.md" settings="[oidc tls]"`},
+		{"certificate files", fakeTMDBKeyStore{unreadable: []string{"oidc", "tls"}}, true, "settings=[oidc]"},
+		{"certificate files, nothing else", fakeTMDBKeyStore{unreadable: []string{"tls"}}, true, ""},
+		{"can't tell", fakeTMDBKeyStore{err: errors.New("database is down")}, false, `level=WARN msg="check stored settings" err="database is down"`},
+	} {
+		var out strings.Builder
+		logUnreadableSettings(context.Background(), &c.store, c.files, slog.New(slog.NewTextHandler(&out, nil)))
+		if got := out.String(); (got == "") != (c.want == "") || !strings.Contains(got, c.want) {
+			t.Errorf("%s: logged %q, want %q", c.name, got, c.want)
+		}
+	}
+}
 
 // TMDB_API_KEY is only for the first run. A stored key that can't be opened with
 // this SECRET_KEY reads as empty too, but storing over it would lose it.

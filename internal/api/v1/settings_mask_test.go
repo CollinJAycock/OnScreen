@@ -20,8 +20,8 @@ import (
 // authenticates by constant-time compare against the stored key and is mounted
 // outside every auth group, so once the stored value was "****" any
 // unauthenticated caller could send `X-Api-Key: ****` and be accepted. The
-// precondition was weaker than "the operator uses Radarr" — the server
-// auto-generates and persists an arr key on the first settings load.
+// precondition was weaker than "the operator uses Radarr" — until v3.3 the
+// server made up and stored an arr key on the first settings load.
 //
 // Every secret on this handler must ignore the sentinel. This test enumerates
 // them so a new one cannot be added without the guard.

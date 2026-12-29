@@ -957,6 +957,10 @@ func (h *SettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		respond.InternalError(w, r)
 		return
 	}
+	if h.tlsEnvConfigured {
+		// An uploaded certificate isn't used then, and its page can't take one.
+		unreadable = slices.DeleteFunc(unreadable, func(name string) bool { return name == "tls" })
+	}
 
 	// Build the webhook URL from the request so the admin can copy it
 	// into arr apps. The API key is sent via the X-Api-Key header (configure

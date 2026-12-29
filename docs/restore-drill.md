@@ -254,6 +254,9 @@ All of these should pass before you call the drill done:
    that can't be read, and **Refresh metadata** on one title succeeds. A
    decryption failure means the key in your password manager is not the
    production one ([what to do](key-rotation.md#if-the-key-was-changed-without-rotate-key)).
+   If only the HTTPS certificate is named (`tls_config` in the log), compare the
+   key with production's `SECRET_KEY`. If they are the same, all is well: that is
+   a certificate that was uploaded under an earlier key.
 5. A title plays (with media mounted), or at least its detail page shows
    artwork and file info.
 6. **Settings ▸ Tasks** lists production's tasks, including the backup task.

@@ -274,11 +274,35 @@ func loadDBTLSConfig(ctx context.Context, svc *settings.Service, cfg *config.Con
 	return apiTLSConfig(cert)
 }
 
+// unreadableSettings is the part of settings.Service that names what is stored but
+// can't be opened with this SECRET_KEY.
+type unreadableSettings interface {
+	Unreadable(ctx context.Context) ([]string, error)
+}
+
+// logUnreadableSettings names these once, at the start: on the pages in Settings
+// they look like "not set". An uploaded certificate isn't used while certificate
+// files are set, and has no form there to remove it, so it isn't named then.
+func logUnreadableSettings(ctx context.Context, svc unreadableSettings, certFiles bool, logger *slog.Logger) {
+	lost, err := svc.Unreadable(ctx)
+	if err != nil {
+		logger.Warn("check stored settings", "err", err)
+		return
+	}
+	if certFiles {
+		lost = slices.DeleteFunc(lost, func(name string) bool { return name == "tls" })
+	}
+	if len(lost) > 0 {
+		logger.Error("settings are stored that can't be read with this SECRET_KEY; they are kept, "+
+			"see docs/key-rotation.md", "settings", lost)
+	}
+}
+
 // tmdbKeyStore is what seedTMDBKey needs of settings.Service.
 type tmdbKeyStore interface {
+	unreadableSettings
 	TMDBAPIKey(ctx context.Context) string
 	SetTMDBAPIKey(ctx context.Context, key string) error
-	Unreadable(ctx context.Context) ([]string, error)
 }
 
 // seedTMDBKey stores the environment's TMDB key on the first run. A stored key

@@ -1,7 +1,9 @@
 <script lang="ts">
   // What was stored under another SECRET_KEY looks empty in Settings. This note
   // says that it is there, names it and leads to where it is entered. Saving a
-  // page doesn't touch it: only another value, or "Remove them" here, does.
+  // page doesn't touch it: only another value, or "Remove them" here, does. The
+  // server may well have its old key back, and what is named was then entered in
+  // between; so the note doesn't say which of the keys is the old one.
   import { settingsApi } from '#lib/api.ts';
   import { confirmAction } from '#lib/native.ts';
   import { toast } from '#lib/stores/toast.ts';
