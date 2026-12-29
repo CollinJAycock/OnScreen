@@ -704,7 +704,7 @@
   "settings.maintenance.title": "重新探测技术元数据",
   "settings.maintenance.hint": "对现有文件重新运行 {tool}，补全旧扫描未保存的技术元数据，尤其是{fps}（自适应码率阶梯需要它来对齐分段）和音频的 {rg} 标签。它会清除扫描器的内容哈希，使下一次扫描不能快速跳过未更改的文件，然后将该扫描加入队列；重新探测在后台运行。随时运行都安全：它不会更改你的文件，只会重新读取。",
   "settings.maintenance.frameRate": "帧率",
-  "settings.maintenance.subtle": "这只涵盖文件中的信息：技术字段，以及音乐的标签。缺失的海报和 TMDB 评分来自元数据补全，请使用{setPoster}或{fixMatch}。",
+  "settings.maintenance.subtle": "这只涵盖文件中的信息：技术字段，以及音乐的标签和图片。缺失的海报和 TMDB 评分来自元数据补全，请使用{setPoster}或{fixMatch}。",
   "settings.maintenance.setPoster": "设置海报",
   "settings.maintenance.fixMatch": "修正匹配",
   "settings.maintenance.scope": "范围",

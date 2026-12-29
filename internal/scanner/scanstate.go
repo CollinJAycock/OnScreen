@@ -65,6 +65,12 @@ type scanState struct {
 	successorsMu sync.Mutex
 	successors   map[uuid.UUID][]media.AlbumTrack
 
+	// covers has what this run knows about the covers of albums, by ID (scanState.coverOf), and art
+	// what pictures lie beside the music in a folder. That is read-only once the file pass has
+	// started.
+	covers sync.Map
+	art    map[artFolder]folderArt
+
 	// numbers are those that songs have in their files now, if they had others
 	// (Scanner.renumberSongs). Values are numberOn, by song.
 	numbers sync.Map

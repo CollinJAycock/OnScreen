@@ -8,7 +8,6 @@ import (
 	"context"
 	"fmt"
 	"image"
-	"image/jpeg"
 	_ "image/png" // register PNG decoder
 	"io"
 	"os"
@@ -236,19 +235,16 @@ func (s *Scanner) processMusicHierarchy(ctx context.Context, libraryID uuid.UUID
 	// album artist stays the track's artist, the rest are credits.
 	tags.creditsStored = s.storeTrackCredits(ctx, libraryID, artist.ID, track, tags)
 
-	// 4. Album art: prefer disk-side cover files (cover.jpg / folder.jpg /
-	// album.jpg / front.jpg / poster.jpg), then fall back to embedded
-	// tags. Plex and Jellyfin both do this — lots of ripped libraries
-	// keep cover art as loose files in the album folder rather than
-	// re-embedding it into every track, so an embedded-only reader
-	// misses most of what's actually on disk.
+	// 4. Album art: the picture in the song, or else a cover file beside it
+	// (cover.jpg / folder.jpg / album.jpg / front.jpg / poster.jpg). Lots of
+	// ripped libraries keep cover art as loose files in the album folder
+	// rather than re-embedding it into every track, so an embedded-only
+	// reader misses most of what's actually on disk.
 	s.extractAlbumArt(ctx, album, path, roots, tags.AlbumArt)
 
-	// 5. Artist art: look for artist.jpg / poster.jpg / folder.jpg in the
-	// artist directory (one level up from the album). Skipped when the
-	// artist already has a poster — an enricher pass (TheAudioDB) or
-	// a prior disk-discovered file would have set it, and we don't
-	// want to overwrite a curated image on every track re-scan.
+	// 5. Artist art: artist.jpg in the artist directory (one level up from
+	// the album). Neither replaces a picture that was looked up (TheAudioDB),
+	// or that somebody has chosen.
 	s.extractArtistArt(ctx, artist, path, roots)
 
 	// 6. Lyrics: prefer a .lrc sidecar (usually synced / time-tagged)
@@ -464,267 +460,6 @@ func (s *Scanner) albumIsSingleDisc(ctx context.Context, track *media.Item) bool
 		return false
 	}
 	return album.DiscTotal != nil && *album.DiscTotal == 1
-}
-
-// albumArtFilenames lists the on-disk cover-art filenames we check (in
-// order) in an album's directory. Matches Plex + Jellyfin + MusicBrainz
-// Picard's defaults. Checked case-insensitively against the real
-// directory listing so "Cover.JPG" and "Folder.jpeg" still match.
-var albumArtFilenames = []string{
-	"cover.jpg", "cover.jpeg", "cover.png",
-	"folder.jpg", "folder.jpeg", "folder.png",
-	"album.jpg", "album.jpeg", "album.png",
-	"front.jpg", "front.jpeg", "front.png",
-	"poster.jpg", "poster.jpeg", "poster.png",
-}
-
-// artistArtFilenames lists the on-disk artist-portrait filenames we
-// check in the artist directory. Restricted to "artist.jpg" only —
-// the historic "folder.jpg" / "poster.jpg" / "cover.jpg" fallbacks
-// are ambiguous: they're album covers in flat-album layouts, library
-// art in shared-parent layouts, and only artist portraits in the
-// dedicated-artist-folder case. The QA bug — every artist showing
-// AC/DC's image — was every flat-album artist reading the same
-// folder.jpg from the music library root and copying its bytes as
-// their personal portrait. Drop the ambiguous filenames; users with
-// per-artist portraits can rename to artist.jpg (the Plex/Jellyfin
-// convention) or rely on TheAudioDB enrichment to fetch a real
-// portrait by MusicBrainz id.
-var artistArtFilenames = []string{
-	"artist.jpg", "artist.jpeg", "artist.png",
-}
-
-// extractAlbumArt writes the album's poster to {album.id}-poster.jpg in
-// the album directory. Source order: on-disk cover files first
-// (cover.jpg / folder.jpg / front.jpg / poster.jpg / album.jpg),
-// then the track's embedded picture tag when hasEmbedded is true.
-// Returns the relative poster path, or "" when no source is available.
-//
-// The filename is qualified by album ID so that flat libraries — where
-// every album under an artist keeps its tracks directly in the artist
-// folder — don't overwrite each other's poster. Using an unqualified
-// "poster.jpg" here was the cause of "every album has the same art" on
-// flat layouts: whichever album scanned last won the filename, and the
-// DB then pointed every album at that one file.
-func (s *Scanner) extractAlbumArt(ctx context.Context, album *media.Item, filePath string, roots []string, hasEmbedded bool) string {
-	absDir := filepath.Dir(filePath)
-
-	// Embedded art FIRST when the file carries it. Disk art (cover.jpg /
-	// folder.jpg) is per-DIRECTORY: when a single artist folder contains
-	// tracks for multiple albums (flat layout, e.g.
-	// "/music/AC+DC/Album1-track1.flac" + "/music/AC+DC/Album2-track1.flac"),
-	// every album in that folder would inherit the same source bytes.
-	// Embedded art is per-track and unambiguous, so it wins when present.
-	// Disk art remains the fallback for libraries where the rips don't
-	// carry embedded covers (most lossless flac rips do; some legacy mp3
-	// rips don't).
-	var artData []byte
-	if hasEmbedded {
-		if data, err := s.readEmbeddedArt(ctx, filePath); err == nil && len(data) > 0 {
-			artData = data
-		}
-	}
-	if len(artData) == 0 {
-		if data, ok := s.findArt(ctx, absDir, albumArtFilenames, roots); ok {
-			artData = data
-		}
-	}
-	if len(artData) == 0 {
-		return ""
-	}
-
-	// Store the poster in the same directory as the music file, keyed by
-	// the album's UUID to avoid cross-album collisions in flat layouts.
-	posterFile := filepath.Join(absDir, album.ID.String()+"-poster.jpg")
-
-	// Compute a path relative to the library root for DB storage.
-	// The /artwork/* route resolves this against library scan_paths.
-	relPath := ""
-	for _, root := range roots {
-		if rel, err := filepath.Rel(root, posterFile); err == nil && !strings.HasPrefix(rel, "..") {
-			relPath = filepath.ToSlash(rel)
-			break
-		}
-	}
-	if relPath == "" {
-		// Fallback: use album-dir/{id}-poster.jpg (may not resolve correctly).
-		relPath = filepath.ToSlash(filepath.Join(filepath.Base(absDir), album.ID.String()+"-poster.jpg"))
-	}
-
-	// If the ID-qualified poster already exists, just ensure the DB path is correct.
-	if s.posterExists(ctx, posterFile) {
-		if album.PosterPath == nil || *album.PosterPath != relPath {
-			s.updateAlbumPoster(ctx, album, relPath)
-		}
-		return relPath
-	}
-
-	// The embedded art may be PNG or JPEG. We always write JPEG for consistency.
-	// Try to decode as an image and re-encode; if that fails write raw bytes.
-	var outData []byte
-	img, imgErr := decodeImageBytes(artData)
-	if imgErr == nil {
-		var buf bytes.Buffer
-		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err == nil {
-			outData = buf.Bytes()
-		}
-	}
-	if outData == nil {
-		// Could not re-encode — write the raw bytes (may be JPEG already).
-		outData = artData
-	}
-
-	if err := s.writePoster(ctx, posterFile, outData); err != nil {
-		s.logger.WarnContext(ctx, "failed to write album art",
-			"album_id", album.ID, "err", err)
-		return ""
-	}
-
-	s.updateAlbumPoster(ctx, album, relPath)
-	return relPath
-}
-
-// updateAlbumPoster sets the album's poster_path in the database.
-func (s *Scanner) updateAlbumPoster(ctx context.Context, album *media.Item, relPath string) {
-	// Normalize to forward slashes for cross-platform consistency.
-	relPath = filepath.ToSlash(relPath)
-	// Only the poster: UpdateItemMetadata would also blank the album's
-	// genres and summary. A split fold's CD1 and CD2 files each set their
-	// own folder's cover, so this runs on the heal's re-reads.
-	if err := s.media.UpdateItemPosterPath(ctx, album.ID, relPath); err != nil {
-		s.logger.WarnContext(ctx, "failed to update album poster_path",
-			"album_id", album.ID, "err", err)
-	}
-}
-
-// extractArtistArt copies a disk-side artist portrait into the artist's
-// directory as {artist.id}-poster.jpg and updates the artist's
-// poster_path. The lookup directory is the PARENT of the album
-// directory — i.e. the artist folder in a nested layout. On a flat
-// layout where the artist folder IS the album folder, the lookup
-// still runs but only matches "artist.jpg" (the unambiguous one);
-// "folder.jpg" / "poster.jpg" there belong to the album and are
-// passed over.
-//
-// Skipped when the artist already has a poster_path — that's either
-// a previously-discovered disk file or TheAudioDB enricher output,
-// and we don't want to re-copy on every track rescan or overwrite
-// a curated portrait.
-func (s *Scanner) extractArtistArt(ctx context.Context, artist *media.Item, filePath string, roots []string) string {
-	// Skip when the artist already has a valid poster on disk. If
-	// poster_path is set but the file is missing (e.g. a prior
-	// TheAudioDB match didn't actually land bytes on disk), treat
-	// it as unset so this scan gets a chance to find a local cover
-	// and self-heal the broken reference.
-	if artist.PosterPath != nil && *artist.PosterPath != "" {
-		if resolveArtworkPath(*artist.PosterPath, roots) != "" {
-			return ""
-		}
-	}
-
-	albumDir := filepath.Dir(filePath)
-	artistDir := filepath.Dir(albumDir)
-
-	// On flat layouts the artist directory is the same as the album
-	// directory, so cover.jpg / folder.jpg / poster.jpg there is
-	// album art — not artist art. Restrict the candidates to the
-	// unambiguous "artist.jpg" to avoid stealing the album's cover.
-	candidates := artistArtFilenames
-	if artistDir == albumDir {
-		candidates = []string{"artist.jpg", "artist.jpeg", "artist.png"}
-	}
-
-	// Skip disk lookup when artistDir IS a library scan root. In that
-	// layout every artist sits in their own folder UNDER the root, so
-	// looking *in* the root would find shared/library-wide images and
-	// hand the same bytes to every artist (real bug from QA: every
-	// artist showed the same portrait because /music/folder.jpg got
-	// re-copied as `<artist.id>-poster.jpg` for hundreds of artists).
-	// "artist.jpg" at the library root is still ambiguous (whose
-	// portrait?), so the carve-out applies regardless of the candidate
-	// list narrowed above.
-	cleanArtistDir := filepath.Clean(artistDir)
-	for _, root := range roots {
-		if filepath.Clean(root) == cleanArtistDir {
-			return ""
-		}
-	}
-
-	artData, ok := s.findArt(ctx, artistDir, candidates, roots)
-	if !ok {
-		return ""
-	}
-
-	posterFile := filepath.Join(artistDir, artist.ID.String()+"-poster.jpg")
-
-	relPath := ""
-	for _, root := range roots {
-		if rel, err := filepath.Rel(root, posterFile); err == nil && !strings.HasPrefix(rel, "..") {
-			relPath = filepath.ToSlash(rel)
-			break
-		}
-	}
-	if relPath == "" {
-		relPath = filepath.ToSlash(filepath.Join(filepath.Base(artistDir), artist.ID.String()+"-poster.jpg"))
-	}
-
-	// If an ID-qualified portrait already exists (left over from a prior scan),
-	// just make sure the DB is pointing at it.
-	if s.posterExists(ctx, posterFile) {
-		if artist.PosterPath == nil || *artist.PosterPath != relPath {
-			s.updateArtistPoster(ctx, artist, relPath)
-		}
-		return relPath
-	}
-
-	var outData []byte
-	if img, imgErr := decodeImageBytes(artData); imgErr == nil {
-		var buf bytes.Buffer
-		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err == nil {
-			outData = buf.Bytes()
-		}
-	}
-	if outData == nil {
-		outData = artData
-	}
-
-	if err := s.writePoster(ctx, posterFile, outData); err != nil {
-		s.logger.WarnContext(ctx, "failed to write artist art",
-			"artist_id", artist.ID, "err", err)
-		return ""
-	}
-
-	s.updateArtistPoster(ctx, artist, relPath)
-	return relPath
-}
-
-// updateArtistPoster sets the artist's poster_path in the database.
-func (s *Scanner) updateArtistPoster(ctx context.Context, artist *media.Item, relPath string) {
-	relPath = filepath.ToSlash(relPath)
-	// Only the poster: UpdateItemMetadata would also blank the artist's
-	// biography and genres.
-	if err := s.media.UpdateItemPosterPath(ctx, artist.ID, relPath); err != nil {
-		s.logger.WarnContext(ctx, "failed to update artist poster_path",
-			"artist_id", artist.ID, "err", err)
-	}
-}
-
-// resolveArtworkPath joins relPath against each root and returns the
-// first absolute path that exists on disk, or "" when none do. Used
-// to tell a valid poster_path (file present, nothing to do) from a
-// stale one (file missing — a prior download failed but the DB still
-// advertises the reference).
-func resolveArtworkPath(relPath string, roots []string) string {
-	if relPath == "" {
-		return ""
-	}
-	for _, root := range roots {
-		abs := filepath.Join(root, filepath.FromSlash(relPath))
-		if info, err := os.Stat(abs); err == nil && !info.IsDir() && info.Size() > 0 {
-			return abs
-		}
-	}
-	return ""
 }
 
 // extractLyrics persists a track's lyrics from local sources: a .lrc

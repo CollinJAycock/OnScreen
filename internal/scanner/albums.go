@@ -635,10 +635,10 @@ func (s *Scanner) keepOwnCover(ctx context.Context, id uuid.UUID, songs []media.
 			return
 		}
 	}
-	if s.extractAlbumArt(ctx, album, songs[0].Path, roots, true) != "" {
-		return
-	}
 	if err := s.media.ClearItemArtPaths(ctx, id, true, false); err != nil {
 		s.logger.WarnContext(ctx, "clear the path of a cover failed", "album_id", id, "err", err)
+		return
 	}
+	album.PosterPath = nil
+	s.extractAlbumArt(ctx, album, songs[0].Path, roots, true)
 }

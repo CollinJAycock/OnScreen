@@ -216,6 +216,16 @@ API change lands only when every first-party client moves with it — see
   type and the numbers of songs and discs come along. Two release groups are two albums,
   so a full scan may take one apart now; the plays stay. If the IDs are older than this
   version, run "Re-probe technical metadata" once.
+- **A new cover in the music files is taken over.** The server kept the first one that it
+  had seen, also when you put another picture into the songs of an album, or another
+  `cover.jpg` beside them. The next scan now shows the new one, and the same goes for an
+  artist's `artist.jpg`. If the songs have several pictures, the cover only changes when
+  none of them has the old one any more. A cover from TheAudioDB or Cover Art Archive
+  stays, and so does one that was set through the API.
+- **An album keeps a cover from elsewhere when its songs are read again.** If they lie in
+  two folders, such as `CD1` and `CD2`, or were moved to another one, the server went back
+  to the picture in the files, and the one from TheAudioDB was gone. An album now has one
+  cover, which goes along when its songs move.
 - **Artists and albums get their pictures and descriptions again.** Artist pictures,
   biographies, album covers, descriptions and genres come from TheAudioDB. It no
   longer takes the key that came with OnScreen, and its English texts have another

@@ -269,6 +269,12 @@ type Scanner struct {
 	// looked at to see whether they are two (albumChanged).
 	albumsRead sync.Map
 
+	// artSeen holds sums of the pictures beside music that the last scan has seen (isNewArt), by
+	// artFor: an album or artist, and a folder.
+	artSeen sync.Map
+	// pictureLocks are for the pictures of albums and artists (lockPicture).
+	pictureLocks [32]sync.Mutex
+
 	// pagesCounted holds the IDs of the files that healPageCount has looked into.
 	pagesCounted sync.Map
 
@@ -506,6 +512,13 @@ func outermostDirs(dirs []string) []string {
 // and by the orphan-detection re-walk, so their counts are directly comparable.
 func (s *Scanner) walkLibraryFiles(ctx context.Context, walkPaths, paths []string, libraryType string) ([]string, error) {
 	var filePaths []string
+	// The first walk of a scan sees what pictures lie beside music, too (noticeArt).
+	isArt := func(string) bool { return false }
+	st := scanStateFrom(ctx)
+	if st != nil && st.art == nil && libraryType == "music" {
+		st.art = map[artFolder]folderArt{}
+		isArt = func(path string) bool { return isArtOf(albumArtFilenames, path) || isArtOf(artistArtFilenames, path) }
+	}
 	// collect applies the shared media-file filters and records keepers. Used by
 	// both walk modes so local and remote discovery yield the same set.
 	collect := func(path string) {
@@ -540,6 +553,9 @@ func (s *Scanner) walkLibraryFiles(ctx context.Context, walkPaths, paths []strin
 				if pathHasSkippedDir(o.Key, root) {
 					return nil
 				}
+				if isArt(o.Key) {
+					noteArt(st.art, o.Key, o.Size, o.ModTime)
+				}
 				collect(o.Key)
 				return nil
 			}); err != nil {
@@ -562,6 +578,11 @@ func (s *Scanner) walkLibraryFiles(ctx context.Context, walkPaths, paths []strin
 					return filepath.SkipDir
 				}
 				return nil
+			}
+			if isArt(path) {
+				if fi, serr := os.Stat(path); serr == nil && fi.Mode().IsRegular() {
+					noteArt(st.art, path, fi.Size(), fi.ModTime())
+				}
 			}
 			// Only regular files are media. A symbolic link is followed only
 			// to a regular file: debrid / rclone libraries link out of the
@@ -1897,6 +1918,8 @@ func (s *Scanner) resolveUnchangedFile(ctx context.Context, libraryID uuid.UUID,
 		// And one scanned before featured-artist credits were stored
 		// gains them (one tag read per file, ever).
 		s.healTrackCredits(ctx, libraryID, item, existing, path)
+		// And its album and artist gain a new picture that lies beside it.
+		s.noticeArt(ctx, item, path, roots)
 	}
 	// Likewise a multi-file audiobook chapter imported before chapters were
 	// numbered.

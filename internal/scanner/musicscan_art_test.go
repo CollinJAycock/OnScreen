@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -74,7 +75,7 @@ func TestResolveArtworkPath_Exists(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(root, "AC+DC", "x-poster.jpg"), []byte("img"))
-	got := resolveArtworkPath("AC+DC/x-poster.jpg", []string{root})
+	got := resolved("AC+DC/x-poster.jpg", root)
 	if got == "" {
 		t.Error("expected a resolved path, got empty")
 	}
@@ -85,7 +86,7 @@ func TestResolveArtworkPath_Exists(t *testing.T) {
 // discovery instead of trusting the stale DB reference.
 func TestResolveArtworkPath_Missing(t *testing.T) {
 	root := t.TempDir()
-	got := resolveArtworkPath("gone/poster.jpg", []string{root})
+	got := resolved("gone/poster.jpg", root)
 	if got != "" {
 		t.Errorf("expected empty for missing file, got %q", got)
 	}
@@ -93,7 +94,7 @@ func TestResolveArtworkPath_Missing(t *testing.T) {
 
 // TestResolveArtworkPath_Empty short-circuits when poster_path is "".
 func TestResolveArtworkPath_Empty(t *testing.T) {
-	if got := resolveArtworkPath("", []string{t.TempDir()}); got != "" {
+	if got := resolved("", t.TempDir()); got != "" {
 		t.Errorf("expected empty for empty input, got %q", got)
 	}
 }
@@ -104,9 +105,13 @@ func TestResolveArtworkPath_Empty(t *testing.T) {
 func TestResolveArtworkPath_ZeroByte(t *testing.T) {
 	root := t.TempDir()
 	write(t, filepath.Join(root, "stub.jpg"), []byte{})
-	if got := resolveArtworkPath("stub.jpg", []string{root}); got != "" {
+	if got := resolved("stub.jpg", root); got != "" {
 		t.Errorf("expected empty for zero-byte file, got %q", got)
 	}
+}
+
+func resolved(relPath, root string) string {
+	return (&Scanner{}).resolveArtworkPath(context.Background(), &relPath, []string{root})
 }
 
 func write(t *testing.T, path string, data []byte) {
