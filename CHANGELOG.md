@@ -176,6 +176,11 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   now says that it took too long and asks for the password again.
 - **Two-factor codes can be typed with a gap,** as authenticator apps show them
   ("123 456"). The right code was refused then, and counted as a wrong one.
+- **A wrong PIN counted twice** when switching to a profile in the web app, so the
+  third wrong try locked that profile for 15 minutes instead of the fifth. The
+  same happened to a wrong password or code under **Settings ▸ Transcode ▸ Show
+  full values**. API: a refused `POST /auth/pin-switch` and `POST
+  /settings/worker-credentials` answer 403 now, no longer 401.
 - **A server with a large library answers sooner after a restart.** It read
   every library folder, to watch them for changes, before it started
   listening: with nothing cached, right after a reboot, that could take

@@ -269,7 +269,9 @@ func (h *SettingsHandler) WorkerCredentials(w http.ResponseWriter, r *http.Reque
 			actor := claims.UserID
 			h.audit.Log(r.Context(), &actor, "settings.worker_credentials.denied", "worker-credentials", nil, audit.ClientIP(r))
 		}
-		respond.Fail(w, r, http.StatusUnauthorized, "REAUTH_FAILED", "error.reauth.incorrect", nil)
+		// Not 401: the web app would renew the session and ask again, and the
+		// wrong password would count twice.
+		respond.Fail(w, r, http.StatusForbidden, "REAUTH_FAILED", "error.reauth.incorrect", nil)
 		return
 	}
 
