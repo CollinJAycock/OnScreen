@@ -6110,6 +6110,9 @@ paths:
           - `trakt` *(v2.5)* (client_id, client_secret — masked) — the Trakt
             app users' Trakt scrobbling runs under
           - `oidc`, `ldap`, `saml`, `smtp`, `otel`, `general` (sub-objects)
+          - `unreadable` *(v3.3)* — names of settings that are stored but can't
+            be opened with the server's `SECRET_KEY`: `tmdb_api_key`, `oidc` and
+            so on, also `storage` and `tls`. They look unset above.
       tags: [Settings]
       responses:
         '200':
@@ -6126,6 +6129,12 @@ paths:
         Partial update — every top-level field is optional, only fields
         present in the body are written. Secret fields are preserved when
         the body sends `****` (the masked sentinel from GET).
+
+        A setting that GET lists in `unreadable` is replaced only by a body
+        with a new value for it: a key, or for a sub-object its host, URL,
+        account or secret. Sending it empty, as GET shows it, leaves it alone.
+        *(v3.3)* `forget_unreadable` (a list of names from `unreadable`)
+        clears settings that can't be read; other names are ignored.
       tags: [Settings]
       requestBody:
         required: true

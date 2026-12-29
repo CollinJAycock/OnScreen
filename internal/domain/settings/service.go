@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -185,6 +186,58 @@ func IsSecretKey(key string) bool {
 	_, ok := secretKeys[key]
 	return ok
 }
+
+// Unreadable names the settings whose stored value can't be opened, because it
+// was sealed under another SECRET_KEY or is damaged: "tmdb_api_key", "oidc" and
+// so on, as in GET /settings. To every other read they look like "not set", but
+// with the old key, or after rotate-key, they are there again. So whoever writes
+// has to ask here first, and leave them alone until an admin enters new ones.
+func (s *Service) Unreadable(ctx context.Context) ([]string, error) {
+	keys := make([]string, 0, len(secretKeys))
+	for key := range secretKeys {
+		keys = append(keys, key)
+	}
+	rows, err := s.db.Query(ctx, `SELECT key, value FROM server_settings WHERE key = ANY($1)`, keys)
+	if err != nil {
+		return nil, fmt.Errorf("settings: read secrets: %w", err)
+	}
+	names := []string{}
+	var key, val string
+	_, err = pgx.ForEachRow(rows, []any{&key, &val}, func() error {
+		if _, err := s.open(key, val); err != nil {
+			names = append(names, publicName(key))
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("settings: read secrets: %w", err)
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+// ForgetUnreadable clears the named settings and returns the ones it cleared.
+// One that can be read, or isn't stored, is left alone whatever the caller asks.
+func (s *Service) ForgetUnreadable(ctx context.Context, names []string) ([]string, error) {
+	lost, err := s.Unreadable(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var gone []string
+	for key := range secretKeys {
+		if name := publicName(key); slices.Contains(names, name) && slices.Contains(lost, name) {
+			if err := s.set(ctx, key, ""); err != nil {
+				return gone, err
+			}
+			gone = append(gone, name)
+		}
+	}
+	slices.Sort(gone)
+	return gone, nil
+}
+
+// publicName is what the admin API calls a secret-bearing setting.
+func publicName(key string) string { return strings.TrimSuffix(key, "_config") }
 
 // hasEncSentinel reports whether a value carries an encrypted-value prefix.
 func hasEncSentinel(v string) bool {
@@ -1296,45 +1349,40 @@ func (s *Service) load(ctx context.Context, key string) (val string, ok bool) {
 // decrypting one in a plain setting whose value an admin API echoes back
 // (transcode_encoders) made the table a decryption oracle. Decrypt failure
 // (wrong key, corrupted ciphertext) returns "" + a logged error rather than
-// handing the cipher back to the caller.
+// handing the cipher back to the caller; [Service.Unreadable] tells it from a
+// value that isn't there.
 func (s *Service) decodeStored(ctx context.Context, key, val string) string {
-	if hasEncSentinel(val) {
-		if s.enc == nil {
-			s.logger.ErrorContext(ctx, "settings get: encrypted value but no encryptor wired",
-				"key", key)
-			return ""
-		}
-		var (
-			plain string
-			err   error
-		)
-		if strings.HasPrefix(val, encPrefixV2) {
-			// v2 authenticates the key name, so a ciphertext relocated from
-			// another row fails here instead of decrypting.
-			plain, err = s.enc.DecryptContext(strings.TrimPrefix(val, encPrefixV2), key)
-		} else {
-			if !s.isSecretKey(key) {
-				s.logger.ErrorContext(ctx, "settings get: legacy encrypted value on a key that is not secret-bearing; ignored",
-					"key", key)
-				return ""
-			}
-			plain, err = s.enc.Decrypt(strings.TrimPrefix(val, encPrefix))
-		}
-		if err != nil {
-			s.logger.ErrorContext(ctx, "settings get: decrypt failed",
-				"key", key, "err", err)
-			return ""
-		}
-		return plain
+	plain, err := s.open(key, val)
+	if err != nil {
+		s.logger.ErrorContext(ctx, "settings get: decrypt failed", "key", key, "err", err)
+		return ""
 	}
 	// Legacy plaintext on a secret-bearing key: keep working, but flag
 	// it so an operator who re-saves the setting migrates the row to
 	// encrypted form.
-	if s.isSecretKey(key) && val != "" && s.enc != nil {
+	if s.isSecretKey(key) && val != "" && !hasEncSentinel(val) && s.enc != nil {
 		s.logger.WarnContext(ctx, "settings get: legacy plaintext for secret key; re-save in admin UI to encrypt",
 			"key", key)
 	}
-	return val
+	return plain
+}
+
+// open decrypts a stored value; one without an encryption prefix is itself.
+func (s *Service) open(key, val string) (string, error) {
+	switch {
+	case !hasEncSentinel(val):
+		return val, nil
+	case s.enc == nil:
+		return "", errors.New("encrypted value but no encryptor wired")
+	case strings.HasPrefix(val, encPrefixV2):
+		// v2 authenticates the key name, so a ciphertext relocated from
+		// another row fails here instead of decrypting.
+		return s.enc.DecryptContext(strings.TrimPrefix(val, encPrefixV2), key)
+	case !s.isSecretKey(key):
+		return "", errors.New("legacy encrypted value on a key that is not secret-bearing; ignored")
+	default:
+		return s.enc.Decrypt(strings.TrimPrefix(val, encPrefix))
+	}
 }
 
 func (s *Service) set(ctx context.Context, key, value string) error {

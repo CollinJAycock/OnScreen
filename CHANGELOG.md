@@ -161,6 +161,18 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 - API: `POST /admin/restore` now answers with an error status when nothing was
   restored, instead of a 200 with `exit_error` and `stderr`. These two fields
   and `suppressed_partition_warnings` are gone.
+- **Settings keeps the API keys and passwords it can't read.** They look empty
+  on a server with another `SECRET_KEY`, as after a backup was restored on a new
+  server, but they would be back with the old key. Opening Settings replaced the key for the notifications from Radarr, Sonarr
+  and Lidarr, saving a page emptied what is entered on it, and a `TMDB_API_KEY` in
+  the environment took the place of the stored one at the next start. Now all of
+  it stays until you enter something new. Settings says what it can't read, and
+  has a button to remove what you don't need any more. API: `GET /settings` has
+  `unreadable`, and `PATCH /settings` takes `forget_unreadable`.
+- **Settings no longer makes up a key for the notifications from Radarr, Sonarr and
+  Lidarr.** Opening it stored a random one that nobody could see, and the field
+  looked as if you had set one (`****`). The notifications work once you enter a
+  key of your own there, as before.
 - **Two-factor sign-in: recovery codes work when the server has another
   `SECRET_KEY`**, as after a backup was restored on a new server, or when the
   key was lost. Nobody with two-factor on could sign in then: without the old

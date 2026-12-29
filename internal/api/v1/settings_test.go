@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -54,6 +55,8 @@ type mockSettingsService struct {
 	storage        settings.StorageConfig
 	system         settings.SystemConfig
 	requests       settings.RequestsConfig
+	unreadable     []string
+	unreadableErr  error
 }
 
 func (m *mockSettingsService) TMDBAPIKey(_ context.Context) string {
@@ -103,6 +106,20 @@ func (m *mockSettingsService) SetOMDbDailyLimit(_ context.Context, n int) error 
 func (m *mockSettingsService) SetOMDbAPIKey(_ context.Context, key string) error {
 	m.omdbKey = key
 	return nil
+}
+func (m *mockSettingsService) Unreadable(context.Context) ([]string, error) {
+	return m.unreadable, m.unreadableErr
+}
+func (m *mockSettingsService) ForgetUnreadable(_ context.Context, names []string) ([]string, error) {
+	var gone []string
+	m.unreadable = slices.DeleteFunc(slices.Clone(m.unreadable), func(n string) bool {
+		if !slices.Contains(names, n) {
+			return false
+		}
+		gone = append(gone, n)
+		return true
+	})
+	return gone, nil
 }
 func (m *mockSettingsService) ArrAPIKey(_ context.Context) string                  { return "" }
 func (m *mockSettingsService) SetArrAPIKey(_ context.Context, _ string) error      { return nil }

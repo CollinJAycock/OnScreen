@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/onscreen/onscreen/internal/api/middleware"
@@ -19,10 +20,11 @@ import (
 // private key is secret, and the cert is summarised (subject + expiry) so the
 // admin can confirm what's installed without re-downloading it.
 type tlsStatusDTO struct {
-	Configured bool   `json:"configured"`          // serving HTTPS
-	Source     string `json:"source"`              // "env-file" | "uploaded" | "none"
-	Subject    string `json:"subject,omitempty"`   // leaf cert CN (uploaded only)
-	NotAfter   string `json:"not_after,omitempty"` // leaf cert expiry, RFC3339 (uploaded only)
+	Configured bool   `json:"configured"`           // serving HTTPS
+	Source     string `json:"source"`               // "env-file" | "uploaded" | "none"
+	Subject    string `json:"subject,omitempty"`    // leaf cert CN (uploaded only)
+	NotAfter   string `json:"not_after,omitempty"`  // leaf cert expiry, RFC3339 (uploaded only)
+	Unreadable bool   `json:"unreadable,omitempty"` // one is stored, but not with this SECRET_KEY
 }
 
 // GetTLS handles GET /settings/tls — the current TLS status (no secrets).
@@ -44,6 +46,13 @@ func (h *SettingsHandler) GetTLS(w http.ResponseWriter, r *http.Request) {
 			dto.NotAfter = leaf.NotAfter.UTC().Format(time.RFC3339)
 		}
 	}
+	unreadable, err := h.svc.Unreadable(r.Context())
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "get tls config", "err", err)
+		respond.InternalError(w, r)
+		return
+	}
+	dto.Unreadable = slices.Contains(unreadable, "tls")
 	respond.Success(w, r, dto)
 }
 

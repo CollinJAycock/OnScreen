@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -39,6 +40,7 @@ type storageSettingDTO struct {
 	PathPrefix   string            `json:"path_prefix"`
 	CDNBaseURL   string            `json:"cdn_base_url"`
 	PathMappings map[string]string `json:"path_mappings"`
+	Unreadable   bool              `json:"unreadable,omitempty"` // stored, but not with this SECRET_KEY; read-only
 }
 
 func toStorageDTO(cfg settings.StorageConfig) storageSettingDTO {
@@ -284,7 +286,15 @@ func (h *SettingsHandler) validatePathMappings(ctx context.Context, in map[strin
 
 // GetStorage handles GET /settings/storage.
 func (h *SettingsHandler) GetStorage(w http.ResponseWriter, r *http.Request) {
-	respond.JSON(w, r, http.StatusOK, toStorageDTO(h.svc.Storage(r.Context())))
+	dto := toStorageDTO(h.svc.Storage(r.Context()))
+	unreadable, err := h.svc.Unreadable(r.Context())
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "get storage config", "err", err)
+		respond.InternalError(w, r)
+		return
+	}
+	dto.Unreadable = slices.Contains(unreadable, "storage")
+	respond.JSON(w, r, http.StatusOK, dto)
 }
 
 // UpdateStorage handles PUT /settings/storage. It persists the config, then
@@ -298,6 +308,19 @@ func (h *SettingsHandler) UpdateStorage(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx := r.Context()
+	// As in Update: a config that can't be opened looks empty, and an empty form
+	// that is sent back must not replace it.
+	unreadable, err := h.svc.Unreadable(ctx)
+	if err != nil {
+		h.logger.ErrorContext(ctx, "update storage config", "err", err)
+		respond.InternalError(w, r)
+		return
+	}
+	if slices.Contains(unreadable, "storage") && len(dto.PathMappings) == 0 &&
+		!typed(&dto.Endpoint, &dto.Region, &dto.Bucket, &dto.AccessKey, &dto.SecretKey, &dto.MediaRoot, &dto.PathPrefix, &dto.CDNBaseURL) {
+		respond.NoContent(w)
+		return
+	}
 	cfg := storageFromDTO(dto, h.svc.Storage(ctx))
 
 	mappings, err := h.validatePathMappings(ctx, cfg.PathMappings)

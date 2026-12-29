@@ -150,15 +150,16 @@ quotation marks around it:
 - in the `.env` file of a separate worker.
 - under **Settings ▸ Transcode**, if the old server still runs.
 
-[Give it back to the server](#giving-a-server-another-key) before anyone opens
-Settings. Everything stored under it can be read again then, and codes from
-authenticator apps work. What was stored under the new key can't be read any
-more, and that includes two-factor sign-in that somebody has set up again
-meanwhile.
+[Give it back to the server](#giving-a-server-another-key). Everything stored
+under it can be read again then, and codes from authenticator apps work. What was
+stored under the new key can't be read any more, and that includes two-factor
+sign-in that somebody has set up again meanwhile.
 
-Opening Settings replaces the key for the notifications from Radarr, Sonarr and
-Lidarr, and saving **Settings ▸ General** empties the other API keys on that
-page. What was replaced has to be entered again.
+Until then nothing is lost: OnScreen keeps what it can't read, unless somebody
+enters another value. Servers before v3.3 don't. There, opening Settings replaces
+the key for the notifications from Radarr, Sonarr and Lidarr, and saving
+**Settings ▸ General** empties the other API keys on that page. What was replaced
+has to be entered again.
 
 Keep the new key and run `rotate-key` instead if something under it is worth
 keeping, if the old key has leaked, or if the server refuses the old key as a
@@ -206,9 +207,12 @@ start with [If no admin can get in](#if-no-admin-can-get-in). This order is best
    settings again. Until then there are no password-reset mails either. With
    SAML, also give OnScreen's metadata to the identity provider again: it has a
    new certificate.
-4. **The other secrets** in the list at the top of this page. The key for the
-   notifications from Radarr, Sonarr and Lidarr looks as if it were still set
-   (`****`), but it's a new one that nobody knows, so enter yours again.
+4. **The other secrets** in the list at the top of this page. **Settings ▸
+   General** names the settings that can't be read, also those of steps 1 and 3.
+   They stay on that list until you enter new values; **Remove them** drops what
+   you don't need any more. Webhooks, notification agents and the services for
+   Radarr and Sonarr aren't on it: enter their secrets and API keys again under
+   **Settings ▸ Integrations**.
    Last.fm and Trakt can't be linked again while the old links are stored:
    `DELETE FROM user_scrobble;` [in the database](#getting-to-the-database)
    removes them for everybody, ListenBrainz too.

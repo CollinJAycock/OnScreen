@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/onscreen/onscreen/internal/config"
@@ -271,6 +272,27 @@ func loadDBTLSConfig(ctx context.Context, svc *settings.Service, cfg *config.Con
 	}
 	logger.Info("UI-managed TLS certificate loaded — serving HTTPS")
 	return apiTLSConfig(cert)
+}
+
+// tmdbKeyStore is what seedTMDBKey needs of settings.Service.
+type tmdbKeyStore interface {
+	TMDBAPIKey(ctx context.Context) string
+	SetTMDBAPIKey(ctx context.Context, key string) error
+	Unreadable(ctx context.Context) ([]string, error)
+}
+
+// seedTMDBKey stores the environment's TMDB key on the first run. A stored key
+// stays, also one that can't be opened with this SECRET_KEY: the environment's
+// is used in its place (agentFn), and replacing it would lose it for good.
+func seedTMDBKey(ctx context.Context, svc tmdbKeyStore, envKey string) error {
+	if envKey == "" || svc.TMDBAPIKey(ctx) != "" {
+		return nil
+	}
+	unreadable, err := svc.Unreadable(ctx)
+	if err != nil || slices.Contains(unreadable, "tmdb_api_key") {
+		return err
+	}
+	return svc.SetTMDBAPIKey(ctx, envKey)
 }
 
 // apiTLSConfig is the TLS config the API listener serves with, for both an

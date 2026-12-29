@@ -250,10 +250,10 @@ All of these should pass before you call the drill done:
    row and its watch history. Take one with two-factor on if you have it: a
    code from its authenticator app is accepted only under the right `SECRET_KEY`.
 4. The `SECRET_KEY` check: the server log has no `settings get: decrypt failed`
-   lines, **Settings ▸ General** shows the TMDB key as set, and **Refresh
-   metadata** on one title succeeds. A decryption failure means the key in your
-   password manager is not the production one. Put that right before anyone
-   opens Settings ([why](key-rotation.md#if-you-have-the-old-key)).
+   lines, **Settings ▸ General** shows the TMDB key as set and names no entries
+   that can't be read, and **Refresh metadata** on one title succeeds. A
+   decryption failure means the key in your password manager is not the
+   production one ([what to do](key-rotation.md#if-the-key-was-changed-without-rotate-key)).
 5. A title plays (with media mounted), or at least its detail page shows
    artwork and file info.
 6. **Settings ▸ Tasks** lists production's tasks, including the backup task.

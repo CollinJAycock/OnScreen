@@ -399,13 +399,17 @@ func run() error {
 	hot := config.NewHotReloadable(cfg)
 	config.WatchSIGHUP(logger, hot, cfg)
 
+	// Once, by name: on the pages in Settings these look like "not set".
+	if lost, err := settingsSvc.Unreadable(ctx); err != nil {
+		logger.Warn("check stored settings", "err", err)
+	} else if len(lost) > 0 {
+		logger.Error("settings are stored that can't be read with this SECRET_KEY; they are kept, "+
+			"see docs/key-rotation.md", "settings", lost)
+	}
+
 	// Seed TMDB key from environment on first run (won't overwrite a DB value).
-	if cfg.TMDBAPIKey != "" {
-		if settingsSvc.TMDBAPIKey(ctx) == "" {
-			if err := settingsSvc.SetTMDBAPIKey(ctx, cfg.TMDBAPIKey); err != nil {
-				logger.Warn("failed to seed TMDB key from env", "err", err)
-			}
-		}
+	if err := seedTMDBKey(ctx, settingsSvc, cfg.TMDBAPIKey); err != nil {
+		logger.Warn("failed to seed TMDB key from env", "err", err)
 	}
 
 	// ── Artwork ───────────────────────────────────────────────────────────────

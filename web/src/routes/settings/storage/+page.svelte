@@ -4,6 +4,7 @@
   import type { StorageSettings } from '#lib/api.ts';
   import { toast } from '#lib/stores/toast.ts';
   import { t, i18n } from '#lib/i18n/index.svelte.ts';
+  import UnreadableSettings from '#lib/components/UnreadableSettings.svelte';
 
   let loading = true;
   let saving = false;
@@ -28,6 +29,7 @@
     path_mappings: {},
   };
   let secretMasked = false;
+  let unreadable: string[] = [];
   // Multi-site path remap, edited as "from=to" lines and (de)serialised around
   // the path_mappings map on load/save.
   let pathMapText = '';
@@ -56,6 +58,7 @@
     try {
       const s = await settingsApi.getStorage();
       storage = { ...s };
+      unreadable = s.unreadable ? ['storage'] : [];
       secretMasked = storage.secret_key === '****';
       pathMapText = mapToText(storage.path_mappings);
     } catch (e: unknown) {
@@ -77,6 +80,7 @@
       toast.success(t('settings.storage.saved'));
       const s = await settingsApi.getStorage();
       storage = { ...s };
+      unreadable = s.unreadable ? ['storage'] : [];
       secretMasked = storage.secret_key === '****';
       pathMapText = mapToText(storage.path_mappings);
     } catch (e: unknown) {
@@ -110,6 +114,7 @@
 {:else if error}
   <p class="error">{error}</p>
 {:else}
+  <UnreadableSettings bind:names={unreadable} />
   <div class="wrap">
     <section>
       <header>

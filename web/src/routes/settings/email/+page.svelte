@@ -5,6 +5,7 @@
   import { toast } from '#lib/stores/toast.ts';
   import { t, i18n } from '#lib/i18n/index.svelte.ts';
   import DigestSettings from '#lib/components/DigestSettings.svelte';
+  import UnreadableSettings from '#lib/components/UnreadableSettings.svelte';
 
   let loading = true;
   let saving = false;
@@ -20,11 +21,13 @@
     from: '',
   };
   let passwordMasked = false;
+  let unreadable: string[] = [];
   let testTo = '';
 
   onMount(async () => {
     try {
       const s = await settingsApi.get();
+      unreadable = (s.unreadable ?? []).filter((name) => name === 'smtp');
       if (s.smtp) {
         smtp = { ...s.smtp };
         passwordMasked = smtp.password === '****';
@@ -53,6 +56,7 @@
       await settingsApi.update({ smtp: payload } as never);
       toast.success(t('settings.email.saved'));
       const s = await settingsApi.get();
+      unreadable = (s.unreadable ?? []).filter((name) => name === 'smtp');
       smtp = { ...s.smtp };
       passwordMasked = smtp.password === '****';
     } catch (e: unknown) {
@@ -84,6 +88,7 @@
 {:else if error}
   <p class="error">{error}</p>
 {:else}
+  <UnreadableSettings bind:names={unreadable} />
   <div class="wrap">
     <section>
       <header>

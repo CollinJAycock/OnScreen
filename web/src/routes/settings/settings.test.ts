@@ -129,6 +129,25 @@ describe('Settings page', () => {
     expect(mockSettingsUpdate.mock.calls[1][0].fanarttv_api_key).toBe('new-fanart');
   });
 
+  it('says which entries the server can\'t read, until another value is saved', async () => {
+    const shown = { tmdb_api_key: '', tvdb_api_key: '', arr_api_key: '', arr_webhook_url: '', arr_path_mappings: {} };
+    mockSettingsGet.mockResolvedValueOnce({ ...shown, unreadable: ['omdb_api_key', 'oidc'] });
+    mockSettingsGet.mockResolvedValueOnce({ ...shown, omdb_api_key: '****', unreadable: ['oidc'] });
+    mockSettingsUpdate.mockResolvedValue(undefined);
+    render(Page);
+
+    const omdb = (await screen.findByLabelText(/OMDb API Key/i)) as HTMLInputElement;
+    expect(omdb.placeholder).toBe('Stored, but can\'t be read');
+    expect((screen.getByLabelText(/TMDB API Key/i) as HTMLInputElement).placeholder).toBe('Enter your TMDB API key');
+    expect(screen.getByRole('link', { name: 'OMDb' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'OpenID Connect' })).toBeTruthy();
+
+    await fireEvent.input(omdb, { target: { value: 'new' } });
+    await fireEvent.submit(omdb.closest('form')!);
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'OMDb' })).toBeNull());
+    expect(screen.getByRole('link', { name: 'OpenID Connect' })).toBeTruthy();
+  });
+
   it('saves the automatic subtitle download setting with the form', async () => {
     mockSettingsUpdate.mockResolvedValue(undefined);
     render(Page);

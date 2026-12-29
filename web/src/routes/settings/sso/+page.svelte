@@ -1,15 +1,21 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { settingsApi } from '#lib/api.ts';
-  import type { OIDCSettings, LDAPSettings, SAMLSettings } from '#lib/api.ts';
+  import type { OIDCSettings, LDAPSettings, SAMLSettings, ServerSettings } from '#lib/api.ts';
   import { toast } from '#lib/stores/toast.ts';
   import { t, i18n } from '#lib/i18n/index.svelte.ts';
+  import UnreadableSettings from '#lib/components/UnreadableSettings.svelte';
 
   let loading = true;
   let savingOIDC = false;
   let savingLDAP = false;
   let savingSAML = false;
   let error = '';
+
+  let unreadable: string[] = [];
+  function setUnreadable(s: ServerSettings) {
+    unreadable = (s.unreadable ?? []).filter((name) => ['oidc', 'ldap', 'saml'].includes(name));
+  }
 
   let oidc: OIDCSettings = {
     enabled: false, display_name: '', issuer_url: '', client_id: '',
@@ -35,6 +41,7 @@
   onMount(async () => {
     try {
       const s = await settingsApi.get();
+      setUnreadable(s);
       if (s.oidc) {
         oidc = { ...s.oidc };
         oidcSecretMasked = oidc.client_secret === '****';
@@ -75,6 +82,7 @@
       toast.success(t('settings.sso.oidcSaved'));
       // Refresh to get the new mask state.
       const s = await settingsApi.get();
+      setUnreadable(s);
       oidc = { ...s.oidc };
       oidcSecretMasked = oidc.client_secret === '****';
     } catch (e: unknown) {
@@ -107,6 +115,7 @@
       await settingsApi.update({ ldap: payload } as never);
       toast.success(t('settings.sso.ldapSaved'));
       const s = await settingsApi.get();
+      setUnreadable(s);
       ldap = { ...s.ldap };
       ldapPasswordMasked = ldap.bind_password === '****';
     } catch (e: unknown) {
@@ -139,6 +148,7 @@
       await settingsApi.update({ saml: payload } as never);
       toast.success(t('settings.sso.samlSaved'));
       const s = await settingsApi.get();
+      setUnreadable(s);
       saml = { ...s.saml };
       samlPrivateKeyMasked = saml.sp_private_key_pem === '****';
     } catch (e: unknown) {
@@ -154,6 +164,7 @@
 {:else if error}
   <p class="error">{error}</p>
 {:else}
+  <UnreadableSettings bind:names={unreadable} />
   <div class="wrap">
     <section>
       <header>

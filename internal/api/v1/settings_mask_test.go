@@ -100,6 +100,8 @@ func (m *maskSpySettings) SetTrakt(_ context.Context, c settings.TraktConfig) er
 	return nil
 }
 
+func (m *maskSpySettings) Unreadable(context.Context) ([]string, error) { return nil, nil }
+
 func patchSettings(t *testing.T, h *SettingsHandler, body string) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPatch, "/api/v1/settings", strings.NewReader(body))

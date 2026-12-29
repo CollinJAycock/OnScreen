@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"testing"
@@ -39,5 +41,40 @@ func TestApplyTranscodeConfig_EncoderTuning(t *testing.T) {
 	eff := transcodeEffective(cfg)
 	if eff.NVENCPreset != "p7" || eff.NVENCTune != "ll" || eff.NVENCRC != "cbr" || eff.MaxrateRatio != 2 {
 		t.Errorf("transcodeEffective doesn't report the running tuning: %+v", eff)
+	}
+}
+
+type fakeTMDBKeyStore struct {
+	key        string
+	unreadable []string
+	err        error
+}
+
+func (f *fakeTMDBKeyStore) TMDBAPIKey(context.Context) string { return f.key }
+func (f *fakeTMDBKeyStore) SetTMDBAPIKey(_ context.Context, key string) error {
+	f.key = key
+	return nil
+}
+func (f *fakeTMDBKeyStore) Unreadable(context.Context) ([]string, error) { return f.unreadable, f.err }
+
+// TMDB_API_KEY is only for the first run. A stored key that can't be opened with
+// this SECRET_KEY reads as empty too, but storing over it would lose it.
+func TestSeedTMDBKey(t *testing.T) {
+	for _, c := range []struct {
+		name, env, want string
+		store           fakeTMDBKeyStore
+		wantErr         bool
+	}{
+		{"first run", "env", "env", fakeTMDBKeyStore{}, false},
+		{"another setting is unreadable", "env", "env", fakeTMDBKeyStore{unreadable: []string{"oidc"}}, false},
+		{"no key in the environment", "", "", fakeTMDBKeyStore{}, false},
+		{"one is stored", "env", "stored", fakeTMDBKeyStore{key: "stored"}, false},
+		{"one is stored but can't be read", "env", "", fakeTMDBKeyStore{unreadable: []string{"tmdb_api_key"}}, false},
+		{"can't tell", "env", "", fakeTMDBKeyStore{err: errors.New("database is down")}, true},
+	} {
+		err := seedTMDBKey(context.Background(), &c.store, c.env)
+		if c.store.key != c.want || (err != nil) != c.wantErr {
+			t.Errorf("%s: stored %q, err %v", c.name, c.store.key, err)
+		}
 	}
 }
