@@ -182,7 +182,9 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   refused instead of "HTTP 401". In a phone's browser, Settings ▸ Backup and
   Settings ▸ Transcode ▸ Show full values open the usual keyboard.
 - **Two-factor codes can be typed with a gap,** as authenticator apps show them
-  ("123 456"). The right code was refused then, and counted as a wrong one.
+  ("123 456"). The right code was refused then, and counted as a wrong one. The
+  same goes for the PIN that Kodi shows to connect it ("1 2 3 4 5 6"): the page
+  where it is entered stopped after the fifth digit.
 - **A wrong PIN counted twice** when switching to a profile in the web app, so the
   third wrong try locked that profile for 15 minutes instead of the fifth. The
   same happened to a wrong password or code under **Settings ▸ Transcode ▸ Show

@@ -77,6 +77,23 @@ describe('Pair page', () => {
     await waitFor(() => expect(mockClaimPair).toHaveBeenCalledWith('654321', undefined));
   });
 
+  // Kodi shows the PIN as "1 2 3 4 5 6", and so it gets typed. A key that changes
+  // nothing doesn't look it up again: the server answers ten lookups a minute.
+  it('takes a PIN with blanks, and no seventh digit', async () => {
+    mockPendingPair.mockResolvedValue({ ip: '203.0.113.9' });
+    render(Page);
+    const input = screen.getByLabelText(/pairing code/i) as HTMLInputElement;
+    const type = async (text: string) => {
+      for (const key of text) await fireEvent.input(input, { target: { value: input.value + key } });
+    };
+    await type('1 2 3 4 5 ');
+    expect(input.value).toBe('12345');
+    await type('67');
+    expect(input.value).toBe('123456');
+    await waitFor(() => expect(screen.getByRole('button', { name: /authorise device/i })).not.toBeDisabled());
+    expect(mockPendingPair.mock.calls).toEqual([['123456']]);
+  });
+
   it('looks up a PIN pre-filled from the deep link', async () => {
     window.history.replaceState(null, '', '/pair?pin=112233');
     mockPendingPair.mockResolvedValue({ ip: '198.51.100.4' });

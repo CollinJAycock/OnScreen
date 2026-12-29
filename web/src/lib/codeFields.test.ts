@@ -14,10 +14,10 @@ it('opens the digits-only keypad only where no recovery code goes', () => {
   expect(numeric.sort()).toEqual(['../routes/pair/+page.svelte', './components/TwoFactor.svelte']);
 });
 
-// Authenticator apps show "123 456". Cut to six characters, the right code is a
-// wrong one. The server counts the digits, and only the PIN on /pair has no gap.
+// Authenticator apps show "123 456", and Kodi shows a PIN as "1 2 3 4 5 6". Cut to
+// six characters, the right code is a wrong one.
 it('has room for a code with a gap', () => {
   const cut = Object.entries(sources).flatMap(([file, source]) =>
     (source.match(/<input\b[^>]*autocomplete="one-time-code"[^>]*>/g) ?? []).filter((tag) => tag.includes('maxlength')).map(() => file));
-  expect(cut).toEqual(['../routes/pair/+page.svelte']);
+  expect(cut).toEqual([]);
 });
