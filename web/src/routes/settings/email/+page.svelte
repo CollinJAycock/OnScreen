@@ -53,7 +53,7 @@
       if (!passwordMasked || smtp.password !== '****') {
         payload.password = smtp.password;
       }
-      await settingsApi.update({ smtp: payload } as never);
+      await settingsApi.update({ smtp: payload, unreadable } as never);
       toast.success(t('settings.email.saved'));
       const s = await settingsApi.get();
       unreadable = (s.unreadable ?? []).filter((name) => name === 'smtp');

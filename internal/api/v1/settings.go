@@ -948,14 +948,6 @@ func maskAPIKey(key string) string {
 	return maskedSecret
 }
 
-// typed reports whether an admin entered something in one of fields. Empty text
-// and the mask are only what a page sends back.
-func typed(fields ...*string) bool {
-	return slices.ContainsFunc(fields, func(f *string) bool {
-		return f != nil && strings.TrimSpace(*f) != "" && *f != maskedSecret
-	})
-}
-
 // Get handles GET /api/v1/settings.
 func (h *SettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -1092,61 +1084,75 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 			QuotaTV                  *int  `json:"quota_tv"`
 			QuotaWindowDays          *int  `json:"quota_window_days"`
 		} `json:"requests"`
-		ForgetUnreadable []string `json:"forget_unreadable"`
+		// Unreadable is the list that the sender's page got from GET.
+		// ForgetUnreadable names entries of it to remove.
+		Unreadable       *[]string `json:"unreadable"`
+		ForgetUnreadable []string  `json:"forget_unreadable"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		respond.BadRequest(w, r, "invalid request body")
 		return
 	}
 	ctx := r.Context()
-	// A stored value that can't be opened looks empty on the page, and a page
-	// sends back every field it shows. So such a value is replaced only when the
-	// request brings another one, and cleared only by forget_unreadable: it is
-	// readable again with the old SECRET_KEY, or after rotate-key.
 	unreadable, err := h.svc.Unreadable(ctx)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "update settings", "err", err)
 		respond.InternalError(w, r)
 		return
 	}
-	keep := func(name string, fields ...*string) bool {
-		return slices.Contains(unreadable, name) && !typed(fields...)
+	var entries []sealedEntry
+	for name, key := range map[string]**string{
+		"tmdb_api_key": &body.TMDBAPIKey, "tvdb_api_key": &body.TVDBAPIKey, "omdb_api_key": &body.OMDbAPIKey,
+		"fanarttv_api_key": &body.FanartTVAPIKey, "arr_api_key": &body.ArrAPIKey,
+	} {
+		if *key != nil {
+			entries = append(entries, sealedEntry{name: name, secrets: []*string{*key}, leave: func() { *key = nil }})
+		}
 	}
-	if keep("tmdb_api_key", body.TMDBAPIKey) {
-		body.TMDBAPIKey = nil
+	if b := body.OpenSubtitles; b != nil {
+		entries = append(entries, sealedEntry{name: "opensubtitles", label: "OpenSubtitles",
+			core: []*string{b.Username}, secrets: []*string{b.APIKey, b.Password}, more: []*string{b.Languages},
+			on: isOn(b.Enabled), leave: func() { body.OpenSubtitles = nil }})
 	}
-	if keep("tvdb_api_key", body.TVDBAPIKey) {
-		body.TVDBAPIKey = nil
+	if b := body.LastFM; b != nil {
+		entries = append(entries, sealedEntry{name: "lastfm", label: "Last.fm",
+			core: []*string{b.APIKey}, secrets: []*string{b.SharedSecret}, leave: func() { body.LastFM = nil }})
 	}
-	if keep("omdb_api_key", body.OMDbAPIKey) {
-		body.OMDbAPIKey = nil
+	if b := body.Trakt; b != nil {
+		entries = append(entries, sealedEntry{name: "trakt", label: "Trakt",
+			core: []*string{b.ClientID}, secrets: []*string{b.ClientSecret}, leave: func() { body.Trakt = nil }})
 	}
-	if keep("fanarttv_api_key", body.FanartTVAPIKey) {
-		body.FanartTVAPIKey = nil
+	if b := body.OIDC; b != nil {
+		entries = append(entries, sealedEntry{name: "oidc", label: "OpenID Connect",
+			core: []*string{b.IssuerURL, b.ClientID}, secrets: []*string{b.ClientSecret},
+			more: []*string{b.DisplayName, b.Scopes, b.UsernameClaim, b.GroupsClaim, b.AdminGroup},
+			on:   isOn(b.Enabled), leave: func() { body.OIDC = nil }})
 	}
-	if keep("arr_api_key", body.ArrAPIKey) {
-		body.ArrAPIKey = nil
+	if b := body.LDAP; b != nil {
+		entries = append(entries, sealedEntry{name: "ldap", label: "LDAP",
+			core: []*string{b.Host, b.BindDN}, secrets: []*string{b.BindPassword},
+			more: []*string{b.DisplayName, b.UserSearchBase, b.UserFilter, b.UsernameAttr, b.EmailAttr, b.AdminGroupDN},
+			on:   isOn(b.Enabled, b.StartTLS, b.UseLDAPS, b.SkipTLSVerify), leave: func() { body.LDAP = nil }})
 	}
-	if b := body.OpenSubtitles; b != nil && keep("opensubtitles", b.APIKey, b.Username, b.Password) {
-		body.OpenSubtitles = nil
+	if b := body.SAML; b != nil {
+		entries = append(entries, sealedEntry{name: "saml", label: "SAML",
+			core: []*string{b.IdPMetadataURL, b.SPCertificatePEM}, secrets: []*string{b.SPPrivateKeyPEM},
+			more: []*string{b.DisplayName, b.EntityID, b.EmailAttribute, b.UsernameAttribute, b.GroupsAttribute, b.AdminGroup},
+			on:   isOn(b.Enabled), leave: func() { body.SAML = nil }})
 	}
-	if b := body.LastFM; b != nil && keep("lastfm", b.APIKey, b.SharedSecret) {
-		body.LastFM = nil
+	if b := body.SMTP; b != nil {
+		entries = append(entries, sealedEntry{name: "smtp", label: "SMTP",
+			core: []*string{b.Host, b.Username}, secrets: []*string{b.Password}, more: []*string{b.From},
+			on: isOn(b.Enabled) || (b.Port != nil && *b.Port != 0), leave: func() { body.SMTP = nil }})
 	}
-	if b := body.Trakt; b != nil && keep("trakt", b.ClientID, b.ClientSecret) {
-		body.Trakt = nil
+	if err := keepUnreadable(unreadable, body.Unreadable, entries); err != nil {
+		refuseSave(w, r, err)
+		return
 	}
-	if b := body.OIDC; b != nil && keep("oidc", b.IssuerURL, b.ClientID, b.ClientSecret) {
-		body.OIDC = nil
-	}
-	if b := body.LDAP; b != nil && keep("ldap", b.Host, b.BindDN, b.BindPassword) {
-		body.LDAP = nil
-	}
-	if b := body.SAML; b != nil && keep("saml", b.IdPMetadataURL, b.EntityID, b.SPCertificatePEM, b.SPPrivateKeyPEM) {
-		body.SAML = nil
-	}
-	if b := body.SMTP; b != nil && keep("smtp", b.Host, b.Username, b.Password, b.From) {
-		body.SMTP = nil
+	// Whoever asks to remove something else has an old list.
+	if slices.ContainsFunc(body.ForgetUnreadable, func(name string) bool { return !slices.Contains(unreadable, name) }) {
+		refuseSave(w, r, errSettingsChanged)
+		return
 	}
 	// A stored credential must not follow its endpoint to a new host. The UI
 	// round-trips the masked secret, so re-pointing SMTP / LDAP / OIDC at a

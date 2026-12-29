@@ -6130,11 +6130,20 @@ paths:
         present in the body are written. Secret fields are preserved when
         the body sends `****` (the masked sentinel from GET).
 
-        A setting that GET lists in `unreadable` is replaced only by a body
-        with a new value for it: a key, or for a sub-object its host, URL,
-        account or secret. Sending it empty, as GET shows it, leaves it alone.
-        *(v3.3)* `forget_unreadable` (a list of names from `unreadable`)
-        clears settings that can't be read; other names are ignored.
+        *(v3.3)* A setting that GET lists in `unreadable` is replaced only by
+        a body with a new value for it: a key, or for a sub-object its host,
+        URL, account or secret. Sending it empty, as GET shows it, leaves it
+        alone. A body with only other fields of it is a 422. So is one without
+        its secrets, because leaving one out means to keep it: send `""` if
+        there is none, or `unreadable`.
+          - `unreadable`: the list the caller got from GET. If it is no longer
+            right for a setting in the body, the answer is 409
+            `SETTINGS_CHANGED`: the body was made from something else than what
+            is stored now.
+          - `forget_unreadable`: names from that list to clear. 409 as well if
+            one of them can be read, or is gone.
+
+        After a 409, or the 422 described here, nothing was written.
       tags: [Settings]
       requestBody:
         required: true
@@ -6142,14 +6151,9 @@ paths:
           application/json:
             schema: { type: object, additionalProperties: true }
       responses:
-        '200':
-          description: Updated settings document.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  data: { type: object, additionalProperties: true }
+        '204': { description: Saved. }
+        '409': { description: '`SETTINGS_CHANGED`, see above.' }
+        '422': { description: '`VALIDATION`: a value the server refuses.' }
 
   /api/v1/settings/encoders:
     get:

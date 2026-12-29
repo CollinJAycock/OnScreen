@@ -78,8 +78,9 @@ type Service struct {
 	enc    *auth.Encryptor // optional; nil disables at-rest encryption
 
 	// Short-lived cache of the publicReadKeys (see cachedGet). gen counts
-	// this process's writes: an entry read under an older gen is never
-	// served, so a setting saved here shows on the next read.
+	// this process's writes, and its calls of Unreadable: an entry read under
+	// an older gen is never served, so a setting saved here shows on the next
+	// read.
 	cacheMu sync.Mutex
 	cache   map[string]cachedSetting
 	gen     atomic.Uint64
@@ -101,7 +102,8 @@ type cachedSetting struct {
 // plus an AES-GCM decrypt per request, so a client looping those endpoints
 // kept the pool busy for everyone. get serves these keys from an
 // in-process cache for readCacheTTL; a write through this Service shows
-// at once, a write by another instance within readCacheTTL.
+// at once, a write by another instance within readCacheTTL, or after
+// Unreadable at once too.
 var publicReadKeys = map[string]struct{}{
 	keyOIDCConfig:          {},
 	keySAMLConfig:          {},
@@ -192,7 +194,12 @@ func IsSecretKey(key string) bool {
 // so on, as in GET /settings. To every other read they look like "not set", but
 // with the old key, or after rotate-key, they are there again. So whoever writes
 // has to ask here first, and leave them alone until an admin enters new ones.
+//
+// Nothing that is read from here on comes from the cache any more. Another server
+// may just have stored it, and a page that is shown the value from before sends
+// that back with its next save.
 func (s *Service) Unreadable(ctx context.Context) ([]string, error) {
+	s.gen.Add(1)
 	keys := make([]string, 0, len(secretKeys))
 	for key := range secretKeys {
 		keys = append(keys, key)

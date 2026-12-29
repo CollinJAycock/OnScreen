@@ -84,6 +84,7 @@
       // secret_key is sent as-is: "****" preserves the stored secret server-side,
       // a typed value replaces it.
       storage.path_mappings = textToMap(pathMapText);
+      storage.unreadable = unreadable.length > 0;
       await settingsApi.updateStorage(storage);
       toast.success(t('settings.storage.saved'));
       show(await settingsApi.getStorage());
@@ -92,11 +93,10 @@
         mappingError = e.message;
       }
       toast.error(e instanceof Error ? e.message : t('settings.storage.saveFailed'));
-      // If only the backend didn't start, it has been stored all the same, and
-      // the note about an entry that can't be read is out of date.
-      if (unreadable.length) {
-        unreadable = await settingsApi.getStorage().then((s) => (s.unreadable ? ['storage'] : []), () => unreadable);
-      }
+      // A 400 says that only the backend didn't start: this form is what is
+      // stored now. After any other error it isn't, and then this has to stay as
+      // it is, or the next click would overwrite what the form doesn't show.
+      if (e instanceof ApiRequestError && e.status === 400) unreadable = [];
     } finally {
       saving = false;
     }

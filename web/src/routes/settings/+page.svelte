@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { settingsApi, subtitleAutoApi, type HearingImpairedPref } from '#lib/api.ts';
+  import { settingsApi, subtitleAutoApi, type HearingImpairedPref, type ServerSettings } from '#lib/api.ts';
   import { toast } from '#lib/stores/toast.ts';
   import LanguagePrefs from '#lib/components/LanguagePrefs.svelte';
   import UnreadableSettings from '#lib/components/UnreadableSettings.svelte';
@@ -64,40 +64,45 @@
   let webDownloadsEnabled = false;
 
 
+  // Fills the whole form. Every field goes back with the next save, so after one
+  // too it has to show what is stored.
+  function show(s: ServerSettings) {
+    unreadable = s.unreadable ?? [];
+    tmdbApiKey = s.tmdb_api_key ?? '';
+    tvdbApiKey = s.tvdb_api_key ?? '';
+    omdbApiKey = s.omdb_api_key ?? '';
+    fanartApiKey = s.fanarttv_api_key ?? '';
+    omdbDailyLimit = s.omdb_daily_limit ?? 1000;
+    arrApiKey = s.arr_api_key ?? '';
+    arrWebhookUrl = s.arr_webhook_url ?? '';
+    const pm = s.arr_path_mappings ?? {};
+    arrPathMappings = Object.entries(pm).map(([remote, local]) => ({ remote, local }));
+    if (arrPathMappings.length === 0) arrPathMappings = [{ remote: '', local: '' }];
+    const os = s.opensubtitles;
+    if (os) {
+      osApiKey = os.api_key ?? '';
+      osUsername = os.username ?? '';
+      osPassword = os.password ?? '';
+      osPasswordMasked = osPassword === '****';
+      osLanguages = os.languages ?? '';
+      osEnabled = !!os.enabled;
+    }
+    lastfmApiKey = s.lastfm?.api_key ?? '';
+    lastfmSecret = s.lastfm?.shared_secret ?? '';
+    traktClientId = s.trakt?.client_id ?? '';
+    traktSecret = s.trakt?.client_secret ?? '';
+    const gen = s.general;
+    if (gen) {
+      genBaseURL = gen.base_url ?? '';
+      genLogLevel = gen.log_level || 'info';
+      genCORS = (gen.cors_allowed_origins ?? []).join(', ');
+    }
+    webDownloadsEnabled = !!s.web_downloads_enabled;
+  }
+
   onMount(async () => {
     try {
-      const s = await settingsApi.get();
-      unreadable = s.unreadable ?? [];
-      tmdbApiKey = s.tmdb_api_key ?? '';
-      tvdbApiKey = s.tvdb_api_key ?? '';
-      omdbApiKey = s.omdb_api_key ?? '';
-      fanartApiKey = s.fanarttv_api_key ?? '';
-      omdbDailyLimit = s.omdb_daily_limit ?? 1000;
-      arrApiKey = s.arr_api_key ?? '';
-      arrWebhookUrl = s.arr_webhook_url ?? '';
-      const pm = s.arr_path_mappings ?? {};
-      arrPathMappings = Object.entries(pm).map(([remote, local]) => ({ remote, local }));
-      if (arrPathMappings.length === 0) arrPathMappings = [{ remote: '', local: '' }];
-      const os = s.opensubtitles;
-      if (os) {
-        osApiKey = os.api_key ?? '';
-        osUsername = os.username ?? '';
-        osPassword = os.password ?? '';
-        osPasswordMasked = osPassword === '****';
-        osLanguages = os.languages ?? '';
-        osEnabled = !!os.enabled;
-      }
-      lastfmApiKey = s.lastfm?.api_key ?? '';
-      lastfmSecret = s.lastfm?.shared_secret ?? '';
-      traktClientId = s.trakt?.client_id ?? '';
-      traktSecret = s.trakt?.client_secret ?? '';
-      const gen = s.general;
-      if (gen) {
-        genBaseURL = gen.base_url ?? '';
-        genLogLevel = gen.log_level || 'info';
-        genCORS = (gen.cors_allowed_origins ?? []).join(', ');
-      }
-      webDownloadsEnabled = !!s.web_downloads_enabled;
+      show(await settingsApi.get());
     } catch (e: unknown) {
       error = e instanceof Error ? e.message : t('settings.main.loadFailed');
     } finally {
@@ -153,7 +158,9 @@
             .filter(Boolean),
         },
         web_downloads_enabled: webDownloadsEnabled,
+        unreadable,
       });
+      show(await settingsApi.get());
       if (subAutoLoaded) {
         const sa = await subtitleAutoApi.update({
           enabled: subAutoEnabled,
@@ -163,11 +170,6 @@
         });
         subAutoLangs = sa?.languages ?? subAutoLangs;
       }
-      // Reload to get updated webhook URL
-      const s = await settingsApi.get();
-      unreadable = s.unreadable ?? [];
-      arrApiKey = s.arr_api_key ?? '';
-      arrWebhookUrl = s.arr_webhook_url ?? '';
       toast.success(t('settings.main.saved'));
     } catch (e: unknown) {
       toast.error(e instanceof Error ? e.message : t('settings.main.saveFailed'));

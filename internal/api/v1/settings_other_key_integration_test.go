@@ -83,25 +83,76 @@ func request(t *testing.T, handle http.HandlerFunc, method, body string) map[str
 	return out
 }
 
-// The pages in Settings send back every field they were given, so that is what
-// saving one of them does without anybody typing anything.
-func saveEveryPage(t *testing.T, h *SettingsHandler) {
+// openPages loads each page in Settings from h. The result saves them all through a
+// server, which may be another one by then, and returns the status codes. A page
+// sends back every field it was given, and what it was told about them, so this is
+// what saving does without anybody typing anything.
+func openPages(t *testing.T, h *SettingsHandler) func(*SettingsHandler) []int {
 	t.Helper()
 	shown := request(t, h.Get, "GET", "")
+	var bodies []string
 	for _, page := range [][]string{
 		{"tmdb_api_key", "tvdb_api_key", "omdb_api_key", "fanarttv_api_key", "omdb_daily_limit", "arr_api_key",
 			"opensubtitles", "lastfm", "trakt", "general", "web_downloads_enabled"},
 		{"oidc"}, {"ldap"}, {"saml"}, {"smtp"},
 	} {
-		body := map[string]any{}
+		body := map[string]any{"unreadable": shown["unreadable"]}
 		for _, field := range page {
 			body[field] = shown[field]
 		}
 		b, _ := json.Marshal(body)
-		request(t, h.Update, "PATCH", string(b))
+		bodies = append(bodies, string(b))
 	}
-	b, _ := json.Marshal(request(t, h.GetStorage, "GET", ""))
-	request(t, h.UpdateStorage, "PUT", string(b))
+	storage, _ := json.Marshal(request(t, h.GetStorage, "GET", ""))
+	return func(h *SettingsHandler) (codes []int) {
+		save := func(handle http.HandlerFunc, body string) {
+			rec := httptest.NewRecorder()
+			handle(rec, httptest.NewRequest("PUT", "/", strings.NewReader(body)))
+			codes = append(codes, rec.Code)
+		}
+		for _, body := range bodies {
+			save(h.Update, body)
+		}
+		save(h.UpdateStorage, string(storage))
+		return codes
+	}
+}
+
+// allSame checks that svc reads what it read before.
+func allSame(ctx context.Context, t *testing.T, svc *settings.Service, want map[string]any) {
+	t.Helper()
+	got := secretsOf(ctx, svc)
+	for name := range want {
+		if !reflect.DeepEqual(got[name], want[name]) {
+			t.Errorf("%s was overwritten: %+v", name, got[name])
+		}
+	}
+}
+
+// A page stays open while the server gets another SECRET_KEY, or its old one back.
+// Its empty fields, or its masks, must not take the place of what is stored.
+func TestSettings_PageOpenWhileTheKeyChanges_Integration(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	first, other := settingsWithKey(t, pool, "a"), settingsWithKey(t, pool, "b")
+	storeSecrets(ctx, t, first)
+	want := secretsOf(ctx, first)
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	conflicts := slices.Repeat([]int{http.StatusConflict}, 6)
+
+	save := openPages(t, NewSettingsHandler(other, quiet))
+	if codes := save(NewSettingsHandler(first, quiet)); !slices.Equal(codes, conflicts) {
+		t.Errorf("opened without the key, saved with it: %v", codes)
+	}
+	save = openPages(t, NewSettingsHandler(first, quiet))
+	if codes := save(NewSettingsHandler(other, quiet)); !slices.Equal(codes, conflicts) {
+		t.Errorf("opened with the key, saved without it: %v", codes)
+	}
+	allSame(ctx, t, settingsWithKey(t, pool, "a"), want)
+	if codes := save(NewSettingsHandler(first, quiet)); !slices.Equal(codes, slices.Repeat([]int{http.StatusNoContent}, 6)) {
+		t.Errorf("nothing has changed: %v", codes)
+	}
+	allSame(ctx, t, settingsWithKey(t, pool, "a"), want)
 }
 
 // A server that runs with another SECRET_KEY can't open the secrets that are
@@ -115,14 +166,10 @@ func TestSettings_OtherSecretKeyKeepsWhatItCantRead_Integration(t *testing.T) {
 	want := secretsOf(ctx, before)
 
 	h := NewSettingsHandler(settingsWithKey(t, pool, "b"), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	saveEveryPage(t, h)
-
-	got := secretsOf(ctx, settingsWithKey(t, pool, "a"))
-	for name := range want {
-		if !reflect.DeepEqual(got[name], want[name]) {
-			t.Errorf("%s was overwritten: %+v", name, got[name])
-		}
+	if codes := openPages(t, h)(h); !slices.Equal(codes, slices.Repeat([]int{http.StatusNoContent}, 6)) {
+		t.Errorf("saving each page: %v", codes)
 	}
+	allSame(ctx, t, settingsWithKey(t, pool, "a"), want)
 
 	// The pages name all of them, and stop once another value is entered.
 	unreadable := func() (names []string) {
@@ -137,7 +184,7 @@ func TestSettings_OtherSecretKeyKeepsWhatItCantRead_Integration(t *testing.T) {
 	if request(t, h.GetStorage, "GET", "")["unreadable"] != true || request(t, h.GetTLS, "GET", "")["unreadable"] != true {
 		t.Error("the storage and certificate pages don't say it")
 	}
-	request(t, h.Update, "PATCH", `{"tmdb_api_key":"new","smtp":{"host":"new.example","port":25},"forget_unreadable":["ldap","tls"]}`)
+	request(t, h.Update, "PATCH", `{"tmdb_api_key":"new","smtp":{"host":"new.example","port":25,"password":""},"forget_unreadable":["ldap","tls"]}`)
 	if left := unreadable(); len(left) != len(want)-4 {
 		t.Errorf("still unreadable: %v", left)
 	}

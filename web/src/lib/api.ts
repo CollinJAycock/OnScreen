@@ -2430,7 +2430,7 @@ export interface StorageSettings {
   path_prefix: string;       // prefix inside the bucket
   cdn_base_url: string;      // optional CDN origin for signed URLs
   path_mappings: Record<string, string>; // local backend: from→to prefix remap (multi-site DR)
-  unreadable?: boolean;      // stored, but not with the server's SECRET_KEY: the rest looks empty
+  unreadable?: boolean;      // stored, but not with the server's SECRET_KEY: the rest looks empty. Sent back: see settingsApi.update
 }
 
 export interface StorageTestResult {
@@ -2685,8 +2685,10 @@ export interface WorkerCredentials {
 
 export const settingsApi = {
   get: () => api.get<ServerSettings>('/settings'),
-  /** forget_unreadable clears entries that `unreadable` names; saving them
-   *  empty doesn't. */
+  /** `unreadable`: the list this page got from get(). If it is no longer right,
+   *  the page shows something else than what is stored, and the server refuses
+   *  (409 SETTINGS_CHANGED) instead of overwriting it. forget_unreadable clears
+   *  entries of that list; saving them empty doesn't. */
   update: (body: Partial<ServerSettings> & { forget_unreadable?: string[] }) => api.patch<void>('/settings', body),
   getEncoders: () => api.get<EncoderInfo>('/settings/encoders'),
   getWorkers: () => api.get<WorkerInfo[]>('/settings/workers'),

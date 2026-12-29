@@ -169,12 +169,16 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   `data` too, like every other answer.
 - **Settings keeps the API keys and passwords it can't read.** They look empty
   on a server with another `SECRET_KEY`, as after a backup was restored on a new
-  server, but they would be back with the old key. Opening Settings replaced the key for the notifications from Radarr, Sonarr
-  and Lidarr, saving a page emptied what is entered on it, and a `TMDB_API_KEY` in
-  the environment took the place of the stored one at the next start. Now all of
-  it stays until you enter something new. Settings says what it can't read, and
-  has a button to remove what you don't need any more. API: `GET /settings` has
-  `unreadable`, and `PATCH /settings` takes `forget_unreadable`.
+  server, but they would be back with the old key. Opening Settings replaced the
+  key for the notifications from Radarr, Sonarr and Lidarr, saving a page emptied
+  what is entered on it, and a `TMDB_API_KEY` in the environment took the place of
+  the stored one at the next start. Now all of it stays until you enter something
+  new. Settings says what it can't read, and has a button to remove what you don't
+  need any more. A page that was open while the key changed can't overwrite it
+  either: saving it asks you to reload the page first. (The desktop app has its own
+  copy of the pages and gets this with its next update.) API: `GET /settings` has
+  `unreadable`; `PATCH /settings` takes it back and `forget_unreadable`, and has a
+  new error code, `SETTINGS_CHANGED`.
 - **Scrobbling can be set up again on a server with another `SECRET_KEY`.** One
   link that couldn't be read stopped all of a user's: the page said that Last.fm
   and Trakt aren't set up on this server, disconnecting Trakt failed, and a new

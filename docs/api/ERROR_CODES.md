@@ -53,6 +53,7 @@ releases.
 | `TOTP_RESET_SELF` | 400 | `POST /users/{id}/totp/reset` on the caller's own account. Turn your own 2FA off with a code (`POST /auth/totp/disable`). |
 | `PROFILE_LIMIT` | 409 | `POST /profiles`: the account already owns 20 managed profiles. |
 | `PATH_MAPPING_INVALID` | 422 | `PUT /settings/storage`: a multi-site path mapping isn't folder-to-folder, isn't absolute, contains `..`, maps from the filesystem root, or maps from a path that isn't a library folder (or a folder inside or above one). The message names the mapping; nothing is saved. |
+| `SETTINGS_CHANGED` | 409 | `PATCH /settings`, `PUT /settings/storage`: the request was made from something else than what is stored now, because the server got another `SECRET_KEY` (or its old one back) since the settings were read, or somebody else entered or removed one. Or it brings `****` for a secret that can't be read. Saving would overwrite what is stored. Nothing was written: get the settings again first. |
 
 ## Device pairing
 

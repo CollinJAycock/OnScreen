@@ -153,7 +153,9 @@ quotation marks around it:
 [Give it back to the server](#giving-a-server-another-key). Everything stored
 under it can be read again then, and codes from authenticator apps work. What was
 stored under the new key can't be read any more, and that includes two-factor
-sign-in that somebody has set up again meanwhile.
+sign-in that somebody has set up again meanwhile. If Settings is still open in a
+browser or in the desktop app, open it anew before you save anything there: a page
+from before v3.3 would store the empty fields that it shows.
 
 Until then nothing is lost: OnScreen keeps what it can't read, unless somebody
 enters another value. Servers before v3.3 don't. There, opening Settings replaces

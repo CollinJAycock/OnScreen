@@ -37,6 +37,13 @@ func (h *SettingsHandler) GetTLS(w http.ResponseWriter, r *http.Request) {
 		respond.Success(w, r, dto)
 		return
 	}
+	unreadable, err := h.svc.Unreadable(r.Context())
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "get tls config", "err", err)
+		respond.InternalError(w, r)
+		return
+	}
+	dto.Unreadable = slices.Contains(unreadable, "tls")
 	tc := h.svc.TLS(r.Context())
 	if tc.CertPEM != "" && tc.KeyPEM != "" {
 		dto.Configured = true
@@ -46,13 +53,6 @@ func (h *SettingsHandler) GetTLS(w http.ResponseWriter, r *http.Request) {
 			dto.NotAfter = leaf.NotAfter.UTC().Format(time.RFC3339)
 		}
 	}
-	unreadable, err := h.svc.Unreadable(r.Context())
-	if err != nil {
-		h.logger.ErrorContext(r.Context(), "get tls config", "err", err)
-		respond.InternalError(w, r)
-		return
-	}
-	dto.Unreadable = slices.Contains(unreadable, "tls")
 	respond.Success(w, r, dto)
 }
 

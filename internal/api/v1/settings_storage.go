@@ -40,7 +40,7 @@ type storageSettingDTO struct {
 	PathPrefix   string            `json:"path_prefix"`
 	CDNBaseURL   string            `json:"cdn_base_url"`
 	PathMappings map[string]string `json:"path_mappings"`
-	Unreadable   bool              `json:"unreadable,omitempty"` // stored, but not with this SECRET_KEY; read-only
+	Unreadable   bool              `json:"unreadable"` // stored, but not with this SECRET_KEY; read-only
 }
 
 // storageBody and storageTestBody are the answers of GET /settings/storage and
@@ -305,13 +305,13 @@ func (h *SettingsHandler) validatePathMappings(ctx context.Context, in map[strin
 
 // GetStorage handles GET /settings/storage.
 func (h *SettingsHandler) GetStorage(w http.ResponseWriter, r *http.Request) {
-	dto := toStorageDTO(h.svc.Storage(r.Context()))
 	unreadable, err := h.svc.Unreadable(r.Context())
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "get storage config", "err", err)
 		respond.InternalError(w, r)
 		return
 	}
+	dto := toStorageDTO(h.svc.Storage(r.Context()))
 	dto.Unreadable = slices.Contains(unreadable, "storage")
 	respond.JSON(w, r, http.StatusOK, storageBody{storageSettingDTO: dto, Data: dto})
 }
@@ -321,22 +321,45 @@ func (h *SettingsHandler) GetStorage(w http.ResponseWriter, r *http.Request) {
 // restart. A config that saves but fails to initialise (bad endpoint/creds) is
 // reported as a 400 — the row is still written so the admin can correct it.
 func (h *SettingsHandler) UpdateStorage(w http.ResponseWriter, r *http.Request) {
-	var dto storageSettingDTO
-	if err := json.NewDecoder(r.Body).Decode(&dto); err != nil {
+	var body struct {
+		storageSettingDTO
+		Unreadable *bool `json:"unreadable"` // as the sender's page got it from GET
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		respond.BadRequest(w, r, "invalid request body")
 		return
 	}
-	ctx := r.Context()
-	// As in Update: a config that can't be opened looks empty, and an empty form
-	// that is sent back must not replace it.
+	ctx, dto := r.Context(), body.storageSettingDTO
 	unreadable, err := h.svc.Unreadable(ctx)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "update storage config", "err", err)
 		respond.InternalError(w, r)
 		return
 	}
-	if slices.Contains(unreadable, "storage") && len(dto.PathMappings) == 0 &&
-		!typed(&dto.Endpoint, &dto.Region, &dto.Bucket, &dto.AccessKey, &dto.SecretKey, &dto.MediaRoot, &dto.PathPrefix, &dto.CDNBaseURL) {
+	var seen *[]string
+	if body.Unreadable != nil {
+		seen = &[]string{}
+		if *body.Unreadable {
+			seen = &[]string{"storage"}
+		}
+	}
+	// The backend and TLS alone are the form's defaults, not something entered.
+	untouched := false
+	err = keepUnreadable(unreadable, seen, []sealedEntry{{name: "storage",
+		core:    []*string{&dto.Endpoint, &dto.Bucket, &dto.AccessKey},
+		secrets: []*string{&dto.SecretKey},
+		more:    []*string{&dto.Region, &dto.MediaRoot, &dto.PathPrefix, &dto.CDNBaseURL},
+		on:      dto.Enabled || len(dto.PathMappings) > 0,
+		leave:   func() { untouched = true }}})
+	var incomplete *incompleteEntryError
+	switch {
+	case errors.As(err, &incomplete):
+		respond.ValidationErrorT(w, r, "error.storage.unreadable", nil)
+		return
+	case err != nil:
+		refuseSave(w, r, err)
+		return
+	case untouched:
 		respond.NoContent(w)
 		return
 	}

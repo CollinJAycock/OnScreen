@@ -12,9 +12,14 @@
   let savingSAML = false;
   let error = '';
 
+  // Goes back with each save, to say what the form was filled from. So an entry's
+  // place in the list changes only together with its fields.
   let unreadable: string[] = [];
-  function setUnreadable(s: ServerSettings) {
-    unreadable = (s.unreadable ?? []).filter((name) => ['oidc', 'ldap', 'saml'].includes(name));
+  function setUnreadable(s: ServerSettings, ...loaded: string[]) {
+    unreadable = [
+      ...unreadable.filter((name) => !loaded.includes(name)),
+      ...(s.unreadable ?? []).filter((name) => loaded.includes(name)),
+    ];
   }
 
   let oidc: OIDCSettings = {
@@ -41,7 +46,7 @@
   onMount(async () => {
     try {
       const s = await settingsApi.get();
-      setUnreadable(s);
+      setUnreadable(s, 'oidc', 'ldap', 'saml');
       if (s.oidc) {
         oidc = { ...s.oidc };
         oidcSecretMasked = oidc.client_secret === '****';
@@ -78,11 +83,11 @@
       if (!oidcSecretMasked || oidc.client_secret !== '****') {
         payload.client_secret = oidc.client_secret;
       }
-      await settingsApi.update({ oidc: payload } as never);
+      await settingsApi.update({ oidc: payload, unreadable } as never);
       toast.success(t('settings.sso.oidcSaved'));
       // Refresh to get the new mask state.
       const s = await settingsApi.get();
-      setUnreadable(s);
+      setUnreadable(s, 'oidc');
       oidc = { ...s.oidc };
       oidcSecretMasked = oidc.client_secret === '****';
     } catch (e: unknown) {
@@ -112,10 +117,10 @@
       if (!ldapPasswordMasked || ldap.bind_password !== '****') {
         payload.bind_password = ldap.bind_password;
       }
-      await settingsApi.update({ ldap: payload } as never);
+      await settingsApi.update({ ldap: payload, unreadable } as never);
       toast.success(t('settings.sso.ldapSaved'));
       const s = await settingsApi.get();
-      setUnreadable(s);
+      setUnreadable(s, 'ldap');
       ldap = { ...s.ldap };
       ldapPasswordMasked = ldap.bind_password === '****';
     } catch (e: unknown) {
@@ -145,10 +150,10 @@
       if (!samlPrivateKeyMasked || saml.sp_private_key_pem !== '****') {
         payload.sp_private_key_pem = saml.sp_private_key_pem;
       }
-      await settingsApi.update({ saml: payload } as never);
+      await settingsApi.update({ saml: payload, unreadable } as never);
       toast.success(t('settings.sso.samlSaved'));
       const s = await settingsApi.get();
-      setUnreadable(s);
+      setUnreadable(s, 'saml');
       saml = { ...s.saml };
       samlPrivateKeyMasked = saml.sp_private_key_pem === '****';
     } catch (e: unknown) {
