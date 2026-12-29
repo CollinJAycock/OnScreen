@@ -195,7 +195,8 @@ function Get-OwnDbLogin {
 # the keys and passwords stored in a backup of the old database can't be read.
 function Set-OwnDbLogin {
     param([string]$Login)
-    if (-not (Get-OwnDbLogin)) { return }
+    $before = Get-OwnDbLogin
+    if (-not $before) { return }
     # Without a byte order mark: Latin-1, which gives every byte back as it was.
     $reader = New-Object System.IO.StreamReader($envFile, [System.Text.Encoding]::GetEncoding(28591), $true)
     $text = $reader.ReadToEnd()
@@ -206,7 +207,7 @@ function Set-OwnDbLogin {
     $new = [regex]::Replace($text, $address, { param($m) $m.Groups[1].Value + $Login })
     if ($new -cne $text) {
         [System.IO.File]::WriteAllText($envFile, $new, $encoding)
-        Write-Log ".env: signs in with the role onscreen now. A remote worker that was set up with the old address needs the new one."
+        Write-Log ".env: signs in with the role onscreen now (before: $($before -replace ':.*')). A remote worker that was set up with the old address needs the new one."
     }
 }
 
@@ -379,7 +380,8 @@ $workersEnv = (Test-Path $envFile) -and (Select-String -LiteralPath $envFile -Si
 $chosen = if ($Mode -eq 'worker') { 'Worker only' } else { 'Full server' }
 $setUpAs = if ($workersEnv) { 'Worker only' } elseif ((Test-Path $envFile) -and (Get-Service OnScreen -ErrorAction SilentlyContinue)) { 'Full server' } else { $chosen }
 if ($setUpAs -ne $chosen) {
-    throw "this PC is set up as '$setUpAs'. Run Setup again and choose that. To change it, uninstall OnScreen, rename $envFile to .env.old, and install OnScreen again"
+    $rename = if ($workersEnv) { "rename $envFile to .env.old, " }
+    throw "this PC is set up as '$setUpAs'. Run Setup again and choose that. To change it, uninstall OnScreen, ${rename}and install it again"
 }
 
 # ------------------------------- WORKER MODE -------------------------------
@@ -398,7 +400,8 @@ if ($Mode -eq "worker") {
 
     # Left over from a server that was uninstalled: for when it comes back.
     if ((Test-Path $envFile) -and -not $workersEnv) {
-        if (-not (Test-Path $envCopy)) { Copy-Item -LiteralPath $envFile $envCopy }
+        if (Test-Path $envCopy) { Move-Item -LiteralPath $envCopy "$envCopy.old" -Force }
+        Copy-Item -LiteralPath $envFile $envCopy
         Write-Log "this PC was a server: its .env is kept as $envCopy"
     }
 
@@ -477,7 +480,8 @@ if ((Test-Path $envFile) -and (Get-EnvValue 'DATABASE_URL') -match '^postgres(?:
 }
 # Ways out of what this script can't decide, for the messages below. A database
 # whose password is lost is, up to v3.2, also left by an install that never worked.
-$lostPassword = "If OnScreen never worked as a server on this PC, uninstall it, answer Yes to deleting its data, and install it again. If it did, its library is in that database: put the old .env back"
+$copyNote = if (Test-Path $envCopy) { " (Setup's copy is $envCopy)" }
+$lostPassword = "If OnScreen has worked as a server on this PC, its library is in that database: put the old .env back$copyNote. If it never has, uninstall it, answer Yes to deleting its data, and install it again"
 $ownersNext = "uninstall OnScreen, keep the data, and install it again while that PostgreSQL is running"
 
 if ($otherDb) {
@@ -738,7 +742,7 @@ if ($migrateExit -ne 0) {
         $hint = " Setup used the database that .env names, not OnScreen's own: is it running, and does it accept that login?"
         if ($portHere) { $hint += "$portNote If OnScreen isn't meant to use a PostgreSQL of yours, uninstall it, keep the data, and install it again while nothing else uses port 5432." }
     } elseif ("$said" -match '28P01') {   # PostgreSQL's code for a wrong login
-        $hint = " The database in $pgdata doesn't accept the login in $envFile. $lostPassword. Or it is in a PostgreSQL of yours: then $ownersNext."
+        $hint = " The database in $pgdata doesn't accept the login in $envFile. $lostPassword. If the library is in a PostgreSQL of yours, $ownersNext."
     }
     throw "database migration failed (exit $migrateExit).$hint"
 }
