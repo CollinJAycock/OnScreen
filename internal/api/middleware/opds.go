@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -67,7 +68,11 @@ func (a *Authenticator) OPDSRequired(failures FailureCounter, allowQuery bool) f
 				}
 				c, err := a.admitAPIKey(r, pass)
 				if err != nil || c == nil {
-					if failures != nil {
+					// Only a key that doesn't exist is a failure. Readers drop
+					// cover requests while scrolling, and a lookup that ended
+					// with its request (or a database that is down) must not
+					// lock a good key out.
+					if failures != nil && errors.Is(err, ErrAPIKeyNotFound) {
 						failures.IncrFailure(r.Context(), failKey, opdsFailureWindow)
 					}
 					opdsChallenge(w, r)

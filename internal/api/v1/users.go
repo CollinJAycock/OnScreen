@@ -759,9 +759,11 @@ func (h *UserHandler) PINSwitch(w http.ResponseWriter, r *http.Request) {
 	// requests that could never succeed, locking the real parent out forever.
 	failKey := "ratelimit:pinswitch:" + claims.UserID.String() + ":" + targetID.String()
 	if h.throttle != nil {
-		allowed, _ := h.throttle.CheckFailures(r.Context(), failKey, pinSwitchMaxFailures)
+		// An error means that the request ended before it held a slot. The PIN
+		// isn't checked then, but nobody hit the limit.
+		allowed, err := h.throttle.CheckFailures(r.Context(), failKey, pinSwitchMaxFailures)
 		if !allowed {
-			if h.logger != nil {
+			if h.logger != nil && err == nil {
 				h.logger.WarnContext(r.Context(), "pin-switch throttle hit", "target_id", targetID)
 			}
 			respond.Fail(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "error.rateLimit.failedAttempts", nil)
@@ -778,7 +780,7 @@ func (h *UserHandler) PINSwitch(w http.ResponseWriter, r *http.Request) {
 			respond.Fail(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "error.pinSwitch.invalidPin", nil)
 			return
 		}
-		if h.logger != nil {
+		if h.logger != nil && r.Context().Err() == nil { // not when the client has left
 			h.logger.ErrorContext(r.Context(), "pin switch", "err", err)
 		}
 		respond.InternalError(w, r)

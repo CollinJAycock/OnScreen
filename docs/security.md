@@ -1154,6 +1154,18 @@ area, each finding verified against the code before it was fixed).
   neither the answer nor the log confirms the password to a stolen session. The
   server logs the account's id each time, and the audit entry of a refused
   sign-in (`auth.totp_failed`) has `secret_unreadable`.
+- **Failed attempts count even if the client hangs up.** A client that closes its
+  side of the connection while its password is being checked ends the request's
+  context, but still gets the answer, and failures were recorded on that context.
+  So wrong passwords (sign-in, LDAP, step-ups, password change), two-factor codes
+  and PINs weren't counted, and only the reservations of the attempts under way
+  held a guesser back, which lapse after 60 seconds. Failures, spent two-factor
+  codes and redeemed challenges are now recorded all the same. A request that has
+  already ended isn't checked at all, and no longer audited as a lockout; only a
+  restore goes on without the client once the file has arrived. At a step-up every
+  refusal counts once, whatever the reason, and "daily TOTP cap hit" is no longer
+  logged there: it only followed the right password. OPDS counts only keys that
+  don't exist, not lookups that got no answer.
 
 ## Deployment, packaging & supply-chain hardening
 
