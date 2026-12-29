@@ -54,6 +54,17 @@ describe('ItemMetadataEditor', () => {
     await waitFor(() => expect(onsaved).toHaveBeenCalled());
   });
 
+  it('has a label for each field', async () => {
+    render(ItemMetadataEditor, { itemId: 'show-1', open: true });
+    await screen.findByLabelText('Title');
+    const ids = [...document.querySelectorAll('dialog [id]')].map((el) => el.id);
+    expect(new Set(ids).size).toBe(ids.length); // a label belongs to the first element with the ID
+    for (const label of document.querySelectorAll('dialog label')) {
+      expect(document.getElementById(label.getAttribute('for')!)?.matches('input, textarea')).toBe(true);
+    }
+    expect(screen.getByRole('dialog', { name: 'Edit metadata' })).toBeTruthy();
+  });
+
   it('unlocks a locked field without editing it', async () => {
     mockEdit.mockResolvedValue({ id: 'show-1', title: 'Andor', locked_fields: [] });
     render(ItemMetadataEditor, { itemId: 'show-1', open: true });
@@ -63,6 +74,19 @@ describe('ItemMetadataEditor', () => {
     await fireEvent.click(saveButton());
 
     await waitFor(() => expect(mockEdit).toHaveBeenCalledWith('show-1', { unlock_fields: ['summary'] }));
+  });
+
+  it('has only what an artist or album has', async () => {
+    mockGet.mockResolvedValue({ ...show, id: 'al-1', type: 'album', title: 'The Album', sort_title: 'album', locked_fields: ['content_rating'] });
+    render(ItemMetadataEditor, { itemId: 'al-1', open: true });
+    const title = (await screen.findByLabelText('Title')) as HTMLInputElement;
+    expect(title.value).toBe('The Album');
+    expect(screen.getAllByRole('textbox').map((el) => (el as HTMLInputElement).labels![0].textContent)).toEqual([
+      'Title', 'Sort title', 'Year', 'Genres', 'Summary',
+    ]);
+    expect((screen.getByLabelText('Sort title') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Genres') as HTMLInputElement).placeholder).toBe('Rock, Soul');
+    expect(screen.queryByRole('button', { name: 'Unlock all' })).toBeNull(); // no lock that isn't shown
   });
 
   it('blocks an invalid year and reports a save conflict', async () => {

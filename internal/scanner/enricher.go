@@ -2259,6 +2259,7 @@ func (e *Enricher) enrichAlbum(ctx context.Context, agent metadata.MusicAgent, i
 	}
 	item = e.reread(ctx, item)
 	result := e.albumResult(ctx, item, results)
+	answered := result != nil
 	if result == nil {
 		result = &metadata.AlbumResult{}
 	}
@@ -2287,6 +2288,7 @@ func (e *Enricher) enrichAlbum(ctx context.Context, agent metadata.MusicAgent, i
 			abs, err := e.artwork.ReplacePoster(ctx, item.ID, coverURL, artDir)
 			if err == nil {
 				e.setRelPath(&p.PosterPath, abs)
+				answered = true
 			}
 			coverErr = laterPicture(err)
 		}
@@ -2294,7 +2296,8 @@ func (e *Enricher) enrichAlbum(ctx context.Context, agent metadata.MusicAgent, i
 	if lookupErr != nil && p.PosterPath == nil {
 		return lookupErr // there is nothing to store
 	}
-	if !reflect.DeepEqual(p, currentMetadata(item)) {
+	// Who asks for it waits for the album to have changed. And another cover has the old name.
+	if !reflect.DeepEqual(p, currentMetadata(item)) || answered && shouldForceReenrich(ctx) {
 		if _, err := e.updater.UpdateItemMetadata(ctx, p); err != nil {
 			return fmt.Errorf("update album metadata: %w", err)
 		}

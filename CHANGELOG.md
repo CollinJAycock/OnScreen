@@ -44,6 +44,12 @@ API change lands only when every first-party client moves with it — see
   title's rating, where the server has them (an OMDb key in Settings ▸
   General). Only the web app showed them until now. Kodi shows them
   only for the title that is playing.
+- **Artists and albums can be edited in the web app.** Admins have "Edit metadata" on
+  their pages, for the title, sort title, genres, summary and an album's year. What you
+  change stays, as with films. "Refresh metadata" looks up pictures and texts again; that
+  can take up to a minute. An artist with another title is sorted like the others, without
+  "The". And of a long biography only the beginning is shown, with "Show more", so that the
+  albums aren't many screens further down. Authors have that too.
 - API: `night_mode` on playback-decision and transcode start, and
   `playback_rate` on transcode start. Both responses say what was applied;
   a field left out means it wasn't.

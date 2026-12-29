@@ -855,16 +855,7 @@ func albumTitleOrFallback(tagged, filePath, artistTitle string) string {
 	return "Untitled Album"
 }
 
-// sortTitle produces a lowercased sort key, stripping leading articles.
-func sortTitle(title string) string {
-	lower := strings.ToLower(title)
-	for _, article := range []string{"the ", "a ", "an "} {
-		if strings.HasPrefix(lower, article) {
-			return strings.TrimPrefix(lower, article)
-		}
-	}
-	return lower
-}
+func sortTitle(title string) string { return media.SortTitle(title) }
 
 // readTagFrom reads audio tags from an io.ReadSeeker.
 // This is a thin wrapper around tag.ReadFrom to allow test stubbing.

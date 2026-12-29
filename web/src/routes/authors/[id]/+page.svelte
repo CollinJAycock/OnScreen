@@ -6,6 +6,7 @@
   import { confirmAction } from '#lib/native.ts';
   import { toast } from '#lib/stores/toast.ts';
   import { t, tn, i18n } from '#lib/i18n/index.svelte.ts';
+  import LongText from '#lib/components/LongText.svelte';
 
   let author: ItemDetail | null = null;
   let series: ChildItem[] = [];
@@ -121,9 +122,7 @@
             {$i18n.n('series.bookCount', standaloneBooks.length)}
           {/if}
         </div>
-        {#if author.summary}
-          <p class="bio">{author.summary}</p>
-        {/if}
+        {#if author.summary}<LongText text={author.summary} />{/if}
         {#if isAdmin}
           <div class="actions">
             <button class="btn-remove" on:click={removeItem}
@@ -191,7 +190,7 @@
   .crumb a { color: var(--text-muted); text-decoration: none; }
   .crumb a:hover { color: var(--text-secondary); }
 
-  .hero { display: flex; gap: 2rem; margin-bottom: 2.5rem; align-items: flex-end; }
+  .hero { display: flex; gap: 2rem; margin-bottom: 2.5rem; align-items: flex-start; }
   .hero-poster {
     width: 200px; height: 200px; object-fit: cover; border-radius: 50%;
     background: var(--surface); box-shadow: 0 8px 24px rgba(0,0,0,0.4);
@@ -200,11 +199,14 @@
     display: flex; align-items: center; justify-content: center;
     font-size: 4rem; color: var(--text-muted); font-weight: 200;
   }
-  .hero-meta { flex: 1; min-width: 0; }
+  /* At the foot of the picture, or beside it from the top if there is more. */
+  .hero-meta {
+    flex: 1; min-width: 0; min-height: 200px;
+    display: flex; flex-direction: column; justify-content: flex-end;
+  }
   .kind { text-transform: uppercase; font-size: 0.7rem; letter-spacing: 0.1em; color: var(--accent); margin-bottom: 0.5rem; }
   .hero-meta h1 { font-size: 2.5rem; margin: 0 0 0.5rem; }
   .counts { color: var(--text-muted); font-size: 0.9rem; margin-bottom: 1rem; }
-  .bio { color: var(--text-secondary); line-height: 1.5; max-width: 70ch; }
 
   .section-h { font-size: 1.1rem; margin: 0 0 1rem; }
   .books-h { margin-top: 2.5rem; }
@@ -251,6 +253,7 @@
     .page { padding: 1.5rem 1rem 4rem; }
     .hero { flex-direction: column; align-items: flex-start; gap: 1rem; }
     .hero-poster { width: 140px; height: 140px; }
+    .hero-meta { min-height: 0; }
     .hero-meta h1 { font-size: 1.6rem; }
   }
 </style>

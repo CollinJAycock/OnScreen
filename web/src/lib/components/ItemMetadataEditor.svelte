@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Admin "Edit metadata" dialog for movies, shows, seasons and episodes
-  // (home videos and photos keep the simpler MetadataEditor). Loads the item
+  // Admin "Edit metadata" dialog for movies, shows, seasons, episodes, artists
+  // and albums (home videos and photos keep the simpler MetadataEditor). Loads the item
   // fresh on open, so the lock state is current, and saves through
   // PATCH /items/{id}: every field changed is locked against refreshes,
   // Fix Match and rescans; a locked field's padlock releases it on save.
@@ -10,13 +10,14 @@
   import { itemApi, type ItemDetail, type MetadataEditResult } from '#lib/api.ts';
   import {
     CONTENT_RATING_SUGGESTIONS,
-    METADATA_FIELDS,
     buildMetadataEdit,
     changedFields,
     editErrorMessage,
     formFromItem,
+    isMusic,
     lockState,
     lockedFields,
+    metadataFields,
     validateForm,
     type LockableField,
     type MetadataForm,
@@ -145,14 +146,14 @@
 <dialog
   bind:this={dialogEl}
   class="me-dialog"
-  aria-labelledby="me-title-{uid}"
+  aria-labelledby="me-heading-{uid}"
   onclose={() => { loadSeq++; open = false; }}
   onclick={onBackdropClick}
 >
   {#if open}
     <div class="me-body">
       <header class="me-head">
-        <h2 id="me-title-{uid}">{$i18n('ui.metadata.title')}</h2>
+        <h2 id="me-heading-{uid}">{$i18n('ui.metadata.title')}</h2>
         {#if locked.size > 0}
           <button type="button" class="me-link" onclick={unlockAll} disabled={unlock.size === locked.size}>
             {$i18n('ui.metadata.unlockAll')}
@@ -166,7 +167,7 @@
       {:else if form}
         <p class="me-muted">{$i18n('ui.metadata.intro')}</p>
         <form onsubmit={save}>
-          {#each METADATA_FIELDS as { field, label } (field)}
+          {#each metadataFields(item?.type) as { field, label } (field)}
             {@const state = lockState(field, locked, unlock, changed)}
             <div class="me-row" class:wide={field === 'summary' || field === 'genres' || field === 'title'}>
               <div class="me-label-row">
@@ -198,7 +199,7 @@
               {:else if field === 'content_rating'}
                 <input id="me-{field}-{uid}" type="text" maxlength="32" list="me-ratings-{uid}" bind:value={form.content_rating} />
               {:else if field === 'genres'}
-                <input id="me-{field}-{uid}" type="text" placeholder={$i18n('ui.metadata.genresPlaceholder')} bind:value={form.genres} />
+                <input id="me-{field}-{uid}" type="text" placeholder={$i18n(isMusic(item?.type) ? 'ui.metadata.genresPlaceholderMusic' : 'ui.metadata.genresPlaceholder')} bind:value={form.genres} />
               {:else if field === 'sort_title'}
                 <input id="me-{field}-{uid}" type="text" maxlength="500" placeholder={$i18n('ui.metadata.sortTitlePlaceholder')} bind:value={form.sort_title} />
               {:else}

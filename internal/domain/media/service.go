@@ -1956,6 +1956,18 @@ func normalizeTitle(s string) string {
 
 var andWordRE = regexp.MustCompile(`\s+(and|&)\s+`)
 
+// SortTitle is what the scanner sorts an item by: its title in lower case, without a leading
+// article.
+func SortTitle(title string) string {
+	lower := strings.ToLower(title)
+	for _, article := range []string{"the ", "a ", "an "} {
+		if strings.HasPrefix(lower, article) {
+			return strings.TrimPrefix(lower, article)
+		}
+	}
+	return lower
+}
+
 // SameTitle reports whether a and b are one title once folded the way
 // normalizeTitle folds them: case, diacritics, a leading article,
 // punctuation and "&" vs "and" don't count. normalizeTitle keeps only a-z

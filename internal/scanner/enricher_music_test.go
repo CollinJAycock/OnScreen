@@ -41,6 +41,7 @@ type musicShelf struct {
 	archived int              // how often it was asked
 	pictures map[uuid.UUID]string
 	broken   map[string]error // pictures that can't be loaded
+	written  int              // how often an item was stored
 }
 
 func newMusicShelf() *musicShelf {
@@ -94,6 +95,7 @@ func (m *musicShelf) GetItem(_ context.Context, id uuid.UUID) (*media.Item, erro
 }
 
 func (m *musicShelf) UpdateItemMetadata(_ context.Context, p media.UpdateItemMetadataParams) (*media.Item, error) {
+	m.written++
 	item := m.items[p.ID]
 	item.Title, item.SortTitle, item.Summary, item.Year, item.Genres, item.Tags = p.Title, p.SortTitle, p.Summary, p.Year, p.Genres, p.Tags
 	if p.PosterPath != nil {
@@ -299,6 +301,40 @@ func TestEnrichAlbum_WhichCoverStays(t *testing.T) {
 			t.Errorf("a refresh by hand left the cover %q", *album.PosterPath)
 		}
 	})
+}
+
+// A page that has asked for a refresh sees by the album that there was an answer, also if that is
+// nothing new, or another picture under the name of the old one.
+func TestEnrichAlbum_RefreshIsSeen(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		found   []metadata.AlbumResult
+		archive string
+		want    int // for a refresh by hand
+	}{
+		{"what is there already", []metadata.AlbumResult{{Name: "Album", Description: "from there"}}, "", 1},
+		{"a cover from Cover Art Archive", nil, "archive.jpg", 1},
+		{"no answer", nil, "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newMusicShelf()
+			m.albums["Album"], m.archive = tc.found, tc.archive
+			album := m.add(media.Item{Title: "Album", Summary: ptr("from there"), MusicBrainzReleaseID: ptr(uuid.New())}, m.add(media.Item{Title: "Artist"}, nil))
+			e := m.server()
+			for range 2 { // the first time it gets what there is
+				m.written = 0
+				if err := e.BackfillItem(context.Background(), album.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if m.written != 0 {
+				t.Errorf("a task has stored the album %d times", m.written)
+			}
+			if err := e.EnrichItem(context.Background(), album.ID); err != nil || m.written != tc.want {
+				t.Errorf("a refresh has stored the album %d times, %v, want %d", m.written, err, tc.want)
+			}
+		})
+	}
 }
 
 // What an album or artist has stays if the answer doesn't have it: a plugin may have filled it.
