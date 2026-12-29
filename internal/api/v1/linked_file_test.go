@@ -234,6 +234,10 @@ func (m rescanMedia) SetFileSize(_ context.Context, _ uuid.UUID, size int64) err
 	m.ms.file.FileSize = size
 	return nil
 }
+func (rescanMedia) LoadRemembered(context.Context, uuid.UUID) error { return nil }
+func (rescanMedia) ListItemsWithSeveralFiles(context.Context, uuid.UUID) ([]media.ItemFiles, error) {
+	return nil, nil
+}
 func (rescanMedia) MarkFileActive(context.Context, uuid.UUID) error { return nil }
 func (rescanMedia) RecheckFile(context.Context, uuid.UUID) error    { return nil }
 func (rescanMedia) GetEnrichAttemptedAt(context.Context, uuid.UUID) (*time.Time, error) {
