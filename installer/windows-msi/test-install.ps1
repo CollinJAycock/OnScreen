@@ -196,7 +196,8 @@ function Test-Running {
         Check "$name runs, as $($accounts[$name]), and starts with Windows" ($w.State -eq 'Running' -and $w.StartName -eq $accounts[$name] -and $w.StartMode -eq 'Auto') "$($w.State), $($w.StartName), $($w.StartMode)"
     }
     Check 'the web app is served' ((Invoke-WebRequest "$url/" -UseBasicParsing -TimeoutSec 15).Content -match '<html')
-    foreach ($p in "$app\.env", "$app\service-onscreen.xml", "$data\pgdata", "$data\logs") {
+    $secret = @((Get-ChildItem $app -Filter '*.env*' -Force).FullName) + @("$app\service-onscreen.xml", "$data\server.env", "$data\pgdata", "$data\logs")
+    foreach ($p in $secret) {
         $open = @((Get-Acl $p).Access | Where-Object { $_.IdentityReference -match 'Users$|Everyone' })
         Check "ordinary users can't open $p" ($open.Count -eq 0) ($open.IdentityReference -join ', ')
     }
@@ -336,12 +337,14 @@ try {
     Test-Running
     Test-Data
 
-    Step 'Uninstall quietly, and install again'
+    Step 'Uninstall quietly, delete the rest of the program folder, and install again'
     $key = Get-SecretKey
     Uninstall-OnScreen -Quietly
+    Remove-Item -Recurse -Force $app
     Install $New 'again'
     Test-Running
     Test-Data
+    Check 'the SECRET_KEY is the same' ((Get-SecretKey) -eq $key)
 
     Step 'Uninstall and delete the data, and install again'
     Uninstall-OnScreen
@@ -360,16 +363,16 @@ try {
 
     Step "'Full server' by mistake on a worker PC: Setup says so, and what it says to do works"
     Uninstall-OnScreen
-    Remove-Item "$app\.env"
     $code = Install-Worker
     Check "'Worker only' ends with 0" ($code -eq 0) $code
     Check 'the worker starts at sign-in' ([bool](Get-ScheduledTask OnScreenWorker -ErrorAction SilentlyContinue))
     Install $New 'worker-pc' -Expect 100
     Test-LogSays "set up as 'Worker only'"
-    Rename-Item "$app\.env" '.env.worker'
+    Rename-Item "$app\.env" '.env.old'
     Install $New 'worker-to-server'   # without having uninstalled it, as somebody might
     Test-Running
     Check 'the worker is gone' (-not (Get-ScheduledTask OnScreenWorker -ErrorAction SilentlyContinue))
+    Check 'the server has the SECRET_KEY back that it had before' ((Get-SecretKey) -eq $key)
     Uninstall-OnScreen
 
     Step 'From v3.2.1, whose database never started'
