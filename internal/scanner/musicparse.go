@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -230,11 +231,15 @@ func readEmbeddedTags(ctx context.Context, store mediastore.Store, filePath stri
 		AlbumArt:    m.Picture() != nil,
 	}
 
+	// The library knows few ways to write a date, and takes most others for the year 1.
+	if mt.Year < 1000 || mt.Year > 9999 {
+		mt.Year = parseYear(rawLookup(m.Raw(), "date", "year", "TDRC", "TYER", "TYE", "\xa9day"))
+	}
+
 	// Genre — the library returns a single string, but that string may be
 	// a format-specific multi-value separator ("/", ";", or NUL-delimited).
 	// Split so the DB gets the full list.
-	primary := cleanTag(m.Genre())
-	mt.Genres = splitGenres(primary)
+	mt.Genres = splitGenres(m.Genre())
 	if len(mt.Genres) > 0 {
 		mt.Genre = mt.Genres[0]
 	}
@@ -566,32 +571,21 @@ func parseYear(v interface{}) int {
 	return year
 }
 
-// splitGenres turns a single Genre() return into a list. dhowden/tag already
-// joins multi-value ID3 frames into one string; we split on common
-// separators so the stored list mirrors the tag. Input is already cleaned.
-func splitGenres(s string) []string {
-	if s == "" {
-		return nil
-	}
-	// Order matters: "/" first (common in Vorbis when tagger writes one
-	// field with slash-separated list), then ";" (ID3v2.3 convention), then
-	// "\x00" (ID3v2.4 NUL separator, surviving into the string if cleanTag
-	// missed it), then ",".
-	seps := []string{"/", ";", "\x00", ","}
-	parts := []string{s}
-	for _, sep := range seps {
-		var next []string
-		for _, p := range parts {
-			for _, q := range strings.Split(p, sep) {
-				q = strings.TrimSpace(q)
-				if q != "" {
-					next = append(next, q)
-				}
-			}
+// maxGenres is how many genres a song can have. A broken file can have any number of them.
+const maxGenres = 32
+
+// splitGenres turns a single Genre() return into a list. dhowden/tag joins
+// several values into one string; we split on common separators so the
+// stored list mirrors the tag: "/" (common in Vorbis when tagger writes one
+// field with slash-separated list), ";" (ID3v2.3 convention, and M4A), NUL
+// (a frame or field with several values), and ",".
+func splitGenres(s string) (genres []string) {
+	for _, genre := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune("/;,\x00", r) }) {
+		if genre = cleanTag(genre); genre != "" && !slices.Contains(genres, genre) && len(genres) < maxGenres {
+			genres = append(genres, genre)
 		}
-		parts = next
 	}
-	return parts
+	return genres
 }
 
 // discFromFusedName returns the disc a fused "DTT" name gives the file at

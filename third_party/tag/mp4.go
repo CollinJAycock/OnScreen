@@ -151,6 +151,9 @@ func (m metadataMP4) readAtomData(r io.ReadSeeker, name string, size uint32, pro
 		if len(b) < 8 {
 			return fmt.Errorf("invalid encoding: expected at least %d bytes, got %d", 8, len(b))
 		}
+		if values := textValues(b); len(values) > 1 { // OnScreen patch
+			return m.readAtomData(r, name, size, values)
+		}
 
 		// "data" + size (4 bytes each)
 		b = b[8:]
@@ -219,6 +222,20 @@ func (m metadataMP4) readAtomData(r io.ReadSeeker, name string, size uint32, pro
 	m.data[name] = data
 
 	return nil
+}
+
+// OnScreen patch: textValues returns the texts in an atom that can have several, each in a data
+// atom of its own, as a song's genres. The headers in between were taken for text.
+func textValues(b []byte) (values []string) {
+	for len(b) >= 16 {
+		size := getInt(b[:4])
+		if size < 16 || size > len(b) || string(b[4:8]) != "data" || atomTypes[getInt(b[9:12])] != "text" {
+			break
+		}
+		values = append(values, string(b[16:size]))
+		b = b[size:]
+	}
+	return values
 }
 
 func readAtomHeader(r io.ReadSeeker) (name string, size uint32, err error) {

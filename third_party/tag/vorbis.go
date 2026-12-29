@@ -56,7 +56,17 @@ func (m *metadataVorbis) readVorbisComment(r io.Reader) error {
 		if err != nil {
 			return err
 		}
-		m.c[strings.ToLower(k)] = v
+		k = strings.ToLower(k)
+		// OnScreen patch: a song can have several genres, each in a field of its own, and
+		// only the last one counted. Now they have a NUL in between. Not without end, as
+		// a file can be made of nothing else.
+		if k == "genre" && m.c[k] != "" {
+			if len(m.c[k]) < 1024 {
+				m.c[k] += "\x00" + v
+			}
+			continue
+		}
+		m.c[k] = v
 	}
 
 	if b64data, ok := m.c["metadata_block_picture"]; ok {
