@@ -179,9 +179,20 @@ func TestAlbums_Integration(t *testing.T) {
 		}
 		// Albums whatever their years; for others, two years are two items.
 		want(t, pairs("album"), "green and blue", "later and blue")
+		// The oldest one stays, unless only a newer one has a cover.
+		exec(`UPDATE media_items SET year = NULL WHERE id = $1`, blue)
+		exec(`UPDATE media_items SET musicbrainz_id = gen_random_uuid() WHERE id = $1`, later)
+		want(t, pairs("album"), "green and blue", "later and blue")
+		exec(`UPDATE media_items SET poster_path = 'later.jpg' WHERE id = $1`, later)
+		want(t, pairs("album"), "blue and later", "green and later")
+		exec(`UPDATE media_items SET year = 1994 WHERE id = $1`, blue)
+		exec(`UPDATE media_items SET musicbrainz_id = NULL, poster_path = NULL WHERE id = $1`, later)
 		exec(`UPDATE media_items SET type = 'book_series' WHERE id = ANY($1)`, []uuid.UUID{blue, green, later})
 		defer exec(`UPDATE media_items SET type = 'album' WHERE id = ANY($1)`, []uuid.UUID{blue, green})
 		want(t, pairs("book_series"), "green and blue")
+		exec(`UPDATE media_items SET musicbrainz_id = gen_random_uuid() WHERE id = $1`, green)
+		want(t, pairs("book_series"), "blue and green")
+		exec(`UPDATE media_items SET musicbrainz_id = NULL WHERE id = $1`, green)
 	})
 
 	t.Run("ListAlbumsDatedLikeAnother", func(t *testing.T) {

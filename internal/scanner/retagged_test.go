@@ -32,6 +32,7 @@ type taggedLibrary struct {
 	asked   int // the artists with another name
 	refuses bool
 	forgot  []uuid.UUID
+	formers []uuid.UUID // the ones that artists were looked up with
 }
 
 func newTaggedLibrary(t *testing.T) *taggedLibrary {
@@ -115,6 +116,9 @@ func (l *taggedLibrary) ListRetitledArtists(context.Context, uuid.UUID) ([]media
 }
 
 func (l *taggedLibrary) FindOrCreateHierarchyItem(ctx context.Context, p media.CreateItemParams) (*media.Item, error) {
+	if p.Type == "artist" {
+		l.formers = append(l.formers, derefUUID(p.FormerItem))
+	}
 	for _, item := range l.items {
 		if item.Type == p.Type && derefUUID(item.ParentID) == derefUUID(p.ParentID) && item.Title == p.Title {
 			return l.GetItem(ctx, item.ID)
@@ -219,7 +223,7 @@ func TestAlbumOf_Corrected(t *testing.T) {
 			s, st := l.scanner(), &scanState{}
 			ctx := withScanState(context.Background(), st)
 			tags := s.readMusicTags(ctx, []string{path})[0]
-			gotArtist, gotAlbum, err := s.albumOf(ctx, l.id, path, tags, &song.ID, []string{l.root})
+			gotArtist, gotAlbum, err := s.albumOf(ctx, l.id, path, tags, s.albumWith(ctx, &song.ID), []string{l.root})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -228,6 +232,11 @@ func TestAlbumOf_Corrected(t *testing.T) {
 			}
 			if (gotArtist.ID == artist.ID) != tc.artist || (gotAlbum.ID == album.ID) != tc.album {
 				t.Errorf("the same artist: %v, the same album: %v; want %v and %v", gotArtist.ID == artist.ID, gotAlbum.ID == album.ID, tc.artist, tc.album)
+			}
+
+			// The lookup of another artist says whom the song was by.
+			if len(l.formers) > 1 || len(l.formers) == 1 && l.formers[0] != artist.ID {
+				t.Errorf("artists were looked up with %v, want %v", l.formers, artist.ID)
 			}
 
 			// What was looked up under the old name goes, and is looked up again.

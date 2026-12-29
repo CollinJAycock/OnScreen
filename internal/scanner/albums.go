@@ -294,12 +294,12 @@ func (s *Scanner) readMusicTags(ctx context.Context, paths []string) []*MusicTag
 
 // albumOf finds or creates the album that a file is from, and its artist.
 //
-// entry is the one that a known file is on. The file stays with that one's artist and
-// album, unless the tags have other titles now, and nobody has given them the ones they
-// have. If all files of the album have those, it is still the same one, and gets them
-// (correctedAlbum). If the entry is the wrong one, only the artist is right
+// own is the album that the file is on already. The file stays with that and its artist,
+// unless the tags have other titles now, and nobody has given them the ones they have. If
+// all files of the album have those, it is still the same one, and gets them
+// (correctedAlbum). If the file is on the wrong one, only the artist is right
 // (takeAlbumsApart).
-func (s *Scanner) albumOf(ctx context.Context, libraryID uuid.UUID, path string, tags *MusicTags, entry *uuid.UUID, roots []string) (artist, album *media.Item, err error) {
+func (s *Scanner) albumOf(ctx context.Context, libraryID uuid.UUID, path string, tags *MusicTags, own *media.Item, roots []string) (artist, album *media.Item, err error) {
 	// 1. Find or create the artist (top-level, parent_id=null). Use the
 	//    album artist so compilations group under one parent rather than
 	//    fanning out to one artist per track.
@@ -307,7 +307,6 @@ func (s *Scanner) albumOf(ctx context.Context, libraryID uuid.UUID, path string,
 	// common when ALBUMARTIST is missing and defaults to ARTIST) is a
 	// credit on the track, not part of the artist the album hangs under.
 	artistTitle := s.resolveArtistTitle(ctx, libraryID, albumArtistName(tags.AlbumArtist))
-	own := s.albumWith(ctx, entry)
 	artist = s.artistWith(ctx, libraryID, own, artistTitle)
 	if scanStateFrom(ctx).hasMisfiled(path) {
 		own = nil
@@ -327,6 +326,9 @@ func (s *Scanner) albumOf(ctx context.Context, libraryID uuid.UUID, path string,
 	}
 	var was *media.Item // the artist, if they have been given the name in the tags
 	if artist == nil {
+		if own != nil {
+			artistParams.FormerItem = own.ParentID
+		}
 		artistParams.Corrected = func() *media.Item {
 			if found := s.retitledFrom(ctx, libraryID, artistTitle); found != nil {
 				return found
@@ -564,7 +566,7 @@ func (s *Scanner) takeAlbumApart(ctx context.Context, libraryID, id uuid.UUID, f
 		if from[file.Path] == 0 || entries[file.TrackID][0] != i || tags[i] == nil {
 			continue
 		}
-		_, album, err := s.albumOf(ctx, libraryID, file.Path, tags[i], &file.TrackID, roots)
+		_, album, err := s.albumOf(ctx, libraryID, file.Path, tags[i], s.albumWith(ctx, &file.TrackID), roots)
 		if err == nil && album.ID != id {
 			err = s.media.MoveTrack(ctx, file.TrackID, album.ID)
 		}

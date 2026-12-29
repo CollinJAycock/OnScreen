@@ -125,8 +125,14 @@ func (s *Scanner) processMusicHierarchy(ctx context.Context, libraryID uuid.UUID
 		return nil, nil, err
 	}
 
+	// The file can be new by its name and its tags, and its song an old one.
+	own := s.albumWith(ctx, entry)
+	if entry == nil {
+		entry, own = s.formerSong(ctx, libraryID, path, tags, roots)
+	}
+
 	// 1. and 2. Find or create the artist and the album.
-	artist, album, err := s.albumOf(ctx, libraryID, path, tags, entry, roots)
+	artist, album, err := s.albumOf(ctx, libraryID, path, tags, own, roots)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -183,6 +189,7 @@ func (s *Scanner) processMusicHierarchy(ctx context.Context, libraryID uuid.UUID
 	}
 	if entry != nil && track.ID == *entry && tags.TagsRead {
 		s.takesSongTitle(ctx, track, path, tags.Title)
+		s.takesSongNumber(ctx, track, path, tags)
 	}
 	// An existing track is returned as stored: one imported before its
 	// number could be read (a Vorbis "02/12" tag, a number only in the

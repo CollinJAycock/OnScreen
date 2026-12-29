@@ -31,6 +31,7 @@ func (s *Scanner) correctedAlbum(ctx context.Context, libraryID uuid.UUID, album
 			s.logger.WarnContext(ctx, "list the files of an album failed", "album_id", album.ID, "err", err)
 			return false
 		}
+		files = append(files, scanStateFrom(ctx).successorsOf(album.ID)...)
 		if !s.songsSay(ctx, files, func(path string, tags *MusicTags) bool { return s.isOnAlbum(ctx, libraryID, path, tags, artist, title) }) {
 			return false
 		}
@@ -44,7 +45,8 @@ func (s *Scanner) correctedAlbum(ctx context.Context, libraryID uuid.UUID, album
 	return album
 }
 
-// correctedArtist returns an artist if this is the name in all of their files now.
+// correctedArtist returns an artist if this is the name in all of their files now. If a song is
+// still by the one with the old name, only its album has another artist: "Various Artists", say.
 func (s *Scanner) correctedArtist(ctx context.Context, artistID uuid.UUID, name string) *media.Item {
 	artist, err := s.media.GetItem(ctx, artistID)
 	if err != nil || artist.Type != "artist" || slices.Contains(artist.LockedFields, media.FieldTitle) {
@@ -68,6 +70,7 @@ func (s *Scanner) correctedArtist(ctx context.Context, artistID uuid.UUID, name 
 			s.logger.WarnContext(ctx, "list the files of an artist failed", "artist_id", artistID, "err", err)
 			return false
 		}
+		files = append(files, scanStateFrom(ctx).successorsOf(ids...)...)
 		// Mostly it is only one album, and the first song of the next one says so.
 		known := map[uuid.UUID]bool{}
 		var firsts, rest []media.AlbumTrack
@@ -80,7 +83,8 @@ func (s *Scanner) correctedArtist(ctx context.Context, artistID uuid.UUID, name 
 		}
 		return s.songsSay(ctx, append(firsts, rest...), func(_ string, tags *MusicTags) bool {
 			tagged := albumArtistName(tags.AlbumArtist)
-			return isCalled(tagged, name) || isCalled(primaryArtistName(tagged), name) || isCalled(secondaryArtistName(tagged), name)
+			return (isCalled(tagged, name) || isCalled(primaryArtistName(tagged), name) || isCalled(secondaryArtistName(tagged), name)) &&
+				!isCalled(tags.Artist, artist.Title)
 		})
 	})
 	if !agreed {
@@ -113,6 +117,43 @@ func (s *Scanner) correctedSong(ctx context.Context, libraryID, songID uuid.UUID
 func (s *Scanner) takesSongTitle(ctx context.Context, song *media.Item, path, title string) {
 	if title != "" && !goesBy(song, title) && s.othersSay(ctx, song.ID, path, func(_ string, other *MusicTags) bool { return media.SameTitle(other.Title, title) }) {
 		s.takesTitle(ctx, song, title)
+	}
+}
+
+// numberOn is the number of a song on an album.
+type numberOn struct {
+	album uuid.UUID
+	media.TrackNumber
+}
+
+// takesSongNumber notes the number that a song has in its file at path now, if it had another
+// one. If it has more files, they have to have it too.
+func (s *Scanner) takesSongNumber(ctx context.Context, song *media.Item, path string, tags *MusicTags) {
+	st, disc := scanStateFrom(ctx), song.DiscNumber
+	if tags.Disc > 0 {
+		disc = &tags.Disc
+	}
+	if st == nil || song.ParentID == nil || song.Index == nil || tags.Track == 0 || *song.Index == tags.Track && media.TrackDisc(song.DiscNumber) == media.TrackDisc(disc) {
+		return
+	}
+	if s.othersSay(ctx, song.ID, path, func(_ string, other *MusicTags) bool { return other.Track == tags.Track && other.Disc == tags.Disc }) {
+		st.numbers.Store(song.ID, numberOn{*song.ParentID, media.TrackNumber{ID: song.ID, Number: tags.Track, Disc: disc}})
+	}
+}
+
+// renumberSongs gives songs the numbers that they have in their files now. That is only done
+// when all files are read: two songs can have changed theirs.
+func (s *Scanner) renumberSongs(ctx context.Context, st *scanState) {
+	albums := map[uuid.UUID][]media.TrackNumber{}
+	st.numbers.Range(func(_, value any) bool {
+		number := value.(numberOn)
+		albums[number.album] = append(albums[number.album], number.TrackNumber)
+		return true
+	})
+	for album, numbers := range albums {
+		if err := s.media.RenumberTracks(ctx, album, numbers); err != nil {
+			s.logger.WarnContext(ctx, "give songs the numbers in their tags failed", "album_id", album, "err", err)
+		}
 	}
 }
 

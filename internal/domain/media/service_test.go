@@ -139,6 +139,12 @@ func (m *mockQuerier) ListShowFiles(context.Context, uuid.UUID) ([]ShowFiles, er
 func (m *mockQuerier) ListAlbumSongs(context.Context, []uuid.UUID) ([]AlbumTrack, error) {
 	return nil, nil
 }
+func (m *mockQuerier) ListAlbumsWithSongs(context.Context, uuid.UUID, string, string, []string) ([]KnownAlbum, error) {
+	return nil, nil
+}
+func (m *mockQuerier) ListKnownFiles(context.Context, []string) (map[string]bool, error) {
+	return nil, nil
+}
 func (m *mockQuerier) ListUnevenAlbums(context.Context, uuid.UUID) ([]uuid.UUID, error) {
 	return nil, nil
 }
@@ -162,6 +168,10 @@ func (m *mockQuerier) RenameArtist(_ context.Context, id uuid.UUID, p CreateItem
 	m.items[id] = item
 	return true, nil
 }
+func (m *mockQuerier) IsArtistRenamed(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+	return false, nil
+}
+func (m *mockQuerier) SetTrackNumber(context.Context, uuid.UUID, *int, *int) error { return nil }
 func (m *mockQuerier) ListRetitledArtists(context.Context, uuid.UUID) ([]RetitledArtist, error) {
 	return nil, nil
 }

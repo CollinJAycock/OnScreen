@@ -36,8 +36,9 @@ type RememberedItem struct {
 	DiscNumber    *int
 	TMDBID        *int
 	ReleaseGroup  *uuid.UUID // of a song: its album in MusicBrainz
-	TitleEdited   bool       // somebody has given it its title
-	FilePaths     []string   // its (missing) files, also those of the items below it
+	DurationMS    *int64
+	TitleEdited   bool     // somebody has given it its title
+	FilePaths     []string // its (missing) files, also those of the items below it
 }
 
 // LoadRemembered reads what a library remembers into the scan's cache. A scan
@@ -74,23 +75,29 @@ func (s *Service) recall(ctx context.Context, p CreateItemParams) (*Item, error)
 	if !errors.Is(mapNotFound(err), ErrNotFound) {
 		return nil, err
 	}
-	// Or it has been deleted in the app since the scan read the list. Then its
+	return s.bringBack(ctx, r.ID, r.FilePaths)
+}
+
+// bringBack brings a hidden item back that had these files. nil if it can't be.
+func (s *Service) bringBack(ctx context.Context, id uuid.UUID, paths []string) (*Item, error) {
+	// It can have been deleted in the app since the scan read the list. Then its
 	// files are no longer known, and it stays deleted.
-	if !slices.ContainsFunc(r.FilePaths, func(path string) bool {
+	if !slices.ContainsFunc(paths, func(path string) bool {
 		f, err := s.rw.GetMediaFileByPath(ctx, path)
 		return err == nil && f.Status == "missing"
 	}) {
 		return nil, nil
 	}
-	if err := s.RestoreItemAncestry(ctx, r.ID); errors.Is(err, ErrConflict) {
+	if err := s.RestoreItemAncestry(ctx, id); errors.Is(err, ErrConflict) {
 		return nil, nil // something else has its place by now
 	} else if err != nil {
 		return nil, err
 	}
-	if item, err = s.rw.GetMediaItem(ctx, r.ID); err != nil {
+	item, err := s.rw.GetMediaItem(ctx, id)
+	if err != nil {
 		return nil, err
 	}
-	if cache != nil && cache.OnRecall != nil {
+	if cache := scanCacheFrom(ctx); cache != nil && cache.OnRecall != nil {
 		cache.OnRecall(ctx, &item)
 	}
 	return &item, nil
@@ -241,7 +248,7 @@ func sameDate(a, b *time.Time) bool {
 
 // hasTitle reports whether one of the items at the top has this title.
 func (m rememberedItems) hasTitle(itemType, title string) bool {
-	return slices.ContainsFunc(m[rememberedPlace{itemType: itemType}], func(e *rememberedEntry) bool { return e.Title == title })
+	return slices.ContainsFunc(m.at[rememberedPlace{itemType: itemType}], func(e *rememberedEntry) bool { return e.Title == title })
 }
 
 // addLiveItem adds a new home video to those of liveItems, so that the next file
@@ -352,7 +359,10 @@ func (c *ScanCache) gone(ctx context.Context, path string) bool {
 // rememberedItems is what a library remembers, laid out for looking it up: a
 // scan can add thousands of files while the items of thousands more are
 // remembered.
-type rememberedItems map[rememberedPlace][]*rememberedEntry
+type rememberedItems struct {
+	at   map[rememberedPlace][]*rememberedEntry
+	byID map[uuid.UUID]*rememberedEntry
+}
 
 type rememberedPlace struct {
 	itemType string
@@ -418,15 +428,16 @@ func (c *ScanCache) rememberedItems(ctx context.Context, libraryID uuid.UUID, li
 	}
 	items, err := list(ctx, libraryID)
 	if err != nil {
-		return nil, err
+		return rememberedItems{}, err
 	}
-	out := rememberedItems{}
+	out := rememberedItems{map[rememberedPlace][]*rememberedEntry{}, map[uuid.UUID]*rememberedEntry{}}
 	for _, it := range items {
 		place := rememberedPlace{itemType: it.Type}
 		if it.ParentID != nil {
 			place.parent = *it.ParentID
 		}
-		out[place] = append(out[place], c.entry(it))
+		e := c.entry(it)
+		out.at[place], out.byID[it.ID] = append(out.at[place], e), e
 	}
 	if c != nil {
 		if c.remembered == nil {
@@ -447,7 +458,7 @@ func (m rememberedItems) find(p CreateItemParams) (best *rememberedEntry) {
 		place.parent = *p.ParentID
 	}
 	title, bestRank := rememberedTitle(p.Title), 0
-	for _, e := range m[place] {
+	for _, e := range m.at[place] {
 		if rank := e.rank(&p, title); rank > bestRank {
 			best, bestRank = e, rank
 		}

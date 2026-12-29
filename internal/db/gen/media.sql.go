@@ -1517,6 +1517,44 @@ func (q *Queries) HardDeleteMediaFilesForSubtree(ctx context.Context, id uuid.UU
 	return result.RowsAffected(), nil
 }
 
+const isArtistRenamed = `-- name: IsArtistRenamed :one
+SELECT (older.created_at < newer.created_at
+        AND cardinality(newer.locked_fields) = 0
+        AND NOT EXISTS (
+            SELECT 1
+            FROM media_items al
+            LEFT JOIN media_items t ON t.parent_id = al.id AND t.type = 'track' AND t.deleted_at IS NULL
+            WHERE al.parent_id = newer.id
+              AND al.deleted_at IS NULL
+              AND (al.type <> 'album' OR t.created_at >= newer.created_at))
+        AND NOT EXISTS (
+            SELECT 1
+            FROM track_artists ta
+            JOIN media_items t ON t.id = ta.track_id AND t.deleted_at IS NULL
+            JOIN media_items al ON al.id = t.parent_id
+            WHERE ta.artist_id IN (older.id, newer.id)
+              AND al.parent_id NOT IN (older.id, newer.id)))::boolean AS renamed
+FROM media_items older
+JOIN media_items newer ON newer.id = $1
+WHERE older.id = $2
+`
+
+type IsArtistRenamedParams struct {
+	NewerID uuid.UUID `json:"newer_id"`
+	OlderID uuid.UUID `json:"older_id"`
+}
+
+// Whether an artist can take the place of a newer one, who has the name that the tags of
+// their songs have now. In a watched library the albums get it one after the other, and the
+// first one has made the new artist: all songs there are older than that, as they were on the
+// old one. One that an admin has edited stays, and so does a guest on songs of others.
+func (q *Queries) IsArtistRenamed(ctx context.Context, arg IsArtistRenamedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isArtistRenamed, arg.NewerID, arg.OlderID)
+	var renamed bool
+	err := row.Scan(&renamed)
+	return renamed, err
+}
+
 const listActiveFileRefsForLibrary = `-- name: ListActiveFileRefsForLibrary :many
 SELECT mf.id, mf.media_item_id, mf.file_path
 FROM media_files mf
@@ -1729,6 +1767,87 @@ func (q *Queries) ListAlbumsDatedLikeAnother(ctx context.Context, libraryID uuid
 	for rows.Next() {
 		var i ListAlbumsDatedLikeAnotherRow
 		if err := rows.Scan(&i.ID, &i.OtherID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAlbumsWithSongs = `-- name: ListAlbumsWithSongs :many
+WITH found AS (
+    SELECT t.parent_id AS album_id, count(DISTINCT lower(t.title)) AS songs, false AS own
+    FROM unnest($1::text[]) AS wanted(title)
+    JOIN media_items t ON lower(t.title) = lower(wanted.title)
+    WHERE t.library_id = $2
+      AND t.type = 'track'
+      AND t.deleted_at IS NULL
+    GROUP BY t.parent_id
+    UNION ALL
+    SELECT al.id, 0, true
+    FROM media_items ar
+    JOIN media_items al ON al.parent_id = ar.id
+    WHERE ar.library_id = $2
+      AND ar.type = 'artist'
+      AND ar.parent_id IS NULL
+      AND ar.deleted_at IS NULL
+      AND normalize_dedupe_title(ar.title) = normalize_dedupe_title($3::text)
+      -- Nothing is left of a name in another script.
+      AND (normalize_dedupe_title(ar.title) <> '' OR ar.title = $3::text)
+),
+albums AS (
+    SELECT found.album_id, max(found.songs) AS songs, bool_or(found.own) AS own
+    FROM found
+    GROUP BY found.album_id
+)
+SELECT al.id, al.title, ar.id AS artist_id, ar.title AS artist
+FROM albums
+JOIN media_items al ON al.id = albums.album_id AND al.type = 'album' AND al.deleted_at IS NULL
+JOIN media_items ar ON ar.id = al.parent_id AND ar.deleted_at IS NULL
+ORDER BY albums.songs DESC, (albums.own OR lower(al.title) = lower($4::text)) DESC, al.created_at, al.id
+LIMIT 200
+`
+
+type ListAlbumsWithSongsParams struct {
+	Titles    []string  `json:"titles"`
+	LibraryID uuid.UUID `json:"library_id"`
+	Artist    string    `json:"artist"`
+	Title     string    `json:"title"`
+}
+
+type ListAlbumsWithSongsRow struct {
+	ID       uuid.UUID `json:"id"`
+	Title    string    `json:"title"`
+	ArtistID uuid.UUID `json:"artist_id"`
+	Artist   string    `json:"artist"`
+}
+
+// The albums of a library that have songs with these titles, and those of an artist, the
+// ones with the most of the songs first. New files can be from one of them, if a tagging
+// program has given them other tags and other names in one go (media.FormerSongs).
+func (q *Queries) ListAlbumsWithSongs(ctx context.Context, arg ListAlbumsWithSongsParams) ([]ListAlbumsWithSongsRow, error) {
+	rows, err := q.db.Query(ctx, listAlbumsWithSongs,
+		arg.Titles,
+		arg.LibraryID,
+		arg.Artist,
+		arg.Title,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAlbumsWithSongsRow{}
+	for rows.Next() {
+		var i ListAlbumsWithSongsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.ArtistID,
+			&i.Artist,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2103,9 +2222,9 @@ ranked AS (
     WHERE norm <> ''
     WINDOW w AS (
         PARTITION BY parent_id, norm
-        ORDER BY (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL OR musicbrainz_id IS NOT NULL) DESC,
+        ORDER BY (type <> 'album' AND (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL OR musicbrainz_id IS NOT NULL)) DESC,
                  (poster_path IS NOT NULL) DESC,
-                 (year IS NOT NULL) DESC,
+                 (type <> 'album' AND year IS NOT NULL) DESC,
                  created_at ASC,
                  id ASC
     )
@@ -2136,7 +2255,9 @@ type ListDuplicateChildItemsRow struct {
 // enriched row (external ids > poster > year > oldest). Year mismatches
 // block the merge so a re-release with a different year stays distinct.
 // Except albums: their songs say whether they are one (media.sameAlbums),
-// and those of one album can have several years.
+// and those of one album can have several years. Of these the oldest one
+// with a poster survives, with its plays: another has a year or an id only
+// because its tags are newer.
 // Child rows can rely on original_title (album-tag spellings vary), so
 // coalesce to original_title first. The bracket-strip and season-marker
 // regexes inside normalize_dedupe_title() are no-ops on child titles
@@ -2807,6 +2928,42 @@ func (q *Queries) ListItemsWithSeveralFiles(ctx context.Context, libraryID uuid.
 			&i.FilePaths,
 			&i.FileHashes,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listKnownFiles = `-- name: ListKnownFiles :many
+SELECT mf.file_path, EXISTS (
+    SELECT 1 FROM media_files former
+    WHERE former.media_item_id = mf.media_item_id AND former.status = 'missing' AND former.id <> mf.id
+)::boolean AS renamed
+FROM media_files mf
+WHERE mf.file_path = ANY($1::text[])
+`
+
+type ListKnownFilesRow struct {
+	FilePath string `json:"file_path"`
+	Renamed  bool   `json:"renamed"`
+}
+
+// Which of these files a library knows, and whether the item of one had another file before
+// that is missing now.
+func (q *Queries) ListKnownFiles(ctx context.Context, paths []string) ([]ListKnownFilesRow, error) {
+	rows, err := q.db.Query(ctx, listKnownFiles, paths)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListKnownFilesRow{}
+	for rows.Next() {
+		var i ListKnownFilesRow
+		if err := rows.Scan(&i.FilePath, &i.Renamed); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -5717,7 +5874,7 @@ items AS (
 )
 SELECT mi.id, mi.type, mi.parent_id, mi.title, mi.original_title, mi.year,
        mi.index, mi.disc_number, mi.tmdb_id, mi.musicbrainz_release_group_id,
-       ('title' = ANY(mi.locked_fields))::boolean AS title_edited, items.file_paths
+       mi.duration_ms, ('title' = ANY(mi.locked_fields))::boolean AS title_edited, items.file_paths
 FROM items
 JOIN media_items mi ON mi.id = items.id
 ORDER BY (mi.tmdb_id IS NOT NULL) DESC, mi.created_at, mi.id
@@ -5734,6 +5891,7 @@ type ListRememberedItemsRow struct {
 	DiscNumber                *int32      `json:"disc_number"`
 	TmdbID                    *int32      `json:"tmdb_id"`
 	MusicbrainzReleaseGroupID pgtype.UUID `json:"musicbrainz_release_group_id"`
+	DurationMs                *int64      `json:"duration_ms"`
 	TitleEdited               bool        `json:"title_edited"`
 	FilePaths                 []string    `json:"file_paths"`
 }
@@ -5768,6 +5926,7 @@ func (q *Queries) ListRememberedItems(ctx context.Context, libraryID uuid.UUID) 
 			&i.DiscNumber,
 			&i.TmdbID,
 			&i.MusicbrainzReleaseGroupID,
+			&i.DurationMs,
 			&i.TitleEdited,
 			&i.FilePaths,
 		); err != nil {
@@ -7510,6 +7669,28 @@ func (q *Queries) SetShowEpisodeOrder(ctx context.Context, arg SetShowEpisodeOrd
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setTrackNumber = `-- name: SetTrackNumber :exec
+UPDATE media_items
+SET index       = $1::int,
+    disc_number = $2::int,
+    updated_at  = NOW()
+WHERE id = $3
+  AND type = 'track'
+  AND deleted_at IS NULL
+`
+
+type SetTrackNumberParams struct {
+	TrackIndex *int32    `json:"track_index"`
+	DiscNumber *int32    `json:"disc_number"`
+	ID         uuid.UUID `json:"id"`
+}
+
+// Gives a song another number, or none for the moment (media.RenumberTracks).
+func (q *Queries) SetTrackNumber(ctx context.Context, arg SetTrackNumberParams) error {
+	_, err := q.db.Exec(ctx, setTrackNumber, arg.TrackIndex, arg.DiscNumber, arg.ID)
+	return err
 }
 
 const softDeleteEmptyContainerItems = `-- name: SoftDeleteEmptyContainerItems :exec

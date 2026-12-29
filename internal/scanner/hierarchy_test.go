@@ -417,6 +417,18 @@ func (m *mockMediaService) ListShowFiles(context.Context, uuid.UUID) ([]media.Sh
 func (m *mockMediaService) ListAlbumSongs(context.Context, []uuid.UUID) ([]media.AlbumTrack, error) {
 	return m.albumSongs, m.mixedErr
 }
+func (m *mockMediaService) ListAlbumsWithSongs(context.Context, uuid.UUID, string, string, []media.AlbumSong) ([]media.KnownAlbum, error) {
+	return nil, m.mixedErr
+}
+func (m *mockMediaService) ScannedSongs(context.Context, []media.AlbumSong) ([]media.ScannedSong, error) {
+	return nil, m.mixedErr
+}
+func (m *mockMediaService) RenumberTracks(context.Context, uuid.UUID, []media.TrackNumber) error {
+	return nil
+}
+func (m *mockMediaService) RecallSong(context.Context, media.AlbumTrack) (bool, error) {
+	return true, nil
+}
 func (m *mockMediaService) ListUnevenAlbums(context.Context, uuid.UUID) ([]uuid.UUID, error) {
 	return m.unevenAlbums, m.mixedErr
 }

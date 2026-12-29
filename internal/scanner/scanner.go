@@ -136,8 +136,12 @@ type MediaService interface {
 	ListShowFiles(ctx context.Context, libraryID uuid.UUID) ([]media.ShowFiles, error)
 	ListItemsWithSeveralFiles(ctx context.Context, libraryID uuid.UUID) ([]media.ItemFiles, error)
 	ListAlbumSongs(ctx context.Context, albums []uuid.UUID) ([]media.AlbumTrack, error)
+	ListAlbumsWithSongs(ctx context.Context, libraryID uuid.UUID, artist, title string, songs []media.AlbumSong) ([]media.KnownAlbum, error)
+	ScannedSongs(ctx context.Context, songs []media.AlbumSong) ([]media.ScannedSong, error)
+	RecallSong(ctx context.Context, song media.AlbumTrack) (bool, error)
 	ListUnevenAlbums(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error)
 	MoveTrack(ctx context.Context, id, albumID uuid.UUID) error
+	RenumberTracks(ctx context.Context, albumID uuid.UUID, numbers []media.TrackNumber) error
 	ListChildren(ctx context.Context, parentID uuid.UUID) ([]media.Item, error)
 	ListRetitledArtists(ctx context.Context, libraryID uuid.UUID) ([]media.RetitledArtist, error)
 	ListAlbumsDatedLikeAnother(ctx context.Context, libraryID uuid.UUID) ([]media.AlbumPair, error)
@@ -704,6 +708,9 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 		s.logger.WarnContext(ctx, "list the items of missing files failed; trying again with the first new file",
 			"library_id", libraryID, "err", err)
 	}
+	if libraryType == "music" {
+		state.filesGone = !fullScan || state.lacks(filePaths)
+	}
 	if fullScan && libraryType == "music" {
 		s.takeAlbumsApart(ctx, libraryID, state, parsingRoots)
 	}
@@ -783,6 +790,7 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	// drop it so a long enrichment phase doesn't hold a row per file. (Every
 	// reader was a file goroutine, and wg.Wait has seen them all finish.)
 	state.files = nil
+	s.renumberSongs(ctx, state)
 	if len(state.apart) > 0 {
 		if err := s.media.RemeasureAlbumsOf(ctx, state.apart); err != nil {
 			s.logger.WarnContext(ctx, "have albums measured again failed", "library_id", libraryID, "err", err)

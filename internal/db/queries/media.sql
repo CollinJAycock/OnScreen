@@ -206,7 +206,9 @@ ORDER BY mi.id;
 -- enriched row (external ids > poster > year > oldest). Year mismatches
 -- block the merge so a re-release with a different year stays distinct.
 -- Except albums: their songs say whether they are one (media.sameAlbums),
--- and those of one album can have several years.
+-- and those of one album can have several years. Of these the oldest one
+-- with a poster survives, with its plays: another has a year or an id only
+-- because its tags are newer.
 -- Child rows can rely on original_title (album-tag spellings vary), so
 -- coalesce to original_title first. The bracket-strip and season-marker
 -- regexes inside normalize_dedupe_title() are no-ops on child titles
@@ -235,9 +237,9 @@ ranked AS (
     WHERE norm <> ''
     WINDOW w AS (
         PARTITION BY parent_id, norm
-        ORDER BY (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL OR musicbrainz_id IS NOT NULL) DESC,
+        ORDER BY (type <> 'album' AND (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL OR musicbrainz_id IS NOT NULL)) DESC,
                  (poster_path IS NOT NULL) DESC,
-                 (year IS NOT NULL) DESC,
+                 (type <> 'album' AND year IS NOT NULL) DESC,
                  created_at ASC,
                  id ASC
     )
@@ -492,6 +494,31 @@ WHERE a.id = @id AND a.type = 'artist' AND a.deleted_at IS NULL
       JOIN media_items t ON t.id = ta.track_id AND t.deleted_at IS NULL
       JOIN media_items al ON al.id = t.parent_id
       WHERE ta.artist_id = a.id AND al.parent_id IS DISTINCT FROM a.id);
+
+-- name: IsArtistRenamed :one
+-- Whether an artist can take the place of a newer one, who has the name that the tags of
+-- their songs have now. In a watched library the albums get it one after the other, and the
+-- first one has made the new artist: all songs there are older than that, as they were on the
+-- old one. One that an admin has edited stays, and so does a guest on songs of others.
+SELECT (older.created_at < newer.created_at
+        AND cardinality(newer.locked_fields) = 0
+        AND NOT EXISTS (
+            SELECT 1
+            FROM media_items al
+            LEFT JOIN media_items t ON t.parent_id = al.id AND t.type = 'track' AND t.deleted_at IS NULL
+            WHERE al.parent_id = newer.id
+              AND al.deleted_at IS NULL
+              AND (al.type <> 'album' OR t.created_at >= newer.created_at))
+        AND NOT EXISTS (
+            SELECT 1
+            FROM track_artists ta
+            JOIN media_items t ON t.id = ta.track_id AND t.deleted_at IS NULL
+            JOIN media_items al ON al.id = t.parent_id
+            WHERE ta.artist_id IN (older.id, newer.id)
+              AND al.parent_id NOT IN (older.id, newer.id)))::boolean AS renamed
+FROM media_items older
+JOIN media_items newer ON newer.id = @newer_id
+WHERE older.id = @older_id;
 
 -- name: ListRetitledArtists :many
 -- The artists of a library that an admin has given another name, with a file of each album:
@@ -2057,6 +2084,16 @@ RETURNING id, media_item_id, file_path, file_size, container, video_codec,
        integrity_status, integrity_checked_at, integrity_detail, dv_profile,
        edition, part_index, replaygain_source, video_profile, video_level;
 
+-- name: ListKnownFiles :many
+-- Which of these files a library knows, and whether the item of one had another file before
+-- that is missing now.
+SELECT mf.file_path, EXISTS (
+    SELECT 1 FROM media_files former
+    WHERE former.media_item_id = mf.media_item_id AND former.status = 'missing' AND former.id <> mf.id
+)::boolean AS renamed
+FROM media_files mf
+WHERE mf.file_path = ANY(sqlc.arg('paths')::text[]);
+
 -- name: ListRememberedItems :many
 -- The items of a library that are hidden because their files are missing, with
 -- the paths of these files: their own, and those of the hidden items below them.
@@ -2090,7 +2127,7 @@ items AS (
 )
 SELECT mi.id, mi.type, mi.parent_id, mi.title, mi.original_title, mi.year,
        mi.index, mi.disc_number, mi.tmdb_id, mi.musicbrainz_release_group_id,
-       ('title' = ANY(mi.locked_fields))::boolean AS title_edited, items.file_paths
+       mi.duration_ms, ('title' = ANY(mi.locked_fields))::boolean AS title_edited, items.file_paths
 FROM items
 JOIN media_items mi ON mi.id = items.id
 ORDER BY (mi.tmdb_id IS NOT NULL) DESC, mi.created_at, mi.id;
@@ -2601,6 +2638,16 @@ WHERE id = sqlc.arg('id')
   AND ((index IS NULL AND sqlc.narg('track_index')::int IS NOT NULL)
        OR (disc_number IS NULL AND sqlc.narg('disc_number')::int IS NOT NULL));
 
+-- name: SetTrackNumber :exec
+-- Gives a song another number, or none for the moment (media.RenumberTracks).
+UPDATE media_items
+SET index       = sqlc.narg('track_index')::int,
+    disc_number = sqlc.narg('disc_number')::int,
+    updated_at  = NOW()
+WHERE id = sqlc.arg('id')
+  AND type = 'track'
+  AND deleted_at IS NULL;
+
 -- name: ListFoldedTrackItemIDs :many
 -- Tracks in a library that hold two or more active files. A track is one
 -- recording, so this is either a genuine second copy (the same song as FLAC
@@ -2629,6 +2676,42 @@ WHERE t.parent_id = ANY(sqlc.arg('album_ids')::uuid[])
   AND t.type = 'track'
   AND t.deleted_at IS NULL
 ORDER BY mf.created_at, mf.file_path;
+
+-- name: ListAlbumsWithSongs :many
+-- The albums of a library that have songs with these titles, and those of an artist, the
+-- ones with the most of the songs first. New files can be from one of them, if a tagging
+-- program has given them other tags and other names in one go (media.FormerSongs).
+WITH found AS (
+    SELECT t.parent_id AS album_id, count(DISTINCT lower(t.title)) AS songs, false AS own
+    FROM unnest(sqlc.arg('titles')::text[]) AS wanted(title)
+    JOIN media_items t ON lower(t.title) = lower(wanted.title)
+    WHERE t.library_id = sqlc.arg('library_id')
+      AND t.type = 'track'
+      AND t.deleted_at IS NULL
+    GROUP BY t.parent_id
+    UNION ALL
+    SELECT al.id, 0, true
+    FROM media_items ar
+    JOIN media_items al ON al.parent_id = ar.id
+    WHERE ar.library_id = sqlc.arg('library_id')
+      AND ar.type = 'artist'
+      AND ar.parent_id IS NULL
+      AND ar.deleted_at IS NULL
+      AND normalize_dedupe_title(ar.title) = normalize_dedupe_title(sqlc.arg('artist')::text)
+      -- Nothing is left of a name in another script.
+      AND (normalize_dedupe_title(ar.title) <> '' OR ar.title = sqlc.arg('artist')::text)
+),
+albums AS (
+    SELECT found.album_id, max(found.songs) AS songs, bool_or(found.own) AS own
+    FROM found
+    GROUP BY found.album_id
+)
+SELECT al.id, al.title, ar.id AS artist_id, ar.title AS artist
+FROM albums
+JOIN media_items al ON al.id = albums.album_id AND al.type = 'album' AND al.deleted_at IS NULL
+JOIN media_items ar ON ar.id = al.parent_id AND ar.deleted_at IS NULL
+ORDER BY albums.songs DESC, (albums.own OR lower(al.title) = lower(sqlc.arg('title')::text)) DESC, al.created_at, al.id
+LIMIT 200;
 
 -- name: ListUnevenAlbums :many
 -- The albums of a library where a song has several files, or the songs have several

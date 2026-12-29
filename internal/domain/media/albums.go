@@ -537,13 +537,23 @@ func (s *Service) songsOfAlbums(ctx context.Context, libraryID uuid.UUID, albums
 	return songs, nil
 }
 
-// songsOf are the songs of an album whose files are missing.
-func (m rememberedItems) songsOf(album uuid.UUID) (songs []AlbumSong) {
-	for _, t := range m[rememberedPlace{itemType: "track", parent: album}] {
+// tracksOf are the songs of an album whose files are missing.
+func (m rememberedItems) tracksOf(album uuid.UUID) (tracks []AlbumTrack) {
+	for _, t := range m.at[rememberedPlace{itemType: "track", parent: album}] {
 		for _, path := range t.FilePaths {
-			songs = append(songs, AlbumSong{Path: path, Title: t.Title, Disc: valueOr(t.DiscNumber, 0), Number: valueOr(t.Index, 0),
-				Year: valueOr(t.Year, 0), ReleaseGroup: valueOr(t.ReleaseGroup, uuid.Nil)})
+			tracks = append(tracks, AlbumTrack{AlbumID: album, TrackID: t.ID, AlbumSong: AlbumSong{
+				Path: path, Title: t.Title, Disc: valueOr(t.DiscNumber, 0), Number: valueOr(t.Index, 0),
+				Year: valueOr(t.Year, 0), ReleaseGroup: valueOr(t.ReleaseGroup, uuid.Nil),
+				Length: func() time.Duration { return time.Duration(valueOr(t.DurationMS, 0)) * time.Millisecond },
+			}})
 		}
+	}
+	return tracks
+}
+
+func (m rememberedItems) songsOf(album uuid.UUID) (songs []AlbumSong) {
+	for _, t := range m.tracksOf(album) {
+		songs = append(songs, t.AlbumSong)
 	}
 	return songs
 }
@@ -552,7 +562,7 @@ func (m rememberedItems) songsOf(album uuid.UUID) (songs []AlbumSong) {
 func (m rememberedItems) findAlbum(p CreateItemParams) *rememberedEntry {
 	var albums []albumCandidate
 	var found []*rememberedEntry
-	for _, e := range m[rememberedPlace{itemType: p.Type, parent: *p.ParentID}] {
+	for _, e := range m.at[rememberedPlace{itemType: p.Type, parent: *p.ParentID}] {
 		album := albumCandidate{songs: m.songsOf(e.ID)}
 		if !SameTitle(e.Title, p.Title) {
 			if !e.TitleEdited {
@@ -650,6 +660,53 @@ func (s *Service) MoveTrack(ctx context.Context, id, albumID uuid.UUID) error {
 			return ErrConflict
 		}
 		return fmt.Errorf("move track %s: %w", id, err)
+	}
+	return nil
+}
+
+// TrackNumber is the number that a song has in its files now.
+type TrackNumber struct {
+	ID     uuid.UUID
+	Number int
+	Disc   *int
+}
+
+// RenumberTracks gives songs of an album other numbers. One that another song has is only free
+// if that gets another one too.
+func (s *Service) RenumberTracks(ctx context.Context, albumID uuid.UUID, numbers []TrackNumber) error {
+	songs, err := s.rw.ListMediaItemChildren(ctx, albumID)
+	if err != nil {
+		return fmt.Errorf("list the songs of %s: %w", albumID, err)
+	}
+	numbers = slices.DeleteFunc(slices.Clone(numbers), func(n TrackNumber) bool {
+		return !slices.ContainsFunc(songs, func(song Item) bool { return song.ID == n.ID })
+	})
+	for refused := true; refused; {
+		taken := map[songPlace]bool{}
+		for _, song := range songs {
+			if song.Index != nil && !slices.ContainsFunc(numbers, func(n TrackNumber) bool { return n.ID == song.ID }) {
+				taken[songPlace{TrackDisc(song.DiscNumber), *song.Index}] = true
+			}
+		}
+		i := slices.IndexFunc(numbers, func(n TrackNumber) bool {
+			place := songPlace{TrackDisc(n.Disc), n.Number}
+			defer func() { taken[place] = true }()
+			return taken[place]
+		})
+		if refused = i >= 0; refused {
+			numbers = slices.Delete(numbers, i, i+1)
+		}
+	}
+	// First without any, as two can have changed theirs.
+	for _, n := range numbers {
+		if err := s.rw.SetTrackNumber(ctx, n.ID, nil, n.Disc); err != nil {
+			return fmt.Errorf("renumber track %s: %w", n.ID, err)
+		}
+	}
+	for _, n := range numbers {
+		if err := s.rw.SetTrackNumber(ctx, n.ID, &n.Number, n.Disc); err != nil {
+			return fmt.Errorf("renumber track %s: %w", n.ID, err)
+		}
 	}
 	return nil
 }

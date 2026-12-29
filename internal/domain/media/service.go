@@ -407,6 +407,7 @@ type Querier interface {
 	// audiobook chapter's index, where they are NULL, leaving stored values
 	// alone. Reports whether the row changed.
 	FillTrackPosition(ctx context.Context, id uuid.UUID, index, disc *int) (bool, error)
+	SetTrackNumber(ctx context.Context, id uuid.UUID, number, disc *int) error
 	// ListFoldedTrackItemIDs lists the tracks in a library that hold two or
 	// more active files.
 	ListFoldedTrackItemIDs(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error)
@@ -480,6 +481,12 @@ type Querier interface {
 	ListShowFiles(ctx context.Context, libraryID uuid.UUID) ([]ShowFiles, error)
 	ListItemsWithSeveralFiles(ctx context.Context, libraryID uuid.UUID) ([]ItemFiles, error)
 	ListAlbumSongs(ctx context.Context, albums []uuid.UUID) ([]AlbumTrack, error)
+	// ListAlbumsWithSongs returns the live albums that have songs with these titles, and
+	// those of the artist, without their Songs.
+	ListAlbumsWithSongs(ctx context.Context, libraryID uuid.UUID, artist, title string, titles []string) ([]KnownAlbum, error)
+	// ListKnownFiles returns those of the files that are known. The value says whether the
+	// item had another file before that is missing now.
+	ListKnownFiles(ctx context.Context, paths []string) (map[string]bool, error)
 	ListUnevenAlbums(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error)
 	ListAlbumsDatedLikeAnother(ctx context.Context, libraryID uuid.UUID) ([]AlbumPair, error)
 	RemeasureAlbumsOf(ctx context.Context, paths []string) error
@@ -492,6 +499,9 @@ type Querier interface {
 	// name; false if it isn't the artist's to give.
 	RefileMusicItem(ctx context.Context, id uuid.UUID, p CreateItemParams) error
 	RenameArtist(ctx context.Context, id uuid.UUID, p CreateItemParams) (bool, error)
+	// IsArtistRenamed reports whether a newer artist is only there because the songs of an
+	// older one got that name one after the other.
+	IsArtistRenamed(ctx context.Context, older, newer uuid.UUID) (bool, error)
 	ListRetitledArtists(ctx context.Context, libraryID uuid.UUID) ([]RetitledArtist, error)
 	// ListTitlesInFolder returns the live films, shows and books with active files
 	// below a folder. ListSharedArt returns the titles that have a picture in common.
@@ -2288,6 +2298,10 @@ func (s *Service) FindOrCreateHierarchyItem(ctx context.Context, p CreateItemPar
 	}
 
 	if found := s.findHierarchyItem(ctx, p); found != nil {
+		found, err := s.renamedArtist(ctx, found, p)
+		if err != nil {
+			return nil, fmt.Errorf("rename artist: %w", err)
+		}
 		return remember(found), nil
 	}
 	if back, err := s.recall(ctx, p); err != nil {
@@ -2456,6 +2470,30 @@ func (s *Service) moveOrCreate(ctx context.Context, p CreateItemParams) (Item, e
 		}
 	}
 	return s.rw.CreateMediaItem(ctx, p)
+}
+
+// renamedArtist returns the artist whom the songs were by until now, instead of one who has
+// been found by the name that all of them have now, if that one has only come with the first
+// ones that had it (IsArtistRenamed). The older one gets the name and the albums.
+func (s *Service) renamedArtist(ctx context.Context, found *Item, p CreateItemParams) (*Item, error) {
+	if p.Type != "artist" || p.FormerItem == nil || *p.FormerItem == found.ID || p.Corrected == nil {
+		return found, nil
+	}
+	if renamed, err := s.rw.IsArtistRenamed(ctx, *p.FormerItem, found.ID); err != nil || !renamed {
+		return found, err
+	}
+	older := p.Corrected()
+	if older == nil || older.ID != *p.FormerItem {
+		return found, nil
+	}
+	if err := s.applyDedupePairs(ctx, []DuplicatePair{{LoserID: found.ID, SurvivorID: older.ID}}, p.Type, &DedupeResult{}); err != nil {
+		return nil, err
+	}
+	if _, err := s.rw.RenameArtist(ctx, older.ID, p); err != nil {
+		return nil, err
+	}
+	item, err := s.rw.GetMediaItem(ctx, older.ID)
+	return &item, err
 }
 
 func mapNotFound(err error) error {

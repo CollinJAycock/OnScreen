@@ -437,7 +437,7 @@ func TestAlbumOf_KnownSong(t *testing.T) {
 			if tc.misfiled {
 				st.misfiled["/m/a/01 A.flac"] = uuid.Nil
 			}
-			gotArtist, gotAlbum, err := newTestScanner(svc).albumOf(withScanState(context.Background(), st), library, "/m/a/01 A.flac", &MusicTags{AlbumArtist: "Weezer", Album: "Weezer", Title: "A", Track: 1}, &song.ID, nil)
+			gotArtist, gotAlbum, err := newTestScanner(svc).albumOf(withScanState(context.Background(), st), library, "/m/a/01 A.flac", &MusicTags{AlbumArtist: "Weezer", Album: "Weezer", Title: "A", Track: 1}, album, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

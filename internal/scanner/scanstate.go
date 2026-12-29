@@ -56,6 +56,19 @@ type scanState struct {
 	retitledOnce sync.Once
 	retitled     []retitledArtist
 
+	// filesGone is set in a music library if some of its files can be gone. Then a new file
+	// may be one of them (Scanner.formerSong). former has what is known about that, by the
+	// first file of each album in a folder, and successors the new files that have songs of
+	// an album now.
+	filesGone    bool
+	former       sync.Map
+	successorsMu sync.Mutex
+	successors   map[uuid.UUID][]media.AlbumTrack
+
+	// numbers are those that songs have in their files now, if they had others
+	// (Scanner.renumberSongs). Values are numberOn, by song.
+	numbers sync.Map
+
 	// touched collects the items this run touched: each processed file's
 	// owner before the scan (the row it was found on) and after it. A
 	// directory scan limits its empty-item cleanup and its dedupe to these

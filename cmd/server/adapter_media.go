@@ -174,6 +174,10 @@ func (a *mediaAdapter) UpdateMediaItemLyrics(ctx context.Context, id uuid.UUID, 
 	})
 }
 
+func (a *mediaAdapter) SetTrackNumber(ctx context.Context, id uuid.UUID, number, disc *int) error {
+	return a.q.SetTrackNumber(ctx, gen.SetTrackNumberParams{ID: id, TrackIndex: intPtrToInt32Ptr(number), DiscNumber: intPtrToInt32Ptr(disc)})
+}
+
 func (a *mediaAdapter) FillTrackPosition(ctx context.Context, id uuid.UUID, index, disc *int) (bool, error) {
 	n, err := a.q.FillTrackPosition(ctx, gen.FillTrackPositionParams{
 		ID:         id,
@@ -401,6 +405,30 @@ func (a *mediaAdapter) ListAlbumSongs(ctx context.Context, albums []uuid.UUID) (
 	return out, nil
 }
 
+func (a *mediaAdapter) ListAlbumsWithSongs(ctx context.Context, libraryID uuid.UUID, artist, title string, titles []string) ([]media.KnownAlbum, error) {
+	rows, err := a.q.ListAlbumsWithSongs(ctx, gen.ListAlbumsWithSongsParams{LibraryID: libraryID, Artist: artist, Title: title, Titles: titles})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.KnownAlbum, len(rows))
+	for i, r := range rows {
+		out[i] = media.KnownAlbum{ID: r.ID, Title: r.Title, ArtistID: r.ArtistID, Artist: r.Artist}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListKnownFiles(ctx context.Context, paths []string) (map[string]bool, error) {
+	rows, err := a.q.ListKnownFiles(ctx, paths)
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		known[r.FilePath] = r.Renamed
+	}
+	return known, nil
+}
+
 func (a *mediaAdapter) ListUnevenAlbums(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error) {
 	return a.q.ListUnevenAlbums(ctx, libraryID)
 }
@@ -576,6 +604,10 @@ func (a *mediaAdapter) RenameArtist(ctx context.Context, id uuid.UUID, p media.C
 	return n > 0, err
 }
 
+func (a *mediaAdapter) IsArtistRenamed(ctx context.Context, older, newer uuid.UUID) (bool, error) {
+	return a.q.IsArtistRenamed(ctx, gen.IsArtistRenamedParams{OlderID: older, NewerID: newer})
+}
+
 func (a *mediaAdapter) ListRetitledArtists(ctx context.Context, libraryID uuid.UUID) ([]media.RetitledArtist, error) {
 	rows, err := a.q.ListRetitledArtists(ctx, libraryID)
 	if err != nil {
@@ -625,7 +657,7 @@ func (a *mediaAdapter) ListRememberedItems(ctx context.Context, libraryID uuid.U
 		out[i] = media.RememberedItem{
 			ID: r.ID, Type: r.Type, Title: r.Title, OriginalTitle: r.OriginalTitle, Year: int32PtrToIntPtr(r.Year),
 			Index: int32PtrToIntPtr(r.Index), DiscNumber: int32PtrToIntPtr(r.DiscNumber), TMDBID: int32PtrToIntPtr(r.TmdbID),
-			TitleEdited: r.TitleEdited, FilePaths: r.FilePaths,
+			DurationMS: r.DurationMs, TitleEdited: r.TitleEdited, FilePaths: r.FilePaths,
 		}
 		if r.MusicbrainzReleaseGroupID.Valid {
 			group := uuid.UUID(r.MusicbrainzReleaseGroupID.Bytes)

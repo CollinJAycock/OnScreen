@@ -175,9 +175,15 @@ API change lands only when every first-party client moves with it — see
   next scan made a new album with new songs, and the plays, favourites and your edits
   stayed behind on the old one. The album and the artist now get the new title if all of
   their files have it. If only some do, these become an album of their own, and the
-  songs take their plays along. A corrected song title is taken over as well. What you
-  have named in OnScreen stays so. If a tagging program also gives the files other names,
-  they are new files to the server, and the plays are still lost.
+  songs take their plays along. A corrected song title is taken over as well, and so is
+  a corrected track number, which the server ignored for a song that it knew. What you
+  have named in OnScreen stays so.
+- **The plays also stay if a tagging program gives the files other names.** MusicBrainz
+  Picard does that when "Rename files" or "Move files" is on. To the server these were
+  new files. Now it recognises the songs by their titles, track numbers and lengths, if
+  the old files are gone. It takes most songs of an album for that. When it isn't sure,
+  it still makes a new album: a loose song that had both another artist and another album
+  loses its plays, and so does an album whose songs had no titles.
 - **Artists and albums get their pictures and descriptions again.** Artist pictures,
   biographies, album covers, descriptions and genres come from TheAudioDB. It no
   longer takes the key that came with OnScreen, and its English texts have another

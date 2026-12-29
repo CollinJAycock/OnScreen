@@ -129,3 +129,88 @@ func TestFindAlbum_CorrectedInTwoSteps(t *testing.T) {
 		})
 	}
 }
+
+// artistShelf has two artists, and the newer one has the name that is asked for.
+type artistShelf struct {
+	*mockQuerier
+	older, newer uuid.UUID
+	renamed      bool // IsArtistRenamed
+	renamedErr   error
+	renameErr    error
+}
+
+func (q *artistShelf) ReparentMediaItem(_ context.Context, id uuid.UUID, parent *uuid.UUID) error {
+	item := q.items[id]
+	item.ParentID = parent
+	q.items[id] = item
+	return nil
+}
+
+func (q *artistShelf) IsArtistRenamed(_ context.Context, older, newer uuid.UUID) (bool, error) {
+	return q.renamed && older == q.older && newer == q.newer, q.renamedErr
+}
+
+func (q *artistShelf) RenameArtist(ctx context.Context, id uuid.UUID, p CreateItemParams) (bool, error) {
+	if q.renameErr != nil {
+		return false, q.renameErr
+	}
+	return q.mockQuerier.RenameArtist(ctx, id, p)
+}
+
+// In a watched library, the albums of an artist get another name one after the other, and the
+// first one makes a new artist. When all have it, the old one takes the name and the albums.
+func TestFindOrCreateHierarchyItem_ArtistRenamedInSteps(t *testing.T) {
+	broken := errors.New("connection lost")
+	for _, tc := range []struct {
+		name string
+		as   func(q *artistShelf, p *CreateItemParams)
+		old  bool // the old one has the name now
+		err  bool
+	}{
+		{name: "all have it now", old: true},
+		{name: "the new one has songs of its own", as: func(q *artistShelf, _ *CreateItemParams) { q.renamed = false }},
+		{name: "not all have it", as: func(_ *artistShelf, p *CreateItemParams) { p.Corrected = func() *Item { return nil } }},
+		{name: "a third one is called so in the files", as: func(_ *artistShelf, p *CreateItemParams) {
+			p.Corrected = func() *Item { return &Item{ID: uuid.New(), Type: "artist", Title: "Sir Elton"} }
+		}},
+		{name: "a new file", as: func(_ *artistShelf, p *CreateItemParams) { p.FormerItem = nil }},
+		{name: "nobody asks whether it was corrected", as: func(_ *artistShelf, p *CreateItemParams) { p.Corrected = nil }},
+		{name: "the songs are on the new one already", as: func(q *artistShelf, p *CreateItemParams) { q.older, p.FormerItem = q.newer, &q.newer }},
+		{name: "the database is away", as: func(q *artistShelf, _ *CreateItemParams) { q.renamedErr = broken }, err: true},
+		{name: "the database is away for the name", as: func(q *artistShelf, _ *CreateItemParams) { q.renameErr = broken }, err: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := &artistShelf{mockQuerier: newMockQuerier(), renamed: true}
+			add := func(kind, title string, parent *uuid.UUID) uuid.UUID {
+				id := uuid.New()
+				q.items[id] = Item{ID: id, Type: kind, Title: title, ParentID: parent}
+				return id
+			}
+			q.older, q.newer = add("artist", "Elton Jon", nil), add("artist", "Elton John", nil)
+			old, album := q.older, add("album", "Blue Moves", &q.newer)
+			p := CreateItemParams{Type: "artist", Title: "Elton John", FormerItem: &old, Corrected: func() *Item { item := q.items[old]; return &item }}
+			if tc.as != nil {
+				tc.as(q, &p)
+			}
+			ctx := WithScanCache(context.Background(), NewScanCache(0))
+			for range 2 { // from the database, and from the scan's cache
+				got, err := NewService(q, q, nil).FindOrCreateHierarchyItem(ctx, p)
+				if tc.err {
+					if !errors.Is(err, broken) {
+						t.Errorf("got %v, %v, want the error", got, err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (got.ID == old) != tc.old || got.Title != "Elton John" || *q.items[album].ParentID != got.ID {
+					t.Errorf("the old artist: %v, called %q, with the album: %v; want %v", got.ID == old, got.Title, *q.items[album].ParentID == got.ID, tc.old)
+				}
+			}
+			if want := map[bool]int{true: 2, false: 3}[tc.old]; len(q.items) != want {
+				t.Errorf("%d items are left, want %d", len(q.items), want)
+			}
+		})
+	}
+}

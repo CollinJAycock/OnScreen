@@ -246,6 +246,91 @@ func TestIntegration_Retagged_TwoDiscs(t *testing.T) {
 	}
 }
 
+// The library is watched, and each album of an artist gets the corrected name on its own. The
+// first scan makes a new artist for it. When the last album has the name, the old one takes it
+// back: that has the favourite, and what an admin has edited.
+func TestIntegration_Retagged_AlbumAfterAlbum(t *testing.T) {
+	f := newMissingFixture(t, "music")
+	albums := []string{"Blue Moves", "Madman", "Honky Chateau"}
+	tag := func(album, artist string) []string {
+		return f.putAlbum(album, artist, album, "01 First of "+album, "02 Second")
+	}
+	var paths []string
+	for _, album := range albums {
+		paths = append(paths, tag(album, "Elton Jon")...)
+	}
+	f.scan()
+	entries := f.entriesOf(paths)
+	artist := f.above(entries[0])[1]
+	f.use(artist)
+	f.favourite(artist)
+	for i, album := range albums {
+		f.scanFolder(tag(album, "Elton John")[0])
+		if isNew := f.above(f.entriesOf(paths)[0])[1] != artist; isNew != (i < len(albums)-1) {
+			t.Errorf("%s: a new artist: %v", album, isNew)
+		}
+		f.wantEntriesOf(album, paths, entries)
+	}
+	var want []string
+	for _, album := range albums {
+		want = append(want, "Elton John / "+album+": 01 First of "+album+", 02 Second")
+	}
+	f.wantMusic("at the end", want...)
+	if !f.isFavourite(artist) {
+		t.Error("the artist isn't a favourite any more")
+	}
+	f.wantUsed("at the end", artist)
+	f.scan()
+	f.wantMusic("after a full scan", want...)
+}
+
+// Somebody corrects the order of the songs.
+func TestIntegration_Retagged_Numbers(t *testing.T) {
+	const before = "Elton John / Blue Moves: 01 Tonight, 02 Chameleon, 03 Cage, 04 Boogie Pilgrim x2"
+	for _, tc := range []struct {
+		name string
+		now  []string // "02 Cage" is the number that this song has now
+		want string
+	}{
+		{"two have changed places", []string{"03 Chameleon", "02 Cage"}, "01 Tonight, 02 Cage, 03 Chameleon, 04 Boogie Pilgrim x2"},
+		{"all are one further on", []string{"02 Tonight", "03 Chameleon", "04 Cage", "05 Boogie Pilgrim", "05 Boogie Pilgrim.mp3"}, "02 Tonight, 03 Chameleon, 04 Cage, 05 Boogie Pilgrim x2"},
+		{"one is on the second disc", []string{"2-01 Cage"}, "01 Tonight, 02 Chameleon, 04 Boogie Pilgrim x2, 2-01 Cage"},
+		{"another song has the number", []string{"01 Cage"}, "01 Tonight, 02 Chameleon, 03 Cage, 04 Boogie Pilgrim x2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newMissingFixture(t, "music")
+			paths := f.putAlbum("Blue Moves", "Elton John", "Blue Moves", "01 Tonight", "02 Chameleon", "03 Cage", "04 Boogie Pilgrim", "04 Boogie Pilgrim.mp3")
+			f.scan()
+			f.wantMusic("before", before)
+			entries := f.entriesOf(paths)
+			for _, entry := range entries[:4] {
+				f.use(entry)
+			}
+			for _, song := range tc.now {
+				number, name, _ := strings.Cut(song, " ")
+				ext := filepath.Ext(name)
+				for i, path := range paths {
+					if was := filepath.Base(path)[3:]; was == name || ext == "" && was == name+".flac" {
+						tags := []string{"ARTIST=Elton John", "ALBUM=Blue Moves", "TITLE=" + strings.TrimSuffix(name, ext), "GENRE=Rock"}
+						if disc, on, ok := strings.Cut(number, "-"); ok {
+							tags, number = append(tags, "DISCNUMBER="+disc), on
+						}
+						f.put("Blue Moves/"+filepath.Base(paths[i]), append(tags, "TRACKNUMBER="+number)...)
+					}
+				}
+			}
+			for _, when := range []string{"with other numbers", "after one more scan"} {
+				f.scan()
+				f.wantMusic(when, "Elton John / Blue Moves: "+tc.want)
+				f.wantEntriesOf(when, paths, entries)
+			}
+			for _, entry := range entries[:4] {
+				f.wantUsed("with other numbers", entry)
+			}
+		})
+	}
+}
+
 // A CD was ripped without titles, and gets them later.
 func TestIntegration_Retagged_FirstTitles(t *testing.T) {
 	f := newMissingFixture(t, "music")
