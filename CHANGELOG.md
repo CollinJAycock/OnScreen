@@ -176,8 +176,10 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   now says that it took too long and asks for the password again.
 - **Recovery codes can be typed on a phone.** They have letters, but some of the
   fields that take one opened the keypad with digits only, so a code could only be
-  pasted. In a phone's browser that is fixed for Settings ▸ Backup and Settings ▸
-  Transcode ▸ Show full values.
+  pasted. The phone app gets a "Use a recovery code instead" button with its next
+  update, at sign-in and for turning two-factor off, and then says why a code was
+  refused instead of "HTTP 401". In a phone's browser, Settings ▸ Backup and
+  Settings ▸ Transcode ▸ Show full values open the usual keyboard.
 - **Two-factor codes can be typed with a gap,** as authenticator apps show them
   ("123 456"). The right code was refused then, and counted as a wrong one.
 - **A wrong PIN counted twice** when switching to a profile in the web app, so the

@@ -29,6 +29,9 @@
     <string name="pair_totp_prompt">Escribe el código de 6 dígitos de tu app de autenticación o un código de recuperación.</string>
     <string name="pair_totp_code">Código</string>
     <string name="pair_totp_verify">Verificar</string>
+    <string name="totp_recovery_code">Código de recuperación</string>
+    <string name="totp_use_recovery">Usar un código de recuperación</string>
+    <string name="totp_use_authenticator">Usar un código de la app de autenticación</string>
     <string name="pair_claim_title">Abre /pair en un portátil</string>
     <string name="pair_claim_hint">Inicia sesión en tu servidor en un navegador y escribe este código.</string>
     <string name="pair_error_http">El servidor devolvió HTTP %1$d desde %2$s</string>

@@ -140,7 +140,7 @@ class PairViewModel @Inject constructor(
                 authRepo.verifyTotp(challengeToken, code)
                 _state.value = PairState.Done
             } catch (e: Exception) {
-                _state.value = PairState.TotpRequired(challengeToken, totpVerifyError(e))
+                _state.value = totpVerifyError(challengeToken, e)
             }
         }
     }
@@ -286,19 +286,33 @@ class PairViewModel @Inject constructor(
     }
 }
 
-/** What the code step shows for a refused code. Past the server's daily cap
- *  (401 TOTP_LOCKED) every authenticator code is refused, the right one
- *  included, so it says what still works: a recovery code, or an admin's
- *  reset. Anything else: the server's message, else the generic line. */
-internal fun totpVerifyError(e: Exception): UiText {
-    if (e is HttpException && e.code() == 401 && e.apiError()?.code == TOTP_LOCKED) {
-        return UiText.res(R.string.pair_error_totp_locked)
+/** The code step after a refused code. Past the server's daily cap
+ *  (401 TOTP_LOCKED), and where the server can't check authenticator codes
+ *  (401 TOTP_SECRET_UNREADABLE), every one of them is refused, the right one
+ *  included. So it says what still works, a recovery code or an admin's reset,
+ *  and asks for a recovery code. Anything else: the server's message, else the
+ *  generic line. */
+internal fun totpVerifyError(challengeToken: String, e: Exception): PairState.TotpRequired {
+    // Reads the error body, which can be read only once.
+    val error = (e as? HttpException)?.apiError()
+    val text = if (error?.code == TOTP_LOCKED) {
+        UiText.res(R.string.pair_error_totp_locked)
+    } else {
+        (error?.message?.takeIf { it.isNotBlank() } ?: e.message).orRes(R.string.pair_error_verify)
     }
-    return e.message.orRes(R.string.pair_error_verify)
+    return PairState.TotpRequired(
+        challengeToken,
+        text,
+        recoveryOnly = error?.code == TOTP_LOCKED || error?.code == TOTP_SECRET_UNREADABLE,
+    )
 }
 
 /** The server's error code for the daily second-factor cap. */
 internal const val TOTP_LOCKED = "TOTP_LOCKED"
+
+/** The server's error code for an account whose authenticator secret it can't
+ *  read, because it runs with another SECRET_KEY. */
+internal const val TOTP_SECRET_UNREADABLE = "TOTP_SECRET_UNREADABLE"
 
 /** The server's own message when there is one (shown as sent), else
  *  [fallback] in the app's language. */
@@ -386,8 +400,13 @@ sealed class PairState {
     data class WaitingForClaim(val code: String, val retrying: UiText? = null) : PairState()
     // Password accepted, second factor owed. Carries the challenge token
     // the verify step posts back; `error` surfaces a wrong-code retry
-    // without dropping out of the TOTP step.
-    data class TotpRequired(val challengeToken: String, val error: UiText? = null) : PairState()
+    // without dropping out of the TOTP step. `recoveryOnly`: an
+    // authenticator's code can't work any more, a recovery code can.
+    data class TotpRequired(
+        val challengeToken: String,
+        val error: UiText? = null,
+        val recoveryOnly: Boolean = false,
+    ) : PairState()
     data object Done : PairState()
     data class Error(val message: UiText) : PairState()
 
