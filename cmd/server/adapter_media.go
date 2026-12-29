@@ -182,6 +182,37 @@ func (a *mediaAdapter) SetYearAndGenres(ctx context.Context, id uuid.UUID, year 
 	return a.q.SetYearAndGenres(ctx, gen.SetYearAndGenresParams{ID: id, Year: intPtrToInt32Ptr(year), Genres: genres})
 }
 
+func (a *mediaAdapter) SetTagValues(ctx context.Context, id uuid.UUID, v media.TagValues) error {
+	mbid := func(id uuid.UUID) pgtype.UUID { return pgtype.UUID{Bytes: id, Valid: id != uuid.Nil} }
+	number := func(n int) *int32 {
+		if n == 0 {
+			return nil
+		}
+		return intPtrToInt32Ptr(&n)
+	}
+	p := gen.SetTagValuesParams{
+		ID:                        id,
+		MusicbrainzID:             mbid(v.ID),
+		MusicbrainzReleaseID:      mbid(v.ReleaseID),
+		MusicbrainzReleaseGroupID: mbid(v.ReleaseGroupID),
+		MusicbrainzArtistID:       mbid(v.ArtistID),
+		MusicbrainzAlbumArtistID:  mbid(v.AlbumArtistID),
+		OriginalYear:              number(v.OriginalYear),
+		Compilation:               v.Compilation,
+		DiscTotal:                 number(v.DiscTotal),
+		TrackTotal:                number(v.TrackTotal),
+	}
+	if v.ReleaseType != "" {
+		p.ReleaseType = &v.ReleaseType
+	}
+	return a.q.SetTagValues(ctx, p)
+}
+
+func (a *mediaAdapter) SetArtistMusicBrainzID(ctx context.Context, id, mbid uuid.UUID) (bool, error) {
+	n, err := a.q.SetArtistMusicBrainzID(ctx, gen.SetArtistMusicBrainzIDParams{ID: id, Mbid: mbid})
+	return n > 0, err
+}
+
 func (a *mediaAdapter) FillTrackPosition(ctx context.Context, id uuid.UUID, index, disc *int) (bool, error) {
 	n, err := a.q.FillTrackPosition(ctx, gen.FillTrackPositionParams{
 		ID:         id,

@@ -34,13 +34,20 @@ type taggedLibrary struct {
 	refuses bool
 	forgot  []uuid.UUID
 	formers []uuid.UUID // the ones that artists were looked up with
+	locked  string      // files with this in their paths can't be read
 }
 
 func newTaggedLibrary(t *testing.T) *taggedLibrary {
 	return &taggedLibrary{mockMediaService: newMockMediaService(), t: t, id: uuid.New(), root: t.TempDir(), files: map[uuid.UUID][]media.File{}}
 }
 
-func (l *taggedLibrary) scanner() *Scanner { return New(l, l, nil, slog.New(slog.DiscardHandler)) }
+func (l *taggedLibrary) scanner() *Scanner {
+	s := New(l, l, nil, slog.New(slog.DiscardHandler))
+	if l.locked != "" {
+		s.WithMediaStore(lockedStore{s.mediaStore(), l.locked})
+	}
+	return s
+}
 
 // Enrich and Forget make it the scanner's metadata agent.
 func (l *taggedLibrary) Enrich(context.Context, *media.Item, *media.File) error { return nil }
@@ -486,7 +493,7 @@ func TestTakesYearAndGenres(t *testing.T) {
 		name   string
 		tags   []string
 		others [][]string // the tags of its other files; nil for one that is gone
-		unread bool       // the other file can't be read
+		unread string     // files with this in their paths can't be read
 		locked []string
 		want   string // "" if there is nothing to do
 	}{
@@ -504,7 +511,7 @@ func TestTakesYearAndGenres(t *testing.T) {
 		{name: "two files have something old", tags: []string{"DATE=1976", "GENRE=Rock"}, others: [][]string{{"DATE=2014", "GENRE=Rock"}, {"DATE=1976", "GENRE=Pop"}}},
 		{name: "another file has none", tags: []string{"DATE=1976", "GENRE=Rock"}, others: [][]string{{"NOTE=none"}}, want: "Tonight: 1976 Rock"},
 		{name: "another file is gone", tags: []string{"DATE=1976", "GENRE=Rock"}, others: [][]string{nil}, want: "Tonight: 1976 Rock"},
-		{name: "another file can't be read", tags: []string{"DATE=1976", "GENRE=Rock"}, others: [][]string{{"DATE=1976", "GENRE=Rock"}}, unread: true},
+		{name: "another file can't be read", tags: []string{"DATE=1976", "GENRE=Rock"}, others: [][]string{{"DATE=1976", "GENRE=Rock"}}, unread: "Copies"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := newTaggedLibrary(t)
@@ -523,11 +530,8 @@ func TestTakesYearAndGenres(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s := l.scanner()
-			if tc.unread {
-				s.WithMediaStore(lockedStore{s.mediaStore(), "Copies"})
-			}
-			s.takesYearAndGenres(context.Background(), song, path, tags, []string{l.root})
+			l.locked = tc.unread
+			l.scanner().takesYearAndGenres(context.Background(), song, path, tags, []string{l.root})
 			if got := strings.Join(l.corrected, "; "); got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}

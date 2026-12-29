@@ -117,6 +117,80 @@ func TestSetYearAndGenres_Integration(t *testing.T) {
 	}
 }
 
+// Each value is only written if there is one.
+func TestSetTagValues_Integration(t *testing.T) {
+	pool := testdb.New(t)
+	q := gen.New(pool)
+	ctx := context.Background()
+	lib := seedLibrary(ctx, t, q, "tags-"+uuid.New().String()[:8])
+	artist := seedChild(ctx, t, q, lib, uuid.Nil, "artist", "Elton John", -1, "")
+	album := seedChild(ctx, t, q, lib, artist, "album", "Blue Moves", -1, "")
+	song := seedChild(ctx, t, q, lib, album, "track", "Tonight", 1, "")
+	ids := make([]uuid.UUID, 5)
+	for i := range ids {
+		ids[i] = uuid.New()
+	}
+	year, discs, songs, kind := int32(1976), int32(2), int32(9), "album"
+	all := gen.SetTagValuesParams{MusicbrainzID: pgID(ids[0]), MusicbrainzReleaseID: pgID(ids[1]), MusicbrainzReleaseGroupID: pgID(ids[2]), MusicbrainzArtistID: pgID(ids[3]),
+		MusicbrainzAlbumArtistID: pgID(ids[4]), OriginalYear: &year, ReleaseType: &kind, Compilation: true, DiscTotal: &discs, TrackTotal: &songs}
+	for name, id := range map[string]uuid.UUID{"album": album, "song": song, "artist": artist} {
+		for _, p := range []gen.SetTagValuesParams{all, {}} { // the second one has nothing
+			p.ID = id
+			if err := q.SetTagValues(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			got, err := q.GetMediaItem(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "artist" {
+				if got.MusicbrainzID.Valid || got.OriginalYear != nil || got.Compilation {
+					t.Errorf("the artist has values: %+v", got)
+				}
+				continue
+			}
+			if got.MusicbrainzID != all.MusicbrainzID || got.MusicbrainzReleaseID != all.MusicbrainzReleaseID || got.MusicbrainzReleaseGroupID != all.MusicbrainzReleaseGroupID ||
+				got.MusicbrainzArtistID != all.MusicbrainzArtistID || got.MusicbrainzAlbumArtistID != all.MusicbrainzAlbumArtistID || got.OriginalYear == nil || *got.OriginalYear != year ||
+				got.ReleaseType == nil || *got.ReleaseType != kind || !got.Compilation || got.DiscTotal == nil || *got.DiscTotal != discs || got.TrackTotal == nil || *got.TrackTotal != songs {
+				t.Errorf("the %s has %+v", name, got)
+			}
+		}
+	}
+}
+
+// FindArtistByMusicBrainzID looks for the one artist with an ID, so a library can't have two.
+func TestSetArtistMusicBrainzID_Integration(t *testing.T) {
+	pool := testdb.New(t)
+	q := gen.New(pool)
+	ctx := context.Background()
+	lib, elsewhere := seedLibrary(ctx, t, q, "ids-"+uuid.New().String()[:8]), seedLibrary(ctx, t, q, "ids2-"+uuid.New().String()[:8])
+	artist := seedChild(ctx, t, q, lib, uuid.Nil, "artist", "Elton John", -1, "")
+	other := seedChild(ctx, t, q, lib, uuid.Nil, "artist", "Elton Jon", -1, "")
+	far := seedChild(ctx, t, q, elsewhere, uuid.Nil, "artist", "Elton John", -1, "")
+	album := seedChild(ctx, t, q, lib, artist, "album", "Elton John", -1, "")
+	give := func(when string, id, mbid uuid.UUID, want int64) {
+		t.Helper()
+		if n, err := q.SetArtistMusicBrainzID(ctx, gen.SetArtistMusicBrainzIDParams{ID: id, Mbid: mbid}); err != nil || n != want {
+			t.Errorf("%s: %d rows, %v, want %d", when, n, err, want)
+		}
+	}
+	first, second := uuid.New(), uuid.New()
+	give("the artist", artist, first, 1)
+	give("the same artist in another library", far, first, 1)
+	give("another artist", other, first, 0)
+	give("another ID", artist, second, 1)
+	give("the other artist, now that it is free", other, first, 1)
+	give("an album", album, uuid.New(), 0)
+	if found, err := q.FindArtistByMusicBrainzID(ctx, gen.FindArtistByMusicBrainzIDParams{LibraryID: lib, Mbid: second}); err != nil || found.ID != artist {
+		t.Errorf("found %+v, %v, want the artist", found, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE media_items SET deleted_at = NOW() WHERE id = $1`, other); err != nil {
+		t.Fatal(err)
+	}
+	give("the ID of a hidden artist", artist, first, 1)
+	give("a hidden artist", other, uuid.New(), 0)
+}
+
 func TestRenameArtist_Integration(t *testing.T) {
 	pool := testdb.New(t)
 	q := gen.New(pool)

@@ -7563,6 +7563,39 @@ func (q *Queries) SearchMediaItemsGlobal(ctx context.Context, arg SearchMediaIte
 	return items, nil
 }
 
+const setArtistMusicBrainzID = `-- name: SetArtistMusicBrainzID :execrows
+UPDATE media_items a
+SET musicbrainz_id        = $1::uuid,
+    musicbrainz_artist_id = $1::uuid,
+    updated_at            = NOW()
+WHERE a.id = $2
+  AND a.type = 'artist'
+  AND a.deleted_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM media_items other
+      WHERE other.library_id = a.library_id
+        AND other.type = 'artist'
+        AND other.deleted_at IS NULL
+        AND other.id <> a.id
+        AND (other.musicbrainz_artist_id = $1::uuid OR other.musicbrainz_id = $1::uuid)
+  )
+`
+
+type SetArtistMusicBrainzIDParams struct {
+	Mbid uuid.UUID `json:"mbid"`
+	ID   uuid.UUID `json:"id"`
+}
+
+// Gives an artist the MusicBrainz ID that all of their files have. It has to be one that no other
+// artist of the library has: FindArtistByMusicBrainzID looks for one.
+func (q *Queries) SetArtistMusicBrainzID(ctx context.Context, arg SetArtistMusicBrainzIDParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setArtistMusicBrainzID, arg.Mbid, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setEpisodeIndexEnd = `-- name: SetEpisodeIndexEnd :execrows
 UPDATE media_items
 SET index_end = $1::int,
@@ -7666,6 +7699,57 @@ func (q *Queries) SetShowEpisodeOrder(ctx context.Context, arg SetShowEpisodeOrd
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setTagValues = `-- name: SetTagValues :exec
+UPDATE media_items
+SET musicbrainz_id               = COALESCE($1::uuid, musicbrainz_id),
+    musicbrainz_release_id       = COALESCE($2::uuid, musicbrainz_release_id),
+    musicbrainz_release_group_id = COALESCE($3::uuid, musicbrainz_release_group_id),
+    musicbrainz_artist_id        = COALESCE($4::uuid, musicbrainz_artist_id),
+    musicbrainz_album_artist_id  = COALESCE($5::uuid, musicbrainz_album_artist_id),
+    original_year                = COALESCE($6::int, original_year),
+    release_type                 = COALESCE($7::text, release_type),
+    compilation                  = compilation OR $8::boolean,
+    disc_total                   = COALESCE($9::int, disc_total),
+    track_total                  = COALESCE($10::int, track_total),
+    updated_at                   = NOW()
+WHERE id = $11
+  AND type IN ('album', 'track')
+  AND deleted_at IS NULL
+`
+
+type SetTagValuesParams struct {
+	MusicbrainzID             pgtype.UUID `json:"musicbrainz_id"`
+	MusicbrainzReleaseID      pgtype.UUID `json:"musicbrainz_release_id"`
+	MusicbrainzReleaseGroupID pgtype.UUID `json:"musicbrainz_release_group_id"`
+	MusicbrainzArtistID       pgtype.UUID `json:"musicbrainz_artist_id"`
+	MusicbrainzAlbumArtistID  pgtype.UUID `json:"musicbrainz_album_artist_id"`
+	OriginalYear              *int32      `json:"original_year"`
+	ReleaseType               *string     `json:"release_type"`
+	Compilation               bool        `json:"compilation"`
+	DiscTotal                 *int32      `json:"disc_total"`
+	TrackTotal                *int32      `json:"track_total"`
+	ID                        uuid.UUID   `json:"id"`
+}
+
+// Gives a song or an album what it has from the tags of its files and from nowhere else
+// (media.TagValues). NULL is for what stays, and so is false.
+func (q *Queries) SetTagValues(ctx context.Context, arg SetTagValuesParams) error {
+	_, err := q.db.Exec(ctx, setTagValues,
+		arg.MusicbrainzID,
+		arg.MusicbrainzReleaseID,
+		arg.MusicbrainzReleaseGroupID,
+		arg.MusicbrainzArtistID,
+		arg.MusicbrainzAlbumArtistID,
+		arg.OriginalYear,
+		arg.ReleaseType,
+		arg.Compilation,
+		arg.DiscTotal,
+		arg.TrackTotal,
+		arg.ID,
+	)
+	return err
 }
 
 const setTrackNumber = `-- name: SetTrackNumber :exec

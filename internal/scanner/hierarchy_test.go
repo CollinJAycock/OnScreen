@@ -125,6 +125,9 @@ type mockMediaService struct {
 	corrected  []string
 	redated    *media.Item
 	correctErr error
+	// tagged has the values that SetTagValues and SetArtistMusicBrainzID were called with.
+	tagged map[uuid.UUID]media.TagValues
+	tagErr error
 	// events are the event folders that LeaveEventCollections left an item in.
 	events map[uuid.UUID][]string
 	// missingByHash are the missing files that MoveMissingFile can find.
@@ -166,6 +169,7 @@ func newMockMediaService() *mockMediaService {
 		items:      make(map[uuid.UUID]*media.Item),
 		files:      make(map[uuid.UUID]*media.File),
 		fileByPath: make(map[string]*media.File),
+		tagged:     make(map[uuid.UUID]media.TagValues),
 	}
 }
 
@@ -421,8 +425,13 @@ func (m *mockMediaService) MoveMissingFile(_ context.Context, _ uuid.UUID, hash,
 func (m *mockMediaService) ListShowFiles(context.Context, uuid.UUID) ([]media.ShowFiles, error) {
 	return m.showFiles, m.mixedErr
 }
-func (m *mockMediaService) ListAlbumSongs(context.Context, []uuid.UUID) ([]media.AlbumTrack, error) {
-	return m.albumSongs, m.mixedErr
+func (m *mockMediaService) ListAlbumSongs(_ context.Context, albums []uuid.UUID) (songs []media.AlbumTrack, err error) {
+	for _, song := range m.albumSongs {
+		if slices.Contains(albums, song.AlbumID) {
+			songs = append(songs, song)
+		}
+	}
+	return songs, m.mixedErr
 }
 func (m *mockMediaService) ListAlbumsWithSongs(context.Context, uuid.UUID, string, string, []media.AlbumSong) ([]media.KnownAlbum, error) {
 	return nil, m.mixedErr
@@ -440,6 +449,15 @@ func (m *mockMediaService) CorrectSong(_ context.Context, song *media.Item, year
 	}
 	m.corrected = append(m.corrected, strings.Join(append([]string{value}, genres...), " "))
 	return m.redated, m.correctErr
+}
+func (m *mockMediaService) SetTagValues(_ context.Context, id uuid.UUID, v media.TagValues) error {
+	if m.tagErr == nil {
+		m.tagged[id] = v
+	}
+	return m.tagErr
+}
+func (m *mockMediaService) SetArtistMusicBrainzID(ctx context.Context, id, mbid uuid.UUID) (bool, error) {
+	return m.tagErr == nil, m.SetTagValues(ctx, id, media.TagValues{ID: mbid})
 }
 func (m *mockMediaService) RecallSong(context.Context, media.AlbumTrack) (bool, error) {
 	return true, nil
@@ -460,6 +478,11 @@ func (m *mockMediaService) ListChildren(_ context.Context, parentID uuid.UUID) (
 }
 func (m *mockMediaService) MoveTrack(_ context.Context, id, albumID uuid.UUID) error {
 	m.trackMoves = append(m.trackMoves, [2]uuid.UUID{id, albumID})
+	for i := range m.albumSongs {
+		if m.albumSongs[i].TrackID == id && m.moveErr == nil {
+			m.albumSongs[i].AlbumID = albumID
+		}
+	}
 	return m.moveErr
 }
 func (m *mockMediaService) RemeasureAlbumsOf(_ context.Context, paths []string) error {

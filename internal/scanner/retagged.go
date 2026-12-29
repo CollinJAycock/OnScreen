@@ -53,35 +53,15 @@ func (s *Scanner) correctedArtist(ctx context.Context, artistID uuid.UUID, name 
 		return nil
 	}
 	agreed := s.oncePerScan(ctx, "artist\x00"+artistID.String()+"\x00"+name, func() bool {
-		albums, err := s.media.ListChildren(ctx, artistID)
-		if err != nil {
-			s.logger.WarnContext(ctx, "list the albums of an artist failed", "artist_id", artistID, "err", err)
-			return false
-		}
-		var ids []uuid.UUID
-		for _, album := range albums {
-			if album.Type != "album" {
-				return false // a video, whose name says who it is by
-			}
-			ids = append(ids, album.ID)
-		}
-		files, err := s.media.ListAlbumSongs(ctx, ids)
+		files, hasVideos, err := s.filesOfArtist(ctx, artistID)
 		if err != nil {
 			s.logger.WarnContext(ctx, "list the files of an artist failed", "artist_id", artistID, "err", err)
 			return false
 		}
-		files = append(files, scanStateFrom(ctx).successorsOf(ids...)...)
-		// Mostly it is only one album, and the first song of the next one says so.
-		known := map[uuid.UUID]bool{}
-		var firsts, rest []media.AlbumTrack
-		for _, file := range files {
-			if known[file.AlbumID] {
-				rest = append(rest, file)
-			} else {
-				known[file.AlbumID], firsts = true, append(firsts, file)
-			}
+		if hasVideos {
+			return false // the name of a video says who it is by
 		}
-		return s.songsSay(ctx, append(firsts, rest...), func(_ string, tags *MusicTags) bool {
+		return s.songsSay(ctx, files, func(_ string, tags *MusicTags) bool {
 			tagged := albumArtistName(tags.AlbumArtist)
 			return (isCalled(tagged, name) || isCalled(primaryArtistName(tagged), name) || isCalled(secondaryArtistName(tagged), name)) &&
 				!isCalled(tags.Artist, artist.Title)
@@ -91,6 +71,37 @@ func (s *Scanner) correctedArtist(ctx context.Context, artistID uuid.UUID, name 
 		return nil
 	}
 	return artist
+}
+
+// filesOfArtist lists the files of an artist's albums, and reports whether there are videos too. The
+// first file of each album comes first: mostly it is only one album that says something else, and
+// its first song does.
+func (s *Scanner) filesOfArtist(ctx context.Context, artistID uuid.UUID) (files []media.AlbumTrack, hasVideos bool, err error) {
+	children, err := s.media.ListChildren(ctx, artistID)
+	if err != nil {
+		return nil, false, err
+	}
+	var albums []uuid.UUID
+	for _, child := range children {
+		if child.Type == "album" {
+			albums = append(albums, child.ID)
+		} else {
+			hasVideos = true
+		}
+	}
+	if files, err = s.media.ListAlbumSongs(ctx, albums); err != nil {
+		return nil, false, err
+	}
+	known := map[uuid.UUID]bool{}
+	var firsts, rest []media.AlbumTrack
+	for _, file := range append(files, scanStateFrom(ctx).successorsOf(albums...)...) {
+		if known[file.AlbumID] {
+			rest = append(rest, file)
+		} else {
+			known[file.AlbumID], firsts = true, append(firsts, file)
+		}
+	}
+	return append(firsts, rest...), hasVideos, nil
 }
 
 // correctedSong returns the song that a file is on if it is still that one, and is only on

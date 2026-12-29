@@ -207,6 +207,15 @@ API change lands only when every first-party client moves with it — see
 - **MP3 files have the ID of their recording.** MusicBrainz Picard writes it into another
   field there than in other formats, and the server didn't look there, so scrobbles of an
   MP3 went without it. And a live album came out as "albumlive" in an MP3.
+- **MusicBrainz IDs that a tagging program adds later are taken over.** Only new songs,
+  albums and artists got them. If you let MusicBrainz Picard run over music that is in the
+  library, the next scan now gives its songs their IDs, and its albums and artists too, if
+  all of their files say the same. Covers from Cover Art Archive, logos from fanart.tv and
+  scrobbles to ListenBrainz and Last.fm go by them. An album without a cover is looked up
+  again; an artist gets the logo with "Refresh metadata". The original year, the release
+  type and the numbers of songs and discs come along. Two release groups are two albums,
+  so a full scan may take one apart now; the plays stay. If the IDs are older than this
+  version, run "Re-probe technical metadata" once.
 - **Artists and albums get their pictures and descriptions again.** Artist pictures,
   biographies, album covers, descriptions and genres come from TheAudioDB. It no
   longer takes the key that came with OnScreen, and its English texts have another

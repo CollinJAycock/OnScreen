@@ -216,14 +216,25 @@ func TestAlbumChanged(t *testing.T) {
 			t.Errorf("%d: %v, want %v", i, got, tc.want)
 		}
 	}
+	// Somebody has corrected the tags of the same files.
+	dated := files("a", "bc")
+	dated[0].Year = 1994
+	grouped := slices.Clone(dated)
+	grouped[1].ReleaseGroup = uuid.New()
+	for what, now := range [][]media.AlbumTrack{dated, grouped} {
+		if !s.albumChanged(id, now) || s.albumChanged(id, now) {
+			t.Errorf("%d: with other tags, it has to be looked at once", what)
+		}
+	}
 }
 
 // An album that is two: the files of the other one leave the entries that aren't theirs,
-// and an entry that is theirs goes along.
+// and an entry that is theirs goes along. The album gets the IDs of those that stay.
 func TestTakeAlbumsApart(t *testing.T) {
 	root := t.TempDir()
-	blue := putSongs(t, filepath.Join(root, "Blue"), []string{"DATE=1994"}, "01 Jonas", "02 No One Else", "03 The World", "04 Buddy Holly")
-	green := putSongs(t, filepath.Join(root, "Green"), []string{"DATE=2001"}, "01 Don't Let Go", "02 Photograph", "03 Hash Pipe", "05 Crab")
+	group := func(name string) string { return "MUSICBRAINZ_RELEASEGROUPID=" + mbid(name).String() }
+	blue := putSongs(t, filepath.Join(root, "Blue"), []string{"DATE=1994", group("blue")}, "01 Jonas", "02 No One Else", "03 The World", "04 Buddy Holly")
+	green := putSongs(t, filepath.Join(root, "Green"), []string{"DATE=2001", group("green")}, "01 Don't Let Go", "02 Photograph", "03 Hash Pipe", "05 Crab")
 	entries := []uuid.UUID{{1}, {2}, {3}, {4}, {5}}
 	for _, tc := range []struct {
 		name  string
@@ -278,6 +289,9 @@ func TestTakeAlbumsApart(t *testing.T) {
 			}
 			if left := svc.items[album].PosterPath != nil; left != (len(tc.wrong) == 0) {
 				t.Errorf("the album has the cover of the other one: %v", left)
+			}
+			if got := svc.tagged[album].ReleaseGroupID; (got == mbid("blue")) != (len(tc.wrong) > 0) {
+				t.Errorf("the album has the release group %v", got)
 			}
 			moves := len(svc.trackMoves)
 			s.takeAlbumsApart(ctx, uuid.New(), st, []string{root}) // nothing has changed

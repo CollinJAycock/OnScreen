@@ -175,6 +175,10 @@ func (m *mockQuerier) SetTrackNumber(context.Context, uuid.UUID, *int, *int) err
 func (m *mockQuerier) SetYearAndGenres(context.Context, uuid.UUID, *int, []string) error {
 	return nil
 }
+func (m *mockQuerier) SetTagValues(context.Context, uuid.UUID, TagValues) error { return nil }
+func (m *mockQuerier) SetArtistMusicBrainzID(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+	return true, nil
+}
 func (m *mockQuerier) ListRetitledArtists(context.Context, uuid.UUID) ([]RetitledArtist, error) {
 	return nil, nil
 }

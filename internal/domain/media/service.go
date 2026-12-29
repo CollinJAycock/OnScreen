@@ -409,6 +409,8 @@ type Querier interface {
 	FillTrackPosition(ctx context.Context, id uuid.UUID, index, disc *int) (bool, error)
 	SetTrackNumber(ctx context.Context, id uuid.UUID, number, disc *int) error
 	SetYearAndGenres(ctx context.Context, id uuid.UUID, year *int, genres []string) error
+	SetTagValues(ctx context.Context, id uuid.UUID, v TagValues) error
+	SetArtistMusicBrainzID(ctx context.Context, id, mbid uuid.UUID) (bool, error)
 	// ListFoldedTrackItemIDs lists the tracks in a library that hold two or
 	// more active files.
 	ListFoldedTrackItemIDs(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error)

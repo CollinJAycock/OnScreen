@@ -2,8 +2,8 @@ package scanner
 
 import (
 	"context"
+	"fmt"
 	"hash/fnv"
-	"io"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -545,12 +545,13 @@ func mayBeTwoAlbums(files []media.AlbumTrack) bool {
 	return len(media.AlbumsIn(songs)) > 1
 }
 
-// albumChanged reports whether an album has other files than when it was last looked at, so
-// that this is done once in this process for one that stays as it is.
+// albumChanged reports whether an album has other files than when it was last looked at, or if
+// they are from another year or release group now, so that this is done once in this process for
+// one that stays as it is.
 func (s *Scanner) albumChanged(id uuid.UUID, files []media.AlbumTrack) bool {
 	sum := fnv.New64a()
 	for _, file := range files {
-		_, _ = io.WriteString(sum, file.Path+"\x00")
+		_, _ = fmt.Fprint(sum, file.Path, "\x00", file.Year, file.ReleaseGroup)
 	}
 	last, known := s.albumsRead.Swap(id, sum.Sum64())
 	return !known || last != sum.Sum64()
@@ -616,6 +617,9 @@ func (s *Scanner) takeAlbumApart(ctx context.Context, libraryID, id uuid.UUID, f
 		}
 	}
 	s.keepOwnCover(ctx, id, albums[0], roots)
+	if i := slices.IndexFunc(files, func(file media.AlbumTrack) bool { return file.Path == albums[0][0].Path }); tags[i] != nil {
+		s.takesAlbumValues(ctx, libraryID, id, files[i].Path, tags[i])
+	}
 }
 
 // keepOwnCover gives an album a new cover if the one it has lies with songs that aren't

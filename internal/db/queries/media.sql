@@ -2658,6 +2658,44 @@ WHERE id = @id
   AND type IN ('album', 'track')
   AND deleted_at IS NULL;
 
+-- name: SetTagValues :exec
+-- Gives a song or an album what it has from the tags of its files and from nowhere else
+-- (media.TagValues). NULL is for what stays, and so is false.
+UPDATE media_items
+SET musicbrainz_id               = COALESCE(sqlc.narg(musicbrainz_id)::uuid, musicbrainz_id),
+    musicbrainz_release_id       = COALESCE(sqlc.narg(musicbrainz_release_id)::uuid, musicbrainz_release_id),
+    musicbrainz_release_group_id = COALESCE(sqlc.narg(musicbrainz_release_group_id)::uuid, musicbrainz_release_group_id),
+    musicbrainz_artist_id        = COALESCE(sqlc.narg(musicbrainz_artist_id)::uuid, musicbrainz_artist_id),
+    musicbrainz_album_artist_id  = COALESCE(sqlc.narg(musicbrainz_album_artist_id)::uuid, musicbrainz_album_artist_id),
+    original_year                = COALESCE(sqlc.narg(original_year)::int, original_year),
+    release_type                 = COALESCE(sqlc.narg(release_type)::text, release_type),
+    compilation                  = compilation OR @compilation::boolean,
+    disc_total                   = COALESCE(sqlc.narg(disc_total)::int, disc_total),
+    track_total                  = COALESCE(sqlc.narg(track_total)::int, track_total),
+    updated_at                   = NOW()
+WHERE id = @id
+  AND type IN ('album', 'track')
+  AND deleted_at IS NULL;
+
+-- name: SetArtistMusicBrainzID :execrows
+-- Gives an artist the MusicBrainz ID that all of their files have. It has to be one that no other
+-- artist of the library has: FindArtistByMusicBrainzID looks for one.
+UPDATE media_items a
+SET musicbrainz_id        = @mbid::uuid,
+    musicbrainz_artist_id = @mbid::uuid,
+    updated_at            = NOW()
+WHERE a.id = @id
+  AND a.type = 'artist'
+  AND a.deleted_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM media_items other
+      WHERE other.library_id = a.library_id
+        AND other.type = 'artist'
+        AND other.deleted_at IS NULL
+        AND other.id <> a.id
+        AND (other.musicbrainz_artist_id = @mbid::uuid OR other.musicbrainz_id = @mbid::uuid)
+  );
+
 -- name: ListFoldedTrackItemIDs :many
 -- Tracks in a library that hold two or more active files. A track is one
 -- recording, so this is either a genuine second copy (the same song as FLAC
