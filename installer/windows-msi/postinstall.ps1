@@ -475,15 +475,17 @@ if ((Test-Path $envFile) -and (Get-EnvValue 'DATABASE_URL') -match '^postgres(?:
     $usesOurs = $ours.ObjectName -ne 'LocalSystem' -and $(if ($server) { $server.DependOnService -contains 'OnScreenPostgres' } else { $ours })
     $otherDb = -not $portHere -or (-not $usesOurs -and ($portUser -or $server))
 }
+# Ways out of what this script can't decide, for the messages below. A database
+# whose password is lost is, up to v3.2, also left by an install that never worked.
+$lostPassword = "If OnScreen never worked as a server on this PC, uninstall it, answer Yes to deleting its data, and install it again. If it did, its library is in that database: put the old .env back"
+$ownersNext = "uninstall OnScreen, keep the data, and install it again while that PostgreSQL is running"
+
 if ($otherDb) {
     Write-Log "Using the database that .env names, not OnScreen's own.$portNote"
 } elseif ($portUser) {
-    throw "OnScreen's database needs port 5432.$portNote"
+    $hint = if ($portHere) { " If that is the PostgreSQL that OnScreen should use, $ownersNext." }
+    throw "OnScreen's database needs port 5432.$portNote$hint"
 }
-
-# For a database whose password we don't have. Up to v3.2, that is also what is
-# left of an install that never worked.
-$noPassword = "If you had a library on this PC, it is in that database: put the old .env back. If not, uninstall OnScreen, answer Yes to deleting its data, and install it again"
 
 # Steps 1 + 2 run initdb / a pg_ctl-started postmaster, i.e. under the
 # restricted token that needs the temporary installer grant (see
@@ -539,7 +541,7 @@ try {
         }
         $bootstrapped = Test-Path "$dataRoot\.db-bootstrapped"
         if (($bootstrapped -and -not $dbPassword) -or (-not $bootstrapped -and -not $pgPassword)) {
-            throw "there is a database of an earlier install in $pgdata, but its password isn't in $envFile. $noPassword"
+            throw "there is a database of an earlier install in $pgdata, but its password isn't in $envFile. $lostPassword"
         }
     }
 
@@ -732,7 +734,7 @@ if ($migrateExit -ne 0) {
         $hint = " Setup used the database that .env names, not OnScreen's own: is it running, and does it accept that login?"
         if ($portHere) { $hint += "$portNote If OnScreen isn't meant to use a PostgreSQL of yours, uninstall it, keep the data, and install it again while nothing else uses port 5432." }
     } elseif ("$said" -match '28P01') {   # PostgreSQL's code for a wrong login
-        $hint = " The database in $pgdata doesn't accept the login in $envFile. $noPassword"
+        $hint = " The database in $pgdata doesn't accept the login in $envFile. $lostPassword. Or it is in a PostgreSQL of yours: then $ownersNext."
     }
     throw "database migration failed (exit $migrateExit).$hint"
 }
