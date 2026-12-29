@@ -83,6 +83,7 @@
   "login.cookieConflict": "浏览器发送了两个 OnScreen 登录 Cookie，说明此域名下的另一个网站设置了其中一个。请清除此网站的 Cookie，然后重新登录。",
   "login.totpLocked": "今天输错代码的次数过多，此账户暂时不接受身份验证器代码。请使用你的恢复码登录，或请管理员重置你的两步验证。",
   "login.totpUnreadable": "此服务器无法验证你的身份验证器应用中的验证码。请使用你的恢复码登录，或请管理员重置你的两步验证。如果你管理此服务器：它的 SECRET_KEY 已更改，处理方法见 GitHub 上的 docs/key-rotation.md。",
+  "login.challengeExpired": "已超过五分钟，因此未检查你输入的代码。请重新输入密码，然后输入代码。",
   "login.cancelled": "登录已取消。",
   "login.oidcDisabled": "尚未配置 OIDC 登录。",
   "login.samlDisabled": "尚未配置 SAML 登录。",

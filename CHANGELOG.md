@@ -160,6 +160,9 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   [docs/key-rotation.md](docs/key-rotation.md#if-the-key-was-changed-without-rotate-key).
   API: `TOTP_SECRET_UNREADABLE` is a new error code of `POST /auth/totp/verify`
   and `POST /auth/totp/disable`.
+- **Web sign-in: a code entered more than five minutes after the password** got
+  "invalid code", a good recovery code too, however often you tried. The page
+  now says that it took too long and asks for the password again.
 - **A server with a large library answers sooner after a restart.** It read
   every library folder, to watch them for changes, before it started
   listening: with nothing cached, right after a reboot, that could take

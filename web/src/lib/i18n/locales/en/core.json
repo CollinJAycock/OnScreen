@@ -84,6 +84,7 @@
   "login.cookieConflict": "Your browser sent two OnScreen sign-in cookies, so another site on this domain has set one. Clear this site's cookies, then sign in again.",
   "login.totpLocked": "Too many wrong codes today, so authenticator codes are turned off for this account for now. Sign in with one of your recovery codes, or ask an admin to reset your two-factor sign-in.",
   "login.totpUnreadable": "This server can't check the codes from your authenticator app. Sign in with one of your recovery codes, or ask an admin to reset your two-factor sign-in. If you run this server: its SECRET_KEY has changed. What to do is in docs/key-rotation.md on GitHub.",
+  "login.challengeExpired": "That took longer than five minutes, so your code wasn't checked. Enter your password again, then your code.",
   "login.cancelled": "Sign-in was cancelled.",
   "login.oidcDisabled": "OIDC sign-in is not configured.",
   "login.samlDisabled": "SAML sign-in is not configured.",

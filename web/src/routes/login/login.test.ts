@@ -197,6 +197,56 @@ describe('Login page', () => {
     expect(mockTotpVerify).toHaveBeenLastCalledWith('c', 'ABCDE-FGHJK');
   });
 
+  // Five minutes after the password the server refuses every code, a good
+  // recovery code too, with the same "invalid code" as a wrong one. The page
+  // knows how old the password step is, so it asks for the password again.
+  it('asks for the password again when the code comes too late', async () => {
+    const start = 1_800_000_000_000;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+    mockLogin.mockResolvedValue({ totp_required: true, login_challenge_token: 'c' });
+    mockTotpVerify.mockRejectedValue(new ApiRequestError('invalid code', 401, 'UNAUTHORIZED'));
+    render(Page);
+    const submitCode = async (code: string) => {
+      await fireEvent.input(await screen.findByLabelText(/recovery code/i), { target: { value: code } });
+      await fireEvent.submit(screen.getByRole('button', { name: /^verify$/i }).closest('form')!);
+    };
+    await fireEvent.submit(screen.getByRole('button', { name: /sign in/i }).closest('form')!);
+    await fireEvent.click(await screen.findByRole('button', { name: /use a recovery code/i }));
+
+    // In time: a wrong code is a wrong code.
+    now.mockReturnValue(start + 5 * 60 * 1000 - 1);
+    await submitCode('ZZZZZ-ZZZZZ');
+    expect(await screen.findByText('invalid code')).toBeInTheDocument();
+
+    // Too late: back to the password.
+    now.mockReturnValue(start + 5 * 60 * 1000);
+    await submitCode('ABCDE-FGHJK');
+    expect(await screen.findByText(/longer than five minutes/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^password/i)).toHaveValue('');
+    expect(screen.queryByLabelText(/recovery code/i)).not.toBeInTheDocument();
+
+    // The password again leads straight to the recovery code, on a new clock.
+    mockLogin.mockResolvedValue({ totp_required: true, login_challenge_token: 'd' });
+    await fireEvent.submit(screen.getByRole('button', { name: /^sign in$/i }).closest('form')!);
+    await submitCode('ABCDE-FGHJK');
+    expect(await screen.findByText('invalid code')).toBeInTheDocument();
+    expect(mockTotpVerify).toHaveBeenLastCalledWith('d', 'ABCDE-FGHJK');
+  });
+
+  // A server that can't be reached is not an expired sign-in, however late.
+  it('keeps the code step when the request itself fails', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+    mockLogin.mockResolvedValue({ totp_required: true, login_challenge_token: 'c' });
+    mockTotpVerify.mockRejectedValue(new Error('Failed to fetch'));
+    render(Page);
+    await fireEvent.submit(screen.getByRole('button', { name: /sign in/i }).closest('form')!);
+    now.mockReturnValue(1_800_000_000_000 + 60 * 60 * 1000);
+    await fireEvent.input(await screen.findByLabelText(/authentication code/i), { target: { value: '123456' } });
+    await fireEvent.submit(screen.getByRole('button', { name: /^verify$/i }).closest('form')!);
+    expect(await screen.findByText('Failed to fetch')).toBeInTheDocument();
+    expect(screen.getByLabelText(/authentication code/i)).toBeInTheDocument();
+  });
+
   it('shows the server message for an ordinary wrong code', async () => {
     mockLogin.mockResolvedValue({ totp_required: true, login_challenge_token: 'c' });
     mockTotpVerify.mockRejectedValue(new ApiRequestError('invalid code', 401, 'UNAUTHORIZED'));
