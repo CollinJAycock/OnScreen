@@ -169,6 +169,11 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   it stays until you enter something new. Settings says what it can't read, and
   has a button to remove what you don't need any more. API: `GET /settings` has
   `unreadable`, and `PATCH /settings` takes `forget_unreadable`.
+- **Scrobbling can be set up again on a server with another `SECRET_KEY`.** One
+  link that couldn't be read stopped all of a user's: the page said that Last.fm
+  and Trakt aren't set up on this server, disconnecting Trakt failed, and a new
+  ListenBrainz token wasn't used. Such a link now counts as not linked, the others
+  go on, and the server's log names it once.
 - **Settings no longer makes up a key for the notifications from Radarr, Sonarr and
   Lidarr.** Opening it stored a random one that nobody could see, and the field
   looked as if you had set one (`****`). The notifications work once you enter a

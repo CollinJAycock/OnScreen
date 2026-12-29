@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,19 +28,26 @@ import (
 // bound the same way through internal/secretseal (prefixed envelope; a legacy
 // unbound token still opens and is re-sealed at startup).
 type Store struct {
-	db  *pgxpool.Pool
-	enc *auth.Encryptor
+	db     *pgxpool.Pool
+	enc    *auth.Encryptor
+	logger *slog.Logger
+	// reported has the credentials (CredentialContext) the log already says
+	// can't be opened: every play reads them.
+	reported sync.Map
 }
 
 // NewStore builds a Store over the read-write pool and the server Encryptor.
-func NewStore(db *pgxpool.Pool, enc *auth.Encryptor) *Store {
-	return &Store{db: db, enc: enc}
+func NewStore(db *pgxpool.Pool, enc *auth.Encryptor, logger *slog.Logger) *Store {
+	return &Store{db: db, enc: enc, logger: logger}
 }
 
 var (
 	_ SettingsStore = (*Store)(nil)
 	_ MediaLookup   = (*Store)(nil)
 )
+
+// columnListenBrainzToken is sealed by internal/secretseal, unlike the others.
+const columnListenBrainzToken = "listenbrainz_token"
 
 // Credential columns of user_scrobble sealed with CredentialContext.
 const (
@@ -56,58 +65,76 @@ func CredentialContext(column string, userID uuid.UUID) string {
 	return "user_scrobble." + column + ":" + userID.String()
 }
 
+// row is a user_scrobble row, its credentials as they are stored.
+type row struct {
+	lbToken, lfmKey, lfmUser, traktAccess, traktRefresh, traktUser *string
+	lbEnabled                                                      bool
+	traktExpires                                                   *time.Time
+}
+
 // Get implements SettingsStore — returns decrypted credentials for dispatch.
 // A missing row is "nothing linked", not an error.
 func (s *Store) Get(ctx context.Context, userID uuid.UUID) (Settings, error) {
-	var lbToken, lfmKey, lfmUser, traktAccess, traktRefresh, traktUser *string
-	var lbEnabled bool
-	var traktExpires *time.Time
+	var r row
 	err := s.db.QueryRow(ctx, `
 		SELECT listenbrainz_token, listenbrainz_enabled,
 		       lastfm_session_key, lastfm_username,
 		       trakt_access_token, trakt_refresh_token, trakt_expires_at, trakt_username
 		FROM user_scrobble WHERE user_id = $1`,
-		userID).Scan(&lbToken, &lbEnabled, &lfmKey, &lfmUser,
-		&traktAccess, &traktRefresh, &traktExpires, &traktUser)
+		userID).Scan(&r.lbToken, &r.lbEnabled, &r.lfmKey, &r.lfmUser,
+		&r.traktAccess, &r.traktRefresh, &r.traktExpires, &r.traktUser)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Settings{}, nil
 		}
 		return Settings{}, fmt.Errorf("scrobble: get settings: %w", err)
 	}
-	out := Settings{ListenBrainzEnabled: lbEnabled, LastFMUsername: deref(lfmUser)}
-	if lbToken != nil && *lbToken != "" {
-		token, derr := secretseal.Open(s.enc, *lbToken, secretseal.ListenBrainzContext(userID))
-		if derr != nil {
-			return Settings{}, fmt.Errorf("scrobble: decrypt token: %w", derr)
-		}
-		out.ListenBrainzToken = token
+	return s.settings(ctx, userID, r), nil
+}
+
+// settings opens the credentials of r. One that doesn't open was stored under
+// another SECRET_KEY, or belongs to another row. It counts as not linked: the
+// user can link that service again, and the others go on. Nothing is deleted,
+// because the old key opens it again.
+func (s *Store) settings(ctx context.Context, userID uuid.UUID, r row) Settings {
+	var out Settings
+	if token, ok := s.open(ctx, columnListenBrainzToken, userID, r.lbToken); ok && token != "" {
+		out.ListenBrainzToken, out.ListenBrainzEnabled = token, r.lbEnabled
 	}
-	for _, f := range []struct {
-		column string
-		enc    *string
-		dst    *string
-	}{
-		{ColumnLastFMSessionKey, lfmKey, &out.LastFMSessionKey},
-		{ColumnTraktAccessToken, traktAccess, &out.Trakt.AccessToken},
-		{ColumnTraktRefreshToken, traktRefresh, &out.Trakt.RefreshToken},
-	} {
-		if f.enc == nil || *f.enc == "" {
-			continue
-		}
-		plain, derr := s.enc.DecryptContext(*f.enc, CredentialContext(f.column, userID))
-		if derr != nil {
-			return Settings{}, fmt.Errorf("scrobble: decrypt %s: %w", f.column, derr)
-		}
-		*f.dst = plain
+	if key, ok := s.open(ctx, ColumnLastFMSessionKey, userID, r.lfmKey); ok && key != "" {
+		out.LastFMSessionKey, out.LastFMUsername = key, deref(r.lfmUser)
 	}
-	if out.Trakt.AccessToken != "" {
-		out.Trakt.Username = deref(traktUser)
-		if traktExpires != nil {
-			out.Trakt.ExpiresAt = *traktExpires
+	access, accessOK := s.open(ctx, ColumnTraktAccessToken, userID, r.traktAccess)
+	refresh, refreshOK := s.open(ctx, ColumnTraktRefreshToken, userID, r.traktRefresh)
+	if accessOK && refreshOK && access != "" {
+		out.Trakt = TraktLink{AccessToken: access, RefreshToken: refresh, Username: deref(r.traktUser)}
+		if r.traktExpires != nil {
+			out.Trakt.ExpiresAt = *r.traktExpires
 		}
 	}
-	return out, nil
+	return out
+}
+
+// open decrypts one credential ("" if none is stored). ok=false means that it
+// doesn't open; the log says so once, with the column and the user.
+func (s *Store) open(ctx context.Context, column string, userID uuid.UUID, stored *string) (plain string, ok bool) {
+	if deref(stored) == "" {
+		return "", true
+	}
+	var err error
+	if column == columnListenBrainzToken {
+		plain, err = secretseal.Open(s.enc, *stored, secretseal.ListenBrainzContext(userID))
+	} else {
+		plain, err = s.enc.DecryptContext(*stored, CredentialContext(column, userID))
+	}
+	if err != nil {
+		if _, said := s.reported.LoadOrStore(CredentialContext(column, userID), true); !said {
+			s.logger.WarnContext(ctx, "scrobble: a stored credential can't be opened and counts as not linked; "+
+				"if SECRET_KEY was changed, see docs/key-rotation.md", "column", column, "user_id", userID)
+		}
+		return "", false
+	}
+	return plain, true
 }
 
 // SetListenBrainz upserts the user's ListenBrainz token + enabled flag. An

@@ -213,9 +213,9 @@ start with [If no admin can get in](#if-no-admin-can-get-in). This order is best
    you don't need any more. Webhooks, notification agents and the services for
    Radarr and Sonarr aren't on it: enter their secrets and API keys again under
    **Settings ▸ Integrations**.
-   Last.fm and Trakt can't be linked again while the old links are stored:
-   `DELETE FROM user_scrobble;` [in the database](#getting-to-the-database)
-   removes them for everybody, ListenBrainz too.
+5. **Scrobbling.** Last.fm, Trakt and ListenBrainz show as not linked. Each user
+   links their own accounts again under **Account ▸ Scrobbling**; for Last.fm and
+   Trakt that works once their credentials are back in **Settings ▸ General**.
 
 ### If no admin can get in
 
