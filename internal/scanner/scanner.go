@@ -1443,10 +1443,14 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	// prevPhotoItem is the item an indexed photo file was on before this
 	// scan, so the item it leaves can show its remaining file.
 	var prevPhotoItem uuid.UUID
-	// former is the item the file is on, for what is looked up by it.
-	var former *uuid.UUID
+	// former is the item the file is on, for what is looked up by it. So is own,
+	// but only while the file has the name that it was filed there by (ownItem).
+	var former, own *uuid.UUID
 	if haveExisting && !displaced {
 		former = formerItem(ctx, path, existing)
+		if renamedFrom == "" {
+			own = former
+		}
 	}
 	// naming is the edition label and stacked-part number a movie file's
 	// name carries (migration 00045); zero for every other kind of file.
@@ -1463,7 +1467,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// (no album), and the existing video transcode + player
 		// pipeline handles playback.
 		var mvErr error
-		item, mvErr = s.processMusicVideo(ctx, libraryID, path, roots)
+		item, mvErr = s.processMusicVideo(ctx, libraryID, path, roots, own)
 		if mvErr != nil {
 			return nil, nil, false, fmt.Errorf("music video for %s: %w", path, mvErr)
 		}
@@ -1473,7 +1477,10 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// ffprobe at playback time; a richer author/series hierarchy
 		// is planned for v2.1.
 		var abErr error
-		item, abErr = s.processAudiobook(ctx, libraryID, path, roots, s.onlyFileOf(ctx, former))
+		if former = s.onlyFileOf(ctx, former); former == nil {
+			own = nil
+		}
+		item, abErr = s.processAudiobook(ctx, libraryID, path, roots, former, own)
 		if abErr != nil {
 			return nil, nil, false, fmt.Errorf("audiobook for %s: %w", path, abErr)
 		}
@@ -1482,7 +1489,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// + others). Folder = show, file = episode; a file a feed
 		// subscription downloaded is named from the feed.
 		var pcErr error
-		item, pcErr = s.processPodcast(ctx, libraryID, path, roots)
+		item, pcErr = s.processPodcast(ctx, libraryID, path, roots, own)
 		if pcErr != nil {
 			return nil, nil, false, fmt.Errorf("podcast for %s: %w", path, pcErr)
 		}
@@ -1505,12 +1512,12 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// and at reader time (RTL / spread / vertical-scroll modes
 		// pre-selected from countryOfOrigin).
 		if former != nil { // so that it is found by the name it has now
-			if book, err := s.media.GetItem(ctx, *former); err == nil {
-				s.nameNumberedBook(ctx, book, path, roots)
+			if book, err := s.media.GetItem(ctx, *former); err == nil && s.nameNumberedBook(ctx, book, path, roots) {
+				own = nil // it belongs to the item that has the name
 			}
 		}
 		var bkErr error
-		item, bkErr = s.processBook(ctx, libraryID, path, roots)
+		item, bkErr = s.processBook(ctx, libraryID, path, roots, own)
 		if bkErr != nil {
 			return nil, nil, false, fmt.Errorf("book for %s: %w", path, bkErr)
 		}
@@ -1522,7 +1529,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// falls through to ParseAnimeAbsoluteFilename for fansub-style
 		// "Title - NN" files when the S##E## pattern misses.
 		var showErr error
-		item, showErr = s.processShowHierarchy(ctx, libraryID, path, roots)
+		item, showErr = s.processShowHierarchy(ctx, libraryID, path, roots, own)
 		if showErr != nil {
 			return nil, nil, false, fmt.Errorf("show hierarchy for %s: %w", path, showErr)
 		}
@@ -1564,8 +1571,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		if createErr != nil {
 			return nil, nil, false, fmt.Errorf("find or create item for %s: %w", path, createErr)
 		}
-	} else if own := s.recordingItem(ctx, libraryType, existing, haveExisting && !displaced); own != nil {
-		item = own
+	} else if item = s.recordingItem(ctx, libraryType, existing, haveExisting && !displaced); item != nil {
 		if item.Type == "movie" {
 			_, _, naming = parseMovieFilename(path)
 		}
@@ -1606,10 +1612,12 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 				movieParams.AniListID = &a
 			}
 		}
-		var createErr error
-		item, createErr = s.media.FindOrCreateItem(ctx, movieParams)
-		if createErr != nil {
-			return nil, nil, false, fmt.Errorf("find or create item for %s: %w", path, createErr)
+		if item = s.ownItem(ctx, libraryID, own, itemType); item == nil || !goesBy(item, title) {
+			var createErr error
+			item, createErr = s.media.FindOrCreateItem(ctx, movieParams)
+			if createErr != nil {
+				return nil, nil, false, fmt.Errorf("find or create item for %s: %w", path, createErr)
+			}
 		}
 	}
 
@@ -2034,8 +2042,9 @@ func (s *Scanner) persistPhotoEXIF(ctx context.Context, item *media.Item, path s
 // creates each level of the hierarchy. roots are the library's scan
 // roots; a file sitting directly in one gets no folder hint (see
 // showFolderHint).
-// If no parser matches, it falls back to creating a flat episode item.
-func (s *Scanner) processShowHierarchy(ctx context.Context, libraryID uuid.UUID, path string, roots []string) (*media.Item, error) {
+// If no parser matches, it falls back to creating a flat episode item. own is
+// for that one (ownItem): the others are found by their number.
+func (s *Scanner) processShowHierarchy(ctx context.Context, libraryID uuid.UUID, path string, roots []string, own *uuid.UUID) (*media.Item, error) {
 	identity, ok := parseEpisodeIdentity(path)
 	if !ok {
 		// No parser matched — fall back to flat episode. This parentless
@@ -2043,6 +2052,9 @@ func (s *Scanner) processShowHierarchy(ctx context.Context, libraryID uuid.UUID,
 		// rescan: once a parser change makes the name resolve, the heal
 		// gate routes the file back through here to be re-parented.
 		title, year := parseFilename(path)
+		if episode := s.ownItem(ctx, libraryID, own, "episode"); episode != nil && episode.ParentID == nil && goesBy(episode, title) {
+			return episode, nil
+		}
 		return s.media.FindOrCreateItem(ctx, media.CreateItemParams{
 			LibraryID: libraryID,
 			Type:      "episode",

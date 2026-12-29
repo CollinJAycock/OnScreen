@@ -837,6 +837,130 @@ func TestIntegration_ReplacedFile_BetweenTwoScans(t *testing.T) {
 	}
 }
 
+// A file is replaced under its own name, or an admin has all files read again. It
+// stays on its entry, whatever that and those above it are called by now, in every
+// type of library.
+func TestIntegration_ReplacedFile_UnderItsName(t *testing.T) {
+	edit := func(level int, title string) func(f *missingFixture, chain []uuid.UUID) {
+		return func(f *missingFixture, chain []uuid.UUID) {
+			f.rename(chain[level], title, nil)
+			f.exec(`UPDATE media_items SET locked_fields = '{title}' WHERE id = $1`, chain[level])
+		}
+	}
+	matched := func(title string, year any, id string) func(f *missingFixture, chain []uuid.UUID) {
+		return func(f *missingFixture, chain []uuid.UUID) {
+			f.rename(chain[0], title, year)
+			f.exec(`UPDATE media_items SET `+id+` = 42 WHERE id = $1`, chain[0])
+		}
+	}
+	for _, tc := range []struct {
+		name, library string
+		file          taggedFile
+		as            func(f *missingFixture, chain []uuid.UUID) // the item and those above it
+	}{
+		{"film with an edited title", "movie", plain("Film (2020)/Film (2020).mkv")[0], edit(0, "Our favourite")},
+		{"film with another title and year in the metadata", "movie", plain("Film (2020)/Film (2020).mkv")[0], matched("The Movie of the Film", 2019, "tmdb_id")},
+		{"film with another year in the metadata", "movie", plain("Film (2020)/Film (2020).mkv")[0], matched("Film", 2019, "tmdb_id")},
+		{"comic with an edited title", "book", plain("Batman/01.cbz")[0], edit(0, "The first one")},
+		{"manga with its title in the metadata", "manga", plain("Shingeki/Shingeki v01.cbz")[0], matched("Attack on Titan", nil, "anilist_id")},
+		{"home video", "home_video", plain("2024-05-01 Birthday.mp4")[0], edit(0, "Emma is five")},
+		{"episode", "show", plain("Show/Season 01/Show - S01E01.mkv")[0], edit(0, "Pilot")},
+		{"episode of a show with an edited title", "show", plain("Show/Season 01/Show - S01E01.mkv")[0], edit(2, "Our show")},
+		{"video without a number in a show library", "show", plain("Making of.mkv")[0], edit(0, "Behind the scenes")},
+		{"podcast episode with a title from a feed", "podcast", plain("Cast/2024-05-01 e1.mp3")[0], func(f *missingFixture, chain []uuid.UUID) { f.rename(chain[0], "The first one", nil) }},
+		{"podcast with an edited title", "podcast", plain("Cast/2024-05-01 e1.mp3")[0], edit(1, "Our podcast")},
+		{"music video", "music", plain("Artist/Artist - Video.mp4")[0], edit(0, "Live in Berlin")},
+		{"music video of an artist with an edited name", "music", plain("Artist/Artist - Video.mp4")[0], edit(1, "The Artist")},
+		{"song", "music", song("Artist/Album/03.flac", "Song", 3), edit(0, "Our song")},
+		{"song without a number", "music", taggedFile{"Artist/Album/a.flac", []string{"ARTIST=Artist", "ALBUM=Album", "TITLE=Song"}}, edit(0, "Our song")},
+		{"audiobook in one file", "audiobook", chapter("Author/Book.flac", "Book", 0), edit(0, "Our book")},
+		{"audiobook in one file, of an author with an edited name", "audiobook", chapter("Author/Book.flac", "Book", 0), edit(1, "The Author")},
+		{"chapter", "audiobook", chapter("Author/Book/01.flac", "The Road", 1), edit(0, "On the road")},
+		{"chapter of a book with an edited title", "audiobook", chapter("Author/Book/01.flac", "The Road", 1), edit(1, "Our book")},
+		{"chapter of a book in a series, of an author with an edited name", "audiobook", chapter("Author/Series/Book/01.flac", "The Road", 1), edit(3, "The Author")},
+	} {
+		for _, how := range []string{"full scan", "folder scan", "all read again"} {
+			t.Run(tc.name+", "+how, func(t *testing.T) {
+				f := newMissingFixture(t, tc.library)
+				if tc.library == "audiobook" {
+					f.noCoverLookups("Author", "Book")
+				}
+				path := f.put(tc.file.name, tc.file.tags...)
+				f.scan()
+				row := f.row(path)
+				chain := append([]uuid.UUID{row.MediaItemID}, f.above(row.MediaItemID)...)
+				tc.as(f, chain)
+				f.use(chain[0])
+				before := f.entries()
+
+				if how == "all read again" {
+					if _, err := (&mediaAdapter{q: f.q}).ClearActiveFileHashesForReprobe(context.Background(), nil); err != nil {
+						t.Fatal(err)
+					}
+				} else if len(tc.file.tags) > 0 {
+					writeVorbisFLAC(t, path, append(tc.file.tags, "COMMENT=another copy")...)
+				} else {
+					f.copyOf(tc.file.name)
+				}
+				if how == "folder scan" {
+					f.scanFolder(path)
+				} else {
+					f.scan()
+				}
+				if after := f.row(path); after.ID != row.ID || after.FileHash == nil || (*after.FileHash == *row.FileHash) != (how == "all read again") {
+					t.Fatal("the file wasn't read again")
+				}
+				if got := append([]uuid.UUID{f.row(path).MediaItemID}, f.above(f.row(path).MediaItemID)...); !slices.Equal(got, chain) {
+					t.Error("the file is on another entry")
+				}
+				f.wantEntries("afterwards", before...)
+				f.wantUsed("afterwards", chain[0])
+			})
+		}
+	}
+}
+
+// The tags have another title now. The entry takes that one on and stays, unless
+// somebody has edited its title.
+func TestIntegration_ReplacedFile_WithACorrectedTitle(t *testing.T) {
+	for _, tc := range []struct {
+		name, library, file string
+		tags                []string
+		want                string
+	}{
+		{"song without a number", "music", "Artist/Album/a.flac", []string{"ARTIST=Artist", "ALBUM=Album"}, "Artist / Album / Right [a.flac]"},
+		{"audiobook in one file", "audiobook", "Author/x.flac", []string{"ARTIST=Author"}, "Author / Right [x.flac]"},
+		{"chapter", "audiobook", "Author/Book/01.flac", []string{"ARTIST=Author", "ALBUM=Book"}, "Author / Book / Right [01.flac]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSharedEntryFixture(t, tc.library)
+			path := f.put(tc.file, append(tc.tags, "TITLE=Mispelt")...)
+			f.scan()
+			item := f.row(path).MediaItemID
+			f.use(item)
+			f.put(tc.file, append(tc.tags, "TITLE=Right")...)
+			f.scan()
+			if f.row(path).MediaItemID != item {
+				t.Error("the file is on another entry")
+			}
+			f.wantEntries("after the correction", tc.want)
+			f.wantUsed("after the correction", item)
+		})
+	}
+}
+
+// But a title that nobody has edited, and that isn't from the metadata either, was
+// made of the name by an older scanner. Then the file goes by its name, as before.
+func TestIntegration_ReplacedFile_FiledUnderAWrongTitle(t *testing.T) {
+	f := newMissingFixture(t, "movie")
+	path := f.write("Film (2020) 1080p.mkv")
+	f.scan()
+	f.rename(f.row(path).MediaItemID, "Film (2020) 1080p", nil)
+	f.copyOf("Film (2020) 1080p.mkv")
+	f.scan()
+	f.wantEntries("after the scan", "Film [Film (2020) 1080p.mkv]")
+}
+
 // A renamed file keeps its row, with all that hangs on it, in every type of
 // library. Its item is the one that its new name or its tags say.
 func TestIntegration_ReplacedFile_RenamedKeepsItsRow(t *testing.T) {

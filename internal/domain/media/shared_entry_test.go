@@ -77,6 +77,9 @@ func TestFindOrCreateHierarchyItem_OneTitleTwoNumbers(t *testing.T) {
 		{"the number was corrected, and another song has it", []Item{track("Song", n(5), nil), track("Another", n(6), nil)}, CreateItemParams{Type: "track", Title: "Song", Index: n(6)}, true, former},
 		{"the number was corrected, and another one of that title came first", []Item{track("Song", n(5), nil), track("Song", n(4), nil)}, CreateItemParams{Type: "track", Title: "Song", Index: n(6)}, true, former},
 		{"title and number were corrected", []Item{track("Song", n(5), nil)}, CreateItemParams{Type: "track", Title: "Another", Index: n(6)}, true, none},
+		{"the title was corrected, and there is no number", []Item{track("Song", nil, nil)}, CreateItemParams{Type: "track", Title: "Another"}, true, former},
+		{"the same, and there is a song of that title", []Item{track("Song", nil, nil), track("Another", n(6), nil)}, CreateItemParams{Type: "track", Title: "Another"}, true, 1},
+		{"another title, and there is no number", []Item{track("Song", nil, nil)}, CreateItemParams{Type: "track", Title: "Another"}, false, none},
 
 		{"an episode called like its neighbour's number", []Item{{Type: "episode", ParentID: &parent, Title: "Episode 3", Index: n(1)}}, CreateItemParams{Type: "episode", Title: "Episode 3", Index: n(3)}, false, none},
 		{"the same, and the neighbour is there", []Item{{Type: "episode", ParentID: &parent, Title: "Episode 3", Index: n(1)}, {Type: "episode", ParentID: &parent, Title: "The Third", Index: n(3)}}, CreateItemParams{Type: "episode", Title: "Episode 3", Index: n(3)}, false, 1},

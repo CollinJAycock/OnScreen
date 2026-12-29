@@ -230,7 +230,7 @@ func TestProcessBook_NumberedFile(t *testing.T) {
 	for name, want := range map[string]string{"Batman/01.cbz": "Batman 01", "Batman/01.epub": "01"} {
 		svc, path := newMockMediaService(), filepath.Join(root, filepath.FromSlash(name))
 		touchFile(t, path)
-		if _, err := newTestScanner(svc).processBook(context.Background(), uuid.New(), path, []string{root}); err != nil {
+		if _, err := newTestScanner(svc).processBook(context.Background(), uuid.New(), path, []string{root}, nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := svc.flatCalls[0].Title; got != want {
@@ -368,7 +368,7 @@ func TestProcessAudiobook_ChapterCalledLikeTheBook(t *testing.T) {
 			if tc.former != "" {
 				former = &svc.itemWith("audiobook_chapter", tc.former, path).ID
 			}
-			if _, err := newTestScanner(svc).processAudiobook(context.Background(), uuid.New(), path, []string{root}, former); err != nil {
+			if _, err := newTestScanner(svc).processAudiobook(context.Background(), uuid.New(), path, []string{root}, former, nil); err != nil {
 				t.Fatal(err)
 			}
 			got := svc.hierarchyCalls[len(svc.hierarchyCalls)-1]
@@ -752,7 +752,7 @@ func TestProcessShowHierarchy_MovingEpisode(t *testing.T) {
 			}
 			return nil
 		}
-		if _, err := newTestScanner(svc).processShowHierarchy(misfiledScan(map[string]uuid.UUID{path: moving.ID}), uuid.New(), path, []string{root}); err != nil {
+		if _, err := newTestScanner(svc).processShowHierarchy(misfiledScan(map[string]uuid.UUID{path: moving.ID}), uuid.New(), path, []string{root}, nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := svc.hierarchyCalls[2].FormerItem; got == nil || *got != moving.ID {
@@ -768,7 +768,7 @@ func TestProcessShowHierarchy_MovingEpisode(t *testing.T) {
 func TestProcessShowHierarchy_FolderShared(t *testing.T) {
 	for path, want := range map[string]bool{"/tv/Show/Show S01E01.mkv": true, "/tv/Show/Season 1/Show S01E01.mkv": false, "/tv/Show/Specials/Show S00E01.mkv": false} {
 		svc := newMockMediaService()
-		if _, err := newTestScanner(svc).processShowHierarchy(context.Background(), uuid.New(), filepath.FromSlash(path), []string{filepath.FromSlash("/tv")}); err != nil {
+		if _, err := newTestScanner(svc).processShowHierarchy(context.Background(), uuid.New(), filepath.FromSlash(path), []string{filepath.FromSlash("/tv")}, nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := svc.hierarchyCalls[0].FolderShared; got != want {

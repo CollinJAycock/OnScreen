@@ -42,7 +42,9 @@ const maxBookEntryBytes = 100 << 20
 // pages or, for EPUB, total spine sections). 0 means the file was
 // unreadable or empty — surfaced in the API as duration_ms=0 and
 // rendered as "empty" in the reader.
-func (s *Scanner) processBook(ctx context.Context, libraryID uuid.UUID, path string, roots []string) (*media.Item, error) {
+//
+// own is the item that a known file is on (ownItem).
+func (s *Scanner) processBook(ctx context.Context, libraryID uuid.UUID, path string, roots []string, own *uuid.UUID) (*media.Item, error) {
 	title := parseBookTitle(path)
 	if !isEPUB(path) {
 		title = bookTitle(path, roots)
@@ -79,9 +81,12 @@ func (s *Scanner) processBook(ctx context.Context, libraryID uuid.UUID, path str
 			}
 		}
 	}
-	item, err := s.media.FindOrCreateItem(ctx, p)
-	if err != nil {
-		return nil, err
+	item := s.ownItem(ctx, libraryID, own, "book")
+	if item == nil || isEPUB(path) && !s.takesTitle(ctx, item, p.Title) || !goesBy(item, p.Title) {
+		var err error
+		if item, err = s.media.FindOrCreateItem(ctx, p); err != nil {
+			return nil, err
+		}
 	}
 	s.extractBookCover(ctx, item, path, roots)
 	return item, nil

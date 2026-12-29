@@ -604,7 +604,7 @@ func TestProcessShowHierarchy_S01E03(t *testing.T) {
 	s := newTestScanner(svc)
 	libID := uuid.New()
 
-	episode, err := s.processShowHierarchy(context.Background(), libID, "/media/tv/Breaking.Bad.S01E03.mkv", []string{"/media/tv"})
+	episode, err := s.processShowHierarchy(context.Background(), libID, "/media/tv/Breaking.Bad.S01E03.mkv", []string{"/media/tv"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -641,7 +641,7 @@ func TestProcessShowHierarchy_FolderStructure(t *testing.T) {
 	s := newTestScanner(svc)
 	libID := uuid.New()
 
-	episode, err := s.processShowHierarchy(context.Background(), libID, "/media/tv/The Wire/Season 3/S03E07.mkv", []string{"/media/tv"})
+	episode, err := s.processShowHierarchy(context.Background(), libID, "/media/tv/The Wire/Season 3/S03E07.mkv", []string{"/media/tv"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -660,7 +660,7 @@ func TestProcessShowHierarchy_UnparseableFallsBack(t *testing.T) {
 	libID := uuid.New()
 
 	// A filename without any S##E## or 1x03 pattern should fall back to flat episode.
-	item, err := s.processShowHierarchy(context.Background(), libID, "/media/tv/Some.Random.Video.2020.mkv", []string{"/media/tv"})
+	item, err := s.processShowHierarchy(context.Background(), libID, "/media/tv/Some.Random.Video.2020.mkv", []string{"/media/tv"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -681,7 +681,7 @@ func TestProcessShowHierarchy_1x03Pattern(t *testing.T) {
 	s := newTestScanner(svc)
 	libID := uuid.New()
 
-	episode, err := s.processShowHierarchy(context.Background(), libID, "/media/tv/Show Name 2x05.mkv", []string{"/media/tv"})
+	episode, err := s.processShowHierarchy(context.Background(), libID, "/media/tv/Show Name 2x05.mkv", []string{"/media/tv"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -724,7 +724,7 @@ func TestProcessShowHierarchy_UnspacedDashAnime(t *testing.T) {
 			s := newTestScanner(svc)
 			libID := uuid.New()
 
-			episode, err := s.processShowHierarchy(context.Background(), libID, tt.path, []string{"/anime"})
+			episode, err := s.processShowHierarchy(context.Background(), libID, tt.path, []string{"/anime"}, nil)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -804,7 +804,7 @@ func TestProcessShowHierarchy_FolderPathHint(t *testing.T) {
 			svc := newMockMediaService()
 			s := newTestScanner(svc)
 
-			if _, err := s.processShowHierarchy(context.Background(), uuid.New(), tt.path, tt.roots); err != nil {
+			if _, err := s.processShowHierarchy(context.Background(), uuid.New(), tt.path, tt.roots, nil); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			if len(svc.hierarchyCalls) != 3 || svc.hierarchyCalls[0].Type != "show" {

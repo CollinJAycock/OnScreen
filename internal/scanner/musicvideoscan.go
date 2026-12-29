@@ -29,8 +29,13 @@ import (
 // or MP4 artist/title tags reliably across the codec zoo that
 // music-video rips use, and the folder layout is almost always the
 // operator's source of truth anyway.
-func (s *Scanner) processMusicVideo(ctx context.Context, libraryID uuid.UUID, path string, roots []string) (*media.Item, error) {
+//
+// own is the item that a known file is on (ownItem).
+func (s *Scanner) processMusicVideo(ctx context.Context, libraryID uuid.UUID, path string, roots []string, own *uuid.UUID) (*media.Item, error) {
 	artistTitle, videoTitle := parseMusicVideoPath(path, roots)
+	if video := s.ownItem(ctx, libraryID, own, "music_video"); video != nil && goesBy(video, videoTitle) {
+		return video, nil
+	}
 
 	// 1. Find or create the parent artist. Artists created here share
 	// the same media_items row as audio-track artists — if the user

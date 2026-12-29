@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -698,8 +699,9 @@ type CreateItemParams struct {
 	Number *int
 	// FormerItem is the item that the file is on, if it is one the library knows.
 	// A home video stays on it. So does a song or chapter with its title, whatever
-	// the number: the tags were corrected. And an episode that is found on another
-	// show takes it along (moveOrCreate).
+	// the number: the tags were corrected. Or a song without a number, whatever the
+	// title. And an episode that is found on another show takes it along
+	// (moveOrCreate).
 	FormerItem *uuid.UUID
 	// OtherTitles are the titles to try for a new item if another one has Title
 	// already, which can't be there twice at the top of a library.
@@ -2219,7 +2221,8 @@ func (s *Service) FindOrCreateHierarchyItem(ctx context.Context, p CreateItemPar
 // "Interlude"s, and an episode be called like its neighbour's number. Unless
 // the file is on that one already, and its tags were corrected. Or another
 // song has the number: then this one is from an edition of the album that has
-// them in another order.
+// them in another order. A song without a number that isn't found by its title
+// is still the one that its file is on, if that is on the album.
 //
 // Titles compare as SameTitle has them. normalizeTitle alone folds a title
 // in another script ("東京", "Кино") to nothing, so each such sibling
@@ -2256,6 +2259,11 @@ func (s *Service) findHierarchyItem(ctx context.Context, p CreateItemParams) *It
 		if namesake != nil && (p.FormerItem != nil && *p.FormerItem == namesake.ID ||
 			p.Type == "track" && partial != nil && titleKeyOf(partial.Title) != pKey) {
 			return namesake
+		}
+		if partial == nil && p.Type == "track" && number == nil && p.FormerItem != nil {
+			if i := slices.IndexFunc(children, func(c Item) bool { return c.ID == *p.FormerItem }); i >= 0 {
+				return &children[i]
+			}
 		}
 		return partial
 	}

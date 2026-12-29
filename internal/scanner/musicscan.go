@@ -246,6 +246,11 @@ func (s *Scanner) processMusicHierarchy(ctx context.Context, libraryID uuid.UUID
 	if err != nil {
 		return nil, nil, err
 	}
+	// Without a number, a song that is known is found by its file, and its title
+	// can have been corrected.
+	if former != nil && track.ID == *former && trackIndex == nil && tags.TagsRead {
+		s.takesTitle(ctx, track, tags.Title)
+	}
 	// An existing track is returned as stored: one imported before its
 	// number could be read (a Vorbis "02/12" tag, a number only in the
 	// filename) or before discs were kept still has none. Fill it in now.

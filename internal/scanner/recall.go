@@ -2,7 +2,9 @@ package scanner
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -41,6 +43,49 @@ func fileKey(itemType, path string, roots []string) string {
 		return homeVideoKey(path, roots)
 	}
 	return ""
+}
+
+// ownItem returns the item that a known file is on, own, which the file's name led to
+// when it was filed there. nil if there is none of this type.
+//
+// The name need not lead to it again. The metadata or an edit can have given it
+// another title since, and looked up by its own, a film that is replaced under its
+// name, or only read again, would get a new item, without the watch progress. So
+// the file stays, as long as goesBy says that it still belongs there.
+func (s *Scanner) ownItem(ctx context.Context, libraryID uuid.UUID, own *uuid.UUID, itemType string) *media.Item {
+	if own == nil {
+		return nil
+	}
+	item, err := s.media.GetItem(ctx, *own)
+	if err != nil || item.LibraryID != libraryID || item.Type != itemType {
+		return nil
+	}
+	return item
+}
+
+// goesBy reports whether title, which a file's name, folder or tags give an item, is
+// that item's, or whether it has another one for a reason: somebody has edited it, or
+// it is that of the film, show or manga that the item was matched to.
+func goesBy(item *media.Item, title string) bool {
+	return media.SameTitle(item.Title, title) || slices.Contains(item.LockedFields, media.FieldTitle) ||
+		item.TMDBID != nil || item.TVDBID != nil || item.AniListID != nil
+}
+
+// takesTitle is goesBy for a title that the file has inside, where it can have been
+// corrected: then the item gets the new one. false if another item has that already.
+// The file is a version of that one now.
+func (s *Scanner) takesTitle(ctx context.Context, item *media.Item, title string) bool {
+	if goesBy(item, title) {
+		return true
+	}
+	if err := s.media.UpdateItemTitle(ctx, item.ID, title, sortTitle(title)); err != nil {
+		if !errors.Is(err, media.ErrConflict) {
+			s.logger.WarnContext(ctx, "retitle item failed", "item_id", item.ID, "title", title, "err", err)
+		}
+		return false
+	}
+	item.Title, item.SortTitle = title, sortTitle(title)
+	return true
 }
 
 // replaceLostArt has an item that is back get new pictures if the ones it had

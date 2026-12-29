@@ -120,7 +120,7 @@ func TestProcessBook_UsesEpubMetadata(t *testing.T) {
 	svc := newMockMediaService()
 	s := newTestScanner(svc)
 
-	if _, err := s.processBook(context.Background(), uuid.New(), p, []string{dir}); err != nil {
+	if _, err := s.processBook(context.Background(), uuid.New(), p, []string{dir}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(svc.flatCalls) != 1 {
@@ -144,7 +144,7 @@ func TestProcessBook_FilenameFallback(t *testing.T) {
 	p := writeMetaEPUB(t, dir, "A_Wizard_of_Earthsea.epub", ``)
 	svc := newMockMediaService()
 	s := newTestScanner(svc)
-	if _, err := s.processBook(context.Background(), uuid.New(), p, []string{dir}); err != nil {
+	if _, err := s.processBook(context.Background(), uuid.New(), p, []string{dir}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := svc.flatCalls[0]; got.Title != "A Wizard of Earthsea" || got.OriginalTitle != nil {

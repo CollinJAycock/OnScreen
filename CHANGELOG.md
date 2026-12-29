@@ -113,8 +113,10 @@ API change lands only when every first-party client moves with it — see
 - **Renaming or upgrading a file keeps its entry.** If you or the metadata had
   given a film, show, home video or book another title than its file's name
   says, a renamed file, or a better copy from Radarr, got a new entry. The old
-  one disappeared, with its watch progress and edits. A renamed file now keeps
-  its downloaded subtitles too, also if the whole library has moved to another
+  one disappeared, with its watch progress and edits. "Re-probe technical
+  metadata" in Settings ▸ Maintenance did the same to every such entry at once,
+  also to music videos, podcasts and audiobooks. A renamed file now keeps its
+  downloaded subtitles too, also if the whole library has moved to another
   folder.
 - **A film that was upgraded no longer offers the old file.** It was still there
   as a version to play, although it was gone, until the next full scan.

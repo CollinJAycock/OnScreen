@@ -25,7 +25,7 @@ func TestProcessShowHierarchy_MultiEpisodeFile(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			svc := newMockMediaService()
 			s := newTestScanner(svc)
-			ep, err := s.processShowHierarchy(context.Background(), uuid.New(), name, []string{"/tv"})
+			ep, err := s.processShowHierarchy(context.Background(), uuid.New(), name, []string{"/tv"}, nil)
 			if err != nil {
 				t.Fatalf("processShowHierarchy: %v", err)
 			}
@@ -53,7 +53,7 @@ func TestProcessShowHierarchy_MultiEpisodeFile(t *testing.T) {
 func TestProcessShowHierarchy_SingleEpisodeNoRange(t *testing.T) {
 	svc := newMockMediaService()
 	s := newTestScanner(svc)
-	ep, err := s.processShowHierarchy(context.Background(), uuid.New(), "/tv/Show/Season 1/Show S01E03.mkv", []string{"/tv"})
+	ep, err := s.processShowHierarchy(context.Background(), uuid.New(), "/tv/Show/Season 1/Show S01E03.mkv", []string{"/tv"}, nil)
 	if err != nil {
 		t.Fatalf("processShowHierarchy: %v", err)
 	}

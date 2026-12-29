@@ -38,7 +38,10 @@ func (s *Scanner) WithPodcastFeeds(p PodcastFeeds) *Scanner {
 // show's and its own title, show notes and date from the feed; a file
 // dropped into a feed's folder joins that feed's show. Anything else is
 // named from the folder and the file name.
-func (s *Scanner) processPodcast(ctx context.Context, libraryID uuid.UUID, path string, roots []string) (*media.Item, error) {
+//
+// own is the item that a known file is on (ownItem). It stays there without a feed:
+// its titles can be those of one that somebody has unsubscribed from.
+func (s *Scanner) processPodcast(ctx context.Context, libraryID uuid.UUID, path string, roots []string, own *uuid.UUID) (*media.Item, error) {
 	showTitle, episodeTitle := parsePodcastPath(path, roots)
 
 	var match *podcast.FileMatch
@@ -52,6 +55,8 @@ func (s *Scanner) processPodcast(ctx context.Context, libraryID uuid.UUID, path 
 	}
 	if match != nil {
 		showTitle = match.ShowTitle
+	} else if episode := s.ownItem(ctx, libraryID, own, "podcast_episode"); episode != nil {
+		return episode, nil
 	}
 
 	show := s.linkedPodcastItem(ctx, matchShowItemID(match), libraryID, "podcast", nil)
