@@ -236,11 +236,7 @@ func (s *Scanner) giveOwnMetadata(ctx context.Context, libraryID uuid.UUID, root
 		s.logger.InfoContext(ctx, "an album had the metadata of another one with its title; it has its own now",
 			"library_id", libraryID, "album_id", album.ID, "title", album.Title, "year", tags.Year)
 		s.giveOwnCover(ctx, album, pair.OtherID, path, tags, roots)
-		if agent, ok := s.agent.(interface {
-			Forget(context.Context, *media.Item)
-		}); ok {
-			agent.Forget(ctx, album)
-		}
+		s.lookUpAgain(ctx, album)
 	}
 }
 
@@ -300,8 +296,10 @@ func (s *Scanner) readMusicTags(ctx context.Context, paths []string) []*MusicTag
 //
 // entry is the one that a known file is on. The file stays with that one's artist and
 // album, unless the tags have other titles now, and nobody has given them the ones they
-// have. If the entry is the wrong one, only the artist is right (takeAlbumsApart).
-func (s *Scanner) albumOf(ctx context.Context, libraryID uuid.UUID, path string, tags *MusicTags, entry *uuid.UUID) (artist, album *media.Item, err error) {
+// have. If all files of the album have those, it is still the same one, and gets them
+// (correctedAlbum). If the entry is the wrong one, only the artist is right
+// (takeAlbumsApart).
+func (s *Scanner) albumOf(ctx context.Context, libraryID uuid.UUID, path string, tags *MusicTags, entry *uuid.UUID, roots []string) (artist, album *media.Item, err error) {
 	// 1. Find or create the artist (top-level, parent_id=null). Use the
 	//    album artist so compilations group under one parent rather than
 	//    fanning out to one artist per track.
@@ -327,9 +325,26 @@ func (s *Scanner) albumOf(ctx context.Context, libraryID uuid.UUID, path string,
 		artistParams.MusicBrainzID = &tags.MBArtistID
 		artistParams.MusicBrainzArtistID = &tags.MBArtistID
 	}
+	var was *media.Item // the artist, if they have been given the name in the tags
 	if artist == nil {
+		artistParams.Corrected = func() *media.Item {
+			if found := s.retitledFrom(ctx, libraryID, artistTitle); found != nil {
+				return found
+			}
+			if own != nil {
+				was = s.correctedArtist(ctx, *own.ParentID, artistTitle)
+			}
+			return was
+		}
 		if artist, err = s.media.FindOrCreateHierarchyItem(ctx, artistParams); err != nil {
 			return nil, nil, err
+		}
+		if was != nil && was.ID != artist.ID {
+			was = nil
+		}
+		if was != nil {
+			s.dropPictures(ctx, was, roots)
+			s.lookUpAgain(ctx, artist)
 		}
 	}
 
@@ -343,7 +358,10 @@ func (s *Scanner) albumOf(ctx context.Context, libraryID uuid.UUID, path string,
 	// the parent folder equals the artist's name, grouping still works
 	// because every same-artist file lands in one bucket.
 	albumTitle := albumTitleOrFallback(tags.Album, path, artistTitle)
-	if own != nil && own.ParentID != nil && *own.ParentID == artist.ID && media.SameTitle(own.Title, albumTitle) {
+	if own != nil && *own.ParentID == artist.ID && media.SameTitle(own.Title, albumTitle) {
+		if was != nil {
+			s.lookUpAgain(ctx, own)
+		}
 		return artist, own, nil
 	}
 	albumParams := media.CreateItemParams{
@@ -373,9 +391,26 @@ func (s *Scanner) albumOf(ctx context.Context, libraryID uuid.UUID, path string,
 	}
 	if own != nil {
 		albumParams.FormerItem = &own.ID
+		albumParams.Corrected = func() *media.Item { return s.correctedAlbum(ctx, libraryID, own, artistTitle, albumTitle) }
 	}
-	album, err = s.media.FindOrCreateHierarchyItem(ctx, albumParams)
-	return artist, album, err
+	if album, err = s.media.FindOrCreateHierarchyItem(ctx, albumParams); err != nil {
+		return nil, nil, err
+	}
+	if own != nil && own.ID == album.ID && (was != nil || *own.ParentID != artist.ID || !media.SameTitle(own.Title, album.Title)) {
+		s.lookUpAgain(ctx, album)
+	}
+	s.leftAlbum(ctx, own, album)
+	return artist, album, nil
+}
+
+// lookUpAgain has the enricher look up an album or artist that has another title, or that
+// had what belongs to another one.
+func (s *Scanner) lookUpAgain(ctx context.Context, item *media.Item) {
+	if agent, ok := s.agent.(interface {
+		Forget(context.Context, *media.Item)
+	}); ok {
+		agent.Forget(ctx, item)
+	}
 }
 
 // numberOrNil is a number from the tags, where 0 is none.
@@ -396,7 +431,7 @@ func (s *Scanner) albumWith(ctx context.Context, track *uuid.UUID) *media.Item {
 		return nil
 	}
 	album, err := s.media.GetItem(ctx, *song.ParentID)
-	if err != nil || album.Type != "album" {
+	if err != nil || album.Type != "album" || album.ParentID == nil {
 		return nil
 	}
 	return album
@@ -406,7 +441,7 @@ func (s *Scanner) albumWith(ctx context.Context, track *uuid.UUID) *media.Item {
 // has given it another one. Then the title can only be that of another artist if there is
 // one.
 func (s *Scanner) artistWith(ctx context.Context, libraryID uuid.UUID, album *media.Item, title string) *media.Item {
-	if album == nil || album.ParentID == nil {
+	if album == nil {
 		return nil
 	}
 	artist, err := s.media.GetItem(ctx, *album.ParentID)
@@ -529,7 +564,7 @@ func (s *Scanner) takeAlbumApart(ctx context.Context, libraryID, id uuid.UUID, f
 		if from[file.Path] == 0 || entries[file.TrackID][0] != i || tags[i] == nil {
 			continue
 		}
-		_, album, err := s.albumOf(ctx, libraryID, file.Path, tags[i], &file.TrackID)
+		_, album, err := s.albumOf(ctx, libraryID, file.Path, tags[i], &file.TrackID, roots)
 		if err == nil && album.ID != id {
 			err = s.media.MoveTrack(ctx, file.TrackID, album.ID)
 		}

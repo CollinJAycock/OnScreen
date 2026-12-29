@@ -237,7 +237,7 @@ func (s *Scanner) storeTrackCredits(ctx context.Context, libraryID, albumArtistI
 		return false
 	}
 	known := func(name string) bool {
-		a, err := s.media.FindTopLevelItem(ctx, libraryID, "artist", name)
+		a, err := s.artistNamed(ctx, libraryID, name)
 		return err == nil && a != nil
 	}
 	credits := trackCredits(tags, known)
@@ -274,7 +274,7 @@ func (s *Scanner) resolveCreditArtist(ctx context.Context, libraryID uuid.UUID, 
 	if flipped := flipLastFirst(name); flipped != "" {
 		name = flipped
 	}
-	if a, err := s.media.FindTopLevelItem(ctx, libraryID, "artist", name); err == nil && a != nil {
+	if a, err := s.artistNamed(ctx, libraryID, name); err == nil && a != nil {
 		return a.ID, true
 	}
 	if !c.Featured {

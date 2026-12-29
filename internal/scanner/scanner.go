@@ -138,6 +138,8 @@ type MediaService interface {
 	ListAlbumSongs(ctx context.Context, albums []uuid.UUID) ([]media.AlbumTrack, error)
 	ListUnevenAlbums(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error)
 	MoveTrack(ctx context.Context, id, albumID uuid.UUID) error
+	ListChildren(ctx context.Context, parentID uuid.UUID) ([]media.Item, error)
+	ListRetitledArtists(ctx context.Context, libraryID uuid.UUID) ([]media.RetitledArtist, error)
 	ListAlbumsDatedLikeAnother(ctx context.Context, libraryID uuid.UUID) ([]media.AlbumPair, error)
 	RemeasureAlbumsOf(ctx context.Context, paths []string) error
 	LeaveEventCollections(ctx context.Context, itemID uuid.UUID, events []string) error

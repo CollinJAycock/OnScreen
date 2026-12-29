@@ -548,6 +548,50 @@ func (a *mediaAdapter) MoveEpisode(ctx context.Context, id, seasonID uuid.UUID, 
 	return a.q.MoveEpisode(ctx, gen.MoveEpisodeParams{ID: id, SeasonID: pgtype.UUID{Bytes: seasonID, Valid: true}, Title: title})
 }
 
+func (a *mediaAdapter) RefileMusicItem(ctx context.Context, id uuid.UUID, p media.CreateItemParams) error {
+	return a.q.RefileMusicItem(ctx, gen.RefileMusicItemParams{
+		ID:                        id,
+		ParentID:                  uuidPtrToPgtype(p.ParentID),
+		Title:                     p.Title,
+		SortTitle:                 p.SortTitle,
+		Year:                      intPtrToInt32Ptr(p.Year),
+		Index:                     intPtrToInt32Ptr(p.Index),
+		DiscNumber:                intPtrToInt32Ptr(p.DiscNumber),
+		MusicbrainzID:             uuidPtrToPgtype(p.MusicBrainzID),
+		MusicbrainzReleaseID:      uuidPtrToPgtype(p.MusicBrainzReleaseID),
+		MusicbrainzReleaseGroupID: uuidPtrToPgtype(p.MusicBrainzReleaseGroupID),
+		MusicbrainzArtistID:       uuidPtrToPgtype(p.MusicBrainzArtistID),
+		MusicbrainzAlbumArtistID:  uuidPtrToPgtype(p.MusicBrainzAlbumArtistID),
+	})
+}
+
+func (a *mediaAdapter) RenameArtist(ctx context.Context, id uuid.UUID, p media.CreateItemParams) (bool, error) {
+	n, err := a.q.RenameArtist(ctx, gen.RenameArtistParams{
+		ID:                  id,
+		Title:               p.Title,
+		SortTitle:           p.SortTitle,
+		MusicbrainzID:       uuidPtrToPgtype(p.MusicBrainzID),
+		MusicbrainzArtistID: uuidPtrToPgtype(p.MusicBrainzArtistID),
+	})
+	return n > 0, err
+}
+
+func (a *mediaAdapter) ListRetitledArtists(ctx context.Context, libraryID uuid.UUID) ([]media.RetitledArtist, error) {
+	rows, err := a.q.ListRetitledArtists(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	var artists []media.RetitledArtist
+	for _, r := range rows {
+		if n := len(artists); n == 0 || artists[n-1].ID != r.ID {
+			artists = append(artists, media.RetitledArtist{ID: r.ID})
+		}
+		last := &artists[len(artists)-1]
+		last.FilePaths = append(last.FilePaths, r.FilePath)
+	}
+	return artists, nil
+}
+
 func (a *mediaAdapter) ReparentMediaFilesByItem(ctx context.Context, fromItemID, toItemID uuid.UUID) error {
 	return a.q.ReparentMediaFilesByItem(ctx, gen.ReparentMediaFilesByItemParams{
 		MediaItemID:   fromItemID,

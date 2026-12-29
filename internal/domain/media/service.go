@@ -487,6 +487,12 @@ type Querier interface {
 	// MoveEpisode puts an episode in a season of another show, without the
 	// metadata it had from the old one.
 	MoveEpisode(ctx context.Context, id, seasonID uuid.UUID, title string) error
+	// RefileMusicItem gives a song or an album the title, the place and the MusicBrainz IDs
+	// of p. RenameArtist does it for an artist, without what was looked up for the old
+	// name; false if it isn't the artist's to give.
+	RefileMusicItem(ctx context.Context, id uuid.UUID, p CreateItemParams) error
+	RenameArtist(ctx context.Context, id uuid.UUID, p CreateItemParams) (bool, error)
+	ListRetitledArtists(ctx context.Context, libraryID uuid.UUID) ([]RetitledArtist, error)
 	// ListTitlesInFolder returns the live films, shows and books with active files
 	// below a folder. ListSharedArt returns the titles that have a picture in common.
 	ListTitlesInFolder(ctx context.Context, libraryID uuid.UUID, folderPrefix string) ([]FolderTitle, error)
@@ -715,6 +721,11 @@ type CreateItemParams struct {
 	// title. And an episode that is found on another show takes it along
 	// (moveOrCreate). For an album, it is the one that the song is on.
 	FormerItem *uuid.UUID
+	// Corrected returns the song, album or artist that the new one would be under another
+	// title or in another place, or nil. It is asked before a new item is made: if somebody
+	// has corrected the tags of its files, that one gets the title and the place that they
+	// have now (moveOrCreate). It can be nil.
+	Corrected func() *Item
 	// OtherTitles are the titles to try for a new item if another one has Title
 	// already, which can't be there twice at the top of a library.
 	OtherTitles []string
@@ -1545,6 +1556,22 @@ func (s *Service) TouchEnrichAttempt(ctx context.Context, id uuid.UUID) error {
 // ForgetEnrichAttempt has an item looked up again as if it never had been.
 func (s *Service) ForgetEnrichAttempt(ctx context.Context, id uuid.UUID) error {
 	return s.rw.ClearMediaItemEnrichAttempt(ctx, id)
+}
+
+// RetitledArtist is an artist that an admin has given another name, with files of theirs: one
+// of each album.
+type RetitledArtist struct {
+	ID        uuid.UUID
+	FilePaths []string
+}
+
+// ListRetitledArtists returns the artists of a library that an admin has given another name.
+func (s *Service) ListRetitledArtists(ctx context.Context, libraryID uuid.UUID) ([]RetitledArtist, error) {
+	artists, err := s.rw.ListRetitledArtists(ctx, libraryID)
+	if err != nil {
+		return nil, fmt.Errorf("list the artists with another name %s: %w", libraryID, err)
+	}
+	return artists, nil
 }
 
 // CleanupEmptyItems soft-deletes leaf items with no active files, then
@@ -2395,8 +2422,27 @@ func (p *CreateItemParams) number() *int {
 
 // moveOrCreate makes a new item. But an episode that was on another show by
 // mistake, with nothing else on its item, moves that one: the watch progress is
-// the episode's.
+// the episode's. So do songs, albums and artists whose tags were corrected.
 func (s *Service) moveOrCreate(ctx context.Context, p CreateItemParams) (Item, error) {
+	if p.Corrected != nil {
+		if item := p.Corrected(); item != nil {
+			moved, err := true, error(nil)
+			switch {
+			case p.Type != "artist":
+				err = s.rw.RefileMusicItem(ctx, item.ID, p)
+			case slices.Contains(item.LockedFields, FieldTitle):
+				return *item, nil // the name is an admin's
+			default:
+				moved, err = s.rw.RenameArtist(ctx, item.ID, p)
+			}
+			if err != nil {
+				return Item{}, err
+			}
+			if moved {
+				return s.rw.GetMediaItem(ctx, item.ID)
+			}
+		}
+	}
 	if p.Type == "episode" && p.FormerItem != nil && p.ParentID != nil {
 		item, err := s.liveItem(ctx, *p.FormerItem)
 		if err != nil {

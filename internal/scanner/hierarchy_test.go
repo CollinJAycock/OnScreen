@@ -420,6 +420,17 @@ func (m *mockMediaService) ListAlbumSongs(context.Context, []uuid.UUID) ([]media
 func (m *mockMediaService) ListUnevenAlbums(context.Context, uuid.UUID) ([]uuid.UUID, error) {
 	return m.unevenAlbums, m.mixedErr
 }
+func (m *mockMediaService) ListRetitledArtists(context.Context, uuid.UUID) ([]media.RetitledArtist, error) {
+	return nil, nil
+}
+func (m *mockMediaService) ListChildren(_ context.Context, parentID uuid.UUID) (children []media.Item, err error) {
+	for _, item := range m.items {
+		if item.ParentID != nil && *item.ParentID == parentID {
+			children = append(children, *item)
+		}
+	}
+	return children, nil
+}
 func (m *mockMediaService) MoveTrack(_ context.Context, id, albumID uuid.UUID) error {
 	m.trackMoves = append(m.trackMoves, [2]uuid.UUID{id, albumID})
 	return m.moveErr

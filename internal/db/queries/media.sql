@@ -449,6 +449,64 @@ SET parent_id                = @season_id,
     updated_at               = NOW()
 WHERE id = @id AND type = 'episode' AND deleted_at IS NULL;
 
+-- name: RefileMusicItem :exec
+-- Somebody has corrected the tags of a song, or those of all songs of an album. The item
+-- gets the title, the place and the MusicBrainz IDs that they have now. It keeps the rest,
+-- and what an admin has edited (locked_fields).
+UPDATE media_items
+SET parent_id                    = sqlc.narg(parent_id)::uuid,
+    title                        = CASE WHEN 'title' = ANY(locked_fields) THEN title ELSE @title::text END,
+    sort_title                   = CASE WHEN locked_fields && ARRAY['title', 'sort_title'] THEN sort_title ELSE @sort_title::text END,
+    year                         = CASE WHEN type = 'album' OR 'year' = ANY(locked_fields) THEN year ELSE sqlc.narg(year)::int END,
+    index                        = sqlc.narg(index)::int,
+    disc_number                  = sqlc.narg(disc_number)::int,
+    musicbrainz_id               = sqlc.narg(musicbrainz_id)::uuid,
+    musicbrainz_release_id       = sqlc.narg(musicbrainz_release_id)::uuid,
+    musicbrainz_release_group_id = sqlc.narg(musicbrainz_release_group_id)::uuid,
+    musicbrainz_artist_id        = sqlc.narg(musicbrainz_artist_id)::uuid,
+    musicbrainz_album_artist_id  = sqlc.narg(musicbrainz_album_artist_id)::uuid,
+    updated_at                   = NOW()
+WHERE id = @id AND type IN ('album', 'track') AND deleted_at IS NULL;
+
+-- name: RenameArtist :execrows
+-- Somebody has corrected the name of an artist in the tags of all songs. What was looked up
+-- under the old name goes: it can be another artist's. Nothing happens if an admin has named
+-- the artist, or if songs of others name the artist too: their tags have the old name.
+UPDATE media_items a
+SET title                    = @title::text,
+    sort_title               = CASE WHEN 'sort_title' = ANY(a.locked_fields) THEN a.sort_title ELSE @sort_title::text END,
+    summary                  = CASE WHEN 'summary' = ANY(a.locked_fields) THEN a.summary END,
+    poster_path              = NULL,
+    fanart_path              = NULL,
+    logo_path                = NULL,
+    banner_path              = NULL,
+    musicbrainz_id           = sqlc.narg(musicbrainz_id)::uuid,
+    musicbrainz_artist_id    = sqlc.narg(musicbrainz_artist_id)::uuid,
+    last_enrich_attempted_at = NULL,
+    updated_at               = NOW()
+WHERE a.id = @id AND a.type = 'artist' AND a.deleted_at IS NULL
+  AND NOT ('title' = ANY(a.locked_fields))
+  AND NOT EXISTS (
+      SELECT 1
+      FROM track_artists ta
+      JOIN media_items t ON t.id = ta.track_id AND t.deleted_at IS NULL
+      JOIN media_items al ON al.id = t.parent_id
+      WHERE ta.artist_id = a.id AND al.parent_id IS DISTINCT FROM a.id);
+
+-- name: ListRetitledArtists :many
+-- The artists of a library that an admin has given another name, with a file of each album:
+-- it says what the artist is called in the tags (scanner.artistNamed).
+SELECT DISTINCT ON (a.created_at, a.id, al.id) a.id, mf.file_path
+FROM media_items a
+JOIN media_items al ON al.parent_id = a.id AND al.type = 'album' AND al.deleted_at IS NULL
+JOIN media_items t ON t.parent_id = al.id AND t.type = 'track' AND t.deleted_at IS NULL
+JOIN media_files mf ON mf.media_item_id = t.id AND mf.status = 'active'
+WHERE a.library_id = $1
+  AND a.type = 'artist'
+  AND a.deleted_at IS NULL
+  AND 'title' = ANY(a.locked_fields)
+ORDER BY a.created_at, a.id, al.id, mf.created_at, mf.file_path;
+
 -- name: ReparentMediaFilesByItem :exec
 -- Reassigns every media_file pointing at $1 to point at $2 instead.
 -- Used when merging two duplicate episode rows.

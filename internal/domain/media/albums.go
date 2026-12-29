@@ -484,6 +484,14 @@ func (s *Service) findAlbum(ctx context.Context, p CreateItemParams, children []
 		return found[own]
 	}
 	if i := p.Album.pick(albums); i >= 0 {
+		// It can be there because only some of the songs had this title at the last scan.
+		// Now all have it, and the album that they are on takes it too (moveOrCreate).
+		// The clean-up after the scan puts the two together.
+		if p.Corrected != nil && p.FormerItem != nil && *p.FormerItem != ids[i] {
+			if album := p.Corrected(); album != nil && album.CreatedAt.Before(found[i].CreatedAt) {
+				return nil
+			}
+		}
 		return found[i]
 	}
 	if own >= 0 && albums[own].title == editedTitle {

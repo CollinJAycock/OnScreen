@@ -118,11 +118,7 @@ func (s *Scanner) replaceLostArt(ctx context.Context, item *media.Item, roots []
 	if fanart {
 		item.FanartPath = nil
 	}
-	if agent, ok := s.agent.(interface {
-		Forget(context.Context, *media.Item)
-	}); ok {
-		agent.Forget(ctx, item)
-	}
+	s.lookUpAgain(ctx, item)
 }
 
 // replaceLostArtAbove is replaceLostArt for an item and those above it.

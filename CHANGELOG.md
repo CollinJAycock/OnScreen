@@ -158,7 +158,15 @@ API change lands only when every first-party client moves with it — see
   again, because its tags had changed or it was replaced, it looked for an album with
   the title in the tags, found none, and made a new one: the plays and your edits were
   gone. If you had renamed the artist, a restart was enough for songs that you have in
-  two formats.
+  two formats. New songs and albums of a renamed artist go there too. The tags still
+  have the old name, and they went to a second artist with that.
+- **Correcting an album's title or an artist's name in the tags keeps the plays.** The
+  next scan made a new album with new songs, and the plays, favourites and your edits
+  stayed behind on the old one. The album and the artist now get the new title if all of
+  their files have it. If only some do, these become an album of their own, and the
+  songs take their plays along. A corrected song title is taken over as well. What you
+  have named in OnScreen stays so. If a tagging program also gives the files other names,
+  they are new files to the server, and the plays are still lost.
 - **Artists and albums get their pictures and descriptions again.** Artist pictures,
   biographies, album covers, descriptions and genres come from TheAudioDB. It no
   longer takes the key that came with OnScreen, and its English texts have another

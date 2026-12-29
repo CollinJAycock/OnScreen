@@ -97,12 +97,12 @@ func (s *Scanner) resolveArtistTitle(ctx context.Context, libraryID uuid.UUID, t
 		tagArtist = flipped
 	}
 	if primary := primaryArtistName(tagArtist); primary != "" {
-		if existing, err := s.media.FindTopLevelItem(ctx, libraryID, "artist", primary); err == nil && existing != nil {
+		if existing, err := s.artistNamed(ctx, libraryID, primary); err == nil && existing != nil {
 			return existing.Title
 		}
 	}
 	if secondary := secondaryArtistName(tagArtist); secondary != "" {
-		if existing, err := s.media.FindTopLevelItem(ctx, libraryID, "artist", secondary); err == nil && existing != nil {
+		if existing, err := s.artistNamed(ctx, libraryID, secondary); err == nil && existing != nil {
 			return existing.Title
 		}
 	}
@@ -126,14 +126,14 @@ func (s *Scanner) processMusicHierarchy(ctx context.Context, libraryID uuid.UUID
 	}
 
 	// 1. and 2. Find or create the artist and the album.
-	artist, album, err := s.albumOf(ctx, libraryID, path, tags, entry)
+	artist, album, err := s.albumOf(ctx, libraryID, path, tags, entry, roots)
 	if err != nil {
 		return nil, nil, err
 	}
-	var former *uuid.UUID // the entry, if it is only this file's
-	if !scanStateFrom(ctx).hasMisfiled(path) {
-		former = s.onlyFileOf(ctx, entry)
+	if scanStateFrom(ctx).hasMisfiled(path) {
+		entry = nil
 	}
+	former := s.onlyFileOf(ctx, entry) // nil if it has other files
 
 	// 3. Find or create the track (parent_id=album.id, index=track number,
 	// disc_number=disc number).
@@ -157,6 +157,11 @@ func (s *Scanner) processMusicHierarchy(ctx context.Context, libraryID uuid.UUID
 		FilePath:   path,
 		FormerItem: former,
 	}
+	if entry != nil {
+		trackParams.Corrected = func() *media.Item {
+			return s.correctedSong(ctx, libraryID, *entry, path, tags)
+		}
+	}
 	if tags.MBRecordingID != uuid.Nil {
 		trackParams.MusicBrainzID = &tags.MBRecordingID
 	}
@@ -176,10 +181,8 @@ func (s *Scanner) processMusicHierarchy(ctx context.Context, libraryID uuid.UUID
 	if err != nil {
 		return nil, nil, err
 	}
-	// Without a number, a song that is known is found by its file, and its title
-	// can have been corrected.
-	if former != nil && track.ID == *former && trackIndex == nil && tags.TagsRead {
-		s.takesTitle(ctx, track, tags.Title)
+	if entry != nil && track.ID == *entry && tags.TagsRead {
+		s.takesSongTitle(ctx, track, path, tags.Title)
 	}
 	// An existing track is returned as stored: one imported before its
 	// number could be read (a Vorbis "02/12" tag, a number only in the
@@ -210,8 +213,7 @@ func (s *Scanner) processMusicHierarchy(ctx context.Context, libraryID uuid.UUID
 		filled = fill(track)
 	}
 	// Only a folded row, and only by the file that split it: the row may
-	// carry the other disc's title. Any other row keeps its title, which may
-	// be one set in the metadata editor. A row that rightly holds two copies
+	// carry the other disc's title. A row that rightly holds two copies
 	// already has its disc, so neither copy retitles it (their tags may name
 	// it differently: "Song" and "Song (Remastered)"), and a file with no
 	// disc tag never splits anything.

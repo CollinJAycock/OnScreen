@@ -150,6 +150,21 @@ func (m *mockQuerier) ListItemsWithSeveralFiles(context.Context, uuid.UUID) ([]I
 	return nil, nil
 }
 func (m *mockQuerier) LeaveEventCollections(context.Context, uuid.UUID, []string) error { return nil }
+func (m *mockQuerier) RefileMusicItem(_ context.Context, id uuid.UUID, p CreateItemParams) error {
+	item := m.items[id]
+	item.ParentID, item.Title, item.SortTitle, item.Index, item.DiscNumber = p.ParentID, p.Title, p.SortTitle, p.Index, p.DiscNumber
+	m.items[id] = item
+	return nil
+}
+func (m *mockQuerier) RenameArtist(_ context.Context, id uuid.UUID, p CreateItemParams) (bool, error) {
+	item := m.items[id]
+	item.Title, item.SortTitle = p.Title, p.SortTitle
+	m.items[id] = item
+	return true, nil
+}
+func (m *mockQuerier) ListRetitledArtists(context.Context, uuid.UUID) ([]RetitledArtist, error) {
+	return nil, nil
+}
 func (m *mockQuerier) MoveEpisode(_ context.Context, id, seasonID uuid.UUID, title string) error {
 	it := m.items[id]
 	it.ParentID, it.Title = &seasonID, title

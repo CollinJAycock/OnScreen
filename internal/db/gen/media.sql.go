@@ -5781,6 +5781,46 @@ func (q *Queries) ListRememberedItems(ctx context.Context, libraryID uuid.UUID) 
 	return items, nil
 }
 
+const listRetitledArtists = `-- name: ListRetitledArtists :many
+SELECT DISTINCT ON (a.created_at, a.id, al.id) a.id, mf.file_path
+FROM media_items a
+JOIN media_items al ON al.parent_id = a.id AND al.type = 'album' AND al.deleted_at IS NULL
+JOIN media_items t ON t.parent_id = al.id AND t.type = 'track' AND t.deleted_at IS NULL
+JOIN media_files mf ON mf.media_item_id = t.id AND mf.status = 'active'
+WHERE a.library_id = $1
+  AND a.type = 'artist'
+  AND a.deleted_at IS NULL
+  AND 'title' = ANY(a.locked_fields)
+ORDER BY a.created_at, a.id, al.id, mf.created_at, mf.file_path
+`
+
+type ListRetitledArtistsRow struct {
+	ID       uuid.UUID `json:"id"`
+	FilePath string    `json:"file_path"`
+}
+
+// The artists of a library that an admin has given another name, with a file of each album:
+// it says what the artist is called in the tags (scanner.artistNamed).
+func (q *Queries) ListRetitledArtists(ctx context.Context, libraryID uuid.UUID) ([]ListRetitledArtistsRow, error) {
+	rows, err := q.db.Query(ctx, listRetitledArtists, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRetitledArtistsRow{}
+	for rows.Next() {
+		var i ListRetitledArtistsRow
+		if err := rows.Scan(&i.ID, &i.FilePath); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listScopeAncestors = `-- name: ListScopeAncestors :many
 WITH RECURSIVE scope AS (
     SELECT mi.id, mi.parent_id FROM media_items mi WHERE mi.id = ANY($3::uuid[])
@@ -6780,6 +6820,107 @@ func (q *Queries) PurgeExpiredMissingFiles(ctx context.Context, arg PurgeExpired
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const refileMusicItem = `-- name: RefileMusicItem :exec
+UPDATE media_items
+SET parent_id                    = $1::uuid,
+    title                        = CASE WHEN 'title' = ANY(locked_fields) THEN title ELSE $2::text END,
+    sort_title                   = CASE WHEN locked_fields && ARRAY['title', 'sort_title'] THEN sort_title ELSE $3::text END,
+    year                         = CASE WHEN type = 'album' OR 'year' = ANY(locked_fields) THEN year ELSE $4::int END,
+    index                        = $5::int,
+    disc_number                  = $6::int,
+    musicbrainz_id               = $7::uuid,
+    musicbrainz_release_id       = $8::uuid,
+    musicbrainz_release_group_id = $9::uuid,
+    musicbrainz_artist_id        = $10::uuid,
+    musicbrainz_album_artist_id  = $11::uuid,
+    updated_at                   = NOW()
+WHERE id = $12 AND type IN ('album', 'track') AND deleted_at IS NULL
+`
+
+type RefileMusicItemParams struct {
+	ParentID                  pgtype.UUID `json:"parent_id"`
+	Title                     string      `json:"title"`
+	SortTitle                 string      `json:"sort_title"`
+	Year                      *int32      `json:"year"`
+	Index                     *int32      `json:"index"`
+	DiscNumber                *int32      `json:"disc_number"`
+	MusicbrainzID             pgtype.UUID `json:"musicbrainz_id"`
+	MusicbrainzReleaseID      pgtype.UUID `json:"musicbrainz_release_id"`
+	MusicbrainzReleaseGroupID pgtype.UUID `json:"musicbrainz_release_group_id"`
+	MusicbrainzArtistID       pgtype.UUID `json:"musicbrainz_artist_id"`
+	MusicbrainzAlbumArtistID  pgtype.UUID `json:"musicbrainz_album_artist_id"`
+	ID                        uuid.UUID   `json:"id"`
+}
+
+// Somebody has corrected the tags of a song, or those of all songs of an album. The item
+// gets the title, the place and the MusicBrainz IDs that they have now. It keeps the rest,
+// and what an admin has edited (locked_fields).
+func (q *Queries) RefileMusicItem(ctx context.Context, arg RefileMusicItemParams) error {
+	_, err := q.db.Exec(ctx, refileMusicItem,
+		arg.ParentID,
+		arg.Title,
+		arg.SortTitle,
+		arg.Year,
+		arg.Index,
+		arg.DiscNumber,
+		arg.MusicbrainzID,
+		arg.MusicbrainzReleaseID,
+		arg.MusicbrainzReleaseGroupID,
+		arg.MusicbrainzArtistID,
+		arg.MusicbrainzAlbumArtistID,
+		arg.ID,
+	)
+	return err
+}
+
+const renameArtist = `-- name: RenameArtist :execrows
+UPDATE media_items a
+SET title                    = $1::text,
+    sort_title               = CASE WHEN 'sort_title' = ANY(a.locked_fields) THEN a.sort_title ELSE $2::text END,
+    summary                  = CASE WHEN 'summary' = ANY(a.locked_fields) THEN a.summary END,
+    poster_path              = NULL,
+    fanart_path              = NULL,
+    logo_path                = NULL,
+    banner_path              = NULL,
+    musicbrainz_id           = $3::uuid,
+    musicbrainz_artist_id    = $4::uuid,
+    last_enrich_attempted_at = NULL,
+    updated_at               = NOW()
+WHERE a.id = $5 AND a.type = 'artist' AND a.deleted_at IS NULL
+  AND NOT ('title' = ANY(a.locked_fields))
+  AND NOT EXISTS (
+      SELECT 1
+      FROM track_artists ta
+      JOIN media_items t ON t.id = ta.track_id AND t.deleted_at IS NULL
+      JOIN media_items al ON al.id = t.parent_id
+      WHERE ta.artist_id = a.id AND al.parent_id IS DISTINCT FROM a.id)
+`
+
+type RenameArtistParams struct {
+	Title               string      `json:"title"`
+	SortTitle           string      `json:"sort_title"`
+	MusicbrainzID       pgtype.UUID `json:"musicbrainz_id"`
+	MusicbrainzArtistID pgtype.UUID `json:"musicbrainz_artist_id"`
+	ID                  uuid.UUID   `json:"id"`
+}
+
+// Somebody has corrected the name of an artist in the tags of all songs. What was looked up
+// under the old name goes: it can be another artist's. Nothing happens if an admin has named
+// the artist, or if songs of others name the artist too: their tags have the old name.
+func (q *Queries) RenameArtist(ctx context.Context, arg RenameArtistParams) (int64, error) {
+	result, err := q.db.Exec(ctx, renameArtist,
+		arg.Title,
+		arg.SortTitle,
+		arg.MusicbrainzID,
+		arg.MusicbrainzArtistID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const reparentMediaFilesByItem = `-- name: ReparentMediaFilesByItem :exec

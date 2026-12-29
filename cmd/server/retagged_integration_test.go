@@ -1,0 +1,359 @@
+//go:build integration
+
+// Somebody corrects the title of an album, or the name of an artist, against a real Postgres,
+// through the production adapters, media service and scanner:
+//
+//   - in the tags: the entries of the songs stay with them, with plays, favourites and
+//     edits, and so do those of the album and the artist if all of their files say so;
+//   - in OnScreen: new files find an artist by the name that the old ones have.
+//
+// Run with: go test -tags "dev integration" ./cmd/server/ -run Integration_Retagged
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// putAlbum writes an album's songs into a folder: "01 Tonight". A name with a format, as
+// "01 Tonight.mp3", has that one.
+func (f *missingFixture) putAlbum(folder, artist, album string, songs ...string) (paths []string) {
+	f.t.Helper()
+	for _, song := range songs {
+		name, title := song, strings.TrimSuffix(song, filepath.Ext(song))
+		if name == title {
+			name += ".flac"
+		}
+		paths = append(paths, f.put(folder+"/"+name, "ARTIST="+artist, "ALBUM="+album, "TRACKNUMBER="+title[:2], "TITLE="+title[3:]))
+	}
+	return paths
+}
+
+// music lists the library: "Elton John / Blue Moves: 01 Tonight, 02 Chameleon x2".
+func (f *missingFixture) music() (out []string) {
+	f.t.Helper()
+	rows, err := f.pool.Query(context.Background(), `
+		SELECT a.title || ' / ' || al.title || ': ' || string_agg(t.song, ', ' ORDER BY t.song)
+		FROM media_items al
+		JOIN media_items a ON a.id = al.parent_id AND a.deleted_at IS NULL
+		JOIN LATERAL (
+			SELECT COALESCE(s.disc_number || '-', '') || COALESCE(lpad(s.index::text, 2, '0') || ' ', '') || s.title ||
+			       CASE WHEN count(*) > 1 THEN ' x' || count(*) ELSE '' END AS song
+			FROM media_items s JOIN media_files mf ON mf.media_item_id = s.id AND mf.status = 'active'
+			WHERE s.parent_id = al.id AND s.deleted_at IS NULL
+			GROUP BY s.id) t ON true
+		WHERE al.library_id = $1 AND al.type = 'album' AND al.deleted_at IS NULL
+		GROUP BY a.id, al.id`, f.lib.ID)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var album string
+		if err := rows.Scan(&album); err != nil {
+			f.t.Fatal(err)
+		}
+		out = append(out, album)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (f *missingFixture) wantMusic(when string, want ...string) {
+	f.t.Helper()
+	want = slices.Sorted(slices.Values(want))
+	if got := f.music(); !slices.Equal(got, want) {
+		f.t.Errorf("%s: the library has\n  %q, want\n  %q", when, got, want)
+	}
+	// Nothing is left of an album or artist without songs, unless the artist is a guest.
+	var empty int
+	f.one(&empty, `SELECT count(*) FROM media_items p WHERE library_id = $1 AND type IN ('artist', 'album') AND deleted_at IS NULL
+		AND NOT EXISTS (SELECT 1 FROM media_items c WHERE c.parent_id = p.id AND c.deleted_at IS NULL)
+		AND NOT EXISTS (SELECT 1 FROM track_artists WHERE artist_id = p.id)`, f.lib.ID)
+	if empty > 0 {
+		f.t.Errorf("%s: %d albums or artists are empty", when, empty)
+	}
+}
+
+func TestIntegration_Retagged_KeepsTheEntries(t *testing.T) {
+	songs := []string{"01 Tonight", "02 Chameleon", "03 Cage"}
+	const old, corrected = "Blue Moves [Remastered]", "Blue Moves"
+	const all = ": 01 Tonight, 02 Chameleon, 03 Cage"
+	type step func(f *missingFixture)
+	retag := func(folder, artist, album string, songs ...string) step {
+		return func(f *missingFixture) { f.putAlbum(folder, artist, album, songs...) }
+	}
+	for _, tc := range []struct {
+		name  string
+		more  step   // what else is in the library
+		steps []step // each followed by a scan
+		want  []string
+		lost  string // what doesn't stay of "songs", "album" and "artist"
+	}{
+		{name: "the album's title", steps: []step{retag("Blue Moves", "Elton Jon", corrected, songs...)},
+			want: []string{"Elton Jon / Blue Moves" + all}},
+		{name: "the album's title, on two discs", more: retag("Blue Moves/CD2", "Elton Jon", old, "11 Crazy Water"),
+			steps: []step{func(f *missingFixture) {
+				f.putAlbum("Blue Moves", "Elton Jon", corrected, songs...)
+				f.putAlbum("Blue Moves/CD2", "Elton Jon", corrected, "11 Crazy Water")
+			}},
+			want: []string{"Elton Jon / Blue Moves: 01 Tonight, 02 Chameleon, 03 Cage, 2-11 Crazy Water"}},
+		{name: "the album's title, in two formats", more: retag("MP3", "Elton Jon", old, "01 Tonight.mp3", "02 Chameleon.mp3", "03 Cage.mp3"),
+			steps: []step{func(f *missingFixture) {
+				f.putAlbum("Blue Moves", "Elton Jon", corrected, songs...)
+				f.putAlbum("MP3", "Elton Jon", corrected, "01 Tonight.mp3", "02 Chameleon.mp3", "03 Cage.mp3")
+			}},
+			want: []string{"Elton Jon / Blue Moves: 01 Tonight x2, 02 Chameleon x2, 03 Cage x2"}},
+		{name: "the album's title, in one format after the other", more: retag("MP3", "Elton Jon", old, "01 Tonight.mp3", "02 Chameleon.mp3", "03 Cage.mp3"),
+			steps: []step{retag("MP3", "Elton Jon", corrected, "01 Tonight.mp3", "02 Chameleon.mp3", "03 Cage.mp3"), retag("Blue Moves", "Elton Jon", corrected, songs...)},
+			want:  []string{"Elton Jon / Blue Moves: 01 Tonight x2, 02 Chameleon x2, 03 Cage x2"}},
+		{name: "the album's title, for some of the songs", steps: []step{retag("Blue Moves", "Elton Jon", corrected, songs[1:]...)},
+			want: []string{"Elton Jon / Blue Moves: 02 Chameleon, 03 Cage", "Elton Jon / Blue Moves [Remastered]: 01 Tonight"}},
+		{name: "the album's title, and a scan comes in between", steps: []step{retag("Blue Moves", "Elton Jon", corrected, songs[:2]...), retag("Blue Moves", "Elton Jon", corrected, songs...)},
+			want: []string{"Elton Jon / Blue Moves" + all}},
+		{name: "the album's title, and there is another album with it", more: retag("Demos", "Elton Jon", corrected, "01 Snow Queen", "02 Cry", "03 Planes"),
+			steps: []step{retag("Blue Moves", "Elton Jon", corrected, songs...)},
+			want:  []string{"Elton Jon / Blue Moves: 01 Snow Queen, 02 Cry, 03 Planes", "Elton Jon / Blue Moves" + all}},
+		{name: "the artist's name", steps: []step{retag("Blue Moves", "Elton John", old, songs...)},
+			want: []string{"Elton John / Blue Moves [Remastered]" + all}},
+		{name: "the artist's name on two albums", more: retag("Madman", "Elton Jon", "Madman", "01 Levon"),
+			steps: []step{func(f *missingFixture) {
+				f.putAlbum("Blue Moves", "Elton John", old, songs...)
+				f.putAlbum("Madman", "Elton John", "Madman", "01 Levon")
+			}},
+			want: []string{"Elton John / Blue Moves [Remastered]" + all, "Elton John / Madman: 01 Levon"}},
+		{name: "the artist's name on one of two albums", more: retag("Madman", "Elton Jon", "Madman", "01 Levon"),
+			steps: []step{retag("Blue Moves", "Elton John", old, songs...)},
+			want:  []string{"Elton John / Blue Moves [Remastered]" + all, "Elton Jon / Madman: 01 Levon"}, lost: "artist"},
+		{name: "the artist's name, and there is one with it", more: retag("Madman", "Elton John", "Madman", "01 Levon"),
+			steps: []step{retag("Blue Moves", "Elton John", old, songs...)},
+			want:  []string{"Elton John / Blue Moves [Remastered]" + all, "Elton John / Madman: 01 Levon"}, lost: "artist"},
+		{name: "the artist's name and the album's title", steps: []step{retag("Blue Moves", "Elton John", corrected, songs...)},
+			want: []string{"Elton John / Blue Moves" + all}},
+		{name: "the artist's name on some of the songs", steps: []step{retag("Blue Moves", "Elton John", old, songs[1:]...)},
+			want: []string{"Elton John / Blue Moves [Remastered]: 02 Chameleon, 03 Cage", "Elton Jon / Blue Moves [Remastered]: 01 Tonight"}},
+		{name: "other songs in the place of these", steps: []step{func(f *missingFixture) {
+			for i, title := range []string{"Pi", "Bertie", "Joanni"} {
+				f.put("Blue Moves/"+songs[i]+".flac", "ARTIST=Kate Bush", "ALBUM=Aerial", fmt.Sprint("TRACKNUMBER=", i+1), "TITLE="+title)
+			}
+		}},
+			want: []string{"Kate Bush / Aerial: 01 Pi, 02 Bertie, 03 Joanni"}, lost: "songs, album, artist"},
+	} {
+		for _, folders := range []bool{false, true} {
+			name := tc.name
+			if folders {
+				name += ", in a watched library"
+			}
+			t.Run(name, func(t *testing.T) {
+				f := newMissingFixture(t, "music")
+				paths := f.putAlbum("Blue Moves", "Elton Jon", old, songs...)
+				f.scan()
+				entries := f.entriesOf(paths)
+				above := f.above(entries[0])
+				if tc.more != nil {
+					tc.more(f)
+					f.scan()
+				}
+				for _, entry := range entries {
+					f.use(entry)
+				}
+				for _, id := range slices.Concat(entries, above) {
+					f.exec(`INSERT INTO user_favorites (user_id, media_id) VALUES ($1, $2)`, f.user, id)
+				}
+				for _, step := range tc.steps {
+					step(f)
+					if folders {
+						for _, dir := range []string{"Blue Moves", "Blue Moves/CD2", "MP3", "Demos", "Madman", "Unknown"} {
+							if _, err := os.Stat(filepath.Join(f.root, dir)); err == nil {
+								f.scanFolder(filepath.Join(f.root, dir, "any"))
+							}
+						}
+					} else {
+						f.scan()
+					}
+				}
+				f.wantMusic("after the scans", tc.want...)
+				if strings.Contains(tc.lost, "songs") {
+					for i, entry := range f.entriesOf(paths) {
+						if slices.Contains(entries, entry) {
+							t.Errorf("%s has the plays of another song", filepath.Base(paths[i]))
+						}
+					}
+				} else {
+					f.wantEntriesOf("after the scans", paths, entries)
+					for _, entry := range entries {
+						f.wantUsed("after the scans", entry)
+					}
+				}
+				for i, kind := range []string{"album", "artist"} {
+					var favourite int
+					f.one(&favourite, `SELECT count(*) FROM user_favorites JOIN media_items mi ON mi.id = media_id AND mi.deleted_at IS NULL WHERE media_id = $1`, above[i])
+					if favourite == 0 && !strings.Contains(tc.lost, kind) {
+						t.Errorf("the entry of the %s is gone", kind)
+					}
+				}
+				before := fmt.Sprint(f.music())
+				f.scan()
+				if after := fmt.Sprint(f.music()); after != before {
+					t.Errorf("one more scan changes the library from\n%s to\n%s", before, after)
+				}
+			})
+		}
+	}
+}
+
+// A CD was ripped without titles, and gets them later.
+func TestIntegration_Retagged_FirstTitles(t *testing.T) {
+	f := newMissingFixture(t, "music")
+	paths := f.putAlbum("Rip", "Unknown Artist", "Unknown Album (1 May 2009)", "01 Track 01", "02 Track 02")
+	f.scan()
+	entries := f.entriesOf(paths)
+	entries = append(entries, f.above(entries[0])...)
+	f.use(entries[0])
+	for i, title := range []string{"King of the Mountain", "Pi"} {
+		f.put("Rip/"+filepath.Base(paths[i]), "ARTIST=Kate Bush", "ALBUM=Aerial", "TITLE="+title, fmt.Sprint("TRACKNUMBER=", i+1))
+	}
+	f.scan()
+	f.wantMusic("with titles", "Kate Bush / Aerial: 01 King of the Mountain, 02 Pi")
+	f.wantEntriesOf("with titles", paths, entries)
+	f.wantUsed("with titles", entries[0])
+	if above := f.above(entries[0]); !slices.Equal(above, entries[2:]) {
+		t.Error("the album and the artist have other entries")
+	}
+}
+
+// An admin gives an artist another name in OnScreen. New files still have the old one.
+func TestIntegration_Retagged_RenamedInOnScreen(t *testing.T) {
+	const old = "Elton John / Blue Moves: 01 Tonight, 02 Chameleon"
+	const renamed = "Sir Elton / Blue Moves: 01 Tonight, 02 Chameleon"
+	for _, tc := range []struct {
+		name   string
+		rename string // "" for the artist's own name
+		come   func(f *missingFixture)
+		want   []string
+	}{
+		{"a new album", "Sir Elton", func(f *missingFixture) { f.putAlbum("New", "Elton John", "Madman", "01 Levon", "02 Tiny Dancer") },
+			[]string{renamed, "Sir Elton / Madman: 01 Levon, 02 Tiny Dancer"}},
+		{"a new song", "Sir Elton", func(f *missingFixture) { f.putAlbum("Blue Moves", "Elton John", "Blue Moves", "03 Cage") },
+			[]string{renamed + ", 03 Cage"}},
+		{"an album with a guest", "Sir Elton", func(f *missingFixture) {
+			f.putAlbum("New", "Elton John feat. Kiki Dee", "Duets", "01 Don't Go")
+			f.putAlbum("New", "Elton John & Dua Lipa", "Duets", "02 Cold Heart")
+		}, []string{renamed, "Sir Elton / Duets: 01 Don't Go, 02 Cold Heart"}},
+		{"an artist whose name is only like it", "Sir Elton", func(f *missingFixture) {
+			f.putAlbum("New", "Elton Johnson", "Madman", "01 Levon")
+			f.putAlbum("Newer", "Elton", "Madman", "01 Levon")
+		}, []string{renamed, "Elton Johnson / Madman: 01 Levon", "Elton / Madman: 01 Levon"}},
+		{"an artist with the new name", "Sir Elton", func(f *missingFixture) { f.putAlbum("New", "Sir Elton", "Madman", "01 Levon") },
+			[]string{renamed, "Sir Elton / Madman: 01 Levon"}},
+		{"a new album, and nobody was renamed", "", func(f *missingFixture) { f.putAlbum("New", "Elton Jon", "Madman", "01 Levon") },
+			[]string{old, "Elton Jon / Madman: 01 Levon"}},
+		{"the old files have the right name now", "Sir Elton", func(f *missingFixture) {
+			f.putAlbum("Blue Moves", "Elton Hercules John", "Blue Moves", "01 Tonight", "02 Chameleon")
+			f.putAlbum("New", "Elton Hercules John", "Madman", "01 Levon")
+		}, []string{renamed, "Sir Elton / Madman: 01 Levon"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newMissingFixture(t, "music")
+			paths := f.putAlbum("Blue Moves", "Elton John", "Blue Moves", "01 Tonight", "02 Chameleon")
+			f.scan()
+			entries := f.entriesOf(paths)
+			artist := f.above(entries[0])[1]
+			f.use(entries[0])
+			if tc.rename != "" {
+				f.exec(`UPDATE media_items SET title = $2, sort_title = $2, locked_fields = '{title}' WHERE id = $1`, artist, tc.rename)
+			}
+			tc.come(f)
+			f.scan()
+			f.wantMusic("after the scan", tc.want...)
+			f.wantEntriesOf("after the scan", paths, entries)
+			f.wantUsed("after the scan", entries[0])
+			if now := f.above(entries[0])[1]; now != artist {
+				t.Error("the songs are on another artist")
+			}
+		})
+	}
+}
+
+// What an admin has named stays so, and the tags are corrected.
+func TestIntegration_Retagged_KeepsEditedNames(t *testing.T) {
+	songs := []string{"01 Tonight", "02 Chameleon"}
+	for _, tc := range []struct {
+		name          string
+		album, artist string // edited
+		retag         func(f *missingFixture)
+		want          string
+	}{
+		{"the album is edited, and its title corrected", "The blue one", "", func(f *missingFixture) { f.putAlbum("Blue Moves", "Elton Jon", "Blue Moves", songs...) },
+			"Elton Jon / The blue one: 01 Tonight, 02 Chameleon"},
+		{"the album is edited, and the artist corrected", "The blue one", "", func(f *missingFixture) {
+			f.putAlbum("Blue Moves", "Elton John", "Blue Moves [Remastered]", songs...)
+		}, "Elton John / The blue one: 01 Tonight, 02 Chameleon"},
+		{"the artist is edited, and the name corrected", "", "Sir Elton", func(f *missingFixture) {
+			f.putAlbum("Blue Moves", "Elton John", "Blue Moves [Remastered]", songs...)
+		}, "Sir Elton / Blue Moves [Remastered]: 01 Tonight, 02 Chameleon"},
+		{"the artist is edited, and the album's title corrected", "", "Sir Elton", func(f *missingFixture) { f.putAlbum("Blue Moves", "Elton Jon", "Blue Moves", songs...) },
+			"Sir Elton / Blue Moves: 01 Tonight, 02 Chameleon"},
+		{"both are edited, and all is corrected", "The blue one", "Sir Elton", func(f *missingFixture) { f.putAlbum("Blue Moves", "Elton John", "Blue Moves", songs...) },
+			"Sir Elton / The blue one: 01 Tonight, 02 Chameleon"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newMissingFixture(t, "music")
+			paths := f.putAlbum("Blue Moves", "Elton Jon", "Blue Moves [Remastered]", songs...)
+			f.scan()
+			entries := f.entriesOf(paths)
+			above := f.above(entries[0])
+			f.use(entries[0])
+			for i, name := range []string{tc.album, tc.artist} {
+				if name != "" {
+					f.exec(`UPDATE media_items SET title = $2, sort_title = $2, locked_fields = '{title}' WHERE id = $1`, above[i], name)
+				}
+			}
+			tc.retag(f)
+			f.scan()
+			f.wantMusic("after the scan", tc.want)
+			f.wantEntriesOf("after the scan", paths, entries)
+			f.wantUsed("after the scan", entries[0])
+			if now := f.above(entries[0]); !slices.Equal(now, above) {
+				t.Errorf("the album or the artist has another entry: %v, want %v", now, above)
+			}
+		})
+	}
+}
+
+// An artist whom others' songs name too stays with the old name: their tags have that.
+func TestIntegration_Retagged_NamedOnAnothersSong(t *testing.T) {
+	f := newMissingFixture(t, "music")
+	f.sc.WithArtistCredits(musicCreditStore{q: f.q})
+	paths := f.putAlbum("Blue Moves", "Elton Jon", "Blue Moves", "01 Tonight", "02 Chameleon")
+	f.put("Kiki/01 Loving.flac", "ARTIST=Kiki Dee feat. Elton Jon", "ALBUMARTIST=Kiki Dee", "ALBUM=Loving", "TITLE=Loving", "TRACKNUMBER=1")
+	f.scan()
+	entries := f.entriesOf(paths)
+	above := f.above(entries[0])
+	f.putAlbum("Blue Moves", "Elton John", "Blue Moves", "01 Tonight", "02 Chameleon")
+	f.scan()
+	f.wantMusic("after the scan", "Elton John / Blue Moves: 01 Tonight, 02 Chameleon", "Kiki Dee / Loving: 01 Loving")
+	f.wantEntriesOf("after the scan", paths, entries)
+	if now := f.above(entries[0]); now[0] != above[0] || now[1] == above[1] {
+		t.Error("the album should have moved to a new artist")
+	}
+	var guest string
+	f.one(&guest, `SELECT a.title FROM track_artists ta JOIN media_items a ON a.id = ta.artist_id JOIN media_items t ON t.id = ta.track_id WHERE t.title = 'Loving'`)
+	if guest != "Elton Jon" {
+		t.Errorf("the guest is %q now", guest)
+	}
+
+	// And a guest whom an admin has renamed is found by the name in the tags.
+	f.exec(`UPDATE media_items SET title = 'Sir Elton', locked_fields = '{title}' WHERE id = $1`, f.above(entries[0])[1])
+	f.put("Dua/01 Cold Heart.flac", "ARTIST=Dua Lipa feat. Elton John", "ALBUMARTIST=Dua Lipa", "ALBUM=Cold Heart", "TITLE=Cold Heart", "TRACKNUMBER=1")
+	f.scan()
+	f.one(&guest, `SELECT a.title FROM track_artists ta JOIN media_items a ON a.id = ta.artist_id JOIN media_items t ON t.id = ta.track_id WHERE t.title = 'Cold Heart'`)
+	if guest != "Sir Elton" {
+		t.Errorf("the guest on a new song is %q", guest)
+	}
+}

@@ -49,6 +49,13 @@ type scanState struct {
 	// by their paths (Scanner.folderSongs, Scanner.numberedOnce).
 	folderSongs, numberedOnce sync.Map
 
+	// answers has what this run knows about corrected tags, by question
+	// (Scanner.oncePerScan), and retitled the artists that an admin has given another
+	// name (Scanner.retitledArtists).
+	answers      sync.Map
+	retitledOnce sync.Once
+	retitled     []retitledArtist
+
 	// touched collects the items this run touched: each processed file's
 	// owner before the scan (the row it was found on) and after it. A
 	// directory scan limits its empty-item cleanup and its dedupe to these

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -113,4 +114,14 @@ func TestIntegration_MusicLookup(t *testing.T) {
 	f.put("Abba/Ring Ring/01 Ring Ring.flac", "ARTIST=Abba", "ALBUM=Ring Ring", "TITLE=Ring Ring", "TRACKNUMBER=1")
 	f.scan()
 	want("a new album", slices.Insert(all, 1, "album Ring Ring: about Ring Ring, picture Ring Ring")...)
+
+	// The artist gets another name in the tags. The picture was that of the old one.
+	for _, album := range []string{"Arrival/01 Dancing Queen", "Arrival/02 Money", "Waterloo/01 Honey", "Ring Ring/01 Ring Ring"} {
+		title, song, _ := strings.Cut(album, "/")
+		f.put("Abba/"+album+".flac", "ARTIST=Abba Teens", "ALBUM="+title, "TITLE="+song[3:], "TRACKNUMBER="+song[1:2])
+	}
+	f.scan()
+	lookUp("looked_up=1 new=1 failed=0 left=0")
+	all[len(all)-1] = "artist Abba Teens: about Abba Teens, picture Abba Teens"
+	want("another artist", slices.Insert(all, 1, "album Ring Ring: about Ring Ring, picture Ring Ring")...)
 }
