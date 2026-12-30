@@ -441,7 +441,9 @@ func (h *LinksHandler) Accept(w http.ResponseWriter, r *http.Request) {
 }
 
 // fail answers for a code that can't be used.
-func (h *LinksHandler) fail(w http.ResponseWriter, r *http.Request, err error) {
+func (h *LinksHandler) fail(w http.ResponseWriter, r *http.Request, err error) { failLink(w, r, h.logger, err) }
+
+func failLink(w http.ResponseWriter, r *http.Request, logger *slog.Logger, err error) {
 	for _, e := range []struct {
 		err       error
 		status    int
@@ -464,7 +466,7 @@ func (h *LinksHandler) fail(w http.ResponseWriter, r *http.Request, err error) {
 			return
 		}
 	}
-	h.logger.WarnContext(r.Context(), "use link invite", "err", err)
+	logger.WarnContext(r.Context(), "use link invite", "err", err)
 	respond.Fail(w, r, http.StatusServiceUnavailable, "LINK_PEER_FAILED", "links.peerFailed", nil)
 }
 

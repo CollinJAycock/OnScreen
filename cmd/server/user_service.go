@@ -25,6 +25,9 @@ type userQuerier interface {
 
 type userService struct {
 	db userQuerier
+	// main and kept: see authService.
+	main mainServer
+	kept outpostUsers
 }
 
 func newUserService(db userQuerier) *userService {
@@ -117,7 +120,11 @@ func (s *userService) VerifyPIN(ctx context.Context, callerID, targetID uuid.UUI
 		return nil, v1.ErrInvalidCredentials
 	}
 
-	if err := bcrypt.CompareHashAndPassword([]byte(*user.Pin), []byte(rawPIN)); err != nil {
+	if s.main != nil {
+		if err := s.askMainPIN(ctx, user, rawPIN); err != nil {
+			return nil, err
+		}
+	} else if err := bcrypt.CompareHashAndPassword([]byte(*user.Pin), []byte(rawPIN)); err != nil {
 		return nil, v1.ErrInvalidCredentials
 	}
 

@@ -79,6 +79,10 @@ type authQuerier interface {
 }
 
 type authService struct {
+	// main is set on an outpost: its main server knows the passwords. kept
+	// stores what is needed to sign in without it.
+	main   mainServer
+	kept   outpostUsers
 	db     authQuerier
 	tokens *auth.TokenMaker
 	enc    *auth.Encryptor // at-rest encryption for the TOTP secret
@@ -437,6 +441,33 @@ func (s *authService) loginThrottle() *v1.LoginThrottle {
 }
 
 func (s *authService) LoginLocal(ctx context.Context, username, password string) (*v1.TokenPair, error) {
+	user, err := s.checkPassword(ctx, username, password)
+	if err != nil {
+		return nil, err
+	}
+	// Second-factor gate: a TOTP-enabled local account doesn't get a
+	// session from the password alone. Mint a short-lived challenge token
+	// and tell the client to collect a code; /auth/totp/verify completes
+	// the login. (Federated accounts never have totp_enabled set.)
+	if user.TotpEnabled {
+		challenge, err := s.tokens.IssueTOTPChallengeToken(user.ID, user.SessionEpoch)
+		if err != nil {
+			return nil, fmt.Errorf("issue totp challenge: %w", err)
+		}
+		return &v1.TokenPair{
+			TOTPRequired:        true,
+			LoginChallengeToken: challenge,
+			UserID:              user.ID,
+			Username:            user.Username,
+		}, nil
+	}
+	return s.issueTokenPair(ctx, user)
+}
+
+// checkPassword returns the account that username and password belong to. Wrong
+// ones count towards the limits, whoever asks: LoginLocal, or an outpost for one
+// of its household (outpostAccounts).
+func (s *authService) checkPassword(ctx context.Context, username, password string) (gen.User, error) {
 	// Brute-force throttle on top of the per-IP route limit, which a botnet
 	// or CGNAT pool defeats. Failure-only: CheckFailures atomically compares
 	// AND reserves a slot (so a concurrent burst can't all pass before any
@@ -463,7 +494,7 @@ func (s *authService) LoginLocal(ctx context.Context, username, password string)
 	if username != "" {
 		a, err := s.loginThrottle().Begin(ctx, uHash)
 		if err != nil {
-			return nil, err
+			return gen.User{}, err
 		}
 		attempt = a
 	}
@@ -477,9 +508,19 @@ func (s *authService) LoginLocal(ctx context.Context, username, password string)
 			// exists, enabling enumeration ahead of credential stuffing.
 			_ = bcrypt.CompareHashAndPassword(dummyBcryptHash, []byte(password))
 			recordFailure()
-			return nil, fmt.Errorf("invalid credentials")
+			return gen.User{}, errInvalidCredentials
 		}
-		return nil, fmt.Errorf("login: %w", err)
+		return gen.User{}, fmt.Errorf("login: %w", err)
+	}
+	if s.main != nil {
+		if err := s.askMain(ctx, user, password); err != nil {
+			if errors.Is(err, errInvalidCredentials) {
+				recordFailure()
+			}
+			return gen.User{}, err
+		}
+		attempt.Succeeded(ctx)
+		return user, nil
 	}
 	if user.PasswordHash == nil {
 		// Federated user (OIDC/SAML/LDAP) trying to log in via password —
@@ -487,32 +528,16 @@ func (s *authService) LoginLocal(ctx context.Context, username, password string)
 		// "user does not exist" or "wrong password" by timing.
 		_ = bcrypt.CompareHashAndPassword(dummyBcryptHash, []byte(password))
 		recordFailure()
-		return nil, fmt.Errorf("invalid credentials")
+		return gen.User{}, errInvalidCredentials
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(*user.PasswordHash), []byte(password)); err != nil {
 		recordFailure()
-		return nil, fmt.Errorf("invalid credentials")
+		return gen.User{}, errInvalidCredentials
 	}
 	// Success: clear the failure counters so a user who eventually got
 	// their password right starts fresh next time.
 	attempt.Succeeded(ctx)
-	// Second-factor gate: a TOTP-enabled local account doesn't get a
-	// session from the password alone. Mint a short-lived challenge token
-	// and tell the client to collect a code; /auth/totp/verify completes
-	// the login. (Federated accounts never have totp_enabled set.)
-	if user.TotpEnabled {
-		challenge, err := s.tokens.IssueTOTPChallengeToken(user.ID, user.SessionEpoch)
-		if err != nil {
-			return nil, fmt.Errorf("issue totp challenge: %w", err)
-		}
-		return &v1.TokenPair{
-			TOTPRequired:        true,
-			LoginChallengeToken: challenge,
-			UserID:              user.ID,
-			Username:            user.Username,
-		}, nil
-	}
-	return s.issueTokenPair(ctx, user)
+	return user, nil
 }
 
 func (s *authService) Refresh(ctx context.Context, refreshToken string) (*v1.TokenPair, error) {

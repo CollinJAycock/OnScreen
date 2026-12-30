@@ -1424,8 +1424,20 @@ func run() error {
 	links := buildLinks(ctx, linkDeps{
 		cfg: cfg, settings: settingsSvc, pool: rwPool, kv: valkeyClient, audit: auditLogger, logger: logger,
 		artwork: artworkMgr, libraries: libSvc, libList: libList,
-		copied: func(id uuid.UUID) { linkedCopied(id) },
+		copied:   func(id uuid.UUID) { linkedCopied(id) },
+		accounts: outpostAccounts{authSvc},
 	})
+	var outpostHandler *v1.OutpostHandler
+	if cfg.Outpost {
+		var mgr v1.LinkManager
+		if links.manager != nil {
+			mgr = links.manager
+			authSvc.main, authSvc.kept = links.sync, gen.New(rwPool)
+			userSvc.main, userSvc.kept = links.sync, gen.New(rwPool)
+		}
+		authHandler.OnOutpost()
+		outpostHandler = v1.NewOutpostHandler(settingsSvc, links.store, mgr, authSvc.UserCount, cfg.AllowPublicSetup, logger)
+	}
 	libHandler.WithLinked(links.servers.Info)
 	itemHandler.WithLinked(links.servers.Info)
 	// Nothing is looked up for a linked title: its details come from its server.
@@ -2025,6 +2037,7 @@ func run() error {
 		RemoteAccess:    remoteAccessHandler,
 		Links:           links.handler,
 		LinkedLibrary:   links.servers.LibraryOf,
+		Outpost:         outpostHandler,
 		Imports:         importHandler,
 		Requests:        requestsHandler,
 		Discover:        discoverHandler,

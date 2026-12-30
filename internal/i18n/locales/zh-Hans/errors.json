@@ -342,5 +342,8 @@
   "outposts.accountInvalid": "其中一个账户无法用于分站：它已被删除，或者是个人资料。个人资料会随其账户一起提供。",
   "outposts.notReachable": "分站目前无法连接到此服务器。请先开启“允许其他服务器连接到这里”并输入地址。",
   "outposts.mainUnreachable": "无法连接到主服务器。请检查此处的网络连接，并询问管理员其端口是否已开放。",
-  "outposts.hasMain": "此分站已属于某个服务器。请先断开连接。"
+  "outposts.hasMain": "此分站已属于某个服务器。请先断开连接。",
+  "outposts.onMainServer": "此项只能在您的主服务器上更改。",
+  "outposts.signInOffline": "这是您首次在此处登录，而目前无法连接到主服务器。请在网络恢复后重试。",
+  "outposts.twoFactor": "此账户启用了双重验证，分站目前尚不支持。"
 }

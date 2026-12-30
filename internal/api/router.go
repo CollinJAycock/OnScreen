@@ -158,6 +158,9 @@ type Handlers struct {
 	// closed — unlike the rating hook, there is no dev bypass, because a
 	// restriction an admin set must never silently stop applying).
 	ArtworkLabelsPermitted func(ctx context.Context, libraryID uuid.UUID, relPath string, labels itemlabel.Filter) bool
+	// Outpost is set on an outpost (OUTPOST=true): a small server in a
+	// household's home (docs/outposts-design.md).
+	Outpost *v1.OutpostHandler
 	// LinkedLibrary returns the library of a linked server that a library, title
 	// or file belongs to, if it does, for the routes that refuse those
 	// (linkedRefused). Nil: none do.
@@ -235,7 +238,9 @@ func NewRouter(h *Handlers) http.Handler {
 	// Per-item label restriction lookup, on every request's context so each
 	// single-item gate can reach it without per-handler wiring.
 	r.Use(v1.ItemLabelGateMiddleware(h.LabelGate))
-	r.Use(hideLinked)
+	if h.Outpost == nil { // there it is the household's own server
+		r.Use(hideLinked)
+	}
 	r.Use(middleware.Logger(h.Logger))
 	if h.Metrics != nil {
 		r.Use(middleware.Metrics(h.Metrics))
@@ -677,6 +682,9 @@ func NewRouter(h *Handlers) http.Handler {
 		// primary-pool query or decrypt per request.
 		r.Group(func(r chi.Router) {
 			r.Get("/setup/status", h.Auth.SetupStatus)
+			if h.Outpost != nil {
+				r.Get("/outpost/status", h.Outpost.Status)
+			}
 			r.Get("/email/enabled", h.Email.Enabled)
 			r.Get("/auth/forgot-password/enabled", h.PasswordReset.Enabled)
 			if h.OIDCAuth != nil {
@@ -710,7 +718,11 @@ func NewRouter(h *Handlers) http.Handler {
 			// Labels the sessions row a sign-in / refresh here creates or
 			// rotates with the requesting device (signed-in devices list).
 			r.Use(v1.CaptureSessionClient)
+			r.Use(refuseOnOutpost(h.Outpost != nil))
 
+			if h.Outpost != nil {
+				r.Post("/outpost/connect", h.Outpost.Connect)
+			}
 			r.Post("/auth/login", h.Auth.Login)
 			r.Post("/auth/refresh", h.Auth.Refresh)
 			r.Post("/auth/register", h.Auth.Register)
@@ -923,6 +935,7 @@ func NewRouter(h *Handlers) http.Handler {
 				r.Use(h.Auth_mw.ViewAs(h.Impersonate, h.ViewAsAuditor))
 			}
 			r.Use(refuseLinked(h.LinkedLibrary, h.LibraryAccess, h.Logger))
+			r.Use(refuseOnOutpost(h.Outpost != nil))
 			r.Use(middleware.RateLimit(h.RateLimiter, middleware.SessionLimit,
 				middleware.SessionKey("ratelimit:session")))
 

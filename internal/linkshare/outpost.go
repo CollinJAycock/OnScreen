@@ -288,8 +288,9 @@ func (s *Syncer) checkSignIn(ctx context.Context, req signInRequest) (SignIn, er
 	if _, err := s.ask(ctx, peers[i].ID, http.MethodPost, pathSignIn, req, &out, 1<<10); err != nil {
 		return SignInNo, fmt.Errorf("%w: %w", ErrOffline, err)
 	}
-	if out.Result != SignInOK && out.Result != SignInCode {
-		return SignInNo, nil
+	switch out.Result {
+	case SignInOK, SignInCode, SignInLater:
+		return out.Result, nil
 	}
-	return out.Result, nil
+	return SignInNo, nil
 }

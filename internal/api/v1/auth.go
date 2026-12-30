@@ -336,6 +336,7 @@ type UserInfo struct {
 
 // AuthHandler handles auth endpoints.
 type AuthHandler struct {
+	outpost          bool // OnOutpost
 	svc              AuthService
 	logger           *slog.Logger
 	audit            *audit.Logger
@@ -353,6 +354,13 @@ type AuthHandler struct {
 // users table is never cached: the first account must flip the answer at
 // once, or the web app would send its creator back to the setup page.
 const setupDoneTTL = 2 * time.Second
+
+// OnOutpost says that this server is an outpost: its first page asks for a code of
+// its main server, and not for an admin account.
+func (h *AuthHandler) OnOutpost() *AuthHandler {
+	h.outpost = true
+	return h
+}
 
 // WithSetupPolicy sets whether first-run admin creation may come from a
 // non-local client. Default (false) confines the empty-users-table window to
@@ -397,6 +405,14 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	pair, err := h.svc.LoginLocal(r.Context(), body.Username, body.Password)
 	if err != nil {
+		if errors.Is(err, ErrOutpostOffline) {
+			respond.Fail(w, r, http.StatusServiceUnavailable, "OUTPOST_OFFLINE", "outposts.signInOffline", nil)
+			return
+		}
+		if errors.Is(err, ErrOutpostCode) {
+			respond.Fail(w, r, http.StatusConflict, "OUTPOST_TWO_FACTOR", "outposts.twoFactor", nil)
+			return
+		}
 		if errors.Is(err, ErrLoginThrottled) {
 			// A lockout, not one more wrong password: its own action so an
 			// operator can see the account is under attack. Same answer on
@@ -838,7 +854,7 @@ func clearAuthCookies(w http.ResponseWriter, r *http.Request) {
 // SetupStatus handles GET /api/v1/setup/status — returns whether setup is required.
 func (h *AuthHandler) SetupStatus(w http.ResponseWriter, r *http.Request) {
 	if seen := h.usersSeenAt.Load(); seen != 0 && time.Since(time.Unix(0, seen)) < setupDoneTTL {
-		respond.Success(w, r, map[string]bool{"setup_required": false})
+		respond.Success(w, r, map[string]bool{"setup_required": false, "outpost": h.outpost})
 		return
 	}
 	count, err := h.svc.UserCount(r.Context())
@@ -849,5 +865,5 @@ func (h *AuthHandler) SetupStatus(w http.ResponseWriter, r *http.Request) {
 	if count > 0 {
 		h.usersSeenAt.Store(time.Now().UnixNano())
 	}
-	respond.Success(w, r, map[string]bool{"setup_required": count == 0})
+	respond.Success(w, r, map[string]bool{"setup_required": count == 0, "outpost": h.outpost})
 }

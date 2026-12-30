@@ -26,10 +26,11 @@ const (
 type SignIn string
 
 const (
-	// SignInNo: wrong, locked for now, or without one. The outpost isn't told
-	// which.
+	// SignInNo: wrong, or there is none.
 	SignInNo SignIn = "no"
 	SignInOK SignIn = "ok"
+	// SignInLater: too many wrong ones, so it wasn't looked at.
+	SignInLater SignIn = "later"
 	// SignInCode: the password is right, and the account asks for a second
 	// factor as well.
 	SignInCode SignIn = "code"

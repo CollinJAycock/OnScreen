@@ -37,12 +37,15 @@ type linkDeps struct {
 	libList   *libraryListCache
 	// copied is told when a linked library's titles changed.
 	copied func(library uuid.UUID)
-	logger *slog.Logger
+	// accounts answers this server's outposts about their households.
+	accounts linkshare.Accounts
+	logger   *slog.Logger
 }
 
 // links is what linked servers are made of. manager, mapper, sync and art are
 // nil when this server's key can't be read.
 type links struct {
+	store   *link.PGStore
 	manager *link.Manager
 	mapper  *portmap.Mapper
 	sync    *linkshare.Syncer
@@ -59,11 +62,11 @@ type links struct {
 // silently break every existing link.
 func buildLinks(ctx context.Context, d linkDeps) links {
 	store := link.NewPGStore(d.pool)
-	servers := &linkedServers{q: gen.New(d.pool), libs: d.libList, peers: store.Peers}
+	servers := &linkedServers{q: gen.New(d.pool), libs: d.libList, peers: store.Peers, outpost: d.cfg.Outpost}
 	id, err := linkIdentity(ctx, d.settings)
 	if err != nil {
 		d.logger.ErrorContext(ctx, "linked servers are unavailable", "err", err)
-		return links{servers: servers, handler: v1.NewLinksHandler(d.settings, store, nil, d.cfg.ServerName, d.cfg.LinkListenAddr, d.logger).WithAudit(d.audit)}
+		return links{store: store, servers: servers, handler: v1.NewLinksHandler(d.settings, store, nil, d.cfg.ServerName, d.cfg.LinkListenAddr, d.logger).WithAudit(d.audit)}
 	}
 
 	routerShared := portmap.SharedStatus{KV: d.kv, Key: "link"}
@@ -99,7 +102,7 @@ func buildLinks(ctx context.Context, d linkDeps) links {
 			}
 		}
 		return nil
-	}, told, []byte(d.cfg.SecretKey), d.logger)
+	}, told, []byte(d.cfg.SecretKey), d.logger).WithAccounts(d.accounts)
 
 	shared := link.SharedStatus{KV: d.kv}
 	mgr := link.New(link.Config{
@@ -109,9 +112,13 @@ func buildLinks(ctx context.Context, d linkDeps) links {
 		Store:      store,
 		Version:    version,
 		ListenAddr: d.cfg.LinkListenAddr,
+		Outpost:    d.cfg.Outpost,
 		Logger:     d.logger,
 		Settings: func(ctx context.Context) link.Settings {
 			c := d.settings.Links(ctx)
+			if d.cfg.Outpost { // always on, and it is the one that connects
+				return link.Settings{Enabled: true}
+			}
 			return link.Settings{Enabled: c.Enabled, Accept: c.Accept, Port: c.ExternalPort, Addresses: c.Addresses}
 		},
 		Name: func(ctx context.Context) string {
@@ -137,7 +144,7 @@ func buildLinks(ctx context.Context, d linkDeps) links {
 		WithSharing(syncer).
 		WithOutposts(store, mgr).
 		WithAudit(d.audit)
-	return links{manager: mgr, mapper: mapper, sync: syncer, art: art, handler: h, servers: servers}
+	return links{store: store, manager: mgr, mapper: mapper, sync: syncer, art: art, handler: h, servers: servers}
 }
 
 // linkArtDir holds the pictures fetched from linked servers.
@@ -150,6 +157,9 @@ type linkedServers struct {
 	libs   *libraryListCache
 	peers  func(ctx context.Context) ([]link.Peer, error)
 	status func(ctx context.Context) link.Status // nil: no links on this server
+	// outpost: this server is one. Its libraries are its own people's, not
+	// somebody else's, so they aren't marked.
+	outpost bool
 
 	mu     sync.Mutex
 	at     time.Time
@@ -162,6 +172,9 @@ const linkedInfoFor = 5 * time.Second
 
 // Info describes the server behind a linked library; nil for this server's own.
 func (s *linkedServers) Info(ctx context.Context, libraryID uuid.UUID) *v1.LinkedInfo {
+	if s.outpost {
+		return nil
+	}
 	libs, err := s.libs.Libraries(ctx)
 	if err != nil {
 		return nil
