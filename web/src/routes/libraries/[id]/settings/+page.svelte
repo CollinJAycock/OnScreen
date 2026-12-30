@@ -741,7 +741,7 @@
   .btn-secondary {
     padding: 0.55rem 0.95rem;
     background: var(--bg-elevated);
-    border: 1px solid rgba(255,255,255,0.1);
+    border: 1px solid var(--border-strong);
     border-radius: 7px;
     color: var(--text-primary);
     font-size: 0.8rem;

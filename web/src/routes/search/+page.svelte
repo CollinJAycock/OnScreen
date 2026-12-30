@@ -699,10 +699,10 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: linear-gradient(135deg, var(--bg-secondary), var(--bg-primary));
+    background: var(--poster-blank);
     font-size: 2rem;
     font-weight: 700;
-    color: var(--border-strong);
+    color: color-mix(in srgb, var(--border-strong) var(--dark-share), var(--text-muted));
   }
 
   .type-pill {

@@ -1342,7 +1342,7 @@
 
   /* Create form */
   .create-form {
-    background: rgba(255,255,255,0.03);
+    background: var(--bg-elevated);
     border: 1px solid var(--border);
     border-radius: 10px;
     padding: 1rem 1.25rem;
@@ -1375,7 +1375,7 @@
     overflow: hidden;
   }
   table { width: 100%; border-collapse: collapse; }
-  thead { background: rgba(255,255,255,0.03); }
+  thead { background: var(--bg-subtle); }
   th {
     text-align: left; padding: 0.6rem 1rem;
     font-size: 0.68rem; font-weight: 600;
@@ -1410,7 +1410,7 @@
     transition: background 0.15s, border-color 0.15s, color 0.15s;
   }
   .kebab:hover, .kebab.open {
-    background: rgba(255,255,255,0.05); color: var(--text-primary); border-color: var(--accent);
+    background: var(--bg-hover); color: var(--text-primary); border-color: var(--accent);
   }
   .actions-menu {
     position: fixed; z-index: 200;
@@ -1438,8 +1438,8 @@
   }
   .admin-toggle:disabled, .perm-toggle:disabled { opacity: 0.4; cursor: not-allowed; }
   .toggle-track {
-    display: inline-block; width: 32px; height: 18px;
-    background: rgba(255,255,255,0.1); border-radius: 9px;
+    display: inline-block; flex-shrink: 0; width: 32px; height: 18px;
+    background: var(--switch-off); border-radius: 9px;
     position: relative; transition: background 0.2s;
   }
   .admin-toggle.active .toggle-track, .perm-toggle.active .toggle-track { background: var(--accent); }
@@ -1466,7 +1466,7 @@
   .defaults-section { margin-top: 2rem; }
   .defaults-card {
     display: flex; flex-direction: column; align-items: flex-start; gap: 0.35rem;
-    background: rgba(255,255,255,0.03);
+    background: var(--bg-elevated);
     border: 1px solid var(--border);
     border-radius: 10px;
     padding: 0.9rem 1.25rem;
@@ -1489,13 +1489,13 @@
   .limits-panel {
     display: flex; flex-direction: column; align-items: flex-start; gap: 0.4rem;
     margin-top: 0.4rem; padding: 0.55rem 0.65rem; max-width: 240px;
-    background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 8px;
+    background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 8px;
   }
   .quota-row { display: flex; flex-wrap: wrap; gap: 0.5rem; }
   .quota-field { display: flex; flex-direction: column; gap: 0.15rem; font-size: 0.68rem; color: var(--text-muted); }
   .quota-field input {
     width: 92px; padding: 0.3rem 0.45rem;
-    background: var(--bg-elevated, rgba(255,255,255,0.05)); border: 1px solid var(--border-strong);
+    background: var(--input-bg); border: 1px solid var(--border-strong);
     border-radius: 6px; color: var(--text-primary); font-size: 0.78rem; font-family: inherit;
   }
   .quota-field input:focus { outline: none; border-color: var(--accent); }
@@ -1526,7 +1526,7 @@
   .usage-row {
     display: flex; justify-content: space-between; align-items: center;
     font-size: 0.8rem; color: var(--text-muted);
-    background: rgba(255,255,255,0.03); border: 1px solid var(--border);
+    background: var(--bg-subtle); border: 1px solid var(--border);
     border-radius: 8px; padding: 0.5rem 0.75rem; margin-bottom: 1rem;
   }
   .usage-row strong { color: var(--text-primary); font-weight: 600; }
@@ -1557,13 +1557,13 @@
     padding: 0.55rem 0.75rem; cursor: pointer;
     font-size: 0.85rem; color: var(--text-primary);
   }
-  .library-row:hover { background: rgba(255,255,255,0.03); }
+  .library-row:hover { background: var(--bg-hover); }
   .library-row input[type="checkbox"] { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
   .library-name { flex: 1; }
   .library-type {
     font-size: 0.68rem; text-transform: uppercase;
     color: var(--text-muted); letter-spacing: 0.05em;
-    background: rgba(255,255,255,0.04);
+    background: var(--bg-subtle);
     border-radius: 4px; padding: 0.1rem 0.4rem;
   }
   .btn-delete {

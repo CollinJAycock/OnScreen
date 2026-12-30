@@ -154,7 +154,7 @@
   .poster { width: 100%; aspect-ratio: 2/3; object-fit: cover; display: block; }
   .poster.placeholder {
     display: flex; align-items: center; justify-content: center;
-    background: rgba(255,255,255,0.02); font-size: 2rem; color: var(--text-muted);
+    background: var(--bg-subtle); font-size: 2rem; color: var(--text-muted);
   }
   .meta { padding: 0.6rem 0.5rem; }
   .title { font-size: 0.78rem; font-weight: 600; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

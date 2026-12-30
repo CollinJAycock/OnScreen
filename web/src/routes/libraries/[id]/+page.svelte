@@ -2174,7 +2174,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: linear-gradient(135deg, var(--bg-secondary), var(--bg-primary));
+    background: var(--poster-blank);
   }
   .poster-blank span {
     font-size: 2.5rem;
@@ -2201,6 +2201,8 @@
     margin-bottom: 0.3rem;
     text-shadow: 0 2px 8px rgba(0,0,0,0.6);
   }
+  /* White on a light tile, where the poster is missing. */
+  :global([data-theme="light"]) .play-icon { text-shadow: 0 0 2px rgba(0,0,0,0.7), 0 2px 8px rgba(0,0,0,0.6); }
   .play-icon.center {
     position: absolute;
     top: 50%;
@@ -2351,7 +2353,7 @@
   .event-thumb-blank {
     width: 100%; height: 100%; display: flex; align-items: center;
     justify-content: center; color: var(--text-muted); font-size: 1.8rem; font-weight: 700;
-    background: linear-gradient(135deg, var(--bg-secondary), var(--bg-primary));
+    background: var(--poster-blank);
   }
   .event-name {
     padding: 0.45rem 0.1rem 0; font-size: 0.82rem; color: var(--text-primary);

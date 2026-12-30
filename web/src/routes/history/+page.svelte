@@ -209,7 +209,7 @@
     border: 1px solid var(--border);
     border-radius: 12px;
     overflow: hidden;
-    background: rgba(255,255,255,0.015);
+    background: var(--bg-elevated);
   }
 
   .history-row {
@@ -223,7 +223,7 @@
     border-bottom: 1px solid var(--bg-hover);
   }
   .history-row:last-child { border-bottom: none; }
-  .history-row:hover { background: rgba(255,255,255,0.035); }
+  .history-row:hover { background: var(--bg-hover); }
 
   /* Thumbnail */
   .thumb-cell { flex: 0 0 48px; }
@@ -244,7 +244,7 @@
     border-radius: 4px;
     font-size: 0.7rem;
     font-weight: 700;
-    color: var(--border-strong);
+    color: color-mix(in srgb, var(--border-strong) var(--dark-share), var(--text-secondary));
   }
 
   /* Info */

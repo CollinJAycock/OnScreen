@@ -179,7 +179,7 @@
   }
 
   thead {
-    background: rgba(255,255,255,0.03);
+    background: var(--bg-subtle);
   }
 
   th {

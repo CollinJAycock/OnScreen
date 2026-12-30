@@ -150,11 +150,4 @@
     text-decoration: underline;
     text-underline-offset: 2px;
   }
-
-  code {
-    background: rgba(255, 255, 255, 0.06);
-    padding: 1px 6px;
-    border-radius: 4px;
-    font-size: 0.92em;
-  }
 </style>

@@ -320,7 +320,7 @@
   .poster { width: 60px; height: 90px; object-fit: cover; border-radius: 6px; display: block; }
   .poster.placeholder {
     display: flex; align-items: center; justify-content: center;
-    background: rgba(255,255,255,0.02);
+    background: var(--bg-subtle);
     font-size: 1.5rem;
   }
   .meta { min-width: 0; }

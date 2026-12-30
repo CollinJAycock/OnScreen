@@ -378,7 +378,7 @@
     padding: 0.3rem 0.65rem; background: var(--bg-hover); border: 1px solid var(--border-strong);
     border-radius: 6px; color: var(--text-muted); font-size: 0.72rem; cursor: pointer;
   }
-  .btn-edit:hover { color: var(--text-secondary); border-color: rgba(255,255,255,0.15); }
+  .btn-edit:hover { color: var(--text-secondary); }
   .btn-edit.danger:hover { color: var(--error); border-color: rgba(248,113,113,0.3); }
   .desc-input { max-width: 420px !important; }
 
@@ -447,7 +447,7 @@
   .poster { width: 100%; aspect-ratio: 2/3; object-fit: cover; display: block; }
   .poster.placeholder {
     display: flex; align-items: center; justify-content: center;
-    background: rgba(255,255,255,0.02); font-size: 2rem;
+    background: var(--bg-subtle); font-size: 2rem;
   }
 
   .meta { padding: 0.6rem 0.5rem; }

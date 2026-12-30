@@ -599,9 +599,9 @@
     border: 1px solid var(--border);
     border-radius: 10px;
     margin-bottom: 0.7rem;
-    background: rgba(255,255,255,0.025);
+    background: var(--bg-elevated);
   }
-  .row-poster { width: 60px; flex-shrink: 0; aspect-ratio: 2/3; border-radius: 6px; overflow: hidden; background: var(--bg-elevated); }
+  .row-poster { width: 60px; flex-shrink: 0; aspect-ratio: 2/3; border-radius: 6px; overflow: hidden; background: var(--bg-hover); }
   .row-poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .row-body { flex: 1; min-width: 0; }
   .row-title { font-size: 0.92rem; font-weight: 600; color: var(--text-primary); display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }

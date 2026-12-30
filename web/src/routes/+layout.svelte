@@ -791,6 +791,8 @@
     --bg-secondary: #0c0c15;
     --bg-elevated: #111118;
     --bg-hover: rgba(255,255,255,0.05);
+    --bg-subtle: rgba(255,255,255,0.03); /* table heads, inner panels, empty posters on a card */
+    --poster-blank: linear-gradient(135deg, var(--bg-secondary), var(--bg-primary)); /* empty posters on Home, in the search and in a library */
     --text-primary: #eeeef8;
     --text-secondary: #8888aa;
     --text-muted: #55556a;
@@ -812,6 +814,7 @@
     --info-bg: rgba(96,165,250,0.12);
     --shadow: rgba(0,0,0,0.5);
     --input-bg: rgba(255,255,255,0.04);
+    --switch-off: rgba(255,255,255,0.1);
     /* Charts, and chips in the same colors */
     --chart-sky: #3ab8f7;
     --chart-blue: #5b8cf7;
@@ -835,6 +838,8 @@
     --bg-secondary: #eef0f4;  /* sidebar / chrome */
     --bg-elevated: #fbfbfd;   /* cards / panels / modals — near-white */
     --bg-hover: rgba(20,22,50,0.05);
+    --bg-subtle: rgba(20,22,50,0.04);
+    --poster-blank: linear-gradient(135deg, var(--bg-elevated), var(--bg-secondary));
     --text-primary: #1b1b2c;
     --text-secondary: #51516a;
     --text-muted: #71718a;    /* darkened from #9999aa for legibility on grey */
@@ -858,6 +863,7 @@
     --info-bg: rgba(37,99,235,0.10);
     --shadow: rgba(20,22,50,0.14);
     --input-bg: #ffffff;
+    --switch-off: #818298;    /* 3 to 1 against the page and the white knob */
     /* Darker than in the dark theme, so that they can be read as text. */
     --chart-sky: #0369a1;
     --chart-blue: #1d4ed8;
@@ -867,6 +873,8 @@
     --chart-green: #166534;
     --dark-share: 25%;
   }
+  /* The card of something switched off is dimmed, and its switch with it. */
+  :global([data-theme="light"] .disabled-card) { --switch-off: #3b3c54; }
 
   /* Belt-and-suspenders for Firefox, which doesn't fully style native
    * <option> elements via color-scheme on older versions. Chrome 125+

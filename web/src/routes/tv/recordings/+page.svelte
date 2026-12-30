@@ -283,7 +283,7 @@
   .rec-err { color: var(--error); margin-top: 0.2rem; }
   .status-chip {
     display: inline-block; padding: 0.05rem 0.4rem; margin-right: 0.4rem;
-    background: rgba(255,255,255,0.06); border-radius: 3px;
+    background: var(--bg-hover); border-radius: 3px;
     color: color-mix(in srgb, var(--text-muted) var(--dark-share), var(--text-primary));
     font-size: 0.68rem; text-transform: uppercase; font-weight: 600; letter-spacing: 0.03em;
   }

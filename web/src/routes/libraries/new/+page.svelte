@@ -254,7 +254,7 @@
     object-fit: cover;
     display: block;
   }
-  .type-opt:hover { border-color: rgba(255,255,255,0.14); color: var(--text-secondary); }
+  .type-opt:hover { border-color: var(--border-strong); color: var(--text-secondary); }
   .type-opt.selected {
     border-color: var(--accent);
     background: rgba(124,106,247,0.1);

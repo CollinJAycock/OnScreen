@@ -308,7 +308,7 @@
     border: 1px solid var(--border-strong); border-radius: 5px;
     color: var(--text-muted); font-size: 0.68rem; cursor: pointer;
   }
-  .btn-sm:hover { color: var(--text-secondary); border-color: rgba(255,255,255,0.15); }
+  .btn-sm:hover { color: var(--text-secondary); }
   .btn-sm.save { background: var(--accent); border-color: var(--accent); color: #fff; }
   .btn-sm.danger:hover { color: var(--error); border-color: rgba(248,113,113,0.3); }
 

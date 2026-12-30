@@ -529,7 +529,7 @@
     gap: 0.75rem;
     width: 100%;
     text-align: left;
-    background: rgba(255,255,255,0.025);
+    background: var(--bg-elevated);
     border: 1px solid var(--border);
     border-left: 3px solid var(--st);
     border-radius: 8px;
@@ -538,7 +538,7 @@
     color: var(--text-primary);
     font: inherit;
   }
-  .agenda-entry:hover { background: var(--bg-hover); }
+  .agenda-entry:hover { background: linear-gradient(var(--bg-hover), var(--bg-hover)), var(--bg-elevated); }
   .a-when { flex: 0 0 4.5rem; font-size: 0.74rem; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
   .a-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
   .a-title, .a-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

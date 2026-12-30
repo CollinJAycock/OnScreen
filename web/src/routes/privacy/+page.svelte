@@ -439,7 +439,7 @@
   }
 
   code {
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--bg-hover);
     padding: 1px 6px;
     border-radius: 4px;
     font-size: 0.92em;

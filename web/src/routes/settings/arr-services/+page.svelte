@@ -494,7 +494,7 @@
   .kind-sonarr { background: var(--info-bg); color: var(--info); }
   .default-pill { font-size: 0.62rem; padding: 0.15rem 0.5rem; border-radius: 4px; background: var(--success-bg); color: var(--success); text-transform: uppercase; letter-spacing: 0.05em; }
 
-  .toggle, .toggle-sm { position: relative; width: 36px; height: 20px; border-radius: 10px; border: none; background: rgba(255,255,255,0.1); cursor: pointer; transition: background 0.2s; flex-shrink: 0; }
+  .toggle, .toggle-sm { position: relative; width: 36px; height: 20px; border-radius: 10px; border: none; background: var(--switch-off); cursor: pointer; transition: background 0.2s; flex-shrink: 0; }
   .toggle-sm { width: 30px; height: 16px; border-radius: 8px; }
   .toggle.toggle-on, .toggle-sm.toggle-on { background: var(--accent); }
   .toggle-knob { position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform 0.2s; }

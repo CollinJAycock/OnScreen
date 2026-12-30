@@ -7519,7 +7519,7 @@
   }
   .poster-tile {
     position: relative;
-    background: rgba(255,255,255,0.04);
+    background: var(--bg-subtle);
     border: 2px solid transparent;
     border-radius: 6px;
     padding: 0;

@@ -120,11 +120,30 @@ describe('theme', () => {
     ]);
   });
 
+  it('see-through white is only in files with such dark places', () => {
+    expect(filesWith((source) => /(?<!var\([^()]*)rgba\(255, ?255, ?255/.test(source))).toEqual([
+      '/src/lib/components/PlayOnButton.svelte',
+      '/src/lib/components/ReportProblemButton.svelte',
+      '/src/routes/+layout.svelte', // the dark theme itself
+      '/src/routes/+page.svelte',
+      '/src/routes/libraries/[id]/+page.svelte',
+      '/src/routes/photos/[id]/+page.svelte',
+      '/src/routes/watch/[id]/+page.svelte',
+    ]);
+  });
+
   it('every variable that is used exists', () => {
     const all = Object.values(components).join('\n');
     const set = new Set([...all.matchAll(/(?<![\w-])(--[\w-]+)\s*[:=]/g)].map(([, name]) => name));
     const used = new Set([...all.matchAll(/var\(\s*(--[\w-]+)/g)].map(([, name]) => name));
     expect([...used].filter((name) => !set.has(name))).toEqual([]);
+  });
+
+  // Dark mode keeps its switches faint on purpose.
+  it.each(['bg-primary', 'bg-secondary', 'bg-elevated'])('light: a switch that is off can be seen on --%s, and its white knob on it', (surface) => {
+    const off = parse(themes.light['switch-off']);
+    expect(contrast(off, parse(themes.light[surface]))).toBeGreaterThanOrEqual(3);
+    expect(contrast(parse('#ffffff'), off)).toBeGreaterThanOrEqual(3);
   });
 
   it('pop-up messages bring their card along: a film or a photo can be behind them', () => {
