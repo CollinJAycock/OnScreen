@@ -296,7 +296,9 @@ finished along the way.
 
 ## Not known yet
 
-- Whether PostgreSQL stays small enough on a Raspberry Pi with a large catalog.
+- Whether PostgreSQL stays small enough on a Raspberry Pi with a large catalog. On a
+  PC, 64,000 titles labelled for a household of four open a library in 78 ms (12 ms
+  without labels) and page 1,000 of it in 152 ms.
 - Whether converting on Intel's graphics works in our image. The drivers are in
   it since v3.1, but haven't been tried on hardware.
 - Which TV apps need the internet for anything else when they start.

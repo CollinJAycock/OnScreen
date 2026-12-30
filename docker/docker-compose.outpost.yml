@@ -75,9 +75,9 @@ services:
     image: valkey/valkey:8-alpine
     # With a password: older Docker versions let others on the home's network reach
     # ports that are published on 127.0.0.1, and sign-ins in progress are kept here.
-    command: ["sh", "-c", "exec valkey-server --requirepass \"$$VALKEYCLI_AUTH\""]
+    command: ["sh", "-c", "exec valkey-server --requirepass \"$$REDISCLI_AUTH\""]
     environment:
-      VALKEYCLI_AUTH: ${DB_PASS}
+      REDISCLI_AUTH: ${DB_PASS}
     ports:
       - "127.0.0.1:${VALKEY_PORT:-6380}:6379"
     healthcheck:
