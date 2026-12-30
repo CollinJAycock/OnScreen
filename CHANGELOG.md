@@ -221,6 +221,11 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
     films the older way: that ffmpeg can't start in the middle of them. The
     Docker images and the Windows installer have other versions.
   - Skipping twice within two seconds got an error from the server.
+- **The first-run setup can be read in light mode,** and so can the pages for
+  pairing a device, accepting an invitation, asking for a password reset and
+  choosing a new password. They had a dark background in both modes, and in
+  light mode the headings and what you typed were just as dark. In dark mode,
+  the small grey text on these pages is easier to read.
 - In a phone's browser, the app's menu bar no longer covers the video
   player's buttons, and the ones that didn't fit now go on a second row.
 - **A converted video that was paused for more than half an hour** could stop
