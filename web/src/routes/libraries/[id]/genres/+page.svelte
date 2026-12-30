@@ -77,11 +77,11 @@
   .tile {
     display: flex; justify-content: space-between; align-items: center;
     padding: 0.85rem 1rem;
-    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    background: transparent; border: 1px solid var(--border); border-radius: 10px;
     color: var(--text-primary); cursor: pointer; transition: background 0.15s, border-color 0.15s;
     font-size: 0.95rem;
   }
-  .tile:hover { background: var(--surface-hover); border-color: var(--accent); }
+  .tile:hover { background: var(--bg-hover); border-color: var(--accent); }
   .name { font-weight: 500; }
   .count { color: var(--text-secondary); font-size: 0.8rem; }
   .loading, .err, .empty { color: var(--text-secondary); padding: 2rem 0; text-align: center; }

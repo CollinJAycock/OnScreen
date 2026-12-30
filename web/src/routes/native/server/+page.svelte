@@ -197,7 +197,7 @@
   .danger {
     padding: 0.5rem 0.95rem;
     background: rgba(248,113,113,0.15); border: 1px solid rgba(248,113,113,0.3);
-    border-radius: 7px; color: #f87171; font-size: 0.82rem; font-weight: 600;
+    border-radius: 7px; color: var(--error); font-size: 0.82rem; font-weight: 600;
     cursor: pointer; transition: background 0.12s;
   }
   .danger:hover { background: rgba(248,113,113,0.25); }

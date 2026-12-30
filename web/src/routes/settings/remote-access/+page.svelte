@@ -231,7 +231,7 @@
   header .hint { margin: 0 0 0.6rem; }
   .warn {
     font-size: 0.8rem; color: var(--text-secondary);
-    border-left: 3px solid #f7c948; padding: 0.3rem 0 0.3rem 0.7rem; margin: 0 0 0.6rem;
+    border-left: 3px solid var(--chart-yellow); padding: 0.3rem 0 0.3rem 0.7rem; margin: 0 0 0.6rem;
   }
   .error { color: var(--error); }
   .grid {
@@ -293,8 +293,8 @@
     display: inline-block; padding: 2px 8px; border-radius: 999px;
     font-size: 0.72rem; font-weight: 600; border: 1px solid currentColor;
   }
-  .chip.ok { color: #3af7a0; }
-  .chip.warn { color: #f7c948; }
+  .chip.ok { color: var(--chart-green); }
+  .chip.warn { color: var(--chart-yellow); }
   .chip.off { color: var(--text-muted); }
   .facts {
     display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 1rem;

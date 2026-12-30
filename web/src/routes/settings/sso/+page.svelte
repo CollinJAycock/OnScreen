@@ -452,14 +452,13 @@
   .warn {
     margin-top: 0.5rem;
     padding: 0.6rem 0.8rem;
-    background: rgba(251, 191, 36, 0.12);
+    background: var(--warning-bg);
     border: 1px solid rgba(251, 191, 36, 0.35);
     border-radius: 7px;
     font-size: 0.78rem;
-    color: #fcd34d;
+    color: var(--warning);
     line-height: 1.45;
   }
-  .warn strong { color: #fcd34d; }
 
   .btn {
     padding: 0.45rem 0.9rem;

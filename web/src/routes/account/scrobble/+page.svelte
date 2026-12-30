@@ -395,7 +395,7 @@
   .sub a:hover { text-decoration: underline; }
   .badge { font-size: 0.7rem; font-weight: 700; padding: 0.2rem 0.5rem; border-radius: 999px; text-transform: uppercase; letter-spacing: 0.04em; white-space: nowrap; }
   .badge.on { background: var(--success-bg); color: var(--success); }
-  .badge.paused { background: rgba(251,191,36,0.12); color: #fcd34d; }
+  .badge.paused { background: var(--warning-bg); color: var(--warning); }
   .badge.off { background: var(--bg-hover); color: var(--text-muted); }
   .muted { color: var(--text-muted); font-size: 0.85rem; }
   .hint { color: var(--text-muted); font-size: 0.74rem; margin: 0.6rem 0 0; }

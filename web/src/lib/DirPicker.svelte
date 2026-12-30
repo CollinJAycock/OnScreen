@@ -174,14 +174,14 @@
     flex-wrap: wrap;
     gap: 0;
     padding: 0.55rem 1rem;
-    background: rgba(255,255,255,0.02);
+    background: var(--bg-subtle);
     border-bottom: 1px solid var(--border);
     min-height: 36px;
   }
   .bc-seg {
     background: none; border: none;
     font-size: 0.75rem; font-family: 'SF Mono', 'Consolas', monospace;
-    color: var(--accent); cursor: pointer; padding: 0.1rem 0.2rem;
+    color: var(--accent-ink); cursor: pointer; padding: 0.1rem 0.2rem;
     border-radius: 4px; transition: background 0.1s;
   }
   .bc-seg:hover { background: rgba(124,106,247,0.1); }
@@ -215,7 +215,7 @@
   .dir-item:hover { background: var(--input-bg); color: var(--text-primary); }
   .dir-item span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .folder-ico { color: var(--text-muted); flex-shrink: 0; }
-  .dir-item:hover .folder-ico { color: var(--accent); }
+  .dir-item:hover .folder-ico { color: var(--accent-ink); }
   .chevron { color: var(--text-muted); flex-shrink: 0; }
   .dir-item:hover .chevron { color: var(--text-muted); }
 
@@ -237,7 +237,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
-    background: rgba(255,255,255,0.02);
+    background: var(--bg-subtle);
   }
   .selected-path {
     font-size: 0.72rem;

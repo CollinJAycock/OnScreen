@@ -254,7 +254,7 @@
     border: 1px solid var(--border-strong); border-radius: 999px;
     padding: 0.35rem 0.9rem; font-size: 0.8rem; cursor: pointer;
   }
-  .btn-mix:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  .btn-mix:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-ink); }
   .btn-mix:disabled { opacity: 0.6; cursor: default; }
 
   .badge-row { display: flex; align-items: center; gap: 0.6rem; margin-bottom: 1.2rem; }
@@ -280,7 +280,7 @@
   dt { color: var(--text-secondary); }
   dd { margin: 0; font-variant-numeric: tabular-nums; }
   dl.mb dd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.75rem; word-break: break-all; }
-  dl.mb a { color: var(--accent); text-decoration: none; }
+  dl.mb a { color: var(--accent-ink); text-decoration: none; }
   dl.mb a:hover { text-decoration: underline; }
 
   .empty { color: var(--text-secondary); margin: 0; }

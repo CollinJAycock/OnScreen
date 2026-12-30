@@ -641,7 +641,7 @@
   }
   .resume-btn {
     background: var(--accent);
-    color: var(--accent-contrast, #fff);
+    color: #fff;
     border: none; border-radius: 6px;
     padding: 0.3rem 0.7rem; font-size: 0.8rem; cursor: pointer;
   }
@@ -669,11 +669,11 @@
     background: var(--input-bg, transparent);
     border: 1px solid rgba(204,102,102,0.3);
     border-radius: 6px;
-    color: #c66; font-size: 0.72rem; font-weight: 500;
+    color: var(--error); font-size: 0.72rem; font-weight: 500;
     cursor: pointer; padding: 0.3rem 0.6rem;
     transition: all 0.12s;
   }
-  .btn-remove:hover { color: #e88; border-color: rgba(232,136,136,0.5); background: var(--bg-hover, rgba(204,102,102,0.06)); }
+  .btn-remove:hover { border-color: rgba(232,136,136,0.5); background: var(--bg-hover, rgba(204,102,102,0.06)); }
 
   .reader {
     flex: 1;
@@ -752,7 +752,7 @@
   /* epub.js injects its own iframe inside .epub-viewer; the iframe
      manages page-flip rendering, so we just give it the box. */
   .nav-btn {
-    background: var(--surface);
+    background: transparent;
     border: 1px solid var(--border);
     color: var(--text-primary);
     border-radius: 999px;
