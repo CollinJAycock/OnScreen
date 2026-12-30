@@ -189,9 +189,11 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   details, resetting two-factor), and with a limit of five also when changing a
   password and with the PINs of profiles. Wrong two-factor codes went uncounted in
   the same way, and with them their limit of 30 a day.
-- **Desktop app on Linux: `zbus` 5.19.1** fixes RUSTSEC-2026-0724, published
-  2026-12-26: with some versions of the message bus, another program could cut
-  the app off from it, and so from notifications and the saved sign-in.
+- **Desktop app on Linux: `zbus` 5.19.2 and `zvariant` 5.15.2** fix
+  RUSTSEC-2026-0724, RUSTSEC-2026-0740 and RUSTSEC-2026-0741, published since
+  2026-12-26. Another program on the same computer could cut the app off from the
+  message bus, and so from notifications and the saved sign-in, crash it, or make
+  it use a lot of memory.
 
 ### Fixed
 
