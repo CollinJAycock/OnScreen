@@ -208,9 +208,25 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   [docs/key-rotation.md](docs/key-rotation.md#if-the-key-was-changed-without-rotate-key).
   API: `TOTP_SECRET_UNREADABLE` is a new error code of `POST /auth/totp/verify`
   and `POST /auth/totp/disable`.
-- **Web sign-in: a code entered more than five minutes after the password** got
-  "invalid code", a good recovery code too, however often you tried. The page
-  now says that it took too long and asks for the password again.
+- **Web and phone sign-in: a code entered more than five minutes after the
+  password** got "invalid code" (on the phone "HTTP 401"), a good recovery code too,
+  however often you tried. Both now say that it took too long and go back to the
+  password, the phone app with its next update.
+- **Recovery codes can be typed on a phone.** They have letters, but some of the
+  fields that take one opened the keypad with digits only, so a code could only be
+  pasted. The phone app gets a "Use a recovery code instead" button with its next
+  update, at sign-in and for turning two-factor off, and then says why a code was
+  refused instead of "HTTP 401". In a phone's browser, Settings ▸ Backup and
+  Settings ▸ Transcode ▸ Show full values open the usual keyboard.
+- **Two-factor codes can be typed with a gap,** as authenticator apps show them
+  ("123 456"). The right code was refused then, and counted as a wrong one. The
+  same goes for the PIN that Kodi shows to connect it ("1 2 3 4 5 6"): the page
+  where it is entered stopped after the fifth digit.
+- **A wrong PIN counted twice** when switching to a profile in the web app, so the
+  third wrong try locked that profile for 15 minutes instead of the fifth. The
+  same happened to a wrong password or code under **Settings ▸ Transcode ▸ Show
+  full values**. API: a refused `POST /auth/pin-switch` and `POST
+  /settings/worker-credentials` answer 403 now, no longer 401.
 - **A server with a large library answers sooner after a restart.** It read
   every library folder, to watch them for changes, before it started
   listening: with nothing cached, right after a reboot, that could take

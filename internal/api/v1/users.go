@@ -777,7 +777,9 @@ func (h *UserHandler) PINSwitch(w http.ResponseWriter, r *http.Request) {
 			if h.throttle != nil {
 				h.throttle.IncrFailure(r.Context(), failKey, pinSwitchFailWindow)
 			}
-			respond.Fail(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "error.pinSwitch.invalidPin", nil)
+			// Not 401: the web app would renew the session and send the PIN
+			// again, and it would count twice.
+			respond.Fail(w, r, http.StatusForbidden, "INVALID_CREDENTIALS", "error.pinSwitch.invalidPin", nil)
 			return
 		}
 		if h.logger != nil && r.Context().Err() == nil { // not when the client has left

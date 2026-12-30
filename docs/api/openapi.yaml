@@ -581,6 +581,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/TokenPairEnvelope'
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: |
+            `INVALID_CREDENTIALS`: the PIN is wrong *(401 `UNAUTHORIZED` before
+            v3.3)*, or the account isn't one of the caller's profiles that a
+            PIN can open (somebody else's, an admin's, one without a PIN);
+            which one is not said, by design. `PIN_SWITCH_CHAINED`: the session
+            was itself reached by switching with a PIN.
         '429':
           description: |
             Too many failed PIN attempts for this target (locked out for
