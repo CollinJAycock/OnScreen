@@ -248,7 +248,7 @@ func (s *Scanner) keepRenamedBooks(ctx context.Context, st *scanState, roots []s
 	kept, taken := map[uuid.UUID]bool{}, map[uuid.UUID]uuid.UUID{} // the older ones, and by the newer ones
 	for _, level := range append([]string{"audiobook_chapter"}, bookLevels...) {
 		for _, r := range renamesOf(files, level) {
-			if kept[r.older] || taken[r.newer] != uuid.Nil ||
+			if kept[r.older] ||
 				!s.allBelow(ctx, r.older, roots, func(path string) bool { return r.place.isIn(level, bookPlaceOf(path, roots)) }) {
 				continue
 			}

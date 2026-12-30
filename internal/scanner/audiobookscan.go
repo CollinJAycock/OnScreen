@@ -195,7 +195,7 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 		number = &n
 	}
 
-	// Matched by title, as before; the number is filled in afterwards as
+	// Matched by title, as before; the number goes in afterwards as
 	// ordering data only. Matching on it would let a bad number (every file
 	// tagged track 1) fold one chapter's file into another's row. It only tells
 	// two chapters of one title apart.
@@ -219,9 +219,9 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 	case number == nil:
 	case chapter.Index == nil:
 		s.numberChapter(ctx, chapter, *number, path)
-	case st != nil && from != "" && *chapter.Index != *number && former != nil && *former == chapter.ID:
-		// The file's new name has another number. That goes in when all files are read: two can have
-		// changed theirs.
+	case st != nil && *chapter.Index != *number && former != nil && *former == chapter.ID:
+		// The file has another number now. That goes in when all files are read: two can have changed
+		// theirs.
 		st.numbers.Store(chapter.ID, numberOn{book.ID, media.TrackNumber{ID: chapter.ID, Number: *number, Disc: chapter.DiscNumber}})
 	}
 	draw(book, chapter)

@@ -31,14 +31,16 @@ type renamedBooks struct {
 	unmovable bool                 // TakePlace fails
 }
 
-// newRenamedBooks reads files such as "Jane Austen/Emma/01 Volume One", with their titles in the tags. They are
-// FLAC files, or have an extension. Each folder with files has a cover, or a scan would look for one online.
+// newRenamedBooks reads files such as "Jane Austen/Emma/01 Volume One", with their titles in the tags, but for those
+// with a "!" at the end. They are FLAC files, or have an extension. Each folder with files has a cover, or a scan
+// would look for one online.
 func newRenamedBooks(t *testing.T, files ...string) *renamedBooks {
 	l := &renamedBooks{coverLibrary: newCoverLibrary(t), was: map[uuid.UUID]string{}, made: map[uuid.UUID]bool{}}
 	l.kind = "audiobook"
 	l.s = New(l, nil, serialConc{}, slog.New(slog.DiscardHandler))
 	l.s.probeFile = func(context.Context, string) (*ProbeResult, error) { return &ProbeResult{}, nil }
 	for i, file := range files {
+		file, untitled := strings.CutSuffix(file, "!")
 		if path.Ext(file) == "" {
 			file += ".flac"
 		}
@@ -46,7 +48,14 @@ func newRenamedBooks(t *testing.T, files ...string) *renamedBooks {
 		if _, after, ok := strings.Cut(title, " "); ok && title[0] <= '9' {
 			title = after
 		}
-		writeTaggedFLAC(t, name, "TITLE="+title, "COMMENT="+strings.Repeat(".", i))
+		if title = "TITLE=" + title; untitled {
+			title = "TITLE="
+		}
+		tags := []string{title, "COMMENT=" + strings.Repeat(".", i)}
+		if path.Dir(file) == "." { // at the top of the library
+			tags = append(tags, "ARTIST=Jane Austen")
+		}
+		writeTaggedFLAC(t, name, tags...)
 		l.date(name, time.Now().Add(-time.Hour))
 		l.picture(path.Dir(file)+"/cover.jpg", "red")
 	}
@@ -124,9 +133,15 @@ func (l *renamedBooks) TakePlace(_ context.Context, olderID, newerID uuid.UUID) 
 		return false, nil
 	}
 	for _, item := range l.items {
-		if derefUUID(item.ParentID) == newerID {
-			item.ParentID = &older.ID
+		if derefUUID(item.ParentID) != newerID {
+			continue
 		}
+		for _, left := range l.items { // which has no file any more
+			if derefUUID(left.ParentID) == olderID && left.Index != nil && item.Index != nil && *left.Index == *item.Index {
+				left.Index = nil
+			}
+		}
+		item.ParentID = &older.ID
 	}
 	for _, file := range l.fileByPath {
 		if file.MediaItemID == newerID {
@@ -134,6 +149,9 @@ func (l *renamedBooks) TakePlace(_ context.Context, olderID, newerID uuid.UUID) 
 		}
 	}
 	delete(l.items, newerID)
+	if derefUUID(older.ParentID) != derefUUID(newer.ParentID) {
+		older.Index = newer.Index
+	}
 	l.refile(older, newer.ParentID, newer.Title)
 	return true, nil
 }
@@ -231,6 +249,8 @@ func TestRenamedAudiobooks(t *testing.T) {
 			[]string{"Jane Austen / Our Emma <Emma> / 1 Volume One", "Jane Austen / Our Emma <Emma> / 2 Volume Two"}},
 		{"by an author with an edited name", emma, func(l *renamedBooks) { l.edit("Jane Austen", "J. A.") }, [][2]string{{"Jane Austen/Emma", "Jane Austen/Emma (1815)"}},
 			[]string{"J. A. <Jane Austen> / Emma (1815) <Emma> / 1 Volume One", "J. A. <Jane Austen> / Emma (1815) <Emma> / 2 Volume Two"}},
+		{"to another author, from one with an edited name", append([]string{"Anne Bronte/Agnes Grey"}, emma...), func(l *renamedBooks) { l.edit("Jane Austen", "J. A.") }, [][2]string{{"Jane Austen/Emma", "Anne Bronte/Emma"}},
+			[]string{"Anne Bronte / Agnes Grey", "Anne Bronte / Emma / 1 Volume One", "Anne Bronte / Emma / 2 Volume Two"}},
 		{"in one file", []string{"Jane Austen/Emma"}, nil, [][2]string{{"Jane Austen/Emma.flac", "Austen/Emma.flac"}}, []string{"Austen <Jane Austen> / Emma"}},
 
 		{"the files, one by one", emma, slowly, [][2]string{{"Jane Austen/Emma/01 Volume One.flac", "Jane Austen/Emma (1815)/01 Volume One.flac"}, {"Jane Austen/Emma/02 Volume Two.flac", "Jane Austen/Emma (1815)/02 Volume Two.flac"}},
@@ -239,8 +259,39 @@ func TestRenamedAudiobooks(t *testing.T) {
 			[][2]string{{"Jane Austen/Emma/01 Volume One.flac", "Jane Austen/Emma (1815)/01 Volume One.flac"}, {"Jane Austen/Emma/01 Volume One.m4b", "Jane Austen/Emma (1815)/01 Volume One.m4b"}},
 			[]string{"Jane Austen / Emma (1815) <Emma> / 1 Volume One", "Jane Austen / Emma (1815) <Emma> / 1 Volume One"}},
 
+		{"the files, one by one, in two formats, by an author with an edited name", []string{"Jane Austen/Emma/01 Volume One", "Jane Austen/Emma/01 Volume One.m4b"},
+			func(l *renamedBooks) { l.slowly = true; l.edit("Jane Austen", "J. A.") },
+			[][2]string{{"Jane Austen/Emma/01 Volume One.flac", "Jane Austen/Emma (1815)/01 Volume One.flac"}, {"Jane Austen/Emma/01 Volume One.m4b", "Jane Austen/Emma (1815)/01 Volume One.m4b"}},
+			[]string{"J. A. <Jane Austen> / Emma (1815) <Emma> / 1 Volume One", "J. A. <Jane Austen> / Emma (1815) <Emma> / 1 Volume One"}},
+
+		{"to the name of another book", []string{"Jane Austen/Emma!", "Jane Austen/Persuasion.m4b!"}, nil, [][2]string{{"Jane Austen/Emma.flac", "Jane Austen/Persuasion.flac"}},
+			[]string{"Jane Austen / Persuasion", "Jane Austen / Persuasion"}},
+
+		{"whose files are all called like it", []string{"Jane Austen/Emma/01 Emma", "Jane Austen/Emma/02 Emma"}, nil, [][2]string{{"Jane Austen/Emma", "Jane Austen/Emma (1815)"}},
+			[]string{"Jane Austen / Emma (1815) <Emma> / 1 01 Emma", "Jane Austen / Emma (1815) <Emma> / 2 02 Emma"}},
+		{"at the top of the library, by an author with an edited name", []string{"Emma!"}, func(l *renamedBooks) { l.edit("Jane Austen", "J. A.") }, [][2]string{{"Emma.flac", "Emma (1815).flac"}},
+			[]string{"J. A. <Jane Austen> / Emma (1815) <Emma>"}},
+		{"one format of a chapter, which gets another number", []string{"Jane Austen/Emma/01 Volume One", "Jane Austen/Emma/01 Volume One.m4b"}, nil, [][2]string{{"Jane Austen/Emma/01 Volume One.m4b", "Jane Austen/Emma/05 Volume One.m4b"}},
+			[]string{"Jane Austen / Emma / 1 Volume One", "Jane Austen / Emma / 1 Volume One"}},
+
 		{"some of the files", emma, nil, [][2]string{{"Jane Austen/Emma/02 Volume Two.flac", "Jane Austen/The End/02 Volume Two.flac"}},
 			[]string{"Jane Austen / Emma / 1 Volume One", "Jane Austen / The End <new> / 2 Volume Two"}},
+		{"to a folder for each half, the second of which is longer", emma, func(l *renamedBooks) {}, [][2]string{{"Jane Austen/Emma/01 Volume One.flac", "Jane Austen/Emma A/01 Volume One.flac"}, {"Jane Austen/Emma/02 Volume Two.flac", "Jane Austen/Emma B/02 Volume Two.flac"}},
+			[]string{"Jane Austen / Emma A <new> / 1 Volume One", "Jane Austen / Emma B <Emma> / 2 Volume Two"}},
+		{"what is left of it", emma, func(l *renamedBooks) {
+			if err := os.Remove(l.path("Jane Austen/Emma/01 Volume One.flac")); err != nil {
+				l.t.Fatal(err)
+			}
+		}, [][2]string{{"Jane Austen/Emma", "Jane Austen/Emma (1815)"}}, []string{"Jane Austen / Emma (1815) <Emma> / 2 Volume Two"}},
+		// The clean-up of a scan in between has put the two halves together again, as they have one title.
+		{"the rest of it", append([]string{"Anne Bronte/Agnes Grey"}, emma...), func(l *renamedBooks) {
+			from, to := l.path("Jane Austen/Emma/01 Volume One.flac"), l.path("Anne Bronte/Emma/01 Volume One.flac")
+			l.move("Jane Austen/Emma/01 Volume One.flac", "Anne Bronte/Emma/01 Volume One.flac")
+			file := l.fileByPath[from]
+			delete(l.fileByPath, from)
+			file.FilePath, l.fileByPath[to], l.rows[slices.Index(l.rows, from)] = to, file, to
+		}, [][2]string{{"Jane Austen/Emma/02 Volume Two.flac", "Anne Bronte/Emma/02 Volume Two.flac"}},
+			[]string{"Anne Bronte / Agnes Grey", "Anne Bronte / Emma / 1 Volume One", "Anne Bronte / Emma / 2 Volume Two"}},
 		{"to a book that is there", append([]string{"Jane Austen/Emma (1815)/03 Volume Three"}, emma...), nil,
 			[][2]string{{"Jane Austen/Emma/01 Volume One.flac", "Jane Austen/Emma (1815)/01 Volume One.flac"}, {"Jane Austen/Emma/02 Volume Two.flac", "Jane Austen/Emma (1815)/02 Volume Two.flac"}},
 			[]string{"Jane Austen / Emma (1815) / 1 Volume One", "Jane Austen / Emma (1815) / 2 Volume Two", "Jane Austen / Emma (1815) / 3 Volume Three"}},
@@ -254,6 +305,14 @@ func TestRenamedAudiobooks(t *testing.T) {
 			l.item("book_author", "Graphic Audio").LockedFields = nil
 			l.reprobe()
 		}, nil, []string{"Jane Austen <new> / Emma <new> / 1 Volume One", "Jane Austen <new> / Emma <new> / 2 Volume Two"}},
+		// An older version has put both files on one chapter.
+		{"nothing, but a chapter has two files", emma, func(l *renamedBooks) {
+			for _, file := range l.fileByPath {
+				file.MediaItemID = l.item("audiobook_chapter", "Volume One").ID
+			}
+			delete(l.items, l.item("audiobook_chapter", "Volume Two").ID)
+			l.reprobe()
+		}, nil, []string{"Jane Austen / Emma / 1 Volume One", "Jane Austen / Emma / 2 Volume Two <new>"}},
 		// An older version has mixed two books up. That the title of the one is edited says nothing about the other.
 		{"nothing, but two books are on one chapter", []string{"Jane Austen/Emma/01 Volume One", "Jane Austen/Persuasion/01 Chapter One"}, func(l *renamedBooks) {
 			for _, file := range l.fileByPath {
@@ -282,6 +341,96 @@ func TestRenamedAudiobooks(t *testing.T) {
 			l.scan("")
 			l.wantBooks("after another one", tc.want...)
 		})
+	}
+}
+
+// A chapter that has lost its file to another one, in a book that is there, is left to the clean-up of the scan.
+func TestRenamedAudiobooks_LeftOver(t *testing.T) {
+	l := newRenamedBooks(t, "Jane Austen/Emma/01 Volume One", "Jane Austen/Emma (1815)/01 Volume One.m4b")
+	was := l.fileByPath[l.path("Jane Austen/Emma/01 Volume One.flac")].MediaItemID
+	l.move("Jane Austen/Emma/01 Volume One.flac", "Jane Austen/Emma (1815)/01 Volume One.flac")
+	l.scan("Jane Austen/Emma (1815)")
+	l.wantBooks("after the scan", "Jane Austen / Emma (1815) / 1 Volume One", "Jane Austen / Emma (1815) / 1 Volume One")
+	if len(l.hiddenItems) > 0 || len(l.scopedCleanupArgs) != 1 || !slices.Contains(l.scopedCleanupArgs[0], was) {
+		t.Errorf("hidden: %v, and cleaned up: %v, want %v there", l.hiddenItems, l.scopedCleanupArgs, was)
+	}
+}
+
+// A corrected number in the tags is taken over, unless the name has one.
+func TestAudiobook_CorrectedNumber(t *testing.T) {
+	l := newRenamedBooks(t, "Jane Austen/Emma/Volume One", "Jane Austen/Emma/02 Volume Two")
+	for i, file := range []string{"Volume One", "02 Volume Two"} {
+		for _, number := range []string{"1", "7"} {
+			writeTaggedFLAC(t, l.path("Jane Austen/Emma/"+file+".flac"), "TITLE="+[]string{"Volume One", "Volume Two"}[i], "TRACKNUMBER="+number)
+			l.scan("")
+		}
+	}
+	l.wantBooks("after the correction", "Jane Austen / Emma / 7 Volume One", "Jane Austen / Emma / 2 Volume Two")
+}
+
+// What a file was filed under says nothing if it isn't an audiobook of this library, or if files of several books
+// are on it.
+func TestKnownBookOf(t *testing.T) {
+	const file = "Jane Austen/Emma/01 Volume One"
+	for _, tc := range []struct {
+		name string
+		as   func(l *renamedBooks, chapter *media.Item, other *media.File) // another file on the chapter
+		want string
+	}{
+		{"with a file of the same book", func(_ *renamedBooks, _ *media.Item, other *media.File) {}, "Volume One, Emma, Jane Austen"},
+		{"with one of another book", func(l *renamedBooks, _ *media.Item, other *media.File) {
+			other.FilePath = l.path("Jane Austen/Persuasion/01 Volume One.flac")
+			l.write(other.FilePath, []byte("x"))
+		}, ""},
+		{"which is gone", func(l *renamedBooks, _ *media.Item, other *media.File) {
+			other.FilePath = l.path("Jane Austen/Persuasion/01 Volume One.flac")
+		}, "Volume One, Emma, Jane Austen"},
+		{"which is one in a single file", func(l *renamedBooks, _ *media.Item, other *media.File) {
+			other.FilePath = l.path("Jane Austen/Persuasion.flac")
+			l.write(other.FilePath, []byte("x"))
+		}, ""},
+		{"with one that has been moved already", func(l *renamedBooks, _ *media.Item, other *media.File) {
+			other.FilePath = l.path("Jane Austen/Emma (1815)/01 Volume One.m4b")
+			l.write(other.FilePath, []byte("x"))
+		}, "Volume One, Emma, Jane Austen"},
+		{"in another library", func(_ *renamedBooks, chapter *media.Item, _ *media.File) { chapter.LibraryID = uuid.New() }, ""},
+		{"a song", func(_ *renamedBooks, chapter *media.Item, _ *media.File) { chapter.Type = "track" }, ""},
+		{"without its book", func(l *renamedBooks, chapter *media.Item, _ *media.File) { delete(l.items, *chapter.ParentID) }, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newRenamedBooks(t, file, file+".m4b")
+			chapter, path, roots := l.item("audiobook_chapter", "Volume One"), l.path("Jane Austen/Emma (1815)/01 Volume One.flac"), []string{l.root}
+			tc.as(l, chapter, l.fileByPath[l.path(file+".m4b")])
+			was := l.s.knownBookOf(context.Background(), l.id, &chapter.ID, path, roots, bookPlaceOf(l.path(file+".flac"), roots), bookPlaceOf(path, roots))
+			var got string
+			if was != nil {
+				got = was.item.Title + ", " + was.at("audiobook").Title + ", " + was.at("book_author").Title
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// Books of one file can lie beside others.
+	l := newRenamedBooks(t, "Jane Austen/Emma", "Jane Austen/Emma.m4b", "Jane Austen/Persuasion")
+	book, path := l.item("audiobook", "Emma"), l.path("Jane Austen/Emma.flac")
+	place := bookPlaceOf(path, []string{l.root})
+	if was := l.s.knownBookOf(context.Background(), l.id, &book.ID, path, []string{l.root}, place, place); was == nil || was.item.ID != book.ID {
+		t.Errorf("a book in two formats: got %+v", was)
+	}
+	if was := l.s.knownBookOf(context.Background(), l.id, nil, path, []string{l.root}, place, place); was != nil {
+		t.Errorf("a new file: got %+v", was)
+	}
+}
+
+// A folder whose name is nothing but dots has no author.
+func TestProcessAudiobook_SeriesWithoutAnAuthor(t *testing.T) {
+	quietCovers(t)
+	l := newRenamedBooks(t)
+	book, err := l.s.processAudiobook(context.Background(), l.id, filepath.Join(l.root, "...", "Series", "Book", "01 One.mp3"), []string{l.root}, nil, "")
+	if err != nil || book.Title != "01 One" {
+		t.Errorf("got %+v, %v", book, err)
 	}
 }
 
@@ -323,6 +472,72 @@ func TestRenamedAudiobooks_Listening(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("what was heard goes from %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The cover of a book goes along, whether it was made from its files or chosen, and what was made for the new name
+// is gone again. An author who shares a cover, or whose picture lies in the folder of a book that is another
+// one's now, still has one.
+func TestRenamedAudiobooks_Covers(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		portrait bool // the author has a picture of their own, a green one, and not that of the book
+		moves    [][2]string
+		want     string
+	}{
+		{"the book", false, [][2]string{{"Jane Austen/Emma", "Jane Austen/Emma (1815)"}}, "Agnes Grey red, Anne Bronte red, Emma (1815) blue, Jane Austen blue, Persuasion red"},
+		{"file by file", false, [][2]string{{"Jane Austen/Emma/01 Volume One.flac", "Jane Austen/Emma (1815)/01 Volume One.flac"}, {"Jane Austen/Emma/02 Volume Two.flac", "Jane Austen/Emma (1815)/02 Volume Two.flac"}},
+			"Agnes Grey red, Anne Bronte red, Emma (1815) blue, Jane Austen blue, Persuasion red"},
+		{"to another author", false, [][2]string{{"Jane Austen/Emma", "Anne Bronte/Emma"}}, "Agnes Grey red, Anne Bronte red, Emma blue, Jane Austen red, Persuasion red"},
+		{"to another author, file by file", false, [][2]string{{"Jane Austen/Emma/01 Volume One.flac", "Anne Bronte/Emma (1815)/01 Volume One.flac"}, {"Jane Austen/Emma/02 Volume Two.flac", "Anne Bronte/Emma (1815)/02 Volume Two.flac"}},
+			"Agnes Grey red, Anne Bronte red, Emma (1815) blue, Jane Austen red, Persuasion red"},
+		{"the author has their own", true, [][2]string{{"Jane Austen/Emma", "Jane Austen/Emma (1815)"}}, "Agnes Grey red, Anne Bronte red, Emma (1815) blue, Jane Austen green, Persuasion red"},
+		{"to another author, from one who has their own", true, [][2]string{{"Jane Austen/Emma", "Anne Bronte/Emma"}}, "Agnes Grey red, Anne Bronte red, Emma blue, Jane Austen green, Persuasion red"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newRenamedBooks(t, "Jane Austen/Emma/01 Volume One", "Jane Austen/Emma/02 Volume Two", "Jane Austen/Novels/Persuasion/01 Chapter One", "Anne Bronte/Agnes Grey/01 The Parsonage")
+			book, author := l.item("audiobook", "Emma"), l.item("book_author", "Jane Austen")
+			l.pick(book, "Jane Austen/Emma", "blue")
+			if author.PosterPath = book.PosterPath; tc.portrait {
+				l.pick(author, "Jane Austen/Emma", "green")
+			}
+			for _, m := range tc.moves {
+				l.move(m[0], m[1])
+				l.scan("")
+			}
+			for _, when := range []string{"after the scan", "after two more"} {
+				var got []string
+				for _, item := range l.items {
+					if item.Type == "audiobook" || item.Type == "book_author" {
+						if item.Type == "book_author" && !slices.ContainsFunc(l.rows, func(path string) bool { return isBelow(path, l.path(item.Title)) }) {
+							continue // the clean-up would have hidden them
+						}
+						_, colour := l.posterOf(item)
+						got = append(got, item.Title+" "+colour)
+					}
+				}
+				slices.Sort(got)
+				if got := strings.Join(got, ", "); got != tc.want {
+					t.Errorf("%s, the covers are %s, want %s", when, got, tc.want)
+				}
+				if err := filepath.WalkDir(l.root, func(path string, _ os.DirEntry, _ error) error {
+					if id, ok := strings.CutSuffix(filepath.Base(path), "-poster.jpg"); ok {
+						if item := l.items[uuid.MustParse(id)]; item == nil || item.PosterPath == nil || l.path(*item.PosterPath) != path {
+							t.Errorf("%s, nobody has the picture %s", when, path)
+						}
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				l.scan("")
+				l.reprobe()
+				l.scan("")
+			}
+			if tc.portrait && filepath.Dir(filepath.Dir(l.path(*author.PosterPath))) != l.path("Jane Austen") && filepath.Dir(l.path(*author.PosterPath)) != l.path("Jane Austen/Novels/Persuasion") {
+				t.Errorf("the author's picture lies in %s", *author.PosterPath)
 			}
 		})
 	}
