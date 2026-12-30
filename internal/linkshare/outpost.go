@@ -255,7 +255,7 @@ func (s *Syncer) household(link uuid.UUID) []uuid.UUID {
 	return s.people[link]
 }
 
-// ErrOffline: the main server can't be asked right now.
+// ErrOffline is returned when the main server can't be asked right now.
 var ErrOffline = errors.New("linkshare: the main server can't be reached")
 
 // signInTime is how long signing in waits for the main server before it goes by

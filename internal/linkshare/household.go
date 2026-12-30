@@ -60,7 +60,7 @@ type Pairing interface {
 	PollOutpostPairing(ctx context.Context, outpost uuid.UUID, token string) (uuid.UUID, error)
 }
 
-// ErrPairingOver: the code was used, has expired or never existed.
+// ErrPairingOver is for a code that was used, has expired or never existed.
 var ErrPairingOver = errors.New("linkshare: the code is no longer valid")
 
 // WithAccounts lets outposts ask about signing in.

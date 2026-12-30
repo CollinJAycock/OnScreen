@@ -13,7 +13,7 @@ import (
 	"github.com/onscreen/onscreen/internal/link"
 )
 
-// ErrOutpostOffline: signing in on an outpost needs the main server this time, and it
+// ErrOutpostOffline is returned when signing in on an outpost needs the main server this time, and it
 // can't be reached. The password was never entered here before, or was changed, or the
 // account has two-factor sign-in.
 var ErrOutpostOffline = errors.New("outpost: the main server is needed for this sign-in and can't be reached")
