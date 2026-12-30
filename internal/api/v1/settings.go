@@ -2,8 +2,6 @@ package v1
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,6 +78,8 @@ type SettingsServiceIface interface {
 	SetNodeSettings(ctx context.Context, nodeID string, ns settings.NodeSettings) error
 	DeleteNodeSettings(ctx context.Context, nodeID string) error
 	ListNodes(ctx context.Context) ([]settings.NodeSummary, error)
+	Unreadable(ctx context.Context) ([]string, error)
+	ForgetUnreadable(ctx context.Context, names []string) ([]string, error)
 }
 
 // WorkerLister lists registered transcode workers from the session store.
@@ -608,6 +608,10 @@ type settingsResponse struct {
 	OTel                otelSettingDTO          `json:"otel"`
 	General             generalSettingDTO       `json:"general"`
 	Requests            requestsSettingDTO      `json:"requests"`
+	// Unreadable names what is stored but can't be opened with this SECRET_KEY.
+	// It looks empty above. "storage" and "tls", which have endpoints of their
+	// own, are in here too.
+	Unreadable []string `json:"unreadable"`
 }
 
 // requestsSettingDTO mirrors settings.RequestsConfig: the media-request
@@ -944,38 +948,18 @@ func maskAPIKey(key string) string {
 	return maskedSecret
 }
 
-// generateAPIKey creates a random 32-character hex API key. Returns the
-// rand.Read error so callers can refuse to serve a key on entropy
-// failure — swallowing it would silently mint the all-zero hex key
-// (a deterministic, attacker-knowable token) on the rare boxes where
-// crypto/rand fails (broken /dev/urandom, sandboxes without entropy).
-func generateAPIKey() (string, error) {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("api-key entropy: %w", err)
-	}
-	return hex.EncodeToString(b), nil
-}
-
 // Get handles GET /api/v1/settings.
 func (h *SettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	arrKey := h.svc.ArrAPIKey(ctx)
-
-	// Auto-generate an arr API key if none exists. Refuse the response on
-	// entropy failure rather than risk persisting an all-zero key — see
-	// generateAPIKey's comment.
-	if arrKey == "" {
-		k, err := generateAPIKey()
-		if err != nil {
-			h.logger.ErrorContext(ctx, "auto-generate arr api key", "err", err)
-			respond.InternalError(w, r)
-			return
-		}
-		arrKey = k
-		if err := h.svc.SetArrAPIKey(ctx, arrKey); err != nil {
-			h.logger.ErrorContext(ctx, "persist arr api key", "err", err)
-		}
+	unreadable, err := h.svc.Unreadable(ctx)
+	if err != nil {
+		h.logger.ErrorContext(ctx, "get settings", "err", err)
+		respond.InternalError(w, r)
+		return
+	}
+	if h.tlsEnvConfigured {
+		// An uploaded certificate isn't used then, and its page can't take one.
+		unreadable = slices.DeleteFunc(unreadable, func(name string) bool { return name == "tls" })
 	}
 
 	// Build the webhook URL from the request so the admin can copy it
@@ -987,7 +971,6 @@ func (h *SettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		scheme = "https"
 	}
 	webhookURL := scheme + "://" + r.Host + "/api/v1/arr/webhook"
-	_ = arrKey // returned in the response below; the admin pastes it into the X-Api-Key custom header
 
 	respond.Success(w, r, settingsResponse{
 		TMDBAPIKey:          maskAPIKey(h.svc.TMDBAPIKey(ctx)),
@@ -995,7 +978,7 @@ func (h *SettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		OMDbAPIKey:          maskAPIKey(h.svc.OMDbAPIKey(ctx)),
 		FanartTVAPIKey:      maskAPIKey(h.svc.FanartTVAPIKey(ctx)),
 		OMDbDailyLimit:      h.svc.OMDbDailyLimit(ctx),
-		ArrAPIKey:           maskAPIKey(arrKey),
+		ArrAPIKey:           maskAPIKey(h.svc.ArrAPIKey(ctx)),
 		ArrWebhookURL:       webhookURL,
 		ArrPathMappings:     h.svc.ArrPathMappings(ctx),
 		TranscodeEncoders:   h.svc.TranscodeEncoders(ctx),
@@ -1010,6 +993,7 @@ func (h *SettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		OTel:                toOTelDTO(h.svc.OTel(ctx)),
 		General:             toGeneralDTO(h.svc.General(ctx)),
 		Requests:            toRequestsDTO(h.svc.Requests(ctx)),
+		Unreadable:          unreadable,
 	})
 }
 
@@ -1104,12 +1088,76 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 			QuotaTV                  *int  `json:"quota_tv"`
 			QuotaWindowDays          *int  `json:"quota_window_days"`
 		} `json:"requests"`
+		// Unreadable is the list that the sender's page got from GET.
+		// ForgetUnreadable names entries of it to remove.
+		Unreadable       *[]string `json:"unreadable"`
+		ForgetUnreadable []string  `json:"forget_unreadable"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		respond.BadRequest(w, r, "invalid request body")
 		return
 	}
 	ctx := r.Context()
+	unreadable, err := h.svc.Unreadable(ctx)
+	if err != nil {
+		h.logger.ErrorContext(ctx, "update settings", "err", err)
+		respond.InternalError(w, r)
+		return
+	}
+	var entries []sealedEntry
+	for name, key := range map[string]**string{
+		"tmdb_api_key": &body.TMDBAPIKey, "tvdb_api_key": &body.TVDBAPIKey, "omdb_api_key": &body.OMDbAPIKey,
+		"fanarttv_api_key": &body.FanartTVAPIKey, "arr_api_key": &body.ArrAPIKey,
+	} {
+		if *key != nil {
+			entries = append(entries, sealedEntry{name: name, secrets: []*string{*key}, leave: func() { *key = nil }})
+		}
+	}
+	if b := body.OpenSubtitles; b != nil {
+		entries = append(entries, sealedEntry{name: "opensubtitles", label: "OpenSubtitles",
+			core: []*string{b.Username}, secrets: []*string{b.APIKey, b.Password}, more: []*string{b.Languages},
+			on: isOn(b.Enabled), leave: func() { body.OpenSubtitles = nil }})
+	}
+	if b := body.LastFM; b != nil {
+		entries = append(entries, sealedEntry{name: "lastfm", label: "Last.fm",
+			core: []*string{b.APIKey}, secrets: []*string{b.SharedSecret}, leave: func() { body.LastFM = nil }})
+	}
+	if b := body.Trakt; b != nil {
+		entries = append(entries, sealedEntry{name: "trakt", label: "Trakt",
+			core: []*string{b.ClientID}, secrets: []*string{b.ClientSecret}, leave: func() { body.Trakt = nil }})
+	}
+	if b := body.OIDC; b != nil {
+		entries = append(entries, sealedEntry{name: "oidc", label: "OpenID Connect",
+			core: []*string{b.IssuerURL, b.ClientID}, secrets: []*string{b.ClientSecret},
+			more: []*string{b.DisplayName, b.Scopes, b.UsernameClaim, b.GroupsClaim, b.AdminGroup},
+			on:   isOn(b.Enabled), leave: func() { body.OIDC = nil }})
+	}
+	if b := body.LDAP; b != nil {
+		entries = append(entries, sealedEntry{name: "ldap", label: "LDAP",
+			core: []*string{b.Host, b.BindDN}, secrets: []*string{b.BindPassword},
+			more: []*string{b.DisplayName, b.UserSearchBase, b.UserFilter, b.UsernameAttr, b.EmailAttr, b.AdminGroupDN},
+			on:   isOn(b.Enabled, b.StartTLS, b.UseLDAPS, b.SkipTLSVerify), leave: func() { body.LDAP = nil }})
+	}
+	if b := body.SAML; b != nil {
+		entries = append(entries, sealedEntry{name: "saml", label: "SAML",
+			core: []*string{b.IdPMetadataURL, b.SPCertificatePEM}, secrets: []*string{b.SPPrivateKeyPEM},
+			more: []*string{b.DisplayName, b.EntityID, b.EmailAttribute, b.UsernameAttribute, b.GroupsAttribute, b.AdminGroup},
+			on:   isOn(b.Enabled), leave: func() { body.SAML = nil }})
+	}
+	if b := body.SMTP; b != nil {
+		entries = append(entries, sealedEntry{name: "smtp", label: "SMTP",
+			core: []*string{b.Host, b.Username}, secrets: []*string{b.Password}, more: []*string{b.From},
+			on: isOn(b.Enabled) || (b.Port != nil && *b.Port != 0), leave: func() { body.SMTP = nil }})
+	}
+	if err := keepUnreadable(unreadable, body.Unreadable, entries); err != nil {
+		refuseSave(w, r, err)
+		return
+	}
+	// Whoever asks to remove something else has an old list.
+	if slices.ContainsFunc(body.ForgetUnreadable, func(name string) bool { return !slices.Contains(unreadable, name) }) {
+		refuseSave(w, r, errSettingsChanged)
+		return
+	}
 	// A stored credential must not follow its endpoint to a new host. The UI
 	// round-trips the masked secret, so re-pointing SMTP / LDAP / OIDC at a
 	// different server while keeping the stored password would hand it to
@@ -1167,6 +1215,14 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := nextRequests.Validate(); err != nil {
 			respond.ValidationError(w, r, strings.TrimPrefix(err.Error(), settings.ErrInvalidRequestsConfig.Error()+": "))
+			return
+		}
+	}
+	var forgotten []string
+	if len(body.ForgetUnreadable) > 0 {
+		if forgotten, err = h.svc.ForgetUnreadable(ctx, body.ForgetUnreadable); err != nil {
+			h.logger.ErrorContext(ctx, "update settings", "key", "forget_unreadable", "err", err)
+			respond.InternalError(w, r)
 			return
 		}
 	}
@@ -1591,6 +1647,9 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 				"quota_tv":                    cur.QuotaTV,
 				"quota_window_days":           cur.QuotaWindowDays,
 			}
+		}
+		if len(forgotten) > 0 {
+			detail["forget_unreadable"] = forgotten
 		}
 		// Always log, even if claims are somehow nil — the route is admin-gated,
 		// so a missing actor here means an invariant break worth recording.

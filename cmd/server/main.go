@@ -399,13 +399,11 @@ func run() error {
 	hot := config.NewHotReloadable(cfg)
 	config.WatchSIGHUP(logger, hot, cfg)
 
+	logUnreadableSettings(ctx, settingsSvc, cfg.TLSEnabled(), logger)
+
 	// Seed TMDB key from environment on first run (won't overwrite a DB value).
-	if cfg.TMDBAPIKey != "" {
-		if settingsSvc.TMDBAPIKey(ctx) == "" {
-			if err := settingsSvc.SetTMDBAPIKey(ctx, cfg.TMDBAPIKey); err != nil {
-				logger.Warn("failed to seed TMDB key from env", "err", err)
-			}
-		}
+	if err := seedTMDBKey(ctx, settingsSvc, cfg.TMDBAPIKey); err != nil {
+		logger.Warn("failed to seed TMDB key from env", "err", err)
 	}
 
 	// ── Artwork ───────────────────────────────────────────────────────────────
@@ -694,7 +692,7 @@ func run() error {
 	// The dispatcher is fed play / pause / stop events by the watch-event
 	// service below and submits through the SSRF-guarded public client. The
 	// Last.fm / Trakt API credentials are the operator's, from Settings.
-	scrobbleStore := scrobble.NewStore(rwPool, encryptor)
+	scrobbleStore := scrobble.NewStore(rwPool, encryptor, logger)
 	scrobbleSvc := scrobble.NewService(scrobbleStore, scrobbleStore, scrobbleAppsAdapter{svc: settingsSvc},
 		encryptor, safehttp.Default(), logger)
 	scrobbleHandler := v1.NewScrobbleHandler(scrobbleSvc, logger)

@@ -4,6 +4,7 @@
   import type { StorageSettings } from '#lib/api.ts';
   import { toast } from '#lib/stores/toast.ts';
   import { t, i18n } from '#lib/i18n/index.svelte.ts';
+  import UnreadableSettings from '#lib/components/UnreadableSettings.svelte';
 
   let loading = true;
   let saving = false;
@@ -28,6 +29,7 @@
     path_mappings: {},
   };
   let secretMasked = false;
+  let unreadable: string[] = [];
   // Multi-site path remap, edited as "from=to" lines and (de)serialised around
   // the path_mappings map on load/save.
   let pathMapText = '';
@@ -52,12 +54,21 @@
   // The S3 fields only matter when object storage is the chosen backend.
   $: showS3 = storage.enabled && storage.backend === 's3';
 
+  function show(s: StorageSettings) {
+    // Where nothing is stored, the form starts with its own defaults.
+    storage = { ...s, backend: s.backend || 'local', use_ssl: s.endpoint ? s.use_ssl : true };
+    unreadable = s.unreadable ? ['storage'] : [];
+    secretMasked = storage.secret_key === '****';
+    pathMapText = mapToText(storage.path_mappings);
+  }
+
   onMount(async () => {
     try {
       const s = await settingsApi.getStorage();
-      storage = { ...s };
-      secretMasked = storage.secret_key === '****';
-      pathMapText = mapToText(storage.path_mappings);
+      // A server before v3.3 sends it in a form this page can't read. Saving
+      // the empty form would delete what is stored.
+      if (!s) throw new Error(t('settings.storage.loadFailed'));
+      show(s);
     } catch (e: unknown) {
       error = e instanceof Error ? e.message : t('settings.storage.loadFailed');
     } finally {
@@ -73,17 +84,19 @@
       // secret_key is sent as-is: "****" preserves the stored secret server-side,
       // a typed value replaces it.
       storage.path_mappings = textToMap(pathMapText);
+      storage.unreadable = unreadable.length > 0;
       await settingsApi.updateStorage(storage);
       toast.success(t('settings.storage.saved'));
-      const s = await settingsApi.getStorage();
-      storage = { ...s };
-      secretMasked = storage.secret_key === '****';
-      pathMapText = mapToText(storage.path_mappings);
+      show(await settingsApi.getStorage());
     } catch (e: unknown) {
       if (e instanceof ApiRequestError && e.code === 'PATH_MAPPING_INVALID') {
         mappingError = e.message;
       }
       toast.error(e instanceof Error ? e.message : t('settings.storage.saveFailed'));
+      // A 400 says that only the backend didn't start: this form is what is
+      // stored now. After any other error it isn't, and then this has to stay as
+      // it is, or the next click would overwrite what the form doesn't show.
+      if (e instanceof ApiRequestError && e.status === 400) unreadable = [];
     } finally {
       saving = false;
     }
@@ -110,6 +123,7 @@
 {:else if error}
   <p class="error">{error}</p>
 {:else}
+  <UnreadableSettings bind:names={unreadable} />
   <div class="wrap">
     <section>
       <header>

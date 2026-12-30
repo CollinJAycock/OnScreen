@@ -102,3 +102,82 @@ func TestEncodeForStore_RefusesSentinelOnPlainKeys(t *testing.T) {
 		t.Error("IsSecretKey disagrees with secretKeys")
 	}
 }
+
+// Every secret-bearing setting is either a plain key or a config whose blank form
+// is known, so a new one can't be forgotten here.
+func TestBlankConfigs_KnowEveryConfig(t *testing.T) {
+	for key := range secretKeys {
+		_, known := blankConfigs[key]
+		if want := strings.HasSuffix(key, "_config") && key != keyTLSConfig; known != want { // SetTLS stores a blank pair as ""
+			t.Errorf("%s: known %v, want %v", key, known, want)
+		}
+	}
+}
+
+// Rows from before v3.3 have blank configs, sealed like real ones. Without their
+// key only the length can tell, and it must not take a real one for blank.
+func TestHoldsBlank(t *testing.T) {
+	enc := testEncryptor(t)
+	for _, c := range []struct {
+		key, json string
+		want      bool
+	}{
+		{keyOpenSubtitlesConfig, `{"api_key":"","enabled":false}`, true},
+		{keyOpenSubtitlesConfig, `{"api_key":"","enabled":true}`, false}, // on, with the built-in key
+		{keyOpenSubtitlesConfig, `{"api_key":"","languages":"en","enabled":false}`, false},
+		{keyLastFMConfig, `{"api_key":"","shared_secret":""}`, true},
+		{keyLastFMConfig, `{"api_key":"k","shared_secret":""}`, false},
+		{keyTraktConfig, `{"client_id":"","client_secret":""}`, true},
+		{keySMTPConfig, `{"enabled":false,"host":"","port":0,"from":""}`, true},
+		{keySMTPConfig, `{"enabled":true,"host":"mx","port":25,"from":"a@b.c"}`, false},
+		{keyStorageConfig, `{"enabled":false,"backend":"","endpoint":"","bucket":"","use_ssl":false}`, true},
+		{keyStorageConfig, `{"enabled":false,"backend":"","endpoint":"","bucket":"","use_ssl":false,"path_mappings":{"/a":"/b"}}`, false},
+		{keyTMDBAPIKey, ``, false},
+	} {
+		sealed, _ := enc.EncryptContext(c.json, c.key)
+		legacy, _ := enc.Encrypt(c.json)
+		if a, b := holdsBlank(c.key, encPrefixV2+sealed), holdsBlank(c.key, encPrefix+legacy); a != c.want || b != c.want {
+			t.Errorf("%s %s: %v and %v, want %v", c.key, c.json, a, b, c.want)
+		}
+	}
+	if holdsBlank(keyLastFMConfig, encPrefixV2+"damaged") {
+		t.Error("a damaged value isn't a blank one")
+	}
+}
+
+// "decrypt failed" in the log means that something is lost with this SECRET_KEY; the
+// restore drill goes by it. A config that nobody filled in is no loss.
+func TestDecodeStored_ReportsOnlyWhatIsLost(t *testing.T) {
+	var out strings.Builder
+	s := (&Service{logger: slog.New(slog.NewTextHandler(&out, nil))}).WithEncryptor(testEncryptor(t))
+	other, err := auth.NewEncryptor(auth.DeriveKey32("another-secret-key-another-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		json     string
+		reported bool
+	}{{blankConfigs[keyLastFMConfig], false}, {`{"api_key":"k","shared_secret":"s"}`, true}} {
+		out.Reset()
+		sealed, _ := other.EncryptContext(c.json, keyLastFMConfig)
+		if got := s.decodeStored(context.Background(), keyLastFMConfig, encPrefixV2+sealed); got != "" {
+			t.Errorf("%s: read as %q", c.json, got)
+		}
+		if got := strings.Contains(out.String(), "settings get: decrypt failed"); got != c.reported {
+			t.Errorf("%s: reported %v, want %v: %s", c.json, got, c.reported, out.String())
+		}
+	}
+}
+
+// Nothing entered is nothing stored.
+func TestEncodeForStore_BlankConfig(t *testing.T) {
+	s := (&Service{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}).WithEncryptor(testEncryptor(t))
+	for key, blank := range blankConfigs {
+		if got, err := s.encodeForStore(context.Background(), key, blank); got != "" || err != nil {
+			t.Errorf("%s: stored %q, %v", key, got, err)
+		}
+	}
+	if got, _ := s.encodeForStore(context.Background(), keyLastFMConfig, `{"api_key":"k","shared_secret":""}`); !strings.HasPrefix(got, encPrefixV2) {
+		t.Errorf("a real one: stored %q", got)
+	}
+}
