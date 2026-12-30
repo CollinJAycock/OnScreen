@@ -16,7 +16,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,6 +34,90 @@ import (
 	"github.com/onscreen/onscreen/internal/metadata"
 	"github.com/onscreen/onscreen/internal/scanner"
 )
+
+// A chosen poster of a film, a show or a season stays, too: when they are refreshed, when the show gets another
+// order of episodes, when they are matched to another title, and with each scan, also when their folder has got
+// another name. All else is looked up.
+func TestIntegration_ChosenPictures_FilmsAndShows(t *testing.T) {
+	for _, tc := range []struct {
+		library, file string
+		title, season string
+	}{
+		{"movie", "Alpha (2020)/Alpha (2020).mkv", "Alpha", ""},
+		{"show", "Alpha/Season 01/Alpha - S01E01.mkv", "Alpha", ""},
+		{"show", "Alpha/Season 01/Alpha - S01E01.mkv", "Alpha", "Season 1"},
+	} {
+		t.Run(strings.TrimSpace(tc.library+" "+tc.season), func(t *testing.T) {
+			f := newMissingFixture(t, tc.library)
+			svc, enricher, tmdb := f.withPictures()
+			f.write(tc.file)
+			f.scan()
+			var top, item uuid.UUID
+			f.one(&top, `SELECT id FROM media_items WHERE title = $1`, tc.title)
+			if item = top; tc.season != "" {
+				f.one(&item, `SELECT id FROM media_items WHERE title = $1`, tc.season)
+			}
+			poster := map[bool]string{true: "Alpha poster", false: "Alpha 1 poster"}[tc.season == ""]
+			want := func(when, poster string) {
+				t.Helper()
+				var fanart string
+				f.one(&fanart, `SELECT COALESCE(fanart_path, '') FROM media_items WHERE id = $1`, top)
+				if _, err := os.Stat(filepath.Join(f.root, filepath.FromSlash(fanart))); err != nil || filepath.Base(fanart) != "fanart.jpg" {
+					t.Errorf("%s, the backdrop is %q, %v", when, fanart, err)
+				}
+				if got := f.shown(item); got != poster {
+					t.Errorf("%s, the poster is %s, want %s", when, got, poster)
+				}
+			}
+			want("at first", poster)
+			if err := enricher.ChooseItemPoster(context.Background(), item, plate(t, "blue", 80)); err != nil {
+				t.Fatal(err)
+			}
+			want("chosen", "blue")
+
+			for range 2 {
+				if err := enricher.EnrichItem(context.Background(), top); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want("refreshed", "blue")
+			if tc.library == "show" {
+				if err := svc.SetShowEpisodeOrder(context.Background(), top, ptrTo("dvd")); err != nil {
+					t.Fatal(err)
+				}
+				if err := enricher.EnrichItem(context.Background(), top); err != nil { // as the handler does
+					t.Fatal(err)
+				}
+				want("with another order of episodes", "blue")
+			}
+			f.scan()
+			f.reprobe()
+			want("scanned", "blue")
+
+			folder := strings.SplitN(tc.file, "/", 2)[0]
+			if err := os.Rename(filepath.Join(f.root, folder), filepath.Join(f.root, folder+" [1080p]")); err != nil {
+				t.Fatal(err)
+			}
+			folder += " [1080p]"
+			f.scan()
+			want("in a folder with another name", "blue")
+
+			if err := enricher.MatchItem(context.Background(), top, tmdb.id("Zulu")); err != nil {
+				t.Fatal(err)
+			}
+			want("matched to another title", "blue")
+			var title string
+			if f.one(&title, `SELECT title FROM media_items WHERE id = $1`, top); title != "Zulu" {
+				t.Errorf("it is called %q", title)
+			}
+			if data, err := os.ReadFile(filepath.Join(f.root, folder, "fanart.jpg")); err != nil || string(data) != "Zulu fanart" {
+				t.Errorf("the backdrop is %q, %v", data, err)
+			}
+		})
+	}
+}
+
+func ptrTo[T any](v T) *T { return &v }
 
 func TestIntegration_ChosenPictures(t *testing.T) {
 	for _, byAddress := range []bool{false, true} {

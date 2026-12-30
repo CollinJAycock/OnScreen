@@ -218,6 +218,10 @@ func (e *Enricher) pictureAlike(ctx context.Context, place artPlace, kind string
 
 // takePictures downloads a title's poster and fanart, where the provider has them, and
 // puts their paths into p. replace is for Fix Match: what is there is another title's.
+//
+// A poster that somebody has chosen stays, also then, as a title or a text does that
+// somebody has edited. But a folder of its own still gets the right poster.jpg, which
+// Kodi and others show.
 func (e *Enricher) takePictures(ctx context.Context, p *media.UpdateItemMetadataParams, place artPlace, posterURL, fanartURL string, replace bool) {
 	if e.artwork == nil || !place.ok() {
 		return
@@ -229,13 +233,35 @@ func (e *Enricher) takePictures(ctx context.Context, p *media.UpdateItemMetadata
 		if picture.url == "" {
 			continue
 		}
+		stays := picture.kind == posterKind && e.keepsPoster(ctx, p.ID, place, replace)
+		if stays && !(replace && place.own) {
+			continue
+		}
 		path, err := e.savePicture(ctx, p.ID, place, picture.kind, picture.url, replace)
 		if err != nil {
 			e.logger.WarnContext(ctx, "picture download failed", "item_id", p.ID, "kind", picture.kind, "err", err)
 			continue
 		}
-		e.setRelPath(picture.path, path)
+		if !stays {
+			e.setRelPath(picture.path, path)
+		}
 	}
+}
+
+// keepsPoster reports whether somebody has chosen the poster that a title has.
+//
+// One that was chosen in an older version doesn't say so. But what is downloaded for a
+// film, a show or a season that has a folder to itself is its poster.jpg, so one with the
+// item's id in the name is such a poster. Fix Match doesn't go by that: others can have
+// been in the folder until now, and then it was downloaded for the wrong title.
+func (e *Enricher) keepsPoster(ctx context.Context, id uuid.UUID, place artPlace, replace bool) bool {
+	item, err := e.updater.GetItem(ctx, id)
+	if err != nil || item == nil {
+		return false
+	}
+	path := e.posterFile(ctx, item)
+	return path != "" && (e.artwork.IsChosen(ctx, path) ||
+		!replace && place.own && item.Type != "book" && path == filepath.Join(place.dir, id.String()+"-poster.jpg"))
 }
 
 // ownFile returns a file of an item, or of one below it, and else the one that is
