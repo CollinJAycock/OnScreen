@@ -437,7 +437,7 @@
   header .hint { margin: 0 0 0.6rem; }
   .warn {
     font-size: 0.8rem; color: var(--text-secondary);
-    border-left: 3px solid var(--chart-yellow); padding: 0.3rem 0 0.3rem 0.7rem; margin: 0.4rem 0;
+    border-left: 3px solid var(--warning); padding: 0.3rem 0 0.3rem 0.7rem; margin: 0.4rem 0;
   }
   .error, .err { color: var(--error, #f87171); }
   .field {
@@ -509,7 +509,7 @@
     font-size: 0.72rem; font-weight: 600; border: 1px solid currentColor;
   }
   .chip.ok { color: var(--success); }
-  .chip.warn { color: var(--chart-yellow); border-left-width: 1px; margin: 0; }
+  .chip.warn { color: var(--warning); border-left-width: 1px; margin: 0; }
   .chip.off { color: var(--text-muted); }
   details { margin-top: 0.7rem; font-size: 0.78rem; color: var(--text-secondary); }
   summary { cursor: pointer; }
