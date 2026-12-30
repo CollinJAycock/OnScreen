@@ -272,8 +272,9 @@ API change lands only when every first-party client moves with it — see
   They get it when they next load now. The Android apps, Roku and Kodi need an update for
   that. A poster that was replaced by a file with an older date was never shown in lists;
   it is now. The server makes the small versions of all pictures anew for that, each when
-  it is first shown, so pages can take a moment longer after the update. Only a
-  `poster.jpg` that you replace by hand beside a film or show can still take a week.
+  it is first shown, so pages can take a moment longer after the update. If you replace the
+  `poster.jpg` or `fanart.jpg` beside a film or show by hand, the next scan notices it, and
+  a podcast whose feed has another picture shows that, too.
 - **Artists and albums get their pictures and descriptions again.** Artist pictures,
   biographies, album covers, descriptions and genres come from TheAudioDB. It no
   longer takes the key that came with OnScreen, and its English texts have another
