@@ -185,7 +185,7 @@ func TestScan_FilesItDoesNotFind(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := &missingRecorder{mockMediaService: newMockMediaService()}
 			svc.activeRefs, svc.activeRefsErr = tc.active, tc.activeErr
-			s := New(svc, nil, stubConc{}, slog.New(slog.DiscardHandler)).WithMissingFileGrace(func() time.Duration { return time.Hour })
+			s := New(svc, nil, serialConc{}, slog.New(slog.DiscardHandler)).WithMissingFileGrace(func() time.Duration { return time.Hour })
 			library := uuid.New()
 			var err error
 			if tc.folderOnly {
