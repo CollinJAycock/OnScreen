@@ -975,9 +975,13 @@ Back up the database first (see [Database backups](#database-backups)).
 
 ### v3.2.x → v3.3.0
 
-1. **Back up** the database (above). There are no migrations, so you can go
-   back to v3.2.1 if you need to (not with the full server from the Windows
-   installer: its database doesn't start there). If nothing is mounted at
+1. **Back up** the database (above), and keep that backup. One migration,
+   00076, adds two empty tables for linked servers. It runs the way migrations
+   always do in your install and takes a moment. You can go back to v3.2.1 if you
+   need to; the tables don't disturb it (not with the full server from the
+   Windows installer: its database doesn't start there). v3.2.1 refuses a backup
+   made by v3.3, and its scans delete the entries of files that are away. If
+   nothing is mounted at
    `/var/backups/onscreen`, the nightly backups are inside the container, and
    updating deletes them: [copy them out first](#database-backups), then add
    the volume. That is so with `docker-compose.truenas.yml`,
@@ -1000,7 +1004,8 @@ Back up the database first (see [Database backups](#database-backups)).
    converted video above normal speed and the fixes for sped-up audiobooks on
    Samsung and Roku and for resuming films on Roku need a v3.3 worker. With
    only older workers, night mode and those speeds are declined and the title
-   plays as before. If the server's own worker is on (the default), it takes
+   plays as before. An older worker also still deletes the entries of missing
+   files, 15 minutes after a scan. If the server's own worker is on (the default), it takes
    those jobs itself, even when an older worker with a graphics card is free.
 4. **Apps:** the web app, the Xbox app and Steam Deck TV mode come with the
    server. Update the desktop app too; it carries its own copy of the web app.
@@ -1034,14 +1039,19 @@ Back up the database first (see [Database backups](#database-backups)).
     service, look in `C:\Windows\SystemTemp` and `C:\Windows\Temp` as an
     administrator; for a systemd unit of your own without `PrivateTmp=true`, in
     `/tmp`; for a server started by hand, in your own temp folder.
-11. **Optional:** Docker installs from before v3.3 connect to Postgres as a
+11. **Scan the libraries.** The first full scan takes apart entries that older
+    versions have mixed up, such as two albums with one title. If you have ever
+    saved Settings ▸ System, set "Remember missing files for" there to 30 days; it
+    is still 15 minutes. For music and audiobooks that you retagged or gave new
+    covers before, run "Re-probe technical metadata" in Settings ▸ Maintenance once.
+12. **Optional:** Docker installs from before v3.3 connect to Postgres as a
     superuser, and the server now logs a warning about it at startup. See
     [Run as an ordinary database role](#run-as-an-ordinary-database-role).
     Installs made by the Windows installer log it too; there is no conversion
     for them yet.
 
 Coming from v3.1.x, follow the v3.1.x → v3.2.0 steps below as well, with the
-v3.3 image: migrations 00068 to 00075 run then, and you can't go back past v3.2.
+v3.3 image: migrations 00068 to 00076 run then, and you can't go back past v3.2.
 
 ### v3.2.0 → v3.2.1
 

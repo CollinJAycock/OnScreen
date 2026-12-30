@@ -9,15 +9,142 @@ The v2.2.0 server lock was lifted after v2.3.0. Since v2.4, a breaking
 API change lands only when every first-party client moves with it — see
 [docs/server-lock.md](docs/server-lock.md).
 
-## [Unreleased]
+## [v3.3.0] — unreleased
+
+Night mode and a playback speed for video, IMDb, Rotten Tomatoes and
+Metacritic scores beyond the web app, a library that keeps its entries when
+files are replaced, renamed or retagged, and a backup restore that replaces
+everything or changes nothing. New installs no longer connect to Postgres as
+its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 
 ### Upgrade notes
 
-- **Update separate workers too.** An older one still deletes the entries of
-  missing files, 15 minutes after a scan (see Fixed).
+- **One small migration, and nothing has to be configured.** 00076 adds two
+  empty tables for linked servers. You can go back to v3.2.1 if you need to,
+  and they don't disturb it there, except with the full server from the Windows
+  installer: its database doesn't start there. v3.2.1 then scans as it did
+  before, so it deletes the entries of files that are away. It also refuses a
+  backup made by v3.3, so keep the one from before the update. Coming from
+  v3.1.x or older, the v3.2.0 upgrade notes below apply too.
+- **The first full scan takes apart what older versions have mixed up**, such
+  as two albums or audiobooks with one title (see Fixed). An entry stays with
+  its oldest file, and so do the watch progress and your edits.
+- **Missing files are remembered for 30 days now, not 15 minutes.** If
+  Settings ▸ System has ever been saved, it is still 15 minutes there: change
+  it under "Remember missing files for".
+- **Full server from the Windows installer:** if yours never came up, as in
+  every version before (see Fixed), uninstall it and answer Yes to deleting its
+  data, which is still empty. Then install this version, and OnScreen opens with
+  the page for the first account. Its database needs port 5432: if another
+  PostgreSQL on the PC uses that port, give that one another port first. If your
+  server works because it uses a PostgreSQL of your own, install this version
+  over the old one while that PostgreSQL is running.
+- **Night mode, video speed and the scores reach each app with its own
+  update.** The web app, the Xbox app and Steam Deck TV mode have them with
+  this server, which serves them, and the desktop app with its v3.3.0
+  release (it carries its own copy of the web app). Android TV, Fire TV, the
+  phone, Quest and LG get them with a later store update, and so do Samsung
+  and Roku and, with the add-on's next version, Kodi, but without video
+  speed. Until then those apps work with this server as before.
+- **Before you update, copy your nightly backups out of the container** if
+  nothing is mounted at `/var/backups/onscreen`. They are inside the container
+  then, and updating deletes them. That is so with
+  `docker-compose.truenas.yml` and `docker-compose.ha.yml` until now (the new
+  files have a volume there), with the Compose file in the admin guide and the
+  `docker run` command in the README from before v3.3, and perhaps with a compose
+  file or a TrueNAS app of your own. Adding the missing mount replaces the
+  container too, so copy them out before that. See "Database backups" in
+  [docs/deployment.md](docs/deployment.md).
+- **If you started OnScreen with the `docker run` command in the README** from
+  before v3.3, its `SECRET_KEY` is only in that container. Save it before you
+  remove the container; the [README](README.md#docker-recommended) says how.
+  Without it the server can't read the API keys and passwords entered in
+  Settings, and codes from authenticator apps stop working.
+- **In a compose file of your own, or one copied from our docs,** add
+  `restart: unless-stopped` to `postgres` and `valkey`. Without it they stay
+  off after a reboot, and OnScreen with them.
+- **Upgrade separate transcode workers with the server.** Night mode,
+  converted video above normal speed, the two fixes for sped-up audiobooks
+  and those for resuming on Roku need a worker of this version. With only
+  older workers, night mode and those speeds are declined, Roku and Kodi get
+  repackaged films the older way, and everything else plays as before. An older
+  worker also still deletes the entries of missing files, 15 minutes after a
+  scan. If the server's own worker is on (the default), it takes those jobs itself, even
+  when an older worker with a graphics card is free.
+- **Night mode runs on the server**, also for a title the device could play
+  by itself. Each stream takes a transcode slot (`TRANSCODE_MAX_SESSIONS`),
+  counts toward the 5 server sessions a user may have by default, and writes
+  about the size of the film to the temp folder until playback ends. It needs
+  little processor time as long as the picture is copied. Optimized versions
+  aren't used while it's on.
+- **Scripts that call `POST /admin/restore`:** check the HTTP status. When
+  nothing was restored, the answer is now an error with a code, no longer a
+  200 with `exit_error` and `stderr`. Those two fields and
+  `suppressed_partition_warnings` are gone. After a 200, look at
+  `migrate_error` too.
+- **Tables or views of your own in OnScreen's database:** keep them out of
+  the `public` schema. A restore now replaces everything there that
+  OnScreen's role owns, not only what the backup has, and leaves other
+  schemas alone. While a view in another schema reads OnScreen's tables, a
+  restore is refused: drop it first and make it again afterwards.
+- **Optional: stop the database role being a superuser.** In Docker
+  installs created before this release, OnScreen connects to Postgres as
+  the image's superuser. That keeps working, and the server now logs a
+  warning at startup. To convert an install, see "Run as an ordinary
+  database role" in [docs/deployment.md](docs/deployment.md); it takes a
+  minute and `DATABASE_URL` doesn't change. Servers set up by an older
+  Windows installer log the same warning. There is no conversion for those
+  yet, and nothing you need to do.
+- **The compose files in `docker/` now mount `postgres/init-app-role.sql`**
+  from the folder they are in. If you copy a compose file elsewhere, copy
+  that file to the same place beside it and leave it there, even for a
+  database you already have: without it, the Postgres container doesn't
+  start.
+- **High-availability stack:** take the new `docker-compose.ha.yml` and
+  `nginx.conf`. Its database connections are unencrypted now unless you set
+  `DB_SSLMODE=require`: do that if you gave Postgres and pgBouncer
+  certificates. pgBouncer comes from another image, whose settings have
+  other names (`POOL_MODE`, `DEFAULT_POOL_SIZE`).
+- **The Unraid template installs version 3.** Until now it still named
+  version 2. If your container's Repository ends in `:2`, read the upgrade
+  notes from v3.0 on, then change it to `ghcr.io/collinjaycock/onscreen:3`.
 
 ### Added
 
+- **Linked servers, the first step**: connect your server with an OnScreen
+  server in another home. So far the two only connect. Libraries can't be
+  shared over the link yet; that comes with a later release. Settings ▸ General ▸ Linked servers makes an invite code; the other
+  admin pastes it, and you approve them. Only one of the two homes needs an
+  open port, addresses can change, and there is no VPN and no company in
+  between. The connection uses post-quantum encryption, and each server
+  accepts only the other's key. Off until you turn it on.
+- **Night mode**: quieter loud scenes and clearer speech, for watching
+  late. You turn it on in the player: in the audio menu on the web and the
+  phone, with a button of its own on Android TV, Fire TV, LG, Samsung and
+  Xbox, and in the Down menu on Roku. Roku also has it in its settings, and
+  Kodi in the add-on's settings and under "Play with options…". Each device
+  remembers its own choice, and it is off until you turn it on. The server
+  filters the sound, so it also works with files that otherwise play
+  directly. An H.264, HEVC or AV1 picture the device can show is copied as it
+  is, others are converted. A Chromecast gets it too. While it's on the sound
+  is stereo, so nothing is passed through to a receiver. Not for music,
+  audiobooks or Live TV.
+- **Video speed**, 0.5x to 2x with voices at their normal pitch, on the
+  web, desktop, Android TV, Fire TV, the phone app, LG, Xbox and in Steam
+  Deck TV mode. It carries into the next episode and goes back to normal
+  when the player closes. A video the server is converting is converted that
+  much faster. Samsung and Roku can't change the speed of a video, and the
+  Kodi add-on has no control for it. Xbox has no slower speeds for a video
+  the server is still converting. On Android TV and the phone the button is
+  hidden while the sound goes to a receiver in a form the device can't speed
+  up (often DTS and TrueHD).
+- **IMDb, Rotten Tomatoes and Metacritic scores on the title page of every
+  app**, where the server has them (an OMDb key in Settings ▸ General).
+  Only the web app showed them until now. Kodi gets them for the movie that
+  is playing, as named ratings, which its default skin doesn't show.
+- API: `night_mode` on playback-decision and transcode start, and
+  `playback_rate` on transcode start. Both responses say what was applied;
+  a field left out means it wasn't.
 - **Artists and albums can be edited in the web app.** Admins have "Edit metadata" on
   their pages, for the title, sort title, genres, summary and an album's year. What you
   change stays, as with films. "Refresh metadata" looks up pictures and texts again; that
@@ -45,6 +172,26 @@ API change lands only when every first-party client moves with it — see
   can write to your book folders, look for links there that you haven't made. If one
   led to `.env`, change the secrets in it; for `SECRET_KEY`, see
   [docs/key-rotation.md](docs/key-rotation.md#if-the-old-key-leaked).
+- **New installs connect to Postgres as an ordinary role** that owns the
+  OnScreen database and nothing else, in every compose file, the Linux and
+  Windows bundles and the Windows installer. As a superuser, an SQL
+  injection or a crafted backup could have run commands on the database
+  host. The superuser, `postgres`, can't log in over the network in the
+  Docker installs; the Windows installer keeps its password in a file only
+  administrators can read.
+- **A failed restore can no longer reopen first-run setup, and an uploaded
+  backup no longer stays in the server's temp folder.** Both are described
+  under Fixed.
+- **Wrong passwords count even if the client hangs up.** Somebody who closed the
+  connection at the right moment never reached the limit, ten wrong passwords in
+  15 minutes, and could go on at about ten a minute. That was so at sign-in and
+  wherever OnScreen asks for the password again (backups, a worker's connection
+  details, resetting two-factor), and with a limit of five also when changing a
+  password and with the PINs of profiles. Wrong two-factor codes went uncounted in
+  the same way, and with them their limit of 30 a day.
+- **Desktop app on Linux: `zbus` 5.19.1** fixes RUSTSEC-2026-0724, published
+  2026-12-26: with some versions of the message bus, another program could cut
+  the app off from it, and so from notifications and the saved sign-in.
 
 ### Fixed
 
@@ -303,157 +450,6 @@ API change lands only when every first-party client moves with it — see
   that Watch has been opening.
 - **The DVR library's page lists the recordings.** It was always empty. A
   recording appears there once it has finished, no longer while it is running.
-
-## [v3.3.0] — unreleased
-
-Night mode and a playback speed for video, IMDb, Rotten Tomatoes and
-Metacritic scores beyond the web app, and a backup restore that replaces
-everything or changes nothing. New installs no longer connect to Postgres as
-its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
-
-### Upgrade notes
-
-- **No migrations, and nothing has to be configured.** You can go back to
-  v3.2.1 if you need to, except with the full server from the Windows
-  installer: its database doesn't start there. Coming from v3.1.x or older,
-  the v3.2.0 upgrade notes below apply too.
-- **Full server from the Windows installer:** if yours never came up, as in
-  every version before (see Fixed), uninstall it and answer Yes to deleting its
-  data, which is still empty. Then install this version, and OnScreen opens with
-  the page for the first account. Its database needs port 5432: if another
-  PostgreSQL on the PC uses that port, give that one another port first. If your
-  server works because it uses a PostgreSQL of your own, install this version
-  over the old one while that PostgreSQL is running.
-- **Night mode, video speed and the scores reach each app with its own
-  update.** The web app, the Xbox app and Steam Deck TV mode have them with
-  this server, which serves them, and the desktop app with its v3.3.0
-  release (it carries its own copy of the web app). Android TV, Fire TV, the
-  phone, Quest and LG get them with a later store update, and so do Samsung
-  and Roku and, with the add-on's next version, Kodi, but without video
-  speed. Until then those apps work with this server as before.
-- **Before you update, copy your nightly backups out of the container** if
-  nothing is mounted at `/var/backups/onscreen`. They are inside the container
-  then, and updating deletes them. That is so with
-  `docker-compose.truenas.yml` and `docker-compose.ha.yml` until now (the new
-  files have a volume there), with the Compose file in the admin guide and the
-  `docker run` command in the README from before v3.3, and perhaps with a compose
-  file or a TrueNAS app of your own. Adding the missing mount replaces the
-  container too, so copy them out before that. See "Database backups" in
-  [docs/deployment.md](docs/deployment.md).
-- **If you started OnScreen with the `docker run` command in the README** from
-  before v3.3, its `SECRET_KEY` is only in that container. Save it before you
-  remove the container; the [README](README.md#docker-recommended) says how.
-  Without it the server can't read the API keys and passwords entered in
-  Settings, and codes from authenticator apps stop working.
-- **In a compose file of your own, or one copied from our docs,** add
-  `restart: unless-stopped` to `postgres` and `valkey`. Without it they stay
-  off after a reboot, and OnScreen with them.
-- **Upgrade separate transcode workers with the server.** Night mode,
-  converted video above normal speed, the two fixes for sped-up audiobooks
-  and those for resuming on Roku need a worker of this version. With only
-  older workers, night mode and those speeds are declined, Roku and Kodi get
-  repackaged films the older way, and everything else plays as before. If the
-  server's own worker is on (the default), it takes those jobs itself, even
-  when an older worker with a graphics card is free.
-- **Night mode runs on the server**, also for a title the device could play
-  by itself. Each stream takes a transcode slot (`TRANSCODE_MAX_SESSIONS`),
-  counts toward the 5 server sessions a user may have by default, and writes
-  about the size of the film to the temp folder until playback ends. It needs
-  little processor time as long as the picture is copied. Optimized versions
-  aren't used while it's on.
-- **Scripts that call `POST /admin/restore`:** check the HTTP status. When
-  nothing was restored, the answer is now an error with a code, no longer a
-  200 with `exit_error` and `stderr`. Those two fields and
-  `suppressed_partition_warnings` are gone. After a 200, look at
-  `migrate_error` too.
-- **Tables or views of your own in OnScreen's database:** keep them out of
-  the `public` schema. A restore now replaces everything there that
-  OnScreen's role owns, not only what the backup has, and leaves other
-  schemas alone. While a view in another schema reads OnScreen's tables, a
-  restore is refused: drop it first and make it again afterwards.
-- **Optional: stop the database role being a superuser.** In Docker
-  installs created before this release, OnScreen connects to Postgres as
-  the image's superuser. That keeps working, and the server now logs a
-  warning at startup. To convert an install, see "Run as an ordinary
-  database role" in [docs/deployment.md](docs/deployment.md); it takes a
-  minute and `DATABASE_URL` doesn't change. Servers set up by an older
-  Windows installer log the same warning. There is no conversion for those
-  yet, and nothing you need to do.
-- **The compose files in `docker/` now mount `postgres/init-app-role.sql`**
-  from the folder they are in. If you copy a compose file elsewhere, copy
-  that file to the same place beside it and leave it there, even for a
-  database you already have: without it, the Postgres container doesn't
-  start.
-- **High-availability stack:** take the new `docker-compose.ha.yml` and
-  `nginx.conf`. Its database connections are unencrypted now unless you set
-  `DB_SSLMODE=require`: do that if you gave Postgres and pgBouncer
-  certificates. pgBouncer comes from another image, whose settings have
-  other names (`POOL_MODE`, `DEFAULT_POOL_SIZE`).
-- **The Unraid template installs version 3.** Until now it still named
-  version 2. If your container's Repository ends in `:2`, read the upgrade
-  notes from v3.0 on, then change it to `ghcr.io/collinjaycock/onscreen:3`.
-
-### Added
-
-- **Linked servers**: connect your server with an OnScreen server in another
-  home. Settings ▸ General ▸ Linked servers makes an invite code; the other
-  admin pastes it, and you approve them. Only one of the two homes needs an
-  open port, addresses can change, and there is no VPN and no company in
-  between. The connection uses post-quantum encryption, and each server
-  accepts only the other's key. Off until you turn it on.
-- **Night mode**: quieter loud scenes and clearer speech, for watching
-  late. You turn it on in the player: in the audio menu on the web and the
-  phone, with a button of its own on Android TV, Fire TV, LG, Samsung and
-  Xbox, and in the Down menu on Roku. Roku also has it in its settings, and
-  Kodi in the add-on's settings and under "Play with options…". Each device
-  remembers its own choice, and it is off until you turn it on. The server
-  filters the sound, so it also works with files that otherwise play
-  directly. An H.264, HEVC or AV1 picture the device can show is copied as it
-  is, others are converted. A Chromecast gets it too. While it's on the sound
-  is stereo, so nothing is passed through to a receiver. Not for music,
-  audiobooks or Live TV.
-- **Video speed**, 0.5x to 2x with voices at their normal pitch, on the
-  web, desktop, Android TV, Fire TV, the phone app, LG, Xbox and in Steam
-  Deck TV mode. It carries into the next episode and goes back to normal
-  when the player closes. A video the server is converting is converted that
-  much faster. Samsung and Roku can't change the speed of a video, and the
-  Kodi add-on has no control for it. Xbox has no slower speeds for a video
-  the server is still converting. On Android TV and the phone the button is
-  hidden while the sound goes to a receiver in a form the device can't speed
-  up (often DTS and TrueHD).
-- **IMDb, Rotten Tomatoes and Metacritic scores on the title page of every
-  app**, where the server has them (an OMDb key in Settings ▸ General).
-  Only the web app showed them until now. Kodi gets them for the movie that
-  is playing, as named ratings, which its default skin doesn't show.
-- API: `night_mode` on playback-decision and transcode start, and
-  `playback_rate` on transcode start. Both responses say what was applied;
-  a field left out means it wasn't.
-
-### Security
-
-- **New installs connect to Postgres as an ordinary role** that owns the
-  OnScreen database and nothing else, in every compose file, the Linux and
-  Windows bundles and the Windows installer. As a superuser, an SQL
-  injection or a crafted backup could have run commands on the database
-  host. The superuser, `postgres`, can't log in over the network in the
-  Docker installs; the Windows installer keeps its password in a file only
-  administrators can read.
-- **A failed restore can no longer reopen first-run setup, and an uploaded
-  backup no longer stays in the server's temp folder.** Both are described
-  under Fixed.
-- **Wrong passwords count even if the client hangs up.** Somebody who closed the
-  connection at the right moment never reached the limit, ten wrong passwords in
-  15 minutes, and could go on at about ten a minute. That was so at sign-in and
-  wherever OnScreen asks for the password again (backups, a worker's connection
-  details, resetting two-factor), and with a limit of five also when changing a
-  password and with the PINs of profiles. Wrong two-factor codes went uncounted in
-  the same way, and with them their limit of 30 a day.
-- **Desktop app on Linux: `zbus` 5.19.1** fixes RUSTSEC-2026-0724, published
-  2026-12-26: with some versions of the message bus, another program could cut
-  the app off from it, and so from notifications and the saved sign-in.
-
-### Fixed
-
 - **Restoring a backup is all or nothing.** The file is read to its end first,
   and then the old data is replaced in one step, so if that fails, nothing has
   changed. Before, closing the browser tab in the middle of a restore, or a
