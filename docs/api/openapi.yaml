@@ -3665,18 +3665,26 @@ paths:
       - { in: path, name: path, required: true, schema: { type: string }, description: 'Relative artwork path beneath any library scan_path.' }
       - { in: query, name: w, schema: { type: integer, maximum: 1920 }, description: 'Resize target width.' }
       - { in: query, name: h, schema: { type: integer, maximum: 1920 }, description: 'Resize target height.' }
+      - { in: query, name: v, schema: { type: string }, description: 'The `updated_at` that came with the path: Unix milliseconds or a date.' }
     get:
       summary: Serve a poster/fanart image
-      description: No auth so `<img>` tags load without credentials.
+      description: |
+        A picture can be replaced under its path. Send `v` whenever the API
+        gives an `updated_at` with the path: the address is another one after
+        the change, so a client can keep what it gets (a resized picture for a
+        week, `immutable`; an original for a day). Without `v`, or with one
+        that is neither a number above 0 nor a date, the answer has
+        `Cache-Control: no-cache` and the client asks each time, with
+        `If-None-Match`; that costs a 304 as long as the picture is the same.
       tags: [Items]
-      security: []
       responses:
         '200':
-          description: Image.
+          description: Image, with an `ETag`.
           content:
             image/jpeg: {}
             image/png:  {}
-        '404': { description: Not found in any library root. }
+        '304': { description: 'If-None-Match matched the current ETag.' }
+        '404': { description: 'In no library root that the caller may see, or not a picture.' }
 
   # ── Notifications ──────────────────────────────────────────────────────────
   /api/v1/notifications:

@@ -409,6 +409,7 @@ func TestServe_OffloadsViaRedirect(t *testing.T) {
 func TestServe_RedirectIsNeverCached(t *testing.T) {
 	rec := httptest.NewRecorder()
 	rec.Header().Set("Cache-Control", "public, max-age=86400, must-revalidate")
+	rec.Header().Set("ETag", `"the-picture"`)
 	req := httptest.NewRequest(http.MethodGet, "/artwork/Movies/x/poster.jpg", nil)
 	if err := Serve(rec, req, presignStore{offloadStore{url: "https://bucket.example/p.jpg?X-Amz-Signature=x"}}, "key", "poster.jpg", 15*time.Minute); err != nil {
 		t.Fatalf("Serve: %v", err)
@@ -419,15 +420,22 @@ func TestServe_RedirectIsNeverCached(t *testing.T) {
 	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
 		t.Errorf("Cache-Control on the redirect = %q, want no-store", cc)
 	}
+	if etag := rec.Header().Get("ETag"); etag != "" {
+		t.Errorf("ETag on the redirect = %s, but it is the picture's", etag)
+	}
 
-	// Streamed bytes keep the caller's header.
+	// Streamed bytes keep the caller's headers.
 	rec = httptest.NewRecorder()
 	rec.Header().Set("Cache-Control", "private, max-age=86400")
+	rec.Header().Set("ETag", `"the-picture"`)
 	if err := Serve(rec, req, Local{}, writeTemp(t, "img"), "poster.jpg", 15*time.Minute); err != nil {
 		t.Fatalf("Serve: %v", err)
 	}
 	if cc := rec.Header().Get("Cache-Control"); rec.Code != http.StatusOK || cc != "private, max-age=86400" {
 		t.Errorf("streamed: status %d Cache-Control %q, want 200 with the caller's header", rec.Code, cc)
+	}
+	if etag := rec.Header().Get("ETag"); etag != `"the-picture"` {
+		t.Errorf("streamed: ETag %q, want the caller's", etag)
 	}
 }
 

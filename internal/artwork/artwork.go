@@ -129,11 +129,10 @@ func (m *Manager) WithMediaStore(s mediastore.Store) *Manager {
 	return m
 }
 
-// WithLogger wires a slog.Logger so resize-cache-write failures and unusual
-// source-mtime states surface in admin/logs. Without a logger, those signals
-// are silent — historically that masked "every artwork hit triggers a fresh
-// resize" symptoms (full cache disk, EACCES, future-dated source mtime) until
-// someone shell'd into the box and ran df / stat manually.
+// WithLogger wires a slog.Logger so resize-cache-write failures surface in
+// admin/logs. Without a logger, those signals are silent — historically that
+// masked "every artwork hit triggers a fresh resize" symptoms (full cache
+// disk, EACCES) until someone shell'd into the box and ran df / stat manually.
 func (m *Manager) WithLogger(l *slog.Logger) *Manager {
 	m.logger = l
 	return m
@@ -310,8 +309,8 @@ func (m *Manager) download(ctx context.Context, url, absPath string, force bool)
 }
 
 // Resize serves a resized artwork image, writing the result to the cache.
-// If the cache entry exists and the source hasn't changed (mtime), the cached
-// version is served directly (ADR-006).
+// If the cache entry was made from the source as it is now (see Version), it
+// is served directly (ADR-006).
 //
 // sourcePath is absolute. width/height of 0 means unconstrained.
 func (m *Manager) Resize(ctx context.Context, w io.Writer, sourcePath string, width, height int) error {
@@ -319,26 +318,23 @@ func (m *Manager) Resize(ctx context.Context, w io.Writer, sourcePath string, wi
 	cacheKey := cacheKeyFor(sourcePath, width, height)
 	cachePath := filepath.Join(m.cachePath, cacheKey+".jpg")
 
-	// Source mtime gates cache validity (ADR-006). Read it through the media
-	// store so artwork stored next to media in object storage is reachable; for
-	// the default local backend this is a plain stat. A directory (or a
-	// device, FIFO) is refused here, before the cache could answer for it.
+	// The source's size and mtime gate cache validity (ADR-006). Read them
+	// through the media store so artwork stored next to media in object storage
+	// is reachable; for the default local backend this is a plain stat. A
+	// directory (or a device, FIFO) is refused here, before the cache could
+	// answer for it.
 	srcInfo, err := mediastore.StatFile(ctx, m.Store(), sourcePath)
 	if err != nil {
 		return fmt.Errorf("stat source image: %w", err)
 	}
 
-	// Check if cache is valid (source mtime hasn't changed). Cache hits
-	// are pure local file IO (small JPEG → response writer); they bypass the
-	// resize semaphore so a TV row of cached cards never waits on
-	// in-flight decodes.
-	if cacheFreshSince(srcInfo.ModTime, cachePath) {
-		cf, err := os.Open(cachePath)
-		if err == nil {
-			defer cf.Close()
-			_, err = io.Copy(w, cf)
-			return err
-		}
+	// Cache hits are pure local file IO (small JPEG → response writer); they
+	// bypass the resize semaphore so a TV row of cached cards never waits on
+	// in-flight decodes. An entry of a source that has been replaced, or one
+	// from before entries said what they were made from, is made again below.
+	version := Version(sourcePath, srcInfo, width, height)
+	if sent, err := sendCached(w, cachePath, version); sent {
+		return err
 	}
 
 	// Cache miss → bound concurrent decodes. See Manager.resizeSem.
@@ -368,6 +364,7 @@ func (m *Manager) Resize(ctx context.Context, w io.Writer, sourcePath string, wi
 	if err != nil {
 		return fmt.Errorf("resize: %w", err)
 	}
+	resized = withComment(resized, versionText+version)
 
 	// Write the cache entry via a temp file + atomic rename so concurrent
 	// requests for the same poster can't observe a half-written JPEG (each
@@ -375,7 +372,6 @@ func (m *Manager) Resize(ctx context.Context, w io.Writer, sourcePath string, wi
 	// Failures used to be silent — operators with a full cache disk or a
 	// EACCES on the cache dir would see "every hit re-resizes" and have no
 	// breadcrumb in the logs. The warn() calls fix that.
-	cacheWritten := false
 	if err := os.MkdirAll(m.cachePath, 0o755); err != nil {
 		m.warn("artwork cache: mkdir failed (resize result not cached)",
 			"cache_path", m.cachePath, "err", err)
@@ -400,20 +396,7 @@ func (m *Manager) Resize(ctx context.Context, w io.Writer, sourcePath string, wi
 				m.warn("artwork cache: rename failed (resize result not cached)",
 					"tmp", tmpPath, "target", cachePath, "err", rerr)
 				_ = os.Remove(tmpPath)
-			} else {
-				cacheWritten = true
 			}
-		}
-	}
-	if !cacheWritten {
-		// Flag a single warn for the source-mtime-is-future case — that
-		// silently invalidates the cache on every request. mtimes from a
-		// recent metadata refresh that downloaded a fresh poster are
-		// expected; an mtime materially in the future (clock skew, file
-		// touched by a sync utility) is not.
-		if skew := time.Until(srcInfo.ModTime); skew > 5*time.Minute {
-			m.warn("artwork cache: source mtime is in the future — cache will never be considered fresh until clock catches up",
-				"source", sourcePath, "src_mtime", srcInfo.ModTime, "skew", skew.String())
 		}
 	}
 
@@ -459,16 +442,4 @@ func SnapDim(v int) int {
 func cacheKeyFor(path string, w, h int) string {
 	h256 := sha256.Sum256([]byte(path + "|" + strconv.Itoa(w) + "x" + strconv.Itoa(h)))
 	return hex.EncodeToString(h256[:16])
-}
-
-// cacheFreshSince reports whether the local cache file was written after the
-// source's last modification. The source mtime is supplied by the caller (read
-// via the media store) so the source need not be on the local filesystem; the
-// cache always is.
-func cacheFreshSince(srcModTime time.Time, cachePath string) bool {
-	cacheInfo, err := os.Stat(cachePath)
-	if err != nil {
-		return false
-	}
-	return cacheInfo.ModTime().After(srcModTime)
 }

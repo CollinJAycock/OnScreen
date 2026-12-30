@@ -417,22 +417,23 @@ func TestResize_WritesAndReusesCache(t *testing.T) {
 	}
 	cachedPath := filepath.Join(cacheDir, entries[0].Name())
 
-	// Tamper with the cached file so we can detect whether the second call
-	// re-reads the cache or re-renders from source.
-	marker := []byte("CACHED-NOT-RERENDERED")
-	if err := os.WriteFile(cachedPath, marker, 0o644); err != nil {
+	cached, err := os.ReadFile(cachedPath)
+	if err != nil || !bytes.Equal(cached, first) {
+		t.Errorf("the entry has %d bytes, not the %d that were sent (%v)", len(cached), len(first), err)
+	}
+
+	// Tamper with the end of the cached file so we can detect whether the
+	// second call re-reads the cache or re-renders from source.
+	cached = append(cached, "CACHED-NOT-RERENDERED"...)
+	if err := os.WriteFile(cachedPath, cached, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Bump cache mtime well into the future so isCacheValid passes regardless
-	// of fs mtime granularity.
-	future := time.Now().Add(time.Hour)
-	_ = os.Chtimes(cachedPath, future, future)
 
 	var buf2 bytes.Buffer
 	if err := m.Resize(context.Background(), &buf2, src, 50, 50); err != nil {
 		t.Fatalf("Resize 2: %v", err)
 	}
-	if !bytes.Equal(buf2.Bytes(), marker) {
+	if !bytes.Equal(buf2.Bytes(), cached) {
 		t.Errorf("second call should serve cached bytes; got %d bytes (first was %d)", buf2.Len(), len(first))
 	}
 }
