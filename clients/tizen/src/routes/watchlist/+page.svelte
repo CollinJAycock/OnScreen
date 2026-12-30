@@ -393,6 +393,7 @@
             title={text.title}
             subtitle={text.subtitle}
             posterPath={item.poster_path ?? item.thumb_path}
+            posterVersion={item.updated_at}
             watched={item.watch_state === 'watched'}
             focusKey={`${row.status}:${item.id}`}
             autofocus={firstPaint && !restoring && ri === 0 && i === 0}
