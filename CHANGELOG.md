@@ -249,6 +249,14 @@ API change lands only when every first-party client moves with it — see
   its place. One that was set through the API stays, now also if the files of the book lie
   in two folders. If you replaced pictures before this version, run "Re-probe technical
   metadata" in Settings ▸ Maintenance once.
+- **An audiobook keeps its progress when its folder is renamed.** If you renamed the folder of
+  a book, or that of its author or series, or moved the book into a series or to another author,
+  the next scan made a new book with new chapters. The listening progress, bookmarks, favourites,
+  your edits and a cover that you had set were gone. The book now keeps its entry and gets the
+  new name, and so do its author and its series. If you move only some of its files, or put them
+  into the folder of another book, their chapters go there with their progress. A title that you
+  have edited stays. All that also goes for an audiobook in a single file, and it can get a folder
+  of its own, too.
 - **Apps and pages show a new poster at once.** Posters and covers were kept for a week, so
   the apps went on showing the old one, and so did the home page for a show, the player
   bar, favourites, playlists, the search and other lists. Kodi never showed the new one.
