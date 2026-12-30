@@ -1195,8 +1195,8 @@ func (h *ItemHandler) Get(w http.ResponseWriter, r *http.Request) {
 		if claims := middleware.ClaimsFromContext(r.Context()); claims != nil {
 			if posters := resolveEpisodeShowPosters(r.Context(), h.epDB, claims.UserID, []uuid.UUID{id}); len(posters) > 0 {
 				if p, ok := posters[id]; ok {
-					pp := p
-					out.PosterPath = &pp
+					out.PosterPath = &p.path
+					out.UpdatedAt = max(out.UpdatedAt, p.updatedAt)
 				}
 			}
 		}

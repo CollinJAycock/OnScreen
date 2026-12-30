@@ -78,6 +78,7 @@ type FilmographyEntry struct {
 	Role          string
 	Character     string
 	Job           string
+	UpdatedAt     time.Time // of the item
 }
 
 // Querier is the subset of generated DB calls this service needs.

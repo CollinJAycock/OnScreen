@@ -58,6 +58,7 @@ type WatchHistoryItem struct {
 	ClientName *string `json:"client_name,omitempty"`
 	DurationMS *int64  `json:"duration_ms,omitempty"`
 	OccurredAt string  `json:"occurred_at"`
+	UpdatedAt  int64   `json:"updated_at"` // the picture's version (see HubItem)
 }
 
 // List handles GET /api/v1/history?limit=50&offset=0.
@@ -109,10 +110,11 @@ func (h *HistoryHandler) List(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		item := WatchHistoryItem{
-			ID:      row.ID.String(),
-			MediaID: row.MediaID.String(),
-			Title:   row.MediaTitle,
-			Type:    row.MediaType,
+			ID:        row.ID.String(),
+			MediaID:   row.MediaID.String(),
+			Title:     row.MediaTitle,
+			Type:      row.MediaType,
+			UpdatedAt: timestamptzToMilli(row.MediaUpdatedAt),
 		}
 
 		if row.MediaYear != nil {
@@ -149,8 +151,8 @@ func (h *HistoryHandler) List(w http.ResponseWriter, r *http.Request) {
 				}
 				if id, err := uuid.Parse(items[i].MediaID); err == nil {
 					if p, ok := posters[id]; ok {
-						pp := p
-						items[i].ThumbPath = &pp
+						items[i].ThumbPath = &p.path
+						items[i].UpdatedAt = max(items[i].UpdatedAt, p.updatedAt)
 					}
 				}
 			}

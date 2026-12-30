@@ -1717,7 +1717,10 @@ WITH recent_episodes AS (
            COALESCE(e.imdb_id, grandparent.imdb_id) AS imdb_id,
            e.musicbrainz_id, e.parent_id, e.index,
            e.poster_path, e.fanart_path, e.thumb_path,
-           e.originally_available_at, e.created_at, e.updated_at, e.deleted_at,
+           e.originally_available_at, e.created_at,
+           -- The version of the pictures that the tile shows, the show's too.
+           GREATEST(e.updated_at, parent.updated_at, grandparent.updated_at)::timestamptz AS updated_at,
+           e.deleted_at,
            COALESCE(grandparent.poster_path, parent.poster_path, e.poster_path,
                     grandparent.thumb_path, parent.thumb_path, e.thumb_path) AS fallback_poster,
            grandparent.title AS show_title,
@@ -1815,7 +1818,10 @@ WITH rows AS (
            m.original_title, m.year, m.summary, m.tagline, m.rating, m.audience_rating,
            m.content_rating, m.duration_ms, m.genres, m.tags, m.tmdb_id, m.tvdb_id, m.imdb_id,
            m.musicbrainz_id, m.parent_id, m.index, m.poster_path, m.fanart_path, m.thumb_path,
-           m.originally_available_at, m.created_at, m.updated_at, m.deleted_at,
+           m.originally_available_at, m.created_at,
+           -- The version of the pictures that the tile shows, the show's too.
+           GREATEST(m.updated_at, parent.updated_at, grandparent.updated_at)::timestamptz AS updated_at,
+           m.deleted_at,
            ws.position_ms AS view_offset,
            ws.duration_ms AS view_duration,
            ws.last_activity_at AS last_watched_at,
@@ -2819,7 +2825,8 @@ ORDER BY a.id, other.created_at, other.id;
 -- alone.
 SELECT
     ep.id          AS episode_id,
-    show.poster_path AS show_poster_path
+    show.poster_path AS show_poster_path,
+    show.updated_at AS show_updated_at
 FROM media_items ep
 JOIN media_items season ON season.id = ep.parent_id AND season.deleted_at IS NULL
 JOIN media_items show   ON show.id   = season.parent_id AND show.deleted_at IS NULL

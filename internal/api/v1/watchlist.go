@@ -73,6 +73,8 @@ type WatchlistItem struct {
 	FanartPath *string `json:"fanart_path,omitempty"`
 	ThumbPath  *string `json:"thumb_path,omitempty"`
 	DurationMS *int64  `json:"duration_ms,omitempty"`
+	// UpdatedAt is the pictures' version (see HubItem).
+	UpdatedAt int64 `json:"updated_at"`
 	// WatchState is watched / in_progress / unwatched, as the library
 	// watch filter computes it (a show rolls up its episodes).
 	WatchState string `json:"watch_state"`
@@ -235,6 +237,7 @@ func watchlistItemFromRow(row gen.ListWatchlistRow) WatchlistItem {
 		FanartPath:       row.FanartPath,
 		ThumbPath:        row.ThumbPath,
 		DurationMS:       row.DurationMs,
+		UpdatedAt:        timestamptzToMilli(row.UpdatedAt),
 		WatchState:       row.WatchState,
 		Status:           row.Status,
 	}

@@ -9472,7 +9472,7 @@ components:
         view_offset_ms: { type: integer, format: int64 }
         watched:        { type: boolean }
         created_at:     { type: string, format: date-time }
-        updated_at:     { type: integer, format: int64 }
+        updated_at:     { type: integer, format: int64, description: 'The version of the pictures, Unix ms: `v` in /artwork/{path}. On the home page it is when the item last changed or, if that is later, the show whose poster it has.' }
     MatchCandidate:
       type: object
       properties:
@@ -9502,6 +9502,7 @@ components:
         year:        { type: integer, nullable: true }
         poster_path: { type: string, nullable: true }
         thumb_path:  { type: string, nullable: true }
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
     Hub:
       type: object
       description: |
@@ -9603,7 +9604,7 @@ components:
         fanart_path:    { type: string, nullable: true }
         thumb_path:     { type: string, nullable: true }
         duration_ms:    { type: integer, format: int64, nullable: true }
-        updated_at:     { type: integer, format: int64 }
+        updated_at:     { type: integer, format: int64, description: 'The version of the pictures, Unix ms: `v` in /artwork/{path}. When the episode or its show last changed.' }
     UpNext:
       type: object
       properties:
@@ -9639,6 +9640,7 @@ components:
         client_name:  { type: string, nullable: true }
         duration_ms:  { type: integer, format: int64, nullable: true }
         occurred_at:  { type: string, format: date-time }
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
     FavoriteItem:
       type: object
       properties:
@@ -9653,6 +9655,7 @@ components:
         duration_ms:  { type: integer, format: int64, nullable: true }
         favorited_at: { type: integer, format: int64, description: 'Unix milliseconds.' }
 
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
     WatchStatusBody:
       type: object
       description: |
@@ -9699,6 +9702,7 @@ components:
         status:            { type: string, enum: [plan_to_watch, watching, on_hold, completed, dropped] }
         status_created_at: { type: string, format: date-time, description: 'When the item first got a status.' }
         status_updated_at: { type: string, format: date-time, description: 'When it entered the current status.' }
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
       example:
         id: 7d0c1f9e-3a51-4c43-9d55-0a2b9f6c1e10
         library_id: 2b1f5d8a-6c2e-4b7a-8f0e-91c4d3e2a7b5
@@ -9758,6 +9762,7 @@ components:
         character:   { type: string, nullable: true }
         poster_path: { type: string, nullable: true }
 
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
     # ── Subtitles / Trickplay ──────────────────────────────────────────────
     SubtitleSearchResult:
       type: object
@@ -10313,6 +10318,7 @@ components:
         type:       { type: string }
         year:       { type: integer, nullable: true }
         poster_path: { type: string, nullable: true }
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
     Playlist:
       type: object
       properties:
@@ -10372,6 +10378,7 @@ components:
         type:        { type: string }
         poster_path: { type: string, nullable: true }
 
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
     # ── Webhooks / Plugins / Tasks / Audit / Invites ───────────────────────
     Webhook:
       type: object

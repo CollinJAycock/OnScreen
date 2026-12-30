@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -223,9 +224,10 @@ func TestPeople_GetPerson_BadUUIDIs400(t *testing.T) {
 
 func TestPeople_Filmography_ReturnsEntries(t *testing.T) {
 	yr := 1999
+	changed := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
 	svc := &fakePeopleService{
 		films: []people.FilmographyEntry{
-			{ItemID: uuid.New(), Title: "The Matrix", Type: "movie", Year: &yr, Role: "cast", Character: "Neo"},
+			{ItemID: uuid.New(), Title: "The Matrix", Type: "movie", Year: &yr, Role: "cast", Character: "Neo", UpdatedAt: changed},
 			{ItemID: uuid.New(), Title: "Speed", Type: "movie", Role: "cast", Character: "Jack Traven"},
 		},
 	}
@@ -245,7 +247,7 @@ func TestPeople_Filmography_ReturnsEntries(t *testing.T) {
 	if len(env.Data) != 2 {
 		t.Fatalf("got %d entries, want 2", len(env.Data))
 	}
-	if env.Data[0].Title != "The Matrix" || env.Data[0].Character != "Neo" {
+	if env.Data[0].Title != "The Matrix" || env.Data[0].Character != "Neo" || env.Data[0].UpdatedAt != changed.UnixMilli() {
 		t.Errorf("first entry = %+v", env.Data[0])
 	}
 }

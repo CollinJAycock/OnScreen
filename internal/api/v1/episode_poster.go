@@ -15,8 +15,16 @@ type EpisodePosterDB interface {
 	GetShowPostersForEpisodes(ctx context.Context, ids []uuid.UUID) ([]gen.GetShowPostersForEpisodesRow, error)
 }
 
-// resolveEpisodeShowPosters returns a map (episode_id → show poster
-// path) for episodes whose user has the episode_use_show_poster
+// showPoster is the poster of an episode's show. updatedAt is when the show
+// last changed: whatever shows the poster has to give a version that is at
+// least that (see HubItem.UpdatedAt).
+type showPoster struct {
+	path      string
+	updatedAt int64
+}
+
+// resolveEpisodeShowPosters returns a map (episode_id → show poster)
+// for episodes whose user has the episode_use_show_poster
 // preference enabled. Returns an empty map when:
 //
 //   - the user pref is off
@@ -28,7 +36,7 @@ type EpisodePosterDB interface {
 // Callers iterate their response items and, for each item where
 // type=="episode" and the map has a hit, replace poster_path /
 // thumb_path with the show poster before serialising.
-func resolveEpisodeShowPosters(ctx context.Context, db EpisodePosterDB, userID uuid.UUID, episodeIDs []uuid.UUID) map[uuid.UUID]string {
+func resolveEpisodeShowPosters(ctx context.Context, db EpisodePosterDB, userID uuid.UUID, episodeIDs []uuid.UUID) map[uuid.UUID]showPoster {
 	if db == nil || len(episodeIDs) == 0 {
 		return nil
 	}
@@ -40,10 +48,10 @@ func resolveEpisodeShowPosters(ctx context.Context, db EpisodePosterDB, userID u
 	if err != nil || len(rows) == 0 {
 		return nil
 	}
-	out := make(map[uuid.UUID]string, len(rows))
+	out := make(map[uuid.UUID]showPoster, len(rows))
 	for _, r := range rows {
 		if r.ShowPosterPath != nil && *r.ShowPosterPath != "" {
-			out[r.EpisodeID] = *r.ShowPosterPath
+			out[r.EpisodeID] = showPoster{path: *r.ShowPosterPath, updatedAt: timestamptzToMilli(r.ShowUpdatedAt)}
 		}
 	}
 	return out

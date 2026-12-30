@@ -412,7 +412,9 @@ SELECT mi.id, mi.library_id, mi.type, mi.title, mi.sort_title,
        COALESCE(grandparent.poster_path, parent.poster_path, mi.poster_path,
                 grandparent.thumb_path, parent.thumb_path, mi.thumb_path) AS poster_path,
        mi.duration_ms,
-       ci.position, ci.added_at
+       ci.position, ci.added_at,
+       -- The version of that picture, which can be the show's or the artist's.
+       GREATEST(mi.updated_at, parent.updated_at, grandparent.updated_at)::timestamptz AS updated_at
 FROM collection_items ci
 JOIN media_items mi ON mi.id = ci.media_item_id
 LEFT JOIN media_items parent ON parent.id = mi.parent_id
@@ -451,6 +453,7 @@ type ListCollectionItemsRow struct {
 	DurationMs *int64             `json:"duration_ms"`
 	Position   int32              `json:"position"`
 	AddedAt    pgtype.Timestamptz `json:"added_at"`
+	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
 }
 
 // v2.1 Track G item 4: optional max_rating_rank gate filters items
@@ -497,6 +500,7 @@ func (q *Queries) ListCollectionItems(ctx context.Context, arg ListCollectionIte
 			&i.DurationMs,
 			&i.Position,
 			&i.AddedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -645,7 +649,7 @@ func (q *Queries) ListEventCollectionsForLibrary(ctx context.Context, libraryID 
 }
 
 const listItemsByGenre = `-- name: ListItemsByGenre :many
-SELECT id, library_id, type, title, sort_title, year, rating, poster_path, duration_ms, created_at
+SELECT id, library_id, type, title, sort_title, year, rating, poster_path, duration_ms, created_at, updated_at
 FROM media_items
 WHERE deleted_at IS NULL
   AND genres @> ARRAY[$1::text]
@@ -680,6 +684,7 @@ type ListItemsByGenreRow struct {
 	PosterPath *string            `json:"poster_path"`
 	DurationMs *int64             `json:"duration_ms"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
 }
 
 // v2.1 Track G item 4: optional max_rating_rank gate. Backs the
@@ -720,6 +725,7 @@ func (q *Queries) ListItemsByGenre(ctx context.Context, arg ListItemsByGenrePara
 			&i.PosterPath,
 			&i.DurationMs,
 			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
