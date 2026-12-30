@@ -1,8 +1,17 @@
 // The setup, pairing, password and invitation pages had a card with a fixed
 // dark background under text in the theme's color: right in dark mode, black
-// on black in light mode. So these pages take their colors from the theme.
-const sources = import.meta.glob<string>(
-  '/src/routes/{login,setup,pair,forgot-password,reset-password,invite}/+page.svelte',
+// on black in light mode. So these pages take their colors from the theme, and
+// the theme's colors have to be readable on each other in both modes.
+const {
+  '/src/routes/+layout.svelte': layout,
+  '/src/lib/components/ToastContainer.svelte': toasts,
+  ...sources
+} = import.meta.glob<string>(
+  [
+    '/src/routes/+layout.svelte',
+    '/src/routes/{login,setup,pair,forgot-password,reset-password,invite}/+page.svelte',
+    '/src/lib/components/ToastContainer.svelte',
+  ],
   { query: '?raw', import: 'default', eager: true },
 );
 
@@ -18,5 +27,53 @@ describe('pages around signing in', () => {
       for (const [decl] of body.matchAll(/(?<![\w-])(?:background(?:-color)?|color):[^;]*#[^;]*/g)) fixed.push(`${selector.trim()}: ${decl}`);
     }
     expect(fixed).toEqual([]);
+  });
+});
+
+describe('theme', () => {
+  const theme = (selector: string) => {
+    const [, block] = layout.slice(layout.indexOf(selector)).match(/\{([^}]*)\}/)!;
+    return Object.fromEntries([...block.matchAll(/--([\w-]+):\s*([^;]+);/g)].map(([, name, value]) => [name, value]));
+  };
+  const themes = { light: theme(':global([data-theme="light"])'), dark: theme(':global(:root)') };
+
+  // [r, g, b, opacity]
+  const parse = (value: string) =>
+    value.startsWith('#') ? [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16)).concat(1) : value.match(/[\d.]+/g)!.map(Number);
+  const over = (top: number[], under: number[]) => [0, 1, 2].map((i) => top[i] * top[3] + under[i] * (1 - top[3])).concat(1);
+  const luminance = (color: number[]) => {
+    const [r, g, b] = color.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a: number[], b: number[]) => {
+    const [dark, light] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+    return (light + 0.05) / (dark + 0.05);
+  };
+
+  // Text and what it stands on. See-through backgrounds lie on a card.
+  const pairs = [
+    ['text-primary', 'bg-elevated'],
+    ['text-secondary', 'bg-elevated'],
+    ['text-secondary', 'bg-primary'],
+    ['text-secondary', 'bg-secondary'],
+    ['text-primary', 'input-bg'],
+    ['text-secondary', 'input-bg'],
+    ['text-secondary', 'accent-bg'],
+    ['accent-text', 'bg-elevated'],
+    ['accent-text', 'accent-bg'],
+    ['success', 'bg-elevated'],
+    ['success', 'success-bg'],
+    ['error', 'error-bg'],
+    ['info', 'info-bg'],
+  ];
+  const cases = Object.entries(themes).flatMap(([mode, colors]) => pairs.map(([text, surface]) => ({ mode, text, surface, colors })));
+
+  it.each(cases)('$mode: --$text can be read on --$surface', ({ text, surface, colors }) => {
+    const on = over(parse(colors[surface]), parse(colors['bg-elevated']));
+    expect(contrast(parse(colors[text]), on)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('pop-up messages bring their card along: a film or a photo can be behind them', () => {
+    expect(toasts.match(/background: linear-gradient\(var\(--(success|error|info)-bg\), var\(--\1-bg\)\), var\(--bg-elevated\);/g)).toHaveLength(3);
   });
 });

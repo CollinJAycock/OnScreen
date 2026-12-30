@@ -832,11 +832,11 @@
      * stronger so the lighter cards still separate from the greyer canvas. */
     --border: rgba(20,22,50,0.10);
     --border-strong: rgba(20,22,50,0.16);
-    --error: #dc2626;
+    --error: #b91c1c;         /* dark enough to read on --error-bg */
     --error-bg: rgba(220,38,38,0.10);
-    --success: #16a34a;
+    --success: #166534;       /* dark enough to read on --success-bg */
     --success-bg: rgba(22,163,74,0.10);
-    --info: #2563eb;
+    --info: #1d4ed8;          /* dark enough to read on --info-bg */
     --info-bg: rgba(37,99,235,0.10);
     --shadow: rgba(20,22,50,0.14);
     --input-bg: #ffffff;
