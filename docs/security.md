@@ -951,6 +951,36 @@ re-read the real admin's session.
 - The play decision offers a version only to clients that declare
   `optimized=1` and only within the viewer's bitrate cap and internet limit.
 
+**Outposts** (`OUTPOST=true`, `/api/v1/admin/outposts`, `docs/outposts.md`)
+
+- **An outpost is a link with a list of accounts**, and its key can ask only for what
+  those accounts and their profiles may see. The main server works that out per title
+  and person on every request, in the same query as for shared libraries. The household,
+  sign-ins and pairing codes are answered only over a link of that kind; another
+  admin's server gets a 404.
+- **Setup codes** are invites that need no second approval, because the admin named the
+  accounts when making them: whoever has one can connect a box for that household. They
+  work once, and carry no password. The box takes one from its local network only, as
+  the first-run setup of any server does, and only while it has no main server.
+- **Password and PIN hashes never leave the main server.** The box passes on what
+  somebody entered, over the link, and gets a yes or no. Wrong ones count towards the
+  same limits as on the main server itself, so a box can't be used to guess. After a
+  yes it keeps a bcrypt hash of its own, for when there is no internet. That is dropped
+  when the main server says no, and when the password changes or two-factor sign-in is
+  turned on there; the box is told by a keyed tag, which can't be used to test guesses.
+  Who took the box can try passwords against the hashes on it.
+- **Two-factor sign-in** is checked by the main server, both steps. Nothing is kept for
+  offline: the password alone is never enough.
+- **Pairing codes** of an outpost that are approved on the main server sign somebody in
+  on that outpost only. The main server gives no session for one, refuses to approve it
+  for anyone outside the household, and says on the approval page which outpost asks.
+  An outpost can have about 20 open at a time.
+- **Nobody is an admin on an outpost**, whoever they are on the main server. What the
+  household may see is kept there as labels, which the existing checks go by; a title
+  that says nothing about somebody is hidden from them.
+- **Its clock isn't trusted.** Tokens go by how long the program has been running, and
+  stored sign-ins move along when the clock is put right.
+
 ## 2026-12 server scan
 
 A whole-server security and performance scan (two rounds of reviewers by

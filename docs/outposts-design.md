@@ -1,8 +1,8 @@
 # Outposts: design
 
 Status: **draft 3, 2026-12-30.** All questions are [decided](#decisions). Phase 0
-is in main. Being built: phase 1. Setup codes and households work, and so does
-the answer to who may see what; the outpost itself comes next.
+is in main, and phase 1 is built: [outposts.md](outposts.md) is the guide. Next:
+phase 2, keeping and playing.
 
 An outpost is a small OnScreen server in someone's home. It belongs to one
 **household** with accounts on your server, and keeps part of what they can
@@ -130,8 +130,9 @@ goes for the PINs of profiles. The hash stored on the main server never leaves
 it.
 
 - Only accounts on the list can sign in, and their profiles.
-- Whoever signs in with two-factor or through a provider (Google, SAML) pairs
-  the TV with a code while online. It stays signed in after that.
+- Two-factor sign-in works while online: the main server checks both steps. Whoever
+  signs in through a provider (Google, SAML) uses a code, on the TV or in the browser,
+  and approves it on the main server. Both stay signed in after that, offline too.
 - TVs stay signed in for 30 days after last use, as today, offline too.
 - History, favorites and ratings stay private to each account, as on the main
   server.
@@ -140,7 +141,8 @@ it.
   once it has internet, which can be a jump of weeks: a step back makes a sign-in
   "not valid yet", and a big step forward ends it. So on an outpost they go by how
   long the box has been running as well. Seen on 2026-12-30: a step back of one
-  second was enough for a refusal.
+  second was enough for a refusal. (Not covered: a box that was off for more than 30
+  days, starts without internet, and is restarted before it gets the right time.)
 - A changed password, a new rating limit or a closed account reaches the
   outpost when it's next online. When someone moves out, the admin takes their
   account off, and their data on the box is deleted.
@@ -299,5 +301,8 @@ finished along the way.
   it since v3.1, but haven't been tried on hardware.
 - Which TV apps need the internet for anything else when they start.
 - Amazon's rules: the Fire TV app hides linked libraries, because they come from
-  a third party. An outpost has the household's own server behind it, so this may
-  not apply. To be checked before phase 1.
+  a third party. On an outpost it shows them, as it shows the same titles when it is
+  connected to the main server directly: they come from the household's own server.
+  Amazon hasn't been asked.
+- A jump of the clock ends what Valkey keeps for a limited time, such as a running
+  conversion. To be looked at in phase 2, with a film playing.

@@ -233,6 +233,51 @@ paths:
               schema:
                 $ref: '#/components/schemas/SetupStatusEnvelope'
 
+  /api/v1/outpost/status:
+    get:
+      summary: How far an outpost's setup is
+      description: Only on a server with `OUTPOST=true`; 404 elsewhere.
+      tags: [System]
+      security: []
+      responses:
+        '200':
+          description: The state.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OutpostStatusEnvelope' }
+
+  /api/v1/outpost/connect:
+    post:
+      summary: Set up an outpost with a code from its main server
+      description: |
+        The first-run setup of a server with `OUTPOST=true`, in place of
+        registering an admin. Accepted from the local network only (unless
+        `ALLOW_PUBLIC_SETUP` is set) and only while it has no main server. The
+        code comes from `POST /admin/outposts/codes` there.
+      tags: [System]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:    { type: string }
+                name:    { type: string, description: 'What the admin of the main server sees.' }
+                address: { type: string, description: 'Where to reach the main server, if not at the address in the code.' }
+      responses:
+        '200':
+          description: Connected; the accounts and titles follow.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OutpostStatusEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { description: 'Not from the local network, or from another site.' }
+        '409': { description: 'It has a main server already (`OUTPOST_HAS_MAIN`).' }
+        '422': { description: 'The code is incomplete, used or expired, or is one for linking two servers.' }
+
   /api/v1/system/capabilities:
     get:
       summary: Server capabilities
@@ -326,7 +371,7 @@ paths:
             Bad credentials, or the per-username failure cap was reached.
             Both paths return the same generic envelope so the response
             doesn't reveal which one fired.
-        '503': { description: 'The LDAP server could not be reached (LDAP sign-in only).' }
+        '503': { description: 'The LDAP server could not be reached (LDAP sign-in only). On an outpost: `OUTPOST_OFFLINE`, the main server is needed for this sign-in and can''t be reached.' }
 
   /api/v1/auth/refresh:
     post:
@@ -821,8 +866,19 @@ paths:
         (429), and, once the server-wide budget of outstanding codes is
         spent, no more than 3 per address or /64 (503 `PAIR_BUSY`); a
         household asking for its first code still gets one.
+
+        On an outpost the code can be claimed on its main server too, while
+        that can be reached (`on_main`).
       tags: [Pairing]
       security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                web: { type: boolean, description: 'A browser is asking: the poll that signs it in also sets the auth cookies.' }
       responses:
         '201':
           description: New pairing record.
@@ -903,7 +959,7 @@ paths:
                       status:      { type: string, enum: [claimed] }
                       device_name: { type: string }
         '403':
-          description: '`PAIR_SWITCHED`: a session reached by switching profile with a PIN can''t authorise a device.'
+          description: '`PAIR_SWITCHED`: a session reached by switching profile with a PIN can''t authorise a device. `PAIR_NOT_HOUSEHOLD`: the code is for an outpost that isn''t set up for this account.'
         '404':
           description: '`PAIR_INVALID`: no live code has that PIN.'
         '409':
@@ -939,6 +995,7 @@ paths:
                       ip:           { type: string, description: 'The address the code was requested from.' }
                       user_agent:   { type: string }
                       requested_at: { type: string, format: date-time }
+                      outpost:      { type: string, description: 'Name of the outpost the code signs somebody in on; empty for a device of this server.' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404':
@@ -9296,6 +9353,7 @@ components:
         device_token: { type: string, format: uuid, description: 'Sent as the Bearer credential on `GET /auth/pair/poll`.' }
         expires_at:   { type: string, format: date-time }
         poll_after:   { type: integer, description: 'Suggested poll interval, seconds.' }
+        on_main:      { type: boolean, description: 'On an outpost: the main server knows the code as well.' }
     PairPollResponse:
       type: object
       properties:
@@ -9309,8 +9367,21 @@ components:
         data:
           type: object
           properties:
-            user_count:  { type: integer, format: int64 }
-            initialized: { type: boolean }
+            setup_required: { type: boolean, description: 'No account exists yet.' }
+            outpost:        { type: boolean, description: 'This server is an outpost: it is set up with `POST /outpost/connect`, and has no admin.' }
+    OutpostStatusEnvelope:
+      type: object
+      properties:
+        data:
+          type: object
+          required: [state]
+          properties:
+            state:
+              type: string
+              enum: [new, connecting, copying, ready]
+              description: '`new`: no main server yet. `ready`: its people can sign in.'
+            main:    { type: string, description: 'Name of the main server.' }
+            problem: { type: string, description: 'Why the main server can''t be reached, as in `GET /admin/links`.' }
     CapabilitiesEnvelope:
       type: object
       properties:

@@ -1,0 +1,101 @@
+# An outpost: a small OnScreen server in a household's home that belongs to another
+# OnScreen server (docs/outposts.md). This one file is all it needs.
+#
+#   1. Put it in an empty folder on the box, next to a file named .env with
+#        DB_PASS=<a long random password>
+#        SECRET_KEY=<another one, at least 32 characters>
+#      Keep both: without SECRET_KEY the box has to be set up again.
+#   2. docker compose -f docker-compose.outpost.yml up -d
+#   3. Open http://<the box's address>:7070 on the same network and paste the setup
+#      code from the admin of the main server.
+#
+# Nothing has to be opened in the home's router: the box calls the main server.
+name: onscreen-outpost
+
+services:
+  server:
+    image: ghcr.io/collinjaycock/onscreen:${ONSCREEN_VERSION:-latest}
+    # The box's own network, so that TVs find it by themselves.
+    network_mode: host
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    environment:
+      OUTPOST: "true"
+      AUTO_MIGRATE: "true"
+      DATABASE_URL: postgres://onscreen:${DB_PASS:?set DB_PASS in .env}@127.0.0.1:${PG_PORT:-5433}/onscreen?sslmode=disable
+      VALKEY_URL: redis://127.0.0.1:${VALKEY_PORT:-6380}
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      LISTEN_ADDR: ":${SERVER_PORT:-7070}"
+      # The name that TVs show for it.
+      SERVER_NAME: ${SERVER_NAME:-OnScreen}
+      NODE_ID: ${NODE_ID:-outpost}
+      # Nothing stands in front of it. (Otherwise anybody in the home could forge
+      # the address that limits and the log go by.)
+      TRUSTED_PROXIES: 127.0.0.1
+      # The home's time, for children's viewing hours: Europe/Berlin, say.
+      TZ: ${TZ:-UTC}
+    volumes:
+      # Pictures of the titles, so that they show without internet.
+      - cache:/var/cache/onscreen
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${SERVER_PORT:-7070}/health/live || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASS:?set DB_PASS in .env}
+      POSTGRES_DB: onscreen
+    ports:
+      - "127.0.0.1:${PG_PORT:-5433}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    configs:
+      - source: app_role
+        target: /docker-entrypoint-initdb.d/05-app-role.sql
+        mode: 0444
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U onscreen"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    ports:
+      - "127.0.0.1:${VALKEY_PORT:-6380}:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+configs:
+  # First start only: "onscreen" becomes an ordinary role that owns the database. The
+  # same as docker/postgres/init-app-role.sql, which explains it.
+  app_role:
+    content: |
+      \getenv pw POSTGRES_PASSWORD
+      SET log_statement = 'none';
+      SET log_min_duration_statement = -1;
+      SET log_min_error_statement = 'panic';
+      CREATE ROLE onscreen LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
+        PASSWORD :'pw';
+      ALTER DATABASE :"DBNAME" OWNER TO onscreen;
+      ALTER ROLE CURRENT_USER PASSWORD NULL;
+
+volumes:
+  postgres_data:
+  cache:
