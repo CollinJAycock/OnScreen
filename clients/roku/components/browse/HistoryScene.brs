@@ -56,7 +56,7 @@ sub onTaskState()
             artPath = invalid
             if it.thumb_path <> invalid then artPath = it.thumb_path
             if artPath <> invalid and serverUrl <> invalid and token <> invalid
-                node.HDPosterUrl = AssetArtwork(serverUrl, artPath, ArtworkCardWidth(), assetToken)
+                node.HDPosterUrl = AssetArtwork(serverUrl, artPath, ArtworkCardWidth(), assetToken, it.updated_at)
             end if
         end if
     end for

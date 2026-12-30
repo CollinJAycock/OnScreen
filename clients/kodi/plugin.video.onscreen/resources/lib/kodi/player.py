@@ -207,7 +207,7 @@ def resolve(handle, params, argv_resume):
             if stream["start_sec"] > 0:
                 listitems._call(tag, "setResumePoint", stream["start_sec"], duration / 1000.0)
         art = listitems.ArtResolver(c.server_url, c.store.load().get("asset_token", ""))
-        images = {k: art.url(p, w) for k, (p, w) in e.art.items()}
+        images = {k: art.url(p, w, e.art_version) for k, (p, w) in e.art.items()}
         li.setArt({k: v for k, v in images.items() if v})
     if stream["hls"]:
         li.setMimeType("application/vnd.apple.mpegurl")

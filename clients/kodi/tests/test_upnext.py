@@ -58,18 +58,18 @@ def test_find_next_crosses_into_the_next_season():
 
 
 def test_episode_info_and_notification():
-    def art(path, width):
-        return "http://p/%s?w=%d" % (path, width)
+    def art(path, width, version):
+        return "http://p/%s?w=%d&v=%d" % (path, width, version)
 
-    show = {"id": "show", "title": "Kodi Show", "poster_path": "TV/p.jpg", "fanart_path": "TV/f.jpg"}
+    show = {"id": "show", "title": "Kodi Show", "poster_path": "TV/p.jpg", "fanart_path": "TV/f.jpg", "updated_at": 7}
     ep = {"id": "e2", "title": "Two", "index": 2, "duration_ms": 1500000, "thumb_path": "TV/e2.jpg", "watched": True}
     info = upnext.episode_info(ep, show, 1, art)
     assert info["episodeid"] == "e2" and info["tvshowid"] == "show" and info["showtitle"] == "Kodi Show"
     assert (info["season"], info["episode"], info["runtime"], info["playcount"]) == (1, 2, 1500, 1)
     assert info["art"] == {
-        "thumb": "http://p/TV/e2.jpg?w=640",
-        "tvshow.poster": "http://p/TV/p.jpg?w=500",
-        "tvshow.fanart": "http://p/TV/f.jpg?w=1920",
+        "thumb": "http://p/TV/e2.jpg?w=640&v=0",
+        "tvshow.poster": "http://p/TV/p.jpg?w=500&v=7",
+        "tvshow.fanart": "http://p/TV/f.jpg?w=1920&v=7",
     }
     req = upnext.notification("plugin.video.onscreen", {"a": 1}, info, "plugin://x/?action=play&id=e2")
     assert req["method"] == "JSONRPC.NotifyAll"

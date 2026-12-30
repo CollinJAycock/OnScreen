@@ -75,19 +75,19 @@ def find_next(client, item):
 
 def episode_info(ep, show, season_number, art):
     """An episode as Up Next describes one. show: the show item (title,
-    poster_path, fanart_path, logo_path); art(path, width) -> URL."""
+    poster_path, fanart_path, logo_path); art(path, width, version) -> URL."""
     duration = _int(ep.get("duration_ms")) or 0
     images = {}
     thumb = ep.get("thumb_path") or ep.get("poster_path")
     if thumb:
-        images["thumb"] = art(thumb, 640)
+        images["thumb"] = art(thumb, 640, _int(ep.get("updated_at")) or 0)
     for key, field, width in (
         ("tvshow.poster", "poster_path", 500),
         ("tvshow.fanart", "fanart_path", 1920),
         ("tvshow.clearlogo", "logo_path", 0),
     ):
         if show.get(field):
-            images[key] = art(show[field], width)
+            images[key] = art(show[field], width, _int(show.get("updated_at")) or 0)
     return {
         "episodeid": ep.get("id"),
         "tvshowid": show.get("id"),

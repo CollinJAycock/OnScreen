@@ -125,8 +125,10 @@ shows; a title without one uses the first of these.
 **Artwork.** Server artwork needs a credential. The only credential that fits
 in a URL lasts 24 hours, and Kodi caches images by URL, so it would download
 every poster again each day. Instead, the service runs a small artwork proxy
-on `127.0.0.1:52872` (*Settings → Advanced*). Kodi sees stable URLs, and the
-proxy adds the current token on its way to the server. Photos go through it
+on `127.0.0.1:52872` (*Settings → Advanced*). Kodi sees URLs that change only
+when the title does (their `v` is its `updated_at`), so it also shows a poster
+that was replaced on the server, and the proxy adds the current token on its
+way there. Photos go through it
 too (`/photo/<id>.jpg`). It answers loopback requests for those two paths
 only. If the proxy is off or its port is taken, images load straight from
 the server with the 24-hour token.

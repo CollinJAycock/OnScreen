@@ -103,6 +103,7 @@ class Entry:
         self.info = {}
         self.resume = None  # (position_sec, total_sec)
         self.art = {}  # Kodi art key -> (server path, width or 0 for the original)
+        self.art_version = 0  # the item's updated_at (see artproxy)
         self.properties = {}
         self.context = []  # (string key, action, params)
 
@@ -291,6 +292,7 @@ def entry(item, t, context_row="", parent=None):
         if unwatched == 0 and leaves > 0:
             info["playcount"] = 1
 
+    e.art_version = _int(item.get("updated_at")) or 0
     poster = _str(item.get("poster_path"))
     thumb = _str(item.get("thumb_path"))
     fanart = _str(item.get("fanart_path"))
