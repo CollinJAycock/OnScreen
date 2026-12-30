@@ -472,6 +472,14 @@ func buildSAMLMiddleware(ctx context.Context, cfg settings.SAMLConfig, baseURL s
 	// embedded) and redirect-binding (Signature/SigAlg query param)
 	// signing.
 	mw.ServiceProvider.SignatureMethod = dsig.RSASHA256SignatureMethod
+	// Don't compare the Address in the assertion's SubjectConfirmationData with
+	// the client's IP, which crewjam/saml does since v0.6.5. The IdP writes down
+	// the address IT saw, and that is often another one for the same browser: an
+	// IdP on the LAN with OnScreen reached from outside, IPv4 to one and IPv6 to
+	// the other, or a proxy in front of either. The address is optional in SAML,
+	// and every such user would be locked out. What ties the assertion to this
+	// browser is the binding cookie and InResponseTo (see ACS).
+	mw.ServiceProvider.ClientAddress = func(*http.Request) string { return "" }
 	// Replace the default cookie-backed RequestTracker with the
 	// configured (or default in-memory) one keyed by RelayState. The
 	// cookie tracker breaks on local cross-port HTTP testing because
