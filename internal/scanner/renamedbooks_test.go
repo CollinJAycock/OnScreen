@@ -424,6 +424,14 @@ func TestKnownBookOf(t *testing.T) {
 	if was := l.s.knownBookOf(context.Background(), l.id, nil, path, []string{l.root}, place, place); was != nil {
 		t.Errorf("a new file: got %+v", was)
 	}
+	other := l.fileByPath[l.path("Jane Austen/Emma.m4b")]
+	for name, want := range map[string]bool{"Anne Bronte/Emma.m4b": false, "Emma.m4b": true} { // that is by nobody, as far as the path says
+		other.FilePath = l.path(name)
+		l.write(other.FilePath, []byte("x"))
+		if was := l.s.knownBookOf(context.Background(), l.id, &book.ID, path, []string{l.root}, place, place); (was != nil) != want {
+			t.Errorf("with %s: got %+v", name, was)
+		}
+	}
 }
 
 // A folder whose name is nothing but dots has no author.
@@ -594,7 +602,7 @@ func TestIsSameName(t *testing.T) {
 		want bool
 	}{
 		{"Jane Austen", "Austen, Jane", true}, {"J R R Tolkien", "Tolkien, J.R.R.", true}, {"Émile Zola", "zola émile", true},
-		{"Jane Austen", "Jane Austin", false}, {"Jane Austen", "Austen", false}, {"Лев Толстой", "Толстой, Лев", true}, {"Лев Толстой", "Фёдор Достоевский", false},
+		{"George MacDonald", "George Mac Donald", true}, {"Jane Austen", "Jane Austin", false}, {"Jane Austen", "Austen", false}, {"Лев Толстой", "Толстой, Лев", true}, {"Лев Толстой", "Фёдор Достоевский", false},
 	} {
 		if got := isSameName(tc.a, tc.b); got != tc.want {
 			t.Errorf("%q and %q: got %v", tc.a, tc.b, got)

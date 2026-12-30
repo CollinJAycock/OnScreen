@@ -630,8 +630,7 @@ func (a *mediaAdapter) ListAudiobookNamesakes(ctx context.Context, libraryID uui
 	out := make([]media.ShelvedBook, len(rows))
 	for i, r := range rows {
 		out[i] = media.ShelvedBook{
-			ID: r.ID, Author: r.Author, Series: r.Series, AuthorID: r.AuthorID.Bytes, SeriesID: r.SeriesID.Bytes,
-			FirstAuthor: r.FirstAuthor, SeriesRetitled: r.SeriesRetitled, HiddenAt: r.DeletedAt.Time, // zero for NULL
+			ID: r.ID, Author: r.Author, Series: r.Series, FirstAuthor: r.FirstAuthor, SeriesRetitled: r.SeriesRetitled, HiddenAt: r.DeletedAt.Time, // zero for NULL
 		}
 		for _, number := range r.HiddenChapters {
 			out[i].HiddenChapters = append(out[i].HiddenChapters, int(number))

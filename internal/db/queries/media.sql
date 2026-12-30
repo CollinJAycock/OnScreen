@@ -360,8 +360,7 @@ ORDER BY files.book_since, files.book_id, files.created_at, files.file_path;
 -- first. The hidden ones, too: up to v3.2.1, a scan hid all of them but one (scanner.takeBooksApart).
 -- hidden_chapters has the numbers of those that it hid then: the one that stayed had a chapter with that.
 SELECT mi.id, COALESCE(mi.original_title, '')::text AS first_author, mi.deleted_at,
-       author.id AS author_id, COALESCE(author.title, '')::text AS author,
-       series.id AS series_id, COALESCE(series.title, '')::text AS series,
+       COALESCE(author.title, '')::text AS author, COALESCE(series.title, '')::text AS series,
        ('title' = ANY(COALESCE(series.locked_fields, '{}')))::boolean AS series_retitled,
        ARRAY(
            SELECT c.index FROM media_items c

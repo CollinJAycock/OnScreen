@@ -248,10 +248,10 @@ func (s *Scanner) shelvedBook(ctx context.Context, id uuid.UUID) (entry media.Sh
 		entry.FirstAuthor = *book.OriginalTitle
 	}
 	if author := in["book_author"]; author != nil {
-		entry.Author, entry.AuthorID = author.Title, author.ID
+		entry.Author = author.Title
 	}
 	if series := in["book_series"]; series != nil {
-		entry.Series, entry.SeriesID = series.Title, series.ID
+		entry.Series = series.Title
 	}
 	return entry, book
 }
@@ -299,12 +299,12 @@ func (s *Scanner) takenFrom(entry media.ShelvedBook, place bookPlace, file media
 		return nil // it can't be read, or stored
 	}
 	namesakes = slices.DeleteFunc(slices.Clone(namesakes), func(b media.ShelvedBook) bool {
-		return b.ID == entry.ID || !isBy(b, place.author) || (b.SeriesID != uuid.Nil) != (place.series != "") ||
+		return b.ID == entry.ID || !isBy(b, place.author) || (b.Series == "") != (place.series == "") ||
 			!media.SameTitle(b.Series, place.series) && !b.SeriesRetitled || !b.HiddenAt.IsZero() && b.HiddenAt.Before(file.Since)
 	})
 	switch {
 	case slices.ContainsFunc(namesakes, func(b media.ShelvedBook) bool {
-		return (b.AuthorID == entry.AuthorID || isBy(entry, b.Author)) && (b.SeriesID == entry.SeriesID || media.SameTitle(b.Series, entry.Series))
+		return isBy(entry, b.Author) && media.SameTitle(b.Series, entry.Series)
 	}):
 		return nil
 	case len(namesakes) > 0:

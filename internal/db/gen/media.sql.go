@@ -1900,8 +1900,7 @@ func (q *Queries) ListAlbumsWithSongs(ctx context.Context, arg ListAlbumsWithSon
 
 const listAudiobookNamesakes = `-- name: ListAudiobookNamesakes :many
 SELECT mi.id, COALESCE(mi.original_title, '')::text AS first_author, mi.deleted_at,
-       author.id AS author_id, COALESCE(author.title, '')::text AS author,
-       series.id AS series_id, COALESCE(series.title, '')::text AS series,
+       COALESCE(author.title, '')::text AS author, COALESCE(series.title, '')::text AS series,
        ('title' = ANY(COALESCE(series.locked_fields, '{}')))::boolean AS series_retitled,
        ARRAY(
            SELECT c.index FROM media_items c
@@ -1927,9 +1926,7 @@ type ListAudiobookNamesakesRow struct {
 	ID             uuid.UUID          `json:"id"`
 	FirstAuthor    string             `json:"first_author"`
 	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
-	AuthorID       pgtype.UUID        `json:"author_id"`
 	Author         string             `json:"author"`
-	SeriesID       pgtype.UUID        `json:"series_id"`
 	Series         string             `json:"series"`
 	SeriesRetitled bool               `json:"series_retitled"`
 	HiddenChapters []int32            `json:"hidden_chapters"`
@@ -1951,9 +1948,7 @@ func (q *Queries) ListAudiobookNamesakes(ctx context.Context, arg ListAudiobookN
 			&i.ID,
 			&i.FirstAuthor,
 			&i.DeletedAt,
-			&i.AuthorID,
 			&i.Author,
-			&i.SeriesID,
 			&i.Series,
 			&i.SeriesRetitled,
 			&i.HiddenChapters,

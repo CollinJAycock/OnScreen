@@ -16,15 +16,19 @@ import (
 
 // ShelvedBook is an audiobook with the author and the series that it is filed under.
 type ShelvedBook struct {
-	ID                 uuid.UUID
-	Author, Series     string    // "" if there is none
+	ID             uuid.UUID
+	Author, Series string // "" if there is none
+	FirstAuthor    string // what the folder of the author, or the tags, called them: they can have another name
+
+	// Of ListAudiobooksOfOneTitle:
 	AuthorID, SeriesID uuid.UUID // uuid.Nil if there is none
-	FirstAuthor        string    // what the folder of the author, or the tags, called them: they can have another name
-	SeriesRetitled     bool      // somebody has given the series another title
 	Year               *int
-	TitleKey           string    // what titles are compared by
-	HiddenAt           time.Time // zero if it is there
-	HiddenChapters     []int     // the numbers of those that are
+	TitleKey           string // what titles are compared by
+
+	// Of ListAudiobookNamesakes:
+	SeriesRetitled bool      // somebody has given the series another title
+	HiddenAt       time.Time // zero if it is there
+	HiddenChapters []int     // the numbers of those that are
 }
 
 // AudiobookFile is a file of an audiobook, on a chapter of it or on the book itself.

@@ -95,6 +95,11 @@ func TestRetitledAudiobooks_NewFiles(t *testing.T) {
 			"Jane Austen/Persuasion/01 Two", "Jane Austen <Anne Bronte> / Persuasion <new> / 1 Two <new>"},
 		{"there is a book with the name, too", []string{emma, "Jane Austen/Sanditon/01 One"}, func(l *renamedBooks) { l.edit("Emma", "Our Emma"); l.item("audiobook", "Sanditon").Title = "Emma" },
 			"Jane Austen/Emma/02 Two", "Jane Austen / Emma <Sanditon> / 2 Two <new>"},
+		{"there is an author with the name, too, and the series is edited", []string{"Jane Austen/Novels/Emma/01 One", "Anne Bronte/Agnes/01 One"}, func(l *renamedBooks) {
+			l.edit("Jane Austen", "J. A.")
+			l.edit("Novels", "All")
+			l.item("book_author", "Anne Bronte").Title = "Jane Austen"
+		}, "Jane Austen/Novels/Persuasion/01 Two", "Jane Austen <Anne Bronte> / Novels <new> / Persuasion <new> / 1 Two <new>"},
 		{"two authors have files there", []string{emma, "Jane Austen/Sanditon/01 One"}, func(l *renamedBooks) {
 			l.edit("Jane Austen", "J. A.")
 			other := &media.Item{ID: uuid.New(), LibraryID: l.id, Type: "book_author", Title: "A. J.", LockedFields: []string{media.FieldTitle}}
@@ -133,7 +138,7 @@ func TestLoadRetitledBooks(t *testing.T) {
 		l.s.loadRetitledBooks(context.Background(), l.id, st, []string{l.root})
 		return st
 	}
-	l.namesakes = []media.ShelvedBook{{ID: uuid.New(), FirstAuthor: "Anne Bronte", Author: "Anne Bronte", AuthorID: uuid.New()}}
+	l.namesakes = []media.ShelvedBook{{ID: uuid.New(), FirstAuthor: "Anne Bronte", Author: "Anne Bronte"}}
 	if got := load().retitledBooks[hers.key("book_author")]; got.id != uuid.Nil {
 		t.Errorf("the folder of a merged book belongs to %v", got)
 	}

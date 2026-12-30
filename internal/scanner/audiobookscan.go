@@ -153,7 +153,7 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 		if book == nil {
 			book = own
 		}
-		if book == nil || taken == nil && !s.takesTitle(ctx, book, title) {
+		if book == nil || !s.takesTitle(ctx, book, title) {
 			if book, err = s.findOrCreateAudiobookRow(ctx, libraryID, path, title, place.author, bookParent, goesAlong); err != nil {
 				return nil, err
 			}

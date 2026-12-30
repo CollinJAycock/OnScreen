@@ -28,7 +28,7 @@ func (p bookPlace) key(level string) bookKey {
 	return key
 }
 
-// retitledBook is the entry that a folder belongs to: somebody has given it another title, or what it lies in.
+// retitledBook is the entry that a folder belongs to: somebody has given it another title.
 type retitledBook struct {
 	id    uuid.UUID // uuid.Nil if there are two
 	place bookPlace // of one of its files
@@ -61,12 +61,6 @@ func (s *Scanner) loadRetitledBooks(ctx context.Context, libraryID uuid.UUID, st
 		}
 	}
 	st.retitledBooks = map[bookKey]retitledBook{}
-	add := func(level string, place bookPlace, id uuid.UUID) {
-		if known, ok := st.retitledBooks[place.key(level)]; ok && known.id != id {
-			id = uuid.Nil
-		}
-		st.retitledBooks[place.key(level)] = retitledBook{id, place}
-	}
 	for i, book := range books {
 		if st.takenBookAt(book.File.Path) != nil {
 			continue
@@ -77,9 +71,11 @@ func (s *Scanner) loadRetitledBooks(ctx context.Context, libraryID uuid.UUID, st
 				continue
 			}
 		}
-		if add(book.Type, places[i], book.ID); places[i].inFolder {
-			add("audiobook", places[i], book.File.BookID)
+		key := places[i].key(book.Type)
+		if known, ok := st.retitledBooks[key]; ok && known.id != book.ID {
+			book.ID = uuid.Nil
 		}
+		st.retitledBooks[key] = retitledBook{book.ID, places[i]}
 	}
 }
 

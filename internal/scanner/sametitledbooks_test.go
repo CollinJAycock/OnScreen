@@ -96,11 +96,9 @@ func TestDedupe_AudiobooksOfOneFolder(t *testing.T) {
 
 func TestTakenFrom(t *testing.T) {
 	now := time.Now()
-	jane, anne, emma, notes := uuid.New(), uuid.New(), uuid.New(), uuid.New()
-	entry := media.ShelvedBook{ID: uuid.New(), FirstAuthor: "Jane Austen", Author: "J. A.", AuthorID: jane}
-	inEmma := entry
-	inEmma.Series, inEmma.SeriesID = "Emma", emma
-	hers := media.ShelvedBook{FirstAuthor: "Anne Bronte", Author: "Anne Bronte", AuthorID: anne}
+	entry := media.ShelvedBook{ID: uuid.New(), FirstAuthor: "Jane Austen", Author: "J. A."}
+	inEmma, hers := entry, media.ShelvedBook{FirstAuthor: "Anne Bronte", Author: "Anne Bronte"}
+	inEmma.Series = "Emma"
 	with := func(book media.ShelvedBook, change func(b *media.ShelvedBook)) media.ShelvedBook {
 		change(&book)
 		return book
@@ -108,7 +106,10 @@ func TestTakenFrom(t *testing.T) {
 	hidden := func(at time.Time) func(b *media.ShelvedBook) {
 		return func(b *media.ShelvedBook) { b.HiddenAt = at }
 	}
-	atHers := bookPlace{"Anne Bronte", "", "Poems", true}
+	in := func(series string, retitled bool) media.ShelvedBook { // by the author of the entry
+		return with(entry, func(b *media.ShelvedBook) { b.ID, b.Series, b.SeriesRetitled = uuid.New(), series, retitled })
+	}
+	atHers, atPersuasion := bookPlace{"Anne Bronte", "", "Poems", true}, bookPlace{"Jane Austen", "Persuasion", "CD 1", true}
 	for _, tc := range []struct {
 		name      string
 		entry     media.ShelvedBook
@@ -117,33 +118,27 @@ func TestTakenFrom(t *testing.T) {
 		want      string // the namesake, from "a"; "new" for a new entry, and "" if it stays
 	}{
 		{"nobody has one of that title", entry, atHers, nil, ""},
-		{"it is only the entry itself", with(entry, func(b *media.ShelvedBook) { b.FirstAuthor = "Anne Bronte" }), atHers, []media.ShelvedBook{with(hers, func(b *media.ShelvedBook) { b.ID = entry.ID })}, ""},
 		{"it had an entry", entry, atHers, []media.ShelvedBook{entry, with(hers, hidden(now))}, "b"},
 		{"it had two", entry, atHers, []media.ShelvedBook{with(hers, hidden(now)), with(hers, hidden(now.Add(time.Hour)))}, "a"},
 		{"it has one", entry, atHers, []media.ShelvedBook{with(hers, hidden(now)), hers}, "b"},
 		{"its author has another name now", entry, atHers, []media.ShelvedBook{with(hers, func(b *media.ShelvedBook) { b.Author = "A. B." })}, "a"},
 		{"its author was looked up by another name", entry, atHers, []media.ShelvedBook{with(hers, func(b *media.ShelvedBook) { b.FirstAuthor = "" })}, "a"},
-		{"another author has one", entry, atHers, []media.ShelvedBook{{FirstAuthor: "Emily Dickinson", Author: "Emily Dickinson", AuthorID: uuid.New()}}, ""},
+		{"another author has one", entry, atHers, []media.ShelvedBook{{FirstAuthor: "Emily Dickinson", Author: "Emily Dickinson"}}, ""},
 		{"it was hidden before the file came", entry, atHers, []media.ShelvedBook{with(hers, hidden(now.Add(-time.Hour)))}, ""},
-		{"the authors were put together", entry, atHers, []media.ShelvedBook{with(hers, hidden(now)), with(hers, func(b *media.ShelvedBook) { b.AuthorID, b.Author, b.HiddenAt = jane, "J. A.", now })}, ""},
+		{"it is in a series", entry, atHers, []media.ShelvedBook{with(hers, func(b *media.ShelvedBook) { b.Series, b.SeriesRetitled = "All Poems", true })}, ""},
+		{"the authors were put together", entry, atHers, []media.ShelvedBook{with(hers, hidden(now)), with(hers, func(b *media.ShelvedBook) { b.Author, b.HiddenAt = "J. A.", now })}, ""},
 		{"the authors got one name", entry, atHers, []media.ShelvedBook{with(hers, func(b *media.ShelvedBook) { b.Author, b.HiddenAt = "j a", now })}, ""},
 		{"the author got the old name of the other", entry, atHers, []media.ShelvedBook{with(hers, func(b *media.ShelvedBook) { b.Author, b.HiddenAt = "Austen, Jane", now })}, ""},
 
-		{"in another series", inEmma, bookPlace{"Jane Austen", "Persuasion", "CD 1", true}, []media.ShelvedBook{with(inEmma, func(b *media.ShelvedBook) { b.ID, b.Series, b.SeriesID = uuid.New(), "Persuasion", notes })}, "a"},
-		{"in one with another title now", inEmma, bookPlace{"Jane Austen", "Persuasion", "CD 1", true}, []media.ShelvedBook{with(inEmma, func(b *media.ShelvedBook) {
-			b.ID, b.Series, b.SeriesID, b.SeriesRetitled = uuid.New(), "Persuasion (1817)", notes, true
-		})}, "a"},
-		{"in one of these, and in the right one", inEmma, bookPlace{"Jane Austen", "Persuasion", "CD 1", true}, []media.ShelvedBook{
-			with(inEmma, func(b *media.ShelvedBook) {
-				b.ID, b.Series, b.SeriesID, b.SeriesRetitled = uuid.New(), "Persuasion (1817)", notes, true
-			}),
-			with(inEmma, func(b *media.ShelvedBook) {
-				b.ID, b.Series, b.SeriesID, b.HiddenAt = uuid.New(), "Persuasion", uuid.New(), now
-			})}, "b"},
-		{"in a third one", inEmma, bookPlace{"Jane Austen", "Persuasion", "CD 1", true}, []media.ShelvedBook{with(inEmma, func(b *media.ShelvedBook) { b.ID, b.Series, b.SeriesID = uuid.New(), "Notes", notes })}, ""},
-		{"in none", inEmma, bookPlace{"Jane Austen", "Persuasion", "CD 1", true}, []media.ShelvedBook{with(entry, func(b *media.ShelvedBook) { b.ID = uuid.New() })}, ""},
-		{"the series were put together", inEmma, bookPlace{"Jane Austen", "Persuasion", "CD 1", true}, []media.ShelvedBook{with(inEmma, func(b *media.ShelvedBook) { b.ID, b.SeriesRetitled, b.HiddenAt = uuid.New(), true, now })}, ""},
-		{"from a series, on an entry without", entry, bookPlace{"Jane Austen", "Persuasion", "CD 1", true}, []media.ShelvedBook{with(entry, func(b *media.ShelvedBook) { b.ID, b.Series, b.SeriesID = uuid.New(), "Persuasion", notes })}, "a"},
+		{"in another series", inEmma, atPersuasion, []media.ShelvedBook{in("Persuasion", false)}, "a"},
+		{"in one with another title now", inEmma, atPersuasion, []media.ShelvedBook{in("Persuasion (1817)", true)}, "a"},
+		{"in one of these, and in the right one", inEmma, atPersuasion, []media.ShelvedBook{in("Persuasion (1817)", true), with(in("Persuasion", false), hidden(now))}, "b"},
+		{"in another one, and that of the entry has another title now", inEmma, atPersuasion,
+			[]media.ShelvedBook{with(inEmma, func(b *media.ShelvedBook) { b.SeriesRetitled = true }), in("Persuasion", false)}, "b"},
+		{"in a third one", inEmma, atPersuasion, []media.ShelvedBook{in("Notes", false)}, ""},
+		{"in none", inEmma, atPersuasion, []media.ShelvedBook{in("", false)}, ""},
+		{"the series were put together", inEmma, atPersuasion, []media.ShelvedBook{with(in("Emma", true), hidden(now))}, ""},
+		{"from a series, on an entry without", entry, atPersuasion, []media.ShelvedBook{in("Persuasion", false)}, "a"},
 
 		{"nobody wrote it", entry, bookPlace{"", "", "Poems", false}, []media.ShelvedBook{hers}, "new"},
 		{"nobody wrote it, and it had an entry", entry, bookPlace{"", "", "Poems", false}, []media.ShelvedBook{hers, {HiddenAt: now}}, "b"},
@@ -167,6 +162,30 @@ func TestTakenFrom(t *testing.T) {
 		s.refiled.Store(file.FileID, struct{}{})
 		if book := s.takenFrom(tc.entry, tc.place, file, tc.namesakes); book != nil {
 			t.Errorf("%s: it is tried again", tc.name)
+		}
+	}
+}
+
+// It finds the same books as isBy does.
+func TestShelf(t *testing.T) {
+	names := []string{"", "Jane Austen", "Austen, Jane", "J. A.", "George MacDonald", "George Mac Donald", "Mac Donald, George"}
+	var books []media.ShelvedBook
+	for _, first := range names {
+		for _, author := range names {
+			books = append(books, media.ShelvedBook{ID: uuid.New(), FirstAuthor: first, Author: author})
+		}
+	}
+	byAuthor := shelves(books)
+	for _, name := range append(names, "Anne Bronte") {
+		want := map[uuid.UUID]bool{}
+		for _, book := range books {
+			if isBy(book, name) {
+				want[book.ID] = true
+			}
+		}
+		got := byAuthor.by(name)
+		if len(got) != len(want) || slices.ContainsFunc(got, func(b media.ShelvedBook) bool { return !want[b.ID] }) {
+			t.Errorf("%q has %d books, want %d", name, len(got), len(want))
 		}
 	}
 }
@@ -296,9 +315,9 @@ func (l *mixedBooks) ListAudiobookNamesakes(_ context.Context, _ uuid.UUID, titl
 					above = l.hidden[*id]
 				}
 				if above.Type == "book_series" {
-					book.Series, book.SeriesID = above.Title, above.ID
+					book.Series, book.SeriesRetitled = above.Title, len(above.LockedFields) > 0
 				} else {
-					book.Author, book.AuthorID = above.Title, above.ID
+					book.Author = above.Title
 				}
 				id = above.ParentID
 			}
@@ -367,6 +386,9 @@ func TestTakeBooksApart(t *testing.T) {
 			[]string{"Anne Bronte / Poems / 2 Zwei", "Anne Bronte / Poems / 2 Zwei", "Jane Austen / Poems / 1 One"}},
 		{"from two series", []string{"Jane Austen/Emma/CD 1/01 Volume One", "Jane Austen/Persuasion/CD 1/01 Chapter 1", "Jane Austen/Persuasion/CD 1/02 Chapter 2"}, nil, nil, []string{
 			"Jane Austen / Emma / CD 1 / 1 Volume One", "Jane Austen / Persuasion / CD 1 / 1 Chapter 1", "Jane Austen / Persuasion / CD 1 / 2 Chapter 2"}},
+		{"from two series, and the older one was merged", []string{"Jane Austen/Persuasion/CD 1/01 Chapter 1", "Jane Austen/Emma/CD 1/01 Volume One", "Jane Austen/Emma/CD 1/02 Volume Two"}, nil,
+			[]string{"Jane Austen / Persuasion / CD 1 / 1 Chapter 1", "Jane Austen / Persuasion / CD 1 / 1 Chapter 1", "Jane Austen / Persuasion / CD 1 / 2 Volume Two"},
+			[]string{"Jane Austen / Emma / CD 1 / 1 Volume One", "Jane Austen / Emma / CD 1 / 2 Volume Two", "Jane Austen / Persuasion / CD 1 / 1 Chapter 1"}},
 		{"by three, and the chapter of one has an older file of another", append(slices.Clone(poems), "Emily Dickinson/Poems/01 Uno", "Emily Dickinson/Poems/02 Due"), func(l *mixedBooks) {
 			anne, emily := slices.Index(l.rows, l.path("Anne Bronte/Poems/02 Zwei.flac")), slices.Index(l.rows, l.path("Emily Dickinson/Poems/02 Due.flac"))
 			l.rows[anne], l.rows[emily] = l.rows[emily], l.rows[anne]
@@ -374,6 +396,12 @@ func TestTakeBooksApart(t *testing.T) {
 			append([]string{"Emily Dickinson / Poems / 1 Uno", "Emily Dickinson / Poems / 2 Due"}, sorted...)},
 		{"the one that has stayed has an author with an edited name", poems, func(l *mixedBooks) { l.edit("Jane Austen", "J. A.") }, nil, []string{
 			"Anne Bronte / Poems / 1 Eins", "Anne Bronte / Poems / 2 Zwei", "J. A. <Jane Austen> / Poems / 1 One"}},
+		{"the one that has stayed has another title", poems, func(l *mixedBooks) { l.edit("Poems", "Her Poems") }, nil, []string{
+			"Anne Bronte / Poems / 1 Eins", "Anne Bronte / Poems / 2 Zwei", "Jane Austen / Her Poems <Poems> / 1 One"}},
+		{"a book in one file, on one with chapters", []string{"Jane Austen/Poems/01 One", "Anne Bronte/Poems"}, nil, []string{"Jane Austen / Poems", "Jane Austen / Poems / 1 One"},
+			[]string{"Anne Bronte / Poems", "Jane Austen / Poems / 1 One"}},
+		{"a book in one file, on one with chapters, and it can't come back", []string{"Jane Austen/Poems/01 One", "Anne Bronte/Poems"}, func(l *mixedBooks) { l.refuses = true }, nil,
+			[]string{"Anne Bronte <new> / Poems <new>", "Jane Austen / Poems / 1 One"}},
 		{"it can't come back", poems, func(l *mixedBooks) { l.refuses = true }, nil, []string{
 			"Anne Bronte <new> / Poems <new> / 1 Eins <new>", "Anne Bronte <new> / Poems <new> / 2 Zwei", "Jane Austen / Poems / 1 One"}},
 		{"the others can't be read", poems, func(l *mixedBooks) { l.dedupeErr = errors.New("connection lost") }, nil, []string{

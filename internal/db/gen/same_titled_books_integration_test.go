@@ -280,9 +280,6 @@ func TestListAudiobookNamesakes_Integration(t *testing.T) {
 		if len(r.HiddenChapters) > 0 {
 			line = append(line, fmt.Sprint(r.HiddenChapters))
 		}
-		if r.AuthorID.Valid != (r.Author != "") || r.SeriesID.Valid != (r.Series != "") {
-			t.Errorf("%s has the author %v and the series %v", titles[r.ID], r.AuthorID, r.SeriesID)
-		}
 		got = append(got, strings.Join(line, "|"))
 	}
 	if want := []string{"Poems|||", "CD 1||Jane Austen|", "cd-1|J. A.|Jane Austen|Notes|edited|hidden|[1 2]", "CD 1||Jane Austen|Emma"}; !slices.Equal(got, want) {
