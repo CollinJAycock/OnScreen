@@ -4,6 +4,8 @@
   import { page } from '#lib/stores/page.svelte.ts';
   import { itemApi, assetUrl, type ItemDetail, type ItemFile, type ChildItem } from '#lib/api.ts';
   import { audio, currentTrack, type AudioTrack } from '#lib/stores/audio.ts';
+  import LongText from '#lib/components/LongText.svelte';
+  import MusicMetadataTools from '#lib/components/MusicMetadataTools.svelte';
   import TrackInfo from '#lib/components/TrackInfo.svelte';
   import { replayGainFromFile } from '#lib/replaygain.ts';
   import { albumTrackOrder, discGroups } from '#lib/albumDiscs.ts';
@@ -21,13 +23,16 @@
   let loading = true;
   let error = '';
   let infoTrack: ItemDetail | null = null;
+  let isAdmin = false;
 
   $: id = $page.params.id!;
   $: nowPlayingId = $currentTrack?.id ?? null;
   $: discs = discGroups(tracks);
 
   onMount(async () => {
-    if (!localStorage.getItem('onscreen_user')) { goto('/login'); return; }
+    const raw = localStorage.getItem('onscreen_user');
+    if (!raw) { goto('/login'); return; }
+    try { isAdmin = !!JSON.parse(raw)?.is_admin; } catch { /* keep false */ }
     await load();
   });
 
@@ -105,6 +110,7 @@
         artist: artist?.title,
         artistId: artist?.id,
         posterPath: album?.poster_path,
+        posterVersion: album?.updated_at,
         // Tags ride along so the browser player knows each track's
         // ReplayGain before it starts (no per-track lookup).
         replayGain: replayGainFromFile(td?.files[0])
@@ -221,8 +227,11 @@
                   title={$i18n('albums.mixTitle')}>
             {mixing ? $i18n('albums.mixing') : $i18n('albums.instantMix')}
           </button>
+          {#if isAdmin}
+            <MusicMetadataTools item={album} onchange={(fresh) => (album = fresh)} />
+          {/if}
         </div>
-        {#if album.summary}<p class="bio">{album.summary}</p>{/if}
+        {#if album.summary}<LongText text={album.summary} />{/if}
       </div>
     </header>
 
@@ -284,7 +293,7 @@
   .crumb a { color: var(--text-muted); text-decoration: none; }
   .crumb a:hover { color: var(--text-secondary); }
 
-  .hero { display: flex; gap: 2rem; margin-bottom: 2.5rem; align-items: flex-end; }
+  .hero { display: flex; gap: 2rem; margin-bottom: 2.5rem; align-items: flex-start; }
   .hero-poster {
     width: 220px; height: 220px; object-fit: cover; border-radius: 8px;
     background: var(--surface); box-shadow: 0 8px 24px rgba(0,0,0,0.4);
@@ -300,16 +309,19 @@
     position: absolute; top: 10px; left: 80px; z-index: 0;
     width: 200px; height: 200px; object-fit: contain;
   }
-  .hero-meta { flex: 1; min-width: 0; }
+  /* At the foot of the cover, or beside it from the top if there is more. */
+  .hero-meta {
+    flex: 1; min-width: 0; min-height: 220px;
+    display: flex; flex-direction: column; justify-content: flex-end;
+  }
   .kind { text-transform: uppercase; font-size: 0.7rem; letter-spacing: 0.1em; color: var(--accent); margin-bottom: 0.5rem; }
   .hero-meta h1 { font-size: 2.5rem; margin: 0 0 0.4rem; line-height: 1.1; }
   .byline { color: var(--text-secondary); margin-bottom: 0.4rem; }
   .byline a { color: var(--text-secondary); text-decoration: none; }
   .byline a:hover { color: var(--accent); }
   .counts { color: var(--text-muted); font-size: 0.85rem; margin-bottom: 1rem; }
-  .bio { color: var(--text-secondary); line-height: 1.5; max-width: 70ch; }
 
-  .actions { margin-bottom: 1rem; }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 1rem; }
   .btn-play {
     display: inline-flex; align-items: center; gap: 0.5rem;
     background: var(--accent); color: white; border: 0; padding: 0.6rem 1.4rem;
@@ -319,7 +331,7 @@
   .btn-play:hover:not(:disabled) { filter: brightness(1.1); }
   .btn-play .ico { font-size: 0.7rem; }
   .btn-mix {
-    margin-left: 0.5rem; background: transparent; color: var(--text-secondary);
+    background: transparent; color: var(--text-secondary);
     border: 1px solid var(--border, rgba(255,255,255,0.2)); padding: 0.55rem 1.2rem;
     border-radius: 999px; font-size: 0.9rem; cursor: pointer;
   }
@@ -386,6 +398,7 @@
     .hero-poster { width: 160px; height: 160px; }
     .hero-art.with-disc { padding-right: 50px; }
     .hero-disc { top: 8px; left: 60px; width: 144px; height: 144px; }
+    .hero-meta { min-height: 0; }
     .hero-meta h1 { font-size: 1.6rem; }
   }
 </style>

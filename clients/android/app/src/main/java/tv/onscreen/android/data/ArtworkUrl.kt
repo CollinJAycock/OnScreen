@@ -15,11 +15,19 @@ import android.net.Uri
  * colour tile while video playback still works. Normalising here
  * fixes both existing installs (capital-H stored) and any future
  * inputs the setup flow forgot to canonicalise.
+ *
+ * [version] is the updated_at that the API gives with [path] (a number, or
+ * the text a library listing has it as). A picture that is replaced keeps its
+ * path, and Coil's memory cache goes by the address alone: the version makes
+ * it another one. Without it the server is asked, but only once the picture
+ * has left the memory.
  */
-fun artworkUrl(serverUrl: String, path: String, width: Int = 500): String {
+fun artworkUrl(serverUrl: String, path: String, width: Int = 500, version: Any? = null): String {
     // Uri.encode preserves path separators ('/') and encodes spaces and special chars.
     val encoded = path.split("/").joinToString("/") { Uri.encode(it) }
-    return "${normaliseScheme(serverUrl)}/artwork/${encoded}?w=$width"
+    val url = "${normaliseScheme(serverUrl)}/artwork/${encoded}?w=$width"
+    val v = version?.toString().orEmpty()
+    return if (v.isEmpty() || v == "0") url else "$url&v=${Uri.encode(v)}"
 }
 
 /**

@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -104,6 +105,7 @@ func TestUpdateMetadata_EditsAndLocksMovieFields(t *testing.T) {
 func TestUpdateMetadata_SortTitleRules(t *testing.T) {
 	cases := []struct {
 		name       string
+		kind       string // "movie" if it is empty
 		locked     []string
 		body       string
 		wantSort   string
@@ -111,15 +113,19 @@ func TestUpdateMetadata_SortTitleRules(t *testing.T) {
 		wantLock   bool
 		wantUnlock bool
 	}{
-		{"explicit sort title is locked", nil, `{"title":"The Thing","sort_title":"Thing, The"}`, "Thing, The", true, true, false},
-		{"locked sort title survives a title edit", []string{"sort_title"}, `{"title":"New"}`, "", false, false, false},
-		{"empty sort title follows the title and unlocks", []string{"sort_title"}, `{"sort_title":""}`, "Current", true, false, true},
-		{"summary-only edit leaves sort title", nil, `{"summary":"x"}`, "", false, false, false},
+		{"explicit sort title is locked", "", nil, `{"title":"The Thing","sort_title":"Thing, The"}`, "Thing, The", true, true, false},
+		{"locked sort title survives a title edit", "", []string{"sort_title"}, `{"title":"New"}`, "", false, false, false},
+		{"empty sort title follows the title and unlocks", "", []string{"sort_title"}, `{"sort_title":""}`, "Current", true, false, true},
+		{"summary-only edit leaves sort title", "", nil, `{"summary":"x"}`, "", false, false, false},
+		{"a title edit sets it", "", nil, `{"title":"The Thing"}`, "The Thing", true, false, false},
+		{"an artist's has no article", "artist", nil, `{"title":"The Beatles"}`, "beatles", true, false, false},
+		{"an album's is that of its title again", "album", []string{"sort_title"}, `{"sort_title":" "}`, "current", true, false, true},
+		{"a song's follows a new title", "track", nil, `{"title":"A Day in the Life","sort_title":""}`, "day in the life", true, false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			id := uuid.New()
-			ms := &mockItemMedia{item: &media.Item{ID: id, Type: "movie", Title: "Current", LockedFields: tc.locked}}
+			ms := &mockItemMedia{item: &media.Item{ID: id, Type: cmp.Or(tc.kind, "movie"), Title: "Current", LockedFields: tc.locked}}
 			rec := patchItem(t, newItemHandler(ms), id, tc.body, true)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("status = %d: %s", rec.Code, rec.Body)
@@ -138,6 +144,17 @@ func TestUpdateMetadata_SortTitleRules(t *testing.T) {
 				t.Errorf("sort_title unlocked = %v, want %v", got, tc.wantUnlock)
 			}
 		})
+	}
+}
+
+// A biography from TheAudioDB can be long, and then it can be corrected.
+func TestUpdateMetadata_LongSummary(t *testing.T) {
+	for length, want := range map[int]int{40_000: http.StatusOK, 100_001: http.StatusBadRequest} {
+		id := uuid.New()
+		ms := &mockItemMedia{item: &media.Item{ID: id, Type: "artist", Title: "Weezer"}}
+		if rec := patchItem(t, newItemHandler(ms), id, `{"summary":"`+strings.Repeat("x", length)+`"}`, true); rec.Code != want {
+			t.Errorf("%d characters: status %d, want %d", length, rec.Code, want)
+		}
 	}
 }
 

@@ -1081,6 +1081,7 @@ func run() error {
 		WithAudit(auditLogger).
 		WithStreamTokenMaker(tokenMaker).
 		WithPosterPicker(metaAgent).
+		WithFilePictures(filePictures{libraries: libSvc, scanner: libScanner}).
 		WithSubtreeDeleter(&subtreeDeleter{q: gen.New(rwPool)}).
 		WithCreditsRefresher(peopleSvc).
 		WithDownloadGate(settingsSvc).
@@ -1226,7 +1227,14 @@ func run() error {
 			}
 			return uuid.Nil, nil
 		},
-		&dvrMediaCreator{svc: mediaSvc},
+		&dvrMediaCreator{svc: mediaSvc, logger: logger, scan: scanRecording(
+			func(ctx context.Context, id uuid.UUID) ([]string, error) {
+				lib, err := libSvc.Get(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				return lib.Paths, nil
+			}, libEnqueuer.TriggerDirectoryScan)},
 		logger)
 
 	// DVR post-processing (remux / transcode / commercials / script). Queued
@@ -1721,9 +1729,11 @@ func run() error {
 	}
 	schedRegistry.Register("refresh_missing_art",
 		scheduler.NewRefreshMissingArtHandler(mediaSvc, metaAgent, logger).
+			WithSharedArt(metaAgent).
 			WithArtVerification(mediaSvc, artLibraryRoots, func(ctx context.Context, absPath string) (mediastore.FileInfo, error) {
 				return artworkMgr.Store().Stat(ctx, absPath)
 			}, func() bool { return mediastore.IsLocal(artworkMgr.Store()) }))
+	schedRegistry.Register("music_metadata", scheduler.NewMusicMetadataHandler(metaAgent))
 	// Deep-decode integrity probe: spot-decodes a few frames at several
 	// offsets of each video file with the software decoder and marks the
 	// media_files row ok/damaged, so fake/damaged releases (header parses,

@@ -44,17 +44,7 @@ func uuidPtrToPgtype(u *uuid.UUID) pgtype.UUID {
 	return pgtype.UUID{Bytes: *u, Valid: true}
 }
 
-func numericToFloat64Ptr(n pgtype.Numeric) *float64 {
-	if !n.Valid {
-		return nil
-	}
-	f8, err := n.Float64Value()
-	if err != nil || !f8.Valid {
-		return nil
-	}
-	v := f8.Float64
-	return &v
-}
+func numericToFloat64Ptr(n pgtype.Numeric) *float64 { return dbconv.NumericToFloat64Ptr(n) }
 
 func int32PtrToIntPtr(i *int32) *int {
 	if i == nil {

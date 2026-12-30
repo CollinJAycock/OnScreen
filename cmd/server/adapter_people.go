@@ -212,6 +212,7 @@ func (a *peopleAdapter) ListFilmographyForPerson(ctx context.Context, personID u
 			Role:          r.Role,
 			Character:     character,
 			Job:           r.Job,
+			UpdatedAt:     r.UpdatedAt.Time,
 		}
 	}
 	return out, nil

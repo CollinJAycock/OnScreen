@@ -37,6 +37,8 @@ object CastMediaInfo {
         val title: String,
         val posterPath: String? = null,
         val parentTitle: String? = null,
+        /** The item's updated_at: the poster's version, as in artworkUrl(). */
+        val posterVersion: Long = 0,
     )
 
     /** Minimal file shape — same posture as Item. */
@@ -226,7 +228,8 @@ object CastMediaInfo {
         if (item.posterPath != null) {
             val encodedPath = item.posterPath.split("/").joinToString("/") { urlEncode(it) }
             val token = assetToken?.takeIf { it.isNotEmpty() }?.let { "&token=${urlEncode(it)}" }.orEmpty()
-            listOf("$origin/artwork/$encodedPath?w=500$token")
+            val version = if (item.posterVersion > 0) "&v=${item.posterVersion}" else ""
+            listOf("$origin/artwork/$encodedPath?w=500$version$token")
         } else {
             emptyList()
         }

@@ -9,6 +9,301 @@ The v2.2.0 server lock was lifted after v2.3.0. Since v2.4, a breaking
 API change lands only when every first-party client moves with it — see
 [docs/server-lock.md](docs/server-lock.md).
 
+## [Unreleased]
+
+### Upgrade notes
+
+- **Update separate workers too.** An older one still deletes the entries of
+  missing files, 15 minutes after a scan (see Fixed).
+
+### Added
+
+- **Artists and albums can be edited in the web app.** Admins have "Edit metadata" on
+  their pages, for the title, sort title, genres, summary and an album's year. What you
+  change stays, as with films. "Refresh metadata" looks up pictures and texts again; that
+  can take up to a minute. An artist with another title is sorted like the others, without
+  "The". And of a long biography only the beginning is shown, with "Show more", so that the
+  albums aren't many screens further down. Authors have that too.
+- **Your own picture for an album or artist.** Admins have "Change cover" or "Change
+  picture" on their pages: upload a file, or paste the address of a picture. What you set
+  there stays, whatever the files have, and "Refresh metadata" keeps it too. "Use the one
+  from the files" goes back to the picture in the songs, the `cover.jpg` or the
+  `artist.jpg`.
+- API: `POST /items/{id}/poster` also takes the picture itself, and `DELETE` gives an
+  album or artist the one from their files again.
+
+### Security
+
+- **A link planted beside a comic could give away a file of the server.** Somebody who
+  can write to the folder of a book library, over a network share, say, could put a
+  symbolic link there with the name of a comic that is already in it, such as
+  `Batman 01.cbr` beside `Batman 01.cbz`. If it led to a file like the server's `.env`
+  or its TLS key, the next scan filed that as another version of the comic, and every
+  account with access to that library could download it. Now a linked file in a book
+  library is only served if it is a comic or an EPUB itself. Linked films, music and
+  photos weren't affected: for them, each file already had to be one. If other people
+  can write to your book folders, look for links there that you haven't made. If one
+  led to `.env`, change the secrets in it; for `SECRET_KEY`, see
+  [docs/key-rotation.md](docs/key-rotation.md#if-the-old-key-leaked).
+
+### Fixed
+
+- **A library file replaced under the same name gets its new size at the next
+  scan.** It used to keep the old one for good, and so did a file first scanned
+  while it was still being copied in. Library sizes on the Analytics page were
+  wrong, every scan read these files again, and a replaced music track lost its
+  measured loudness. Where the file is a symbolic link (debrid and rclone
+  libraries), direct play and downloads have answered 404 since v3.2.0. The next
+  scan also puts right the sizes that are already wrong.
+- **A file that a scan catches in the middle of being copied in is read again
+  once the copy is done.** Windows, for one, reserves the full size first and
+  sets the original's old date at the end, so the finished file looked
+  unchanged. It could be left without codecs and duration, or with those of the
+  half-written file. For files that are already affected, run "Re-probe
+  technical metadata" in Settings ▸ Maintenance.
+- **A file that is only away for a while keeps its watch progress.** If a drive
+  was offline during a library scan, the scan deleted the entries of its files,
+  and the next one added them as new, without watch progress and your edits. A
+  scan only hides such entries now, and they are back when the files are, also
+  under another name. An entry is deleted when a scan still doesn't find the
+  file after 30 days. Settings ▸ System has the period, under "Remember missing
+  files for" (`MISSING_FILE_GRACE_PERIOD`, `720h` by default instead of `15m`).
+  If that page has been saved before, it is still 15 minutes there: change it.
+- **A film or episode that is replaced keeps its watch progress.** If its file
+  was missing at a scan and another copy turned up later, say because a drive
+  had died, that copy got a new entry, without the watch progress and your
+  edits. Now the old entry is back for it, within the same 30 days, also if you
+  or the metadata have changed its title. A show whose files are all gone is
+  back when the next episode arrives. Music, audiobooks, podcasts and books
+  work the same way. What was deleted in the app stays deleted.
+- **Renaming or upgrading a file keeps its entry.** If you or the metadata had
+  given a film, show, home video or book another title than its file's name
+  says, a renamed file, or a better copy from Radarr, got a new entry. The old
+  one disappeared, with its watch progress and edits. "Re-probe technical
+  metadata" in Settings ▸ Maintenance did the same to every such entry at once,
+  also to music videos, podcasts and audiobooks. A renamed file now keeps its
+  downloaded subtitles too, also if the whole library has moved to another
+  folder.
+- **A film that was upgraded no longer offers the old file.** It was still there
+  as a version to play, although it was gone, until the next full scan.
+- **Adding a file to a film keeps the film's match.** The server looked the film
+  up by its title again, so one that you had matched by hand could get the
+  details of another film of that title. It goes by the film's TMDB ID now.
+- **The TMDB ID in a folder's name is used.** A new film or show in "Hero (2018)
+  {tmdb-123}" was looked up by its title all the same. That could find another one
+  of that name, whose ID then replaced the folder's. It goes by the ID now. If
+  TMDB doesn't know it, or has something with another title and another year under
+  it, the title decides as before. Anime libraries still ask AniList first; there,
+  `[anilist-123]` in the folder's name says which one it is. TVDB and IMDb IDs
+  aren't looked up yet, and what is matched already stays so: use Fix Match.
+- **Different things no longer share an entry.** Some came out as versions of one
+  title: the shows in a folder that isn't named after them, home videos of one
+  title ("2023-12-24 Christmas" and "2024-12-24 Christmas"), comics that only
+  have a number ("Batman/01" and "Superman/01"), two songs of one title on an
+  album, and an audiobook's files if they all carry the book's title. Each has
+  its own entry now. A second home video of a title has its date or folder in the
+  title, a comic with nothing but a number has its folder's name in front, and a
+  chapter that was called like the book is called like its file. The first full
+  scan after the update takes the old entries apart. An entry stays with its
+  oldest file, and so do the watch progress and your edits; a picture that was made
+  from another file is made anew. In a folder with several shows, the scan only
+  takes them apart where an episode is there under both names, or the library has a
+  show with the other name; else it may be one show with two names.
+- **Two albums with one title are two.** If an artist has several albums of a title,
+  like "Weezer" of 1994 and of 2001, or two editions with different songs, they came
+  out as one, and songs with the same number as versions of each other. The songs
+  decide now: if two folders have different ones under the same numbers, they are two
+  albums, and so are two in one folder if their years differ. With MusicBrainz tags,
+  different release groups are different albums. An album in two formats or on several
+  discs, one with songs of many years, and a new edition of the same songs are still
+  one. The first full scan after the update takes the mixed ones apart. The album and
+  the entry of each song stay with their oldest file, and so do plays, favourites and
+  your edits. Each has its own year, cover and description too; these came from
+  TheAudioDB for the title, which mostly knows only one of them.
+- **An album that you have renamed keeps its songs.** When the server read a song
+  again, because its tags had changed or it was replaced, it looked for an album with
+  the title in the tags, found none, and made a new one: the plays and your edits were
+  gone. If you had renamed the artist, a restart was enough for songs that you have in
+  two formats. New songs and albums of a renamed artist go there too. The tags still
+  have the old name, and they went to a second artist with that.
+- **Correcting an album's title or an artist's name in the tags keeps the plays.** The
+  next scan made a new album with new songs, and the plays, favourites and your edits
+  stayed behind on the old one. The album and the artist now get the new title if all of
+  their files have it. If only some do, these become an album of their own, and the
+  songs take their plays along. A corrected song title is taken over as well, and so is
+  a corrected track number, which the server ignored for a song that it knew. What you
+  have named in OnScreen stays so.
+- **The plays also stay if a tagging program gives the files other names.** MusicBrainz
+  Picard does that when "Rename files" or "Move files" is on. To the server these were
+  new files. Now it recognises the songs by their titles, track numbers and lengths, if
+  the old files are gone. It takes most songs of an album for that. When it isn't sure,
+  it still makes a new album: a loose song that had both another artist and another album
+  loses its plays, and so does an album whose songs had no titles.
+- **A corrected year and corrected genres are taken over from the tags.** Only new songs
+  and albums got them until now. A song now gets those of its file with the next scan, and
+  its album follows: it gets the year when all of its songs have the same, and the genres
+  when none has the old ones any more. What you have edited stays, and so does what
+  TheAudioDB says about an album. If an album had the cover and text of another one with
+  its title, because the year was wrong, it loses them and is looked up again. If you
+  corrected files before this version, run "Re-probe technical metadata" in Settings ▸
+  Maintenance: for music, that reads the tags again too.
+- **Several genres in one file are told apart.** An MP3 with the genres Rock and Pop, as
+  MusicBrainz Picard writes them, came out as "RockPop", an M4A as "Rock" and "Pop" with
+  unreadable characters in between, and of a FLAC or Ogg file only the last one counted.
+  Unusual dates are read too: 1976-00-00 was the year 1 in a FLAC file, and an MP3 with
+  1976-10 had no year. For songs that are in the library already, run "Re-probe technical
+  metadata" as well.
+- **MP3 files have the ID of their recording.** MusicBrainz Picard writes it into another
+  field there than in other formats, and the server didn't look there, so scrobbles of an
+  MP3 went without it. And a live album came out as "albumlive" in an MP3.
+- **MusicBrainz IDs that a tagging program adds later are taken over.** Only new songs,
+  albums and artists got them. If you let MusicBrainz Picard run over music that is in the
+  library, the next scan now gives its songs their IDs, and its albums and artists too, if
+  all of their files say the same. Covers from Cover Art Archive, logos from fanart.tv and
+  scrobbles to ListenBrainz and Last.fm go by them. An album without a cover is looked up
+  again; an artist gets the logo with "Refresh metadata". The original year, the release
+  type and the numbers of songs and discs come along. Two release groups are two albums,
+  so a full scan may take one apart now; the plays stay. If the IDs are older than this
+  version, run "Re-probe technical metadata" once.
+- **A new cover in the music files is taken over.** The server kept the first one that it
+  had seen, also when you put another picture into the songs of an album, or another
+  `cover.jpg` beside them. The next scan now shows the new one, and the same goes for an
+  artist's `artist.jpg`. If the songs have several pictures, the cover only changes when
+  none of them has the old one any more. A cover from TheAudioDB or Cover Art Archive
+  stays, and so does one that an admin has set. If you replaced pictures before this
+  version, run "Re-probe technical metadata" in Settings ▸ Maintenance once.
+- **Albums and artists keep the picture that an admin has set.** One that was set through
+  the API could be replaced after all: by TheAudioDB's, when an album was looked up for the
+  first time, which can be hours after the scan, and by "Refresh metadata". An artist's was
+  gone when the name was corrected in the tags. Pictures that were set before this version
+  can't be told from those that were looked up, so a refresh can still replace them.
+- **Films and shows keep their pictures when their folder is renamed.** The entry stayed, but
+  posters and backdrops were gone until the server looked them up again, which could take a
+  day, and the thumbnails of a show's episodes until "Refresh metadata". The next scan finds
+  them in the renamed folder now.
+- **Films and shows keep a poster that you have chosen.** "Refresh metadata" went back to the
+  first one, for a film, a show or a season that has its own folder, and so did another
+  episode order for a show. It stays now, also if you chose it before this version. Fix Match
+  keeps it as well, as it does with titles and texts that you have edited; all other pictures
+  are those of the new match.
+- **WebP pictures work.** The server couldn't make smaller ones of them, so comics with
+  WebP pages had no cover in lists, and the address of a WebP picture in "Set Poster" left
+  the poster empty. "Set Poster" also says so now if an address leads to a web page and
+  not to a picture.
+- **An album keeps a cover from elsewhere when its songs are read again.** If they lie in
+  two folders, such as `CD1` and `CD2`, or were moved to another one, the server went back
+  to the picture in the files, and the one from TheAudioDB was gone. An album now has one
+  cover, which goes along when its songs move.
+- **A new cover of an audiobook is taken over.** The server kept the first one, also when
+  you put another `cover.jpg` into the folder or another picture into the files. The next
+  scan shows the new one. If a book had none and got one from OpenLibrary, your own takes
+  its place. One that was set through the API stays, now also if the files of the book lie
+  in two folders. If you replaced pictures before this version, run "Re-probe technical
+  metadata" in Settings ▸ Maintenance once.
+- **An audiobook keeps its progress when its folder is renamed.** If you renamed the folder of
+  a book, or that of its author or series, or moved the book into a series or to another author,
+  the next scan made a new book with new chapters. The listening progress, bookmarks, favourites,
+  your edits and a cover that you had set were gone. The book now keeps its entry and gets the
+  new name, and so do its author and its series. If you move only some of its files, or put them
+  into the folder of another book, their chapters go there with their progress. A title that you
+  have edited stays. All that also goes for an audiobook in a single file, and it can get a folder
+  of its own, too. If chapters get other numbers, in their names or tags, their order follows.
+- **Two audiobooks with the same title stay two.** Every scan made one of all audiobooks with one
+  title. So if two authors had written "Poems", one of the books was gone from the library, and
+  its chapters were other versions of the first one's. The same went for books in folders like
+  "CD 1" or "Book 1". Now, only books by the same author are one, and only in the same series. The
+  first full scan after the update takes apart what is mixed up: each book has its own entry again,
+  with the progress, favourites and edits that it had. If one author has two folders, "Jane Austen"
+  and "Austen, Jane", their books are still put together. Files at the top of the library have no
+  such folder, so there the author in the tags counts. And if you give two authors or two series one
+  name, they become one entry, and that keeps your edits now.
+- **New files go to an audiobook that has another title in OnScreen.** If you had edited the title
+  of a book, or the name of its author or series, the next file in its folder made a second entry
+  with the old name, and so did a new book of the author. Now they go to the entry with your title.
+  Where there are two entries already, the next full scan puts them together, with the progress in
+  their chapters.
+- **Folders can be renamed on Windows while OnScreen runs.** Windows refused to rename or move a
+  folder with other folders in it, such as a show with seasons or an author with books: "Access is
+  denied". The server had each of them open to notice what changes. Now it only has the library's own
+  folder open. On a network drive it still needs all of them, so rename a folder there on the NAS
+  itself. If a library's folder or drive is gone for a while, it is watched and scanned again when it
+  is back. And if more changes at once than the system can tell, the library is scanned: until now,
+  the server missed such files until the next full scan. That goes for Linux, too.
+- **New files are noticed in all folders of a share on another Windows computer.** Such a computer
+  lets only 64 folders be watched, or 512 if it runs Windows Server. In a larger library, new files
+  in the others, or in all of them, only turned up with the next full scan. Such a library is watched
+  as a whole now, and its folders can be renamed there as well.
+- **Apps and pages show a new poster at once.** Posters and covers were kept for a week, so
+  the apps went on showing the old one, and so did the home page for a show, the player
+  bar, favourites, playlists, the search and other lists. Kodi never showed the new one.
+  They get it when they next load now. The Android apps, Roku and Kodi need an update for
+  that. A poster that was replaced by a file with an older date was never shown in lists;
+  it is now. The server makes the small versions of all pictures anew for that, each when
+  it is first shown, so pages can take a moment longer after the update. If you replace the
+  `poster.jpg` or `fanart.jpg` beside a film or show by hand, the next scan notices it, and
+  a podcast whose feed has another picture shows that, too.
+- **Artists and albums get their pictures and descriptions again.** Artist pictures,
+  biographies, album covers, descriptions and genres come from TheAudioDB. It no
+  longer takes the key that came with OnScreen, and its English texts have another
+  name, so nothing arrived. What went without is looked up by a new scheduled task,
+  "Look up albums and artists". TheAudioDB allows 30 lookups a minute: a thousand
+  albums take about an hour. A few new albums still get everything during the scan.
+  As before, a cover from there takes the place of the one from the files, but only
+  the first time an album is looked up. If TheAudioDB refuses the key again, the log
+  says so once.
+- **An error from TheAudioDB no longer keeps an album from its other source of
+  covers**, Cover Art Archive, which has them for albums with MusicBrainz tags. And
+  music is looked up without a TMDB key too, which it never needed.
+- **Some comics, phone videos and songs can be opened now.** They were in the
+  library as an entry that nothing opened, or not at all, because one odd value
+  kept the scan from storing the file. It took the uncompressed pages of a CBZ or
+  EPUB for a video with 1,200,000 frames a second. For a video whose frames come at
+  uneven times, as some phones record them, it read the clock, 90,000 ticks a
+  second, as the frame rate. And a song could have a ReplayGain tag that makes no
+  sense. The next scan adds them, to the entries that are there.
+- **An EPUB with uncompressed pictures opens in the right reader.** The web and
+  phone apps opened it as a comic, which failed. Comics no longer count as videos
+  on the Analytics page either.
+- **A damaged file no longer hides a comic.** If a comic has several files, the reader
+  took one of them, and showed empty pages if that was damaged, or an EPUB. It takes
+  the first one that is a comic now.
+- **The reader shows all pages of a comic.** The page count was only read once, so
+  one that was replaced by a longer copy ended too early, and one that a scan had
+  found half copied had a single page and no cover. The next scan puts right the
+  comics without a page count. For one that was replaced before this update, run
+  "Re-probe technical metadata" in Settings ▸ Maintenance.
+- **Titles in one folder have their own posters.** Films that lie in one folder, for
+  instance directly in the library's folder, all showed the poster and backdrop of
+  the first one, and so did shows. Fix Match on one of them changed them for all.
+  A title with a folder to itself still has `poster.jpg` and `fanart.jpg` there. In
+  a shared folder, a picture has the title's ID in its name, and a picture of your
+  own that is called like the film's file is used: `Film (2020)-poster.jpg`.
+- **Each season has its own poster.** If several seasons of a show were added at
+  once, all of them got the same one, often that of the specials. Seasons without
+  a folder of their own had the show's.
+- Titles that share a picture get their own from the scheduled task "Refresh
+  missing artwork": up to 200 every two hours, each a lookup and one or two
+  pictures. Until then, the old picture stays.
+- **Refreshing a show keeps its episodes' own titles.** If the episodes had NFO
+  files, refreshing the show gave all of them the title and description of the
+  first one. Refresh such a show once more to put it right. Thumbnails of later
+  seasons are no longer stored in the first season's folder either.
+- **DVR recordings keep their codecs, duration and place in the library.** When
+  a library scan found a finished recording a moment before the DVR added it,
+  the codecs and the duration were lost for good; the next scan now brings them
+  back. A recorded episode was moved to a new library entry by the next scan,
+  named after the file, and Watch on the Recordings page led nowhere.
+- **Each DVR recording has its own library entry.** Episodes of one show
+  recorded in the same year shared one, and so did programmes with the same
+  title, so Watch on the Recordings page could open another recording. The
+  entries say which one they are now, such as "Evening Show · S02E05 · The Big
+  Day", or "News · 2026-12-27" when there is another "News". The first scan of
+  the DVR library after the update splits up and names the old recordings, and
+  repairs Watch where it led nowhere. Watch progress stays with the recording
+  that Watch has been opening.
+- **The DVR library's page lists the recordings.** It was always empty. A
+  recording appears there once it has finished, no longer while it is running.
+
 ## [v3.3.0] — unreleased
 
 Night mode and a playback speed for video, IMDb, Rotten Tomatoes and

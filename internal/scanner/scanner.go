@@ -118,21 +118,51 @@ type MediaService interface {
 	UpdateItemTitle(ctx context.Context, id uuid.UUID, title, sortTitle string) error
 	UpdateItemDuration(ctx context.Context, id uuid.UUID, durationMS int64) error
 	UpdateItemPosterPath(ctx context.Context, id uuid.UUID, posterPath string) error
+	ClearItemArtPaths(ctx context.Context, id uuid.UUID, clearPoster, clearFanart bool) error
+	MoveItemArt(ctx context.Context, id uuid.UUID, to media.ArtPaths) error
+	PicturesReplaced(ctx context.Context, libraryID uuid.UUID, pictures []media.ReplacedPicture) (int64, error)
+	ListTitlesInFolder(ctx context.Context, libraryID uuid.UUID, folder string) ([]media.FolderTitle, error)
 	UpdateItemTakenAt(ctx context.Context, id uuid.UUID, takenAt time.Time) error
 	StoredTrackDisc(ctx context.Context, id uuid.UUID) (*int, error)
 	SetItemKind(ctx context.Context, id uuid.UUID, kind string) error
 	SetEpisodeIndexEnd(ctx context.Context, id uuid.UUID, indexEnd *int) (bool, error)
 	MarkFileActive(ctx context.Context, id uuid.UUID) error
+	RecheckFile(ctx context.Context, id uuid.UUID) error
+	SetFileSize(ctx context.Context, id uuid.UUID, size int64) error
 	SetFileDynamicRange(ctx context.Context, id uuid.UUID, hdrType *string, dvProfile *int) error
+	ClearFileStreams(ctx context.Context, f *media.File) error
 	SetFileNaming(ctx context.Context, id uuid.UUID, edition *string, partIndex *int) error
 	MarkMissing(ctx context.Context, id uuid.UUID) error
+	MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash, path string) (file *media.File, from string, err error)
+	LoadRemembered(ctx context.Context, libraryID uuid.UUID) error
+	ListVersions(ctx context.Context, itemIDs []uuid.UUID) ([]media.FileRef, error)
+	ListShowFiles(ctx context.Context, libraryID uuid.UUID) ([]media.ShowFiles, error)
+	ListItemsWithSeveralFiles(ctx context.Context, libraryID uuid.UUID) ([]media.ItemFiles, error)
+	ListAlbumSongs(ctx context.Context, albums []uuid.UUID) ([]media.AlbumTrack, error)
+	ListAlbumsWithSongs(ctx context.Context, libraryID uuid.UUID, artist, title string, songs []media.AlbumSong) ([]media.KnownAlbum, error)
+	ScannedSongs(ctx context.Context, songs []media.AlbumSong) ([]media.ScannedSong, error)
+	RecallSong(ctx context.Context, song media.AlbumTrack) (bool, error)
+	ListUnevenAlbums(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error)
+	MoveTrack(ctx context.Context, id, albumID uuid.UUID) error
+	RenumberTracks(ctx context.Context, albumID uuid.UUID, numbers []media.TrackNumber) error
+	ListFilePathsBelow(ctx context.Context, itemID uuid.UUID) ([]string, error)
+	TakePlace(ctx context.Context, olderID, newerID uuid.UUID) (bool, error)
+	MoveListening(ctx context.Context, from, to uuid.UUID) error
+	CorrectSong(ctx context.Context, song *media.Item, year *int, genres []string) (redated *media.Item, err error)
+	SetTagValues(ctx context.Context, id uuid.UUID, v media.TagValues) error
+	SetArtistMusicBrainzID(ctx context.Context, id, mbid uuid.UUID) (bool, error)
+	ListChildren(ctx context.Context, parentID uuid.UUID) ([]media.Item, error)
+	ListRetitledArtists(ctx context.Context, libraryID uuid.UUID) ([]media.RetitledArtist, error)
+	ListAlbumsDatedLikeAnother(ctx context.Context, libraryID uuid.UUID) ([]media.AlbumPair, error)
+	RemeasureAlbumsOf(ctx context.Context, paths []string) error
+	LeaveEventCollections(ctx context.Context, itemID uuid.UUID, events []string) error
 	DeleteFile(ctx context.Context, id uuid.UUID) error
 	SoftDeleteItemIfEmpty(ctx context.Context, id uuid.UUID) error
 	RestoreItemAncestry(ctx context.Context, id uuid.UUID) error
 	GetFiles(ctx context.Context, itemID uuid.UUID) ([]media.File, error)
 	ListFileScanSnapshots(ctx context.Context, libraryID uuid.UUID) ([]media.FileScanSnapshot, error)
 	ListActiveFileRefs(ctx context.Context, libraryID uuid.UUID) ([]media.FileRef, error)
-	PromoteExpiredMissing(ctx context.Context, gracePeriod time.Duration) (int, error)
+	PromoteExpiredMissing(ctx context.Context, libraryID uuid.UUID, gracePeriod time.Duration) (int, error)
 	CleanupEmptyItems(ctx context.Context, libraryID uuid.UUID) error
 	// CleanupEmptyItemsIn is CleanupEmptyItems limited to the given items
 	// and their ancestors (a directory scan's touched items).
@@ -147,9 +177,21 @@ type MediaService interface {
 	DedupeTopLevelItemsIn(ctx context.Context, itemType string, libraryID uuid.UUID, itemIDs []uuid.UUID) (media.DedupeResult, error)
 	ScopeAncestors(ctx context.Context, libraryID uuid.UUID, itemType string, itemIDs []uuid.UUID) ([]uuid.UUID, error)
 	MergeCollabArtists(ctx context.Context, libraryID *uuid.UUID) (media.DedupeResult, error)
-	MergeCrossParentAudiobooks(ctx context.Context, libraryID uuid.UUID) (media.DedupeResult, error)
+	ListAudiobooksOfOneTitle(ctx context.Context, libraryID uuid.UUID) ([]media.ShelvedBook, error)
+	MergeAudiobooks(ctx context.Context, pairs []media.DuplicatePair) (media.DedupeResult, error)
+	MergeAudiobooksOfOneFolder(ctx context.Context, libraryID uuid.UUID) (media.DedupeResult, error)
+	ListSpreadAudiobooks(ctx context.Context, libraryID uuid.UUID) ([]media.AudiobookFile, error)
+	ListAudiobookNamesakes(ctx context.Context, libraryID uuid.UUID, titles []string) ([]media.ShelvedBook, error)
+	RestoreAudiobook(ctx context.Context, id uuid.UUID, going []uuid.UUID) error
+	ListRetitledBooks(ctx context.Context, libraryID uuid.UUID) ([]media.RetitledBook, error)
 	PrunePhantomAudiobooks(ctx context.Context, libraryID uuid.UUID) (int, error)
 	RepairMergedAudiobooks(ctx context.Context, libraryID uuid.UUID) (int, int64, error)
+	// FindRecording says which DVR recording a file is, AddRecording files it
+	// under an item of its own, and GiveRecordingsOwnItems splits up those that
+	// share one.
+	FindRecording(ctx context.Context, libraryID uuid.UUID, path string) (media.Recording, bool, error)
+	AddRecording(ctx context.Context, r media.Recording, p media.CreateFileParams) (*media.File, bool, error)
+	GiveRecordingsOwnItems(ctx context.Context, libraryID uuid.UUID) (int, error)
 	PruneEmptyBookAuthors(ctx context.Context, libraryID uuid.UUID) (int, error)
 	UpsertEventCollection(ctx context.Context, libraryID uuid.UUID, name string) (uuid.UUID, error)
 	AddItemToCollection(ctx context.Context, collectionID, mediaItemID uuid.UUID) error
@@ -173,7 +215,7 @@ const probeURLTTL = time.Hour
 // defaultMissingFileGrace is the grace a status=missing file gets before a full
 // scan hard-deletes it, when WithMissingFileGrace wasn't called. Mirrors the
 // MISSING_FILE_GRACE_PERIOD default (config.MissingFileGracePeriod).
-const defaultMissingFileGrace = 15 * time.Minute
+const defaultMissingFileGrace = 30 * 24 * time.Hour
 
 type Scanner struct {
 	media   MediaService
@@ -232,10 +274,35 @@ type Scanner struct {
 	// photoChecked holds unchanged photo files photoNeedsRegroup has
 	// checked this process, keyed by file ID and pairing setting.
 	photoChecked sync.Map
+	// refiled holds the IDs of files that were on the wrong item and have been
+	// read again for that (isMisfiled), so that it is tried once in this process.
+	refiled sync.Map
+	// albumsRead holds, by ID, a sum of the files of the albums that a full scan has
+	// looked at to see whether they are two (albumChanged).
+	albumsRead sync.Map
 
-	// probeFile replaces ProbeFile in healDynamicRange; tests set it. nil
-	// uses ProbeFile.
+	// artSeen holds sums of the pictures beside music and audiobooks that the last scan has seen
+	// (isNewArt), by artFor: an album, an artist or a book, and a folder.
+	artSeen sync.Map
+	// titleArt has what the scans have seen of the pictures beside films, shows and others, by library
+	// (showReplacedArt). Values are *seenArt.
+	titleArt sync.Map
+	// pictureLocks are for the pictures of albums and artists (lockPicture).
+	pictureLocks [32]sync.Mutex
+
+	// pagesCounted holds the IDs of the files that healPageCount has looked into.
+	pagesCounted sync.Map
+
+	// probeFile replaces ProbeFile; tests set it. nil uses ProbeFile.
 	probeFile func(ctx context.Context, path string) (*ProbeResult, error)
+}
+
+// ffprobe is ProbeFile, or what a test has put in its place.
+func (s *Scanner) ffprobe(ctx context.Context, path string) (*ProbeResult, error) {
+	if s.probeFile != nil {
+		return s.probeFile(ctx, path)
+	}
+	return ProbeFile(ctx, path)
 }
 
 // trackSet is a snapshot of track item IDs. Held by pointer so a scan can
@@ -460,6 +527,18 @@ func outermostDirs(dirs []string) []string {
 // and by the orphan-detection re-walk, so their counts are directly comparable.
 func (s *Scanner) walkLibraryFiles(ctx context.Context, walkPaths, paths []string, libraryType string) ([]string, error) {
 	var filePaths []string
+	// The first walk of a scan sees what pictures lie beside music and audiobooks, too
+	// (noticeArt, noticeBookArt).
+	isArt := func(string) bool { return false }
+	st := scanStateFrom(ctx)
+	if st != nil && st.art == nil && (libraryType == "music" || libraryType == "audiobook") {
+		st.art = map[artFolder]folderArt{}
+		isArt = func(path string) bool { return isArtOf(albumArtFilenames, path) || isArtOf(artistArtFilenames, path) }
+	}
+	var titleArt *artWalk
+	if st != nil {
+		titleArt = st.titleArt // those of films, shows and others
+	}
 	// collect applies the shared media-file filters and records keepers. Used by
 	// both walk modes so local and remote discovery yield the same set.
 	collect := func(path string) {
@@ -494,6 +573,12 @@ func (s *Scanner) walkLibraryFiles(ctx context.Context, walkPaths, paths []strin
 				if pathHasSkippedDir(o.Key, root) {
 					return nil
 				}
+				if isArt(o.Key) {
+					noteArt(st.art, o.Key, o.Size, o.ModTime)
+				}
+				if titleArt != nil && isTitleArt(filepath.Base(o.Key)) {
+					titleArt.see(o.Key, o.Size, o.ModTime, paths)
+				}
 				collect(o.Key)
 				return nil
 			}); err != nil {
@@ -516,6 +601,20 @@ func (s *Scanner) walkLibraryFiles(ctx context.Context, walkPaths, paths []strin
 					return filepath.SkipDir
 				}
 				return nil
+			}
+			if isArt(path) {
+				if fi, serr := os.Stat(path); serr == nil && fi.Mode().IsRegular() {
+					noteArt(st.art, path, fi.Size(), fi.ModTime())
+				}
+			}
+			if titleArt != nil && isTitleArt(d.Name()) {
+				fi, serr := d.Info()
+				if d.Type()&fs.ModeSymlink != 0 {
+					fi, serr = os.Stat(path)
+				}
+				if serr == nil && fi.Mode().IsRegular() {
+					titleArt.see(path, fi.Size(), fi.ModTime(), paths)
+				}
 			}
 			// Only regular files are media. A symbolic link is followed only
 			// to a regular file: debrid / rclone libraries link out of the
@@ -554,11 +653,21 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	// turns those repeat lookups into one primary-key read each (see
 	// media.ScanCache). Scoped to this run, so nothing outlives the scan.
 	itemCache := media.NewScanCache(media.DefaultScanCacheSize)
+	// It also has what the library remembers of missing files, for a new file
+	// that is another copy of one.
+	itemCache.FileTitle = func(itemType, path string) (string, *int) { return fileTitle(itemType, path, parsingRoots) }
+	itemCache.FileKey = func(itemType, path string) string { return fileKey(itemType, path, parsingRoots) }
+	itemCache.FileGone = func(ctx context.Context, path string) bool { return s.fileGone(ctx, path, parsingRoots) }
+	itemCache.OnRecall = func(ctx context.Context, item *media.Item) {
+		s.logger.InfoContext(ctx, "a new file replaces one that is gone; it goes to the same item",
+			"library_id", libraryID, "item_id", item.ID, "type", item.Type, "title", item.Title)
+		s.replaceLostArt(ctx, item, parsingRoots)
+	}
 	ctx = media.WithScanCache(ctx, itemCache)
 	// And one scanState: the file-row snapshot (loaded below, full scans
 	// only) and the parent cache, so an unchanged file costs one query
 	// instead of four or five (see scanState).
-	state := &scanState{}
+	state := &scanState{titleArt: s.walkArt(libraryID, libraryType)}
 	ctx = withScanState(ctx, state)
 
 	// All path-shape parsing inside the scan body uses parsingRoots. The
@@ -604,6 +713,19 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 		}
 	}
 
+	// DVR: recordings that releases up to 3.2.1 filed under one item get one
+	// each, and those a scan has moved are linked to the item they're on.
+	// Before the file pass, so that it sees the items as they are then, and
+	// TMDB isn't asked about a title that an item no longer has.
+	if libraryType == "dvr" {
+		if moved, err := s.media.GiveRecordingsOwnItems(ctx, libraryID); err != nil {
+			s.logger.WarnContext(ctx, "give recordings their own items", "library_id", libraryID, "err", err)
+		} else if moved > 0 {
+			s.logger.InfoContext(ctx, "recordings that shared a library item have their own now",
+				"library_id", libraryID, "recordings", moved)
+		}
+	}
+
 	// Music: note the tracks holding several files before the file pass, so
 	// their unchanged files are read again rather than skipped and a track
 	// an older scanner folded from two discs is split (resolveUnchangedFile).
@@ -633,6 +755,26 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	// from here until the file pass ends, so the goroutines share it freely.
 	if fullScan {
 		state.files = s.loadFileSnapshots(ctx, libraryID)
+		state.misfiled = s.findMisfiled(ctx, libraryID, libraryType, parsingRoots)
+		itemCache.Misfiled = state.hasMisfiled
+	}
+	// Now, as the file pass brings back some of what is remembered, and gives the
+	// files the names they have now.
+	if err := s.media.LoadRemembered(ctx, libraryID); err != nil {
+		s.logger.WarnContext(ctx, "list the items of missing files failed; trying again with the first new file",
+			"library_id", libraryID, "err", err)
+	}
+	if libraryType == "music" {
+		state.filesGone = !fullScan || state.lacks(filePaths)
+	}
+	if fullScan && libraryType == "music" {
+		s.takeAlbumsApart(ctx, libraryID, state, parsingRoots)
+	}
+	if libraryType == "audiobook" {
+		if fullScan {
+			s.takeBooksApart(ctx, libraryID, state, parsingRoots)
+		}
+		s.loadRetitledBooks(ctx, libraryID, state, parsingRoots)
 	}
 
 	// Process files concurrently using a semaphore (ADR-024).
@@ -710,10 +852,19 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	// drop it so a long enrichment phase doesn't hold a row per file. (Every
 	// reader was a file goroutine, and wg.Wait has seen them all finish.)
 	state.files = nil
+	s.renumberSongs(ctx, state)
+	s.keepRenamedBooks(ctx, state, parsingRoots)
+	s.showReplacedArt(ctx, libraryID, state)
+	if len(state.apart) > 0 {
+		if err := s.media.RemeasureAlbumsOf(ctx, state.apart); err != nil {
+			s.logger.WarnContext(ctx, "have albums measured again failed", "library_id", libraryID, "err", err)
+		}
+	}
 
 	// Post-scan stale-file detection: any file the DB thinks is active but
-	// wasn't encountered on disk (e.g. after a scan-path change) gets marked
-	// missing so the frontend stops serving broken stream URLs.
+	// wasn't encountered on disk gets marked missing so the frontend stops
+	// serving broken stream URLs. It is only deleted when a later scan, after
+	// the grace period, doesn't find it either (ADR-011).
 	//
 	// Two safeguards layered:
 	//
@@ -768,7 +919,14 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 		s.logger.WarnContext(ctx, "skipping orphan detection — active files could not be listed",
 			"library_id", libraryID, "err", activeErr)
 	case fullScan && (len(activeFiles) == 0 || len(walked) >= len(activeFiles)/2):
-		s.markOrphanedFiles(ctx, walked, activeFiles)
+		s.markOrphanedFiles(ctx, walked, activeFiles, paths)
+		// The file pass has brought back every missing file that is there again
+		// (see restoreItem). So this scan is the second one, at least, that
+		// didn't find what is still missing, and past the grace period those files
+		// are deleted. Only this library's: for the others nothing has looked.
+		if _, err := s.media.PromoteExpiredMissing(ctx, libraryID, s.missingFileGrace()); err != nil {
+			s.logger.WarnContext(ctx, "purge expired missing files failed", "library_id", libraryID, "err", err)
+		}
 	case fullScan:
 		s.logger.WarnContext(ctx, "skipping orphan detection — walk found far fewer files than expected (possible mount issue)",
 			"library_id", libraryID, "walked", len(walked), "db_active", len(activeFiles))
@@ -782,25 +940,9 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 		// same thing — a 4-file folder event in the 48k-track Music library.)
 		s.logger.DebugContext(ctx, "scoped scan — orphan detection skipped",
 			"library_id", libraryID, "walked", len(walked))
+		s.markReplacedFiles(ctx, walked, state.scopeIDs(), paths)
 	}
 
-	// Hard-delete files that have stayed status=missing past the grace period
-	// (ADR-011), then soft-delete items with no active files left. This used to
-	// hard-delete EVERY missing file at the end of every scan, scoped watcher
-	// scans included, so a file marked missing earlier in the same scan (an
-	// indexed file swapped in place for a playlist) was gone at once: no grace,
-	// and restoring the real file created a new item, leaving the old one —
-	// and its watch history — soft-deleted. Within the grace the file stays
-	// hidden (its item is soft-deleted below), and when the same content comes
-	// back processFile's unchanged-file paths heal the row and item in place
-	// (MarkFileActive + RestoreItemAncestry).
-	// Full scans only: PromoteExpiredMissing sweeps all libraries at once, and
-	// a burst of scoped scans shouldn't each repeat it. It logs its own count.
-	if fullScan {
-		if _, err := s.media.PromoteExpiredMissing(ctx, s.missingFileGrace()); err != nil {
-			s.logger.WarnContext(ctx, "purge expired missing files failed", "library_id", libraryID, "err", err)
-		}
-	}
 	// A directory scan cleans up only what it touched (each processed file's
 	// owner before and after, and their ancestors): the library-wide pass
 	// anti-joins every file of the library, and a burst of watcher or arr
@@ -817,6 +959,7 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	}
 
 	if s.agent != nil && len(enrichQueue) > 0 {
+		ctx := withFolderMemo(ctx) // the scan adds no more files
 		enrichConc := fileConcurrency
 		if enrichConc > 4 {
 			enrichConc = 4
@@ -847,7 +990,13 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	// files belong to (so an arr import still collapses promptly) without
 	// regrouping the whole library.
 	if fullScan {
+		if libraryType == "audiobook" {
+			s.joinRetitledBooks(ctx, libraryID, state, parsingRoots)
+		}
 		s.dedupeLibrary(ctx, libraryID, libraryType)
+		if libraryType == "music" {
+			s.giveOwnMetadata(ctx, libraryID, parsingRoots)
+		}
 	} else {
 		s.dedupeScope(ctx, libraryID, libraryType, state.scopeIDs())
 	}
@@ -986,8 +1135,8 @@ func (s *Scanner) dedupe(ctx context.Context, libraryID uuid.UUID, libraryType s
 //
 // With a scope (a directory scan) the author merge and the per-author walk
 // cover only the authors the scan touched; the library-wide single-query
-// passes below (cross-parent merge, phantom and empty-author prunes) run
-// either way.
+// passes below (cross-parent merge by title, phantom and empty-author prunes)
+// run either way.
 func (s *Scanner) dedupeAudiobookLibrary(ctx context.Context, libraryID uuid.UUID, scope []uuid.UUID) {
 	// Top-level: book_author rows.
 	authorDedup, err := s.dedupeTopLevel(ctx, "book_author", libraryID, scope)
@@ -1037,11 +1186,16 @@ func (s *Scanner) dedupeAudiobookLibrary(ctx context.Context, libraryID uuid.UUI
 	}
 
 	// Cross-parent audiobook merge: collapses dupes that the same-parent
-	// pass can't see (chapters of a multi-file book scanned with
-	// inconsistent AlbumArtist tags land under two different authors).
-	// Survivor is the row with playable content; the loser's chapters
+	// pass can't see: the books of an author with two folders and, on a full
+	// scan, those whose chapters lie in one folder. The loser's chapters
 	// reparent into the survivor before the loser is soft-deleted.
-	crossDedup, err := s.media.MergeCrossParentAudiobooks(ctx, libraryID)
+	crossDedup, err := s.mergeAudiobooks(ctx, libraryID)
+	if err == nil && scope == nil {
+		var inOneFolder media.DedupeResult
+		inOneFolder, err = s.media.MergeAudiobooksOfOneFolder(ctx, libraryID)
+		crossDedup.MergedItems += inOneFolder.MergedItems
+		crossDedup.ReparentedRows += inOneFolder.ReparentedRows
+	}
 	if err != nil {
 		s.logger.WarnContext(ctx, "cross-parent audiobook merge failed", "library_id", libraryID, "err", err)
 	} else if crossDedup.MergedItems > 0 || crossDedup.ReparentedRows > 0 {
@@ -1154,6 +1308,35 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	existing, fromSnapshot, existingErr := s.existingFile(ctx, path)
 	haveExisting := existingErr == nil
 
+	// A file that had gone missing is back, and its item with it: right away,
+	// as whatever looks for an item by name below would make a new one. If
+	// something else has the item's place by now, the file is filed there like
+	// a new one (displaced).
+	wasMissing, displaced := haveExisting && existing.Status != "active", false
+	if wasMissing {
+		if displaced, err = s.restoreItem(ctx, path, existing); err != nil {
+			return nil, nil, false, err
+		}
+	}
+
+	// A new file in a DVR library is a recording, unless somebody has put it
+	// there. One that is still running is left to the DVR worker, which adds it
+	// when it has finished, and asks for a scan then. Until then it can't be
+	// played, and in a watched library this scan runs seconds after the
+	// recording has started.
+	var (
+		recording media.Recording
+		recorded  bool // and not in the library yet
+	)
+	if libraryType == "dvr" && (!haveExisting || displaced) {
+		if recording, recorded, err = s.media.FindRecording(ctx, libraryID, path); err != nil {
+			return nil, nil, false, err
+		}
+		if recorded && recording.Running() {
+			return nil, nil, false, nil
+		}
+	}
+
 	// (Sticky-tombstone gate removed when "delete = hard delete"
 	// landed. status='deleted' rows can't exist anymore — a deletion
 	// is a real DELETE, so a known path always reflects an active or
@@ -1175,7 +1358,9 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	// Mtime is compared against the previous ScannedAt. Both UPSERT
 	// (CreateMediaFile / UpdateMediaFileTechnicalMetadata) and
 	// MarkMediaFileActive set scanned_at = NOW(), so the timestamp
-	// always reflects the most recent successful processing of this row.
+	// always reflects the most recent successful processing of this row,
+	// except where that may have caught the file half-way through a copy:
+	// confirmLater clears it then, so that the next scan doesn't stop here.
 	//
 	// healing records that this skip stood down for an orphan episode
 	// whose filename now parses. Such a file is byte-identical to last
@@ -1184,25 +1369,22 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	// time — a duplicate Info line, a second GetItem and a redundant
 	// MarkFileActive per healed file — before falling through again.
 	//
-	// A linked file whose last probe failed is the exception (see
-	// linkAwaitsProbe): it is probed again rather than skipped. So is a
+	// A linked file or a recording without probe data is the exception
+	// (see awaitsProbe): it is probed again rather than skipped. So is a
 	// link made or re-pointed since the row was last processed: the
 	// target's mtime and size say nothing about which file the link now
 	// leads to, and a scanned file replaced by a link to an older file of
 	// the same size would otherwise keep the old file's probe data for good.
 	healing := false
-	if haveExisting &&
+	if haveExisting && !displaced &&
 		existing.FileHash != nil &&
 		existing.FileSize == info.Size &&
 		info.ModTime.Before(existing.ScannedAt) &&
-		!s.linkAwaitsProbe(ctx, path, existing, fromSnapshot) &&
+		!s.awaitsProbe(ctx, libraryType, path, existing, fromSnapshot) &&
 		!mediastore.LinkChangedSince(s.mediaStore(), path, existing.ScannedAt) {
-		if existing.Status != "active" {
+		if wasMissing {
 			if err := s.media.MarkFileActive(ctx, existing.ID); err != nil {
 				s.logger.WarnContext(ctx, "mark file active failed", "path", path, "err", err)
-			}
-			if err := s.media.RestoreItemAncestry(ctx, existing.MediaItemID); err != nil {
-				s.logger.WarnContext(ctx, "restore ancestry failed", "path", path, "err", err)
 			}
 		}
 		// Even though the file is unchanged, the parent item may still
@@ -1220,7 +1402,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// the single case where "unchanged on disk" must not mean
 		// "nothing to do" — resolveUnchangedFile falls through to the
 		// slow path for it instead of skipping.
-		if item, file, skip := s.resolveUnchangedFile(ctx, libraryID, libraryType, path, existing); skip {
+		if item, file, skip := s.resolveUnchangedFile(ctx, libraryID, libraryType, path, existing, roots); skip {
 			return item, s.enrichFile(ctx, path, file, fromSnapshot), false, nil
 		}
 		healing = true
@@ -1229,6 +1411,23 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	hash, err := HashFileStore(ctx, s.mediaStore(), path, info.Size, info.ModTime)
 	if err != nil {
 		s.logger.WarnContext(ctx, "hash failed, proceeding without", "path", path, "err", err)
+	}
+
+	// Or it is back under another name. Its row moves along, and it is filed by
+	// the new name: usually that is the item it had, which is back for that. But
+	// the name may have been corrected.
+	renamedFrom := ""
+	if !haveExisting && hash != nil {
+		if moved, from, err := s.media.MoveMissingFile(ctx, libraryID, *hash, path); err == nil {
+			existing, haveExisting, wasMissing, healing, renamedFrom = moved, true, true, true, from
+			if displaced, err = s.restoreItem(ctx, path, existing); err != nil {
+				return nil, nil, false, err
+			}
+			recorded = recorded && displaced
+			s.replaceLostArtAbove(ctx, existing.MediaItemID, from, path, roots)
+		} else if !errors.Is(err, media.ErrNotFound) {
+			s.logger.WarnContext(ctx, "look for a moved file failed", "path", path, "err", err)
+		}
 	}
 
 	// Hash-based fast path: when mtime advanced (file was touched / synced)
@@ -1245,26 +1444,39 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	// processHomeVideo, same shape as the prior audiobook bug).
 	// A heal decided by the mtime skip above goes straight to the slow
 	// path: this block would only re-run the same gate.
-	if hash != nil && !healing && libraryType != "photo" && libraryType != "music" &&
+	//
+	// A file that the last scan left to be confirmed (confirmLater) comes
+	// here in every library: that scan did all the rest, and only its content
+	// is in question. Not in an audiobook library, where a cleared scanned_at
+	// can also ask for a new import (ForceReimportAudiobookFiles).
+	confirming := haveExisting && existing.ScannedAt.Unix() == 0 && libraryType != "audiobook"
+	if hash != nil && !healing && !displaced && (confirming || (libraryType != "photo" && libraryType != "music" &&
 		libraryType != "audiobook" && libraryType != "book" &&
-		libraryType != "manga" && libraryType != "home_video" {
+		libraryType != "manga" && libraryType != "home_video")) {
 		if haveExisting &&
 			existing.FileHash != nil && *existing.FileHash == *hash &&
 			(existing.DurationMS != nil || isImageFile(path)) {
-			wasInactive := existing.Status != "active"
 			if err := s.media.MarkFileActive(ctx, existing.ID); err != nil {
 				s.logger.WarnContext(ctx, "mark file active failed", "path", path, "err", err)
 			}
-			if wasInactive {
-				if err := s.media.RestoreItemAncestry(ctx, existing.MediaItemID); err != nil {
-					s.logger.WarnContext(ctx, "restore ancestry failed", "path", path, "err", err)
+			s.confirmLater(ctx, existing.ID, path, info, false)
+			// The hash covers the size, so a row with another size is wrong
+			// about the size alone: up to v3.2.1 a file replaced under its
+			// path kept its old one. Nothing past this point would put it
+			// right, and until it is, the mtime fast skip never applies and
+			// the stream route refuses the file if it is a link.
+			if existing.FileSize != info.Size {
+				if err := s.media.SetFileSize(ctx, existing.ID, info.Size); err != nil {
+					s.logger.WarnContext(ctx, "set file size failed", "path", path, "file_id", existing.ID, "err", err)
+				} else {
+					existing.FileSize = info.Size
 				}
 			}
 			// Same unchanged-file decision as the mtime fast skip above,
 			// orphan-heal gate included: an orphan episode that now
 			// parses has identical content to last scan, so it lands
 			// here too and must fall through for the same reason.
-			if item, file, skip := s.resolveUnchangedFile(ctx, libraryID, libraryType, path, existing); skip {
+			if item, file, skip := s.resolveUnchangedFile(ctx, libraryID, libraryType, path, existing, roots); skip {
 				return item, s.enrichFile(ctx, path, file, fromSnapshot), false, nil
 			}
 		}
@@ -1295,8 +1507,15 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		var probeErr error
 		if errors.Is(uerr, mediastore.ErrReferenceObject) {
 			probeErr = fmt.Errorf("%w: %w", ErrUnsafeContainer, uerr)
+		} else if isBookFile(path) {
+			// A book has no streams, and ffprobe takes the pages of an
+			// uncompressed comic for a video. What it is, its extension says, and
+			// processBook counts the pages.
+			if probe = (&ProbeResult{}); looksLikeReferenceContainer(path) {
+				probeErr = ErrUnsafeContainer
+			}
 		} else {
-			probe, probeErr = ProbeFile(ctx, probeSource)
+			probe, probeErr = s.ffprobe(ctx, probeSource)
 		}
 		if errors.Is(probeErr, ErrUnsafeContainer) {
 			// A playlist/reference file wearing a media extension. Unlike an
@@ -1317,6 +1536,8 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 					"path", path, "file_id", existing.ID)
 				if err := s.media.MarkMissing(ctx, existing.ID); err != nil {
 					s.logger.WarnContext(ctx, "mark missing failed", "path", path, "file_id", existing.ID, "err", err)
+				} else if err := s.media.SoftDeleteItemIfEmpty(ctx, existing.MediaItemID); err != nil {
+					s.logger.WarnContext(ctx, "hide item failed", "path", path, "item_id", existing.MediaItemID, "err", err)
 				}
 			}
 			return nil, nil, false, fmt.Errorf("refusing to index %s: %w", path, probeErr)
@@ -1342,12 +1563,25 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	// prevPhotoItem is the item an indexed photo file was on before this
 	// scan, so the item it leaves can show its remaining file.
 	var prevPhotoItem uuid.UUID
+	// former is the item the file is on, for what is looked up by it. So is own,
+	// but only while the file has the name that it was filed there by (ownItem).
+	var former, own *uuid.UUID
+	if haveExisting && !displaced {
+		former = formerItem(ctx, path, existing)
+		if renamedFrom == "" {
+			own = former
+		}
+	}
 	// naming is the edition label and stacked-part number a movie file's
 	// name carries (migration 00045); zero for every other kind of file.
 	var naming MovieNaming
 	if libraryType == "music" && isMusicFile(path) {
 		var musicErr error
-		item, musicTags, musicErr = s.processMusicHierarchy(ctx, libraryID, path, roots)
+		var entry *uuid.UUID
+		if haveExisting && !displaced {
+			entry = &existing.MediaItemID
+		}
+		item, musicTags, musicErr = s.processMusicHierarchy(ctx, libraryID, path, roots, entry)
 		if musicErr != nil {
 			return nil, nil, false, fmt.Errorf("music hierarchy for %s: %w", path, musicErr)
 		}
@@ -1357,7 +1591,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// (no album), and the existing video transcode + player
 		// pipeline handles playback.
 		var mvErr error
-		item, mvErr = s.processMusicVideo(ctx, libraryID, path, roots)
+		item, mvErr = s.processMusicVideo(ctx, libraryID, path, roots, own)
 		if mvErr != nil {
 			return nil, nil, false, fmt.Errorf("music video for %s: %w", path, mvErr)
 		}
@@ -1367,7 +1601,10 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// ffprobe at playback time; a richer author/series hierarchy
 		// is planned for v2.1.
 		var abErr error
-		item, abErr = s.processAudiobook(ctx, libraryID, path, roots)
+		if former == nil && haveExisting && !displaced {
+			former = movingItem(ctx, path)
+		}
+		item, abErr = s.processAudiobook(ctx, libraryID, path, roots, former, renamedFrom)
 		if abErr != nil {
 			return nil, nil, false, fmt.Errorf("audiobook for %s: %w", path, abErr)
 		}
@@ -1376,7 +1613,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// + others). Folder = show, file = episode; a file a feed
 		// subscription downloaded is named from the feed.
 		var pcErr error
-		item, pcErr = s.processPodcast(ctx, libraryID, path, roots)
+		item, pcErr = s.processPodcast(ctx, libraryID, path, roots, own)
 		if pcErr != nil {
 			return nil, nil, false, fmt.Errorf("podcast for %s: %w", path, pcErr)
 		}
@@ -1386,7 +1623,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// originally_available_at so the library page can sort by
 		// recording date (not scan date).
 		var hvErr error
-		item, hvErr = s.processHomeVideo(ctx, libraryID, path, roots, info.ModTime, probe.DurationMs)
+		item, hvErr = s.processHomeVideo(ctx, libraryID, path, roots, info.ModTime, probe.DurationMs, former, hash)
 		if hvErr != nil {
 			return nil, nil, false, fmt.Errorf("home video for %s: %w", path, hvErr)
 		}
@@ -1398,8 +1635,13 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// enrichment time (AniList primary instead of OpenLibrary)
 		// and at reader time (RTL / spread / vertical-scroll modes
 		// pre-selected from countryOfOrigin).
+		if former != nil { // so that it is found by the name it has now
+			if book, err := s.media.GetItem(ctx, *former); err == nil && s.nameNumberedBook(ctx, book, path, roots) {
+				own = nil // it belongs to the item that has the name
+			}
+		}
 		var bkErr error
-		item, bkErr = s.processBook(ctx, libraryID, path, roots)
+		item, bkErr = s.processBook(ctx, libraryID, path, roots, own)
 		if bkErr != nil {
 			return nil, nil, false, fmt.Errorf("book for %s: %w", path, bkErr)
 		}
@@ -1411,7 +1653,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// falls through to ParseAnimeAbsoluteFilename for fansub-style
 		// "Title - NN" files when the S##E## pattern misses.
 		var showErr error
-		item, showErr = s.processShowHierarchy(ctx, libraryID, path, roots)
+		item, showErr = s.processShowHierarchy(ctx, libraryID, path, roots, own)
 		if showErr != nil {
 			return nil, nil, false, fmt.Errorf("show hierarchy for %s: %w", path, showErr)
 		}
@@ -1453,7 +1695,11 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		if createErr != nil {
 			return nil, nil, false, fmt.Errorf("find or create item for %s: %w", path, createErr)
 		}
-	} else {
+	} else if item = s.recordingItem(ctx, libraryType, existing, haveExisting && !displaced); item != nil {
+		if item.Type == "movie" {
+			_, _, naming = parseMovieFilename(path)
+		}
+	} else if !recorded { // AddRecording below has the item for one
 		title, year := parseFilename(path)
 		itemType := fileTypeForLibrary(libraryType)
 		if itemType == "movie" {
@@ -1473,6 +1719,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 			Title:     title,
 			SortTitle: title,
 			Year:      year,
+			FilePath:  path,
 		}
 		if itemType == "movie" {
 			folderIDs := ParseFolderIDs(filepath.Base(filepath.Dir(path)))
@@ -1489,15 +1736,17 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 				movieParams.AniListID = &a
 			}
 		}
-		var createErr error
-		item, createErr = s.media.FindOrCreateItem(ctx, movieParams)
-		if createErr != nil {
-			return nil, nil, false, fmt.Errorf("find or create item for %s: %w", path, createErr)
+		if item = s.ownItem(ctx, libraryID, own, itemType); item == nil || !goesBy(item, title) {
+			var createErr error
+			item, createErr = s.media.FindOrCreateItem(ctx, movieParams)
+			if createErr != nil {
+				return nil, nil, false, fmt.Errorf("find or create item for %s: %w", path, createErr)
+			}
 		}
 	}
 
 	p := media.CreateFileParams{
-		MediaItemID:     item.ID,
+		KeepItem:        libraryType == "dvr" && !displaced,
 		FilePath:        path,
 		FileSize:        info.Size,
 		Container:       probe.Container,
@@ -1534,10 +1783,60 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		p.ReplayGainKnown = musicTags.TagsRead
 	}
 
-	file, isNew, err := s.media.CreateOrUpdateFile(ctx, p)
+	var (
+		file  *media.File
+		isNew bool
+	)
+	if recorded {
+		// The DVR worker didn't add it: the recording failed, or there was no
+		// DVR library then.
+		file, isNew, err = s.media.AddRecording(ctx, recording, p)
+	} else {
+		p.MediaItemID = item.ID
+		file, isNew, err = s.media.CreateOrUpdateFile(ctx, p)
+	}
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("upsert file: %w", err)
 	}
+	// AddRecording has picked the item. And a known recording can have been
+	// filed under one of its own meanwhile, by the DVR worker or another scan.
+	if item == nil || (p.KeepItem && file.MediaItemID != item.ID) {
+		if item, err = s.media.GetItem(ctx, file.MediaItemID); err != nil {
+			return nil, nil, false, fmt.Errorf("item of %s: %w", path, err)
+		}
+	}
+	if haveExisting && item != nil && file.MediaItemID != existing.MediaItemID && scanStateFrom(ctx).hasMisfiled(path) {
+		s.redrawAfter(ctx, existing.MediaItemID, item, roots)
+	}
+	if haveExisting && item != nil && libraryType == "home_video" && (renamedFrom != "" || file.MediaItemID != existing.MediaItemID) {
+		s.leaveOtherEvents(ctx, item.ID, path, roots)
+		if item.ID != existing.MediaItemID {
+			s.leaveOtherEvents(ctx, existing.MediaItemID, "", roots)
+		}
+	}
+	if renamedFrom != "" && file.MediaItemID == existing.MediaItemID {
+		s.followRename(ctx, libraryType, item, renamedFrom, path, roots)
+	}
+	// A file that is back can turn out to belong elsewhere, by its new name or
+	// tags. The item that came back for it is hidden again then. That of an
+	// audiobook only when the scan cleans up: it can still take the place of the
+	// new one (keepRenamedBooks).
+	if wasMissing && !displaced && file.MediaItemID != existing.MediaItemID {
+		if libraryType == "audiobook" {
+			scanStateFrom(ctx).touch(existing.MediaItemID)
+		} else if err := s.media.SoftDeleteItemIfEmpty(ctx, existing.MediaItemID); err != nil {
+			s.logger.WarnContext(ctx, "hide item failed", "path", path, "item_id", existing.MediaItemID, "err", err)
+		}
+	}
+	// The DVR worker adds a recording unread. To what waits for a scan to find
+	// something new (seek-bar thumbnails, the message about new content), it is
+	// new when it is first read.
+	if libraryType == "dvr" && haveExisting && existing.FileHash == nil &&
+		s.awaitsProbe(ctx, libraryType, path, existing, fromSnapshot) {
+		isNew = true
+	}
+	replaced := haveExisting && existing.FileHash != nil && hash != nil && *existing.FileHash != *hash
+	s.confirmLater(ctx, file.ID, path, info, replaced)
 	// The track's artist credits were stored from this read of its tags;
 	// remember that so an unchanged file isn't read again for them.
 	if musicTags != nil && musicTags.creditsStored && musicTags.TagsRead && s.credits != nil {
@@ -1601,6 +1900,26 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 	return item, file, isNew, nil
 }
 
+// copySettleTime is how long ago a file must have been written for one read of
+// it to count (see confirmLater). It allows for a copy that stalls.
+const copySettleTime = 10 * time.Minute
+
+// confirmLater has the next scan read a file again if this one may have caught
+// it half-way through a copy: it was written only minutes ago, or it replaces
+// the file that was at its path. The finished copy can look like the file that
+// was read here, because some programs reserve the full size before they write
+// the content, and set the original's old date at the end (Windows does). The
+// mtime fast skip would then keep the hash and streams of the half-written
+// file for good.
+func (s *Scanner) confirmLater(ctx context.Context, fileID uuid.UUID, path string, info mediastore.FileInfo, replaced bool) {
+	if !replaced && time.Since(info.ModTime) >= copySettleTime {
+		return
+	}
+	if err := s.media.RecheckFile(ctx, fileID); err != nil {
+		s.logger.WarnContext(ctx, "recheck file failed", "path", path, "file_id", fileID, "err", err)
+	}
+}
+
 // resolveUnchangedFile decides what processFile does with a file that
 // one of its two short-circuits (mtime+size fast skip, hash fast path)
 // considers unchanged. skip=true means return (item, file) as-is: the
@@ -1615,10 +1934,18 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 //
 // Both short-circuits call this so the decision can't drift between
 // them. A GetItem failure keeps today's behaviour: fast-skip.
-func (s *Scanner) resolveUnchangedFile(ctx context.Context, libraryID uuid.UUID, libraryType, path string, existing *media.File) (*media.Item, *media.File, bool) {
+func (s *Scanner) resolveUnchangedFile(ctx context.Context, libraryID uuid.UUID, libraryType, path string, existing *media.File, roots []string) (*media.Item, *media.File, bool) {
 	item, err := s.media.GetItem(ctx, existing.MediaItemID)
 	if err != nil {
 		return nil, nil, true
+	}
+	if s.isMisfiled(ctx, path, existing.ID) {
+		s.logger.InfoContext(ctx, "file shares an entry with something else — filing it anew",
+			"path", path, "item_id", item.ID, "title", item.Title)
+		return nil, nil, false
+	}
+	if s.nameNumberedBook(ctx, item, path, roots) {
+		return nil, nil, false
 	}
 	if s.orphanEpisodeNowParses(libraryType, item, path) {
 		s.logger.InfoContext(ctx, "orphan episode now parses — re-parenting",
@@ -1643,11 +1970,16 @@ func (s *Scanner) resolveUnchangedFile(ctx context.Context, libraryID uuid.UUID,
 		// And one scanned before featured-artist credits were stored
 		// gains them (one tag read per file, ever).
 		s.healTrackCredits(ctx, libraryID, item, existing, path)
+		// And its album and artist gain a new picture that lies beside it.
+		s.noticeArt(ctx, item, path, roots)
 	}
 	// Likewise a multi-file audiobook chapter imported before chapters were
 	// numbered.
 	if libraryType == "audiobook" {
 		s.healUnchangedChapter(ctx, item, existing, path)
+		s.nameUnchangedChapter(ctx, item, path)
+		// And its book gains a new cover that lies beside it.
+		s.noticeBookArt(ctx, item, path, roots)
 	}
 	// And an EPUB scanned before the OPF's title and author were read
 	// gains them (one read per file, ever).
@@ -1655,6 +1987,10 @@ func (s *Scanner) resolveUnchangedFile(ctx context.Context, libraryID uuid.UUID,
 	// And one whose cover was saved as raw SVG (an advanced EPUB) gets
 	// the image the SVG embeds.
 	s.healBookPoster(ctx, libraryType, item, path)
+	// And one that ffprobe was asked about loses what it has made of the pages,
+	// and one without a page count gets it.
+	s.healBookStreams(ctx, existing, path)
+	s.healPageCount(ctx, item, existing, path, roots)
 	// And an episode filed before multi-episode names were read gains its
 	// range ("S01E01-E02" → index_end 2).
 	s.healUnchangedEpisode(ctx, libraryType, item, path)
@@ -1696,6 +2032,18 @@ func (s *Scanner) orphanEpisodeNowParses(libraryType string, item *media.Item, p
 	}
 	_, ok := parseEpisodeIdentity(path)
 	return ok
+}
+
+// onlyFileOf returns id if the item has one file at most, else nil: which of
+// several files it was made for isn't known then.
+func (s *Scanner) onlyFileOf(ctx context.Context, id *uuid.UUID) *uuid.UUID {
+	if id == nil {
+		return nil
+	}
+	if files, err := s.media.GetFiles(ctx, *id); err != nil || len(files) > 1 {
+		return nil
+	}
+	return id
 }
 
 // loadFoldedTracks snapshots the tracks in libraryID that hold more than one
@@ -1830,8 +2178,9 @@ func (s *Scanner) persistPhotoEXIF(ctx context.Context, item *media.Item, path s
 // creates each level of the hierarchy. roots are the library's scan
 // roots; a file sitting directly in one gets no folder hint (see
 // showFolderHint).
-// If no parser matches, it falls back to creating a flat episode item.
-func (s *Scanner) processShowHierarchy(ctx context.Context, libraryID uuid.UUID, path string, roots []string) (*media.Item, error) {
+// If no parser matches, it falls back to creating a flat episode item. own is
+// for that one (ownItem): the others are found by their number.
+func (s *Scanner) processShowHierarchy(ctx context.Context, libraryID uuid.UUID, path string, roots []string, own *uuid.UUID) (*media.Item, error) {
 	identity, ok := parseEpisodeIdentity(path)
 	if !ok {
 		// No parser matched — fall back to flat episode. This parentless
@@ -1839,6 +2188,9 @@ func (s *Scanner) processShowHierarchy(ctx context.Context, libraryID uuid.UUID,
 		// rescan: once a parser change makes the name resolve, the heal
 		// gate routes the file back through here to be re-parented.
 		title, year := parseFilename(path)
+		if episode := s.ownItem(ctx, libraryID, own, "episode"); episode != nil && episode.ParentID == nil && goesBy(episode, title) {
+			return episode, nil
+		}
 		return s.media.FindOrCreateItem(ctx, media.CreateItemParams{
 			LibraryID: libraryID,
 			Type:      "episode",
@@ -1862,11 +2214,13 @@ func (s *Scanner) processShowHierarchy(ctx context.Context, libraryID uuid.UUID,
 	//        twice as `[ToonsHub] My Hero Academia` and then later
 	//        renamed to `My Hero Academia {tmdb-65930}` collapses
 	//        onto a single row);
-	//      - a fresh insert starts with the IDs already set, so the
-	//        enricher can `RefreshTV` directly instead of falling
-	//        back to a fuzzy title search that may miss.
+	//      - a fresh insert starts with the IDs already set. The
+	//        enricher reads the folder's name as well (inFolderName)
+	//        and looks the show up by its TMDB or AniList ID, instead
+	//        of a fuzzy title search that may miss.
 	showDir := showDirFromFile(path)
 	folderIDs := ParseFolderIDs(filepath.Base(showDir))
+	inSeasonFolder := filepath.Clean(showDir) != filepath.Clean(filepath.Dir(path))
 	createParams := media.CreateItemParams{
 		LibraryID: libraryID,
 		Type:      "show",
@@ -1878,7 +2232,8 @@ func (s *Scanner) processShowHierarchy(ctx context.Context, libraryID uuid.UUID,
 		// otherwise each newly imported episode re-creates an unmatched
 		// duplicate show from the folder title. Empty for a file that
 		// sits directly in a library root.
-		FolderPath: showFolderHint(showDir, roots),
+		FolderPath:   showFolderHint(showDir, roots),
+		FolderShared: !inSeasonFolder,
 	}
 	if folderIDs.TMDBID > 0 {
 		t := folderIDs.TMDBID
@@ -1922,17 +2277,22 @@ func (s *Scanner) processShowHierarchy(ctx context.Context, libraryID uuid.UUID,
 	if episodeTitle == "" {
 		episodeTitle = defaultEpisodeTitle(episodeNum, identity.episodeEnd)
 	}
+	moving := movingItem(ctx, path)
 	episode, err := s.media.FindOrCreateHierarchyItem(ctx, media.CreateItemParams{
-		LibraryID: libraryID,
-		Type:      "episode",
-		Title:     episodeTitle,
-		SortTitle: episodeTitle,
-		ParentID:  &season.ID,
-		Index:     &episodeNum,
+		LibraryID:  libraryID,
+		Type:       "episode",
+		Title:      episodeTitle,
+		SortTitle:  episodeTitle,
+		ParentID:   &season.ID,
+		Index:      &episodeNum,
+		FormerItem: moving,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("find or create episode %d for season %d of %q: %w",
 			episodeNum, seasonNum, showTitle, err)
+	}
+	if moving != nil && *moving == episode.ID {
+		s.dropEpisodeThumb(ctx, episode.ID, path)
 	}
 	s.applyEpisodeRange(ctx, episode, identity, path)
 
@@ -2056,7 +2416,7 @@ func (s *Scanner) healUnchangedEpisode(ctx context.Context, libraryType string, 
 // roots. A library root is never a show folder: for a file sitting
 // directly in the root (a flat fansub layout, "/anime/[Moozzi2]
 // Mushishi-01 [BD].mkv") the hint would be the root itself, and
-// FindShowByFolderPrefix with that prefix matches every chained file in
+// ListShowsInFolder with that prefix matches every chained file in
 // the library and returns an arbitrary show. Every title key misses for
 // a show none of whose files has ever parsed — exactly the all-orphan
 // set the heal gate routes through here in one scan — so without this
@@ -2069,6 +2429,16 @@ func showFolderHint(showDir string, roots []string) string {
 		}
 	}
 	return showDir + string(filepath.Separator)
+}
+
+// fileGone reports whether a library no longer has a file: it isn't there any
+// more, or it lies outside the library's folders, as these were changed.
+func (s *Scanner) fileGone(ctx context.Context, path string, roots []string) bool {
+	if !s.isAllowedPath(path, roots) {
+		return true
+	}
+	_, err := mediastore.StatFile(ctx, s.mediaStore(), path)
+	return errors.Is(err, mediastore.ErrNotFound)
 }
 
 // isAllowedPath validates that a path is under one of the library roots.
@@ -2084,17 +2454,45 @@ func (s *Scanner) isAllowedPath(path string, roots []string) bool {
 	return false
 }
 
-// linkAwaitsProbe reports whether f, the indexed row for path, is a file
-// reached through a symbolic link whose last probe recorded nothing (no
-// stream, no picture size): the minimal-metadata row a failed ffprobe
-// leaves. The stream and download routes refuse such a linked file (a
-// planted link to a non-media file looks exactly like it), so for a
-// debrid / rclone mount that was briefly unreadable at scan time the mtime
-// fast skip would leave a real title unplayable for good. processFile
-// probes it again instead. Only ffprobe's kinds of file count (images and
-// books are judged another way), and the link check, an lstat, runs only
-// for an unprobed row.
-func (s *Scanner) linkAwaitsProbe(ctx context.Context, path string, f *media.File, fromSnapshot bool) bool {
+// recordingItem returns the item that a known file of a DVR library is on, and
+// nil for a new file or in another library. The DVR worker names a recording's
+// item from the programme guide and links the recording to it. The file's name
+// has only the title and the time, so for an episode an item found by that name
+// is another one: it would take the file, and the recording would lead to an
+// item that is empty and then deleted.
+func (s *Scanner) recordingItem(ctx context.Context, libraryType string, existing *media.File, known bool) *media.Item {
+	if libraryType != "dvr" || !known {
+		return nil
+	}
+	item, err := s.media.GetItem(ctx, existing.MediaItemID)
+	if err != nil {
+		// Deleted while the file was away. It is back, so the item is too.
+		if err := s.media.RestoreItemAncestry(ctx, existing.MediaItemID); err != nil {
+			s.logger.WarnContext(ctx, "restore ancestry failed", "path", existing.FilePath, "err", err)
+		}
+		if item, err = s.media.GetItem(ctx, existing.MediaItemID); err != nil {
+			return nil
+		}
+	}
+	return item
+}
+
+// awaitsProbe reports whether f, the indexed row for path, has nothing from a
+// probe (no stream, no picture size: the minimal-metadata row a failed ffprobe
+// leaves) and is a file that mustn't be left that way by the mtime fast skip.
+// processFile probes it again instead.
+//
+// One is a file reached through a symbolic link. The stream and download
+// routes refuse such a linked file (a planted link to a non-media file looks
+// exactly like it), so for a debrid / rclone mount that was briefly unreadable
+// at scan time a real title would stay unplayable for good. The other is a DVR
+// recording: up to v3.2.1, importing one that a scan had just read cleared its
+// codecs and duration. Any other file stays skipped, so that a corrupt one
+// isn't probed on every scan.
+//
+// Only ffprobe's kinds of file count (images and books are judged another
+// way), and the link check, an lstat, runs only for an unprobed row.
+func (s *Scanner) awaitsProbe(ctx context.Context, libraryType, path string, f *media.File, fromSnapshot bool) bool {
 	if f == nil || !validExtensions[strings.ToLower(filepath.Ext(path))] {
 		return false
 	}
@@ -2104,7 +2502,7 @@ func (s *Scanner) linkAwaitsProbe(ctx context.Context, path string, f *media.Fil
 			probed = p
 		}
 	}
-	return !probed && mediastore.IsSymlink(s.mediaStore(), path)
+	return !probed && (libraryType == "dvr" || mediastore.IsSymlink(s.mediaStore(), path))
 }
 
 // numericNameRE matches filenames that are purely digits (e.g. Blu-ray stream "00000").
@@ -2500,11 +2898,58 @@ func (s *Scanner) parentNeedsEnrich(ctx context.Context, item *media.Item) bool 
 	return false
 }
 
-// markOrphanedFiles deletes the library's DB-active files (active, as listed
+// restoreItem brings back the item of a file that had gone missing, with the
+// items above it. displaced: something else has its place by now, a new item of
+// the same title or a new episode of the same number, and there can't be two. On
+// an error the file stays missing, for the next scan.
+func (s *Scanner) restoreItem(ctx context.Context, path string, f *media.File) (displaced bool, err error) {
+	err = s.media.RestoreItemAncestry(ctx, f.MediaItemID)
+	if errors.Is(err, media.ErrConflict) {
+		s.logger.InfoContext(ctx, "a file is back, but something else has the place of its item; filing it by its name",
+			"path", path, "item_id", f.MediaItemID, "err", err)
+		return true, nil
+	}
+	return false, err
+}
+
+// markReplacedFiles is what a directory scan does about files that are gone: of
+// the items it has touched, it looks for versions that aren't there any more. That
+// is the old file when a better copy of a film has come. It would still be offered
+// otherwise, and perhaps be the one to play, until the next full scan.
+func (s *Scanner) markReplacedFiles(ctx context.Context, seenPaths []string, items []uuid.UUID, roots []string) {
+	versions, err := s.media.ListVersions(ctx, items)
+	if err != nil {
+		s.logger.WarnContext(ctx, "look for replaced files failed", "err", err)
+		return
+	}
+	seen := make(map[string]struct{}, len(seenPaths))
+	for _, p := range seenPaths {
+		seen[p] = struct{}{}
+	}
+	for _, f := range versions {
+		if _, ok := seen[f.FilePath]; ok || !s.fileGone(ctx, f.FilePath, roots) {
+			continue
+		}
+		if err := s.media.MarkMissing(ctx, f.ID); err != nil {
+			s.logger.WarnContext(ctx, "mark replaced file missing failed", "file_id", f.ID, "path", f.FilePath, "err", err)
+			continue
+		}
+		s.logger.InfoContext(ctx, "a version of an item is gone; marked it missing",
+			"file_id", f.ID, "path", f.FilePath, "item_id", f.MediaItemID)
+	}
+}
+
+// markOrphanedFiles takes the library's DB-active files (active, as listed
 // once the file pass finished) that were not seen during the current scan
-// pass, and soft-deletes parent items that have no remaining files. This
-// handles scan-path changes and removed media.
-func (s *Scanner) markOrphanedFiles(ctx context.Context, seenPaths []string, active []media.FileRef) {
+// pass out of the library, and hides the items that have no other file.
+//
+// A file that should be in the library's folders is missing. It may only be
+// away, with its drive or mount, so its row stays for the grace period
+// (PromoteExpiredMissing), and when it is found again, its item is back with
+// the watch progress and all edits. A file outside the folders is one because
+// they were changed. It is deleted: the row would keep the file from another
+// library that has the folder now.
+func (s *Scanner) markOrphanedFiles(ctx context.Context, seenPaths []string, active []media.FileRef, roots []string) {
 	seen := make(map[string]struct{}, len(seenPaths))
 	for _, p := range seenPaths {
 		seen[p] = struct{}{}
@@ -2513,18 +2958,22 @@ func (s *Scanner) markOrphanedFiles(ctx context.Context, seenPaths []string, act
 	affected := map[uuid.UUID]struct{}{}
 	for _, f := range active {
 		if _, ok := seen[f.FilePath]; !ok {
-			if err := s.media.DeleteFile(ctx, f.ID); err != nil {
-				s.logger.WarnContext(ctx, "delete orphaned file",
-					"file_id", f.ID, "path", f.FilePath, "err", err)
+			missing, retire := s.isAllowedPath(f.FilePath, roots), s.media.DeleteFile
+			if missing {
+				retire = s.media.MarkMissing
+			}
+			if err := retire(ctx, f.ID); err != nil {
+				s.logger.WarnContext(ctx, "take orphaned file out of the library",
+					"file_id", f.ID, "path", f.FilePath, "missing", missing, "err", err)
 			} else {
-				s.logger.InfoContext(ctx, "deleted orphaned file",
-					"file_id", f.ID, "path", f.FilePath)
+				s.logger.InfoContext(ctx, "took orphaned file out of the library",
+					"file_id", f.ID, "path", f.FilePath, "missing", missing)
 				affected[f.MediaItemID] = struct{}{}
 			}
 		}
 	}
 
-	// Cascade: soft-delete parent items with no remaining files.
+	// Cascade: soft-delete parent items with no file left that is there.
 	for itemID := range affected {
 		if err := s.media.SoftDeleteItemIfEmpty(ctx, itemID); err != nil {
 			s.logger.WarnContext(ctx, "soft-delete empty item after orphan removal",

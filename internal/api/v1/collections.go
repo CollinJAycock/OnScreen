@@ -185,6 +185,7 @@ type collectionItemResponse struct {
 	PosterPath *string  `json:"poster_path,omitempty"`
 	DurationMS *int64   `json:"duration_ms,omitempty"`
 	Position   int32    `json:"position"`
+	UpdatedAt  int64    `json:"updated_at"` // the poster's version (see HubItem)
 }
 
 // List handles GET /api/v1/collections.
@@ -618,6 +619,7 @@ func (h *CollectionHandler) Items(w http.ResponseWriter, r *http.Request) {
 				Rating:     rating,
 				PosterPath: row.PosterPath,
 				DurationMS: row.DurationMs,
+				UpdatedAt:  timestamptzToMilli(row.UpdatedAt),
 			})
 		}
 		respond.List(w, r, out, total, "")
@@ -668,6 +670,7 @@ func (h *CollectionHandler) Items(w http.ResponseWriter, r *http.Request) {
 			Rating:     rating,
 			PosterPath: row.PosterPath,
 			DurationMS: row.DurationMs,
+			UpdatedAt:  timestamptzToMilli(row.UpdatedAt),
 			Position:   row.Position,
 		})
 	}

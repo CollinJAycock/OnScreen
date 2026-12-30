@@ -698,6 +698,7 @@
             <PosterCard
               title={item.title}
               posterPath={item.poster_path}
+              posterVersion={item.updated_at}
               subtitle={item.year ? String(item.year) : undefined}
               progressRatio={badge?.progress ?? undefined}
               watched={badge?.watched ?? false}

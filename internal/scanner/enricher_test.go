@@ -201,6 +201,14 @@ type mockArtwork struct {
 	thumbErr   error
 }
 
+func (m *mockArtwork) Load(_ context.Context, url string) ([]byte, error) {
+	return []byte(url), m.posterErr
+}
+func (m *mockArtwork) ChoosePoster(_ context.Context, _ uuid.UUID, _ []byte, _ string) (string, error) {
+	return m.posterPath, m.posterErr
+}
+func (m *mockArtwork) IsChosen(context.Context, string) bool { return false }
+
 func (m *mockArtwork) DownloadPoster(_ context.Context, _ uuid.UUID, _, _ string) (string, error) {
 	if m.posterErr != nil {
 		return "", m.posterErr
@@ -224,6 +232,13 @@ func (m *mockArtwork) ReplacePoster(_ context.Context, _ uuid.UUID, _, _ string)
 		return "", m.posterErr
 	}
 	return m.posterPath, nil
+}
+
+func (m *mockArtwork) ReplaceFanart(_ context.Context, _ uuid.UUID, _, _ string) (string, error) {
+	if m.fanartErr != nil {
+		return "", m.fanartErr
+	}
+	return m.fanartPath, nil
 }
 
 func (m *mockArtwork) ReplaceShowPoster(_ context.Context, _ uuid.UUID, _, _ string) (string, error) {
@@ -1688,6 +1703,34 @@ func TestEnrichMovie_LockedRowIsNotMergedAway(t *testing.T) {
 	}
 }
 
+// A film that was recorded twice, with slightly different titles in the
+// programme guide, is one film to TMDB. The recordings keep an item each all the
+// same, so that Watch opens the right one.
+func TestEnrichMovie_RecordingIsNotMergedIntoAnother(t *testing.T) {
+	year := 2010
+	for _, known := range []string{"TMDB id", "title and year"} {
+		t.Run(known, func(t *testing.T) {
+			updater := newMockUpdater()
+			first := &media.Item{ID: uuid.New(), Type: "movie", Title: "The Way", Year: &year}
+			again := &media.Item{ID: uuid.New(), Type: "movie", Title: "The Way (2010)"}
+			updater.items[first.ID], updater.items[again.ID] = first, again
+			if known == "TMDB id" {
+				updater.itemByTMDB = map[int]*media.Item{41442: first}
+			} else {
+				updater.titleYearMatch = first
+			}
+			agent := &mockAgent{searchMovieResult: &metadata.MovieResult{TMDBID: 41442, Title: "The Way", Year: year}}
+			file := &media.File{ID: uuid.New(), MediaItemID: again.ID, FilePath: "/dvr/The Way (2010) - 2026-12-26 2000 [abcd1234].mp4", Status: "active"}
+			if err := newTestEnricher(agent, updater, nil).enrichMovie(context.Background(), agent, again, file); err != nil {
+				t.Fatalf("enrichMovie: %v", err)
+			}
+			if len(updater.mergeCalls) != 0 || len(updater.updateCalls) != 0 {
+				t.Errorf("merged %+v and updated %+v, want neither", updater.mergeCalls, updater.updateCalls)
+			}
+		})
+	}
+}
+
 // TestMatchItem_Movie_MergesWhenTitleYearSiblingExists guards the
 // second pre-flight: an NFO-only sibling already owns the canonical
 // (title, year) tuple but has no TMDB id, so the by-tmdb pre-flight
@@ -1839,6 +1882,11 @@ func TestEnricher_artistDirFromTrack(t *testing.T) {
 			trackPath: "/music/A/AC+DC/album/track.flac",
 			want:      "/music/A/AC+DC",
 		},
+		{
+			name:      "no folder at all: nothing is written above the library",
+			trackPath: "/music/track.flac",
+			want:      "/music",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1869,7 +1917,7 @@ func (m *mockMusicAgent) SearchArtist(_ context.Context, _ string) (*metadata.Ar
 	m.searches++
 	return &metadata.ArtistResult{Name: "X", ThumbURL: "https://example/thumb.jpg"}, nil
 }
-func (m *mockMusicAgent) SearchAlbum(_ context.Context, _, _ string) (*metadata.AlbumResult, error) {
+func (m *mockMusicAgent) SearchAlbums(_ context.Context, _, _ string) ([]metadata.AlbumResult, error) {
 	return nil, nil
 }
 func (m *mockMusicAgent) calls() int {
@@ -1881,7 +1929,7 @@ func (m *mockMusicAgent) calls() int {
 // TestEnricher_enrichMusicOnce_ForceReenrichBypassesCache locks the
 // QA-driven fix: a manual /items/{id}/enrich on an artist after data
 // corruption (NULL'd poster_path, wrong match) was silently no-op'ing
-// because the in-process musicAttempted cache from a prior scan was
+// because the in-process memory of the lookups (musicAnswered) from a prior scan was
 // outliving the original scan. Operator override (force-reenrich in
 // ctx) must bypass the cache; scan-time callers without the override
 // still benefit from coalescing.
@@ -2177,7 +2225,7 @@ func TestSearchShow_AnimeCrossHarvestsTMDBID(t *testing.T) {
 	)
 	enricher.SetAniListFn(func() AniListAgent { return anilist })
 
-	res := enricher.searchShow(context.Background(), tmdb, "Solo Leveling", 2024, true)
+	res := enricher.searchShow(context.Background(), tmdb, "Solo Leveling", 2024, true, folderName{})
 	if res == nil {
 		t.Fatal("expected non-nil result, got nil")
 	}
@@ -2220,7 +2268,7 @@ func TestSearchShow_NonAnimeStaysFirstMatch(t *testing.T) {
 		return anilist
 	})
 
-	res := enricher.searchShow(context.Background(), tmdb, "Show", 2020, false)
+	res := enricher.searchShow(context.Background(), tmdb, "Show", 2020, false, folderName{})
 	if res == nil || res.TMDBID != 100 {
 		t.Fatalf("got %+v, want TMDB result", res)
 	}
@@ -2261,7 +2309,7 @@ func TestSearchShow_AnimeCrossRefTriesAniListNames(t *testing.T) {
 	e := NewEnricher(func() metadata.Agent { return tmdb }, nil, nil, nil, slog.Default())
 	e.SetAniListFn(func() AniListAgent { return anilist })
 
-	res := e.searchShow(context.Background(), tmdb, "Shingeki no Kyojin", 2013, true)
+	res := e.searchShow(context.Background(), tmdb, "Shingeki no Kyojin", 2013, true, folderName{})
 	if res == nil || res.AniListID != 16498 || res.TMDBID != 1429 {
 		t.Fatalf("got %+v, want AniList 16498 with TMDB 1429 harvested", res)
 	}
@@ -2291,7 +2339,7 @@ func TestSearchShow_NonAnimeAniListMustNameTheShow(t *testing.T) {
 			e.SetAniListFn(func() AniListAgent { return &stubAniListAgent{result: monster} })
 			e.SetTVDBFallbackFn(func() TVDBFallback { return &mockTVDB{searchSeriesResult: tvdbShow} })
 
-			res := e.searchShow(context.Background(), tmdb, "Monster", tc.year, false)
+			res := e.searchShow(context.Background(), tmdb, "Monster", tc.year, false, folderName{})
 			if res == nil || res.AniListID != tc.wantAL || res.TVDBID != tc.wantTVD {
 				t.Fatalf("got %+v, want AniList %d / TVDB %d", res, tc.wantAL, tc.wantTVD)
 			}

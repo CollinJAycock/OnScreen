@@ -1,6 +1,6 @@
 // cmd/worker is the OnScreen transcode and maintenance worker entrypoint.
-// It handles: partition management, missing file cleanup, metadata refresh,
-// session cleanup, and (Phase 2) FFmpeg transcode jobs.
+// It handles: partition management, session cleanup, and (Phase 2) FFmpeg
+// transcode jobs.
 package main
 
 import (
@@ -19,7 +19,6 @@ import (
 	"github.com/onscreen/onscreen/internal/config"
 	"github.com/onscreen/onscreen/internal/db"
 	"github.com/onscreen/onscreen/internal/db/gen"
-	"github.com/onscreen/onscreen/internal/domain/media"
 	"github.com/onscreen/onscreen/internal/domain/settings"
 	"github.com/onscreen/onscreen/internal/observability"
 	"github.com/onscreen/onscreen/internal/transcode"
@@ -104,7 +103,7 @@ func run() error {
 	}
 	defer rwPool.Close()
 
-	// Merge cluster-wide System settings (partition retention, missing-file grace)
+	// Merge cluster-wide System settings (partition retention)
 	// over the env-derived config so a standalone worker honours the same admin
 	// overrides as the server. Node/site-specific config stays env. Done before
 	// the workers below read cfg. SystemConfig is plaintext (not a secret), so no
@@ -134,21 +133,10 @@ func run() error {
 
 	// ── Domain services ──────────────────────────────────────────────────────
 	queries := gen.New(rwPool)
-	rwMQ := &mediaAdapter{q: queries}
-	mediaSvc := media.NewService(rwMQ, rwMQ, logger)
 	sessionSvc := &sessionCleanupAdapter{q: queries}
 
 	// ── Workers ───────────────────────────────────────────────────────────────
 	partitionWorker := worker.NewPartitionWorker(rwPool, &hotRetainMonths{cfg: cfg}, logger)
-
-	gracePeriodProvider := &hotGracePeriod{cfg: cfg}
-
-	missingWorker := worker.NewMissingFilesWorker(
-		mediaSvc,
-		gracePeriodProvider,
-		5*time.Minute,
-		logger,
-	)
 
 	sessionWorker := worker.NewSessionCleanupWorker(
 		sessionSvc,
@@ -277,10 +265,6 @@ func run() error {
 		return nil
 	})
 	g.Go(func() error {
-		missingWorker.Run(gCtx)
-		return nil
-	})
-	g.Go(func() error {
 		sessionWorker.Run(gCtx)
 		return nil
 	})
@@ -293,15 +277,6 @@ func run() error {
 	}
 	logger.Info("worker stopped")
 	return nil
-}
-
-// hotGracePeriod adapts config to the GracePeriodProvider interface.
-type hotGracePeriod struct {
-	cfg *config.Config
-}
-
-func (h *hotGracePeriod) MissingFileGracePeriod() time.Duration {
-	return h.cfg.MissingFileGracePeriod
 }
 
 // hotRetainMonths adapts config to the RetainMonthsProvider interface so the
@@ -317,17 +292,13 @@ func (h *hotRetainMonths) RetainMonths() int {
 
 // applyWorkerSystemSettings overrides env-derived config with the cluster-wide
 // System settings an admin set in the UI, for the subset the worker consumes:
-// partition retention and the missing-file grace period. Mirrors the server's
-// applySystemSettings so a standalone worker and the server agree on policy. A
-// nil field keeps the env value. Restart-required.
+// partition retention. Mirrors the server's applySystemSettings so a standalone
+// worker and the server agree on policy. A nil field keeps the env value.
+// Restart-required.
 func applyWorkerSystemSettings(cfg *config.Config, sys settings.SystemConfig, logger *slog.Logger) {
 	changed := 0
 	if sys.RetainMonths != nil && *sys.RetainMonths > 0 {
 		cfg.RetainMonths = *sys.RetainMonths
-		changed++
-	}
-	if sys.MissingFileGraceMinutes != nil && *sys.MissingFileGraceMinutes > 0 {
-		cfg.MissingFileGracePeriod = time.Duration(*sys.MissingFileGraceMinutes) * time.Minute
 		changed++
 	}
 	if changed > 0 {

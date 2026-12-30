@@ -60,6 +60,7 @@ type FavoriteItemResponse struct {
 	ThumbPath   *string `json:"thumb_path,omitempty"`
 	DurationMS  *int64  `json:"duration_ms,omitempty"`
 	FavoritedAt int64   `json:"favorited_at"`
+	UpdatedAt   int64   `json:"updated_at"` // the pictures' version (see HubItem)
 }
 
 // List handles GET /api/v1/favorites.
@@ -131,6 +132,7 @@ func (h *FavoritesHandler) List(w http.ResponseWriter, r *http.Request) {
 			ThumbPath:   row.ThumbPath,
 			DurationMS:  row.DurationMs,
 			FavoritedAt: favAt,
+			UpdatedAt:   timestamptzToMilli(row.UpdatedAt),
 		})
 	}
 

@@ -216,6 +216,13 @@ describe('buildCastMediaInfo', () => {
     ]);
   });
 
+  it('has the version of the poster in its URL (a Chromecast keeps what it loaded)', () => {
+    const got = buildCastMediaInfo({ ...goodItem, updated_at: 1767000000000 }, goodFile, 'https://o.example', 'tok');
+    expect(got!.metadata.images).toEqual([
+      { url: 'https://o.example/artwork/Movies/Big%20Buck%20Bunny/poster.jpg?v=1767000000000&w=600&token=tok' },
+    ]);
+  });
+
   it('puts the asset token on the poster URL (the receiver has no cookies)', () => {
     const got = buildCastMediaInfo(goodItem, goodFile, 'https://o.example', 'v4.local.a+b');
     expect(got!.metadata.images).toEqual([

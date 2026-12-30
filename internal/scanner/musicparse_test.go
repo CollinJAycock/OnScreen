@@ -256,6 +256,11 @@ func TestParseReplayGain(t *testing.T) {
 		{"  -3.0 dB  ", floatPtr(-3.0)},
 		{"", nil},
 		{"garbage", nil},
+		{"+64.82 dB", floatPtr(64.82)}, // metaflac's for silence
+		{"nan dB", nil},
+		{"-inf dB", nil},
+		{"99999 dB", nil},
+		{"-201 dB", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.in, func(t *testing.T) {
@@ -354,6 +359,10 @@ func TestParseReplayGainPeak_EdgeCases(t *testing.T) {
 		{"empty", "", nil},
 		{"garbage", "loud", nil},
 		{"nil", nil, nil},
+		{"counted in samples", "32767", nil},
+		{"not a number", "nan", nil},
+		{"infinite", "inf", nil},
+		{"negative", "-0.5", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

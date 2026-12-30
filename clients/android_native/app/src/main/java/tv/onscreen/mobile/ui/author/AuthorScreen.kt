@@ -205,6 +205,7 @@ private fun AuthorContent(
                 BookCard(
                     title = s.title,
                     posterPath = s.poster_path,
+                    posterVersion = s.updated_at,
                     serverUrl = ui.serverUrl,
                     onClick = { onOpenSeries(s.id) },
                 )
@@ -219,6 +220,7 @@ private fun AuthorContent(
                 BookCard(
                     title = b.title,
                     posterPath = b.poster_path,
+                    posterVersion = b.updated_at,
                     year = b.year,
                     serverUrl = ui.serverUrl,
                     onClick = { onOpenBook(b.id) },
@@ -241,6 +243,8 @@ fun BookCard(
     posterPath: String?,
     year: Int? = null,
     serverUrl: String,
+    /** The updated_at that came with [posterPath] (see artworkUrl). */
+    posterVersion: Any? = null,
     onClick: () -> Unit,
 ) {
     Column(
@@ -255,7 +259,7 @@ fun BookCard(
         ) {
             if (!posterPath.isNullOrEmpty() && serverUrl.isNotEmpty()) {
                 AsyncImage(
-                    model = artworkUrl(serverUrl, posterPath, width = 320),
+                    model = artworkUrl(serverUrl, posterPath, width = 320, version = posterVersion),
                     contentDescription = title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),

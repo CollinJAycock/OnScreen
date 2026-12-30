@@ -308,7 +308,7 @@ func TestProcessMusicHierarchy_StoresFeaturedCredits(t *testing.T) {
 	defer func() { readTagFrom = orig }()
 
 	scan := func() *media.Item {
-		track, tags, err := s.processMusicHierarchy(context.Background(), libID, path, []string{dir})
+		track, tags, err := s.processMusicHierarchy(context.Background(), libID, path, []string{dir}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

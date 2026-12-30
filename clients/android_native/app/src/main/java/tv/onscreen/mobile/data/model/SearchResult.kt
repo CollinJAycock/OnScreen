@@ -11,4 +11,6 @@ data class SearchResult(
     val year: Int? = null,
     val poster_path: String? = null,
     val thumb_path: String? = null,
+    /** The version of the pictures (see artworkUrl); 0 from an older server. */
+    val updated_at: Long = 0,
 )

@@ -410,13 +410,17 @@ func collapseSpace(s string) string {
 // the OPF (so callers can resolve relative manifest hrefs against
 // path.Dir(opfPath)).
 func openEpubPackage(epubPath string) (epubPackage, string, bool) {
-	var pkg epubPackage
 	r, err := zip.OpenReader(epubPath)
 	if err != nil {
-		return pkg, "", false
+		return epubPackage{}, "", false
 	}
 	defer r.Close()
+	return readEpubPackage(&r.Reader)
+}
 
+// readEpubPackage is openEpubPackage for an archive that is open already.
+func readEpubPackage(r *zip.Reader) (epubPackage, string, bool) {
+	var pkg epubPackage
 	// Step 1: container.xml → first rootfile path.
 	var container epubContainer
 	if !readZipXML(r, "META-INF/container.xml", &container) || len(container.Rootfiles) == 0 {
@@ -451,7 +455,7 @@ var errEpubTooManyElements = errors.New("epub: too many XML elements")
 // XML, over maxEpubXMLBytes or maxEpubXMLElements) return false silently —
 // the caller handles "we couldn't read this EPUB" by treating it as an empty
 // book, same way unreadable CBZs are handled.
-func readZipXML(r *zip.ReadCloser, entryName string, dst any) bool {
+func readZipXML(r *zip.Reader, entryName string, dst any) bool {
 	for _, f := range r.File {
 		if f.Name != entryName {
 			continue

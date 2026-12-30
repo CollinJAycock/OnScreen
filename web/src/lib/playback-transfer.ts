@@ -18,6 +18,7 @@ export interface TransferItemDetail {
   parent_id?: string | null;
   duration_ms?: number | null;
   poster_path?: string | null;
+  updated_at?: number;
   files?: { id: string; chapters?: Chapter[] }[];
 }
 
@@ -49,6 +50,7 @@ export function transferAction(detail: TransferItemDetail, positionMs: number): 
         album: undefined,
         durationMS: detail.duration_ms ?? undefined,
         posterPath: detail.poster_path ?? undefined,
+        posterVersion: detail.updated_at,
         audiobook: transferAudiobook(detail),
       },
       startMS: transferStartMs(positionMs, detail.duration_ms),

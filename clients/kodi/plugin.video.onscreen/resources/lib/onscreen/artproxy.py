@@ -4,8 +4,11 @@ Why: /artwork/* needs a credential, and the only one that fits in a URL is the
 asset token, which lasts 24 h. Kodi caches images by URL, so a token in the
 URL would make it download every poster again each day and keep the old
 copies. Through the proxy the URL Kodi sees is stable,
-http://127.0.0.1:<port>/artwork/<path>?w=500, and the proxy adds the
-current access token as a header on its way to the server.
+http://127.0.0.1:<port>/artwork/<path>?w=500&v=<version>, and the proxy adds
+the current access token as a header on its way to the server.
+
+The version is the item's updated_at. Kodi never asks again about an image it
+has from a URL, so a poster that is replaced on the server needs another one.
 
 Photos go the same way: /photo/<item id>.jpg?w=1920 is the server's
 /api/v1/items/<id>/image (resized to JPEG; the .jpg tells Kodi's picture
@@ -37,14 +40,14 @@ SLOT_WAIT = 5  # seconds a new connection waits for a free slot before it's drop
 _TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif"}
 
 
-def proxy_url(port, path, width=0):
+def proxy_url(port, path, width=0, version=0):
     """The proxy URL for a server artwork path (as the API gives it:
     "Movies/Film (2020)/poster.jpg", no leading slash). width 0 asks for the
-    original (clear logos are transparent PNGs; resizing makes them JPEG)."""
+    original (clear logos are transparent PNGs; resizing makes them JPEG).
+    version is the updated_at that came with the path, 0 without one."""
     url = "http://127.0.0.1:%d/artwork/%s" % (port, urllib.parse.quote(path.lstrip("/"), safe="/"))
-    if width:
-        url += "?w=%d" % width
-    return url
+    query = ["%s=%d" % (k, n) for k, n in (("w", width), ("v", version)) if n]
+    return url + ("?" + "&".join(query) if query else "")
 
 
 def photo_url(port, item_id, width=0):
@@ -58,7 +61,7 @@ def photo_url(port, item_id, width=0):
 def server_path(request_path):
     """The server path and query to fetch for a proxy request path, or None
     when the request isn't for artwork or a photo. Keeps only the resize
-    parameters."""
+    parameters: the version is for Kodi, what the server sends is current."""
     parts = urllib.parse.urlsplit(request_path)
     query = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query) if k in ALLOWED_PARAMS and v.isdigit()]
     photo = _PHOTO.match(parts.path)

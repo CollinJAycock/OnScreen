@@ -722,7 +722,7 @@ WantedBy=multi-user.target</code></pre>
   <thead><tr><th>Variable</th><th>Default</th><th>Meaning</th></tr></thead>
   <tr><td><code>SCAN_FILE_CONCURRENCY</code></td><td><code>cores &times; 2</code></td><td>Concurrent file-scan goroutines (initial default; Settings &#9656; System).</td></tr>
   <tr><td><code>SCAN_LIBRARY_CONCURRENCY</code></td><td><code>2</code></td><td>Libraries scanned at once.</td></tr>
-  <tr><td><code>MISSING_FILE_GRACE_PERIOD</code></td><td><code>15m</code></td><td>Wait before a missing file is marked unavailable.</td></tr>
+  <tr><td><code>MISSING_FILE_GRACE_PERIOD</code></td><td><code>720h</code></td><td>How long a file that has disappeared is remembered (30 days).</td></tr>
   <tr><td><code>TMDB_API_KEY</code></td><td>(none)</td><td>TMDB v3 key; seeded into Settings on first run.</td></tr>
   <tr><td><code>TMDB_RATE_LIMIT</code></td><td><code>5</code></td><td>TMDB requests per second.</td></tr>
   <tr><td><code>TVDB_API_KEY</code></td><td>(none)</td><td>TheTVDB v4 key; seeded into Settings on first run.</td></tr>
@@ -914,7 +914,7 @@ server {
   <tr><td>TV Shows</td><td>Show &rarr; season &rarr; episode</td><td>TMDB, TheTVDB fallback</td></tr>
   <tr><td>Anime</td><td>Shows with anime naming rules</td><td>AniList first, then TMDB/TheTVDB</td></tr>
   <tr><td>Cartoons</td><td>Shows, kept as their own library type</td><td>TMDB</td></tr>
-  <tr><td>Music</td><td>Artist &rarr; album &rarr; track</td><td>File tags, MusicBrainz, Cover Art Archive</td></tr>
+  <tr><td>Music</td><td>Artist &rarr; album &rarr; track</td><td>File tags, TheAudioDB, Cover Art Archive</td></tr>
   <tr><td>Audiobooks</td><td>Author &rarr; series &rarr; book &rarr; chapter</td><td>File tags and folders</td></tr>
   <tr><td>Podcasts</td><td>RSS subscriptions or local files</td><td>The feed</td></tr>
   <tr><td>Photos</td><td>Photos and camera RAW, with EXIF</td><td>EXIF</td></tr>
@@ -941,8 +941,10 @@ server {
     Some Movie (2001) cd1.mkv
     Some Movie (2001) cd2.mkv</code></pre>
 <ul>
+  <li><strong>IDs</strong>: <code>{tmdb-123}</code> or <code>[tmdbid-123]</code> in the folder's name says which movie it is, where the title alone could find another one. It works for shows too, and in anime libraries <code>{anilist-123}</code> does.</li>
   <li><strong>Editions</strong> (labels in the version picker): Plex's <code>{edition-...}</code> in the file or folder name, Jellyfin's <code>Title (Year) - Label</code> suffix, and common tags after the year such as <code>[Extended]</code>, Director's Cut, Extended Edition, Theatrical, Unrated, Uncut, IMAX, Remastered.</li>
   <li><strong>Multi-part movies</strong>: <code>cd</code>, <code>part</code>, <code>pt</code>, <code>disc</code>, <code>disk</code> or <code>dvd</code> with a number, or <code>-a</code>/<code>-b</code>, after the year. They play as one movie on every app (the server joins the parts, so they are remuxed or transcoded, never direct-played). Part words <em>before</em> the year (&ldquo;Dune Part One (2021)&rdquo;) are part of the title.</li>
+  <li><strong>Pictures</strong>: a movie with a folder to itself has its poster and backdrop there, as <code>poster.jpg</code> and <code>fanart.jpg</code>. If you have put your own there, those are used. Replace one of them, and the apps show the new one after the next scan; that goes for shows and seasons too. (If the server was restarted in between and the new file has an old date, the scan can't tell: use <strong>Refresh metadata</strong> on the title's page.) In a folder with several movies, each movie's pictures have its ID in their names, and your own have to be called like the movie's file: <code>Some Movie (2001)-poster.jpg</code>, <code>Some Movie (2001)-fanart.jpg</code>.</li>
 </ul>
 <h3>TV shows, anime and cartoons</h3>
 <pre><code>TV Shows/
@@ -957,18 +959,26 @@ server {
   <li><strong>Multi-episode files</strong> (new in v2.6): <code>S01E01E02</code>, <code>S01E01-E02</code>, <code>S01E01-02</code>, <code>S01E01.S01E02</code>, <code>1x01-1x02</code>, <code>1x01-02</code>. Shown as &ldquo;E1&ndash;E2&rdquo; and counted as both episodes.</li>
   <li><strong>Anime</strong> absolute numbering: <code>[Group] Title - 01 [1080p].mkv</code> (spaced dash). The season comes from the <code>Season N</code> folder, else season 1.</li>
   <li>Include the year (or a Sonarr qualifier like <code>(US)</code>) in the show folder: since v2.6 a show must match its folder's name and year before it is accepted automatically.</li>
+  <li>Episodes in a folder for several shows, such as a download folder, go by the show's name in the file name.</li>
+  <li>A show's <code>poster.jpg</code> and <code>fanart.jpg</code> are in its folder, and a season's <code>poster.jpg</code> in the season's.</li>
 </ul>
 <h3>Music</h3>
 <p>Tags come first (ID3, Vorbis comments, MP4; MusicBrainz IDs and ReplayGain included). Without tags the folder layout <code>Artist/Album/01 - Track.ext</code> is used. Multi-disc albums are recognised from <code>DISCNUMBER</code> tags, <code>CD1</code>/<code>Disc 2</code> folders, or <code>1-05 Title</code> file names. Featured artists come from Picard's <code>ARTISTS</code> tag or &ldquo;feat.&rdquo; in the artist or title.</p>
+<p>An artist can have several albums with the same title. If the files have MusicBrainz tags, the release group says which is which. That also goes for tags that are added later: if the songs of an album turn out to be from two release groups, the next full scan makes two albums of it. Without such tags, the songs say it: folders with different songs under the same track numbers are different albums, and folders with the same songs are copies of one. To tell them apart in the apps, an admin can give one of them another title with <strong>Edit metadata</strong> on its page; its files don't have to change.</p>
+<p>Correct a title in the tags of all files of an album, or an artist's name in all of theirs, and the next scan takes it over: the entries stay, with plays, favourites and edits. A corrected song title or track number is taken over too, and so are a year, genres, and MusicBrainz IDs that a tagging program adds. An album or an artist gets an ID if all of its files that have one say the same. For year and genres, an album follows its songs: it gets the year when all of them have the same, and the genres when none has the old ones any more. What TheAudioDB says about an album stays. The entries also stay if the tagging program gives the files other names or folders in the same go, as MusicBrainz Picard can: once the old files are gone, the songs are recognised by their titles, numbers and lengths. If only some of the files have the new title, they become an album of their own. A title or name that was set in OnScreen stays as it is, and new files with the one from the tags are still added there.</p>
+<p>An album's cover is the picture in its songs, or else a <code>cover</code>, <code>folder</code>, <code>album</code>, <code>front</code> or <code>poster</code> file (<code>.jpg</code> or <code>.png</code>) beside them. An artist's picture is an <code>artist.jpg</code> in the folder above the albums. Put another one there, and the next scan takes it over. If the songs have several pictures, the cover stays until the old one is in none of them any more; one from beside the songs also makes way when all of them have got pictures of their own. A cover from TheAudioDB or Cover Art Archive stays as it is, and so does one that you have set with <strong>Change cover</strong> on the album's page (5.8). If the server was restarted since you replaced a <code>cover.jpg</code>, and the new file has an old date, the scan may not notice it: run <strong>Re-probe technical metadata</strong> in Settings &#9656; Maintenance then.</p>
 <h3>Audiobooks</h3>
 <pre><code>Audiobooks/Author/Series/Book/01 - Chapter.mp3   author &rarr; series &rarr; book &rarr; chapters
 Audiobooks/Author/Book/...                       author &rarr; book
 Audiobooks/Book.m4b                              a single-file book</code></pre>
-<p>A <code>cover.jpg</code> or <code>folder.jpg</code> in the book's folder is used as its cover.</p>
+<p>Two books with one title are two entries if they are by different authors, or in different series, like the <code>CD 1</code> of two books. The folder says who the author is. For a single file at the top of the library, the tags do: there, two files with one title are two books if their tags name different authors.</p>
+<p>A book's cover is a <code>cover.jpg</code>, <code>folder.jpg</code> or <code>poster.jpg</code> (or <code>.png</code>) in its folder, or else the picture in its files. Put another one there, and the next scan takes it over. If the files have several pictures, the cover stays until the old one is in none of them any more. A book whose files have none gets a cover from OpenLibrary, which makes way as soon as there is one in its files or beside them. One that was set through the API stays. If several books lie in one folder as single files, a picture beside them is only for those without a cover. An author without a picture has the cover of one of their books. What is said above about a <code>cover.jpg</code> with an old date after a restart goes for audiobooks too.</p>
+<p>You can rename the folder of a book, an author or a series, or move a book into a series or to another author: the next scan recognises the files by their content, and the entries stay, with progress, bookmarks, favourites, edits and covers. They get the new names, except for those that were edited in OnScreen. If only some of a book's files move, their chapters go along with their progress, and the rest stays as it is. Don't change the tags in the same go: a file with another name and other content is a new one.</p>
+<p>If a book, an author or a series only needs another name in OnScreen, edit the title there and leave the folder as it is: new files in that folder still go to the same entry.</p>
 <h3>Books, home videos, photos, podcasts</h3>
 <ul>
-  <li><strong>Books</strong>: one file (EPUB, CBZ, CBR) is one book; the title comes from the file name.</li>
-  <li><strong>Home videos</strong>: one file is one item; a leading date in the file name becomes its date, and files in a subfolder are grouped into a collection named after it.</li>
+  <li><strong>Books</strong>: one file (EPUB, CBZ, CBR) is one book; the title comes from the file name. A comic with nothing but a number for a name gets its folder's name in front: <code>Batman/01.cbz</code> is &ldquo;Batman 01&rdquo;.</li>
+  <li><strong>Home videos</strong>: one file is one item; a leading date in the file name becomes its date, and files in a subfolder are grouped into a collection named after it. If two have the same title, the second one gets its date or folder added to it.</li>
   <li><strong>Photos</strong>: JPEG, HEIC, TIFF and camera RAW (CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2, PEF). A RAW and a JPEG with the same name in the same folder become one photo unless you turn off <em>Pair RAW files with their JPEGs</em>.</li>
   <li><strong>Podcasts</strong> subscribed by RSS download into <code>&lt;podcast&gt;/&lt;date&gt; &lt;episode title&gt;.mp3</code> inside the library folder; the <em>Refresh podcast feeds</em> task checks feeds hourly. Local podcast files use folder = show, file = episode.</li>
 </ul>
@@ -976,9 +986,11 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
 <h2 id="s5-4"><span class="num">5.4</span>Scanning</h2>
 <ul>
   <li>Scan a library with <strong>Scan</strong> on its page, or let its <em>Scan interval</em> run it. A <code>scan_library</code> scheduled task can also scan all or one library on a cron schedule.</li>
-  <li>A file that disappears is marked unavailable after <code>MISSING_FILE_GRACE_PERIOD</code> (15 minutes).</li>
+  <li>The server notices what changes in a library's folders, and scans it at once. You can rename and move folders while it runs. Only on a network drive that a Windows PC uses, Windows can refuse that (&ldquo;Access is denied&rdquo;): rename the folder on the NAS itself then.</li>
+  <li>A file that has disappeared, or whose drive is offline, leaves the library at the next full scan. If it, or another copy of it, is there within 30 days, it is back with its watch progress and your edits. Settings &#9656; System &#9656; <em>Remember missing files for</em> changes the period. A scan that finds less than half of the known files hides nothing.</li>
   <li>Files that are really HLS/DASH/concat/SDP playlists are refused at scan and playback (<code>UNSUPPORTED_CONTAINER</code>).</li>
-  <li>The banner at the top of the web app (&ldquo;Filling in artwork&rdquo;) reports items still waiting for artwork; the <em>Refresh missing artwork</em> task runs every two hours and retries each item at most once a day, longest-waiting first. After fixing an API key, set the task's config to <code>{"retry_after_hours": 0}</code> in Settings &#9656; Tasks, use <strong>Run now</strong>, then remove it again, to retry everything at once.</li>
+  <li>The banner at the top of the web app (&ldquo;Filling in artwork&rdquo;) reports items still waiting for artwork; the <em>Refresh missing artwork</em> task runs every two hours and retries each item at most once a day, longest-waiting first. After fixing an API key, set the task's config to <code>{"retry_after_hours": 0}</code> in Settings &#9656; Tasks, use <strong>Run now</strong>, then remove it again, to retry everything at once. What is left of a run's limit of 200 items goes to titles that share one picture, until each has its own.</li>
+  <li>Artist pictures and biographies, album covers and descriptions come from TheAudioDB, which allows 30 lookups a minute. That is enough for a scan that finds a few new albums. After a larger one, the <em>Look up albums and artists</em> task goes through the rest, about a thousand an hour. An album or artist that TheAudioDB doesn't know is looked up again after a month, or when its title changes. If there is no cover, albums with MusicBrainz IDs in their tags get the one from Cover Art Archive.</li>
 </ul>
 
 <h2 id="s5-5"><span class="num">5.5</span>Metadata agents and API keys</h2>
@@ -994,7 +1006,7 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
   <tr><td>Arr Notifications API Key</td><td>Authenticates Radarr/Sonarr webhooks to OnScreen</td><td>No arr webhooks.</td></tr>
   <tr><td>Scrobbling apps (Last.fm, Trakt)</td><td>App credentials users' scrobbling links run under</td><td>No Last.fm/Trakt.</td></tr>
 </table>
-<p>AniList (anime) and MusicBrainz (music) need no key. Logos, banners and disc art are taken first from files next to your media with Kodi's names (<code>clearlogo.png</code>/<code>logo.png</code>, <code>banner.jpg</code>, <code>disc.png</code>/<code>discart.png</code>/<code>cdart.png</code>).</p>
+<p>AniList (anime), TheAudioDB and Cover Art Archive (music) need no key. Logos, banners and disc art are taken first from files in a title's own folder with Kodi's names (<code>clearlogo.png</code>/<code>logo.png</code>, <code>banner.jpg</code>, <code>disc.png</code>/<code>discart.png</code>/<code>cdart.png</code>).</p>
 
 <h2 id="s5-6"><span class="num">5.6</span>Language and episode order</h2>
 <p><strong>Metadata language</strong> (library settings): movie and TV titles, summaries, genres, seasons and episodes come from TMDB in this language where TMDB has a translation; a missing summary falls back to English. Searches stay in English, so automatic matching is unaffected.</p>
@@ -1010,9 +1022,11 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
 <h2 id="s5-8"><span class="num">5.8</span>Editing metadata, Fix Match and labels</h2>
 <h3>Metadata editor with locks (v2.6)</h3>
 <p><strong>Edit Metadata</strong> on a movie, show or season page (or the pencil on an episode row) edits the title, sort title, original title, year, release date, content rating, critic rating, genres, tagline and summary. Every field you change is <strong>locked</strong>: scans, refreshes, re-enrichment and Fix Match leave it alone. Click a padlock, or <em>Unlock all</em>, to hand a field back. An edited content rating applies to rating-limited profiles at once.</p>
+<p>The pages of artists and albums have <strong>Edit metadata</strong> too, for the title, sort title, genres, summary and an album's year. <strong>Refresh metadata</strong> beside it looks up their pictures and texts again. That can take up to a minute, as TheAudioDB limits the lookups.</p>
+<p>With <strong>Change cover</strong> on the page of an album, and <strong>Change picture</strong> on that of an artist, you upload a picture or paste the address of one. It stays, also when the files get another one or you refresh the metadata. <em>Use the one from the files</em> goes back to the picture in the songs, the <code>cover.jpg</code> beside them, or the artist's <code>artist.jpg</code>. From then on the scans follow the files again, and a refresh can bring TheAudioDB's cover.</p>
 <p>In a library, <strong>Select</strong> titles (Shift-click for a range) and choose <em>Edit metadata&hellip;</em> to set content rating, genres, labels and locks on up to 500 titles in one transaction.</p>
 <h3>Fix Match and Set Poster</h3>
-<p>Settings &#9656; Library &#9656; <strong>Fix Match</strong> lists unmatched items and lets you pick the right match (with a release-year filter); <strong>Set Poster</strong> lists items without artwork. Existing matches are never changed automatically, so use Fix Match on a wrong one.</p>
+<p>Settings &#9656; Library &#9656; <strong>Fix Match</strong> lists unmatched items and lets you pick the right match (with a release-year filter); <strong>Set Poster</strong> lists items without artwork. Existing matches are never changed automatically, so use Fix Match on a wrong one. A poster that you have chosen, here or on a title's page, stays when you refresh the metadata, and when you use Fix Match.</p>
 <h3>Labels</h3>
 <p>Admins can label titles (&ldquo;kids&rdquo;, &ldquo;horror&rdquo;) from a title's <em>Labels</em> box or in bulk with <em>Add label&hellip;</em>. Labels are visible only to admins and are never changed by metadata refreshes. They drive per-user label restrictions (<a href="#s7-3">7.3</a>).</p>
 
@@ -1025,7 +1039,7 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
 </ul>
 
 <h2 id="s5-10"><span class="num">5.10</span>Library health and maintenance</h2>
-<p>Settings &#9656; Library &#9656; <strong>Library Health</strong> shows open problem reports from users, integrity-probe results, and unmatched and missing-art counts, with one-click Radarr/Sonarr re-grab. <strong>Maintenance</strong> can re-probe technical metadata (codecs, streams) for files.</p>
+<p>Settings &#9656; Library &#9656; <strong>Library Health</strong> shows open problem reports from users, integrity-probe results, and unmatched and missing-art counts, with one-click Radarr/Sonarr re-grab. <strong>Maintenance</strong> can re-probe technical metadata (codecs, streams) for files; for music it reads the tags again too.</p>
 <figure class="short"><img src="img/settings-library-health.jpg" alt="Library Health page"><figcaption><b>Figure 5-4.</b> Settings &#9656; Library &#9656; Library Health.</figcaption></figure>
 <p>The opt-in <em>Video integrity probe</em> task spot-decodes files to find damaged or fake releases before playback does. A file it marks damaged is refused by every app (<code>FILE_DAMAGED</code>, 422); replace it and rescan.</p>
 
@@ -1353,6 +1367,7 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
   <tr><td>EPG refresh</td><td>every 15 min</td><td>on</td></tr>
   <tr><td>DVR retention purge</td><td>daily 03:17</td><td>on</td></tr>
   <tr><td>Refresh missing artwork</td><td>every 2 h</td><td>on</td></tr>
+  <tr><td>Look up albums and artists</td><td>every 30 min</td><td>on</td></tr>
   <tr><td>Refresh analytics (watch_plays)</td><td>every 10 min</td><td>on</td></tr>
   <tr><td>Request download status (Radarr/Sonarr)</td><td>every 5 min</td><td>on</td></tr>
   <tr><td>Refresh smart collections</td><td>hourly</td><td>on</td></tr>

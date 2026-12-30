@@ -298,6 +298,7 @@
           <PosterCard
             title={r.title}
             posterPath={r.poster_path ?? r.thumb_path}
+            posterVersion={r.updated_at}
             subtitle={r.year ? String(r.year) : resultTypeLabel(r.type)}
             focusKey={r.id}
             onclick={() => openItem(r.id, r.type)}

@@ -83,6 +83,22 @@ func (a *mediaAdapter) ListMediaItemsMissingArtDue(ctx context.Context, limit in
 	return out, nil
 }
 
+// ListMusicToLookUp backs the scheduled lookup of albums and artists.
+func (a *mediaAdapter) ListMusicToLookUp(ctx context.Context, limit int32, retryAfter time.Duration) ([]uuid.UUID, int, error) {
+	rows, err := a.q.ListMusicToLookUp(ctx, gen.ListMusicToLookUpParams{
+		RetryAfterHours: int32(retryAfter / time.Hour),
+		BatchLimit:      limit,
+	})
+	if err != nil || len(rows) == 0 {
+		return nil, 0, err
+	}
+	ids := make([]uuid.UUID, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+	}
+	return ids, int(rows[0].Due), nil
+}
+
 func (a *mediaAdapter) CountMediaItemsMissingArt(ctx context.Context) (int32, error) {
 	return a.q.CountMediaItemsMissingArt(ctx)
 }
@@ -107,6 +123,26 @@ func (a *mediaAdapter) ClearMediaItemArtPaths(ctx context.Context, id uuid.UUID,
 		ID:          id,
 		ClearPoster: clearPoster,
 		ClearFanart: clearFanart,
+	})
+}
+
+func (a *mediaAdapter) TouchItemsWithArt(ctx context.Context, libraryID uuid.UUID, pictures []media.ReplacedPicture) (int64, error) {
+	p := gen.TouchItemsWithArtParams{LibraryID: libraryID, Paths: make([]string, len(pictures)), Written: make([]pgtype.Timestamptz, len(pictures))}
+	for i, picture := range pictures {
+		p.Paths[i], p.Written[i] = picture.Path, pgtype.Timestamptz{Time: picture.Written, Valid: true}
+	}
+	return a.q.TouchItemsWithArt(ctx, p)
+}
+
+func (a *mediaAdapter) MoveMediaItemArt(ctx context.Context, id uuid.UUID, to media.ArtPaths) error {
+	return a.q.MoveMediaItemArt(ctx, gen.MoveMediaItemArtParams{
+		ID:          id,
+		PosterPath:  to.Poster,
+		FanartPath:  to.Fanart,
+		ThumbPath:   to.Thumb,
+		LogoPath:    to.Logo,
+		BannerPath:  to.Banner,
+		DiscArtPath: to.DiscArt,
 	})
 }
 
@@ -156,6 +192,45 @@ func (a *mediaAdapter) UpdateMediaItemLyrics(ctx context.Context, id uuid.UUID, 
 		LyricsPlain:  plain,
 		LyricsSynced: synced,
 	})
+}
+
+func (a *mediaAdapter) SetTrackNumber(ctx context.Context, id uuid.UUID, number, disc *int) error {
+	return a.q.SetTrackNumber(ctx, gen.SetTrackNumberParams{ID: id, TrackIndex: intPtrToInt32Ptr(number), DiscNumber: intPtrToInt32Ptr(disc)})
+}
+
+func (a *mediaAdapter) SetYearAndGenres(ctx context.Context, id uuid.UUID, year *int, genres []string) error {
+	return a.q.SetYearAndGenres(ctx, gen.SetYearAndGenresParams{ID: id, Year: intPtrToInt32Ptr(year), Genres: genres})
+}
+
+func (a *mediaAdapter) SetTagValues(ctx context.Context, id uuid.UUID, v media.TagValues) error {
+	mbid := func(id uuid.UUID) pgtype.UUID { return pgtype.UUID{Bytes: id, Valid: id != uuid.Nil} }
+	number := func(n int) *int32 {
+		if n == 0 {
+			return nil
+		}
+		return intPtrToInt32Ptr(&n)
+	}
+	p := gen.SetTagValuesParams{
+		ID:                        id,
+		MusicbrainzID:             mbid(v.ID),
+		MusicbrainzReleaseID:      mbid(v.ReleaseID),
+		MusicbrainzReleaseGroupID: mbid(v.ReleaseGroupID),
+		MusicbrainzArtistID:       mbid(v.ArtistID),
+		MusicbrainzAlbumArtistID:  mbid(v.AlbumArtistID),
+		OriginalYear:              number(v.OriginalYear),
+		Compilation:               v.Compilation,
+		DiscTotal:                 number(v.DiscTotal),
+		TrackTotal:                number(v.TrackTotal),
+	}
+	if v.ReleaseType != "" {
+		p.ReleaseType = &v.ReleaseType
+	}
+	return a.q.SetTagValues(ctx, p)
+}
+
+func (a *mediaAdapter) SetArtistMusicBrainzID(ctx context.Context, id, mbid uuid.UUID) (bool, error) {
+	n, err := a.q.SetArtistMusicBrainzID(ctx, gen.SetArtistMusicBrainzIDParams{ID: id, Mbid: mbid})
+	return n > 0, err
 }
 
 func (a *mediaAdapter) FillTrackPosition(ctx context.Context, id uuid.UUID, index, disc *int) (bool, error) {
@@ -298,24 +373,139 @@ func likeEscape(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
-func (a *mediaAdapter) FindShowByFolderPrefix(ctx context.Context, libraryID uuid.UUID, folderPrefix string) (*media.Item, error) {
-	row, err := a.q.FindShowByFolderPrefix(ctx, gen.FindShowByFolderPrefixParams{
-		FolderPrefix: likeEscape(folderPrefix),
+func (a *mediaAdapter) ListShowsInFolder(ctx context.Context, libraryID uuid.UUID, folderPrefix string) ([]media.ShowFiles, error) {
+	rows, err := a.q.ListShowsInFolder(ctx, gen.ListShowsInFolderParams{
 		LibraryID:    libraryID,
+		FolderPrefix: likeEscape(folderPrefix),
 	})
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil
-		}
 		return nil, err
 	}
-	item := itemFromGenFields(row.ID, row.LibraryID, row.Type, row.Title, row.SortTitle,
-		row.OriginalTitle, row.Year, row.Summary, row.Tagline,
-		row.Rating, row.AudienceRating, row.ContentRating, row.DurationMs,
-		row.Genres, row.Tags, row.TmdbID, row.TvdbID, row.ImdbID,
-		row.ParentID, row.Index, row.PosterPath, row.FanartPath, row.ThumbPath,
-		row.OriginallyAvailableAt, row.CreatedAt, row.UpdatedAt, row.DeletedAt)
-	return &item, nil
+	out := make([]media.ShowFiles, len(rows))
+	for i, r := range rows {
+		out[i] = media.ShowFiles{ID: r.ID, Title: r.Title, OriginalTitle: r.OriginalTitle, FilePaths: r.FilePaths}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListTitlesInFolder(ctx context.Context, libraryID uuid.UUID, folderPrefix string) ([]media.FolderTitle, error) {
+	rows, err := a.q.ListTitlesInFolder(ctx, gen.ListTitlesInFolderParams{LibraryID: libraryID, FolderPrefix: likeEscape(folderPrefix)})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.FolderTitle, len(rows))
+	for i, r := range rows {
+		out[i] = media.FolderTitle{ID: r.ID, Title: r.Title, OriginalTitle: r.OriginalTitle, Year: int32PtrToIntPtr(r.Year), FilePath: r.FilePath}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListSharedArt(ctx context.Context) ([]media.SharedArt, error) {
+	rows, err := a.q.ListSharedArt(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.SharedArt, len(rows))
+	for i, r := range rows {
+		out[i] = media.SharedArt{ItemID: r.ID, LibraryID: r.LibraryID, Kind: r.Kind, Path: r.Path, AttemptedAt: pgtimeTZ(r.LastEnrichAttemptedAt)}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListShowFiles(ctx context.Context, libraryID uuid.UUID) ([]media.ShowFiles, error) {
+	rows, err := a.q.ListShowFiles(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.ShowFiles, len(rows))
+	for i, r := range rows {
+		out[i] = media.ShowFiles{ID: r.ID, Title: r.Title, OriginalTitle: r.OriginalTitle, FilePaths: r.FilePaths, EpisodeIDs: r.EpisodeIds}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListItemsWithSeveralFiles(ctx context.Context, libraryID uuid.UUID) ([]media.ItemFiles, error) {
+	rows, err := a.q.ListItemsWithSeveralFiles(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.ItemFiles, len(rows))
+	for i, r := range rows {
+		out[i] = media.ItemFiles{ID: r.ID, Type: r.Type, Index: int32PtrToIntPtr(r.Index), FilePaths: r.FilePaths, FileHashes: r.FileHashes}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListAlbumSongs(ctx context.Context, albums []uuid.UUID) ([]media.AlbumTrack, error) {
+	rows, err := a.q.ListAlbumSongs(ctx, albums)
+	if err != nil {
+		return nil, err
+	}
+	number := func(n *int32) int {
+		if n == nil {
+			return 0
+		}
+		return int(*n)
+	}
+	out := make([]media.AlbumTrack, len(rows))
+	for i, r := range rows {
+		out[i] = media.AlbumTrack{AlbumID: r.AlbumID, TrackID: r.TrackID, AlbumSong: media.AlbumSong{
+			Path: r.FilePath, Title: r.Title, Disc: number(r.DiscNumber), Number: number(r.Index), Year: number(r.Year),
+			ReleaseGroup: r.MusicbrainzReleaseGroupID.Bytes, // all zero for NULL
+		}}
+		if ms := r.DurationMs; ms != nil {
+			out[i].Length = func() time.Duration { return time.Duration(*ms) * time.Millisecond }
+		}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListAlbumsWithSongs(ctx context.Context, libraryID uuid.UUID, artist, title string, titles []string) ([]media.KnownAlbum, error) {
+	rows, err := a.q.ListAlbumsWithSongs(ctx, gen.ListAlbumsWithSongsParams{LibraryID: libraryID, Artist: artist, Title: title, Titles: titles})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.KnownAlbum, len(rows))
+	for i, r := range rows {
+		out[i] = media.KnownAlbum{ID: r.ID, Title: r.Title, ArtistID: r.ArtistID, Artist: r.Artist}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListKnownFiles(ctx context.Context, paths []string) (map[string]bool, error) {
+	rows, err := a.q.ListKnownFiles(ctx, paths)
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		known[r.FilePath] = r.Renamed
+	}
+	return known, nil
+}
+
+func (a *mediaAdapter) ListUnevenAlbums(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error) {
+	return a.q.ListUnevenAlbums(ctx, libraryID)
+}
+
+func (a *mediaAdapter) RemeasureAlbumsOf(ctx context.Context, paths []string) error {
+	return a.q.RemeasureAlbumsOf(ctx, paths)
+}
+
+func (a *mediaAdapter) ListAlbumsDatedLikeAnother(ctx context.Context, libraryID uuid.UUID) ([]media.AlbumPair, error) {
+	rows, err := a.q.ListAlbumsDatedLikeAnother(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.AlbumPair, len(rows))
+	for i, r := range rows {
+		out[i] = media.AlbumPair{ID: r.ID, OtherID: r.OtherID}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) LeaveEventCollections(ctx context.Context, itemID uuid.UUID, events []string) error {
+	return a.q.LeaveEventCollections(ctx, gen.LeaveEventCollectionsParams{MediaItemID: itemID, Events: events})
 }
 
 func (a *mediaAdapter) FindTopLevelItemsByTitleFlexible(ctx context.Context, libraryID uuid.UUID, itemType, title string) ([]media.Item, error) {
@@ -393,8 +583,23 @@ func (a *mediaAdapter) ForceReimportAudiobookFiles(ctx context.Context, libraryI
 	return a.q.ForceReimportAudiobookFiles(ctx, gen.ForceReimportAudiobookFilesParams{LibraryID: libraryID, Authors: authors})
 }
 
-func (a *mediaAdapter) ListLibraryAudiobookDuplicates(ctx context.Context, libraryID uuid.UUID) ([]media.DuplicatePair, error) {
-	rows, err := a.q.ListLibraryAudiobookDuplicates(ctx, libraryID)
+func (a *mediaAdapter) ListAudiobooksOfOneTitle(ctx context.Context, libraryID uuid.UUID) ([]media.ShelvedBook, error) {
+	rows, err := a.q.ListAudiobooksOfOneTitle(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.ShelvedBook, len(rows))
+	for i, r := range rows {
+		out[i] = media.ShelvedBook{
+			ID: r.ID, Author: r.Author, Series: r.Series, AuthorID: r.AuthorID.Bytes, SeriesID: r.SeriesID.Bytes, // all zero for NULL
+			FirstAuthor: r.FirstAuthor, Year: int32PtrToIntPtr(r.Year), TitleKey: r.TitleKey,
+		}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListAudiobooksOfOneFolder(ctx context.Context, libraryID uuid.UUID) ([]media.DuplicatePair, error) {
+	rows, err := a.q.ListAudiobooksOfOneFolder(ctx, libraryID)
 	if err != nil {
 		return nil, err
 	}
@@ -403,6 +608,52 @@ func (a *mediaAdapter) ListLibraryAudiobookDuplicates(ctx context.Context, libra
 		out[i] = media.DuplicatePair{LoserID: r.LoserID, SurvivorID: r.SurvivorID}
 	}
 	return out, nil
+}
+
+func (a *mediaAdapter) ListSpreadAudiobooks(ctx context.Context, libraryID uuid.UUID) ([]media.AudiobookFile, error) {
+	rows, err := a.q.ListSpreadAudiobooks(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.AudiobookFile, len(rows))
+	for i, r := range rows {
+		out[i] = media.AudiobookFile{BookID: r.BookID, ItemID: r.ItemID, FileID: r.FileID, Number: int32PtrToIntPtr(r.Index), Path: r.FilePath, Since: r.CreatedAt.Time}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListAudiobookNamesakes(ctx context.Context, libraryID uuid.UUID, titles []string) ([]media.ShelvedBook, error) {
+	rows, err := a.q.ListAudiobookNamesakes(ctx, gen.ListAudiobookNamesakesParams{LibraryID: libraryID, Titles: titles})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.ShelvedBook, len(rows))
+	for i, r := range rows {
+		out[i] = media.ShelvedBook{
+			ID: r.ID, Author: r.Author, Series: r.Series, FirstAuthor: r.FirstAuthor, SeriesRetitled: r.SeriesRetitled, HiddenAt: r.DeletedAt.Time, // zero for NULL
+		}
+		for _, number := range r.HiddenChapters {
+			out[i].HiddenChapters = append(out[i].HiddenChapters, int(number))
+		}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListRetitledBooks(ctx context.Context, libraryID uuid.UUID) ([]media.RetitledBook, error) {
+	rows, err := a.q.ListRetitledBooks(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.RetitledBook, len(rows))
+	for i, r := range rows {
+		out[i] = media.RetitledBook{ID: r.RetitledID, Type: r.RetitledType, FirstAuthor: r.FirstAuthor,
+			File: media.AudiobookFile{BookID: r.BookID, FileID: r.FileID, Path: r.FilePath, Since: r.CreatedAt.Time}}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) RestoreAudiobookChapters(ctx context.Context, bookID uuid.UUID, going []uuid.UUID) error {
+	return a.q.RestoreAudiobookChapters(ctx, gen.RestoreAudiobookChaptersParams{BookID: bookID, Going: going})
 }
 
 func (a *mediaAdapter) ListPhantomAudiobooks(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error) {
@@ -437,6 +688,80 @@ func (a *mediaAdapter) ReparentMediaItem(ctx context.Context, id uuid.UUID, newP
 	return a.q.ReparentMediaItem(ctx, gen.ReparentMediaItemParams{ID: id, ParentID: p})
 }
 
+func (a *mediaAdapter) MoveEpisode(ctx context.Context, id, seasonID uuid.UUID, title string) error {
+	return a.q.MoveEpisode(ctx, gen.MoveEpisodeParams{ID: id, SeasonID: pgtype.UUID{Bytes: seasonID, Valid: true}, Title: title})
+}
+
+func (a *mediaAdapter) RefileMusicItem(ctx context.Context, id uuid.UUID, p media.CreateItemParams) error {
+	return a.q.RefileMusicItem(ctx, gen.RefileMusicItemParams{
+		ID:                        id,
+		ParentID:                  uuidPtrToPgtype(p.ParentID),
+		Title:                     p.Title,
+		SortTitle:                 p.SortTitle,
+		Index:                     intPtrToInt32Ptr(p.Index),
+		DiscNumber:                intPtrToInt32Ptr(p.DiscNumber),
+		MusicbrainzID:             uuidPtrToPgtype(p.MusicBrainzID),
+		MusicbrainzReleaseID:      uuidPtrToPgtype(p.MusicBrainzReleaseID),
+		MusicbrainzReleaseGroupID: uuidPtrToPgtype(p.MusicBrainzReleaseGroupID),
+		MusicbrainzArtistID:       uuidPtrToPgtype(p.MusicBrainzArtistID),
+		MusicbrainzAlbumArtistID:  uuidPtrToPgtype(p.MusicBrainzAlbumArtistID),
+	})
+}
+
+func (a *mediaAdapter) RefileBookItem(ctx context.Context, id uuid.UUID, p media.CreateItemParams) error {
+	return a.q.RefileBookItem(ctx, gen.RefileBookItemParams{
+		ID:            id,
+		ParentID:      uuidPtrToPgtype(p.ParentID),
+		Title:         p.Title,
+		SortTitle:     p.SortTitle,
+		OriginalTitle: p.OriginalTitle,
+		Number:        intPtrToInt32Ptr(p.Number),
+	})
+}
+
+func (a *mediaAdapter) IsBookRenamed(ctx context.Context, older, newer uuid.UUID) (bool, error) {
+	return a.q.IsBookRenamed(ctx, gen.IsBookRenamedParams{OlderID: older, NewerID: newer})
+}
+
+func (a *mediaAdapter) MoveListening(ctx context.Context, from, to uuid.UUID) error {
+	return a.q.MoveListening(ctx, gen.MoveListeningParams{FromID: from, ToID: to})
+}
+
+func (a *mediaAdapter) ListFilePathsBelow(ctx context.Context, itemID uuid.UUID) ([]string, error) {
+	return a.q.ListFilePathsBelow(ctx, itemID)
+}
+
+func (a *mediaAdapter) RenameArtist(ctx context.Context, id uuid.UUID, p media.CreateItemParams) (bool, error) {
+	n, err := a.q.RenameArtist(ctx, gen.RenameArtistParams{
+		ID:                  id,
+		Title:               p.Title,
+		SortTitle:           p.SortTitle,
+		MusicbrainzID:       uuidPtrToPgtype(p.MusicBrainzID),
+		MusicbrainzArtistID: uuidPtrToPgtype(p.MusicBrainzArtistID),
+	})
+	return n > 0, err
+}
+
+func (a *mediaAdapter) IsArtistRenamed(ctx context.Context, older, newer uuid.UUID) (bool, error) {
+	return a.q.IsArtistRenamed(ctx, gen.IsArtistRenamedParams{OlderID: older, NewerID: newer})
+}
+
+func (a *mediaAdapter) ListRetitledArtists(ctx context.Context, libraryID uuid.UUID) ([]media.RetitledArtist, error) {
+	rows, err := a.q.ListRetitledArtists(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	var artists []media.RetitledArtist
+	for _, r := range rows {
+		if n := len(artists); n == 0 || artists[n-1].ID != r.ID {
+			artists = append(artists, media.RetitledArtist{ID: r.ID})
+		}
+		last := &artists[len(artists)-1]
+		last.FilePaths = append(last.FilePaths, r.FilePath)
+	}
+	return artists, nil
+}
+
 func (a *mediaAdapter) ReparentMediaFilesByItem(ctx context.Context, fromItemID, toItemID uuid.UUID) error {
 	return a.q.ReparentMediaFilesByItem(ctx, gen.ReparentMediaFilesByItemParams{
 		MediaItemID:   fromItemID,
@@ -460,8 +785,68 @@ func (a *mediaAdapter) GetMediaFileByPath(ctx context.Context, path string) (med
 	return genMediaFileToFile(f), nil
 }
 
-func (a *mediaAdapter) GetMediaFileByHash(ctx context.Context, hash string) (media.File, error) {
-	f, err := a.q.GetMediaFileByHash(ctx, &hash)
+func (a *mediaAdapter) ListRememberedItems(ctx context.Context, libraryID uuid.UUID) ([]media.RememberedItem, error) {
+	rows, err := a.q.ListRememberedItems(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.RememberedItem, len(rows))
+	for i, r := range rows {
+		out[i] = media.RememberedItem{
+			ID: r.ID, Type: r.Type, Title: r.Title, OriginalTitle: r.OriginalTitle, Year: int32PtrToIntPtr(r.Year),
+			Index: int32PtrToIntPtr(r.Index), DiscNumber: int32PtrToIntPtr(r.DiscNumber), TMDBID: int32PtrToIntPtr(r.TmdbID),
+			DurationMS: r.DurationMs, TitleEdited: r.TitleEdited, FilePaths: r.FilePaths,
+		}
+		if r.MusicbrainzReleaseGroupID.Valid {
+			group := uuid.UUID(r.MusicbrainzReleaseGroupID.Bytes)
+			out[i].ReleaseGroup = &group
+		}
+		if r.ParentID.Valid {
+			parent := uuid.UUID(r.ParentID.Bytes)
+			out[i].ParentID = &parent
+		}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListItemFilePaths(ctx context.Context, libraryID uuid.UUID, itemType string) ([]media.RememberedItem, error) {
+	rows, err := a.q.ListItemFilePaths(ctx, gen.ListItemFilePathsParams{LibraryID: libraryID, Type: itemType})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.RememberedItem, len(rows))
+	for i, r := range rows {
+		out[i] = media.RememberedItem{ID: r.ID, Type: r.Type, TMDBID: int32PtrToIntPtr(r.TmdbID), FilePaths: r.FilePaths}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListVersionsOfItems(ctx context.Context, itemIDs []uuid.UUID) ([]media.FileRef, error) {
+	rows, err := a.q.ListVersionsOfItems(ctx, itemIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.FileRef, len(rows))
+	for i, r := range rows {
+		out[i] = media.FileRef{ID: r.ID, MediaItemID: r.MediaItemID, FilePath: r.FilePath}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListFilesWithHash(ctx context.Context, libraryID uuid.UUID, hash, pathEnd string) ([]media.File, error) {
+	rows, err := a.q.ListFilesWithHash(ctx, gen.ListFilesWithHashParams{LibraryID: libraryID, FileHash: &hash, PathEnd: pathEnd})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.File, len(rows))
+	for i, r := range rows {
+		out[i] = media.File{ID: r.ID, MediaItemID: r.MediaItemID, FilePath: r.FilePath, Status: r.Status}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) MoveMissingFile(ctx context.Context, id uuid.UUID, oldPath, newPath string) (media.File, error) {
+	f, err := a.q.MoveMissingFile(ctx, gen.MoveMissingFileParams{ID: id, OldPath: oldPath, NewPath: newPath})
 	if err != nil {
 		return media.File{}, err
 	}
@@ -524,7 +909,13 @@ func (a *mediaAdapter) UpdateMediaFileTechnicalMetadata(ctx context.Context, id 
 		VideoLevel:      intPtrToInt32Ptr(p.VideoLevel),
 		Edition:         p.Edition,
 		PartIndex:       intPtrToInt16Ptr(p.PartIndex),
+		FileSize:        p.FileSize,
+		FileHash:        p.FileHash,
 	})
+}
+
+func (a *mediaAdapter) UpdateMediaFileSize(ctx context.Context, id uuid.UUID, size int64) error {
+	return a.q.UpdateMediaFileSize(ctx, gen.UpdateMediaFileSizeParams{ID: id, FileSize: size})
 }
 
 func (a *mediaAdapter) UpdateMediaFileNaming(ctx context.Context, id uuid.UUID, edition *string, partIndex *int) error {
@@ -597,12 +988,12 @@ func (a *mediaAdapter) MarkMediaFileActive(ctx context.Context, id uuid.UUID) er
 	return a.q.MarkMediaFileActive(ctx, id)
 }
 
-func (a *mediaAdapter) HardDeleteMediaFile(ctx context.Context, id uuid.UUID) (int64, error) {
-	return a.q.HardDeleteMediaFile(ctx, id)
+func (a *mediaAdapter) ClearMediaFileScannedAt(ctx context.Context, id uuid.UUID) error {
+	return a.q.ClearMediaFileScannedAt(ctx, id)
 }
 
-func (a *mediaAdapter) UpdateMediaFileHash(ctx context.Context, id uuid.UUID, hash string) error {
-	return a.q.UpdateMediaFileHash(ctx, gen.UpdateMediaFileHashParams{ID: id, FileHash: &hash})
+func (a *mediaAdapter) HardDeleteMediaFile(ctx context.Context, id uuid.UUID) (int64, error) {
+	return a.q.HardDeleteMediaFile(ctx, id)
 }
 
 func (a *mediaAdapter) UpdateMediaFileItemID(ctx context.Context, id uuid.UUID, itemID uuid.UUID) error {
@@ -670,10 +1061,6 @@ func snapshotSmallInt(v *int16) *int {
 	return &n
 }
 
-func (a *mediaAdapter) DeleteMissingFilesByLibrary(ctx context.Context, libraryID uuid.UUID) (int64, error) {
-	return a.q.DeleteMissingFilesByLibrary(ctx, libraryID)
-}
-
 func (a *mediaAdapter) GetMediaItemEnrichAttemptedAt(ctx context.Context, id uuid.UUID) (*time.Time, error) {
 	ts, err := a.q.GetMediaItemEnrichAttemptedAt(ctx, id)
 	if err != nil {
@@ -684,6 +1071,10 @@ func (a *mediaAdapter) GetMediaItemEnrichAttemptedAt(ctx context.Context, id uui
 
 func (a *mediaAdapter) TouchMediaItemEnrichAttempt(ctx context.Context, id uuid.UUID) error {
 	return a.q.TouchMediaItemEnrichAttempt(ctx, id)
+}
+
+func (a *mediaAdapter) ClearMediaItemEnrichAttempt(ctx context.Context, id uuid.UUID) error {
+	return a.q.ClearMediaItemEnrichAttempt(ctx, id)
 }
 
 func (a *mediaAdapter) SoftDeleteItemsWithNoActiveFiles(ctx context.Context, libraryID uuid.UUID) error {
@@ -964,8 +1355,10 @@ func photoMetadataParamsToGen(p media.PhotoMetadataParams) gen.UpsertPhotoMetada
 	return out
 }
 
-func (a *mediaAdapter) ListMissingFilesOlderThan(ctx context.Context, before time.Time) ([]media.File, error) {
-	fs, err := a.q.ListMissingFilesOlderThan(ctx, pgtype.Timestamptz{Time: before, Valid: true})
+func (a *mediaAdapter) ListMissingFilesOlderThan(ctx context.Context, libraryID uuid.UUID, before time.Time) ([]media.File, error) {
+	fs, err := a.q.ListMissingFilesOlderThan(ctx, gen.ListMissingFilesOlderThanParams{
+		LibraryID: libraryID, MissingSince: pgtype.Timestamptz{Time: before, Valid: true},
+	})
 	if err != nil {
 		return nil, err
 	}

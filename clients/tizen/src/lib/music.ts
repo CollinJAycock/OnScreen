@@ -11,6 +11,7 @@ export interface AppearsOnAlbum {
   title: string;
   year?: number;
   posterPath?: string;
+  posterVersion?: number;
   /** The album's own artist ("Various Artists" for a compilation). */
   artist?: string;
 }
@@ -30,7 +31,10 @@ export function appearsOnAlbums(tracks: readonly ArtistAppearance[] | null | und
     seen.add(a.album_id);
     const album: AppearsOnAlbum = { id: a.album_id, title: a.album_title || t('music.unknownAlbum') };
     if (a.album_year != null) album.year = a.album_year;
-    if (a.album_poster_path) album.posterPath = a.album_poster_path;
+    if (a.album_poster_path) {
+      album.posterPath = a.album_poster_path;
+      album.posterVersion = a.album_updated_at;
+    }
     if (a.album_artist_title) album.artist = a.album_artist_title;
     out.push(album);
   }

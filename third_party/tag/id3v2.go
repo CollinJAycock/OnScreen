@@ -343,6 +343,15 @@ func readID3v2Frames(r io.Reader, offset uint, h *id3v2Header) (map[string]inter
 			}
 			result[rawName] = t
 
+		// OnScreen patch: a song can have several genres, with a NUL in between.
+		// readTFrame drops the NULs, and two became one ("RockPop").
+		case (name == "TCON" || name == "TCO") && len(b) > 0:
+			txt, err := decodeText(b[0], b[1:])
+			if err != nil {
+				return nil, err
+			}
+			result[rawName] = txt
+
 		case name[0] == 'T':
 			txt, err := readTFrame(b)
 			if err != nil {
@@ -454,11 +463,13 @@ func id3v2genre(genre string) string {
 			if genreID, err := strconv.Atoi(match[2]); err == nil {
 				if genreID < len(id3v2Genres) {
 					genre = id3v2Genres[genreID]
+					// OnScreen patch: these are several genres, or one that has its
+					// number and its name, so there is a NUL in between, not a space.
 					if match[1] != "" {
-						genre = strings.TrimSpace(match[1]) + " " + genre
+						genre = strings.TrimSpace(match[1]) + "\x00" + genre
 					}
 					if match[3] != "" {
-						genre = genre + " " + match[3]
+						genre = genre + "\x00" + match[3]
 					}
 				}
 			}

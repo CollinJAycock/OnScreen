@@ -581,8 +581,8 @@ class PlayerViewModelTest {
         ),
     )
 
-    private fun album(id: String, poster: String?) = ItemDetail(
-        id = id, library_id = "lib-m", title = "Album", type = "album", poster_path = poster,
+    private fun album(id: String, poster: String?, updatedAt: Long = 0) = ItemDetail(
+        id = id, library_id = "lib-m", title = "Album", type = "album", poster_path = poster, updated_at = updatedAt,
     )
 
     /** android.net.Uri is a stub in JVM tests (encode answers null, which
@@ -615,14 +615,15 @@ class PlayerViewModelTest {
         passThroughUriEncode()
         val itemRepo = itemRepo()
         coEvery { itemRepo.getItem("t") } returns track("t", parentId = "al")
-        every { itemRepo.cachedItem("al") } returns album("al", poster = "Artist/Album/cover.jpg")
+        // The version of the cover is the album's, whose it is.
+        every { itemRepo.cachedItem("al") } returns album("al", poster = "Artist/Album/cover.jpg", updatedAt = 7)
 
         val vm = playerFor(itemRepo)
         vm.backgroundItemId = { "t" }
         vm.prepare("t")
         advanceUntilIdle()
 
-        assertThat(vm.state.value.artworkUrl).isEqualTo("http://srv/artwork/Artist/Album/cover.jpg?w=1080")
+        assertThat(vm.state.value.artworkUrl).isEqualTo("http://srv/artwork/Artist/Album/cover.jpg?w=1080&v=7")
         coVerify(exactly = 0) { itemRepo.getItem("al") }
     }
 

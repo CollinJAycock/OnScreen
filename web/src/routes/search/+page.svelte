@@ -7,7 +7,8 @@
     searchApi,
     discoverApi,
     requestsApi,
-    assetUrl,
+    artworkSrcset,
+    artworkUrl,
     type SearchResult,
     type DiscoverItem,
     type MediaRequest,
@@ -414,8 +415,8 @@
             <button class="result-card" on:click={() => navigate(item)}>
               <div class="poster-wrap">
                 {#if art}
-                  <img src={assetUrl(`/artwork/${encodeURI(art)}?w=300`)}
-                       srcset="{assetUrl(`/artwork/${encodeURI(art)}?w=150`)} 150w, {assetUrl(`/artwork/${encodeURI(art)}?w=300`)} 300w, {assetUrl(`/artwork/${encodeURI(art)}?w=450`)} 450w"
+                  <img src={artworkUrl(art, item.updated_at, 300)}
+                       srcset={artworkSrcset(art, item.updated_at, [150, 300, 450])}
                        sizes="(max-width: 768px) 100px, 180px"
                        alt={item.title} loading="lazy" />
                 {:else}

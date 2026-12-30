@@ -43,7 +43,7 @@
   import { canReportProblem, openKinds } from '#lib/reportProblem.ts';
   import { pickContainerStart, resolvePlayAll, resolveShuffle } from '#lib/playPick.ts';
   import { externalRatings, formatRuntime, genreLine, numberedTitle, resumeLabel, studioLine } from '#lib/detailText.ts';
-  import { logoArtworkPath, showsLogo } from '#lib/artwork.ts';
+  import { artworkPath, logoArtworkPath, showsLogo } from '#lib/artwork.ts';
   import { groupVersions } from '#lib/player/versions.ts';
   import { latestOnly } from '#lib/latest.ts';
   import {
@@ -170,10 +170,10 @@
 
   const itemId = $derived(page.params.id!);
   const fanartUrl = $derived(
-    item?.fanart_path ? api.assetUrl(`/artwork/${item.fanart_path}?w=1920`) : ''
+    item?.fanart_path ? api.assetUrl(artworkPath(item.fanart_path, item.updated_at, 1920)) : ''
   );
   const posterUrl = $derived(
-    item?.poster_path ? api.assetUrl(`/artwork/${item.poster_path}?w=480`) : ''
+    item?.poster_path ? api.assetUrl(artworkPath(item.poster_path, item.updated_at, 480)) : ''
   );
   // A movie's or show's clear logo (v2.6) in place of the title text, at its
   // own size (lib/artwork). The text comes back if the image doesn't load.
@@ -1076,6 +1076,7 @@
                 <PosterCard
                   title={numberedTitle(ep)}
                   posterPath={ep.thumb_path ?? ep.poster_path}
+                  posterVersion={ep.updated_at}
                   subtitle={ep.duration_ms ? $i18n('item.runtimeMinutes', { minutes: Math.round(ep.duration_ms / 60000) }) : undefined}
                   progressRatio={badge?.progress ?? undefined}
                   watched={badge?.watched ?? false}
@@ -1125,6 +1126,7 @@
                 <PosterCard
                   title={numberedTitle(child)}
                   posterPath={child.thumb_path ?? child.poster_path ?? item.poster_path}
+                  posterVersion={(child.thumb_path ?? child.poster_path) ? child.updated_at : item.updated_at}
                   subtitle={child.duration_ms ? $i18n('item.runtimeMinutes', { minutes: Math.round(child.duration_ms / 60000) }) : undefined}
                   focusKey={child.id}
                   autofocus={autofocusGridFirstCard && i === 0 && !restoring}
@@ -1134,6 +1136,7 @@
                 <PosterCard
                   title={child.title}
                   posterPath={child.poster_path}
+                  posterVersion={child.updated_at}
                   subtitle={child.year ? String(child.year) : undefined}
                   focusKey={child.id}
                   autofocus={autofocusGridFirstCard && i === 0 && !restoring}
@@ -1154,6 +1157,7 @@
               <PosterCard
                 title={artist.title}
                 posterPath={artist.poster_path}
+                posterVersion={artist.updated_at}
                 focusKey={`similar:${artist.id}`}
                 onclick={() => openChild(artist.id)}
               />
@@ -1171,6 +1175,7 @@
               <PosterCard
                 title={album.title}
                 posterPath={album.posterPath}
+                posterVersion={album.posterVersion}
                 subtitle={appearsOnSubtitle(album)}
                 focusKey={`appears:${album.id}`}
                 onclick={() => openChild(album.id)}

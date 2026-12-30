@@ -195,22 +195,7 @@ func (e *Enricher) pluginRequest(ctx context.Context, item *media.Item, fileName
 //     can't re-point a matched item (that's Fix Match) or replace a poster
 //     an admin picked (posters aren't lockable).
 func mergePluginMetadata(item *media.Item, results []plugin.MetadataResult) (media.UpdateItemMetadataParams, []string, string) {
-	p := media.UpdateItemMetadataParams{
-		ID:                    item.ID,
-		Title:                 item.Title,
-		SortTitle:             item.SortTitle,
-		OriginalTitle:         item.OriginalTitle,
-		Year:                  item.Year,
-		Summary:               item.Summary,
-		Tagline:               item.Tagline,
-		Rating:                item.Rating,
-		AudienceRating:        item.AudienceRating,
-		ContentRating:         item.ContentRating,
-		DurationMS:            item.DurationMS,
-		Genres:                item.Genres,
-		Tags:                  item.Tags,
-		OriginallyAvailableAt: item.OriginallyAvailableAt,
-	}
+	p := currentMetadata(item)
 	locked := func(f string) bool { return slices.Contains(item.LockedFields, f) }
 	var changed []string
 	mark := func(f string) {

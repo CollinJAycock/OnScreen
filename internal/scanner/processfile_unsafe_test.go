@@ -20,7 +20,11 @@ import (
 type missingRecorder struct {
 	*mockMediaService
 	missing []uuid.UUID
-	purges  []time.Duration // grace passed to each PromoteExpiredMissing call
+	// For each PromoteExpiredMissing call: the grace, the library, and how many
+	// files had been marked before.
+	purges       []time.Duration
+	purged       []uuid.UUID
+	markedBefore []int
 }
 
 func (m *missingRecorder) MarkMissing(_ context.Context, id uuid.UUID) error {
@@ -28,8 +32,8 @@ func (m *missingRecorder) MarkMissing(_ context.Context, id uuid.UUID) error {
 	return nil
 }
 
-func (m *missingRecorder) PromoteExpiredMissing(_ context.Context, grace time.Duration) (int, error) {
-	m.purges = append(m.purges, grace)
+func (m *missingRecorder) PromoteExpiredMissing(_ context.Context, library uuid.UUID, grace time.Duration) (int, error) {
+	m.purges, m.purged, m.markedBefore = append(m.purges, grace), append(m.purged, library), append(m.markedBefore, len(m.missing))
 	return 0, nil
 }
 

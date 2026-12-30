@@ -29,7 +29,9 @@ type mockQuerier struct {
 	lastEdit        *EditItemMetadataParams // EditMediaItemMetadata's last call
 	files           map[uuid.UUID][]File    // keyed by MediaItemID
 	fileByPath      map[string]File
-	fileByHash      map[string]File
+	filesByHash     map[string][]File
+	live            []RememberedItem // ListItemFilePaths' result
+	showsInFolder   []ShowFiles      // ListShowsInFolder's result
 
 	searchResults        []Item
 	createItemErr        error
@@ -39,9 +41,17 @@ type mockQuerier struct {
 	createFileErr        error
 	missingOlderErr      error
 	missingFiles         []File
+	remembered           []RememberedItem
+	rememberedErr        error
 	cleanupLeavesErr     error
 	cleanupContainersErr error
 	scopedCalls          []scopedCall // the *In (scoped) query calls, in order
+
+	// What the file updates stored, in order.
+	techUpdates []CreateFileParams
+	sizeUpdates []int64
+	rgUpdates   []ReplayGain
+	itemUpdates []uuid.UUID // the item each UpdateMediaFileItemID moved a file to
 
 	// Photo browse / map / search return values + injected errors. Set by
 	// the service-level wrapper tests; default zero values keep the rest
@@ -59,10 +69,10 @@ type mockQuerier struct {
 
 func newMockQuerier() *mockQuerier {
 	return &mockQuerier{
-		items:      make(map[uuid.UUID]Item),
-		files:      make(map[uuid.UUID][]File),
-		fileByPath: make(map[string]File),
-		fileByHash: make(map[string]File),
+		items:       make(map[uuid.UUID]Item),
+		files:       make(map[uuid.UUID][]File),
+		fileByPath:  make(map[string]File),
+		filesByHash: make(map[string][]File),
 	}
 }
 
@@ -72,6 +82,17 @@ func (m *mockQuerier) GetMediaItem(_ context.Context, id uuid.UUID) (Item, error
 	}
 	return Item{}, pgx.ErrNoRows
 }
+func (m *mockQuerier) GetRecordingByFile(context.Context, string) (Recording, error) {
+	return Recording{}, pgx.ErrNoRows
+}
+func (m *mockQuerier) ListRecordingFiles(context.Context, uuid.UUID) ([]RecordingFile, error) {
+	return nil, nil
+}
+func (m *mockQuerier) MoveRecordingFile(context.Context, uuid.UUID, uuid.UUID) error { return nil }
+func (m *mockQuerier) RenameRecordingItem(context.Context, uuid.UUID, string, string, time.Time) error {
+	return nil
+}
+func (m *mockQuerier) SetRecordingItem(context.Context, uuid.UUID, uuid.UUID) error { return nil }
 func (m *mockQuerier) GetMediaItemByTMDBID(_ context.Context, _ uuid.UUID, _ int) (Item, error) {
 	return Item{}, pgx.ErrNoRows
 }
@@ -93,12 +114,19 @@ func (m *mockQuerier) ListMediaItemsMissingArt(_ context.Context, _ int32) ([]It
 func (m *mockQuerier) ListMediaItemsMissingArtDue(_ context.Context, _ int32, _ time.Duration) ([]ArtBackfillItem, error) {
 	return nil, nil
 }
+func (m *mockQuerier) ListMusicToLookUp(_ context.Context, _ int32, _ time.Duration) ([]uuid.UUID, int, error) {
+	return nil, 0, nil
+}
 func (m *mockQuerier) CountMediaItemsMissingArt(_ context.Context) (int32, error) {
 	return 0, nil
 }
 func (m *mockQuerier) ListTopLevelItemsWithArt(_ context.Context, _ uuid.UUID, _ int32) ([]ArtPathsItem, error) {
 	return nil, nil
 }
+func (m *mockQuerier) TouchItemsWithArt(context.Context, uuid.UUID, []ReplacedPicture) (int64, error) {
+	return 0, nil
+}
+func (m *mockQuerier) MoveMediaItemArt(context.Context, uuid.UUID, ArtPaths) error { return nil }
 func (m *mockQuerier) ClearMediaItemArtPaths(_ context.Context, _ uuid.UUID, _, _ bool) error {
 	return nil
 }
@@ -108,8 +136,74 @@ func (m *mockQuerier) CountUnmatchedTopLevelItems(_ context.Context) (int32, err
 func (m *mockQuerier) FindTopLevelItemsByTitleFlexible(_ context.Context, _ uuid.UUID, _, _ string) ([]Item, error) {
 	return nil, nil
 }
-func (m *mockQuerier) FindShowByFolderPrefix(_ context.Context, _ uuid.UUID, _ string) (*Item, error) {
+func (m *mockQuerier) ListShowsInFolder(context.Context, uuid.UUID, string) ([]ShowFiles, error) {
+	return m.showsInFolder, nil
+}
+func (m *mockQuerier) ListShowFiles(context.Context, uuid.UUID) ([]ShowFiles, error) { return nil, nil }
+func (m *mockQuerier) ListAlbumSongs(context.Context, []uuid.UUID) ([]AlbumTrack, error) {
 	return nil, nil
+}
+func (m *mockQuerier) ListAlbumsWithSongs(context.Context, uuid.UUID, string, string, []string) ([]KnownAlbum, error) {
+	return nil, nil
+}
+func (m *mockQuerier) ListKnownFiles(context.Context, []string) (map[string]bool, error) {
+	return nil, nil
+}
+func (m *mockQuerier) ListUnevenAlbums(context.Context, uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
+}
+func (m *mockQuerier) RemeasureAlbumsOf(context.Context, []string) error { return nil }
+func (m *mockQuerier) ListAlbumsDatedLikeAnother(context.Context, uuid.UUID) ([]AlbumPair, error) {
+	return nil, nil
+}
+func (m *mockQuerier) ListItemsWithSeveralFiles(context.Context, uuid.UUID) ([]ItemFiles, error) {
+	return nil, nil
+}
+func (m *mockQuerier) LeaveEventCollections(context.Context, uuid.UUID, []string) error { return nil }
+func (m *mockQuerier) RefileMusicItem(_ context.Context, id uuid.UUID, p CreateItemParams) error {
+	item := m.items[id]
+	item.ParentID, item.Title, item.SortTitle, item.Index, item.DiscNumber = p.ParentID, p.Title, p.SortTitle, p.Index, p.DiscNumber
+	m.items[id] = item
+	return nil
+}
+func (m *mockQuerier) RenameArtist(_ context.Context, id uuid.UUID, p CreateItemParams) (bool, error) {
+	item := m.items[id]
+	item.Title, item.SortTitle = p.Title, p.SortTitle
+	m.items[id] = item
+	return true, nil
+}
+func (m *mockQuerier) IsArtistRenamed(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+	return false, nil
+}
+func (m *mockQuerier) RefileBookItem(_ context.Context, id uuid.UUID, p CreateItemParams) error {
+	item := m.items[id]
+	item.ParentID, item.Title, item.SortTitle = p.ParentID, p.Title, p.SortTitle
+	m.items[id] = item
+	return nil
+}
+func (m *mockQuerier) IsBookRenamed(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+	return false, nil
+}
+func (m *mockQuerier) MoveListening(context.Context, uuid.UUID, uuid.UUID) error { return nil }
+func (m *mockQuerier) ListFilePathsBelow(context.Context, uuid.UUID) ([]string, error) {
+	return nil, nil
+}
+func (m *mockQuerier) SetTrackNumber(context.Context, uuid.UUID, *int, *int) error { return nil }
+func (m *mockQuerier) SetYearAndGenres(context.Context, uuid.UUID, *int, []string) error {
+	return nil
+}
+func (m *mockQuerier) SetTagValues(context.Context, uuid.UUID, TagValues) error { return nil }
+func (m *mockQuerier) SetArtistMusicBrainzID(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+	return true, nil
+}
+func (m *mockQuerier) ListRetitledArtists(context.Context, uuid.UUID) ([]RetitledArtist, error) {
+	return nil, nil
+}
+func (m *mockQuerier) MoveEpisode(_ context.Context, id, seasonID uuid.UUID, title string) error {
+	it := m.items[id]
+	it.ParentID, it.Title = &seasonID, title
+	m.items[id] = it
+	return nil
 }
 func (m *mockQuerier) ListDuplicateTopLevelItems(_ context.Context, _ string, _ *uuid.UUID) ([]DuplicatePair, error) {
 	return nil, nil
@@ -117,8 +211,23 @@ func (m *mockQuerier) ListDuplicateTopLevelItems(_ context.Context, _ string, _ 
 func (m *mockQuerier) ListDuplicateChildItems(_ context.Context, _ string, _ *uuid.UUID) ([]DuplicatePair, error) {
 	return nil, nil
 }
-func (m *mockQuerier) ListLibraryAudiobookDuplicates(_ context.Context, _ uuid.UUID) ([]DuplicatePair, error) {
+func (m *mockQuerier) ListAudiobooksOfOneTitle(_ context.Context, _ uuid.UUID) ([]ShelvedBook, error) {
 	return nil, nil
+}
+func (m *mockQuerier) ListAudiobooksOfOneFolder(_ context.Context, _ uuid.UUID) ([]DuplicatePair, error) {
+	return nil, nil
+}
+func (m *mockQuerier) ListSpreadAudiobooks(_ context.Context, _ uuid.UUID) ([]AudiobookFile, error) {
+	return nil, nil
+}
+func (m *mockQuerier) ListAudiobookNamesakes(_ context.Context, _ uuid.UUID, _ []string) ([]ShelvedBook, error) {
+	return nil, nil
+}
+func (m *mockQuerier) ListRetitledBooks(_ context.Context, _ uuid.UUID) ([]RetitledBook, error) {
+	return nil, nil
+}
+func (m *mockQuerier) RestoreAudiobookChapters(_ context.Context, _ uuid.UUID, _ []uuid.UUID) error {
+	return nil
 }
 func (m *mockQuerier) UpsertEventCollection(_ context.Context, _ uuid.UUID, _ string) (uuid.UUID, error) {
 	return uuid.Nil, nil
@@ -367,11 +476,32 @@ func (m *mockQuerier) GetMediaFileByPath(_ context.Context, path string) (File, 
 	}
 	return File{}, pgx.ErrNoRows
 }
-func (m *mockQuerier) GetMediaFileByHash(_ context.Context, hash string) (File, error) {
-	if f, ok := m.fileByHash[hash]; ok {
-		return f, nil
+func (m *mockQuerier) ListFilesWithHash(_ context.Context, _ uuid.UUID, hash, _ string) ([]File, error) {
+	return m.filesByHash[hash], nil
+}
+func (m *mockQuerier) MoveMissingFile(_ context.Context, id uuid.UUID, oldPath, newPath string) (File, error) {
+	for _, files := range m.filesByHash {
+		for i := range files {
+			if f := &files[i]; f.ID == id && f.FilePath == oldPath {
+				f.FilePath, f.Status = newPath, "missing"
+				return *f, nil
+			}
+		}
 	}
 	return File{}, pgx.ErrNoRows
+}
+func (m *mockQuerier) ListVersionsOfItems(context.Context, []uuid.UUID) ([]FileRef, error) {
+	return nil, nil
+}
+func (m *mockQuerier) ListTitlesInFolder(context.Context, uuid.UUID, string) ([]FolderTitle, error) {
+	return nil, nil
+}
+func (m *mockQuerier) ListSharedArt(context.Context) ([]SharedArt, error) { return nil, nil }
+func (m *mockQuerier) ListItemFilePaths(context.Context, uuid.UUID, string) ([]RememberedItem, error) {
+	return m.live, nil
+}
+func (m *mockQuerier) ListRememberedItems(context.Context, uuid.UUID) ([]RememberedItem, error) {
+	return m.remembered, m.rememberedErr
 }
 func (m *mockQuerier) ListMediaFilesForItem(_ context.Context, itemID uuid.UUID) ([]File, error) {
 	return m.files[itemID], nil
@@ -427,6 +557,7 @@ func (m *mockQuerier) MarkMediaFileActive(_ context.Context, id uuid.UUID) error
 	}
 	return nil
 }
+func (m *mockQuerier) ClearMediaFileScannedAt(_ context.Context, _ uuid.UUID) error { return nil }
 func (m *mockQuerier) HardDeleteMediaFile(_ context.Context, id uuid.UUID) (int64, error) {
 	for itemID, files := range m.files {
 		for i, f := range files {
@@ -438,11 +569,16 @@ func (m *mockQuerier) HardDeleteMediaFile(_ context.Context, id uuid.UUID) (int6
 	}
 	return 0, nil
 }
-func (m *mockQuerier) UpdateMediaFileHash(_ context.Context, _ uuid.UUID, _ string) error { return nil }
-func (m *mockQuerier) UpdateMediaFileItemID(_ context.Context, _ uuid.UUID, _ uuid.UUID) error {
+func (m *mockQuerier) UpdateMediaFileItemID(_ context.Context, _ uuid.UUID, itemID uuid.UUID) error {
+	m.itemUpdates = append(m.itemUpdates, itemID)
 	return nil
 }
-func (m *mockQuerier) UpdateMediaFileTechnicalMetadata(_ context.Context, _ uuid.UUID, _ CreateFileParams) error {
+func (m *mockQuerier) UpdateMediaFileTechnicalMetadata(_ context.Context, _ uuid.UUID, p CreateFileParams) error {
+	m.techUpdates = append(m.techUpdates, p)
+	return nil
+}
+func (m *mockQuerier) UpdateMediaFileSize(_ context.Context, _ uuid.UUID, size int64) error {
+	m.sizeUpdates = append(m.sizeUpdates, size)
 	return nil
 }
 func (m *mockQuerier) UpdateMediaFileIntegrity(_ context.Context, _ uuid.UUID, _ string, _ *string) error {
@@ -454,7 +590,8 @@ func (m *mockQuerier) UpdateMediaFileDynamicRange(_ context.Context, _ uuid.UUID
 func (m *mockQuerier) UpdateMediaFileNaming(_ context.Context, _ uuid.UUID, _ *string, _ *int) error {
 	return nil
 }
-func (m *mockQuerier) UpdateMediaFileReplayGain(_ context.Context, _ uuid.UUID, _ ReplayGain) error {
+func (m *mockQuerier) UpdateMediaFileReplayGain(_ context.Context, _ uuid.UUID, rg ReplayGain) error {
+	m.rgUpdates = append(m.rgUpdates, rg)
 	return nil
 }
 func (m *mockQuerier) ListFilesForIntegrityCheck(_ context.Context, _ *uuid.UUID, _ int32) ([]File, error) {
@@ -463,7 +600,7 @@ func (m *mockQuerier) ListFilesForIntegrityCheck(_ context.Context, _ *uuid.UUID
 func (m *mockQuerier) CountFilesForIntegrityCheck(_ context.Context, _ *uuid.UUID) (int64, error) {
 	return 0, nil
 }
-func (m *mockQuerier) ListMissingFilesOlderThan(_ context.Context, _ time.Time) ([]File, error) {
+func (m *mockQuerier) ListMissingFilesOlderThan(_ context.Context, _ uuid.UUID, _ time.Time) ([]File, error) {
 	if m.missingOlderErr != nil {
 		return nil, m.missingOlderErr
 	}
@@ -502,11 +639,11 @@ func (m *mockQuerier) ListFileScanSnapshotsForLibrary(_ context.Context, _ uuid.
 func (m *mockQuerier) ListActiveFileRefsForLibrary(_ context.Context, _ uuid.UUID) ([]FileRef, error) {
 	return nil, nil
 }
-func (m *mockQuerier) DeleteMissingFilesByLibrary(_ context.Context, _ uuid.UUID) (int64, error) {
-	return 0, nil
-}
 func (m *mockQuerier) GetMediaItemEnrichAttemptedAt(_ context.Context, _ uuid.UUID) (*time.Time, error) {
 	return nil, nil
+}
+func (m *mockQuerier) ClearMediaItemEnrichAttempt(_ context.Context, _ uuid.UUID) error {
+	return nil
 }
 func (m *mockQuerier) TouchMediaItemEnrichAttempt(_ context.Context, _ uuid.UUID) error {
 	return nil
@@ -777,28 +914,177 @@ func TestCreateOrUpdateFile_ExistingPath_MarksActive(t *testing.T) {
 	}
 }
 
-func TestCreateOrUpdateFile_MoveDetection(t *testing.T) {
-	svc, q := newService(t)
-	itemID := uuid.New()
-	movedID := uuid.New()
-	hash := "contenthash"
-	moved := File{ID: movedID, MediaItemID: itemID, FilePath: "/old.mkv", Status: "missing"}
-	q.files[itemID] = []File{moved}
-	q.fileByHash[hash] = moved
+// quickerQuerier has another copy of the file take the first row.
+type quickerQuerier struct {
+	*mockQuerier
+	taken uuid.UUID
+}
 
-	f, isNew, err := svc.CreateOrUpdateFile(context.Background(), CreateFileParams{
-		MediaItemID: itemID,
-		FilePath:    "/new.mkv",
-		FileHash:    &hash,
+func (q *quickerQuerier) MoveMissingFile(ctx context.Context, id uuid.UUID, oldPath, newPath string) (File, error) {
+	if id == q.taken {
+		return File{}, pgx.ErrNoRows
+	}
+	return q.mockQuerier.MoveMissingFile(ctx, id, oldPath, newPath)
+}
+
+func TestMoveMissingFile_AnotherCopyWasQuicker(t *testing.T) {
+	first, second := File{ID: uuid.New(), FilePath: "/1.mkv", Status: "missing"}, File{ID: uuid.New(), FilePath: "/2.mkv", Status: "missing"}
+	q := &quickerQuerier{newMockQuerier(), first.ID}
+	q.filesByHash["content"] = []File{first, second}
+	svc := NewService(q, q, slog.Default())
+	if f, from, err := svc.MoveMissingFile(context.Background(), uuid.New(), "content", "/new.mkv"); err != nil || f.ID != second.ID || from != "/2.mkv" {
+		t.Errorf("got %+v, %v, want the second row", f, err)
+	}
+	if f, from, err := svc.MoveMissingFile(context.Background(), uuid.New(), "content", "/newer.mkv"); err != nil || f.ID != second.ID || from != "/new.mkv" {
+		t.Errorf("got %+v, %v, want the second row again: its file has gone on", f, err)
+	}
+}
+
+// A file that is new to a scan can be one of the library's that isn't where it was.
+// Its row moves along then; for one that is still there the new file is a copy.
+func TestMoveMissingFile(t *testing.T) {
+	item := uuid.New()
+	file := func(path, status string) File {
+		return File{ID: uuid.New(), MediaItemID: item, FilePath: path, Status: status}
+	}
+	missing, renamed, there := file("/missing.mkv", "missing"), file("/renamed.mkv", "active"), file("/there.mkv", "active")
+	for _, tc := range []struct {
+		name  string
+		files []File
+		scan  bool // which looks whether a file is there
+		want  *File
+	}{
+		{"one that is missing", []File{missing}, false, &missing},
+		{"one that was renamed", []File{renamed}, true, &renamed},
+		{"one that was renamed, and nobody looks", []File{renamed}, false, nil},
+		{"one that is still there", []File{there}, true, nil},
+		{"the second one", []File{there, renamed}, true, &renamed},
+		{"none", nil, true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newMockQuerier()
+			q.items[item] = Item{ID: item, Type: "movie"}
+			q.filesByHash["content"] = slices.Clone(tc.files)
+			svc := NewService(q, q, slog.Default())
+			ctx := context.Background()
+			if tc.scan {
+				cache := NewScanCache(0)
+				cache.FileGone = func(_ context.Context, path string) bool { return path == renamed.FilePath }
+				ctx = WithScanCache(ctx, cache)
+			}
+			f, from, err := svc.MoveMissingFile(ctx, uuid.New(), "content", "/new.mkv")
+			if tc.want == nil {
+				if !errors.Is(err, ErrNotFound) {
+					t.Errorf("got %+v, %v, want ErrNotFound", f, err)
+				}
+				return
+			}
+			if err != nil || from != tc.want.FilePath || f.ID != tc.want.ID || f.FilePath != "/new.mkv" || f.Status != "missing" || f.MediaItemID != item {
+				t.Errorf("got %+v, %v, want the row of %s at the new path, missing until the file is stored", f, err, tc.want.FilePath)
+			}
+		})
+	}
+}
+
+// A file replaced under its path takes its new size along with its new hash.
+// The size used to stay the first one ever stored, so no later scan could skip
+// the file and the stream route refused it when it was a link.
+//
+// Without a hash for the new bytes the row must not keep the old one: beside
+// the new size it reads as an unchanged file, and no scan looks at it again.
+func TestCreateOrUpdateFile_KnownPathStoresSizeWithHash(t *testing.T) {
+	h1, h2 := "hash of the old file", "hash of the new file"
+	for _, tc := range []struct {
+		name     string
+		rowSize  int64
+		rowHash  *string
+		size     int64
+		hash     *string
+		wantHash *string
+	}{
+		{"replaced", 100, &h1, 200, &h2, &h2},
+		{"row left wrong by an older release", 100, &h2, 200, &h2, &h2},
+		{"replaced, no hash for the new file", 100, &h1, 200, nil, nil},
+		{"same size, no hash this time", 100, &h1, 100, nil, &h1},
+		{"re-read of a row whose hash was cleared", 100, nil, 100, &h1, &h1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, q := newService(t)
+			itemID := uuid.New()
+			q.fileByPath["/a.mkv"] = File{ID: uuid.New(), MediaItemID: itemID, FilePath: "/a.mkv",
+				FileSize: tc.rowSize, FileHash: tc.rowHash, Status: "active"}
+
+			f, _, err := svc.CreateOrUpdateFile(context.Background(), CreateFileParams{
+				MediaItemID: itemID, FilePath: "/a.mkv", FileSize: tc.size, FileHash: tc.hash,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(q.techUpdates) != 1 {
+				t.Fatalf("file updates = %d, want 1", len(q.techUpdates))
+			}
+			if up := q.techUpdates[0]; up.FileSize != tc.size || !samePtr(up.FileHash, tc.wantHash) {
+				t.Errorf("stored size %d hash %v, want %d %v", up.FileSize, deref(up.FileHash), tc.size, deref(tc.wantHash))
+			}
+			if f.FileSize != tc.size || !samePtr(f.FileHash, tc.wantHash) {
+				t.Errorf("returned size %d hash %v, want %d %v", f.FileSize, deref(f.FileHash), tc.size, deref(tc.wantHash))
+			}
+		})
+	}
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return "(none)"
+	}
+	return *s
+}
+
+// A replaced track whose new bytes couldn't be hashed is told apart by its
+// size alone, so the old size has to survive until ReplayGainOnRescan has
+// compared it.
+func TestCreateOrUpdateFile_ReplacedTrackDropsMeasuredReplayGain(t *testing.T) {
+	svc, q := newService(t)
+	itemID, gain, src, hash := uuid.New(), -3.0, ReplayGainAnalyzed, "h1"
+	q.fileByPath["/a.flac"] = File{ID: uuid.New(), MediaItemID: itemID, FilePath: "/a.flac", FileSize: 100,
+		FileHash: &hash, Status: "active", ReplayGainTrackGain: &gain, ReplayGainSource: &src}
+
+	f, _, err := svc.CreateOrUpdateFile(context.Background(), CreateFileParams{
+		MediaItemID: itemID, FilePath: "/a.flac", FileSize: 200,
 	})
 	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+		t.Fatal(err)
 	}
-	if isNew {
-		t.Error("want isNew=false for moved file")
+	if len(q.rgUpdates) != 1 || q.rgUpdates[0] != (ReplayGain{}) || f.ReplayGainTrackGain != nil {
+		t.Errorf("the old file's measurement was kept: writes %+v, returned gain %v", q.rgUpdates, f.ReplayGainTrackGain)
 	}
-	if f.FilePath != "/new.mkv" {
-		t.Errorf("want path /new.mkv, got %s", f.FilePath)
+}
+
+// A scan of a DVR library names an item after the file, and the DVR worker can
+// have filed the recording under its own while the scan was reading it. With
+// KeepItem the file stays there.
+func TestCreateOrUpdateFile_KeepItem(t *testing.T) {
+	for _, keep := range []bool{true, false} {
+		svc, q := newService(t)
+		own, named := uuid.New(), uuid.New()
+		q.fileByPath["/dvr/show.mp4"] = File{ID: uuid.New(), MediaItemID: own, FilePath: "/dvr/show.mp4", Status: "active"}
+
+		f, _, err := svc.CreateOrUpdateFile(context.Background(), CreateFileParams{
+			MediaItemID: named, KeepItem: keep, FilePath: "/dvr/show.mp4", FileSize: 200,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, wantMoves := named, []uuid.UUID{named}
+		if keep {
+			want, wantMoves = own, nil
+		}
+		if f.MediaItemID != want || !slices.Equal(q.itemUpdates, wantMoves) {
+			t.Errorf("keep %v: file on item %v, moved to %v; want %v, %v", keep, f.MediaItemID, q.itemUpdates, want, wantMoves)
+		}
+		if len(q.techUpdates) != 1 {
+			t.Errorf("keep %v: what the scan read was stored %d times, want once", keep, len(q.techUpdates))
+		}
 	}
 }
 
@@ -845,7 +1131,7 @@ func TestMarkMissing(t *testing.T) {
 
 func TestPromoteExpiredMissing_NoFiles(t *testing.T) {
 	svc, _ := newService(t)
-	n, err := svc.PromoteExpiredMissing(context.Background(), 24*time.Hour)
+	n, err := svc.PromoteExpiredMissing(context.Background(), uuid.New(), 24*time.Hour)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -868,7 +1154,7 @@ func TestPromoteExpiredMissing_PromotesFiles(t *testing.T) {
 		{ID: fid2, Status: "missing"},
 	}
 
-	n, err := svc.PromoteExpiredMissing(context.Background(), 24*time.Hour)
+	n, err := svc.PromoteExpiredMissing(context.Background(), uuid.New(), 24*time.Hour)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -880,7 +1166,7 @@ func TestPromoteExpiredMissing_PromotesFiles(t *testing.T) {
 func TestPromoteExpiredMissing_ListError(t *testing.T) {
 	svc, q := newService(t)
 	q.missingOlderErr = errors.New("db down")
-	_, err := svc.PromoteExpiredMissing(context.Background(), 24*time.Hour)
+	_, err := svc.PromoteExpiredMissing(context.Background(), uuid.New(), 24*time.Hour)
 	if err == nil {
 		t.Fatal("expected error")
 	}

@@ -138,7 +138,7 @@ func TestRouter_ArtworkResizeSuccessKeepsLongCache(t *testing.T) {
 	}
 	router, _, tok := newTestRouter(t, dir)
 
-	rec := artworkGet(t, router, tok, "/artwork/poster.jpg?w=200")
+	rec := artworkGet(t, router, tok, "/artwork/poster.jpg?v=1767000000000&w=200")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}

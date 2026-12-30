@@ -60,7 +60,7 @@ class CarBrowseTest {
         }
 
         override suspend fun item(id: String): ItemDetail = when (id) {
-            "album-1" -> ItemDetail(id, "lib-mus", "Album One", "album", parent_id = "artist-0", poster_path = "/art/album-1.jpg")
+            "album-1" -> ItemDetail(id, "lib-mus", "Album One", "album", parent_id = "artist-0", poster_path = "/art/album-1.jpg", updated_at = 7)
             "artist-0" -> ItemDetail(id, "lib-mus", "Artist 0", "artist")
             "book-ch" -> ItemDetail(id, "lib-book", "Chaptered", "audiobook", parent_id = "author-1", poster_path = "/art/book.jpg")
             "book-one" -> ItemDetail(id, "lib-book", "One File", "audiobook", parent_id = "author-1", index = 2,
@@ -138,6 +138,7 @@ class CarBrowseTest {
         assertThat(q.startMs).isEqualTo(0)
         assertThat(q.entries.all { it.parentId == "album-1" && it.album == "Album One" && it.artist == "Artist 0" }).isTrue()
         assertThat(q.entries.first().artworkPath).isEqualTo("/art/album-1.jpg")
+        assertThat(q.entries.first().artworkVersion).isEqualTo("7")
     }
 
     @Test

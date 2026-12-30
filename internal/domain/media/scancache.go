@@ -41,6 +41,56 @@ type ScanCache struct {
 	items map[string]*list.Element
 
 	hits, misses, stale atomic.Int64
+
+	// FileTitle returns the title, and of a film the year, that the scan makes
+	// of a file's name where it looks up an item of this type ("" if it doesn't
+	// go by the name). It finds a remembered item whose title has changed since
+	// (see recall). Set it before the scan starts; nil is fine.
+	FileTitle func(itemType, path string) (title string, year *int)
+	// FileKey returns what a file is known by, for an item of a type whose title
+	// says too little ("" for others); see CreateItemParams.FileKey. Set it before
+	// the scan starts; nil is fine.
+	FileKey func(itemType, path string) string
+	// Misfiled reports whether an older scanner has filed the file at path under
+	// something else. The scan files it anew, and until then its name doesn't say
+	// what the item is that it is on. Set it before the scan starts; nil is fine.
+	Misfiled func(path string) bool
+	// OnRecall is called with an item that a lookup has found for a file that
+	// replaces one that is gone (recall, takeOver), before the lookup returns it.
+	// Set it before the scan starts; nil is fine.
+	OnRecall func(ctx context.Context, item *Item)
+	// FileGone reports whether there is no file at a path any more. It tells a
+	// file that was renamed or replaced from one that was copied (MoveMissingFile,
+	// takeOver). Set it before the scan starts; nil means that none is gone.
+	FileGone func(ctx context.Context, path string) bool
+
+	rememberedMu sync.Mutex
+	remembered   map[uuid.UUID]rememberedItems       // by library
+	live         map[liveItemsKey][]*rememberedEntry // see liveItems
+	renamed      map[liveItemsKey][]*rememberedEntry // see rememberName
+
+	added map[uuid.UUID]map[string]*AlbumFile // see addToAlbum
+
+	made    sync.Map // what this scan has made of audiobooks, by ID
+	claimed sync.Map // the rows that this scan has moved to where the files are now, by ID
+}
+
+// claimFile reports whether the row of a file is still to be had: a scan moves each only once.
+func (c *ScanCache) claimFile(id uuid.UUID) bool {
+	if c == nil {
+		return true
+	}
+	_, claimed := c.claimed.LoadOrStore(id, true)
+	return !claimed
+}
+
+// hasMade reports whether this scan has made an item of an audiobook.
+func (c *ScanCache) hasMade(id uuid.UUID) bool {
+	if c == nil {
+		return false
+	}
+	_, made := c.made.Load(id)
+	return made
 }
 
 type scanCacheEntry struct {
@@ -133,7 +183,7 @@ const (
 // only when an uncached lookup would treat them identically.
 func scanCacheKey(kind byte, p CreateItemParams) string {
 	var b strings.Builder
-	b.Grow(128 + len(p.Title) + len(p.FolderPath))
+	b.Grow(128 + len(p.Title) + len(p.FolderPath) + len(p.FilePath))
 	b.WriteByte(kind)
 	field := func(s string) {
 		b.WriteByte(0)
@@ -159,6 +209,13 @@ func scanCacheKey(kind byte, p CreateItemParams) string {
 	intp(p.Index)
 	intp(p.DiscNumber)
 	field(p.FolderPath)
+	field(strconv.FormatBool(p.FolderShared))
+	field(p.FilePath)
+	field(p.FileKey)
+	intp(p.Number)
+	if p.Album != nil {
+		field(p.Album.Key)
+	}
 	return b.String()
 }
 
@@ -202,10 +259,13 @@ func stillMatches(it *Item, kind byte, p CreateItemParams) bool {
 		return false
 	}
 	if kind == scanKindItem || p.ParentID == nil {
-		return true // title lookups: the row is still a live item of this library and type
+		return true // title and file lookups: the row is still a live item of this library and type
 	}
 	if it.ParentID == nil || *it.ParentID != *p.ParentID {
 		return false
+	}
+	if p.Album != nil {
+		return true // its title can be another one than the files have
 	}
 	byIndex, byTitle := siblingMatch(it, p, titleKeyOf(p.Title), TrackDisc(p.DiscNumber))
 	return byIndex || byTitle

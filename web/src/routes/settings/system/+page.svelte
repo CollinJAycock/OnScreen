@@ -4,6 +4,7 @@
   import type { SystemSettings } from '#lib/api.ts';
   import { toast } from '#lib/stores/toast.ts';
   import { t, i18n } from '#lib/i18n/index.svelte.ts';
+  import { PERIOD_UNITS, periodFromMinutes, periodToMinutes } from '#lib/period.ts';
 
   let loading = true;
   let saving = false;
@@ -15,7 +16,7 @@
     tmdb_rate_limit: 5,
     public_asset_cache: false,
     static_abr_enabled: false,
-    missing_file_grace_minutes: 15,
+    missing_file_grace_minutes: 30 * 24 * 60,
     scan_file_concurrency: 0,
     scan_library_concurrency: 2,
     discovery_enabled: true,
@@ -23,6 +24,8 @@
     time_zone: '',
     time_zone_default: '',
   };
+
+  let grace = periodFromMinutes(sys.missing_file_grace_minutes);
 
   // IANA names for the time zone field's suggestions, from the browser (any
   // name the server can load is accepted; it validates on save).
@@ -34,9 +37,14 @@
     zoneNames = [];
   }
 
+  async function load() {
+    sys = { ...(await settingsApi.getSystem()) };
+    grace = periodFromMinutes(sys.missing_file_grace_minutes);
+  }
+
   onMount(async () => {
     try {
-      sys = { ...(await settingsApi.getSystem()) };
+      await load();
     } catch (e: unknown) {
       error = e instanceof Error ? e.message : t('settings.system.loadFailed');
     } finally {
@@ -47,9 +55,10 @@
   async function save() {
     saving = true;
     try {
-      await settingsApi.updateSystem(sys);
+      const missing_file_grace_minutes = periodToMinutes(grace, sys.missing_file_grace_minutes);
+      await settingsApi.updateSystem({ ...sys, missing_file_grace_minutes });
       toast.success(t('settings.system.saved'));
-      sys = { ...(await settingsApi.getSystem()) };
+      await load();
     } catch (e: unknown) {
       toast.error(e instanceof Error ? e.message : t('settings.system.saveFailed'));
     } finally {
@@ -126,9 +135,14 @@
         <p class="hint">{$i18n('settings.system.scannerHint')}</p>
       </header>
       <div class="grid">
-        <label>
-          {$i18n('settings.system.grace')}
-          <input type="number" min="1" max="1440" bind:value={sys.missing_file_grace_minutes} />
+        <label class="full">
+          {$i18n('settings.system.grace')} <span class="hint">{$i18n('settings.system.graceHint')}</span>
+          <span class="period">
+            <input type="number" min="1" step="any" bind:value={grace.amount} />
+            <select aria-label={$i18n('settings.system.graceUnit')} bind:value={grace.unit}>
+              {#each PERIOD_UNITS as unit (unit)}<option value={unit}>{$i18n(`settings.system.grace_${unit}`)}</option>{/each}
+            </select>
+          </span>
         </label>
         <label>
           {$i18n('settings.system.fileConcurrency')} <span class="hint">{$i18n('settings.system.fileConcurrencyHint')}</span>
@@ -216,7 +230,9 @@
     font-size: 0.78rem;
     color: var(--text-secondary);
   }
-  input[type="text"], input[type="number"] {
+  .period { display: flex; gap: 0.5rem; }
+  .period input { width: 7rem; }
+  input[type="text"], input[type="number"], select {
     padding: 0.48rem 0.7rem;
     border-radius: 7px;
     border: 1px solid var(--border-strong);
@@ -225,7 +241,7 @@
     font-family: inherit;
     font-size: 0.85rem;
   }
-  input[type="text"]:focus, input[type="number"]:focus {
+  input[type="text"]:focus, input[type="number"]:focus, select:focus {
     outline: none;
     border-color: var(--accent);
     box-shadow: 0 0 0 3px var(--accent-bg);

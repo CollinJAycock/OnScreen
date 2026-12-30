@@ -226,7 +226,7 @@ function addItemToRow(row as Object, item as Object, art as Object) as Boolean
     if artPath = invalid then artPath = item.thumb_path
     if artPath <> invalid
         if art.token <> invalid and art.serverUrl <> invalid
-            node.HDPosterUrl = AssetArtwork(art.serverUrl, artPath, ArtworkCardWidth(), art.asset)
+            node.HDPosterUrl = AssetArtwork(art.serverUrl, artPath, ArtworkCardWidth(), art.asset, item.updated_at)
         end if
     else if item.poster_url <> invalid
         node.HDPosterUrl = item.poster_url

@@ -3,7 +3,7 @@
 // Every field the request sets is locked against refreshes; unlock_fields
 // releases locks. Lock names are the media_items column names.
 
-import type { ItemDetail, MetadataEdit } from './api';
+import type { ItemDetail, MetadataEdit, MetadataEditResult } from './api';
 import { t, type MessageKey } from './i18n/index.svelte';
 
 export type LockableField =
@@ -32,7 +32,18 @@ export const METADATA_FIELDS: readonly { field: LockableField; label: MessageKey
   { field: 'summary', label: 'ui.metadata.field.summary' },
 ];
 
-const LOCKABLE = new Set<string>(METADATA_FIELDS.map((f) => f.field));
+/** What an artist or album has of these. The others are for films and shows. */
+const MUSIC_FIELDS: Record<string, readonly LockableField[]> = {
+  artist: ['title', 'sort_title', 'genres', 'summary'],
+  album: ['title', 'sort_title', 'year', 'genres', 'summary'],
+};
+
+export const isMusic = (type: string | undefined): boolean => !!type && type in MUSIC_FIELDS;
+
+/** The editor's fields for an item of this type, in display order. */
+export function metadataFields(type?: string): readonly { field: LockableField; label: MessageKey }[] {
+  return isMusic(type) ? METADATA_FIELDS.filter((f) => MUSIC_FIELDS[type!].includes(f.field)) : METADATA_FIELDS;
+}
 
 /** Suggestions for the content-rating box. Free text is allowed; a rating
  *  the parental ceiling doesn't know ranks as most restrictive. */
@@ -56,11 +67,15 @@ export interface MetadataForm {
   genres: string;
 }
 
+/** What the server sorts music by: "beatles" for "The Beatles". */
+const musicSortTitle = (title: string): string => title.toLowerCase().replace(/^(the|a|an) /, '');
+
 export function formFromItem(item: ItemDetail): MetadataForm {
   const sort = item.sort_title ?? '';
+  const follows = sort === item.title || (isMusic(item.type) && sort === musicSortTitle(item.title));
   return {
     title: item.title ?? '',
-    sort_title: sort === '' || sort === item.title ? '' : sort,
+    sort_title: follows ? '' : sort,
     original_title: item.original_title ?? '',
     year: item.year != null ? String(item.year) : '',
     originally_available_at: item.taken_at ? item.taken_at.slice(0, 10) : '',
@@ -72,9 +87,28 @@ export function formFromItem(item: ItemDetail): MetadataForm {
   };
 }
 
-/** The item's locked fields that the editor knows about. */
-export function lockedFields(item: Pick<ItemDetail, 'locked_fields'>): Set<LockableField> {
-  return new Set((item.locked_fields ?? []).filter((f) => LOCKABLE.has(f)) as LockableField[]);
+/** The item's locked fields that the editor shows. */
+export function lockedFields(item: Pick<ItemDetail, 'locked_fields'> & { type?: string }): Set<LockableField> {
+  const locked = new Set(item.locked_fields ?? []);
+  return new Set(metadataFields(item.type).map((f) => f.field).filter((f) => locked.has(f)));
+}
+
+/** The item with the values that the server has saved. */
+export function withSavedMetadata(item: ItemDetail, saved: MetadataEditResult): ItemDetail {
+  return {
+    ...item,
+    title: saved.title,
+    sort_title: saved.sort_title,
+    original_title: saved.original_title ?? undefined,
+    summary: saved.summary ?? undefined,
+    tagline: saved.tagline ?? undefined,
+    year: saved.year ?? undefined,
+    rating: saved.rating ?? undefined,
+    content_rating: saved.content_rating ?? undefined,
+    genres: saved.genres ?? [],
+    taken_at: saved.originally_available_at ?? undefined,
+    locked_fields: saved.locked_fields,
+  };
 }
 
 /** Splits the genres box on commas: trimmed, blanks and case-insensitive

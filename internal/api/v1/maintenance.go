@@ -54,9 +54,11 @@ func NewMaintenanceHandler(lib MaintenanceLibraryService, reprober MetadataRepro
 // otherwise every library is reset and re-scanned. Returns the count of
 // files cleared and libraries queued.
 //
-// This covers probe-derived fields only. Item ratings (also NULLed by
-// the same bug) come from TMDB enrichment, not the probe — use the
-// scheduled refresh_missing_art task or per-item enrich for those.
+// This covers what is in the files: the probe-derived fields, and the tags
+// of music, which can have been corrected (scanner.takesYearAndGenres). Item
+// ratings (also NULLed by the same bug) come from TMDB enrichment, not the
+// probe — use the scheduled refresh_missing_art task or per-item enrich for
+// those.
 //
 // Admin-only — mounted under AdminRequired in router.go.
 func (h *MaintenanceHandler) ReprobeMetadata(w http.ResponseWriter, r *http.Request) {

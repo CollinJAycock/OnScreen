@@ -1048,6 +1048,9 @@ paths:
         filters in SQL, so paging, sort and `meta.total` stay consistent.
         Rows below the top level (listed via `type`) also carry
         `parent_id` / `parent_title` — an album's artist.
+
+        A DVR library lists its recordings, one item each: a `movie`, or an
+        `episode` without a parent.
       tags: [Libraries]
       responses:
         '200':
@@ -1624,7 +1627,9 @@ paths:
 
         Setting `title` also sets the sort title to it, unless the body
         carries `sort_title` or the item has a locked sort title; that
-        derived sort title isn't locked itself.
+        derived sort title isn't locked itself. For an artist, album or
+        track it is in lower case and without a leading article, as the
+        scanner has it.
 
         For home_video and photo items, setting `title` also renames the
         file on disk (sanitized + collision-suffixed) and `taken_at`
@@ -1969,13 +1974,21 @@ paths:
   /api/v1/items/{id}/poster:
     parameters: [{ $ref: '#/components/parameters/UUID' }]
     post:
-      summary: Apply a poster URL to an item
+      summary: Give an item another picture
       description: |
-        Downloads the supplied URL and writes it next to the item's
-        media files, then updates `poster_path`. URL must point at a
-        direct image (jpg / png / webp). Page URLs (IMDB mediaviewer,
-        Wikipedia file pages) are rejected with 400 + the upstream HTTP
-        status. Admin-only.
+        Either the address of a picture, which the server downloads, or the
+        picture itself. It is written next to the item's media files, and
+        `poster_path` and `updated_at` change. It stays after that, whatever
+        a scan finds, and when the metadata is refreshed or the item is
+        matched to another title. Admin-only.
+
+        An address must lead straight to a picture (JPEG, PNG, GIF, WebP).
+        Page URLs (IMDB mediaviewer, Wikipedia file pages) are rejected.
+
+        An uploaded one is the raw request body (typed by its Content-Type)
+        or the multipart field `poster`, at most 1 MB (the API's body
+        limit: scale a photo down first). It is stored as a JPEG of at most
+        1000×1500.
       tags: [Items]
       requestBody:
         required: true
@@ -1988,15 +2001,37 @@ paths:
                 url:
                   type: string
                   format: uri
-                  description: 'Direct image URL (jpg/png/webp). Stream tokens, query strings allowed.'
+                  description: 'Direct image URL (jpg/png/gif/webp). Stream tokens, query strings allowed.'
+          image/*: { schema: { type: string, format: binary } }
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                poster: { type: string, format: binary }
       responses:
         '204': { description: Applied. }
         '400':
           description: |
-            Bad URL. Returned with `code = DOWNLOADS_DISABLED` when the
-            admin toggle is off, or with the upstream HTTP status in
-            the message when the URL didn't return an image.
+            There is no picture that the server can read: in the upload, or
+            at that address. The message says which, with the upstream HTTP
+            status if it isn't 200.
         '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '413': { description: 'PAYLOAD_TOO_LARGE: over 1 MB.' }
+    delete:
+      summary: Give an album or artist the picture from their files again
+      description: |
+        Admins only. Instead of one that was set or looked up, an album has
+        the picture in its songs again, or the `cover.jpg` beside them, and an
+        artist the `artist.jpg` in the folder above the albums. Scans follow
+        the files from then on, as before.
+      tags: [Items]
+      responses:
+        '204': { description: Done. }
+        '400': { description: 'The item is neither an album nor an artist.' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 'NO_PICTURE_IN_FILES: there is none, and the old one stays.' }
 
   /api/v1/items/{id}/watch-status:
     parameters: [{ $ref: '#/components/parameters/UUID' }]
@@ -3672,18 +3707,26 @@ paths:
       - { in: path, name: path, required: true, schema: { type: string }, description: 'Relative artwork path beneath any library scan_path.' }
       - { in: query, name: w, schema: { type: integer, maximum: 1920 }, description: 'Resize target width.' }
       - { in: query, name: h, schema: { type: integer, maximum: 1920 }, description: 'Resize target height.' }
+      - { in: query, name: v, schema: { type: string }, description: 'The `updated_at` that came with the path: Unix milliseconds or a date.' }
     get:
       summary: Serve a poster/fanart image
-      description: No auth so `<img>` tags load without credentials.
+      description: |
+        A picture can be replaced under its path. Send `v` whenever the API
+        gives an `updated_at` with the path: the address is another one after
+        the change, so a client can keep what it gets (a resized picture for a
+        week, `immutable`; an original for a day). Without `v`, or with one
+        that is neither a number above 0 nor a date, the answer has
+        `Cache-Control: no-cache` and the client asks each time, with
+        `If-None-Match`; that costs a 304 as long as the picture is the same.
       tags: [Items]
-      security: []
       responses:
         '200':
-          description: Image.
+          description: Image, with an `ETag`.
           content:
             image/jpeg: {}
             image/png:  {}
-        '404': { description: Not found in any library root. }
+        '304': { description: 'If-None-Match matched the current ETag.' }
+        '404': { description: 'In no library root that the caller may see, or not a picture.' }
 
   # ── Notifications ──────────────────────────────────────────────────────────
   /api/v1/notifications:
@@ -9642,7 +9685,7 @@ components:
         view_offset_ms: { type: integer, format: int64 }
         watched:        { type: boolean }
         created_at:     { type: string, format: date-time }
-        updated_at:     { type: integer, format: int64 }
+        updated_at:     { type: integer, format: int64, description: 'The version of the pictures, Unix ms: `v` in /artwork/{path}. On the home page it is when the item last changed or, if that is later, the show whose poster it has.' }
     MatchCandidate:
       type: object
       properties:
@@ -9672,6 +9715,7 @@ components:
         year:        { type: integer, nullable: true }
         poster_path: { type: string, nullable: true }
         thumb_path:  { type: string, nullable: true }
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
     Hub:
       type: object
       description: |
@@ -9773,7 +9817,7 @@ components:
         fanart_path:    { type: string, nullable: true }
         thumb_path:     { type: string, nullable: true }
         duration_ms:    { type: integer, format: int64, nullable: true }
-        updated_at:     { type: integer, format: int64 }
+        updated_at:     { type: integer, format: int64, description: 'The version of the pictures, Unix ms: `v` in /artwork/{path}. When the episode or its show last changed.' }
     UpNext:
       type: object
       properties:
@@ -9809,6 +9853,7 @@ components:
         client_name:  { type: string, nullable: true }
         duration_ms:  { type: integer, format: int64, nullable: true }
         occurred_at:  { type: string, format: date-time }
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
     FavoriteItem:
       type: object
       properties:
@@ -9823,6 +9868,7 @@ components:
         duration_ms:  { type: integer, format: int64, nullable: true }
         favorited_at: { type: integer, format: int64, description: 'Unix milliseconds.' }
 
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
     WatchStatusBody:
       type: object
       description: |
@@ -9869,6 +9915,7 @@ components:
         status:            { type: string, enum: [plan_to_watch, watching, on_hold, completed, dropped] }
         status_created_at: { type: string, format: date-time, description: 'When the item first got a status.' }
         status_updated_at: { type: string, format: date-time, description: 'When it entered the current status.' }
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
       example:
         id: 7d0c1f9e-3a51-4c43-9d55-0a2b9f6c1e10
         library_id: 2b1f5d8a-6c2e-4b7a-8f0e-91c4d3e2a7b5
@@ -9928,6 +9975,7 @@ components:
         character:   { type: string, nullable: true }
         poster_path: { type: string, nullable: true }
 
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
     # ── Subtitles / Trickplay ──────────────────────────────────────────────
     SubtitleSearchResult:
       type: object
@@ -10543,6 +10591,7 @@ components:
         type:       { type: string }
         year:       { type: integer, nullable: true }
         poster_path: { type: string, nullable: true }
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
     Playlist:
       type: object
       properties:
@@ -10602,6 +10651,7 @@ components:
         type:        { type: string }
         poster_path: { type: string, nullable: true }
 
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
     # ── Webhooks / Plugins / Tasks / Audit / Invites ───────────────────────
     Webhook:
       type: object
@@ -10839,7 +10889,7 @@ components:
         tmdb_rate_limit:            { type: integer, description: 'TMDB API requests per second.' }
         public_asset_cache:         { type: boolean, description: '`Cache-Control: public` on immutable artwork so a CDN can cache it.' }
         static_abr_enabled:         { type: boolean, description: 'Pre-encode popular titles'' ABR ladders to object storage.' }
-        missing_file_grace_minutes: { type: integer, description: 'Minutes a missing file waits before being marked unavailable.' }
+        missing_file_grace_minutes: { type: integer, description: 'Minutes a file that has disappeared is remembered (43200, 30 days, by default): hidden, but back with its watch progress and edits if it, or another copy of it, turns up.' }
         scan_file_concurrency:      { type: integer, description: 'Concurrent file-scan goroutines (0 = NumCPU * 2).' }
         scan_library_concurrency:   { type: integer, description: 'Concurrent library scans.' }
         discovery_enabled:          { type: boolean, description: 'Whether the server broadcasts itself over UDP LAN discovery.' }

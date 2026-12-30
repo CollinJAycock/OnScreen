@@ -235,7 +235,8 @@ SELECT we.id, we.user_id, we.media_id, we.event_type,
        -- album's); only episodes carry a thumb_path still, which the handler
        -- swaps for the show's poster. Without the fallbacks History showed
        -- movies and tracks as blank tiles.
-       COALESCE(m.thumb_path, m.poster_path, par.poster_path) AS media_thumb
+       COALESCE(m.thumb_path, m.poster_path, par.poster_path) AS media_thumb,
+       GREATEST(m.updated_at, par.updated_at)::timestamptz AS media_updated_at
 FROM watch_events we
 JOIN media_items m ON m.id = we.media_id
 LEFT JOIN media_items par ON par.id = m.parent_id
@@ -269,20 +270,21 @@ type ListWatchHistoryParams struct {
 }
 
 type ListWatchHistoryRow struct {
-	ID         uuid.UUID          `json:"id"`
-	UserID     uuid.UUID          `json:"user_id"`
-	MediaID    uuid.UUID          `json:"media_id"`
-	EventType  string             `json:"event_type"`
-	PositionMs int64              `json:"position_ms"`
-	DurationMs *int64             `json:"duration_ms"`
-	ClientName *string            `json:"client_name"`
-	ClientID   *string            `json:"client_id"`
-	OccurredAt pgtype.Timestamptz `json:"occurred_at"`
-	LibraryID  uuid.UUID          `json:"library_id"`
-	MediaType  string             `json:"media_type"`
-	MediaTitle string             `json:"media_title"`
-	MediaYear  *int32             `json:"media_year"`
-	MediaThumb *string            `json:"media_thumb"`
+	ID             uuid.UUID          `json:"id"`
+	UserID         uuid.UUID          `json:"user_id"`
+	MediaID        uuid.UUID          `json:"media_id"`
+	EventType      string             `json:"event_type"`
+	PositionMs     int64              `json:"position_ms"`
+	DurationMs     *int64             `json:"duration_ms"`
+	ClientName     *string            `json:"client_name"`
+	ClientID       *string            `json:"client_id"`
+	OccurredAt     pgtype.Timestamptz `json:"occurred_at"`
+	LibraryID      uuid.UUID          `json:"library_id"`
+	MediaType      string             `json:"media_type"`
+	MediaTitle     string             `json:"media_title"`
+	MediaYear      *int32             `json:"media_year"`
+	MediaThumb     *string            `json:"media_thumb"`
+	MediaUpdatedAt pgtype.Timestamptz `json:"media_updated_at"`
 }
 
 // Collapse consecutive 'stop'/'scrobble' events for the same media that occur
@@ -341,6 +343,7 @@ func (q *Queries) ListWatchHistory(ctx context.Context, arg ListWatchHistoryPara
 			&i.MediaTitle,
 			&i.MediaYear,
 			&i.MediaThumb,
+			&i.MediaUpdatedAt,
 		); err != nil {
 			return nil, err
 		}

@@ -1068,7 +1068,10 @@ area, each finding verified against the code before it was fixed).
   probe and the file behind the link, checked on the handle being served,
   has the size and `file_hash` the scan recorded with that probe
   (`mediastore.ServeWithLinkCheck`; verdicts cached per file and inode
-  identity). The scanner doesn't fast-skip a link whose ctime (Linux), or
+  identity). A book has no probe; the file itself has to be an EPUB with a
+  chapter, or a ZIP or RAR archive with a page in it
+  (`scanner.HasBookPages`). The page count of the library entry says nothing
+  about one of its files. The scanner doesn't fast-skip a link whose ctime (Linux), or
   own timestamps elsewhere, is not before `scanned_at`. An `/artwork/*`
   original linked outside the library's folders and `LIBRARY_LINK_ROOTS` is
   served only decoded and re-encoded (a non-image is a 404, as is such an
@@ -1598,7 +1601,9 @@ What a large quantum computer would break, and where OnScreen stands
 - **Planted links to media are still served.** A link in a library folder
   to probe-able media elsewhere (any audio or video the server account can
   read) is indexed and served to that library's viewers, and a real image
-  linked from outside is served re-encoded. Planting one needs write access
+  linked from outside is served re-encoded. In a book library, the same goes
+  for an EPUB and for any ZIP or RAR archive with an image in it, which
+  can't be told from a comic. Planting one needs write access
   to a library folder. Windows junctions aren't resolved by `EvalSymlinks`,
   so the link checks treat one as part of the library (creating one needs
   local access), and hard links look like ordinary files. A scan-time race

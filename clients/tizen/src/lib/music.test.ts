@@ -17,12 +17,12 @@ function appearance(id: string, album: string, extra: Partial<ArtistAppearance> 
 describe('appearsOnAlbums', () => {
   it('shows each album once, in the order the server lists them', () => {
     const albums = appearsOnAlbums([
-      appearance('t1', 'new', { album_year: 2024, album_artist_title: 'Someone Else', album_poster_path: 'p/new' }),
+      appearance('t1', 'new', { album_year: 2024, album_artist_title: 'Someone Else', album_poster_path: 'p/new', album_updated_at: 7 }),
       appearance('t2', 'old', { album_year: 1999 }),
       appearance('t3', 'new'),
     ]);
     expect(albums).toEqual([
-      { id: 'new', title: 'Album new', year: 2024, posterPath: 'p/new', artist: 'Someone Else' },
+      { id: 'new', title: 'Album new', year: 2024, posterPath: 'p/new', posterVersion: 7, artist: 'Someone Else' },
       { id: 'old', title: 'Album old', year: 1999 },
     ]);
   });

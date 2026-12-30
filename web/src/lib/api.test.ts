@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ApiClient, ApiRequestError, authApi, libraryApi, userApi, notificationApi, subtitleApi, api, labelApi, normalizeLabel } from './api';
+import { ApiClient, ApiRequestError, authApi, libraryApi, userApi, notificationApi, subtitleApi, api, artworkSrcset, artworkUrl, labelApi, normalizeLabel, setApiBase, setBearerToken } from './api';
 import { setLocale } from './i18n/index.svelte';
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -153,6 +153,38 @@ describe('ApiClient', () => {
 });
 
 // ── authApi ───────────────────────────────────────────────────────────────────
+
+describe('artworkUrl', () => {
+  afterEach(() => {
+    setApiBase('/api/v1');
+    setBearerToken(null);
+  });
+
+  it('has the version, so that a replaced picture has another address', () => {
+    expect(artworkUrl('Movies/Film (2020)/poster.jpg', 1767000000000, 300)).toBe(
+      '/artwork/Movies/Film%20(2020)/poster.jpg?v=1767000000000&w=300',
+    );
+    expect(artworkUrl('a.jpg', '2026-12-29T10:00:00+01:00', 300)).toBe('/artwork/a.jpg?v=2026-12-29T10%3A00%3A00%2B01%3A00&w=300');
+  });
+
+  it('has no version if there is none: the browser would keep "undefined" for good', () => {
+    for (const none of [undefined, 0, '']) expect(artworkUrl('a/b.jpg', none, 300)).toBe('/artwork/a/b.jpg?w=300');
+  });
+
+  it('encodes what an address would end at', () => {
+    expect(artworkUrl('Movies/#Alive? 100%/poster.jpg', 1, 300)).toBe('/artwork/Movies/%23Alive%3F%20100%25/poster.jpg?v=1&w=300');
+  });
+
+  it('gives each width of a srcset the version', () => {
+    expect(artworkSrcset('a.jpg', 7, [150, 300])).toBe('/artwork/a.jpg?v=7&w=150 150w, /artwork/a.jpg?v=7&w=300 300w');
+  });
+
+  it('works for another server', () => {
+    setApiBase('https://o.example/api/v1');
+    setBearerToken('access', 'refresh', 'asset+token');
+    expect(artworkUrl('a.jpg', 7, 300)).toBe('https://o.example/artwork/a.jpg?v=7&w=300&token=asset%2Btoken');
+  });
+});
 
 describe('authApi', () => {
   afterEach(() => vi.restoreAllMocks());

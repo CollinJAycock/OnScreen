@@ -72,7 +72,9 @@ LIMIT 5;
 -- "Dune Prophecy"), & vs "and" ("Law & Order" vs "Law and Order"), and
 -- HTML-escaped ampersands ("Love &amp; Death" vs "Love & Death").
 -- Returns one row per loser with the survivor_id. Survivor is the most
--- enriched row (has external IDs > has poster > has year > oldest). Rows
+-- enriched row (has external IDs > has poster > has year > oldest). An author
+-- of audiobooks that an admin has given the title of another one goes first:
+-- it says that the files of both belong there (scanner.goesBy). Rows
 -- whose year conflicts with the survivor's year are NOT merged, so
 -- two distinct shows that happen to share a title (e.g. "Heroes" 2006 and
 -- "Heroes" 2024) stay separate.
@@ -87,6 +89,7 @@ LIMIT 5;
 -- converge correctly.
 WITH normalized AS (
     SELECT id, library_id, type, year, tmdb_id, tvdb_id, poster_path, created_at,
+           (type = 'book_author' AND 'title' = ANY(locked_fields)) AS retitled,
            normalize_dedupe_title(title) AS norm
     FROM media_items
     WHERE type = $1
@@ -103,7 +106,8 @@ ranked AS (
     WHERE norm <> ''
     WINDOW w AS (
         PARTITION BY library_id, norm
-        ORDER BY (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL) DESC,
+        ORDER BY retitled DESC,
+                 (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL) DESC,
                  (poster_path IS NOT NULL) DESC,
                  (year IS NOT NULL) DESC,
                  created_at ASC,
@@ -149,6 +153,7 @@ scope_norms AS (
 ),
 normalized AS (
     SELECT m.id, m.library_id, m.type, m.year, m.tmdb_id, m.tvdb_id, m.poster_path, m.created_at,
+           (m.type = 'book_author' AND 'title' = ANY(m.locked_fields)) AS retitled,
            normalize_dedupe_title(m.title) AS norm
     FROM media_items m
     WHERE m.type = @item_type
@@ -166,7 +171,8 @@ ranked AS (
     WHERE norm <> ''
     WINDOW w AS (
         PARTITION BY library_id, norm
-        ORDER BY (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL) DESC,
+        ORDER BY retitled DESC,
+                 (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL) DESC,
                  (poster_path IS NOT NULL) DESC,
                  (year IS NOT NULL) DESC,
                  created_at ASC,
@@ -205,6 +211,10 @@ ORDER BY mi.id;
 -- ampersand/and, and non-alphanumeric characters. Survivor is the most
 -- enriched row (external ids > poster > year > oldest). Year mismatches
 -- block the merge so a re-release with a different year stays distinct.
+-- Except albums: their songs say whether they are one (media.sameAlbums),
+-- and those of one album can have several years. Of these the oldest one
+-- with a poster survives, with its plays: another has a year or an id only
+-- because its tags are newer.
 -- Child rows can rely on original_title (album-tag spellings vary), so
 -- coalesce to original_title first. The bracket-strip and season-marker
 -- regexes inside normalize_dedupe_title() are no-ops on child titles
@@ -212,10 +222,12 @@ ORDER BY mi.id;
 -- using the same function is safe and keeps one definition.
 -- Except audiobooks: their original_title holds the author (the scanner
 -- stashes it there), so it would make every book by one author a
--- "duplicate" of the others. They compare by title alone.
+-- "duplicate" of the others. They compare by title alone. One that an admin
+-- has given the title of another one goes first, and so does a series.
 WITH normalized AS (
     SELECT id, parent_id, type, year, tmdb_id, tvdb_id, musicbrainz_id,
            poster_path, created_at,
+           (type IN ('audiobook', 'book_series') AND 'title' = ANY(locked_fields)) AS retitled,
            normalize_dedupe_title(CASE WHEN type = 'audiobook' THEN title
                                        ELSE coalesce(NULLIF(original_title, ''), title) END) AS norm
     FROM media_items
@@ -225,7 +237,7 @@ WITH normalized AS (
       AND (sqlc.narg('parent_id')::uuid IS NULL OR parent_id = sqlc.narg('parent_id'))
 ),
 ranked AS (
-    SELECT id, parent_id, norm, year,
+    SELECT id, parent_id, type, norm, year,
            FIRST_VALUE(id)   OVER w AS survivor_id,
            FIRST_VALUE(year) OVER w AS survivor_year,
            ROW_NUMBER()      OVER w AS rn
@@ -233,9 +245,10 @@ ranked AS (
     WHERE norm <> ''
     WINDOW w AS (
         PARTITION BY parent_id, norm
-        ORDER BY (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL OR musicbrainz_id IS NOT NULL) DESC,
+        ORDER BY retitled DESC,
+                 (type <> 'album' AND (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL OR musicbrainz_id IS NOT NULL)) DESC,
                  (poster_path IS NOT NULL) DESC,
-                 (year IS NOT NULL) DESC,
+                 (type <> 'album' AND year IS NOT NULL) DESC,
                  created_at ASC,
                  id ASC
     )
@@ -243,63 +256,144 @@ ranked AS (
 SELECT id AS loser_id, survivor_id::uuid AS survivor_id
 FROM ranked
 WHERE rn > 1
-  AND (year IS NULL OR survivor_year IS NULL OR year = survivor_year);
+  AND (type = 'album' OR year IS NULL OR survivor_year IS NULL OR year = survivor_year)
+ORDER BY parent_id, norm, rn;
 
--- name: ListLibraryAudiobookDuplicates :many
--- Cross-parent dedup for audiobook rows in one library: finds
--- audiobook rows whose normalized title collides regardless of which
--- author/series they're parented under. Catches the case where the
--- same physical book got scanned under two different book_author rows
--- (the inconsistent-AlbumArtist case where some chapter files tag the
--- author as "Graphic Audio LLC." and others as "Sarah J. Maas").
+-- name: ListAudiobooksOfOneTitle :many
+-- The live audiobooks of a library that share their title with another one, and have files. Whether two
+-- of them are one book is up to who they are by, and from what series (scanner.mergeAudiobooks).
 --
--- Survivor preference is "the row a user can actually play":
---   1. has streamable content (own files OR chapter children with files)
---   2. has poster_path
---   3. has external IDs (tmdb)
---   4. oldest (created_at)
--- A phantom row (no files, no chapters) under the wrong author always
--- loses to the working row under the right author, so the merge
--- reparents the chapters into the rightful author's audiobook tile.
-WITH normalized AS (
-    SELECT mi.id, mi.parent_id, mi.year, mi.poster_path, mi.tmdb_id, mi.created_at,
-           -- Title alone: an audiobook's original_title is its author.
-           normalize_dedupe_title(mi.title) AS norm,
-           EXISTS (
-               SELECT 1 FROM media_files mf
-               WHERE mf.media_item_id = mi.id
-                 AND mf.status = 'active'
-           ) OR EXISTS (
-               SELECT 1 FROM media_items child
-               JOIN media_files mf ON mf.media_item_id = child.id AND mf.status = 'active'
-               WHERE child.parent_id = mi.id
-                 AND child.deleted_at IS NULL
-           ) AS has_content
+-- The books of one title follow each other, and the one that others are merged into comes first: one
+-- that an admin has edited, or its author or series, then one with a cover, and else the oldest.
+WITH books AS (
+    SELECT mi.id, mi.parent_id, mi.year, mi.original_title, mi.created_at,
+           mi.poster_path IS NOT NULL        AS has_poster,
+           mi.tmdb_id IS NOT NULL            AS has_id,
+           cardinality(mi.locked_fields) > 0 AS edited,
+           normalize_dedupe_title(mi.title)  AS title_key
     FROM media_items mi
-    WHERE mi.type = 'audiobook'
-      AND mi.library_id = $1
+    WHERE mi.library_id = $1
+      AND mi.type = 'audiobook'
       AND mi.deleted_at IS NULL
+)
+SELECT books.id, books.title_key::text AS title_key, books.year, COALESCE(books.original_title, '')::text AS first_author,
+       author.id AS author_id, COALESCE(author.title, '')::text AS author,
+       series.id AS series_id, COALESCE(series.title, '')::text AS series
+FROM books
+LEFT JOIN media_items series ON series.id = books.parent_id AND series.type = 'book_series'
+LEFT JOIN media_items author ON author.id = COALESCE(series.parent_id, books.parent_id)
+WHERE books.title_key <> ''
+  AND books.title_key IN (SELECT b.title_key FROM books b GROUP BY b.title_key HAVING count(*) > 1)
+  AND (EXISTS (SELECT 1 FROM media_files mf WHERE mf.media_item_id = books.id AND mf.status = 'active')
+       OR EXISTS (
+           SELECT 1 FROM media_items chapter
+           JOIN media_files mf ON mf.media_item_id = chapter.id AND mf.status = 'active'
+           WHERE chapter.parent_id = books.id AND chapter.deleted_at IS NULL
+       ))
+ORDER BY books.title_key,
+         (books.edited OR COALESCE(cardinality(author.locked_fields), 0) > 0 OR COALESCE(cardinality(series.locked_fields), 0) > 0) DESC,
+         books.has_poster DESC, books.has_id DESC, books.created_at, books.id;
+
+-- name: ListAudiobooksOfOneFolder :many
+-- The live audiobooks of a library whose chapters all lie in one folder, together with those of another
+-- one: they are the same book. Up to v2.4, the tags of each file said who it was by, and a new file got
+-- another entry than the others if an admin had given the book, its author or its series another title.
+-- Which one stays is as in ListAudiobooksOfOneTitle.
+WITH books AS (
+    SELECT chapter.parent_id AS id, min(regexp_replace(mf.file_path, '[^/\\]+$', '')) AS folder
+    FROM media_items chapter
+    JOIN media_files mf ON mf.media_item_id = chapter.id AND mf.status = 'active'
+    WHERE chapter.library_id = $1
+      AND chapter.type = 'audiobook_chapter'
+      AND chapter.deleted_at IS NULL
+    GROUP BY chapter.parent_id
+    HAVING count(DISTINCT regexp_replace(mf.file_path, '[^/\\]+$', '')) = 1
 ),
 ranked AS (
-    SELECT id, parent_id, year,
-           FIRST_VALUE(id)   OVER w AS survivor_id,
-           FIRST_VALUE(year) OVER w AS survivor_year,
-           ROW_NUMBER()      OVER w AS rn
-    FROM normalized
-    WHERE norm <> ''
+    SELECT mi.id,
+           FIRST_VALUE(mi.id) OVER w AS survivor_id,
+           ROW_NUMBER()       OVER w AS rn
+    FROM books
+    JOIN media_items mi ON mi.id = books.id AND mi.type = 'audiobook' AND mi.deleted_at IS NULL
+    LEFT JOIN media_items series ON series.id = mi.parent_id AND series.type = 'book_series'
+    LEFT JOIN media_items author ON author.id = COALESCE(series.parent_id, mi.parent_id)
+    WHERE books.folder IN (SELECT b.folder FROM books b GROUP BY b.folder HAVING count(*) > 1)
     WINDOW w AS (
-        PARTITION BY norm
-        ORDER BY has_content DESC,
-                 (poster_path IS NOT NULL) DESC,
-                 (tmdb_id IS NOT NULL) DESC,
-                 created_at ASC,
-                 id ASC
+        PARTITION BY books.folder
+        ORDER BY (cardinality(mi.locked_fields) > 0 OR COALESCE(cardinality(author.locked_fields), 0) > 0 OR COALESCE(cardinality(series.locked_fields), 0) > 0) DESC,
+                 (mi.poster_path IS NOT NULL) DESC, (mi.tmdb_id IS NOT NULL) DESC, mi.created_at, mi.id
     )
 )
-SELECT id AS loser_id, survivor_id::uuid AS survivor_id
+SELECT ranked.id AS loser_id, ranked.survivor_id::uuid AS survivor_id
 FROM ranked
-WHERE rn > 1
-  AND (year IS NULL OR survivor_year IS NULL OR year = survivor_year);
+WHERE ranked.rn > 1;
+
+-- name: ListSpreadAudiobooks :many
+-- The files of the live audiobooks of a library that lie in more than one folder, or that are several
+-- without chapters, book by book, the oldest file first. item_id is the chapter, or the book itself.
+-- An older scanner has made one of all books with one title (scanner.takeBooksApart).
+WITH files AS (
+    SELECT book.id AS book_id, book.created_at AS book_since, leaf.id AS item_id, leaf.index,
+           mf.id AS file_id, mf.file_path, mf.created_at
+    FROM media_items leaf
+    JOIN media_files mf   ON mf.media_item_id = leaf.id AND mf.status = 'active'
+    JOIN media_items book ON book.id = CASE WHEN leaf.type = 'audiobook' THEN leaf.id ELSE leaf.parent_id END
+                         AND book.type = 'audiobook' AND book.deleted_at IS NULL
+    WHERE leaf.library_id = $1
+      AND leaf.type IN ('audiobook', 'audiobook_chapter')
+      AND leaf.deleted_at IS NULL
+),
+spread AS (
+    SELECT files.book_id
+    FROM files
+    GROUP BY files.book_id
+    HAVING count(DISTINCT regexp_replace(files.file_path, '[^/\\]+$', '')) > 1
+        OR count(*) FILTER (WHERE files.item_id = files.book_id) > 1
+)
+SELECT files.book_id, files.item_id, files.index, files.file_id, files.file_path, files.created_at
+FROM files
+JOIN spread ON spread.book_id = files.book_id
+ORDER BY files.book_since, files.book_id, files.created_at, files.file_path;
+
+-- name: ListAudiobookNamesakes :many
+-- The audiobooks of a library that have one of these titles, with their authors and series, the oldest
+-- first. The hidden ones, too: up to v3.2.1, a scan hid all of them but one (scanner.takeBooksApart).
+-- hidden_chapters has the numbers of those that it hid then: the one that stayed had a chapter with that.
+SELECT mi.id, COALESCE(mi.original_title, '')::text AS first_author, mi.deleted_at,
+       COALESCE(author.title, '')::text AS author, COALESCE(series.title, '')::text AS series,
+       ('title' = ANY(COALESCE(series.locked_fields, '{}')))::boolean AS series_retitled,
+       ARRAY(
+           SELECT c.index FROM media_items c
+           WHERE c.parent_id = mi.id AND c.type = 'audiobook_chapter' AND c.deleted_at IS NOT NULL AND c.index IS NOT NULL
+           ORDER BY c.index
+       )::int[] AS hidden_chapters
+FROM media_items mi
+LEFT JOIN media_items series ON series.id = mi.parent_id AND series.type = 'book_series'
+LEFT JOIN media_items author ON author.id = COALESCE(series.parent_id, mi.parent_id)
+WHERE mi.library_id = @library_id
+  AND mi.type = 'audiobook'
+  AND normalize_dedupe_title(mi.title) <> ''
+  AND normalize_dedupe_title(mi.title) IN (SELECT normalize_dedupe_title(t) FROM unnest(@titles::text[]) AS t)
+ORDER BY mi.created_at, mi.id;
+
+-- name: RestoreAudiobookChapters :exec
+-- Brings back the chapters of an audiobook that a merge has hidden with it, one of each number. Not
+-- those that are still there: they were moved to the other book then, and come back themselves (@going).
+UPDATE media_items mi
+SET deleted_at = NULL, updated_at = NOW()
+WHERE mi.id IN (
+    SELECT DISTINCT ON (c.index, CASE WHEN c.index IS NULL THEN c.title END) c.id
+    FROM media_items c
+    WHERE c.parent_id = @book_id::uuid
+      AND c.type = 'audiobook_chapter'
+      AND c.deleted_at IS NOT NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM media_items other
+          WHERE (other.id = ANY(@going::uuid[]) OR other.parent_id = @book_id::uuid AND other.deleted_at IS NULL)
+            AND (other.index = c.index OR lower(other.title) = lower(c.title))
+      )
+    ORDER BY c.index, CASE WHEN c.index IS NULL THEN c.title END, c.created_at, c.id
+);
 
 -- name: ListPhantomAudiobooks :many
 -- Audiobook rows in a library that have neither active files of their
@@ -325,11 +419,23 @@ WHERE mi.type = 'audiobook'
   );
 
 -- name: ListEmptyBookAuthors :many
--- book_author rows in a library with no remaining live children
--- (audiobook or book_series). After cross-parent audiobook merges
--- reparent chapters away from a duplicate author, that author is left
--- empty — soft-deleting it removes the orphan author tile.
-SELECT id
+-- The authors and the series in a library of audiobooks that no book is left of: the last one was
+-- moved, or merged into another one. The scan hides them (PruneEmptyBookAuthors).
+WITH empty_series AS (
+    SELECT mi.id
+    FROM media_items mi
+    WHERE mi.type = 'book_series'
+      AND mi.library_id = $1
+      AND mi.deleted_at IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM media_items child
+          WHERE child.parent_id = mi.id
+            AND child.deleted_at IS NULL
+      )
+)
+SELECT id FROM empty_series
+UNION ALL
+SELECT mi.id
 FROM media_items mi
 WHERE mi.type = 'book_author'
   AND mi.library_id = $1
@@ -338,6 +444,7 @@ WHERE mi.type = 'book_author'
       SELECT 1 FROM media_items child
       WHERE child.parent_id = mi.id
         AND child.deleted_at IS NULL
+        AND child.id NOT IN (SELECT empty_series.id FROM empty_series)
   );
 
 -- name: ListCollabArtistMerges :many
@@ -429,6 +536,191 @@ SET parent_id  = $2,
     updated_at = NOW()
 WHERE id = $1;
 
+-- name: MoveEpisode :exec
+-- An older scanner has filed an episode under another show (scanner.findMisfiled).
+-- It moves to a season of its own one, with its watch progress and what an admin
+-- has edited (locked_fields). What it had from the other show's metadata goes, and
+-- the enricher looks it up anew.
+UPDATE media_items
+SET parent_id                = @season_id,
+    title                    = CASE WHEN 'title' = ANY(locked_fields) THEN title ELSE @title::text END,
+    sort_title               = CASE WHEN locked_fields && ARRAY['title', 'sort_title'] THEN sort_title ELSE @title::text END,
+    summary                  = CASE WHEN 'summary' = ANY(locked_fields) THEN summary END,
+    rating                   = CASE WHEN 'rating' = ANY(locked_fields) THEN rating END,
+    originally_available_at  = CASE WHEN 'originally_available_at' = ANY(locked_fields) THEN originally_available_at END,
+    thumb_path               = NULL,
+    last_enrich_attempted_at = NULL,
+    updated_at               = NOW()
+WHERE id = @id AND type = 'episode' AND deleted_at IS NULL;
+
+-- name: RefileMusicItem :exec
+-- Somebody has corrected the tags of a song, or those of all songs of an album. The item
+-- gets the title, the place and the MusicBrainz IDs that they have now. It keeps the rest,
+-- and what an admin has edited (locked_fields). SetYearAndGenres is for the year.
+UPDATE media_items
+SET parent_id                    = sqlc.narg(parent_id)::uuid,
+    title                        = CASE WHEN 'title' = ANY(locked_fields) THEN title ELSE @title::text END,
+    sort_title                   = CASE WHEN locked_fields && ARRAY['title', 'sort_title'] THEN sort_title ELSE @sort_title::text END,
+    index                        = sqlc.narg(index)::int,
+    disc_number                  = sqlc.narg(disc_number)::int,
+    musicbrainz_id               = sqlc.narg(musicbrainz_id)::uuid,
+    musicbrainz_release_id       = sqlc.narg(musicbrainz_release_id)::uuid,
+    musicbrainz_release_group_id = sqlc.narg(musicbrainz_release_group_id)::uuid,
+    musicbrainz_artist_id        = sqlc.narg(musicbrainz_artist_id)::uuid,
+    musicbrainz_album_artist_id  = sqlc.narg(musicbrainz_album_artist_id)::uuid,
+    updated_at                   = NOW()
+WHERE id = @id AND type IN ('album', 'track') AND deleted_at IS NULL;
+
+-- name: RefileBookItem :exec
+-- The folder of an audiobook has another name now, or that of its author or series, or a book lies
+-- below another one of these. The item gets the title and the place that go with it, a book its
+-- author, and a chapter its number in another book. It keeps the rest, and what an admin has edited
+-- (locked_fields).
+UPDATE media_items
+SET parent_id      = sqlc.narg(parent_id)::uuid,
+    title          = CASE WHEN 'title' = ANY(locked_fields) THEN title ELSE @title::text END,
+    sort_title     = CASE WHEN locked_fields && ARRAY['title', 'sort_title'] THEN sort_title ELSE @sort_title::text END,
+    original_title = CASE WHEN 'original_title' = ANY(locked_fields) THEN original_title ELSE COALESCE(sqlc.narg(original_title)::text, original_title) END,
+    index          = CASE WHEN parent_id IS NOT DISTINCT FROM sqlc.narg(parent_id)::uuid THEN index ELSE sqlc.narg(number)::int END,
+    updated_at     = NOW()
+WHERE id = @id AND type IN ('book_author', 'book_series', 'audiobook', 'audiobook_chapter') AND deleted_at IS NULL;
+
+-- name: RenameArtist :execrows
+-- Somebody has corrected the name of an artist in the tags of all songs. What was looked up
+-- under the old name goes: it can be another artist's. Nothing happens if an admin has named
+-- the artist, or if songs of others name the artist too: their tags have the old name.
+UPDATE media_items a
+SET title                    = @title::text,
+    sort_title               = CASE WHEN 'sort_title' = ANY(a.locked_fields) THEN a.sort_title ELSE @sort_title::text END,
+    summary                  = CASE WHEN 'summary' = ANY(a.locked_fields) THEN a.summary END,
+    poster_path              = NULL,
+    fanart_path              = NULL,
+    logo_path                = NULL,
+    banner_path              = NULL,
+    musicbrainz_id           = sqlc.narg(musicbrainz_id)::uuid,
+    musicbrainz_artist_id    = sqlc.narg(musicbrainz_artist_id)::uuid,
+    last_enrich_attempted_at = NULL,
+    updated_at               = NOW()
+WHERE a.id = @id AND a.type = 'artist' AND a.deleted_at IS NULL
+  AND NOT ('title' = ANY(a.locked_fields))
+  AND NOT EXISTS (
+      SELECT 1
+      FROM track_artists ta
+      JOIN media_items t ON t.id = ta.track_id AND t.deleted_at IS NULL
+      JOIN media_items al ON al.id = t.parent_id
+      WHERE ta.artist_id = a.id AND al.parent_id IS DISTINCT FROM a.id);
+
+-- name: IsArtistRenamed :one
+-- Whether an artist can take the place of a newer one, who has the name that the tags of
+-- their songs have now. In a watched library the albums get it one after the other, and the
+-- first one has made the new artist: all songs there are older than that, as they were on the
+-- old one. One that an admin has edited stays, and so does a guest on songs of others.
+SELECT (older.created_at < newer.created_at
+        AND cardinality(newer.locked_fields) = 0
+        AND NOT EXISTS (
+            SELECT 1
+            FROM media_items al
+            LEFT JOIN media_items t ON t.parent_id = al.id AND t.type = 'track' AND t.deleted_at IS NULL
+            WHERE al.parent_id = newer.id
+              AND al.deleted_at IS NULL
+              AND (al.type <> 'album' OR t.created_at >= newer.created_at))
+        AND NOT EXISTS (
+            SELECT 1
+            FROM track_artists ta
+            JOIN media_items t ON t.id = ta.track_id AND t.deleted_at IS NULL
+            JOIN media_items al ON al.id = t.parent_id
+            WHERE ta.artist_id IN (older.id, newer.id)
+              AND al.parent_id NOT IN (older.id, newer.id)))::boolean AS renamed
+FROM media_items older
+JOIN media_items newer ON newer.id = @newer_id
+WHERE older.id = @older_id;
+
+-- name: IsBookRenamed :one
+-- IsArtistRenamed for an audiobook, a chapter of it, its author or its series: whether an item can take
+-- the place of a newer one, which has the name that its folder has now (media.TakePlace). If the files
+-- get there one after the other, an earlier scan has made that for the first ones. The library knew all
+-- files there before then.
+WITH RECURSIVE below AS (
+    SELECT mi.id FROM media_items mi WHERE mi.id = @newer_id
+    UNION ALL
+    SELECT mi.id
+    FROM below
+    JOIN media_items mi ON mi.parent_id = below.id AND mi.deleted_at IS NULL
+),
+files AS (
+    SELECT mf.created_at
+    FROM below
+    JOIN media_files mf ON mf.media_item_id = below.id
+)
+SELECT (older.created_at < newer.created_at
+        AND cardinality(newer.locked_fields) = 0
+        AND EXISTS (SELECT 1 FROM files)
+        AND NOT EXISTS (SELECT 1 FROM files WHERE files.created_at >= newer.created_at))::boolean AS renamed
+FROM media_items older
+JOIN media_items newer ON newer.id = @newer_id
+WHERE older.id = @older_id;
+
+-- name: ListRetitledArtists :many
+-- The artists of a library that an admin has given another name, with a file of each album:
+-- it says what the artist is called in the tags (scanner.artistNamed).
+SELECT DISTINCT ON (a.created_at, a.id, al.id) a.id, mf.file_path
+FROM media_items a
+JOIN media_items al ON al.parent_id = a.id AND al.type = 'album' AND al.deleted_at IS NULL
+JOIN media_items t ON t.parent_id = al.id AND t.type = 'track' AND t.deleted_at IS NULL
+JOIN media_files mf ON mf.media_item_id = t.id AND mf.status = 'active'
+WHERE a.library_id = $1
+  AND a.type = 'artist'
+  AND a.deleted_at IS NULL
+  AND 'title' = ANY(a.locked_fields)
+ORDER BY a.created_at, a.id, al.id, mf.created_at, mf.file_path;
+
+-- name: ListRetitledBooks :many
+-- The authors, the series and the audiobooks of a library that an admin has given another title, each with
+-- the books below it, and of these the oldest file in each folder: it says what the folders are called
+-- (scanner.loadRetitledBooks). first_author is who a book was by when it was filed.
+--
+-- Mostly there are few of them, but the planner takes them for many, and would read the whole library
+-- for that. OFFSET 0 has it look up what is below each.
+WITH RECURSIVE below AS (
+    SELECT mi.id AS retitled_id, mi.type AS retitled_type, mi.id, mi.type,
+           CASE WHEN mi.type = 'audiobook' THEN mi.id END AS book_id,
+           CASE WHEN mi.type = 'audiobook' THEN mi.original_title END AS first_author
+    FROM media_items mi
+    WHERE mi.library_id = $1
+      AND mi.type IN ('book_author', 'book_series', 'audiobook')
+      AND mi.deleted_at IS NULL
+      AND 'title' = ANY(mi.locked_fields)
+    UNION ALL
+    SELECT below.retitled_id, below.retitled_type, child.id, child.type,
+           CASE WHEN child.type = 'audiobook' THEN child.id ELSE below.book_id END,
+           CASE WHEN child.type = 'audiobook' THEN child.original_title ELSE below.first_author END
+    FROM below
+    CROSS JOIN LATERAL (
+        SELECT c.id, c.type, c.original_title
+        FROM media_items c
+        WHERE c.parent_id = below.id AND c.deleted_at IS NULL
+        OFFSET 0
+    ) child
+),
+files AS (
+    SELECT below.retitled_id, below.retitled_type, below.book_id, below.first_author,
+           mf.id AS file_id, mf.file_path, mf.created_at,
+           regexp_replace(mf.file_path, '[^/\\]+$', '') AS folder
+    FROM below
+    CROSS JOIN LATERAL (
+        SELECT f.id, f.file_path, f.created_at
+        FROM media_files f
+        WHERE f.media_item_id = below.id AND f.status = 'active'
+        OFFSET 0
+    ) mf
+    WHERE below.book_id IS NOT NULL
+)
+SELECT DISTINCT ON (files.retitled_id, files.book_id, files.folder)
+       files.retitled_id, files.retitled_type, files.book_id::uuid AS book_id, COALESCE(files.first_author, '')::text AS first_author,
+       files.file_id, files.file_path, files.created_at
+FROM files
+ORDER BY files.retitled_id, files.book_id, files.folder, files.created_at, files.file_path;
+
 -- name: ReparentMediaFilesByItem :exec
 -- Reassigns every media_file pointing at $1 to point at $2 instead.
 -- Used when merging two duplicate episode rows.
@@ -506,6 +798,24 @@ WHERE type IN ('movie', 'show')
 ORDER BY last_enrich_attempted_at ASC NULLS FIRST, created_at DESC
 LIMIT sqlc.arg(batch_limit);
 
+-- name: ListMusicToLookUp :many
+-- The albums without a cover or description, and the artists without a picture,
+-- that weren't looked up within the retry interval. The ones without a picture
+-- come first, then the ones that were never looked up, then the newest. An artist
+-- that is only named on others' tracks has no folder for a picture, and isn't in
+-- the list. due is how many there are in all, also over the limit.
+SELECT mi.id, count(*) OVER () AS due
+FROM media_items mi
+WHERE mi.type IN ('album', 'artist')
+  AND mi.deleted_at IS NULL
+  AND (mi.poster_path IS NULL OR (mi.type = 'album' AND mi.summary IS NULL))
+  AND (mi.last_enrich_attempted_at IS NULL
+       OR mi.last_enrich_attempted_at < NOW() - make_interval(hours => sqlc.arg(retry_after_hours)::int))
+  AND EXISTS (SELECT 1 FROM media_items child
+              WHERE child.parent_id = mi.id AND child.deleted_at IS NULL)
+ORDER BY mi.poster_path IS NOT NULL, mi.last_enrich_attempted_at NULLS FIRST, mi.created_at DESC, mi.id
+LIMIT sqlc.arg(batch_limit);
+
 -- name: CountMediaItemsMissingArt :one
 -- Snapshot count for the /api/v1/jobs status surface. Same predicate as
 -- ListMediaItemsMissingArt above so the count and the list always agree.
@@ -532,6 +842,25 @@ WHERE type IN ('movie', 'show')
 ORDER BY id
 LIMIT sqlc.arg(batch_limit);
 
+-- name: ListSharedArt :many
+-- The live films, shows, seasons and books whose picture is also that of another one
+-- of their library, a row for each such picture, those of one picture together. Up to
+-- v3.2.1, films in one folder all got the first one's poster.jpg, and the seasons of a
+-- new show that of the season whose file was looked up first.
+SELECT shared.id, shared.library_id, shared.kind::text AS kind, shared.path::text AS path, shared.last_enrich_attempted_at
+FROM (
+    SELECT mi.id, mi.library_id, mi.type, mi.index, mi.created_at, mi.last_enrich_attempted_at, art.kind, art.path,
+           COUNT(*) OVER (PARTITION BY mi.library_id, art.kind, art.path) AS titles
+    FROM media_items mi
+    CROSS JOIN LATERAL (VALUES ('poster', mi.poster_path), ('fanart', mi.fanart_path), ('logo', mi.logo_path),
+                               ('banner', mi.banner_path), ('disc', mi.disc_art_path)) AS art(kind, path)
+    WHERE mi.type IN ('movie', 'show', 'season', 'book')
+      AND mi.deleted_at IS NULL
+      AND art.path <> ''
+) shared
+WHERE shared.titles > 1
+ORDER BY shared.library_id, shared.path, shared.kind, shared.type, shared.index, shared.created_at, shared.id;
+
 -- name: ClearMediaItemArtPaths :exec
 -- Selectively NULLs artwork paths whose files were verified missing on disk,
 -- so clients fall back to a titled placeholder instead of a 404 tile and the
@@ -542,6 +871,19 @@ UPDATE media_items
 SET poster_path = CASE WHEN sqlc.arg(clear_poster)::boolean THEN NULL ELSE poster_path END,
     fanart_path = CASE WHEN sqlc.arg(clear_fanart)::boolean THEN NULL ELSE fanart_path END,
     updated_at  = NOW()
+WHERE id = sqlc.arg(id);
+
+-- name: MoveMediaItemArt :exec
+-- The folder with an item's pictures has another name now, and they are in there
+-- (scanner.replaceLostArt). NULL keeps the stored path.
+UPDATE media_items
+SET poster_path   = COALESCE(sqlc.narg(poster_path)::text, poster_path),
+    fanart_path   = COALESCE(sqlc.narg(fanart_path)::text, fanart_path),
+    thumb_path    = COALESCE(sqlc.narg(thumb_path)::text, thumb_path),
+    logo_path     = COALESCE(sqlc.narg(logo_path)::text, logo_path),
+    banner_path   = COALESCE(sqlc.narg(banner_path)::text, banner_path),
+    disc_art_path = COALESCE(sqlc.narg(disc_art_path)::text, disc_art_path),
+    updated_at    = NOW()
 WHERE id = sqlc.arg(id);
 
 -- name: CountUnmatchedTopLevelItems :one
@@ -567,7 +909,7 @@ SELECT id, library_id, type, title, sort_title, original_title, year,
        genres, tags, tmdb_id, tvdb_id, imdb_id, musicbrainz_id,
        anilist_id, mal_id, kind,
        parent_id, index, index_end, disc_number, poster_path, fanart_path, thumb_path,
-       originally_available_at, created_at, updated_at, deleted_at
+       originally_available_at, created_at, updated_at, deleted_at, locked_fields
 FROM media_items
 WHERE parent_id = $1 AND deleted_at IS NULL
 ORDER BY COALESCE(disc_number, 1), index, sort_title, id
@@ -652,13 +994,46 @@ WHERE id = sqlc.arg(id);
 -- A NULL argument keeps the stored path, the same COALESCE rule
 -- UpdateMediaItemMetadata applies to poster and fanart, so a provider that
 -- has no logo this time doesn't wipe the one a previous pass (or the
--- operator's own clearlogo.png) supplied. Artwork isn't lockable.
+-- operator's own clearlogo.png) supplied. An empty one clears it: that is for a
+-- picture that belongs to another title. Artwork isn't lockable.
 UPDATE media_items
-SET logo_path     = COALESCE(sqlc.narg(logo_path)::text, logo_path),
-    banner_path   = COALESCE(sqlc.narg(banner_path)::text, banner_path),
-    disc_art_path = COALESCE(sqlc.narg(disc_art_path)::text, disc_art_path),
+SET logo_path     = NULLIF(COALESCE(sqlc.narg(logo_path)::text, logo_path), ''),
+    banner_path   = NULLIF(COALESCE(sqlc.narg(banner_path)::text, banner_path), ''),
+    disc_art_path = NULLIF(COALESCE(sqlc.narg(disc_art_path)::text, disc_art_path), ''),
     updated_at    = NOW()
 WHERE id = sqlc.arg(id) AND deleted_at IS NULL;
+
+-- name: TouchItemsWithArt :execrows
+-- Somebody has put other pictures in the place of these. Clients load a picture again when the
+-- item that shows it has changed (?v= in its address), so the items do. Whoever writes a picture
+-- for an item stores something in it after that, too: only an item that was last changed before
+-- its picture was written is touched. One picture can be that of several items.
+WITH art AS (
+    SELECT lower(p.path) AS path, (@written::timestamptz[])[p.i] AS written
+    FROM unnest(@paths::text[]) WITH ORDINALITY AS p(path, i)
+),
+shown AS (
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.poster_path) = art.path AND mi.library_id = @library_id AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.fanart_path) = art.path AND mi.library_id = @library_id AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.thumb_path) = art.path AND mi.library_id = @library_id AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.logo_path) = art.path AND mi.library_id = @library_id AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.banner_path) = art.path AND mi.library_id = @library_id AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.disc_art_path) = art.path AND mi.library_id = @library_id AND mi.deleted_at IS NULL
+)
+UPDATE media_items
+SET updated_at = NOW()
+WHERE id IN (SELECT shown.id FROM shown WHERE shown.updated_at < shown.written);
 
 -- name: UpdateMediaItemTakenAt :exec
 -- Sets only an item's originally_available_at: a photo's EXIF capture date.
@@ -777,6 +1152,10 @@ SET title          = CASE WHEN 'title' = ANY(@set_fields::text[]) THEN @title::t
         FROM unnest(locked_fields || @lock_fields::text[]) AS f
         WHERE f <> ALL(@unlock_fields::text[])
         ORDER BY f),
+    -- An album or artist that nothing was found for may be known by its new title.
+    last_enrich_attempted_at = CASE WHEN type IN ('album', 'artist')
+                                         AND 'title' = ANY(@set_fields::text[]) AND title <> @title::text
+                                    THEN NULL ELSE last_enrich_attempted_at END,
     updated_at     = NOW()
 WHERE id = @id AND deleted_at IS NULL
 RETURNING id, library_id, type, title, sort_title, original_title, year,
@@ -925,12 +1304,20 @@ DELETE FROM media_items mi USING batch
 WHERE mi.id = batch.id;
 
 -- name: SoftDeleteMediaItemIfAllFilesDeleted :exec
+-- Hides an item when none of its files is there. A missing one brings it back
+-- when it is found again (RestoreMediaItemAncestry). An audiobook can have chapters
+-- instead of a file.
 UPDATE media_items
 SET deleted_at = NOW(), updated_at = NOW()
 WHERE media_items.id = $1
+  AND media_items.deleted_at IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM media_files
-      WHERE media_files.media_item_id = $1
+      WHERE media_files.media_item_id = $1 AND media_files.status = 'active'
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM media_items below
+      WHERE below.parent_id = $1 AND below.deleted_at IS NULL
   );
 
 -- name: PurgeExpiredMissingFiles :one
@@ -1568,7 +1955,10 @@ WITH recent_episodes AS (
            COALESCE(e.imdb_id, grandparent.imdb_id) AS imdb_id,
            e.musicbrainz_id, e.parent_id, e.index,
            e.poster_path, e.fanart_path, e.thumb_path,
-           e.originally_available_at, e.created_at, e.updated_at, e.deleted_at,
+           e.originally_available_at, e.created_at,
+           -- The version of the pictures that the tile shows, the show's too.
+           GREATEST(e.updated_at, parent.updated_at, grandparent.updated_at)::timestamptz AS updated_at,
+           e.deleted_at,
            COALESCE(grandparent.poster_path, parent.poster_path, e.poster_path,
                     grandparent.thumb_path, parent.thumb_path, e.thumb_path) AS fallback_poster,
            grandparent.title AS show_title,
@@ -1666,7 +2056,10 @@ WITH rows AS (
            m.original_title, m.year, m.summary, m.tagline, m.rating, m.audience_rating,
            m.content_rating, m.duration_ms, m.genres, m.tags, m.tmdb_id, m.tvdb_id, m.imdb_id,
            m.musicbrainz_id, m.parent_id, m.index, m.poster_path, m.fanart_path, m.thumb_path,
-           m.originally_available_at, m.created_at, m.updated_at, m.deleted_at,
+           m.originally_available_at, m.created_at,
+           -- The version of the pictures that the tile shows, the show's too.
+           GREATEST(m.updated_at, parent.updated_at, grandparent.updated_at)::timestamptz AS updated_at,
+           m.deleted_at,
            ws.position_ms AS view_offset,
            ws.duration_ms AS view_duration,
            ws.last_activity_at AS last_watched_at,
@@ -1847,24 +2240,6 @@ SELECT id, media_item_id, file_path, file_size, container, video_codec,
 FROM media_files
 WHERE file_path = $1;
 
--- name: GetMediaFileByHash :one
-SELECT id, media_item_id, file_path, file_size, container, video_codec,
-       audio_codec, resolution_w, resolution_h, bitrate, hdr_type, frame_rate,
-       audio_streams, subtitle_streams, chapters, file_hash,
-       status, missing_since, scanned_at, created_at, duration_ms,
-       bit_depth, sample_rate, channel_layout, lossless,
-       replaygain_track_gain, replaygain_track_peak,
-       replaygain_album_gain, replaygain_album_peak, video_bit_depth,
-       integrity_status, integrity_checked_at, integrity_detail, dv_profile,
-       edition, part_index, replaygain_source, video_profile, video_level
-FROM media_files
--- Move detection only matches against status='missing' rows now —
--- the 'deleted' arm went away when "delete = hard delete" landed
--- (those rows are gone, can't be matched).
-WHERE file_hash = $1 AND status = 'missing'
-ORDER BY created_at DESC
-LIMIT 1;
-
 -- name: ListMediaFilesForItem :many
 SELECT id, media_item_id, file_path, file_size, container, video_codec,
        audio_codec, resolution_w, resolution_h, bitrate, hdr_type, frame_rate,
@@ -1919,6 +2294,148 @@ SET file_path     = $2,
     scanned_at    = NOW()
 WHERE id = $1;
 
+-- name: ListFilesWithHash :many
+-- What a file that is new to a scan may have been before: the library's files with
+-- this content. For those that aren't missing the scan looks whether they are still
+-- there (media.MoveMissingFile). Only within a library: in another one the file is new.
+-- And only a few, as many files can have the same content: first those whose path ends
+-- like that of the new one (path_end), and of these the missing ones.
+SELECT mf.id, mf.media_item_id, mf.file_path, mf.status
+FROM media_files mf
+JOIN media_items mi ON mi.id = mf.media_item_id
+WHERE mi.library_id = @library_id
+  AND mf.file_hash = @file_hash
+ORDER BY (right(mf.file_path, length(@path_end::text)) = @path_end::text) DESC,
+         (mf.status = 'missing') DESC, mf.missing_since DESC, mf.created_at DESC
+LIMIT 10;
+
+-- name: ListFilePathsBelow :many
+-- The active files of an item and of all items below it.
+WITH RECURSIVE below AS (
+    SELECT mi.id FROM media_items mi WHERE mi.id = $1
+    UNION ALL
+    SELECT mi.id
+    FROM below
+    JOIN media_items mi ON mi.parent_id = below.id AND mi.deleted_at IS NULL
+)
+SELECT mf.file_path
+FROM below
+JOIN media_files mf ON mf.media_item_id = below.id AND mf.status = 'active'
+ORDER BY mf.file_path;
+
+-- name: MoveListening :exec
+-- The file of an audiobook is on another item now: a book of one file has got a folder, and so a
+-- chapter, or it is the other way round. What the users have heard of it goes along, with their
+-- bookmarks. What somebody has heard of the new item stays.
+WITH events AS (
+    UPDATE watch_events SET media_id = @to_id WHERE media_id = @from_id
+),
+progress AS (
+    UPDATE watch_progress p SET media_id = @to_id
+    WHERE p.media_id = @from_id
+      AND NOT EXISTS (SELECT 1 FROM watch_progress other WHERE other.media_id = @to_id AND other.user_id = p.user_id)
+)
+UPDATE audiobook_bookmarks SET item_id = @to_id WHERE item_id = @from_id;
+
+-- name: MoveMissingFile :one
+-- Moves the row of a file to where the file is now, with all that hangs on it. The
+-- row is missing until the file has been stored. No row if another file of the
+-- same content has got it first.
+UPDATE media_files
+SET file_path     = sqlc.arg('new_path'),
+    status        = 'missing',
+    missing_since = COALESCE(missing_since, NOW())
+WHERE id = sqlc.arg('id')
+  AND file_path = sqlc.arg('old_path')
+RETURNING id, media_item_id, file_path, file_size, container, video_codec,
+       audio_codec, resolution_w, resolution_h, bitrate, hdr_type, frame_rate,
+       audio_streams, subtitle_streams, chapters, file_hash,
+       status, missing_since, scanned_at, created_at, duration_ms,
+       bit_depth, sample_rate, channel_layout, lossless,
+       replaygain_track_gain, replaygain_track_peak,
+       replaygain_album_gain, replaygain_album_peak, video_bit_depth,
+       integrity_status, integrity_checked_at, integrity_detail, dv_profile,
+       edition, part_index, replaygain_source, video_profile, video_level;
+
+-- name: ListKnownFiles :many
+-- Which of these files a library knows, and whether the item of one had another file before
+-- that is missing now.
+SELECT mf.file_path, EXISTS (
+    SELECT 1 FROM media_files former
+    WHERE former.media_item_id = mf.media_item_id AND former.status = 'missing' AND former.id <> mf.id
+)::boolean AS renamed
+FROM media_files mf
+WHERE mf.file_path = ANY(sqlc.arg('paths')::text[]);
+
+-- name: ListRememberedItems :many
+-- The items of a library that are hidden because their files are missing, with
+-- the paths of these files: their own, and those of the hidden items below them.
+-- When a scan finds another copy of such a film or episode, its item is back
+-- (media.FindOrCreateItem). One that was deleted in the app isn't among them: its
+-- files went with it (HardDeleteMediaFilesForSubtree).
+--
+-- None in a DVR library: another "News" is another recording.
+--
+-- Read from the missing files upwards. They are few and have an index; the
+-- hidden items have none, by parent or title. Matched items come first.
+WITH RECURSIVE away AS (
+    SELECT mi.id, mi.parent_id, mf.file_path
+    FROM media_files mf
+    JOIN media_items mi ON mi.id = mf.media_item_id
+    JOIN libraries l ON l.id = mi.library_id
+    WHERE mf.status = 'missing'
+      AND mi.library_id = $1
+      AND mi.deleted_at IS NOT NULL
+      AND l.type <> 'dvr'
+    UNION ALL
+    SELECT mi.id, mi.parent_id, away.file_path
+    FROM away
+    JOIN media_items mi ON mi.id = away.parent_id
+    WHERE mi.deleted_at IS NOT NULL
+),
+items AS (
+    SELECT away.id, array_agg(away.file_path ORDER BY away.file_path)::text[] AS file_paths
+    FROM away
+    GROUP BY away.id
+)
+SELECT mi.id, mi.type, mi.parent_id, mi.title, mi.original_title, mi.year,
+       mi.index, mi.disc_number, mi.tmdb_id, mi.musicbrainz_release_group_id,
+       mi.duration_ms, ('title' = ANY(mi.locked_fields))::boolean AS title_edited, items.file_paths
+FROM items
+JOIN media_items mi ON mi.id = items.id
+ORDER BY (mi.tmdb_id IS NOT NULL) DESC, mi.created_at, mi.id;
+
+-- name: ListItemFilePaths :many
+-- The live items of one type at the top of a library, with the paths of their
+-- active files or of those of the items below them. A new file that is named like
+-- one of these, which isn't there any more, has replaced it (media.takeOver).
+--
+-- None in a DVR library, as in ListRememberedItems.
+WITH RECURSIVE below AS (
+    SELECT mi.id AS item_id, mi.id
+    FROM media_items mi
+    JOIN libraries l ON l.id = mi.library_id
+    WHERE mi.library_id = $1
+      AND mi.type = $2
+      AND mi.parent_id IS NULL
+      AND mi.deleted_at IS NULL
+      AND l.type <> 'dvr'
+    UNION ALL
+    SELECT below.item_id, mi.id
+    FROM below
+    JOIN media_items mi ON mi.parent_id = below.id AND mi.deleted_at IS NULL
+),
+items AS (
+    SELECT below.item_id, array_agg(mf.file_path ORDER BY mf.file_path)::text[] AS file_paths
+    FROM below
+    JOIN media_files mf ON mf.media_item_id = below.id AND mf.status = 'active'
+    GROUP BY below.item_id
+)
+SELECT mi.id, mi.type, mi.tmdb_id, items.file_paths
+FROM items
+JOIN media_items mi ON mi.id = items.item_id
+ORDER BY (mi.tmdb_id IS NOT NULL) DESC, mi.created_at, mi.id;
+
 -- name: MarkMediaFileMissing :exec
 UPDATE media_files
 SET status        = 'missing',
@@ -1932,6 +2449,13 @@ SET status        = 'active',
     scanned_at    = NOW()
 WHERE id = $1;
 
+-- name: ClearMediaFileScannedAt :exec
+-- Has the next scan read the file again: its mtime + size skip is only for a
+-- file whose date lies before scanned_at.
+UPDATE media_files
+SET scanned_at = 'epoch'
+WHERE id = $1;
+
 -- name: HardDeleteMediaFile :execrows
 -- Hard-removes one media_files row. FK CASCADE/SET NULL on the five
 -- referencing tables (watch_events, intro_markers, trickplay,
@@ -1941,19 +2465,18 @@ WHERE id = $1;
 -- path. Returns rows-affected so callers can detect a stale id.
 DELETE FROM media_files WHERE id = $1;
 
--- name: UpdateMediaFileHash :exec
-UPDATE media_files
-SET file_hash  = $2,
-    scanned_at = NOW()
-WHERE id = $1;
-
 -- name: UpdateMediaFileItemID :exec
+-- Only the item. scanned_at stays: moving a file to another item doesn't read
+-- it, and a scan may have cleared it to have the file read again.
 UPDATE media_files
-SET media_item_id = $2,
-    scanned_at    = NOW()
+SET media_item_id = $2
 WHERE id = $1;
 
 -- name: UpdateMediaFileTechnicalMetadata :exec
+-- Everything a scan read from the file: its size, content hash and streams.
+-- They are written together because the next scan takes a row whose size or
+-- hash matches the file to be up to date in all of them.
+--
 -- Also resets the integrity verdict: this update only runs when the scanner
 -- decided the file needs re-probing (content changed on disk, or an admin
 -- forced a metadata refresh) — unchanged files take the stat/hash fast paths
@@ -1979,11 +2502,35 @@ SET container            = $2,
     part_index           = $17,
     video_profile        = $18,
     video_level          = $19,
+    file_size            = $20,
+    file_hash            = $21,
     integrity_status     = 'unchecked',
     integrity_checked_at = NULL,
     integrity_detail     = NULL,
     scanned_at           = NOW()
 WHERE id = $1;
+
+-- name: UpdateMediaFileSize :exec
+-- Corrects the stored size of a file whose content hash, which covers the
+-- size, still matches: releases up to 3.2.1 never updated the size of a file
+-- they already knew. The bytes are the ones the row describes, so like
+-- UpdateMediaFileDynamicRange this keeps the integrity verdict and
+-- scanned_at. Intro detection's record of the file is corrected with it, or
+-- it would take the episode for a replaced one and decode it again. The
+-- loudness measurement is left to be taken again: the same wrong size made
+-- every scan drop the values it had produced.
+WITH file AS (
+    UPDATE media_files
+    SET file_size = $2
+    WHERE id = $1
+    RETURNING id, media_item_id, file_hash
+)
+UPDATE intro_detection_episode_attempts a
+SET file_size = $2
+FROM file
+WHERE a.episode_id = file.media_item_id
+  AND a.file_id = file.id
+  AND a.file_hash = file.file_hash;
 
 -- name: UpdateMediaFileDynamicRange :exec
 -- Re-classifies a file's dynamic range without touching anything else: the
@@ -2123,16 +2670,19 @@ FROM media_files mf
 JOIN media_items mi ON mi.id = mf.media_item_id
 WHERE mi.library_id = $1 AND mf.status = 'active';
 
--- name: DeleteMissingFilesByLibrary :execrows
--- Promotes every status='missing' file in the library to gone:
--- hard-deletes it. This is the auto-cleanup arm of the missing-grace-
--- period flow — once a file has been gone from disk past the grace
--- window, its row is removed so it stops showing in admin views.
--- Returns the count for log surfacing.
-DELETE FROM media_files
-WHERE status = 'missing'
-  AND media_item_id IN (
-      SELECT id FROM media_items WHERE library_id = $1 AND deleted_at IS NULL
+-- name: ListVersionsOfItems :many
+-- The active files of those of the given items that have several. A directory scan
+-- looks whether they are all still there: a version that another one has replaced
+-- would be offered until the next full scan.
+SELECT mf.id, mf.media_item_id, mf.file_path
+FROM media_files mf
+WHERE mf.status = 'active'
+  AND mf.media_item_id = ANY(@item_ids::uuid[])
+  AND EXISTS (
+      SELECT 1 FROM media_files other
+      WHERE other.media_item_id = mf.media_item_id
+        AND other.status = 'active'
+        AND other.id <> mf.id
   );
 
 -- name: GetMediaItemEnrichAttemptedAt :one
@@ -2151,10 +2701,11 @@ UPDATE media_items
 SET last_enrich_attempted_at = NOW()
 WHERE id = $1;
 
--- (Removed: HardDeleteSoftDeletedFilesByLibrary. The two-phase
--- "soft-delete then purge" flow collapsed to a single hard-delete
--- when the "delete = hard delete" rule landed. DeleteMissingFilesByLibrary
--- now hard-removes rows directly so there's nothing to second-pass.)
+-- name: ClearMediaItemEnrichAttempt :exec
+-- Has an item looked up again as if it never had been.
+UPDATE media_items
+SET last_enrich_attempted_at = NULL
+WHERE id = $1;
 
 -- name: SoftDeleteItemsWithNoActiveFiles :exec
 -- Soft-delete leaf items (those that own files directly) with no active files.
@@ -2164,7 +2715,8 @@ UPDATE media_items
 SET deleted_at = NOW(), updated_at = NOW()
 WHERE library_id = $1
   AND deleted_at IS NULL
-  AND type IN ('movie', 'episode', 'track', 'photo', 'audiobook_chapter', 'podcast_episode')
+  AND type IN ('movie', 'episode', 'track', 'photo', 'audiobook_chapter', 'podcast_episode',
+               'home_video', 'music_video', 'book')
   AND NOT EXISTS (
       SELECT 1 FROM media_files
       WHERE media_files.media_item_id = media_items.id AND media_files.status = 'active'
@@ -2180,7 +2732,8 @@ SET deleted_at = NOW(), updated_at = NOW()
 WHERE library_id = @library_id
   AND id = ANY(@item_ids::uuid[])
   AND deleted_at IS NULL
-  AND type IN ('movie', 'episode', 'track', 'photo', 'audiobook_chapter', 'podcast_episode')
+  AND type IN ('movie', 'episode', 'track', 'photo', 'audiobook_chapter', 'podcast_episode',
+               'home_video', 'music_video', 'book')
   AND NOT EXISTS (
       SELECT 1 FROM media_files
       WHERE media_files.media_item_id = media_items.id AND media_files.status = 'active'
@@ -2308,6 +2861,7 @@ WHERE parent.library_id = @library_id
   ));
 
 -- name: ListMissingFilesOlderThan :many
+-- The files of a library that have been missing since before a given time.
 SELECT id, media_item_id, file_path, file_size, container, video_codec,
        audio_codec, resolution_w, resolution_h, bitrate, hdr_type, frame_rate,
        audio_streams, subtitle_streams, chapters, file_hash,
@@ -2318,7 +2872,8 @@ SELECT id, media_item_id, file_path, file_size, container, video_codec,
        integrity_status, integrity_checked_at, integrity_detail, dv_profile,
        edition, part_index, replaygain_source, video_profile, video_level
 FROM media_files
-WHERE status = 'missing' AND missing_since < $1
+WHERE status = 'missing' AND missing_since < $2
+  AND media_item_id IN (SELECT id FROM media_items WHERE library_id = $1)
 LIMIT 5000;
 
 -- name: GetMediaItemLyrics :one
@@ -2356,6 +2911,66 @@ WHERE id = sqlc.arg('id')
   AND ((index IS NULL AND sqlc.narg('track_index')::int IS NOT NULL)
        OR (disc_number IS NULL AND sqlc.narg('disc_number')::int IS NOT NULL));
 
+-- name: SetTrackNumber :exec
+-- Gives a song, or the chapter of an audiobook, another number, or none for the moment
+-- (media.RenumberTracks).
+UPDATE media_items
+SET index       = sqlc.narg('track_index')::int,
+    disc_number = sqlc.narg('disc_number')::int,
+    updated_at  = NOW()
+WHERE id = sqlc.arg('id')
+  AND type IN ('track', 'audiobook_chapter')
+  AND deleted_at IS NULL;
+
+-- name: SetYearAndGenres :exec
+-- Gives a song the year and the genres that are in its tags now, or an album those of its
+-- songs (media.CorrectSong). NULL is for what stays. What an admin has edited stays too.
+UPDATE media_items
+SET year       = CASE WHEN 'year' = ANY(locked_fields) THEN year ELSE COALESCE(sqlc.narg(year)::int, year) END,
+    genres     = CASE WHEN 'genres' = ANY(locked_fields) THEN genres ELSE COALESCE(sqlc.narg(genres)::text[], genres) END,
+    updated_at = NOW()
+WHERE id = @id
+  AND type IN ('album', 'track')
+  AND deleted_at IS NULL;
+
+-- name: SetTagValues :exec
+-- Gives a song or an album what it has from the tags of its files and from nowhere else
+-- (media.TagValues). NULL is for what stays, and so is false.
+UPDATE media_items
+SET musicbrainz_id               = COALESCE(sqlc.narg(musicbrainz_id)::uuid, musicbrainz_id),
+    musicbrainz_release_id       = COALESCE(sqlc.narg(musicbrainz_release_id)::uuid, musicbrainz_release_id),
+    musicbrainz_release_group_id = COALESCE(sqlc.narg(musicbrainz_release_group_id)::uuid, musicbrainz_release_group_id),
+    musicbrainz_artist_id        = COALESCE(sqlc.narg(musicbrainz_artist_id)::uuid, musicbrainz_artist_id),
+    musicbrainz_album_artist_id  = COALESCE(sqlc.narg(musicbrainz_album_artist_id)::uuid, musicbrainz_album_artist_id),
+    original_year                = COALESCE(sqlc.narg(original_year)::int, original_year),
+    release_type                 = COALESCE(sqlc.narg(release_type)::text, release_type),
+    compilation                  = compilation OR @compilation::boolean,
+    disc_total                   = COALESCE(sqlc.narg(disc_total)::int, disc_total),
+    track_total                  = COALESCE(sqlc.narg(track_total)::int, track_total),
+    updated_at                   = NOW()
+WHERE id = @id
+  AND type IN ('album', 'track')
+  AND deleted_at IS NULL;
+
+-- name: SetArtistMusicBrainzID :execrows
+-- Gives an artist the MusicBrainz ID that all of their files have. It has to be one that no other
+-- artist of the library has: FindArtistByMusicBrainzID looks for one.
+UPDATE media_items a
+SET musicbrainz_id        = @mbid::uuid,
+    musicbrainz_artist_id = @mbid::uuid,
+    updated_at            = NOW()
+WHERE a.id = @id
+  AND a.type = 'artist'
+  AND a.deleted_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM media_items other
+      WHERE other.library_id = a.library_id
+        AND other.type = 'artist'
+        AND other.deleted_at IS NULL
+        AND other.id <> a.id
+        AND (other.musicbrainz_artist_id = @mbid::uuid OR other.musicbrainz_id = @mbid::uuid)
+  );
+
 -- name: ListFoldedTrackItemIDs :many
 -- Tracks in a library that hold two or more active files. A track is one
 -- recording, so this is either a genuine second copy (the same song as FLAC
@@ -2373,6 +2988,100 @@ WHERE mi.library_id = $1
 GROUP BY mf.media_item_id
 HAVING count(*) > 1;
 
+-- name: ListAlbumSongs :many
+-- The active files of these albums, the oldest first, with what they say about the
+-- album that they are from (media.sameAlbum).
+SELECT t.parent_id::uuid AS album_id, t.id AS track_id, t.title, t.index, t.disc_number,
+       t.year, t.musicbrainz_release_group_id, mf.file_path, mf.duration_ms
+FROM media_items t
+JOIN media_files mf ON mf.media_item_id = t.id AND mf.status = 'active'
+WHERE t.parent_id = ANY(sqlc.arg('album_ids')::uuid[])
+  AND t.type = 'track'
+  AND t.deleted_at IS NULL
+ORDER BY mf.created_at, mf.file_path;
+
+-- name: ListAlbumsWithSongs :many
+-- The albums of a library that have songs with these titles, and those of an artist, the
+-- ones with the most of the songs first. New files can be from one of them, if a tagging
+-- program has given them other tags and other names in one go (media.FormerSongs).
+WITH found AS (
+    SELECT t.parent_id AS album_id, count(DISTINCT lower(t.title)) AS songs, false AS own
+    FROM unnest(sqlc.arg('titles')::text[]) AS wanted(title)
+    JOIN media_items t ON lower(t.title) = lower(wanted.title)
+    WHERE t.library_id = sqlc.arg('library_id')
+      AND t.type = 'track'
+      AND t.deleted_at IS NULL
+    GROUP BY t.parent_id
+    UNION ALL
+    SELECT al.id, 0, true
+    FROM media_items ar
+    JOIN media_items al ON al.parent_id = ar.id
+    WHERE ar.library_id = sqlc.arg('library_id')
+      AND ar.type = 'artist'
+      AND ar.parent_id IS NULL
+      AND ar.deleted_at IS NULL
+      AND normalize_dedupe_title(ar.title) = normalize_dedupe_title(sqlc.arg('artist')::text)
+      -- Nothing is left of a name in another script.
+      AND (normalize_dedupe_title(ar.title) <> '' OR ar.title = sqlc.arg('artist')::text)
+),
+albums AS (
+    SELECT found.album_id, max(found.songs) AS songs, bool_or(found.own) AS own
+    FROM found
+    GROUP BY found.album_id
+)
+SELECT al.id, al.title, ar.id AS artist_id, ar.title AS artist
+FROM albums
+JOIN media_items al ON al.id = albums.album_id AND al.type = 'album' AND al.deleted_at IS NULL
+JOIN media_items ar ON ar.id = al.parent_id AND ar.deleted_at IS NULL
+ORDER BY albums.songs DESC, (albums.own OR lower(al.title) = lower(sqlc.arg('title')::text)) DESC, al.created_at, al.id
+LIMIT 200;
+
+-- name: ListUnevenAlbums :many
+-- The albums of a library where a song has several files, or the songs have several
+-- years or release groups. Up to v3.2.1, two albums with one title came out as one;
+-- a full scan looks for them among these (scanner.takeAlbumsApart).
+SELECT t.parent_id::uuid AS album_id
+FROM media_items t
+JOIN media_files mf ON mf.media_item_id = t.id AND mf.status = 'active'
+WHERE t.library_id = $1
+  AND t.type = 'track'
+  AND t.parent_id IS NOT NULL
+  AND t.deleted_at IS NULL
+GROUP BY t.parent_id
+HAVING count(*) > count(DISTINCT t.id)
+    OR count(DISTINCT t.year) > 1
+    OR count(DISTINCT t.musicbrainz_release_group_id) > 1
+ORDER BY t.parent_id;
+
+-- name: ListAlbumsDatedLikeAnother :many
+-- The albums of a library that have the year of another one with their title and artist,
+-- and none of their own songs has it. TheAudioDB mostly knows one album of a title, and
+-- up to v3.2.1 all of them got what it says about that one (scanner.giveOwnMetadata).
+SELECT DISTINCT ON (a.id) a.id, other.id AS other_id
+FROM media_items a
+JOIN media_items other ON other.parent_id = a.parent_id
+                      AND other.title_fold = a.title_fold
+                      AND other.type = 'album'
+                      AND other.deleted_at IS NULL
+                      AND other.id <> a.id
+JOIN media_items theirs ON theirs.parent_id = other.id
+                       AND theirs.type = 'track'
+                       AND theirs.deleted_at IS NULL
+                       AND theirs.year = a.year
+WHERE a.library_id = $1
+  AND a.type = 'album'
+  AND a.deleted_at IS NULL
+  AND NOT ('year' = ANY(a.locked_fields))
+  AND EXISTS (
+      SELECT 1 FROM media_items own
+      WHERE own.parent_id = a.id AND own.type = 'track' AND own.deleted_at IS NULL AND own.year IS NOT NULL
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM media_items own
+      WHERE own.parent_id = a.id AND own.type = 'track' AND own.deleted_at IS NULL AND own.year = a.year
+  )
+ORDER BY a.id, other.created_at, other.id;
+
 -- name: GetShowPostersForEpisodes :many
 -- Resolves the show ancestor poster for a batch of episode IDs.
 -- Episodes have parent_id → season; season has parent_id → show.
@@ -2385,7 +3094,8 @@ HAVING count(*) > 1;
 -- alone.
 SELECT
     ep.id          AS episode_id,
-    show.poster_path AS show_poster_path
+    show.poster_path AS show_poster_path,
+    show.updated_at AS show_updated_at
 FROM media_items ep
 JOIN media_items season ON season.id = ep.parent_id AND season.deleted_at IS NULL
 JOIN media_items show   ON show.id   = season.parent_id AND show.deleted_at IS NULL
@@ -2433,20 +3143,17 @@ WITH RECURSIVE subtree AS (
 DELETE FROM media_files
 WHERE media_files.media_item_id IN (SELECT subtree.id FROM subtree);
 
--- name: FindShowByFolderPrefix :one
--- Resolves the canonical show row for a show folder by walking up from any
--- active file already attached under that folder (file -> episode -> season
--- -> show). This survives Fix Match renames: the folder "The Floor US"
--- keeps resolving to the row TMDB renamed to "The Floor", because that
--- row's existing episode files live in the folder. Without it, every new
--- episode imported after a rename re-created an unmatched duplicate show
--- from the folder title. folder_prefix must be LIKE-escaped by the caller
--- and end with the path separator.
-SELECT show.id, show.library_id, show.type, show.title, show.sort_title, show.original_title, show.year,
-       show.summary, show.tagline, show.rating, show.audience_rating, show.content_rating, show.duration_ms,
-       show.genres, show.tags, show.tmdb_id, show.tvdb_id, show.imdb_id, show.musicbrainz_id,
-       show.parent_id, show.index, show.poster_path, show.fanart_path, show.thumb_path,
-       show.originally_available_at, show.created_at, show.updated_at, show.deleted_at
+-- name: ListShowsInFolder :many
+-- The shows that have active files under a folder (file -> episode -> season ->
+-- show), with these files, the oldest first. This survives Fix Match renames: the
+-- folder "The Floor US" still leads to the row that TMDB renamed to "The Floor",
+-- because that row's episode files lie in the folder. Without it, every new episode
+-- imported after a rename re-created an unmatched duplicate show from the folder
+-- title. A folder can hold several shows; media.findShowByFolder picks the one.
+-- folder_prefix must be LIKE-escaped by the caller and end with the path
+-- separator.
+SELECT show.id, show.title, show.original_title,
+       array_agg(mf.file_path ORDER BY mf.created_at, mf.file_path)::text[] AS file_paths
 FROM media_files mf
 JOIN media_items ep     ON ep.id = mf.media_item_id AND ep.deleted_at IS NULL
 JOIN media_items season ON season.id = ep.parent_id AND season.deleted_at IS NULL
@@ -2455,7 +3162,58 @@ WHERE mf.status = 'active'
   AND mf.file_path LIKE sqlc.arg(folder_prefix)::TEXT || '%' ESCAPE '\'
   AND show.library_id = sqlc.arg(library_id)
   AND show.type = 'show'
-LIMIT 1;
+GROUP BY show.id
+ORDER BY min(mf.created_at), show.id;
+
+-- name: ListTitlesInFolder :many
+-- The live films, shows and books of a library with an active file below a folder, each
+-- with one of them, the oldest. A title that has a folder to itself keeps its pictures
+-- there as poster.jpg and fanart.jpg. In a folder with others, these would be all of
+-- theirs (scanner.artPlace). Whose folder it is takes no more than 50 of them.
+-- folder_prefix must be LIKE-escaped by the caller and end with the path separator.
+SELECT DISTINCT ON (top.id) top.id, top.title, top.original_title, top.year, mf.file_path
+FROM media_files mf
+JOIN media_items mi          ON mi.id = mf.media_item_id AND mi.deleted_at IS NULL
+LEFT JOIN media_items season ON season.id = mi.parent_id
+JOIN media_items top         ON top.id = COALESCE(season.parent_id, mi.id) AND top.deleted_at IS NULL
+WHERE mf.status = 'active'
+  AND mf.file_path LIKE sqlc.arg(folder_prefix)::TEXT || '%' ESCAPE '\'
+  AND top.library_id = sqlc.arg(library_id)
+  AND top.type IN ('movie', 'show', 'book')
+ORDER BY top.id, mf.created_at, mf.file_path
+LIMIT 50;
+
+-- name: ListShowFiles :many
+-- The live shows of a library with their active files, the oldest first, and the
+-- episode that each is on. A full scan looks there for the files of another show
+-- (scanner.misfiledEpisodes).
+SELECT show.id, show.title, show.original_title,
+       array_agg(mf.file_path ORDER BY mf.created_at, mf.file_path)::text[] AS file_paths,
+       array_agg(ep.id ORDER BY mf.created_at, mf.file_path)::uuid[] AS episode_ids
+FROM media_items show
+JOIN media_items season ON season.parent_id = show.id AND season.deleted_at IS NULL
+JOIN media_items ep     ON ep.parent_id = season.id AND ep.deleted_at IS NULL
+JOIN media_files mf     ON mf.media_item_id = ep.id AND mf.status = 'active'
+WHERE show.library_id = $1
+  AND show.type = 'show'
+  AND show.deleted_at IS NULL
+GROUP BY show.id
+ORDER BY show.created_at, show.id;
+
+-- name: ListItemsWithSeveralFiles :many
+-- The live items of a library that have more than one active file, with these
+-- files, the oldest first. They are versions of one film, or an older scanner has
+-- mixed what only had a title in common (scanner.findMisfiled).
+SELECT mi.id, mi.type, mi.index,
+       array_agg(mf.file_path ORDER BY mf.created_at, mf.file_path)::text[] AS file_paths,
+       array_agg(COALESCE(mf.file_hash, '') ORDER BY mf.created_at, mf.file_path)::text[] AS file_hashes
+FROM media_items mi
+JOIN media_files mf ON mf.media_item_id = mi.id AND mf.status = 'active'
+WHERE mi.library_id = $1
+  AND mi.deleted_at IS NULL
+GROUP BY mi.id
+HAVING count(*) > 1
+ORDER BY mi.created_at, mi.id;
 
 -- name: GetArtworkContentRating :one
 -- Resolves the content_rating of the item that owns a given artwork file,

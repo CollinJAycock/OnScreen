@@ -58,6 +58,7 @@ type SearchResult struct {
 	Year       *int    `json:"year,omitempty"`
 	PosterPath *string `json:"poster_path,omitempty"`
 	ThumbPath  *string `json:"thumb_path,omitempty"`
+	UpdatedAt  int64   `json:"updated_at"` // the pictures' version (see HubItem)
 }
 
 // allowedLibraryList turns an AllowedLibraryIDs set into the slice form a
@@ -152,6 +153,7 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 				ID: row.ID.String(), LibraryID: row.LibraryID.String(),
 				Title: row.Title, Type: row.Type,
 				Year: intPtrFrom32(row.Year), PosterPath: row.PosterPath, ThumbPath: row.ThumbPath,
+				UpdatedAt: timestamptzToMilli(row.UpdatedAt),
 			})
 		}
 	} else {
@@ -183,6 +185,7 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 				ID: row.ID.String(), LibraryID: row.LibraryID.String(),
 				Title: row.Title, Type: row.Type,
 				Year: intPtrFrom32(row.Year), PosterPath: row.PosterPath, ThumbPath: row.ThumbPath,
+				UpdatedAt: timestamptzToMilli(row.UpdatedAt),
 			})
 		}
 	}
@@ -217,9 +220,9 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 				}
 				if id, err := uuid.Parse(results[i].ID); err == nil {
 					if p, ok := posters[id]; ok {
-						pp := p
-						results[i].PosterPath = &pp
-						results[i].ThumbPath = &pp
+						results[i].PosterPath = &p.path
+						results[i].ThumbPath = &p.path
+						results[i].UpdatedAt = max(results[i].UpdatedAt, p.updatedAt)
 					}
 				}
 			}

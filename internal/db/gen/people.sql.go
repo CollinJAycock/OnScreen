@@ -156,7 +156,7 @@ func (q *Queries) ListCreditsForItem(ctx context.Context, mediaItemID uuid.UUID)
 const listFilmographyForPerson = `-- name: ListFilmographyForPerson :many
 SELECT mc.role, mc.character, mc.job, mc.ord,
        mi.id, mi.title, mi.type, mi.year, mi.poster_path, mi.rating, mi.library_id,
-       mi.content_rating
+       mi.content_rating, mi.updated_at
 FROM media_credits mc
 JOIN media_items mi ON mi.id = mc.media_item_id
 WHERE mc.person_id = $1 AND mi.deleted_at IS NULL
@@ -164,18 +164,19 @@ ORDER BY mi.year DESC NULLS LAST, mi.title
 `
 
 type ListFilmographyForPersonRow struct {
-	Role          string         `json:"role"`
-	Character     *string        `json:"character"`
-	Job           string         `json:"job"`
-	Ord           int32          `json:"ord"`
-	ID            uuid.UUID      `json:"id"`
-	Title         string         `json:"title"`
-	Type          string         `json:"type"`
-	Year          *int32         `json:"year"`
-	PosterPath    *string        `json:"poster_path"`
-	Rating        pgtype.Numeric `json:"rating"`
-	LibraryID     uuid.UUID      `json:"library_id"`
-	ContentRating *string        `json:"content_rating"`
+	Role          string             `json:"role"`
+	Character     *string            `json:"character"`
+	Job           string             `json:"job"`
+	Ord           int32              `json:"ord"`
+	ID            uuid.UUID          `json:"id"`
+	Title         string             `json:"title"`
+	Type          string             `json:"type"`
+	Year          *int32             `json:"year"`
+	PosterPath    *string            `json:"poster_path"`
+	Rating        pgtype.Numeric     `json:"rating"`
+	LibraryID     uuid.UUID          `json:"library_id"`
+	ContentRating *string            `json:"content_rating"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 }
 
 func (q *Queries) ListFilmographyForPerson(ctx context.Context, personID uuid.UUID) ([]ListFilmographyForPersonRow, error) {
@@ -200,6 +201,7 @@ func (q *Queries) ListFilmographyForPerson(ctx context.Context, personID uuid.UU
 			&i.Rating,
 			&i.LibraryID,
 			&i.ContentRating,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

@@ -429,7 +429,7 @@ private fun PosterCard(
                 Box {
                     if (art != null && serverUrl.isNotEmpty()) {
                         AsyncImage(
-                            model = artworkUrl(serverUrl, art, width = 400),
+                            model = artworkUrl(serverUrl, art, width = 400, version = item.updated_at),
                             contentDescription = title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),

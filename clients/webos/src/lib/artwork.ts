@@ -1,5 +1,19 @@
-// Clear logos (v2.6): an item's logo_path is a transparent PNG served through
-// /artwork/ like its poster. Pure; unit-tested.
+// The addresses of pictures, which the server has under /artwork/. Pure;
+// unit-tested.
+
+/** The API path of a picture, `w` pixels wide, '' without one. `version` is
+ *  the updated_at that the API gives with it: a picture that is replaced
+ *  keeps its path but gets another version, so the TV can keep what it has
+ *  of this address. Without one it asks the server each time whether the
+ *  picture is still the same. */
+export function artworkPath(path: string | null | undefined, version: number | string | null | undefined, w: number): string {
+  if (!path) return '';
+  const v = version ? `v=${encodeURIComponent(version)}&` : '';
+  return `/artwork/${path.split('/').map(encodeURIComponent).join('/')}?${v}w=${w}`;
+}
+
+// Clear logos (v2.6): an item's logo_path is a transparent PNG served like its
+// poster.
 
 /** The types whose detail page shows the logo in place of the title. */
 const LOGO_TYPES = new Set(['movie', 'show']);

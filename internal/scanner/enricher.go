@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -57,6 +60,14 @@ type ArtworkFetcher interface {
 	// ID-qualified filename prevents cross-album collisions in flat
 	// layouts (see DownloadArtistPoster).
 	ReplacePoster(ctx context.Context, itemID uuid.UUID, url, mediaDir string) (string, error)
+	// Load downloads a picture, and ChoosePoster stores one that somebody has
+	// chosen for an item, under the same name as ReplacePoster. IsChosen tells
+	// such a one from the others.
+	Load(ctx context.Context, url string) ([]byte, error)
+	ChoosePoster(ctx context.Context, itemID uuid.UUID, picture []byte, mediaDir string) (string, error)
+	IsChosen(ctx context.Context, absPath string) bool
+	// ReplaceFanart is ReplacePoster for mediaDir/{itemID}-fanart.jpg.
+	ReplaceFanart(ctx context.Context, itemID uuid.UUID, url, mediaDir string) (string, error)
 	// ReplaceShowPoster / ReplaceShowFanart force-overwrite the bare
 	// poster.jpg / fanart.jpg used by show + movie folders. Called by
 	// the manual Fix Match flow so picking a different TMDB id swaps
@@ -67,7 +78,8 @@ type ArtworkFetcher interface {
 	// DownloadArtistPoster/Fanart write to ID-qualified filenames to avoid
 	// collisions in flat music layouts where multiple artists share a parent
 	// directory (e.g., /Music/Artist/track.flac yields the library root as
-	// the artist dir for every artist, clobbering poster.jpg).
+	// the artist dir for every artist, clobbering poster.jpg). So do films and
+	// shows that share a folder (artPlace).
 	DownloadArtistPoster(ctx context.Context, itemID uuid.UUID, url, mediaDir string) (string, error)
 	DownloadArtistFanart(ctx context.Context, itemID uuid.UUID, url, mediaDir string) (string, error)
 }
@@ -183,12 +195,19 @@ type Enricher struct {
 	// each walk up to the same album. Without singleflight they all fire
 	// SearchAlbum in parallel and blow the AudioDB rate limit.
 	musicSF singleflight.Group
-	// musicAttempted records music item IDs that have already been attempted
-	// for enrichment in this process (success or failure). Prevents hammering
-	// AudioDB with repeat calls for the same album/artist across the thousands
-	// of tracks that walk up to them. Cleared only on process restart — a
-	// rescan after a restart will retry previously failed items.
-	musicAttempted sync.Map
+	// musicAnswered has when an album or artist was last looked up, by its ID, as far
+	// as this process has done it or asked the database (lastAnswer). It keeps the
+	// thousands of tracks that walk up to them from asking again.
+	musicAnswered sync.Map
+	// musicTried has the ones without an answer: a musicAttempt.
+	musicTried sync.Map
+	// musicPlugged has the ones that the metadata plugins have seen in this process.
+	musicPlugged sync.Map
+	// keyRefused says that the log has it that TheAudioDB refuses the key.
+	keyRefused atomic.Bool
+	// archiveAway is until when Cover Art Archive isn't asked, as it didn't answer
+	// (Unix time).
+	archiveAway atomic.Int64
 
 	// aniListEpsSF + aniListEpsCache collapse and memoize AniList
 	// streamingEpisodes lookups. Without these, a 13-episode anime
@@ -424,6 +443,12 @@ func (e *Enricher) Enrich(ctx context.Context, item *media.Item, file *media.Fil
 
 // enrichBuiltIn is the built-in agents' pass for one item (see Enrich).
 func (e *Enricher) enrichBuiltIn(ctx context.Context, item *media.Item, file *media.File) error {
+	if isMusic(item) { // has nothing to do with TMDB, or its key
+		if agent := e.musicAgent(); agent != nil {
+			return e.enrichMusicItem(ctx, agent, item, file)
+		}
+		return nil
+	}
 	agent := e.agentFn()
 	if agent == nil {
 		// No metadata agent, but a movie's NFO collections are still
@@ -447,13 +472,6 @@ func (e *Enricher) enrichBuiltIn(ctx context.Context, item *media.Item, file *me
 		// admin "re-enrich item"). No prefetched season data — pay the
 		// per-episode TMDB round-trip; this is rare and one-off.
 		return e.enrichEpisode(ctx, agent, item, file, nil)
-	case "artist", "album", "track":
-		if e.musicAgentFn != nil {
-			if ma := e.musicAgentFn(); ma != nil {
-				return e.enrichMusicItem(ctx, ma, item, file)
-			}
-		}
-		return nil
 	case "book":
 		// Books only get enriched when their library is a manga
 		// library — the AniList agent is the only book-side
@@ -643,19 +661,22 @@ func (e *Enricher) enrichManga(ctx context.Context, item *media.Item, file *medi
 
 	// Cover art — drop alongside the manga file (volume / chapter
 	// directory). Same shape as movie posters.
-	artDir := filepath.Dir(file.FilePath)
-	if e.artwork != nil && result.PosterURL != "" && artDir != "" && artDir != "." {
-		absPath, err := e.artwork.DownloadPoster(ctx, item.ID, result.PosterURL, artDir)
-		if err != nil {
-			e.logger.WarnContext(ctx, "manga poster download failed",
-				"item_id", item.ID, "err", err)
-		} else {
-			e.setRelPath(&p.PosterPath, absPath)
-		}
+	place := e.mangaPlace(ctx, item, file)
+	if place.own {
+		e.takePictures(ctx, &p, place, result.PosterURL, "", false)
 	}
-
 	if _, err := e.updater.UpdateItemMetadata(ctx, p); err != nil {
 		return fmt.Errorf("update manga metadata: %w", err)
+	}
+	// In a folder with others, it takes the place of the cover that the scan has
+	// made of the first page. Not before the title is stored: a series has it
+	// once, and its other volumes keep their own covers.
+	if !place.own && result.PosterURL != "" {
+		if e.takePictures(ctx, &p, place, result.PosterURL, "", true); p.PosterPath != nil && *p.PosterPath != derefStr(item.PosterPath) {
+			if _, err := e.updater.UpdateItemMetadata(ctx, p); err != nil {
+				return fmt.Errorf("update manga cover: %w", err)
+			}
+		}
 	}
 	e.logger.InfoContext(ctx, "manga enriched",
 		"item_id", item.ID,
@@ -713,6 +734,22 @@ func (e *Enricher) enrichMovie(ctx context.Context, agent metadata.Agent, item *
 		if err != nil {
 			e.logger.InfoContext(ctx, "tmdb refresh by NFO id failed; falling back to title search",
 				"tmdb_id", nfoMovie.TMDBID, "err", err)
+			result = nil
+		}
+	}
+	if id := knownTMDBID(ctx, item); result == nil && id != 0 {
+		result, err = agent.RefreshMovie(ctx, id)
+		if err != nil {
+			e.logger.InfoContext(ctx, "tmdb refresh by the item's id failed; falling back to title search",
+				"item_id", item.ID, "tmdb_id", id, "err", err)
+			result = nil
+		}
+	}
+	if folder := inFolderName(ctx, filepath.Dir(file.FilePath), searchTitle, year); result == nil && folder.TMDBID != 0 {
+		result, err = agent.RefreshMovie(ctx, folder.TMDBID)
+		if err != nil || result == nil || !folder.fits(result.Year, result.Title, result.OriginalTitle) {
+			e.logger.InfoContext(ctx, "the id in the folder's name leads to no film, or another one; falling back to title search",
+				"item_id", item.ID, "title", searchTitle, "tmdb_id", folder.TMDBID, "err", err)
 			result = nil
 		}
 	}
@@ -786,27 +823,7 @@ func (e *Enricher) enrichMovie(ctx context.Context, agent metadata.Agent, item *
 	}
 
 	// Download artwork next to the media file.
-	artDir := filepath.Dir(file.FilePath)
-	if e.artwork != nil && artDir != "" && artDir != "." {
-		if result.PosterURL != "" {
-			absPath, err := e.artwork.DownloadPoster(ctx, item.ID, result.PosterURL, artDir)
-			if err != nil {
-				e.logger.WarnContext(ctx, "poster download failed",
-					"item_id", item.ID, "err", err)
-			} else {
-				e.setRelPath(&p.PosterPath, absPath)
-			}
-		}
-		if result.FanartURL != "" {
-			absPath, err := e.artwork.DownloadFanart(ctx, item.ID, result.FanartURL, artDir)
-			if err != nil {
-				e.logger.WarnContext(ctx, "fanart download failed",
-					"item_id", item.ID, "err", err)
-			} else {
-				e.setRelPath(&p.FanartPath, absPath)
-			}
-		}
-	}
+	e.takePictures(ctx, &p, e.filmPlace(ctx, item, file, result.Title, result.OriginalTitle), result.PosterURL, result.FanartURL, false)
 
 	// NFO overrides happen LAST so user-curated data beats TMDB's
 	// scrape. Artwork URLs (poster/fanart paths we just filled from
@@ -817,8 +834,18 @@ func (e *Enricher) enrichMovie(ctx context.Context, agent metadata.Agent, item *
 	// See mergeIsSafe for the accepted shapes (year-suffix variant or
 	// TMDB-known original-title alias). Vague TMDB matches stay
 	// unmatched and surface for manual Fix Match.
+	//
+	// Not for a DVR recording: each has an item of its own (media.Recording),
+	// also one of a film that was recorded before under a slightly different
+	// title. It keeps that title, unmatched.
+	_, recording := media.RecordingFromFileName(file.FilePath)
 	if result.TMDBID != 0 {
 		if survivor, sErr := e.updater.GetItemByTMDBID(ctx, item.LibraryID, result.TMDBID); sErr == nil && survivor != nil && survivor.ID != item.ID {
+			if recording {
+				e.logger.InfoContext(ctx, "enrich: another item is this film already; leaving the recording unmatched",
+					"item_id", item.ID, "title", item.Title, "other_id", survivor.ID, "tmdb_id", result.TMDBID)
+				return nil
+			}
 			survivorOrig := ""
 			if survivor.OriginalTitle != nil {
 				survivorOrig = *survivor.OriginalTitle
@@ -862,6 +889,11 @@ func (e *Enricher) enrichMovie(ctx context.Context, agent metadata.Agent, item *
 			canonYear = &y
 		}
 		if survivor, sErr := e.updater.FindTopLevelItemByTitleYear(ctx, item.LibraryID, item.Type, p.Title, canonYear); sErr == nil && survivor != nil && survivor.ID != item.ID {
+			if recording {
+				e.logger.InfoContext(ctx, "enrich: another item has this film's title and year; leaving the recording unmatched",
+					"item_id", item.ID, "title", item.Title, "other_id", survivor.ID, "tmdb_id", result.TMDBID)
+				return nil
+			}
 			survivorOrig := ""
 			if survivor.OriginalTitle != nil {
 				survivorOrig = *survivor.OriginalTitle
@@ -1089,7 +1121,10 @@ func (e *Enricher) enrichShow(ctx context.Context, agent metadata.Agent, item *m
 		}
 	}
 	if result == nil {
-		result = e.searchShow(ctx, agent, searchTitle, year, e.libraryIsAnime(ctx, item.LibraryID))
+		isAnime := e.libraryIsAnime(ctx, item.LibraryID)
+		if result = e.knownShow(ctx, agent, item, isAnime); result == nil {
+			result = e.searchShow(ctx, agent, searchTitle, year, isAnime, inFolderName(ctx, showDir, searchTitle, year))
+		}
 	}
 	if result == nil {
 		e.logger.InfoContext(ctx, "no metadata source matched show",
@@ -1179,27 +1214,7 @@ func (e *Enricher) enrichShow(ctx context.Context, agent metadata.Agent, item *m
 
 	// Download artwork next to the media files. For a show, go up to the
 	// show root directory (parent of the season dir containing the episode file).
-	artDir := showDirFromFile(file.FilePath)
-	if e.artwork != nil && artDir != "" && artDir != "." {
-		if result.PosterURL != "" {
-			absPath, err := e.artwork.DownloadPoster(ctx, item.ID, result.PosterURL, artDir)
-			if err != nil {
-				e.logger.WarnContext(ctx, "show poster download failed",
-					"item_id", item.ID, "err", err)
-			} else {
-				e.setRelPath(&p.PosterPath, absPath)
-			}
-		}
-		if result.FanartURL != "" {
-			absPath, err := e.artwork.DownloadFanart(ctx, item.ID, result.FanartURL, artDir)
-			if err != nil {
-				e.logger.WarnContext(ctx, "show fanart download failed",
-					"item_id", item.ID, "err", err)
-			} else {
-				e.setRelPath(&p.FanartPath, absPath)
-			}
-		}
-	}
+	e.takePictures(ctx, &p, e.showPlace(ctx, item, file, result.Title, result.OriginalTitle), result.PosterURL, result.FanartURL, false)
 
 	// NFO wins where it has values — applied after TMDB so a Kodi-curated
 	// tvshow.nfo beats a TMDB guess on title/plot/genres.
@@ -1375,14 +1390,15 @@ func (e *Enricher) enrichShowChildren(ctx context.Context, agent metadata.Agent,
 		if !shouldForceReenrich(ctx) && s.PosterPath != nil {
 			continue
 		}
-		if err := e.enrichSeason(ctx, agent, s, file); err != nil {
+		if err := e.enrichSeason(ctx, agent, s, e.ownFile(ctx, s.ID, file)); err != nil {
 			e.logger.WarnContext(ctx, "season enrich in cascade failed",
 				"season_id", s.ID, "err", err)
 		}
 	}
 }
 
-// enrichSeason fetches season metadata from TMDB using the parent show's TMDB ID.
+// enrichSeason fetches season metadata from TMDB using the parent show's TMDB ID. file
+// is one of the season's own: the poster goes beside it.
 func (e *Enricher) enrichSeason(ctx context.Context, agent metadata.Agent, item *media.Item, file *media.File) error {
 	if item.ParentID == nil || item.Index == nil {
 		return nil
@@ -1429,16 +1445,7 @@ func (e *Enricher) enrichSeason(ctx context.Context, agent metadata.Agent, item 
 			}
 
 			// Download season poster next to the episode files (season directory).
-			artDir := filepath.Dir(file.FilePath)
-			if e.artwork != nil && result.PosterURL != "" && artDir != "" && artDir != "." {
-				absPath, err := e.artwork.DownloadPoster(ctx, item.ID, result.PosterURL, artDir)
-				if err != nil {
-					e.logger.WarnContext(ctx, "season poster download failed",
-						"item_id", item.ID, "err", err)
-				} else {
-					e.setRelPath(&p.PosterPath, absPath)
-				}
-			}
+			e.takePictures(ctx, &p, e.seasonPlace(ctx, show, item, file), result.PosterURL, "", false)
 
 			if _, err := e.updater.UpdateItemMetadata(ctx, p); err != nil {
 				return fmt.Errorf("update season metadata: %w", err)
@@ -1513,7 +1520,7 @@ func (e *Enricher) enrichSeasonChildren(ctx context.Context, agent metadata.Agen
 		// The season's bulk fetch covers every episode of a multi-episode
 		// item, not just its first.
 		prefetch := func(n int) *metadata.EpisodeResult { return preloadedByNum[n] }
-		if err := e.enrichEpisodeWith(ctx, agent, ep, file, prefetch); err != nil {
+		if err := e.enrichEpisodeWith(ctx, agent, ep, e.ownFile(ctx, ep.ID, file), prefetch); err != nil {
 			e.logger.WarnContext(ctx, "episode enrich in cascade failed",
 				"episode_id", ep.ID, "err", err)
 		}
@@ -2149,8 +2156,9 @@ func (e *Enricher) enrichMusicItem(ctx context.Context, agent metadata.MusicAgen
 		// Run album enrichment whenever AudioDB hasn't successfully returned
 		// metadata yet (Summary is set only by enrichAlbum). This lets
 		// AudioDB override wrong embedded album art, which the scanner wrote
-		// as poster.jpg before enrichment could provide a better cover.
-		if album.Summary == nil {
+		// as poster.jpg before enrichment could provide a better cover. And
+		// for an album whose cover is gone (replaceLostArt).
+		if album.Summary == nil || album.PosterPath == nil {
 			e.enrichMusicOnce(ctx, agent, album, albumDir)
 		}
 		if album.ParentID == nil {
@@ -2169,57 +2177,39 @@ func (e *Enricher) enrichMusicItem(ctx context.Context, agent metadata.MusicAgen
 		}
 		return nil
 
-	case "artist":
-		return e.enrichArtist(ctx, agent, item, artDir)
-
-	case "album":
-		return e.enrichAlbum(ctx, agent, item, artDir)
+	case "artist", "album":
+		return e.lookUp(ctx, agent, item, artDir)
 	}
 	return nil
 }
 
-// enrichMusicOnce enriches an album or artist, coalescing concurrent callers
-// via singleflight and skipping items already attempted in this process.
-// Errors are logged but not propagated — a per-track enrichment pass must
-// never fail the scan.
+// enrichMusicOnce looks an album or artist up that a track belongs to, if that wasn't
+// done lately. Concurrent callers are coalesced via singleflight. Errors are logged but
+// not propagated — a per-track enrichment pass must never fail the scan. What can't be
+// asked right now is left to LookUpMusic.
 //
 // Manual refresh (forceReenrich set in ctx, e.g. EnrichItem on an artist
-// row) bypasses the per-process attempted-cache. Without this, a manual
-// re-enrich after data corruption (NULL'd poster_path, wrong artist
-// match, etc.) would silently no-op for the rest of the container's
-// lifetime — the cache intentionally outlives a single scan but should
-// not outlive an explicit operator override.
+// row) looks it up in any case. Without this, a manual re-enrich after data
+// corruption (NULL'd poster_path, wrong artist match, etc.) would silently
+// no-op.
 func (e *Enricher) enrichMusicOnce(ctx context.Context, agent metadata.MusicAgent, item *media.Item, artDir string) {
-	key := item.Type + ":" + item.ID.String()
 	force := shouldForceReenrich(ctx)
-	if !force {
-		if _, ok := e.musicAttempted.Load(key); ok {
-			return
-		}
+	due := func() bool { return force || !e.musicAsked(ctx, item) && !e.triedJustNow(item) }
+	if _, plugged := e.musicPlugged.Load(item.ID); plugged && !due() {
+		return
 	}
-	_, err, _ := e.musicSF.Do(key, func() (any, error) {
-		if !force {
-			if _, ok := e.musicAttempted.Load(key); ok {
-				return nil, nil
-			}
-		}
-		var innerErr error
-		switch item.Type {
-		case "album":
-			innerErr = e.enrichAlbum(ctx, agent, item, artDir)
-		case "artist":
-			innerErr = e.enrichArtist(ctx, agent, item, artDir)
+	_, _, _ = e.musicSF.Do(item.ID.String(), func() (any, error) {
+		if due() {
+			err := e.lookUp(ctx, agent, item, artDir)
+			e.logMusicError(ctx, item.Type+" enrich failed", err, item.Type+"_id", item.ID)
 		}
 		// Tracks walk up to their album and artist here, so this is
 		// where those meet the metadata plugins during a scan.
-		e.runMetadataPlugins(ctx, item.ID, artDir, "")
-		e.musicAttempted.Store(key, struct{}{})
-		return nil, innerErr
+		if _, plugged := e.musicPlugged.LoadOrStore(item.ID, struct{}{}); force || !plugged {
+			e.runMetadataPlugins(ctx, item.ID, artDir, "")
+		}
+		return nil, nil
 	})
-	if err != nil {
-		e.logger.WarnContext(ctx, item.Type+" enrich failed",
-			item.Type+"_id", item.ID, "err", err)
-	}
 }
 
 func (e *Enricher) enrichArtist(ctx context.Context, agent metadata.MusicAgent, item *media.Item, artDir string) error {
@@ -2230,18 +2220,18 @@ func (e *Enricher) enrichArtist(ctx context.Context, agent metadata.MusicAgent, 
 	if result == nil {
 		return nil
 	}
-	p := media.UpdateItemMetadataParams{
-		ID:        item.ID,
-		Title:     item.Title,
-		SortTitle: item.SortTitle,
-	}
+	item = e.reread(ctx, item)
+	p := currentMetadata(item)
 	if result.Biography != "" {
 		p.Summary = &result.Biography
 	}
-	if result.ThumbURL != "" && artDir != "" && e.artwork != nil {
-		if abs, err := e.artwork.DownloadArtistPoster(ctx, item.ID, result.ThumbURL, artDir); err == nil {
+	var pictureErr error
+	if result.ThumbURL != "" && artDir != "" && e.artwork != nil && !e.hasChosenPoster(ctx, item) {
+		abs, err := e.artwork.DownloadArtistPoster(ctx, item.ID, result.ThumbURL, artDir)
+		if err == nil {
 			e.setRelPath(&p.PosterPath, abs)
 		}
+		pictureErr = laterPicture(err)
 	}
 	if result.FanartURL != "" && artDir != "" && e.artwork != nil {
 		if abs, err := e.artwork.DownloadArtistFanart(ctx, item.ID, result.FanartURL, artDir); err == nil {
@@ -2250,6 +2240,9 @@ func (e *Enricher) enrichArtist(ctx context.Context, agent metadata.MusicAgent, 
 	}
 	if _, err := e.updater.UpdateItemMetadata(ctx, p); err != nil {
 		return fmt.Errorf("update artist metadata: %w", err)
+	}
+	if pictureErr != nil {
+		return fmt.Errorf("picture of artist %q: %w", item.Title, pictureErr)
 	}
 	e.finishMusic(ctx, item, artDir)
 	e.logger.InfoContext(ctx, "artist enriched", "item_id", item.ID, "name", item.Title)
@@ -2263,23 +2256,20 @@ func (e *Enricher) enrichAlbum(ctx context.Context, agent metadata.MusicAgent, i
 			artistName = parent.Title
 		}
 	}
-	// A nil result is "TheAudioDB didn't find this album" — not a hard
-	// stop. We still want to try Cover Art Archive when the album has
-	// MusicBrainz IDs, so use an empty result shell and fall through.
-	result, err := agent.SearchAlbum(ctx, artistName, item.Title)
-	if err != nil {
-		return fmt.Errorf("audiodb search album %q/%q: %w", artistName, item.Title, err)
+	// No result is "TheAudioDB didn't find this album", an error that it couldn't be
+	// asked. Neither is a hard stop. We still want to try Cover Art Archive when the
+	// album has MusicBrainz IDs, so use an empty result shell and fall through.
+	results, lookupErr := agent.SearchAlbums(ctx, artistName, item.Title)
+	if lookupErr != nil {
+		lookupErr = fmt.Errorf("audiodb search album %q/%q: %w", artistName, item.Title, lookupErr)
 	}
+	item = e.reread(ctx, item)
+	result := e.albumResult(ctx, item, results)
+	answered := result != nil
 	if result == nil {
 		result = &metadata.AlbumResult{}
 	}
-	p := media.UpdateItemMetadataParams{
-		ID:        item.ID,
-		Title:     item.Title,
-		SortTitle: item.SortTitle,
-		Year:      item.Year,
-		Genres:    item.Genres,
-	}
+	p := currentMetadata(item)
 	if result.Description != "" {
 		p.Summary = &result.Description
 	}
@@ -2292,37 +2282,37 @@ func (e *Enricher) enrichAlbum(ctx context.Context, agent metadata.MusicAgent, i
 	// Resolve cover URL: TheAudioDB first (authoritative for the popular
 	// catalog), then Cover Art Archive via MusicBrainz release IDs
 	// (catches indie / classical / compilations TheAudioDB doesn't have).
-	coverURL := result.ThumbURL
-	if coverURL == "" && e.caaFn != nil {
-		if caa := e.caaFn(); caa != nil {
-			relID := uuid.Nil
-			if item.MusicBrainzReleaseID != nil {
-				relID = *item.MusicBrainzReleaseID
+	var coverErr error
+	if artDir != "" && e.artwork != nil && e.mayReplaceCover(ctx, item) {
+		coverURL := result.ThumbURL
+		if coverURL == "" && (lookupErr == nil || item.PosterPath == nil) {
+			coverURL, coverErr = e.archivedCover(ctx, item)
+		}
+		if coverURL != "" {
+			// Overwrite {id}-poster.jpg — if a scan wrote embedded art for
+			// this album, the enricher's cover should take precedence.
+			abs, err := e.artwork.ReplacePoster(ctx, item.ID, coverURL, artDir)
+			if err == nil {
+				e.setRelPath(&p.PosterPath, abs)
+				answered = true
 			}
-			rgID := uuid.Nil
-			if item.MusicBrainzReleaseGroupID != nil {
-				rgID = *item.MusicBrainzReleaseGroupID
-			}
-			if relID != uuid.Nil || rgID != uuid.Nil {
-				if u, err := caa.FrontCoverURL(ctx, relID, rgID); err == nil && u != "" {
-					coverURL = u
-					e.logger.InfoContext(ctx, "album cover from CAA fallback",
-						"item_id", item.ID, "title", item.Title,
-						"release_id", relID, "release_group_id", rgID,
-					)
-				}
-			}
+			coverErr = laterPicture(err)
 		}
 	}
-	if coverURL != "" && artDir != "" && e.artwork != nil {
-		// Overwrite {id}-poster.jpg — if a scan wrote embedded art for
-		// this album, the enricher's cover should take precedence.
-		if abs, err := e.artwork.ReplacePoster(ctx, item.ID, coverURL, artDir); err == nil {
-			e.setRelPath(&p.PosterPath, abs)
+	if lookupErr != nil && p.PosterPath == nil {
+		return lookupErr // there is nothing to store
+	}
+	// Who asks for it waits for the album to have changed. And another cover has the old name.
+	if !reflect.DeepEqual(p, currentMetadata(item)) || answered && shouldForceReenrich(ctx) {
+		if _, err := e.updater.UpdateItemMetadata(ctx, p); err != nil {
+			return fmt.Errorf("update album metadata: %w", err)
 		}
 	}
-	if _, err := e.updater.UpdateItemMetadata(ctx, p); err != nil {
-		return fmt.Errorf("update album metadata: %w", err)
+	if lookupErr != nil {
+		return lookupErr
+	}
+	if coverErr != nil {
+		return fmt.Errorf("cover of album %q: %w", item.Title, coverErr)
 	}
 	e.finishMusic(ctx, item, artDir)
 	e.logger.InfoContext(ctx, "album enriched", "item_id", item.ID, "title", item.Title)
@@ -2379,7 +2369,7 @@ func (e *Enricher) enrichItemByID(ctx context.Context, itemID uuid.UUID, force b
 	// just landed correct per-season anilist_ids, etc. Mark the ctx
 	// and let the cascade-level skip honour it.
 	if force {
-		ctx = withForceReenrich(ctx)
+		ctx = metadata.WithPatience(withForceReenrich(ctx))
 	}
 	return e.Enrich(ctx, item, file)
 }
@@ -2472,7 +2462,7 @@ func (e *Enricher) matchShow(ctx context.Context, agent metadata.Agent, item *me
 			e.logger.InfoContext(ctx, "fix match: merging into NFO-canonical sibling",
 				"loser_id", item.ID, "survivor_id", survivor.ID,
 				"title", result.Title, "tmdb_id", tmdbID)
-			if err := e.applyMatchedShowToTarget(ctx, survivor.ID, file, result, tmdbID); err != nil {
+			if err := e.applyMatchedShowToTarget(ctx, item.LibraryID, survivor.ID, file, result, tmdbID); err != nil {
 				return fmt.Errorf("apply match to canonical sibling: %w", err)
 			}
 			if err := e.updater.MergeIntoTopLevel(ctx, item.ID, survivor.ID, item.Type); err != nil {
@@ -2486,7 +2476,7 @@ func (e *Enricher) matchShow(ctx context.Context, agent metadata.Agent, item *me
 		}
 	}
 
-	if err := e.applyMatchedShowToTarget(ctx, item.ID, file, result, tmdbID); err != nil {
+	if err := e.applyMatchedShowToTarget(ctx, item.LibraryID, item.ID, file, result, tmdbID); err != nil {
 		return err
 	}
 	e.logger.InfoContext(ctx, "show matched",
@@ -2500,7 +2490,7 @@ func (e *Enricher) matchShow(ctx context.Context, agent metadata.Agent, item *me
 // applyMatchedShowToTarget mirrors applyMatchedMovieToTarget for shows.
 // Shared between matchShow's primary path and the title+year sibling-
 // merge path.
-func (e *Enricher) applyMatchedShowToTarget(ctx context.Context, targetID uuid.UUID, file *media.File, result *metadata.TVShowResult, tmdbID int) error {
+func (e *Enricher) applyMatchedShowToTarget(ctx context.Context, libraryID, targetID uuid.UUID, file *media.File, result *metadata.TVShowResult, tmdbID int) error {
 	p := media.UpdateItemMetadataParams{
 		ID:        targetID,
 		Title:     result.Title,
@@ -2530,27 +2520,8 @@ func (e *Enricher) applyMatchedShowToTarget(ctx context.Context, targetID uuid.U
 		p.Genres = result.Genres
 	}
 
-	artDir := showDirFromFile(file.FilePath)
-	if e.artwork != nil && artDir != "" && artDir != "." {
-		if result.PosterURL != "" {
-			absPath, dlErr := e.artwork.ReplaceShowPoster(ctx, targetID, result.PosterURL, artDir)
-			if dlErr != nil {
-				e.logger.WarnContext(ctx, "match poster download failed",
-					"item_id", targetID, "err", dlErr)
-			} else {
-				e.setRelPath(&p.PosterPath, absPath)
-			}
-		}
-		if result.FanartURL != "" {
-			absPath, dlErr := e.artwork.ReplaceShowFanart(ctx, targetID, result.FanartURL, artDir)
-			if dlErr != nil {
-				e.logger.WarnContext(ctx, "match fanart download failed",
-					"item_id", targetID, "err", dlErr)
-			} else {
-				e.setRelPath(&p.FanartPath, absPath)
-			}
-		}
-	}
+	target := &media.Item{ID: targetID, LibraryID: libraryID, Title: result.Title, OriginalTitle: p.OriginalTitle, Year: p.Year}
+	e.takePictures(ctx, &p, e.showPlace(ctx, target, file), result.PosterURL, result.FanartURL, true)
 
 	if _, err := e.updater.UpdateItemMetadata(ctx, p); err != nil {
 		return fmt.Errorf("update show metadata: %w", err)
@@ -2600,7 +2571,7 @@ func (e *Enricher) matchMovie(ctx context.Context, agent metadata.Agent, item *m
 				"title", result.Title, "tmdb_id", tmdbID)
 			// Apply our IDs (the survivor was id-less) so the merge
 			// preserves them on the survivor row.
-			if err := e.applyMatchedMovieToTarget(ctx, survivor.ID, file, result, tmdbID); err != nil {
+			if err := e.applyMatchedMovieToTarget(ctx, item.LibraryID, survivor.ID, file, result, tmdbID); err != nil {
 				return fmt.Errorf("apply match to canonical sibling: %w", err)
 			}
 			if err := e.updater.MergeIntoTopLevel(ctx, item.ID, survivor.ID, item.Type); err != nil {
@@ -2610,7 +2581,7 @@ func (e *Enricher) matchMovie(ctx context.Context, agent metadata.Agent, item *m
 		}
 	}
 
-	if err := e.applyMatchedMovieToTarget(ctx, item.ID, file, result, tmdbID); err != nil {
+	if err := e.applyMatchedMovieToTarget(ctx, item.LibraryID, item.ID, file, result, tmdbID); err != nil {
 		return err
 	}
 	e.logger.InfoContext(ctx, "movie matched",
@@ -2625,7 +2596,7 @@ func (e *Enricher) matchMovie(ctx context.Context, agent metadata.Agent, item *m
 // path (target = the NFO-only sibling that already owns the canonical
 // title+year, so writing canonical fields onto OUR row would collide).
 // file's directory is used as the artwork download root.
-func (e *Enricher) applyMatchedMovieToTarget(ctx context.Context, targetID uuid.UUID, file *media.File, result *metadata.MovieResult, tmdbID int) error {
+func (e *Enricher) applyMatchedMovieToTarget(ctx context.Context, libraryID, targetID uuid.UUID, file *media.File, result *metadata.MovieResult, tmdbID int) error {
 	p := media.UpdateItemMetadataParams{
 		ID:        targetID,
 		Title:     result.Title,
@@ -2660,24 +2631,9 @@ func (e *Enricher) applyMatchedMovieToTarget(ctx context.Context, targetID uuid.
 		p.OriginallyAvailableAt = &result.ReleaseDate
 	}
 
-	// Force-overwrite via Replace* (non-Replace path skips when the
-	// file already exists, which would leave the old wrong-match
-	// poster bytes on disk).
-	artDir := filepath.Dir(file.FilePath)
-	if e.artwork != nil && artDir != "" && artDir != "." {
-		if result.PosterURL != "" {
-			absPath, dlErr := e.artwork.ReplaceShowPoster(ctx, targetID, result.PosterURL, artDir)
-			if dlErr == nil {
-				e.setRelPath(&p.PosterPath, absPath)
-			}
-		}
-		if result.FanartURL != "" {
-			absPath, dlErr := e.artwork.ReplaceShowFanart(ctx, targetID, result.FanartURL, artDir)
-			if dlErr == nil {
-				e.setRelPath(&p.FanartPath, absPath)
-			}
-		}
-	}
+	// What is there is the old, wrong match's picture, so it is replaced.
+	target := &media.Item{ID: targetID, LibraryID: libraryID, Title: result.Title, OriginalTitle: p.OriginalTitle, Year: p.Year}
+	e.takePictures(ctx, &p, e.filmPlace(ctx, target, file), result.PosterURL, result.FanartURL, true)
 
 	if _, err := e.updater.UpdateItemMetadata(ctx, p); err != nil {
 		return fmt.Errorf("update movie metadata: %w", err)
@@ -2798,16 +2754,12 @@ func (e *Enricher) ListPosters(ctx context.Context, itemType string, tmdbID int)
 	}
 }
 
-// SetItemPoster downloads the chosen poster URL into the item's art
-// directory and updates poster_path. Used by the manual poster-picker
-// after the user picks one of the variants from ListPosters. Works for
-// any item that has on-disk files reachable via parent traversal —
-// shows resolve to the show root directory, movies to the file's
-// containing folder, episodes to the season/show folder.
+// SetItemPoster downloads the chosen poster URL and gives it to the item
+// (ChooseItemPoster). Used by the manual poster-picker after the user
+// picks one of the variants from ListPosters.
 //
 // posterURL can be any HTTP(S) URL (TMDB image, TVDB image, or a
-// user-pasted URL); the artwork manager fetches the bytes and writes
-// them atomically over {item.id}-poster.jpg in the art directory.
+// user-pasted URL).
 func (e *Enricher) SetItemPoster(ctx context.Context, itemID uuid.UUID, posterURL string) error {
 	if e.artwork == nil {
 		return fmt.Errorf("artwork manager not configured")
@@ -2815,7 +2767,23 @@ func (e *Enricher) SetItemPoster(ctx context.Context, itemID uuid.UUID, posterUR
 	if posterURL == "" {
 		return fmt.Errorf("posterURL is required")
 	}
+	picture, err := e.artwork.Load(ctx, posterURL)
+	if err != nil {
+		return fmt.Errorf("download poster: %w", err)
+	}
+	return e.ChooseItemPoster(ctx, itemID, picture)
+}
 
+// ChooseItemPoster writes a picture that somebody has chosen for an item
+// atomically over {item.id}-poster.jpg in the item's art directory, and
+// updates poster_path. Works for any item that has on-disk files
+// reachable via parent traversal — see posterDir.
+//
+// It stays from then on, whatever its files or the providers have.
+func (e *Enricher) ChooseItemPoster(ctx context.Context, itemID uuid.UUID, picture []byte) error {
+	if e.artwork == nil {
+		return fmt.Errorf("artwork manager not configured")
+	}
 	item, err := e.updater.GetItem(ctx, itemID)
 	if err != nil {
 		return fmt.Errorf("get item %s: %w", itemID, err)
@@ -2842,40 +2810,81 @@ func (e *Enricher) SetItemPoster(ctx context.Context, itemID uuid.UUID, posterUR
 		return fmt.Errorf("no active file under item %s — can't resolve art directory", itemID)
 	}
 
-	var artDir string
-	switch item.Type {
-	case "show":
-		artDir = showDirFromFile(file.FilePath)
-	case "season":
-		// Season posters live next to the season's episodes.
-		artDir = filepath.Dir(file.FilePath)
-	default:
-		// movies, episodes, albums, etc.: drop alongside the file.
-		artDir = filepath.Dir(file.FilePath)
-	}
+	artDir := e.posterDir(ctx, item, file)
 	if artDir == "" || artDir == "." {
 		return fmt.Errorf("could not resolve art directory for item %s", itemID)
 	}
 
-	absPath, err := e.artwork.ReplacePoster(ctx, item.ID, posterURL, artDir)
+	absPath, err := e.artwork.ChoosePoster(ctx, item.ID, picture, artDir)
 	if err != nil {
-		return fmt.Errorf("download poster: %w", err)
+		return fmt.Errorf("store poster: %w", err)
 	}
 
 	rel := e.relPath(absPath)
 	if rel == "" {
-		// The downloaded file landed somewhere /artwork/* can't serve
-		// from. Surface the misconfiguration to the caller (manual
-		// poster picker UI) instead of silently writing an unservable
+		// The file landed somewhere /artwork/* can't serve from.
+		// Surface the misconfiguration to the caller (manual poster
+		// picker UI) instead of silently writing an unservable
 		// poster_path that 404s on every render.
-		return fmt.Errorf("downloaded poster %s falls outside library scan_paths", absPath)
+		return fmt.Errorf("poster %s falls outside library scan_paths", absPath)
 	}
 	// UpdateItemMetadata writes every text column it's given (a nil
 	// summary clears the summary), so carry the item's current values
 	// through and change only the poster. Passing just title / year /
 	// genres here used to wipe the summary, tagline, ratings, content
 	// rating, runtime, tags and release date of whatever was unlocked.
-	p := media.UpdateItemMetadataParams{
+	p := currentMetadata(item)
+	p.PosterPath = &rel
+	if _, err := e.updater.UpdateItemMetadata(ctx, p); err != nil {
+		return fmt.Errorf("update poster_path: %w", err)
+	}
+	e.logger.InfoContext(ctx, "poster chosen by hand", "item_id", item.ID, "rel_path", rel)
+	return nil
+}
+
+// posterDir is where a picture goes that somebody has chosen for an item. file is one of its own, or of
+// what is below it.
+func (e *Enricher) posterDir(ctx context.Context, item *media.Item, file *media.File) string {
+	switch item.Type {
+	case "show":
+		return showDirFromFile(file.FilePath)
+	case "artist":
+		// As one that is looked up. An album's folder can get another name.
+		return e.artistDirFromTrack(file.FilePath)
+	case "album", "audiobook":
+		// They can have several folders. The old picture is in one of them.
+		if old := e.posterFile(ctx, item); strings.HasPrefix(filepath.Base(old), item.ID.String()) {
+			return filepath.Dir(old)
+		}
+	}
+	return filepath.Dir(file.FilePath)
+}
+
+// posterFile is the file with an item's picture, or "".
+func (e *Enricher) posterFile(ctx context.Context, item *media.Item) string {
+	files, ok := e.artwork.(ExtraArtDownloader)
+	if !ok || item.PosterPath == nil || *item.PosterPath == "" || e.scanPaths == nil {
+		return ""
+	}
+	for _, root := range e.scanPaths() {
+		if path := filepath.Join(root, filepath.FromSlash(*item.PosterPath)); files.ArtFileExists(ctx, path) {
+			return path
+		}
+	}
+	return ""
+}
+
+// hasChosenPoster reports whether somebody has chosen an item's picture (ChooseItemPoster). What is
+// looked up doesn't take its place then.
+func (e *Enricher) hasChosenPoster(ctx context.Context, item *media.Item) bool {
+	path := e.posterFile(ctx, item)
+	return path != "" && e.artwork.IsChosen(ctx, path)
+}
+
+// currentMetadata is a write that changes nothing. UpdateItemMetadata stores every value it is
+// given, also an empty one.
+func currentMetadata(item *media.Item) media.UpdateItemMetadataParams {
+	return media.UpdateItemMetadataParams{
 		ID:                    item.ID,
 		Title:                 item.Title,
 		SortTitle:             item.SortTitle,
@@ -2889,15 +2898,8 @@ func (e *Enricher) SetItemPoster(ctx context.Context, itemID uuid.UUID, posterUR
 		DurationMS:            item.DurationMS,
 		Genres:                item.Genres,
 		Tags:                  item.Tags,
-		PosterPath:            &rel,
 		OriginallyAvailableAt: item.OriginallyAvailableAt,
 	}
-	if _, err := e.updater.UpdateItemMetadata(ctx, p); err != nil {
-		return fmt.Errorf("update poster_path: %w", err)
-	}
-	e.logger.InfoContext(ctx, "poster updated via manual picker",
-		"item_id", item.ID, "poster_url", posterURL, "rel_path", rel)
-	return nil
 }
 
 // relPath converts an absolute artwork path to a path relative to the first
@@ -2950,17 +2952,13 @@ func (e *Enricher) setRelPath(dest **string, abs string) {
 //
 // The fix: if going up one level lands on a library scan root, the layout
 // is flat-album — the track's own dir IS the artist dir. Only walk up the
-// extra level when the parent isn't a scan root.
+// extra level when the parent isn't a scan root. And a track can lie in the
+// scan root itself: above that, nothing belongs to the library.
 func (e *Enricher) artistDirFromTrack(trackPath string) string {
 	dir := filepath.Dir(trackPath)
 	upOne := filepath.Dir(dir)
-	if e.scanPaths != nil {
-		cleanUp := filepath.Clean(upOne)
-		for _, root := range e.scanPaths() {
-			if filepath.Clean(root) == cleanUp {
-				return dir
-			}
-		}
+	if e.isScanRoot(upOne) || e.isScanRoot(dir) {
+		return dir
 	}
 	return upOne
 }
@@ -2978,6 +2976,96 @@ func (e *Enricher) relPath(absPath string) string {
 	return ""
 }
 
+// knownTMDBID is the TMDB id of an item that was matched before, to look it up
+// by, or 0 to search for it by its title. The match may be one made by hand, or
+// the title an edited one, and a search would find another film. (With an id but
+// nothing else from a provider, the item is new, and the id its folder's. That is
+// looked up as well, but checked: see folderName.) Refreshing by hand does search
+// again.
+func knownTMDBID(ctx context.Context, item *media.Item) int {
+	if item.TMDBID == nil || item.OriginalTitle == nil && item.Summary == nil || shouldForceReenrich(ctx) {
+		return 0
+	}
+	return *item.TMDBID
+}
+
+// knownShow looks a show up by the id it has (see knownTMDBID). nil: search for
+// it. In an anime library that is better, as searchShow asks AniList first,
+// unless the title is an edited one.
+func (e *Enricher) knownShow(ctx context.Context, agent metadata.Agent, item *media.Item, isAnimeLibrary bool) *metadata.TVShowResult {
+	id := knownTMDBID(ctx, item)
+	if id == 0 || isAnimeLibrary && !slices.Contains(item.LockedFields, "title") {
+		return nil
+	}
+	result, err := agent.RefreshTV(ctx, id)
+	if err != nil {
+		e.logger.InfoContext(ctx, "tmdb refresh by the item's id failed; falling back to title search",
+			"item_id", item.ID, "tmdb_id", id, "err", err)
+		return nil
+	}
+	return result
+}
+
+// folderName is what the name of a film's or show's folder says about it:
+// "Film (2020) {tmdb-123}".
+type folderName struct {
+	FolderIDs
+	titles []string // the folder's title, and the file's
+	years  []int    // and their years; 0: it has none
+}
+
+// inFolderName reads the name of a film's or show's folder. title and year are
+// what its file says. An id there is as good as one in an NFO: somebody, or
+// Radarr, has looked it up. But refreshing by hand searches by title.
+func inFolderName(ctx context.Context, dir, title string, year int) folderName {
+	if shouldForceReenrich(ctx) {
+		return folderName{}
+	}
+	name := filepath.Base(dir)
+	folder := folderName{FolderIDs: ParseFolderIDs(name), titles: []string{title}, years: []int{year}}
+	if t, y := cleanTitle(StripFolderIDMarkers(name)); y != nil {
+		folder.titles, folder.years = append(folder.titles, t), append(folder.years, *y)
+	} else {
+		folder.titles = append(folder.titles, t)
+	}
+	return folder
+}
+
+// fits reports whether what a provider has under an id in the folder's name can be
+// what lies in the folder. The id can be wrong, or of the wrong kind, such as a
+// film's on the folder of a show. A title says little: it may be in another
+// language. So the year has to be another one as well.
+func (f folderName) fits(year int, titles ...string) bool {
+	if slices.ContainsFunc(f.titles, func(title string) bool { return metadata.HasTitle(titles, title) }) {
+		return true
+	}
+	known := false
+	for _, y := range f.years {
+		if y != 0 && year != 0 {
+			known = true
+			if metadata.YearDistance(year, y) <= 1 {
+				return true
+			}
+		}
+	}
+	return !known
+}
+
+// showWithID asks a provider for the show with an id from the folder's name. nil:
+// there is none, or it leads to no show, or to another one.
+func (e *Enricher) showWithID(ctx context.Context, folder folderName, provider string, id int, look func(context.Context, int) (*metadata.TVShowResult, error)) *metadata.TVShowResult {
+	if id == 0 {
+		return nil
+	}
+	r, err := look(ctx, id)
+	if err != nil || r == nil || !folder.fits(r.FirstAirYear, r.Title, r.OriginalTitle) {
+		e.logger.InfoContext(ctx, "the id in the folder's name leads to no show, or another one; falling back to title search",
+			"titles", folder.titles, "provider", provider, "id", id, "err", err)
+		return nil
+	}
+	return r
+}
+
 // searchShow runs the show-metadata agent chain in the order
 // dictated by the library's is_anime flag and returns the first
 // non-nil result, or nil when every agent missed.
@@ -2990,8 +3078,16 @@ func (e *Enricher) relPath(absPath string) string {
 // non-anime libraries it stays as a fallback to avoid spurious
 // matches against Western shows that share a title with an anime.
 // TVDB stays the universal last-ditch fallback in both orders.
-func (e *Enricher) searchShow(ctx context.Context, agent metadata.Agent, title string, year int, isAnimeLibrary bool) *metadata.TVShowResult {
+//
+// Where the show's folder has TMDB's or AniList's id in its name, TMDB or AniList
+// isn't searched, but asked for that. In an anime library with TMDB's id, AniList
+// still comes first, as long as its best guess can be the show with that id.
+func (e *Enricher) searchShow(ctx context.Context, agent metadata.Agent, title string, year int, isAnimeLibrary bool, folder folderName) *metadata.TVShowResult {
+	byID := e.showWithID(ctx, folder, "tmdb", folder.TMDBID, agent.RefreshTV)
 	tryTMDB := func(name string) *metadata.TVShowResult {
+		if byID != nil {
+			return byID
+		}
 		r, err := agent.SearchTV(ctx, name, year)
 		if err != nil || r == nil {
 			e.logger.InfoContext(ctx, "tmdb tv search found no result",
@@ -3000,8 +3096,24 @@ func (e *Enricher) searchShow(ctx context.Context, agent metadata.Agent, title s
 		}
 		return r
 	}
-	tryAniList := func() *metadata.TVShowResult {
-		return e.anilistShowFallback(ctx, title, year, nil)
+	tryAniList := func() (r *metadata.TVShowResult, certain bool) {
+		if folder.AniListID != 0 && e.anilistFn != nil {
+			if client := e.anilistFn(); client != nil {
+				if r := e.showWithID(ctx, folder, "anilist", folder.AniListID, client.GetAnimeByID); r != nil {
+					return r, true
+				}
+			}
+		}
+		r = e.anilistShowFallback(ctx, title, year, nil)
+		if r != nil && byID != nil {
+			onTMDB := folderName{titles: []string{byID.Title, byID.OriginalTitle}, years: []int{byID.FirstAirYear}}
+			if !onTMDB.fits(r.FirstAirYear, r.Title, r.OriginalTitle) {
+				e.logger.InfoContext(ctx, "anilist match refused: not the show with the id in the folder's name",
+					"title", title, "tmdb_id", byID.TMDBID, "tmdb_title", byID.Title, "anilist_title", r.Title, "anilist_year", r.FirstAirYear)
+				return nil, false
+			}
+		}
+		return r, false
 	}
 	tryTVDB := func(name string) *metadata.TVShowResult {
 		return e.tvdbShowFallback(ctx, name, year, nil)
@@ -3015,7 +3127,7 @@ func (e *Enricher) searchShow(ctx context.Context, agent metadata.Agent, title s
 		// time. Without harvesting these IDs at show-match time, the
 		// episode rows have no description / air date / rating
 		// because there's no agent ID to dispatch GetEpisode against.
-		if primary := tryAniList(); primary != nil {
+		if primary, _ := tryAniList(); primary != nil {
 			// Best-effort cross-references. Each agent miss leaves the
 			// corresponding ID at 0; the show row still gets the
 			// AniList text fields and IDs we already have. TMDB and
@@ -3036,8 +3148,11 @@ func (e *Enricher) searchShow(ctx context.Context, agent metadata.Agent, title s
 					primary.Studios, primary.StudiosChecked = tmdb.Studios, true
 				}
 			}
-			if tvdb := firstShow(names, tryTVDB); tvdb != nil {
-				if primary.TVDBID == 0 {
+			if byID != nil && primary.TVDBID == 0 {
+				primary.TVDBID = byID.TVDBID // surer than a search
+			}
+			if primary.TVDBID == 0 {
+				if tvdb := firstShow(names, tryTVDB); tvdb != nil {
 					primary.TVDBID = tvdb.TVDBID
 				}
 			}
@@ -3058,13 +3173,13 @@ func (e *Enricher) searchShow(ctx context.Context, agent metadata.Agent, title s
 	if r := tryTMDB(title); r != nil {
 		return r
 	}
-	if r := tryAniList(); r != nil {
+	if r, certain := tryAniList(); r != nil {
 		// AniList answers with its single best guess, fuzzy by design:
 		// right where it is the primary source, but here it is only a
 		// fallback and must name the same show, as TMDB and TVDB must.
 		name, _, _ := metadata.SplitShowQualifier(title)
 		cand := metadata.Candidate{Titles: []string{r.Title, r.OriginalTitle}, Year: r.FirstAirYear}
-		if len(metadata.MatchTitle(name, year, []metadata.Candidate{cand})) > 0 {
+		if certain || len(metadata.MatchTitle(name, year, []metadata.Candidate{cand})) > 0 {
 			return r
 		}
 		e.logger.InfoContext(ctx, "anilist match refused outside an anime library: different show",

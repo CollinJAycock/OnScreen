@@ -983,9 +983,10 @@ type SystemConfig struct {
 	PublicAssetCache *bool   `json:"public_asset_cache,omitempty"`
 	StaticABREnabled *bool   `json:"static_abr_enabled,omitempty"`
 	// Scanner policy, formerly env-only. MissingFileGraceMinutes is how long a
-	// vanished file waits before being marked gone (env MISSING_FILE_GRACE_PERIOD,
-	// expressed here in whole minutes for the UI). The two concurrency knobs
-	// (env SCAN_FILE_CONCURRENCY / SCAN_LIBRARY_CONCURRENCY) tune scan parallelism.
+	// vanished file is remembered before a scan deletes it for good (env
+	// MISSING_FILE_GRACE_PERIOD, expressed here in whole minutes). The two
+	// concurrency knobs (env SCAN_FILE_CONCURRENCY / SCAN_LIBRARY_CONCURRENCY)
+	// tune scan parallelism.
 	MissingFileGraceMinutes *int `json:"missing_file_grace_minutes,omitempty"`
 	ScanFileConcurrency     *int `json:"scan_file_concurrency,omitempty"`
 	ScanLibraryConcurrency  *int `json:"scan_library_concurrency,omitempty"`

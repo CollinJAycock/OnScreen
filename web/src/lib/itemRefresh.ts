@@ -9,6 +9,9 @@ import { t } from './i18n/index.svelte';
 /** Default cadence: 12 polls × 2 s = a 24 s window. */
 export const POLL_INTERVAL_MS = 2000;
 export const POLL_ATTEMPTS = 12;
+/** For artists and albums: TheAudioDB takes 30 lookups a minute from the
+ *  server, and one that was asked for waits for its turn. */
+export const MUSIC_POLL_ATTEMPTS = 40;
 
 export interface PollOptions {
   intervalMs?: number;

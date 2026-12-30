@@ -169,7 +169,7 @@
     takeCarriedSpeed,
     type SpeedPath
   } from '#lib/player/videoSpeed.ts';
-  import { logoArtworkPath, showsLogo } from '#lib/artwork.ts';
+  import { artworkPath, logoArtworkPath, showsLogo } from '#lib/artwork.ts';
   import { clientName } from '#lib/device.ts';
   import {
     PLAYBACK_STOP_EVENT,
@@ -3724,7 +3724,7 @@
   <div class="music-view" onmousemove={onPointerMove}>
     <div class="music-content">
       {#if nowPlayingArtPath}
-        <img class="music-art" src={api.assetUrl(`/artwork/${nowPlayingArtPath}?w=720`)} alt="" />
+        <img class="music-art" src={api.assetUrl(artworkPath(nowPlayingArtPath, undefined, 720))} alt="" />
       {:else}
         <div class="music-art music-art-placeholder">♪</div>
       {/if}

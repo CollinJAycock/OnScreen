@@ -30,10 +30,11 @@ func (h *ItemHandler) WithCacheInvalidator(c ItemCacheInvalidator) *ItemHandler 
 }
 
 // Editor limits. Generous enough for any real title; they keep a runaway
-// paste from landing in every list response.
+// paste from landing in every list response. A biography from TheAudioDB can
+// have 40,000 characters, and then it can be corrected too.
 const (
 	maxEditTitleLen   = 500
-	maxEditSummaryLen = 20000
+	maxEditSummaryLen = 100_000
 	maxEditGenres     = 50
 	maxEditGenreLen   = 100
 	maxEditRatingLen  = 32
@@ -56,6 +57,16 @@ func (n *nullable[T]) UnmarshalJSON(b []byte) error {
 		return nil
 	}
 	return json.Unmarshal(b, &n.Value)
+}
+
+// sortTitleOf is what an item with this title is sorted by if nobody says otherwise. In a music
+// library, all others have the scanner's: "The Beatles" are among the Bs.
+func sortTitleOf(item *media.Item, title string) string {
+	switch item.Type {
+	case "artist", "album", "track":
+		return media.SortTitle(title)
+	}
+	return title
 }
 
 // editParams turns the PATCH body into a media edit of existing: every field
@@ -95,14 +106,14 @@ func (b *updateMetadataRequest) editParams(existing *media.Item) (media.EditItem
 		p.SortTitle = st
 		set(media.FieldSortTitle)
 	case b.SortTitle != nil:
-		p.SortTitle = existing.Title
+		p.SortTitle = sortTitleOf(existing, existing.Title)
 		if b.Title != nil {
-			p.SortTitle = p.Title
+			p.SortTitle = sortTitleOf(existing, p.Title)
 		}
 		p.Set = append(p.Set, media.FieldSortTitle)
 		p.Unlock = append(p.Unlock, media.FieldSortTitle)
 	case b.Title != nil && !slices.Contains(existing.LockedFields, media.FieldSortTitle):
-		p.SortTitle = p.Title
+		p.SortTitle = sortTitleOf(existing, p.Title)
 		p.Set = append(p.Set, media.FieldSortTitle)
 	}
 

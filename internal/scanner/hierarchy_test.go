@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,8 +31,25 @@ type mockMediaService struct {
 
 	// Track calls to FindOrCreateHierarchyItem.
 	hierarchyCalls []media.CreateItemParams
+	// namesakes are the audiobooks of one title, and spreadBooks the files of those in several folders.
+	// mergedBooks and restoredBooks are what was done about them, unless there is a noBooksErr.
+	namesakes     []media.ShelvedBook
+	noNamesakes   error
+	spreadBooks   []media.AudiobookFile
+	mergedBooks   []media.DuplicatePair
+	restoredBooks [][]uuid.UUID
+	noBooksErr    error
+	// retitledBooks are those that an admin has given another title.
+	retitledBooks []media.RetitledBook
+	retitledErr   error
 	// repairCalls counts RepairMergedAudiobooks calls.
 	repairCalls int
+	// ownItemCalls has, for each GiveRecordingsOwnItems call, how many files
+	// had been stored before it.
+	ownItemCalls []int
+	// recordings is the DVR's list, by file. recordingCalls are AddRecording's.
+	recordings     map[string]media.Recording
+	recordingCalls []media.Recording
 	// hierarchyFind, when set, lets FindOrCreateHierarchyItem return an
 	// existing item (non-nil result) instead of always creating one.
 	hierarchyFind func(p media.CreateItemParams) *media.Item
@@ -65,6 +85,8 @@ type mockMediaService struct {
 	// SetFileDynamicRange calls, in order; dynamicRangeErr fails them.
 	dynamicRangeCalls []dynamicRangeCall
 	dynamicRangeErr   error
+	// clearedStreams are the files that ClearFileStreams was called with.
+	clearedStreams []media.File
 
 	// SetEpisodeIndexEnd calls, in order.
 	indexEndCalls []indexEndCall
@@ -73,6 +95,12 @@ type mockMediaService struct {
 	filesByItem map[uuid.UUID][]media.File
 	// SetFileNaming calls, in order.
 	namingCalls []namingCall
+	// SetFileSize calls, in order, and how often MarkFileActive was called (an
+	// active file the mtime fast skip passes over never reaches it).
+	sizeCalls       []sizeCall
+	markActiveCalls int
+	// RecheckFile calls, in order.
+	recheckCalls []uuid.UUID
 
 	// Per-scan reads: GetFileByPath / ListFileScanSnapshots /
 	// ListActiveFileRefs call counts, what ListActiveFileRefs returns, and
@@ -84,14 +112,54 @@ type mockMediaService struct {
 	activeRefs         []media.FileRef
 	activeRefsErr      error
 	creditsScanned     map[uuid.UUID]bool
-	// DeleteFile calls, in order.
-	deletedFiles []uuid.UUID
+	// DeleteFile, MarkMissing, SoftDeleteItemIfEmpty and RestoreItemAncestry
+	// calls, in order.
+	deletedFiles, missingFiles, hiddenItems, restoredItems []uuid.UUID
+	// restoreErr fails RestoreItemAncestry: something has the item's place.
+	restoreErr   error
+	versions     []media.FileRef   // ListVersions' result
+	severalFiles []media.ItemFiles // ListItemsWithSeveralFiles' result
+	showFiles    []media.ShowFiles // ListShowFiles' result
+	mixedErr     error             // of both
+	// unevenAlbums, albumSongs and datedLikeAnother are the results of the queries of
+	// that name, and trackMoves the songs that MoveTrack was called with, and their albums.
+	unevenAlbums     []uuid.UUID
+	albumSongs       []media.AlbumTrack
+	datedLikeAnother []media.AlbumPair
+	trackMoves       [][2]uuid.UUID
+	remeasured       []string // RemeasureAlbumsOf's files
+	moveErr          error
+	listeningMoves   [][2]uuid.UUID // that MoveListening was called with
+	// takenTitles are the ones that UpdateItemTitle refuses: another item has them.
+	takenTitles []string
+	// corrected are the songs that CorrectSong was called with, as "Tonight: 1976 Rock", and
+	// redated is its result.
+	corrected  []string
+	redated    *media.Item
+	correctErr error
+	// tagged has the values that SetTagValues and SetArtistMusicBrainzID were called with.
+	tagged map[uuid.UUID]media.TagValues
+	tagErr error
+	// events are the event folders that LeaveEventCollections left an item in.
+	events map[uuid.UUID][]string
+	// replacedPictures are the ones that PicturesReplaced was called with.
+	replacedPictures []media.ReplacedPicture
+	replacedErr      error
+	// titlesIn is what ListTitlesInFolder returns, by folder.
+	titlesIn map[string][]media.FolderTitle
+	// missingByHash are the missing files that MoveMissingFile can find.
+	missingByHash map[string]*media.File
 }
 
 type namingCall struct {
 	id        uuid.UUID
 	edition   *string
 	partIndex *int
+}
+
+type sizeCall struct {
+	id   uuid.UUID
+	size int64
 }
 
 type dynamicRangeCall struct {
@@ -118,6 +186,7 @@ func newMockMediaService() *mockMediaService {
 		items:      make(map[uuid.UUID]*media.Item),
 		files:      make(map[uuid.UUID]*media.File),
 		fileByPath: make(map[string]*media.File),
+		tagged:     make(map[uuid.UUID]media.TagValues),
 	}
 }
 
@@ -218,6 +287,37 @@ func (m *mockMediaService) UpdateItemDuration(_ context.Context, id uuid.UUID, d
 	return nil
 }
 
+func (m *mockMediaService) ClearItemArtPaths(_ context.Context, id uuid.UUID, clearPoster, _ bool) error {
+	if it, ok := m.items[id]; ok && clearPoster {
+		it.PosterPath = nil
+	}
+	return nil
+}
+
+// MoveItemArt stores the paths, as the SQL does.
+func (m *mockMediaService) MoveItemArt(_ context.Context, id uuid.UUID, to media.ArtPaths) error {
+	if m.moveErr != nil {
+		return m.moveErr
+	}
+	item := m.items[id]
+	for path, now := range map[**string]*string{&item.PosterPath: to.Poster, &item.FanartPath: to.Fanart, &item.ThumbPath: to.Thumb, &item.LogoPath: to.Logo, &item.BannerPath: to.Banner, &item.DiscArtPath: to.DiscArt} {
+		if now != nil {
+			*path = now
+		}
+	}
+	return nil
+}
+func (m *mockMediaService) PicturesReplaced(_ context.Context, _ uuid.UUID, pictures []media.ReplacedPicture) (int64, error) {
+	m.replacedPictures = append(m.replacedPictures, pictures...)
+	return int64(len(pictures)), m.replacedErr
+}
+func (m *mockMediaService) ListTitlesInFolder(_ context.Context, _ uuid.UUID, folder string) ([]media.FolderTitle, error) {
+	return m.titlesIn[folder], m.mixedErr
+}
+func (m *mockMediaService) LoadRemembered(context.Context, uuid.UUID) error { return nil }
+func (m *mockMediaService) ListVersions(context.Context, []uuid.UUID) ([]media.FileRef, error) {
+	return m.versions, nil
+}
 func (m *mockMediaService) UpdateItemPosterPath(_ context.Context, id uuid.UUID, posterPath string) error {
 	if it, ok := m.items[id]; ok {
 		it.PosterPath = &posterPath
@@ -271,6 +371,9 @@ func (m *mockMediaService) ListFoldedTrackItemIDs(_ context.Context, libraryID u
 }
 func (m *mockMediaService) UpdateItemTitle(_ context.Context, id uuid.UUID, title, sortTitle string) error {
 	m.titleCalls = append(m.titleCalls, title)
+	if slices.Contains(m.takenTitles, title) {
+		return media.ErrConflict
+	}
 	if it, ok := m.items[id]; ok {
 		it.Title, it.SortTitle = title, sortTitle
 	}
@@ -305,7 +408,31 @@ type indexEndCall struct {
 func (m *mockMediaService) SetItemKind(_ context.Context, _ uuid.UUID, _ string) error {
 	return nil
 }
-func (m *mockMediaService) MarkFileActive(_ context.Context, _ uuid.UUID) error { return nil }
+func (m *mockMediaService) MarkFileActive(_ context.Context, _ uuid.UUID) error {
+	m.markActiveCalls++
+	return nil
+}
+
+func (m *mockMediaService) RecheckFile(_ context.Context, id uuid.UUID) error {
+	m.recheckCalls = append(m.recheckCalls, id)
+	return nil
+}
+
+// SetFileSize records the call and applies it to the row, like the SQL.
+func (m *mockMediaService) SetFileSize(_ context.Context, id uuid.UUID, size int64) error {
+	m.sizeCalls = append(m.sizeCalls, sizeCall{id: id, size: size})
+	for _, f := range m.fileByPath {
+		if f.ID == id {
+			f.FileSize = size
+		}
+	}
+	return nil
+}
+func (m *mockMediaService) ClearFileStreams(_ context.Context, f *media.File) error {
+	m.clearedStreams = append(m.clearedStreams, *f)
+	return nil
+}
+
 func (m *mockMediaService) SetFileDynamicRange(_ context.Context, id uuid.UUID, hdrType *string, dvProfile *int) error {
 	m.dynamicRangeCalls = append(m.dynamicRangeCalls, dynamicRangeCall{id: id, hdrType: hdrType, dvProfile: dvProfile})
 	return m.dynamicRangeErr
@@ -317,13 +444,124 @@ func (m *mockMediaService) SetFileNaming(_ context.Context, id uuid.UUID, editio
 	}
 	return nil
 }
-func (m *mockMediaService) MarkMissing(_ context.Context, _ uuid.UUID) error { return nil }
+func (m *mockMediaService) MarkMissing(_ context.Context, id uuid.UUID) error {
+	m.missingFiles = append(m.missingFiles, id)
+	return nil
+}
+
+// MoveMissingFile finds the file by missingByHash.
+func (m *mockMediaService) MoveMissingFile(_ context.Context, _ uuid.UUID, hash, path string) (*media.File, string, error) {
+	f, ok := m.missingByHash[hash]
+	if !ok {
+		return nil, "", media.ErrNotFound
+	}
+	delete(m.missingByHash, hash)
+	from := f.FilePath
+	f.FilePath = path
+	return f, from, nil
+}
+func (m *mockMediaService) ListShowFiles(context.Context, uuid.UUID) ([]media.ShowFiles, error) {
+	return m.showFiles, m.mixedErr
+}
+func (m *mockMediaService) ListAlbumSongs(_ context.Context, albums []uuid.UUID) (songs []media.AlbumTrack, err error) {
+	for _, song := range m.albumSongs {
+		if slices.Contains(albums, song.AlbumID) {
+			songs = append(songs, song)
+		}
+	}
+	return songs, m.mixedErr
+}
+func (m *mockMediaService) ListAlbumsWithSongs(context.Context, uuid.UUID, string, string, []media.AlbumSong) ([]media.KnownAlbum, error) {
+	return nil, m.mixedErr
+}
+func (m *mockMediaService) ScannedSongs(context.Context, []media.AlbumSong) ([]media.ScannedSong, error) {
+	return nil, m.mixedErr
+}
+func (m *mockMediaService) RenumberTracks(context.Context, uuid.UUID, []media.TrackNumber) error {
+	return nil
+}
+func (m *mockMediaService) ListFilePathsBelow(context.Context, uuid.UUID) ([]string, error) {
+	return nil, nil
+}
+func (m *mockMediaService) TakePlace(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+	return false, nil
+}
+func (m *mockMediaService) MoveListening(_ context.Context, from, to uuid.UUID) error {
+	m.listeningMoves = append(m.listeningMoves, [2]uuid.UUID{from, to})
+	return m.moveErr
+}
+func (m *mockMediaService) CorrectSong(_ context.Context, song *media.Item, year *int, genres []string) (*media.Item, error) {
+	value := song.Title + ":"
+	if year != nil {
+		value += fmt.Sprint(" ", *year)
+	}
+	m.corrected = append(m.corrected, strings.Join(append([]string{value}, genres...), " "))
+	return m.redated, m.correctErr
+}
+func (m *mockMediaService) SetTagValues(_ context.Context, id uuid.UUID, v media.TagValues) error {
+	if m.tagErr == nil {
+		m.tagged[id] = v
+	}
+	return m.tagErr
+}
+func (m *mockMediaService) SetArtistMusicBrainzID(ctx context.Context, id, mbid uuid.UUID) (bool, error) {
+	return m.tagErr == nil, m.SetTagValues(ctx, id, media.TagValues{ID: mbid})
+}
+func (m *mockMediaService) RecallSong(context.Context, media.AlbumTrack) (bool, error) {
+	return true, nil
+}
+func (m *mockMediaService) ListUnevenAlbums(context.Context, uuid.UUID) ([]uuid.UUID, error) {
+	return m.unevenAlbums, m.mixedErr
+}
+func (m *mockMediaService) ListRetitledArtists(context.Context, uuid.UUID) ([]media.RetitledArtist, error) {
+	return nil, nil
+}
+func (m *mockMediaService) ListChildren(_ context.Context, parentID uuid.UUID) (children []media.Item, err error) {
+	for _, item := range m.items {
+		if item.ParentID != nil && *item.ParentID == parentID {
+			children = append(children, *item)
+		}
+	}
+	return children, nil
+}
+func (m *mockMediaService) MoveTrack(_ context.Context, id, albumID uuid.UUID) error {
+	m.trackMoves = append(m.trackMoves, [2]uuid.UUID{id, albumID})
+	for i := range m.albumSongs {
+		if m.albumSongs[i].TrackID == id && m.moveErr == nil {
+			m.albumSongs[i].AlbumID = albumID
+		}
+	}
+	return m.moveErr
+}
+func (m *mockMediaService) RemeasureAlbumsOf(_ context.Context, paths []string) error {
+	m.remeasured = append(m.remeasured, paths...)
+	return m.mixedErr
+}
+func (m *mockMediaService) ListAlbumsDatedLikeAnother(context.Context, uuid.UUID) ([]media.AlbumPair, error) {
+	return m.datedLikeAnother, m.mixedErr
+}
+func (m *mockMediaService) ListItemsWithSeveralFiles(context.Context, uuid.UUID) ([]media.ItemFiles, error) {
+	return m.severalFiles, m.mixedErr
+}
+func (m *mockMediaService) LeaveEventCollections(_ context.Context, id uuid.UUID, events []string) error {
+	if m.events == nil {
+		m.events = map[uuid.UUID][]string{}
+	}
+	m.events[id] = events
+	return nil
+}
 func (m *mockMediaService) DeleteFile(_ context.Context, id uuid.UUID) error {
 	m.deletedFiles = append(m.deletedFiles, id)
 	return nil
 }
-func (m *mockMediaService) SoftDeleteItemIfEmpty(_ context.Context, _ uuid.UUID) error { return nil }
-func (m *mockMediaService) RestoreItemAncestry(_ context.Context, _ uuid.UUID) error   { return nil }
+func (m *mockMediaService) SoftDeleteItemIfEmpty(_ context.Context, id uuid.UUID) error {
+	m.hiddenItems = append(m.hiddenItems, id)
+	return nil
+}
+func (m *mockMediaService) RestoreItemAncestry(_ context.Context, id uuid.UUID) error {
+	m.restoredItems = append(m.restoredItems, id)
+	return m.restoreErr
+}
 func (m *mockMediaService) GetFiles(_ context.Context, itemID uuid.UUID) ([]media.File, error) {
 	if m.filesByItem != nil {
 		return m.filesByItem[itemID], nil
@@ -366,7 +604,7 @@ func (m *mockMediaService) ListActiveFileRefs(_ context.Context, _ uuid.UUID) ([
 	m.activeRefsCalls++
 	return m.activeRefs, m.activeRefsErr
 }
-func (m *mockMediaService) PromoteExpiredMissing(_ context.Context, _ time.Duration) (int, error) {
+func (m *mockMediaService) PromoteExpiredMissing(_ context.Context, _ uuid.UUID, _ time.Duration) (int, error) {
 	return 0, nil
 }
 func (m *mockMediaService) UpsertPhotoMetadata(_ context.Context, _ media.PhotoMetadataParams) error {
@@ -442,11 +680,54 @@ func (m *mockMediaService) MergeCollabArtists(_ context.Context, libraryID *uuid
 	m.dedupeCalls = append(m.dedupeCalls, call)
 	return m.dedupeResult, m.dedupeErr
 }
-func (m *mockMediaService) MergeCrossParentAudiobooks(_ context.Context, libraryID uuid.UUID) (media.DedupeResult, error) {
+func (m *mockMediaService) ListAudiobooksOfOneTitle(_ context.Context, libraryID uuid.UUID) ([]media.ShelvedBook, error) {
 	m.dedupeCalls = append(m.dedupeCalls, dedupeCall{itemType: "cross-parent-audiobook", libraryID: libraryID})
+	return m.namesakes, m.dedupeErr
+}
+func (m *mockMediaService) MergeAudiobooks(_ context.Context, pairs []media.DuplicatePair) (media.DedupeResult, error) {
+	m.mergedBooks = append(m.mergedBooks, pairs...)
+	return media.DedupeResult{MergedItems: len(pairs)}, nil
+}
+func (m *mockMediaService) MergeAudiobooksOfOneFolder(_ context.Context, libraryID uuid.UUID) (media.DedupeResult, error) {
+	m.dedupeCalls = append(m.dedupeCalls, dedupeCall{itemType: "audiobooks of one folder", libraryID: libraryID})
 	return m.dedupeResult, m.dedupeErr
 }
+func (m *mockMediaService) ListSpreadAudiobooks(_ context.Context, _ uuid.UUID) ([]media.AudiobookFile, error) {
+	return m.spreadBooks, nil
+}
+func (m *mockMediaService) ListAudiobookNamesakes(_ context.Context, _ uuid.UUID, _ []string) ([]media.ShelvedBook, error) {
+	return m.namesakes, m.noNamesakes
+}
+func (m *mockMediaService) ListRetitledBooks(_ context.Context, _ uuid.UUID) ([]media.RetitledBook, error) {
+	return m.retitledBooks, m.retitledErr
+}
+func (m *mockMediaService) RestoreAudiobook(_ context.Context, id uuid.UUID, going []uuid.UUID) error {
+	if m.noBooksErr != nil {
+		return m.noBooksErr
+	}
+	m.restoredBooks = append(m.restoredBooks, append([]uuid.UUID{id}, going...))
+	return nil
+}
 func (m *mockMediaService) PrunePhantomAudiobooks(_ context.Context, _ uuid.UUID) (int, error) {
+	return 0, nil
+}
+func (m *mockMediaService) FindRecording(_ context.Context, libraryID uuid.UUID, path string) (media.Recording, bool, error) {
+	r, ok := m.recordings[path]
+	if !ok {
+		r, ok = media.RecordingFromFileName(path)
+	}
+	r.LibraryID = libraryID
+	return r, ok, nil
+}
+func (m *mockMediaService) AddRecording(ctx context.Context, r media.Recording, p media.CreateFileParams) (*media.File, bool, error) {
+	m.recordingCalls = append(m.recordingCalls, r)
+	it := &media.Item{ID: uuid.New(), LibraryID: r.LibraryID, Type: "movie", Title: r.Title}
+	m.items[it.ID] = it
+	p.MediaItemID = it.ID
+	return m.CreateOrUpdateFile(ctx, p)
+}
+func (m *mockMediaService) GiveRecordingsOwnItems(_ context.Context, _ uuid.UUID) (int, error) {
+	m.ownItemCalls = append(m.ownItemCalls, len(m.fileCalls))
 	return 0, nil
 }
 func (m *mockMediaService) RepairMergedAudiobooks(_ context.Context, _ uuid.UUID) (int, int64, error) {
@@ -491,7 +772,7 @@ func TestProcessShowHierarchy_S01E03(t *testing.T) {
 	s := newTestScanner(svc)
 	libID := uuid.New()
 
-	episode, err := s.processShowHierarchy(context.Background(), libID, "/media/tv/Breaking.Bad.S01E03.mkv", []string{"/media/tv"})
+	episode, err := s.processShowHierarchy(context.Background(), libID, "/media/tv/Breaking.Bad.S01E03.mkv", []string{"/media/tv"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -528,7 +809,7 @@ func TestProcessShowHierarchy_FolderStructure(t *testing.T) {
 	s := newTestScanner(svc)
 	libID := uuid.New()
 
-	episode, err := s.processShowHierarchy(context.Background(), libID, "/media/tv/The Wire/Season 3/S03E07.mkv", []string{"/media/tv"})
+	episode, err := s.processShowHierarchy(context.Background(), libID, "/media/tv/The Wire/Season 3/S03E07.mkv", []string{"/media/tv"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -547,7 +828,7 @@ func TestProcessShowHierarchy_UnparseableFallsBack(t *testing.T) {
 	libID := uuid.New()
 
 	// A filename without any S##E## or 1x03 pattern should fall back to flat episode.
-	item, err := s.processShowHierarchy(context.Background(), libID, "/media/tv/Some.Random.Video.2020.mkv", []string{"/media/tv"})
+	item, err := s.processShowHierarchy(context.Background(), libID, "/media/tv/Some.Random.Video.2020.mkv", []string{"/media/tv"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -568,7 +849,7 @@ func TestProcessShowHierarchy_1x03Pattern(t *testing.T) {
 	s := newTestScanner(svc)
 	libID := uuid.New()
 
-	episode, err := s.processShowHierarchy(context.Background(), libID, "/media/tv/Show Name 2x05.mkv", []string{"/media/tv"})
+	episode, err := s.processShowHierarchy(context.Background(), libID, "/media/tv/Show Name 2x05.mkv", []string{"/media/tv"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -611,7 +892,7 @@ func TestProcessShowHierarchy_UnspacedDashAnime(t *testing.T) {
 			s := newTestScanner(svc)
 			libID := uuid.New()
 
-			episode, err := s.processShowHierarchy(context.Background(), libID, tt.path, []string{"/anime"})
+			episode, err := s.processShowHierarchy(context.Background(), libID, tt.path, []string{"/anime"}, nil)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -661,7 +942,7 @@ func TestProcessShowHierarchy_UnspacedDashAnime(t *testing.T) {
 // FindOrCreateHierarchyItem for the show: the show folder (trailing
 // separator included) for a file under "<root>/Show/…", and NOTHING for
 // a file sitting directly in a library root. A library root is never a
-// show folder, and FindShowByFolderPrefix with the root as its prefix
+// show folder, and ListShowsInFolder with the root as its prefix
 // matches every chained file in the library and returns an arbitrary
 // show — so an all-orphan flat-root set (every title key misses until
 // its first file parses) healed in one scan would attach itself to
@@ -691,7 +972,7 @@ func TestProcessShowHierarchy_FolderPathHint(t *testing.T) {
 			svc := newMockMediaService()
 			s := newTestScanner(svc)
 
-			if _, err := s.processShowHierarchy(context.Background(), uuid.New(), tt.path, tt.roots); err != nil {
+			if _, err := s.processShowHierarchy(context.Background(), uuid.New(), tt.path, tt.roots, nil); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			if len(svc.hierarchyCalls) != 3 || svc.hierarchyCalls[0].Type != "show" {
@@ -762,7 +1043,7 @@ func TestProcessMusicHierarchy_WithTags(t *testing.T) {
 	}
 	defer func() { readTagFrom = orig }()
 
-	track, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"})
+	track, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -818,7 +1099,7 @@ func TestProcessMusicHierarchy_FallbackToPath(t *testing.T) {
 	}
 	defer func() { readTagFrom = orig }()
 
-	track, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"})
+	track, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -863,7 +1144,7 @@ func TestProcessMusicHierarchy_GenrePassedToTrack(t *testing.T) {
 	}
 	defer func() { readTagFrom = orig }()
 
-	_, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"})
+	_, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -898,7 +1179,7 @@ func TestProcessMusicHierarchy_YearOnAlbumAndTrack(t *testing.T) {
 	}
 	defer func() { readTagFrom = orig }()
 
-	_, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"})
+	_, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -936,7 +1217,7 @@ func TestProcessMusicHierarchy_SortTitleStripsArticle(t *testing.T) {
 	}
 	defer func() { readTagFrom = orig }()
 
-	_, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"})
+	_, _, err := s.processMusicHierarchy(context.Background(), libID, filePath, []string{"/media/music"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1012,7 +1293,7 @@ func TestProcessMusicHierarchy_FlatLayout_PostersDontCollide(t *testing.T) {
 				picture: &tag.Picture{MIMEType: "image/jpeg", Data: art},
 			}, nil
 		}
-		track, _, err := s.processMusicHierarchy(context.Background(), libID, trackPath, []string{musicRoot})
+		track, _, err := s.processMusicHierarchy(context.Background(), libID, trackPath, []string{musicRoot}, nil)
 		if err != nil {
 			t.Fatalf("processMusicHierarchy %s: %v", trackPath, err)
 		}

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { parseAtParam, transferAction, transferStartMs } from './playback-transfer';
 
-const track = { id: 't1', type: 'track', title: 'Song', duration_ms: 240_000, poster_path: 'a/p.jpg', files: [{ id: 'f1' }] };
+const track = { id: 't1', type: 'track', title: 'Song', duration_ms: 240_000, poster_path: 'a/p.jpg', updated_at: 7, files: [{ id: 'f1' }] };
 
 describe('transferAction', () => {
   it('plays audio at the sent position', () => {
@@ -10,7 +10,7 @@ describe('transferAction', () => {
       kind: 'audio',
       track: {
         id: 't1', fileId: 'f1', title: 'Song', artist: undefined, album: undefined,
-        durationMS: 240_000, posterPath: 'a/p.jpg',
+        durationMS: 240_000, posterPath: 'a/p.jpg', posterVersion: 7,
       },
       startMS: 93_500,
     });

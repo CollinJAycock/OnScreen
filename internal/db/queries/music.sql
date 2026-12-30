@@ -105,6 +105,21 @@ SET replaygain_track_gain = $2,
 WHERE id = $1
   AND (replaygain_source IS NULL OR replaygain_source = 'analyzed');
 
+-- name: RemeasureAlbumsOf :exec
+-- Has the loudness_analysis task measure one song again of each album that these
+-- files are on, and with it work out the album: they were on one album with others,
+-- and still have its gain.
+DELETE FROM media_file_loudness
+WHERE file_id IN (
+    SELECT DISTINCT ON (t.parent_id) l.file_id
+    FROM media_files mf
+    JOIN media_items t ON t.id = mf.media_item_id
+    JOIN media_file_loudness l ON l.file_id = mf.id
+    WHERE mf.file_path = ANY(sqlc.arg('file_paths')::text[])
+      AND mf.replaygain_source = 'analyzed'
+    ORDER BY t.parent_id, mf.created_at, mf.id
+);
+
 -- ── Featured artist credits (migration 00048) ────────────────────────────────
 
 -- name: FindArtistByMusicBrainzID :one

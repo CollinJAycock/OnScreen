@@ -101,7 +101,7 @@ func TestProcessAudiobook_ExternalArtLookedUpOncePerScan(t *testing.T) {
 	scanOnce := func() {
 		ctx := withScanState(context.Background(), &scanState{})
 		for _, p := range paths {
-			if _, err := s.processAudiobook(ctx, uuid.New(), p, []string{root}); err != nil {
+			if _, err := s.processAudiobook(ctx, uuid.New(), p, []string{root}, nil, ""); err != nil {
 				t.Fatalf("processAudiobook(%s): %v", p, err)
 			}
 		}
@@ -203,7 +203,7 @@ func TestProcessAudiobook_FailedExternalArtLookupRetriedNextChapter(t *testing.T
 
 	ctx := withScanState(context.Background(), &scanState{})
 	for _, p := range paths {
-		if _, err := s.processAudiobook(ctx, uuid.New(), p, []string{root}); err != nil {
+		if _, err := s.processAudiobook(ctx, uuid.New(), p, []string{root}, nil, ""); err != nil {
 			t.Fatalf("processAudiobook(%s): %v", p, err)
 		}
 	}

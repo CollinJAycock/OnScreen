@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { historyApi, assetUrl, type WatchHistoryItem } from '#lib/api.ts';
+  import { historyApi, artworkUrl, type WatchHistoryItem } from '#lib/api.ts';
   import { itemHref } from '#lib/itemHref.ts';
   import { t, i18n, type MessageKey, type Translator } from '#lib/i18n/index.svelte.ts';
 
@@ -112,7 +112,7 @@
         <a class="history-row" href={itemHref(item.type, item.media_id)}>
           <div class="thumb-cell">
             {#if item.thumb_path}
-              <img src={assetUrl(`/artwork/${encodeURI(item.thumb_path)}?w=150`)} alt={item.title} loading="lazy" />
+              <img src={artworkUrl(item.thumb_path, item.updated_at, 150)} alt={item.title} loading="lazy" />
             {:else}
               <div class="thumb-blank">
                 <span>{item.title[0]?.toUpperCase() ?? '?'}</span>

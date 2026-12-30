@@ -1,7 +1,9 @@
 package podcast
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -9,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -365,6 +368,19 @@ type fakeFiles struct {
 	deleted []uuid.UUID
 	hidden  []uuid.UUID
 	cleaned []uuid.UUID // libraries CleanupEmptyItems ran on
+	shown   []string    // paths PicturesReplaced was called with
+}
+
+func (f *fakeFiles) PicturesReplaced(_ context.Context, _ uuid.UUID, pictures []media.ReplacedPicture) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, picture := range pictures {
+		if time.Since(picture.Written) > time.Minute {
+			return 0, errors.New("it was written just now")
+		}
+		f.shown = append(f.shown, picture.Path)
+	}
+	return int64(len(pictures)), nil
 }
 
 func (f *fakeFiles) GetFileByPath(_ context.Context, path string) (*media.File, error) {
@@ -401,6 +417,7 @@ type fakePoster struct {
 	mu       sync.Mutex
 	fetched  []string
 	replaced []string
+	err      error // of ReplaceShowPoster
 }
 
 func (p *fakePoster) DownloadPoster(_ context.Context, _ uuid.UUID, url, dir string) (string, error) {
@@ -414,7 +431,7 @@ func (p *fakePoster) ReplaceShowPoster(_ context.Context, _ uuid.UUID, url, dir 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.replaced = append(p.replaced, url)
-	return filepath.Join(dir, "poster.jpg"), nil
+	return filepath.Join(dir, "poster.jpg"), p.err
 }
 
 // feedServer serves a feed at /feed.xml and episodes at /audio/<name>.
@@ -425,6 +442,7 @@ type feedServer struct {
 	etag     string
 	feedHits int
 	fail     map[string]int // audio path → status to answer with
+	art      string         // the picture's name, "art.jpg" if empty
 }
 
 func newFeedServer(t *testing.T) *feedServer {
@@ -444,7 +462,7 @@ func newFeedServer(t *testing.T) *feedServer {
 			}
 			fmt.Fprintf(w, `<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
 <title>Test: Show</title><description>About the show</description>
-<itunes:image href="%s/art.jpg"/>%s</channel></rss>`, fs.URL, strings.Join(fs.items, "\n"))
+<itunes:image href="%s/%s"/>%s</channel></rss>`, fs.URL, cmp.Or(fs.art, "art.jpg"), strings.Join(fs.items, "\n"))
 		case strings.HasPrefix(r.URL.Path, "/audio/"):
 			if code := fs.fail[r.URL.Path]; code != 0 {
 				w.WriteHeader(code)
@@ -626,6 +644,42 @@ func TestSubscribe_FolderCollision(t *testing.T) {
 	c := h.subscribe(t, SubscribeParams{LibraryID: other.ID})
 	if c.Folder == a.Folder || c.Folder == b.Folder {
 		t.Errorf("a second library's subscription reuses folder %q", c.Folder)
+	}
+}
+
+// The feed has another picture. It takes the place of the old one, and clients have to load it.
+func TestRefresh_AnotherPicture(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		as   func(h *harness)
+		want []string
+	}{
+		{"in the library's folder", func(*harness) {}, []string{"Test - Show/poster.jpg"}},
+		{"in its second folder", func(h *harness) { h.lib.Paths = []string{t.TempDir(), h.root} }, []string{"Test - Show/poster.jpg"}},
+		{"the library has another folder now", func(h *harness) { h.lib.Paths = []string{t.TempDir()} }, nil},
+		{"the library is gone", func(h *harness) { h.svc.libs = fakeLibs{} }, nil},
+		{"nobody knows the items", func(h *harness) { h.svc.files = nil }, nil},
+		{"it can't be loaded", func(h *harness) { h.poster.err = errors.New("404") }, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.fs.addItem("ep1", "One", 1)
+			feed := h.subscribe(t, SubscribeParams{})
+			if _, err := h.svc.Refresh(context.Background(), feed.ID); err != nil {
+				t.Fatal(err)
+			}
+			if len(h.poster.replaced) > 0 || len(h.files.shown) > 0 {
+				t.Fatalf("with the same picture, %v was replaced", h.poster.replaced)
+			}
+			h.fs.art = "new.jpg"
+			tc.as(h)
+			if _, err := h.svc.Refresh(context.Background(), feed.ID); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(h.poster.replaced, []string{h.fs.URL + "/new.jpg"}) || !slices.Equal(h.files.shown, tc.want) {
+				t.Errorf("replaced by %v, and clients load %q again, want %q", h.poster.replaced, h.files.shown, tc.want)
+			}
+		})
 	}
 }
 

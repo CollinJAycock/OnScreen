@@ -44,6 +44,7 @@
   import RequestMoreSeasonsButton from '#lib/components/RequestMoreSeasonsButton.svelte';
   import MetadataEditor from '#lib/components/MetadataEditor.svelte';
   import ItemMetadataEditor from '#lib/components/ItemMetadataEditor.svelte';
+  import { withSavedMetadata } from '#lib/metadataEdit.ts';
   // Subtitle styling: full preference set (size, color, background,
   // outline) lives in ./subtitle-style. Helper handles localStorage
   // load / save, schema migration from the v1 size-only key, and the
@@ -2038,20 +2039,7 @@
   }
   function onMetaSaved(res: MetadataEditResult) {
     if (item && res.id === item.id) {
-      item = {
-        ...item,
-        title: res.title,
-        sort_title: res.sort_title,
-        original_title: res.original_title ?? undefined,
-        summary: res.summary ?? undefined,
-        tagline: res.tagline ?? undefined,
-        year: res.year ?? undefined,
-        rating: res.rating ?? undefined,
-        content_rating: res.content_rating ?? undefined,
-        genres: res.genres ?? [],
-        taken_at: res.originally_available_at ?? undefined,
-        locked_fields: res.locked_fields,
-      };
+      item = withSavedMetadata(item, res);
       return;
     }
     for (const [sid, eps] of seasonEpisodes) {

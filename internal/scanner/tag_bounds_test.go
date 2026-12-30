@@ -43,18 +43,24 @@ func flacWithPicture(pic []byte) []byte {
 	return b.Bytes()
 }
 
-// oggWithPicture is a one-page Ogg stream whose only packet is a Vorbis
-// comment header carrying pic as METADATA_BLOCK_PICTURE.
+// oggWithPicture carries pic as METADATA_BLOCK_PICTURE.
 func oggWithPicture(pic []byte) []byte {
+	return oggWithComments("METADATA_BLOCK_PICTURE=" + base64.StdEncoding.EncodeToString(pic))
+}
+
+// oggWithComments is a one-page Ogg stream whose only packet is a Vorbis
+// comment header.
+func oggWithComments(comments ...string) []byte {
 	var pkt bytes.Buffer
 	le := func(v uint32) { _ = binary.Write(&pkt, binary.LittleEndian, v) }
 	pkt.WriteString("\x03vorbis")
 	le(uint32(len("test")))
 	pkt.WriteString("test")
-	comment := "METADATA_BLOCK_PICTURE=" + base64.StdEncoding.EncodeToString(pic)
-	le(1)
-	le(uint32(len(comment)))
-	pkt.WriteString(comment)
+	le(uint32(len(comments)))
+	for _, comment := range comments {
+		le(uint32(len(comment)))
+		pkt.WriteString(comment)
+	}
 
 	var lacing []byte
 	for n := pkt.Len(); ; n -= 255 {

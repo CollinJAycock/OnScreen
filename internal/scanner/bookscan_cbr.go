@@ -140,6 +140,23 @@ func countCBRPages(path string) int {
 	return n
 }
 
+// rarHasPage reports whether f is a RAR archive with a page in it.
+func rarHasPage(f io.Reader) bool {
+	r, err := rardecode.NewReader(f, rardecode.MaxDictionarySize(maxCBRDictBytes))
+	if err != nil {
+		return false
+	}
+	for {
+		header, err := r.Next()
+		if err != nil || header == nil {
+			return false
+		}
+		if isCBZPageEntry(header.Name) {
+			return true
+		}
+	}
+}
+
 // openCBR opens a RAR archive with the dictionary cap applied.
 func openCBR(path string) (*rardecode.Reader, func(), bool) {
 	f, err := os.Open(path)

@@ -100,8 +100,9 @@ func parseVorbisComments(b []byte) (map[string][]string, error) {
 
 // applyMultiValued takes the multi-valued fields from a FLAC file's full
 // comment list: ARTISTS and MUSICBRAINZ_ARTISTID with every value, and the
-// first ARTIST / ALBUMARTIST rather than dhowden/tag's last. A file with
-// several ARTIST fields and no ARTISTS lists those as its artists.
+// first ARTIST / ALBUMARTIST / MUSICBRAINZ_ALBUMARTISTID rather than
+// dhowden/tag's last, as in the other formats. A file with several ARTIST
+// fields and no ARTISTS lists those as its artists.
 func (m *MusicTags) applyMultiValued(c map[string][]string) {
 	clean := func(vs []string) []string {
 		var out []string
@@ -129,5 +130,8 @@ func (m *MusicTags) applyMultiValued(c map[string][]string) {
 		if len(m.ArtistMBIDs) > 0 {
 			m.MBArtistID = m.ArtistMBIDs[0]
 		}
+	}
+	if ids := parseMBIDList(c["musicbrainz_albumartistid"]); len(ids) > 0 {
+		m.MBAlbumArtistID = ids[0]
 	}
 }

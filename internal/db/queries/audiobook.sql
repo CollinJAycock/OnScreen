@@ -21,13 +21,14 @@ ON CONFLICT (user_id, book_id) DO UPDATE
 -- name: ListAudiobookBookmarks :many
 -- A user's bookmarks in one book, in listening order: a single-file book's
 -- by position, a multi-file book's by chapter then position. Bookmarks in a
--- chapter that has since been removed are left out.
+-- chapter that has since been removed are left out, and those in one that lies
+-- in another book now are listed there.
 SELECT b.id, b.item_id, i.title AS item_title, i.index AS item_index,
        b.position_ms, b.note, b.created_at
 FROM audiobook_bookmarks b
 JOIN media_items i ON i.id = b.item_id AND i.deleted_at IS NULL
-WHERE b.user_id = @user_id AND b.book_id = @book_id
-ORDER BY CASE WHEN b.item_id = b.book_id THEN NULL ELSE i.index END NULLS FIRST,
+WHERE b.user_id = @user_id AND (b.item_id = @book_id OR i.parent_id = @book_id)
+ORDER BY CASE WHEN b.item_id = @book_id THEN NULL ELSE i.index END NULLS FIRST,
          i.sort_title, b.position_ms, b.created_at, b.id;
 
 -- name: CreateAudiobookBookmark :one

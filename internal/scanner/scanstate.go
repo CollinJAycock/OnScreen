@@ -26,6 +26,21 @@ type scanState struct {
 	// indexed after the snapshot, or under another library, is still found.
 	files map[string]media.FileScanSnapshot
 
+	// misfiled are the files that a full scan has found on the wrong item, by
+	// path (findMisfiled). Read-only once the file pass has started.
+	misfiled map[string]uuid.UUID
+
+	// takenBooks are the audiobooks that such files are from, by path (Scanner.takeBooksApart).
+	takenBooks map[string]*takenBook
+
+	// retitledBooks are the authors, the series and the audiobooks that an admin has given another
+	// title, by what their folders are called (Scanner.loadRetitledBooks). Read-only once the file
+	// pass has started.
+	retitledBooks map[bookKey]retitledBook
+
+	// apart are the files of the albums that takeAlbumsApart has taken apart.
+	apart []string
+
 	// parents caches the parent items parentNeedsEnrich reads (a season and
 	// its show, an album and its artist), by ID. Every episode of a show
 	// asks about the same two rows, so each is read once per scan.
@@ -37,6 +52,45 @@ type scanState struct {
 	// enrichment anyway, so the extra read is noise next to the lookup that
 	// follows. Values are *media.Item and are read-only.
 	parents sync.Map
+
+	// folderSongs and numberedOnce hold what this run has read of folders with music,
+	// by their paths (Scanner.folderSongs, Scanner.numberedOnce).
+	folderSongs, numberedOnce sync.Map
+
+	// answers has what this run knows about corrected tags, by question
+	// (Scanner.oncePerScan), and retitled the artists that an admin has given another
+	// name (Scanner.retitledArtists).
+	answers      sync.Map
+	retitledOnce sync.Once
+	retitled     []retitledArtist
+
+	// filesGone is set in a music library if some of its files can be gone. Then a new file
+	// may be one of them (Scanner.formerSong). former has what is known about that, by the
+	// first file of each album in a folder, and successors the new files that have songs of
+	// an album now.
+	filesGone    bool
+	former       sync.Map
+	successorsMu sync.Mutex
+	successors   map[uuid.UUID][]media.AlbumTrack
+
+	// covers has what this run knows about the covers of albums, by ID (scanState.coverOf), and art
+	// what pictures lie beside the music in a folder. That is read-only once the file pass has
+	// started.
+	covers sync.Map
+	art    map[artFolder]folderArt
+
+	// titleArt has what this run sees of the pictures beside films, shows and others, until it has
+	// compared them with the last one (Scanner.showReplacedArt).
+	titleArt *artWalk
+
+	// numbers are those that songs have in their files now, if they had others
+	// (Scanner.renumberSongs). Values are numberOn, by song. So it is with chapters of audiobooks.
+	numbers sync.Map
+
+	// movedBooks are the files of audiobooks that lie in something else than before
+	// (Scanner.keepRenamedBooks).
+	movedBooksMu sync.Mutex
+	movedBooks   []movedBook
 
 	// touched collects the items this run touched: each processed file's
 	// owner before the scan (the row it was found on) and after it. A
@@ -54,6 +108,15 @@ type scanState struct {
 	// gives the claim back (releaseExternalArtLookup) so the next chapter
 	// file tries again. The next scan asks again. Values are struct{}.
 	artLookups sync.Map
+}
+
+// hasMisfiled reports whether the file at path is on the wrong item.
+func (st *scanState) hasMisfiled(path string) bool {
+	if st == nil {
+		return false
+	}
+	_, ok := st.misfiled[path]
+	return ok
 }
 
 // touch records ids as touched by this run; uuid.Nil is ignored.

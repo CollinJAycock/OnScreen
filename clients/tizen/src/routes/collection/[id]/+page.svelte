@@ -317,6 +317,7 @@
             <PosterCard
               title={it.title}
               posterPath={it.poster_path}
+              posterVersion={it.updated_at}
               subtitle={it.year ? String(it.year) : undefined}
               focusKey={it.id}
               autofocus={i === 0 && !restoring}

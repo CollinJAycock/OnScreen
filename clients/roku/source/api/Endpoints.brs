@@ -302,8 +302,23 @@ function ArtworkCardWidth() as Integer
     return 240
 end function
 
-function AssetArtwork(serverUrl as String, path as String, width as Integer, accessToken as String) as String
-    return serverUrl + "/artwork/" + UrlEncodePath(path) + "?w=" + width.ToStr() + "&token=" + accessToken
+' version is the updated_at that the API gives with the path. A picture that
+' is replaced keeps its path, and Roku keeps pictures by their address without
+' asking again, so the address has to be another one then.
+function AssetArtwork(serverUrl as String, path as String, width as Integer, accessToken as String, version = invalid as Dynamic) as String
+    url = serverUrl + "/artwork/" + UrlEncodePath(path) + "?w=" + width.ToStr()
+    v = ArtworkVersion(version)
+    if v <> "" then url = url + "&v=" + v
+    return url + "&token=" + accessToken
+end function
+
+' An updated_at (Unix ms, a LongInteger) as text; "" without one, as from an
+' older server.
+function ArtworkVersion(version as Dynamic) as String
+    t = type(version)
+    if t <> "LongInteger" and t <> "roLongInteger" and t <> "Integer" and t <> "roInt" then return ""
+    if version <= 0 then return ""
+    return version.ToStr()
 end function
 
 ' Artwork at its original size and format — for clear logos (logo_path,

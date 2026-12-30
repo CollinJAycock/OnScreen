@@ -172,7 +172,7 @@ sub appendCards(items as Object)
         if it.poster_path <> invalid then artPath = it.poster_path
         if artPath = invalid and it.thumb_path <> invalid then artPath = it.thumb_path
         if artPath <> invalid and serverUrl <> invalid and token <> invalid
-            node.HDPosterUrl = AssetArtwork(serverUrl, artPath, ArtworkCardWidth(), assetToken)
+            node.HDPosterUrl = AssetArtwork(serverUrl, artPath, ArtworkCardWidth(), assetToken, it.updated_at)
         end if
     end for
     if newRows.Count() > 0 then root.appendChildren(newRows)

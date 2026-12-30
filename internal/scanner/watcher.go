@@ -3,7 +3,6 @@ package scanner
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -23,21 +22,22 @@ type WatchTrigger interface {
 	TriggerDirectoryScan(ctx context.Context, libraryID uuid.UUID, dirPath string) error
 }
 
-// Watcher wraps fsnotify and debounces directory change events.
+// Watcher wraps a treeWatcher and debounces directory change events.
 // On change it triggers a targeted re-scan of the affected directory only —
 // move semantics are resolved by the reconciliation step in the scanner (ADR-011).
 type Watcher struct {
-	inner     *fsnotify.Watcher
+	inner     treeWatcher
 	trigger   WatchTrigger
 	logger    *slog.Logger
 	closeOnce sync.Once
-	// adding is held (for reading) by each add under way; Close waits for them.
-	adding sync.RWMutex
+
+	rootsMu sync.Mutex
+	roots   []string // the scan paths
 }
 
 // NewWatcher creates a Watcher.
 func NewWatcher(trigger WatchTrigger, logger *slog.Logger) (*Watcher, error) {
-	w, err := fsnotify.NewWatcher()
+	w, err := newTreeWatcher(logger)
 	if err != nil {
 		return nil, err
 	}
@@ -45,95 +45,23 @@ func NewWatcher(trigger WatchTrigger, logger *slog.Logger) (*Watcher, error) {
 }
 
 // WatchLibrary adds all scan paths (and every subdirectory within them) to
-// the watcher. fsnotify does not watch recursively on Linux/WSL, so we walk
-// the tree and add each directory individually.
+// the watcher. fsnotify does not watch recursively on Linux/WSL, so there
+// each directory of the tree is added individually (everyFolder).
 //
 // On a large library with a cold disk cache the walk takes minutes. Call it
 // with Run already going, so a change in a folder added early is handled
 // while the rest are still being added, and never from a path that something
 // waits on. It stops early, with ctx's error, when ctx is cancelled.
 func (w *Watcher) WatchLibrary(ctx context.Context, paths []string) error {
+	w.rootsMu.Lock()
+	w.roots = append(w.roots, paths...)
+	w.rootsMu.Unlock()
 	for _, root := range paths {
-		w.watchTree(ctx, root)
+		if err := w.inner.watch(ctx, root); err != nil {
+			return err
+		}
 	}
 	return ctx.Err()
-}
-
-// watchTree adds root and every folder below it. It reports whether it could
-// add any.
-func (w *Watcher) watchTree(ctx context.Context, root string) (added bool) {
-	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if ctx.Err() != nil {
-			return filepath.SkipAll
-		}
-		if err != nil || !d.IsDir() {
-			return nil
-		}
-		// Mirror the scan walk's skip list — no point watching
-		// .recycle / $RECYCLE.BIN / .Trash-* / @eaDir / etc.,
-		// since the scanner will never descend into them anyway.
-		// Watching them just burns inotify watch budget and fires
-		// useless triggers when SMB clients delete things.
-		if shouldSkipDir(d.Name()) {
-			return filepath.SkipDir
-		}
-		switch err := w.add(path); {
-		case err == nil:
-			added = true
-		case errors.Is(err, fsnotify.ErrClosed):
-			return filepath.SkipAll // shut down mid-walk
-		case errors.Is(err, fs.ErrNotExist):
-			// gone again already, like a downloader's temporary folder
-		default:
-			w.logger.Warn("failed to watch dir", "path", path, "err", err)
-		}
-		return nil
-	})
-	return added
-}
-
-func (w *Watcher) add(dir string) error {
-	w.adding.RLock()
-	defer w.adding.RUnlock()
-	return w.inner.Add(dir)
-}
-
-// waitForListing waits until a new folder can be listed, for up to a second: on
-// Windows, whoever has moved it in still has it open for a moment.
-func (w *Watcher) waitForListing(ctx context.Context, dir string) {
-	var err error
-	for range 20 {
-		if _, err = os.ReadDir(dir); err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-	w.logger.Warn("can't list a new folder, so its subfolders aren't watched", "path", dir, "err", err)
-}
-
-// watchNewFolders adds each folder it gets from folders, with everything below
-// it, and then passes it on to watched.
-func (w *Watcher) watchNewFolders(ctx context.Context, folders <-chan string, watched chan<- string) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case dir := <-folders:
-			w.waitForListing(ctx, dir)
-			if !w.watchTree(ctx, dir) {
-				continue
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case watched <- dir:
-			}
-		}
-	}
 }
 
 // Run processes fsnotify events until ctx is cancelled.
@@ -160,20 +88,7 @@ func (w *Watcher) Run(ctx context.Context, libraryID uuid.UUID) {
 		})
 	}
 
-	// New folders are added by a goroutine of their own, never from the loop
-	// below. On Windows, fsnotify answers Add from the goroutine that also
-	// hands over the events: once more of those had come than its channel holds
-	// (50), an Add from this loop and fsnotify waited for each other for good.
-	folders, watched := make(chan string), make(chan string)
-	go w.watchNewFolders(ctx, folders, watched)
-	var waiting []string // new folders it hasn't taken yet
-
 	for {
-		var next string
-		var give chan<- string // nil, which is never ready, when none is waiting
-		if len(waiting) > 0 {
-			next, give = waiting[0], folders
-		}
 		select {
 		case <-ctx.Done():
 			// Stop all pending timers before exiting.
@@ -197,18 +112,14 @@ func (w *Watcher) Run(ctx context.Context, libraryID uuid.UUID) {
 					"dir", dir, "err", err)
 			}
 
-		case give <- next:
-			waiting = waiting[1:]
-
-		case dir := <-watched:
-			// Files that came before the folder was watched sent no event. The
-			// scan of its parent finds them if it is still to come.
+		case dir := <-w.inner.missed():
+			// The scan of its parent finds what is there if it is still to come.
 			if _, due := debounce[dirOf(dir)]; due {
 				dir = dirOf(dir)
 			}
 			scanSoon(dir)
 
-		case event, ok := <-w.inner.Events:
+		case event, ok := <-w.inner.events():
 			if !ok {
 				return
 			}
@@ -234,17 +145,25 @@ func (w *Watcher) Run(ctx context.Context, libraryID uuid.UUID) {
 					if shouldSkipDir(fi.Name()) {
 						continue
 					}
-					waiting = append(waiting, event.Name)
+					w.inner.appeared(event.Name)
 				}
 			}
 
 			scanSoon(dirOf(event.Name))
 
-		case err, ok := <-w.inner.Errors:
+		case err, ok := <-w.inner.errors():
 			if !ok {
 				return
 			}
 			w.logger.Error("fsnotify error", "err", err)
+			// Some changes were too many for the system, and nobody knows where.
+			if errors.Is(err, fsnotify.ErrEventOverflow) {
+				w.rootsMu.Lock()
+				for _, root := range w.roots {
+					scanSoon(root)
+				}
+				w.rootsMu.Unlock()
+			}
 		}
 	}
 }
@@ -253,24 +172,7 @@ func (w *Watcher) Run(ctx context.Context, libraryID uuid.UUID) {
 func (w *Watcher) Close() error {
 	var err error
 	w.closeOnce.Do(func() {
-		// Closed under an Add, fsnotify never answers it on Windows, so the ones
-		// under way come first. Its answers come from the goroutine that also
-		// hands over the events: take those until it is closed.
-		closed := make(chan struct{})
-		go func() {
-			defer close(closed)
-			w.adding.Lock()
-			defer w.adding.Unlock()
-			err = w.inner.Close()
-		}()
-		for {
-			select {
-			case <-closed:
-				return
-			case <-w.inner.Events:
-			case <-w.inner.Errors:
-			}
-		}
+		err = w.inner.Close()
 	})
 	return err
 }

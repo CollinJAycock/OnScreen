@@ -161,7 +161,9 @@ anchor AS (
     ORDER BY ep.show_id, ep.is_special ASC, ep.last_activity_at DESC,
              ep.season_key DESC, ep.episode_key DESC
 )
-SELECT nx.id, nx.library_id, nx.title, nx.thumb_path, nx.duration_ms, nx.updated_at,
+SELECT nx.id, nx.library_id, nx.title, nx.thumb_path, nx.duration_ms,
+       -- The version of the pictures that the tile shows, the show's too.
+       GREATEST(nx.updated_at, sh.updated_at)::timestamptz AS updated_at,
        nx.season_number, nx.episode_number, nx.episode_number_end,
        sh.id          AS show_id,
        sh.title       AS show_title,

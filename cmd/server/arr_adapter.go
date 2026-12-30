@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"path/filepath"
-	"strings"
 
 	"github.com/google/uuid"
 
@@ -25,14 +23,9 @@ func (a *arrLibraryAdapter) FindLibraryByPath(ctx context.Context, filePath stri
 		return uuid.Nil, fmt.Errorf("list libraries: %w", err)
 	}
 
-	clean := filepath.Clean(filePath)
 	for _, lib := range libs {
-		for _, root := range lib.Paths {
-			cleanRoot := filepath.Clean(root)
-			// Check if the path is under this root.
-			if strings.HasPrefix(clean, cleanRoot+string(filepath.Separator)) || clean == cleanRoot {
-				return lib.ID, nil
-			}
+		if withinAny(lib.Paths, filePath) {
+			return lib.ID, nil
 		}
 	}
 

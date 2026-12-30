@@ -210,7 +210,7 @@ under **Settings ▸ System** (restart-required, a saved value wins over the env
 |----------|---------|-------------|
 | `SCAN_FILE_CONCURRENCY` | `NumCPU * 2` | Concurrent file scan goroutines (I/O-bound) |
 | `SCAN_LIBRARY_CONCURRENCY` | `2` | Concurrent library scans |
-| `MISSING_FILE_GRACE_PERIOD` | `15m` | How long to wait before marking a missing file as unavailable |
+| `MISSING_FILE_GRACE_PERIOD` | `720h` | How long a file that has disappeared is remembered (30 days). The next full scan hides it; if it, or another copy of it, is back within this time, its watch progress and edits are too. After that, a full scan that still doesn't find it deletes its entry |
 
 ### Transcoding
 

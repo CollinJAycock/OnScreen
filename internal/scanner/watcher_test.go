@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fsnotify/fsnotify"
 	"github.com/google/uuid"
 )
 
@@ -35,17 +36,17 @@ func watchedTree(t *testing.T) (root, season string) {
 	return root, season
 }
 
-func TestWatchLibrary_AddsEveryFolderButTrash(t *testing.T) {
+func TestEveryFolder_ButTrash(t *testing.T) {
 	root, season := watchedTree(t)
-	w, err := NewWatcher(make(chanTrigger, 1), slog.New(slog.DiscardHandler))
+	f, err := newEveryFolder(slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer w.Close()
-	if err := w.WatchLibrary(t.Context(), []string{root}); err != nil {
+	defer f.Close()
+	if err := f.watch(t.Context(), root); err != nil {
 		t.Fatal(err)
 	}
-	got := w.inner.WatchList()
+	got := f.inner.WatchList()
 	want := []string{root, filepath.Join(root, "Show"), season}
 	slices.Sort(got)
 	slices.Sort(want)
@@ -67,19 +68,29 @@ func TestWatchLibrary_StopsWhenCancelled(t *testing.T) {
 	if err := w.WatchLibrary(ctx, []string{root}); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
-	if got := w.inner.WatchList(); len(got) != 0 {
+	f, err := newEveryFolder(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := f.watch(ctx, root); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+	if got := f.inner.WatchList(); len(got) != 0 {
 		t.Errorf("a cancelled walk still watched %q", got)
 	}
 }
 
 // startWatcher runs a watcher on root until stop is called, at the latest when
-// the test ends.
-func startWatcher(t *testing.T, root string, trigger WatchTrigger) (w *Watcher, stop func()) {
+// the test ends. It watches folder by folder, as on Linux, or on Windows a
+// network drive.
+func startWatcher(t *testing.T, root string, trigger WatchTrigger) (f *everyFolder, stop func()) {
 	t.Helper()
-	w, err := NewWatcher(trigger, slog.New(slog.DiscardHandler))
+	f, err := newEveryFolder(slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
+	w := &Watcher{inner: f, trigger: trigger, logger: slog.New(slog.DiscardHandler)}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); w.Run(ctx, uuid.New()) }()
@@ -95,7 +106,7 @@ func startWatcher(t *testing.T, root string, trigger WatchTrigger) (w *Watcher, 
 	if err := w.WatchLibrary(ctx, []string{root}); err != nil {
 		t.Fatal(err)
 	}
-	return w, stop
+	return f, stop
 }
 
 // heldTrigger is a trigger whose first scan waits: the watcher does nothing
@@ -128,11 +139,11 @@ func (h *heldTrigger) waitUntilEntered(t *testing.T) {
 	}
 }
 
-func waitForWatches(t *testing.T, w *Watcher, want int) {
+func waitForWatches(t *testing.T, f *everyFolder, want int) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); len(w.inner.WatchList()) != want; {
+	for deadline := time.Now().Add(10 * time.Second); len(f.inner.WatchList()) != want; {
 		if time.Now().After(deadline) {
-			t.Fatalf("%d folders are watched, want %d", len(w.inner.WatchList()), want)
+			t.Fatalf("%d folders are watched, want %d", len(f.inner.WatchList()), want)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -167,7 +178,7 @@ func writeFile(t *testing.T, path string) {
 func TestWatcher_ManyNewFoldersAtOnce(t *testing.T) {
 	root := t.TempDir()
 	held := newHeldTrigger()
-	w, _ := startWatcher(t, root, held)
+	f, _ := startWatcher(t, root, held)
 	writeFile(t, filepath.Join(root, "first.flac"))
 	held.waitUntilEntered(t)
 	const n = 120
@@ -179,7 +190,7 @@ func TestWatcher_ManyNewFoldersAtOnce(t *testing.T) {
 		}
 	}
 	close(held.release)
-	waitForWatches(t, w, 1+n)
+	waitForWatches(t, f, 1+n)
 	writeFile(t, filepath.Join(last, "01.flac"))
 	waitForScan(t, held.chanTrigger, last)
 }
@@ -197,12 +208,12 @@ func TestWatcher_FolderWithManyFoldersMovedIn(t *testing.T) {
 		writeFile(t, filepath.Join(album, "01.flac"))
 	}
 	trigger := make(chanTrigger, 1024)
-	w, _ := startWatcher(t, root, trigger)
+	f, _ := startWatcher(t, root, trigger)
 	artist := filepath.Join(root, "Artist")
 	if err := os.Rename(outside, artist); err != nil {
 		t.Fatal(err)
 	}
-	waitForWatches(t, w, 2+n)
+	waitForWatches(t, f, 2+n)
 	waitForScan(t, trigger, root)
 }
 
@@ -229,11 +240,12 @@ func TestWatcher_LeavesNothingBehind(t *testing.T) {
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		buf := make([]byte, 1<<20)
 		stacks := string(buf[:runtime.Stack(buf, true)])
-		if !strings.Contains(stacks, "scanner.(*Watcher)") {
+		left := strings.Count(stacks, "scanner.(*Watcher)") + strings.Count(stacks, "scanner.(*everyFolder)")
+		if left == 0 {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%d goroutines are left", strings.Count(stacks, "scanner.(*Watcher)"))
+			t.Fatalf("%d goroutines are left", left)
 		}
 	}
 }
@@ -244,16 +256,16 @@ func TestWatcher_LeavesNothingBehind(t *testing.T) {
 func TestWatcher_ScansAFolderItWatchedLate(t *testing.T) {
 	root := t.TempDir()
 	trigger := make(chanTrigger, 1024)
-	w, _ := startWatcher(t, root, trigger)
+	f, _ := startWatcher(t, root, trigger)
 
-	w.adding.Lock() // nothing can be added for now
+	f.adding.Lock() // nothing can be added for now
 	album := filepath.Join(root, "Album")
 	if err := os.Mkdir(album, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	waitForScan(t, trigger, root)
 	writeFile(t, filepath.Join(album, "01.flac"))
-	w.adding.Unlock()
+	f.adding.Unlock()
 	waitForScan(t, trigger, album, root)
 }
 
@@ -265,8 +277,13 @@ func TestWatcher_ClosesWhileFoldersAreAdded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for range 60 {
+	for i := range 60 {
 		w, err := NewWatcher(make(chanTrigger, 1024), slog.New(slog.DiscardHandler))
+		if err == nil && i%2 == 0 { // on Windows, NewWatcher has another one
+			w.Close()
+			w = &Watcher{trigger: make(chanTrigger, 1024), logger: slog.New(slog.DiscardHandler)}
+			w.inner, err = newEveryFolder(w.logger)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -290,11 +307,11 @@ func TestWatcher_ClosesWhileFoldersAreAdded(t *testing.T) {
 // been taken.
 func TestWatcher_CloseTakesTheWaitingEvents(t *testing.T) {
 	root := t.TempDir()
-	w, err := NewWatcher(make(chanTrigger, 1), slog.New(slog.DiscardHandler))
+	f, err := newEveryFolder(slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.WatchLibrary(t.Context(), []string{root}); err != nil {
+	if err := f.watch(t.Context(), root); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 120 { // nobody takes these events: Run isn't going
@@ -305,9 +322,9 @@ func TestWatcher_CloseTakesTheWaitingEvents(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	closed := make(chan struct{})
 	go func() {
-		go func() { _ = w.add(filepath.Join(root, "Album 000")) }()
+		go func() { _ = f.add(filepath.Join(root, "Album 000")) }()
 		time.Sleep(100 * time.Millisecond)
-		w.Close()
+		f.Close()
 		close(closed)
 	}()
 	select {
@@ -317,34 +334,159 @@ func TestWatcher_CloseTakesTheWaitingEvents(t *testing.T) {
 	}
 }
 
-// The folders are added with Run already going, so a library that takes
-// minutes to walk doesn't leave the changes made meanwhile waiting.
-func TestWatcher_RunBeforeWatchLibrary(t *testing.T) {
-	root, season := watchedTree(t)
-	trigger := make(chanTrigger, 8)
+// watchedLibrary is a library that is watched, until the test is over.
+type watchedLibrary struct {
+	t       *testing.T
+	root    string
+	trigger chanTrigger
+	w       *Watcher
+}
+
+func watchLibrary(t *testing.T, root string, w *Watcher, trigger chanTrigger) *watchedLibrary {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); w.Run(ctx, uuid.New()) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(20 * time.Second):
+			t.Error("the watcher doesn't stop")
+		}
+	})
+	if err := w.WatchLibrary(ctx, []string{root}); err != nil {
+		t.Fatal(err)
+	}
+	return &watchedLibrary{t, root, trigger, w}
+}
+
+func newWatchedLibrary(t *testing.T, root string) *watchedLibrary {
+	t.Helper()
+	trigger := make(chanTrigger, 100)
 	w, err := NewWatcher(trigger, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() { defer close(done); w.Run(ctx, uuid.New()) }()
-	defer func() { cancel(); <-done }()
+	return watchLibrary(t, root, w, trigger)
+}
 
-	if err := w.WatchLibrary(ctx, []string{root}); err != nil {
-		t.Fatal(err)
+func (l *watchedLibrary) path(name string) string {
+	return filepath.Join(l.root, filepath.FromSlash(name))
+}
+
+func (l *watchedLibrary) write(name string) {
+	l.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(l.path(name)), 0o755); err != nil {
+		l.t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(season, "e01.mkv"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
+	if err := os.WriteFile(l.path(name), []byte(name), 0o644); err != nil {
+		l.t.Fatal(err)
 	}
+}
+
+// wantScan waits until a folder is scanned. Those that are scanned before that are in others.
+func (l *watchedLibrary) wantScan(folder string) (others []string) {
+	l.t.Helper()
 	for deadline := time.After(10 * time.Second); ; {
 		select {
-		case dir := <-trigger:
-			if dir == season {
-				return
+		case dir := <-l.trigger:
+			if dir == l.path(folder) {
+				return others
 			}
+			others = append(others, dir)
 		case <-deadline:
-			t.Fatal("no scan was triggered for the folder that changed")
+			l.t.Fatalf("no scan of %q was triggered, only of %q", folder, others)
 		}
 	}
+}
+
+// wantNoScan waits a moment, and sees that nothing is scanned.
+func (l *watchedLibrary) wantNoScan(why string) {
+	l.t.Helper()
+	select {
+	case dir := <-l.trigger:
+		l.t.Errorf("%s: a scan of %q", why, dir)
+	case <-time.After(1200 * time.Millisecond):
+	}
+}
+
+// The folders are added with Run already going, so a library that takes
+// minutes to walk doesn't leave the changes made meanwhile waiting.
+func TestWatcher_RunBeforeWatchLibrary(t *testing.T) {
+	root, _ := watchedTree(t)
+	l := newWatchedLibrary(t, root)
+	l.write("Show/Season 01/e01.mkv")
+	l.wantScan("Show/Season 01")
+}
+
+// Somebody gives a folder with folders in it another name, or puts it elsewhere, while they are watched.
+func TestWatcher_RenamedFolders(t *testing.T) {
+	root, _ := watchedTree(t)
+	l := newWatchedLibrary(t, root)
+	if err := os.Rename(l.path("Show"), l.path("Show (2020)")); err != nil {
+		t.Fatalf("rename a show with a season: %v", err)
+	}
+	l.wantScan("")
+	l.write("Jane Austen/Emma/01.mp3")
+	l.write("Anne Bronte/Agnes Grey/01.mp3")
+	l.wantScan("") // and the new folders are watched by then
+	l.write("Anne Bronte/Agnes Grey/02.mp3")
+	l.wantScan("Anne Bronte/Agnes Grey")
+	if err := os.Rename(l.path("Jane Austen"), l.path("Austen, Jane")); err != nil {
+		t.Fatalf("rename an author with a new book: %v", err)
+	}
+	l.wantScan("")
+	if err := os.Rename(l.path("Austen, Jane/Emma"), l.path("Anne Bronte/Emma")); err != nil {
+		t.Fatalf("give a book to another author: %v", err)
+	}
+	l.wantScan("Anne Bronte")
+}
+
+func TestWatcher_IgnoresTrash(t *testing.T) {
+	root, _ := watchedTree(t)
+	l := newWatchedLibrary(t, root)
+	l.write(".recycle/Old/e01.mkv")
+	l.write(".recycle/New/e02.mkv")
+	l.wantNoScan("a file in the trash")
+	l.write("$RECYCLE.BIN/e03.mkv")
+	l.write("Show/.Trash-1000/files/e04.mkv")
+	l.wantNoScan("a new folder for trash")
+}
+
+// brokenWatcher is a treeWatcher that says what the test has it say.
+type brokenWatcher struct {
+	treeWatcher
+	errs chan error
+	lost chan string
+}
+
+func (b brokenWatcher) watch(context.Context, string) error { return nil }
+func (b brokenWatcher) events() <-chan fsnotify.Event       { return nil }
+func (b brokenWatcher) errors() <-chan error                { return b.errs }
+func (b brokenWatcher) missed() <-chan string               { return b.lost }
+func (b brokenWatcher) Close() error                        { return nil }
+
+// If the system can't tell of all changes, the library is scanned.
+func TestWatcher_MissedChanges(t *testing.T) {
+	b, trigger := brokenWatcher{errs: make(chan error), lost: make(chan string)}, make(chanTrigger, 100)
+	w := &Watcher{inner: b, trigger: trigger, logger: slog.New(slog.DiscardHandler), roots: []string{filepath.Join("lib", "one")}}
+	l := watchLibrary(t, "lib", w, trigger)
+	b.errs <- errors.New("something else")
+	l.wantNoScan("another error")
+	b.errs <- fsnotify.ErrEventOverflow
+	if others := l.wantScan("one"); len(others) == 0 {
+		l.wantScan("")
+	} else if !slices.Equal(others, []string{"lib"}) {
+		t.Errorf("too many changes: scans of %q, too", others)
+	}
+	l.wantNoScan("after that")
+	for range 8 { // for much longer than it waits for more
+		b.lost <- l.path("one")
+		time.Sleep(100 * time.Millisecond)
+	}
+	if n := len(trigger); n > 0 {
+		t.Errorf("%d scans while there are more changes", n)
+	}
+	l.wantScan("one")
 }

@@ -98,6 +98,7 @@ type filmographyEntryResponse struct {
 	Role       string    `json:"role"`
 	Character  string    `json:"character,omitempty"`
 	Job        string    `json:"job,omitempty"`
+	UpdatedAt  int64     `json:"updated_at"` // the poster's version (see HubItem)
 }
 
 // Credits handles GET /api/v1/items/{id}/credits.
@@ -272,6 +273,7 @@ func (h *PeopleHandler) Filmography(w http.ResponseWriter, r *http.Request) {
 			Role:       e.Role,
 			Character:  e.Character,
 			Job:        e.Job,
+			UpdatedAt:  e.UpdatedAt.UnixMilli(),
 		})
 	}
 	respond.Success(w, r, out)

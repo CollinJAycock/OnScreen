@@ -159,3 +159,45 @@ func TestDecodeBoundedXML_Namespaces(t *testing.T) {
 		t.Errorf("spine = %v", pkg.Spine.ItemRefs)
 	}
 }
+
+// What a file is doesn't depend on its name: many a .cbr is a ZIP archive.
+func TestHasBookPages(t *testing.T) {
+	zipOf := func(names ...string) []byte {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		for _, name := range names {
+			if _, err := zw.Create(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	epub := func(opf string) []byte {
+		content, err := os.ReadFile(writeEPUB(t, opf))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return content
+	}
+	for _, tc := range []struct {
+		name    string
+		content []byte
+		want    bool
+	}{
+		{"a ZIP archive with a page", zipOf("ComicInfo.xml", "Batman/001.jpg"), true},
+		{"a ZIP archive with other files", zipOf("config.yaml", "__MACOSX/._001.jpg", "001.jpg/"), false},
+		{"a RAR archive with a page", storedRAR([]rarEntry{{"notes.txt", []byte("x")}, {"001.png", []byte("x")}}), true},
+		{"a RAR archive with other files", storedRAR([]rarEntry{{"config.yaml", []byte("x")}}), false},
+		{"an EPUB", epub(`<package><spine><itemref idref="a"/></spine></package>`), true},
+		{"an EPUB without a chapter", epub(`<package><spine></spine></package>`), false},
+		{"something else", []byte("SECRET_KEY=hunter2"), false},
+		{"nothing", nil, false},
+	} {
+		if got := HasBookPages(bytes.NewReader(tc.content), int64(len(tc.content))); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

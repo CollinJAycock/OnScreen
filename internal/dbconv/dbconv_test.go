@@ -66,6 +66,23 @@ func TestGenMediaFileToFile_MapsTechnicalMetadata(t *testing.T) {
 	}
 }
 
+// A "NaN" can be stored, and JSON has no word for it: the song's page answered with an
+// error.
+func TestNumericToFloat64Ptr_OnlyNumbers(t *testing.T) {
+	for value, want := range map[string]bool{"-7.5": true, "0": true, "NaN": false, "Infinity": false, "-Infinity": false} {
+		var n pgtype.Numeric
+		if err := n.Scan(value); err != nil {
+			t.Fatalf("%s: %v", value, err)
+		}
+		if got := NumericToFloat64Ptr(n); (got != nil) != want {
+			t.Errorf("%s gives %v", value, got)
+		}
+	}
+	if got := NumericToFloat64Ptr(pgtype.Numeric{}); got != nil {
+		t.Errorf("NULL gives %v", *got)
+	}
+}
+
 // TestCreateFileParamsToGen_MapsTechnicalMetadata is the drift sentinel for the
 // write path, including the float64→Numeric.Scan fix (a raw float64 scans as
 // NULL, so ReplayGain/frame-rate must go through the string form).
