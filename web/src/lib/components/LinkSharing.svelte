@@ -155,7 +155,7 @@
   li { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.45rem 0; font-size: 0.85rem; color: var(--text-primary); }
   li.own { display: block; }
   .what { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
-  a { color: var(--accent); }
+  a { color: var(--accent-ink); }
   .check { display: flex; align-items: center; gap: 0.5rem; cursor: pointer; overflow-wrap: anywhere; }
   .check input { width: auto; flex: none; accent-color: var(--accent); }
   .limits { display: grid; gap: 0.6rem; margin: 0.4rem 0 0 1.5rem; }

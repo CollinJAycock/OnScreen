@@ -1259,7 +1259,7 @@
             placeholder={$i18n('settings.users.yourPassword')}
             autocomplete="current-password"
             required
-            style="width:100%;padding:0.5rem 0.7rem;border:1px solid #333;border-radius:6px;background:#0d0d14;color:#eee;font-size:0.9rem;margin:0.75rem 0 0.5rem;"
+            style="margin:0.75rem 0 0.5rem;"
           />
           <input
             type="text"
@@ -1268,7 +1268,7 @@
             placeholder={$i18n('settings.users.yourTwoFactorCode')}
             autocomplete="one-time-code"
             inputmode="text"
-            style="width:100%;padding:0.5rem 0.7rem;border:1px solid #333;border-radius:6px;background:#0d0d14;color:#eee;font-size:0.9rem;margin:0 0 0.75rem;"
+            style="margin:0 0 0.75rem;"
           />
           <div class="dialog-actions">
             <button type="button" class="btn-cancel" on:click={() => tfaTarget = null}>{$i18n('settings.users.cancel')}</button>
@@ -1297,7 +1297,7 @@
             autocomplete="new-password"
             required
             minlength="8"
-            style="width:100%;padding:0.5rem 0.7rem;border:1px solid #333;border-radius:6px;background:#0d0d14;color:#eee;font-size:0.9rem;margin:0.75rem 0;"
+            style="margin:0.75rem 0;"
           />
           <div class="dialog-actions">
             <button type="button" class="btn-cancel" on:click={() => resetTarget = null}>{$i18n('settings.users.cancel')}</button>
@@ -1325,7 +1325,7 @@
     font-size: 0.8rem;
     margin-bottom: 1.25rem;
   }
-  .banner.error { background: rgba(248,113,113,0.1); border: 1px solid rgba(248,113,113,0.2); color: #fca5a5; }
+  .banner.error { background: var(--error-bg); border: 1px solid rgba(248,113,113,0.2); color: var(--error); }
 
   .skeleton-block {
     height: 120px; border-radius: 10px;
@@ -1342,7 +1342,7 @@
 
   /* Create form */
   .create-form {
-    background: rgba(255,255,255,0.03);
+    background: var(--bg-elevated);
     border: 1px solid var(--border);
     border-radius: 10px;
     padding: 1rem 1.25rem;
@@ -1365,7 +1365,8 @@
     width: 100%;
   }
   input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
-  ::placeholder { color: #2a2a3d; }
+  /* Firefox fades a placeholder unless told not to. */
+  ::placeholder { color: var(--text-hint); opacity: 1; }
 
   /* Table */
   .table-wrap {
@@ -1374,7 +1375,7 @@
     overflow: hidden;
   }
   table { width: 100%; border-collapse: collapse; }
-  thead { background: rgba(255,255,255,0.03); }
+  thead { background: var(--bg-subtle); }
   th {
     text-align: left; padding: 0.6rem 1rem;
     font-size: 0.68rem; font-weight: 600;
@@ -1382,7 +1383,7 @@
     color: var(--text-muted); border-bottom: 1px solid var(--border);
   }
   td {
-    padding: 0.7rem 1rem; font-size: 0.85rem; color: #ccccd8;
+    padding: 0.7rem 1rem; font-size: 0.85rem; color: var(--text-primary);
     border-bottom: 1px solid var(--input-bg);
   }
   tr:last-child td { border-bottom: none; }
@@ -1392,7 +1393,7 @@
     display: inline-block; margin-left: 0.5rem;
     font-size: 0.62rem; font-weight: 600;
     text-transform: uppercase; letter-spacing: 0.05em;
-    color: var(--accent); background: var(--accent-bg);
+    color: var(--accent-ink); background: var(--accent-bg);
     border-radius: 4px; padding: 0.1rem 0.35rem;
     vertical-align: middle;
   }
@@ -1409,24 +1410,24 @@
     transition: background 0.15s, border-color 0.15s, color 0.15s;
   }
   .kebab:hover, .kebab.open {
-    background: rgba(255,255,255,0.05); color: var(--text-primary); border-color: var(--accent);
+    background: var(--bg-hover); color: var(--text-primary); border-color: var(--accent);
   }
   .actions-menu {
     position: fixed; z-index: 200;
     min-width: 180px; padding: 0.35rem;
-    background: #16161f; border: 1px solid var(--border-strong);
-    border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,0.55);
+    background: var(--bg-elevated); border: 1px solid var(--border-strong);
+    border-radius: 10px; box-shadow: 0 12px 32px var(--shadow);
     display: flex; flex-direction: column; gap: 0.05rem;
   }
   .menu-item {
     display: block; width: 100%; text-align: left;
     padding: 0.5rem 0.7rem; background: none; border: none; border-radius: 6px;
-    color: #ccccd8; font-size: 0.82rem; font-family: inherit; cursor: pointer;
-    white-space: nowrap; transition: background 0.12s, color 0.12s;
+    color: var(--text-primary); font-size: 0.82rem; font-family: inherit; cursor: pointer;
+    white-space: nowrap; transition: background 0.12s;
   }
-  .menu-item:hover { background: rgba(255,255,255,0.06); color: var(--text-primary); }
-  .menu-item.danger { color: #f87171; }
-  .menu-item.danger:hover { background: rgba(248,113,113,0.12); }
+  .menu-item:hover { background: var(--bg-hover); }
+  .menu-item.danger { color: var(--error); }
+  .menu-item.danger:hover { background: var(--error-bg); }
   .menu-sep { height: 1px; background: var(--border); margin: 0.25rem 0.3rem; }
 
   /* Admin toggle (and the request auto-approve switches, which share it) */
@@ -1437,8 +1438,8 @@
   }
   .admin-toggle:disabled, .perm-toggle:disabled { opacity: 0.4; cursor: not-allowed; }
   .toggle-track {
-    display: inline-block; width: 32px; height: 18px;
-    background: rgba(255,255,255,0.1); border-radius: 9px;
+    display: inline-block; flex-shrink: 0; width: 32px; height: 18px;
+    background: var(--switch-off); border-radius: 9px;
     position: relative; transition: background 0.2s;
   }
   .admin-toggle.active .toggle-track, .perm-toggle.active .toggle-track { background: var(--accent); }
@@ -1465,7 +1466,7 @@
   .defaults-section { margin-top: 2rem; }
   .defaults-card {
     display: flex; flex-direction: column; align-items: flex-start; gap: 0.35rem;
-    background: rgba(255,255,255,0.03);
+    background: var(--bg-elevated);
     border: 1px solid var(--border);
     border-radius: 10px;
     padding: 0.9rem 1.25rem;
@@ -1483,18 +1484,18 @@
     transition: color 0.12s, border-color 0.12s;
   }
   .limits-btn:hover { color: var(--text-secondary); border-color: var(--border-strong); }
-  .limits-btn.off { color: #f87171; border-color: rgba(248,113,113,0.35); }
+  .limits-btn.off { color: var(--error); border-color: rgba(248,113,113,0.35); }
   .limits-btn .chev { font-size: 0.6rem; }
   .limits-panel {
     display: flex; flex-direction: column; align-items: flex-start; gap: 0.4rem;
     margin-top: 0.4rem; padding: 0.55rem 0.65rem; max-width: 240px;
-    background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 8px;
+    background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 8px;
   }
   .quota-row { display: flex; flex-wrap: wrap; gap: 0.5rem; }
   .quota-field { display: flex; flex-direction: column; gap: 0.15rem; font-size: 0.68rem; color: var(--text-muted); }
   .quota-field input {
     width: 92px; padding: 0.3rem 0.45rem;
-    background: var(--bg-elevated, rgba(255,255,255,0.05)); border: 1px solid var(--border-strong);
+    background: var(--input-bg); border: 1px solid var(--border-strong);
     border-radius: 6px; color: var(--text-primary); font-size: 0.78rem; font-family: inherit;
   }
   .quota-field input:focus { outline: none; border-color: var(--accent); }
@@ -1525,7 +1526,7 @@
   .usage-row {
     display: flex; justify-content: space-between; align-items: center;
     font-size: 0.8rem; color: var(--text-muted);
-    background: rgba(255,255,255,0.03); border: 1px solid var(--border);
+    background: var(--bg-subtle); border: 1px solid var(--border);
     border-radius: 8px; padding: 0.5rem 0.75rem; margin-bottom: 1rem;
   }
   .usage-row strong { color: var(--text-primary); font-weight: 600; }
@@ -1556,19 +1557,19 @@
     padding: 0.55rem 0.75rem; cursor: pointer;
     font-size: 0.85rem; color: var(--text-primary);
   }
-  .library-row:hover { background: rgba(255,255,255,0.03); }
+  .library-row:hover { background: var(--bg-hover); }
   .library-row input[type="checkbox"] { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
   .library-name { flex: 1; }
   .library-type {
     font-size: 0.68rem; text-transform: uppercase;
     color: var(--text-muted); letter-spacing: 0.05em;
-    background: rgba(255,255,255,0.04);
+    background: var(--bg-subtle);
     border-radius: 4px; padding: 0.1rem 0.4rem;
   }
   .btn-delete {
     padding: 0.3rem 0.6rem; background: none;
     border: 1px solid rgba(248,113,113,0.25); border-radius: 6px;
-    color: #f87171; font-size: 0.72rem; font-weight: 500;
+    color: var(--error); font-size: 0.72rem; font-weight: 500;
     cursor: pointer; transition: all 0.15s;
   }
   .btn-delete:hover { background: rgba(248,113,113,0.1); border-color: rgba(248,113,113,0.4); }
@@ -1637,17 +1638,17 @@
   /* Invites section */
   .invites-section { margin-top: 2rem; }
   .invites-section h2, .defaults-section h2 {
-    font-size: 1rem; font-weight: 600; color: #8888a0;
+    font-size: 1rem; font-weight: 600; color: var(--text-secondary);
     margin: 0 0 0.75rem;
   }
   .status-pending {
-    font-size: 0.72rem; font-weight: 600; color: #facc15;
-    background: rgba(250,204,21,0.1); border-radius: 4px;
+    font-size: 0.72rem; font-weight: 600; color: var(--warning);
+    background: var(--warning-bg); border-radius: 4px;
     padding: 0.1rem 0.4rem;
   }
   .status-used {
-    font-size: 0.72rem; font-weight: 600; color: #34d399;
-    background: rgba(52,211,153,0.1); border-radius: 4px;
+    font-size: 0.72rem; font-weight: 600; color: var(--success);
+    background: var(--success-bg); border-radius: 4px;
     padding: 0.1rem 0.4rem;
   }
   .status-expired {

@@ -100,7 +100,7 @@ func TestProcessPodcast_FromFeed(t *testing.T) {
 	svc := newMockMediaService()
 	s := newTestScanner(svc).WithPodcastFeeds(feeds)
 
-	ep, err := s.processPodcast(context.Background(), uuid.New(), path, []string{root})
+	ep, err := s.processPodcast(context.Background(), uuid.New(), path, []string{root}, nil)
 	if err != nil {
 		t.Fatalf("processPodcast: %v", err)
 	}
@@ -126,7 +126,7 @@ func TestProcessPodcast_FromFeed(t *testing.T) {
 
 	// A rescan reuses the linked items instead of matching by title.
 	calls := len(svc.hierarchyCalls)
-	again, err := s.processPodcast(context.Background(), ep.LibraryID, path, []string{root})
+	again, err := s.processPodcast(context.Background(), ep.LibraryID, path, []string{root}, nil)
 	if err != nil {
 		t.Fatalf("rescan: %v", err)
 	}
@@ -191,7 +191,7 @@ func TestProcessPodcast_DroppedIntoFeedFolder(t *testing.T) {
 	svc := newMockMediaService()
 	s := newTestScanner(svc).WithPodcastFeeds(feeds)
 
-	ep, err := s.processPodcast(context.Background(), uuid.New(), filepath.Join(folder, "my recording.mp3"), []string{root})
+	ep, err := s.processPodcast(context.Background(), uuid.New(), filepath.Join(folder, "my recording.mp3"), []string{root}, nil)
 	if err != nil {
 		t.Fatalf("processPodcast: %v", err)
 	}
@@ -207,7 +207,7 @@ func TestProcessPodcast_DroppedIntoFeedFolder(t *testing.T) {
 func TestProcessPodcast_NoFeed(t *testing.T) {
 	svc := newMockMediaService()
 	s := newTestScanner(svc).WithPodcastFeeds(&fakePodcastFeeds{})
-	ep, err := s.processPodcast(context.Background(), uuid.New(), "/media/Podcasts/The Daily/ep.mp3", []string{"/media/Podcasts"})
+	ep, err := s.processPodcast(context.Background(), uuid.New(), "/media/Podcasts/The Daily/ep.mp3", []string{"/media/Podcasts"}, nil)
 	if err != nil {
 		t.Fatalf("processPodcast: %v", err)
 	}

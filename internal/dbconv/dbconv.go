@@ -1,18 +1,16 @@
-// Package dbconv holds the pure gen.Queries ↔ domain-type converters shared by
-// the server and worker DB adapters (cmd/server/adapter.go and
-// cmd/worker/adapters.go).
+// Package dbconv holds the pure gen.Queries ↔ domain-type converters of the
+// server's DB adapters (cmd/server/adapter*.go) and API handlers.
 //
-// These conversions previously lived in full, hand-maintained copies in both
-// adapter files. They drifted: the worker copy silently dropped bit-depth,
-// duration, channel-layout and ReplayGain on the file read/write path and the
-// MusicBrainz IDs / disc+track totals / reading-direction on the item path —
-// a latent bug waiting for scanning/enrichment to move onto the worker. Both
-// adapters now delegate here so the field mapping has exactly one home and can
-// never diverge again.
+// These conversions previously lived in full, hand-maintained copies in the
+// adapter files of the server and the worker. They drifted: the worker copy
+// silently dropped bit-depth, duration, channel-layout and ReplayGain on the
+// file read/write path and the MusicBrainz IDs / disc+track totals /
+// reading-direction on the item path. The worker has no such adapter any more;
+// one that needs it again should delegate here, so that the field mapping keeps
+// exactly one home.
 //
-// The converters take and return pgtype/gen values, so domain packages stay
-// free of pgx imports — the adapters are still the only place that bridges the
-// two, they just no longer each carry their own copy of the mapping.
+// The converters take and return pgtype/gen values, so the adapters are the
+// only place that bridges the two.
 package dbconv
 
 import (
@@ -80,7 +78,7 @@ func numericToFloat64Ptr(n pgtype.Numeric) *float64 {
 		return nil
 	}
 	f8, err := n.Float64Value()
-	if err != nil || !f8.Valid {
+	if err != nil || !f8.Valid || math.IsNaN(f8.Float64) || math.IsInf(f8.Float64, 0) {
 		return nil
 	}
 	v := f8.Float64
@@ -88,7 +86,8 @@ func numericToFloat64Ptr(n pgtype.Numeric) *float64 {
 }
 
 // NumericToFloat64Ptr converts a nullable numeric column to *float64 (nil
-// for NULL).
+// for NULL, and for a "NaN", which JSON has no word for: scans up to v3.2.1
+// stored a ReplayGain tag that said so).
 func NumericToFloat64Ptr(n pgtype.Numeric) *float64 { return numericToFloat64Ptr(n) }
 
 func Float64PtrToNumeric(f *float64) pgtype.Numeric {
@@ -295,6 +294,7 @@ func GenListChildrenRowToItem(r gen.ListMediaItemChildrenRow) media.Item {
 	item.Kind = r.Kind
 	item.DiscNumber = int32PtrToIntPtr(r.DiscNumber)
 	item.IndexEnd = int32PtrToIntPtr(r.IndexEnd)
+	item.LockedFields = r.LockedFields
 	return item
 }
 

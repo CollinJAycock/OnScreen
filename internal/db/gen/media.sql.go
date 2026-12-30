@@ -37,6 +37,19 @@ func (q *Queries) ClearActiveFileHashesForReprobe(ctx context.Context, libraryID
 	return result.RowsAffected(), nil
 }
 
+const clearMediaFileScannedAt = `-- name: ClearMediaFileScannedAt :exec
+UPDATE media_files
+SET scanned_at = 'epoch'
+WHERE id = $1
+`
+
+// Has the next scan read the file again: its mtime + size skip is only for a
+// file whose date lies before scanned_at.
+func (q *Queries) ClearMediaFileScannedAt(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearMediaFileScannedAt, id)
+	return err
+}
+
 const clearMediaItemArtPaths = `-- name: ClearMediaItemArtPaths :exec
 UPDATE media_items
 SET poster_path = CASE WHEN $1::boolean THEN NULL ELSE poster_path END,
@@ -58,6 +71,18 @@ type ClearMediaItemArtPathsParams struct {
 // so can never clear one.
 func (q *Queries) ClearMediaItemArtPaths(ctx context.Context, arg ClearMediaItemArtPathsParams) error {
 	_, err := q.db.Exec(ctx, clearMediaItemArtPaths, arg.ClearPoster, arg.ClearFanart, arg.ID)
+	return err
+}
+
+const clearMediaItemEnrichAttempt = `-- name: ClearMediaItemEnrichAttempt :exec
+UPDATE media_items
+SET last_enrich_attempted_at = NULL
+WHERE id = $1
+`
+
+// Has an item looked up again as if it never had been.
+func (q *Queries) ClearMediaItemEnrichAttempt(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearMediaItemEnrichAttempt, id)
 	return err
 }
 
@@ -533,27 +558,6 @@ func (q *Queries) CreateMediaItem(ctx context.Context, arg CreateMediaItemParams
 	return i, err
 }
 
-const deleteMissingFilesByLibrary = `-- name: DeleteMissingFilesByLibrary :execrows
-DELETE FROM media_files
-WHERE status = 'missing'
-  AND media_item_id IN (
-      SELECT id FROM media_items WHERE library_id = $1 AND deleted_at IS NULL
-  )
-`
-
-// Promotes every status='missing' file in the library to gone:
-// hard-deletes it. This is the auto-cleanup arm of the missing-grace-
-// period flow — once a file has been gone from disk past the grace
-// window, its row is removed so it stops showing in admin views.
-// Returns the count for log surfacing.
-func (q *Queries) DeleteMissingFilesByLibrary(ctx context.Context, libraryID uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteMissingFilesByLibrary, libraryID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const editMediaItemMetadata = `-- name: EditMediaItemMetadata :one
 UPDATE media_items
 SET title          = CASE WHEN 'title' = ANY($1::text[]) THEN $2::text ELSE title END,
@@ -573,6 +577,10 @@ SET title          = CASE WHEN 'title' = ANY($1::text[]) THEN $2::text ELSE titl
         FROM unnest(locked_fields || $12::text[]) AS f
         WHERE f <> ALL($13::text[])
         ORDER BY f),
+    -- An album or artist that nothing was found for may be known by its new title.
+    last_enrich_attempted_at = CASE WHEN type IN ('album', 'artist')
+                                         AND 'title' = ANY($1::text[]) AND title <> $2::text
+                                    THEN NULL ELSE last_enrich_attempted_at END,
     updated_at     = NOW()
 WHERE id = $14 AND deleted_at IS NULL
 RETURNING id, library_id, type, title, sort_title, original_title, year,
@@ -721,103 +729,6 @@ func (q *Queries) FillTrackPosition(ctx context.Context, arg FillTrackPositionPa
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const findShowByFolderPrefix = `-- name: FindShowByFolderPrefix :one
-SELECT show.id, show.library_id, show.type, show.title, show.sort_title, show.original_title, show.year,
-       show.summary, show.tagline, show.rating, show.audience_rating, show.content_rating, show.duration_ms,
-       show.genres, show.tags, show.tmdb_id, show.tvdb_id, show.imdb_id, show.musicbrainz_id,
-       show.parent_id, show.index, show.poster_path, show.fanart_path, show.thumb_path,
-       show.originally_available_at, show.created_at, show.updated_at, show.deleted_at
-FROM media_files mf
-JOIN media_items ep     ON ep.id = mf.media_item_id AND ep.deleted_at IS NULL
-JOIN media_items season ON season.id = ep.parent_id AND season.deleted_at IS NULL
-JOIN media_items show   ON show.id = season.parent_id AND show.deleted_at IS NULL
-WHERE mf.status = 'active'
-  AND mf.file_path LIKE $1::TEXT || '%' ESCAPE '\'
-  AND show.library_id = $2
-  AND show.type = 'show'
-LIMIT 1
-`
-
-type FindShowByFolderPrefixParams struct {
-	FolderPrefix string    `json:"folder_prefix"`
-	LibraryID    uuid.UUID `json:"library_id"`
-}
-
-type FindShowByFolderPrefixRow struct {
-	ID                    uuid.UUID          `json:"id"`
-	LibraryID             uuid.UUID          `json:"library_id"`
-	Type                  string             `json:"type"`
-	Title                 string             `json:"title"`
-	SortTitle             string             `json:"sort_title"`
-	OriginalTitle         *string            `json:"original_title"`
-	Year                  *int32             `json:"year"`
-	Summary               *string            `json:"summary"`
-	Tagline               *string            `json:"tagline"`
-	Rating                pgtype.Numeric     `json:"rating"`
-	AudienceRating        pgtype.Numeric     `json:"audience_rating"`
-	ContentRating         *string            `json:"content_rating"`
-	DurationMs            *int64             `json:"duration_ms"`
-	Genres                []string           `json:"genres"`
-	Tags                  []string           `json:"tags"`
-	TmdbID                *int32             `json:"tmdb_id"`
-	TvdbID                *int32             `json:"tvdb_id"`
-	ImdbID                *string            `json:"imdb_id"`
-	MusicbrainzID         pgtype.UUID        `json:"musicbrainz_id"`
-	ParentID              pgtype.UUID        `json:"parent_id"`
-	Index                 *int32             `json:"index"`
-	PosterPath            *string            `json:"poster_path"`
-	FanartPath            *string            `json:"fanart_path"`
-	ThumbPath             *string            `json:"thumb_path"`
-	OriginallyAvailableAt pgtype.Date        `json:"originally_available_at"`
-	CreatedAt             pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
-	DeletedAt             pgtype.Timestamptz `json:"deleted_at"`
-}
-
-// Resolves the canonical show row for a show folder by walking up from any
-// active file already attached under that folder (file -> episode -> season
-// -> show). This survives Fix Match renames: the folder "The Floor US"
-// keeps resolving to the row TMDB renamed to "The Floor", because that
-// row's existing episode files live in the folder. Without it, every new
-// episode imported after a rename re-created an unmatched duplicate show
-// from the folder title. folder_prefix must be LIKE-escaped by the caller
-// and end with the path separator.
-func (q *Queries) FindShowByFolderPrefix(ctx context.Context, arg FindShowByFolderPrefixParams) (FindShowByFolderPrefixRow, error) {
-	row := q.db.QueryRow(ctx, findShowByFolderPrefix, arg.FolderPrefix, arg.LibraryID)
-	var i FindShowByFolderPrefixRow
-	err := row.Scan(
-		&i.ID,
-		&i.LibraryID,
-		&i.Type,
-		&i.Title,
-		&i.SortTitle,
-		&i.OriginalTitle,
-		&i.Year,
-		&i.Summary,
-		&i.Tagline,
-		&i.Rating,
-		&i.AudienceRating,
-		&i.ContentRating,
-		&i.DurationMs,
-		&i.Genres,
-		&i.Tags,
-		&i.TmdbID,
-		&i.TvdbID,
-		&i.ImdbID,
-		&i.MusicbrainzID,
-		&i.ParentID,
-		&i.Index,
-		&i.PosterPath,
-		&i.FanartPath,
-		&i.ThumbPath,
-		&i.OriginallyAvailableAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.DeletedAt,
-	)
-	return i, err
 }
 
 const findTopLevelItemByTitleYear = `-- name: FindTopLevelItemByTitleYear :one
@@ -1125,72 +1036,6 @@ WHERE id = $1
 // ── Media Files ───────────────────────────────────────────────────────────────
 func (q *Queries) GetMediaFile(ctx context.Context, id uuid.UUID) (MediaFile, error) {
 	row := q.db.QueryRow(ctx, getMediaFile, id)
-	var i MediaFile
-	err := row.Scan(
-		&i.ID,
-		&i.MediaItemID,
-		&i.FilePath,
-		&i.FileSize,
-		&i.Container,
-		&i.VideoCodec,
-		&i.AudioCodec,
-		&i.ResolutionW,
-		&i.ResolutionH,
-		&i.Bitrate,
-		&i.HdrType,
-		&i.FrameRate,
-		&i.AudioStreams,
-		&i.SubtitleStreams,
-		&i.Chapters,
-		&i.FileHash,
-		&i.Status,
-		&i.MissingSince,
-		&i.ScannedAt,
-		&i.CreatedAt,
-		&i.DurationMs,
-		&i.BitDepth,
-		&i.SampleRate,
-		&i.ChannelLayout,
-		&i.Lossless,
-		&i.ReplaygainTrackGain,
-		&i.ReplaygainTrackPeak,
-		&i.ReplaygainAlbumGain,
-		&i.ReplaygainAlbumPeak,
-		&i.VideoBitDepth,
-		&i.IntegrityStatus,
-		&i.IntegrityCheckedAt,
-		&i.IntegrityDetail,
-		&i.DvProfile,
-		&i.Edition,
-		&i.PartIndex,
-		&i.ReplaygainSource,
-		&i.VideoProfile,
-		&i.VideoLevel,
-	)
-	return i, err
-}
-
-const getMediaFileByHash = `-- name: GetMediaFileByHash :one
-SELECT id, media_item_id, file_path, file_size, container, video_codec,
-       audio_codec, resolution_w, resolution_h, bitrate, hdr_type, frame_rate,
-       audio_streams, subtitle_streams, chapters, file_hash,
-       status, missing_since, scanned_at, created_at, duration_ms,
-       bit_depth, sample_rate, channel_layout, lossless,
-       replaygain_track_gain, replaygain_track_peak,
-       replaygain_album_gain, replaygain_album_peak, video_bit_depth,
-       integrity_status, integrity_checked_at, integrity_detail, dv_profile,
-       edition, part_index, replaygain_source, video_profile, video_level
-FROM media_files
-WHERE file_hash = $1 AND status = 'missing'
-ORDER BY created_at DESC
-LIMIT 1
-`
-
-// Move detection only matches against status='missing' rows now —
-// the 'deleted' arm went away when "delete = hard delete" landed
-// (those rows are gone, can't be matched).
-func (q *Queries) GetMediaFileByHash(ctx context.Context, fileHash *string) (MediaFile, error) {
-	row := q.db.QueryRow(ctx, getMediaFileByHash, fileHash)
 	var i MediaFile
 	err := row.Scan(
 		&i.ID,
@@ -1544,7 +1389,8 @@ func (q *Queries) GetMediaItemLyrics(ctx context.Context, id uuid.UUID) (GetMedi
 const getShowPostersForEpisodes = `-- name: GetShowPostersForEpisodes :many
 SELECT
     ep.id          AS episode_id,
-    show.poster_path AS show_poster_path
+    show.poster_path AS show_poster_path,
+    show.updated_at AS show_updated_at
 FROM media_items ep
 JOIN media_items season ON season.id = ep.parent_id AND season.deleted_at IS NULL
 JOIN media_items show   ON show.id   = season.parent_id AND show.deleted_at IS NULL
@@ -1556,8 +1402,9 @@ WHERE ep.id = ANY($1::uuid[])
 `
 
 type GetShowPostersForEpisodesRow struct {
-	EpisodeID      uuid.UUID `json:"episode_id"`
-	ShowPosterPath *string   `json:"show_poster_path"`
+	EpisodeID      uuid.UUID          `json:"episode_id"`
+	ShowPosterPath *string            `json:"show_poster_path"`
+	ShowUpdatedAt  pgtype.Timestamptz `json:"show_updated_at"`
 }
 
 // Resolves the show ancestor poster for a batch of episode IDs.
@@ -1578,7 +1425,7 @@ func (q *Queries) GetShowPostersForEpisodes(ctx context.Context, dollar_1 []uuid
 	items := []GetShowPostersForEpisodesRow{}
 	for rows.Next() {
 		var i GetShowPostersForEpisodesRow
-		if err := rows.Scan(&i.EpisodeID, &i.ShowPosterPath); err != nil {
+		if err := rows.Scan(&i.EpisodeID, &i.ShowPosterPath, &i.ShowUpdatedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1674,6 +1521,82 @@ func (q *Queries) HardDeleteMediaFilesForSubtree(ctx context.Context, id uuid.UU
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const isArtistRenamed = `-- name: IsArtistRenamed :one
+SELECT (older.created_at < newer.created_at
+        AND cardinality(newer.locked_fields) = 0
+        AND NOT EXISTS (
+            SELECT 1
+            FROM media_items al
+            LEFT JOIN media_items t ON t.parent_id = al.id AND t.type = 'track' AND t.deleted_at IS NULL
+            WHERE al.parent_id = newer.id
+              AND al.deleted_at IS NULL
+              AND (al.type <> 'album' OR t.created_at >= newer.created_at))
+        AND NOT EXISTS (
+            SELECT 1
+            FROM track_artists ta
+            JOIN media_items t ON t.id = ta.track_id AND t.deleted_at IS NULL
+            JOIN media_items al ON al.id = t.parent_id
+            WHERE ta.artist_id IN (older.id, newer.id)
+              AND al.parent_id NOT IN (older.id, newer.id)))::boolean AS renamed
+FROM media_items older
+JOIN media_items newer ON newer.id = $1
+WHERE older.id = $2
+`
+
+type IsArtistRenamedParams struct {
+	NewerID uuid.UUID `json:"newer_id"`
+	OlderID uuid.UUID `json:"older_id"`
+}
+
+// Whether an artist can take the place of a newer one, who has the name that the tags of
+// their songs have now. In a watched library the albums get it one after the other, and the
+// first one has made the new artist: all songs there are older than that, as they were on the
+// old one. One that an admin has edited stays, and so does a guest on songs of others.
+func (q *Queries) IsArtistRenamed(ctx context.Context, arg IsArtistRenamedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isArtistRenamed, arg.NewerID, arg.OlderID)
+	var renamed bool
+	err := row.Scan(&renamed)
+	return renamed, err
+}
+
+const isBookRenamed = `-- name: IsBookRenamed :one
+WITH RECURSIVE below AS (
+    SELECT mi.id FROM media_items mi WHERE mi.id = $1
+    UNION ALL
+    SELECT mi.id
+    FROM below
+    JOIN media_items mi ON mi.parent_id = below.id AND mi.deleted_at IS NULL
+),
+files AS (
+    SELECT mf.created_at
+    FROM below
+    JOIN media_files mf ON mf.media_item_id = below.id
+)
+SELECT (older.created_at < newer.created_at
+        AND cardinality(newer.locked_fields) = 0
+        AND EXISTS (SELECT 1 FROM files)
+        AND NOT EXISTS (SELECT 1 FROM files WHERE files.created_at >= newer.created_at))::boolean AS renamed
+FROM media_items older
+JOIN media_items newer ON newer.id = $1
+WHERE older.id = $2
+`
+
+type IsBookRenamedParams struct {
+	NewerID uuid.UUID `json:"newer_id"`
+	OlderID uuid.UUID `json:"older_id"`
+}
+
+// IsArtistRenamed for an audiobook, a chapter of it, its author or its series: whether an item can take
+// the place of a newer one, which has the name that its folder has now (media.TakePlace). If the files
+// get there one after the other, an earlier scan has made that for the first ones. The library knew all
+// files there before then.
+func (q *Queries) IsBookRenamed(ctx context.Context, arg IsBookRenamedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isBookRenamed, arg.NewerID, arg.OlderID)
+	var renamed bool
+	err := row.Scan(&renamed)
+	return renamed, err
 }
 
 const listActiveFileRefsForLibrary = `-- name: ListActiveFileRefsForLibrary :many
@@ -1778,6 +1701,398 @@ func (q *Queries) ListActiveFilesForLibrary(ctx context.Context, libraryID uuid.
 			&i.ReplaygainSource,
 			&i.VideoProfile,
 			&i.VideoLevel,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAlbumSongs = `-- name: ListAlbumSongs :many
+SELECT t.parent_id::uuid AS album_id, t.id AS track_id, t.title, t.index, t.disc_number,
+       t.year, t.musicbrainz_release_group_id, mf.file_path, mf.duration_ms
+FROM media_items t
+JOIN media_files mf ON mf.media_item_id = t.id AND mf.status = 'active'
+WHERE t.parent_id = ANY($1::uuid[])
+  AND t.type = 'track'
+  AND t.deleted_at IS NULL
+ORDER BY mf.created_at, mf.file_path
+`
+
+type ListAlbumSongsRow struct {
+	AlbumID                   uuid.UUID   `json:"album_id"`
+	TrackID                   uuid.UUID   `json:"track_id"`
+	Title                     string      `json:"title"`
+	Index                     *int32      `json:"index"`
+	DiscNumber                *int32      `json:"disc_number"`
+	Year                      *int32      `json:"year"`
+	MusicbrainzReleaseGroupID pgtype.UUID `json:"musicbrainz_release_group_id"`
+	FilePath                  string      `json:"file_path"`
+	DurationMs                *int64      `json:"duration_ms"`
+}
+
+// The active files of these albums, the oldest first, with what they say about the
+// album that they are from (media.sameAlbum).
+func (q *Queries) ListAlbumSongs(ctx context.Context, albumIds []uuid.UUID) ([]ListAlbumSongsRow, error) {
+	rows, err := q.db.Query(ctx, listAlbumSongs, albumIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAlbumSongsRow{}
+	for rows.Next() {
+		var i ListAlbumSongsRow
+		if err := rows.Scan(
+			&i.AlbumID,
+			&i.TrackID,
+			&i.Title,
+			&i.Index,
+			&i.DiscNumber,
+			&i.Year,
+			&i.MusicbrainzReleaseGroupID,
+			&i.FilePath,
+			&i.DurationMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAlbumsDatedLikeAnother = `-- name: ListAlbumsDatedLikeAnother :many
+SELECT DISTINCT ON (a.id) a.id, other.id AS other_id
+FROM media_items a
+JOIN media_items other ON other.parent_id = a.parent_id
+                      AND other.title_fold = a.title_fold
+                      AND other.type = 'album'
+                      AND other.deleted_at IS NULL
+                      AND other.id <> a.id
+JOIN media_items theirs ON theirs.parent_id = other.id
+                       AND theirs.type = 'track'
+                       AND theirs.deleted_at IS NULL
+                       AND theirs.year = a.year
+WHERE a.library_id = $1
+  AND a.type = 'album'
+  AND a.deleted_at IS NULL
+  AND NOT ('year' = ANY(a.locked_fields))
+  AND EXISTS (
+      SELECT 1 FROM media_items own
+      WHERE own.parent_id = a.id AND own.type = 'track' AND own.deleted_at IS NULL AND own.year IS NOT NULL
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM media_items own
+      WHERE own.parent_id = a.id AND own.type = 'track' AND own.deleted_at IS NULL AND own.year = a.year
+  )
+ORDER BY a.id, other.created_at, other.id
+`
+
+type ListAlbumsDatedLikeAnotherRow struct {
+	ID      uuid.UUID `json:"id"`
+	OtherID uuid.UUID `json:"other_id"`
+}
+
+// The albums of a library that have the year of another one with their title and artist,
+// and none of their own songs has it. TheAudioDB mostly knows one album of a title, and
+// up to v3.2.1 all of them got what it says about that one (scanner.giveOwnMetadata).
+func (q *Queries) ListAlbumsDatedLikeAnother(ctx context.Context, libraryID uuid.UUID) ([]ListAlbumsDatedLikeAnotherRow, error) {
+	rows, err := q.db.Query(ctx, listAlbumsDatedLikeAnother, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAlbumsDatedLikeAnotherRow{}
+	for rows.Next() {
+		var i ListAlbumsDatedLikeAnotherRow
+		if err := rows.Scan(&i.ID, &i.OtherID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAlbumsWithSongs = `-- name: ListAlbumsWithSongs :many
+WITH found AS (
+    SELECT t.parent_id AS album_id, count(DISTINCT lower(t.title)) AS songs, false AS own
+    FROM unnest($2::text[]) AS wanted(title)
+    JOIN media_items t ON lower(t.title) = lower(wanted.title)
+    WHERE t.library_id = $3
+      AND t.type = 'track'
+      AND t.deleted_at IS NULL
+    GROUP BY t.parent_id
+    UNION ALL
+    SELECT al.id, 0, true
+    FROM media_items ar
+    JOIN media_items al ON al.parent_id = ar.id
+    WHERE ar.library_id = $3
+      AND ar.type = 'artist'
+      AND ar.parent_id IS NULL
+      AND ar.deleted_at IS NULL
+      AND normalize_dedupe_title(ar.title) = normalize_dedupe_title($4::text)
+      -- Nothing is left of a name in another script.
+      AND (normalize_dedupe_title(ar.title) <> '' OR ar.title = $4::text)
+),
+albums AS (
+    SELECT found.album_id, max(found.songs) AS songs, bool_or(found.own) AS own
+    FROM found
+    GROUP BY found.album_id
+)
+SELECT al.id, al.title, ar.id AS artist_id, ar.title AS artist
+FROM albums
+JOIN media_items al ON al.id = albums.album_id AND al.type = 'album' AND al.deleted_at IS NULL
+JOIN media_items ar ON ar.id = al.parent_id AND ar.deleted_at IS NULL
+ORDER BY albums.songs DESC, (albums.own OR lower(al.title) = lower($1::text)) DESC, al.created_at, al.id
+LIMIT 200
+`
+
+type ListAlbumsWithSongsParams struct {
+	Title     string    `json:"title"`
+	Titles    []string  `json:"titles"`
+	LibraryID uuid.UUID `json:"library_id"`
+	Artist    string    `json:"artist"`
+}
+
+type ListAlbumsWithSongsRow struct {
+	ID       uuid.UUID `json:"id"`
+	Title    string    `json:"title"`
+	ArtistID uuid.UUID `json:"artist_id"`
+	Artist   string    `json:"artist"`
+}
+
+// The albums of a library that have songs with these titles, and those of an artist, the
+// ones with the most of the songs first. New files can be from one of them, if a tagging
+// program has given them other tags and other names in one go (media.FormerSongs).
+func (q *Queries) ListAlbumsWithSongs(ctx context.Context, arg ListAlbumsWithSongsParams) ([]ListAlbumsWithSongsRow, error) {
+	rows, err := q.db.Query(ctx, listAlbumsWithSongs,
+		arg.Title,
+		arg.Titles,
+		arg.LibraryID,
+		arg.Artist,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAlbumsWithSongsRow{}
+	for rows.Next() {
+		var i ListAlbumsWithSongsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.ArtistID,
+			&i.Artist,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAudiobookNamesakes = `-- name: ListAudiobookNamesakes :many
+SELECT mi.id, COALESCE(mi.original_title, '')::text AS first_author, mi.deleted_at,
+       COALESCE(author.title, '')::text AS author, COALESCE(series.title, '')::text AS series,
+       ('title' = ANY(COALESCE(series.locked_fields, '{}')))::boolean AS series_retitled,
+       ARRAY(
+           SELECT c.index FROM media_items c
+           WHERE c.parent_id = mi.id AND c.type = 'audiobook_chapter' AND c.deleted_at IS NOT NULL AND c.index IS NOT NULL
+           ORDER BY c.index
+       )::int[] AS hidden_chapters
+FROM media_items mi
+LEFT JOIN media_items series ON series.id = mi.parent_id AND series.type = 'book_series'
+LEFT JOIN media_items author ON author.id = COALESCE(series.parent_id, mi.parent_id)
+WHERE mi.library_id = $1
+  AND mi.type = 'audiobook'
+  AND normalize_dedupe_title(mi.title) <> ''
+  AND normalize_dedupe_title(mi.title) IN (SELECT normalize_dedupe_title(t) FROM unnest($2::text[]) AS t)
+ORDER BY mi.created_at, mi.id
+`
+
+type ListAudiobookNamesakesParams struct {
+	LibraryID uuid.UUID `json:"library_id"`
+	Titles    []string  `json:"titles"`
+}
+
+type ListAudiobookNamesakesRow struct {
+	ID             uuid.UUID          `json:"id"`
+	FirstAuthor    string             `json:"first_author"`
+	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
+	Author         string             `json:"author"`
+	Series         string             `json:"series"`
+	SeriesRetitled bool               `json:"series_retitled"`
+	HiddenChapters []int32            `json:"hidden_chapters"`
+}
+
+// The audiobooks of a library that have one of these titles, with their authors and series, the oldest
+// first. The hidden ones, too: up to v3.2.1, a scan hid all of them but one (scanner.takeBooksApart).
+// hidden_chapters has the numbers of those that it hid then: the one that stayed had a chapter with that.
+func (q *Queries) ListAudiobookNamesakes(ctx context.Context, arg ListAudiobookNamesakesParams) ([]ListAudiobookNamesakesRow, error) {
+	rows, err := q.db.Query(ctx, listAudiobookNamesakes, arg.LibraryID, arg.Titles)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAudiobookNamesakesRow{}
+	for rows.Next() {
+		var i ListAudiobookNamesakesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.FirstAuthor,
+			&i.DeletedAt,
+			&i.Author,
+			&i.Series,
+			&i.SeriesRetitled,
+			&i.HiddenChapters,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAudiobooksOfOneFolder = `-- name: ListAudiobooksOfOneFolder :many
+WITH books AS (
+    SELECT chapter.parent_id AS id, min(regexp_replace(mf.file_path, '[^/\\]+$', '')) AS folder
+    FROM media_items chapter
+    JOIN media_files mf ON mf.media_item_id = chapter.id AND mf.status = 'active'
+    WHERE chapter.library_id = $1
+      AND chapter.type = 'audiobook_chapter'
+      AND chapter.deleted_at IS NULL
+    GROUP BY chapter.parent_id
+    HAVING count(DISTINCT regexp_replace(mf.file_path, '[^/\\]+$', '')) = 1
+),
+ranked AS (
+    SELECT mi.id,
+           FIRST_VALUE(mi.id) OVER w AS survivor_id,
+           ROW_NUMBER()       OVER w AS rn
+    FROM books
+    JOIN media_items mi ON mi.id = books.id AND mi.type = 'audiobook' AND mi.deleted_at IS NULL
+    LEFT JOIN media_items series ON series.id = mi.parent_id AND series.type = 'book_series'
+    LEFT JOIN media_items author ON author.id = COALESCE(series.parent_id, mi.parent_id)
+    WHERE books.folder IN (SELECT b.folder FROM books b GROUP BY b.folder HAVING count(*) > 1)
+    WINDOW w AS (
+        PARTITION BY books.folder
+        ORDER BY (cardinality(mi.locked_fields) > 0 OR COALESCE(cardinality(author.locked_fields), 0) > 0 OR COALESCE(cardinality(series.locked_fields), 0) > 0) DESC,
+                 (mi.poster_path IS NOT NULL) DESC, (mi.tmdb_id IS NOT NULL) DESC, mi.created_at, mi.id
+    )
+)
+SELECT ranked.id AS loser_id, ranked.survivor_id::uuid AS survivor_id
+FROM ranked
+WHERE ranked.rn > 1
+`
+
+type ListAudiobooksOfOneFolderRow struct {
+	LoserID    uuid.UUID `json:"loser_id"`
+	SurvivorID uuid.UUID `json:"survivor_id"`
+}
+
+// The live audiobooks of a library whose chapters all lie in one folder, together with those of another
+// one: they are the same book. Up to v2.4, the tags of each file said who it was by, and a new file got
+// another entry than the others if an admin had given the book, its author or its series another title.
+// Which one stays is as in ListAudiobooksOfOneTitle.
+func (q *Queries) ListAudiobooksOfOneFolder(ctx context.Context, libraryID uuid.UUID) ([]ListAudiobooksOfOneFolderRow, error) {
+	rows, err := q.db.Query(ctx, listAudiobooksOfOneFolder, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAudiobooksOfOneFolderRow{}
+	for rows.Next() {
+		var i ListAudiobooksOfOneFolderRow
+		if err := rows.Scan(&i.LoserID, &i.SurvivorID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAudiobooksOfOneTitle = `-- name: ListAudiobooksOfOneTitle :many
+WITH books AS (
+    SELECT mi.id, mi.parent_id, mi.year, mi.original_title, mi.created_at,
+           mi.poster_path IS NOT NULL        AS has_poster,
+           mi.tmdb_id IS NOT NULL            AS has_id,
+           cardinality(mi.locked_fields) > 0 AS edited,
+           normalize_dedupe_title(mi.title)  AS title_key
+    FROM media_items mi
+    WHERE mi.library_id = $1
+      AND mi.type = 'audiobook'
+      AND mi.deleted_at IS NULL
+)
+SELECT books.id, books.title_key::text AS title_key, books.year, COALESCE(books.original_title, '')::text AS first_author,
+       author.id AS author_id, COALESCE(author.title, '')::text AS author,
+       series.id AS series_id, COALESCE(series.title, '')::text AS series
+FROM books
+LEFT JOIN media_items series ON series.id = books.parent_id AND series.type = 'book_series'
+LEFT JOIN media_items author ON author.id = COALESCE(series.parent_id, books.parent_id)
+WHERE books.title_key <> ''
+  AND books.title_key IN (SELECT b.title_key FROM books b GROUP BY b.title_key HAVING count(*) > 1)
+  AND (EXISTS (SELECT 1 FROM media_files mf WHERE mf.media_item_id = books.id AND mf.status = 'active')
+       OR EXISTS (
+           SELECT 1 FROM media_items chapter
+           JOIN media_files mf ON mf.media_item_id = chapter.id AND mf.status = 'active'
+           WHERE chapter.parent_id = books.id AND chapter.deleted_at IS NULL
+       ))
+ORDER BY books.title_key,
+         (books.edited OR COALESCE(cardinality(author.locked_fields), 0) > 0 OR COALESCE(cardinality(series.locked_fields), 0) > 0) DESC,
+         books.has_poster DESC, books.has_id DESC, books.created_at, books.id
+`
+
+type ListAudiobooksOfOneTitleRow struct {
+	ID          uuid.UUID   `json:"id"`
+	TitleKey    string      `json:"title_key"`
+	Year        *int32      `json:"year"`
+	FirstAuthor string      `json:"first_author"`
+	AuthorID    pgtype.UUID `json:"author_id"`
+	Author      string      `json:"author"`
+	SeriesID    pgtype.UUID `json:"series_id"`
+	Series      string      `json:"series"`
+}
+
+// The live audiobooks of a library that share their title with another one, and have files. Whether two
+// of them are one book is up to who they are by, and from what series (scanner.mergeAudiobooks).
+//
+// The books of one title follow each other, and the one that others are merged into comes first: one
+// that an admin has edited, or its author or series, then one with a cover, and else the oldest.
+func (q *Queries) ListAudiobooksOfOneTitle(ctx context.Context, libraryID uuid.UUID) ([]ListAudiobooksOfOneTitleRow, error) {
+	rows, err := q.db.Query(ctx, listAudiobooksOfOneTitle, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAudiobooksOfOneTitleRow{}
+	for rows.Next() {
+		var i ListAudiobooksOfOneTitleRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TitleKey,
+			&i.Year,
+			&i.FirstAuthor,
+			&i.AuthorID,
+			&i.Author,
+			&i.SeriesID,
+			&i.Series,
 		); err != nil {
 			return nil, err
 		}
@@ -1904,7 +2219,10 @@ WITH rows AS (
            m.original_title, m.year, m.summary, m.tagline, m.rating, m.audience_rating,
            m.content_rating, m.duration_ms, m.genres, m.tags, m.tmdb_id, m.tvdb_id, m.imdb_id,
            m.musicbrainz_id, m.parent_id, m.index, m.poster_path, m.fanart_path, m.thumb_path,
-           m.originally_available_at, m.created_at, m.updated_at, m.deleted_at,
+           m.originally_available_at, m.created_at,
+           -- The version of the pictures that the tile shows, the show's too.
+           GREATEST(m.updated_at, parent.updated_at, grandparent.updated_at)::timestamptz AS updated_at,
+           m.deleted_at,
            ws.position_ms AS view_offset,
            ws.duration_ms AS view_duration,
            ws.last_activity_at AS last_watched_at,
@@ -2136,6 +2454,7 @@ const listDuplicateChildItems = `-- name: ListDuplicateChildItems :many
 WITH normalized AS (
     SELECT id, parent_id, type, year, tmdb_id, tvdb_id, musicbrainz_id,
            poster_path, created_at,
+           (type IN ('audiobook', 'book_series') AND 'title' = ANY(locked_fields)) AS retitled,
            normalize_dedupe_title(CASE WHEN type = 'audiobook' THEN title
                                        ELSE coalesce(NULLIF(original_title, ''), title) END) AS norm
     FROM media_items
@@ -2145,7 +2464,7 @@ WITH normalized AS (
       AND ($2::uuid IS NULL OR parent_id = $2)
 ),
 ranked AS (
-    SELECT id, parent_id, norm, year,
+    SELECT id, parent_id, type, norm, year,
            FIRST_VALUE(id)   OVER w AS survivor_id,
            FIRST_VALUE(year) OVER w AS survivor_year,
            ROW_NUMBER()      OVER w AS rn
@@ -2153,9 +2472,10 @@ ranked AS (
     WHERE norm <> ''
     WINDOW w AS (
         PARTITION BY parent_id, norm
-        ORDER BY (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL OR musicbrainz_id IS NOT NULL) DESC,
+        ORDER BY retitled DESC,
+                 (type <> 'album' AND (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL OR musicbrainz_id IS NOT NULL)) DESC,
                  (poster_path IS NOT NULL) DESC,
-                 (year IS NOT NULL) DESC,
+                 (type <> 'album' AND year IS NOT NULL) DESC,
                  created_at ASC,
                  id ASC
     )
@@ -2163,7 +2483,8 @@ ranked AS (
 SELECT id AS loser_id, survivor_id::uuid AS survivor_id
 FROM ranked
 WHERE rn > 1
-  AND (year IS NULL OR survivor_year IS NULL OR year = survivor_year)
+  AND (type = 'album' OR year IS NULL OR survivor_year IS NULL OR year = survivor_year)
+ORDER BY parent_id, norm, rn
 `
 
 type ListDuplicateChildItemsParams struct {
@@ -2184,6 +2505,10 @@ type ListDuplicateChildItemsRow struct {
 // ampersand/and, and non-alphanumeric characters. Survivor is the most
 // enriched row (external ids > poster > year > oldest). Year mismatches
 // block the merge so a re-release with a different year stays distinct.
+// Except albums: their songs say whether they are one (media.sameAlbums),
+// and those of one album can have several years. Of these the oldest one
+// with a poster survives, with its plays: another has a year or an id only
+// because its tags are newer.
 // Child rows can rely on original_title (album-tag spellings vary), so
 // coalesce to original_title first. The bracket-strip and season-marker
 // regexes inside normalize_dedupe_title() are no-ops on child titles
@@ -2191,7 +2516,8 @@ type ListDuplicateChildItemsRow struct {
 // using the same function is safe and keeps one definition.
 // Except audiobooks: their original_title holds the author (the scanner
 // stashes it there), so it would make every book by one author a
-// "duplicate" of the others. They compare by title alone.
+// "duplicate" of the others. They compare by title alone. One that an admin
+// has given the title of another one goes first, and so does a series.
 func (q *Queries) ListDuplicateChildItems(ctx context.Context, arg ListDuplicateChildItemsParams) ([]ListDuplicateChildItemsRow, error) {
 	rows, err := q.db.Query(ctx, listDuplicateChildItems, arg.Type, arg.ParentID)
 	if err != nil {
@@ -2215,6 +2541,7 @@ func (q *Queries) ListDuplicateChildItems(ctx context.Context, arg ListDuplicate
 const listDuplicateTopLevelItems = `-- name: ListDuplicateTopLevelItems :many
 WITH normalized AS (
     SELECT id, library_id, type, year, tmdb_id, tvdb_id, poster_path, created_at,
+           (type = 'book_author' AND 'title' = ANY(locked_fields)) AS retitled,
            normalize_dedupe_title(title) AS norm
     FROM media_items
     WHERE type = $1
@@ -2231,7 +2558,8 @@ ranked AS (
     WHERE norm <> ''
     WINDOW w AS (
         PARTITION BY library_id, norm
-        ORDER BY (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL) DESC,
+        ORDER BY retitled DESC,
+                 (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL) DESC,
                  (poster_path IS NOT NULL) DESC,
                  (year IS NOT NULL) DESC,
                  created_at ASC,
@@ -2269,7 +2597,9 @@ type ListDuplicateTopLevelItemsRow struct {
 // "Dune Prophecy"), & vs "and" ("Law & Order" vs "Law and Order"), and
 // HTML-escaped ampersands ("Love &amp; Death" vs "Love & Death").
 // Returns one row per loser with the survivor_id. Survivor is the most
-// enriched row (has external IDs > has poster > has year > oldest). Rows
+// enriched row (has external IDs > has poster > has year > oldest). An author
+// of audiobooks that an admin has given the title of another one goes first:
+// it says that the files of both belong there (scanner.goesBy). Rows
 // whose year conflicts with the survivor's year are NOT merged, so
 // two distinct shows that happen to share a title (e.g. "Heroes" 2006 and
 // "Heroes" 2024) stay separate.
@@ -2319,6 +2649,7 @@ scope_norms AS (
 ),
 normalized AS (
     SELECT m.id, m.library_id, m.type, m.year, m.tmdb_id, m.tvdb_id, m.poster_path, m.created_at,
+           (m.type = 'book_author' AND 'title' = ANY(m.locked_fields)) AS retitled,
            normalize_dedupe_title(m.title) AS norm
     FROM media_items m
     WHERE m.type = $2
@@ -2336,7 +2667,8 @@ ranked AS (
     WHERE norm <> ''
     WINDOW w AS (
         PARTITION BY library_id, norm
-        ORDER BY (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL) DESC,
+        ORDER BY retitled DESC,
+                 (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL) DESC,
                  (poster_path IS NOT NULL) DESC,
                  (year IS NOT NULL) DESC,
                  created_at ASC,
@@ -2390,7 +2722,21 @@ func (q *Queries) ListDuplicateTopLevelItemsIn(ctx context.Context, arg ListDupl
 }
 
 const listEmptyBookAuthors = `-- name: ListEmptyBookAuthors :many
-SELECT id
+WITH empty_series AS (
+    SELECT mi.id
+    FROM media_items mi
+    WHERE mi.type = 'book_series'
+      AND mi.library_id = $1
+      AND mi.deleted_at IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM media_items child
+          WHERE child.parent_id = mi.id
+            AND child.deleted_at IS NULL
+      )
+)
+SELECT id FROM empty_series
+UNION ALL
+SELECT mi.id
 FROM media_items mi
 WHERE mi.type = 'book_author'
   AND mi.library_id = $1
@@ -2399,13 +2745,12 @@ WHERE mi.type = 'book_author'
       SELECT 1 FROM media_items child
       WHERE child.parent_id = mi.id
         AND child.deleted_at IS NULL
+        AND child.id NOT IN (SELECT empty_series.id FROM empty_series)
   )
 `
 
-// book_author rows in a library with no remaining live children
-// (audiobook or book_series). After cross-parent audiobook merges
-// reparent chapters away from a duplicate author, that author is left
-// empty — soft-deleting it removes the orphan author tile.
+// The authors and the series in a library of audiobooks that no book is left of: the last one was
+// moved, or merged into another one. The scan hides them (PruneEmptyBookAuthors).
 func (q *Queries) ListEmptyBookAuthors(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listEmptyBookAuthors, libraryID)
 	if err != nil {
@@ -2419,6 +2764,41 @@ func (q *Queries) ListEmptyBookAuthors(ctx context.Context, libraryID uuid.UUID)
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFilePathsBelow = `-- name: ListFilePathsBelow :many
+WITH RECURSIVE below AS (
+    SELECT mi.id FROM media_items mi WHERE mi.id = $1
+    UNION ALL
+    SELECT mi.id
+    FROM below
+    JOIN media_items mi ON mi.parent_id = below.id AND mi.deleted_at IS NULL
+)
+SELECT mf.file_path
+FROM below
+JOIN media_files mf ON mf.media_item_id = below.id AND mf.status = 'active'
+ORDER BY mf.file_path
+`
+
+// The active files of an item and of all items below it.
+func (q *Queries) ListFilePathsBelow(ctx context.Context, id uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listFilePathsBelow, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var file_path string
+		if err := rows.Scan(&file_path); err != nil {
+			return nil, err
+		}
+		items = append(items, file_path)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -2602,6 +2982,60 @@ func (q *Queries) ListFilesForIntegrityCheck(ctx context.Context, arg ListFilesF
 	return items, nil
 }
 
+const listFilesWithHash = `-- name: ListFilesWithHash :many
+SELECT mf.id, mf.media_item_id, mf.file_path, mf.status
+FROM media_files mf
+JOIN media_items mi ON mi.id = mf.media_item_id
+WHERE mi.library_id = $1
+  AND mf.file_hash = $2
+ORDER BY (right(mf.file_path, length($3::text)) = $3::text) DESC,
+         (mf.status = 'missing') DESC, mf.missing_since DESC, mf.created_at DESC
+LIMIT 10
+`
+
+type ListFilesWithHashParams struct {
+	LibraryID uuid.UUID `json:"library_id"`
+	FileHash  *string   `json:"file_hash"`
+	PathEnd   string    `json:"path_end"`
+}
+
+type ListFilesWithHashRow struct {
+	ID          uuid.UUID `json:"id"`
+	MediaItemID uuid.UUID `json:"media_item_id"`
+	FilePath    string    `json:"file_path"`
+	Status      string    `json:"status"`
+}
+
+// What a file that is new to a scan may have been before: the library's files with
+// this content. For those that aren't missing the scan looks whether they are still
+// there (media.MoveMissingFile). Only within a library: in another one the file is new.
+// And only a few, as many files can have the same content: first those whose path ends
+// like that of the new one (path_end), and of these the missing ones.
+func (q *Queries) ListFilesWithHash(ctx context.Context, arg ListFilesWithHashParams) ([]ListFilesWithHashRow, error) {
+	rows, err := q.db.Query(ctx, listFilesWithHash, arg.LibraryID, arg.FileHash, arg.PathEnd)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListFilesWithHashRow{}
+	for rows.Next() {
+		var i ListFilesWithHashRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.MediaItemID,
+			&i.FilePath,
+			&i.Status,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listFoldedTrackItemIDs = `-- name: ListFoldedTrackItemIDs :many
 SELECT mf.media_item_id
 FROM media_files mf
@@ -2695,79 +3129,151 @@ func (q *Queries) ListGenresWithCounts(ctx context.Context, arg ListGenresWithCo
 	return items, nil
 }
 
-const listLibraryAudiobookDuplicates = `-- name: ListLibraryAudiobookDuplicates :many
-WITH normalized AS (
-    SELECT mi.id, mi.parent_id, mi.year, mi.poster_path, mi.tmdb_id, mi.created_at,
-           -- Title alone: an audiobook's original_title is its author.
-           normalize_dedupe_title(mi.title) AS norm,
-           EXISTS (
-               SELECT 1 FROM media_files mf
-               WHERE mf.media_item_id = mi.id
-                 AND mf.status = 'active'
-           ) OR EXISTS (
-               SELECT 1 FROM media_items child
-               JOIN media_files mf ON mf.media_item_id = child.id AND mf.status = 'active'
-               WHERE child.parent_id = mi.id
-                 AND child.deleted_at IS NULL
-           ) AS has_content
+const listItemFilePaths = `-- name: ListItemFilePaths :many
+WITH RECURSIVE below AS (
+    SELECT mi.id AS item_id, mi.id
     FROM media_items mi
-    WHERE mi.type = 'audiobook'
-      AND mi.library_id = $1
+    JOIN libraries l ON l.id = mi.library_id
+    WHERE mi.library_id = $1
+      AND mi.type = $2
+      AND mi.parent_id IS NULL
       AND mi.deleted_at IS NULL
+      AND l.type <> 'dvr'
+    UNION ALL
+    SELECT below.item_id, mi.id
+    FROM below
+    JOIN media_items mi ON mi.parent_id = below.id AND mi.deleted_at IS NULL
 ),
-ranked AS (
-    SELECT id, parent_id, year,
-           FIRST_VALUE(id)   OVER w AS survivor_id,
-           FIRST_VALUE(year) OVER w AS survivor_year,
-           ROW_NUMBER()      OVER w AS rn
-    FROM normalized
-    WHERE norm <> ''
-    WINDOW w AS (
-        PARTITION BY norm
-        ORDER BY has_content DESC,
-                 (poster_path IS NOT NULL) DESC,
-                 (tmdb_id IS NOT NULL) DESC,
-                 created_at ASC,
-                 id ASC
-    )
+items AS (
+    SELECT below.item_id, array_agg(mf.file_path ORDER BY mf.file_path)::text[] AS file_paths
+    FROM below
+    JOIN media_files mf ON mf.media_item_id = below.id AND mf.status = 'active'
+    GROUP BY below.item_id
 )
-SELECT id AS loser_id, survivor_id::uuid AS survivor_id
-FROM ranked
-WHERE rn > 1
-  AND (year IS NULL OR survivor_year IS NULL OR year = survivor_year)
+SELECT mi.id, mi.type, mi.tmdb_id, items.file_paths
+FROM items
+JOIN media_items mi ON mi.id = items.item_id
+ORDER BY (mi.tmdb_id IS NOT NULL) DESC, mi.created_at, mi.id
 `
 
-type ListLibraryAudiobookDuplicatesRow struct {
-	LoserID    uuid.UUID `json:"loser_id"`
-	SurvivorID uuid.UUID `json:"survivor_id"`
+type ListItemFilePathsParams struct {
+	LibraryID uuid.UUID `json:"library_id"`
+	Type      string    `json:"type"`
 }
 
-// Cross-parent dedup for audiobook rows in one library: finds
-// audiobook rows whose normalized title collides regardless of which
-// author/series they're parented under. Catches the case where the
-// same physical book got scanned under two different book_author rows
-// (the inconsistent-AlbumArtist case where some chapter files tag the
-// author as "Graphic Audio LLC." and others as "Sarah J. Maas").
+type ListItemFilePathsRow struct {
+	ID        uuid.UUID `json:"id"`
+	Type      string    `json:"type"`
+	TmdbID    *int32    `json:"tmdb_id"`
+	FilePaths []string  `json:"file_paths"`
+}
+
+// The live items of one type at the top of a library, with the paths of their
+// active files or of those of the items below them. A new file that is named like
+// one of these, which isn't there any more, has replaced it (media.takeOver).
 //
-// Survivor preference is "the row a user can actually play":
-//  1. has streamable content (own files OR chapter children with files)
-//  2. has poster_path
-//  3. has external IDs (tmdb)
-//  4. oldest (created_at)
-//
-// A phantom row (no files, no chapters) under the wrong author always
-// loses to the working row under the right author, so the merge
-// reparents the chapters into the rightful author's audiobook tile.
-func (q *Queries) ListLibraryAudiobookDuplicates(ctx context.Context, libraryID uuid.UUID) ([]ListLibraryAudiobookDuplicatesRow, error) {
-	rows, err := q.db.Query(ctx, listLibraryAudiobookDuplicates, libraryID)
+// None in a DVR library, as in ListRememberedItems.
+func (q *Queries) ListItemFilePaths(ctx context.Context, arg ListItemFilePathsParams) ([]ListItemFilePathsRow, error) {
+	rows, err := q.db.Query(ctx, listItemFilePaths, arg.LibraryID, arg.Type)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListLibraryAudiobookDuplicatesRow{}
+	items := []ListItemFilePathsRow{}
 	for rows.Next() {
-		var i ListLibraryAudiobookDuplicatesRow
-		if err := rows.Scan(&i.LoserID, &i.SurvivorID); err != nil {
+		var i ListItemFilePathsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Type,
+			&i.TmdbID,
+			&i.FilePaths,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listItemsWithSeveralFiles = `-- name: ListItemsWithSeveralFiles :many
+SELECT mi.id, mi.type, mi.index,
+       array_agg(mf.file_path ORDER BY mf.created_at, mf.file_path)::text[] AS file_paths,
+       array_agg(COALESCE(mf.file_hash, '') ORDER BY mf.created_at, mf.file_path)::text[] AS file_hashes
+FROM media_items mi
+JOIN media_files mf ON mf.media_item_id = mi.id AND mf.status = 'active'
+WHERE mi.library_id = $1
+  AND mi.deleted_at IS NULL
+GROUP BY mi.id
+HAVING count(*) > 1
+ORDER BY mi.created_at, mi.id
+`
+
+type ListItemsWithSeveralFilesRow struct {
+	ID         uuid.UUID `json:"id"`
+	Type       string    `json:"type"`
+	Index      *int32    `json:"index"`
+	FilePaths  []string  `json:"file_paths"`
+	FileHashes []string  `json:"file_hashes"`
+}
+
+// The live items of a library that have more than one active file, with these
+// files, the oldest first. They are versions of one film, or an older scanner has
+// mixed what only had a title in common (scanner.findMisfiled).
+func (q *Queries) ListItemsWithSeveralFiles(ctx context.Context, libraryID uuid.UUID) ([]ListItemsWithSeveralFilesRow, error) {
+	rows, err := q.db.Query(ctx, listItemsWithSeveralFiles, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListItemsWithSeveralFilesRow{}
+	for rows.Next() {
+		var i ListItemsWithSeveralFilesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Type,
+			&i.Index,
+			&i.FilePaths,
+			&i.FileHashes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listKnownFiles = `-- name: ListKnownFiles :many
+SELECT mf.file_path, EXISTS (
+    SELECT 1 FROM media_files former
+    WHERE former.media_item_id = mf.media_item_id AND former.status = 'missing' AND former.id <> mf.id
+)::boolean AS renamed
+FROM media_files mf
+WHERE mf.file_path = ANY($1::text[])
+`
+
+type ListKnownFilesRow struct {
+	FilePath string `json:"file_path"`
+	Renamed  bool   `json:"renamed"`
+}
+
+// Which of these files a library knows, and whether the item of one had another file before
+// that is missing now.
+func (q *Queries) ListKnownFiles(ctx context.Context, paths []string) ([]ListKnownFilesRow, error) {
+	rows, err := q.db.Query(ctx, listKnownFiles, paths)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListKnownFilesRow{}
+	for rows.Next() {
+		var i ListKnownFilesRow
+		if err := rows.Scan(&i.FilePath, &i.Renamed); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2859,7 +3365,7 @@ SELECT id, library_id, type, title, sort_title, original_title, year,
        genres, tags, tmdb_id, tvdb_id, imdb_id, musicbrainz_id,
        anilist_id, mal_id, kind,
        parent_id, index, index_end, disc_number, poster_path, fanart_path, thumb_path,
-       originally_available_at, created_at, updated_at, deleted_at
+       originally_available_at, created_at, updated_at, deleted_at, locked_fields
 FROM media_items
 WHERE parent_id = $1 AND deleted_at IS NULL
 ORDER BY COALESCE(disc_number, 1), index, sort_title, id
@@ -2900,6 +3406,7 @@ type ListMediaItemChildrenRow struct {
 	CreatedAt             pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
 	DeletedAt             pgtype.Timestamptz `json:"deleted_at"`
+	LockedFields          []string           `json:"locked_fields"`
 }
 
 // Ordered by (disc, track): a track with no disc number sorts as disc 1, and
@@ -2949,6 +3456,7 @@ func (q *Queries) ListMediaItemChildren(ctx context.Context, parentID pgtype.UUI
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DeletedAt,
+			&i.LockedFields,
 		); err != nil {
 			return nil, err
 		}
@@ -5196,12 +5704,19 @@ SELECT id, media_item_id, file_path, file_size, container, video_codec,
        integrity_status, integrity_checked_at, integrity_detail, dv_profile,
        edition, part_index, replaygain_source, video_profile, video_level
 FROM media_files
-WHERE status = 'missing' AND missing_since < $1
+WHERE status = 'missing' AND missing_since < $2
+  AND media_item_id IN (SELECT id FROM media_items WHERE library_id = $1)
 LIMIT 5000
 `
 
-func (q *Queries) ListMissingFilesOlderThan(ctx context.Context, missingSince pgtype.Timestamptz) ([]MediaFile, error) {
-	rows, err := q.db.Query(ctx, listMissingFilesOlderThan, missingSince)
+type ListMissingFilesOlderThanParams struct {
+	LibraryID    uuid.UUID          `json:"library_id"`
+	MissingSince pgtype.Timestamptz `json:"missing_since"`
+}
+
+// The files of a library that have been missing since before a given time.
+func (q *Queries) ListMissingFilesOlderThan(ctx context.Context, arg ListMissingFilesOlderThanParams) ([]MediaFile, error) {
+	rows, err := q.db.Query(ctx, listMissingFilesOlderThan, arg.LibraryID, arg.MissingSince)
 	if err != nil {
 		return nil, err
 	}
@@ -5250,6 +5765,56 @@ func (q *Queries) ListMissingFilesOlderThan(ctx context.Context, missingSince pg
 			&i.VideoProfile,
 			&i.VideoLevel,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMusicToLookUp = `-- name: ListMusicToLookUp :many
+SELECT mi.id, count(*) OVER () AS due
+FROM media_items mi
+WHERE mi.type IN ('album', 'artist')
+  AND mi.deleted_at IS NULL
+  AND mi.library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
+  AND (mi.poster_path IS NULL OR (mi.type = 'album' AND mi.summary IS NULL))
+  AND (mi.last_enrich_attempted_at IS NULL
+       OR mi.last_enrich_attempted_at < NOW() - make_interval(hours => $1::int))
+  AND EXISTS (SELECT 1 FROM media_items child
+              WHERE child.parent_id = mi.id AND child.deleted_at IS NULL)
+ORDER BY mi.poster_path IS NOT NULL, mi.last_enrich_attempted_at NULLS FIRST, mi.created_at DESC, mi.id
+LIMIT $2
+`
+
+type ListMusicToLookUpParams struct {
+	RetryAfterHours int32 `json:"retry_after_hours"`
+	BatchLimit      int32 `json:"batch_limit"`
+}
+
+type ListMusicToLookUpRow struct {
+	ID  uuid.UUID `json:"id"`
+	Due int64     `json:"due"`
+}
+
+// The albums without a cover or description, and the artists without a picture,
+// that weren't looked up within the retry interval. The ones without a picture
+// come first, then the ones that were never looked up, then the newest. An artist
+// that is only named on others' tracks has no folder for a picture, and isn't in
+// the list. due is how many there are in all, also over the limit.
+func (q *Queries) ListMusicToLookUp(ctx context.Context, arg ListMusicToLookUpParams) ([]ListMusicToLookUpRow, error) {
+	rows, err := q.db.Query(ctx, listMusicToLookUp, arg.RetryAfterHours, arg.BatchLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMusicToLookUpRow{}
+	for rows.Next() {
+		var i ListMusicToLookUpRow
+		if err := rows.Scan(&i.ID, &i.Due); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -5330,7 +5895,10 @@ WITH recent_episodes AS (
            COALESCE(e.imdb_id, grandparent.imdb_id) AS imdb_id,
            e.musicbrainz_id, e.parent_id, e.index,
            e.poster_path, e.fanart_path, e.thumb_path,
-           e.originally_available_at, e.created_at, e.updated_at, e.deleted_at,
+           e.originally_available_at, e.created_at,
+           -- The version of the pictures that the tile shows, the show's too.
+           GREATEST(e.updated_at, parent.updated_at, grandparent.updated_at)::timestamptz AS updated_at,
+           e.deleted_at,
            COALESCE(grandparent.poster_path, parent.poster_path, e.poster_path,
                     grandparent.thumb_path, parent.thumb_path, e.thumb_path) AS fallback_poster,
            grandparent.title AS show_title,
@@ -5524,6 +6092,221 @@ func (q *Queries) ListRecentlyAdded(ctx context.Context, arg ListRecentlyAddedPa
 	return items, nil
 }
 
+const listRememberedItems = `-- name: ListRememberedItems :many
+WITH RECURSIVE away AS (
+    SELECT mi.id, mi.parent_id, mf.file_path
+    FROM media_files mf
+    JOIN media_items mi ON mi.id = mf.media_item_id
+    JOIN libraries l ON l.id = mi.library_id
+    WHERE mf.status = 'missing'
+      AND mi.library_id = $1
+      AND mi.deleted_at IS NOT NULL
+      AND l.type <> 'dvr'
+    UNION ALL
+    SELECT mi.id, mi.parent_id, away.file_path
+    FROM away
+    JOIN media_items mi ON mi.id = away.parent_id
+    WHERE mi.deleted_at IS NOT NULL
+),
+items AS (
+    SELECT away.id, array_agg(away.file_path ORDER BY away.file_path)::text[] AS file_paths
+    FROM away
+    GROUP BY away.id
+)
+SELECT mi.id, mi.type, mi.parent_id, mi.title, mi.original_title, mi.year,
+       mi.index, mi.disc_number, mi.tmdb_id, mi.musicbrainz_release_group_id,
+       mi.duration_ms, ('title' = ANY(mi.locked_fields))::boolean AS title_edited, items.file_paths
+FROM items
+JOIN media_items mi ON mi.id = items.id
+ORDER BY (mi.tmdb_id IS NOT NULL) DESC, mi.created_at, mi.id
+`
+
+type ListRememberedItemsRow struct {
+	ID                        uuid.UUID   `json:"id"`
+	Type                      string      `json:"type"`
+	ParentID                  pgtype.UUID `json:"parent_id"`
+	Title                     string      `json:"title"`
+	OriginalTitle             *string     `json:"original_title"`
+	Year                      *int32      `json:"year"`
+	Index                     *int32      `json:"index"`
+	DiscNumber                *int32      `json:"disc_number"`
+	TmdbID                    *int32      `json:"tmdb_id"`
+	MusicbrainzReleaseGroupID pgtype.UUID `json:"musicbrainz_release_group_id"`
+	DurationMs                *int64      `json:"duration_ms"`
+	TitleEdited               bool        `json:"title_edited"`
+	FilePaths                 []string    `json:"file_paths"`
+}
+
+// The items of a library that are hidden because their files are missing, with
+// the paths of these files: their own, and those of the hidden items below them.
+// When a scan finds another copy of such a film or episode, its item is back
+// (media.FindOrCreateItem). One that was deleted in the app isn't among them: its
+// files went with it (HardDeleteMediaFilesForSubtree).
+//
+// None in a DVR library: another "News" is another recording.
+//
+// Read from the missing files upwards. They are few and have an index; the
+// hidden items have none, by parent or title. Matched items come first.
+func (q *Queries) ListRememberedItems(ctx context.Context, libraryID uuid.UUID) ([]ListRememberedItemsRow, error) {
+	rows, err := q.db.Query(ctx, listRememberedItems, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRememberedItemsRow{}
+	for rows.Next() {
+		var i ListRememberedItemsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Type,
+			&i.ParentID,
+			&i.Title,
+			&i.OriginalTitle,
+			&i.Year,
+			&i.Index,
+			&i.DiscNumber,
+			&i.TmdbID,
+			&i.MusicbrainzReleaseGroupID,
+			&i.DurationMs,
+			&i.TitleEdited,
+			&i.FilePaths,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRetitledArtists = `-- name: ListRetitledArtists :many
+SELECT DISTINCT ON (a.created_at, a.id, al.id) a.id, mf.file_path
+FROM media_items a
+JOIN media_items al ON al.parent_id = a.id AND al.type = 'album' AND al.deleted_at IS NULL
+JOIN media_items t ON t.parent_id = al.id AND t.type = 'track' AND t.deleted_at IS NULL
+JOIN media_files mf ON mf.media_item_id = t.id AND mf.status = 'active'
+WHERE a.library_id = $1
+  AND a.type = 'artist'
+  AND a.deleted_at IS NULL
+  AND 'title' = ANY(a.locked_fields)
+ORDER BY a.created_at, a.id, al.id, mf.created_at, mf.file_path
+`
+
+type ListRetitledArtistsRow struct {
+	ID       uuid.UUID `json:"id"`
+	FilePath string    `json:"file_path"`
+}
+
+// The artists of a library that an admin has given another name, with a file of each album:
+// it says what the artist is called in the tags (scanner.artistNamed).
+func (q *Queries) ListRetitledArtists(ctx context.Context, libraryID uuid.UUID) ([]ListRetitledArtistsRow, error) {
+	rows, err := q.db.Query(ctx, listRetitledArtists, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRetitledArtistsRow{}
+	for rows.Next() {
+		var i ListRetitledArtistsRow
+		if err := rows.Scan(&i.ID, &i.FilePath); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRetitledBooks = `-- name: ListRetitledBooks :many
+WITH RECURSIVE below AS (
+    SELECT mi.id AS retitled_id, mi.type AS retitled_type, mi.id, mi.type,
+           CASE WHEN mi.type = 'audiobook' THEN mi.id END AS book_id,
+           CASE WHEN mi.type = 'audiobook' THEN mi.original_title END AS first_author
+    FROM media_items mi
+    WHERE mi.library_id = $1
+      AND mi.type IN ('book_author', 'book_series', 'audiobook')
+      AND mi.deleted_at IS NULL
+      AND 'title' = ANY(mi.locked_fields)
+    UNION ALL
+    SELECT below.retitled_id, below.retitled_type, child.id, child.type,
+           CASE WHEN child.type = 'audiobook' THEN child.id ELSE below.book_id END,
+           CASE WHEN child.type = 'audiobook' THEN child.original_title ELSE below.first_author END
+    FROM below
+    CROSS JOIN LATERAL (
+        SELECT c.id, c.type, c.original_title
+        FROM media_items c
+        WHERE c.parent_id = below.id AND c.deleted_at IS NULL
+        OFFSET 0
+    ) child
+),
+files AS (
+    SELECT below.retitled_id, below.retitled_type, below.book_id, below.first_author,
+           mf.id AS file_id, mf.file_path, mf.created_at,
+           regexp_replace(mf.file_path, '[^/\\]+$', '') AS folder
+    FROM below
+    CROSS JOIN LATERAL (
+        SELECT f.id, f.file_path, f.created_at
+        FROM media_files f
+        WHERE f.media_item_id = below.id AND f.status = 'active'
+        OFFSET 0
+    ) mf
+    WHERE below.book_id IS NOT NULL
+)
+SELECT DISTINCT ON (files.retitled_id, files.book_id, files.folder)
+       files.retitled_id, files.retitled_type, files.book_id::uuid AS book_id, COALESCE(files.first_author, '')::text AS first_author,
+       files.file_id, files.file_path, files.created_at
+FROM files
+ORDER BY files.retitled_id, files.book_id, files.folder, files.created_at, files.file_path
+`
+
+type ListRetitledBooksRow struct {
+	RetitledID   uuid.UUID          `json:"retitled_id"`
+	RetitledType string             `json:"retitled_type"`
+	BookID       uuid.UUID          `json:"book_id"`
+	FirstAuthor  string             `json:"first_author"`
+	FileID       uuid.UUID          `json:"file_id"`
+	FilePath     string             `json:"file_path"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+}
+
+// The authors, the series and the audiobooks of a library that an admin has given another title, each with
+// the books below it, and of these the oldest file in each folder: it says what the folders are called
+// (scanner.loadRetitledBooks). first_author is who a book was by when it was filed.
+//
+// Mostly there are few of them, but the planner takes them for many, and would read the whole library
+// for that. OFFSET 0 has it look up what is below each.
+func (q *Queries) ListRetitledBooks(ctx context.Context, libraryID uuid.UUID) ([]ListRetitledBooksRow, error) {
+	rows, err := q.db.Query(ctx, listRetitledBooks, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRetitledBooksRow{}
+	for rows.Next() {
+		var i ListRetitledBooksRow
+		if err := rows.Scan(
+			&i.RetitledID,
+			&i.RetitledType,
+			&i.BookID,
+			&i.FirstAuthor,
+			&i.FileID,
+			&i.FilePath,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listScopeAncestors = `-- name: ListScopeAncestors :many
 WITH RECURSIVE scope AS (
     SELECT mi.id, mi.parent_id FROM media_items mi WHERE mi.id = ANY($3::uuid[])
@@ -5569,6 +6352,117 @@ func (q *Queries) ListScopeAncestors(ctx context.Context, arg ListScopeAncestors
 	return items, nil
 }
 
+const listSharedArt = `-- name: ListSharedArt :many
+SELECT shared.id, shared.library_id, shared.kind::text AS kind, shared.path::text AS path, shared.last_enrich_attempted_at
+FROM (
+    SELECT art.id, art.library_id, art.type, art.index, art.created_at, art.last_enrich_attempted_at, art.kind, art.path,
+           COUNT(*) OVER (PARTITION BY art.library_id, art.kind, art.path) AS titles
+    FROM (
+        SELECT mi.id, mi.library_id, mi.type, mi.index, mi.created_at, mi.last_enrich_attempted_at, kinds.kind,
+               CASE kinds.kind WHEN 'poster' THEN mi.poster_path WHEN 'fanart' THEN mi.fanart_path WHEN 'logo' THEN mi.logo_path
+                               WHEN 'banner' THEN mi.banner_path ELSE mi.disc_art_path END AS path
+        FROM media_items mi
+        CROSS JOIN unnest(ARRAY['poster', 'fanart', 'logo', 'banner', 'disc']) AS kinds(kind)
+        WHERE mi.type IN ('movie', 'show', 'season', 'book')
+          AND mi.deleted_at IS NULL
+          AND mi.library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
+    ) art
+    WHERE art.path <> ''
+) shared
+WHERE shared.titles > 1
+ORDER BY shared.library_id, shared.path, shared.kind, shared.type, shared.index, shared.created_at, shared.id
+`
+
+type ListSharedArtRow struct {
+	ID                    uuid.UUID          `json:"id"`
+	LibraryID             uuid.UUID          `json:"library_id"`
+	Kind                  string             `json:"kind"`
+	Path                  string             `json:"path"`
+	LastEnrichAttemptedAt pgtype.Timestamptz `json:"last_enrich_attempted_at"`
+}
+
+// The live films, shows, seasons and books whose picture is also that of another one
+// of their library, a row for each such picture, those of one picture together. Up to
+// v3.2.1, films in one folder all got the first one's poster.jpg, and the seasons of a
+// new show that of the season whose file was looked up first.
+func (q *Queries) ListSharedArt(ctx context.Context) ([]ListSharedArtRow, error) {
+	rows, err := q.db.Query(ctx, listSharedArt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSharedArtRow{}
+	for rows.Next() {
+		var i ListSharedArtRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.LibraryID,
+			&i.Kind,
+			&i.Path,
+			&i.LastEnrichAttemptedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listShowFiles = `-- name: ListShowFiles :many
+SELECT show.id, show.title, show.original_title,
+       array_agg(mf.file_path ORDER BY mf.created_at, mf.file_path)::text[] AS file_paths,
+       array_agg(ep.id ORDER BY mf.created_at, mf.file_path)::uuid[] AS episode_ids
+FROM media_items show
+JOIN media_items season ON season.parent_id = show.id AND season.deleted_at IS NULL
+JOIN media_items ep     ON ep.parent_id = season.id AND ep.deleted_at IS NULL
+JOIN media_files mf     ON mf.media_item_id = ep.id AND mf.status = 'active'
+WHERE show.library_id = $1
+  AND show.type = 'show'
+  AND show.deleted_at IS NULL
+GROUP BY show.id
+ORDER BY show.created_at, show.id
+`
+
+type ListShowFilesRow struct {
+	ID            uuid.UUID   `json:"id"`
+	Title         string      `json:"title"`
+	OriginalTitle *string     `json:"original_title"`
+	FilePaths     []string    `json:"file_paths"`
+	EpisodeIds    []uuid.UUID `json:"episode_ids"`
+}
+
+// The live shows of a library with their active files, the oldest first, and the
+// episode that each is on. A full scan looks there for the files of another show
+// (scanner.misfiledEpisodes).
+func (q *Queries) ListShowFiles(ctx context.Context, libraryID uuid.UUID) ([]ListShowFilesRow, error) {
+	rows, err := q.db.Query(ctx, listShowFiles, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListShowFilesRow{}
+	for rows.Next() {
+		var i ListShowFilesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.OriginalTitle,
+			&i.FilePaths,
+			&i.EpisodeIds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listShowsFollowingLibraryEpisodeOrder = `-- name: ListShowsFollowingLibraryEpisodeOrder :many
 SELECT id
 FROM media_items
@@ -5595,6 +6489,188 @@ func (q *Queries) ListShowsFollowingLibraryEpisodeOrder(ctx context.Context, lib
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listShowsInFolder = `-- name: ListShowsInFolder :many
+SELECT show.id, show.title, show.original_title,
+       array_agg(mf.file_path ORDER BY mf.created_at, mf.file_path)::text[] AS file_paths
+FROM media_files mf
+JOIN media_items ep     ON ep.id = mf.media_item_id AND ep.deleted_at IS NULL
+JOIN media_items season ON season.id = ep.parent_id AND season.deleted_at IS NULL
+JOIN media_items show   ON show.id = season.parent_id AND show.deleted_at IS NULL
+WHERE mf.status = 'active'
+  AND mf.file_path LIKE $1::TEXT || '%' ESCAPE '\'
+  AND show.library_id = $2
+  AND show.type = 'show'
+GROUP BY show.id
+ORDER BY min(mf.created_at), show.id
+`
+
+type ListShowsInFolderParams struct {
+	FolderPrefix string    `json:"folder_prefix"`
+	LibraryID    uuid.UUID `json:"library_id"`
+}
+
+type ListShowsInFolderRow struct {
+	ID            uuid.UUID `json:"id"`
+	Title         string    `json:"title"`
+	OriginalTitle *string   `json:"original_title"`
+	FilePaths     []string  `json:"file_paths"`
+}
+
+// The shows that have active files under a folder (file -> episode -> season ->
+// show), with these files, the oldest first. This survives Fix Match renames: the
+// folder "The Floor US" still leads to the row that TMDB renamed to "The Floor",
+// because that row's episode files lie in the folder. Without it, every new episode
+// imported after a rename re-created an unmatched duplicate show from the folder
+// title. A folder can hold several shows; media.findShowByFolder picks the one.
+// folder_prefix must be LIKE-escaped by the caller and end with the path
+// separator.
+func (q *Queries) ListShowsInFolder(ctx context.Context, arg ListShowsInFolderParams) ([]ListShowsInFolderRow, error) {
+	rows, err := q.db.Query(ctx, listShowsInFolder, arg.FolderPrefix, arg.LibraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListShowsInFolderRow{}
+	for rows.Next() {
+		var i ListShowsInFolderRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.OriginalTitle,
+			&i.FilePaths,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSpreadAudiobooks = `-- name: ListSpreadAudiobooks :many
+WITH files AS (
+    SELECT book.id AS book_id, book.created_at AS book_since, leaf.id AS item_id, leaf.index,
+           mf.id AS file_id, mf.file_path, mf.created_at
+    FROM media_items leaf
+    JOIN media_files mf   ON mf.media_item_id = leaf.id AND mf.status = 'active'
+    JOIN media_items book ON book.id = CASE WHEN leaf.type = 'audiobook' THEN leaf.id ELSE leaf.parent_id END
+                         AND book.type = 'audiobook' AND book.deleted_at IS NULL
+    WHERE leaf.library_id = $1
+      AND leaf.type IN ('audiobook', 'audiobook_chapter')
+      AND leaf.deleted_at IS NULL
+),
+spread AS (
+    SELECT files.book_id
+    FROM files
+    GROUP BY files.book_id
+    HAVING count(DISTINCT regexp_replace(files.file_path, '[^/\\]+$', '')) > 1
+        OR count(*) FILTER (WHERE files.item_id = files.book_id) > 1
+)
+SELECT files.book_id, files.item_id, files.index, files.file_id, files.file_path, files.created_at
+FROM files
+JOIN spread ON spread.book_id = files.book_id
+ORDER BY files.book_since, files.book_id, files.created_at, files.file_path
+`
+
+type ListSpreadAudiobooksRow struct {
+	BookID    uuid.UUID          `json:"book_id"`
+	ItemID    uuid.UUID          `json:"item_id"`
+	Index     *int32             `json:"index"`
+	FileID    uuid.UUID          `json:"file_id"`
+	FilePath  string             `json:"file_path"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+// The files of the live audiobooks of a library that lie in more than one folder, or that are several
+// without chapters, book by book, the oldest file first. item_id is the chapter, or the book itself.
+// An older scanner has made one of all books with one title (scanner.takeBooksApart).
+func (q *Queries) ListSpreadAudiobooks(ctx context.Context, libraryID uuid.UUID) ([]ListSpreadAudiobooksRow, error) {
+	rows, err := q.db.Query(ctx, listSpreadAudiobooks, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSpreadAudiobooksRow{}
+	for rows.Next() {
+		var i ListSpreadAudiobooksRow
+		if err := rows.Scan(
+			&i.BookID,
+			&i.ItemID,
+			&i.Index,
+			&i.FileID,
+			&i.FilePath,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTitlesInFolder = `-- name: ListTitlesInFolder :many
+SELECT DISTINCT ON (top.id) top.id, top.title, top.original_title, top.year, mf.file_path
+FROM media_files mf
+JOIN media_items mi          ON mi.id = mf.media_item_id AND mi.deleted_at IS NULL
+LEFT JOIN media_items season ON season.id = mi.parent_id
+JOIN media_items top         ON top.id = COALESCE(season.parent_id, mi.id) AND top.deleted_at IS NULL
+WHERE mf.status = 'active'
+  AND mf.file_path LIKE $1::TEXT || '%' ESCAPE '\'
+  AND top.library_id = $2
+  AND top.type IN ('movie', 'show', 'book')
+ORDER BY top.id, mf.created_at, mf.file_path
+LIMIT 50
+`
+
+type ListTitlesInFolderParams struct {
+	FolderPrefix string    `json:"folder_prefix"`
+	LibraryID    uuid.UUID `json:"library_id"`
+}
+
+type ListTitlesInFolderRow struct {
+	ID            uuid.UUID `json:"id"`
+	Title         string    `json:"title"`
+	OriginalTitle *string   `json:"original_title"`
+	Year          *int32    `json:"year"`
+	FilePath      string    `json:"file_path"`
+}
+
+// The live films, shows and books of a library with an active file below a folder, each
+// with one of them, the oldest. A title that has a folder to itself keeps its pictures
+// there as poster.jpg and fanart.jpg. In a folder with others, these would be all of
+// theirs (scanner.artPlace). Whose folder it is takes no more than 50 of them.
+// folder_prefix must be LIKE-escaped by the caller and end with the path separator.
+func (q *Queries) ListTitlesInFolder(ctx context.Context, arg ListTitlesInFolderParams) ([]ListTitlesInFolderRow, error) {
+	rows, err := q.db.Query(ctx, listTitlesInFolder, arg.FolderPrefix, arg.LibraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTitlesInFolderRow{}
+	for rows.Next() {
+		var i ListTitlesInFolderRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.OriginalTitle,
+			&i.Year,
+			&i.FilePath,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -5786,6 +6862,44 @@ func (q *Queries) ListTrending(ctx context.Context, arg ListTrendingParams) ([]L
 	return items, nil
 }
 
+const listUnevenAlbums = `-- name: ListUnevenAlbums :many
+SELECT t.parent_id::uuid AS album_id
+FROM media_items t
+JOIN media_files mf ON mf.media_item_id = t.id AND mf.status = 'active'
+WHERE t.library_id = $1
+  AND t.type = 'track'
+  AND t.parent_id IS NOT NULL
+  AND t.deleted_at IS NULL
+GROUP BY t.parent_id
+HAVING count(*) > count(DISTINCT t.id)
+    OR count(DISTINCT t.year) > 1
+    OR count(DISTINCT t.musicbrainz_release_group_id) > 1
+ORDER BY t.parent_id
+`
+
+// The albums of a library where a song has several files, or the songs have several
+// years or release groups. Up to v3.2.1, two albums with one title came out as one;
+// a full scan looks for them among these (scanner.takeAlbumsApart).
+func (q *Queries) ListUnevenAlbums(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listUnevenAlbums, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var album_id uuid.UUID
+		if err := rows.Scan(&album_id); err != nil {
+			return nil, err
+		}
+		items = append(items, album_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUnmatchedTopLevelItems = `-- name: ListUnmatchedTopLevelItems :many
 SELECT id, library_id, type, title, sort_title, original_title, year,
        summary, tagline, rating, audience_rating, content_rating, duration_ms,
@@ -5887,6 +7001,48 @@ func (q *Queries) ListUnmatchedTopLevelItems(ctx context.Context, arg ListUnmatc
 			&i.UpdatedAt,
 			&i.DeletedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVersionsOfItems = `-- name: ListVersionsOfItems :many
+SELECT mf.id, mf.media_item_id, mf.file_path
+FROM media_files mf
+WHERE mf.status = 'active'
+  AND mf.media_item_id = ANY($1::uuid[])
+  AND EXISTS (
+      SELECT 1 FROM media_files other
+      WHERE other.media_item_id = mf.media_item_id
+        AND other.status = 'active'
+        AND other.id <> mf.id
+  )
+`
+
+type ListVersionsOfItemsRow struct {
+	ID          uuid.UUID `json:"id"`
+	MediaItemID uuid.UUID `json:"media_item_id"`
+	FilePath    string    `json:"file_path"`
+}
+
+// The active files of those of the given items that have several. A directory scan
+// looks whether they are all still there: a version that another one has replaced
+// would be offered until the next full scan.
+func (q *Queries) ListVersionsOfItems(ctx context.Context, itemIds []uuid.UUID) ([]ListVersionsOfItemsRow, error) {
+	rows, err := q.db.Query(ctx, listVersionsOfItems, itemIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListVersionsOfItemsRow{}
+	for rows.Next() {
+		var i ListVersionsOfItemsRow
+		if err := rows.Scan(&i.ID, &i.MediaItemID, &i.FilePath); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -6029,6 +7185,171 @@ func (q *Queries) MarkMediaFileMissing(ctx context.Context, id uuid.UUID) error 
 	return err
 }
 
+const moveEpisode = `-- name: MoveEpisode :exec
+UPDATE media_items
+SET parent_id                = $1,
+    title                    = CASE WHEN 'title' = ANY(locked_fields) THEN title ELSE $2::text END,
+    sort_title               = CASE WHEN locked_fields && ARRAY['title', 'sort_title'] THEN sort_title ELSE $2::text END,
+    summary                  = CASE WHEN 'summary' = ANY(locked_fields) THEN summary END,
+    rating                   = CASE WHEN 'rating' = ANY(locked_fields) THEN rating END,
+    originally_available_at  = CASE WHEN 'originally_available_at' = ANY(locked_fields) THEN originally_available_at END,
+    thumb_path               = NULL,
+    last_enrich_attempted_at = NULL,
+    updated_at               = NOW()
+WHERE id = $3 AND type = 'episode' AND deleted_at IS NULL
+`
+
+type MoveEpisodeParams struct {
+	SeasonID pgtype.UUID `json:"season_id"`
+	Title    string      `json:"title"`
+	ID       uuid.UUID   `json:"id"`
+}
+
+// An older scanner has filed an episode under another show (scanner.findMisfiled).
+// It moves to a season of its own one, with its watch progress and what an admin
+// has edited (locked_fields). What it had from the other show's metadata goes, and
+// the enricher looks it up anew.
+func (q *Queries) MoveEpisode(ctx context.Context, arg MoveEpisodeParams) error {
+	_, err := q.db.Exec(ctx, moveEpisode, arg.SeasonID, arg.Title, arg.ID)
+	return err
+}
+
+const moveListening = `-- name: MoveListening :exec
+WITH events AS (
+    UPDATE watch_events SET media_id = $1 WHERE media_id = $2
+),
+progress AS (
+    UPDATE watch_progress p SET media_id = $1
+    WHERE p.media_id = $2
+      AND NOT EXISTS (SELECT 1 FROM watch_progress other WHERE other.media_id = $1 AND other.user_id = p.user_id)
+)
+UPDATE audiobook_bookmarks SET item_id = $1 WHERE item_id = $2
+`
+
+type MoveListeningParams struct {
+	ToID   uuid.UUID `json:"to_id"`
+	FromID uuid.UUID `json:"from_id"`
+}
+
+// The file of an audiobook is on another item now: a book of one file has got a folder, and so a
+// chapter, or it is the other way round. What the users have heard of it goes along, with their
+// bookmarks. What somebody has heard of the new item stays.
+func (q *Queries) MoveListening(ctx context.Context, arg MoveListeningParams) error {
+	_, err := q.db.Exec(ctx, moveListening, arg.ToID, arg.FromID)
+	return err
+}
+
+const moveMediaItemArt = `-- name: MoveMediaItemArt :exec
+UPDATE media_items
+SET poster_path   = COALESCE($1::text, poster_path),
+    fanart_path   = COALESCE($2::text, fanart_path),
+    thumb_path    = COALESCE($3::text, thumb_path),
+    logo_path     = COALESCE($4::text, logo_path),
+    banner_path   = COALESCE($5::text, banner_path),
+    disc_art_path = COALESCE($6::text, disc_art_path),
+    updated_at    = NOW()
+WHERE id = $7
+`
+
+type MoveMediaItemArtParams struct {
+	PosterPath  *string   `json:"poster_path"`
+	FanartPath  *string   `json:"fanart_path"`
+	ThumbPath   *string   `json:"thumb_path"`
+	LogoPath    *string   `json:"logo_path"`
+	BannerPath  *string   `json:"banner_path"`
+	DiscArtPath *string   `json:"disc_art_path"`
+	ID          uuid.UUID `json:"id"`
+}
+
+// The folder with an item's pictures has another name now, and they are in there
+// (scanner.replaceLostArt). NULL keeps the stored path.
+func (q *Queries) MoveMediaItemArt(ctx context.Context, arg MoveMediaItemArtParams) error {
+	_, err := q.db.Exec(ctx, moveMediaItemArt,
+		arg.PosterPath,
+		arg.FanartPath,
+		arg.ThumbPath,
+		arg.LogoPath,
+		arg.BannerPath,
+		arg.DiscArtPath,
+		arg.ID,
+	)
+	return err
+}
+
+const moveMissingFile = `-- name: MoveMissingFile :one
+UPDATE media_files
+SET file_path     = $1,
+    status        = 'missing',
+    missing_since = COALESCE(missing_since, NOW())
+WHERE id = $2
+  AND file_path = $3
+RETURNING id, media_item_id, file_path, file_size, container, video_codec,
+       audio_codec, resolution_w, resolution_h, bitrate, hdr_type, frame_rate,
+       audio_streams, subtitle_streams, chapters, file_hash,
+       status, missing_since, scanned_at, created_at, duration_ms,
+       bit_depth, sample_rate, channel_layout, lossless,
+       replaygain_track_gain, replaygain_track_peak,
+       replaygain_album_gain, replaygain_album_peak, video_bit_depth,
+       integrity_status, integrity_checked_at, integrity_detail, dv_profile,
+       edition, part_index, replaygain_source, video_profile, video_level
+`
+
+type MoveMissingFileParams struct {
+	NewPath string    `json:"new_path"`
+	ID      uuid.UUID `json:"id"`
+	OldPath string    `json:"old_path"`
+}
+
+// Moves the row of a file to where the file is now, with all that hangs on it. The
+// row is missing until the file has been stored. No row if another file of the
+// same content has got it first.
+func (q *Queries) MoveMissingFile(ctx context.Context, arg MoveMissingFileParams) (MediaFile, error) {
+	row := q.db.QueryRow(ctx, moveMissingFile, arg.NewPath, arg.ID, arg.OldPath)
+	var i MediaFile
+	err := row.Scan(
+		&i.ID,
+		&i.MediaItemID,
+		&i.FilePath,
+		&i.FileSize,
+		&i.Container,
+		&i.VideoCodec,
+		&i.AudioCodec,
+		&i.ResolutionW,
+		&i.ResolutionH,
+		&i.Bitrate,
+		&i.HdrType,
+		&i.FrameRate,
+		&i.AudioStreams,
+		&i.SubtitleStreams,
+		&i.Chapters,
+		&i.FileHash,
+		&i.Status,
+		&i.MissingSince,
+		&i.ScannedAt,
+		&i.CreatedAt,
+		&i.DurationMs,
+		&i.BitDepth,
+		&i.SampleRate,
+		&i.ChannelLayout,
+		&i.Lossless,
+		&i.ReplaygainTrackGain,
+		&i.ReplaygainTrackPeak,
+		&i.ReplaygainAlbumGain,
+		&i.ReplaygainAlbumPeak,
+		&i.VideoBitDepth,
+		&i.IntegrityStatus,
+		&i.IntegrityCheckedAt,
+		&i.IntegrityDetail,
+		&i.DvProfile,
+		&i.Edition,
+		&i.PartIndex,
+		&i.ReplaygainSource,
+		&i.VideoProfile,
+		&i.VideoLevel,
+	)
+	return i, err
+}
+
 const purgeDeletedLibraryBatch = `-- name: PurgeDeletedLibraryBatch :execrows
 WITH batch AS (
     SELECT mi.id
@@ -6123,6 +7444,140 @@ func (q *Queries) PurgeExpiredMissingFiles(ctx context.Context, arg PurgeExpired
 	return count, err
 }
 
+const refileBookItem = `-- name: RefileBookItem :exec
+UPDATE media_items
+SET parent_id      = $1::uuid,
+    title          = CASE WHEN 'title' = ANY(locked_fields) THEN title ELSE $2::text END,
+    sort_title     = CASE WHEN locked_fields && ARRAY['title', 'sort_title'] THEN sort_title ELSE $3::text END,
+    original_title = CASE WHEN 'original_title' = ANY(locked_fields) THEN original_title ELSE COALESCE($4::text, original_title) END,
+    index          = CASE WHEN parent_id IS NOT DISTINCT FROM $1::uuid THEN index ELSE $5::int END,
+    updated_at     = NOW()
+WHERE id = $6 AND type IN ('book_author', 'book_series', 'audiobook', 'audiobook_chapter') AND deleted_at IS NULL
+`
+
+type RefileBookItemParams struct {
+	ParentID      pgtype.UUID `json:"parent_id"`
+	Title         string      `json:"title"`
+	SortTitle     string      `json:"sort_title"`
+	OriginalTitle *string     `json:"original_title"`
+	Number        *int32      `json:"number"`
+	ID            uuid.UUID   `json:"id"`
+}
+
+// The folder of an audiobook has another name now, or that of its author or series, or a book lies
+// below another one of these. The item gets the title and the place that go with it, a book its
+// author, and a chapter its number in another book. It keeps the rest, and what an admin has edited
+// (locked_fields).
+func (q *Queries) RefileBookItem(ctx context.Context, arg RefileBookItemParams) error {
+	_, err := q.db.Exec(ctx, refileBookItem,
+		arg.ParentID,
+		arg.Title,
+		arg.SortTitle,
+		arg.OriginalTitle,
+		arg.Number,
+		arg.ID,
+	)
+	return err
+}
+
+const refileMusicItem = `-- name: RefileMusicItem :exec
+UPDATE media_items
+SET parent_id                    = $1::uuid,
+    title                        = CASE WHEN 'title' = ANY(locked_fields) THEN title ELSE $2::text END,
+    sort_title                   = CASE WHEN locked_fields && ARRAY['title', 'sort_title'] THEN sort_title ELSE $3::text END,
+    index                        = $4::int,
+    disc_number                  = $5::int,
+    musicbrainz_id               = $6::uuid,
+    musicbrainz_release_id       = $7::uuid,
+    musicbrainz_release_group_id = $8::uuid,
+    musicbrainz_artist_id        = $9::uuid,
+    musicbrainz_album_artist_id  = $10::uuid,
+    updated_at                   = NOW()
+WHERE id = $11 AND type IN ('album', 'track') AND deleted_at IS NULL
+`
+
+type RefileMusicItemParams struct {
+	ParentID                  pgtype.UUID `json:"parent_id"`
+	Title                     string      `json:"title"`
+	SortTitle                 string      `json:"sort_title"`
+	Index                     *int32      `json:"index"`
+	DiscNumber                *int32      `json:"disc_number"`
+	MusicbrainzID             pgtype.UUID `json:"musicbrainz_id"`
+	MusicbrainzReleaseID      pgtype.UUID `json:"musicbrainz_release_id"`
+	MusicbrainzReleaseGroupID pgtype.UUID `json:"musicbrainz_release_group_id"`
+	MusicbrainzArtistID       pgtype.UUID `json:"musicbrainz_artist_id"`
+	MusicbrainzAlbumArtistID  pgtype.UUID `json:"musicbrainz_album_artist_id"`
+	ID                        uuid.UUID   `json:"id"`
+}
+
+// Somebody has corrected the tags of a song, or those of all songs of an album. The item
+// gets the title, the place and the MusicBrainz IDs that they have now. It keeps the rest,
+// and what an admin has edited (locked_fields). SetYearAndGenres is for the year.
+func (q *Queries) RefileMusicItem(ctx context.Context, arg RefileMusicItemParams) error {
+	_, err := q.db.Exec(ctx, refileMusicItem,
+		arg.ParentID,
+		arg.Title,
+		arg.SortTitle,
+		arg.Index,
+		arg.DiscNumber,
+		arg.MusicbrainzID,
+		arg.MusicbrainzReleaseID,
+		arg.MusicbrainzReleaseGroupID,
+		arg.MusicbrainzArtistID,
+		arg.MusicbrainzAlbumArtistID,
+		arg.ID,
+	)
+	return err
+}
+
+const renameArtist = `-- name: RenameArtist :execrows
+UPDATE media_items a
+SET title                    = $1::text,
+    sort_title               = CASE WHEN 'sort_title' = ANY(a.locked_fields) THEN a.sort_title ELSE $2::text END,
+    summary                  = CASE WHEN 'summary' = ANY(a.locked_fields) THEN a.summary END,
+    poster_path              = NULL,
+    fanart_path              = NULL,
+    logo_path                = NULL,
+    banner_path              = NULL,
+    musicbrainz_id           = $3::uuid,
+    musicbrainz_artist_id    = $4::uuid,
+    last_enrich_attempted_at = NULL,
+    updated_at               = NOW()
+WHERE a.id = $5 AND a.type = 'artist' AND a.deleted_at IS NULL
+  AND NOT ('title' = ANY(a.locked_fields))
+  AND NOT EXISTS (
+      SELECT 1
+      FROM track_artists ta
+      JOIN media_items t ON t.id = ta.track_id AND t.deleted_at IS NULL
+      JOIN media_items al ON al.id = t.parent_id
+      WHERE ta.artist_id = a.id AND al.parent_id IS DISTINCT FROM a.id)
+`
+
+type RenameArtistParams struct {
+	Title               string      `json:"title"`
+	SortTitle           string      `json:"sort_title"`
+	MusicbrainzID       pgtype.UUID `json:"musicbrainz_id"`
+	MusicbrainzArtistID pgtype.UUID `json:"musicbrainz_artist_id"`
+	ID                  uuid.UUID   `json:"id"`
+}
+
+// Somebody has corrected the name of an artist in the tags of all songs. What was looked up
+// under the old name goes: it can be another artist's. Nothing happens if an admin has named
+// the artist, or if songs of others name the artist too: their tags have the old name.
+func (q *Queries) RenameArtist(ctx context.Context, arg RenameArtistParams) (int64, error) {
+	result, err := q.db.Exec(ctx, renameArtist,
+		arg.Title,
+		arg.SortTitle,
+		arg.MusicbrainzID,
+		arg.MusicbrainzArtistID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const reparentMediaFilesByItem = `-- name: ReparentMediaFilesByItem :exec
 UPDATE media_files
 SET media_item_id = $2,
@@ -6156,6 +7611,36 @@ type ReparentMediaItemParams struct {
 
 func (q *Queries) ReparentMediaItem(ctx context.Context, arg ReparentMediaItemParams) error {
 	_, err := q.db.Exec(ctx, reparentMediaItem, arg.ID, arg.ParentID)
+	return err
+}
+
+const restoreAudiobookChapters = `-- name: RestoreAudiobookChapters :exec
+UPDATE media_items mi
+SET deleted_at = NULL, updated_at = NOW()
+WHERE mi.id IN (
+    SELECT DISTINCT ON (c.index, CASE WHEN c.index IS NULL THEN c.title END) c.id
+    FROM media_items c
+    WHERE c.parent_id = $1::uuid
+      AND c.type = 'audiobook_chapter'
+      AND c.deleted_at IS NOT NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM media_items other
+          WHERE (other.id = ANY($2::uuid[]) OR other.parent_id = $1::uuid AND other.deleted_at IS NULL)
+            AND (other.index = c.index OR lower(other.title) = lower(c.title))
+      )
+    ORDER BY c.index, CASE WHEN c.index IS NULL THEN c.title END, c.created_at, c.id
+)
+`
+
+type RestoreAudiobookChaptersParams struct {
+	BookID uuid.UUID   `json:"book_id"`
+	Going  []uuid.UUID `json:"going"`
+}
+
+// Brings back the chapters of an audiobook that a merge has hidden with it, one of each number. Not
+// those that are still there: they were moved to the other book then, and come back themselves (@going).
+func (q *Queries) RestoreAudiobookChapters(ctx context.Context, arg RestoreAudiobookChaptersParams) error {
+	_, err := q.db.Exec(ctx, restoreAudiobookChapters, arg.BookID, arg.Going)
 	return err
 }
 
@@ -6607,6 +8092,39 @@ func (q *Queries) SearchMediaItemsGlobal(ctx context.Context, arg SearchMediaIte
 	return items, nil
 }
 
+const setArtistMusicBrainzID = `-- name: SetArtistMusicBrainzID :execrows
+UPDATE media_items a
+SET musicbrainz_id        = $1::uuid,
+    musicbrainz_artist_id = $1::uuid,
+    updated_at            = NOW()
+WHERE a.id = $2
+  AND a.type = 'artist'
+  AND a.deleted_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM media_items other
+      WHERE other.library_id = a.library_id
+        AND other.type = 'artist'
+        AND other.deleted_at IS NULL
+        AND other.id <> a.id
+        AND (other.musicbrainz_artist_id = $1::uuid OR other.musicbrainz_id = $1::uuid)
+  )
+`
+
+type SetArtistMusicBrainzIDParams struct {
+	Mbid uuid.UUID `json:"mbid"`
+	ID   uuid.UUID `json:"id"`
+}
+
+// Gives an artist the MusicBrainz ID that all of their files have. It has to be one that no other
+// artist of the library has: FindArtistByMusicBrainzID looks for one.
+func (q *Queries) SetArtistMusicBrainzID(ctx context.Context, arg SetArtistMusicBrainzIDParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setArtistMusicBrainzID, arg.Mbid, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setEpisodeIndexEnd = `-- name: SetEpisodeIndexEnd :execrows
 UPDATE media_items
 SET index_end = $1::int,
@@ -6636,9 +8154,9 @@ func (q *Queries) SetEpisodeIndexEnd(ctx context.Context, arg SetEpisodeIndexEnd
 
 const setMediaItemExtraArt = `-- name: SetMediaItemExtraArt :exec
 UPDATE media_items
-SET logo_path     = COALESCE($1::text, logo_path),
-    banner_path   = COALESCE($2::text, banner_path),
-    disc_art_path = COALESCE($3::text, disc_art_path),
+SET logo_path     = NULLIF(COALESCE($1::text, logo_path), ''),
+    banner_path   = NULLIF(COALESCE($2::text, banner_path), ''),
+    disc_art_path = NULLIF(COALESCE($3::text, disc_art_path), ''),
     updated_at    = NOW()
 WHERE id = $4 AND deleted_at IS NULL
 `
@@ -6654,7 +8172,8 @@ type SetMediaItemExtraArtParams struct {
 // A NULL argument keeps the stored path, the same COALESCE rule
 // UpdateMediaItemMetadata applies to poster and fanart, so a provider that
 // has no logo this time doesn't wipe the one a previous pass (or the
-// operator's own clearlogo.png) supplied. Artwork isn't lockable.
+// operator's own clearlogo.png) supplied. An empty one clears it: that is for a
+// picture that belongs to another title. Artwork isn't lockable.
 func (q *Queries) SetMediaItemExtraArt(ctx context.Context, arg SetMediaItemExtraArtParams) error {
 	_, err := q.db.Exec(ctx, setMediaItemExtraArt,
 		arg.LogoPath,
@@ -6709,6 +8228,103 @@ func (q *Queries) SetShowEpisodeOrder(ctx context.Context, arg SetShowEpisodeOrd
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setTagValues = `-- name: SetTagValues :exec
+UPDATE media_items
+SET musicbrainz_id               = COALESCE($1::uuid, musicbrainz_id),
+    musicbrainz_release_id       = COALESCE($2::uuid, musicbrainz_release_id),
+    musicbrainz_release_group_id = COALESCE($3::uuid, musicbrainz_release_group_id),
+    musicbrainz_artist_id        = COALESCE($4::uuid, musicbrainz_artist_id),
+    musicbrainz_album_artist_id  = COALESCE($5::uuid, musicbrainz_album_artist_id),
+    original_year                = COALESCE($6::int, original_year),
+    release_type                 = COALESCE($7::text, release_type),
+    compilation                  = compilation OR $8::boolean,
+    disc_total                   = COALESCE($9::int, disc_total),
+    track_total                  = COALESCE($10::int, track_total),
+    updated_at                   = NOW()
+WHERE id = $11
+  AND type IN ('album', 'track')
+  AND deleted_at IS NULL
+`
+
+type SetTagValuesParams struct {
+	MusicbrainzID             pgtype.UUID `json:"musicbrainz_id"`
+	MusicbrainzReleaseID      pgtype.UUID `json:"musicbrainz_release_id"`
+	MusicbrainzReleaseGroupID pgtype.UUID `json:"musicbrainz_release_group_id"`
+	MusicbrainzArtistID       pgtype.UUID `json:"musicbrainz_artist_id"`
+	MusicbrainzAlbumArtistID  pgtype.UUID `json:"musicbrainz_album_artist_id"`
+	OriginalYear              *int32      `json:"original_year"`
+	ReleaseType               *string     `json:"release_type"`
+	Compilation               bool        `json:"compilation"`
+	DiscTotal                 *int32      `json:"disc_total"`
+	TrackTotal                *int32      `json:"track_total"`
+	ID                        uuid.UUID   `json:"id"`
+}
+
+// Gives a song or an album what it has from the tags of its files and from nowhere else
+// (media.TagValues). NULL is for what stays, and so is false.
+func (q *Queries) SetTagValues(ctx context.Context, arg SetTagValuesParams) error {
+	_, err := q.db.Exec(ctx, setTagValues,
+		arg.MusicbrainzID,
+		arg.MusicbrainzReleaseID,
+		arg.MusicbrainzReleaseGroupID,
+		arg.MusicbrainzArtistID,
+		arg.MusicbrainzAlbumArtistID,
+		arg.OriginalYear,
+		arg.ReleaseType,
+		arg.Compilation,
+		arg.DiscTotal,
+		arg.TrackTotal,
+		arg.ID,
+	)
+	return err
+}
+
+const setTrackNumber = `-- name: SetTrackNumber :exec
+UPDATE media_items
+SET index       = $1::int,
+    disc_number = $2::int,
+    updated_at  = NOW()
+WHERE id = $3
+  AND type IN ('track', 'audiobook_chapter')
+  AND deleted_at IS NULL
+`
+
+type SetTrackNumberParams struct {
+	TrackIndex *int32    `json:"track_index"`
+	DiscNumber *int32    `json:"disc_number"`
+	ID         uuid.UUID `json:"id"`
+}
+
+// Gives a song, or the chapter of an audiobook, another number, or none for the moment
+// (media.RenumberTracks).
+func (q *Queries) SetTrackNumber(ctx context.Context, arg SetTrackNumberParams) error {
+	_, err := q.db.Exec(ctx, setTrackNumber, arg.TrackIndex, arg.DiscNumber, arg.ID)
+	return err
+}
+
+const setYearAndGenres = `-- name: SetYearAndGenres :exec
+UPDATE media_items
+SET year       = CASE WHEN 'year' = ANY(locked_fields) THEN year ELSE COALESCE($1::int, year) END,
+    genres     = CASE WHEN 'genres' = ANY(locked_fields) THEN genres ELSE COALESCE($2::text[], genres) END,
+    updated_at = NOW()
+WHERE id = $3
+  AND type IN ('album', 'track')
+  AND deleted_at IS NULL
+`
+
+type SetYearAndGenresParams struct {
+	Year   *int32    `json:"year"`
+	Genres []string  `json:"genres"`
+	ID     uuid.UUID `json:"id"`
+}
+
+// Gives a song the year and the genres that are in its tags now, or an album those of its
+// songs (media.CorrectSong). NULL is for what stays. What an admin has edited stays too.
+func (q *Queries) SetYearAndGenres(ctx context.Context, arg SetYearAndGenresParams) error {
+	_, err := q.db.Exec(ctx, setYearAndGenres, arg.Year, arg.Genres, arg.ID)
+	return err
 }
 
 const softDeleteEmptyContainerItems = `-- name: SoftDeleteEmptyContainerItems :exec
@@ -6775,22 +8391,18 @@ func (q *Queries) SoftDeleteEmptyContainerItemsIn(ctx context.Context, arg SoftD
 }
 
 const softDeleteItemsWithNoActiveFiles = `-- name: SoftDeleteItemsWithNoActiveFiles :exec
-
 UPDATE media_items
 SET deleted_at = NOW(), updated_at = NOW()
 WHERE library_id = $1
   AND deleted_at IS NULL
-  AND type IN ('movie', 'episode', 'track', 'photo', 'audiobook_chapter', 'podcast_episode')
+  AND type IN ('movie', 'episode', 'track', 'photo', 'audiobook_chapter', 'podcast_episode',
+               'home_video', 'music_video', 'book')
   AND NOT EXISTS (
       SELECT 1 FROM media_files
       WHERE media_files.media_item_id = media_items.id AND media_files.status = 'active'
   )
 `
 
-// (Removed: HardDeleteSoftDeletedFilesByLibrary. The two-phase
-// "soft-delete then purge" flow collapsed to a single hard-delete
-// when the "delete = hard delete" rule landed. DeleteMissingFilesByLibrary
-// now hard-removes rows directly so there's nothing to second-pass.)
 // Soft-delete leaf items (those that own files directly) with no active files.
 // Container types (show, season, artist, album, podcast) never own files —
 // they're handled by SoftDeleteEmptyContainerItems instead.
@@ -6805,7 +8417,8 @@ SET deleted_at = NOW(), updated_at = NOW()
 WHERE library_id = $1
   AND id = ANY($2::uuid[])
   AND deleted_at IS NULL
-  AND type IN ('movie', 'episode', 'track', 'photo', 'audiobook_chapter', 'podcast_episode')
+  AND type IN ('movie', 'episode', 'track', 'photo', 'audiobook_chapter', 'podcast_episode',
+               'home_video', 'music_video', 'book')
   AND NOT EXISTS (
       SELECT 1 FROM media_files
       WHERE media_files.media_item_id = media_items.id AND media_files.status = 'active'
@@ -6840,12 +8453,20 @@ const softDeleteMediaItemIfAllFilesDeleted = `-- name: SoftDeleteMediaItemIfAllF
 UPDATE media_items
 SET deleted_at = NOW(), updated_at = NOW()
 WHERE media_items.id = $1
+  AND media_items.deleted_at IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM media_files
-      WHERE media_files.media_item_id = $1
+      WHERE media_files.media_item_id = $1 AND media_files.status = 'active'
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM media_items below
+      WHERE below.parent_id = $1 AND below.deleted_at IS NULL
   )
 `
 
+// Hides an item when none of its files is there. A missing one brings it back
+// when it is found again (RestoreMediaItemAncestry). An audiobook can have chapters
+// instead of a file.
 func (q *Queries) SoftDeleteMediaItemIfAllFilesDeleted(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, softDeleteMediaItemIfAllFilesDeleted, id)
 	return err
@@ -6888,6 +8509,53 @@ func (q *Queries) SoftDeleteMediaItemsByLibrary(ctx context.Context, libraryID u
 	return err
 }
 
+const touchItemsWithArt = `-- name: TouchItemsWithArt :execrows
+WITH art AS (
+    SELECT lower(p.path) AS path, ($1::timestamptz[])[p.i] AS written
+    FROM unnest($2::text[]) WITH ORDINALITY AS p(path, i)
+),
+shown AS (
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.poster_path) = art.path AND mi.library_id = $3 AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.fanart_path) = art.path AND mi.library_id = $3 AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.thumb_path) = art.path AND mi.library_id = $3 AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.logo_path) = art.path AND mi.library_id = $3 AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.banner_path) = art.path AND mi.library_id = $3 AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.disc_art_path) = art.path AND mi.library_id = $3 AND mi.deleted_at IS NULL
+)
+UPDATE media_items
+SET updated_at = NOW()
+WHERE id IN (SELECT shown.id FROM shown WHERE shown.updated_at < shown.written)
+`
+
+type TouchItemsWithArtParams struct {
+	Written   []pgtype.Timestamptz `json:"written"`
+	Paths     []string             `json:"paths"`
+	LibraryID uuid.UUID            `json:"library_id"`
+}
+
+// Somebody has put other pictures in the place of these. Clients load a picture again when the
+// item that shows it has changed (?v= in its address), so the items do. Whoever writes a picture
+// for an item stores something in it after that, too: only an item that was last changed before
+// its picture was written is touched. One picture can be that of several items.
+func (q *Queries) TouchItemsWithArt(ctx context.Context, arg TouchItemsWithArtParams) (int64, error) {
+	result, err := q.db.Exec(ctx, touchItemsWithArt, arg.Written, arg.Paths, arg.LibraryID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const touchMediaItemEnrichAttempt = `-- name: TouchMediaItemEnrichAttempt :exec
 UPDATE media_items
 SET last_enrich_attempted_at = NOW()
@@ -6925,23 +8593,6 @@ func (q *Queries) UpdateMediaFileDynamicRange(ctx context.Context, arg UpdateMed
 	return err
 }
 
-const updateMediaFileHash = `-- name: UpdateMediaFileHash :exec
-UPDATE media_files
-SET file_hash  = $2,
-    scanned_at = NOW()
-WHERE id = $1
-`
-
-type UpdateMediaFileHashParams struct {
-	ID       uuid.UUID `json:"id"`
-	FileHash *string   `json:"file_hash"`
-}
-
-func (q *Queries) UpdateMediaFileHash(ctx context.Context, arg UpdateMediaFileHashParams) error {
-	_, err := q.db.Exec(ctx, updateMediaFileHash, arg.ID, arg.FileHash)
-	return err
-}
-
 const updateMediaFileIntegrity = `-- name: UpdateMediaFileIntegrity :exec
 UPDATE media_files
 SET integrity_status     = $2,
@@ -6965,8 +8616,7 @@ func (q *Queries) UpdateMediaFileIntegrity(ctx context.Context, arg UpdateMediaF
 
 const updateMediaFileItemID = `-- name: UpdateMediaFileItemID :exec
 UPDATE media_files
-SET media_item_id = $2,
-    scanned_at    = NOW()
+SET media_item_id = $2
 WHERE id = $1
 `
 
@@ -6975,6 +8625,8 @@ type UpdateMediaFileItemIDParams struct {
 	MediaItemID uuid.UUID `json:"media_item_id"`
 }
 
+// Only the item. scanned_at stays: moving a file to another item doesn't read
+// it, and a scan may have cleared it to have the file read again.
 func (q *Queries) UpdateMediaFileItemID(ctx context.Context, arg UpdateMediaFileItemIDParams) error {
 	_, err := q.db.Exec(ctx, updateMediaFileItemID, arg.ID, arg.MediaItemID)
 	return err
@@ -7059,6 +8711,39 @@ func (q *Queries) UpdateMediaFileReplayGain(ctx context.Context, arg UpdateMedia
 	return err
 }
 
+const updateMediaFileSize = `-- name: UpdateMediaFileSize :exec
+WITH file AS (
+    UPDATE media_files
+    SET file_size = $2
+    WHERE id = $1
+    RETURNING id, media_item_id, file_hash
+)
+UPDATE intro_detection_episode_attempts a
+SET file_size = $2
+FROM file
+WHERE a.episode_id = file.media_item_id
+  AND a.file_id = file.id
+  AND a.file_hash = file.file_hash
+`
+
+type UpdateMediaFileSizeParams struct {
+	ID       uuid.UUID `json:"id"`
+	FileSize int64     `json:"file_size"`
+}
+
+// Corrects the stored size of a file whose content hash, which covers the
+// size, still matches: releases up to 3.2.1 never updated the size of a file
+// they already knew. The bytes are the ones the row describes, so like
+// UpdateMediaFileDynamicRange this keeps the integrity verdict and
+// scanned_at. Intro detection's record of the file is corrected with it, or
+// it would take the episode for a replaced one and decode it again. The
+// loudness measurement is left to be taken again: the same wrong size made
+// every scan drop the values it had produced.
+func (q *Queries) UpdateMediaFileSize(ctx context.Context, arg UpdateMediaFileSizeParams) error {
+	_, err := q.db.Exec(ctx, updateMediaFileSize, arg.ID, arg.FileSize)
+	return err
+}
+
 const updateMediaFileTechnicalMetadata = `-- name: UpdateMediaFileTechnicalMetadata :exec
 UPDATE media_files
 SET container            = $2,
@@ -7079,6 +8764,8 @@ SET container            = $2,
     part_index           = $17,
     video_profile        = $18,
     video_level          = $19,
+    file_size            = $20,
+    file_hash            = $21,
     integrity_status     = 'unchecked',
     integrity_checked_at = NULL,
     integrity_detail     = NULL,
@@ -7106,8 +8793,14 @@ type UpdateMediaFileTechnicalMetadataParams struct {
 	PartIndex       *int16         `json:"part_index"`
 	VideoProfile    *string        `json:"video_profile"`
 	VideoLevel      *int32         `json:"video_level"`
+	FileSize        int64          `json:"file_size"`
+	FileHash        *string        `json:"file_hash"`
 }
 
+// Everything a scan read from the file: its size, content hash and streams.
+// They are written together because the next scan takes a row whose size or
+// hash matches the file to be up to date in all of them.
+//
 // Also resets the integrity verdict: this update only runs when the scanner
 // decided the file needs re-probing (content changed on disk, or an admin
 // forced a metadata refresh) — unchanged files take the stat/hash fast paths
@@ -7135,6 +8828,8 @@ func (q *Queries) UpdateMediaFileTechnicalMetadata(ctx context.Context, arg Upda
 		arg.PartIndex,
 		arg.VideoProfile,
 		arg.VideoLevel,
+		arg.FileSize,
+		arg.FileHash,
 	)
 	return err
 }

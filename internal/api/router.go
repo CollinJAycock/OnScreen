@@ -168,7 +168,7 @@ type Handlers struct {
 	// callers refused on every single-item surface (fail closed).
 	LabelGate v1.ItemLabelGate
 	// PublicAssetCache reports whether to emit `Cache-Control: public` on
-	// immutable resized artwork so a CDN/shared cache in front can store it
+	// artwork so a CDN/shared cache in front can store it
 	// (HA roadmap §4). Default returns false (private posture). Implemented
 	// as a closure rather than a static bool so the value is read live from
 	// the System settings — a toggle in the admin UI takes effect on the
@@ -413,7 +413,8 @@ func NewRouter(h *Handlers) http.Handler {
 						abs := filepath.Join(path, clean)
 						// A file, not a directory named poster.jpg. A linked
 						// title's is looked for once the caller may have it.
-						if _, err := mediastore.StatFile(req.Context(), artStore, abs); err != nil && !root.Linked {
+						file, err := mediastore.StatFile(req.Context(), artStore, abs)
+						if err != nil && !root.Linked {
 							continue
 						}
 						// File exists; check whether the caller can see the
@@ -483,6 +484,10 @@ func NewRouter(h *Handlers) http.Handler {
 								h.Logger.DebugContext(req.Context(), "linked servers: no picture", "path", clean, "err", err)
 								continue
 							}
+							// It is there now, or is a newer one than before.
+							if file, err = mediastore.StatFile(req.Context(), artStore, abs); err != nil {
+								continue
+							}
 						}
 						// Shared-cacheability. A response may only be marked
 						// `public` when it is the SAME for every caller who could
@@ -525,17 +530,19 @@ func NewRouter(h *Handlers) http.Handler {
 							}
 							resize = true
 						}
+						cacheControl := artworkCacheControl(req.URL.Query(), resize, shareable)
+						etag := artworkETag(abs, file, wParam, hParam, resize)
 						if resize {
-							resizedCC := "private, max-age=604800, immutable"
-							if shareable {
-								resizedCC = "public, max-age=604800, immutable"
+							// Success headers (image/jpeg, Cache-Control, ETag,
+							// Vary when shareable) are committed on the first body
+							// byte, so a resize that fails before writing gets a
+							// no-store 404 instead of a cached empty 200. See
+							// resizedArtworkWriter.
+							rw := &resizedArtworkWriter{w: w, cacheControl: cacheControl, etag: etag, vary: shareable}
+							if hasArtwork(req, etag) {
+								rw.notModified()
+								return
 							}
-							// Success headers (image/jpeg, the immutable
-							// Cache-Control, Vary when shareable) are committed on
-							// the first body byte, so a resize that fails before
-							// writing gets a no-store 404 instead of a cached
-							// empty 200. See resizedArtworkWriter.
-							rw := &resizedArtworkWriter{w: w, cacheControl: resizedCC, vary: shareable}
 							if err := artMgr.Resize(req.Context(), rw, abs, wParam, hParam); err != nil {
 								// Client navigating off mid-resize is
 								// normal traffic on a TV remote (scroll
@@ -552,13 +559,12 @@ func NewRouter(h *Handlers) http.Handler {
 							}
 							return
 						}
-						fullCC := "private, max-age=86400, must-revalidate"
 						if shareable {
-							fullCC = "public, max-age=86400, must-revalidate"
 							w.Header().Add("Vary", "Authorization")
 							w.Header().Add("Vary", "Cookie")
 						}
-						w.Header().Set("Cache-Control", fullCC)
+						w.Header().Set("Cache-Control", cacheControl)
+						w.Header().Set("ETag", etag)
 						w.Header().Set("Content-Type", artworkContentType(clean))
 						// Extend (not clear) the write deadline: the server
 						// default can cut off a large original on a slow
@@ -577,6 +583,9 @@ func NewRouter(h *Handlers) http.Handler {
 							} else {
 								h.Logger.Error("artwork serve failed", "path", abs, "error", err)
 							}
+							// Serve only fails before it writes. An empty 200 would
+							// be kept for as long as the file stays the same.
+							failArtwork(w, req)
 						}
 						return
 					}
@@ -1658,6 +1667,7 @@ func NewRouter(h *Handlers) http.Handler {
 				r.Post("/items/{id}/match", h.Items.ApplyMatch)
 				r.Get("/items/{id}/posters", h.Items.ListPosters)
 				r.Post("/items/{id}/poster", h.Items.ApplyPoster)
+				r.Delete("/items/{id}/poster", h.Items.ResetPoster) // back to the picture in the files
 				r.Delete("/items/{id}", h.Items.Delete)
 				r.Get("/items/{id}/markers", h.Items.ListMarkers)
 				r.Put("/items/{id}/markers/{kind}", h.Items.UpsertMarker)

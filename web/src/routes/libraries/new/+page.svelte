@@ -177,9 +177,9 @@
   h1 { font-size: 1.25rem; font-weight: 700; color: var(--text-primary); letter-spacing: -0.02em; margin-bottom: 1.75rem; }
 
   .error-bar {
-    background: rgba(248,113,113,0.1);
+    background: var(--error-bg);
     border: 1px solid rgba(248,113,113,0.2);
-    color: #fca5a5;
+    color: var(--error);
     padding: 0.6rem 0.9rem;
     border-radius: 8px;
     font-size: 0.8rem;
@@ -254,7 +254,7 @@
     object-fit: cover;
     display: block;
   }
-  .type-opt:hover { border-color: rgba(255,255,255,0.14); color: var(--text-secondary); }
+  .type-opt:hover { border-color: var(--border-strong); color: var(--text-secondary); }
   .type-opt.selected {
     border-color: var(--accent);
     background: rgba(124,106,247,0.1);
@@ -319,7 +319,7 @@
     display: flex;
     align-items: center;
   }
-  .path-remove:hover { color: #fca5a5; }
+  .path-remove:hover { color: var(--error); }
 
   .add-path {
     background: none;

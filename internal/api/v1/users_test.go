@@ -786,8 +786,10 @@ func TestUser_PINSwitch_BadPINRecordsFailure(t *testing.T) {
 	req = pinCaller(req)
 	h.PINSwitch(rec, req)
 
-	if rec.Code != http.StatusUnauthorized {
-		t.Errorf("status: got %d, want 401", rec.Code)
+	// Not 401: to the web app that is an expired session. It renewed the session
+	// and sent the PIN again, so each wrong one counted twice.
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"INVALID_CREDENTIALS"`) {
+		t.Errorf("got %d %s, want 403 INVALID_CREDENTIALS", rec.Code, rec.Body)
 	}
 	if thr.incrCalls != 1 {
 		t.Errorf("IncrFailure calls: got %d, want 1", thr.incrCalls)
@@ -1136,8 +1138,8 @@ func TestUser_PINSwitch_WrongPIN_WithTokens(t *testing.T) {
 	req = pinCaller(req)
 	h.PINSwitch(rec, req)
 
-	if rec.Code != http.StatusUnauthorized {
-		t.Errorf("status: got %d, want %d", rec.Code, http.StatusUnauthorized)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("status: got %d, want %d", rec.Code, http.StatusForbidden)
 	}
 }
 
@@ -1153,8 +1155,8 @@ func TestUser_PINSwitch_BadPIN_WithTokens(t *testing.T) {
 	req = pinCaller(req)
 	h.PINSwitch(rec, req)
 
-	if rec.Code != http.StatusUnauthorized {
-		t.Errorf("status: got %d, want %d", rec.Code, http.StatusUnauthorized)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("status: got %d, want %d", rec.Code, http.StatusForbidden)
 	}
 }
 

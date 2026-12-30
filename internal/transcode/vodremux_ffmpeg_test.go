@@ -24,6 +24,15 @@ func TestVODRemux_RunsSplice(t *testing.T) {
 			t.Skipf("%s not available", bin)
 		}
 	}
+	// Opus has an encoder delay, which puts the start of the file at -7 ms (the
+	// other lossy codecs do the same with a recent ffmpeg). A seek has to land
+	// on the same keyframe there.
+	for _, audio := range []string{"ac3", "libopus"} {
+		t.Run(audio, func(t *testing.T) { testRunsSplice(t, audio) })
+	}
+}
+
+func testRunsSplice(t *testing.T, audio string) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src.mkv")
 	if out, err := exec.Command("ffmpeg", "-v", "error",
@@ -31,7 +40,7 @@ func TestVODRemux_RunsSplice(t *testing.T) {
 		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
 		"-t", "40", "-c:v", "libx264", "-preset", "veryfast", "-bf", "2", "-g", "1000",
 		"-force_key_frames", "0,1.5,4,4.5,9,13.2,14,20,21,27.5,30,31,38",
-		"-c:a", "ac3", "-b:a", "192k", "-y", src).CombinedOutput(); err != nil {
+		"-c:a", audio, "-b:a", "192k", "-y", src).CombinedOutput(); err != nil {
 		t.Fatalf("synthesise source: %v: %s", err, out)
 	}
 	kf, err := MKVVideoKeyframes(src)
@@ -103,8 +112,10 @@ func TestVODRemux_RunsSplice(t *testing.T) {
 				if !a.Ready || !b.Ready {
 					t.Fatalf("segment %d [%v,%v): full %+v restart %+v", seg, s, e, a, b)
 				}
-				va := videoPackets(t, fullDir, a, ext, fmp4)
-				vb := videoPackets(t, reDir, b, ext, fmp4)
+				// With the first run's init segment: a player fetches it once and
+				// keeps it when the run behind the playlist changes.
+				va := videoPackets(t, fullDir, fullDir, a, ext, fmp4)
+				vb := videoPackets(t, reDir, fullDir, b, ext, fmp4)
 				if va == "" || strings.Count(va, ";") < 10 {
 					t.Fatalf("segment %d: ffprobe found almost no video packets (%q)", seg, va)
 				}
@@ -126,13 +137,13 @@ func TestVODRemux_RunsSplice(t *testing.T) {
 
 // videoPackets returns "pts,size;..." for the video packets of pieces
 // span.First..span.Last of a run, joined the way the segment handler serves
-// them (init segment first for fMP4).
-func videoPackets(t *testing.T, sess string, span PieceSpan, ext string, fmp4 bool) string {
+// them (for fMP4, after the init segment of the run in initFrom).
+func videoPackets(t *testing.T, sess, initFrom string, span PieceSpan, ext string, fmp4 bool) string {
 	t.Helper()
 	joined := filepath.Join(sess, fmt.Sprintf("joined-%d-%d%s", span.First, span.Last, ext))
 	var buf []byte
 	if fmp4 {
-		b, err := os.ReadFile(filepath.Join(sess, "init.mp4"))
+		b, err := os.ReadFile(filepath.Join(initFrom, "init.mp4"))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -291,6 +291,8 @@ export interface ChildItem {
   duration_ms?: number;
   poster_path?: string;
   thumb_path?: string;
+  /** The version of the pictures (lib/artwork). */
+  updated_at?: number;
   index?: number;
   /** A multi-episode file's last episode (see ItemDetail.index_end). */
   index_end?: number;
@@ -444,6 +446,8 @@ export interface SearchResult {
   year?: number;
   poster_path?: string;
   thumb_path?: string;
+  /** The version of the pictures (lib/artwork). */
+  updated_at?: number;
 }
 
 export interface ManagedProfile {
@@ -548,6 +552,8 @@ export interface FavoriteItem {
   summary?: string;
   poster_path?: string;
   thumb_path?: string;
+  /** The version of the pictures (lib/artwork). */
+  updated_at?: number;
   duration_ms?: number;
   favorited_at: number;
 }
@@ -559,6 +565,8 @@ export interface HistoryItem {
   type: string;
   year?: number;
   thumb_path?: string;
+  /** The version of the pictures (lib/artwork). */
+  updated_at?: number;
   client_name?: string;
   duration_ms?: number;
   occurred_at: string;
@@ -621,6 +629,8 @@ export interface CollectionItem {
   type: string;
   year?: number;
   poster_path?: string;
+  /** The version of the pictures (lib/artwork). */
+  updated_at?: number;
   duration_ms?: number;
   position?: number;
 }

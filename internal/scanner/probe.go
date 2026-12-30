@@ -69,6 +69,7 @@ type ffprobeStream struct {
 	Width            int               `json:"width"`
 	Height           int               `json:"height"`
 	RFrameRate       string            `json:"r_frame_rate"`
+	AvgFrameRate     string            `json:"avg_frame_rate"`
 	BitRate          string            `json:"bit_rate"`
 	Channels         int               `json:"channels"`
 	ChannelLayout    string            `json:"channel_layout"`
@@ -381,7 +382,7 @@ func ProbeFile(ctx context.Context, path string) (*ProbeResult, error) {
 				if s.Height > 0 {
 					result.ResolutionH = &s.Height
 				}
-				if fps := parseFrameRate(s.RFrameRate); fps > 0 {
+				if fps := streamFrameRate(&s); fps > 0 {
 					result.FrameRate = &fps
 				}
 				result.HDRType, result.DVProfile = detectHDR(&s)
@@ -542,6 +543,25 @@ func detectHDR(s *ffprobeStream) (hdr *string, dvProfile *int) {
 		return nil, dvProfile
 	}
 	return &base, dvProfile
+}
+
+// maxFrameRate is about the most that media_files.frame_rate can hold (numeric(6,3)),
+// and more than a phone's slow motion has (960). A file with more couldn't be stored.
+const maxFrameRate = 999
+
+// streamFrameRate is a video stream's frame rate, or 0 if it isn't known.
+//
+// r_frame_rate is ffprobe's guess at one that every frame's time fits. If these are
+// uneven, as in a video from a phone or of a screen, it is the clock that they are
+// counted in, often 90000 or 1000 a second. Then the average says how many frames there
+// are.
+func streamFrameRate(s *ffprobeStream) float64 {
+	for _, rate := range []string{s.RFrameRate, s.AvgFrameRate} {
+		if fps := parseFrameRate(rate); fps > 0 && fps <= maxFrameRate {
+			return fps
+		}
+	}
+	return 0
 }
 
 func parseFrameRate(s string) float64 {

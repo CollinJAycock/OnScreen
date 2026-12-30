@@ -399,13 +399,11 @@ func run() error {
 	hot := config.NewHotReloadable(cfg)
 	config.WatchSIGHUP(logger, hot, cfg)
 
+	logUnreadableSettings(ctx, settingsSvc, cfg.TLSEnabled(), logger)
+
 	// Seed TMDB key from environment on first run (won't overwrite a DB value).
-	if cfg.TMDBAPIKey != "" {
-		if settingsSvc.TMDBAPIKey(ctx) == "" {
-			if err := settingsSvc.SetTMDBAPIKey(ctx, cfg.TMDBAPIKey); err != nil {
-				logger.Warn("failed to seed TMDB key from env", "err", err)
-			}
-		}
+	if err := seedTMDBKey(ctx, settingsSvc, cfg.TMDBAPIKey); err != nil {
+		logger.Warn("failed to seed TMDB key from env", "err", err)
 	}
 
 	// ── Artwork ───────────────────────────────────────────────────────────────
@@ -698,7 +696,7 @@ func run() error {
 	// The dispatcher is fed play / pause / stop events by the watch-event
 	// service below and submits through the SSRF-guarded public client. The
 	// Last.fm / Trakt API credentials are the operator's, from Settings.
-	scrobbleStore := scrobble.NewStore(rwPool, encryptor)
+	scrobbleStore := scrobble.NewStore(rwPool, encryptor, logger)
 	scrobbleSvc := scrobble.NewService(scrobbleStore, scrobbleStore, scrobbleAppsAdapter{svc: settingsSvc},
 		encryptor, safehttp.Default(), logger)
 	scrobbleHandler := v1.NewScrobbleHandler(scrobbleSvc, logger)
@@ -1085,6 +1083,7 @@ func run() error {
 		WithAudit(auditLogger).
 		WithStreamTokenMaker(tokenMaker).
 		WithPosterPicker(metaAgent).
+		WithFilePictures(filePictures{libraries: libSvc, scanner: libScanner}).
 		WithSubtreeDeleter(&subtreeDeleter{q: gen.New(rwPool)}).
 		WithCreditsRefresher(peopleSvc).
 		WithDownloadGate(settingsSvc).
@@ -1230,7 +1229,14 @@ func run() error {
 			}
 			return uuid.Nil, nil
 		},
-		&dvrMediaCreator{svc: mediaSvc},
+		&dvrMediaCreator{svc: mediaSvc, logger: logger, scan: scanRecording(
+			func(ctx context.Context, id uuid.UUID) ([]string, error) {
+				lib, err := libSvc.Get(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				return lib.Paths, nil
+			}, libEnqueuer.TriggerDirectoryScan)},
 		logger)
 
 	// DVR post-processing (remux / transcode / commercials / script). Queued
@@ -1403,8 +1409,8 @@ func run() error {
 	remoteAccessStatus := portmap.SharedStatus{KV: valkeyClient}
 	portMapper := portmap.New(portmap.Config{ListenAddr: cfg.ListenAddr, Node: cfg.NodeID},
 		func(ctx context.Context) portmap.Settings {
-			ra := settingsSvc.RemoteAccess(ctx)
-			return portmap.Settings{Enabled: ra.MapPort, ExternalPort: ra.ExternalPort}
+			ra, err := settingsSvc.RemoteAccess(ctx)
+			return portmap.Settings{Enabled: ra.MapPort, ExternalPort: ra.ExternalPort, Unread: err != nil}
 		},
 		portmap.LANDiscoverer{Logger: logger}, logger).
 		WithPublisher(remoteAccessStatus.Publish)
@@ -1741,9 +1747,11 @@ func run() error {
 	}
 	schedRegistry.Register("refresh_missing_art",
 		scheduler.NewRefreshMissingArtHandler(mediaSvc, metaAgent, logger).
+			WithSharedArt(metaAgent).
 			WithArtVerification(mediaSvc, artLibraryRoots, func(ctx context.Context, absPath string) (mediastore.FileInfo, error) {
 				return artworkMgr.Store().Stat(ctx, absPath)
 			}, func() bool { return mediastore.IsLocal(artworkMgr.Store()) }))
+	schedRegistry.Register("music_metadata", scheduler.NewMusicMetadataHandler(metaAgent))
 	// Deep-decode integrity probe: spot-decodes a few frames at several
 	// offsets of each video file with the software decoder and marks the
 	// media_files row ok/damaged, so fake/damaged releases (header parses,

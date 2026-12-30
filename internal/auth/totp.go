@@ -91,10 +91,12 @@ const (
 // MatchTOTPStep reports which RFC 6238 time step (counter) code is valid for,
 // searching the same ±1-step window totp.Validate accepts. ok=false when the
 // code matches no step in the window. The step is what a TOTPReplayGuard
-// spends to make the code single-use.
+// spends to make the code single-use. Blanks and dashes don't count: apps show
+// the code as "123 456".
 func MatchTOTPStep(code, secret string, now time.Time) (step int64, ok bool) {
-	code = strings.TrimSpace(code)
-	if len(code) != otp.DigitsSix.Length() {
+	code = NormalizeRecoveryCode(code)
+	// Anyone can compute the codes of an empty secret.
+	if secret == "" || len(code) != otp.DigitsSix.Length() {
 		return 0, false
 	}
 	current := now.Unix() / totpPeriod

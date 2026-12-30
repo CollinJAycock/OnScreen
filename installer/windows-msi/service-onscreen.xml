@@ -2,7 +2,7 @@
 <service>
   <id>OnScreen</id>
   <name>OnScreen Media Server</name>
-  <description>OnScreen — open-source media server. Listens on localhost:7070; depends on the bundled Postgres + Redis services.</description>
+  <description>OnScreen - open-source media server. Listens on localhost:7070; depends on the bundled Postgres + Redis services.</description>
   <executable>{app}\server.exe</executable>
   <workingdirectory>{app}</workingdirectory>
   <stoptimeout>30 sec</stoptimeout>

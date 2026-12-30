@@ -11,6 +11,18 @@ import (
 	"github.com/pquerna/otp/totp"
 )
 
+// Anyone can compute the codes of an empty secret, so none of them matches.
+func TestMatchTOTPStep_EmptySecret(t *testing.T) {
+	now := time.Unix(1_700_000_010, 0)
+	code, err := totp.GenerateCode("", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := MatchTOTPStep(code, "", now); ok {
+		t.Fatal("the code of an empty secret matched")
+	}
+}
+
 func TestMatchTOTPStep_WindowAndStep(t *testing.T) {
 	secret, _, err := GenerateTOTPSecret("alice")
 	if err != nil {
@@ -38,8 +50,18 @@ func TestMatchTOTPStep_WindowAndStep(t *testing.T) {
 	if _, ok := MatchTOTPStep("12345", secret, now); ok {
 		t.Error("5-digit input must not match")
 	}
-	if _, ok := MatchTOTPStep(" "+mustCode(t, secret, now)+" ", secret, now); !ok {
-		t.Error("surrounding whitespace should be tolerated like ValidateTOTPCode")
+	// Authenticator apps show the code as "123 456", and that is how people type
+	// it or paste it, some with a no-break space.
+	c := mustCode(t, secret, now)
+	for _, typed := range []string{" " + c + " ", c[:3] + " " + c[3:], c[:3] + "\u00a0" + c[3:], c[:3] + "-" + c[3:], c[:2] + " " + c[2:4] + " " + c[4:]} {
+		if step, ok := MatchTOTPStep(typed, secret, now); !ok || step != cur {
+			t.Errorf("%q: the right code was refused", typed)
+		}
+	}
+	for _, typed := range []string{"", " ", c[:3] + " " + c[3:5], c + "0", "0" + c, c + " " + c, c[:3] + "x" + c[3:]} {
+		if _, ok := MatchTOTPStep(typed, secret, now); ok {
+			t.Errorf("%q must not match", typed)
+		}
 	}
 }
 

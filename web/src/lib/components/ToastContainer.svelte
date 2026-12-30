@@ -64,20 +64,22 @@
     pointer-events: auto;
   }
 
+  /* The tint lies on the card color. Without that, what is behind the message
+     shows through: a film, a photo or a dimmed page. */
   .toast-success {
-    background: var(--success-bg);
+    background: linear-gradient(var(--success-bg), var(--success-bg)), var(--bg-elevated);
     border: 1px solid var(--success);
     color: var(--success);
   }
 
   .toast-error {
-    background: var(--error-bg);
+    background: linear-gradient(var(--error-bg), var(--error-bg)), var(--bg-elevated);
     border: 1px solid var(--error);
     color: var(--error);
   }
 
   .toast-info {
-    background: var(--info-bg);
+    background: linear-gradient(var(--info-bg), var(--info-bg)), var(--bg-elevated);
     border: 1px solid var(--info);
     color: var(--info);
   }
@@ -111,6 +113,7 @@
     transition: opacity 0.12s, background 0.12s;
     margin-top: -0.05rem;
   }
+  :global([data-theme="light"]) .toast-close { opacity: 0.7; }
   .toast-close:hover {
     opacity: 1;
     background: var(--bg-hover);

@@ -37,6 +37,7 @@ func TestBackgroundJobsLeaveLinkedTitlesAlone(t *testing.T) {
 		r.exec(p, `INSERT INTO trickplay_status (item_id, file_id, status) SELECT mi.id, mf.id, 'done' FROM media_items mi JOIN media_files mf ON mf.media_item_id = mi.id WHERE mi.title = 'No picture, no ids'`)
 		r.exec(p, `UPDATE media_files mf SET integrity_status = 'damaged' FROM media_items mi WHERE mi.id = mf.media_item_id AND mi.title = 'Has a picture'`)
 		r.exec(p, `UPDATE media_files SET file_hash = 'abc'`)
+		r.exec(p, `UPDATE media_items SET fanart_path = 'same/fanart.jpg' WHERE type = 'movie'`)
 		r.exec(p, `UPDATE libraries SET trickplay_enabled = true, scan_interval = '1 hour', metadata_refresh_interval = '1 hour'`)
 	}
 
@@ -67,6 +68,14 @@ func TestBackgroundJobsLeaveLinkedTitlesAlone(t *testing.T) {
 		{"count missing artwork", func(ctx context.Context, q *gen.Queries, _ *pgxpool.Pool) (int, error) {
 			n, err := q.CountMediaItemsMissingArt(ctx)
 			return int(n), err
+		}},
+		{"pictures that several titles share", func(ctx context.Context, q *gen.Queries, _ *pgxpool.Pool) (int, error) {
+			v, err := q.ListSharedArt(ctx)
+			return len(v), err
+		}},
+		{"music without pictures or texts", func(ctx context.Context, q *gen.Queries, _ *pgxpool.Pool) (int, error) {
+			v, err := q.ListMusicToLookUp(ctx, gen.ListMusicToLookUpParams{RetryAfterHours: 1, BatchLimit: 50})
+			return len(v), err
 		}},
 		{"artwork check", func(ctx context.Context, q *gen.Queries, _ *pgxpool.Pool) (int, error) {
 			v, err := q.ListTopLevelItemsWithArt(ctx, gen.ListTopLevelItemsWithArtParams{BatchLimit: 50})

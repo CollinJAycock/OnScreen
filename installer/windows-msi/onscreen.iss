@@ -20,6 +20,10 @@
 ;        - registers + starts 3 Windows Services (Postgres, Redis, OnScreen)
 ;     4. Browser opens http://localhost:7070 for admin-account setup
 ;
+;   An update is the same, over the old version: before step 2,
+;   stop-onscreen.ps1 stops what is running (PrepareToInstall below), and step 3
+;   keeps the data and starts the services again.
+;
 ;   WORKER (join an existing primary's fleet, no local DB):
 ;     1. Wizard takes the primary's DATABASE_URL / VALKEY_URL / SECRET_KEY +
 ;        this node's WORKER_ADDR
@@ -78,23 +82,26 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "openbrowser"; Description: "Open OnScreen in a browser when install completes"; GroupDescription: "Post-install:"
 
 [Files]
+; First: Setup needs it before it installs anything, and has to unpack all that
+; stands before it (SolidCompression).
+Source: "stop-onscreen.ps1"; DestDir: "{app}"; Flags: ignoreversion
+
 ; Core OnScreen binaries — produced by the build script before ISCC runs.
 Source: "stage\server.exe";    DestDir: "{app}"; Flags: ignoreversion
 Source: "stage\worker.exe";    DestDir: "{app}"; Flags: ignoreversion
 ; devtoken.exe is deliberately NOT shipped: it mints admin tokens from
 ; SECRET_KEY and is a developer tool (cmd/devtoken), not part of the product.
 
-; Service wrapper. Three running services share the same .exe via separate
+; Service wrapper. OnScreen and Redis share the same .exe via separate
 ; XML configs — that's how WinSW v2 works (the .exe stem matches the .xml
-; stem at runtime). We deploy three copies so each service has its own
-; <id>-named binary; renaming at install time is what binds them.
+; stem at runtime). postinstall.ps1 makes a copy for each service, with its
+; own name; that is what binds them. Postgres has pg_ctl for that.
 Source: "stage\WinSW.exe";     DestDir: "{app}"; Flags: ignoreversion
 
 ; Service XMLs — postinstall.ps1 substitutes {app}/{userpf} placeholders.
 Source: "service-onscreen.xml"; DestDir: "{app}"; Flags: ignoreversion
-Source: "service-postgres.xml"; DestDir: "{app}"; Flags: ignoreversion
 Source: "service-redis.xml";    DestDir: "{app}"; Flags: ignoreversion
-; Worker-only mode uses this instead of the three above.
+; Worker-only mode uses this instead of the two above.
 Source: "service-worker.xml";   DestDir: "{app}"; Flags: ignoreversion
 
 ; Post/pre-install scripts.
@@ -111,15 +118,19 @@ Source: "stage\redis\*";  DestDir: "{app}\redis";  Flags: ignoreversion recurses
 ; Upgrades: remove the devtoken.exe that earlier installers shipped (an admin
 ; token minting tool has no place on a production box).
 Type: files; Name: "{app}\devtoken.exe"
+; Before v3.3, Postgres was meant to run under WinSW as well.
+Type: files; Name: "{app}\service-postgres.xml"
+Type: files; Name: "{app}\service-postgres.exe"
 
 [Dirs]
 ; Pre-create %ProgramData%\OnScreen. NO "Permissions: users-modify": that let
 ; any local user read the raw database files and edit postgresql.conf /
 ; pg_hba.conf (code execution as the service account at the next restart), and
 ; plant junctions in the logs dir that the LocalSystem services write/rotate.
-; The services run as LocalSystem, which already has full control here;
+; OnScreen and Redis run as LocalSystem, which already has full control here;
 ; postinstall.ps1 then restricts the whole tree to SYSTEM + Administrators
-; (and strips the old grant from installs made by earlier versions).
+; (and strips the old grant from installs made by earlier versions), and gives
+; Postgres's account the database's folder.
 Name: "{commonappdata}\{#MyAppShort}"
 Name: "{commonappdata}\{#MyAppShort}\pgdata"
 Name: "{commonappdata}\{#MyAppShort}\logs"
@@ -130,27 +141,15 @@ Name: "{group}\OnScreen Logs";       Filename: "{commonappdata}\{#MyAppShort}\lo
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 
 [Run]
-; Full server: initialise DB + register Postgres/Redis/OnScreen services.
-Filename: "powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\postinstall.ps1"" -InstallDir ""{app}"""; \
-  StatusMsg: "Initialising database and registering services..."; \
-  Flags: runhidden waituntilterminated; \
-  Check: IsFullMode
-
-; Worker only: write a .env pointing at the primary + register the worker
-; service. The wizard wrote the connection details to {tmp}\onscreen-worker.conf.
-Filename: "powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\postinstall.ps1"" -InstallDir ""{app}"" -Mode worker -WorkerConfig ""{tmp}\onscreen-worker.conf"""; \
-  StatusMsg: "Registering transcode worker..."; \
-  Flags: runhidden waituntilterminated; \
-  Check: IsWorkerMode
-
+; postinstall.ps1 isn't here but in CurStepChanged below: [Run] doesn't look at
+; an exit code.
+;
 ; Open browser if the user opted in (full server only — a worker has no UI).
 Filename: "http://localhost:7070"; \
   Description: "Open OnScreen now"; \
   Flags: shellexec postinstall nowait skipifsilent; \
   Tasks: openbrowser; \
-  Check: IsFullMode
+  Check: IsFullMode and IsSetUp
 
 [UninstallRun]
 Filename: "powershell.exe"; \
@@ -159,6 +158,8 @@ Filename: "powershell.exe"; \
   Flags: runhidden waituntilterminated
 
 [UninstallDelete]
+; The copies of WinSW.exe that postinstall.ps1 made.
+Type: files; Name: "{app}\service-*.exe"
 ; Clean up logs ffmpeg/Postgres might've written into the install dir.
 Type: filesandordirs; Name: "{app}\logs"
 
@@ -166,6 +167,12 @@ Type: filesandordirs; Name: "{app}\logs"
 var
   SetupTypePage: TInputOptionWizardPage;
   WorkerPage: TInputQueryWizardPage;
+  // How stop-onscreen.ps1 was called. Empty again once all files are copied.
+  StopParams: String;
+  // There is an earlier version, and Setup has begun to replace its files.
+  Updating, Copying: Boolean;
+  // postinstall.ps1 failed: the files are there, but OnScreen may not run.
+  SetUpFailed: Boolean;
 
 // Worker-only is option index 1 on the setup-type page.
 function IsWorkerMode(): Boolean;
@@ -176,6 +183,121 @@ end;
 function IsFullMode(): Boolean;
 begin
   Result := not IsWorkerMode();
+end;
+
+function IsSetUp(): Boolean;
+begin
+  Result := not SetUpFailed;
+end;
+
+function FailedText(): String;
+begin
+  Result := 'The files are copied, but OnScreen could not be set up. The last lines of this file say why:'#13#10#13#10 +
+    ExpandConstant('{commonappdata}\{#MyAppShort}\logs\install.log') + #13#10#13#10 +
+    'When that is solved, run Setup again. Your data is kept.';
+end;
+
+// Runs one of our scripts without a window and returns its exit code, or -1 if
+// PowerShell didn't start.
+function RunScript(const Script, Params: String): Integer;
+var
+  Code: Integer;
+begin
+  Log('Running ' + Script + ' ' + Params);
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -ExecutionPolicy Bypass -File "' + Script + '" ' + Params,
+    '', SW_HIDE, ewWaitUntilTerminated, Code) then
+  begin
+    Log('PowerShell did not start: ' + SysErrorMessage(Code));
+    Code := -1;
+  end;
+  Log(Format('Exit code: %d', [Code]));
+  Result := Code;
+end;
+
+// Windows can't replace a program that is running, so an update has to stop
+// OnScreen first. Setup's own way of closing programs doesn't reach them: they
+// belong to services, in another session. A message returned here is shown to
+// the user, and Setup doesn't go on.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  MessageFile: String;
+  StillRunning: AnsiString;
+begin
+  Result := '';
+  Updating := FileExists(ExpandConstant('{app}\server.exe'));
+  ExtractTemporaryFile('stop-onscreen.ps1');
+  MessageFile := ExpandConstant('{tmp}\still-running.txt');
+  StopParams := '-InstallDir "' + ExpandConstant('{app}') + '" -StateFile "' + ExpandConstant('{tmp}\stopped.txt') + '"';
+  // Any exit code but 0 and 2 means that the script itself failed. Setup goes on
+  // then, and names the files that it can't replace.
+  if RunScript(ExpandConstant('{tmp}\stop-onscreen.ps1'), StopParams + ' -MessageFile "' + MessageFile + '"') = 2 then
+  begin
+    if LoadStringFromFile(MessageFile, StillRunning) then
+      Result := Trim(String(StillRunning))
+    else
+      Result := 'OnScreen is still running. Stop it, then run Setup again.';
+  end;
+end;
+
+// Setup ends without having copied all files (cancelled, or an error). Before it
+// copied any, what PrepareToInstall has stopped runs again. After that it can't:
+// Setup doesn't put replaced files back, and the services' XML files are bare
+// templates until postinstall.ps1 has filled them in.
+procedure DeinitializeSetup();
+begin
+  if StopParams = '' then
+    Exit;
+  if not Copying then
+    RunScript(ExpandConstant('{tmp}\stop-onscreen.ps1'), StopParams + ' -Restart')
+  else if Updating then
+    SuppressibleMsgBox('OnScreen is only partly updated, and doesn''t run now. Run Setup again and let it finish. Your data is kept.',
+      mbError, MB_OK, IDOK);
+end;
+
+// Full server: initialise DB + register Postgres/Redis/OnScreen services.
+// Worker only: write a .env pointing at the primary + register the worker task.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Params: String;
+begin
+  if CurStep = ssInstall then
+    Copying := True;
+  if CurStep <> ssPostInstall then
+    Exit;
+  StopParams := ''; // postinstall.ps1 starts what it registers
+  Params := '-InstallDir "' + ExpandConstant('{app}') + '"';
+  if IsWorkerMode() then
+  begin
+    Params := Params + ' -Mode worker -WorkerConfig "' + ExpandConstant('{tmp}\onscreen-worker.conf') + '"';
+    WizardForm.StatusLabel.Caption := 'Registering transcode worker...';
+  end
+  else
+    WizardForm.StatusLabel.Caption := 'Initialising database and registering services...';
+  WizardForm.FilenameLabel.Caption := '';
+  if RunScript(ExpandConstant('{app}\postinstall.ps1'), Params) <> 0 then
+  begin
+    SetUpFailed := True;
+    SuppressibleMsgBox(FailedText(), mbError, MB_OK, IDOK);
+  end;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpFinished) and SetUpFailed then
+  begin
+    WizardForm.FinishedHeadingLabel.Caption := 'OnScreen isn''t set up yet';
+    WizardForm.FinishedLabel.Caption := FailedText();
+    WizardForm.FinishedLabel.Height := ScaleY(160); // it is made for a shorter text
+  end;
+end;
+
+// For unattended installs. Setup itself uses 1 to 8.
+function GetCustomSetupExitCode(): Integer;
+begin
+  Result := 0;
+  if SetUpFailed then
+    Result := 100;
 end;
 
 procedure InitializeUninstallProgressForm();
@@ -191,20 +313,21 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  ResultCode: Integer;
   DataDir: string;
   Cleanup: Integer;
 begin
   if CurUninstallStep = usPostUninstall then
   begin
     DataDir := ExpandConstant('{commonappdata}\OnScreen');
-    if DirExists(DataDir) then
+    // Without anybody to ask, the data stays. (Windows has "/SILENT" on record for
+    // that, which doesn't suppress message boxes.)
+    if DirExists(DataDir) and not UninstallSilent then
     begin
       Cleanup := MsgBox(
         'Remove the OnScreen database and logs?'#13#10#13#10 +
         DataDir + #13#10#13#10 +
         'Choose "No" to keep your library / settings for a future reinstall.',
-        mbConfirmation, MB_YESNO);
+        mbConfirmation, MB_YESNO or MB_DEFBUTTON2);
       if Cleanup = IDYES then
       begin
         DelTree(DataDir, True, True, True);
@@ -223,7 +346,12 @@ begin
     True {exclusive radio}, False);
   SetupTypePage.Add('Full server  —  bundled database + media server (default; one machine)');
   SetupTypePage.Add('Worker only  —  transcode worker that joins an existing OnScreen server''s fleet');
-  SetupTypePage.SelectedValueIndex := 0;
+  // A worker PC most likely stays one. (Not in a silent run, which can't fill in
+  // the next page.)
+  if FileExists(ExpandConstant('{sys}\Tasks\OnScreenWorker')) and not WizardSilent then
+    SetupTypePage.SelectedValueIndex := 1
+  else
+    SetupTypePage.SelectedValueIndex := 0;
 
   // Worker connection details. Shown only when "Worker only" is selected.
   WorkerPage := CreateInputQueryPage(SetupTypePage.ID,
@@ -244,7 +372,7 @@ begin
     Result := IsFullMode();
 end;
 
-// Validate worker fields and stash them in a temp file the [Run] postinstall
+// Validate worker fields and stash them in a temp file that postinstall.ps1
 // reads (keeps the SECRET_KEY / DSN off the command line).
 function NextButtonClick(CurPageID: Integer): Boolean;
 var

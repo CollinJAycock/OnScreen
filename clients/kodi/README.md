@@ -107,8 +107,9 @@ burns it into the picture (a full transcode). If the server can't, the title
 plays without it and says why.
 
 **Night mode.** The server filters the sound and sends it as stereo AAC, so a
-title that would direct-play becomes a remux (the picture is untouched), with
-one audio track and no surround or passthrough. The server says in its answer
+title that would direct-play becomes a remux or a transcode (an H.264, HEVC or
+AV1 picture is copied, any other is converted, and Dolby Vision plays from its
+HDR10 or HLG base layer), with one audio track and no surround or passthrough. The server says in its answer
 when the sound is filtered. When it doesn't (a server before v3.3, or none of
 its workers can), the title plays as it would without night mode; if you turned
 it on in *Play with options…*, a message says so. That answer is for the one
@@ -125,8 +126,10 @@ shows; a title without one uses the first of these.
 **Artwork.** Server artwork needs a credential. The only credential that fits
 in a URL lasts 24 hours, and Kodi caches images by URL, so it would download
 every poster again each day. Instead, the service runs a small artwork proxy
-on `127.0.0.1:52872` (*Settings → Advanced*). Kodi sees stable URLs, and the
-proxy adds the current token on its way to the server. Photos go through it
+on `127.0.0.1:52872` (*Settings → Advanced*). Kodi sees URLs that change only
+when the title does (their `v` is its `updated_at`), so it also shows a poster
+that was replaced on the server, and the proxy adds the current token on its
+way there. Photos go through it
 too (`/photo/<id>.jpg`). It answers loopback requests for those two paths
 only. If the proxy is off or its port is taken, images load straight from
 the server with the 24-hour token.

@@ -11,7 +11,7 @@ Thanks for your interest in contributing to OnScreen. This guide covers everythi
 | PostgreSQL | 16+ | `pgvector` is optional — used for Phase 5 embedding work; migration skips it cleanly if unavailable |
 | Valkey (or Redis) | 7+ | Sessions, job queue, rate limiting |
 | FFmpeg | Latest stable | Required for transcoding and `ffprobe` |
-| sqlc | Latest | SQL-to-Go code generation |
+| sqlc | 1.30.0 | SQL-to-Go code generation. The version CI checks with: another one writes its own number into every generated file |
 | goose | v3 | Database migrations |
 | golangci-lint | Latest | Go linting |
 | GitHub CLI (`gh`) | 2.50+ | Cuts the release form down to one command (`gh release create`), fetches PR comments inline (`gh api …`), drives Dependabot triage. Install: `winget install GitHub.cli` (Windows), `brew install gh` (macOS), [`docs.github.com/en/github-cli/github-cli/quickstart`](https://docs.github.com/en/github-cli/github-cli/quickstart) (Linux). Run `gh auth login` once after install. |
@@ -66,7 +66,7 @@ OnScreen uses [sqlc](https://sqlc.dev/) to generate type-safe Go from raw SQL. T
 
 1. Write your query in the appropriate `.sql` file under `internal/db/queries/`.
 2. Add a `-- name: YourQueryName :one` (or `:many`, `:exec`, `:execresult`) annotation.
-3. Run `make generate` to regenerate `internal/db/gen/`.
+3. Run `make generate` to regenerate `internal/db/gen/`, and commit the result. CI runs `sqlc diff` and fails if the two differ.
 4. Never edit files in `internal/db/gen/` by hand -- they are overwritten on every generate.
 
 If you need a schema change, add a new goose migration under `internal/db/migrations/`.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -247,6 +248,58 @@ func TestLibrary_Random(t *testing.T) {
 	newLibHandler(showLibrary(libID)).Random(rec, libWatchRequest("/", libID, &auth.Claims{UserID: user}))
 	if rec.Code != http.StatusNotImplemented {
 		t.Errorf("unwired: status %d, want 501", rec.Code)
+	}
+}
+
+// Recordings are items of two types, so the pick for a DVR library is made from
+// its listing, under the same filters.
+func TestLibrary_Random_Recordings(t *testing.T) {
+	libID, user := uuid.New(), uuid.New()
+	svc := showLibrary(libID)
+	svc.lib.Type = "dvr"
+	wdb := &fakeLibraryWatchDB{}
+	lister := &fpCapturingLister{mockMediaLister: mockMediaLister{items: []media.Item{
+		{ID: uuid.New(), Type: "episode"}, {ID: uuid.New(), Type: "episode"}, {ID: uuid.New(), Type: "movie"},
+	}}}
+	h := newLibHandler(svc).WithMedia(lister).WithWatchState(wdb)
+	get := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.Random(rec, libWatchRequest("/?watch=unwatched&year_min=2000", libID, &auth.Claims{UserID: user, MaxContentRating: "PG", BlockedLabels: []string{"late"}}))
+		return rec
+	}
+
+	types := map[string]string{}
+	for range 100 {
+		rec := get()
+		var resp struct {
+			Data RandomItemResponse `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("status %d body=%s", rec.Code, rec.Body.String())
+		}
+		types[resp.Data.ID] = resp.Data.Type
+	}
+	for _, it := range lister.items {
+		if types[it.ID.String()] != it.Type {
+			t.Errorf("100 picks gave %v, want every recording with its type", types)
+		}
+	}
+	fp := lister.gotFP
+	if lister.gotType != media.RecordingType || fp.Watch != "unwatched" || fp.WatchUserID != user || fp.YearMin == nil || *fp.YearMin != 2000 ||
+		fp.MaxRatingRank == nil || *fp.MaxRatingRank != 1 || !slices.Equal(fp.Labels.BlockedArg(), []string{"late"}) {
+		t.Errorf("listed type %q with %+v, want the request's filters, and the caller's rating ceiling and labels", lister.gotType, fp)
+	}
+	if len(wdb.randomArgs) != 0 {
+		t.Error("asked the query that takes one type")
+	}
+
+	lister.items = nil
+	if rec := get(); rec.Code != http.StatusNotFound {
+		t.Errorf("nothing matches: status %d, want 404", rec.Code)
+	}
+	lister.listErr = errors.New("db down")
+	if rec := get(); rec.Code != http.StatusInternalServerError {
+		t.Errorf("listing fails: status %d, want 500", rec.Code)
 	}
 }
 

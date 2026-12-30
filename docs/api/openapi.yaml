@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: OnScreen API
-  version: "3.2.1"
+  version: "3.3.0"
   description: |
     HTTP API for the OnScreen media server.
 
@@ -581,6 +581,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/TokenPairEnvelope'
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: |
+            `INVALID_CREDENTIALS`: the PIN is wrong *(401 `UNAUTHORIZED` before
+            v3.3)*, or the account isn't one of the caller's profiles that a
+            PIN can open (somebody else's, an admin's, one without a PIN);
+            which one is not said, by design. `PIN_SWITCH_CHAINED`: the session
+            was itself reached by switching with a PIN.
         '429':
           description: |
             Too many failed PIN attempts for this target (locked out for
@@ -729,7 +736,11 @@ paths:
                     properties:
                       enabled: { type: boolean, enum: [false] }
         '400':
-          description: '`TOTP_BAD_CODE`: the code didn''t match (2FA is still on).'
+          description: |
+            `TOTP_BAD_CODE`: the code didn't match (2FA is still on).
+            `TOTP_SECRET_UNREADABLE`: it was an authenticator code, and the
+            account's stored secret doesn't open with the server's
+            `SECRET_KEY`; use a recovery code.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
@@ -753,6 +764,11 @@ paths:
         recovery code still signs in, and an admin can reset the account's
         2FA (`POST /users/{id}/totp/reset`). Refusals for a real account
         are audited as `auth.totp_failed`.
+
+        If the account's stored secret doesn't open with the server's
+        `SECRET_KEY`, authenticator codes can't be checked: they are refused
+        (`TOTP_SECRET_UNREADABLE`) and not counted. Recovery codes and an
+        admin's reset work as usual.
       tags: [Auth]
       security: []
       requestBody:
@@ -776,6 +792,9 @@ paths:
           description: |
             `TOTP_LOCKED`: the daily cap above; only with a valid challenge,
             i.e. after the right password. Use a recovery code.
+            `TOTP_SECRET_UNREADABLE`: an authenticator code the server can't
+            check, see above; also only with a valid challenge. Use a
+            recovery code.
             `UNAUTHORIZED`: any other refusal (a wrong code, the 15-minute
             cap, an invalid, spent or expired challenge); which one is not
             said, by design.
@@ -1036,6 +1055,9 @@ paths:
         filters in SQL, so paging, sort and `meta.total` stay consistent.
         Rows below the top level (listed via `type`) also carry
         `parent_id` / `parent_title` — an album's artist.
+
+        A DVR library lists its recordings, one item each: a `movie`, or an
+        `episode` without a parent.
       tags: [Libraries]
       responses:
         '200':
@@ -1612,7 +1634,9 @@ paths:
 
         Setting `title` also sets the sort title to it, unless the body
         carries `sort_title` or the item has a locked sort title; that
-        derived sort title isn't locked itself.
+        derived sort title isn't locked itself. For an artist, album or
+        track it is in lower case and without a leading article, as the
+        scanner has it.
 
         For home_video and photo items, setting `title` also renames the
         file on disk (sanitized + collision-suffixed) and `taken_at`
@@ -1957,13 +1981,21 @@ paths:
   /api/v1/items/{id}/poster:
     parameters: [{ $ref: '#/components/parameters/UUID' }]
     post:
-      summary: Apply a poster URL to an item
+      summary: Give an item another picture
       description: |
-        Downloads the supplied URL and writes it next to the item's
-        media files, then updates `poster_path`. URL must point at a
-        direct image (jpg / png / webp). Page URLs (IMDB mediaviewer,
-        Wikipedia file pages) are rejected with 400 + the upstream HTTP
-        status. Admin-only.
+        Either the address of a picture, which the server downloads, or the
+        picture itself. It is written next to the item's media files, and
+        `poster_path` and `updated_at` change. It stays after that, whatever
+        a scan finds, and when the metadata is refreshed or the item is
+        matched to another title. Admin-only.
+
+        An address must lead straight to a picture (JPEG, PNG, GIF, WebP).
+        Page URLs (IMDB mediaviewer, Wikipedia file pages) are rejected.
+
+        An uploaded one is the raw request body (typed by its Content-Type)
+        or the multipart field `poster`, at most 1 MB (the API's body
+        limit: scale a photo down first). It is stored as a JPEG of at most
+        1000×1500.
       tags: [Items]
       requestBody:
         required: true
@@ -1976,15 +2008,37 @@ paths:
                 url:
                   type: string
                   format: uri
-                  description: 'Direct image URL (jpg/png/webp). Stream tokens, query strings allowed.'
+                  description: 'Direct image URL (jpg/png/gif/webp). Stream tokens, query strings allowed.'
+          image/*: { schema: { type: string, format: binary } }
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                poster: { type: string, format: binary }
       responses:
         '204': { description: Applied. }
         '400':
           description: |
-            Bad URL. Returned with `code = DOWNLOADS_DISABLED` when the
-            admin toggle is off, or with the upstream HTTP status in
-            the message when the URL didn't return an image.
+            There is no picture that the server can read: in the upload, or
+            at that address. The message says which, with the upstream HTTP
+            status if it isn't 200.
         '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '413': { description: 'PAYLOAD_TOO_LARGE: over 1 MB.' }
+    delete:
+      summary: Give an album or artist the picture from their files again
+      description: |
+        Admins only. Instead of one that was set or looked up, an album has
+        the picture in its songs again, or the `cover.jpg` beside them, and an
+        artist the `artist.jpg` in the folder above the albums. Scans follow
+        the files from then on, as before.
+      tags: [Items]
+      responses:
+        '204': { description: Done. }
+        '400': { description: 'The item is neither an album nor an artist.' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 'NO_PICTURE_IN_FILES: there is none, and the old one stays.' }
 
   /api/v1/items/{id}/watch-status:
     parameters: [{ $ref: '#/components/parameters/UUID' }]
@@ -2940,10 +2994,10 @@ paths:
         **Night mode (v3.3).** `night_mode: true` asks for the verdict with
         the sound filtered for late viewing (see transcode start). Filtered
         sound only exists in a session, so a file that would `directPlay`
-        gets `directStream`, or `transcode` where the picture can't be
-        copied into HLS (VP9), and no optimized version is offered. The
-        response's `night_mode` says the verdict includes it; without it the
-        verdict is the ordinary one.
+        gets `directStream` when its picture is H.264, HEVC or AV1, and
+        `transcode` otherwise (VP9, MPEG-2, VC-1, …), and no optimized
+        version is offered. The response's `night_mode` says the verdict
+        includes it; without it the verdict is the ordinary one.
       requestBody:
         required: false
         content:
@@ -3660,18 +3714,26 @@ paths:
       - { in: path, name: path, required: true, schema: { type: string }, description: 'Relative artwork path beneath any library scan_path.' }
       - { in: query, name: w, schema: { type: integer, maximum: 1920 }, description: 'Resize target width.' }
       - { in: query, name: h, schema: { type: integer, maximum: 1920 }, description: 'Resize target height.' }
+      - { in: query, name: v, schema: { type: string }, description: 'The `updated_at` that came with the path: Unix milliseconds or a date.' }
     get:
       summary: Serve a poster/fanart image
-      description: No auth so `<img>` tags load without credentials.
+      description: |
+        A picture can be replaced under its path. Send `v` whenever the API
+        gives an `updated_at` with the path: the address is another one after
+        the change, so a client can keep what it gets (a resized picture for a
+        week, `immutable`; an original for a day). Without `v`, or with one
+        that is neither a number above 0 nor a date, the answer has
+        `Cache-Control: no-cache` and the client asks each time, with
+        `If-None-Match`; that costs a 304 as long as the picture is the same.
       tags: [Items]
-      security: []
       responses:
         '200':
-          description: Image.
+          description: Image, with an `ETag`.
           content:
             image/jpeg: {}
             image/png:  {}
-        '404': { description: Not found in any library root. }
+        '304': { description: 'If-None-Match matched the current ETag.' }
+        '404': { description: 'In no library root that the caller may see, or not a picture.' }
 
   # ── Notifications ──────────────────────────────────────────────────────────
   /api/v1/notifications:
@@ -4623,9 +4685,9 @@ paths:
           application/json:
             schema:
               type: object
-              required: [item_id]
+              required: [media_item_id]
               properties:
-                item_id: { type: string, format: uuid }
+                media_item_id: { type: string, format: uuid }
       responses:
         '204': { description: Added. }
 
@@ -6098,6 +6160,9 @@ paths:
           - `trakt` *(v2.5)* (client_id, client_secret — masked) — the Trakt
             app users' Trakt scrobbling runs under
           - `oidc`, `ldap`, `saml`, `smtp`, `otel`, `general` (sub-objects)
+          - `unreadable` *(v3.3)* — names of settings that are stored but can't
+            be opened with the server's `SECRET_KEY`: `tmdb_api_key`, `oidc` and
+            so on, also `storage` and `tls`. They look unset above.
       tags: [Settings]
       responses:
         '200':
@@ -6114,6 +6179,21 @@ paths:
         Partial update — every top-level field is optional, only fields
         present in the body are written. Secret fields are preserved when
         the body sends `****` (the masked sentinel from GET).
+
+        *(v3.3)* A setting that GET lists in `unreadable` is replaced only by
+        a body with a new value for it: a key, or for a sub-object its host,
+        URL, account or secret. Sending it empty, as GET shows it, leaves it
+        alone. A body with only other fields of it is a 422. So is one without
+        its secrets, because leaving one out means to keep it: send `""` if
+        there is none, or `unreadable`.
+          - `unreadable`: the list the caller got from GET. If it is no longer
+            right for a setting in the body, the answer is 409
+            `SETTINGS_CHANGED`: the body was made from something else than what
+            is stored now.
+          - `forget_unreadable`: names from that list to clear. 409 as well if
+            one of them can be read, or is gone.
+
+        After a 409, or the 422 described here, nothing was written.
       tags: [Settings]
       requestBody:
         required: true
@@ -6121,14 +6201,9 @@ paths:
           application/json:
             schema: { type: object, additionalProperties: true }
       responses:
-        '200':
-          description: Updated settings document.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  data: { type: object, additionalProperties: true }
+        '204': { description: Saved. }
+        '409': { description: '`SETTINGS_CHANGED`, see above.' }
+        '422': { description: '`VALIDATION`: a value the server refuses.' }
 
   /api/v1/settings/encoders:
     get:
@@ -7731,18 +7806,53 @@ paths:
   /api/v1/admin/restore:
     post:
       summary: Restore from a backup archive (admin)
+      description: |
+        Replaces the database with a backup's contents, or changes nothing: the
+        file is read to its end first, and the rest is one transaction. A backup
+        from an older version is migrated forward. The server answers nothing
+        else meanwhile, and once the file has arrived the restore goes on even
+        if the client disconnects.
       tags: [Backup]
+      parameters:
+        - name: force
+          in: query
+          description: '`true` restores a backup from a newer server too.'
+          schema: { type: string }
       requestBody:
         required: true
         content:
           multipart/form-data:
             schema:
               type: object
-              required: [archive]
+              required: [file]
               properties:
-                archive: { type: string, format: binary }
+                file: { type: string, format: binary, description: 'What `GET /api/v1/admin/backup` or the `backup_database` task wrote; at most 2 GiB.' }
+                password: { type: string, description: The admin's own; not needed without a local password. }
+                totp_code: { type: string, description: 'The admin''s own, with 2FA on.' }
       responses:
-        '202': { description: Restore enqueued. }
+        '200':
+          description: Restored.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      filename: { type: string }
+                      size: { type: integer, format: int64 }
+                      dump_version: { type: integer, format: int64, description: The schema version the backup was taken at. }
+                      server_version: { type: integer, format: int64 }
+                      migrated: { type: boolean, description: Migrations brought an older backup forward. }
+                      migrate_error: { type: string, description: 'Why they failed; the server then reports itself not ready.' }
+                      forced: { type: boolean }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { description: '`REAUTH_FAILED`: wrong password or code, or a step-up limit was hit. Audited as `backup.restore.denied`.' }
+        '409': { description: '`DUMP_NEWER_THAN_SERVER` (see `force`), or `RESTORE_RUNNING`: another restore, or its migrations, is not done yet.' }
+        '422': { description: '`BACKUP_UNREADABLE`: damaged, no OnScreen backup, or written by a newer pg_dump than the server can read. `BACKUP_NO_ADMIN`: it has no administrator account.' }
+        '500': { description: '`RESTORE_FAILED`: the database refused it. `RESTORE_UNKNOWN`: the connection broke while the restore was being committed; every other error means that nothing was changed.' }
+        '503': { description: '`DATABASE_BUSY`: something kept using the tables. `PG_RESTORE_UNAVAILABLE`: pg_restore is missing on the server.' }
 
   # ── Tasks (admin) ──────────────────────────────────────────────────────────
   /api/v1/admin/tasks:
@@ -9691,7 +9801,7 @@ components:
         view_offset_ms: { type: integer, format: int64 }
         watched:        { type: boolean }
         created_at:     { type: string, format: date-time }
-        updated_at:     { type: integer, format: int64 }
+        updated_at:     { type: integer, format: int64, description: 'The version of the pictures, Unix ms: `v` in /artwork/{path}. On the home page it is when the item last changed or, if that is later, the show whose poster it has.' }
     MatchCandidate:
       type: object
       properties:
@@ -9721,6 +9831,7 @@ components:
         year:        { type: integer, nullable: true }
         poster_path: { type: string, nullable: true }
         thumb_path:  { type: string, nullable: true }
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
     Hub:
       type: object
       description: |
@@ -9822,7 +9933,7 @@ components:
         fanart_path:    { type: string, nullable: true }
         thumb_path:     { type: string, nullable: true }
         duration_ms:    { type: integer, format: int64, nullable: true }
-        updated_at:     { type: integer, format: int64 }
+        updated_at:     { type: integer, format: int64, description: 'The version of the pictures, Unix ms: `v` in /artwork/{path}. When the episode or its show last changed.' }
     UpNext:
       type: object
       properties:
@@ -9858,6 +9969,7 @@ components:
         client_name:  { type: string, nullable: true }
         duration_ms:  { type: integer, format: int64, nullable: true }
         occurred_at:  { type: string, format: date-time }
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
     FavoriteItem:
       type: object
       properties:
@@ -9872,6 +9984,7 @@ components:
         duration_ms:  { type: integer, format: int64, nullable: true }
         favorited_at: { type: integer, format: int64, description: 'Unix milliseconds.' }
 
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
     WatchStatusBody:
       type: object
       description: |
@@ -9918,6 +10031,7 @@ components:
         status:            { type: string, enum: [plan_to_watch, watching, on_hold, completed, dropped] }
         status_created_at: { type: string, format: date-time, description: 'When the item first got a status.' }
         status_updated_at: { type: string, format: date-time, description: 'When it entered the current status.' }
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
       example:
         id: 7d0c1f9e-3a51-4c43-9d55-0a2b9f6c1e10
         library_id: 2b1f5d8a-6c2e-4b7a-8f0e-91c4d3e2a7b5
@@ -9977,6 +10091,7 @@ components:
         character:   { type: string, nullable: true }
         poster_path: { type: string, nullable: true }
 
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
     # ── Subtitles / Trickplay ──────────────────────────────────────────────
     SubtitleSearchResult:
       type: object
@@ -10292,8 +10407,8 @@ components:
             v3.3. Filter a video's sound for late viewing: loud scenes
             quieter, speech clearer. The sound becomes stereo AAC (no
             passthrough, no surround). The picture is still copied when
-            `video_copy` is set and the format allows; a codec HLS can't
-            carry (VP9) is re-encoded even so. A pre-encoded ladder is not
+            `video_copy` is set and it is H.264, HEVC or AV1; any other
+            codec is re-encoded even so. A pre-encoded ladder is not
             used. Ignored for an audio-only file. The response's
             `night_mode` says whether it applies.
         playback_rate:
@@ -10631,6 +10746,7 @@ components:
         type:       { type: string }
         year:       { type: integer, nullable: true }
         poster_path: { type: string, nullable: true }
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
     Playlist:
       type: object
       properties:
@@ -10690,6 +10806,7 @@ components:
         type:        { type: string }
         poster_path: { type: string, nullable: true }
 
+        updated_at: { type: integer, format: int64, description: 'The pictures'' version, Unix ms: `v` in /artwork/{path}.' }
     # ── Webhooks / Plugins / Tasks / Audit / Invites ───────────────────────
     Webhook:
       type: object
@@ -10927,7 +11044,7 @@ components:
         tmdb_rate_limit:            { type: integer, description: 'TMDB API requests per second.' }
         public_asset_cache:         { type: boolean, description: '`Cache-Control: public` on immutable artwork so a CDN can cache it.' }
         static_abr_enabled:         { type: boolean, description: 'Pre-encode popular titles'' ABR ladders to object storage.' }
-        missing_file_grace_minutes: { type: integer, description: 'Minutes a missing file waits before being marked unavailable.' }
+        missing_file_grace_minutes: { type: integer, description: 'Minutes a file that has disappeared is remembered (43200, 30 days, by default): hidden, but back with its watch progress and edits if it, or another copy of it, turns up.' }
         scan_file_concurrency:      { type: integer, description: 'Concurrent file-scan goroutines (0 = NumCPU * 2).' }
         scan_library_concurrency:   { type: integer, description: 'Concurrent library scans.' }
         discovery_enabled:          { type: boolean, description: 'Whether the server broadcasts itself over UDP LAN discovery.' }

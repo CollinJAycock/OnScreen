@@ -317,8 +317,13 @@ func TestEnrichShowAniListBannerFallbackAndNetworks(t *testing.T) {
 	}
 }
 
-func TestMovieInLibraryRootGetsNoFolderArt(t *testing.T) {
+// A movie in the library's folder shares that with the others there. So its logo has
+// its id in the name, and a clearlogo.png there isn't taken for its own.
+func TestMovieInLibraryRootGetsItsOwnArt(t *testing.T) {
 	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "clearlogo.png"), []byte("whose?"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	itemID := uuid.New()
 	updater := newMockUpdater()
 	updater.items[itemID] = &media.Item{ID: itemID, Type: "movie", Title: "Loose"}
@@ -326,12 +331,16 @@ func TestMovieInLibraryRootGetsNoFolderArt(t *testing.T) {
 	agent := &mockAgent{searchMovieResult: &metadata.MovieResult{TMDBID: 7, Title: "Loose"}}
 	art := &extrasArtwork{}
 	fan := &fakeExtraArtAgent{movie: metadata.ExtraArt{LogoURL: "https://assets.fanart.tv/x.png"}}
-	e := newExtrasEnricher(t, root, agent, updater, art, newFakeExtras(false), fan)
-	if err := e.Enrich(context.Background(), updater.items[itemID], &updater.files[itemID][0]); err != nil {
-		t.Fatal(err)
-	}
-	if len(art.downloads) != 0 || fan.calls != 0 {
-		t.Errorf("a movie in the library root got folder art: %v (fanart calls %d)", art.downloads, fan.calls)
+	extras := newFakeExtras(false)
+	e := newExtrasEnricher(t, root, agent, updater, art, extras, fan)
+	for range 2 { // the second time, it is there already
+		if err := e.Enrich(context.Background(), updater.items[itemID], &updater.files[itemID][0]); err != nil {
+			t.Fatal(err)
+		}
+		want := itemID.String() + "-clearlogo.png"
+		if logo := extras.art[itemID][0]; logo == nil || *logo != want || len(art.downloads) != 1 {
+			t.Errorf("logo %v, downloads %v; want %s", logo, art.downloads, want)
+		}
 	}
 }
 

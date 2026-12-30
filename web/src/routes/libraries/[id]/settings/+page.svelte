@@ -622,7 +622,7 @@
 
   .skeleton-block {
     height: 380px; border-radius: 10px;
-    background: linear-gradient(90deg, var(--bg-elevated) 25%, #16161f 50%, var(--bg-elevated) 75%);
+    background: linear-gradient(90deg, var(--bg-elevated) 25%, var(--bg-hover) 50%, var(--bg-elevated) 75%);
     background-size: 200% 100%;
     animation: shimmer 1.4s infinite;
   }
@@ -654,7 +654,7 @@
   .check-row > span { display: flex; flex-direction: column; gap: 0.2rem; }
   .check-title { font-size: 0.85rem; font-weight: 500; color: var(--text-primary); }
   .check-help { font-size: 0.75rem; color: var(--text-muted); line-height: 1.4; }
-  .check-help a { color: var(--accent); text-decoration: none; }
+  .check-help a { color: var(--accent-ink); text-decoration: none; }
   .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
   label, .field-heading { font-size: 0.75rem; font-weight: 500; color: var(--text-muted); }
 
@@ -762,7 +762,7 @@
   .btn-secondary {
     padding: 0.55rem 0.95rem;
     background: var(--bg-elevated);
-    border: 1px solid rgba(255,255,255,0.1);
+    border: 1px solid var(--border-strong);
     border-radius: 7px;
     color: var(--text-primary);
     font-size: 0.8rem;
@@ -789,22 +789,22 @@
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.08em;
-    color: rgba(248,113,113,0.5);
+    color: var(--error);
   }
   .dz-row {
     display: flex; align-items: center; justify-content: space-between;
     gap: 1.5rem; padding: 1rem;
   }
-  .dz-title { font-size: 0.82rem; font-weight: 600; color: #6a2222; margin-bottom: 0.2rem; }
-  .dz-sub { font-size: 0.75rem; color: #3a2020; }
+  .dz-title { font-size: 0.82rem; font-weight: 600; color: var(--text-primary); margin-bottom: 0.2rem; }
+  .dz-sub { font-size: 0.75rem; color: var(--text-secondary); }
   .btn-del-outline {
     flex-shrink: 0; padding: 0.42rem 0.9rem;
     background: none; border: 1px solid rgba(248,113,113,0.25);
-    border-radius: 7px; color: rgba(248,113,113,0.6);
+    border-radius: 7px; color: var(--error);
     font-size: 0.78rem; font-weight: 600; cursor: pointer; transition: all 0.12s;
     white-space: nowrap;
   }
-  .btn-del-outline:hover { background: rgba(248,113,113,0.08); color: var(--error); border-color: rgba(248,113,113,0.4); }
+  .btn-del-outline:hover { background: rgba(248,113,113,0.08); border-color: rgba(248,113,113,0.4); }
 
   /* Modal */
   .overlay {

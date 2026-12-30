@@ -171,7 +171,7 @@ func TestFullScan_SnapshotMissFallsBackToLookup(t *testing.T) {
 }
 
 // Orphan detection sweeps the narrow active-file list: a row the walk didn't
-// see is deleted, the rest are kept, and an error listing them skips the
+// see goes missing, the rest are kept, and an error listing them skips the
 // sweep rather than reading as "no active files".
 func TestFullScan_OrphanSweepUsesActiveRefs(t *testing.T) {
 	u := newUnchangedShow(t, 3)
@@ -184,8 +184,8 @@ func TestFullScan_OrphanSweepUsesActiveRefs(t *testing.T) {
 	if _, err := u.scanner().ScanLibrary(context.Background(), u.libraryID, "show", []string{u.root}); err != nil {
 		t.Fatalf("ScanLibrary: %v", err)
 	}
-	if len(u.svc.deletedFiles) != 1 || u.svc.deletedFiles[0] != gone.ID {
-		t.Errorf("deleted files = %v, want only %v", u.svc.deletedFiles, gone.ID)
+	if len(u.svc.missingFiles) != 1 || u.svc.missingFiles[0] != gone.ID || len(u.svc.deletedFiles) != 0 {
+		t.Errorf("missing files = %v, deleted %v; want only %v missing", u.svc.missingFiles, u.svc.deletedFiles, gone.ID)
 	}
 
 	u2 := newUnchangedShow(t, 3)
@@ -194,8 +194,8 @@ func TestFullScan_OrphanSweepUsesActiveRefs(t *testing.T) {
 	if _, err := u2.scanner().ScanLibrary(context.Background(), u2.libraryID, "show", []string{u2.root}); err != nil {
 		t.Fatalf("ScanLibrary: %v", err)
 	}
-	if len(u2.svc.deletedFiles) != 0 {
-		t.Errorf("a failed active-file read still swept: deleted %v", u2.svc.deletedFiles)
+	if len(u2.svc.missingFiles)+len(u2.svc.deletedFiles) != 0 {
+		t.Errorf("a failed active-file read still swept: missing %v, deleted %v", u2.svc.missingFiles, u2.svc.deletedFiles)
 	}
 }
 

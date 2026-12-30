@@ -61,6 +61,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import tv.onscreen.mobile.ui.adaptive.readableSideMargin
+import tv.onscreen.mobile.ui.components.SecondFactorField
+import tv.onscreen.mobile.ui.components.SecondFactorSwitch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -315,23 +317,21 @@ private fun EnabledBody(
     busy: Boolean,
     onDisable: (String) -> Unit,
 ) {
-    var code by rememberSaveable { mutableStateOf("") }
+    // Not saved state: the field also takes a recovery code (see PairScreen).
+    var code by remember { mutableStateOf("") }
+    var recovery by rememberSaveable { mutableStateOf(false) }
 
     Text(
         pluralStringResource(R.plurals.security_enabled_remaining, recoveryRemaining, recoveryRemaining),
         style = MaterialTheme.typography.bodyMedium,
     )
     Spacer(Modifier.height(20.dp))
-    OutlinedTextField(
-        value = code,
-        onValueChange = { code = it },
-        singleLine = true,
-        label = { Text(stringResource(R.string.security_disable_code)) },
-        keyboardOptions = KeyboardOptions(
-            keyboardType = KeyboardType.NumberPassword,
-            imeAction = ImeAction.Done,
-        ),
-        keyboardActions = KeyboardActions(onDone = { if (code.isNotBlank()) onDisable(code) }),
+    SecondFactorField(
+        label = stringResource(R.string.security_disable_code),
+        code = code,
+        onCodeChange = { code = it },
+        recovery = recovery,
+        onDone = { onDisable(code) },
         modifier = Modifier.fillMaxWidth(),
     )
     Text(
@@ -351,6 +351,10 @@ private fun EnabledBody(
             Spacer(Modifier.width(8.dp))
         }
         Text(stringResource(R.string.security_disable))
+    }
+    SecondFactorSwitch(recovery) {
+        code = ""
+        recovery = it
     }
 }
 

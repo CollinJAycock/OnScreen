@@ -92,7 +92,7 @@ func TestProcessAudiobook_NumbersChapters(t *testing.T) {
 				svc.fillErr = func(_, _ *int) error { return errors.New("duplicate key value violates unique constraint") }
 			}
 
-			chapter, err := newTestScanner(svc).processAudiobook(context.Background(), uuid.New(), path, []string{root})
+			chapter, err := newTestScanner(svc).processAudiobook(context.Background(), uuid.New(), path, []string{root}, nil, "")
 			if err != nil {
 				t.Fatalf("processAudiobook: %v", err)
 			}

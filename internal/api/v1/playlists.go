@@ -124,6 +124,7 @@ type playlistItemResponse struct {
 	PosterPath *string  `json:"poster_path,omitempty"`
 	DurationMS *int64   `json:"duration_ms,omitempty"`
 	Position   int32    `json:"position"`
+	UpdatedAt  int64    `json:"updated_at"` // the poster's version (see HubItem)
 }
 
 // List handles GET /api/v1/playlists — the caller's playlists only.
@@ -319,6 +320,7 @@ func (h *PlaylistHandler) Items(w http.ResponseWriter, r *http.Request) {
 			Rating:     rating,
 			PosterPath: row.PosterPath,
 			DurationMS: row.DurationMs,
+			UpdatedAt:  timestamptzToMilli(row.UpdatedAt),
 			Position:   row.Position,
 		})
 	}
@@ -431,6 +433,7 @@ func (h *PlaylistHandler) resolveSmartPlaylist(r *http.Request, col gen.Collecti
 			Rating:     rating,
 			PosterPath: row.PosterPath,
 			DurationMS: row.DurationMs,
+			UpdatedAt:  timestamptzToMilli(row.UpdatedAt),
 			// Smart playlists don't have a stable user-curated order —
 			// position mirrors query-result order so the frontend can
 			// still iterate without needing a special-case branch.

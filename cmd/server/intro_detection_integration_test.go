@@ -11,6 +11,8 @@
 //     where a credits marker exists;
 //   - a replaced episode file's auto markers are re-detected (dropped when
 //     the new file doesn't show them), while manual markers stand;
+//   - a corrected size on a file whose content is unchanged is not a
+//     replaced file;
 //   - a missing tool or a missing episode file costs no decoding;
 //   - the admin re-run stays unconditional.
 //
@@ -283,6 +285,49 @@ func TestIntegration_IntroDetection_IntroSeasonMarkedOnce(t *testing.T) {
 	}
 	if fp, bd := f.calls(); fp != 0 || bd != 0 {
 		t.Errorf("fully marked season with no attempt records re-decoded: %d, %d", fp, bd)
+	}
+}
+
+// The scan corrects the size of rows that releases up to 3.2.1 left with an
+// old one. The content is the one detection has examined, so no episode is
+// decoded again, in a season with an intro or in one without.
+func TestIntegration_IntroDetection_CorrectedSizeNotRedecoded(t *testing.T) {
+	f := newIntroFixture(t)
+	ctx := context.Background()
+	det := f.detector()
+	intro := randomFrames(4242, 80)
+	marked, unmarked := f.season(1), f.season(2)
+	for i := 1; i <= 3; i++ {
+		f.episode(marked, i, append(append([]uint32{}, intro...), randomFrames(uint64(100+i), 200)...))
+		f.episode(unmarked, i, randomFrames(uint64(200+i), 300))
+	}
+	if err := det.DetectLibrary(ctx, f.lib); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.markers("intro"); n != 3 {
+		t.Fatalf("intro markers = %d, want 3", n)
+	}
+	f.calls()
+
+	a := &mediaAdapter{q: gen.New(f.pool)}
+	svc := media.NewService(a, a, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	files, err := svc.ListActiveFileRefs(ctx, f.lib)
+	if err != nil || len(files) != 6 {
+		t.Fatalf("files: %d, %v", len(files), err)
+	}
+	for _, file := range files {
+		if err := svc.SetFileSize(ctx, file.ID, 2000); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := det.DetectLibrary(ctx, f.lib); err != nil {
+		t.Fatal(err)
+	}
+	if fp, bd := f.calls(); fp != 0 || bd != 0 {
+		t.Errorf("corrected sizes had episodes decoded again: %d fingerprints, %d blackdetects", fp, bd)
+	}
+	if n := f.markers("intro"); n != 3 {
+		t.Errorf("intro markers = %d, want the 3 found before", n)
 	}
 }
 

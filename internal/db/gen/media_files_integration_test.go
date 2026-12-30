@@ -4,6 +4,7 @@ package gen_test
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -341,5 +342,110 @@ func TestMediaFile_Integration_Naming(t *testing.T) {
 	inLib, err := q.ListActiveFilesForLibrary(ctx, libID)
 	if err != nil || len(inLib) != 2 {
 		t.Fatalf("ListActiveFilesForLibrary: %d files (err %v)", len(inLib), err)
+	}
+}
+
+// TestMediaFile_Integration_FileSize pins the two writes that change the size
+// of a known file. The full update stores it with the hash and the streams (it
+// left the size out up to v3.2.1), and takes the hash as given, NULL included.
+//
+// The narrow correction, for a row whose hash matches the file and whose size
+// doesn't, changes nothing else on the row; it corrects the size intro
+// detection recorded for the same content, and leaves a record of other
+// content alone.
+func TestMediaFile_Integration_FileSize(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	q := gen.New(pool)
+
+	libID := seedLibrary(ctx, t, q, "size")
+	itemID := seedMediaItem(ctx, t, q, libID, "Replaced Movie")
+	created, err := q.CreateMediaFile(ctx, gen.CreateMediaFileParams{
+		MediaItemID: itemID, FilePath: "/media/replaced.mkv", FileSize: 100, FileHash: integStrPtr("h1"),
+	})
+	if err != nil {
+		t.Fatalf("CreateMediaFile: %v", err)
+	}
+	get := func() gen.MediaFile {
+		t.Helper()
+		f, err := q.GetMediaFile(ctx, created.ID)
+		if err != nil {
+			t.Fatalf("GetMediaFile: %v", err)
+		}
+		return f
+	}
+
+	update := gen.UpdateMediaFileTechnicalMetadataParams{ID: created.ID, VideoCodec: integStrPtr("hevc"), FileSize: 200}
+	if err := q.UpdateMediaFileTechnicalMetadata(ctx, update); err != nil {
+		t.Fatalf("UpdateMediaFileTechnicalMetadata: %v", err)
+	}
+	if got := get(); got.FileSize != 200 || got.FileHash != nil {
+		t.Fatalf("after an update without a hash: size %d hash %v, want 200 and none", got.FileSize, got.FileHash)
+	}
+	update.FileSize, update.FileHash = 300, integStrPtr("h3")
+	if err := q.UpdateMediaFileTechnicalMetadata(ctx, update); err != nil {
+		t.Fatalf("UpdateMediaFileTechnicalMetadata: %v", err)
+	}
+	if got := get(); got.FileSize != 300 || got.FileHash == nil || *got.FileHash != "h3" {
+		t.Fatalf("after an update with a hash: size %d hash %v, want 300 and h3", got.FileSize, got.FileHash)
+	}
+
+	if err := q.UpdateMediaFileIntegrity(ctx, gen.UpdateMediaFileIntegrityParams{ID: created.ID, IntegrityStatus: "ok"}); err != nil {
+		t.Fatalf("UpdateMediaFileIntegrity: %v", err)
+	}
+	attemptSize := func(hash string) int64 {
+		t.Helper()
+		if err := q.UpsertIntroEpisodeAttempt(ctx, gen.UpsertIntroEpisodeAttemptParams{
+			EpisodeID: itemID, FileID: created.ID, FileSize: 300, FileHash: hash,
+		}); err != nil {
+			t.Fatalf("UpsertIntroEpisodeAttempt: %v", err)
+		}
+		if err := q.UpdateMediaFileSize(ctx, gen.UpdateMediaFileSizeParams{ID: created.ID, FileSize: 400}); err != nil {
+			t.Fatalf("UpdateMediaFileSize: %v", err)
+		}
+		var size int64
+		if err := pool.QueryRow(ctx, `SELECT file_size FROM intro_detection_episode_attempts WHERE episode_id = $1`, itemID).Scan(&size); err != nil {
+			t.Fatal(err)
+		}
+		return size
+	}
+	want := get()
+	want.FileSize = 400
+	if got := attemptSize("h3"); got != 400 {
+		t.Errorf("intro detection's record of the same content has size %d, want 400", got)
+	}
+	if got := get(); !reflect.DeepEqual(got, want) {
+		t.Errorf("the correction changed more than the size:\n got %+v\nwant %+v", got, want)
+	}
+	if got := attemptSize("of the file before"); got != 300 {
+		t.Errorf("intro detection's record of other content was changed to size %d", got)
+	}
+}
+
+// ClearMediaFileScannedAt changes scanned_at alone, to a time before any
+// file's date, so the scanner's mtime + size skip can't pass over the file.
+func TestMediaFile_Integration_ClearScannedAt(t *testing.T) {
+	ctx := context.Background()
+	q := gen.New(testdb.New(t))
+	itemID := seedMediaItem(ctx, t, q, seedLibrary(ctx, t, q, "recheck"), "Fresh Movie")
+	want, err := q.CreateMediaFile(ctx, gen.CreateMediaFileParams{
+		MediaItemID: itemID, FilePath: "/media/fresh.mkv", FileSize: 100, FileHash: integStrPtr("h1"), VideoCodec: integStrPtr("hevc"),
+	})
+	if err != nil {
+		t.Fatalf("CreateMediaFile: %v", err)
+	}
+	if err := q.ClearMediaFileScannedAt(ctx, want.ID); err != nil {
+		t.Fatalf("ClearMediaFileScannedAt: %v", err)
+	}
+	got, err := q.GetMediaFile(ctx, want.ID)
+	if err != nil {
+		t.Fatalf("GetMediaFile: %v", err)
+	}
+	if got.ScannedAt.Time.Unix() != 0 {
+		t.Errorf("scanned_at = %v, want the epoch", got.ScannedAt.Time)
+	}
+	want.ScannedAt = got.ScannedAt
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("more than scanned_at changed:\n got %+v\nwant %+v", got, want)
 	}
 }

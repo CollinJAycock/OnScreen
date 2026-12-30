@@ -24,6 +24,26 @@ export function saveNightMode(on: boolean): void {
   try { window.localStorage.setItem(NIGHT_MODE_KEY, on ? '1' : '0'); } catch { /* private window */ }
 }
 
+const CARRIED_SPEED_KEY = 'onscreen_carried_speed';
+
+/** Hands the speed on to the episode that is about to open. The player's Next
+ *  episode button loads the page anew, so it travels in the tab's own storage. */
+export function carrySpeed(itemId: string, speed: number): void {
+  try {
+    window.sessionStorage.setItem(CARRIED_SPEED_KEY, JSON.stringify({ id: itemId, speed, at: Date.now() }));
+  } catch { /* no storage: the episode opens at normal speed */ }
+}
+
+/** The speed handed on to this title a moment ago, else 1. It is good once. */
+export function takeCarriedSpeed(itemId: string): number {
+  try {
+    const raw = window.sessionStorage.getItem(CARRIED_SPEED_KEY);
+    window.sessionStorage.removeItem(CARRIED_SPEED_KEY);
+    const c = JSON.parse(raw ?? 'null');
+    return c && c.id === itemId && Date.now() - c.at < 60_000 && VIDEO_SPEEDS.includes(c.speed) ? c.speed : 1;
+  } catch { return 1; }
+}
+
 type VideoItem = { type: string; files?: ItemFile[] } | null | undefined;
 
 // Titles that play as sound, even when the file carries a cover picture that

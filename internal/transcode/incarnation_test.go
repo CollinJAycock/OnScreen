@@ -158,7 +158,7 @@ func TestWipeSessionDir_LiveSessionDirSurvives(t *testing.T) {
 	}
 
 	done := make(chan struct{})
-	go func() { w.wipeSessionDir(id, 0, 0); close(done) }()
+	go func() { w.wipeSessionDir(id, 0, 0, true); close(done) }()
 
 	// Well past the old behavior's delete point (delay 0 + several polls): the
 	// dir must still be there because the session is still live.
@@ -203,7 +203,7 @@ func TestWipeSessionDir_SupersededWipesOwnDirOnly(t *testing.T) {
 	}
 
 	// The OLD run (incarnation 1) exits and schedules its wipe.
-	w.wipeSessionDir(id, 1, 0)
+	w.wipeSessionDir(id, 1, 0, true)
 
 	if _, err := os.Stat(oldDir); !os.IsNotExist(err) {
 		t.Error("superseded incarnation's directory should be wiped — it targeted some other path instead")
@@ -221,15 +221,63 @@ func TestWipeSessionDir_GoneSessionWipes(t *testing.T) {
 
 	id := "wipe-gone-" + uuid.NewString()
 	dir := mkSessionDir(t, id, 0)
-	w.wipeSessionDir(id, 0, 0)
+	w.wipeSessionDir(id, 0, 0, true)
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Error("directory of a deleted session should be wiped")
 	}
 }
 
-// The max-wait backstop: a session that never goes away (e.g. a client that
-// parks on pause for hours refreshing activity elsewhere) still gets its disk
-// reclaimed eventually rather than never.
+// A viewer can be far behind a finished conversion: at half speed, or back at
+// normal speed on a stream that was converted for a faster one. The segments
+// ahead of them have to stay until sessionDirWipeMaxWait after the last time
+// they asked for one, however long that is after the conversion.
+//
+// A stopped conversion is different. Its playlist has no end, a paused browser
+// tab reloads it for as long as it is open, and that must not keep the folder.
+func TestWipeSessionDir_CountsFromTheLastRequest(t *testing.T) {
+	const maxWait, lastRequest = 200 * time.Millisecond, time.Second
+	for _, tc := range []struct {
+		name     string
+		finished bool
+		atLeast  time.Duration
+	}{
+		{"finished", true, lastRequest + maxWait},
+		{"stopped", false, maxWait},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, store := newWipeTestWorker(t)
+			shortWipeTimings(t, maxWait, 20*time.Millisecond)
+
+			id := "wipe-watched-" + uuid.NewString()
+			dir := mkSessionDir(t, id, 0)
+			start := time.Now()
+			// As if the client asked for the last time a second from now: a stamp
+			// that has to be renewed in time would depend on a machine at leisure.
+			if err := store.Create(context.Background(), Session{
+				ID: id, UserID: uuid.New(), MediaItemID: uuid.New(), FileID: uuid.New(),
+				CreatedAt: start, LastActivityAt: start.Add(lastRequest),
+			}); err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+
+			w.wipeSessionDir(id, 0, 0, tc.finished)
+			took := time.Since(start)
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Error("the directory should be gone")
+			}
+			if took < tc.atLeast {
+				t.Errorf("the directory went after %v, want at least %v", took, tc.atLeast)
+			}
+			if !tc.finished && took >= lastRequest {
+				t.Errorf("requests kept a stopped conversion's directory for %v", took)
+			}
+		})
+	}
+}
+
+// The max-wait backstop: a session that nobody asks for anything any more, but
+// that never leaves the store, still gets its disk reclaimed eventually rather
+// than never.
 func TestWipeSessionDir_MaxWaitReclaims(t *testing.T) {
 	w, store := newWipeTestWorker(t)
 	shortWipeTimings(t, 150*time.Millisecond, 20*time.Millisecond)
@@ -242,7 +290,7 @@ func TestWipeSessionDir_MaxWaitReclaims(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	w.wipeSessionDir(id, 0, 0)
+	w.wipeSessionDir(id, 0, 0, true)
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Error("directory should be reclaimed once the max wait elapses")
 	}

@@ -6,7 +6,8 @@
 #   - server.exe / worker.exe (cross-compiled here; devtoken is a dev tool, not shipped)
 #   - WinSW.exe (downloaded, cached)
 #   - ffmpeg.exe + ffprobe.exe (Gyan.dev full build, downloaded, cached)
-#   - PostgreSQL 17 Windows binaries (downloaded from EnterpriseDB, cached)
+#   - PostgreSQL 17 Windows binaries (downloaded from EnterpriseDB, cached), with
+#     the Visual C++ runtime they need (from Visual Studio)
 #   - tporadowski/redis Windows zip (downloaded, cached)
 #
 # Prereqs on the build host:
@@ -15,6 +16,7 @@
 #   - PowerShell 5.1+
 #   - Inno Setup 6.x at "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 #     (auto-installed via choco / direct download if missing — see below)
+#   - Visual Studio 2022 or later, or its Build Tools, with C++
 #   - Internet on first run (subsequent runs reuse ../.cache/)
 
 [CmdletBinding()]
@@ -221,6 +223,23 @@ New-Item -ItemType Directory -Path $pgStage -Force | Out-Null
 foreach ($sub in @("bin", "share", "lib")) {
     Copy-Item -Recurse "$pgsqlSrc\$sub" "$pgStage\$sub"
 }
+
+# Not every PC has the Visual C++ runtime that Postgres's programs need, and
+# they can't start without it. Microsoft lets everybody ship these files beside
+# a program ("app-local"). They come with Visual Studio, not from a download
+# with a pinned hash, so it's their signature that is checked.
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$runtime = if (Test-Path $vswhere) {
+    & $vswhere -products * -find 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\msvcp140.dll' |
+        Sort-Object { (Get-Item $_).VersionInfo.FileVersionRaw } | Select-Object -Last 1 | Split-Path
+}
+if (-not $runtime) { throw "The Visual C++ runtime wasn't found. Install Visual Studio or its Build Tools, with C++." }
+foreach ($dll in "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") {
+    $signature = Get-AuthenticodeSignature "$runtime\$dll"
+    if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Subject -notmatch "O=Microsoft Corporation") { throw "$runtime\$dll isn't signed by Microsoft" }
+    Copy-Item "$runtime\$dll" "$pgStage\bin"
+}
+Write-Host "==> Visual C++ runtime from $runtime" -ForegroundColor Cyan
 
 # ── Redis (tporadowski) ──────────────────────────────────────────────────────
 $redisZip = "$cacheDir\Redis-x64-5.0.14.1.zip"

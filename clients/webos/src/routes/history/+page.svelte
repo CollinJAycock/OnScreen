@@ -91,6 +91,7 @@
         <PosterCard
           title={it.title}
           posterPath={it.thumb_path}
+          posterVersion={it.updated_at}
           subtitle={relTime(it.occurred_at)}
           focusKey={it.media_id}
           autofocus={i === 0 && !restoring}

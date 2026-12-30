@@ -289,7 +289,7 @@
   .sp-error {
     margin: 0;
     font-size: 0.8rem;
-    color: #f87171;
+    color: var(--error);
   }
   .sp-actions {
     display: flex;

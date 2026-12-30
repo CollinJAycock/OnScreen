@@ -2208,7 +2208,7 @@ sub showNowPlaying()
     m.top.findNode("npTitle").text = WatchState_Str(m.item.title)
     m.top.findNode("npLine2").text = ""
     m.top.findNode("npLine3").text = ""
-    setNowPlayingArt(nowPlayingArtPath(m.item))
+    setNowPlayingArt(nowPlayingArtPath(m.item), m.item.updated_at)
     updateNowPlayingNext()
     ' The parent (album / book / podcast) and its parent (artist), for the
     ' lines under the title and a cover when the item has none.
@@ -2228,11 +2228,11 @@ function nowPlayingArtPath(it as Dynamic) as String
     return ""
 end function
 
-sub setNowPlayingArt(path as String)
+sub setNowPlayingArt(path as String, version as Dynamic)
     if path = "" then return
     serverUrl = Prefs_GetServerUrl()
     if serverUrl = invalid then return
-    url = AssetArtwork(serverUrl, path, 720, Prefs_GetAssetTokenStr())
+    url = AssetArtwork(serverUrl, path, 720, Prefs_GetAssetTokenStr(), version)
     m.top.findNode("npArt").uri = url
     m.top.findNode("npBackdrop").uri = url
 end sub
@@ -2244,7 +2244,7 @@ sub onNowPlayingParent()
     m.npParentTask = invalid
     if parent = invalid then return
     line = WatchState_Str(parent.title)
-    if m.top.findNode("npArt").uri = "" then setNowPlayingArt(nowPlayingArtPath(parent))
+    if m.top.findNode("npArt").uri = "" then setNowPlayingArt(nowPlayingArtPath(parent), parent.updated_at)
     if m.item.type = "track" and parent.parent_id <> invalid and parent.parent_id <> ""
         ' Album known; its parent is the artist.
         m.top.findNode("npLine3").text = line

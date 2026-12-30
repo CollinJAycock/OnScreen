@@ -145,6 +145,13 @@ class PairViewModelTest {
                     .toResponseBody("application/json".toMediaTypeOrNull()),
             ),
         )
+        coEvery { auth.verifyTotp("c", "654321") } throws HttpException(
+            Response.error<Any>(
+                401,
+                """{"error":{"code":"TOTP_SECRET_UNREADABLE","message":"use one of your recovery codes"}}"""
+                    .toResponseBody("application/json".toMediaTypeOrNull()),
+            ),
+        )
         coEvery { auth.verifyTotp("c", "000000") } throws HttpException(
             Response.error<Any>(
                 401,
@@ -152,17 +159,70 @@ class PairViewModelTest {
                     .toResponseBody("application/json".toMediaTypeOrNull()),
             ),
         )
+        coEvery { auth.verifyTotp("c", "111111") } throws HttpException(
+            Response.error<Any>(
+                429,
+                """{"error":{"code":"RATE_LIMITED","message":"rate limit exceeded"}}"""
+                    .toResponseBody("application/json".toMediaTypeOrNull()),
+            ),
+        )
 
         val vm = vm(auth)
         vm.verifyTotp("c", "123456")
         advanceUntilIdle()
-        assertThat(vm.state.value)
-            .isEqualTo(PairState.TotpRequired("c", UiText.res(R.string.pair_error_totp_locked)))
+        assertThat(vm.state.value).isEqualTo(
+            PairState.TotpRequired("c", UiText.res(R.string.pair_error_totp_locked), recoveryOnly = true),
+        )
 
+        // The server can't check authenticator codes for this account at all.
+        vm.verifyTotp("c", "654321")
+        advanceUntilIdle()
+        assertThat(vm.state.value).isEqualTo(
+            PairState.TotpRequired("c", UiText.raw("use one of your recovery codes"), recoveryOnly = true),
+        )
+
+        // A wrong code is only that: the server's message, and either kind may follow.
         vm.verifyTotp("c", "000000")
         advanceUntilIdle()
-        val other = (vm.state.value as PairState.TotpRequired).error
-        assertThat(other).isNotEqualTo(UiText.res(R.string.pair_error_totp_locked))
+        assertThat(vm.state.value).isEqualTo(PairState.TotpRequired("c", UiText.raw("invalid code")))
+
+        // Too many requests from this address: in words as well, not "HTTP 429".
+        vm.verifyTotp("c", "111111")
+        advanceUntilIdle()
+        assertThat(vm.state.value).isEqualTo(PairState.TotpRequired("c", UiText.raw("rate limit exceeded")))
+    }
+
+    @Test
+    fun `a code that comes too late goes back to the password`() = runTest(dispatcher) {
+        val auth = mockk<AuthRepository>()
+        coEvery { auth.login("u", "p") } returns
+            tokenPair().copy(totp_required = true, login_challenge_token = "c")
+        // The error body can be read only once, so each try gets its own.
+        coEvery { auth.verifyTotp("c", any()) } answers {
+            throw HttpException(
+                Response.error<Any>(
+                    401,
+                    """{"error":{"code":"UNAUTHORIZED","message":"invalid code"}}"""
+                        .toResponseBody("application/json".toMediaTypeOrNull()),
+                ),
+            )
+        }
+        var now = 1_000L
+        val vm = vm(auth)
+        vm.clock = { now }
+        vm.loginWithPassword("u", "p")
+        advanceUntilIdle()
+
+        now += PairViewModel.CHALLENGE_TTL_MS - 1
+        vm.verifyTotp("c", "KTX4M-9QRWD")
+        advanceUntilIdle()
+        assertThat(vm.state.value).isEqualTo(PairState.TotpRequired("c", UiText.raw("invalid code")))
+
+        now += 1
+        vm.verifyTotp("c", "KTX4M-9QRWD")
+        advanceUntilIdle()
+        assertThat(vm.state.value)
+            .isEqualTo(PairState.ServerReady(UiText.res(R.string.pair_error_totp_late)))
     }
 
     @Test

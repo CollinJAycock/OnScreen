@@ -14,4 +14,6 @@ data class FavoriteItem(
     val thumb_path: String? = null,
     val duration_ms: Long? = null,
     val favorited_at: Long = 0,
+    /** The version of the pictures (see artworkUrl); 0 from an older server. */
+    val updated_at: Long = 0,
 )

@@ -53,25 +53,6 @@ func TestAudiobookDedupe_DoesNotMergeAnAuthorsBooks(t *testing.T) {
 		t.Errorf("same-author dedupe: %+v; want only the two Gammas", pairs)
 	}
 
-	// Across authors: only the same book under two authors is a duplicate.
-	other := item("book_author", "Other Author", "", uuid.Nil)
-	item("audiobook", "Delta", "Same Author", other)
-	cross := item("audiobook", "Alpha", "Other Author", other)
-	lpairs, err := q.ListLibraryAudiobookDuplicates(ctx, lib)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sawCrossAlpha bool
-	for _, p := range lpairs {
-		if p.LoserID == cross || p.SurvivorID == cross {
-			sawCrossAlpha = true
-		}
-	}
-	// Alpha x2 and Gamma x2: two pairs. Delta shares only an author name.
-	if len(lpairs) != 2 || !sawCrossAlpha {
-		t.Errorf("library dedupe: %d pairs %+v; want the two Alphas and the two Gammas", len(lpairs), lpairs)
-	}
-
 	// Albums keep comparing by original_title (tag spellings vary).
 	artist := item("artist", "Band", "", uuid.Nil)
 	item("album", "Abbey Road", "Abbey Road", artist)

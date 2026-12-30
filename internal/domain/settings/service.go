@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -77,8 +78,9 @@ type Service struct {
 	enc    *auth.Encryptor // optional; nil disables at-rest encryption
 
 	// Short-lived cache of the publicReadKeys (see cachedGet). gen counts
-	// this process's writes: an entry read under an older gen is never
-	// served, so a setting saved here shows on the next read.
+	// this process's writes, and its calls of Unreadable: an entry read under
+	// an older gen is never served, so a setting saved here shows on the next
+	// read.
 	cacheMu sync.Mutex
 	cache   map[string]cachedSetting
 	gen     atomic.Uint64
@@ -100,7 +102,8 @@ type cachedSetting struct {
 // plus an AES-GCM decrypt per request, so a client looping those endpoints
 // kept the pool busy for everyone. get serves these keys from an
 // in-process cache for readCacheTTL; a write through this Service shows
-// at once, a write by another instance within readCacheTTL.
+// at once, a write by another instance within readCacheTTL, or after
+// Unreadable at once too.
 var publicReadKeys = map[string]struct{}{
 	keyOIDCConfig:          {},
 	keySAMLConfig:          {},
@@ -186,6 +189,90 @@ func IsSecretKey(key string) bool {
 	_, ok := secretKeys[key]
 	return ok
 }
+
+// blankConfigs has the JSON of each secret-bearing config with nothing in it.
+// Settings ▸ General sends all its sections with every save, so until v3.3 one of
+// these was stored, sealed like a real one, for each that nobody had filled in.
+var blankConfigs = func() map[string]string {
+	out := map[string]string{}
+	for key, cfg := range map[string]any{
+		keyOpenSubtitlesConfig: OpenSubtitlesConfig{}, keyLastFMConfig: LastFMConfig{}, keyTraktConfig: TraktConfig{},
+		keyOIDCConfig: OIDCConfig{}, keySAMLConfig: SAMLConfig{}, keyLDAPConfig: LDAPConfig{},
+		keySMTPConfig: SMTPConfig{}, keyStorageConfig: StorageConfig{},
+	} {
+		b, err := json.Marshal(cfg)
+		if err != nil {
+			panic(err) // plain structs of strings, bools and numbers
+		}
+		out[key] = string(b)
+	}
+	return out
+}()
+
+// holdsBlank reports whether val, which can't be opened, is a config with nothing
+// in it. Its length tells: anything entered makes the JSON longer.
+func holdsBlank(key, val string) bool {
+	blank, ok := blankConfigs[key]
+	return ok && auth.PlaintextLen(strings.TrimPrefix(strings.TrimPrefix(val, encPrefixV2), encPrefix)) == len(blank)
+}
+
+// Unreadable names the settings whose stored value can't be opened, because it
+// was sealed under another SECRET_KEY or is damaged: "tmdb_api_key", "oidc" and
+// so on, as in GET /settings. To every other read they look like "not set", but
+// with the old key, or after rotate-key, they are there again. So whoever writes
+// has to ask here first, and leave them alone until an admin enters new ones.
+// Configs with nothing in them aren't named.
+//
+// Nothing that is read from here on comes from the cache any more. Another server
+// may just have stored it, and a page that is shown the value from before sends
+// that back with its next save.
+func (s *Service) Unreadable(ctx context.Context) ([]string, error) {
+	s.gen.Add(1)
+	keys := make([]string, 0, len(secretKeys))
+	for key := range secretKeys {
+		keys = append(keys, key)
+	}
+	rows, err := s.db.Query(ctx, `SELECT key, value FROM server_settings WHERE key = ANY($1)`, keys)
+	if err != nil {
+		return nil, fmt.Errorf("settings: read secrets: %w", err)
+	}
+	names := []string{}
+	var key, val string
+	_, err = pgx.ForEachRow(rows, []any{&key, &val}, func() error {
+		if _, err := s.open(key, val); err != nil && !holdsBlank(key, val) {
+			names = append(names, publicName(key))
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("settings: read secrets: %w", err)
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+// ForgetUnreadable clears the named settings and returns the ones it cleared.
+// One that can be read, or isn't stored, is left alone whatever the caller asks.
+func (s *Service) ForgetUnreadable(ctx context.Context, names []string) ([]string, error) {
+	lost, err := s.Unreadable(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var gone []string
+	for key := range secretKeys {
+		if name := publicName(key); slices.Contains(names, name) && slices.Contains(lost, name) {
+			if err := s.set(ctx, key, ""); err != nil {
+				return gone, err
+			}
+			gone = append(gone, name)
+		}
+	}
+	slices.Sort(gone)
+	return gone, nil
+}
+
+// publicName is what the admin API calls a secret-bearing setting.
+func publicName(key string) string { return strings.TrimSuffix(key, "_config") }
 
 // hasEncSentinel reports whether a value carries an encrypted-value prefix.
 func hasEncSentinel(v string) bool {
@@ -956,6 +1043,11 @@ func (s *Service) Storage(ctx context.Context) StorageConfig {
 
 // SetStorage persists the storage config as JSON.
 func (s *Service) SetStorage(ctx context.Context, cfg StorageConfig) error {
+	// Local disk and TLS are how the form starts, not something entered.
+	if !cfg.Enabled && len(cfg.PathMappings) == 0 && cfg.Endpoint+cfg.Region+cfg.Bucket+cfg.AccessKey+
+		cfg.SecretKey+cfg.MediaRoot+cfg.PathPrefix+cfg.CDNBaseURL == "" {
+		cfg = StorageConfig{}
+	}
 	b, err := json.Marshal(cfg)
 	if err != nil {
 		return err
@@ -983,9 +1075,10 @@ type SystemConfig struct {
 	PublicAssetCache *bool   `json:"public_asset_cache,omitempty"`
 	StaticABREnabled *bool   `json:"static_abr_enabled,omitempty"`
 	// Scanner policy, formerly env-only. MissingFileGraceMinutes is how long a
-	// vanished file waits before being marked gone (env MISSING_FILE_GRACE_PERIOD,
-	// expressed here in whole minutes for the UI). The two concurrency knobs
-	// (env SCAN_FILE_CONCURRENCY / SCAN_LIBRARY_CONCURRENCY) tune scan parallelism.
+	// vanished file is remembered before a scan deletes it for good (env
+	// MISSING_FILE_GRACE_PERIOD, expressed here in whole minutes). The two
+	// concurrency knobs (env SCAN_FILE_CONCURRENCY / SCAN_LIBRARY_CONCURRENCY)
+	// tune scan parallelism.
 	MissingFileGraceMinutes *int `json:"missing_file_grace_minutes,omitempty"`
 	ScanFileConcurrency     *int `json:"scan_file_concurrency,omitempty"`
 	ScanLibraryConcurrency  *int `json:"scan_library_concurrency,omitempty"`
@@ -1297,45 +1390,42 @@ func (s *Service) load(ctx context.Context, key string) (val string, ok bool) {
 // decrypting one in a plain setting whose value an admin API echoes back
 // (transcode_encoders) made the table a decryption oracle. Decrypt failure
 // (wrong key, corrupted ciphertext) returns "" + a logged error rather than
-// handing the cipher back to the caller.
+// handing the cipher back to the caller; [Service.Unreadable] tells it from a
+// value that isn't there.
 func (s *Service) decodeStored(ctx context.Context, key, val string) string {
-	if hasEncSentinel(val) {
-		if s.enc == nil {
-			s.logger.ErrorContext(ctx, "settings get: encrypted value but no encryptor wired",
-				"key", key)
-			return ""
+	plain, err := s.open(key, val)
+	if err != nil {
+		if !holdsBlank(key, val) { // with that one, nothing is lost
+			s.logger.ErrorContext(ctx, "settings get: decrypt failed", "key", key, "err", err)
 		}
-		var (
-			plain string
-			err   error
-		)
-		if strings.HasPrefix(val, encPrefixV2) {
-			// v2 authenticates the key name, so a ciphertext relocated from
-			// another row fails here instead of decrypting.
-			plain, err = s.enc.DecryptContext(strings.TrimPrefix(val, encPrefixV2), key)
-		} else {
-			if !s.isSecretKey(key) {
-				s.logger.ErrorContext(ctx, "settings get: legacy encrypted value on a key that is not secret-bearing; ignored",
-					"key", key)
-				return ""
-			}
-			plain, err = s.enc.Decrypt(strings.TrimPrefix(val, encPrefix))
-		}
-		if err != nil {
-			s.logger.ErrorContext(ctx, "settings get: decrypt failed",
-				"key", key, "err", err)
-			return ""
-		}
-		return plain
+		return ""
 	}
 	// Legacy plaintext on a secret-bearing key: keep working, but flag
 	// it so an operator who re-saves the setting migrates the row to
 	// encrypted form.
-	if s.isSecretKey(key) && val != "" && s.enc != nil {
+	if s.isSecretKey(key) && val != "" && !hasEncSentinel(val) && s.enc != nil {
 		s.logger.WarnContext(ctx, "settings get: legacy plaintext for secret key; re-save in admin UI to encrypt",
 			"key", key)
 	}
-	return val
+	return plain
+}
+
+// open decrypts a stored value; one without an encryption prefix is itself.
+func (s *Service) open(key, val string) (string, error) {
+	switch {
+	case !hasEncSentinel(val):
+		return val, nil
+	case s.enc == nil:
+		return "", errors.New("encrypted value but no encryptor wired")
+	case strings.HasPrefix(val, encPrefixV2):
+		// v2 authenticates the key name, so a ciphertext relocated from
+		// another row fails here instead of decrypting.
+		return s.enc.DecryptContext(strings.TrimPrefix(val, encPrefixV2), key)
+	case !s.isSecretKey(key):
+		return "", errors.New("legacy encrypted value on a key that is not secret-bearing; ignored")
+	default:
+		return s.enc.Decrypt(strings.TrimPrefix(val, encPrefix))
+	}
 }
 
 func (s *Service) set(ctx context.Context, key, value string) error {
@@ -1359,9 +1449,9 @@ func (s *Service) set(ctx context.Context, key, value string) error {
 
 // encodeForStore returns the form of value stored for key. Secret-bearing keys
 // are encrypted when an Encryptor is wired, binding the key name so the
-// ciphertext only decrypts in the row it was written for; an empty value is
-// stored empty (lets the admin clear a secret without leaving a ciphertext
-// blob). A plain key refuses a value carrying an encryption sentinel
+// ciphertext only decrypts in the row it was written for; an empty value, or a
+// config with nothing in it, is stored empty (lets the admin clear a secret
+// without leaving a ciphertext blob). A plain key refuses a value carrying an encryption sentinel
 // (ErrInvalidSetting): no real plain setting starts with one, and a pasted
 // ciphertext must never sit where a read, rotate-key or a later move of the
 // key onto secretKeys could decrypt it.
@@ -1372,7 +1462,10 @@ func (s *Service) encodeForStore(ctx context.Context, key, value string) (string
 		}
 		return value, nil
 	}
-	if value == "" || s.enc == nil {
+	if value == "" || value == blankConfigs[key] {
+		return "", nil
+	}
+	if s.enc == nil {
 		return value, nil
 	}
 	ct, err := s.enc.EncryptContext(value, key)

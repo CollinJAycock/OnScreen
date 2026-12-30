@@ -274,7 +274,7 @@ open class CarLibraryCallback(
                     .setIsBrowsable(node.browsable)
                     .setIsPlayable(node.playable)
                     .setMediaType(mediaType(node.type))
-                    .setArtworkUri(node.artworkPath?.let { CarArtworkProvider.uri(context, it) })
+                    .setArtworkUri(node.artworkPath?.let { CarArtworkProvider.uri(context, it, node.artworkVersion) })
                     .setExtras(extras)
                     .build(),
             )
@@ -293,7 +293,7 @@ open class CarLibraryCallback(
             setArtist(entry.artist)
             setAlbumTitle(entry.album)
             setMediaType(mediaType(entry.type))
-            setArtworkUri(entry.artworkPath?.let { CarArtworkProvider.uri(context, it) })
+            setArtworkUri(entry.artworkPath?.let { CarArtworkProvider.uri(context, it, entry.artworkVersion) })
         }
 
     private fun mediaType(type: String): Int = when (type) {

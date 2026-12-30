@@ -244,11 +244,11 @@ sub renderItem()
     token = Prefs_GetAccessToken()
 
     if item.fanart_path <> invalid and serverUrl <> invalid and token <> invalid
-        m.fanart.uri = AssetArtwork(serverUrl, item.fanart_path, 1920, Prefs_GetAssetTokenStr())
+        m.fanart.uri = AssetArtwork(serverUrl, item.fanart_path, 1920, Prefs_GetAssetTokenStr(), item.updated_at)
     else if item.poster_path <> invalid and serverUrl <> invalid and token <> invalid
         ' Fall back to the poster scaled to 1920 — better than a
         ' bare dark rectangle for items without dedicated fanart.
-        m.fanart.uri = AssetArtwork(serverUrl, item.poster_path, 1920, Prefs_GetAssetTokenStr())
+        m.fanart.uri = AssetArtwork(serverUrl, item.poster_path, 1920, Prefs_GetAssetTokenStr(), item.updated_at)
     end if
 
     m.title.text = item.title
@@ -694,11 +694,11 @@ sub renderChildren()
             addChildCards(row, serverUrl)
         else if kind = "similar"
             for each a in m.similar
-                addCard(row, a.id, Music_Str(a.title), "artist", a, "", a.poster_path, serverUrl)
+                addCard(row, a.id, Music_Str(a.title), "artist", a, "", a.poster_path, a.updated_at, serverUrl)
             end for
         else if kind = "appears"
             for each t in m.appearsOn
-                addCard(row, t.id, Music_Str(t.title), "track", t, Music_AppearanceSubtitle(t), t.album_poster_path, serverUrl)
+                addCard(row, t.id, Music_Str(t.title), "track", t, Music_AppearanceSubtitle(t), t.album_poster_path, t.album_updated_at, serverUrl)
             end for
         end if
     end for
@@ -744,8 +744,8 @@ function rowTitle(kind as String) as String
 end function
 
 ' One card: title, id, itemType (routes the OK press), watch badge /
-' subtitle (CardFields) and art.
-sub addCard(row as Object, id as String, title as String, itemType as String, data as Object, subtitle as String, artPath as Dynamic, serverUrl as Dynamic)
+' subtitle (CardFields) and art with its version (AssetArtwork).
+sub addCard(row as Object, id as String, title as String, itemType as String, data as Object, subtitle as String, artPath as Dynamic, artVersion as Dynamic, serverUrl as Dynamic)
     node = row.createChild("ContentNode")
     node.title = title
     node.id = id
@@ -753,7 +753,7 @@ sub addCard(row as Object, id as String, title as String, itemType as String, da
     node.itemType = itemType
     CardFields_Apply(node, data, subtitle)
     if artPath <> invalid and serverUrl <> invalid
-        node.HDPosterUrl = AssetArtwork(serverUrl, artPath, 400, Prefs_GetAssetTokenStr())
+        node.HDPosterUrl = AssetArtwork(serverUrl, artPath, 400, Prefs_GetAssetTokenStr(), artVersion)
     end if
 end sub
 
@@ -784,13 +784,17 @@ sub addChildCards(row as Object, serverUrl as Dynamic)
         ' view_offset_ms.
         CardFields_Apply(node, child, "")
         artPath = invalid
+        artVersion = child.updated_at
         if child.thumb_path <> invalid then artPath = child.thumb_path
         if artPath = invalid and child.poster_path <> invalid then artPath = child.poster_path
         ' A season (or album) with no art of its own wears its parent's,
         ' rather than an empty card.
-        if artPath = invalid and m.item <> invalid and m.item.poster_path <> invalid then artPath = m.item.poster_path
+        if artPath = invalid and m.item <> invalid and m.item.poster_path <> invalid
+            artPath = m.item.poster_path
+            artVersion = m.item.updated_at
+        end if
         if artPath <> invalid and serverUrl <> invalid and token <> invalid
-            node.HDPosterUrl = AssetArtwork(serverUrl, artPath, 400, Prefs_GetAssetTokenStr())
+            node.HDPosterUrl = AssetArtwork(serverUrl, artPath, 400, Prefs_GetAssetTokenStr(), artVersion)
         end if
     end for
 end sub

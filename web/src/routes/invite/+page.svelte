@@ -58,8 +58,8 @@
       <div class="success-section">
         <div class="success-icon">
           <svg width="48" height="48" viewBox="0 0 48 48" fill="none">
-            <circle cx="24" cy="24" r="24" fill="rgba(52,211,153,0.12)"/>
-            <path d="M15 24l6 6 12-12" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="24" cy="24" r="24" fill="var(--success-bg)"/>
+            <path d="M15 24l6 6 12-12" stroke="var(--success)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         </div>
         <h2>{$i18n('invite.doneTitle')}</h2>
@@ -105,7 +105,7 @@
   }
 
   .card {
-    background: #0e0e18;
+    background: var(--bg-elevated);
     border: 1px solid var(--border);
     border-radius: 16px;
     padding: 2.5rem;
@@ -140,7 +140,7 @@
   }
 
   .desc {
-    color: var(--text-muted);
+    color: var(--text-secondary);
     font-size: 0.82rem;
     margin: 0 0 1.5rem;
     line-height: 1.5;
@@ -152,7 +152,7 @@
     display: block;
     font-size: 0.8rem;
     font-weight: 500;
-    color: #8888a0;
+    color: var(--text-secondary);
     margin-bottom: 0.4rem;
     letter-spacing: 0.02em;
   }
@@ -160,7 +160,7 @@
   input {
     width: 100%;
     padding: 0.7rem 0.85rem;
-    background: #111120;
+    background: var(--input-bg);
     border: 1px solid var(--border);
     border-radius: 8px;
     font-size: 0.95rem;
@@ -170,10 +170,11 @@
     box-sizing: border-box;
   }
 
-  input::placeholder { color: var(--text-muted); }
+  /* Firefox fades a placeholder unless told not to. */
+  input::placeholder { color: var(--text-hint); opacity: 1; }
 
   input:focus {
-    border-color: rgba(124,106,247,0.5);
+    border-color: var(--accent);
     box-shadow: 0 0 0 3px var(--accent-bg);
   }
 
@@ -205,7 +206,7 @@
 
   .btn-primary:hover:not(:disabled) { background: #6b5ce6; }
   .btn-primary:active:not(:disabled) { transform: scale(0.98); }
-  .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-primary:disabled { background: var(--accent-bg); color: var(--text-secondary); cursor: not-allowed; }
 
   .success-section, .error-section { text-align: center; padding: 1rem 0; }
   .success-icon { margin-bottom: 1rem; }

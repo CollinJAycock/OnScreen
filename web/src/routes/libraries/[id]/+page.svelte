@@ -3,7 +3,7 @@
   import { goto, replaceState } from '$app/navigation';
   import { page } from '#lib/stores/page.svelte.ts';
   import type { Snapshot } from './$types';
-  import { libraryApi, mediaApi, itemApi, searchApi, assetUrl, type Library, type MediaItem, type SortField, type ListItemsParams, type GenreCount, type EventCollection, type WatchFilter, type SearchResult, type ItemLetter } from '#lib/api.ts';
+  import { libraryApi, mediaApi, itemApi, searchApi, artworkUrl, assetUrl, type Library, type MediaItem, type SortField, type ListItemsParams, type GenreCount, type EventCollection, type WatchFilter, type SearchResult, type ItemLetter } from '#lib/api.ts';
   import { itemHref as resolveItemHref } from '#lib/itemHref.ts';
   import { photoViewerHref } from '#lib/photoViewerContext.ts';
   import { libraryStudioKind } from '#lib/studios.ts';
@@ -592,9 +592,9 @@
   }
 
   function resultArt(r: SearchResult): string {
-    if (r.type === 'photo' && r.poster_path) return photoImageUrl({ id: r.id, poster_path: r.poster_path }, { w: 300 });
+    if (r.type === 'photo' && r.poster_path) return photoImageUrl({ id: r.id, poster_path: r.poster_path, updated_at: r.updated_at }, { w: 300 });
     const art = r.poster_path ?? r.thumb_path;
-    return art ? assetUrl(`/artwork/${encodeURI(art)}?w=300`) : '';
+    return art ? artworkUrl(art, r.updated_at, 300) : '';
   }
 
   // The page's scroll container: the shell's <main> (it has overflow:
@@ -1172,7 +1172,7 @@
     {@const color = typeColor[library.type] ?? '#aaa'}
     <div class="lib-head">
       <div>
-        <div class="lib-type" style="color:{color}">{typeLabel[library.type] ? $i18n(typeLabel[library.type]) : library.type}</div>
+        <div class="lib-type" style="--type:{color}">{typeLabel[library.type] ? $i18n(typeLabel[library.type]) : library.type}</div>
         <h1>{library.name}</h1>
         {#if library.linked}<LinkedFrom info={library.linked} />{:else}<div class="lib-paths">{(library.scan_paths ?? []).join('  ·  ')}</div>{/if}
       </div>
@@ -1893,6 +1893,7 @@
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.08em;
+    color: color-mix(in srgb, var(--type) var(--dark-share), var(--text-primary));
     opacity: 0.8;
     margin-bottom: 0.3rem;
   }
@@ -2181,7 +2182,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: linear-gradient(135deg, var(--bg-secondary), var(--bg-primary));
+    background: var(--poster-blank);
   }
   .poster-blank span {
     font-size: 2.5rem;
@@ -2208,6 +2209,8 @@
     margin-bottom: 0.3rem;
     text-shadow: 0 2px 8px rgba(0,0,0,0.6);
   }
+  /* White on a light tile, where the poster is missing. */
+  :global([data-theme="light"]) .play-icon { text-shadow: 0 0 2px rgba(0,0,0,0.7), 0 2px 8px rgba(0,0,0,0.6); }
   .play-icon.center {
     position: absolute;
     top: 50%;
@@ -2305,6 +2308,8 @@
   }
   .item:hover .add-playlist-btn { opacity: 1; }
   .add-playlist-btn:hover { color: var(--accent); }
+  /* The circle is see-through: only grey on a light tile. */
+  :global([data-theme="light"]) :is(.edit-meta-btn, .add-playlist-btn):hover { background: rgba(0,0,0,0.85); }
 
   .item-foot { padding: 0.4rem 0.1rem 0; }
   .item-title {
@@ -2324,7 +2329,7 @@
   .skeleton-poster {
     aspect-ratio: 2/3;
     border-radius: 8px;
-    background: linear-gradient(90deg, var(--bg-elevated) 25%, #16161f 50%, var(--bg-elevated) 75%);
+    background: linear-gradient(90deg, var(--bg-elevated) 25%, var(--bg-hover) 50%, var(--bg-elevated) 75%);
     background-size: 200% 100%;
     animation: shimmer 1.4s infinite;
   }
@@ -2356,7 +2361,7 @@
   .event-thumb-blank {
     width: 100%; height: 100%; display: flex; align-items: center;
     justify-content: center; color: var(--text-muted); font-size: 1.8rem; font-weight: 700;
-    background: linear-gradient(135deg, var(--bg-secondary), var(--bg-primary));
+    background: var(--poster-blank);
   }
   .event-name {
     padding: 0.45rem 0.1rem 0; font-size: 0.82rem; color: var(--text-primary);
@@ -2404,7 +2409,7 @@
   .empty-t { font-size: 0.9rem; font-weight: 600; color: var(--text-muted); }
   .empty-s { font-size: 0.78rem; color: var(--text-muted); margin-bottom: 1rem; }
   .clear-link {
-    background: none; border: none; color: var(--accent); font-size: 0.8rem; cursor: pointer;
+    background: none; border: none; color: var(--accent-ink); font-size: 0.8rem; cursor: pointer;
     text-decoration: underline;
   }
 

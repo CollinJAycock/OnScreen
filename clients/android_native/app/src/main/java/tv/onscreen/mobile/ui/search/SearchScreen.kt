@@ -369,6 +369,7 @@ private fun LibraryResults(
                             serverUrl = ui.serverUrl,
                             path = r.poster_path ?: r.thumb_path,
                             contentDescription = r.title,
+                            version = r.updated_at,
                         )
                         Spacer(Modifier.width(12.dp))
                         Column {
@@ -390,7 +391,7 @@ private fun LibraryResults(
  *  to a surface-variant placeholder when artwork or the server URL is
  *  missing. */
 @Composable
-private fun SearchPosterThumb(serverUrl: String, path: String?, contentDescription: String?) {
+private fun SearchPosterThumb(serverUrl: String, path: String?, contentDescription: String?, version: Any? = null) {
     Box(
         modifier = Modifier
             .width(40.dp)
@@ -400,7 +401,7 @@ private fun SearchPosterThumb(serverUrl: String, path: String?, contentDescripti
     ) {
         if (!path.isNullOrBlank() && serverUrl.isNotEmpty()) {
             AsyncImage(
-                model = artworkUrl(serverUrl, path, width = 120),
+                model = artworkUrl(serverUrl, path, width = 120, version = version),
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

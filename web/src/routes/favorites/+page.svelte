@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { favoritesApi, assetUrl, type FavoriteItem } from '#lib/api.ts';
+  import { favoritesApi, artworkSrcset, artworkUrl, type FavoriteItem } from '#lib/api.ts';
   import { itemHref } from '#lib/itemHref.ts';
   import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
@@ -75,8 +75,8 @@
           <div class="poster">
             {#if it.poster_path}
               <img
-                src={assetUrl(`/artwork/${encodeURI(it.poster_path)}?w=300`)}
-                srcset="{assetUrl(`/artwork/${encodeURI(it.poster_path)}?w=150`)} 150w, {assetUrl(`/artwork/${encodeURI(it.poster_path)}?w=300`)} 300w, {assetUrl(`/artwork/${encodeURI(it.poster_path)}?w=600`)} 600w"
+                src={artworkUrl(it.poster_path, it.updated_at, 300)}
+                srcset={artworkSrcset(it.poster_path, it.updated_at, [150, 300, 600])}
                 sizes="(max-width: 768px) 150px, 200px"
                 alt={it.title}
                 loading="lazy"
@@ -167,7 +167,7 @@
 
   .skeleton-tile {
     aspect-ratio: 2 / 3;
-    background: linear-gradient(90deg, var(--bg-elevated) 25%, #16161f 50%, var(--bg-elevated) 75%);
+    background: linear-gradient(90deg, var(--bg-elevated) 25%, var(--bg-hover) 50%, var(--bg-elevated) 75%);
     background-size: 200% 100%;
     animation: shimmer 1.4s infinite;
     border-radius: 8px;

@@ -33,6 +33,7 @@ export interface CastableItem {
   type: string; // 'movie' | 'episode' | 'track' | 'photo' | …
   title: string;
   poster_path?: string | null;
+  updated_at?: number; // the poster's version, see artworkUrl
   parent_title?: string | null;
 }
 
@@ -221,11 +222,12 @@ function fileDurationSec(file: CastableFile): number | undefined {
  * purpose=asset token, since the Chromecast has none of this browser's
  * cookies and /artwork requires auth. The API's poster_path is relative
  * ("Movies/Sintel/poster.jpg"); a leading "/" or "/artwork/" is tolerated.
- * Without a token the receiver gets a 401 and shows no poster. */
-export function castPosterUrl(origin: string, posterPath: string, assetToken: string | null): string {
+ * Without a token the receiver gets a 401 and shows no poster. The version
+ * is the item's updated_at (see artworkUrl). */
+export function castPosterUrl(origin: string, posterPath: string, assetToken: string | null, version?: number): string {
   const rel = posterPath.replace(/^\/+/, '').replace(/^artwork\//, '');
   const enc = rel.split('/').map(encodeURIComponent).join('/');
-  const url = `${trimOrigin(origin)}/artwork/${enc}?w=600`;
+  const url = `${trimOrigin(origin)}/artwork/${enc}?${version ? `v=${version}&` : ''}w=600`;
   return assetToken ? `${url}&token=${encodeURIComponent(assetToken)}` : url;
 }
 
@@ -233,7 +235,7 @@ function castMetadata(item: CastableItem, origin: string, assetToken: string | n
   const type = castMetadataType(item);
   const images: { url: string }[] = [];
   if (item.poster_path) {
-    images.push({ url: castPosterUrl(origin, item.poster_path, assetToken) });
+    images.push({ url: castPosterUrl(origin, item.poster_path, assetToken, item.updated_at) });
   }
   return {
     type,

@@ -224,6 +224,46 @@ func TestReplacePoster_ConcurrentAlbumsDontCollide(t *testing.T) {
 	}
 }
 
+// ReplaceFanart is ReplacePoster for the backdrop.
+func TestReplaceFanart_OverwritesOnlyItsOwn(t *testing.T) {
+	dir, id := t.TempDir(), uuid.New()
+	for _, name := range []string{id.String() + "-fanart.jpg", "fanart.jpg"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("old"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("new")) }))
+	defer srv.Close()
+	path, err := New(t.TempDir()).WithHTTPClient(srv.Client()).ReplaceFanart(context.Background(), id, srv.URL, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, _ := os.ReadFile(path)
+	shared, _ := os.ReadFile(filepath.Join(dir, "fanart.jpg"))
+	if string(own) != "new" || filepath.Base(path) != id.String()+"-fanart.jpg" || string(shared) != "old" {
+		t.Errorf("%s has %q, and the folder's %q", path, own, shared)
+	}
+}
+
+func TestSameArtFile(t *testing.T) {
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+	for name, content := range map[string]string{"a": "picture", "b": "picture", "c": "another", "d": "a longer one", "empty": ""} {
+		if err := os.WriteFile(at(name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := New(t.TempDir())
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{{"a", "b", true}, {"a", "a", true}, {"a", "c", false}, {"a", "d", false}, {"a", "gone", false}, {"gone", "gone", false}, {"a", "empty", false}} {
+		if got := m.SameArtFile(context.Background(), at(tc.a), at(tc.b)); got != tc.want {
+			t.Errorf("%s and %s: %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
 func TestDownload_FailsOnNon200(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "nope", http.StatusNotFound)
@@ -377,22 +417,23 @@ func TestResize_WritesAndReusesCache(t *testing.T) {
 	}
 	cachedPath := filepath.Join(cacheDir, entries[0].Name())
 
-	// Tamper with the cached file so we can detect whether the second call
-	// re-reads the cache or re-renders from source.
-	marker := []byte("CACHED-NOT-RERENDERED")
-	if err := os.WriteFile(cachedPath, marker, 0o644); err != nil {
+	cached, err := os.ReadFile(cachedPath)
+	if err != nil || !bytes.Equal(cached, first) {
+		t.Errorf("the entry has %d bytes, not the %d that were sent (%v)", len(cached), len(first), err)
+	}
+
+	// Tamper with the end of the cached file so we can detect whether the
+	// second call re-reads the cache or re-renders from source.
+	cached = append(cached, "CACHED-NOT-RERENDERED"...)
+	if err := os.WriteFile(cachedPath, cached, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Bump cache mtime well into the future so isCacheValid passes regardless
-	// of fs mtime granularity.
-	future := time.Now().Add(time.Hour)
-	_ = os.Chtimes(cachedPath, future, future)
 
 	var buf2 bytes.Buffer
 	if err := m.Resize(context.Background(), &buf2, src, 50, 50); err != nil {
 		t.Fatalf("Resize 2: %v", err)
 	}
-	if !bytes.Equal(buf2.Bytes(), marker) {
+	if !bytes.Equal(buf2.Bytes(), cached) {
 		t.Errorf("second call should serve cached bytes; got %d bytes (first was %d)", buf2.Len(), len(first))
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -101,23 +102,31 @@ func (h *BookHandler) Page(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.servePage(r.Context(), w, files[0], pageNum); err != nil {
-		if errors.Is(err, errBookPageNotFound) {
-			respond.NotFound(w, r)
-			return
+	// The first file that is a comic: one of them can be damaged, or be none at all,
+	// like a link that somebody has put beside it.
+	for _, file := range files {
+		if err = h.servePage(r.Context(), w, file, pageNum); !errors.Is(err, errNoComic) {
+			break
 		}
-		h.logger.WarnContext(r.Context(), "serve book page", "id", id, "page", pageNum, "err", err)
-		// Headers may already be flushed if the error fired mid-copy;
-		// stopping the write is the best we can do.
-		return
 	}
+	if err != nil && !errors.Is(err, errBookPageNotFound) {
+		h.logger.WarnContext(r.Context(), "serve book page", "id", id, "page", pageNum, "err", err)
+	}
+	if errors.Is(err, errBookPageNotFound) || errors.Is(err, errNoComic) {
+		respond.NotFound(w, r)
+	}
+	// Headers may already be flushed if another error fired mid-copy; stopping the
+	// write is the best we can do.
 }
 
 // errBookPageNotFound separates "asked for page 999 of a 12-page book"
-// (a 404 in the user's view) from "couldn't open the archive" (a 500
-// or transient log-and-give-up). The handler maps it to 404 so the
-// client can react cleanly.
+// (a 404 in the user's view) from an error while the page is read. The
+// handler maps it to 404 so the client can react cleanly.
 var errBookPageNotFound = errors.New("book: page not found")
+
+// errNoComic is for a file that can't be opened as a comic, or has no page. Nothing is
+// written then.
+var errNoComic = errors.New("book: the file isn't a comic")
 
 // servePage routes to the right archive reader based on the file
 // extension. CBZ uses stdlib archive/zip; CBR uses nwaples/rardecode/v2;
@@ -136,14 +145,14 @@ func (h *BookHandler) servePage(ctx context.Context, w http.ResponseWriter, file
 	case ".epub":
 		// EPUB pages aren't image-extracted server-side; the client
 		// renders chapters via epub.js. Return 404 so a client that
-		// somehow asks /book/page/N for an EPUB sees the same
-		// "out of range" code path as a CBZ asking for page 999.
-		return errBookPageNotFound
+		// somehow asks /book/page/N for an EPUB sees the same 404
+		// as a CBZ asking for page 999.
+		return errNoComic
 	}
 
 	r, err := zip.OpenReader(file.FilePath)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errNoComic, err)
 	}
 	defer r.Close()
 
@@ -159,6 +168,9 @@ func (h *BookHandler) servePage(ctx context.Context, w http.ResponseWriter, file
 	}
 	sort.Slice(pages, func(i, j int) bool { return pages[i].Name < pages[j].Name })
 
+	if len(pages) == 0 {
+		return errNoComic
+	}
 	if pageNum < 1 || pageNum > len(pages) {
 		return errBookPageNotFound
 	}
@@ -197,10 +209,14 @@ func servePageFromCBR(ctx context.Context, w http.ResponseWriter, cbrPath string
 	}
 
 	names, err := cbrPageNames(ctx, cbrPath)
-	if err != nil {
-		return err
-	}
-	if pageNum > len(names) {
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case err != nil:
+		return fmt.Errorf("%w: %w", errNoComic, err)
+	case len(names) == 0:
+		return errNoComic
+	case pageNum > len(names):
 		return errBookPageNotFound
 	}
 	sort.Strings(names)

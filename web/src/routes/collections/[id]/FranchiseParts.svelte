@@ -169,7 +169,7 @@
   .poster { width: 100%; aspect-ratio: 2/3; object-fit: cover; display: block; }
   .poster.placeholder {
     display: flex; align-items: center; justify-content: center;
-    background: rgba(255,255,255,0.02); font-size: 2rem;
+    background: var(--bg-subtle); font-size: 2rem;
   }
   .card.missing .poster { filter: grayscale(1); opacity: 0.4; }
   .card.missing .title { color: var(--text-muted); }

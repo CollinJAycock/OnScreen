@@ -1443,6 +1443,7 @@ private fun PlayerHost(
                     type = item.type,
                     title = item.title,
                     posterPath = item.poster_path,
+                    posterVersion = item.updated_at,
                     // ItemDetail doesn't yet carry parent_title;
                     // future enhancement: thread show.title for
                     // episodes through the API model so the Cast

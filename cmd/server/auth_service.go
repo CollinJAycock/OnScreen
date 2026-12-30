@@ -165,6 +165,13 @@ const (
 	totpCodeDigits = 6
 )
 
+// isAuthenticatorCode reports whether code has the form of a code from an
+// authenticator app: six digits, once normalised.
+func isAuthenticatorCode(code string) bool {
+	norm := auth.NormalizeRecoveryCode(code)
+	return len(norm) == totpCodeDigits && strings.Trim(norm, "0123456789") == ""
+}
+
 // loginTOTPFailureKey is the per-user counter for the pre-session second-factor
 // step of login (TOTP or recovery code). The key name predates this split, so
 // counters already in Valkey carry over.
@@ -197,16 +204,23 @@ var errStepUpLocked = errors.New("too many failed verification attempts; try aga
 var errTOTPDailyLocked = errors.New("too many wrong 2FA codes today; use a recovery code")
 
 // reserveStepUp atomically takes one slot under the per-user cap held at key
-// (see valkey.RateLimiter.CheckFailures). false = locked out.
-func (s *authService) reserveStepUp(ctx context.Context, key string, userID uuid.UUID) bool {
+// (see valkey.RateLimiter.CheckFailures). errStepUpLocked means locked out; any
+// other error means that no slot could be taken, because the request has ended.
+// Then nothing may be checked, but it's no lockout, which an admin would read in
+// the audit log as somebody guessing.
+func (s *authService) reserveStepUp(ctx context.Context, key string, userID uuid.UUID) error {
 	if s.rateLimiter == nil {
-		return true
+		return nil
 	}
-	allowed, _ := s.rateLimiter.CheckFailures(ctx, key, MaxTOTPFailuresPerUser)
+	allowed, err := s.rateLimiter.CheckFailures(ctx, key, MaxTOTPFailuresPerUser)
+	if err != nil {
+		return err
+	}
 	if !allowed {
 		s.logger.WarnContext(ctx, "per-user step-up / TOTP throttle hit", "user_id", userID)
+		return errStepUpLocked
 	}
-	return allowed
+	return nil
 }
 
 func (s *authService) recordStepUpFailure(ctx context.Context, key string) {
@@ -222,21 +236,26 @@ func (s *authService) resetStepUpFailures(ctx context.Context, key string) {
 }
 
 // reserveTOTPDaily takes a slot under the account's daily second-factor
-// budget (MaxTOTPFailuresPerDay, totpDailyKey). false = the day's misses are
-// spent and code is an authenticator code: refuse it unchecked. A recovery
-// code still goes through, so the owner keeps a way in. Callers check the
-// password first, and pair it with recordTOTPDailyFailure on a miss and
-// resetStepUpFailures(totpDailyKey) on a success.
-func (s *authService) reserveTOTPDaily(ctx context.Context, userID uuid.UUID, code string) bool {
+// budget (MaxTOTPFailuresPerDay, totpDailyKey). errTOTPDailyLocked = the day's
+// misses are spent and code is an authenticator code: refuse it unchecked. A
+// recovery code still goes through, so the owner keeps a way in. Any other
+// error: the request has ended before it had a slot, and without one no
+// authenticator code may be checked. Callers check the password first, and pair
+// it with recordTOTPDailyFailure on a miss and resetStepUpFailures(totpDailyKey)
+// on a success.
+func (s *authService) reserveTOTPDaily(ctx context.Context, userID uuid.UUID, code string) error {
 	if s.rateLimiter == nil {
-		return true
+		return nil
 	}
-	allowed, _ := s.rateLimiter.CheckFailures(ctx, totpDailyKey(userID), MaxTOTPFailuresPerDay)
-	if allowed || len(auth.NormalizeRecoveryCode(code)) > totpCodeDigits {
-		return true
+	allowed, err := s.rateLimiter.CheckFailures(ctx, totpDailyKey(userID), MaxTOTPFailuresPerDay)
+	switch {
+	case allowed || len(auth.NormalizeRecoveryCode(code)) > totpCodeDigits:
+		return nil
+	case err != nil:
+		return err
+	default:
+		return errTOTPDailyLocked
 	}
-	s.logger.WarnContext(ctx, "daily TOTP cap hit; recovery code or admin reset required", "user_id", userID)
-	return false
 }
 
 // recordTOTPDailyFailure counts one wrong code against the daily budget.
@@ -966,14 +985,18 @@ func (s *authService) DisableTOTP(ctx context.Context, userID uuid.UUID, code st
 	if !user.TotpEnabled {
 		return nil // already off — idempotent
 	}
+	secret, uncheckable := s.openTOTPSecret(ctx, user, code)
+	if uncheckable {
+		return &v1.TOTPFailedError{UserID: userID, Username: user.Username, SecretUnreadable: true}
+	}
 	// Same per-user cap as the login verify step: a stolen session must not
 	// be able to grind the code space here, where only the general
 	// per-session API limit applied before. Locked out → the same
 	// ErrBadTOTPCode the verify path returns.
-	if !s.reserveStepUp(ctx, stepUpFailureKey(userID), userID) {
+	if s.reserveStepUp(ctx, stepUpFailureKey(userID), userID) != nil {
 		return v1.ErrBadTOTPCode
 	}
-	ok, err := s.validateSecondFactor(ctx, user, code)
+	ok, err := s.validateSecondFactor(ctx, userID, secret, code)
 	if err != nil {
 		return err
 	}
@@ -1022,8 +1045,11 @@ func (s *authService) VerifyTOTPLogin(ctx context.Context, challengeToken, code 
 		return nil, v1.ErrInvalidTOTPChallenge
 	}
 	user, err := s.db.GetUser(ctx, claims.UserID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, v1.ErrInvalidTOTPChallenge // deleted since the password step
+	}
 	if err != nil {
-		return nil, v1.ErrInvalidTOTPChallenge
+		return nil, fmt.Errorf("verify totp: get user: %w", err)
 	}
 	// 2FA disabled between password and verify → the challenge is stale.
 	if !user.TotpEnabled {
@@ -1038,6 +1064,11 @@ func (s *authService) VerifyTOTPLogin(ctx context.Context, challengeToken, code 
 		return nil, v1.ErrInvalidTOTPChallenge
 	}
 
+	secret, uncheckable := s.openTOTPSecret(ctx, user, code)
+	if uncheckable {
+		return nil, &v1.TOTPFailedError{UserID: user.ID, Username: user.Username, SecretUnreadable: true}
+	}
+
 	// Per-user second-factor brute-force throttle. Keyed by user ID (not
 	// username, not IP) so neither a distributed IP pool nor re-minting fresh
 	// challenge tokens lets an attacker exceed the cap on TOTP/recovery-code
@@ -1045,16 +1076,24 @@ func (s *authService) VerifyTOTPLogin(ctx context.Context, challengeToken, code 
 	failed := func(locked bool) error {
 		return &v1.TOTPFailedError{UserID: user.ID, Username: user.Username, Locked: locked}
 	}
-	if !s.reserveStepUp(ctx, loginTOTPFailureKey(claims.UserID), claims.UserID) {
+	if err := s.reserveStepUp(ctx, loginTOTPFailureKey(claims.UserID), claims.UserID); errors.Is(err, errStepUpLocked) {
 		return nil, failed(true)
+	} else if err != nil {
+		return nil, fmt.Errorf("verify totp: %w", err)
 	}
 	// Long-horizon cap, shared with step-up: past it only a recovery code is
 	// checked.
-	if !s.reserveTOTPDaily(ctx, user.ID, code) {
+	if err := s.reserveTOTPDaily(ctx, user.ID, code); errors.Is(err, errTOTPDailyLocked) {
+		// Said here and not at a step-up: there the line would tell whoever has
+		// stolen an admin's session, and with it the log, that the password was
+		// right.
+		s.logger.WarnContext(ctx, "daily TOTP cap hit; recovery code or admin reset required", "user_id", user.ID)
 		return nil, &v1.TOTPFailedError{UserID: user.ID, Username: user.Username, Locked: true, DailyCap: true}
+	} else if err != nil {
+		return nil, fmt.Errorf("verify totp: %w", err)
 	}
 
-	ok, err := s.validateSecondFactor(ctx, user, code)
+	ok, err := s.validateSecondFactor(ctx, user.ID, secret, code)
 	if err != nil {
 		return nil, err
 	}
@@ -1112,30 +1151,46 @@ func (s *authService) VerifyReauth(ctx context.Context, userID uuid.UUID, passwo
 	// reset, so a stolen session must not get to grind the password (or code)
 	// here under nothing but the general per-session API limit. Wrong password
 	// and wrong code both count.
-	if !s.reserveStepUp(ctx, stepUpFailureKey(userID), userID) {
-		return errStepUpLocked
+	if err := s.reserveStepUp(ctx, stepUpFailureKey(userID), userID); err != nil {
+		return err
+	}
+	// From here on every refusal counts once, whatever the reason. If some of
+	// those that need the right password didn't, the moment the cap is hit
+	// would tell a stolen session that the password was right.
+	refuse := func(err error) error {
+		s.recordStepUpFailure(ctx, stepUpFailureKey(userID))
+		return err
+	}
+	// Opened before the password is compared: a secret that doesn't open is
+	// logged, an admin session can read the log, and a line that only follows
+	// the right password would confirm it to whoever stole the session.
+	secret, uncheckable := "", false
+	if user.TotpEnabled {
+		secret, uncheckable = s.openTOTPSecret(ctx, user, totpCode)
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(*user.PasswordHash), []byte(password)); err != nil {
-		s.recordStepUpFailure(ctx, stepUpFailureKey(userID))
-		return fmt.Errorf("invalid password")
+		return refuse(fmt.Errorf("invalid password"))
 	}
 	if user.TotpEnabled {
+		if uncheckable {
+			// It was no guess, so the daily budget stays as it is.
+			return refuse(fmt.Errorf("2FA code can't be checked"))
+		}
 		// The code also spends the account's daily second-factor budget, the
 		// one sign-in uses: the 15-minute cap above re-arms forever, so with
 		// the password and a live session it alone allowed ~960 code guesses
 		// a day. Only reached once the password matched, so a stolen session
 		// without it can't spend the budget and lock the owner's sign-in.
-		if !s.reserveTOTPDaily(ctx, userID, totpCode) {
-			return errTOTPDailyLocked
+		if err := s.reserveTOTPDaily(ctx, userID, totpCode); err != nil {
+			return refuse(err)
 		}
-		ok, err := s.validateSecondFactor(ctx, user, totpCode)
+		ok, err := s.validateSecondFactor(ctx, userID, secret, totpCode)
 		if err != nil {
-			return err
+			return refuse(err)
 		}
 		if !ok {
-			s.recordStepUpFailure(ctx, stepUpFailureKey(userID))
 			s.recordTOTPDailyFailure(ctx, userID)
-			return fmt.Errorf("invalid 2FA code")
+			return refuse(fmt.Errorf("invalid 2FA code"))
 		}
 		s.resetStepUpFailures(ctx, totpDailyKey(userID))
 	}
@@ -1143,28 +1198,54 @@ func (s *authService) VerifyReauth(ctx context.Context, userID uuid.UUID, passwo
 	return nil
 }
 
-// validateSecondFactor accepts EITHER a live, not-yet-spent TOTP code OR an
-// unused recovery code (consumed on success). A valid TOTP code never
-// consumes a recovery code; a TOTP step and a recovery code are each
-// single-use and burned atomically.
-func (s *authService) validateSecondFactor(ctx context.Context, user gen.User, code string) (bool, error) {
-	if user.TotpSecret != nil && *user.TotpSecret != "" {
-		secret, err := secretseal.Open(s.enc, *user.TotpSecret, secretseal.TOTPContext(user.ID))
-		if err != nil {
-			return false, fmt.Errorf("validate 2fa: decrypt secret: %w", err)
-		}
+// openTOTPSecret opens the account's stored TOTP secret to check code against:
+// "" when there is none, or when it doesn't open. It doesn't after SECRET_KEY
+// was changed without rotate-key, or on a server that got the database of
+// another one. No authenticator code can be checked then, the right one
+// included; uncheckable says that code is one. A recovery code can: those are
+// stored as hashes that don't depend on the key, and they are the owner's way
+// back in, so a secret that doesn't open must not fail the whole check.
+//
+// An uncheckable code is refused, but it is no guess, so callers don't count it
+// as one: ten tries with the right code would lock out the recovery code too,
+// and thirty the right code after the key is repaired. (A step-up still counts
+// it against its 15-minute cap, where every refusal has to look the same.)
+func (s *authService) openTOTPSecret(ctx context.Context, user gen.User, code string) (secret string, uncheckable bool) {
+	if user.TotpSecret == nil || *user.TotpSecret == "" {
+		return "", false
+	}
+	secret, err := secretseal.Open(s.enc, *user.TotpSecret, secretseal.TOTPContext(user.ID))
+	if err != nil {
+		s.logger.ErrorContext(ctx, "a stored 2FA secret doesn't open with the current SECRET_KEY: "+
+			"codes from the account's authenticator app can't be checked, its recovery codes still work; "+
+			"the key was changed, or the database comes from a server with another one (docs/key-rotation.md)",
+			"user_id", user.ID, "err", err)
+		return "", isAuthenticatorCode(code)
+	}
+	return secret, false
+}
+
+// validateSecondFactor accepts EITHER a live, not-yet-spent code for secret
+// (see openTOTPSecret; "" matches none) OR an unused recovery code (consumed
+// on success). A valid TOTP code never consumes a recovery code; a TOTP step
+// and a recovery code are each single-use and burned atomically.
+func (s *authService) validateSecondFactor(ctx context.Context, userID uuid.UUID, secret, code string) (bool, error) {
+	if secret != "" {
 		if step, live := auth.MatchTOTPStep(code, secret, s.clock()); live {
 			// A live code decides the outcome by itself: spent before (a
 			// replay) is a failure, not a cue to try it as a recovery code.
-			return s.spendTOTPStep(ctx, user.ID, step), nil
+			return s.spendTOTPStep(ctx, userID, step), nil
 		}
 	}
+	// Too short for a recovery code, so it isn't looked up as one. Besides, that
+	// lookup fails if the client has left meanwhile, and the code has already
+	// been compared: a wrong one has to come back as wrong, to be counted.
 	norm := auth.NormalizeRecoveryCode(code)
-	if norm == "" {
+	if len(norm) <= totpCodeDigits {
 		return false, nil
 	}
 	rows, err := s.db.ConsumeTOTPRecoveryCode(ctx, gen.ConsumeTOTPRecoveryCodeParams{
-		UserID:   user.ID,
+		UserID:   userID,
 		CodeHash: auth.HashToken(norm),
 	})
 	if err != nil {

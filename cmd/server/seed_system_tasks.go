@@ -74,7 +74,21 @@ var requiredSystemTasks = []systemTask{
 		// library's movies + shows, cheap enough at this cadence —
 		// and clears confirmed-dangling references so they re-enter
 		// the missing-art pool instead of 404ing on every client.
+		// What is left of a run's limit goes to titles that share a
+		// picture, until each has its own (scanner.GiveOwnPictures).
 		cronExpr: "23 */2 * * *",
+		enabled:  true,
+	},
+	{
+		name:     "Look up albums and artists",
+		taskType: "music_metadata",
+		// At :11 and :41: TheAudioDB may be asked 30 times a minute, so a scan
+		// leaves most of a large music library to this. Each run asks for up
+		// to 25 minutes about the albums and artists that lack a picture or
+		// description, the ones without a picture first, and each of them at
+		// most once a month (scanner.LookUpMusic). With none left it is one
+		// query.
+		cronExpr: "11,41 * * * *",
 		enabled:  true,
 	},
 	{

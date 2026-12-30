@@ -72,5 +72,5 @@
   }
   .compact select { font-size: 0.8rem; padding: 0.25rem 0.5rem; }
   .help { margin: 0; font-size: 0.78rem; color: var(--text-muted); max-width: 32rem; }
-  .error { margin: 0; font-size: 0.8rem; color: #f87171; }
+  .error { margin: 0; font-size: 0.8rem; color: var(--error); }
 </style>

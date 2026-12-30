@@ -6,8 +6,8 @@
 #                      shared DATABASE_URL + VALKEY_URL and register only the
 #                      transcode worker service. Joins the primary's fleet.
 #
-# Called from Inno Setup's [Run] section. Must succeed in one pass - failures
-# roll back the whole install.
+# Setup runs it once the files are copied (CurStepChanged in onscreen.iss), and
+# tells the user if it fails. It can be run again: every step can be repeated.
 
 [CmdletBinding()]
 param(
@@ -22,6 +22,9 @@ $dataRoot = "$env:ProgramData\OnScreen"
 $pgdata   = "$dataRoot\pgdata"
 $logs     = "$dataRoot\logs"
 $envFile  = "$InstallDir\.env"
+# A copy of a server's .env, beside the database that is of no use without it.
+# The original is in the program folder, which people delete after an uninstall.
+$envCopy  = "$dataRoot\server.env"
 # Password of the cluster's superuser, "postgres", for the administrator.
 # OnScreen doesn't use it: it connects as "onscreen", an ordinary role that
 # owns the database, with the password in .env. (Clusters from before v3.3
@@ -31,15 +34,16 @@ $pgAdminFile = "$dataRoot\postgres-superuser-password.txt"
 New-Item -ItemType Directory -Path $dataRoot, $logs -Force | Out-Null
 
 # -- ACL hardening ------------------------------------------------------------
-# The services (OnScreen, Postgres, Redis) run as LocalSystem, so anything a
-# non-admin user can WRITE in their binaries/config/data dirs is a path to
-# SYSTEM, and anything they can READ in .env / the service XML hands them
+# The services OnScreen and Redis run as LocalSystem, so anything a non-admin
+# user can WRITE in their binaries/config/data dirs is a path to SYSTEM, and
+# anything they can READ in .env / the service XML hands them
 # SECRET_KEY (forge admin tokens, decrypt stored API keys) and the Postgres
 # superuser DSN. Well-known SIDs, not names, so this works on non-English
 # Windows.
 $SidSystem = '*S-1-5-18'      # NT AUTHORITY\SYSTEM
 $SidAdmins = '*S-1-5-32-544'  # BUILTIN\Administrators
 $SidUsers  = '*S-1-5-32-545'  # BUILTIN\Users
+$SidNetworkService = '*S-1-5-20'  # NT AUTHORITY\NETWORK SERVICE (runs Postgres)
 
 function Invoke-Icacls {
     param([string[]]$IcaclsArgs)
@@ -127,10 +131,22 @@ function Write-Log {
     Write-Host $Msg
 }
 
+# The window is hidden, so the reason would be lost otherwise.
+trap {
+    Write-Log "FAILED: $($_.Exception.Message.Trim()) (line $($_.InvocationInfo.ScriptLineNumber))"
+    exit 1
+}
+
+# Setup has done this before it copied the files. Here it is for a run by hand:
+# WinSW.exe can't be copied over a service program that is running.
+& "$InstallDir\stop-onscreen.ps1" -InstallDir $InstallDir
+if ($LASTEXITCODE -ne 0) { throw "OnScreen is still running" }
+
 # Applied on every run, so upgrades of older installs are fixed too.
 Set-RestrictedTreeAcl -Path $dataRoot
 Set-RestrictedTreeAcl -Path $InstallDir -UsersReadExecute
-Protect-SecretFile $envFile
+# Also one that somebody has renamed: the message further down says to.
+Get-ChildItem -LiteralPath $InstallDir -Filter '*.env*' -File -Force | ForEach-Object { Protect-SecretFile $_.FullName }
 Write-Log "ACLs: $dataRoot and $InstallDir restricted (SYSTEM/Administrators; Users read-only on the install dir)"
 
 # The scheduled database backup's default output_dir, "/var/backups/onscreen"
@@ -152,6 +168,47 @@ function New-Secret {
     $b = New-Object byte[] $Bytes
     [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
     [Convert]::ToBase64String($b) -replace '[+/=]',''
+}
+
+# A value from .env, in every form Set-ServiceEnv takes.
+function Get-EnvValue {
+    param([string]$Name)
+    $value = ''
+    Get-Content $envFile | ForEach-Object {
+        if ($_ -match ('^\s*(?:export\s+)?' + $Name + '\s*=\s*["'']?(.*?)["'']?\s*$')) { $value = $Matches[1] }
+    }
+    $value
+}
+
+# What follows the login in an address of the bundled cluster's database. With
+# any other, the administrator has pointed .env at another server.
+$OwnDatabase = '@(?:localhost|127\.0\.0\.1|\[::1\])(?::5432)?/onscreen(?=[?\s"'']|$)'
+
+# The login .env has for the bundled cluster ("role:password", as it is written
+# there), or nothing.
+function Get-OwnDbLogin {
+    if ((Test-Path $envFile) -and (Get-EnvValue 'DATABASE_URL') -match "^postgres(?:ql)?://([^@/]+)$OwnDatabase") { $Matches[1] }
+}
+
+# Put the login of a new cluster into the .env of an earlier install, also into
+# a DATABASE_RO_URL. All else stays as it is, above all SECRET_KEY: without it,
+# the keys and passwords stored in a backup of the old database can't be read.
+function Set-OwnDbLogin {
+    param([string]$Login)
+    $before = Get-OwnDbLogin
+    if (-not $before) { return }
+    # Without a byte order mark: Latin-1, which gives every byte back as it was.
+    $reader = New-Object System.IO.StreamReader($envFile, [System.Text.Encoding]::GetEncoding(28591), $true)
+    $text = $reader.ReadToEnd()
+    $encoding = $reader.CurrentEncoding
+    $reader.Close()
+    $address = '(?im)^([ \t]*(?:export[ \t]+)?DATABASE_(?:RO_)?URL[ \t]*=[ \t]*["'']?postgres(?:ql)?://)[^@/\s]+' + "(?=$OwnDatabase)"
+    # A script block: a replacement string would expand a "$" in the password.
+    $new = [regex]::Replace($text, $address, { param($m) $m.Groups[1].Value + $Login })
+    if ($new -cne $text) {
+        [System.IO.File]::WriteAllText($envFile, $new, $encoding)
+        Write-Log ".env: signs in with the role onscreen now (before: $($before -replace ':.*')). A remote worker that was set up with the old address needs the new one."
+    }
 }
 
 # Rewrite a WinSW service XML's <env/> block from the .env file (plus a PATH
@@ -212,6 +269,49 @@ function Register-WinswService {
     if ($LASTEXITCODE -ne 0) { throw "$XmlName start failed (exit $LASTEXITCODE)" }
 }
 
+# Postgres refuses to start with administrator rights, and LocalSystem, the
+# account of the other two services, has them. So it runs as Network Service, an
+# ordinary account that gets its rights to the database here, and pg_ctl
+# registers it: both as in PostgreSQL's own Windows installer.
+function Register-PostgresService {
+    $name = 'OnScreenPostgres'
+    Invoke-Icacls @($pgdata, '/grant', "${SidNetworkService}:(OI)(CI)M")
+
+    # An earlier registration. Before v3.3 it was WinSW's, and never worked.
+    if (Get-Service -Name $name -ErrorAction SilentlyContinue) {
+        & sc.exe delete $name | ForEach-Object { Write-Log "  $_" }
+        for ($i = 0; $i -lt 20 -and (Get-Service -Name $name -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+    }
+
+    # Its messages go to the event log. (Not to log files: a service would lose
+    # the very ones that say why it can't start, PostgreSQL bug 18400.) Everybody
+    # on the PC can read them there, so only those about the server itself, and
+    # not the text of a query that was cut off. Two rare ones still quote
+    # something: after a crash, the query that was running, and when the database
+    # is stopped during a restore, the row it was at.
+    $options = "-c event_source=$name -c log_min_messages=log -c log_min_error_statement=panic -c log_checkpoints=off"
+    # Or Event Viewer says above each of them that the component isn't installed.
+    New-EventLog -LogName Application -Source $name -ErrorAction SilentlyContinue
+    Write-Log "Registering service $name (via pg_ctl, as Network Service)"
+    $ErrorActionPreference = 'Continue'   # judge by the exit code, not by stderr text
+    # -w: the service counts as started once it takes connections, and OnScreen
+    # waits for that. After a power cut it has to recover first: up to 10 minutes.
+    & "$InstallDir\pgsql\bin\pg_ctl.exe" register -N $name -U 'NT AUTHORITY\NetworkService' -D $pgdata -S auto -w -t 600 -e $name -o $options 2>&1 |
+        ForEach-Object { Write-Log "  pg_ctl: $_" }
+    $ErrorActionPreference = 'Stop'
+    if ($LASTEXITCODE -ne 0) { throw "registering the service $name failed (exit $LASTEXITCODE)" }
+    Set-Service -Name $name -DisplayName 'OnScreen - PostgreSQL' -Description 'PostgreSQL database for the OnScreen media server (auto-managed; do not stop directly).'
+    $begin = Get-Date
+    try {
+        Start-Service -Name $name
+    } catch {
+        # The event log says why. Its times are cut to whole seconds.
+        Get-EventLog -LogName Application -Source $name -After $begin.AddSeconds(-1) -ErrorAction SilentlyContinue | Sort-Object Index |
+            ForEach-Object { Write-Log "  postgres: $($_.ReplacementStrings -join ' ' -replace '\s+', ' ')" }
+        throw
+    }
+}
+
 # Register the worker as an onlogon INTERACTIVE scheduled task - NOT a Windows
 # service. A service runs in session 0 with no access to the GPU, so NVENC/QSV
 # probing fails and the worker crashes immediately (the historical "Event 7023"
@@ -243,8 +343,12 @@ foreach ($line in Get-Content '__ENVFILE__') {
     $svcExe = "$InstallDir\service-worker.exe"
     if (Test-Path $svcExe) {
         $prevEAP = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        & $svcExe stop      2>&1 | ForEach-Object { Write-Log "  legacy-svc: $_" }
-        & $svcExe uninstall 2>&1 | ForEach-Object { Write-Log "  legacy-svc: $_" }
+        try {
+            & $svcExe stop      2>&1 | ForEach-Object { Write-Log "  legacy-svc: $_" }
+            & $svcExe uninstall 2>&1 | ForEach-Object { Write-Log "  legacy-svc: $_" }
+        } catch {
+            Write-Log "  legacy-svc: $($_.Exception.Message)"   # nothing needs that program any more
+        }
         $ErrorActionPreference = $prevEAP
     }
 
@@ -269,6 +373,17 @@ foreach ($line in Get-Content '__ENVFILE__') {
     Write-Log "Worker registered as scheduled task '$taskName' (onlogon, interactive, as $user) and started."
 }
 
+# A PC is a server or a worker, and its .env says how. "Worker only" would
+# overwrite a server's and leave its services without one. "Full server" would
+# run a second server on the database that the worker's names.
+$workersEnv = (Test-Path $envFile) -and (Select-String -LiteralPath $envFile -SimpleMatch 'worker-only mode' -Quiet)
+$chosen = if ($Mode -eq 'worker') { 'Worker only' } else { 'Full server' }
+$setUpAs = if ($workersEnv) { 'Worker only' } elseif ((Test-Path $envFile) -and (Get-Service OnScreen -ErrorAction SilentlyContinue)) { 'Full server' } else { $chosen }
+if ($setUpAs -ne $chosen) {
+    $rename = if ($workersEnv) { "rename $envFile to .env.old, " }
+    throw "this PC is set up as '$setUpAs'. Run Setup again and choose that. To change it, uninstall OnScreen, ${rename}and install it again"
+}
+
 # ------------------------------- WORKER MODE -------------------------------
 if ($Mode -eq "worker") {
     Write-Log "Worker-only install."
@@ -281,6 +396,13 @@ if ($Mode -eq "worker") {
     }
     foreach ($k in @("DATABASE_URL", "VALKEY_URL", "SECRET_KEY", "WORKER_ADDR")) {
         if (-not $cfg.ContainsKey($k) -or -not $cfg[$k]) { throw "worker config missing $k" }
+    }
+
+    # Left over from a server that was uninstalled: for when it comes back.
+    if ((Test-Path $envFile) -and -not $workersEnv) {
+        if (Test-Path $envCopy) { Move-Item -LiteralPath $envCopy "$envCopy.old" -Force }
+        Copy-Item -LiteralPath $envFile $envCopy
+        Write-Log "this PC was a server: its .env is kept as $envCopy"
     }
 
     # Write .env - the worker connects to the PRIMARY's shared DB + Valkey.
@@ -321,6 +443,54 @@ LOG_LEVEL="info"
 
 # -------------------------------- FULL MODE --------------------------------
 
+if (-not (Test-Path $envFile)) {
+    # If this PC was a worker: that one would use the server's .env from now on,
+    # and nobody could play what it converts.
+    Unregister-ScheduledTask -TaskName 'OnScreenWorker' -Confirm:$false -ErrorAction SilentlyContinue
+    if (Test-Path $envCopy) {
+        Copy-Item -LiteralPath $envCopy $envFile
+        Protect-SecretFile $envFile
+        Write-Log ".env is missing; using the copy $envCopy"
+    }
+}
+
+# Nothing of ours is running now, so whoever listens on the database's port is
+# another program, most likely another PostgreSQL. Ours mustn't start beside it:
+# Windows can allow that, and then ours gets what is meant for the other one.
+$portUser = Get-NetTCPConnection -LocalPort 5432 -State Listen -ErrorAction SilentlyContinue |
+    Where-Object { $_.LocalAddress -in '0.0.0.0', '::', '127.0.0.1', '::1' } | Select-Object -First 1 |
+    ForEach-Object { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).Name }
+$portNote = if ($portUser) { " Another program uses port 5432: $portUser." }
+
+# Does .env name OnScreen's own database, or one that its owner has set up? An
+# address elsewhere is the owner's. For port 5432 of this PC, Windows knows which
+# one OnScreen works with: ours if its service depends on it, except up to v3.2,
+# where ours ran as LocalSystem and never got going. The other one is never used
+# instead, not even if it is the only one that runs, or people would find an empty
+# or an old library. After an uninstall, it is whichever has the port.
+$otherDb = $false
+if ((Test-Path $envFile) -and (Get-EnvValue 'DATABASE_URL') -match '^postgres(?:ql)?://(.*)') {
+    $portHere = $Matches[1] -match '@(?:localhost|127\.0\.0\.1|\[::1\])(?::5432)?(?:[/?]|$)'
+    $services = 'HKLM:\SYSTEM\CurrentControlSet\Services'
+    $server = Get-ItemProperty "$services\OnScreen" -ErrorAction SilentlyContinue
+    $ours = Get-ItemProperty "$services\OnScreenPostgres" -ErrorAction SilentlyContinue
+    # Ours alone: a first install that stopped before the end.
+    $usesOurs = $ours.ObjectName -ne 'LocalSystem' -and $(if ($server) { $server.DependOnService -contains 'OnScreenPostgres' } else { $ours })
+    $otherDb = -not $portHere -or (-not $usesOurs -and ($portUser -or $server))
+}
+# Ways out of what this script can't decide, for the messages below. A database
+# whose password is lost is, up to v3.2, also left by an install that never worked.
+$copyNote = if (Test-Path $envCopy) { " (Setup's copy is $envCopy)" }
+$lostPassword = "If OnScreen has worked as a server on this PC, its library is in that database: put the old .env back$copyNote. If it never has, uninstall it, answer Yes to deleting its data, and install it again"
+$ownersNext = "uninstall OnScreen, keep the data, and install it again while that PostgreSQL is running"
+
+if ($otherDb) {
+    Write-Log "Using the database that .env names, not OnScreen's own.$portNote"
+} elseif ($portUser) {
+    $hint = if ($portHere) { " If that is the PostgreSQL that OnScreen should use, $ownersNext." }
+    throw "OnScreen's database needs port 5432.$portNote$hint"
+}
+
 # Steps 1 + 2 run initdb / a pg_ctl-started postmaster, i.e. under the
 # restricted token that needs the temporary installer grant (see
 # Grant-InstallerPgAccess). The finally takes that grant away again whether
@@ -329,9 +499,13 @@ try {
     # -- 1. Initialize Postgres cluster (idempotent - skip if a previous install
     #       already initdb'd, so a repair doesn't lose data). --
     $pgInitMarker = "$pgdata\PG_VERSION"
-    if (-not (Test-Path $pgInitMarker)) {
+    if ($otherDb) {
+        Write-Log "Postgres: not needed"
+    } elseif (-not (Test-Path $pgInitMarker)) {
         Write-Log "Postgres: initdb $pgdata"
         if (Test-Path $pgdata) { Remove-Item -Recurse -Force $pgdata }
+        # Left over from an earlier cluster, it would skip step 2.
+        Remove-Item -Force "$dataRoot\.db-bootstrapped" -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Path $pgdata -Force | Out-Null
         # After (re)creating pgdata: the grant must sit on this directory.
         Grant-InstallerPgAccess
@@ -347,8 +521,12 @@ try {
         # local process connect as the postgres superuser with no password (and
         # from there run OS commands via COPY ... TO PROGRAM as the service
         # account). Require the generated password for every connection instead.
+        # Judge by the exit code: a warning goes to stderr as well, and would end
+        # the script here. In v2.2 to v2.4, one did so on every PC.
+        $ErrorActionPreference = 'Continue'
         & $initdb -D $pgdata -U postgres --pwfile $pwFile --auth=scram-sha-256 -E UTF8 --locale=C 2>&1 |
             ForEach-Object { Write-Log "  initdb: $_" }
+        $ErrorActionPreference = 'Stop'
         if ($LASTEXITCODE -ne 0) { throw "initdb failed (exit $LASTEXITCODE)" }
         Remove-Item -Force $pwFile
 
@@ -358,8 +536,7 @@ try {
     } else {
         Write-Log "Postgres: cluster already initialised; skipping initdb"
         if (Test-Path $envFile) {
-            $existing = Get-Content $envFile | Where-Object { $_ -match '^DATABASE_URL=' }
-            if ($existing -and $existing -match 'postgres://([^:@/]+):([^@]+)@') {
+            if ((Get-EnvValue 'DATABASE_URL') -match '^postgres(?:ql)?://([^:@/]+):([^@]+)@') {
                 $dbRole = [uri]::UnescapeDataString($Matches[1])
                 $dbPassword = [uri]::UnescapeDataString($Matches[2])
             }
@@ -372,7 +549,7 @@ try {
         }
         $bootstrapped = Test-Path "$dataRoot\.db-bootstrapped"
         if (($bootstrapped -and -not $dbPassword) -or (-not $bootstrapped -and -not $pgPassword)) {
-            throw "Existing Postgres cluster found but no recoverable password in .env; cannot proceed safely"
+            throw "there is a database of an earlier install in $pgdata, but its password isn't in $envFile. $lostPassword"
         }
     }
 
@@ -385,7 +562,7 @@ try {
     $pgHba = "$pgdata\pg_hba.conf"
     $pgHbaBackup = "$pgdata\pg_hba.conf.pre-scram"
     $pgHbaChanged = $false
-    if (Test-Path $pgHba) {
+    if (-not $otherDb -and (Test-Path $pgHba)) {
         $hbaLines = Get-Content $pgHba
         $trustRe = '^(\s*(?:local|host|hostssl|hostnossl|hostgssenc|hostnogssenc)\s.*\s)trust(\s*(?:#.*)?)$'
         if ($hbaLines | Where-Object { $_ -match $trustRe }) {
@@ -401,7 +578,7 @@ try {
     #       (fresh only). The role owns the database and is nothing more: as a
     #       superuser, an SQL injection or a crafted backup could run OS
     #       commands as the Postgres service account (COPY ... TO PROGRAM). --
-    if (-not (Test-Path "$dataRoot\.db-bootstrapped")) {
+    if (-not $otherDb -and -not (Test-Path "$dataRoot\.db-bootstrapped")) {
         # The postmaster (and the cmd.exe that opens -l's log file) run under
         # the restricted token: they need pgdata AND logs. No-op if step 1
         # already granted.
@@ -424,16 +601,26 @@ try {
         try {
             $env:PGPASSWORD = $pgPassword
             $psql = "$InstallDir\pgsql\bin\psql.exe"
-            # .env already there with an onscreen role (a repair): keep its password.
-            if ($dbRole -ne 'onscreen') {
+            # With tables in it, the database is in use and only the marker is
+            # gone: .env goes on using the role it has, which owns them.
+            $inUse = & $psql -X -h localhost -U postgres -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'onscreen'"
+            if ($inUse) { $inUse = & $psql -X -h localhost -U postgres -d onscreen -tAc "SELECT to_regclass('goose_db_version')" }
+            if ($LASTEXITCODE -ne 0) { throw "looking for the onscreen database failed (exit $LASTEXITCODE)" }
+            $newDatabase = -not $inUse
+            if ($newDatabase -or -not (Test-Path $envFile)) {
+                # .env already there (a reinstall after the data was deleted): the
+                # role gets the password it has, so that a v3.3 address stays right
+                # wherever else it is used, such as on remote workers. Except for
+                # one that isn't plain ASCII, which psql would garble.
                 $dbRole = 'onscreen'
-                $dbPassword = New-Secret 24
-            }
-            # The password goes through the environment (\getenv), not argv, and
-            # statement logging is off for it. Every step can be repeated.
-            $env:ONSCREEN_DB_PASSWORD = $dbPassword
-            $bootstrapSql = "$dataRoot\bootstrap.sql"
-            [System.IO.File]::WriteAllText($bootstrapSql, @'
+                $written = [string]([string](Get-OwnDbLogin) -split ':', 2)[1]
+                $dbPassword = [uri]::UnescapeDataString($written)
+                if ($dbPassword -notmatch '^[\x21-\x7E]+$') { $dbPassword = $written = New-Secret 24 }
+                # The password goes through the environment (\getenv), not argv, and
+                # statement logging is off for it. Every step can be repeated.
+                $env:ONSCREEN_DB_PASSWORD = $dbPassword
+                $bootstrapSql = "$dataRoot\bootstrap.sql"
+                [System.IO.File]::WriteAllText($bootstrapSql, @'
 \getenv pw ONSCREEN_DB_PASSWORD
 SET log_statement = 'none';
 SET log_min_duration_statement = -1;
@@ -443,15 +630,15 @@ ALTER ROLE onscreen LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBY
 SELECT 'CREATE DATABASE onscreen OWNER onscreen' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'onscreen') \gexec
 ALTER DATABASE onscreen OWNER TO onscreen;
 '@, [System.Text.Encoding]::ASCII)
-            $prevEAP = $ErrorActionPreference
-            $ErrorActionPreference = 'Continue'
-            & $psql -X -q -h localhost -U postgres -v ON_ERROR_STOP=1 -f $bootstrapSql 2>&1 |
-                ForEach-Object { Write-Log "  psql: $_" }
-            $psqlExit = $LASTEXITCODE
-            $ErrorActionPreference = $prevEAP
-            Remove-Item -Force $bootstrapSql
-            if ($psqlExit -ne 0) { throw "creating the onscreen role and database failed (exit $psqlExit)" }
-            New-Item -ItemType File -Path "$dataRoot\.db-bootstrapped" -Force | Out-Null
+                $prevEAP = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                & $psql -X -q -h localhost -U postgres -v ON_ERROR_STOP=1 -f $bootstrapSql 2>&1 |
+                    ForEach-Object { Write-Log "  psql: $_" }
+                $psqlExit = $LASTEXITCODE
+                $ErrorActionPreference = $prevEAP
+                Remove-Item -Force $bootstrapSql
+                if ($psqlExit -ne 0) { throw "creating the onscreen role and database failed (exit $psqlExit)" }
+            }
         } finally {
             & $pgctl -D $pgdata -m fast -w stop 2>&1 |
                 ForEach-Object { Write-Log "  pg_ctl stop: $_" }
@@ -478,42 +665,41 @@ LOG_LEVEL="info"
 "@ | Set-Content -Encoding utf8 $envFile
     Write-Log ".env written"
 } else {
+    if ($newDatabase) { Set-OwnDbLogin "onscreen:$written" }
     Write-Log ".env already present; preserved"
 }
 Protect-SecretFile $envFile
+# Only now: an install that stopped before this does steps 2 and 3 again.
+if (-not $otherDb -and -not (Test-Path "$dataRoot\.db-bootstrapped")) {
+    New-Item -ItemType File -Path "$dataRoot\.db-bootstrapped" -Force | Out-Null
+}
 
 # -- 4. Inject .env into the OnScreen service XML; expand placeholders in the
-#       Postgres + Redis XMLs. --
+#       Redis XML. --
 Set-ServiceEnv "service-onscreen.xml"
+# It waits for our database only if that is the one it uses.
+$xmlPath = "$InstallDir\service-onscreen.xml"
+$xml = (Get-Content $xmlPath -Raw) -replace '<depend>OnScreenPostgres</depend>\s*', ''
+if (-not $otherDb) { $xml = $xml -replace '(?=<depend>)', "<depend>OnScreenPostgres</depend>`n  " }
+Set-Content $xmlPath $xml -Encoding utf8
 # The XML now carries every .env value (SECRET_KEY, DATABASE_URL) in <env/>.
 Protect-SecretFile "$InstallDir\service-onscreen.xml"
 # A legacy worker XML (pre-scheduled-task installs) may hold them too.
 Protect-SecretFile "$InstallDir\service-worker.xml"
-foreach ($svc in @("service-postgres.xml", "service-redis.xml")) {
-    $p = Join-Path $InstallDir $svc
-    (Get-Content $p -Raw) `
-        -replace '\{app\}', $InstallDir `
-        -replace '\{userpf\}', $env:ProgramData `
-        | Set-Content -Path $p -Encoding utf8
-}
+$redisXml = "$InstallDir\service-redis.xml"
+(Get-Content $redisXml -Raw) `
+    -replace '\{app\}', $InstallDir `
+    -replace '\{userpf\}', $env:ProgramData `
+    | Set-Content -Path $redisXml -Encoding utf8
 
 # -- 5. Register Postgres + Redis (OnScreen depends on them). --
-Register-WinswService "service-postgres.xml"
+if (-not $otherDb) { Register-PostgresService }
 Register-WinswService "service-redis.xml"
 
 # -- 6. Apply database migrations BEFORE starting OnScreen. --
 # The server does not auto-migrate - it only gates on schema version - so a
 # fresh cluster has no schema and the server would crash-loop on its first DB
 # query. Mirrors the Linux installer's migrate.sh / systemd ExecStartPre.
-Write-Log "Waiting for Postgres to accept connections..."
-$pgIsReady = "$InstallDir\pgsql\bin\pg_isready.exe"
-$pgUp = $false
-for ($i = 0; $i -lt 60; $i++) {
-    & $pgIsReady -h localhost -p 5432 2>&1 | Out-Null
-    if ($LASTEXITCODE -eq 0) { $pgUp = $true; break }
-    Start-Sleep -Milliseconds 500
-}
-if (-not $pgUp) { throw "Postgres did not become ready within 30 s; cannot migrate" }
 
 # Confirm the .env password actually authenticates now that trust is gone. If
 # it doesn't (e.g. the role password was changed by hand without updating
@@ -540,18 +726,28 @@ if ($pgHbaChanged) {
 }
 
 Write-Log "Applying database migrations..."
-$dbUrl = ((Get-Content $envFile | Where-Object { $_ -match '^DATABASE_URL=' }) -replace '^DATABASE_URL=', '').Trim().Trim('"')
-$env:DATABASE_URL = $dbUrl
+$env:DATABASE_URL = Get-EnvValue 'DATABASE_URL'
 # goose logs every line (even success) to stderr, which Windows PowerShell 5.1
 # turns into a terminating error under EAP=Stop - it aborted the install at the
 # first "OK 00001_init.sql". Judge by the exit code instead.
 $prevEAP = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
-& "$InstallDir\server.exe" migrate 2>&1 | ForEach-Object { Write-Log "  migrate: $_" }
+$said = & "$InstallDir\server.exe" migrate 2>&1 | ForEach-Object { Write-Log "  migrate: $_"; "$_" }
 $migrateExit = $LASTEXITCODE
 $ErrorActionPreference = $prevEAP
 $env:DATABASE_URL = $null
-if ($migrateExit -ne 0) { throw "database migration failed (exit $migrateExit)" }
+if ($migrateExit -ne 0) {
+    $hint = ''
+    if ($otherDb) {
+        $hint = " Setup used the database that .env names, not OnScreen's own: is it running, and does it accept that login?"
+        if ($portHere) { $hint += "$portNote If OnScreen isn't meant to use a PostgreSQL of yours, uninstall it, keep the data, and install it again while nothing else uses port 5432." }
+    } elseif ("$said" -match '28P01') {   # PostgreSQL's code for a wrong login
+        $hint = " The database in $pgdata doesn't accept the login in $envFile. $lostPassword. If the library is in a PostgreSQL of yours, $ownersNext."
+    }
+    throw "database migration failed (exit $migrateExit).$hint"
+}
+# Only now: its login has worked.
+Copy-Item -LiteralPath $envFile $envCopy -Force
 
 # -- 6b. Open the API/UI port to the LAN. Lets other devices reach the web UI
 #       and, in a fleet, lets remote workers pull source media + transcoded
@@ -571,6 +767,10 @@ if (Get-NetFirewallRule -DisplayName $fwServer -ErrorAction SilentlyContinue) {
 }
 
 Register-WinswService "service-onscreen.xml"
+# Not earlier: until now, OnScreen's registration may have depended on it.
+if ($otherDb -and (Get-Service OnScreenPostgres -ErrorAction SilentlyContinue)) {
+    & sc.exe delete OnScreenPostgres | ForEach-Object { Write-Log "  $_" }
+}
 
 Write-Log "All services up. Open http://localhost:7070 for setup."
 Write-Log "To attach remote workers, also expose Postgres (5432) + Valkey (6379) to the LAN - see Settings -> Transcode on the primary."

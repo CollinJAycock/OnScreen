@@ -2,6 +2,7 @@ package v1
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -36,9 +37,10 @@ import (
 // file is served as before, probed or not.
 //
 // This is the cheap early refusal, before the gates; linkedFileCheck is the
-// one that counts.
+// one that counts. It is the only one for a book, whose row says nothing about
+// what the scan found: that takes a look into the file.
 func refuseUnprobedLink(w http.ResponseWriter, r *http.Request, store mediastore.Store, logger *slog.Logger, file *media.File, item *media.Item) bool {
-	if !mediastore.IsSymlink(store, file.FilePath) || hasProbedMedia(file, item) {
+	if isBook(item) || hasProbedMedia(file) || !mediastore.IsSymlink(store, file.FilePath) {
 		return false
 	}
 	logger.WarnContext(r.Context(), "refusing to serve a linked file the scan found no media in",
@@ -48,14 +50,12 @@ func refuseUnprobedLink(w http.ResponseWriter, r *http.Request, store mediastore
 }
 
 // hasProbedMedia reports whether the scan found media in file: an audio or
-// video stream, decoded image dimensions, or — for a book, which has neither —
-// a page count, which the scanner only gets from a readable archive / EPUB.
-func hasProbedMedia(file *media.File, item *media.Item) bool {
-	if file.VideoCodec != nil || file.AudioCodec != nil || file.ResolutionW != nil {
-		return true
-	}
-	return item != nil && item.Type == "book" && item.DurationMS != nil && *item.DurationMS > 0
+// video stream, or decoded image dimensions.
+func hasProbedMedia(file *media.File) bool {
+	return file.VideoCodec != nil || file.AudioCodec != nil || file.ResolutionW != nil
 }
+
+func isBook(item *media.Item) bool { return item != nil && item.Type == "book" }
 
 // errUnverifiedLink is linkedFileCheck's refusal. An ErrNotFound, so the
 // routes answer 404.
@@ -75,8 +75,9 @@ var errUnverifiedLink = fmt.Errorf("%w (linked file is not the one the scan prob
 // (media_files.file_hash: SHA-256 over the size and three 4 MiB samples) the
 // scan recorded with that probe. The hash is read from the open handle the
 // bytes are then served from, so re-pointing the link mid-request changes
-// nothing, and a verdict is remembered per file and handle identity (see
-// linkVerdicts), so only the first request for a link pays for the read.
+// nothing. A book has no probe data, so its file is looked into (hasPages). A
+// verdict is remembered per file and handle identity (see linkVerdicts), so
+// only the first request for a link pays for the read.
 func linkedFileCheck(logger *slog.Logger, file *media.File, item *media.Item) mediastore.LinkCheck {
 	return func(ctx context.Context, f io.ReadSeeker, info fs.FileInfo) error {
 		refuse := func(reason string) error {
@@ -85,42 +86,77 @@ func linkedFileCheck(logger *slog.Logger, file *media.File, item *media.Item) me
 			return errUnverifiedLink
 		}
 		switch {
-		case !hasProbedMedia(file, item):
+		case !isBook(item) && !hasProbedMedia(file):
 			return refuse("the scan found no media in it")
 		case file.FileHash == nil:
 			return refuse("the scan recorded no content hash")
 		case info.Size() != file.FileSize:
 			return refuse("its size differs from the scanned file's")
 		}
-		if ok, known := linkVerdicts.lookup(file.ID, *file.FileHash, info); known {
-			if !ok {
-				return refuse("its content differs from the scanned file's")
+		reason, known := linkVerdicts.lookup(file.ID, *file.FileHash, info)
+		if !known {
+			sum, err := scanner.HashReader(ctx, f, info.Size())
+			if err == nil && sum != *file.FileHash {
+				reason = "its content differs from the scanned file's"
+			} else if err == nil && isBook(item) {
+				var isOne bool
+				if isOne, err = hasPages(f, info.Size()); !isOne {
+					reason = "it is neither a comic nor an EPUB"
+				}
 			}
-			return nil
+			if err != nil {
+				return refuse("reading it failed: " + err.Error())
+			}
+			linkVerdicts.store(file.ID, *file.FileHash, info, reason)
 		}
-		sum, err := scanner.HashReader(ctx, f, info.Size())
-		if err != nil {
-			return refuse("reading it failed: " + err.Error())
-		}
-		ok := sum == *file.FileHash
-		linkVerdicts.store(file.ID, *file.FileHash, info, ok)
-		if !ok {
-			return refuse("its content differs from the scanned file's")
+		if reason != "" {
+			return refuse(reason)
 		}
 		return nil
 	}
 }
 
+// hasPages reports whether f is a comic or an EPUB. The page count of the library entry
+// doesn't say so: it is one for all files of a book. A link to the server's .env beside a
+// real comic, with its name, was served as another version of that. An error says that f
+// couldn't be read.
+func hasPages(f io.ReadSeeker, size int64) (bool, error) {
+	at, ok := f.(io.ReaderAt)
+	if !ok {
+		return false, errors.New("it can only be read from the start")
+	}
+	book := &bookReader{ReadSeeker: f, at: at}
+	return scanner.HasBookPages(book, size), book.err
+}
+
+// bookReader is a file that keeps the first error of reading it.
+type bookReader struct {
+	io.ReadSeeker
+	at  io.ReaderAt
+	err error
+}
+
+func (b *bookReader) Read(p []byte) (int, error) { return b.keep(b.ReadSeeker.Read(p)) }
+
+func (b *bookReader) ReadAt(p []byte, off int64) (int, error) { return b.keep(b.at.ReadAt(p, off)) }
+
+func (b *bookReader) keep(n int, err error) (int, error) {
+	if err != nil && !errors.Is(err, io.EOF) && b.err == nil {
+		b.err = err
+	}
+	return n, err
+}
+
 // maxLinkVerdicts bounds linkVerdicts; past it the map starts over.
 const maxLinkVerdicts = 4096
 
-// linkVerdict is linkedFileCheck's answer for one file: whether the file
-// behind its link, identified by info (same file, size and mtime), hashed to
-// hash, the row's file_hash when it was checked.
+// linkVerdict is linkedFileCheck's answer for one file: why the file behind its
+// link, identified by info (same file, size and mtime), isn't served, or "". hash
+// is the row's file_hash when it was checked.
 type linkVerdict struct {
-	hash string
-	info fs.FileInfo
-	ok   bool
+	hash   string
+	info   fs.FileInfo
+	reason string
 }
 
 // linkVerdictCache remembers linkedFileCheck's answers by media file ID, so a
@@ -135,22 +171,22 @@ var linkVerdicts = &linkVerdictCache{m: map[uuid.UUID]linkVerdict{}}
 
 // lookup returns the remembered verdict for id when it was reached for the
 // same file_hash and the same file, unchanged (known=false otherwise).
-func (c *linkVerdictCache) lookup(id uuid.UUID, hash string, info fs.FileInfo) (ok, known bool) {
+func (c *linkVerdictCache) lookup(id uuid.UUID, hash string, info fs.FileInfo) (reason string, known bool) {
 	c.mu.Lock()
 	v, found := c.m[id]
 	c.mu.Unlock()
 	if !found || v.hash != hash || !os.SameFile(v.info, info) ||
 		v.info.Size() != info.Size() || !v.info.ModTime().Equal(info.ModTime()) {
-		return false, false
+		return "", false
 	}
-	return v.ok, true
+	return v.reason, true
 }
 
-func (c *linkVerdictCache) store(id uuid.UUID, hash string, info fs.FileInfo, ok bool) {
+func (c *linkVerdictCache) store(id uuid.UUID, hash string, info fs.FileInfo, reason string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(c.m) >= maxLinkVerdicts {
 		c.m = map[uuid.UUID]linkVerdict{}
 	}
-	c.m[id] = linkVerdict{hash: hash, info: info, ok: ok}
+	c.m[id] = linkVerdict{hash: hash, info: info, reason: reason}
 }

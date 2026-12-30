@@ -273,13 +273,20 @@ func (w *Worker) continueShortSession(
 		return // can't verify completeness — the deferred close restores ENDLIST
 	}
 
+	// The playlist counts seconds of the stream. An audiobook sped up here plays
+	// more of the source in each of them.
+	rate := 1.0
+	if job.AudioOnly && job.AudioRate > 0 && EncodesAudio(job.AudioCodec) {
+		rate = job.AudioRate
+	}
+
 	extraSkip := 0.0
 	for attempt := 1; attempt <= maxContinuations; attempt++ {
 		pl, err := os.ReadFile(indexPath)
 		if err != nil {
 			return
 		}
-		producedEnd := job.StartOffsetSec + playlistDurationSec(pl)
+		producedEnd := job.StartOffsetSec + playlistDurationSec(pl)*rate
 		if !shortOfSource(producedEnd, sourceDur) {
 			return // reached the real end; the deferred close terminates the playlist
 		}
@@ -351,7 +358,7 @@ func (w *Worker) continueShortSession(
 		_ = writeFileAtomic(indexPath, merged)
 		_ = os.Remove(contPath)
 
-		newProduced := job.StartOffsetSec + playlistDurationSec(merged)
+		newProduced := job.StartOffsetSec + playlistDurationSec(merged)*rate
 		progressed := newProduced > producedEnd+1.0
 		var giveUp bool
 		extraSkip, giveUp = continuationSkip(progressed, extraSkip)

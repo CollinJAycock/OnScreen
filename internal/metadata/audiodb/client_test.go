@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 // testClient creates a Client whose HTTP calls are redirected to srv.
@@ -104,9 +106,9 @@ func TestSearchArtist_CancelledContext(t *testing.T) {
 	}
 }
 
-// ── SearchAlbum ─────────────────────────────────────────────────────────────
+// ── SearchAlbums ─────────────────────────────────────────────────────────────
 
-func TestSearchAlbum_Success(t *testing.T) {
+func TestSearchAlbums_Success(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{
 			"album": []map[string]any{{
@@ -121,10 +123,14 @@ func TestSearchAlbum_Success(t *testing.T) {
 	defer srv.Close()
 
 	c := testClient(t, srv)
-	result, err := c.SearchAlbum(context.Background(), "Pink Floyd", "The Dark Side of the Moon")
+	results, err := c.SearchAlbums(context.Background(), "Pink Floyd", "The Dark Side of the Moon")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	if len(results) != 1 {
+		t.Fatalf("got %d results, want 1", len(results))
+	}
+	result := results[0]
 	if result.Name != "The Dark Side of the Moon" {
 		t.Errorf("Name: got %q", result.Name)
 	}
@@ -139,23 +145,23 @@ func TestSearchAlbum_Success(t *testing.T) {
 	}
 }
 
-func TestSearchAlbum_NotFound(t *testing.T) {
+func TestSearchAlbums_NotFound(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"album": nil})
 	}))
 	defer srv.Close()
 
 	c := testClient(t, srv)
-	result, err := c.SearchAlbum(context.Background(), "Unknown", "Unknown Album")
+	results, err := c.SearchAlbums(context.Background(), "Unknown", "Unknown Album")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result != nil {
-		t.Errorf("expected nil result, got %+v", result)
+	if len(results) != 0 {
+		t.Errorf("expected no result, got %+v", results)
 	}
 }
 
-func TestSearchAlbum_NoGenre(t *testing.T) {
+func TestSearchAlbums_NoGenre(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{
 			"album": []map[string]any{{
@@ -170,11 +176,36 @@ func TestSearchAlbum_NoGenre(t *testing.T) {
 	defer srv.Close()
 
 	c := testClient(t, srv)
-	result, err := c.SearchAlbum(context.Background(), "Artist", "Untitled")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	results, err := c.SearchAlbums(context.Background(), "Artist", "Untitled")
+	if err != nil || len(results) != 1 {
+		t.Fatalf("got %d results, err %v; want 1", len(results), err)
 	}
+	result := results[0]
 	if len(result.Genres) != 0 {
 		t.Errorf("expected no genres for empty genre string, got %v", result.Genres)
+	}
+}
+
+// An artist can have several albums with one title. The release group and the year say
+// which one a result is.
+func TestSearchAlbums_Several(t *testing.T) {
+	const group = "923d5ba6-7eee-3bce-bcb2-c913b2bd69d4"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"album": []map[string]any{
+				{"strAlbum": "Weezer", "intYearReleased": "1994", "strMusicBrainzID": group},
+				{"strAlbum": "Weezer", "intYearReleased": "2001", "strMusicBrainzID": nil},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	results, err := testClient(t, srv).SearchAlbums(context.Background(), "Weezer", "Weezer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 2 || results[0].Year != 1994 || results[0].ReleaseGroupID.String() != group ||
+		results[1].Year != 2001 || results[1].ReleaseGroupID != uuid.Nil {
+		t.Errorf("got %+v, want both albums, the first with its release group", results)
 	}
 }

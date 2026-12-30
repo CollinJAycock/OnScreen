@@ -11,6 +11,8 @@ sub Main()
     testArtworkUrlEncodesSpecialChars()
     testArtworkUrlIncludesWidth()
     testArtworkUrlIncludesToken()
+    testArtworkUrlIncludesVersion()
+    testArtworkUrlWithoutVersion()
     testArtworkOriginalHasNoResize()
 
     print "DONE: AssetUrl_test"
@@ -63,6 +65,19 @@ sub testArtworkUrlIncludesToken()
     else
         print "FAIL: artwork url includes token — got " + actual
     end if
+end sub
+
+sub testArtworkUrlIncludesVersion()
+    ' As it comes from the server: more than an Integer holds.
+    item = ParseJson("{""updated_at"": 1767000000123}")
+    actual = AssetArtwork("http://x", "p.jpg", 240, "t", item.updated_at)
+    runCase("artwork url includes the version", actual, "http://x/artwork/p.jpg?w=240&v=1767000000123&token=t")
+end sub
+
+sub testArtworkUrlWithoutVersion()
+    expected = "http://x/artwork/p.jpg?w=240&token=t"
+    runCase("no version from an older server", AssetArtwork("http://x", "p.jpg", 240, "t", invalid), expected)
+    runCase("no version if it is 0", AssetArtwork("http://x", "p.jpg", 240, "t", 0), expected)
 end sub
 
 sub runCase(name as String, actual as String, expected as String)

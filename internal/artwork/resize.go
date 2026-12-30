@@ -15,6 +15,7 @@ import (
 	"io"
 
 	"github.com/disintegration/imaging"
+	_ "golang.org/x/image/webp" // many websites have nothing else
 )
 
 const (

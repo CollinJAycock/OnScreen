@@ -272,6 +272,8 @@ func TestSAMLACS_HandsAuditContextToService(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, httpsACS, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(&http.Cookie{Name: bind.Name, Value: bind.Value})
+	// Not the address in the assertion: the IdP saw 192.0.2.1 (httptest's default).
+	// That must not matter, see ServiceProvider.ClientAddress in auth_saml.go.
 	req.RemoteAddr = "203.0.113.5:40000"
 	rec := httptest.NewRecorder()
 	h.ACS(rec, req)

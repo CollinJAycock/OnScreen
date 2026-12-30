@@ -240,13 +240,13 @@ class DetailFragment : Fragment() {
         val btnFromStart = root.findViewById<Button>(R.id.btn_play_from_start)
 
         if (!item.poster_path.isNullOrEmpty() && serverUrl.isNotEmpty()) {
-            poster.load(artworkUrl(serverUrl, item.poster_path, 800)) {
+            poster.load(artworkUrl(serverUrl, item.poster_path, 800, item.updated_at)) {
                 crossfade(true); placeholder(R.color.bg_elevated); error(R.color.bg_elevated)
             }
         }
         val fanartPath = item.fanart_path ?: item.poster_path
         if (!fanartPath.isNullOrEmpty() && serverUrl.isNotEmpty()) {
-            fanart.load(artworkUrl(serverUrl, fanartPath, 1280)) { crossfade(true) }
+            fanart.load(artworkUrl(serverUrl, fanartPath, 1280, item.updated_at)) { crossfade(true) }
         }
 
         bindTitle(root, titleView, item)

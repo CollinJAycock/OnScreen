@@ -813,7 +813,11 @@ fun ItemDetailScreen(
                                 .background(MaterialTheme.colorScheme.surfaceVariant),
                         ) {
                             coil.compose.AsyncImage(
-                                model = artworkUrl(ui.serverUrl, sidePath.orEmpty(), width = with(density) { sideWidth.roundToPx() }.coerceIn(480, 1600)),
+                                model = artworkUrl(
+                                    ui.serverUrl, sidePath.orEmpty(),
+                                    width = with(density) { sideWidth.roundToPx() }.coerceIn(480, 1600),
+                                    version = d.updated_at,
+                                ),
                                 contentDescription = null,
                                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
@@ -855,7 +859,7 @@ fun ItemDetailScreen(
                                         .background(MaterialTheme.colorScheme.surfaceVariant),
                                 ) {
                                     coil.compose.AsyncImage(
-                                        model = artworkUrl(ui.serverUrl, heroPath, width = heroWidthPx),
+                                        model = artworkUrl(ui.serverUrl, heroPath, width = heroWidthPx, version = d.updated_at),
                                         contentDescription = null,
                                         contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize(),

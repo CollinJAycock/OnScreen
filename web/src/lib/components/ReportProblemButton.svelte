@@ -381,7 +381,7 @@
   }
   .rp-counter.over,
   .rp-error {
-    color: #f87171;
+    color: var(--error);
   }
   .rp-error {
     margin: 0;

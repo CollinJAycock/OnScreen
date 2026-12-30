@@ -45,6 +45,7 @@
   import LinkedFrom from '#lib/components/LinkedFrom.svelte';
   import MetadataEditor from '#lib/components/MetadataEditor.svelte';
   import ItemMetadataEditor from '#lib/components/ItemMetadataEditor.svelte';
+  import { withSavedMetadata } from '#lib/metadataEdit.ts';
   // Subtitle styling: full preference set (size, color, background,
   // outline) lives in ./subtitle-style. Helper handles localStorage
   // load / save, schema migration from the v1 size-only key, and the
@@ -65,7 +66,9 @@
   import { distinctLabels, formatName, languageName, orderTracks } from './track-labels';
   import { watchForPicture } from './picture-check';
   import { formatRate } from '#lib/audiobook.ts';
-  import { VIDEO_SPEEDS, loadNightMode, nightModeOffered, saveNightMode, speedNeedsRestart, speedOffered } from '#lib/videoPlayback.ts';
+  import {
+    VIDEO_SPEEDS, carrySpeed, loadNightMode, nightModeOffered, saveNightMode, speedNeedsRestart, speedOffered, takeCarriedSpeed,
+  } from '#lib/videoPlayback.ts';
   // Image subtitles (PGS / VobSub): OCR text version if there is one, else
   // burned into a transcode. Decisions tested in #lib/subtitleBurn.test.ts.
   import {
@@ -1464,9 +1467,11 @@
   // Credits button + auto-next-episode handle that path together.
   // Track the last marker we auto-skipped so a user-driven seek back
   // into the same intro doesn't trigger an immediate re-skip loop.
+  // Not before there is something to seek in, the loaded video or the TV's:
+  // an intro that starts at 0:00 counts as entered from the first moment.
   let lastAutoSkippedIntroId = '';
   $: {
-    if (autoSkipIntros && currentMarker?.kind === 'intro') {
+    if (autoSkipIntros && currentMarker?.kind === 'intro' && (castCtl ? !castSessionLoading : videoEl?.readyState > 0)) {
       const id = `${currentMarker.start_ms}-${currentMarker.end_ms}`;
       if (id !== lastAutoSkippedIntroId) {
         lastAutoSkippedIntroId = id;
@@ -1497,7 +1502,7 @@
   // plays it.
   let lastAutoSkippedAdId = '';
   $: {
-    if (autoSkipAds && currentCommercial && !currentMarker) {
+    if (autoSkipAds && currentCommercial && !currentMarker && (castCtl ? !castSessionLoading : videoEl?.readyState > 0)) {
       const id = commercialId(currentCommercial);
       if (id !== lastAutoSkippedAdId) {
         lastAutoSkippedAdId = id;
@@ -1657,6 +1662,7 @@
     document.addEventListener('webkitfullscreenchange', onFullscreenChange);
     prevId = id;
     pageEnteredAt = Date.now();
+    playbackSpeed = takeCarriedSpeed(id);
     // Cast SDK loads asynchronously and only flips castAvailable
     // when a receiver is reachable. Safe on every browser (Safari,
     // Firefox just ignore — no error surface).
@@ -1751,6 +1757,8 @@
     nightLeftOptimized = false;
     sessionRate = 1;
     keepPaused = false;
+    lastAutoSkippedIntroId = '';
+    lastAutoSkippedAdId = '';
     if (!leadsOnFromPlaying(id)) playbackSpeed = 1;
     // New item — a codec that failed on the last one says nothing about this
     // one, so the single-shot escalation is re-armed. Same for the stall-
@@ -2035,20 +2043,7 @@
   }
   function onMetaSaved(res: MetadataEditResult) {
     if (item && res.id === item.id) {
-      item = {
-        ...item,
-        title: res.title,
-        sort_title: res.sort_title,
-        original_title: res.original_title ?? undefined,
-        summary: res.summary ?? undefined,
-        tagline: res.tagline ?? undefined,
-        year: res.year ?? undefined,
-        rating: res.rating ?? undefined,
-        content_rating: res.content_rating ?? undefined,
-        genres: res.genres ?? [],
-        taken_at: res.originally_available_at ?? undefined,
-        locked_fields: res.locked_fields,
-      };
+      item = withSavedMetadata(item, res);
       return;
     }
     for (const [sid, eps] of seasonEpisodes) {
@@ -3139,8 +3134,10 @@
     };
     if (on && verdictWithoutNightMode(file)) return refused();
     skipAutoSeek = true;
-    keepPaused = videoEl.paused;
-    const posMs = Math.floor(currentTime * 1000);
+    keepPaused = paused; // not videoEl.paused: that is true while a video is still loading
+    // Until a direct play has loaded, the clock stands at 0 and not where this
+    // title resumes.
+    const posMs = !hlsActive && videoEl.readyState === 0 ? Math.max(0, item.view_offset_ms ?? 0) : Math.floor(currentTime * 1000);
     const optimized = optimizedFor(file);
     if (!on && nightLeftOptimized && optimized && selectedAudioIndex <= 0) {
       nightLeftOptimized = false;
@@ -3169,7 +3166,7 @@
     applySpeed(speed);
     if (!speedNeedsRestart(speed, hlsActive, sessionRate)) return;
     skipAutoSeek = true;
-    keepPaused = videoEl.paused;
+    keepPaused = paused; // as in setNightMode
     await switchToTranscode(selectedQuality.height, Math.floor(currentTime * 1000), hlsIsRemux);
   }
 
@@ -3456,6 +3453,9 @@
           videoEl.currentTime = offsetSec;
         }
       }
+      // The page's clock goes along: the next timeupdate comes when the seek is
+      // done, and until then this title would seem to be at 0:00.
+      if (!skipAutoSeek && !seeking) currentTime = videoEl.currentTime;
       skipAutoSeek = false;
     }
     if (keepPaused) {
@@ -4607,7 +4607,7 @@
                 class="icon-btn small ep-nav-btn"
                 class:disabled={!nextEpisode}
                 href={nextEpisode ? `/watch/${nextEpisode.id}` : '#'}
-                on:click={(e) => { if (!nextEpisode) e.preventDefault(); }}
+                on:click={(e) => { if (nextEpisode) carrySpeed(nextEpisode.id, playbackSpeed); else e.preventDefault(); }}
                 title={nextEpisode ? $i18n('player.nextTitle', { title: nextEpisode.title }) : $i18n('player.noNextEpisode')}
                 aria-label={$i18n('player.nextEpisode')}
               >
@@ -4789,7 +4789,7 @@
                       </button>
                     {/each}
                     {#if ocrError}
-                      <div class="subtitle-size-row" style="color: var(--accent-text)">{ocrError}</div>
+                      <div class="subtitle-size-row" style="color: #a89ffa">{ocrError}</div>
                     {/if}
                     <!-- Only when the server has OpenSubtitles set up: there is
                          nothing to search otherwise. -->
@@ -5430,11 +5430,11 @@
         </div>
         {#if item.linked_from}<div class="detail-linked"><LinkedFrom info={item.linked_from} /></div>{/if}
         <div class="detail-tags" aria-label={$i18n('player.detail.yourRating')} style="align-items:center;gap:2px;">
-          <span style="margin-right:4px;opacity:0.7;">{$i18n('player.detail.yourRating')}</span>
+          <span style="margin-right:4px;">{$i18n('player.detail.yourRating')}</span>
           {#each [1, 2, 3, 4, 5] as s}
-            <button type="button" title="{s * 2}/10" aria-label={$i18n('player.detail.rateOutOf10', { n: s * 2 })}
+            <button type="button" class="rate-star" class:lit={(item.user_rating ?? 0) >= s * 2} title="{s * 2}/10" aria-label={$i18n('player.detail.rateOutOf10', { n: s * 2 })}
               on:click={() => setMyRating(s * 2)}
-              style="background:none;border:none;cursor:pointer;font-size:1.15rem;line-height:1;padding:0 1px;color:{(item.user_rating ?? 0) >= s * 2 ? '#f5c518' : '#555'};">&#9733;</button>
+              style="background:none;border:none;cursor:pointer;font-size:1.15rem;line-height:1;padding:0 1px;">&#9733;</button>
           {/each}
           {#if item.user_rating}
             <button type="button" on:click={clearMyRating} title={$i18n('player.detail.clearRating')}
@@ -6524,7 +6524,7 @@
   /* Active state for the sleep-timer button — coloured outline tells the
      user a timer is running without taking the button out of the row. */
   .sleep-btn.active, .lit-btn.active {
-    color: var(--accent);
+    color: #7c6af7;
     border-color: rgba(124,106,247,0.4);
     background: rgba(124,106,247,0.12);
   }
@@ -6716,7 +6716,7 @@
     border-color: rgba(255,255,255,0.25);
   }
   .skip-marker-pref.active {
-    color: var(--accent);
+    color: #7c6af7;
     border-color: rgba(124,106,247,0.4);
     background: rgba(124,106,247,0.18);
   }
@@ -6945,6 +6945,12 @@
     display: flex; flex-wrap: wrap; gap: 0.3rem 0.75rem;
     font-size: 0.8rem; color: var(--text-muted);
     margin-bottom: 0.4rem;
+  }
+  .rate-star { color: var(--text-muted); }
+  /* Gold alone fades on a light page: a dark edge there, none in dark mode. */
+  .rate-star.lit {
+    color: #f5c518;
+    -webkit-text-stroke: 1px color-mix(in srgb, transparent var(--dark-share), var(--warning));
   }
   /* IMDb / Rotten Tomatoes / Metacritic scores; the IMDb one links out. */
   .ext-rating { color: var(--text-muted); text-decoration: none; white-space: nowrap; }
@@ -7176,8 +7182,10 @@
     font-size: 0.6rem; font-weight: 700;
     letter-spacing: 0.04em;
     vertical-align: middle;
-    color: white;
+    color: var(--text-primary);
+    background: var(--bg-hover); /* PV, OAD: no color of their own */
   }
+  .ep-kind-pill:is(.ep-kind-ova, .ep-kind-ona, .ep-kind-special, .ep-kind-movie) { color: white; }
   .ep-kind-pill.ep-kind-ova     { background: #6c5ce7; } /* purple */
   .ep-kind-pill.ep-kind-ona     { background: #00b894; } /* teal */
   .ep-kind-pill.ep-kind-special { background: #e17055; } /* coral */
@@ -7274,9 +7282,10 @@
     border-radius: 6px;
     color: white; font-size: 0.95rem; font-weight: 600;
     cursor: pointer; padding: 0 1.4rem;
-    transition: filter 0.12s, transform 0.12s;
+    transition: filter 0.12s, background 0.12s, transform 0.12s;
   }
   .play-btn:hover { filter: brightness(1.1); }
+  :global([data-theme="light"]) .play-btn:hover { filter: none; background: var(--accent-hover); }
   .play-btn:active { transform: scale(0.98); }
 
   /* Item tools row below the cast: admin buttons, episode order, watching
@@ -7459,14 +7468,14 @@
     background: var(--bg-elevated);
   }
   .match-result-info { flex: 1; min-width: 0; }
-  .match-result-title { font-size: 0.85rem; font-weight: 500; color: #ddd; }
+  .match-result-title { font-size: 0.85rem; font-weight: 500; color: var(--text-primary); }
   .match-result-meta {
     display: flex; gap: 0.5rem;
-    font-size: 0.75rem; color: #666;
+    font-size: 0.75rem; color: var(--text-secondary);
     margin-top: 0.15rem;
   }
   .match-result-summary {
-    font-size: 0.72rem; color: #555; line-height: 1.5;
+    font-size: 0.72rem; color: var(--text-muted); line-height: 1.5;
     margin-top: 0.3rem;
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -7475,25 +7484,25 @@
   }
   .match-empty {
     padding: 1.5rem; text-align: center;
-    font-size: 0.8rem; color: #444;
+    font-size: 0.8rem; color: var(--text-secondary);
   }
   .match-cancel {
     align-self: flex-end;
     background: none; border: 1px solid var(--border);
     border-radius: 6px; padding: 0.35rem 0.8rem;
-    color: #777; font-size: 0.78rem; cursor: pointer;
+    color: var(--text-secondary); font-size: 0.78rem; cursor: pointer;
   }
-  .match-cancel:hover { color: #bbb; border-color: rgba(255,255,255,0.15); }
+  .match-cancel:hover { color: var(--text-primary); border-color: var(--border-strong); }
 
-  .fix-match-btn--danger { color: #c66; border-color: rgba(204,102,102,0.3); }
-  .fix-match-btn--danger:hover { color: #e88; border-color: rgba(232,136,136,0.5); }
+  .fix-match-btn--danger { color: var(--error); border-color: rgba(204,102,102,0.3); }
+  .fix-match-btn--danger:hover { color: var(--error); border-color: rgba(232,136,136,0.5); }
 
   .poster-modal { max-width: 980px; }
   .poster-modal h2 {
     display: flex; align-items: baseline; gap: 0.6rem; flex-wrap: wrap;
   }
   .poster-back {
-    background: none; border: none; color: var(--accent);
+    background: none; border: none; color: var(--accent-ink);
     font-size: 0.78rem; cursor: pointer; padding: 0;
   }
   .poster-back:hover { text-decoration: underline; }
@@ -7509,7 +7518,7 @@
   }
   .poster-tile {
     position: relative;
-    background: rgba(255,255,255,0.04);
+    background: var(--bg-subtle);
     border: 2px solid transparent;
     border-radius: 6px;
     padding: 0;
@@ -7664,14 +7673,14 @@
     margin: 0 1.5rem 1rem;
     padding: 6px 14px;
     background: transparent;
-    border: 1px solid rgba(255,255,255,0.15);
+    border: 1px solid var(--border-strong);
     border-radius: 6px;
-    color: rgba(255,255,255,0.7);
+    color: color-mix(in srgb, var(--text-primary) 75%, transparent);
     font-size: 0.78rem;
     cursor: pointer;
     transition: border-color 0.15s, color 0.15s;
   }
-  .music-scan-btn:hover { border-color: rgba(124,106,247,0.5); color: #fff; }
+  .music-scan-btn:hover { border-color: rgba(124,106,247,0.5); color: var(--text-primary); }
   .music-scan-btn.running { opacity: 0.6; cursor: not-allowed; }
   .music-scan-btn:disabled { cursor: not-allowed; }
   .music-album-grid {
@@ -7708,16 +7717,16 @@
   .music-album-title {
     font-size: 0.85rem;
     font-weight: 500;
-    color: #e0e0e0;
+    color: color-mix(in srgb, #e0e0e0 var(--dark-share), var(--text-primary));
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .music-album-year {
     font-size: 0.75rem;
-    color: #666;
+    color: var(--text-secondary);
   }
-  .music-album-card:hover .music-album-title { color: #fff; }
+  .music-album-card:hover .music-album-title { color: var(--text-primary); }
 
   /* ── Double-tap ripple ───────────────────────────────── */
   .ripple-overlay {

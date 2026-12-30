@@ -1,15 +1,26 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { settingsApi } from '#lib/api.ts';
-  import type { OIDCSettings, LDAPSettings, SAMLSettings } from '#lib/api.ts';
+  import type { OIDCSettings, LDAPSettings, SAMLSettings, ServerSettings } from '#lib/api.ts';
   import { toast } from '#lib/stores/toast.ts';
   import { t, i18n } from '#lib/i18n/index.svelte.ts';
+  import UnreadableSettings from '#lib/components/UnreadableSettings.svelte';
 
   let loading = true;
   let savingOIDC = false;
   let savingLDAP = false;
   let savingSAML = false;
   let error = '';
+
+  // Goes back with each save, to say what the form was filled from. So an entry's
+  // place in the list changes only together with its fields.
+  let unreadable: string[] = [];
+  function setUnreadable(s: ServerSettings, ...loaded: string[]) {
+    unreadable = [
+      ...unreadable.filter((name) => !loaded.includes(name)),
+      ...(s.unreadable ?? []).filter((name) => loaded.includes(name)),
+    ];
+  }
 
   let oidc: OIDCSettings = {
     enabled: false, display_name: '', issuer_url: '', client_id: '',
@@ -35,6 +46,7 @@
   onMount(async () => {
     try {
       const s = await settingsApi.get();
+      setUnreadable(s, 'oidc', 'ldap', 'saml');
       if (s.oidc) {
         oidc = { ...s.oidc };
         oidcSecretMasked = oidc.client_secret === '****';
@@ -71,10 +83,11 @@
       if (!oidcSecretMasked || oidc.client_secret !== '****') {
         payload.client_secret = oidc.client_secret;
       }
-      await settingsApi.update({ oidc: payload } as never);
+      await settingsApi.update({ oidc: payload, unreadable } as never);
       toast.success(t('settings.sso.oidcSaved'));
       // Refresh to get the new mask state.
       const s = await settingsApi.get();
+      setUnreadable(s, 'oidc');
       oidc = { ...s.oidc };
       oidcSecretMasked = oidc.client_secret === '****';
     } catch (e: unknown) {
@@ -104,9 +117,10 @@
       if (!ldapPasswordMasked || ldap.bind_password !== '****') {
         payload.bind_password = ldap.bind_password;
       }
-      await settingsApi.update({ ldap: payload } as never);
+      await settingsApi.update({ ldap: payload, unreadable } as never);
       toast.success(t('settings.sso.ldapSaved'));
       const s = await settingsApi.get();
+      setUnreadable(s, 'ldap');
       ldap = { ...s.ldap };
       ldapPasswordMasked = ldap.bind_password === '****';
     } catch (e: unknown) {
@@ -136,9 +150,10 @@
       if (!samlPrivateKeyMasked || saml.sp_private_key_pem !== '****') {
         payload.sp_private_key_pem = saml.sp_private_key_pem;
       }
-      await settingsApi.update({ saml: payload } as never);
+      await settingsApi.update({ saml: payload, unreadable } as never);
       toast.success(t('settings.sso.samlSaved'));
       const s = await settingsApi.get();
+      setUnreadable(s, 'saml');
       saml = { ...s.saml };
       samlPrivateKeyMasked = saml.sp_private_key_pem === '****';
     } catch (e: unknown) {
@@ -154,6 +169,7 @@
 {:else if error}
   <p class="error">{error}</p>
 {:else}
+  <UnreadableSettings bind:names={unreadable} />
   <div class="wrap">
     <section>
       <header>
@@ -436,14 +452,13 @@
   .warn {
     margin-top: 0.5rem;
     padding: 0.6rem 0.8rem;
-    background: rgba(251, 191, 36, 0.12);
+    background: var(--warning-bg);
     border: 1px solid rgba(251, 191, 36, 0.35);
     border-radius: 7px;
     font-size: 0.78rem;
-    color: #fcd34d;
+    color: var(--warning);
     line-height: 1.45;
   }
-  .warn strong { color: #fcd34d; }
 
   .btn {
     padding: 0.45rem 0.9rem;

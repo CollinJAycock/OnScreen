@@ -8,9 +8,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +21,7 @@ import (
 	"github.com/dhowden/tag"
 	"github.com/google/uuid"
 
+	"github.com/onscreen/onscreen/internal/domain/media"
 	"github.com/onscreen/onscreen/internal/mediastore"
 )
 
@@ -97,11 +100,6 @@ var discTrackRE = regexp.MustCompile(`^(\d{1,2})[-.](\d{2})(?:\s*[-.]\s*|\s+|$)`
 // number ("1901.flac", a title) doesn't count. The rest of its set uses the
 // same separator. See discFromFusedName.
 var fusedDiscTrackRE = regexp.MustCompile(`^(\d{3})([\s._-]+)`)
-
-// discDirRE finds a disc marker in the name of the folder holding a track:
-// "CD1", "CD 2", "Disc 3", "disk_04", "Album (Disc 2)", "Album [CD2]". The
-// marker must stand on its own ("Disco 2000", "ABCD 1" don't count).
-var discDirRE = regexp.MustCompile(`(?i)(?:^|[\s(\[_.-])(?:cd|dis[ck])[\s_.-]*(\d{1,2})(?:$|[\s)\]_.-])`)
 
 // cleanTag sanitizes a tag string for safe DB storage. ID3 tags can return
 // Latin-1 or other non-UTF8 byte sequences that Postgres rejects; we scrub
@@ -233,11 +231,15 @@ func readEmbeddedTags(ctx context.Context, store mediastore.Store, filePath stri
 		AlbumArt:    m.Picture() != nil,
 	}
 
+	// The library knows few ways to write a date, and takes most others for the year 1.
+	if mt.Year < 1000 || mt.Year > 9999 {
+		mt.Year = parseYear(rawLookup(m.Raw(), "date", "year", "TDRC", "TYER", "TYE", "\xa9day"))
+	}
+
 	// Genre — the library returns a single string, but that string may be
 	// a format-specific multi-value separator ("/", ";", or NUL-delimited).
 	// Split so the DB gets the full list.
-	primary := cleanTag(m.Genre())
-	mt.Genres = splitGenres(primary)
+	mt.Genres = splitGenres(m.Genre())
 	if len(mt.Genres) > 0 {
 		mt.Genre = mt.Genres[0]
 	}
@@ -286,6 +288,12 @@ func (m *MusicTags) enrichFromRaw(raw map[string]interface{}) {
 		"MusicBrainz Track Id",
 		"----:com.apple.iTunes:MusicBrainz Track Id",
 	))
+	// An MP3 has that one in a frame for IDs of all kinds.
+	for _, frame := range raw {
+		if id, ok := frame.(*tag.UFID); ok && m.MBRecordingID == uuid.Nil && strings.Contains(id.Provider, "musicbrainz.org") {
+			m.MBRecordingID = parseMBID(id.Identifier)
+		}
+	}
 	m.MBReleaseID = parseMBID(rawLookup(raw,
 		"MUSICBRAINZ_ALBUMID",
 		"MusicBrainz Album Id",
@@ -333,12 +341,15 @@ func (m *MusicTags) enrichFromRaw(raw map[string]interface{}) {
 	// Vorbis: COMPILATION. Values are truthy strings or ints.
 	m.Compilation = parseTruthy(rawLookup(raw, "COMPILATION", "TCMP", "cpil"))
 
-	// Release type. MusicBrainz vocabulary.
-	m.ReleaseType = strings.ToLower(cleanTag(stringifyRaw(rawLookup(raw,
+	// Release type. MusicBrainz vocabulary. If there are several, "album" and
+	// "live", say, the last one says the most.
+	if types := splitMultiValue(rawLookup(raw,
 		"RELEASETYPE",
 		"MusicBrainz Album Type",
 		"----:com.apple.iTunes:MusicBrainz Album Type",
-	))))
+	), true); len(types) > 0 {
+		m.ReleaseType = strings.ToLower(types[len(types)-1])
+	}
 
 	// Original release year. ID3 v2.4: TDOR; v2.3: TORY; Vorbis:
 	// ORIGINALDATE / ORIGINALYEAR; MP4: ©day in some taggers.
@@ -495,7 +506,9 @@ func withID3UserText(raw map[string]interface{}) map[string]interface{} {
 
 // parseReplayGain parses a ReplayGain gain value like "-7.89 dB" or "-7.89"
 // or "+2.15 dB". Returns nil when the tag is absent or unparseable — the
-// caller keeps ReplayGain NULL in DB so clients know no gain was computed.
+// caller keeps ReplayGain NULL in DB so clients know no gain was computed. So
+// is a value that can't be a gain: some taggers write "nan dB" for silence, and
+// more than the column holds would keep the song out of the library.
 func parseReplayGain(v interface{}) *float64 {
 	s := cleanTag(stringifyRaw(v))
 	if s == "" {
@@ -506,11 +519,15 @@ func parseReplayGain(v interface{}) *float64 {
 	s = strings.TrimSuffix(strings.TrimSuffix(s, "dB"), "db")
 	s = strings.TrimSpace(s)
 	f, err := strconv.ParseFloat(s, 64)
-	if err != nil {
+	if err != nil || !(math.Abs(f) <= maxReplayGain) {
 		return nil
 	}
 	return &f
 }
+
+// More than these isn't a gain in dB, or a peak where 1.0 is full scale. A peak that is
+// counted in samples (32767) is one such.
+const maxReplayGain, maxReplayGainPeak = 200, 99
 
 // parseReplayGainPeak parses a linear peak like "0.988734" or "1.024". Peaks
 // over 1.0 are legal (intersample peaks) and must not be clamped.
@@ -520,7 +537,7 @@ func parseReplayGainPeak(v interface{}) *float64 {
 		return nil
 	}
 	f, err := strconv.ParseFloat(s, 64)
-	if err != nil {
+	if err != nil || !(f >= 0 && f <= maxReplayGainPeak) {
 		return nil
 	}
 	return &f
@@ -563,32 +580,21 @@ func parseYear(v interface{}) int {
 	return year
 }
 
-// splitGenres turns a single Genre() return into a list. dhowden/tag already
-// joins multi-value ID3 frames into one string; we split on common
-// separators so the stored list mirrors the tag. Input is already cleaned.
-func splitGenres(s string) []string {
-	if s == "" {
-		return nil
-	}
-	// Order matters: "/" first (common in Vorbis when tagger writes one
-	// field with slash-separated list), then ";" (ID3v2.3 convention), then
-	// "\x00" (ID3v2.4 NUL separator, surviving into the string if cleanTag
-	// missed it), then ",".
-	seps := []string{"/", ";", "\x00", ","}
-	parts := []string{s}
-	for _, sep := range seps {
-		var next []string
-		for _, p := range parts {
-			for _, q := range strings.Split(p, sep) {
-				q = strings.TrimSpace(q)
-				if q != "" {
-					next = append(next, q)
-				}
-			}
+// maxGenres is how many genres a song can have. A broken file can have any number of them.
+const maxGenres = 32
+
+// splitGenres turns a single Genre() return into a list. dhowden/tag joins
+// several values into one string; we split on common separators so the
+// stored list mirrors the tag: "/" (common in Vorbis when tagger writes one
+// field with slash-separated list), ";" (ID3v2.3 convention, and M4A), NUL
+// (a frame or field with several values), and ",".
+func splitGenres(s string) (genres []string) {
+	for _, genre := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune("/;,\x00", r) }) {
+		if genre = cleanTag(genre); genre != "" && !slices.Contains(genres, genre) && len(genres) < maxGenres {
+			genres = append(genres, genre)
 		}
-		parts = next
 	}
-	return parts
+	return genres
 }
 
 // discFromFusedName returns the disc a fused "DTT" name gives the file at
@@ -748,9 +754,7 @@ func parseMusicPath(filePath string) *MusicTags {
 		stem = stem[len(m[0]):]
 	}
 	if mt.Disc == 0 {
-		if m := discDirRE.FindStringSubmatch(filepath.Base(filepath.Dir(filePath))); m != nil {
-			mt.Disc, _ = strconv.Atoi(m[1])
-		}
+		_, mt.Disc = media.DiscFolder(filepath.Base(filepath.Dir(filePath)))
 	}
 
 	// The remaining stem is the track title.

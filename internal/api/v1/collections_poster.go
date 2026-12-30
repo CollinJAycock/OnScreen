@@ -39,38 +39,15 @@ func (h *CollectionHandler) loadManualForAdmin(w http.ResponseWriter, r *http.Re
 }
 
 // UploadPoster handles POST /api/v1/collections/{id}/poster: an admin's
-// cover for a manual collection, as a multipart "poster" field or the raw
-// image body. The API's 1 MB body limit applies (the web app scales an image
-// down before sending it). The image is decoded through the artwork
-// package's bounded path and re-encoded as a JPEG, which is all that's
-// stored; anything that doesn't decode is a 400. The cover wins over a
-// chosen member poster.
+// cover for a manual collection (see uploadedPicture). It wins over a chosen
+// member poster.
 func (h *CollectionHandler) UploadPoster(w http.ResponseWriter, r *http.Request) {
 	col, ok := h.loadManualForAdmin(w, r)
 	if !ok {
 		return
 	}
-	var src io.Reader = r.Body
-	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
-		f, _, err := r.FormFile("poster")
-		if err != nil {
-			if isBodyTooLarge(err) {
-				respond.Fail(w, r, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "error.image.tooLarge", nil)
-				return
-			}
-			respond.BadRequest(w, r, `send the image as the multipart field "poster"`)
-			return
-		}
-		defer f.Close()
-		src = f
-	}
-	jpg, err := artwork.NormalizeCover(src)
-	if err != nil {
-		if isBodyTooLarge(err) {
-			respond.Fail(w, r, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "error.image.tooLarge", nil)
-			return
-		}
-		respond.BadRequestT(w, r, "error.image.unreadable", nil)
+	jpg, ok := uploadedPicture(w, r)
+	if !ok {
 		return
 	}
 	if err := h.manual.UpsertCollectionPoster(r.Context(), gen.UpsertCollectionPosterParams{
@@ -87,6 +64,39 @@ func (h *CollectionHandler) UploadPoster(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	respond.Success(w, r, resp)
+}
+
+// uploadedPicture reads the picture that is sent with a request, as the
+// multipart field "poster" or as the raw body. The API's 1 MB body limit
+// applies (the web app scales an image down before sending it). It is decoded
+// through the artwork package's bounded path and re-encoded as a JPEG, which
+// is all that's stored; anything that doesn't decode is a 400. ok=false means
+// a response was already written.
+func uploadedPicture(w http.ResponseWriter, r *http.Request) (jpg []byte, ok bool) {
+	var src io.Reader = r.Body
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+		f, _, err := r.FormFile("poster")
+		if err != nil {
+			if isBodyTooLarge(err) {
+				respond.Fail(w, r, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "error.image.tooLarge", nil)
+				return nil, false
+			}
+			respond.BadRequest(w, r, `send the image as the multipart field "poster"`)
+			return nil, false
+		}
+		defer f.Close()
+		src = f
+	}
+	jpg, err := artwork.NormalizeCover(src)
+	if err != nil {
+		if isBodyTooLarge(err) {
+			respond.Fail(w, r, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "error.image.tooLarge", nil)
+			return nil, false
+		}
+		respond.BadRequestT(w, r, "error.image.unreadable", nil)
+		return nil, false
+	}
+	return jpg, true
 }
 
 func isBodyTooLarge(err error) bool {

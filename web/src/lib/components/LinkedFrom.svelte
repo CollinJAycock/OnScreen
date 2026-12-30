@@ -19,5 +19,5 @@
 <style>
   .linked-from { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.78rem; color: var(--text-secondary); }
   .linked-from svg { flex: none; }
-  .off { color: #f7c948; }
+  .off { color: var(--warning); }
 </style>

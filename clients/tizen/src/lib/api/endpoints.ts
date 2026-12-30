@@ -606,6 +606,8 @@ export interface WatchlistItem {
   poster_path?: string;
   fanart_path?: string;
   thumb_path?: string;
+  /** The version of the pictures (lib/artwork). */
+  updated_at?: number;
   duration_ms?: number;
   watch_state: 'watched' | 'in_progress' | 'unwatched';
   status: WatchStatusValue;

@@ -20,6 +20,7 @@ behavior on real hardware (Intel QSV, AMD AMF, NVIDIA NVENC).
 | `install-service.ps1` | Register `OnScreen` as a Windows Service (auto-start on boot) |
 | `uninstall-service.ps1` | Remove the service (leaves files in place) |
 | `docker-compose.deps.yml` + `start-deps.ps1` | Postgres + Valkey via Docker Desktop |
+| `postgres\` | `init-app-role.sql`, which `docker-compose.deps.yml` mounts (leave it there), and `convert-app-role.sql` for databases from before v3.3 |
 | `.env.example` | Config template — copy to `.env` and edit |
 
 ## Quickstart
@@ -70,9 +71,11 @@ and update `DATABASE_URL` / `VALKEY_URL` in `.env` to match.
 
 **Upgrading from before v3.3 (optional).** New installs connect to
 Postgres as an ordinary role. A database created by an older bundle keeps
-its superuser role and works as before. To convert it, take a backup, stop
-OnScreen (and any workers), and run this in the new bundle's folder. The
-role's name and password stay the same, so `.env` doesn't change:
+its superuser role and works as before. To convert it, take a backup, update
+this folder first (see *Auto-update* at the end of this page: it ends with
+`.\install-service.ps1`, which applies the migrations), stop OnScreen (and any
+workers), and run this here, where your `.env` is. The role's name and password
+stay the same, so `.env` doesn't change:
 
 ```powershell
 Stop-Service OnScreen
@@ -151,8 +154,10 @@ the server picks the best encoder for the requested codec). Tail
 
 - **An MSI / signed installer** — this is a test bundle, not a
   shippable artifact. Expect SmartScreen warnings on first run.
-- **Auto-update** — re-extract a newer zip on top of the existing
-  directory. Migrations run automatically on next start.
+- **Auto-update** — stop the service first (`Stop-Service OnScreen`; Windows
+  can't replace a program that is running), extract a newer zip on top of the
+  existing directory, then run `.\install-service.ps1` again: it applies the
+  migrations and starts the service. (`.\start.ps1` applies them itself.)
 - **Postgres / Valkey native installs** — the bundled
   `docker-compose.deps.yml` is the supported path. Native installs
   work but you wire them yourself.

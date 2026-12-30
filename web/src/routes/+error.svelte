@@ -29,13 +29,13 @@
     min-height: 100vh;
     padding: 2rem;
     text-align: center;
-    background: #0e0e14;
+    background: var(--bg-primary);
     color: var(--text-primary);
   }
   .error-code {
     font-size: 5rem;
     font-weight: 900;
-    color: var(--accent);
+    color: var(--accent-ink);
     line-height: 1;
     margin-bottom: 0.5rem;
   }
@@ -47,20 +47,20 @@
   }
   .error-detail {
     font-size: 0.85rem;
-    color: var(--text-muted);
+    color: var(--text-secondary);
     max-width: 400px;
     margin-bottom: 2rem;
   }
   .back-link {
     padding: 0.5rem 1.2rem;
-    background: var(--accent-bg);
+    background: var(--bg-elevated);
     border: 1px solid rgba(124,106,247,0.25);
     border-radius: 8px;
     color: var(--accent-text);
     font-size: 0.85rem;
     font-weight: 600;
     text-decoration: none;
-    transition: background 0.15s;
+    transition: border-color 0.15s;
   }
-  .back-link:hover { background: rgba(124,106,247,0.2); }
+  .back-link:hover { border-color: var(--accent); }
 </style>

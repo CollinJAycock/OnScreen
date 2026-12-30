@@ -38,6 +38,8 @@ data class WatchlistItem(
     val status: String = "",
     val status_created_at: String? = null,
     val status_updated_at: String? = null,
+    /** The version of the pictures (see artworkUrl); 0 from an older server. */
+    val updated_at: Long = 0,
 )
 
 /** One status tab's badge: its total and the per-type breakdown. */

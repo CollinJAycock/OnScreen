@@ -267,6 +267,41 @@ func (q *Queries) GetRecording(ctx context.Context, id uuid.UUID) (Recording, er
 	return i, err
 }
 
+const getRecordingByFile = `-- name: GetRecordingByFile :one
+SELECT id, title, subtitle, season_num, episode_num, starts_at, status
+FROM recordings
+WHERE file_path = $1
+ORDER BY (status = 'recording') DESC, created_at
+LIMIT 1
+`
+
+type GetRecordingByFileRow struct {
+	ID         uuid.UUID          `json:"id"`
+	Title      string             `json:"title"`
+	Subtitle   *string            `json:"subtitle"`
+	SeasonNum  *int32             `json:"season_num"`
+	EpisodeNum *int32             `json:"episode_num"`
+	StartsAt   pgtype.Timestamptz `json:"starts_at"`
+	Status     string             `json:"status"`
+}
+
+// The recording a file is of. Up to v2.4 two users' recordings of one programme
+// could share a file.
+func (q *Queries) GetRecordingByFile(ctx context.Context, filePath *string) (GetRecordingByFileRow, error) {
+	row := q.db.QueryRow(ctx, getRecordingByFile, filePath)
+	var i GetRecordingByFileRow
+	err := row.Scan(
+		&i.ID,
+		&i.Title,
+		&i.Subtitle,
+		&i.SeasonNum,
+		&i.EpisodeNum,
+		&i.StartsAt,
+		&i.Status,
+	)
+	return i, err
+}
+
 const getSchedule = `-- name: GetSchedule :one
 SELECT id, user_id, type, program_id, channel_id, title_match, new_only,
        time_start, time_end, padding_pre_sec, padding_post_sec,
@@ -531,6 +566,83 @@ func (q *Queries) ListExpiredRecordings(ctx context.Context) ([]ListExpiredRecor
 	return items, nil
 }
 
+const listRecordingFiles = `-- name: ListRecordingFiles :many
+SELECT mf.id AS file_id, mf.file_path,
+       mi.id AS item_id, mi.type AS item_type, mi.title AS item_title,
+       (mi.tmdb_id IS NOT NULL OR 'title' = ANY(mi.locked_fields))::boolean AS item_named,
+       (mi.deleted_at IS NOT NULL)::boolean AS item_deleted,
+       (SELECT COUNT(*) FROM media_files o
+        WHERE o.media_item_id = mi.id AND o.status = 'active') AS item_files,
+       r.id AS recording_id, r.item_id AS linked_item_id, r.title, r.subtitle,
+       r.season_num, r.episode_num, r.starts_at, r.status
+FROM media_files mf
+JOIN media_items mi ON mi.id = mf.media_item_id
+LEFT JOIN recordings r ON r.file_path = mf.file_path
+WHERE mi.library_id = $1
+  AND mf.status = 'active'
+ORDER BY COALESCE(r.starts_at, mf.created_at), mf.id
+`
+
+type ListRecordingFilesRow struct {
+	FileID       uuid.UUID          `json:"file_id"`
+	FilePath     string             `json:"file_path"`
+	ItemID       uuid.UUID          `json:"item_id"`
+	ItemType     string             `json:"item_type"`
+	ItemTitle    string             `json:"item_title"`
+	ItemNamed    bool               `json:"item_named"`
+	ItemDeleted  bool               `json:"item_deleted"`
+	ItemFiles    int64              `json:"item_files"`
+	RecordingID  pgtype.UUID        `json:"recording_id"`
+	LinkedItemID pgtype.UUID        `json:"linked_item_id"`
+	Title        *string            `json:"title"`
+	Subtitle     *string            `json:"subtitle"`
+	SeasonNum    *int32             `json:"season_num"`
+	EpisodeNum   *int32             `json:"episode_num"`
+	StartsAt     pgtype.Timestamptz `json:"starts_at"`
+	Status       *string            `json:"status"`
+}
+
+// The active files of a DVR library with the item each is on, also a deleted
+// one, and with its recording if there is one (media.Service.GiveRecordingsOwnItems).
+// item_named: the item's title is TMDB's or an admin's. item_files: how many of
+// these files the item has.
+func (q *Queries) ListRecordingFiles(ctx context.Context, libraryID uuid.UUID) ([]ListRecordingFilesRow, error) {
+	rows, err := q.db.Query(ctx, listRecordingFiles, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRecordingFilesRow{}
+	for rows.Next() {
+		var i ListRecordingFilesRow
+		if err := rows.Scan(
+			&i.FileID,
+			&i.FilePath,
+			&i.ItemID,
+			&i.ItemType,
+			&i.ItemTitle,
+			&i.ItemNamed,
+			&i.ItemDeleted,
+			&i.ItemFiles,
+			&i.RecordingID,
+			&i.LinkedItemID,
+			&i.Title,
+			&i.Subtitle,
+			&i.SeasonNum,
+			&i.EpisodeNum,
+			&i.StartsAt,
+			&i.Status,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRecordingsForUser = `-- name: ListRecordingsForUser :many
 SELECT r.id, r.schedule_id, r.user_id, r.channel_id, r.program_id,
        r.title, r.subtitle, r.season_num, r.episode_num, r.status,
@@ -692,6 +804,34 @@ func (q *Queries) LockDVRCaptureClaims(ctx context.Context) error {
 	return err
 }
 
+const moveRecordingFile = `-- name: MoveRecordingFile :exec
+WITH file AS (
+    UPDATE media_files
+    SET media_item_id = $1
+    WHERE media_files.id = $2
+    RETURNING media_files.created_at
+)
+UPDATE media_items
+SET created_at = file.created_at,
+    deleted_at = NULL,
+    updated_at = NOW()
+FROM file
+WHERE media_items.id = $1
+  AND (media_items.created_at <> file.created_at OR media_items.deleted_at IS NOT NULL)
+`
+
+type MoveRecordingFileParams struct {
+	MediaItemID uuid.UUID `json:"media_item_id"`
+	ID          uuid.UUID `json:"id"`
+}
+
+// Files a recording under an item of its own, which may be the one it is on. The
+// item then counts as added to the library when the file was.
+func (q *Queries) MoveRecordingFile(ctx context.Context, arg MoveRecordingFileParams) error {
+	_, err := q.db.Exec(ctx, moveRecordingFile, arg.MediaItemID, arg.ID)
+	return err
+}
+
 const releaseRecordingClaim = `-- name: ReleaseRecordingClaim :exec
 UPDATE recordings
 SET status = 'scheduled', file_path = NULL,
@@ -705,6 +845,35 @@ WHERE id = $1 AND status = 'recording'
 // left alone.
 func (q *Queries) ReleaseRecordingClaim(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, releaseRecordingClaim, id)
+	return err
+}
+
+const renameRecordingItem = `-- name: RenameRecordingItem :exec
+UPDATE media_items
+SET type                    = $2,
+    title                   = $3,
+    sort_title              = CASE WHEN 'sort_title' = ANY(locked_fields) THEN sort_title ELSE $3 END,
+    originally_available_at = COALESCE(originally_available_at, $4::date),
+    updated_at              = NOW()
+WHERE id = $1
+`
+
+type RenameRecordingItemParams struct {
+	ID      uuid.UUID   `json:"id"`
+	Type    string      `json:"type"`
+	Title   string      `json:"title"`
+	AiredOn pgtype.Date `json:"aired_on"`
+}
+
+// Names a recording's library item (see media.Recording). The type goes with the
+// title: an item with nothing but a title is a film, and TMDB is asked about it.
+func (q *Queries) RenameRecordingItem(ctx context.Context, arg RenameRecordingItemParams) error {
+	_, err := q.db.Exec(ctx, renameRecordingItem,
+		arg.ID,
+		arg.Type,
+		arg.Title,
+		arg.AiredOn,
+	)
 	return err
 }
 
@@ -768,6 +937,23 @@ type SetRecordingFailedParams struct {
 
 func (q *Queries) SetRecordingFailed(ctx context.Context, arg SetRecordingFailedParams) error {
 	_, err := q.db.Exec(ctx, setRecordingFailed, arg.ID, arg.Error)
+	return err
+}
+
+const setRecordingItem = `-- name: SetRecordingItem :exec
+UPDATE recordings
+SET item_id = $2, updated_at = NOW()
+WHERE id = $1 AND status = 'completed'
+`
+
+type SetRecordingItemParams struct {
+	ID     uuid.UUID   `json:"id"`
+	ItemID pgtype.UUID `json:"item_id"`
+}
+
+// Links a finished recording to the library item that its file is on.
+func (q *Queries) SetRecordingItem(ctx context.Context, arg SetRecordingItemParams) error {
+	_, err := q.db.Exec(ctx, setRecordingItem, arg.ID, arg.ItemID)
 	return err
 }
 

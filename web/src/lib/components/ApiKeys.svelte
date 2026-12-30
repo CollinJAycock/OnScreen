@@ -244,7 +244,7 @@
   .btn-revoke:hover { border-color: var(--error); }
   .btn-revoke:disabled, .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
   .btn-primary {
-    padding: 0.45rem 0.9rem; background: var(--accent); color: var(--accent-contrast, #fff); border: none;
+    padding: 0.45rem 0.9rem; background: var(--accent); color: #fff; border: none;
     border-radius: 7px; font-size: 0.8rem; font-weight: 600; cursor: pointer;
   }
   .btn-ghost {

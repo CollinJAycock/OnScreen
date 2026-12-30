@@ -19,11 +19,18 @@ def test_proxy_url():
         "http://127.0.0.1:5000/artwork/Movies/A%20Film%20%282020%29/poster.jpg?w=500"
     )
     assert artproxy.proxy_url(5000, "/x/logo.png") == "http://127.0.0.1:5000/artwork/x/logo.png"
+    # Kodi never asks about a picture it has: a replaced one needs another URL.
+    assert artproxy.proxy_url(5000, "x/p.jpg", 500, 1767000000123) == (
+        "http://127.0.0.1:5000/artwork/x/p.jpg?w=500&v=1767000000123"
+    )
+    assert artproxy.proxy_url(5000, "x/logo.png", 0, 7) == "http://127.0.0.1:5000/artwork/x/logo.png?v=7"
 
 
 def test_server_path_keeps_only_artwork_and_resize():
     assert artproxy.server_path("/artwork/a/b.jpg?w=500&token=zzz&h=x") == "/artwork/a/b.jpg?w=500"
     assert artproxy.server_path("/artwork/a/b.jpg") == "/artwork/a/b.jpg"
+    assert artproxy.server_path("/artwork/a/b.jpg?w=500&v=1767000000123") == "/artwork/a/b.jpg?w=500"
+    assert artproxy.server_path("/artwork/a/logo.png?v=7") == "/artwork/a/logo.png"
     assert artproxy.server_path("/api/v1/hub") is None
     assert artproxy.server_path("/artwork/") is None
     assert artproxy.server_path("/artwork/../etc/passwd") is None

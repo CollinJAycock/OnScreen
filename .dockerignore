@@ -21,6 +21,7 @@ clients/xbox/shell/
 **/.env
 **/.env.*
 .onscreen-deploy.env
+**/onscreen.env
 **/*.pem
 **/*.key
 **/*.p12
@@ -30,6 +31,11 @@ clients/xbox/shell/
 **/keystore.properties
 **/local.properties
 docker/certs/
+# On TrueNAS the context is /mnt/apps/OnScreen, which holds the database and
+# perhaps copies of its backups (every account's password hash).
+/postgres/
+/backups/
+**/onscreen-backups*/
 *.exe
 bin/
 dist/

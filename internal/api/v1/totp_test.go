@@ -161,6 +161,10 @@ func TestTOTP_Verify_DailyCapSaysSo(t *testing.T) {
 		{"15-minute cap", &TOTPFailedError{UserID: uuid.New(), Username: "alice", Locked: true}, "UNAUTHORIZED"},
 		{"wrong code", &TOTPFailedError{UserID: uuid.New(), Username: "alice"}, "UNAUTHORIZED"},
 		{"bad challenge", ErrInvalidTOTPChallenge, "UNAUTHORIZED"},
+		{"secret that can't be opened", &TOTPFailedError{UserID: uuid.New(), Username: "alice", SecretUnreadable: true}, "TOTP_SECRET_UNREADABLE"},
+		// The service never sends both: a code that can't be checked is
+		// refused before the caps. If it ever does, the cap is said.
+		{"daily cap and such a secret", &TOTPFailedError{UserID: uuid.New(), Username: "alice", Locked: true, DailyCap: true, SecretUnreadable: true}, "TOTP_LOCKED"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -169,6 +173,43 @@ func TestTOTP_Verify_DailyCapSaysSo(t *testing.T) {
 			h.Verify(rec, totpReq("POST", "/auth/totp/verify", `{"login_challenge_token":"t","code":"123456"}`, false))
 			if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), `"code":"`+c.code+`"`) {
 				t.Errorf("got %d %s, want 401 %s", rec.Code, rec.Body.String(), c.code)
+			}
+		})
+	}
+}
+
+// A refusal that isn't the user's mistake also reads "invalid code" to them, so
+// it has to be in the log: a server that couldn't check any code said nothing
+// about it anywhere. A client that has left is no such failure.
+func TestTOTP_Verify_LogsOnlyWhatIsNotAWrongCode(t *testing.T) {
+	cases := []struct {
+		name   string
+		err    error
+		left   bool
+		logged bool
+	}{
+		{"database error", errors.New("verify totp: get user: conn closed"), false, true},
+		{"client left", context.Canceled, true, false},
+		{"wrong code", &TOTPFailedError{UserID: uuid.New(), Username: "alice"}, false, false},
+		{"bad challenge", ErrInvalidTOTPChallenge, false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var out strings.Builder
+			h := NewTOTPHandler(&mockTOTPService{verifyErr: c.err}, slog.New(slog.NewTextHandler(&out, nil)))
+			req := totpReq("POST", "/auth/totp/verify", `{"login_challenge_token":"t","code":"123456"}`, false)
+			if c.left {
+				ctx, cancel := context.WithCancel(req.Context())
+				cancel()
+				req = req.WithContext(ctx)
+			}
+			rec := httptest.NewRecorder()
+			h.Verify(rec, req)
+			if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), `"code":"UNAUTHORIZED"`) {
+				t.Errorf("got %d %s, want the generic 401", rec.Code, rec.Body.String())
+			}
+			if logged := strings.Contains(out.String(), "totp verify"); logged != c.logged {
+				t.Errorf("logged = %v, want %v:\n%s", logged, c.logged, out.String())
 			}
 		})
 	}
@@ -206,6 +247,20 @@ func TestTOTP_Disable_BadCode400(t *testing.T) {
 	h.Disable(rec, totpReq("POST", "/auth/totp/disable", `{"code":"000000"}`, true))
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400", rec.Code)
+	}
+}
+
+// An authenticator code the server can't check says so, where "that code
+// didn't match" would have a signed-in owner retyping the right one.
+func TestTOTP_Disable_SecretUnreadableSaysSo(t *testing.T) {
+	h := newTOTPHandler(&mockTOTPService{disableErr: &TOTPFailedError{UserID: uuid.New(), Username: "alice", SecretUnreadable: true}})
+	rec := httptest.NewRecorder()
+	h.Disable(rec, totpReq("POST", "/auth/totp/disable", `{"code":"123456"}`, true))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"TOTP_SECRET_UNREADABLE"`) {
+		t.Errorf("got %d %s, want 400 TOTP_SECRET_UNREADABLE", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "recovery codes") {
+		t.Errorf("the message doesn't say what still works: %s", rec.Body.String())
 	}
 }
 

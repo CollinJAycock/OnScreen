@@ -1,4 +1,4 @@
-import type { ItemDetail } from './api';
+import type { ItemDetail, MetadataEditResult } from './api';
 import {
   buildMetadataEdit,
   changedFields,
@@ -6,8 +6,10 @@ import {
   formFromItem,
   lockState,
   lockedFields,
+  metadataFields,
   parseGenres,
   validateForm,
+  withSavedMetadata,
   type LockableField,
 } from './metadataEdit';
 
@@ -53,6 +55,50 @@ describe('formFromItem', () => {
   it('copes with a sparse item', () => {
     const f = formFromItem(movie({ year: undefined, rating: undefined, genres: [], taken_at: undefined, summary: undefined }));
     expect([f.year, f.rating, f.genres, f.originally_available_at, f.summary]).toEqual(['', '', '', '', '']);
+  });
+});
+
+describe('music', () => {
+  const fields = (type?: string) => metadataFields(type).map((f) => f.field);
+
+  it('has fewer fields', () => {
+    expect(fields('artist')).toEqual(['title', 'sort_title', 'genres', 'summary']);
+    expect(fields('album')).toEqual(['title', 'sort_title', 'year', 'genres', 'summary']);
+    expect(fields('movie')).toHaveLength(10);
+    expect(fields()).toHaveLength(10);
+  });
+
+  it('shows only the locks of these', () => {
+    const locked_fields = ['title', 'rating', 'year', 'nonsense'];
+    expect([...lockedFields({ type: 'artist', locked_fields })]).toEqual(['title']);
+    expect([...lockedFields({ type: 'album', locked_fields })]).toEqual(['title', 'year']);
+    expect([...lockedFields({ type: 'movie', locked_fields })]).toEqual(['title', 'year', 'rating']);
+    expect(lockedFields({ type: 'album' }).size).toBe(0);
+  });
+
+  it('has a sort title of its own only if somebody has given it one', () => {
+    const sort = (type: string, title: string, sort_title: string) => formFromItem(movie({ type, title, sort_title })).sort_title;
+    expect(sort('artist', 'The Beatles', 'beatles')).toBe('');
+    expect(sort('album', 'A Day at the Races', 'day at the races')).toBe('');
+    expect(sort('artist', 'Weezer', 'weezer')).toBe('');
+    expect(sort('artist', 'Andy Warhol', 'andy warhol')).toBe('');
+    expect(sort('artist', 'Elton John', 'John, Elton')).toBe('John, Elton');
+    expect(sort('movie', 'The Thing', 'thing')).toBe('thing');
+  });
+});
+
+describe('withSavedMetadata', () => {
+  it('has the values that the server has saved, and the rest of the item', () => {
+    const saved = {
+      id: 'm1', title: 'Heat 2', sort_title: 'Heat 2', original_title: null, summary: null, tagline: 'x', year: null,
+      rating: 9, content_rating: null, genres: null, originally_available_at: null, locked_fields: ['title'],
+    } as unknown as MetadataEditResult;
+    expect(withSavedMetadata(movie({ poster_path: 'p.jpg', original_title: 'Heat' }), saved)).toEqual(
+      movie({
+        poster_path: 'p.jpg', title: 'Heat 2', sort_title: 'Heat 2', original_title: undefined, summary: undefined, tagline: 'x',
+        year: undefined, rating: 9, content_rating: undefined, genres: [], taken_at: undefined, locked_fields: ['title'],
+      }),
+    );
   });
 });
 

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	domainmedia "github.com/onscreen/onscreen/internal/domain/media"
 )
 
 // TestMain doubles as a fake ffmpeg when re-invoked with DVR_FAKE_FFMPEG=1:
@@ -500,6 +502,20 @@ func TestDVR_CancelDuringPickupStandsDown(t *testing.T) {
 	src.mu.Unlock()
 	if opened != 0 {
 		t.Errorf("a capture that lost its claim opened %d tuner stream(s)", opened)
+	}
+}
+
+// A scan of the DVR library goes by a capture's name when the recording isn't in
+// the list any more, so it has to understand the names given here.
+func TestDVR_CaptureNameIsReadBack(t *testing.T) {
+	start := time.Date(2026, 12, 26, 21, 5, 0, 0, time.FixedZone("CET", 3600))
+	for title, want := range map[string]string{
+		"Evening Show": "Evening Show", "CSI: Miami": "CSI- Miami", "24 - Day 2": "24 - Day 2", "News [live]": "News [live]",
+	} {
+		name := captureName(Recording{ID: uuid.New(), Title: title, StartsAt: start})
+		if r, ok := domainmedia.RecordingFromFileName(name); !ok || r.Title != want || !r.StartsAt.Equal(start) {
+			t.Errorf("%s is read as %+v (%v), want %q at %v", name, r, ok, want, start)
+		}
 	}
 }
 

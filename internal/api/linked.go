@@ -35,6 +35,7 @@ var linkedRefused = map[string]string{
 	"POST /api/v1/items/{id}/match":                               "id",
 	"GET /api/v1/items/{id}/posters":                              "id",
 	"POST /api/v1/items/{id}/poster":                              "id",
+	"DELETE /api/v1/items/{id}/poster":                            "id",
 	"PUT /api/v1/items/{id}/markers/{kind}":                       "id",
 	"DELETE /api/v1/items/{id}/markers/{kind}":                    "id",
 	"POST /api/v1/admin/items/{id}/regrab":                        "id",

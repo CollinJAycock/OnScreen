@@ -2,6 +2,7 @@
   import { focusable } from '#lib/focus/focusable.ts';
   import { onDestroy } from 'svelte';
   import { api } from '#lib/api/index.ts';
+  import { artworkPath } from '#lib/artwork.ts';
   import { posterPlaceholder } from '#lib/detailText.ts';
   import { i18n } from '#lib/i18n/index.svelte.ts';
   import { lazySrc } from '#lib/lazyImage.ts';
@@ -9,6 +10,8 @@
   interface Props {
     title: string;
     posterPath?: string;
+    /** The updated_at that comes with posterPath (see lib/artwork). */
+    posterVersion?: number | string;
     /** An API path for the image instead of an /artwork poster (a
      *  collection's uploaded cover); wins over posterPath. */
     posterSrc?: string;
@@ -32,6 +35,7 @@
   let {
     title,
     posterPath,
+    posterVersion,
     posterSrc,
     subtitle,
     progressRatio,
@@ -59,7 +63,7 @@
   const posterUrl = $derived.by(() => {
     void retry;
     if (posterSrc) return api.assetUrl(posterSrc);
-    return posterPath ? api.assetUrl(`/artwork/${posterPath}?w=400`) : '';
+    return posterPath ? api.assetUrl(artworkPath(posterPath, posterVersion, 400)) : '';
   });
   let failed = $state(false);
   let retryTimer: ReturnType<typeof setTimeout> | null = null;

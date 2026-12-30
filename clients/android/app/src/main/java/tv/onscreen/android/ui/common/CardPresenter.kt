@@ -297,7 +297,7 @@ class CardPresenter(
             data.imageApiPath != null && serverUrl.isNotEmpty() ->
                 "${normaliseScheme(serverUrl)}${data.imageApiPath}"
             data.posterPath != null && serverUrl.isNotEmpty() ->
-                artworkUrl(serverUrl, data.posterPath)
+                artworkUrl(serverUrl, data.posterPath, version = data.version)
             data.itemId != null && serverUrl.isNotEmpty() ->
                 "${normaliseScheme(serverUrl)}/api/v1/items/${data.itemId}/image?w=500"
             else -> null
@@ -368,18 +368,20 @@ class CardPresenter(
         /** An API image path that wins over [posterPath] (a collection's
          *  uploaded cover). Sent with the session's auth like /artwork. */
         val imageApiPath: String? = null,
+        /** The updated_at that came with [posterPath] (see artworkUrl). */
+        val version: Any? = null,
     )
 
     private fun extractCardData(item: Any): CardData? = when (item) {
-        is HubItem -> CardData(item.title, item.poster_path ?: item.thumb_path, item.id)
-        is MediaItem -> CardData(item.title, item.poster_path, item.id)
-        is ChildItem -> CardData(item.title, item.poster_path ?: item.thumb_path, item.id)
-        is SearchResult -> CardData(item.title, item.poster_path ?: item.thumb_path, item.id)
+        is HubItem -> CardData(item.title, item.poster_path ?: item.thumb_path, item.id, version = item.updated_at)
+        is MediaItem -> CardData(item.title, item.poster_path, item.id, version = item.updated_at)
+        is ChildItem -> CardData(item.title, item.poster_path ?: item.thumb_path, item.id, version = item.updated_at)
+        is SearchResult -> CardData(item.title, item.poster_path ?: item.thumb_path, item.id, version = item.updated_at)
         is MediaCollection -> CardData(item.name, item.poster_path, null, item.coverApiPath)
-        is CollectionItem -> CardData(item.title, item.poster_path, item.id)
-        is FavoriteItem -> CardData(item.title, item.poster_path ?: item.thumb_path, item.id)
-        is HistoryItem -> CardData(item.title, item.thumb_path, item.id)
-        is WatchlistItem -> CardData(item.title, item.poster_path ?: item.thumb_path, item.id)
+        is CollectionItem -> CardData(item.title, item.poster_path, item.id, version = item.updated_at)
+        is FavoriteItem -> CardData(item.title, item.poster_path ?: item.thumb_path, item.id, version = item.updated_at)
+        is HistoryItem -> CardData(item.title, item.thumb_path, item.id, version = item.updated_at)
+        is WatchlistItem -> CardData(item.title, item.poster_path ?: item.thumb_path, item.id, version = item.updated_at)
         else -> null
     }
 }

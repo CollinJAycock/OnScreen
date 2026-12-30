@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { page } from '#lib/stores/page.svelte.ts';
   import { goto } from '$app/navigation';
-  import { playlistApi, assetUrl, type Playlist, type PlaylistItem } from '#lib/api.ts';
+  import { playlistApi, artworkUrl, type Playlist, type PlaylistItem } from '#lib/api.ts';
   import { confirmAction } from '#lib/native.ts';
   import { saveBlob } from '#lib/fileDownload.ts';
   import { itemHref } from '#lib/itemHref.ts';
@@ -202,7 +202,7 @@
               {#if item.poster_path}
                 <img
                   class="poster"
-                  src={assetUrl(`/artwork/${encodeURI(item.poster_path)}?w=150`)}
+                  src={artworkUrl(item.poster_path, item.updated_at, 150)}
                   alt={item.title}
                   loading="lazy"
                 />
@@ -255,7 +255,7 @@
     font-size: 0.72rem; color: var(--text-muted); cursor: pointer;
   }
   .abs-toggle input { width: auto; margin: 0; }
-  .btn-delete:hover { color: #f87171; border-color: rgba(248,113,113,0.3); }
+  .btn-delete:hover { color: var(--error); border-color: rgba(248,113,113,0.3); }
 
   .edit-form { display: flex; gap: 0.5rem; align-items: center; flex: 1; flex-wrap: wrap; }
   .edit-form input {
@@ -320,7 +320,7 @@
   .poster { width: 60px; height: 90px; object-fit: cover; border-radius: 6px; display: block; }
   .poster.placeholder {
     display: flex; align-items: center; justify-content: center;
-    background: rgba(255,255,255,0.02);
+    background: var(--bg-subtle);
     font-size: 1.5rem;
   }
   .meta { min-width: 0; }
@@ -338,7 +338,7 @@
     cursor: pointer;
     display: flex; align-items: center; justify-content: center;
   }
-  .remove:hover { color: #f87171; border-color: rgba(248,113,113,0.3); }
+  .remove:hover { color: var(--error); border-color: rgba(248,113,113,0.3); }
 
   .error-bar {
     background: var(--error-bg); border: 1px solid var(--error-bg); color: var(--error);

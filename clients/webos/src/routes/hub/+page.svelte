@@ -336,6 +336,7 @@
             <PosterCard
               title={text.title}
               posterPath={item.poster_path}
+              posterVersion={item.updated_at}
               subtitle={text.subtitle}
               progressRatio={row.continueWatching ? progressRatio(item.view_offset_ms, item.duration_ms) : undefined}
               focusKey={`${row.key}:${item.id}`}

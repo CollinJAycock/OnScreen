@@ -29,6 +29,9 @@
     <string name="pair_totp_prompt">输入身份验证器应用中的 6 位验证码，或输入恢复码。</string>
     <string name="pair_totp_code">验证码</string>
     <string name="pair_totp_verify">验证</string>
+    <string name="totp_recovery_code">恢复码</string>
+    <string name="totp_use_recovery">改用恢复码</string>
+    <string name="totp_use_authenticator">改用身份验证器验证码</string>
     <string name="pair_claim_title">在笔记本电脑上打开 /pair</string>
     <string name="pair_claim_hint">在浏览器中登录你的服务器，然后输入此代码。</string>
     <string name="pair_error_http">服务器 %2$s 返回了 HTTP %1$d</string>
@@ -37,6 +40,7 @@
     <string name="pair_error_login">登录失败</string>
     <string name="pair_error_verify">验证失败</string>
     <string name="pair_error_totp_locked">今天输错代码的次数过多，此账户暂时不接受身份验证器代码。请输入你的恢复码，或请管理员重置你的双重验证。</string>
+    <string name="pair_error_totp_late">已超过五分钟，因此未检查你输入的代码。请重新登录，然后输入代码。</string>
     <string name="pair_error_ldap">LDAP 登录失败</string>
     <string name="pair_error_no_server">未设置服务器网址，请检查连接</string>
     <string name="pair_error_sso">无法开始 SSO 登录</string>

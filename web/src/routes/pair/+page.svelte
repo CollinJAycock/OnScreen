@@ -70,7 +70,11 @@
   });
 
   function onPinInput(e: Event) {
-    const v = (e.target as HTMLInputElement).value.replace(/\D/g, '').slice(0, 6);
+    const input = e.target as HTMLInputElement;
+    const v = input.value.replace(/\D/g, '').slice(0, 6);
+    const cut = input.value !== v;
+    input.value = v; // Kodi shows "1 2 3 4 5 6"; a blank isn't one of the six
+    if (cut && v === pin) return; // only a blank or a seventh digit
     pin = v;
     if (error) error = '';
     pending = null;
@@ -156,7 +160,6 @@
             value={pin}
             on:input={onPinInput}
             class="pin-input"
-            maxlength="6"
             autofocus
           />
         </div>
@@ -221,7 +224,7 @@
   }
 
   .card {
-    background: #0e0e18;
+    background: var(--bg-elevated);
     border: 1px solid var(--border);
     border-radius: 16px;
     padding: 2.5rem;
@@ -239,7 +242,7 @@
   }
 
   .subtitle {
-    color: var(--text-muted);
+    color: var(--text-secondary);
     font-size: 0.9rem;
     margin: 0 0 1.75rem;
     line-height: 1.5;
@@ -253,7 +256,7 @@
     display: block;
     font-size: 0.8rem;
     font-weight: 500;
-    color: #8888a0;
+    color: var(--text-secondary);
     margin-bottom: 0.4rem;
     letter-spacing: 0.02em;
   }
@@ -261,7 +264,7 @@
   input {
     width: 100%;
     padding: 0.7rem 0.85rem;
-    background: #111120;
+    background: var(--input-bg);
     border: 1px solid var(--border);
     border-radius: 8px;
     font-size: 0.95rem;
@@ -270,8 +273,11 @@
     transition: border-color 0.15s;
   }
 
+  /* Firefox fades a placeholder unless told not to. */
+  input::placeholder { color: var(--text-hint); opacity: 1; }
+
   input:focus {
-    border-color: var(--accent, #6366f1);
+    border-color: var(--accent);
   }
 
   .pin-input {
@@ -281,11 +287,13 @@
     padding-left: 1.1rem;
     text-align: center;
   }
+  /* Six zeros, not a code that somebody has already typed. */
+  .pin-input::placeholder { opacity: 0.8; }
 
   .error-banner {
-    background: rgba(239, 68, 68, 0.1);
+    background: var(--error-bg);
     border: 1px solid rgba(239, 68, 68, 0.3);
-    color: #fca5a5;
+    color: var(--error);
     border-radius: 8px;
     padding: 0.6rem 0.85rem;
     font-size: 0.85rem;
@@ -295,7 +303,7 @@
   .btn-primary {
     width: 100%;
     padding: 0.75rem;
-    background: var(--accent, #6366f1);
+    background: var(--accent);
     color: white;
     border: none;
     border-radius: 8px;
@@ -306,7 +314,7 @@
   }
 
   .btn-primary:hover:not(:disabled) {
-    filter: brightness(1.1);
+    filter: brightness(0.9);
   }
 
   .btn-primary:active:not(:disabled) {
@@ -314,7 +322,8 @@
   }
 
   .btn-primary:disabled {
-    opacity: 0.55;
+    background: var(--accent-bg);
+    color: var(--text-secondary);
     cursor: not-allowed;
   }
 
@@ -342,13 +351,13 @@
   }
 
   .btn-secondary:hover {
-    background: rgba(255, 255, 255, 0.04);
+    background: var(--bg-hover);
   }
 
   .success {
-    background: rgba(34, 197, 94, 0.08);
+    background: var(--success-bg);
     border: 1px solid rgba(34, 197, 94, 0.3);
-    color: #86efac;
+    color: var(--success);
     border-radius: 8px;
     padding: 1rem;
     text-align: center;
@@ -356,14 +365,14 @@
 
   .success p {
     margin: 0.4rem 0 0;
-    color: var(--text-muted);
+    color: var(--text-primary);
     font-size: 0.85rem;
   }
 
   .attest {
-    background: var(--bg-secondary, #1a1d23);
+    background: var(--bg-secondary);
     border: 1px solid var(--border);
-    border-left: 3px solid var(--accent, #4a9eff);
+    border-left: 3px solid var(--accent);
     border-radius: 6px;
     padding: 0.85rem 1rem;
     margin-bottom: 1rem;
@@ -377,11 +386,11 @@
     gap: 0.25rem 0.75rem;
     margin: 0;
   }
-  .attest dt { color: var(--text-muted); }
+  .attest dt { color: var(--text-secondary); }
   .attest dd { margin: 0; word-break: break-word; }
   .attest-warn {
     margin: 0.65rem 0 0;
-    color: var(--text-muted);
+    color: var(--text-secondary);
     font-size: 0.82rem;
     line-height: 1.45;
   }

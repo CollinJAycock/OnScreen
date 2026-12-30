@@ -53,6 +53,8 @@ SELECT mi.id, mi.library_id, mi.type, mi.title, mi.year, mi.index,
        gp.id          AS grandparent_id,
        gp.title       AS grandparent_title,
        gp.poster_path AS grandparent_poster_path,
+       -- The version of the picture on the card, whichever of the three has it.
+       GREATEST(mi.updated_at, p.updated_at, gp.updated_at)::timestamptz AS updated_at,
        uws.status,
        uws.created_at AS status_created_at,
        uws.updated_at AS status_updated_at,

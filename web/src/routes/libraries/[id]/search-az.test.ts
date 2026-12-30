@@ -29,6 +29,7 @@ vi.mock('#lib/api.ts', () => ({
   searchApi: { search: mockSearch },
   playlistApi: { list: vi.fn().mockResolvedValue([]) },
   assetUrl: (p: string) => p,
+  artworkUrl: (p: string, v: number | undefined, w: number) => `/artwork/${p}?v=${v}&w=${w}`,
 }));
 vi.mock('#lib/stores/toast.ts', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
@@ -121,7 +122,7 @@ describe('Library page — search this library', () => {
     mockLibraryGet.mockResolvedValue({ ...movieLib, type: 'show', name: 'TV' });
     mockSearch.mockResolvedValue([
       hit('s-1', 'Lost', 'show', { year: 2004 }),
-      hit('e-1', 'Pilot', 'episode', { thumb_path: 'e/1.jpg' }),
+      hit('e-1', 'Pilot', 'episode', { thumb_path: 'e/1.jpg', updated_at: 7 }),
     ]);
     render(Page);
     await screen.findByText('Heat', { selector: '.item-title' });
@@ -129,6 +130,7 @@ describe('Library page — search this library', () => {
 
     const episode = await screen.findByRole('link', { name: /Pilot/ });
     expect(episode.getAttribute('href')).toBe('/watch/e-1');
+    expect(episode.querySelector('img')?.getAttribute('src')).toBe('/artwork/e/1.jpg?v=7&w=300');
     // Mixed types say what each result is.
     expect(within(episode).getByText('Episode')).toBeTruthy();
     expect(screen.getByRole('link', { name: /Lost/ }).textContent).toMatch(/Show · 2004/);

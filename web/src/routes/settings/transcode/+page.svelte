@@ -118,7 +118,7 @@
   // back to the host the admin used to reach the UI, but never "localhost"
   // (useless for a remote worker) — show a clear placeholder instead.
   let serverHost = '‹this-server-LAN-IP›';
-  $: dbExample = `postgres://postgres:‹password›@${serverHost}:5432/onscreen?sslmode=disable`;
+  $: dbExample = `postgres://‹user›:‹password›@${serverHost}:5432/onscreen?sslmode=disable`;
   $: valkeyExample = `redis://${serverHost}:6379`;
 
   async function copyText(s: string) {
@@ -645,7 +645,7 @@
             </div>
             <div class="field" style="flex:1;">
               <label for="reveal-totp">{$i18n('settings.transcode.twoFactor')} <span class="muted">{$i18n('settings.transcode.ifEnabled')}</span></label>
-              <input id="reveal-totp" type="text" inputmode="numeric" bind:value={revealTotp} placeholder="000000" autocomplete="one-time-code" />
+              <input id="reveal-totp" type="text" inputmode="text" bind:value={revealTotp} placeholder="000000" autocomplete="one-time-code" />
             </div>
           </div>
           <div class="reveal-actions">
@@ -662,7 +662,7 @@
       {/if}
 
       <p class="hint">
-        {#each $i18n.rich('settings.transcode.envHint', { password: '‹password›', db: 'DATABASE_URL', secret: 'SECRET_KEY', env: '.env', path: 'C:\\Program\u00a0Files\\OnScreen\\.env' }) as seg}{#if seg.param === 'password' || seg.param === 'env' || seg.param === 'path'}<code>{seg.text}</code>{:else}{seg.text}{/if}{/each}
+        {#each $i18n.rich('settings.transcode.envHint', { password: '‹user›:‹password›', db: 'DATABASE_URL', secret: 'SECRET_KEY', env: '.env', path: 'C:\\Program\u00a0Files\\OnScreen\\.env' }) as seg}{#if seg.param === 'password' || seg.param === 'env' || seg.param === 'path'}<code>{seg.text}</code>{:else}{seg.text}{/if}{/each}
       </p>
       <p class="hint warn">
         {#each $i18n.rich('settings.transcode.lanWarn', { listen: 'listen_addresses', pgHba: 'pg_hba.conf' }) as seg}{#if seg.param === 'listen' || seg.param === 'pgHba'}<code>{seg.text}</code>{:else}{seg.text}{/if}{/each}
@@ -850,7 +850,7 @@
     border: 1px solid transparent;
   }
   .load-badge.load-low { background: var(--success-bg); color: var(--success); }
-  .load-badge.load-mid { background: rgba(251,191,36,0.12); color: #fcd34d; }
+  .load-badge.load-mid { background: var(--warning-bg); color: var(--warning); }
   .load-badge.load-high { background: var(--error-bg); color: var(--error); }
   .btn-remove {
     flex-shrink: 0;
@@ -914,7 +914,7 @@
     transition: background 0.12s, border-color 0.12s;
   }
   .btn-copy:hover { background: var(--bg-hover); border-color: var(--text-muted); }
-  .hint.warn { color: #fcd34d; }
+  .hint.warn { color: var(--warning); }
   .muted { color: var(--text-muted); }
 
   .reveal-form {

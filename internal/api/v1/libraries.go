@@ -1187,6 +1187,10 @@ func rootItemType(libraryType string) string {
 		// → track shape. Migration 00069 backfills authors from the
 		// previous flat-grid rows.
 		return "book_author"
+	case "dvr":
+		// Recordings are films and episodes without a show. For this
+		// type media.Service lists both.
+		return media.RecordingType
 	default:
 		return libraryType // "movie" → "movie"
 	}
@@ -1235,7 +1239,7 @@ func validItemTypeForLibrary(libraryType, itemType string) bool {
 	case "book":
 		return itemType == "book"
 	case "dvr":
-		return itemType == "dvr"
+		return itemType == media.RecordingType
 	}
 	return false
 }

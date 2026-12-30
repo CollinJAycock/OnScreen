@@ -315,7 +315,7 @@
     color: var(--text-secondary);
   }
   .be-lock-row .be-select { font-size: 0.75rem; padding: 0.25rem 0.4rem; }
-  .be-error { margin: 0; font-size: 0.8rem; color: #f87171; }
+  .be-error { margin: 0; font-size: 0.8rem; color: var(--error); }
   .be-summary { margin: 0; font-size: 0.85rem; color: var(--text-primary); }
   .be-skipped { font-size: 0.78rem; color: var(--text-secondary); }
   .be-skipped summary { cursor: pointer; }

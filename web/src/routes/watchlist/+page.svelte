@@ -9,7 +9,8 @@
   import {
     watchlistApi,
     itemApi,
-    assetUrl,
+    artworkSrcset,
+    artworkUrl,
     type WatchlistCounts,
     type WatchlistItem,
     type WatchlistSort,
@@ -167,10 +168,6 @@
     ];
   }
 
-  function posterSrc(path: string, w: number): string {
-    return assetUrl(`/artwork/${encodeURI(path)}?w=${w}`);
-  }
-
   // Infinite scroll: fetch the next page as the sentinel nears the bottom of
   // the scroll container (<main>, not the viewport — the shell doesn't scroll).
   function infiniteScroll(node: HTMLElement) {
@@ -281,8 +278,8 @@
             <div class="poster">
               {#if it.poster_path}
                 <img
-                  src={posterSrc(it.poster_path, 300)}
-                  srcset="{posterSrc(it.poster_path, 150)} 150w, {posterSrc(it.poster_path, 300)} 300w, {posterSrc(it.poster_path, 600)} 600w"
+                  src={artworkUrl(it.poster_path, it.updated_at, 300)}
+                  srcset={artworkSrcset(it.poster_path, it.updated_at, [150, 300, 600])}
                   sizes="(max-width: 768px) 150px, 200px"
                   alt=""
                   loading="lazy"
@@ -461,7 +458,7 @@
   .btn-link {
     background: none;
     border: none;
-    color: var(--accent);
+    color: var(--accent-ink);
     font-size: 0.82rem;
     cursor: pointer;
     padding: 0.25rem;

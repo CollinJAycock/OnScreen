@@ -24,7 +24,7 @@ What makes it different:
   and single sign-on are all in the free server.
 - Its own apps on nearly every platform: web, Windows/Linux, Android phone
   with Android Auto, Android TV/Google TV, Fire TV, LG, Samsung, Roku, Xbox
-  and Meta Quest (several are in store review right now).
+  and Meta Quest (LG and Samsung are in store review right now).
 - Dolby Vision profile 7 is converted to 8.1 on the fly, so single-layer
   Dolby Vision TVs actually show Dolby Vision.
 - Bit-perfect music (gapless, ReplayGain, hi-res, DSD), audiobooks,

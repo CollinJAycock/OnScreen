@@ -2287,7 +2287,9 @@ func (h *NativeTranscodeHandler) Segment(w http.ResponseWriter, r *http.Request)
 }
 
 // workerReady returns true if the named file is available — either via a HEAD
-// request to the worker's segment server or by stat-ing the local path.
+// request to the worker's segment server or by stat-ing the local path. An
+// empty one isn't: ffmpeg creates init.mp4 a moment before it fills it, and a
+// player that asked right at the start got nothing.
 //
 // Each call is bounded by a 3 s sub-context so a hung worker can't defeat
 // the playlist endpoint's overall 60 s deadline. Without this cap, a
@@ -2312,10 +2314,10 @@ func workerReady(ctx context.Context, workerAddr, sessID, name, localPath string
 			return false
 		}
 		resp.Body.Close()
-		return resp.StatusCode == http.StatusOK
+		return resp.StatusCode == http.StatusOK && resp.ContentLength != 0
 	}
-	_, err := os.Stat(localPath)
-	return err == nil
+	st, err := os.Stat(localPath)
+	return err == nil && st.Size() > 0
 }
 
 // maxPlaylistBytes caps the playlist/metadata body read from the worker. Real

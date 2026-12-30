@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { historyApi, assetUrl, type WatchHistoryItem } from '#lib/api.ts';
+  import { historyApi, artworkUrl, type WatchHistoryItem } from '#lib/api.ts';
   import { itemHref } from '#lib/itemHref.ts';
   import { t, i18n, type MessageKey, type Translator } from '#lib/i18n/index.svelte.ts';
 
@@ -112,7 +112,7 @@
         <a class="history-row" href={itemHref(item.type, item.media_id)}>
           <div class="thumb-cell">
             {#if item.thumb_path}
-              <img src={assetUrl(`/artwork/${encodeURI(item.thumb_path)}?w=150`)} alt={item.title} loading="lazy" />
+              <img src={artworkUrl(item.thumb_path, item.updated_at, 150)} alt={item.title} loading="lazy" />
             {:else}
               <div class="thumb-blank">
                 <span>{item.title[0]?.toUpperCase() ?? '?'}</span>
@@ -123,7 +123,7 @@
           <div class="info-cell">
             <div class="info-title">{item.title}</div>
             <div class="info-meta">
-              <span class="type-badge" style="color:{badgeColor}; border-color:{badgeColor}">{badge ? $i18n(badge.labelKey) : item.type}</span>
+              <span class="type-badge" style="--type:{badgeColor}">{badge ? $i18n(badge.labelKey) : item.type}</span>
               {#if item.year}<span class="meta-year">{item.year}</span>{/if}
             </div>
           </div>
@@ -184,7 +184,7 @@
   .skeleton-list { display: flex; flex-direction: column; gap: 1px; }
   .skeleton-row {
     height: 64px;
-    background: linear-gradient(90deg, var(--bg-elevated) 25%, #16161f 50%, var(--bg-elevated) 75%);
+    background: linear-gradient(90deg, var(--bg-elevated) 25%, var(--bg-hover) 50%, var(--bg-elevated) 75%);
     background-size: 200% 100%;
     animation: shimmer 1.4s infinite;
     border-radius: 8px;
@@ -209,7 +209,7 @@
     border: 1px solid var(--border);
     border-radius: 12px;
     overflow: hidden;
-    background: rgba(255,255,255,0.015);
+    background: var(--bg-elevated);
   }
 
   .history-row {
@@ -223,7 +223,7 @@
     border-bottom: 1px solid var(--bg-hover);
   }
   .history-row:last-child { border-bottom: none; }
-  .history-row:hover { background: rgba(255,255,255,0.035); }
+  .history-row:hover { background: var(--bg-hover); }
 
   /* Thumbnail */
   .thumb-cell { flex: 0 0 48px; }
@@ -244,7 +244,7 @@
     border-radius: 4px;
     font-size: 0.7rem;
     font-weight: 700;
-    color: var(--border-strong);
+    color: color-mix(in srgb, var(--border-strong) var(--dark-share), var(--text-secondary));
   }
 
   /* Info */
@@ -269,7 +269,8 @@
     text-transform: uppercase;
     letter-spacing: 0.06em;
     padding: 0.1rem 0.35rem;
-    border: 1px solid;
+    color: color-mix(in srgb, var(--type) var(--dark-share), var(--text-primary));
+    border: 1px solid var(--type);
     border-radius: 3px;
     opacity: 0.8;
   }

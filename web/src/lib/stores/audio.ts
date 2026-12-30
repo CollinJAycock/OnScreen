@@ -13,6 +13,7 @@ export interface AudioTrack {
   artist?: string;
   artistId?: string;
   posterPath?: string; // album poster, used by the player chrome
+  posterVersion?: number; // the album's updated_at, see artworkUrl
   // ReplayGain tags of the file (replayGainFromFile(itemFile)). Queue
   // builders that already hold the ItemDetail set it; left undefined, the
   // browser player looks the tags up itself before the track starts.

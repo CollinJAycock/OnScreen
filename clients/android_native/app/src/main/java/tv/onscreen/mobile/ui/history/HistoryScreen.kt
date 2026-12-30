@@ -129,6 +129,7 @@ fun HistoryScreen(
                                 serverUrl = ui.serverUrl,
                                 path = item.thumb_path,
                                 contentDescription = item.title,
+                                version = item.updated_at,
                             )
                             Spacer(Modifier.width(12.dp))
                             Column {
@@ -152,7 +153,7 @@ fun HistoryScreen(
  *  surface-variant placeholder when artwork or the server URL is
  *  missing. */
 @Composable
-private fun PosterThumb(serverUrl: String, path: String?, contentDescription: String?) {
+private fun PosterThumb(serverUrl: String, path: String?, contentDescription: String?, version: Any? = null) {
     Box(
         modifier = Modifier
             .width(40.dp)
@@ -162,7 +163,7 @@ private fun PosterThumb(serverUrl: String, path: String?, contentDescription: St
     ) {
         if (!path.isNullOrBlank() && serverUrl.isNotEmpty()) {
             AsyncImage(
-                model = artworkUrl(serverUrl, path, width = 120),
+                model = artworkUrl(serverUrl, path, width = 120, version = version),
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

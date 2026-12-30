@@ -228,7 +228,7 @@
   <div class="cover-meta">
     <p>Covers OnScreen server v2.6 and the apps released with it: web, Android TV / Google TV, Fire TV, Android phone,
     Samsung (Tizen), LG (webOS), Xbox and Roku. Updated in December 2026 for v3.3's night mode, playback speed for
-    films and shows, and IMDb, Rotten Tomatoes and Metacritic scores in every app, and for v3.2's subtitles by language and two-factor changes.</p>
+    films and shows, and IMDb, Rotten Tomatoes and Metacritic scores, and for v3.2's subtitles by language and two-factor changes.</p>
     <p>Screens in this guide come from a test server. Your server's libraries, titles and some buttons will differ.</p>
   </div>
 </div>
@@ -358,12 +358,15 @@ history, resume points, favorites and ratings from the server.</p>
   <tr><td>Roku</td><td>Roku devices</td><td>The Roku Channel Store, in the US, Canada and the UK.</td></tr>
   <tr><td>Xbox</td><td>Xbox consoles</td><td>The Microsoft Store.</td></tr>
   <tr><td>Samsung TV (Tizen)</td><td>Samsung smart TVs from 2020 on</td><td>Waiting for Samsung's review. Ask your admin.</td></tr>
-  <tr><td>LG TV (webOS)</td><td>LG 4K (UHD) TVs with webOS 6 or later</td><td>Waiting for LG's review. Ask your admin.</td></tr>
+  <tr><td>LG TV (webOS)</td><td>LG smart TVs from 2021 on (webOS 6 or later)</td><td>Waiting for LG's review. Ask your admin.</td></tr>
   <tr><td>Kodi</td><td>Kodi 20 or later</td><td>An add-on, from <code>https://on-screen.tv/kodi/</code>.</td></tr>
   <tr><td>Desktop</td><td>Windows and Linux</td><td>From <code>https://on-screen.tv</code>, under Apps.</td></tr>
 </table>
 <p class="small">Store availability is as of December 2026. The desktop app shows the web app in its own window and adds a
 high-quality music engine (see <a href="#s4-5">4.5</a>).</p>
+<p>The web and Xbox apps get new features when your server is updated. The other apps get them later, with an update of
+their own: if yours has no <span class="ui">Night mode</span>, it hasn't had that update yet. Samsung TVs and Roku can't
+change the speed of a video at all, and the IMDb, RT and Metacritic scores show only where your admin has set them up.</p>
 
 <h2 id="s1-3"><span class="num">1.3</span>Signing in on the web</h2>
 <ol class="steps">
@@ -461,8 +464,7 @@ your server's admin.</p>
   <tr><td>Android TV, Fire TV</td><td>Settings ▸ Account ▸ <span class="ui">Log out</span> or <span class="ui">Change server</span>.</td></tr>
   <tr><td>Android phone</td><td>⋮ ▸ Settings ▸ Account ▸ <span class="ui">Sign out</span> or <span class="ui">Forget server</span>.
   Both also remove the downloads saved on the phone.</td></tr>
-  <tr><td>Roku</td><td>There is no sign-out on Roku. Sign the Roku out from another device's
-  <a href="#s9-3">Signed-in devices</a> list.</td></tr>
+  <tr><td>Roku</td><td>Settings ▸ <span class="ui">Sign out</span> or <span class="ui">Forget server</span>.</td></tr>
 </table>
 <p>You can sign any device out remotely from <span class="ui">Account</span> ▸ <span class="ui">Signed-in devices</span>
 in the web app (see <a href="#s9-3">9.3</a>).</p>
@@ -581,7 +583,8 @@ where you left off.</figcaption></figure>
 <ul>
   <li><strong>Ratings:</strong> the year and content rating, then scores such as ★ (critics), 👥 (audience) and
   OnScreen (other users on your server). Where your admin has set it up, you'll also see IMDb, Rotten Tomatoes (RT) and
-  Metacritic scores, in every app; on the web the IMDb score links to IMDb.</li>
+  Metacritic scores; on the web the IMDb score links to IMDb. The other apps show them once they have had their
+  update (<a href="#s1-2">1.2</a>), Kodi only for the film that is playing.</li>
   <li><strong>Your rating:</strong> click a star to rate the title for yourself. Click your current star (or
   <span class="ui">clear</span>) to remove it.</li>
   <li><strong>Studio or network</strong> names link to a page of everything from that studio (<a href="#s2-7">2.7</a>).</li>
@@ -714,7 +717,7 @@ preview picture of that moment.</figcaption></figure>
   <tr><td>Audio track</td><td>Choose the track (<a href="#s3-4">3.4</a>) and turn night mode on or off.</td></tr>
   <tr><td>Play on another device</td><td>See <a href="#s3-9">3.9</a>.</td></tr>
   <tr><td>Report a problem</td><td>The flag icon (<a href="#s3-12">3.12</a>).</td></tr>
-  <tr><td>Cast to TV</td><td>Chromecast, in Chrome and Edge, when the file can be cast (<a href="#s3-9">3.9</a>).</td></tr>
+  <tr><td>Cast to TV</td><td>Chromecast, in Chrome and Edge (<a href="#s3-9">3.9</a>).</td></tr>
   <tr><td>Version</td><td>Only when the title has more than one version (<a href="#s3-3">3.3</a>).</td></tr>
   <tr><td>Quality</td><td>See <a href="#s3-8">3.8</a>.</td></tr>
   <tr><td>Playback speed</td><td>The dial icon: 0.5&times; to 2&times;, with voices at their normal pitch. It carries into the
@@ -757,13 +760,13 @@ copy. When it does:</p>
 A version marked <span class="ui">DAMAGED</span> (or "⚠ file may be damaged" on the page) failed the server's file check
 and may not play properly.</p>
 <p><strong>Multi-part movies</strong> (a film stored as two or more files, such as CD1 and CD2) play as one movie on every
-app, with one seek bar and one running time. The version menu shows them as "· 2 parts". They can't be cast.</p>
+app, with one seek bar and one running time. The version menu shows them as "· 2 parts".</p>
 <p><strong>Multi-episode files</strong> (one file holding two episodes) show as "E1–E2" or "S1 · E1–E2", count as both
 episodes, and are followed by the next episode after the range (E3).</p>
 
 <h2 id="s3-4"><span class="num">3.4</span>Audio tracks</h2>
-<p>When a file has more than one audio track (another language, or a commentary), the web player shows an
-<span class="ui">Audio track</span> button. Each track is listed by its name and language, with the channel count. OnScreen
+<p>The web player's <span class="ui">Audio track</span> button is there for every video with sound. It lists the file's audio
+tracks (another language, say, or a commentary), each by its name and language, with the channel count. OnScreen
 picks your preferred audio language automatically if one is set (<a href="#s9-6">9.6</a>).</p>
 <figure class="w80"><img src="img/web-audio-menu.jpg" alt="Audio track menu"><figcaption><b>Audio track menu</b> in the web
 player.</figcaption></figure>
@@ -842,7 +845,7 @@ If OCR isn't installed on the server, it says so.</p>
   <tr><td>Android TV, Fire TV</td><td>Appears about 25 seconds before the end with a 10-second countdown:
   <span class="ui">Play Now</span> or <span class="ui">Cancel</span>.</td></tr>
   <tr><td>Phone</td><td>Appears in the last 25 seconds with <span class="ui">Play now</span> and <span class="ui">Dismiss</span>; no countdown.</td></tr>
-  <tr><td>Roku</td><td>Appears 25 seconds before the end; <kbd>OK</kbd> plays now, and the next episode starts when this one ends.</td></tr>
+  <tr><td>Roku</td><td>Appears 25 seconds before the end; <kbd>↓</kbd> plays now, and the next episode starts when this one ends.</td></tr>
 </table>
 <p>Music tracks and audiobook chapters simply follow on, with no card.</p>
 
@@ -876,18 +879,16 @@ it is converted too, so playback away from home may look softer than at home.</p
 </ol>
 <figure class="w70"><img src="img/web-play-on.jpg" alt="Play on menu"><figcaption><b>Play on.</b> When no other device has
 been seen recently, the menu says so.</figcaption></figure>
-<p>The list shows your own devices that have played something in the last 30 days. The LG, Samsung, Xbox, Android TV and
-Fire TV apps can receive. The phone and Roku can't.</p>
+<p>The list shows your own devices that have played something in the last 30 days. The LG, Samsung, Xbox, Android TV, Fire TV
+and Roku apps and the Kodi add-on can receive. The phone can't.</p>
 <h3>Chromecast</h3>
 <ul>
-  <li><strong>Web:</strong> in Chrome or Edge, a <span class="ui">Cast to TV</span> button appears for files that can play
-  directly on a Chromecast (MP4, M4V, MOV or WebM with H.264 or HEVC video). Casting starts where you are and pauses the
-  browser.</li>
-  <li><strong>Phone:</strong> the player has a Cast button. It sends the original file (H.264 or HEVC video in MP4, M4V, MOV
-  or WebM, and common music formats). Subtitles aren't sent.</li>
+  <li><strong>Web:</strong> in Chrome or Edge, the player has a <span class="ui">Cast to TV</span> button. Casting starts
+  where you are and pauses the browser.</li>
+  <li><strong>Phone:</strong> the player has a Cast button, for music as well.</li>
 </ul>
-<div class="note"><p>Casting sends the original file, so a video above your <a href="#s9-2">playback quality</a> limit can't
-be cast. Multi-part movies can't be cast either.</p></div>
+<p>What the Chromecast can't play itself, the server converts for it. The audio track and subtitle you've chosen go along,
+and so does night mode. Only a damaged file, or a Dolby Vision film that your server can't convert, can't be cast.</p>
 
 <h2 id="s3-10"><span class="num">3.10</span>Sleep timer</h2>
 <p>The moon icon in the web player stops playback after <span class="ui">15 minutes</span>, <span class="ui">30 minutes</span>,
@@ -957,6 +958,11 @@ plus <span class="ui">Play All</span> and <span class="ui">Shuffle</span> on art
 <p>An <strong>album page</strong> shows the year, track count and length, with <span class="ui">▶ Play</span> and
 <span class="ui">Instant mix</span>. Albums on more than one disc are split under <span class="ui">Disc 1</span>,
 <span class="ui">Disc 2</span> and so on. Click a track number to play from that track.</p>
+<p>Of a long biography or description you see the beginning; <span class="ui">Show more</span> opens the rest. An admin
+can correct an artist or album with <span class="ui">Edit metadata</span> <span class="badge">NEW</span>, set another
+picture with <span class="ui">Change cover</span> or <span class="ui">Change picture</span>
+<span class="badge">NEW</span>, or have the pictures and texts looked up again with
+<span class="ui">Refresh metadata</span> <span class="badge">NEW</span>.</p>
 
 <h2 id="s4-3"><span class="num">4.3</span>The music player</h2>
 <figure><img src="img/web-album-playing.jpg" alt="Album page with the music player"><figcaption><b>Playing an album.</b> The
@@ -1056,8 +1062,9 @@ to the bookmark and sleep timer buttons.</figcaption></figure>
 <p>Bookmarks are listed on the book's page under <span class="ui">Bookmarks</span>. Click a bookmark's time to play from
 there, or use <span class="ui">Add note</span> / <span class="ui">Edit note</span> and <span class="ui">Delete</span>.
 The sleep timer can stop at the <span class="ui">End of chapter</span>.</p>
-<p class="small">Other apps: the phone has speed, bookmarks and a sleep timer. Android TV, Fire TV, LG, Samsung and Xbox
-have speed (on LG, Samsung and Xbox press <kbd>↓</kbd> during an audiobook). Roku plays audiobooks at normal speed only.</p>
+<p class="small">Other apps: the phone has speed, bookmarks and a sleep timer. Android TV, Fire TV, LG, Samsung, Xbox
+and Roku have speed (on LG, Samsung and Xbox press <kbd>↓</kbd> during an audiobook; on Roku press <kbd>↓</kbd>, and if the
+list of chapters opens, <kbd>→</kbd>).</p>
 
 <h2 id="s5-2"><span class="num">5.2</span>Podcasts</h2>
 <p>Podcast libraries list shows; open one to see its <span class="ui">Episodes</span>, newest first, with the date and
@@ -1522,7 +1529,7 @@ them <span class="ui">Discover</span> (requests), <span class="ui">Live TV</span
   <li><strong>Playback speed</strong> for films and shows is on LG and Xbox. Samsung TVs can't change the speed of a video. On
   Xbox, speeds below 1&times; aren't offered while the server is still converting the video.</li>
   <li><strong>Samsung:</strong> the slim Smart Remote has no colour, rewind or fast-forward buttons; use <kbd>↓</kbd> for the menus and
-  <kbd>CH ▲▼</kbd> for chapters. <kbd>Back</kbd> on Home closes the app.</li>
+  <kbd>CH ▲▼</kbd> for chapters. <kbd>Back</kbd> on Home asks <span class="ui">Exit OnScreen?</span>.</li>
   <li><strong>LG:</strong> the Magic Remote pointer also shows on-screen buttons (−10s, play, +10s, previous, next) and lets
   you click the seek bar. <kbd>Back</kbd> on Home asks <span class="ui">Exit OnScreen?</span>.</li>
   <li><strong>Xbox controller:</strong> <kbd>A</kbd> = OK (hold for options), <kbd>B</kbd> = Back, <kbd>X</kbd> = subtitles,
@@ -1541,11 +1548,11 @@ them <span class="ui">Discover</span> (requests), <span class="ui">Live TV</span
   <li><strong>Home</strong> rows: Continue Watching, Next Up, Plan to Watch, Trending and Recently Added. Press <kbd>↑</kbd>
   from the top row for <span class="ui">Libraries</span>, <span class="ui">Favorites</span>, <span class="ui">History</span>
   and <span class="ui">Search</span>.</li>
-  <li><strong>In the player:</strong> <kbd>★</kbd> opens the audio menu, <kbd>★</kbd> again the subtitles menu, and skips an
-  intro or credits when the skip button shows. <kbd>Back</kbd> stops playback and returns to Home. Seeking uses the Roku's
-  own controls.</li>
-  <li><strong>Night mode:</strong> in <span class="ui">Settings</span>, or in the player press <kbd>↓</kbd>, then
-  <kbd>→</kbd> past the tracks.</li>
+  <li><strong>In the player:</strong> <kbd>↓</kbd> opens a menu with the audio tracks, subtitles, chapters and night mode;
+  <kbd>←</kbd> and <kbd>→</kbd> move between them, and <kbd>Back</kbd> closes it. While a skip button or Up Next shows,
+  <kbd>↓</kbd> skips or plays the next episode. <kbd>Back</kbd> stops playback and returns to the page you came from. Seeking
+  uses the Roku's own controls.</li>
+  <li><strong>Night mode:</strong> also in <span class="ui">Settings</span>.</li>
 </ul>
 <ul>
   <li><strong>Settings:</strong> audio and subtitle language, <span class="ui">Show subtitles</span>
@@ -1573,7 +1580,7 @@ them <span class="ui">Discover</span> (requests), <span class="ui">Live TV</span
   <tr><td>Playback speed for films and shows</td><td>Yes</td><td>Yes</td><td>Yes</td><td>LG and Xbox</td><td>No</td></tr>
   <tr><td>Subtitle sync</td><td>Yes</td><td>No</td><td>No</td><td>No</td><td>No</td></tr>
   <tr><td>Downloads</td><td>Yes</td><td>No</td><td>Yes, offline</td><td>No</td><td>No</td></tr>
-  <tr><td>Casting / Play on</td><td>Both</td><td>Receives</td><td>Chromecast</td><td>Receives</td><td>No</td></tr>
+  <tr><td>Casting / Play on</td><td>Both</td><td>Receives</td><td>Chromecast</td><td>Receives</td><td>Receives</td></tr>
   <tr><td>Book reader</td><td>Yes</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
   <tr><td>Live TV</td><td>Yes</td><td>Google TV only</td><td>No</td><td>Yes</td><td>No</td></tr>
   <tr><td>Requests</td><td>Yes</td><td>No</td><td>No</td><td>Discover</td><td>No</td></tr>
@@ -1602,9 +1609,10 @@ them <span class="ui">Discover</span> (requests), <span class="ui">Live TV</span
 
 <h3>I can't hear what people say, but the action is too loud.</h3>
 <p>Turn on <span class="ui">Night mode</span> in the player (in the <span class="ui">Audio track</span> menu on the web,
-in <span class="ui">Audio</span> on the phone, its own button on TV apps). It makes loud scenes quieter and speech
-clearer, and that device remembers it. The sound is stereo while it's on, so turn it off to hear surround sound. If the
-app says it isn't available, ask your server's admin to update the server and its workers.</p>
+in <span class="ui">Audio</span> on the phone, its own button on the TV apps, and on Roku in <span class="ui">Settings</span> or
+under <kbd>↓</kbd> in the player). It makes loud scenes quieter and speech clearer, and that device remembers it. The sound is
+stereo while it's on, so turn it off to hear surround sound. If the app says it isn't available, ask your server's admin to
+update the server and its workers. If the app has no Night mode at all, it needs an update of its own.</p>
 
 <h3>Subtitles are out of sync.</h3>
 <p>In the web player, use the <span class="ui">Sync</span> row in the Subtitles menu (<a href="#s3-5">3.5</a>). It only lasts
@@ -1653,9 +1661,8 @@ account. If you can make requests, search for the title and ask for it (<a href=
 <p>Usually yes, up to your account's stream limit. Opening the same title on a second device takes over from the first.</p>
 
 <h3>Can I cast to a Chromecast?</h3>
-<p>From the web app in Chrome or Edge, or from the phone app, when the file can play directly on the Chromecast and is
-within your Playback quality limit (<a href="#s3-9">3.9</a>). Otherwise use <span class="ui">Play on…</span> to send it to an
-OnScreen TV app.</p>
+<p>Yes, from the web app in Chrome or Edge and from the phone app (<a href="#s3-9">3.9</a>). The server converts what the
+Chromecast can't play itself.</p>
 
 <h3>My music is louder or quieter from track to track.</h3>
 <p>Turn on ReplayGain (<a href="#s4-5">4.5</a>). It's set separately in each browser and on the phone.</p>

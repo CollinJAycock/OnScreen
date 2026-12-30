@@ -20,7 +20,7 @@ import (
 // interface so the scanner doesn't import the studios service or gen.
 type ItemExtrasStore interface {
 	// SetItemExtraArt stores library-relative art paths; nil keeps the
-	// stored one.
+	// stored one, and "" clears it.
 	SetItemExtraArt(ctx context.Context, itemID uuid.UUID, logo, banner, disc *string) error
 	// SetItemStudios replaces an item's studios (kind "studio" or
 	// "network") with list, in order.
@@ -90,7 +90,8 @@ type extrasInput struct {
 	dir string
 	// idQualified prefixes downloaded file names with the item id: music
 	// folders are shared in flat layouts (several albums in one artist
-	// folder), where a bare disc.png would belong to all of them.
+	// folder), where a bare disc.png would belong to all of them. So are
+	// those of films and shows that lie in one folder (artPlace).
 	idQualified bool
 	// noLocal skips the Kodi-name lookup (the folder is shared with other
 	// items, so a bare disc.png there can't be told apart).
@@ -116,6 +117,9 @@ type extrasInput struct {
 	// force re-downloads provider art over an existing file (Fix Match,
 	// where the old file belongs to the wrong title).
 	force bool
+	// clear has a slot lose its picture if there is none for it: the one that it
+	// has is another title's.
+	clear bool
 }
 
 // applyExtras fills an item's extra artwork and studios. Every failure is
@@ -171,8 +175,9 @@ func (e *Enricher) applyExtraArt(ctx context.Context, in extrasInput) {
 	}
 
 	var remote metadata.ExtraArt
+	asked := true
 	if len(found) < len(in.slots) && !in.localOnly {
-		remote = e.lookupExtraArt(ctx, in)
+		remote, asked = e.lookupExtraArt(ctx, in)
 		if remote.BannerURL == "" {
 			remote.BannerURL = in.bannerFallback
 		}
@@ -183,6 +188,9 @@ func (e *Enricher) applyExtraArt(ctx context.Context, in extrasInput) {
 		}
 		u := remoteURLFor(slot, remote)
 		if u == "" {
+			if in.clear && asked {
+				found[slot] = ""
+			}
 			continue
 		}
 		name := slot.saveBase + artExt(u, slot.saveExt)
@@ -211,6 +219,10 @@ func (e *Enricher) applyExtraArt(ctx context.Context, in extrasInput) {
 		default:
 			continue
 		}
+		if abs == "" {
+			*dest = &abs
+			continue
+		}
 		e.setRelPath(dest, abs)
 	}
 	if logo == nil && banner == nil && disc == nil {
@@ -221,20 +233,18 @@ func (e *Enricher) applyExtraArt(ctx context.Context, in extrasInput) {
 	}
 }
 
-// lookupExtraArt asks fanart.tv for the item's art in the library language.
-func (e *Enricher) lookupExtraArt(ctx context.Context, in extrasInput) metadata.ExtraArt {
+// lookupExtraArt asks fanart.tv for the item's art in the library language. ok is false
+// if that failed.
+func (e *Enricher) lookupExtraArt(ctx context.Context, in extrasInput) (art metadata.ExtraArt, ok bool) {
 	if e.extraArtFn == nil {
-		return metadata.ExtraArt{}
+		return art, true
 	}
 	agent := e.extraArtFn()
 	if agent == nil {
-		return metadata.ExtraArt{}
+		return art, true
 	}
 	lang := e.libraryLanguage(ctx, in.item.LibraryID)
-	var (
-		art metadata.ExtraArt
-		err error
-	)
+	var err error
 	switch in.item.Type {
 	case "movie":
 		art, err = agent.MovieArt(ctx, in.tmdbID, in.imdbID, lang)
@@ -247,9 +257,9 @@ func (e *Enricher) lookupExtraArt(ctx context.Context, in extrasInput) metadata.
 	}
 	if err != nil {
 		e.logger.WarnContext(ctx, "fanart.tv lookup failed", "item_id", in.item.ID, "err", err)
-		return metadata.ExtraArt{}
+		return metadata.ExtraArt{}, false
 	}
-	return art
+	return art, true
 }
 
 // libraryLanguage returns the library's metadata language ("" when unknown).
@@ -377,13 +387,7 @@ func (e *Enricher) finishMovie(ctx context.Context, itemID uuid.UUID, file *medi
 		force:  force,
 	}
 	if file != nil {
-		in.dir = filepath.Dir(file.FilePath)
-		// A movie file sitting in the library root shares its folder with
-		// every other such movie: a bare clearlogo.png there can't be told
-		// apart, so neither read nor write one.
-		if e.isScanRoot(in.dir) {
-			in.slots = nil
-		}
+		in.at(e.filmPlace(ctx, item, file))
 	}
 	if result != nil {
 		if in.imdbID == "" {
@@ -411,18 +415,21 @@ func (e *Enricher) localExtraArt(ctx context.Context, item *media.Item, file *me
 	in := extrasInput{item: item, localOnly: true}
 	switch item.Type {
 	case "movie":
-		in.dir = filepath.Dir(file.FilePath)
+		in.at(e.filmPlace(ctx, item, file))
 		in.slots = []*artSlot{&logoSlot, &bannerSlot, &discSlot}
 	case "show":
-		in.dir = showDirFromFile(file.FilePath)
+		in.at(e.showPlace(ctx, item, file))
 		in.slots = []*artSlot{&logoSlot, &bannerSlot}
 	default:
 		return
 	}
-	if e.isScanRoot(in.dir) {
-		return
-	}
 	e.applyExtras(ctx, in)
+}
+
+// at sets the folder. If others share it, a bare clearlogo.png there can't be told
+// apart, so none is read or written; the downloads have the item's id in their names.
+func (in *extrasInput) at(place artPlace) {
+	in.dir, in.idQualified, in.noLocal = place.dir, !place.own, !place.own
 }
 
 // finishShow is finishMovie for shows: networks, logo and banner (fanart.tv
@@ -442,10 +449,7 @@ func (e *Enricher) finishShow(ctx context.Context, itemID uuid.UUID, file *media
 		force:  force,
 	}
 	if file != nil {
-		in.dir = showDirFromFile(file.FilePath)
-		if e.isScanRoot(in.dir) {
-			in.slots = nil
-		}
+		in.at(e.showPlace(ctx, item, file))
 	}
 	if result != nil {
 		if in.tvdbID == 0 {

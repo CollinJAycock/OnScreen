@@ -264,7 +264,7 @@ func TestProcessFile_OrphanEpisodeHeal(t *testing.T) {
 				t.Errorf("call[0]: got type %q title %q, want show %q", svc.hierarchyCalls[0].Type, svc.hierarchyCalls[0].Title, wantShow)
 			}
 			// A file directly in the library root gets no folder hint: a
-			// root-as-prefix hint would let FindShowByFolderPrefix attach
+			// root-as-prefix hint would let ListShowsInFolder attach
 			// the whole all-orphan set to whichever show chained first (see
 			// showFolderHint). A file under its show folder gets that
 			// folder, trailing separator included.

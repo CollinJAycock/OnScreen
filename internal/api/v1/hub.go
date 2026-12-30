@@ -246,7 +246,7 @@ func (h *HubHandler) collectionRows(ctx context.Context, maxRank *int32, labels 
 				Year:       intPtrFrom32(it.Year),
 				PosterPath: it.PosterPath,
 				DurationMS: it.DurationMs,
-				UpdatedAt:  timestamptzToMilli(it.AddedAt),
+				UpdatedAt:  timestamptzToMilli(it.UpdatedAt),
 			})
 			if len(row.Items) >= hubCollectionRowLimit {
 				break
@@ -284,7 +284,11 @@ type HubItem struct {
 	ThumbPath    *string `json:"thumb_path,omitempty"`
 	ViewOffsetMS *int64  `json:"view_offset_ms,omitempty"`
 	DurationMS   *int64  `json:"duration_ms,omitempty"`
-	UpdatedAt    int64   `json:"updated_at"`
+	// UpdatedAt is the version of the pictures: clients put it into their
+	// addresses (?v=), so that a replaced one has another address. It is when
+	// the item last changed or, if that is later, the show or season whose
+	// picture stands in for its own.
+	UpdatedAt int64 `json:"updated_at"`
 	// Episode tiles in Next Up: the show the episode belongs to and its
 	// position within it (0 when the scanner recorded no number).
 	ShowID        *string `json:"show_id,omitempty"`
@@ -601,9 +605,9 @@ func (h *HubHandler) Get(w http.ResponseWriter, r *http.Request) {
 						continue
 					}
 					if p, ok := posters[id]; ok {
-						pp := p
-						items[i].PosterPath = &pp
-						items[i].ThumbPath = &pp
+						items[i].PosterPath = &p.path
+						items[i].ThumbPath = &p.path
+						items[i].UpdatedAt = max(items[i].UpdatedAt, p.updatedAt)
 					}
 				}
 			}

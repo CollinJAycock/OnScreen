@@ -294,6 +294,69 @@ UPDATE recordings
 SET status = 'failed', error = $2, updated_at = NOW()
 WHERE id = $1;
 
+-- name: GetRecordingByFile :one
+-- The recording a file is of. Up to v2.4 two users' recordings of one programme
+-- could share a file.
+SELECT id, title, subtitle, season_num, episode_num, starts_at, status
+FROM recordings
+WHERE file_path = $1
+ORDER BY (status = 'recording') DESC, created_at
+LIMIT 1;
+
+-- name: ListRecordingFiles :many
+-- The active files of a DVR library with the item each is on, also a deleted
+-- one, and with its recording if there is one (media.Service.GiveRecordingsOwnItems).
+-- item_named: the item's title is TMDB's or an admin's. item_files: how many of
+-- these files the item has.
+SELECT mf.id AS file_id, mf.file_path,
+       mi.id AS item_id, mi.type AS item_type, mi.title AS item_title,
+       (mi.tmdb_id IS NOT NULL OR 'title' = ANY(mi.locked_fields))::boolean AS item_named,
+       (mi.deleted_at IS NOT NULL)::boolean AS item_deleted,
+       (SELECT COUNT(*) FROM media_files o
+        WHERE o.media_item_id = mi.id AND o.status = 'active') AS item_files,
+       r.id AS recording_id, r.item_id AS linked_item_id, r.title, r.subtitle,
+       r.season_num, r.episode_num, r.starts_at, r.status
+FROM media_files mf
+JOIN media_items mi ON mi.id = mf.media_item_id
+LEFT JOIN recordings r ON r.file_path = mf.file_path
+WHERE mi.library_id = $1
+  AND mf.status = 'active'
+ORDER BY COALESCE(r.starts_at, mf.created_at), mf.id;
+
+-- name: MoveRecordingFile :exec
+-- Files a recording under an item of its own, which may be the one it is on. The
+-- item then counts as added to the library when the file was.
+WITH file AS (
+    UPDATE media_files
+    SET media_item_id = sqlc.arg(media_item_id)
+    WHERE media_files.id = sqlc.arg(id)
+    RETURNING media_files.created_at
+)
+UPDATE media_items
+SET created_at = file.created_at,
+    deleted_at = NULL,
+    updated_at = NOW()
+FROM file
+WHERE media_items.id = sqlc.arg(media_item_id)
+  AND (media_items.created_at <> file.created_at OR media_items.deleted_at IS NOT NULL);
+
+-- name: RenameRecordingItem :exec
+-- Names a recording's library item (see media.Recording). The type goes with the
+-- title: an item with nothing but a title is a film, and TMDB is asked about it.
+UPDATE media_items
+SET type                    = $2,
+    title                   = $3,
+    sort_title              = CASE WHEN 'sort_title' = ANY(locked_fields) THEN sort_title ELSE $3 END,
+    originally_available_at = COALESCE(originally_available_at, sqlc.arg('aired_on')::date),
+    updated_at              = NOW()
+WHERE id = $1;
+
+-- name: SetRecordingItem :exec
+-- Links a finished recording to the library item that its file is on.
+UPDATE recordings
+SET item_id = $2, updated_at = NOW()
+WHERE id = $1 AND status = 'completed';
+
 -- name: DeleteRecording :exec
 -- Hard delete. UI uses this for scheduled/failed rows; completed rows
 -- should go through the media-items delete path to remove the on-disk

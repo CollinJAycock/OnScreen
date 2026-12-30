@@ -87,7 +87,8 @@ def test_library_page_with_next_page(kodi, server):
     sign_in(kodi)
     kodi["addon"].settings["page_size"] = 50
     items = [
-        {"id": "m%d" % i, "type": "movie", "title": "Movie %d" % i, "poster_path": "M/%d.jpg" % i} for i in range(50)
+        {"id": "m%d" % i, "type": "movie", "title": "Movie %d" % i, "poster_path": "M/%d.jpg" % i, "updated_at": 7}
+        for i in range(50)
     ]
     server.routes[("GET", "/api/v1/libraries/L1/items")] = (200, {"data": items, "meta": {"total": 120}})
     kodi["gui"].Window().setProperty("onscreen.artport", "52872")
@@ -97,7 +98,7 @@ def test_library_page_with_next_page(kodi, server):
     first_url, first_li, folder = d[0]
     assert not folder and first_li.props["IsPlayable"] == "true"
     assert params(first_url) == {"action": "play", "id": "m0", "s": "video"}
-    assert first_li.art["poster"] == "http://127.0.0.1:52872/artwork/M/0.jpg?w=500"
+    assert first_li.art["poster"] == "http://127.0.0.1:52872/artwork/M/0.jpg?w=500&v=7"
     nxt_url, nxt_li, nxt_folder = d[-1]
     assert nxt_folder and nxt_li.label == "Next page (50 of 120)"
     assert params(nxt_url)["offset"] == "50"
@@ -109,11 +110,17 @@ def test_artwork_without_the_proxy_uses_the_asset_token(kodi, server):
     sign_in(kodi, asset="AT")
     server.routes[("GET", "/api/v1/items/s1/children")] = (
         200,
-        {"data": [{"id": "x", "type": "season", "index": 1, "poster_path": "TV/S/p.jpg"}]},
+        {
+            "data": [
+                {"id": "x", "type": "season", "index": 1, "poster_path": "TV/S/p.jpg", "updated_at": 7},
+                {"id": "y", "type": "season", "index": 2, "poster_path": "TV/S/q.jpg"},  # an older server
+            ]
+        },
     )
     run("action=children&id=s1")
     li = kodi["plugin"].directory[0][1]
-    assert li.art["poster"] == server.url + "/artwork/TV/S/p.jpg?w=500&token=AT"
+    assert li.art["poster"] == server.url + "/artwork/TV/S/p.jpg?w=500&v=7&token=AT"
+    assert kodi["plugin"].directory[1][1].art["poster"] == server.url + "/artwork/TV/S/q.jpg?w=500&token=AT"
     assert li.label == "Season 1"
 
 

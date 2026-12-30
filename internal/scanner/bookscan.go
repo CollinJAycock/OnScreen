@@ -4,12 +4,15 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"image/jpeg"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -39,8 +42,13 @@ const maxBookEntryBytes = 100 << 20
 // pages or, for EPUB, total spine sections). 0 means the file was
 // unreadable or empty — surfaced in the API as duration_ms=0 and
 // rendered as "empty" in the reader.
-func (s *Scanner) processBook(ctx context.Context, libraryID uuid.UUID, path string, roots []string) (*media.Item, error) {
+//
+// own is the item that a known file is on (ownItem).
+func (s *Scanner) processBook(ctx context.Context, libraryID uuid.UUID, path string, roots []string, own *uuid.UUID) (*media.Item, error) {
 	title := parseBookTitle(path)
+	if !isEPUB(path) {
+		title = bookTitle(path, roots)
+	}
 	if title == "" {
 		title = filepath.Base(path)
 	}
@@ -54,6 +62,7 @@ func (s *Scanner) processBook(ctx context.Context, libraryID uuid.UUID, path str
 		Title:      title,
 		SortTitle:  sortTitle(title),
 		DurationMS: &pagesMS,
+		FilePath:   path,
 	}
 	// An EPUB names itself: its OPF's title wins over the filename, and
 	// its author and description fill the row (author in original_title,
@@ -72,12 +81,40 @@ func (s *Scanner) processBook(ctx context.Context, libraryID uuid.UUID, path str
 			}
 		}
 	}
-	item, err := s.media.FindOrCreateItem(ctx, p)
-	if err != nil {
-		return nil, err
+	item := s.ownItem(ctx, libraryID, own, "book")
+	if item == nil || isEPUB(path) && !s.takesTitle(ctx, item, p.Title) || !goesBy(item, p.Title) {
+		var err error
+		if item, err = s.media.FindOrCreateItem(ctx, p); err != nil {
+			return nil, err
+		}
 	}
+	s.setPageCount(ctx, item, path, pagesMS)
 	s.extractBookCover(ctx, item, path, roots)
 	return item, nil
+}
+
+// setPageCount gives a book the page count of its file as that is now: it can have
+// been replaced, or was half copied when it was first read. The readers show no page
+// past the count. A book with other files too keeps the count that it has, if any:
+// theirs can differ, and only one is stored.
+func (s *Scanner) setPageCount(ctx context.Context, book *media.Item, path string, pages int64) {
+	if book.DurationMS != nil && *book.DurationMS == pages {
+		return
+	}
+	files, err := s.media.GetFiles(ctx, book.ID)
+	if err != nil {
+		s.logger.WarnContext(ctx, "files of a book failed", "book_id", book.ID, "err", err)
+		return
+	}
+	others := slices.ContainsFunc(files, func(f media.File) bool { return f.FilePath != path })
+	if others && (pages == 0 || book.DurationMS != nil && *book.DurationMS > 0) {
+		return
+	}
+	if err := s.media.UpdateItemDuration(ctx, book.ID, pages); err != nil {
+		s.logger.WarnContext(ctx, "update page count failed", "book_id", book.ID, "pages", pages, "err", err)
+		return
+	}
+	book.DurationMS = &pages
 }
 
 // countBookPages dispatches on extension to the right counter. CBZ +
@@ -92,6 +129,22 @@ func countBookPages(path string) int {
 	default:
 		return countCBZPages(path)
 	}
+}
+
+// HasBookPages reports whether an open file is a comic or an EPUB with a page in it. It
+// goes by what is in the file: many a .cbr is a ZIP archive.
+func HasBookPages(f interface {
+	io.ReadSeeker
+	io.ReaderAt
+}, size int64) bool {
+	if r, err := zip.NewReader(f, size); err == nil {
+		if pkg, _, ok := readEpubPackage(r); ok && len(pkg.Spine.ItemRefs) > 0 {
+			return true
+		}
+		return slices.ContainsFunc(r.File, func(entry *zip.File) bool { return isCBZPageEntry(entry.Name) })
+	}
+	_, err := f.Seek(0, io.SeekStart)
+	return err == nil && rarHasPage(f)
 }
 
 // readFirstBookCover dispatches cover extraction by extension. EPUB
@@ -161,7 +214,7 @@ func (s *Scanner) extractBookCover(ctx context.Context, book *media.Item, cbzPat
 		}
 	}
 	if outData == nil {
-		// Not decodable here (a WebP, say): keep the original bytes, but
+		// Not decodable here (an AVIF, say): keep the original bytes, but
 		// only if a browser can show them as an image.
 		if !isRasterImage(imgBytes) {
 			s.logger.DebugContext(ctx, "book cover is not a raster image; skipped", "book_id", book.ID)
@@ -344,6 +397,42 @@ func (s *Scanner) healBookPoster(ctx context.Context, libraryType string, item *
 	s.logger.InfoContext(ctx, "book cover rewritten from the EPUB's embedded image", "book_id", item.ID)
 }
 
+// healPageCount counts the pages of a book that has none, for a file that the scan is
+// otherwise skipping. Up to v3.2.1, one that was half copied when it was first read
+// never got its page count, nor its cover. A file that can't be read is tried once per
+// process.
+func (s *Scanner) healPageCount(ctx context.Context, book *media.Item, file *media.File, path string, roots []string) {
+	if book.Type != "book" || !isBookFile(path) || book.DurationMS != nil && *book.DurationMS > 0 {
+		return
+	}
+	if _, seen := s.pagesCounted.LoadOrStore(file.ID, struct{}{}); seen {
+		return
+	}
+	if pages := countBookPages(path); pages > 0 {
+		s.setPageCount(ctx, book, path, int64(pages))
+		s.extractBookCover(ctx, book, path, roots)
+	}
+}
+
+// healBookStreams drops what ffprobe has said about a book. Up to v3.2.1 a scan asked it
+// about books too. An uncompressed comic was a video then ("mjpeg", with the size of a
+// page), and counted as one in the statistics.
+func (s *Scanner) healBookStreams(ctx context.Context, file *media.File, path string) {
+	if !isBookFile(path) {
+		return
+	}
+	probed, known := snapshotProbed(ctx, path, file.ID)
+	if !known {
+		probed = file.VideoCodec != nil || file.AudioCodec != nil || file.ResolutionW != nil
+	}
+	if !probed {
+		return
+	}
+	if err := s.media.ClearFileStreams(ctx, file); err != nil {
+		s.logger.WarnContext(ctx, "clear the streams of a book failed", "path", path, "file_id", file.ID, "err", err)
+	}
+}
+
 // healUnchangedBook gives an EPUB scanned before the scanner read OPF
 // metadata its title, author and description, in place, on an unchanged
 // file: the item keeps its id, so reading progress and history stay.
@@ -395,6 +484,59 @@ func (s *Scanner) healUnchangedBook(ctx context.Context, libraryType string, ite
 	}
 	*item = *updated
 	s.logger.InfoContext(ctx, "book named from its EPUB metadata", "item_id", item.ID, "title", item.Title)
+}
+
+// bookTitle is the title of a comic by its file. If that has nothing but a number
+// for a name, the folder says what it is the number of: "Batman/01.cbz" is
+// "Batman 01", and "One Piece/Volume 2/Chapter 12.cbz" "One Piece Volume 2
+// Chapter 12".
+func bookTitle(path string, roots []string) string {
+	title := parseBookTitle(path)
+	name := title
+	for dir := filepath.Dir(path); isNumberOnly(name) && !isLibraryRoot(dir, roots) && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		name = strings.Join(strings.Fields(strings.ReplaceAll(filepath.Base(dir), "_", " ")), " ")
+		title = name + " " + title
+	}
+	return title
+}
+
+// isNumberOnly reports whether a comic's name only says which one of a series it
+// is: "01", "Vol. 3", "v01c005", "Annual 2011", "第12話".
+func isNumberOnly(name string) bool {
+	words := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return !unicode.IsLetter(r) })
+	for _, word := range words {
+		switch word {
+		case "v", "vol", "volume", "c", "ch", "chap", "chapter", "issue", "no", "nr", "of", "book", "bk", "part", "pt",
+			"annual", "special", "extra", "omake", "prologue", "epilogue",
+			"第", "巻", "話", "回", "卷", "话", "集", "제", "권", "화":
+		default:
+			return false
+		}
+	}
+	return len(words) > 0 || strings.ContainsFunc(name, unicode.IsDigit)
+}
+
+// nameNumberedBook gives a comic that an older scanner has called "01", like its
+// file, its folder's name too (bookTitle). It reports whether the file has to be
+// read again: another item has that name already, and the file belongs there.
+func (s *Scanner) nameNumberedBook(ctx context.Context, item *media.Item, path string, roots []string) (again bool) {
+	if item.Type != "book" || isEPUB(path) || item.Title != parseBookTitle(path) || slices.Contains(item.LockedFields, "title") {
+		return false
+	}
+	title := bookTitle(path, roots)
+	if title == item.Title || !s.canName(ctx, item.ID, path, func(path string) string { return bookTitle(path, roots) }) {
+		return false
+	}
+	err := s.media.UpdateItemTitle(ctx, item.ID, title, sortTitle(title))
+	if errors.Is(err, media.ErrConflict) {
+		return true
+	}
+	if err != nil {
+		s.logger.WarnContext(ctx, "name comic failed", "item_id", item.ID, "title", title, "err", err)
+		return false
+	}
+	item.Title = title
+	return false
 }
 
 // parseBookTitle returns a clean title from a book file path. Strips

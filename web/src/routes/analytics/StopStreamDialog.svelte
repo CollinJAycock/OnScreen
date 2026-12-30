@@ -95,8 +95,8 @@
   }
   textarea:focus { outline: none; border-color: var(--accent); }
   .counter { font-size: 0.68rem; color: var(--text-muted); text-align: right; }
-  .counter.over { color: #f87171; }
-  .err { font-size: 0.75rem; color: #f87171; margin: 0; }
+  .counter.over { color: var(--error); }
+  .err { font-size: 0.75rem; color: var(--error); margin: 0; }
   .actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.4rem; }
   .btn {
     padding: 0.4rem 0.9rem; border-radius: 6px; font-size: 0.8rem; cursor: pointer;

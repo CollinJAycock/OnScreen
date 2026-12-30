@@ -2,7 +2,7 @@
 
 A modern, open-source media server. PostgreSQL-native. Single binary. Native clients across web, desktop, TV, and phone.
 
-> **Status:** v3.2.1 is the current release, a fix for PIN sign-in on the Xbox app and Steam Deck TV mode ([docs/releases/v3.2.1.md](docs/releases/v3.2.1.md)). Coming from v3.1, read [docs/releases/v3.2.0.md](docs/releases/v3.2.0.md) and the upgrade notes in [CHANGELOG.md](CHANGELOG.md) first: the first start re-seals 2FA secrets and runs watch-history retention. New in v3.2: a **security and performance review of the whole server** with all 65 findings fixed (sign-in, two-factor, backups, object storage, linked media, crafted files), **faster grids, Continue Watching and directory scans**, **watch-history retention that works again**, and **remuxed MP4s that play on Roku**. v3.1 brought: the **desktop app plays video again**; **English audio and subtitles by default**, with subtitles **when the audio isn't in your language**; a **resume floor** so a few seconds of a film don't put it in Continue Watching; **ffmpeg 9.1**; **Intel and AMD GPU drivers in the Docker image** (not yet tested on hardware); and files that fail to play are **checked for damage** at once. Since v2.4, a breaking API change lands only when every first-party client moves with it (see [docs/server-lock.md](docs/server-lock.md)); v3 removes only routes and fields that no OnScreen app used. A private beta is running. v3.0 brought: the apps and the server's own text in **Spanish and Simplified Chinese** (machine translations; corrections welcome); **Dolby Vision profile 5 tone-mapped to SDR**; **Dolby audio encoded for AV receivers**; **search that forgives partial words, accents and typos**, with search inside a library and an **A–Z rail**; Dolby Vision profile 7 → 8.1 in the standard Docker image; **DSD** in the desktop app and **Steam Deck TV mode**; and a security review of the whole server and every client. Headline v2.7: **plugin metadata and scheduled tasks**; **audio passthrough on full transcodes** and video profile/level matching; a **default database backup** task with a restore drill; a **monitoring pack**; the **Xbox app plays HEVC, HDR10 and Dolby Vision**; and Roku seek thumbnails. Per-platform store-submission state in [docs/comparison-matrix.md](docs/comparison-matrix.md).
+> **Status:** v3.3.0 is the current release ([docs/releases/v3.3.0.md](docs/releases/v3.3.0.md)). From v3.2 there are no migrations and nothing to configure. Coming from v3.1 or older, read [docs/releases/v3.2.0.md](docs/releases/v3.2.0.md) and the upgrade notes in [CHANGELOG.md](CHANGELOG.md) first: the first start re-seals 2FA secrets and runs watch-history retention. New in v3.3: **night mode** (quieter loud scenes, clearer speech), a **playback speed for video**, **IMDb, Rotten Tomatoes and Metacritic scores beyond the web app**, a **backup restore that replaces everything or changes nothing**, and new installs that **no longer connect to Postgres as a superuser**. The apps from a store, except Xbox, get the new player features with a later update of their own. v3.2 brought: a **security and performance review of the whole server** with all 65 findings fixed (sign-in, two-factor, backups, object storage, linked media, crafted files), **faster grids, Continue Watching and directory scans**, **watch-history retention that works again**, and **remuxed MP4s that play on Roku**. v3.1 brought: the **desktop app plays video again**; **English audio and subtitles by default**, with subtitles **when the audio isn't in your language**; a **resume floor** so a few seconds of a film don't put it in Continue Watching; **ffmpeg 9.1**; **Intel and AMD GPU drivers in the Docker image** (not yet tested on hardware); and files that fail to play are **checked for damage** at once. Since v2.4, a breaking API change lands only when every first-party client moves with it (see [docs/server-lock.md](docs/server-lock.md)); v3 removes only routes and fields that no OnScreen app used. A private beta is running. v3.0 brought: the apps and the server's own text in **Spanish and Simplified Chinese** (machine translations; corrections welcome); **Dolby Vision profile 5 tone-mapped to SDR**; **Dolby audio encoded for AV receivers**; **search that forgives partial words, accents and typos**, with search inside a library and an **A–Z rail**; Dolby Vision profile 7 → 8.1 in the standard Docker image; **DSD** in the desktop app and **Steam Deck TV mode**; and a security review of the whole server and every client. Headline v2.7: **plugin metadata and scheduled tasks**; **audio passthrough on full transcodes** and video profile/level matching; a **default database backup** task with a restore drill; a **monitoring pack**; the **Xbox app plays HEVC, HDR10 and Dolby Vision**; and Roku seek thumbnails. Per-platform store-submission state in [docs/comparison-matrix.md](docs/comparison-matrix.md).
 
 ## Why another media server?
 
@@ -17,7 +17,7 @@ Plex, Jellyfin, and Emby are all great — OnScreen exists because we wanted som
 - A **native bit-perfect audio engine** (Windows WASAPI exclusive + ReplayGain enforcement; DSD played as PCM on any output, or as DoP on request) ships in the desktop client today.
 - Is **AGPLv3**. Forks and self-hosters get the same freedom the code was written with. (The LG webOS client and the Xbox TV app are Apache-2.0; see [License](#license).)
 
-For the full feature comparison vs Plex / Emby / Jellyfin (12 sections, plus "Where OnScreen leads / trails"), see [docs/comparison-matrix.md](docs/comparison-matrix.md). Highlights:
+For the full feature comparison vs Plex / Emby / Jellyfin (14 sections, plus "Where OnScreen leads / trails"), see [docs/comparison-matrix.md](docs/comparison-matrix.md). Highlights:
 
 | | OnScreen | Plex | Jellyfin | Emby |
 |--|--|--|--|--|
@@ -35,8 +35,8 @@ For the full feature comparison vs Plex / Emby / Jellyfin (12 sections, plus "Wh
 **Library**
 - Movies, TV shows, **anime** (typed library with AniList primary metadata), music, photos, **audiobooks**, **books / comics** (CBZ + CBR + EPUB), **music videos**, **home videos**, **podcasts** (RSS feed subscriptions with auto-download and retention, or local files); all scanned with ffprobe / EXIF / tag readers
 - TMDB + TVDB + AniList + MusicBrainz metadata enrichment with Cover Art Archive fallback
-- IMDb, Rotten Tomatoes and Metacritic scores on movies and shows (optional OMDb key; an hourly task keeps them fresh without going over the key's daily limit)
-- Watching status (Plan to Watch / Watching / On Hold / Completed / Dropped) — generic, not anime-only — synced across every client, with a Watchlist page in the web app that lists each status
+- IMDb, Rotten Tomatoes and Metacritic scores on movies and shows in every app (Kodi: for the movie that is playing); optional OMDb key, and an hourly task keeps them fresh without going over the key's daily limit
+- Watching status (Plan to Watch / Watching / On Hold / Completed / Dropped) — generic, not anime-only — synced across every client, with a Watchlist page that lists each status in every app except Kodi, which lists Plan to Watch
 - TMDB franchise collections, created automatically once two films of a collection are in the library; the collection page lists the missing films with a Request button
 - Audiophile-grade music: ID3/Vorbis/MP4 tag reading, MusicBrainz IDs, ReplayGain (track + album, applied by the web player and the desktop engine), bit depth, sample rate, channel layout, lossless detection
 - Audiobook hierarchy: `book_author → book_series → audiobook → audiobook_chapter` with multi-file resume snapping to chapter boundary
@@ -50,7 +50,8 @@ For the full feature comparison vs Plex / Emby / Jellyfin (12 sections, plus "Wh
 - On-demand adaptive-bitrate HLS ladder (Jellyfin-style — one ffmpeg per rung, transcoded on demand) with H.264 / HEVC / AV1 rungs, capped at the client-requested height
 - HDR → SDR tonemapping on the GPU via libplacebo/Vulkan (vendor-agnostic), with OpenCL and software zscale fallbacks
 - HEVC direct play on Safari and other HEVC-capable browsers
-- JavaScript subtitle renderer with PTS offset detection and ±0.5s sync adjust
+- Night mode (quieter loud scenes, clearer speech) and a playback speed for video, 0.5× to 2×
+- JavaScript subtitle renderer with PTS offset detection and sync adjust in steps of 0.1 s and 1 s
 - Subtitle OCR for image-based formats (PGS, VOBSUB, DVB) — ffmpeg + tesseract converts cues to WebVTT
 - OpenSubtitles search and download from inside the player; OCR'd and downloaded subs share one `external_subtitles` table
 - Per-session supersede — one stream per user/item; opening the same item on a phone stops the in-progress TV session
@@ -65,11 +66,11 @@ For the full feature comparison vs Plex / Emby / Jellyfin (12 sections, plus "Wh
 
 **Native clients**
 - **Web** (SvelteKit) — touch-optimised player, bottom-sheet menus, orientation lock, safe-area insets
-- **Desktop** (Tauri 2; Windows and Linux installers attached to each GitHub Release, not yet code-signed; macOS isn't built, since cpal fails to compile there with E0277 — see [clients/desktop/README.md](clients/desktop/README.md)) — reuses the SvelteKit bundle in a system webview; native Rust audio engine outside the webview decodes through symphonia 0.5 and writes raw `IAudioClient` in `AUDCLNT_SHAREMODE_EXCLUSIVE` (bit-perfect, OS mixer bypassed); ReplayGain enforcement; OS now-playing widget; OS media keys; system tray. Launched from Steam's Gaming Mode on a Steam Deck it shows the controller-driven TV app instead (not yet checked on a Deck). A Microsoft Store package for Windows is ready but not yet submitted.
+- **Desktop** (Tauri 2; Windows and Linux installers attached to each GitHub Release, not yet code-signed; macOS isn't built, since cpal fails to compile there with E0277 — see [clients/desktop/README.md](clients/desktop/README.md)) — reuses the SvelteKit bundle in a system webview; native Rust audio engine outside the webview decodes through symphonia 0.6 and writes raw `IAudioClient` in `AUDCLNT_SHAREMODE_EXCLUSIVE` (bit-perfect, OS mixer bypassed); ReplayGain enforcement; OS now-playing widget; OS media keys; system tray. Launched from Steam's Gaming Mode on a Steam Deck it shows the controller-driven TV app instead (not yet checked on a Deck). A Microsoft Store package for Windows is ready but not yet submitted.
 - **Android TV / Google TV** (Leanback + Media3) — 1.6.0, [on Google Play](https://play.google.com/store/apps/details?id=tv.onscreen.android).
 - **Fire TV** (a `firetv` flavor of the Android TV app) — live on the Amazon Appstore since 2026-06-18; 1.5.0 is the live build, and 1.6.0 is in Amazon's review.
 - **Android phone** (Compose + Material 3) — book/comic reader (CBZ/CBR/EPUB), Chromecast casting of any video, Android Auto (music, audiobooks, podcasts), picture-in-picture, WorkManager-backed offline downloads, pair-PIN SSO bridge; on tablets and Chromebooks a navigation rail, two-pane pages and keyboard shortcuts. [On Google Play](https://play.google.com/store/apps/details?id=tv.onscreen.android), the same listing as the TV app.
-- **Meta Quest** (a `quest` flavor of the phone app, a 2D panel app) — submitted to the Meta Horizon Store and in Meta's review.
+- **Meta Quest** (a `quest` flavor of the phone app, a 2D panel app) — [in the Meta Horizon Store](https://www.meta.com/experiences/onscreen/1505662011624106/).
 - **Samsung Tizen** (SvelteKit + tizen-package) — hardware-verified on a Samsung QN75Q80B 2022 panel; AVPlay HEVC + HDR10 + audio passthrough confirmed. 1.1.1 is in Samsung's certification.
 - **LG webOS** (SvelteKit + ares-package) — runs on an LG C1 (webOS 6); 1.0.0 (app ID `com.onscreen.tv`, listed as "OnScreen", webOS 6.0 / 2021 and later) is in LG Content Store QA, with a second package for LG's Full HD models.
 - **Roku** (BrightScript + SceneGraph) — runs on a Roku Streaming Stick 4K; 1.0.0 is [in the Roku Channel Store](https://my.roku.com/account/add?channel=V5XPLDR) (US, Canada and UK; code V5XPLDR) since 2026-11-09; 1.2.0 is in Roku's review.
@@ -82,7 +83,7 @@ For the full feature comparison vs Plex / Emby / Jellyfin (12 sections, plus "Wh
 - OIDC, SAML 2.0 SP-initiated SSO with JIT provisioning, LDAP with group sync — all core, no plugin install
 - TOTP two-factor auth for self-hosted local accounts (enrolment + QR provisioning, verify-on-login across web and every native client), no vendor-cloud account required
 - PASETO v4 local tokens, refresh rotation, a per-file streaming token (24h, file_id-bound) and a purpose-scoped asset token for cross-origin `?token=` URLs (artwork, SSE, players) — neither honoured as a general API Bearer, so native players don't drop streams at access-token expiry and a leaked asset URL can't become a general credential
-- Managed profiles (up to 6 per account) with per-profile watch state, favorites, language prefs
+- Managed profiles (up to 20 per account) with per-profile watch state, favorites, language prefs
 - Library `is_private` flag with public/private union semantics; auto-grant template for new users; admin "view as" middleware
 - Parental content-rating ceiling per profile, enforced in hub queries, search, and items
 - User favorites, in-app SSE notifications
@@ -100,7 +101,7 @@ For the full feature comparison vs Plex / Emby / Jellyfin (12 sections, plus "Wh
 - TMDB discover + request workflow inline in search — no Overseerr / Ombi / Jellyseerr companion needed: per-user auto-approve and quotas, season-level TV requests, an approve dialog (instance / quality profile / root folder), live Radarr/Sonarr download status, and an Upcoming calendar
 - "Report a problem" for users, and an admin Library health page (open reports, integrity-probe results, unmatched / missing-art counts) with one-click Radarr/Sonarr re-grab
 - `/health/ready` gated on schema-vs-code parity — container stays unhealthy until `goose up` has run; optional `AUTO_MIGRATE=true` applies pending migrations on startup for single-container deploys with no separate migrate step
-- Backup/restore round-trip with schema-version gating (`409 DUMP_NEWER_THAN_SERVER` on a too-new dump; `pg_restore --clean --if-exists` + `goose up` on an older one)
+- Backup/restore round-trip with schema-version gating (`409 DUMP_NEWER_THAN_SERVER` on a too-new dump, an older one is migrated forward); a restore is one transaction: a damaged file changes nothing, and once the file has been sent, closing the browser doesn't stop it
 - Prometheus metrics on a separate port
 - OpenTelemetry tracing (OTLP/gRPC) — auto-instruments HTTP + Postgres; logs carry trace IDs
 - Admin logs API (in-process 2000-entry slog ring buffer) for environments without SSH/kubectl access
@@ -118,15 +119,23 @@ For the full feature comparison vs Plex / Emby / Jellyfin (12 sections, plus "Wh
 
 ### Docker (recommended)
 
-Release images are published to `ghcr.io/collinjaycock/onscreen` (tags `3.2.1`, `3.2`, `3`). The quickest start is the Compose file at [on-screen.tv/install.html](https://on-screen.tv/install.html), which brings PostgreSQL and Valkey with it. To build your own instead: `docker build -f docker/Dockerfile -t onscreen .`
+Release images are published to `ghcr.io/collinjaycock/onscreen` (tags `3.3.0`, `3.3`, `3`). The quickest start is the Compose file at [on-screen.tv/install.html](https://on-screen.tv/install.html), which brings PostgreSQL and Valkey with it. To build your own instead: `docker build -f docker/Dockerfile -t onscreen .`
 
 ```bash
+# Make the key once, keep the file, and run this in the folder it is in:
+# OnScreen encrypts the API keys and passwords you enter in Settings with it,
+# and can't read them with another key.
+# Updating a container that you started without this file? Save its key first:
+#   docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' CONTAINER | grep '^SECRET_KEY=' > onscreen.env
+grep -qs '^SECRET_KEY=.' onscreen.env || echo "SECRET_KEY=$(openssl rand -hex 32)" > onscreen.env
+
 docker run -p 7070:7070 \
+  --env-file onscreen.env \
   -e DATABASE_URL="postgres://onscreen:${DB_PASS}@postgres:5432/onscreen?sslmode=disable" \
   -e VALKEY_URL="redis://valkey:6379" \
-  -e SECRET_KEY="$(openssl rand -hex 32)" \
   -v /your/media:/media:ro \
-  ghcr.io/collinjaycock/onscreen:3.2.1
+  -v onscreen-backups:/var/backups/onscreen \
+  ghcr.io/collinjaycock/onscreen:3.3.0
 
 # Prometheus metrics (and /debug/pprof) bind to 127.0.0.1:7071 inside the
 # container by default. To scrape them, add
@@ -146,9 +155,11 @@ For GPU transcoding: on Intel and AMD the standard image needs only the GPU devi
 ### Dev setup
 
 ```bash
-# 1. Start dependencies. docker-compose.yml requires a DB password; keep it in
-#    docker/.env (gitignored), which both compose and the Makefile read.
+# 1. Start dependencies. docker-compose.yml requires a DB password and a
+#    SECRET_KEY; keep both in docker/.env (gitignored). The Makefile reads the
+#    password from there too.
 echo "DB_PASS=$(openssl rand -hex 24)" >> docker/.env
+echo "SECRET_KEY=$(openssl rand -hex 32)" >> docker/.env
 docker compose -f docker/docker-compose.yml up -d postgres valkey
 
 # 2. Run migrations (DATABASE_URL defaults to the local DB with that password)
@@ -188,9 +199,9 @@ Bootstrap-class settings — needed before the admin Settings UI exists — live
 | `STATIC_ABR_ENABLED` | | Pre-encode popular titles' ABR ladders to the store (default off; or **Settings ▸ System**) |
 | `SITE_ID` | | Names this site for multi-site DR; shown at `/health/cluster` |
 
-Everything else — public URL, log level, CORS allow-list, OIDC / SAML / LDAP, SMTP, OpenTelemetry endpoint, transcode tuning, **object storage (S3 / MinIO / Backblaze B2 / Wasabi / R2)**, and cluster-wide toggles (ABR, retention, asset cache, static-ABR) under **Settings ▸ System** — is configured from the admin Settings UI, stored in `server_settings`. Env vars above act as the initial default; a stored override wins. Node/site-specific values (connection strings, secret key, bind addresses, paths, `SITE_ID`, per-worker hardware) stay env, since settings replicate across sites.
+Most of the rest — public URL, log level, CORS allow-list, OIDC / SAML / LDAP, SMTP, OpenTelemetry endpoint, transcode tuning, **object storage (S3 / MinIO / Backblaze B2 / Wasabi / R2)**, and cluster-wide toggles (ABR, retention, asset cache, static-ABR) under **Settings ▸ System** — is configured from the admin Settings UI, stored in `server_settings`. Env vars above act as the initial default; a stored override wins. Node/site-specific values (connection strings, secret key, bind addresses, paths, `SITE_ID`, per-worker hardware) stay env, since settings replicate across sites.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the full configuration reference, and [docs/dr-runbook.md](docs/dr-runbook.md) for HA / multi-site operations.
+See [docs/deployment.md](docs/deployment.md#environment-variables) for every environment variable, and [docs/dr-runbook.md](docs/dr-runbook.md) for HA / multi-site operations.
 
 ## Architecture
 

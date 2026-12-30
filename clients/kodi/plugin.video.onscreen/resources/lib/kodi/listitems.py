@@ -31,15 +31,16 @@ class ArtResolver:
             except ValueError:
                 self.port = 0
 
-    def url(self, path, width=0):
+    def url(self, path, width=0, version=0):
+        """version: the updated_at that came with the path (see artproxy)."""
         if not path:
             return ""
         if path.startswith("http://") or path.startswith("https://"):
             return path
         if self.port:
-            return artproxy.proxy_url(self.port, path, width)
+            return artproxy.proxy_url(self.port, path, width, version)
         url = self.server_url + "/artwork/" + urllib.parse.quote(path.lstrip("/"), safe="/")
-        return self._with_query(url, width)
+        return self._with_query(url, width, version)
 
     def photo_url(self, item_id, width=0):
         """A photo item's image, resized to width (JPEG)."""
@@ -48,10 +49,12 @@ class ArtResolver:
         url = self.server_url + "/api/v1/items/%s/image" % urllib.parse.quote(item_id, safe="")
         return self._with_query(url, width)
 
-    def _with_query(self, url, width):
+    def _with_query(self, url, width, version=0):
         q = []
         if width:
             q.append("w=%d" % width)
+        if version:
+            q.append("v=%d" % version)
         if self.asset_token:
             q.append("token=" + urllib.parse.quote(self.asset_token, safe=""))
         return url + ("?" + "&".join(q) if q else "")
@@ -144,7 +147,7 @@ def from_entry(e, art):
         video_tag(li, e.info, e.mediatype, e.resume)
     images = {}
     for key, (path, width) in e.art.items():
-        u = art.url(path, width)
+        u = art.url(path, width, e.art_version)
         if u:
             images[key] = u
     if images:

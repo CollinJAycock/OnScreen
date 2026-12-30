@@ -126,7 +126,7 @@
   .page { padding: 2.5rem 2.5rem 4rem; max-width: 1400px; }
   .page-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; }
   .page-title { font-size: 1.1rem; font-weight: 700; color: var(--text-primary); letter-spacing: -0.02em; margin: 0; }
-  .guide-link { color: var(--accent); text-decoration: none; font-size: 0.85rem; }
+  .guide-link { color: var(--accent-ink); text-decoration: none; font-size: 0.85rem; }
   .guide-link:hover { text-decoration: underline; }
 
   .banner-error { background: var(--error-bg); border: 1px solid var(--error); color: var(--error); padding: 0.65rem 1rem; border-radius: 8px; font-size: 0.8rem; margin-bottom: 1.5rem; }
@@ -148,7 +148,7 @@
   .logo { width: 56px; height: 36px; object-fit: contain; background: #000; border-radius: 4px; }
   .logo-blank {
     width: 56px; height: 36px; display: flex; align-items: center; justify-content: center;
-    font-weight: 700; color: var(--text-primary); background: var(--bg); border-radius: 4px;
+    font-weight: 700; color: var(--text-primary);
     font-size: 0.85rem;
   }
   .ident { display: flex; flex-direction: column; }
@@ -159,7 +159,7 @@
   .program-title { font-size: 0.85rem; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .program-time { font-size: 0.72rem; color: var(--text-muted); }
   .program-empty { font-size: 0.8rem; color: var(--text-muted); font-style: italic; }
-  .progress { background: var(--bg); height: 3px; border-radius: 1.5px; overflow: hidden; }
+  .progress { background: var(--bg-primary); height: 3px; border-radius: 1.5px; overflow: hidden; }
   .bar { background: var(--accent); height: 100%; transition: width 0.3s; }
 
   .next { font-size: 0.72rem; color: var(--text-muted); display: flex; gap: 0.4rem; align-items: center; }
@@ -167,7 +167,7 @@
   .next-time { margin-left: auto; }
 
   .skeleton-tile { height: 130px; border-radius: 10px;
-    background: linear-gradient(90deg, var(--bg-elevated) 25%, #16161f 50%, var(--bg-elevated) 75%);
+    background: linear-gradient(90deg, var(--bg-elevated) 25%, var(--bg-hover) 50%, var(--bg-elevated) 75%);
     background-size: 200% 100%; animation: shimmer 1.4s infinite;
   }
   @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
@@ -175,7 +175,7 @@
   .empty { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 6rem 2rem; gap: 0.5rem; }
   .empty-title { font-size: 1rem; font-weight: 600; color: var(--text-muted); }
   .empty-sub { font-size: 0.82rem; color: var(--text-muted); }
-  .empty-sub a { color: var(--accent); }
+  .empty-sub a { color: var(--accent-ink); }
 
   @media (max-width: 600px) { .page { padding: 1.25rem 1rem 3rem; } .grid { grid-template-columns: 1fr; } }
 </style>

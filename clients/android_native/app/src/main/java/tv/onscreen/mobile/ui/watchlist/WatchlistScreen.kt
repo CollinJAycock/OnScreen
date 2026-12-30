@@ -333,7 +333,7 @@ private fun WatchlistCard(
             val art = item.poster_path ?: item.thumb_path
             if (!art.isNullOrEmpty() && serverUrl.isNotEmpty()) {
                 AsyncImage(
-                    model = artworkUrl(serverUrl, art, width = 400),
+                    model = artworkUrl(serverUrl, art, width = 400, version = item.updated_at),
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),

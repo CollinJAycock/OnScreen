@@ -46,7 +46,6 @@ func (s *memArtStore) SignedURL(context.Context, string, time.Duration) (string,
 }
 
 func TestResize_ReadsSourceThroughStore(t *testing.T) {
-	// Source mtime in the past so the freshly-written cache is considered valid.
 	store := &memArtStore{data: makeJPEG(t, 80, 40), modTime: time.Now().Add(-time.Hour)}
 	m := New(t.TempDir()).WithMediaStore(store)
 

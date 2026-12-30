@@ -705,9 +705,9 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
         }
         // A track or chapter often has no art of its own: its album's or
         // book's cover then (PlaybackUiState.parentPosterPath).
-        val artPath = item.poster_path?.takeIf { it.isNotBlank() }
+        val ownArt = item.poster_path?.takeIf { it.isNotBlank() }
             ?: item.fanart_path?.takeIf { it.isNotBlank() }
-            ?: parentPosterPath
+        val artPath = ownArt ?: parentPosterPath
         if (artPath.isNullOrEmpty()) {
             if (existing != null) root.removeView(existing)
             return
@@ -757,7 +757,8 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
 
         val bg = container.findViewWithTag<android.widget.ImageView>("audio_backdrop_bg")
         val cover = container.findViewWithTag<android.widget.ImageView>("audio_backdrop_cover")
-        val url = tv.onscreen.android.data.artworkUrl(serverUrl, artPath, width = 800)
+        val version = if (ownArt != null) item.updated_at else null
+        val url = tv.onscreen.android.data.artworkUrl(serverUrl, artPath, width = 800, version = version)
         bg?.let { coil.Coil.imageLoader(ctx).enqueue(coil.request.ImageRequest.Builder(ctx).data(url).target(it).build()) }
         cover?.let { coil.Coil.imageLoader(ctx).enqueue(coil.request.ImageRequest.Builder(ctx).data(url).target(it).build()) }
         // A player taken back from the background service has its tracks

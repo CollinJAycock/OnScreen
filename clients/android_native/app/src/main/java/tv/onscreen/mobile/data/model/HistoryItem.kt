@@ -13,4 +13,6 @@ data class HistoryItem(
     val client_name: String? = null,
     val duration_ms: Long? = null,
     val occurred_at: String,
+    /** The version of the pictures (see artworkUrl); 0 from an older server. */
+    val updated_at: Long = 0,
 )

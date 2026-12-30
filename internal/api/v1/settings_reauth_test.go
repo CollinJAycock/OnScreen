@@ -1,6 +1,40 @@
 package v1
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/onscreen/onscreen/internal/api/middleware"
+	"github.com/onscreen/onscreen/internal/auth"
+)
+
+type refuseReauth struct{}
+
+func (refuseReauth) VerifyReauth(context.Context, uuid.UUID, string, string) error {
+	return errors.New("invalid password")
+}
+
+// A refused password answers 403 like every other step-up. This one said 401,
+// which the web app takes for an expired session: it renewed the session and
+// asked again, so each wrong password or code counted twice.
+func TestWorkerCredentials_RefusedStepUpIsNo401(t *testing.T) {
+	h := NewSettingsHandler(&mockSettingsService{}, slog.Default())
+	h.SetWorkerCredentials(refuseReauth{}, "", "", "")
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"password":"x"}`))
+	req = req.WithContext(middleware.WithClaims(req.Context(), &auth.Claims{UserID: uuid.New(), IsAdmin: true}))
+	rec := httptest.NewRecorder()
+	h.WorkerCredentials(rec, req)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"REAUTH_FAILED"`) {
+		t.Errorf("got %d %s, want 403 REAUTH_FAILED", rec.Code, rec.Body)
+	}
+}
 
 func TestRewriteHostToLAN(t *testing.T) {
 	const lan = "10.0.0.5"

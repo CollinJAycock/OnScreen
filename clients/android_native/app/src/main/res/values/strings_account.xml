@@ -34,6 +34,9 @@
     <string name="pair_totp_prompt">Enter the 6-digit code from your authenticator app, or a recovery code.</string>
     <string name="pair_totp_code">Code</string>
     <string name="pair_totp_verify">Verify</string>
+    <string name="totp_recovery_code">Recovery code</string>
+    <string name="totp_use_recovery">Use a recovery code instead</string>
+    <string name="totp_use_authenticator">Use an authenticator code</string>
     <string name="pair_claim_title">Open /pair on a laptop</string>
     <string name="pair_claim_hint">Sign in to your server in a browser, then enter this code.</string>
     <string name="pair_error_http">Server returned HTTP %1$d from %2$s</string>
@@ -43,6 +46,7 @@
     <string name="pair_error_login">login failed</string>
     <string name="pair_error_verify">verification failed</string>
     <string name="pair_error_totp_locked">Too many wrong codes today, so authenticator codes are turned off for this account for now. Enter one of your recovery codes, or ask an admin to reset your two-factor sign-in.</string>
+    <string name="pair_error_totp_late">That took longer than five minutes, so your code wasn\'t checked. Sign in again, then enter your code.</string>
     <string name="pair_error_ldap">LDAP login failed</string>
     <string name="pair_error_no_server">server URL not set — check connection</string>
     <string name="pair_error_sso">couldn\'t start SSO sign-in</string>

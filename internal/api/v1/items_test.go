@@ -200,6 +200,42 @@ func TestItemGet_Success(t *testing.T) {
 	}
 }
 
+// The readers choose by the container. An older scan can have stored "mjpeg" for a book
+// with uncompressed pictures, and the comic reader opened an EPUB then.
+func TestItemGet_BookFormat(t *testing.T) {
+	mjpeg, matroska := "mjpeg", "matroska"
+	for _, tc := range []struct {
+		itemType, path string
+		stored         *string
+		want           any
+	}{
+		{"book", "/books/a.epub", &mjpeg, "epub"},
+		{"book", "/books/a.CBR", &mjpeg, "cbr"},
+		{"book", "/books/a.cbz", nil, "cbz"},
+		{"movie", "/films/a.mkv", &matroska, "matroska"},
+		{"movie", "/films/a.mkv", nil, nil},
+	} {
+		id := uuid.New()
+		h := newItemHandler(&mockItemMedia{
+			item:  &media.Item{ID: id, Title: "x", Type: tc.itemType},
+			files: []media.File{{ID: uuid.New(), Status: "active", FilePath: tc.path, Container: tc.stored}},
+		})
+		rec := httptest.NewRecorder()
+		h.Get(rec, withItemParam(httptest.NewRequest("GET", "/api/v1/items/"+id.String(), nil), "id", id.String()))
+		var resp struct {
+			Data struct {
+				Files []map[string]any `json:"files"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || len(resp.Data.Files) != 1 {
+			t.Fatalf("%s: %v: %s", tc.path, err, rec.Body)
+		}
+		if got := resp.Data.Files[0]["container"]; got != tc.want {
+			t.Errorf("%s, stored as %v: the format is %v, want %v", tc.path, tc.stored, got, tc.want)
+		}
+	}
+}
+
 // TV clients switch the display to the video's frame rate before playback
 // starts, so the file's probed rate has to reach them with the item.
 func TestItemGet_FileFrameRate(t *testing.T) {
@@ -1354,6 +1390,9 @@ func (m *mockPosterPicker) ListPosters(_ context.Context, _ string, _ int) ([]me
 	return m.listResult, m.listErr
 }
 func (m *mockPosterPicker) SetItemPoster(_ context.Context, _ uuid.UUID, _ string) error {
+	return m.setErr
+}
+func (m *mockPosterPicker) ChooseItemPoster(context.Context, uuid.UUID, []byte) error {
 	return m.setErr
 }
 

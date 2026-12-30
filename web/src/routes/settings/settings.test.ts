@@ -1,4 +1,5 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { toast } from '#lib/stores/toast.ts';
 import Page from './+page.svelte';
 
 const mockSettingsGet = vi.hoisted(() => vi.fn());
@@ -57,12 +58,16 @@ describe('Settings page', () => {
     });
   });
 
-  it('shows load error banner when settings fetch fails', async () => {
+  // An empty form under the error could be saved, and that deleted everything on
+  // this page. It took no more than "View as" in another tab.
+  it('shows the error and no form to save when the settings can\'t be loaded', async () => {
     mockSettingsGet.mockRejectedValueOnce(new Error('boom'));
     render(Page);
     await waitFor(() => {
       expect(screen.getByText('boom')).toBeTruthy();
     });
+    expect(screen.queryByRole('button', { name: 'Save Changes' })).toBeNull();
+    expect(screen.queryByLabelText(/TMDB API Key/i)).toBeNull();
   });
 
   it('saves settings with trimmed values and path mappings', async () => {
@@ -127,6 +132,52 @@ describe('Settings page', () => {
     await fireEvent.submit(key.closest('form')!);
     await waitFor(() => expect(mockSettingsUpdate).toHaveBeenCalledTimes(2));
     expect(mockSettingsUpdate.mock.calls[1][0].fanarttv_api_key).toBe('new-fanart');
+  });
+
+  it('says which entries the server can\'t read, until another value is saved', async () => {
+    const shown = { tmdb_api_key: '', tvdb_api_key: '', arr_api_key: '', arr_webhook_url: '', arr_path_mappings: {} };
+    mockSettingsGet.mockResolvedValueOnce({ ...shown, unreadable: ['omdb_api_key', 'oidc'] });
+    mockSettingsGet.mockResolvedValueOnce({ ...shown, omdb_api_key: '****', unreadable: ['oidc'] });
+    mockSettingsUpdate.mockResolvedValue(undefined);
+    render(Page);
+
+    const omdb = (await screen.findByLabelText(/OMDb API Key/i)) as HTMLInputElement;
+    expect(omdb.placeholder).toBe('Stored, but can\'t be read');
+    expect((screen.getByLabelText(/TMDB API Key/i) as HTMLInputElement).placeholder).toBe('Enter your TMDB API key');
+    expect(screen.getByRole('link', { name: 'OMDb' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'OpenID Connect' })).toBeTruthy();
+
+    await fireEvent.input(omdb, { target: { value: 'new' } });
+    await fireEvent.submit(omdb.closest('form')!);
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'OMDb' })).toBeNull());
+    expect(screen.getByRole('link', { name: 'OpenID Connect' })).toBeTruthy();
+    // The save says what this page was shown, and then the page shows what is
+    // stored: each field goes back with the next save.
+    expect(mockSettingsUpdate.mock.calls[0][0]).toMatchObject({ omdb_api_key: 'new', unreadable: ['omdb_api_key', 'oidc'] });
+    expect(omdb.value).toBe('****');
+    await fireEvent.submit(omdb.closest('form')!);
+    await waitFor(() => expect(mockSettingsUpdate).toHaveBeenCalledTimes(2));
+    expect(mockSettingsUpdate.mock.calls[1][0]).toMatchObject({ omdb_api_key: '****', unreadable: ['oidc'] });
+  });
+
+  // The subtitle setting is saved after the rest. If it is refused, the rest is
+  // stored, and the page has to know: the server takes no save from an old one.
+  it('knows what is stored after only the subtitle languages were refused', async () => {
+    const shown = { tmdb_api_key: '', tvdb_api_key: '', arr_api_key: '', arr_webhook_url: '', arr_path_mappings: {} };
+    mockSettingsGet.mockResolvedValueOnce({ ...shown, unreadable: ['tmdb_api_key'] });
+    mockSettingsGet.mockResolvedValue({ ...shown, tmdb_api_key: '****', unreadable: [] });
+    mockSettingsUpdate.mockResolvedValue(undefined);
+    mockSubAutoUpdate.mockRejectedValueOnce(new Error('choose at least one language'));
+    render(Page);
+    const tmdb = (await screen.findByLabelText(/TMDB API Key/i)) as HTMLInputElement;
+    await screen.findByLabelText(/Download missing subtitles/i);
+    await fireEvent.input(tmdb, { target: { value: 'new' } });
+    await fireEvent.submit(tmdb.closest('form')!);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('choose at least one language'));
+    expect(tmdb.value).toBe('****');
+    await fireEvent.submit(tmdb.closest('form')!);
+    await waitFor(() => expect(mockSettingsUpdate).toHaveBeenCalledTimes(2));
+    expect(mockSettingsUpdate.mock.calls[1][0]).toMatchObject({ tmdb_api_key: '****', unreadable: [] });
   });
 
   it('saves the automatic subtitle download setting with the form', async () => {

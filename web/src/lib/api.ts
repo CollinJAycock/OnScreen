@@ -161,6 +161,21 @@ export function assetUrl(path: string): string {
   return base + (base.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(assetTokenStore);
 }
 
+/** The address of a picture, `w` pixels wide. `path` and `version` are what the API gives: a
+ *  poster_path, say, with the updated_at beside it. A picture that is replaced keeps its path but
+ *  gets another version, so the browser can keep what it has of this address. Without a version
+ *  (an older server doesn't give one everywhere) it asks each time whether the picture is still
+ *  the same. */
+export function artworkUrl(path: string, version: number | string | undefined, w: number): string {
+  const v = version ? `v=${encodeURIComponent(version)}&` : '';
+  return assetUrl(`/artwork/${path.split('/').map(encodeURIComponent).join('/')}?${v}w=${w}`);
+}
+
+/** The `srcset` of a picture that is there in these widths. */
+export function artworkSrcset(path: string, version: number | string | undefined, widths: number[]): string {
+  return widths.map((w) => `${artworkUrl(path, version, w)} ${w}w`).join(', ');
+}
+
 /** The file name a Content-Disposition header gives: the UTF-8
  *  `filename*` form when present, else the plain `filename`. */
 export function filenameFromDisposition(header: string | null): string | null {
@@ -2432,6 +2447,7 @@ export interface StorageSettings {
   path_prefix: string;       // prefix inside the bucket
   cdn_base_url: string;      // optional CDN origin for signed URLs
   path_mappings: Record<string, string>; // local backend: from→to prefix remap (multi-site DR)
+  unreadable?: boolean;      // stored, but not with the server's SECRET_KEY: the rest looks empty. Sent back: see settingsApi.update
 }
 
 export interface StorageTestResult {
@@ -2465,6 +2481,7 @@ export interface TLSStatus {
   source: 'env-file' | 'uploaded' | 'none';
   subject?: string;
   not_after?: string;
+  unreadable?: boolean; // one is stored, but not with the server's SECRET_KEY
 }
 
 export interface NodeSettings {
@@ -2542,6 +2559,9 @@ export interface ServerSettings {
   otel: OTelSettings;
   general: GeneralSettings;
   requests: RequestSettings;
+  /** Stored, but not with the SECRET_KEY the server has now: "tmdb_api_key",
+   *  "oidc", "storage"… They look empty above. */
+  unreadable?: string[];
 }
 
 /** The Last.fm API account users' Last.fm scrobbling runs under. The key is
@@ -2682,7 +2702,11 @@ export interface WorkerCredentials {
 
 export const settingsApi = {
   get: () => api.get<ServerSettings>('/settings'),
-  update: (body: Partial<ServerSettings>) => api.patch<void>('/settings', body),
+  /** `unreadable`: the list this page got from get(). If it is no longer right,
+   *  the page shows something else than what is stored, and the server refuses
+   *  (409 SETTINGS_CHANGED) instead of overwriting it. forget_unreadable clears
+   *  entries of that list; saving them empty doesn't. */
+  update: (body: Partial<ServerSettings> & { forget_unreadable?: string[] }) => api.patch<void>('/settings', body),
   getEncoders: () => api.get<EncoderInfo>('/settings/encoders'),
   getWorkers: () => api.get<WorkerInfo[]>('/settings/workers'),
   getFleet: () => api.get<FleetStatus>('/settings/fleet'),
@@ -3053,6 +3077,7 @@ export interface FilmographyEntry {
   type: string;
   year?: number;
   poster_path?: string;
+  updated_at?: number; // the version of the pictures, see artworkUrl
   rating?: number;
   role: string;
   character?: string;
@@ -3406,6 +3431,7 @@ export interface FavoriteItem {
   type: string;
   year?: number;
   poster_path?: string;
+  updated_at?: number; // the version of the pictures, see artworkUrl
   duration_ms?: number;
   favorited_at: string;
 }
@@ -3568,6 +3594,7 @@ export interface CollectionItem {
   year?: number;
   rating?: number;
   poster_path?: string;
+  updated_at?: number; // the version of the pictures, see artworkUrl
   duration_ms?: number;
   position?: number;
 }
@@ -3678,6 +3705,7 @@ export interface PlaylistItem {
   year?: number;
   rating?: number;
   poster_path?: string;
+  updated_at?: number; // the version of the pictures, see artworkUrl
   duration_ms?: number;
   position: number;
 }
@@ -3995,6 +4023,12 @@ export const itemApi = {
     api.get<PosterCandidate[]>(`/items/${id}/posters?tmdb_id=${tmdbId}`),
   applyPoster: (id: string, url: string) =>
     api.post<void>(`/items/${id}/poster`, { url }),
+  /** Admin: a picture for an item (a JPEG at most 1 MB — see fitCoverImage). */
+  uploadPoster: (id: string, image: Blob) =>
+    api.postBlob<void>(`/items/${id}/poster`, image),
+  /** Admin: an album or artist has the picture from their files again. If
+   *  they have none, that is a 409, and the old one stays. */
+  resetPoster: (id: string) => api.delete(`/items/${id}/poster`),
   // Admin: a show's own episode order; null follows the library's again.
   // The server re-enriches the show's episodes when it changes.
   setEpisodeOrder: (id: string, order: EpisodeOrder | null) =>
@@ -4233,6 +4267,7 @@ export interface WatchlistItem {
   poster_path?: string;
   fanart_path?: string;
   thumb_path?: string;
+  updated_at?: number; // the version of the pictures, see artworkUrl
   duration_ms?: number;
   watch_state: 'watched' | 'in_progress' | 'unwatched';
   status: WatchStatusValue;
@@ -5053,6 +5088,7 @@ export interface SearchResult {
   year?: number;
   poster_path?: string;
   thumb_path?: string;
+  updated_at?: number; // the version of the pictures, see artworkUrl
 }
 
 export const searchApi = {
@@ -5072,6 +5108,7 @@ export interface WatchHistoryItem {
   type: string;
   year?: number;
   thumb_path?: string;
+  updated_at?: number; // the version of the pictures, see artworkUrl
   client_name?: string;
   duration_ms?: number;
   occurred_at: string;

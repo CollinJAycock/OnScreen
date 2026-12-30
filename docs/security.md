@@ -4,8 +4,10 @@ This document records OnScreen's server-side security posture: the network
 surfaces an operator must control, the behaviors that differ from a naive
 default, and the residual risks that are accepted by design. It reflects the
 hardening pass tracked in the codebase as of v2.4, plus the additions listed
-under [v2.5.0 additions](#v250-additions) and
-[v2.6.0 additions](#v260-additions).
+under [v2.5.0 additions](#v250-additions),
+[v2.6.0 additions](#v260-additions), the
+[2026-12 server scan](#2026-12-server-scan) (v3.2.0) and
+[v3.3.0 additions](#v330-additions).
 
 ## Ports & network exposure
 
@@ -1118,7 +1120,10 @@ area, each finding verified against the code before it was fixed).
   probe and the file behind the link, checked on the handle being served,
   has the size and `file_hash` the scan recorded with that probe
   (`mediastore.ServeWithLinkCheck`; verdicts cached per file and inode
-  identity). The scanner doesn't fast-skip a link whose ctime (Linux), or
+  identity). A book has no probe; the file itself has to be an EPUB with a
+  chapter, or a ZIP or RAR archive with a page in it
+  (`scanner.HasBookPages`). The page count of the library entry says nothing
+  about one of its files. The scanner doesn't fast-skip a link whose ctime (Linux), or
   own timestamps elsewhere, is not before `scanned_at`. An `/artwork/*`
   original linked outside the library's folders and `LIBRARY_LINK_ROOTS` is
   served only decoded and re-encoded (a non-image is a 404, as is such an
@@ -1221,6 +1226,65 @@ area, each finding verified against the code before it was fixed).
   `go.mod`'s. The SAML response-shape guard (`auth_saml_guard.go`) and the
   plugin client's no-redirect `CheckRedirect` stay as defence in depth.
 
+## v3.3.0 additions
+
+- **New installs connect to Postgres as an ordinary role.** `onscreen` owns the
+  OnScreen database and nothing else. It used to be the cluster's superuser, so
+  an SQL injection or a crafted backup could have run commands on the database
+  host (`COPY ... TO PROGRAM`). In the Docker installs the superuser `postgres`
+  has no password, so it can't log in over the network; the Windows installer
+  keeps its password in a file only administrators can read. Older installs stay
+  as they are until converted: see
+  [Deferred](#deferred-need-coordinated-operator-steps).
+- **A failed restore no longer reopens first-run setup.** `POST /admin/restore`
+  ran `pg_restore --clean` on the live database for as long as the request
+  lasted. A damaged file, or a browser tab closed in the middle, could leave the
+  database without accounts, and whoever reached the server from the home
+  network first could then set it up as theirs. The restore is now one
+  transaction: the file is read to its end first, a backup without an
+  administrator is refused, and if anything fails, nothing has changed.
+- **Uploaded backups are removed from the temp folder.** One of more than 32 MB
+  stayed there, with every account's password hash in it. Files named
+  `multipart-…` in the server's temp folder are left over from that and can be
+  deleted. A server that is stopped in the middle of a restore can still leave
+  an `onscreen-restore-….dump` behind.
+- **Windows installer: the database runs as Network Service,** without that
+  account's special privileges, and no longer as LocalSystem (with which it
+  never started). Other Windows services that use this account can change the
+  database's files; ordinary users can't even read them. The database reports to
+  the Windows event log, which every user of the PC can read, so errors in
+  queries and the text of queries are left out. Two rare messages can still
+  quote something: after a crash, the query that was running, and when it is
+  stopped in the middle of a restore, the row it was at.
+- **The high-availability stack's database connections are unencrypted by
+  default** (`DB_SSLMODE`, now `disable`). They stay on the stack's own network,
+  and neither the Postgres nor the pgBouncer image has a certificate. Set
+  `require` only after giving both one.
+- **A TOTP secret that doesn't open with the current `SECRET_KEY`** (the key was
+  changed without `rotate-key`, or the database comes from a server with another
+  one) no longer locks its account out. Recovery codes are hashes that don't
+  depend on the key, and are still accepted, each once. A code from an
+  authenticator app can't be checked: sign-in, after the right password, and
+  turning 2FA off refuse it with `TOTP_SECRET_UNREADABLE`. It isn't counted
+  against the two-factor guess caps, because there is nothing to guess, and ten
+  tries would lock out the recovery code as well. A step-up refuses it with the
+  usual `REAUTH_FAILED` and counts and logs it like a wrong password, so that
+  neither the answer nor the log confirms the password to a stolen session. The
+  server logs the account's id each time, and the audit entry of a refused
+  sign-in (`auth.totp_failed`) has `secret_unreadable`.
+- **Failed attempts count even if the client hangs up.** A client that closes its
+  side of the connection while its password is being checked ends the request's
+  context, but still gets the answer, and failures were recorded on that context.
+  So wrong passwords (sign-in, LDAP, step-ups, password change), two-factor codes
+  and PINs weren't counted, and only the reservations of the attempts under way
+  held a guesser back, which lapse after 60 seconds. Failures, spent two-factor
+  codes and redeemed challenges are now recorded all the same. A request that has
+  already ended isn't checked at all, and no longer audited as a lockout; only a
+  restore goes on without the client once the file has arrived. At a step-up every
+  refusal counts once, whatever the reason, and "daily TOTP cap hit" is no longer
+  logged there: it only followed the right password. OPDS counts only keys that
+  don't exist, not lookups that got no answer.
+
 ## Deployment, packaging & supply-chain hardening
 
 Changes to the shipped compose files, reverse-proxy sample, installers and CI.
@@ -1283,10 +1347,11 @@ Items marked **upgrade** need operator action on existing installs.
   roll back with a logged warning if it doesn't.
 - MSI: `%ProgramData%\OnScreen` (pgdata, logs) is no longer `Users: Modify`;
   it and the install directory are reset to SYSTEM + Administrators (Users
-  read/execute on the install dir), including on upgrade. `.env` and the
-  service XMLs (which carry `SECRET_KEY` and the DB DSN) are SYSTEM +
-  Administrators only. Opening the logs folder from a non-elevated Explorer
-  now prompts for admin.
+  read/execute on the install dir, Network Service, which runs Postgres, modify
+  on pgdata), including on upgrade. `.env` (also a renamed one), its copy with
+  the data, `server.env`, and the service XMLs (which carry `SECRET_KEY` and the
+  DB DSN) are SYSTEM + Administrators only. Opening the logs folder from a
+  non-elevated Explorer now prompts for admin.
 - Portable zip: `install-service.ps1` applies the same ACLs to its folder (a
   folder under `C:\` inherits *Authenticated Users: Modify*, which let any user
   replace the LocalSystem service's binaries).
@@ -1344,7 +1409,8 @@ Items marked **upgrade** need operator action on existing installs.
   [`docker/postgres/convert-app-role.sql`](../docker/postgres/convert-app-role.sql)
   ([how](deployment.md#run-as-an-ordinary-database-role)); existing Windows
   (MSI) installs have no conversion yet.
-- **Windows services run as LocalSystem** (OnScreen, Postgres, Redis). Plan:
+- **Windows services run as LocalSystem** (OnScreen, Redis) or as Network
+  Service, which other Windows services use too (Postgres). Plan:
   `<serviceaccount>` = a virtual account (`NT SERVICE\OnScreen`), with modify
   on its data/log dirs and read on media; test NVENC/QSV probing and network
   share access under that account first. The worker scheduled task still runs
@@ -1421,11 +1487,11 @@ What a large quantum computer would break, and where OnScreen stands
   the SAML SP key (RSA-2048) and IdP-signed OIDC tokens can only be forged by
   a quantum computer that exists at the time, not after the fact. They move
   when CAs and identity providers support ML-DSA. Go 1.27 adds `crypto/mldsa`
-  and ML-DSA in `crypto/x509` and `crypto/tls`, which the server now has.
-- **Federation (parked).** The draft (docs/federation-design.md) gives each
-  server an Ed25519 key and signs slips with PASETO v4.public. If it is
-  built, use ML-DSA (Go 1.27) or a hybrid, and record the algorithm with each
-  key so peers can change it without pairing again.
+  and ML-DSA in `crypto/x509` and `crypto/tls`; the server is on Go 1.26.
+- **Linked servers (being built).** The design
+  (docs/federation-design.md) gives each server a key that its peers pin in
+  the TLS handshake: ML-DSA-65 for identity and hybrid ML-KEM for key
+  agreement, with no classical fallback. That needs Go 1.27.
 
 ## Accepted residual risks (by design)
 
@@ -1599,7 +1665,9 @@ What a large quantum computer would break, and where OnScreen stands
 - **Planted links to media are still served.** A link in a library folder
   to probe-able media elsewhere (any audio or video the server account can
   read) is indexed and served to that library's viewers, and a real image
-  linked from outside is served re-encoded. Planting one needs write access
+  linked from outside is served re-encoded. In a book library, the same goes
+  for an EPUB and for any ZIP or RAR archive with an image in it, which
+  can't be told from a comic. Planting one needs write access
   to a library folder. Windows junctions aren't resolved by `EvalSymlinks`,
   so the link checks treat one as part of the library (creating one needs
   local access), and hard links look like ordinary files. A scan-time race
@@ -1650,6 +1718,9 @@ What a large quantum computer would break, and where OnScreen stands
 - [ ] Turn on a notification agent's "Allow private network" only for a
       self-hosted ntfy / Gotify on your LAN.
 - [ ] Set a strong `DB_PASS` (compose files refuse to start without one).
+- [ ] Docker install from before v3.3: stop the database role being a superuser
+      ([how](deployment.md#run-as-an-ordinary-database-role)); the server logs a
+      warning at startup until you do.
 - [ ] Behind a reverse proxy, confirm it forwards `X-Forwarded-For`/`-Proto` on
       every route (the first-run setup gate and rate limits depend on it); set
       `TRUSTED_PROXIES` to the proxy's address when you know it.

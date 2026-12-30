@@ -12,7 +12,7 @@ import (
 
 // countingQuerier counts the lookups FindOrCreate* issue, and the rows the
 // child listings return, on top of the in-memory mockQuerier. It also
-// resolves FindShowByFolderPrefix through a folder→show map, the way the real
+// resolves ListShowsInFolder through a folder→show map, the way the real
 // query finds a show through files already attached under its folder.
 type countingQuerier struct {
 	*mockQuerier
@@ -45,11 +45,11 @@ func (c *countingQuerier) SearchMediaItems(ctx context.Context, lib uuid.UUID, q
 	c.search++
 	return c.mockQuerier.SearchMediaItems(ctx, lib, q, limit)
 }
-func (c *countingQuerier) FindShowByFolderPrefix(_ context.Context, _ uuid.UUID, folder string) (*Item, error) {
+func (c *countingQuerier) ListShowsInFolder(_ context.Context, _ uuid.UUID, folder string) ([]ShowFiles, error) {
 	c.folder++
 	if id, ok := c.folders[folder]; ok {
 		if it, ok := c.items[id]; ok {
-			return &it, nil
+			return []ShowFiles{{ID: it.ID, Title: it.Title}}, nil
 		}
 	}
 	return nil, nil
@@ -152,9 +152,9 @@ func TestScanCache_RenamedShowQueryReduction(t *testing.T) {
 	if after.search != 1 {
 		t.Errorf("cached full-text searches = %d, want 1 (the show's first lookup)", after.search)
 	}
-	// Uncached: 4 show lookups + 2 child listings per file. Cached: the
+	// Uncached: 5 show lookups + 2 child listings per file. Cached: the
 	// show's and season's repeats become one primary-key read each.
-	if want := files * 6; before.queries() != want {
+	if want := files * 7; before.queries() != want {
 		t.Errorf("uncached queries = %d, want %d", before.queries(), want)
 	}
 	// Cached: one read each for show and season plus the episode's own
