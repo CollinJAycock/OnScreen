@@ -89,7 +89,7 @@ func TestReplaceLostArt(t *testing.T) {
 			svc, agent := &artMedia{mockMediaService: newMockMediaService(), cleared: map[uuid.UUID][2]bool{}}, &forgetful{}
 			s := New(svc, agent, nil, slog.Default())
 			item := &media.Item{ID: uuid.New(), PosterPath: tc.poster, FanartPath: tc.fanart}
-			s.replaceLostArt(context.Background(), item, "", "", []string{first, second})
+			s.replaceLostArt(context.Background(), item, []string{first, second})
 			if svc.cleared[item.ID] != tc.cleared {
 				t.Errorf("cleared %v, want %v", svc.cleared[item.ID], tc.cleared)
 			}
@@ -103,7 +103,7 @@ func TestReplaceLostArt(t *testing.T) {
 
 			svc.err = errors.New("connection lost")
 			item = &media.Item{ID: uuid.New(), PosterPath: tc.poster, FanartPath: tc.fanart}
-			s.replaceLostArt(context.Background(), item, "", "", []string{first, second})
+			s.replaceLostArt(context.Background(), item, []string{first, second})
 			if item.PosterPath != tc.poster || item.FanartPath != tc.fanart {
 				t.Error("the item has other paths than the database")
 			}
@@ -230,5 +230,74 @@ func TestMarkReplacedFiles(t *testing.T) {
 	s.markReplacedFiles(context.Background(), []string{fresh.FilePath, seen.FilePath}, []uuid.UUID{uuid.New()}, []string{root})
 	if !slices.Equal(svc.missingFiles, []uuid.UUID{gone.ID, elsewhere.ID}) {
 		t.Errorf("marked %v missing, want %v (gone) and %v (elsewhere)", svc.missingFiles, gone.ID, elsewhere.ID)
+	}
+}
+
+func TestMovedPicture(t *testing.T) {
+	root, other := t.TempDir(), t.TempDir()
+	poster, film := uuid.NewString()+"-poster.jpg", uuid.New()
+	for _, dir := range []string{"Emma (1815)", "Emma (1815)/CD 1", "Austen, Jane/Persuasion", "Alpha (2020)", "Films", "Unknown"} {
+		for _, name := range []string{poster, "poster.jpg"} {
+			touchFile(t, filepath.Join(root, filepath.FromSlash(dir), name))
+		}
+	}
+	svc := newMockMediaService()
+	svc.titlesIn = map[string][]media.FolderTitle{
+		filepath.Join(root, "Alpha (2020)"): {{ID: film}}, // its other version was moved first
+		filepath.Join(root, "Films"):        {{ID: film}, {ID: uuid.New()}},
+	}
+	s := newTestScanner(svc)
+	for _, tc := range []struct{ name, picture, from, to, want string }{
+		{"beside the file", "Emma/" + poster, "Emma/1.mp3", "Emma (1815)/1.mp3", "Emma (1815)/" + poster},
+		{"above it", "Emma/" + poster, "Emma/CD 1/1.mp3", "Emma (1815)/CD 1/1.mp3", "Emma (1815)/" + poster},
+		{"in the folder of another book", "Austen/Persuasion/" + poster, "Austen/Emma/1.mp3", "Austen, Jane/Emma/1.mp3", "Austen, Jane/Persuasion/" + poster},
+		{"below it", "Emma/CD 1/" + poster, "Emma/1.mp3", "Emma (1815)/1.mp3", "Emma (1815)/CD 1/" + poster},
+		{"it isn't in the new folder", "Emma/" + uuid.NewString() + "-poster.jpg", "Emma/1.mp3", "Emma (1815)/1.mp3", ""},
+		{"it was elsewhere", "Emmas/" + poster, "Emma/1.mp3", "Emma (1815)/1.mp3", ""},
+		{"only the file has another name", "Emma (1815)/" + uuid.NewString() + "-poster.jpg", "Emma (1815)/1.mp3", "Emma (1815)/2.mp3", ""},
+		{"the file itself", "Alpha/poster.jpg", "Alpha/poster.jpg", "Alpha (2020)/poster.jpg", "Alpha (2020)/poster.jpg"}, // a photo
+		{"in a film's folder", "Alpha/poster.jpg", "Alpha/Alpha.mkv", "Alpha (2020)/Alpha.mkv", "Alpha (2020)/poster.jpg"},
+		{"it can be that of another film", "Alpha/poster.jpg", "Alpha/Alpha.mkv", "Films/Alpha.mkv", ""},
+		{"it can't, with an ID", "Alpha/" + poster, "Alpha/Alpha.mkv", "Films/Alpha.mkv", "Films/" + poster},
+	} {
+		at := func(name string) string { return filepath.Join(root, filepath.FromSlash(name)) }
+		if got := derefStr(s.movedPicture(context.Background(), tc.picture, uuid.New(), film, at(tc.from), at(tc.to), []string{other, root})); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	svc.mixedErr = errors.New("connection lost")
+	if got := s.movedPicture(context.Background(), "Alpha/poster.jpg", uuid.New(), film, filepath.Join(root, "Alpha", "Alpha.mkv"), filepath.Join(root, "Alpha (2020)", "Alpha.mkv"), []string{root}); got != nil {
+		t.Errorf("got %s, but nobody knows whose it is", *got)
+	}
+}
+
+// A show's folder has another name now. All of its pictures are in there, and those of its season and its episode.
+func TestReplaceLostArtAbove_RenamedFolder(t *testing.T) {
+	for _, fails := range []bool{false, true} {
+		root, svc := t.TempDir(), newMockMediaService()
+		show, season, episode := svc.itemWith("show", "Alpha"), svc.itemWith("season", "Season 1"), svc.itemWith("episode", "Pilot")
+		season.ParentID, episode.ParentID = &show.ID, &season.ID
+		thumb := episode.ID.String() + ".jpg"
+		at := func(dir, name string) *string { path := dir + "/" + name; return &path }
+		show.PosterPath, show.FanartPath, show.LogoPath, show.BannerPath = at("Alpha", "poster.jpg"), at("Alpha", "fanart.jpg"), at("Alpha", "clearlogo.png"), at("Alpha", "banner.jpg")
+		show.DiscArtPath, season.PosterPath, episode.ThumbPath = at("Art", "disc.png"), at("Alpha/Season 01", "poster.jpg"), at("Alpha/Season 01", thumb)
+		for _, name := range []string{"Alpha (2020)/poster.jpg", "Alpha (2020)/clearlogo.png", "Alpha (2020)/banner.jpg", "Alpha (2020)/Season 01/poster.jpg", "Alpha (2020)/Season 01/" + thumb, "Art/disc.png"} {
+			touchFile(t, filepath.Join(root, filepath.FromSlash(name)))
+		}
+		if fails {
+			svc.moveErr = errors.New("connection lost")
+		}
+		newTestScanner(svc).replaceLostArtAbove(context.Background(), episode.ID, filepath.Join(root, "Alpha", "Season 01", "1.mkv"), filepath.Join(root, "Alpha (2020)", "Season 01", "1.mkv"), []string{root})
+		want := map[**string]string{&show.PosterPath: "Alpha (2020)/poster.jpg", &show.FanartPath: "", &show.LogoPath: "Alpha (2020)/clearlogo.png", &show.BannerPath: "Alpha (2020)/banner.jpg",
+			&show.DiscArtPath: "Art/disc.png", &season.PosterPath: "Alpha (2020)/Season 01/poster.jpg", &episode.ThumbPath: "Alpha (2020)/Season 01/" + thumb}
+		if fails { // then they are looked up again
+			want[&show.PosterPath], want[&season.PosterPath] = "", ""
+			want[&show.LogoPath], want[&show.BannerPath], want[&episode.ThumbPath] = "Alpha/clearlogo.png", "Alpha/banner.jpg", "Alpha/Season 01/"+thumb
+		}
+		for path, want := range want {
+			if got := derefStr(*path); got != want {
+				t.Errorf("fails: %v: got %q, want %q", fails, got, want)
+			}
+		}
 	}
 }

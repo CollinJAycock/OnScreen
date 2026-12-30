@@ -246,6 +246,31 @@ func TestMoveListening_Integration(t *testing.T) {
 	}
 }
 
+// Pictures that weren't moved stay where they are.
+func TestMoveMediaItemArt_Integration(t *testing.T) {
+	b := newBookShelf(t)
+	ctx := context.Background()
+	id := b.item("audiobook", "Emma", uuid.Nil, -1)
+	b.exec(`UPDATE media_items SET poster_path = 'a/1', fanart_path = 'a/2', thumb_path = 'a/3', logo_path = 'a/4', banner_path = 'a/5', updated_at = NOW() - interval '1 day' WHERE id = $1`, id)
+	path := func(p string) *string { return &p }
+	for _, step := range []struct {
+		to   gen.MoveMediaItemArtParams
+		want string
+	}{
+		{gen.MoveMediaItemArtParams{PosterPath: path("b/1"), ThumbPath: path("b/3"), BannerPath: path("b/5")}, "b/1 a/2 b/3 a/4 b/5 -"},
+		{gen.MoveMediaItemArtParams{FanartPath: path("b/2"), LogoPath: path("b/4"), DiscArtPath: path("b/6")}, "b/1 b/2 b/3 b/4 b/5 b/6"},
+	} {
+		step.to.ID = id
+		if err := b.q.MoveMediaItemArt(ctx, step.to); err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := b.pool.QueryRow(ctx, `SELECT concat_ws(' ', poster_path, fanart_path, thumb_path, logo_path, banner_path, COALESCE(disc_art_path, '-')) || CASE WHEN updated_at < NOW() - interval '1 hour' THEN ', but clients keep the old ones' ELSE '' END FROM media_items WHERE id = $1`, id).Scan(&got); err != nil || got != step.want {
+			t.Errorf("the pictures are %s, %v, want %s", got, err, step.want)
+		}
+	}
+}
+
 // An audiobook without a file of its own isn't empty as long as it has chapters.
 func TestSoftDeleteMediaItemIfAllFilesDeleted_Integration(t *testing.T) {
 	b := newBookShelf(t)

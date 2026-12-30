@@ -126,6 +126,18 @@ func (a *mediaAdapter) ClearMediaItemArtPaths(ctx context.Context, id uuid.UUID,
 	})
 }
 
+func (a *mediaAdapter) MoveMediaItemArt(ctx context.Context, id uuid.UUID, to media.ArtPaths) error {
+	return a.q.MoveMediaItemArt(ctx, gen.MoveMediaItemArtParams{
+		ID:          id,
+		PosterPath:  to.Poster,
+		FanartPath:  to.Fanart,
+		ThumbPath:   to.Thumb,
+		LogoPath:    to.Logo,
+		BannerPath:  to.Banner,
+		DiscArtPath: to.DiscArt,
+	})
+}
+
 func (a *mediaAdapter) CountUnmatchedTopLevelItems(ctx context.Context) (int32, error) {
 	return a.q.CountUnmatchedTopLevelItems(ctx)
 }

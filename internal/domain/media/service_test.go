@@ -123,6 +123,7 @@ func (m *mockQuerier) CountMediaItemsMissingArt(_ context.Context) (int32, error
 func (m *mockQuerier) ListTopLevelItemsWithArt(_ context.Context, _ uuid.UUID, _ int32) ([]ArtPathsItem, error) {
 	return nil, nil
 }
+func (m *mockQuerier) MoveMediaItemArt(context.Context, uuid.UUID, ArtPaths) error { return nil }
 func (m *mockQuerier) ClearMediaItemArtPaths(_ context.Context, _ uuid.UUID, _, _ bool) error {
 	return nil
 }

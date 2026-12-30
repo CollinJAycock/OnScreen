@@ -394,6 +394,7 @@ type Querier interface {
 	CountMediaItemsMissingArt(ctx context.Context) (int32, error)
 	ListTopLevelItemsWithArt(ctx context.Context, afterID uuid.UUID, limit int32) ([]ArtPathsItem, error)
 	ClearMediaItemArtPaths(ctx context.Context, id uuid.UUID, clearPoster, clearFanart bool) error
+	MoveMediaItemArt(ctx context.Context, id uuid.UUID, to ArtPaths) error
 	CountUnmatchedTopLevelItems(ctx context.Context) (int32, error)
 	ListMediaItemsFiltered(ctx context.Context, libraryID uuid.UUID, itemType string, limit, offset int32, f FilterParams) ([]Item, error)
 	ListMediaItemChildren(ctx context.Context, parentID uuid.UUID) ([]Item, error)
@@ -1050,6 +1051,17 @@ func (s *Service) ListSharedArt(ctx context.Context) ([]SharedArt, error) {
 		return nil, fmt.Errorf("list the titles that share pictures: %w", err)
 	}
 	return shared, nil
+}
+
+// ArtPaths are the paths of an item's pictures.
+type ArtPaths struct{ Poster, Fanart, Thumb, Logo, Banner, DiscArt *string }
+
+// MoveItemArt stores where an item's pictures are now. One that is nil stays as it is.
+func (s *Service) MoveItemArt(ctx context.Context, id uuid.UUID, to ArtPaths) error {
+	if err := s.rw.MoveMediaItemArt(ctx, id, to); err != nil {
+		return fmt.Errorf("store where the pictures of %s are: %w", id, err)
+	}
+	return nil
 }
 
 // ClearItemArtPaths NULLs the selected artwork paths on an item whose files

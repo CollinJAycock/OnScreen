@@ -119,6 +119,8 @@ type MediaService interface {
 	UpdateItemDuration(ctx context.Context, id uuid.UUID, durationMS int64) error
 	UpdateItemPosterPath(ctx context.Context, id uuid.UUID, posterPath string) error
 	ClearItemArtPaths(ctx context.Context, id uuid.UUID, clearPoster, clearFanart bool) error
+	MoveItemArt(ctx context.Context, id uuid.UUID, to media.ArtPaths) error
+	ListTitlesInFolder(ctx context.Context, libraryID uuid.UUID, folder string) ([]media.FolderTitle, error)
 	UpdateItemTakenAt(ctx context.Context, id uuid.UUID, takenAt time.Time) error
 	StoredTrackDisc(ctx context.Context, id uuid.UUID) (*int, error)
 	SetItemKind(ctx context.Context, id uuid.UUID, kind string) error
@@ -633,7 +635,7 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	itemCache.OnRecall = func(ctx context.Context, item *media.Item) {
 		s.logger.InfoContext(ctx, "a new file replaces one that is gone; it goes to the same item",
 			"library_id", libraryID, "item_id", item.ID, "type", item.Type, "title", item.Title)
-		s.replaceLostArt(ctx, item, "", "", parsingRoots)
+		s.replaceLostArt(ctx, item, parsingRoots)
 	}
 	ctx = media.WithScanCache(ctx, itemCache)
 	// And one scanState: the file-row snapshot (loaded below, full scans

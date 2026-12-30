@@ -361,3 +361,27 @@ func TestListFilePathsBelow(t *testing.T) {
 		t.Errorf("got %v, want the error", err)
 	}
 }
+
+func TestMoveItemArt(t *testing.T) {
+	q := &movedArt{mockQuerier: newMockQuerier()}
+	svc, id, poster := NewService(q, q, nil), uuid.New(), "Emma (1815)/poster.jpg"
+	if err := svc.MoveItemArt(context.Background(), id, ArtPaths{Poster: &poster}); err != nil || q.id != id || q.to.Poster != &poster {
+		t.Errorf("got %v, for %v: %+v", err, q.id, q.to)
+	}
+	q.err = errShelf
+	if err := svc.MoveItemArt(context.Background(), id, ArtPaths{}); !errors.Is(err, errShelf) {
+		t.Errorf("got %v, want the error", err)
+	}
+}
+
+type movedArt struct {
+	*mockQuerier
+	id  uuid.UUID
+	to  ArtPaths
+	err error
+}
+
+func (q *movedArt) MoveMediaItemArt(_ context.Context, id uuid.UUID, to ArtPaths) error {
+	q.id, q.to = id, to
+	return q.err
+}

@@ -378,44 +378,6 @@ func TestIsSameName(t *testing.T) {
 	}
 }
 
-func TestMovedPicture(t *testing.T) {
-	root, other := t.TempDir(), t.TempDir()
-	poster := uuid.NewString() + "-poster.jpg"
-	for _, dir := range []string{"Emma (1815)", "Emma (1815)/CD 1", "Austen, Jane/Persuasion", "Films"} {
-		for _, name := range []string{poster, "poster.jpg"} {
-			file := filepath.Join(root, filepath.FromSlash(dir), name)
-			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(file, []byte(name), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	for _, tc := range []struct{ name, picture, from, to, want string }{
-		{"beside the file", "Emma/" + poster, "Emma/1.mp3", "Emma (1815)/1.mp3", "Emma (1815)/" + poster},
-		{"above it", "Emma/" + poster, "Emma/CD 1/1.mp3", "Emma (1815)/CD 1/1.mp3", "Emma (1815)/" + poster},
-		{"in the folder of another book", "Austen/Persuasion/" + poster, "Austen/Emma/1.mp3", "Austen, Jane/Emma/1.mp3", "Austen, Jane/Persuasion/" + poster},
-		{"below it", "Emma/CD 1/" + poster, "Emma/1.mp3", "Emma (1815)/1.mp3", "Emma (1815)/CD 1/" + poster},
-		{"it isn't in the new folder", "Emma/" + uuid.NewString() + "-poster.jpg", "Emma/1.mp3", "Emma (1815)/1.mp3", ""},
-		{"it was elsewhere", "Emmas/" + poster, "Emma/1.mp3", "Emma (1815)/1.mp3", ""},
-		{"only the file has another name", "Emma (1815)/" + uuid.NewString() + "-poster.jpg", "Emma (1815)/1.mp3", "Emma (1815)/2.mp3", ""},
-		{"the file hasn't moved", "Emma/" + poster, "", "", ""},
-		{"it can be that of another film", "Alpha (2020)/poster.jpg", "Alpha (2020)/Alpha.mkv", "Films/Alpha.mkv", ""},
-	} {
-		at := func(name string) string {
-			if name == "" {
-				return ""
-			}
-			return filepath.Join(root, filepath.FromSlash(name))
-		}
-		s := New(nil, nil, nil, slog.New(slog.DiscardHandler))
-		if got := s.movedPicture(context.Background(), tc.picture, at(tc.from), at(tc.to), []string{other, root}); got != tc.want {
-			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
-		}
-	}
-}
-
 // What has the most to hear in the new place goes there.
 func TestRenamesOf(t *testing.T) {
 	emma, persuasion, one, two := uuid.New(), uuid.New(), uuid.New(), uuid.New()

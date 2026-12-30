@@ -131,6 +131,8 @@ type mockMediaService struct {
 	tagErr error
 	// events are the event folders that LeaveEventCollections left an item in.
 	events map[uuid.UUID][]string
+	// titlesIn is what ListTitlesInFolder returns, by folder.
+	titlesIn map[string][]media.FolderTitle
 	// missingByHash are the missing files that MoveMissingFile can find.
 	missingByHash map[string]*media.File
 }
@@ -276,6 +278,23 @@ func (m *mockMediaService) ClearItemArtPaths(_ context.Context, id uuid.UUID, cl
 		it.PosterPath = nil
 	}
 	return nil
+}
+
+// MoveItemArt stores the paths, as the SQL does.
+func (m *mockMediaService) MoveItemArt(_ context.Context, id uuid.UUID, to media.ArtPaths) error {
+	if m.moveErr != nil {
+		return m.moveErr
+	}
+	item := m.items[id]
+	for path, now := range map[**string]*string{&item.PosterPath: to.Poster, &item.FanartPath: to.Fanart, &item.ThumbPath: to.Thumb, &item.LogoPath: to.Logo, &item.BannerPath: to.Banner, &item.DiscArtPath: to.DiscArt} {
+		if now != nil {
+			*path = now
+		}
+	}
+	return nil
+}
+func (m *mockMediaService) ListTitlesInFolder(_ context.Context, _ uuid.UUID, folder string) ([]media.FolderTitle, error) {
+	return m.titlesIn[folder], m.mixedErr
 }
 func (m *mockMediaService) LoadRemembered(context.Context, uuid.UUID) error { return nil }
 func (m *mockMediaService) ListVersions(context.Context, []uuid.UUID) ([]media.FileRef, error) {

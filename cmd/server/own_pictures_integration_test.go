@@ -115,6 +115,14 @@ func (f *missingFixture) pictures() (out []string) {
 	return out
 }
 
+// thumbOf is the file with an episode's thumbnail.
+func (f *missingFixture) thumbOf(episode uuid.UUID) string {
+	f.t.Helper()
+	var thumb string
+	f.one(&thumb, `SELECT COALESCE(thumb_path, '') FROM media_items WHERE id = $1`, episode)
+	return filepath.Join(f.root, filepath.FromSlash(thumb))
+}
+
 func (f *missingFixture) wantPictures(when string, want ...string) {
 	f.t.Helper()
 	slices.Sort(want)
@@ -182,6 +190,20 @@ func TestIntegration_OwnPictures_NewTitles(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.wantPictures("after a refresh", tc.want...)
+
+			// Their folder gets another name. The pictures are in there, and nothing has to be looked up.
+			if folder, rest, ok := strings.Cut(tc.files[0], "/"); ok {
+				f.sc = f.newScanner(nil, oneByOne{})
+				if err := os.Rename(filepath.Join(f.root, folder), filepath.Join(f.root, folder+" [1080p]")); err != nil {
+					t.Fatal(err)
+				}
+				f.scan()
+				f.wantPictures("in a folder with another name", tc.want...)
+				thumb := f.thumbOf(f.row(filepath.Join(f.root, folder+" [1080p]", filepath.FromSlash(rest))).MediaItemID)
+				if _, err := os.Stat(thumb); tc.library == "show" && err != nil {
+					t.Errorf("the thumbnail of the first episode: %v", err)
+				}
+			}
 			if err := enricher.MatchItem(context.Background(), id, tmdb.id("Zulu")); err != nil {
 				t.Fatal(err)
 			}

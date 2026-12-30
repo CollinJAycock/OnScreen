@@ -738,6 +738,19 @@ SET poster_path = CASE WHEN sqlc.arg(clear_poster)::boolean THEN NULL ELSE poste
     updated_at  = NOW()
 WHERE id = sqlc.arg(id);
 
+-- name: MoveMediaItemArt :exec
+-- The folder with an item's pictures has another name now, and they are in there
+-- (scanner.replaceLostArt). NULL keeps the stored path.
+UPDATE media_items
+SET poster_path   = COALESCE(sqlc.narg(poster_path)::text, poster_path),
+    fanart_path   = COALESCE(sqlc.narg(fanart_path)::text, fanart_path),
+    thumb_path    = COALESCE(sqlc.narg(thumb_path)::text, thumb_path),
+    logo_path     = COALESCE(sqlc.narg(logo_path)::text, logo_path),
+    banner_path   = COALESCE(sqlc.narg(banner_path)::text, banner_path),
+    disc_art_path = COALESCE(sqlc.narg(disc_art_path)::text, disc_art_path),
+    updated_at    = NOW()
+WHERE id = sqlc.arg(id);
+
 -- name: CountUnmatchedTopLevelItems :one
 -- Snapshot count of top-level rows with no provider IDs at all. Drives the
 -- "N shows need manual matching" surface; same predicate as

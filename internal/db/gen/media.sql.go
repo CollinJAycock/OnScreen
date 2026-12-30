@@ -6935,6 +6935,43 @@ func (q *Queries) MoveListening(ctx context.Context, arg MoveListeningParams) er
 	return err
 }
 
+const moveMediaItemArt = `-- name: MoveMediaItemArt :exec
+UPDATE media_items
+SET poster_path   = COALESCE($1::text, poster_path),
+    fanart_path   = COALESCE($2::text, fanart_path),
+    thumb_path    = COALESCE($3::text, thumb_path),
+    logo_path     = COALESCE($4::text, logo_path),
+    banner_path   = COALESCE($5::text, banner_path),
+    disc_art_path = COALESCE($6::text, disc_art_path),
+    updated_at    = NOW()
+WHERE id = $7
+`
+
+type MoveMediaItemArtParams struct {
+	PosterPath  *string   `json:"poster_path"`
+	FanartPath  *string   `json:"fanart_path"`
+	ThumbPath   *string   `json:"thumb_path"`
+	LogoPath    *string   `json:"logo_path"`
+	BannerPath  *string   `json:"banner_path"`
+	DiscArtPath *string   `json:"disc_art_path"`
+	ID          uuid.UUID `json:"id"`
+}
+
+// The folder with an item's pictures has another name now, and they are in there
+// (scanner.replaceLostArt). NULL keeps the stored path.
+func (q *Queries) MoveMediaItemArt(ctx context.Context, arg MoveMediaItemArtParams) error {
+	_, err := q.db.Exec(ctx, moveMediaItemArt,
+		arg.PosterPath,
+		arg.FanartPath,
+		arg.ThumbPath,
+		arg.LogoPath,
+		arg.BannerPath,
+		arg.DiscArtPath,
+		arg.ID,
+	)
+	return err
+}
+
 const moveMissingFile = `-- name: MoveMissingFile :one
 UPDATE media_files
 SET file_path     = $1,
