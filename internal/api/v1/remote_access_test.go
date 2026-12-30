@@ -13,10 +13,13 @@ import (
 	"github.com/onscreen/onscreen/internal/portmap"
 )
 
-type memRemoteAccess struct{ cfg settings.RemoteAccessConfig }
+type memRemoteAccess struct {
+	cfg settings.RemoteAccessConfig
+	err error
+}
 
-func (m *memRemoteAccess) RemoteAccess(context.Context) settings.RemoteAccessConfig {
-	return m.cfg.WithDefaults()
+func (m *memRemoteAccess) RemoteAccess(context.Context) (settings.RemoteAccessConfig, error) {
+	return m.cfg.WithDefaults(), m.err
 }
 func (m *memRemoteAccess) SetRemoteAccess(_ context.Context, c settings.RemoteAccessConfig) error {
 	c = c.WithDefaults()
@@ -123,5 +126,23 @@ func TestRemoteAccess_StatusFromMappingNode(t *testing.T) {
 	}
 	if !bytes.Contains([]byte(d.ReachabilityHint), []byte("http://203.0.113.7:7070")) {
 		t.Fatalf("hint = %q", d.ReachabilityHint)
+	}
+}
+
+// While the database can't be asked, the page must not say that the port is
+// closed, and saving must not go ahead on that.
+func TestRemoteAccess_UnreadSettingIsNotOff(t *testing.T) {
+	store := &memRemoteAccess{cfg: settings.RemoteAccessConfig{MapPort: true}, err: settings.ErrRemoteAccessUnread}
+	mapper := &fakeMapper{}
+	h := NewRemoteAccessHandler(store, mapper, ":7070", false, slog.Default())
+	rec := httptest.NewRecorder()
+	h.Get(rec, withClaims(httptest.NewRequest(http.MethodGet, "/", nil)))
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("get: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.Update(rec, withClaims(httptest.NewRequest(http.MethodPut, "/", bytes.NewBufferString(`{"map_port":false}`))))
+	if rec.Code != http.StatusInternalServerError || !store.cfg.MapPort || mapper.kicks != 0 {
+		t.Errorf("update: %d %s, saved %+v, %d kicks", rec.Code, rec.Body.String(), store.cfg, mapper.kicks)
 	}
 }

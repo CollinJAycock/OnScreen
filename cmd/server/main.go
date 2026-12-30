@@ -1399,8 +1399,8 @@ func run() error {
 	remoteAccessStatus := portmap.SharedStatus{KV: valkeyClient}
 	portMapper := portmap.New(portmap.Config{ListenAddr: cfg.ListenAddr, Node: cfg.NodeID},
 		func(ctx context.Context) portmap.Settings {
-			ra := settingsSvc.RemoteAccess(ctx)
-			return portmap.Settings{Enabled: ra.MapPort, ExternalPort: ra.ExternalPort}
+			ra, err := settingsSvc.RemoteAccess(ctx)
+			return portmap.Settings{Enabled: ra.MapPort, ExternalPort: ra.ExternalPort, Unread: err != nil}
 		},
 		portmap.LANDiscoverer{Logger: logger}, logger).
 		WithPublisher(remoteAccessStatus.Publish)

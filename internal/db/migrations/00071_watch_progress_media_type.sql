@@ -25,6 +25,14 @@
 -- triggers going live.
 
 -- +goose StatementBegin
+-- Changes nothing, but locks the view, which the last statement has to do
+-- anyway. Requests lock it before the table, so that locking it only there
+-- ended in a deadlock when some ran meanwhile, as they do after an older backup
+-- is restored. (LOCK TABLE would lock the tables the view reads as well.)
+ALTER VIEW public.user_watch_state RESET (security_barrier);
+-- +goose StatementEnd
+
+-- +goose StatementBegin
 ALTER TABLE public.watch_progress ADD COLUMN media_type text;
 -- +goose StatementEnd
 

@@ -92,6 +92,9 @@ type Settings struct {
 	Enabled bool
 	// ExternalPort is the public port; 0 = the same as the listen port.
 	ExternalPort int
+	// Unread: the setting couldn't be read just now, and the rest means
+	// nothing. That isn't "off": the mapper stays with what it read last.
+	Unread bool
 }
 
 // States, as Status reports them.
@@ -241,6 +244,9 @@ func (m *Mapper) Run(ctx context.Context) {
 	m.mu.Lock()
 	m.running = true
 	m.mu.Unlock()
+	// What this node read the last time it was the master may have been
+	// changed since. Until the setting can be read, it counts as off.
+	m.lastSeen = Settings{}
 	defer func() {
 		m.mu.Lock()
 		m.running = false
@@ -289,6 +295,9 @@ func (m *Mapper) commit(ctx context.Context) {
 // step runs one check and returns how long to wait before the next.
 func (m *Mapper) step(ctx context.Context) time.Duration {
 	s := m.settings(ctx)
+	if s.Unread {
+		s = m.lastSeen
+	}
 	defer m.commit(ctx)
 	now := m.now()
 	m.work.Enabled = s.Enabled

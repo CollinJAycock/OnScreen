@@ -4,8 +4,10 @@ This document records OnScreen's server-side security posture: the network
 surfaces an operator must control, the behaviors that differ from a naive
 default, and the residual risks that are accepted by design. It reflects the
 hardening pass tracked in the codebase as of v2.4, plus the additions listed
-under [v2.5.0 additions](#v250-additions) and
-[v2.6.0 additions](#v260-additions).
+under [v2.5.0 additions](#v250-additions),
+[v2.6.0 additions](#v260-additions), the
+[2026-12 server scan](#2026-12-server-scan) (v3.2.0) and
+[v3.3.0 additions](#v330-additions).
 
 ## Ports & network exposure
 
@@ -1169,6 +1171,33 @@ area, each finding verified against the code before it was fixed).
   `go.mod`'s. The SAML response-shape guard (`auth_saml_guard.go`) and the
   plugin client's no-redirect `CheckRedirect` stay as defence in depth.
 
+## v3.3.0 additions
+
+- **New installs connect to Postgres as an ordinary role.** `onscreen` owns the
+  OnScreen database and nothing else. It used to be the cluster's superuser, so
+  an SQL injection or a crafted backup could have run commands on the database
+  host (`COPY ... TO PROGRAM`). In the Docker installs the superuser `postgres`
+  has no password, so it can't log in over the network; the Windows installer
+  keeps its password in a file only administrators can read. Older installs stay
+  as they are until converted: see
+  [Deferred](#deferred-need-coordinated-operator-steps).
+- **A failed restore no longer reopens first-run setup.** `POST /admin/restore`
+  ran `pg_restore --clean` on the live database for as long as the request
+  lasted. A damaged file, or a browser tab closed in the middle, could leave the
+  database without accounts, and whoever reached the server from the home
+  network first could then set it up as theirs. The restore is now one
+  transaction: the file is read to its end first, a backup without an
+  administrator is refused, and if anything fails, nothing has changed.
+- **Uploaded backups are removed from the temp folder.** One of more than 32 MB
+  stayed there, with every account's password hash in it. Files named
+  `multipart-…` in the server's temp folder are left over from that and can be
+  deleted. A server that is stopped in the middle of a restore can still leave
+  an `onscreen-restore-….dump` behind.
+- **The high-availability stack's database connections are unencrypted by
+  default** (`DB_SSLMODE`, now `disable`). They stay on the stack's own network,
+  and neither the Postgres nor the pgBouncer image has a certificate. Set
+  `require` only after giving both one.
+
 ## Deployment, packaging & supply-chain hardening
 
 Changes to the shipped compose files, reverse-proxy sample, installers and CI.
@@ -1369,11 +1398,11 @@ What a large quantum computer would break, and where OnScreen stands
   the SAML SP key (RSA-2048) and IdP-signed OIDC tokens can only be forged by
   a quantum computer that exists at the time, not after the fact. They move
   when CAs and identity providers support ML-DSA. Go 1.27 adds `crypto/mldsa`
-  and ML-DSA in `crypto/x509` and `crypto/tls`, which the server now has.
-- **Federation (parked).** The draft (docs/federation-design.md) gives each
-  server an Ed25519 key and signs slips with PASETO v4.public. If it is
-  built, use ML-DSA (Go 1.27) or a hybrid, and record the algorithm with each
-  key so peers can change it without pairing again.
+  and ML-DSA in `crypto/x509` and `crypto/tls`; the server is on Go 1.26.
+- **Linked servers (being built).** The design
+  (docs/federation-design.md) gives each server a key that its peers pin in
+  the TLS handshake: ML-DSA-65 for identity and hybrid ML-KEM for key
+  agreement, with no classical fallback. That needs Go 1.27.
 
 ## Accepted residual risks (by design)
 
@@ -1596,6 +1625,9 @@ What a large quantum computer would break, and where OnScreen stands
 - [ ] Turn on a notification agent's "Allow private network" only for a
       self-hosted ntfy / Gotify on your LAN.
 - [ ] Set a strong `DB_PASS` (compose files refuse to start without one).
+- [ ] Docker install from before v3.3: stop the database role being a superuser
+      ([how](deployment.md#run-as-an-ordinary-database-role)); the server logs a
+      warning at startup until you do.
 - [ ] Behind a reverse proxy, confirm it forwards `X-Forwarded-For`/`-Proto` on
       every route (the first-run setup gate and rate limits depend on it); set
       `TRUSTED_PROXIES` to the proxy's address when you know it.

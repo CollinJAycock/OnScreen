@@ -31,6 +31,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   valkey:
     image: valkey/valkey:8-alpine
@@ -41,6 +42,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   # Jaeger all-in-one for local trace inspection. Only active when the
   # `tracing` compose profile is enabled:

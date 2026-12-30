@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -209,6 +210,7 @@ type Worker struct {
 	vaapiTonemap     bool              // all-VRAM VAAPI HDR→SDR (scale_vaapi→tonemap_vaapi on VA surfaces) works here (startup probe); keeps HDR tonemap on the GPU instead of CPU zscale
 	cudaHevcDecode   bool              // NVDEC HEVC decode works here (startup probe); offloads 4K HEVC decode to the GPU (system memory)
 	readrateCatchup  bool              // ffmpeg build supports -readrate_catchup (startup probe); lets a transcode that fell behind real time rebuild its lead instead of staying pinned at the live edge
+	seekStall        bool              // this ffmpeg can't do VOD-remux runs (ProbeSeekStall)
 	encoderFailover  bool              // fail a hardware ENCODER over to the next configured provider when it can't acquire the GPU (e.g. GeForce NVENC 8-session cap → Intel iGPU QSV). Default on (TRANSCODE_ENCODER_FAILOVER); only fires when the box has a second provider
 	cudaScale        atomic.Bool       // full-VRAM chain (cuvid→scale_cuda→NVENC) works here; probed in the background (cold scale_cuda JIT can take ~90s), flips on when warmed
 	nodeID           string            // NODE_ID (hostname default) — reported so the admin can find this node in Settings ▸ Nodes
@@ -395,6 +397,7 @@ func NewWorker(id, addr string, store *SessionStore, encoders []Encoder, maxSess
 		hasLibplacebo:    hasLibplacebo,
 		cudaHevcDecode:   cudaHevcDecode,
 		readrateCatchup:  readrateCatchup,
+		seekStall:        ProbeSeekStall(ctx),
 		encoderFailover:  true,         // default on; opt out via TRANSCODE_ENCODER_FAILOVER
 		qsvVRAM:          true,         // "run in VRAM when possible" default; only activates when a QSV encoder is selected, per-job software fallback covers sources/HW where it fails
 		vaapiVRAM:        true,         // same, for VAAPI; activates only when a VAAPI encoder is selected
@@ -498,6 +501,7 @@ func (w *Worker) Start(ctx context.Context) error {
 		"libfdk_aac", w.hasLibfdkAAC,
 		"libplacebo", w.hasLibplacebo,
 		"readrate_catchup", w.readrateCatchup,
+		"vod_remux", !w.seekStall,
 		"nvdec_hevc", w.cudaHevcDecode,
 		"cuda_scale", w.cudaScale.Load(), // false at startup; probed async, flips on after the scale_cuda JIT warms
 		"opencl_platforms", openclSummary,
@@ -1439,10 +1443,11 @@ func (w *Worker) runJob(ctx context.Context, job TranscodeJob) (err error) {
 	// the kill point are already consumed — their 30 s in-flight-drain
 	// grace is unchanged.
 	wipeDelay := 30 * time.Second
-	if selfExited && exitErr == nil {
+	finished := selfExited && exitErr == nil
+	if finished {
 		wipeDelay = 120 * time.Second
 	}
-	go w.wipeSessionDir(job.SessionID, job.Incarnation, wipeDelay)
+	go w.wipeSessionDir(job.SessionID, job.Incarnation, wipeDelay, finished)
 
 	return nil
 }
@@ -1503,9 +1508,14 @@ func watchdogVerdict(sess *Session, getErr error, jobIncarnation int, now time.T
 // sessionDirWipeMaxWait bounds how long wipeSessionDir will keep deferring to a
 // session that is still alive. Long enough that a viewer can pause near the end
 // of a film and come back to a working stream; short enough that an abandoned
-// directory doesn't outlive the day. Past it we reclaim the disk regardless —
-// the session's own idle-kill fires at 60 s of no segment fetches, so anything
-// still standing here has been checked in on repeatedly.
+// directory doesn't outlive the day.
+//
+// For a conversion that ran to its end it counts from the last time the client
+// asked for something, because a viewer can be an hour behind the conversion: at
+// half speed, or back at normal speed on a stream that was converted for 2x
+// (TranscodeJob.PlaybackRate). For one that was stopped it counts from the stop:
+// its playlist has no end, so a paused browser tab goes on reloading it for as
+// long as it is open, and would keep gigabytes of a dead stream on disk.
 var sessionDirWipeMaxWait = 30 * time.Minute
 
 // sessionDirWipePoll is how often wipeSessionDir re-checks a still-live session.
@@ -1524,8 +1534,8 @@ var sessionDirWipePoll = 60 * time.Second
 //
 // So: only wipe when the session is genuinely finished with — gone from the
 // store, or moved on to another incarnation — and otherwise keep checking back
-// until sessionDirWipeMaxWait.
-func (w *Worker) wipeSessionDir(sessionID string, incarnation int, delay time.Duration) {
+// until sessionDirWipeMaxWait. finished says that the conversion ran to its end.
+func (w *Worker) wipeSessionDir(sessionID string, incarnation int, delay time.Duration, finished bool) {
 	dir := SessionDirFor(sessionID, incarnation)
 	remove := func(reason string) {
 		if err := os.RemoveAll(dir); err != nil {
@@ -1539,6 +1549,11 @@ func (w *Worker) wipeSessionDir(sessionID string, incarnation int, delay time.Du
 	deadline := time.Now().Add(sessionDirWipeMaxWait)
 	for {
 		sess, err := w.store.Get(context.Background(), sessionID)
+		if err == nil && finished {
+			if d := sess.LastActivityAt.Add(sessionDirWipeMaxWait); d.After(deadline) {
+				deadline = d
+			}
+		}
 		switch {
 		case errors.Is(err, valkey.ErrNotFound):
 			// Client stopped, superseded and deleted, or reaped. Nobody can ask
@@ -1871,6 +1886,11 @@ func EncoderNames(encoders []Encoder) []string {
 // (workerFeatures), plus the ones that depend on what its ffmpeg can do.
 func (w *Worker) features() []string {
 	f := append([]string(nil), workerFeatures...)
+	if w.seekStall {
+		f = slices.DeleteFunc(f, func(name string) bool {
+			return name == WorkerFeatureVODRemux || name == WorkerFeatureVODRemuxSeek
+		})
+	}
 	if w.dvConvert {
 		f = append(f, WorkerFeatureDVConvert)
 	}

@@ -9,26 +9,81 @@ The v2.2.0 server lock was lifted after v2.3.0. Since v2.4, a breaking
 API change lands only when every first-party client moves with it — see
 [docs/server-lock.md](docs/server-lock.md).
 
-## [Unreleased]
+## [v3.3.0] — unreleased
+
+Night mode and a playback speed for video, IMDb, Rotten Tomatoes and
+Metacritic scores beyond the web app, and a backup restore that replaces
+everything or changes nothing. New installs no longer connect to Postgres as
+its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 
 ### Upgrade notes
 
+- **No migrations, and nothing has to be configured.** You can go back to
+  v3.2.1 if you need to. Coming from v3.1.x or older, the v3.2.0 upgrade
+  notes below apply too.
+- **Night mode, video speed and the scores reach each app with its own
+  update.** The web app, the Xbox app and Steam Deck TV mode have them with
+  this server, which serves them, and the desktop app with its v3.3.0
+  release (it carries its own copy of the web app). Android TV, Fire TV, the
+  phone, Quest and LG get them with a later store update, and so do Samsung
+  and Roku and, with the add-on's next version, Kodi, but without video
+  speed. Until then those apps work with this server as before.
+- **Before you update, copy your nightly backups out of the container** if
+  nothing is mounted at `/var/backups/onscreen`. They are inside the container
+  then, and updating deletes them. That is so with
+  `docker-compose.truenas.yml` and `docker-compose.ha.yml` until now (the new
+  files have a volume there), with the Compose file in the admin guide and the
+  `docker run` command in the README from before v3.3, and perhaps with a compose
+  file or a TrueNAS app of your own. Adding the missing mount replaces the
+  container too, so copy them out before that. See "Database backups" in
+  [docs/deployment.md](docs/deployment.md).
+- **In a compose file of your own, or one copied from our docs,** add
+  `restart: unless-stopped` to `postgres` and `valkey`. Without it they stay
+  off after a reboot, and OnScreen with them.
+- **Upgrade separate transcode workers with the server.** Night mode,
+  converted video above normal speed, the two fixes for sped-up audiobooks
+  and those for resuming on Roku need a worker of this version. With only
+  older workers, night mode and those speeds are declined, Roku and Kodi get
+  repackaged films the older way, and everything else plays as before. If the
+  server's own worker is on (the default), it takes those jobs itself, even
+  when an older worker with a graphics card is free.
+- **Night mode runs on the server**, also for a title the device could play
+  by itself. Each stream takes a transcode slot (`TRANSCODE_MAX_SESSIONS`),
+  counts toward the 5 server sessions a user may have by default, and writes
+  about the size of the film to the temp folder until playback ends. It needs
+  little processor time as long as the picture is copied. Optimized versions
+  aren't used while it's on.
+- **Scripts that call `POST /admin/restore`:** check the HTTP status. When
+  nothing was restored, the answer is now an error with a code, no longer a
+  200 with `exit_error` and `stderr`. Those two fields and
+  `suppressed_partition_warnings` are gone. After a 200, look at
+  `migrate_error` too.
+- **Tables or views of your own in OnScreen's database:** keep them out of
+  the `public` schema. A restore now replaces everything there that
+  OnScreen's role owns, not only what the backup has, and leaves other
+  schemas alone. While a view in another schema reads OnScreen's tables, a
+  restore is refused: drop it first and make it again afterwards.
 - **Optional: stop the database role being a superuser.** In Docker
   installs created before this release, OnScreen connects to Postgres as
   the image's superuser. That keeps working, and the server now logs a
   warning at startup. To convert an install, see "Run as an ordinary
   database role" in [docs/deployment.md](docs/deployment.md); it takes a
-  minute and `DATABASE_URL` doesn't change.
-- The compose files now mount `docker/postgres/init-app-role.sql`. If you
-  copy a compose file elsewhere, copy that file with it.
-- Separate transcode workers need this version too for night mode and for
-  converted video above normal speed; until one has it, those are declined
-  and everything else plays as before.
-- Building from source needs Go 1.27. The Windows and Linux downloads are
-  now built with it, as the Docker images already were.
-- The compose files now publish port 7369 for linked servers. Nothing listens
-  on it unless you turn that on. If you keep your own compose file and want
-  linked servers to connect to you, add `7369:7369`.
+  minute and `DATABASE_URL` doesn't change. Servers set up by an older
+  Windows installer log the same warning. There is no conversion for those
+  yet, and nothing you need to do.
+- **The compose files in `docker/` now mount `postgres/init-app-role.sql`**
+  from the folder they are in. If you copy a compose file elsewhere, copy
+  that file to the same place beside it and leave it there, even for a
+  database you already have: without it, the Postgres container doesn't
+  start.
+- **High-availability stack:** take the new `docker-compose.ha.yml` and
+  `nginx.conf`. Its database connections are unencrypted now unless you set
+  `DB_SSLMODE=require`: do that if you gave Postgres and pgBouncer
+  certificates. pgBouncer comes from another image, whose settings have
+  other names (`POOL_MODE`, `DEFAULT_POOL_SIZE`).
+- **The Unraid template installs version 3.** Until now it still named
+  version 2. If your container's Repository ends in `:2`, read the upgrade
+  notes from v3.0 on, then change it to `ghcr.io/collinjaycock/onscreen:3`.
 
 ### Added
 
@@ -39,21 +94,29 @@ API change lands only when every first-party client moves with it — see
   between. The connection uses post-quantum encryption, and each server
   accepts only the other's key. Off until you turn it on.
 - **Night mode**: quieter loud scenes and clearer speech, for watching
-  late. Turn it on in the player's audio menu (or the app's settings);
-  each device remembers its own choice, and it is off until you do. The
-  server filters the sound, so it works in every app and with files that
-  otherwise play directly; the picture isn't re-encoded when the format
-  allows. While it's on the sound is stereo, so nothing is passed through
-  to a receiver. Not for music, audiobooks or Live TV.
+  late. You turn it on in the player: in the audio menu on the web and the
+  phone, with a button of its own on Android TV, Fire TV, LG, Samsung and
+  Xbox, and in the Down menu on Roku. Roku also has it in its settings, and
+  Kodi in the add-on's settings and under "Play with options…". Each device
+  remembers its own choice, and it is off until you turn it on. The server
+  filters the sound, so it also works with files that otherwise play
+  directly. An H.264, HEVC or AV1 picture the device can show is copied as it
+  is, others are converted. A Chromecast gets it too. While it's on the sound
+  is stereo, so nothing is passed through to a receiver. Not for music,
+  audiobooks or Live TV.
 - **Video speed**, 0.5x to 2x with voices at their normal pitch, on the
-  web, Android TV, Fire TV, the phone app, LG and Xbox. It carries into the
-  next episode and goes back to normal when the player closes. Samsung and
-  Roku can't change the speed of a video. Xbox has no slower speeds for a
-  video the server is still converting.
-- **IMDb, Rotten Tomatoes and Metacritic scores in every app**, beside the
-  title's rating, where the server has them (an OMDb key in Settings ▸
-  General). Only the web app showed them until now. Kodi shows them
-  only for the title that is playing.
+  web, desktop, Android TV, Fire TV, the phone app, LG, Xbox and in Steam
+  Deck TV mode. It carries into the next episode and goes back to normal
+  when the player closes. A video the server is converting is converted that
+  much faster. Samsung and Roku can't change the speed of a video, and the
+  Kodi add-on has no control for it. Xbox has no slower speeds for a video
+  the server is still converting. On Android TV and the phone the button is
+  hidden while the sound goes to a receiver in a form the device can't speed
+  up (often DTS and TrueHD).
+- **IMDb, Rotten Tomatoes and Metacritic scores on the title page of every
+  app**, where the server has them (an OMDb key in Settings ▸ General).
+  Only the web app showed them until now. Kodi gets them for the movie that
+  is playing, as named ratings, which its default skin doesn't show.
 - API: `night_mode` on playback-decision and transcode start, and
   `playback_rate` on transcode start. Both responses say what was applied;
   a field left out means it wasn't.
@@ -67,33 +130,123 @@ API change lands only when every first-party client moves with it — see
   host. The superuser, `postgres`, can't log in over the network in the
   Docker installs; the Windows installer keeps its password in a file only
   administrators can read.
+- **A failed restore can no longer reopen first-run setup, and an uploaded
+  backup no longer stays in the server's temp folder.** Both are described
+  under Fixed.
+- **Desktop app on Linux: `zbus` 5.19.1** fixes RUSTSEC-2026-0724, published
+  2026-12-26: with some versions of the message bus, another program could cut
+  the app off from it, and so from notifications and the saved sign-in.
 
 ### Fixed
 
+- **Restoring a backup is all or nothing.** The file is read to its end first,
+  and then the old data is replaced in one step, so if that fails, nothing has
+  changed. Before, closing the browser tab in the middle of a restore, or a
+  damaged file, could empty the database, and anyone on the home network could
+  then set the server up as theirs. A backup from an older version, restored on
+  a newer server, could leave a mix of old and current data and a server that
+  didn't start. Once the file has been sent, the restore goes on even if the tab
+  is closed. While it runs, the server answers nothing else, and the database's
+  disk needs room for a second copy. The instructions for restoring by hand had
+  the same trap; see [docs/restore-drill.md](docs/restore-drill.md).
+- **A restore leaves no copy of the backup behind.** An uploaded backup of more
+  than 32 MB stayed in the server's temp folder, with every account's password
+  hash in it. Files named `multipart-…` there are left over from that and can
+  be deleted. With Docker they go with the old container.
+- API: `POST /admin/restore` now answers with an error status when nothing was
+  restored, instead of a 200 with `exit_error` and `stderr`. These two fields
+  and `suppressed_partition_warnings` are gone.
 - **A server with a large library answers sooner after a restart.** It read
   every library folder, to watch them for changes, before it started
   listening: with nothing cached, right after a reboot, that could take
   minutes, during which a reverse proxy showed a 502. It now does that in
   the background. A file added to a folder it hasn't reached yet is found
   by the next scan.
+- **Windows: new files are still noticed after many folders arrived at once**,
+  as when an archive is unpacked into a library. The library's folder watcher
+  could hang then, and new files only turned up with the next scan, until the
+  server was restarted.
+- **Remote access**: the port that OnScreen opens on your router no longer
+  closes when the database can't be reached for a moment. That counted as the
+  setting being turned off, and cut access from outside for half a minute or
+  longer. API: while the setting can't be read, `GET /settings/remote-access`
+  answers with a 500 instead of showing it as off.
+- **Updating from v3.1 or older while the old server is still in use**, as with
+  Docker Compose, could stop with `deadlock detected`: migration 00071 and a
+  request waited for each other. Nothing was lost, but the new server didn't
+  start until the update was run again. A server that is already on v3.2
+  doesn't run this migration again.
+- **Windows: a new version can be installed while OnScreen is running.** The
+  installer couldn't replace the programs in use, unless OnScreen's services had
+  been stopped by hand. It stops them itself now. If you cancel before it copies
+  files, they start again; if it can't finish later, it says so.
+- **Windows: OnScreen can be installed again after its data was deleted.** The
+  `.env` file of the earlier install stays, because the keys and passwords
+  stored in an old backup can't be read without its `SECRET_KEY`. Its database
+  password didn't fit the new database, and the installer stopped before it had
+  set up the service. The new database now gets the password that is in the
+  file. If your install is stuck like that, uninstall it, delete the data once
+  more and install this version. Remote workers can connect again once you have
+  opened Postgres and Redis to your network again; those set up before v3.3
+  also need the new address, from Settings ▸ Transcode.
+- **Windows: the installer says so when it couldn't set up OnScreen**, and where
+  the reason is. It reported success before, and the reason often wasn't in its
+  log.
+- **Windows:** an update no longer stops when the `DATABASE_URL` line in `.env`
+  was edited to have `export`, blanks or single quotes in it.
 - Restoring a backup no longer reports errors when the database's
   extensions belong to another role, as on managed Postgres.
 - The Postgres health check in the compose files no longer passes while
   the database is still being set up on the first start.
-- Audiobooks played faster than normal on Samsung and Roku no longer stop
+- **Nightly backups are kept when the container is updated**, also with
+  `docker-compose.truenas.yml`. It had no volume for them, so each update deleted
+  the backups made until then. `docker-compose.ha.yml` had none either.
+- **After a reboot, Postgres and Valkey start again** with
+  `docker-compose.yml` and the Compose files in the docs. Only the server and
+  its worker did, and kept restarting without a database. In the
+  high-availability stack nothing did; there, nginx also finds the servers
+  again when their addresses change. A file you already have needs the line
+  above.
+- **Audiobooks played faster than normal on Samsung and Roku** no longer stop
   to buffer: the server, which does the speeding up there, was still
-  preparing them at normal speed.
+  preparing them at normal speed. They also no longer play the last part of a
+  file again before going on to the next. The apps need no update for this.
+- **Roku: an MKV that the server repackages can be resumed, skipped through
+  and paused.** The same goes for Kodi when the server repackages the film, as
+  with night mode on. The apps need no update for this.
+  - After a pause of between about one minute and half an hour, any such film
+    stopped soon after.
+  - With Opus sound, or AAC, MP3, AC-3 or E-AC-3 in a file made with ffmpeg
+    6.0 or later, the server started one keyframe too early. Mostly the film
+    then stopped with an error, sometimes a few seconds came twice.
+  - With an HEVC picture, the film could fail to start, and the position was
+    wrong after a skip.
+  - A film whose picture starts a fraction of a second late couldn't be played
+    from its beginning.
+  - With ffmpeg 8.0 to 8.0.3, as in Ubuntu 26.04, the server repackages such
+    films the older way: that ffmpeg can't start in the middle of them. The
+    Docker images and the Windows installer have other versions.
+  - Skipping twice within two seconds got an error from the server.
 - In a phone's browser, the app's menu bar no longer covers the video
   player's buttons, and the ones that didn't fit now go on a second row.
+- **A converted video that was paused for more than half an hour** could stop
+  before its end. The server deleted the stream half an hour after it had
+  finished converting, even while somebody was still watching. The half hour
+  now counts from the last time the player asked for something.
+- **Web player**: with "Always skip intros" on, an episode whose intro starts
+  at the very beginning ended in an error page and couldn't be played. An
+  intro at the same place as the previous episode's wasn't skipped.
 - **Xbox**: choosing another audio track, or subtitles that have to be drawn
   into the picture, did nothing on a video the console plays directly. A
   converted video could also start about 30 seconds in.
-- **The high-availability compose stack starts again.** Two of its images
-  weren't available any more and its database connections insisted on
-  encryption nothing in it offered. It also ran out of database
+- **The high-availability compose stack starts.** Three of the images it named
+  couldn't be downloaded (pgBouncer's is gone from Docker Hub, and the names
+  for goose and for OnScreen itself were wrong), and its database connections
+  insisted on encryption nothing in it offered. It also ran out of database
   connections on machines with many cores.
-- **Now Playing recognises video from the phone app**, which it called
-  "Dalvik", and an admin's Stop now reaches it.
+- **Phone app, with a later update of the app:** Now Playing names a video
+  the phone plays directly "OnScreenPhone" instead of "Dalvik", and an
+  admin's Stop ends it at once.
 
 ## [v3.2.1] — 2026-12-22
 

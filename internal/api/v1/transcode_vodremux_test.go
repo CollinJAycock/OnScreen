@@ -85,10 +85,10 @@ func vodTestPlan(t *testing.T, path string) transcode.RemuxPlan {
 }
 
 // vodTestFleet registers a worker of this build: DispatchJob gives a
-// VOD-remux run only to a worker that advertises vod_remux.
+// VOD-remux run only to a worker that advertises vod_remux_seek.
 func vodTestFleet(t *testing.T, store *transcode.SessionStore) {
 	t.Helper()
-	registerWorker(t, store, []string{transcode.WorkerFeatureVODRemux})
+	registerWorker(t, store, []string{transcode.WorkerFeatureVODRemuxSeek})
 }
 
 func noMoreJobs(t *testing.T, store *transcode.SessionStore) {
@@ -107,7 +107,7 @@ func TestEnsureVODRemuxChild_DispatchesAPieceRun(t *testing.T) {
 	plan := vodTestPlan(t, path)
 	childID := vodRemuxChildID(parent.ID)
 
-	h.ensureVODRemuxChild(ctx, parent, plan, 3, false)
+	h.ensureVODRemuxChild(ctx, parent, plan, 3, nil)
 	job := drainJob(t, store)
 	if !job.CopyTS || !job.KeyframePieces {
 		t.Errorf("job CopyTS=%v KeyframePieces=%v, want both", job.CopyTS, job.KeyframePieces)
@@ -124,14 +124,36 @@ func TestEnsureVODRemuxChild_DispatchesAPieceRun(t *testing.T) {
 	}
 
 	// A later segment is reachable by the running child: nothing new.
-	h.ensureVODRemuxChild(ctx, parent, plan, 5, false)
+	h.ensureVODRemuxChild(ctx, parent, plan, 5, nil)
 	noMoreJobs(t, store)
 
 	// An earlier one restarts it under a new incarnation.
-	h.ensureVODRemuxChild(ctx, parent, plan, 1, false)
+	h.ensureVODRemuxChild(ctx, parent, plan, 1, nil)
 	job = drainJob(t, store)
 	if job.Incarnation != 1 || job.StartOffsetSec != plan.SeekTarget(1) {
 		t.Errorf("restart job incarnation %d seek %v, want 1 and %v", job.Incarnation, job.StartOffsetSec, plan.SeekTarget(1))
+	}
+
+	// Two requests found the first run unusable. The slower one leaves the
+	// other's new run alone, unless that starts too late for it.
+	h.ensureVODRemuxChild(ctx, parent, plan, 2, child)
+	noMoreJobs(t, store)
+	h.ensureVODRemuxChild(ctx, parent, plan, 0, child)
+	if job = drainJob(t, store); job.Incarnation != 2 || job.StartOffsetSec != 0 {
+		t.Errorf("restart job incarnation %d seek %v, want 2 and 0", job.Incarnation, job.StartOffsetSec)
+	}
+
+	// Two requests after a pause, the one for the later segment first: the
+	// other needs an earlier run at once, restart floor or not.
+	for i, seg := range []int{4, 3} {
+		running, err := store.Get(ctx, childID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.ensureVODRemuxChild(ctx, parent, plan, seg, running)
+		if job = drainJob(t, store); job.Incarnation != 3+i || job.StartOffsetSec != plan.SeekTarget(seg) {
+			t.Errorf("segment %d: run %d at %v, want %d at %v", seg, job.Incarnation, job.StartOffsetSec, 3+i, plan.SeekTarget(seg))
+		}
 	}
 }
 
@@ -290,11 +312,13 @@ func TestStart_VODRemuxIsOptIn(t *testing.T) {
 		features []string // what the fleet's one worker advertises
 		wantVOD  bool
 	}{
-		{"vodRemux=1", true, []string{transcode.WorkerFeatureVODRemux}, true},
-		{"no opt-in", false, []string{transcode.WorkerFeatureVODRemux}, false},
-		// Only v2.7 workers, which can't run it: the client gets the
-		// ordinary EVENT remux, not a playlist whose segments all 503.
+		{"vodRemux=1", true, []string{transcode.WorkerFeatureVODRemuxSeek}, true},
+		{"no opt-in", false, []string{transcode.WorkerFeatureVODRemuxSeek}, false},
+		// Only older workers, which can't run it (v2.7) or not from the middle
+		// (v3.0 to v3.2): the client gets the ordinary EVENT remux, not a
+		// playlist whose segments all 503.
 		{"vodRemux=1 on a v2.7 fleet", true, allWorkerFeatures, false},
+		{"vodRemux=1 on a v3.2 fleet", true, []string{transcode.WorkerFeatureVODRemux}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			v := testvalkey.New(t)
@@ -384,5 +408,265 @@ func TestVODRemuxSegment_UnreadableRunRestarts(t *testing.T) {
 	}
 	if job := drainJob(t, store); job.Incarnation != 1 || job.StartOffsetSec == 0 {
 		t.Errorf("restart job incarnation %d seek %v, want a fresh run at segment 2", job.Incarnation, job.StartOffsetSec)
+	}
+}
+
+// What a request makes of an unfinished run. The worker kills a run nobody has
+// asked for in a minute, as during a pause; the run's pieces, its session and
+// its playlist without an end all stay.
+func TestVODRemuxSegment_DeadRunIsReplaced(t *testing.T) {
+	origWait, origPoll, origSilent := abrColdStartWait, vodRemuxPoll, vodRemuxSilentFor
+	abrColdStartWait, vodRemuxPoll, vodRemuxSilentFor = 4*time.Second, 20*time.Millisecond, time.Second
+	t.Cleanup(func() { abrColdStartWait, vodRemuxPoll, vodRemuxSilentFor = origWait, origPoll, origSilent })
+
+	path, kf := vodTestMKV(t)
+	plan := vodTestPlan(t, path)
+	last := plan.Count() - 1
+	// The durations of the pieces from the start to the end of segment seg.
+	upTo := func(seg int) []float64 {
+		_, end := plan.Span(seg)
+		var durs []float64
+		for j := range kf {
+			next := float64(vodTestDurMS) / 1000
+			if j+1 < len(kf) {
+				next = kf[j+1]
+			}
+			if next <= end+0.01 {
+				durs = append(durs, next-kf[j])
+			}
+		}
+		return durs
+	}
+	for _, tc := range []struct {
+		name    string
+		written int // the last segment that is complete
+		seg     int // the one the player asks for
+		age     time.Duration
+		alive   bool // it has a heartbeat
+		ended   bool
+		grows   bool // the rest of seg comes piece by piece while the player waits
+		want    int
+		replace bool
+	}{
+		{name: "killed in a pause", written: 1, seg: 2, age: 10 * time.Minute, want: 503, replace: true},
+		{name: "killed, but this part is written", written: 1, seg: 1, age: 10 * time.Minute, want: 200},
+		{name: "killed before its end mark", written: last, seg: last, age: 10 * time.Minute, want: 503, replace: true},
+		{name: "slow, but alive", written: 1, seg: 2, age: 10 * time.Minute, alive: true, want: 503},
+		{name: "writing without a heartbeat", written: 0, seg: 2, age: 10 * time.Minute, grows: true, want: 200},
+		{name: "just started", written: 1, seg: 2, want: 503},
+		{name: "finished long ago", written: last, seg: last, age: 10 * time.Minute, ended: true, want: 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			v := testvalkey.New(t)
+			store := transcode.NewSessionStore(v)
+			vodTestFleet(t, store)
+			segTok := transcode.NewSegmentTokenManager(v)
+			h := NewNativeTranscodeHandler(store, segTok, &mockTranscodeMedia{}, &config.Config{}, slog.Default()).WithLibraryAccess(allowAllLibraries{})
+			ctx := context.Background()
+			parent := vodTestParent(t, store, path)
+			tok, _ := segTok.Issue(ctx, parent.ID, parent.UserID)
+			child := transcode.Session{ID: vodRemuxChildID(parent.ID), UserID: parent.UserID, ParentID: parent.ID,
+				CreatedAt: time.Now().Add(-tc.age)}
+			if err := store.Create(ctx, child); err != nil {
+				t.Fatal(err)
+			}
+			if tc.alive {
+				if err := store.SetHeartbeat(ctx, child.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			durs := upTo(tc.written)
+			writeRun(t, &child, durs, tc.ended)
+			grown := make(chan struct{})
+			go func() {
+				defer close(grown)
+				for n := len(durs) + 1; tc.grows && n <= len(upTo(tc.seg)); n++ {
+					time.Sleep(vodRemuxSilentFor / 2)
+					writeRun(t, &child, upTo(tc.seg)[:n], false)
+				}
+			}()
+
+			code, _, _ := getBody(t, fmt.Sprintf("%s/sessions/%s/vr/seg/%d.ts?token=%s", vodServer(t, h).URL, parent.ID, tc.seg, url.QueryEscape(tok)))
+			<-grown
+			if code != tc.want { // 503: no worker here writes the new run
+				t.Errorf("segment %d: %d, want %d", tc.seg, code, tc.want)
+			}
+			if tc.replace {
+				if job := drainJob(t, store); job.Incarnation != 1 || job.StartOffsetSec != plan.SeekTarget(tc.seg) {
+					t.Errorf("new run %d at %v, want 1 at %v", job.Incarnation, job.StartOffsetSec, plan.SeekTarget(tc.seg))
+				}
+			}
+			noMoreJobs(t, store)
+		})
+	}
+}
+
+// The user skips while a request for the next part is still open: it must not
+// take the run away that the skip has just started.
+func TestVODRemuxSegment_SkipKeepsItsRun(t *testing.T) {
+	origWait, origPoll := abrColdStartWait, vodRemuxPoll
+	abrColdStartWait, vodRemuxPoll = 6*time.Second, 20*time.Millisecond
+	t.Cleanup(func() { abrColdStartWait, vodRemuxPoll = origWait, origPoll })
+
+	path, _ := vodTestMKV(t)
+	plan := vodTestPlan(t, path)
+	last := plan.Count() - 1
+	for _, tc := range []struct {
+		name          string
+		run, old, new int // segments: where the run starts, the request still open, the skip's
+		written, skip []float64
+		clock         time.Duration // how far the clock of the server that got the skip is off
+		files         int           // of the old run, which the skip deletes
+	}{
+		{name: "ahead", run: 0, old: 1, new: last, written: []float64{1.5, 2.5}, skip: []float64{2}},
+		{name: "back", run: last, old: last, new: 0, skip: []float64{1.5, 2.5}},
+		{name: "ahead, on a server whose clock is behind", run: 0, old: 1, new: last, written: []float64{1.5, 2.5}, skip: []float64{2}, clock: -time.Minute},
+		{name: "ahead, after a long run", run: 0, old: 1, new: last, written: []float64{1.5, 2.5}, skip: []float64{2}, files: 1500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := testvalkey.New(t)
+			store := transcode.NewSessionStore(v)
+			vodTestFleet(t, store)
+			segTok := transcode.NewSegmentTokenManager(v)
+			h := NewNativeTranscodeHandler(store, segTok, &mockTranscodeMedia{}, &config.Config{}, slog.Default()).WithLibraryAccess(allowAllLibraries{})
+			srv := vodServer(t, h)
+			ctx := context.Background()
+			parent := vodTestParent(t, store, path)
+			tok, _ := segTok.Issue(ctx, parent.ID, parent.UserID)
+			child := transcode.Session{ID: vodRemuxChildID(parent.ID), UserID: parent.UserID, ParentID: parent.ID,
+				CreatedAt: time.Now(), StartSeg: tc.run}
+			if err := store.Create(ctx, child); err != nil {
+				t.Fatal(err)
+			}
+			writeRun(t, &child, tc.written, false)
+			for i := range tc.files {
+				if err := os.WriteFile(filepath.Join(child.Dir(), fmt.Sprintf("old%05d.ts", i)), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ask := func(seg int) <-chan string { // status and Retry-After
+				got := make(chan string, 1)
+				go func() {
+					resp, err := http.Get(fmt.Sprintf("%s/sessions/%s/vr/seg/%d.ts?token=%s", srv.URL, parent.ID, seg, url.QueryEscape(tok)))
+					if err != nil {
+						got <- err.Error()
+						return
+					}
+					resp.Body.Close()
+					got <- fmt.Sprintf("%d %s", resp.StatusCode, resp.Header.Get("Retry-After"))
+				}()
+				return got
+			}
+
+			old := ask(tc.old)
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				if c, err := store.Get(ctx, child.ID); err == nil && !c.LastActivityAt.IsZero() {
+					break // it waits for its segment
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the old request never waited")
+				}
+			}
+			skip := ask(tc.new)
+			if job := drainJob(t, store); job.Incarnation != 1 || job.StartOffsetSec != plan.SeekTarget(tc.new) {
+				t.Fatalf("the skip started run %d at %v, want 1 at %v", job.Incarnation, job.StartOffsetSec, plan.SeekTarget(tc.new))
+			}
+			run, err := store.Get(ctx, child.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.clock != 0 {
+				run.CreatedAt = run.CreatedAt.Add(tc.clock)
+				if err := store.Create(ctx, *run); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeRun(t, run, nil, false) // it is up, but has no piece yet
+			if got := <-old; got != "503 1" {
+				t.Errorf("old request: %q, want 503 and Retry-After 1", got)
+			}
+			writeRun(t, run, tc.skip, tc.new == last)
+			if got := <-skip; got != "200 " {
+				t.Errorf("after the skip: %q, want 200", got)
+			}
+			noMoreJobs(t, store)
+		})
+	}
+}
+
+// Two skips in a row: the second waits for the restart floor, it doesn't fail.
+func TestVODRemuxSegment_SecondSkipWaits(t *testing.T) {
+	path, _ := vodTestMKV(t)
+	plan := vodTestPlan(t, path)
+	last := plan.Count() - 1
+	v := testvalkey.New(t)
+	store := transcode.NewSessionStore(v)
+	vodTestFleet(t, store)
+	segTok := transcode.NewSegmentTokenManager(v)
+	h := NewNativeTranscodeHandler(store, segTok, &mockTranscodeMedia{}, &config.Config{}, slog.Default()).WithLibraryAccess(allowAllLibraries{})
+	ctx := context.Background()
+	parent := vodTestParent(t, store, path)
+	tok, _ := segTok.Issue(ctx, parent.ID, parent.UserID)
+	child := transcode.Session{ID: vodRemuxChildID(parent.ID), UserID: parent.UserID, ParentID: parent.ID, CreatedAt: time.Now()}
+	if err := store.Create(ctx, child); err != nil {
+		t.Fatal(err)
+	}
+	writeRun(t, &child, []float64{1.5, 2.5}, false)
+	if !h.claimForcedRestart(ctx, child.ID) { // the first skip
+		t.Fatal("the floor was taken already")
+	}
+
+	got := make(chan int, 1)
+	go func() {
+		resp, err := http.Get(fmt.Sprintf("%s/sessions/%s/vr/seg/%d.ts?token=%s", vodServer(t, h).URL, parent.ID, last, url.QueryEscape(tok)))
+		if err != nil {
+			got <- 0
+			return
+		}
+		resp.Body.Close()
+		got <- resp.StatusCode
+	}()
+	select {
+	case code := <-got:
+		t.Fatalf("answered %d instead of waiting", code)
+	case <-time.After(abrMinRestartInterval / 2):
+	}
+	if job := drainJob(t, store); job.Incarnation != 1 || job.StartOffsetSec != plan.SeekTarget(last) {
+		t.Fatalf("new run %d at %v, want 1 at %v", job.Incarnation, job.StartOffsetSec, plan.SeekTarget(last))
+	}
+	run, err := store.Get(ctx, child.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeRun(t, run, []float64{2}, true)
+	if code := <-got; code != http.StatusOK {
+		t.Errorf("after the second skip: %d, want 200", code)
+	}
+	noMoreJobs(t, store)
+}
+
+// ffmpeg creates init.mp4 a moment before it has anything to write to it, and a
+// player asks for it first thing.
+func TestWorkerReady_NotWhileTheFileIsEmpty(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewServer(http.StripPrefix("/segments/s/", http.FileServer(http.Dir(dir))))
+	defer srv.Close()
+	local := filepath.Join(dir, "init.mp4")
+	for _, tc := range []struct {
+		step string
+		body *string
+		want bool
+	}{{"missing", nil, false}, {"empty", strPtr(""), false}, {"written", strPtr("moov"), true}} {
+		if tc.body != nil {
+			if err := os.WriteFile(local, []byte(*tc.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for where, addr := range map[string]string{"local": "", "remote": strings.TrimPrefix(srv.URL, "http://")} {
+			if got := workerReady(context.Background(), addr, "s", "init.mp4", local); got != tc.want {
+				t.Errorf("%s, %s: ready = %v, want %v", tc.step, where, got, tc.want)
+			}
+		}
 	}
 }

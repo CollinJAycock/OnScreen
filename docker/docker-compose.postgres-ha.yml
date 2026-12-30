@@ -27,7 +27,8 @@ services:
       # The image's own superuser is "postgres". The app's role, "onscreen", is
       # an ordinary one: the script mounted below creates it on first start
       # with this password and leaves "postgres" without one (administer with
-      # `docker compose exec postgres psql -U postgres`). Required, no default.
+      # `docker compose exec postgres-primary psql -U postgres`). Required, no
+      # default.
       # An existing volume keeps its roles and password, whatever this says; to
       # convert one see "Run as an ordinary database role" in docs/deployment.md.
       POSTGRES_PASSWORD: ${DB_PASS:?DB_PASS required}

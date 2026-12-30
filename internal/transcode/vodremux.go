@@ -63,10 +63,12 @@ const remuxMinGap = RemuxSeekLead + 0.02
 // remuxMinTail keeps the last segment from being a sliver.
 const remuxMinTail = 1.0
 
-// remuxMaxFirstKeyframe: a file whose video starts later than this (a TS
+// remuxMaxFirstKeyframe: a file whose video starts this late or later (a TS
 // capture with a non-zero start time remuxed to MKV) has a timeline the plan
-// can't line up with the playlist's 0; such files stay on the EVENT remux.
-const remuxMaxFirstKeyframe = 0.5
+// can't line up with the playlist's 0; such files stay on the EVENT remux. The
+// first run counts its pieces from 0, so one that starts by pieceTolerance or
+// more late doesn't fit the plan either.
+const remuxMaxFirstKeyframe = pieceTolerance
 
 // RemuxPieceHLSTime is the -hls_time for a piece-cutting run: far below any
 // real GOP, so the HLS muxer cuts at every keyframe.
@@ -91,7 +93,7 @@ type RemuxPlan struct {
 // intra-only or near-intra source whose keyframes are all within the seek
 // lead of each other).
 func PlanRemux(keyframes []float64, durationSec float64) (RemuxPlan, bool) {
-	if durationSec <= 0 || len(keyframes) == 0 || keyframes[0] > remuxMaxFirstKeyframe {
+	if durationSec <= 0 || len(keyframes) == 0 || keyframes[0] >= remuxMaxFirstKeyframe {
 		return RemuxPlan{}, false
 	}
 	starts := []float64{0}

@@ -48,12 +48,15 @@
     }
   }
 
-  // Status only: keep the admin's unsaved edits.
+  // Status only: keep the admin's unsaved edits. All of it, and no error any
+  // more, when the page couldn't read the setting before.
   async function refreshStatus() {
     if (saving) return;
     try {
       const r = await settingsApi.getRemoteAccess();
       if (ra) ra = { ...ra, status: r.status, reachability_hint: r.reachability_hint };
+      else apply(r);
+      error = '';
     } catch {
       // Transient — the next tick retries.
     }

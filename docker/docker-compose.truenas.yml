@@ -104,6 +104,13 @@ services:
       - "${LINK_PORT:-7369}:7369"
     volumes:
       - /mnt/media/Media:/media:ro
+      # The nightly database backups. A named volume, so that they outlive the
+      # container: Docker makes it writable for the user the server runs as. To
+      # have the files in the dataset instead, make a folder there, give it to
+      # that user (`id` in the container shows its numbers) and name it here:
+      #   - /mnt/apps/OnScreen/backups:/var/backups/onscreen
+      # Copy them to another machine now and then; see docs/restore-drill.md.
+      - backup_data:/var/backups/onscreen
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:7070/health/live || exit 1"]
       interval: 10s
@@ -156,3 +163,6 @@ services:
     #         - driver: nvidia
     #           count: all
     #           capabilities: [gpu, video]
+
+volumes:
+  backup_data:

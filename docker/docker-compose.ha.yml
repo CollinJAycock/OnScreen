@@ -39,6 +39,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   pgbouncer:
     image: edoburu/pgbouncer:v1.26.2-p0
@@ -66,6 +67,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   valkey:
     image: valkey/valkey:8-alpine
@@ -76,6 +78,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   # The goose binary and migrations bundled in the OnScreen image, so the schema
   # always matches the image version.
@@ -141,6 +144,11 @@ services:
         read_only: true
         volume:
           nocopy: true
+      # The nightly database backups. One volume for all replicas: whichever of
+      # them runs the task also removes the oldest files. No nocopy here: Docker
+      # then gives a new volume to the user the server runs as, and the image's
+      # folder is empty, so the replicas have nothing to copy at once.
+      - backup_data:/var/backups/onscreen
     # Least privilege for the app container (it already runs as the non-root
     # onscreen user): no setuid escalation, empty capability bounding set.
     security_opt:
@@ -152,6 +160,7 @@ services:
       interval: 10s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   worker:
     image: ghcr.io/collinjaycock/onscreen:${ONSCREEN_VERSION:-latest}
@@ -192,6 +201,7 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
+    restart: unless-stopped
 
   nginx:
     image: nginx:alpine
@@ -214,8 +224,10 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
+    restart: unless-stopped
 
 volumes:
   postgres_data:
   valkey_data:
   media_data:
+  backup_data:
