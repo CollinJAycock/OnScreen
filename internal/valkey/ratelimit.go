@@ -193,11 +193,23 @@ redis.call('ZPOPMIN', KEYS[2])
 return n
 `)
 
+// outliveRequest is ctx without its cancellation, for two seconds at most. It is
+// for the records that hold back somebody who guesses or replays: failures,
+// spent codes, redeemed challenges. A client that closes its side of the
+// connection while its password is being checked ends the request's context, but
+// it still gets the answer. On that context the failure was never written, and
+// all that was left against guessing were the reservations, which lapse after
+// failurePendingTTL.
+func outliveRequest(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+}
+
 // CheckFailures reports whether the caller is under the failure cap for `key`
 // and, when it is, atomically RESERVES one slot for the attempt about to run.
 // If allowed=false, the caller has hit the limit and should be rejected
 // without performing the expensive operation (bcrypt compare). Fails open
-// when Valkey is unavailable (matches Allow's posture).
+// when Valkey is unavailable (matches Allow's posture), but not when ctx has
+// ended: nothing may be checked then that wouldn't hold a slot.
 //
 // Pair it with IncrFailure on the failure path and ResetFailures on the
 // success path, exactly as before — the reservation is what closes the
@@ -237,7 +249,13 @@ func (r *RateLimiter) CheckFailures(ctx context.Context, key string, limit int) 
 // failure, so a slow drip below the cap never trips the lockout. Errors are
 // logged and swallowed — failing to record a single failure shouldn't abort
 // the auth response.
+//
+// It counts even if ctx has ended (see outliveRequest), so call it only for a
+// credential that was checked and is wrong, not for a check that couldn't be
+// made because the client had left.
 func (r *RateLimiter) IncrFailure(ctx context.Context, key string, window time.Duration) {
+	ctx, cancel := outliveRequest(ctx)
+	defer cancel()
 	if err := failureCommitScript.Run(ctx, r.client.rdb,
 		[]string{key, failurePendingKey(key)},
 		fmt.Sprintf("%d", window.Milliseconds()),
@@ -248,8 +266,11 @@ func (r *RateLimiter) IncrFailure(ctx context.Context, key string, window time.D
 
 // ResetFailures clears the failure counter at `key` (and any in-flight
 // reservations). Call on successful auth so a user who eventually got their
-// password right starts fresh next time. Errors are logged and swallowed.
+// password right starts fresh next time. Like IncrFailure it is done even if
+// ctx has ended. Errors are logged and swallowed.
 func (r *RateLimiter) ResetFailures(ctx context.Context, key string) {
+	ctx, cancel := outliveRequest(ctx)
+	defer cancel()
 	if err := r.client.rdb.Del(ctx, key, failurePendingKey(key)).Err(); err != nil {
 		r.logger.Warn("reset failure counter", "key", key, "err", err)
 	}

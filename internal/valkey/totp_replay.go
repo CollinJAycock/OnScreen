@@ -45,8 +45,12 @@ type TOTPReplayGuard struct {
 func NewTOTPReplayGuard(c *Client) *TOTPReplayGuard { return &TOTPReplayGuard{c: c} }
 
 // ConsumeTOTPStep records step as consumed for userID and reports whether it
-// was fresh, i.e. strictly newer than any step this user already spent.
+// was fresh, i.e. strictly newer than any step this user already spent. It does
+// so even if ctx has ended: the caller falls back to its own process's memory
+// on an error, which knows nothing of the codes spent on other instances.
 func (g *TOTPReplayGuard) ConsumeTOTPStep(ctx context.Context, userID uuid.UUID, step int64) (bool, error) {
+	ctx, cancel := outliveRequest(ctx)
+	defer cancel()
 	n, err := consumeStepScript.Run(ctx, g.c.rdb,
 		[]string{"totp:last_step:" + userID.String()},
 		fmt.Sprintf("%d", step),

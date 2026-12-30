@@ -4,6 +4,8 @@ package scrobble
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -33,7 +35,7 @@ func seedStore(ctx context.Context, t *testing.T) *storeFixture {
 	if err != nil {
 		t.Fatalf("encryptor: %v", err)
 	}
-	f := &storeFixture{store: NewStore(pool, enc), db: pool}
+	f := &storeFixture{store: NewStore(pool, enc, slog.New(slog.NewTextHandler(io.Discard, nil))), db: pool}
 
 	user := func() uuid.UUID {
 		u, err := q.CreateUser(ctx, gen.CreateUserParams{Username: "u-" + uuid.NewString()[:8]})
@@ -138,8 +140,8 @@ func TestStore_CredentialsRoundTripAndStayBound(t *testing.T) {
 	if _, err := f.db.Exec(ctx, `UPDATE user_scrobble SET lastfm_session_key = $1 WHERE user_id = $2`, lfm, f.userB); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Get(ctx, f.userB); err == nil {
-		t.Error("a credential moved to another user must not decrypt")
+	if st, err := s.Get(ctx, f.userB); err != nil || st != (Settings{}) {
+		t.Errorf("a credential moved to another user must not decrypt: %+v, %v", st, err)
 	}
 	// The ListenBrainz token is bound the same way.
 	var lb string
@@ -151,8 +153,8 @@ func TestStore_CredentialsRoundTripAndStayBound(t *testing.T) {
 		lb, f.userB); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Get(ctx, f.userB); err == nil {
-		t.Error("a ListenBrainz token moved to another user must not decrypt")
+	if st, err := s.Get(ctx, f.userB); err != nil || st != (Settings{}) {
+		t.Errorf("a ListenBrainz token moved to another user must not decrypt: %+v, %v", st, err)
 	}
 
 	// Unlinking Trakt leaves the other services alone.
@@ -169,6 +171,50 @@ func TestStore_CredentialsRoundTripAndStayBound(t *testing.T) {
 		t.Errorf("after last.fm unlink: %+v", st)
 	}
 }
+
+// The server got another SECRET_KEY: what users had linked can't be opened. It
+// counts as not linked, so they can link again, one service at a time; and what
+// they haven't linked again is back with the old key.
+func TestStore_OtherSecretKey(t *testing.T) {
+	ctx := context.Background()
+	f := seedStore(ctx, t)
+	if err := f.store.SetListenBrainz(ctx, f.userA, "lb-token", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.SetLastFM(ctx, f.userA, "lfm-session", "rj"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.SetTrakt(ctx, f.userA, TraktLink{AccessToken: "acc", RefreshToken: "ref", Username: "tr"}); err != nil {
+		t.Fatal(err)
+	}
+
+	enc, err := auth.NewEncryptor(auth.DeriveKey32(strings.Repeat("o", 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := NewStore(f.db, enc, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if st, err := other.Get(ctx, f.userA); err != nil || st != (Settings{}) {
+		t.Fatalf("under another key: %+v, %v", st, err)
+	}
+	if err := other.SetListenBrainz(ctx, f.userA, "new-token", true); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(other, nil, noApps{}, enc, nil, nil)
+	if err := svc.UnlinkTrakt(ctx, f.userA); err != nil {
+		t.Errorf("unlink: %v", err)
+	}
+	if st, err := other.Get(ctx, f.userA); err != nil || st != (Settings{ListenBrainzToken: "new-token", ListenBrainzEnabled: true}) {
+		t.Errorf("after linking again: %+v, %v", st, err)
+	}
+	if st, err := f.store.Get(ctx, f.userA); err != nil || st != (Settings{LastFMSessionKey: "lfm-session", LastFMUsername: "rj"}) {
+		t.Errorf("back on the old key: %+v, %v", st, err)
+	}
+}
+
+type noApps struct{}
+
+func (noApps) LastFM(context.Context) LastFMApp { return LastFMApp{} }
+func (noApps) Trakt(context.Context) TraktApp   { return TraktApp{} }
 
 func TestStore_MediaLookups(t *testing.T) {
 	ctx := context.Background()

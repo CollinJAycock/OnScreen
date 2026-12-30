@@ -212,7 +212,7 @@
           type="text"
           bind:value={downloadTotp}
           placeholder="123456"
-          inputmode="numeric"
+          inputmode="text"
           autocomplete="one-time-code"
           disabled={downloading}
         />
@@ -277,7 +277,7 @@
           type="text"
           bind:value={restoreTotp}
           placeholder="123456"
-          inputmode="numeric"
+          inputmode="text"
           autocomplete="one-time-code"
           disabled={restoring}
         />

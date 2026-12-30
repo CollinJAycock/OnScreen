@@ -441,6 +441,13 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 - **A failed restore can no longer reopen first-run setup, and an uploaded
   backup no longer stays in the server's temp folder.** Both are described
   under Fixed.
+- **Wrong passwords count even if the client hangs up.** Somebody who closed the
+  connection at the right moment never reached the limit, ten wrong passwords in
+  15 minutes, and could go on at about ten a minute. That was so at sign-in and
+  wherever OnScreen asks for the password again (backups, a worker's connection
+  details, resetting two-factor), and with a limit of five also when changing a
+  password and with the PINs of profiles. Wrong two-factor codes went uncounted in
+  the same way, and with them their limit of 30 a day.
 - **Desktop app on Linux: `zbus` 5.19.1** fixes RUSTSEC-2026-0724, published
   2026-12-26: with some versions of the message bus, another program could cut
   the app off from it, and so from notifications and the saved sign-in.
@@ -470,6 +477,36 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 - API: `POST /admin/restore` now answers with an error status when nothing was
   restored, instead of a 200 with `exit_error` and `stderr`. These two fields
   and `suppressed_partition_warnings` are gone.
+- **Settings ▸ General no longer shows an empty form when it can't load.** It came
+  up under the error message, also in a tab with "View as" on, and saving it deleted
+  the API keys, the public URL and everything else on that page.
+- **Settings ▸ Storage shows what is stored.** The page always opened empty, and
+  saving it then deleted the connection to the object storage, its secret key
+  included, or the path mappings. "Test connection" always failed. If you have
+  opened that page and saved it, check your storage settings. API: `GET
+  /settings/storage` and `POST /settings/storage/test` have their fields under
+  `data` too, like every other answer.
+- **Settings keeps the API keys and passwords it can't read.** They look empty
+  on a server with another `SECRET_KEY`, as after a backup was restored on a new
+  server, but they would be back with the old key. Opening Settings replaced the
+  key for the notifications from Radarr, Sonarr and Lidarr, saving a page emptied
+  what is entered on it, and a `TMDB_API_KEY` in the environment took the place of
+  the stored one at the next start. Now all of it stays until you enter something
+  new. Settings says what it can't read, and has a button to remove what you don't
+  need any more. A page that was open while the key changed can't overwrite it
+  either: saving it asks you to reload the page first. (The desktop app has its own
+  copy of the pages and gets this with its next update.) API: `GET /settings` has
+  `unreadable`; `PATCH /settings` takes it back and `forget_unreadable`, and has a
+  new error code, `SETTINGS_CHANGED`.
+- **Scrobbling can be set up again on a server with another `SECRET_KEY`.** One
+  link that couldn't be read stopped all of a user's: the page said that Last.fm
+  and Trakt aren't set up on this server, disconnecting Trakt failed, and a new
+  ListenBrainz token wasn't used. Such a link now counts as not linked, the others
+  go on, and the server's log names it once.
+- **Settings no longer makes up a key for the notifications from Radarr, Sonarr and
+  Lidarr.** Opening it stored a random one that nobody could see, and the field
+  looked as if you had set one (`****`). The notifications work once you enter a
+  key of your own there, as before.
 - **Two-factor sign-in: recovery codes work when the server has another
   `SECRET_KEY`**, as after a backup was restored on a new server, or when the
   key was lost. Nobody with two-factor on could sign in then: without the old
@@ -480,9 +517,25 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   [docs/key-rotation.md](docs/key-rotation.md#if-the-key-was-changed-without-rotate-key).
   API: `TOTP_SECRET_UNREADABLE` is a new error code of `POST /auth/totp/verify`
   and `POST /auth/totp/disable`.
-- **Web sign-in: a code entered more than five minutes after the password** got
-  "invalid code", a good recovery code too, however often you tried. The page
-  now says that it took too long and asks for the password again.
+- **Web and phone sign-in: a code entered more than five minutes after the
+  password** got "invalid code" (on the phone "HTTP 401"), a good recovery code too,
+  however often you tried. Both now say that it took too long and go back to the
+  password, the phone app with its next update.
+- **Recovery codes can be typed on a phone.** They have letters, but some of the
+  fields that take one opened the keypad with digits only, so a code could only be
+  pasted. The phone app gets a "Use a recovery code instead" button with its next
+  update, at sign-in and for turning two-factor off, and then says why a code was
+  refused instead of "HTTP 401". In a phone's browser, Settings ▸ Backup and
+  Settings ▸ Transcode ▸ Show full values open the usual keyboard.
+- **Two-factor codes can be typed with a gap,** as authenticator apps show them
+  ("123 456"). The right code was refused then, and counted as a wrong one. The
+  same goes for the PIN that Kodi shows to connect it ("1 2 3 4 5 6"): the page
+  where it is entered stopped after the fifth digit.
+- **A wrong PIN counted twice** when switching to a profile in the web app, so the
+  third wrong try locked that profile for 15 minutes instead of the fifth. The
+  same happened to a wrong password or code under **Settings ▸ Transcode ▸ Show
+  full values**. API: a refused `POST /auth/pin-switch` and `POST
+  /settings/worker-credentials` answer 403 now, no longer 401.
 - **A server with a large library answers sooner after a restart.** It read
   every library folder, to watch them for changes, before it started
   listening: with nothing cached, right after a reboot, that could take
