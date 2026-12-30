@@ -41,6 +41,16 @@ beforeEach(() => {
 });
 
 describe('Album page', () => {
+  it("says which server a linked album is from, and offers no changes to it", async () => {
+    signIn(true);
+    mockGet.mockImplementation(async (id: string) => others[id] ?? { ...album, linked_from: { server: "Anna's server", online: true } });
+    render(Page);
+    expect(await screen.findByText(/Anna's server/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Edit metadata' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Change cover' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Refresh metadata' })).toBeNull();
+  });
+
   it('lets an admin edit the album, and shows the new values', async () => {
     signIn(true);
     mockEdit.mockResolvedValue({ id: 'al1', title: 'Pinkerton', sort_title: 'pinkerton', summary: 'Loud.', year: 1996, genres: ['Rock'], locked_fields: ['summary', 'year'] });

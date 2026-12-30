@@ -7,6 +7,7 @@
   import LongText from '#lib/components/LongText.svelte';
   import MusicMetadataTools from '#lib/components/MusicMetadataTools.svelte';
   import TrackInfo from '#lib/components/TrackInfo.svelte';
+  import LinkedFrom from '#lib/components/LinkedFrom.svelte';
   import { replayGainFromFile } from '#lib/replaygain.ts';
   import { albumTrackOrder, discGroups } from '#lib/albumDiscs.ts';
   import { startInstantMix } from '#lib/instantMix.ts';
@@ -227,10 +228,11 @@
                   title={$i18n('albums.mixTitle')}>
             {mixing ? $i18n('albums.mixing') : $i18n('albums.instantMix')}
           </button>
-          {#if isAdmin}
+          {#if isAdmin && !album.linked_from}
             <MusicMetadataTools item={album} onchange={(fresh) => (album = fresh)} />
           {/if}
         </div>
+        {#if album.linked_from}<div class="from"><LinkedFrom info={album.linked_from} /></div>{/if}
         {#if album.summary}<LongText text={album.summary} />{/if}
       </div>
     </header>
@@ -321,6 +323,7 @@
   .byline a:hover { color: var(--accent-ink); }
   .counts { color: var(--text-muted); font-size: 0.85rem; margin-bottom: 1rem; }
 
+  .from { margin-bottom: 1rem; }
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 1rem; }
   .btn-play {
     display: inline-flex; align-items: center; gap: 0.5rem;
