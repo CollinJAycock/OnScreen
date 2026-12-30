@@ -413,9 +413,9 @@
   .title:hover { text-decoration: underline; }
   .meta { display: flex; flex-wrap: wrap; gap: 0.35rem 0.75rem; font-size: 0.75rem; color: var(--text-muted); }
   .kind { color: var(--text-secondary); font-weight: 500; }
-  .file { font-family: var(--font-mono, ui-monospace, monospace); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 36ch; }
+  .file { font-family: ui-monospace, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 36ch; }
   .note { margin: 0; font-size: 0.82rem; color: var(--text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
-  .note.detail { font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.75rem; color: var(--text-muted); }
+  .note.detail { font-family: ui-monospace, monospace; font-size: 0.75rem; color: var(--text-muted); }
   .closed { margin: 0; font-size: 0.75rem; color: var(--text-muted); }
 
   .actions { display: flex; flex-direction: column; gap: 0.45rem; padding-left: calc(42px + 0.8rem); }

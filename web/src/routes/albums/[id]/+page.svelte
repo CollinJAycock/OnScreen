@@ -286,8 +286,8 @@
 
   .hero { display: flex; gap: 2rem; margin-bottom: 2.5rem; align-items: flex-end; }
   .hero-poster {
-    width: 220px; height: 220px; object-fit: cover; border-radius: 8px;
-    background: var(--surface); box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+    display: block; width: 220px; height: 220px; object-fit: cover; border-radius: 8px;
+    background: var(--bg-elevated); box-shadow: 0 8px 24px rgba(0,0,0,0.4);
   }
   .hero-poster.placeholder {
     display: flex; align-items: center; justify-content: center;
@@ -295,7 +295,7 @@
   }
   .hero-art { position: relative; flex-shrink: 0; }
   .hero-art.with-disc { padding-right: 70px; }
-  .hero-art .hero-poster { position: relative; z-index: 1; display: block; }
+  .hero-art .hero-poster { position: relative; z-index: 1; }
   .hero-disc {
     position: absolute; top: 10px; left: 80px; z-index: 0;
     width: 200px; height: 200px; object-fit: contain;
@@ -354,10 +354,10 @@
     border-radius: 4px; opacity: 0;
   }
   .row:hover .info { opacity: 1; }
-  .info:hover:not(:disabled) { color: var(--accent); background: var(--surface-hover, rgba(255,255,255,0.06)); }
+  .info:hover:not(:disabled) { color: var(--accent); background: var(--bg-hover); }
   .info:disabled { cursor: not-allowed; }
-  .row:hover:not(.disabled) { background: var(--surface-hover, rgba(255,255,255,0.04)); }
-  .row.playing { color: var(--accent); }
+  .row:hover:not(.disabled) { background: var(--bg-hover); }
+  .row.playing { color: var(--accent-ink); }
   .row.disabled { opacity: 0.4; }
 
   .num {
@@ -378,7 +378,7 @@
   .dur { color: var(--text-muted); font-variant-numeric: tabular-nums; font-size: 0.85rem; }
 
   .empty, .loading, .err { color: var(--text-muted); padding: 2rem 0; }
-  .err { color: var(--danger, #f87171); }
+  .err { color: var(--error); }
 
   @media (max-width: 600px) {
     .page { padding: 1.5rem 1rem 6rem; }

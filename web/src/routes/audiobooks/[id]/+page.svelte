@@ -576,7 +576,7 @@
   .hero { display: flex; gap: 2rem; margin-bottom: 2.5rem; align-items: flex-end; }
   .hero-poster {
     width: 220px; height: 220px; object-fit: cover; border-radius: 8px;
-    background: var(--surface); box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+    background: var(--bg-elevated); box-shadow: 0 8px 24px rgba(0,0,0,0.4);
   }
   .hero-poster.placeholder {
     display: flex; align-items: center; justify-content: center;
@@ -637,8 +637,8 @@
     border-bottom: 1px solid var(--border, rgba(255,255,255,0.06));
     font-size: 0.95rem;
   }
-  .row:hover:not(.disabled) { background: var(--surface-hover, rgba(255,255,255,0.04)); }
-  .row.playing { color: var(--accent); }
+  .row:hover:not(.disabled) { background: var(--bg-hover); }
+  .row.playing { color: var(--accent-ink); }
   .row.disabled { opacity: 0.4; }
 
   .num {
@@ -659,7 +659,7 @@
   .dur { color: var(--text-muted); font-variant-numeric: tabular-nums; font-size: 0.85rem; }
 
   .empty, .loading, .err { color: var(--text-muted); padding: 2rem 0; }
-  .err { color: var(--danger, #f87171); }
+  .err { color: var(--error); }
 
   .bookmarks { margin-top: 2.5rem; }
   .bookmarks h2 { font-size: 1.1rem; margin: 0 0 0.75rem; }
@@ -672,7 +672,7 @@
     padding: 0.55rem 0.75rem;
     border-bottom: 1px solid var(--border, rgba(255,255,255,0.06));
   }
-  .bm-row:hover { background: var(--surface-hover, rgba(255,255,255,0.04)); }
+  .bm-row:hover { background: var(--bg-hover); }
   .bm-play {
     display: inline-flex; align-items: center; gap: 0.4rem;
     background: transparent; border: 1px solid var(--border-strong, rgba(255,255,255,0.12));
@@ -680,7 +680,7 @@
     padding: 0.3rem 0.8rem; font-size: 0.8rem; font-variant-numeric: tabular-nums;
   }
   .bm-play .ico { font-size: 0.6rem; }
-  .bm-play:hover { color: var(--accent); border-color: var(--accent); }
+  .bm-play:hover { color: var(--accent-ink); border-color: var(--accent); }
   .bm-body { min-width: 0; }
   .bm-chapter { font-size: 0.9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bm-note { color: var(--text-secondary); font-size: 0.85rem; line-height: 1.4;
@@ -692,7 +692,7 @@
     color: var(--text-secondary); font-size: 0.75rem; font-weight: 500;
     cursor: pointer; padding: 0.3rem 0.7rem; transition: all 0.12s;
   }
-  .bm-btn:hover { color: var(--text-primary); background: var(--bg-hover, rgba(255,255,255,0.05)); }
+  .bm-btn:hover { color: var(--text-primary); background: linear-gradient(var(--bg-hover), var(--bg-hover)), var(--bg-elevated); }
   .bm-btn:disabled { opacity: 0.6; cursor: default; }
   .bm-btn.primary { background: var(--accent); border-color: var(--accent); color: white; }
   .bm-btn.danger { color: var(--error); border-color: rgba(204,102,102,0.3); }

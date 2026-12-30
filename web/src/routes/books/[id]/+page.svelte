@@ -641,7 +641,7 @@
   }
   .resume-btn {
     background: var(--accent);
-    color: var(--accent-contrast, #fff);
+    color: #fff;
     border: none; border-radius: 6px;
     padding: 0.3rem 0.7rem; font-size: 0.8rem; cursor: pointer;
   }
@@ -752,7 +752,7 @@
   /* epub.js injects its own iframe inside .epub-viewer; the iframe
      manages page-flip rendering, so we just give it the box. */
   .nav-btn {
-    background: var(--surface);
+    background: transparent;
     border: 1px solid var(--border);
     color: var(--text-primary);
     border-radius: 999px;

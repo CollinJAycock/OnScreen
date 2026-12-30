@@ -120,6 +120,13 @@ describe('theme', () => {
     ]);
   });
 
+  it('every variable that is used exists', () => {
+    const all = Object.values(components).join('\n');
+    const set = new Set([...all.matchAll(/(?<![\w-])(--[\w-]+)\s*[:=]/g)].map(([, name]) => name));
+    const used = new Set([...all.matchAll(/var\(\s*(--[\w-]+)/g)].map(([, name]) => name));
+    expect([...used].filter((name) => !set.has(name))).toEqual([]);
+  });
+
   it('pop-up messages bring their card along: a film or a photo can be behind them', () => {
     expect(toasts.match(/background: linear-gradient\(var\(--(success|error|info)-bg\), var\(--\1-bg\)\), var\(--bg-elevated\);/g)).toHaveLength(3);
   });

@@ -194,7 +194,7 @@
   .hero { display: flex; gap: 2rem; margin-bottom: 2.5rem; align-items: flex-end; }
   .hero-poster {
     width: 200px; height: 200px; object-fit: cover; border-radius: 50%;
-    background: var(--surface); box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+    background: var(--bg-elevated); box-shadow: 0 8px 24px rgba(0,0,0,0.4);
   }
   .hero-poster.placeholder {
     display: flex; align-items: center; justify-content: center;
@@ -218,7 +218,7 @@
   .card { text-decoration: none; color: inherit; display: block; }
   .poster {
     aspect-ratio: 2 / 3; border-radius: 6px; overflow: hidden;
-    background: var(--surface); margin-bottom: 0.5rem;
+    background: var(--bg-elevated); margin-bottom: 0.5rem;
     box-shadow: 0 4px 12px rgba(0,0,0,0.3);
     transition: transform 0.15s ease, box-shadow 0.15s ease;
   }
@@ -233,7 +233,7 @@
   .year { font-size: 0.75rem; color: var(--text-muted); margin-top: 0.15rem; }
 
   .empty, .loading, .err { color: var(--text-muted); padding: 2rem 0; }
-  .err { color: var(--danger, #f87171); }
+  .err { color: var(--error); }
 
   .actions { margin-top: 1rem; }
   .btn-remove {

@@ -272,7 +272,6 @@
   .create-form {
     display: flex; flex-direction: column; gap: 0.5rem;
     margin-bottom: 1.5rem; padding: 1rem;
-    background: var(--surface); border-radius: 8px;
     max-width: 600px;
   }
   .form-row { display: flex; gap: 0.5rem; }

@@ -162,7 +162,7 @@
   .dot { margin: 0 0.25rem; }
   .more { display: flex; justify-content: center; margin: 1.5rem 0; }
   .more button {
-    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    background: transparent; border: 1px solid var(--border); border-radius: 8px;
     color: var(--text-primary); padding: 0.5rem 1.2rem; cursor: pointer;
   }
   .loading, .err, .empty { color: var(--text-secondary); padding: 2rem 0; text-align: center; }

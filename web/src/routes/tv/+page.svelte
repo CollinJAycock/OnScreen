@@ -148,7 +148,7 @@
   .logo { width: 56px; height: 36px; object-fit: contain; background: #000; border-radius: 4px; }
   .logo-blank {
     width: 56px; height: 36px; display: flex; align-items: center; justify-content: center;
-    font-weight: 700; color: var(--text-primary); background: var(--bg); border-radius: 4px;
+    font-weight: 700; color: var(--text-primary);
     font-size: 0.85rem;
   }
   .ident { display: flex; flex-direction: column; }
@@ -159,7 +159,7 @@
   .program-title { font-size: 0.85rem; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .program-time { font-size: 0.72rem; color: var(--text-muted); }
   .program-empty { font-size: 0.8rem; color: var(--text-muted); font-style: italic; }
-  .progress { background: var(--bg); height: 3px; border-radius: 1.5px; overflow: hidden; }
+  .progress { background: var(--bg-primary); height: 3px; border-radius: 1.5px; overflow: hidden; }
   .bar { background: var(--accent); height: 100%; transition: width 0.3s; }
 
   .next { font-size: 0.72rem; color: var(--text-muted); display: flex; gap: 0.4rem; align-items: center; }

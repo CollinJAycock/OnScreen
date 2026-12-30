@@ -324,7 +324,7 @@
   }
   .channel-cell:hover { background: var(--bg-hover); }
   .logo { width: 40px; height: 28px; object-fit: contain; background: #000; border-radius: 3px; flex-shrink: 0; }
-  .logo-blank { width: 40px; height: 28px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.72rem; background: var(--bg); border-radius: 3px; flex-shrink: 0; }
+  .logo-blank { width: 40px; height: 28px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.72rem; flex-shrink: 0; }
   .channel-text { display: flex; flex-direction: column; min-width: 0; }
   .channel-number { font-size: 0.65rem; color: var(--text-muted); }
   .channel-name { font-size: 0.78rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -332,7 +332,7 @@
   .programs-track { position: relative; height: 100%; flex-shrink: 0; }
   .program-tile {
     position: absolute; top: 4px; bottom: 4px;
-    background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
+    background: transparent; border: 1px solid var(--border); border-radius: 4px;
     padding: 0.3rem 0.55rem; cursor: pointer; overflow: hidden;
     text-align: left; color: inherit; font: inherit;
     display: flex; flex-direction: column; gap: 0.15rem;
@@ -361,6 +361,6 @@
   .modal-ep { color: var(--text-muted); font-size: 0.78rem; margin-top: 0.3rem; }
   .modal-desc { font-size: 0.85rem; color: var(--text-primary); line-height: 1.5; margin: 1rem 0; }
   .modal-cats { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-bottom: 1rem; }
-  .badge { background: var(--bg); color: var(--text-secondary); border: 1px solid var(--border); border-radius: 3px; padding: 0.1rem 0.4rem; font-size: 0.7rem; }
+  .badge { color: var(--text-secondary); border: 1px solid var(--border); border-radius: 3px; padding: 0.1rem 0.4rem; font-size: 0.7rem; }
   .modal-actions { display: flex; gap: 0.5rem; justify-content: flex-end; }
 </style>

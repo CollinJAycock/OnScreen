@@ -411,16 +411,16 @@
     margin-top: 0.5rem;
     font-size: 0.9em;
   }
-  .err { color: var(--danger, #f87171); margin-bottom: 1rem; }
+  .err { color: var(--error); margin-bottom: 1rem; }
   .desc { color: var(--text-secondary); line-height: 1.5; margin: 0 0 1.25rem; }
-  .desc code { background: var(--surface); padding: 0 0.25rem; border-radius: 3px; }
+  .desc code { padding: 0 0.25rem; }
 
   section + section { margin-top: 2.5rem; }
 
   .mode-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.75rem; }
   .mode {
     text-align: left; padding: 1rem; border-radius: 8px;
-    border: 2px solid var(--border); background: var(--surface);
+    border: 2px solid var(--border); background: transparent;
     color: var(--text-primary); cursor: pointer;
     transition: border-color 0.1s ease, background 0.1s ease;
   }

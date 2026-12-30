@@ -194,7 +194,7 @@
 
   .empty {
     padding: 2rem 1rem; color: var(--text-muted); font-size: 0.85rem;
-    text-align: center; background: var(--surface); border-radius: 8px;
+    text-align: center;
   }
 
   .section-title {
@@ -209,7 +209,6 @@
   .ep {
     display: flex; gap: 0.9rem; padding: 0.75rem;
     border-radius: 8px; text-decoration: none; color: inherit;
-    background: var(--surface);
     transition: background 0.12s;
   }
   .ep:hover { background: var(--bg-elevated); }

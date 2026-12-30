@@ -273,7 +273,7 @@
   .logo { width: 50px; height: 32px; object-fit: contain; background: #000; border-radius: 4px; flex-shrink: 0; }
   .logo-blank {
     width: 50px; height: 32px; display: flex; align-items: center; justify-content: center;
-    font-weight: 700; font-size: 0.75rem; background: var(--bg); border-radius: 4px; flex-shrink: 0;
+    font-weight: 700; font-size: 0.75rem; flex-shrink: 0;
   }
   .rec-text { min-width: 0; }
   .rec-title { font-size: 0.92rem; color: var(--text-primary); font-weight: 600; display: flex; align-items: center; gap: 0.5rem; }
@@ -298,7 +298,7 @@
   .rule-meta { font-size: 0.72rem; color: var(--text-muted); margin-top: 0.2rem; }
 
   .btn {
-    padding: 0.4rem 0.75rem; background: var(--bg);
+    padding: 0.4rem 0.75rem; background: transparent;
     color: var(--text-primary); border: 1px solid var(--border);
     border-radius: 4px; font-size: 0.78rem; cursor: pointer; text-decoration: none;
   }
