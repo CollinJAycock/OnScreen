@@ -29,5 +29,6 @@
   <Config Name="TRUSTED_PROXIES" Target="TRUSTED_PROXIES" Default="" Mode="" Description="Optional: your reverse proxy's IP or CIDR, so OnScreen trusts its X-Forwarded-* headers." Type="Variable" Display="advanced" Required="false" Mask="false"/>
   <Config Name="RTMP_ENABLED" Target="RTMP_ENABLED" Default="false" Mode="" Description="Optional: set true to accept OBS / ffmpeg go-live broadcasts into Live TV on the RTMP ingest port. Leave false if you don't broadcast." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
   <Config Name="RTMP ingest port" Target="1935" Default="1935" Mode="tcp" Description="Optional: OBS / ffmpeg go-live broadcasts into Live TV. Only used when RTMP_ENABLED is true." Type="Port" Display="advanced" Required="false" Mask="false">1935</Config>
+  <Config Name="Linked servers port" Target="7369" Default="7369" Mode="tcp" Description="Optional: other homes' OnScreen servers connect here. Nothing listens until you turn on Settings, General, Linked servers." Type="Port" Display="advanced" Required="false" Mask="false">7369</Config>
   <Config Name="LAN discovery port" Target="7368" Default="7368" Mode="udp" Description="Optional: lets apps on your network find the server without typing its address." Type="Port" Display="advanced" Required="false" Mask="false">7368</Config>
 </Container>

@@ -32,11 +32,12 @@
     {
       label: 'settings.nav.general',
       href: '/settings',
-      matches: ['/settings', '/settings/security', '/settings/remote-access', '/settings/system', '/settings/nodes'],
+      matches: ['/settings', '/settings/security', '/settings/remote-access', '/settings/linked-servers', '/settings/system', '/settings/nodes'],
       children: [
         { href: '/settings', label: 'settings.nav.general' },
         { href: '/settings/security', label: 'settings.nav.security' },
         { href: '/settings/remote-access', label: 'settings.nav.remoteAccess' },
+        { href: '/settings/linked-servers', label: 'settings.nav.linkedServers' },
         { href: '/settings/system', label: 'settings.nav.system' },
         { href: '/settings/nodes', label: 'settings.nav.nodes' },
       ],
@@ -106,7 +107,7 @@
   // starts with /settings — so plain prefix matching would make General
   // match everything. Enumerate its exact pages instead.
   function groupActive(g: Group, current: string): boolean {
-    if (g.label === 'settings.nav.general') return current === '/settings' || current === '/settings/security' || current === '/settings/remote-access' || current === '/settings/system' || current === '/settings/nodes';
+    if (g.label === 'settings.nav.general') return current === '/settings' || current === '/settings/security' || current === '/settings/remote-access' || current === '/settings/linked-servers' || current === '/settings/system' || current === '/settings/nodes';
     return g.matches.some((m) => current === m || current.startsWith(m + '/'));
   }
 

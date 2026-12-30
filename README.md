@@ -112,7 +112,7 @@ For the full feature comparison vs Plex / Emby / Jellyfin (14 sections, plus "Wh
 
 ### Prerequisites
 
-- Go 1.26+ and Node.js 26+ (only for building from source)
+- Go 1.27+ and Node.js 26+ (only for building from source)
 - PostgreSQL 16+
 - Valkey (or Redis) 7+
 - FFmpeg for transcoding — `onscreen-ffmpeg` image if you want NVENC/HDR
@@ -175,6 +175,7 @@ Bootstrap-class settings — needed before the admin Settings UI exists — live
 | `SECRET_KEY` | ✓ | 32+ byte secret for token encryption |
 | `DATABASE_RO_URL` | | Read replica DSN (falls back to `DATABASE_URL`) |
 | `LISTEN_ADDR` | | API server bind address (default `:7070`) |
+| `LINK_LISTEN_ADDR` | | Port other homes' OnScreen servers connect to (default `:7369`; nothing listens until Settings ▸ Linked servers turns it on) |
 | `METRICS_ADDR` | | Prometheus metrics + pprof bind (default `127.0.0.1:7071`; unauthenticated, so expose only on a private network) |
 | `TRUSTED_PROXIES` | | Comma-separated CIDRs / IPs allowed to set `X-Forwarded-*` (unset trusts any loopback or private-network peer; set it to your reverse proxy) |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` | | Built-in HTTPS (operator-provided PEM) |

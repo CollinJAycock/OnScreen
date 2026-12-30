@@ -4,6 +4,7 @@
   "settings.nav.general": "常规",
   "settings.nav.security": "安全",
   "settings.nav.remoteAccess": "远程访问",
+  "settings.nav.linkedServers": "关联服务器",
   "settings.nav.system": "系统",
   "settings.nav.nodes": "节点",
   "settings.nav.library": "媒体库",

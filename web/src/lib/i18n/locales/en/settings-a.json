@@ -4,6 +4,7 @@
   "settings.nav.general": "General",
   "settings.nav.security": "Security",
   "settings.nav.remoteAccess": "Remote Access",
+  "settings.nav.linkedServers": "Linked Servers",
   "settings.nav.system": "System",
   "settings.nav.nodes": "Nodes",
   "settings.nav.library": "Library",

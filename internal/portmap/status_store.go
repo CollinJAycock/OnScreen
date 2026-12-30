@@ -22,7 +22,19 @@ const (
 
 // SharedStatus publishes the mapping node's status for every node: only the
 // master maps, but the admin's request can land on any node.
-type SharedStatus struct{ KV KV }
+type SharedStatus struct {
+	KV KV
+	// Key separates one mapping's status from another's; "" is the API
+	// port's (Settings ▸ Remote access).
+	Key string
+}
+
+func (s SharedStatus) key() string {
+	if s.Key == "" {
+		return sharedStatusKey
+	}
+	return sharedStatusKey + ":" + s.Key
+}
 
 // Publish stores st (Mapper.WithPublisher). Best-effort.
 func (s SharedStatus) Publish(ctx context.Context, st Status) {
@@ -33,7 +45,7 @@ func (s SharedStatus) Publish(ctx context.Context, st Status) {
 	if err != nil {
 		return
 	}
-	_ = s.KV.Set(ctx, sharedStatusKey, string(b), sharedStatusTTL)
+	_ = s.KV.Set(ctx, s.key(), string(b), sharedStatusTTL)
 }
 
 // Load reads the last published status; ok=false when none is current.
@@ -41,7 +53,7 @@ func (s SharedStatus) Load(ctx context.Context) (Status, bool) {
 	if s.KV == nil {
 		return Status{}, false
 	}
-	raw, err := s.KV.Get(ctx, sharedStatusKey)
+	raw, err := s.KV.Get(ctx, s.key())
 	if err != nil || raw == "" {
 		return Status{}, false
 	}

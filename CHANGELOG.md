@@ -87,6 +87,12 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 
 ### Added
 
+- **Linked servers**: connect your server with an OnScreen server in another
+  home. Settings ▸ General ▸ Linked servers makes an invite code; the other
+  admin pastes it, and you approve them. Only one of the two homes needs an
+  open port, addresses can change, and there is no VPN and no company in
+  between. The connection uses post-quantum encryption, and each server
+  accepts only the other's key. Off until you turn it on.
 - **Night mode**: quieter loud scenes and clearer speech, for watching
   late. You turn it on in the player: in the audio menu on the web and the
   phone, with a button of its own on Android TV, Fire TV, LG, Samsung and
