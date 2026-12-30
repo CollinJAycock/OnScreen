@@ -1,26 +1,26 @@
 # Outposts: design
 
-Status: **draft 1, 2026-12-30, waiting for approval.** Nothing is built yet.
-The [open questions](#open-questions) change what gets built, so they come
-first.
+Status: **draft 2, 2026-12-30.** Three questions are [decided](#decisions), four
+are [still open](#open-questions). Nothing is built yet.
 
 An outpost is a small OnScreen server in someone's home. It belongs to one
-person with an account on your server, and keeps part of what they can watch on
-its own disk. When the connection drops, their TV goes on playing.
+**household** with accounts on your server, and keeps part of what they can
+watch on its own disk, in original quality. When the connection drops, their
+TVs go on playing.
 
 | Term | Meaning |
 |---|---|
 | **Main server** | Yours: all files, all accounts, one admin |
-| **Outpost** | The small server in a person's home |
-| **Person** | The account the outpost belongs to, with its profiles |
-| **Kept** | On the outpost's disk, playable without internet |
+| **Outpost** | The small server in a household's home |
+| **Household** | The accounts the admin put on that outpost, with their profiles |
+| **Kept** | On the outpost's disk |
 
 ## How it differs from what we have
 
 | | Linked servers | Outpost | Phone downloads |
 |---|---|---|---|
 | Joins | Two servers with their own admins | One server and a small part of itself | A server and a phone |
-| Accounts | Separate | The same person on both | The same person |
+| Accounts | Separate | The same people on both | The same person |
 | Files | Stay where they are | Copied ahead of time | Copied by hand |
 | Without the link | Titles are listed, but don't play | Kept titles play | Downloads play |
 | Watch history | Stays with the viewer's server | The same on both | Sent back later |
@@ -31,120 +31,172 @@ same encrypted connection, the same pairing by code, the same copy of the
 catalog. Its rules stay: **no VPN**, and **post-quantum encryption with no
 fallback**.
 
+## Decisions
+
+Settled 2026-12-30:
+
+1. **An outpost is for a household,** not for one person.
+2. **A title plays from the outpost if it has it and can stream it to that
+   device.** Otherwise it comes from the main server.
+3. **Kept files are the originals.** No smaller copies.
+
 ## Open questions
 
 Each has a recommendation; the rest of this document assumes it.
 
 | # | Question | Recommendation |
 |---|---|---|
-| 1 | **Who is one outpost for?** One person, or everyone in that home with an account? | One account and its profiles. A family already shares one account through profiles, and the box then holds one person's data only |
-| 2 | **While online, can it also play what it doesn't keep?** | Yes, from the main server. Otherwise people have to switch servers to see the rest |
-| 3 | **Who picks what's kept?** | OnScreen does, from what the person is watching. They can pin titles, and the admin sets the limits |
-| 4 | **Which quality?** | The original if it isn't larger than a limit, otherwise a 1080p copy made by the main server. See [Quality](#quality) |
-| 5 | **What if an outpost never comes back online?** | Its files lock after 60 days without contact. The admin can change that or turn it off |
-| 6 | **Can people add their own films to it?** | No. It would need backups, scanning and an admin of its own. That's a normal OnScreen server, linked |
+| 4 | **Who picks what's kept?** | OnScreen does, from what each person is watching. Everyone can pin titles |
+| 5 | **Who looks after the box in the home?** | One account that the admin names. It sets space, hours and speed, and can disconnect the box |
+| 6 | **What if an outpost never comes back online?** | Its files lock after 60 days without contact. The admin can change that or turn it off |
+| 7 | **Can the household add its own films to it?** | No. It would need backups, scanning and an admin of its own. That's a normal OnScreen server, linked |
 
 ## 1. What it's like to use
 
-- **Setting it up:** the person gets a small box, or installs the outpost on a
-  computer they have. It shows a page that asks for a code. The admin makes one
-  on the person's account page, and that's all.
-- **At home, online:** the TV uses the outpost as its server. Everything the
-  person can see on the main server is there. What's kept plays from the box;
-  the rest comes through it from the main server.
+- **Setting it up:** the household gets a small box, or installs the outpost on a
+  computer they have. It shows a page that asks for a code. The admin picks the
+  accounts, makes the code, and that's all.
+- **At home, online:** the TVs use the outpost as their server. Each person signs
+  in as always and sees everything they can see on the main server.
 - **At home, offline:** the lists show only what's kept. Playing, resuming,
   subtitles and profiles work as always.
-- **Away:** the phone uses the main server directly, as today. A film started
-  at home resumes there.
+- **Away:** the phone uses the main server directly, as today. A film started at
+  home resumes there.
 - **Back online:** what was watched is sent to the main server, and the box
   fetches what's next.
 
 **The apps don't change.** They see an ordinary OnScreen server. That's why the
 lists leave out what isn't kept while offline: today's apps couldn't mark it.
 
-## 2. The connection
+## 2. Where a title plays from
+
+For each title and device, in this order:
+
+| | The title | While online | While offline |
+|---|---|---|---|
+| 1 | Is kept, and the device plays the file as it is | **Outpost** | **Outpost** |
+| 2 | Is kept, and the outpost can convert it fast enough for that device | **Outpost** | **Outpost** |
+| 3 | Is kept, but the outpost can't convert it fast enough | Main server | Doesn't play, with the reason |
+| 4 | Isn't kept | Main server | Isn't listed |
+
+"From the main server" still goes through the outpost, because the TV knows only
+one server. It uses the main server's upload, as for anyone away from home.
+
+**What a small box can convert:**
+
+| Needed | How hard |
+|---|---|
+| Another container (MKV to what the TV takes) | Copies the streams. Any box can |
+| Sound the TV can't play (often DTS or TrueHD) | Light. Any box can |
+| The picture: another codec, HDR to SDR, drawing picture-based subtitles | Heavy. Needs a graphics unit that can do it, so not a Raspberry Pi |
+
+At its first start, an outpost measures with a short test how fast it converts,
+and goes by that instead of guessing.
+
+**The price of originals is row 3.** Someone could find on the evening the
+internet is out that a film doesn't play on their TV. The outpost can tell
+beforehand: every app already sends what its device can play
+([capability profiles](capability-profiles.md)), and one function decides what
+that means for a file. So the outpost remembers the TVs in the home and checks
+each title when it's kept. The page then says, for example, "3 titles won't play
+on the bedroom TV without internet".
+
+If the main server has a title in **several versions**, the outpost keeps the best
+one that the TVs in that home play from the box.
+
+## 3. The connection
 
 The outpost always calls the main server, so **nothing has to be opened in the
-person's home**. The main server needs an open port, or IPv6 if the home has
-that too. This is one row of the table in
+home**. The main server needs an open port, or IPv6 if the home has that too.
+This is one row of the table in
 [Who can link](federation-design.md#who-can-link).
 
-An outpost is a link with an owner: `links` gets a kind and a user. That link
-can do only what the person may do. The main server checks every request
-against their access **at that moment**: libraries, rating limit, labels, and
-whether the account is still active.
+An outpost is a link with a list of accounts. It can do only what they may do
+together, and says for whom it asks. The main server checks each request against
+that account's access **at that moment**, and refuses any account that isn't on
+the list.
 
-## 3. The person's account
+## 4. The household's accounts
 
-**Signing in works offline without the main server handing out passwords.**
-The first time, the outpost asks the main server whether the password is right.
-If so, it keeps its own hash of it, for the next time without internet. The same
+**The catalog on the outpost** has every title that at least one of them may see,
+and for each title who that is. The main server works that out from libraries,
+rating limits and labels, so the outpost never needs the rules themselves, and a
+child's profile stays limited offline too.
+
+**Signing in works offline without the main server handing out passwords.** The
+first time, the outpost asks the main server whether the password is right. If
+so, it keeps its own hash of it, for the next time without internet. The same
 goes for the PINs of profiles. The hash stored on the main server never leaves
 it.
 
-- Only the outpost's own person and their profiles can sign in.
+- Only accounts on the list can sign in, and their profiles.
 - Whoever signs in with two-factor or through a provider (Google, SAML) pairs
   the TV with a code while online. It stays signed in after that.
 - TVs stay signed in for 30 days after last use, as today, offline too.
+- History, favorites and ratings stay private to each account, as on the main
+  server.
 - A changed password, a new rating limit or a closed account reaches the
-  outpost when it's next online.
+  outpost when it's next online. When someone moves out, the admin takes their
+  account off, and their data on the box is deleted.
+- An account can be on several outposts, for a child with two homes, say. The
+  main server keeps the history together.
 
-There is no admin on an outpost. The person has one page: what's kept, how much
-space it takes, pins, when it may download, and "disconnect".
+There is no admin on an outpost, only the page for whoever looks after it.
 
-## 4. What it keeps
+## 5. What it keeps
 
-The main server makes the list, since it knows the whole history. The outpost
-works down it until its space is used up:
+The main server makes a list for each account, since it knows the whole history:
 
-1. **Pinned** by the person: a film, a season, a playlist
+1. **Pinned:** a film, a season, a playlist
 2. **Continue Watching**
 3. **The next 3 episodes** of each show they're watching (the existing Next Up
    rule)
 4. **Their watchlist**, films first
 5. Optional, off by default: **what's new** in the libraries they pick
 
-**Making room:** first what has been watched, then what has dropped off the
-list. Never something that's pinned or playing. The page says so when the pins
-alone don't fit.
+**Sharing the space.** The lists take turns: everyone's first title, then
+everyone's second, and so on until the disk is full. So nobody's long watchlist
+crowds out the others. A title on several lists is stored once.
+
+**Making room:** first what everybody who wanted it has watched, then what has
+dropped off all lists. Never something that's pinned or playing. The page says so
+when the pins alone don't fit.
 
 **Copying** resumes where it stopped and is checked at the end. A title counts
-as kept once the film, its subtitles, artwork and markers (intro, credits,
-chapters) are all there. The person sets hours and a speed limit; the admin sets
-a limit for all outposts together, so they don't fill the main server's upload.
+as kept once the file, its subtitles, artwork and markers (intro, credits,
+chapters) are all there. The household sets hours and a speed limit; the admin
+sets a limit for all outposts together, so they don't fill the main server's
+upload.
 
-**The first fill takes long.** 500 GB over a 20 Mbit/s upload is more than two
-days. An outpost can be filled on the main server's network first, and then
-carried home.
+### How much fits
 
-### Quality
-
-A small box can't convert video in real time, so what it keeps has to play as it
-is. The main server can already make such copies ahead of time ("optimized
-versions"):
-
-| | Per hour | On 500 GB | What's lost |
+| Original file | Per hour | On 1 TB | On 2 TB |
 |---|---|---|---|
-| Original, 1080p Blu-ray at 30 Mbit/s | 13.5 GB | 37 h | Nothing, if the person's TV plays it |
-| Copy, 1080p at 8 Mbit/s | 3.6 GB | 139 h | HDR, surround sound, all but one audio track, picture-based subtitles |
-| Copy, 720p at 4 Mbit/s | 1.8 GB | 278 h | The same |
+| 1080p web release, 8 Mbit/s | 3.6 GB | 278 h | 556 h |
+| 4K web release, 20 Mbit/s | 9 GB | 111 h | 222 h |
+| 1080p Blu-ray, 30 Mbit/s | 13.5 GB | 74 h | 148 h |
+| 4K Blu-ray, 70 Mbit/s | 31.5 GB | 32 h | 63 h |
 
-Losing surround sound would be noticed on a good TV. So copies for outposts need
-one addition to today's: keep the surround track beside the stereo one, and all
-languages the person uses.
+**Copying originals takes long.** 1 TB over a 20 Mbit/s upload is almost 5 days,
+in which nobody else can use that upload. On the main server's own network it's
+about 3 hours. So the setup suggests filling the box there first, before it's
+carried home. The page shows how far it is and how long the rest will take.
 
-## 5. When the connection drops
+A title that would take up more than a quarter of the space is kept only if
+someone pins it.
+
+## 6. When the connection drops
 
 | Situation | What happens |
 |---|---|
-| A kept title is playing | Nothing. It never needed the connection |
+| A kept title plays from the outpost | Nothing. It never needed the connection |
 | A title is coming from the main server | It plays on for as long as it's buffered, then says that the connection is gone |
 | Browsing | Within a minute, lists show only what's kept. Titles return when the link does |
 | Search | Finds kept titles |
 | Play states, ratings, favorites, playlists | Changed on the outpost, sent later |
 | Requests, Live TV, DVR, settings | Not available offline, and the page says why |
 
-## 6. Watch history
+## 7. Watch history
 
 Both sides record what's watched, and exchange it as soon as they can.
 
@@ -160,18 +212,21 @@ Both sides record what's watched, and exchange it as soon as they can.
 - **Watch limits** for children apply offline with what the outpost knows. Time
   used is added up later.
 
-## 7. Security
+## 8. Security
 
 **The box stands in someone else's home.** It can be opened, stolen or sold, so
 the design assumes that whoever has it can read everything on it.
 
-- **It holds little:** the kept files, one person's account and history, and its
-  own key. No other accounts, no API keys, no settings, no file paths of the main
-  server.
-- **It can do little:** its key can ask only for what that person may see. It
+- **It holds one household:** the kept files, those accounts with their history,
+  and its own key. No other accounts, no API keys, no settings, no file paths of
+  the main server.
+- **It can do little:** its key can ask only for what those accounts may see. It
   isn't an admin, and can't reach other outposts.
-- **Films on it can be copied,** as with downloads on a phone. So each account
-  needs the admin's permission to have one, and it's off by default.
+- **The password hashes on it are its own,** but a thief could still try out weak
+  passwords against them. So when the admin reports a box as stolen, OnScreen
+  signs its accounts out everywhere and asks each of them for a new password.
+- **Films on it can be copied,** and they are originals. So only the admin can
+  set one up, and picks the libraries it may keep files from.
 - **Taking one away:** the admin removes it, and its key stops working at once.
   When it next calls, it's told to delete its files. If it never calls again,
   they lock after 60 days. That stops ordinary use, not someone who takes the
@@ -179,11 +234,11 @@ the design assumes that whoever has it can read everything on it.
 - **Encrypting the disk** is left to the operating system at first, with a short
   guide.
 
-## 8. The box
+## 9. The box
 
 | | |
 |---|---|
-| **Hardware** | A small PC (Intel N100 or similar), or a Raspberry Pi 5 with an SSD |
+| **Hardware** | A small PC (Intel N100 or similar) or a Raspberry Pi 5, with an SSD of 1 TB or more. The PC is the better choice: its graphics unit can convert video (to be tested) |
 | **Software** | The normal image with one setting. It's published for both processors already (`linux/amd64`, `linux/arm64`) |
 | **Memory** | Server, worker, PostgreSQL and Valkey together: about 310 MB at rest, measured with three films and an album. To be measured with a large catalog |
 | **Installing** | One compose file, `docker-compose.outpost.yml` |
@@ -196,36 +251,46 @@ which needs host networking in Docker.
 
 ## Phases
 
-Each is its own pull request, off by default until the first three are in.
+Each is its own pull request, off by default until all of them are in.
 
 | Phase | Contents | Size |
 |---|---|---|
 | **0. Linked servers, phase 2** | The catalog copy. Work in progress on `claude/link-2-browse`: it compiles, but is neither tested nor reviewed | L |
-| **1. Pair** | The outpost setting and its first page, a link with an owner, the catalog limited to what the person sees, signing in on- and offline | M |
-| **2. Keep and play** | The list, copying, space, playing kept titles, lists while offline, quality | L |
+| **1. Pair** | The outpost setting and its first page, a link with a list of accounts, the catalog with who may see what, signing in on- and offline | L |
+| **2. Keep and play** | The lists, taking turns, copying, space, playing from the box, the check for each TV, lists while offline | L |
 | **3. History** | Both ways, clocks, scrobbles, limits | M |
-| **4. The rest, while online** | Playing through the outpost. The same work as linked servers, phase 3 | M |
-| **5. Later** | A phone that switches between outpost and main server by itself; several people on one box; filling it from a USB disk | L |
+| **4. From the main server** | Playing what the box doesn't have or can't convert. The same work as phases 3 and 4 of linked servers: reading through the link, and converting on the other side | L |
+| **5. Later** | A phone that switches between outpost and main server by itself; filling the box from a USB disk | M |
 
-**Phases 0 to 3 are the first release.** Phase 4 can follow, because the main
-server is still there for everything else.
+**Phases 0 to 4 are the first release.** Decision 2 needs phase 4: the TVs know
+only the outpost, so without it they'd lose everything that isn't kept.
+
+Phases 0 and 4 are also what linked servers still need, so that feature would be
+finished along the way.
 
 ## Testing
 
 - **In CI:** a main server and an outpost in Docker, on separate networks. Cut
   the connection while browsing, copying, playing and signing in, then compare
   both histories.
+- **Access:** two accounts and a child's profile with different libraries, rating
+  limits and labels. What each one sees must be the same on both servers, and
+  offline a subset of it.
+- **Every row of [Where a title plays from](#2-where-a-title-plays-from),** with
+  devices that differ in what they play.
 - **Every scheduled task** runs on an outpost and must not touch kept or mirrored
   titles, as planned for linked libraries.
-- **On hardware:** a Raspberry Pi 5 with a catalog of 50,000 titles: memory, time
-  to open Home, and two films at once.
+- **On hardware:** a Raspberry Pi 5 and an N100 with a catalog of 50,000 titles:
+  memory, time to open Home, two films at once, and what they can convert.
 - **For real:** a week in another home, with the router switched off now and
   then. On each TV app: play, seek, pause and resume without internet.
 
 ## Not known yet
 
 - Whether PostgreSQL stays small enough on a Raspberry Pi with a large catalog.
+- Whether converting on Intel's graphics works in our image. The drivers are in
+  it since v3.1, but haven't been tried on hardware.
 - Which TV apps need the internet for anything else when they start.
 - Amazon's rules: the Fire TV app hides linked libraries, because they come from
-  a third party. An outpost has the person's own server behind it, so this may
+  a third party. An outpost has the household's own server behind it, so this may
   not apply. To be checked before phase 1.
