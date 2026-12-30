@@ -6,10 +6,15 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
+	"unsafe"
 
 	"github.com/fsnotify/fsnotify"
+	"golang.org/x/sys/windows"
 )
 
 // newTestTrees is a watcher that looks soon whether a folder is there again.
@@ -177,6 +182,46 @@ func TestTrees_ManyFiles(t *testing.T) {
 		case <-deadline:
 			t.Fatalf("%d folders weren't scanned", len(want))
 		}
+	}
+}
+
+// What Windows writes: several changes at once, each with a name and where the next one begins.
+func TestTreeRead_Changes(t *testing.T) {
+	read := newTreeRead(0, 4096)
+	data := unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(read.buffer))), 4096)
+	var at, size uint32
+	for i, change := range []struct {
+		action uint32
+		name   string
+	}{
+		{windows.FILE_ACTION_ADDED, `Show\e01.mkv`},
+		{windows.FILE_ACTION_MODIFIED, `Show\e01.mkv`},
+		{windows.FILE_ACTION_ADDED, `.recycle\e02.mkv`},
+		{windows.FILE_ACTION_RENAMED_OLD_NAME, "Émile"},
+		{windows.FILE_ACTION_RENAMED_NEW_NAME, "Zola, Émile"},
+		{99, "something new"},
+		{windows.FILE_ACTION_REMOVED, `Show\Season 01\東京.mkv`},
+	} {
+		if i > 0 { // the one before says where this one is
+			next := (size + 3) &^ 3
+			(*windows.FileNotifyInformation)(unsafe.Pointer(&data[at])).NextEntryOffset = next - at
+			at = next
+		}
+		entry, name := (*windows.FileNotifyInformation)(unsafe.Pointer(&data[at])), utf16.Encode([]rune(change.name))
+		entry.Action, entry.FileNameLength = change.action, uint32(2*len(name))
+		copy(unsafe.Slice(&entry.FileName, len(name)), name)
+		size = at + uint32(unsafe.Offsetof(entry.FileName)) + entry.FileNameLength
+	}
+	var got []string
+	for _, change := range read.changes(`D:\Library`, size) {
+		got = append(got, change.event.String())
+	}
+	want := []string{
+		`CREATE        "D:\\Library\\Show\\e01.mkv"`, `WRITE         "D:\\Library\\Show\\e01.mkv"`,
+		`RENAME        "D:\\Library\\Émile"`, `CREATE        "D:\\Library\\Zola, Émile"`, `REMOVE        "D:\\Library\\Show\\Season 01\\東京.mkv"`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got\n  %s, want\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
 }
 
