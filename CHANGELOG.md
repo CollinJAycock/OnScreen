@@ -235,6 +235,15 @@ API change lands only when every first-party client moves with it — see
   first time, which can be hours after the scan, and by "Refresh metadata". An artist's was
   gone when the name was corrected in the tags. Pictures that were set before this version
   can't be told from those that were looked up, so a refresh can still replace them.
+- **Films and shows keep their pictures when their folder is renamed.** The entry stayed, but
+  posters and backdrops were gone until the server looked them up again, which could take a
+  day, and the thumbnails of a show's episodes until "Refresh metadata". The next scan finds
+  them in the renamed folder now.
+- **Films and shows keep a poster that you have chosen.** "Refresh metadata" went back to the
+  first one, for a film, a show or a season that has its own folder, and so did another
+  episode order for a show. It stays now, also if you chose it before this version. Fix Match
+  keeps it as well, as it does with titles and texts that you have edited; all other pictures
+  are those of the new match.
 - **WebP pictures work.** The server couldn't make smaller ones of them, so comics with
   WebP pages had no cover in lists, and the address of a WebP picture in "Set Poster" left
   the poster empty. "Set Poster" also says so now if an address leads to a web page and

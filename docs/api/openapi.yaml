@@ -1966,9 +1966,9 @@ paths:
       description: |
         Either the address of a picture, which the server downloads, or the
         picture itself. It is written next to the item's media files, and
-        `poster_path` and `updated_at` change. Nothing replaces it by itself
-        after that: no scan, and no metadata refresh of an album or artist.
-        Admin-only.
+        `poster_path` and `updated_at` change. It stays after that, whatever
+        a scan finds, and when the metadata is refreshed or the item is
+        matched to another title. Admin-only.
 
         An address must lead straight to a picture (JPEG, PNG, GIF, WebP).
         Page URLs (IMDB mediaviewer, Wikipedia file pages) are rejected.
