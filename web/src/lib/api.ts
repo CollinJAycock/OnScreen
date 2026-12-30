@@ -2748,6 +2748,83 @@ export interface RemoteAccess extends RemoteAccessUpdate {
   reachability_hint?: string;
 }
 
+// ── Linked servers ────────────────────────────────────────────────────────────
+
+/** Settings ▸ Linked servers: other homes' OnScreen servers. */
+export interface LinkSettings {
+  enabled: boolean;
+  /** What the other home sees. */
+  name: string;
+  /** Open the link port, so other servers can connect here. */
+  accept: boolean;
+  /** This server's public names or addresses, host[:port]. */
+  addresses: string[];
+  map_port: boolean;
+  /** 0 = the link port itself. */
+  external_port: number;
+}
+
+export type LinkStatus = 'awaiting_approval' | 'awaiting_peer' | 'active' | 'ended';
+export type LinkProblem =
+  | 'no_address' | 'unreachable' | 'refused' | 'wrong_server' | 'not_onscreen' | 'duplicate';
+
+export interface LinkedServer {
+  id: string;
+  name: string;
+  label: string;
+  peer_name: string;
+  fingerprint: string;
+  status: LinkStatus;
+  version?: string;
+  addresses: string[];
+  learned_addresses: string[];
+  last_seen_at?: string;
+  created_at: string;
+  connected: boolean;
+  /** This server opened the connection. */
+  outbound: boolean;
+  address?: string;
+  since?: string;
+  rtt_ms?: number;
+  problem?: LinkProblem;
+  problem_at?: string;
+}
+
+export interface LinkInvite {
+  id: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface LinksView {
+  settings: LinkSettings;
+  suggested_name?: string;
+  fingerprint: string;
+  listen_port: number;
+  running: boolean;
+  listening: boolean;
+  listen_error?: string;
+  /** Where other servers are told to find this one. */
+  reachable: string[];
+  /** What a linked server found when it tried this one's port. */
+  port: { checked: boolean; open: boolean; address?: string; by?: string; at?: string };
+  router?: RemoteAccessStatus;
+  links: LinkedServer[];
+  invites: LinkInvite[];
+}
+
+export const linksApi = {
+  get: () => api.get<LinksView>('/admin/links'),
+  updateSettings: (body: LinkSettings) => api.put<LinksView>('/admin/links/settings', body),
+  invite: () => api.post<LinkInvite & { code: string }>('/admin/links/invites', {}),
+  withdrawInvite: (id: string) => api.delete(`/admin/links/invites/${id}`),
+  accept: (body: { code: string; address?: string }) =>
+    api.post<{ link: LinkedServer; reply_code?: string; problem?: LinkProblem }>('/admin/links/accept', body),
+  approve: (id: string) => api.post<LinkedServer>(`/admin/links/${id}/approve`, {}),
+  update: (id: string, body: { label?: string; addresses?: string[] }) => api.patch<LinkedServer>(`/admin/links/${id}`, body),
+  remove: (id: string) => api.delete(`/admin/links/${id}`),
+};
+
 // ── Filesystem browser ────────────────────────────────────────────────────────
 
 export interface BrowseResult {

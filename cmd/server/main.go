@@ -1409,6 +1409,11 @@ func run() error {
 		WithSharedStatus(remoteAccessStatus).
 		WithAudit(auditLogger)
 
+	// ── Linked servers ───────────────────────────────────────────────────────
+	linkManager, linkPortMapper, linksHandler := buildLinks(ctx, linkDeps{
+		cfg: cfg, settings: settingsSvc, pool: rwPool, kv: valkeyClient, audit: auditLogger, logger: logger,
+	})
+
 	// ── Email / SMTP (settings-driven) ───────────────────────────────────────
 	// Sender resolves SMTPConfig on every Send so admins can rotate creds and
 	// flip Enabled from the UI without a restart. Sender is always non-nil;
@@ -1984,6 +1989,7 @@ func run() error {
 		Downloads:       downloadsHandler,
 		Optimize:        optimizeHandler,
 		RemoteAccess:    remoteAccessHandler,
+		Links:           linksHandler,
 		Imports:         importHandler,
 		Requests:        requestsHandler,
 		Discover:        discoverHandler,
@@ -2274,6 +2280,19 @@ func run() error {
 		masterLock.RunIfMaster(gCtx, portMapper.Run)
 		return nil
 	})
+
+	// Linked servers: the master holds the connections (and the router's
+	// mapping for their port), so a cluster is one server to its peers.
+	if linkManager != nil {
+		g.Go(func() error {
+			masterLock.RunIfMaster(gCtx, linkManager.Run)
+			return nil
+		})
+		g.Go(func() error {
+			masterLock.RunIfMaster(gCtx, linkPortMapper.Run)
+			return nil
+		})
+	}
 
 	// Keeps the schema-gated capability flags current when nothing polls
 	// /health/ready. Runs on every instance: each has its own provider.

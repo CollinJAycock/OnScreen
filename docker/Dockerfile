@@ -133,7 +133,7 @@ COPY --chown=onscreen:onscreen internal/db/migrations /migrations
 # and logs a loud error if it ever drifts back to non-writable.
 VOLUME /var/cache/onscreen
 
-EXPOSE 7070 7071
+EXPOSE 7070 7071 7369
 
 HEALTHCHECK --interval=10s --timeout=3s --start-period=15s \
   CMD wget -qO- http://localhost:7070/health/ready || exit 1

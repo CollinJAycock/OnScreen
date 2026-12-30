@@ -100,6 +100,8 @@ services:
       NODE_ID: ${NODE_ID:-onscreen}
     ports:
       - "${SERVER_PORT:-7070}:7070"
+      # Linked servers (Settings ▸ General). Nothing listens until it is on.
+      - "${LINK_PORT:-7369}:7369"
     volumes:
       - /mnt/media/Media:/media:ro
     healthcheck:
