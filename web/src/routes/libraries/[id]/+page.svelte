@@ -3,7 +3,7 @@
   import { goto, replaceState } from '$app/navigation';
   import { page } from '#lib/stores/page.svelte.ts';
   import type { Snapshot } from './$types';
-  import { libraryApi, mediaApi, itemApi, searchApi, assetUrl, type Library, type MediaItem, type SortField, type ListItemsParams, type GenreCount, type EventCollection, type WatchFilter, type SearchResult, type ItemLetter } from '#lib/api.ts';
+  import { libraryApi, mediaApi, itemApi, searchApi, artworkUrl, assetUrl, type Library, type MediaItem, type SortField, type ListItemsParams, type GenreCount, type EventCollection, type WatchFilter, type SearchResult, type ItemLetter } from '#lib/api.ts';
   import { itemHref as resolveItemHref } from '#lib/itemHref.ts';
   import { photoViewerHref } from '#lib/photoViewerContext.ts';
   import { libraryStudioKind } from '#lib/studios.ts';
@@ -590,9 +590,9 @@
   }
 
   function resultArt(r: SearchResult): string {
-    if (r.type === 'photo' && r.poster_path) return photoImageUrl({ id: r.id, poster_path: r.poster_path }, { w: 300 });
+    if (r.type === 'photo' && r.poster_path) return photoImageUrl({ id: r.id, poster_path: r.poster_path, updated_at: r.updated_at }, { w: 300 });
     const art = r.poster_path ?? r.thumb_path;
-    return art ? assetUrl(`/artwork/${encodeURI(art)}?w=300`) : '';
+    return art ? artworkUrl(art, r.updated_at, 300) : '';
   }
 
   // The page's scroll container: the shell's <main> (it has overflow:

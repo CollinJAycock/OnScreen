@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { page } from '#lib/stores/page.svelte.ts';
   import { goto } from '$app/navigation';
-  import { playlistApi, assetUrl, type Playlist, type PlaylistItem } from '#lib/api.ts';
+  import { playlistApi, artworkUrl, type Playlist, type PlaylistItem } from '#lib/api.ts';
   import { confirmAction } from '#lib/native.ts';
   import { saveBlob } from '#lib/fileDownload.ts';
   import { itemHref } from '#lib/itemHref.ts';
@@ -202,7 +202,7 @@
               {#if item.poster_path}
                 <img
                   class="poster"
-                  src={assetUrl(`/artwork/${encodeURI(item.poster_path)}?w=150`)}
+                  src={artworkUrl(item.poster_path, item.updated_at, 150)}
                   alt={item.title}
                   loading="lazy"
                 />

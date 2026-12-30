@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { get } from 'svelte/store';
   import { audio, currentTrack, nextTrack, type AudioTrack } from '#lib/stores/audio.ts';
-  import { itemApi, getApiBase, getBearerToken, assetUrl, getClientName } from '#lib/api.ts';
+  import { itemApi, artworkUrl, getApiBase, getBearerToken, assetUrl, getClientName } from '#lib/api.ts';
   import { playbackStops } from '#lib/stores/notifications.ts';
   import { toast } from '#lib/stores/toast.ts';
   import { t as translate, i18n, type MessageKey } from '#lib/i18n/index.svelte.ts';
@@ -1240,7 +1240,7 @@
       </button>
       {#if track.posterPath}
         <img class="art"
-             src={assetUrl(`/artwork/${encodeURI(track.posterPath)}?w=120`)}
+             src={artworkUrl(track.posterPath, track.posterVersion, 120)}
              alt={track.album ?? ''} />
       {:else}
         <div class="art placeholder">♪</div>

@@ -178,6 +178,7 @@
         artist: author?.title,     // narrator/author byline
         artistId: author?.id,
         posterPath: book?.poster_path,
+        posterVersion: book?.updated_at,
         replayGain: replayGainFromFile(cd?.files[0]),
         audiobook: book ? { bookId: book.id } : undefined,
       });
@@ -205,6 +206,7 @@
       artist: author?.title,     // author byline
       artistId: author?.id,
       posterPath: book.poster_path,
+      posterVersion: book.updated_at,
       replayGain: replayGainFromFile(f),
       audiobook: { bookId: book.id, chapters: f.chapters ?? [] },
     };

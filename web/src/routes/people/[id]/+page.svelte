@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '#lib/stores/page.svelte.ts';
-  import { peopleApi, assetUrl, type Person, type FilmographyEntry } from '#lib/api.ts';
+  import { peopleApi, artworkUrl, type Person, type FilmographyEntry } from '#lib/api.ts';
   import { t, i18n, type MessageKey, type Translator } from '#lib/i18n/index.svelte.ts';
 
   let person: Person | null = null;
@@ -106,7 +106,7 @@
             {#each group.items as f (f.item_id + group.role + (f.character ?? '') + (f.job ?? ''))}
               <a class="tile" href="/watch/{f.item_id}" title={f.title}>
                 {#if f.poster_path}
-                  <img class="tile-poster" src={assetUrl(`/artwork/${encodeURI(f.poster_path)}?w=200`)} alt={f.title} loading="lazy" />
+                  <img class="tile-poster" src={artworkUrl(f.poster_path, f.updated_at, 200)} alt={f.title} loading="lazy" />
                 {:else}
                   <div class="tile-poster tile-placeholder">{f.title.charAt(0)}</div>
                 {/if}

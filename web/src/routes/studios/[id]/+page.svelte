@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '#lib/stores/page.svelte.ts';
-  import { studiosApi, assetUrl, type Studio, type MediaItem, type StudioItemsParams } from '#lib/api.ts';
+  import { studiosApi, artworkSrcset, artworkUrl, type Studio, type MediaItem, type StudioItemsParams } from '#lib/api.ts';
   import { itemHref } from '#lib/itemHref.ts';
   import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
@@ -101,8 +101,8 @@
         {#each items as item (item.id)}
           <a class="card" href={itemHref(item.type, item.id)} title={item.title}>
             {#if item.poster_path}
-              <img class="poster" src={assetUrl(`/artwork/${encodeURI(item.poster_path)}?w=300`)}
-                   srcset="{assetUrl(`/artwork/${encodeURI(item.poster_path)}?w=150`)} 150w, {assetUrl(`/artwork/${encodeURI(item.poster_path)}?w=300`)} 300w, {assetUrl(`/artwork/${encodeURI(item.poster_path)}?w=450`)} 450w"
+              <img class="poster" src={artworkUrl(item.poster_path, item.updated_at, 300)}
+                   srcset={artworkSrcset(item.poster_path, item.updated_at, [150, 300, 450])}
                    sizes="(max-width: 768px) 100px, 180px"
                    alt={item.title} loading="lazy" />
             {:else}

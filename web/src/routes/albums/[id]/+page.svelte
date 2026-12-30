@@ -110,6 +110,7 @@
         artist: artist?.title,
         artistId: artist?.id,
         posterPath: album?.poster_path,
+        posterVersion: album?.updated_at,
         // Tags ride along so the browser player knows each track's
         // ReplayGain before it starts (no per-track lookup).
         replayGain: replayGainFromFile(td?.files[0])
