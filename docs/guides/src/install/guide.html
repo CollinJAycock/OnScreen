@@ -966,7 +966,7 @@ server {
 <pre><code>Audiobooks/Author/Series/Book/01 - Chapter.mp3   author &rarr; series &rarr; book &rarr; chapters
 Audiobooks/Author/Book/...                       author &rarr; book
 Audiobooks/Book.m4b                              a single-file book</code></pre>
-<p>A <code>cover.jpg</code> or <code>folder.jpg</code> in the book's folder is used as its cover.</p>
+<p>A book's cover is a <code>cover.jpg</code>, <code>folder.jpg</code> or <code>poster.jpg</code> (or <code>.png</code>) in its folder, or else the picture in its files. Put another one there, and the next scan takes it over. If the files have several pictures, the cover stays until the old one is in none of them any more. A book whose files have none gets a cover from OpenLibrary, which makes way as soon as there is one in its files or beside them. One that was set through the API stays. If several books lie in one folder as single files, a picture beside them is only for those without a cover. An author without a picture has the cover of one of their books. What is said above about a <code>cover.jpg</code> with an old date after a restart goes for audiobooks too.</p>
 <h3>Books, home videos, photos, podcasts</h3>
 <ul>
   <li><strong>Books</strong>: one file (EPUB, CBZ, CBR) is one book; the title comes from the file name. A comic with nothing but a number for a name gets its folder's name in front: <code>Batman/01.cbz</code> is &ldquo;Batman 01&rdquo;.</li>

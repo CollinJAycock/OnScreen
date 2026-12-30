@@ -227,6 +227,12 @@ API change lands only when every first-party client moves with it — see
   two folders, such as `CD1` and `CD2`, or were moved to another one, the server went back
   to the picture in the files, and the one from TheAudioDB was gone. An album now has one
   cover, which goes along when its songs move.
+- **A new cover of an audiobook is taken over.** The server kept the first one, also when
+  you put another `cover.jpg` into the folder or another picture into the files. The next
+  scan shows the new one. If a book had none and got one from OpenLibrary, your own takes
+  its place. One that was set through the API stays, now also if the files of the book lie
+  in two folders or are moved to another one. If you replaced pictures before this
+  version, run "Re-probe technical metadata" in Settings ▸ Maintenance once.
 - **Apps and pages show a new poster at once.** Posters and covers were kept for a week, so
   the apps went on showing the old one, and so did the home page for a show, the player
   bar, favourites, playlists, the search and other lists. Kodi never showed the new one.

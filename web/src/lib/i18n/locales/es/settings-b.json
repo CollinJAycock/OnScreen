@@ -718,7 +718,7 @@
   "settings.maintenance.title": "Volver a analizar los metadatos técnicos",
   "settings.maintenance.hint": "Vuelve a ejecutar {tool} sobre los archivos existentes para completar metadatos técnicos que los escaneos antiguos no guardaron, sobre todo la {fps} (que la escalera de bitrate adaptativo necesita para alinear los segmentos) y las etiquetas {rg} del audio. Borra los hashes de contenido del escáner para que el siguiente escaneo no pueda saltarse los archivos sin cambios y luego pone en cola ese escaneo; el análisis se ejecuta en segundo plano. Puedes hacerlo en cualquier momento: no cambia tus archivos, solo los vuelve a leer.",
   "settings.maintenance.frameRate": "frecuencia de fotogramas",
-  "settings.maintenance.subtle": "Esto solo cubre lo que hay en los archivos: los campos técnicos y, en la música, las etiquetas y las imágenes. Los pósteres que faltan y las valoraciones de TMDB vienen del enriquecimiento de metadatos: usa {setPoster} o {fixMatch} para eso.",
+  "settings.maintenance.subtle": "Esto solo cubre lo que hay en los archivos: los campos técnicos, las etiquetas de la música y las portadas de la música y los audiolibros. Los pósteres que faltan y las valoraciones de TMDB vienen del enriquecimiento de metadatos: usa {setPoster} o {fixMatch} para eso.",
   "settings.maintenance.setPoster": "Poner póster",
   "settings.maintenance.fixMatch": "Corregir coincidencia",
   "settings.maintenance.scope": "Alcance",
