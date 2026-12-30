@@ -713,6 +713,27 @@ func TestPair_OnOutpost(t *testing.T) {
 			t.Errorf("a second time: %d, want 410", c)
 		}
 	})
+	t.Run("the account is still on its way", func(t *testing.T) {
+		box, main, line := setup()
+		there := false
+		box.issuer = func(_ context.Context, uid, _ uuid.UUID) (*TokenPair, error) {
+			if !there {
+				return nil, errors.New("no such account")
+			}
+			return &TokenPair{UserID: uid}, nil
+		}
+		pin, dev, _ := create(box, "")
+		claim(main, anna, pin)
+		for range 2 {
+			if c := poll(box, dev).Code; c != http.StatusAccepted {
+				t.Fatalf("not here yet: %d, want to go on waiting", c)
+			}
+		}
+		there, line.cut = true, true
+		if c := poll(box, dev).Code; c != http.StatusOK {
+			t.Errorf("here now: %d", c)
+		}
+	})
 	t.Run("approved here", func(t *testing.T) {
 		box, _, _ := setup()
 		box.issuer = func(_ context.Context, uid, _ uuid.UUID) (*TokenPair, error) { return &TokenPair{UserID: uid}, nil }

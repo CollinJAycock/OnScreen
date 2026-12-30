@@ -526,5 +526,6 @@
   "setup.outpost.failed": "无法连接",
   "setup.outpost.waiting": "已连接到 {main}。正在获取可观看内容的列表…",
   "setup.outpost.waitingHint": "这需要一两分钟。完成后即可登录。",
-  "setup.outpost.unreachable": "正在等待 {main}：目前无法连接。"
+  "setup.outpost.unreachable": "正在等待 {main}：目前无法连接。",
+  "pair.onOutpost": "所在分站"
 }

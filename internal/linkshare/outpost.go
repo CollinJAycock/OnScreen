@@ -323,6 +323,9 @@ func (s *Syncer) PollPairing(ctx context.Context, token string) (uuid.UUID, erro
 	if out.Person == nil {
 		return uuid.Nil, nil
 	}
+	if _, err := s.q.GetOutpostPerson(ctx, *out.Person); errors.Is(err, pgx.ErrNoRows) {
+		s.look(everyLink) // they joined a moment ago
+	}
 	return *out.Person, nil
 }
 

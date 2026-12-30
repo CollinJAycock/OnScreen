@@ -57,6 +57,16 @@ describe('Login page', () => {
     vi.restoreAllMocks();
   });
 
+  it('offers a code on an outpost only', async () => {
+    const { unmount } = render(Page);
+    await waitFor(() => expect(mockForgotEnabled).toHaveBeenCalled());
+    expect(screen.queryByText('Sign in with a code')).toBeNull();
+    unmount();
+    mockSetupStatus.mockResolvedValue({ setup_required: false, outpost: true });
+    render(Page);
+    expect(await screen.findByText('Sign in with a code')).toBeInTheDocument();
+  });
+
   it('renders username and password fields', () => {
     render(Page);
     expect(screen.getByRole('textbox', { name: /username/i })).toBeInTheDocument();

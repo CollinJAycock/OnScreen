@@ -968,8 +968,9 @@ func (s *Syncer) Add(ctx context.Context, linkID, remote uuid.UUID, name string)
 // them was added, removed or changed since the last call. It asks the database, so
 // it doesn't matter what changed the title, or on which node of a cluster.
 //
-// The first call only takes note: a server compares everything by itself when the
-// link comes up, and so a message that is lost with the connection isn't missed.
+// A server that is new here is told as well, the first time. It compares everything by
+// itself when the link comes up, but something may have changed between that and this
+// look. (A message that is lost with the connection isn't missed: it compares again.)
 func (s *Syncer) announce(ctx context.Context) {
 	rows, err := s.q.ListSharedContentMarks(ctx)
 	if err != nil {
@@ -983,7 +984,7 @@ func (s *Syncer) announce(ctx context.Context) {
 	s.mu.Lock()
 	for _, r := range rows {
 		marks[r.LinkID] = r.Mark
-		if before, known := s.marks[r.LinkID]; known && before != r.Mark {
+		if s.marks[r.LinkID] != r.Mark { // "": nothing is shared with it, or it is new
 			changed = append(changed, r.LinkID)
 		}
 	}

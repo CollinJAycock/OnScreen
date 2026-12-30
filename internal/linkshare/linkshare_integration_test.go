@@ -621,7 +621,7 @@ func TestAnnounce_WhenSharedTitlesChange(t *testing.T) {
 			t.Errorf("%s: told %v, want %v", what, got, want)
 		}
 	}
-	told("the first look") // the other server compares by itself when the link comes up
+	told("the first look", r.linkB) // it may have changed since the link came up
 	told("nothing happened")
 	added := r.add(r.b, r.lib, "movie", "New", nil, 0, "")
 	told("a title was added", r.linkB)

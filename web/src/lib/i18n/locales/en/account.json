@@ -545,5 +545,6 @@
   "setup.outpost.failed": "Couldn't connect",
   "setup.outpost.waiting": "Connected to {main}. Fetching the list of what you can watch…",
   "setup.outpost.waitingHint": "This takes a minute or two. You can sign in as soon as it's done.",
-  "setup.outpost.unreachable": "Waiting for {main}: it can't be reached right now."
+  "setup.outpost.unreachable": "Waiting for {main}: it can't be reached right now.",
+  "pair.onOutpost": "On the outpost"
 }

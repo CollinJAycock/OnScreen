@@ -1144,6 +1144,9 @@ export class ApiClient {
    *  pre-session auth steps (TOTP verify) where a 401 means "wrong
    *  code, retry", not "session dead, bounce to /login". */
   postNoRefresh = <T>(path: string, body?: unknown) => this.request<T>('POST', path, body, false);
+  /** GET with a one-time token in place of the session, and no refresh. */
+  getWithBearer = <T>(path: string, token: string) =>
+    this.request<T>('GET', path, undefined, false, undefined, { Authorization: `Bearer ${token}` });
   put = <T>(path: string, body?: unknown) => this.request<T>('PUT', path, body);
   patch = <T>(path: string, body?: unknown) => this.request<T>('PATCH', path, body);
   del = (path: string, body?: unknown) => this.request<void>('DELETE', path, body);
@@ -1376,6 +1379,15 @@ export const authApi = {
   forgotPasswordEnabled: () => api.get<{ enabled: boolean }>('/auth/forgot-password/enabled'),
   forgotPassword: (email: string) => api.post<{ message: string }>('/auth/forgot-password', { email }),
   resetPassword: (token: string, password: string) => api.post<{ message: string }>('/auth/reset-password', { token, password }),
+  // This browser signs in with a code that somebody approves elsewhere (on an
+  // outpost). on_main: the code can be approved on the main server too.
+  startPair: () =>
+    api.postNoRefresh<{ pin: string; device_token: string; poll_after: number; on_main?: boolean }>('/auth/pair/code', { web: true }),
+  /** null while nobody approved it; throws PAIR_EXPIRED when it is over. */
+  pollPair: async (deviceToken: string): Promise<TokenPair | null> => {
+    const r = await api.getWithBearer<TokenPair | { status: string }>('/auth/pair/poll', deviceToken);
+    return 'access_token' in r ? captureTokens(r) : null;
+  },
   // Native client device pairing.
   claimPair: (pin: string, device_name?: string) =>
     api.post<{ status: string; device_name: string }>('/auth/pair/claim', { pin, device_name }),
@@ -1383,7 +1395,7 @@ export const authApi = {
   // the confirmation screen can describe what is being authorised rather than
   // showing a bare six-digit number. Returns 404 for an unknown or spent code.
   pendingPair: (pin: string) =>
-    api.get<{ ip?: string; user_agent?: string; requested_at?: string }>(
+    api.get<{ ip?: string; user_agent?: string; requested_at?: string; outpost?: string }>(
       `/auth/pair/pending?pin=${encodeURIComponent(pin)}`
     )
 };

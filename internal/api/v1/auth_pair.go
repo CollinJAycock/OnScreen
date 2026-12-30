@@ -94,6 +94,8 @@ type pairRecord struct {
 	// MainToken: on an outpost, what to ask the main server with whether
 	// somebody approved the code there.
 	MainToken string `json:"main_token,omitempty"`
+	// ApprovedOnMain: that is where it was approved.
+	ApprovedOnMain bool `json:"approved_on_main,omitempty"`
 	// Web: a browser asked, and is signed in with cookies.
 	Web         bool      `json:"web,omitempty"`
 	UserAgent   string    `json:"user_agent,omitempty"`
@@ -365,10 +367,16 @@ func (h *PairHandler) Poll(w http.ResponseWriter, r *http.Request) {
 		respond.Fail(w, r, http.StatusGone, "PAIR_EXPIRED", "error.pair.expiredOrUsed", nil)
 		return
 	}
-	onMain := false
 	if rec.Status != pairStatusDone && h.main != nil && rec.MainToken != "" {
 		h.askMain(r.Context(), &rec)
-		onMain = rec.Status == pairStatusDone
+		// Kept, since the main server says it only once and the account may still
+		// be on its way here.
+		if rec.Status == pairStatusDone {
+			rec.ApprovedOnMain, rec.ExpiresAt = true, time.Now().Add(pairClaimTTL)
+			if body, err := json.Marshal(rec); err == nil {
+				_ = h.store.Set(r.Context(), pairKeyDev+deviceToken, string(body), pairClaimTTL)
+			}
+		}
 	}
 	if rec.Status != pairStatusDone {
 		respond.JSON(w, r, http.StatusAccepted, map[string]any{
@@ -391,6 +399,11 @@ func (h *PairHandler) Poll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	pair, err := h.issuer(r.Context(), uid, claimedBy)
+	if err != nil && rec.ApprovedOnMain && r.Context().Err() == nil {
+		h.logger.InfoContext(r.Context(), "pair: approved on the main server; the account isn't here yet", "user_id", uid, "err", err)
+		respond.JSON(w, r, http.StatusAccepted, map[string]any{"status": pairStatusOpen, "expires_at": rec.ExpiresAt})
+		return
+	}
 	if err != nil {
 		if errors.Is(err, ErrPairClaimRevoked) {
 			// The sign-in that authorised this device was signed out or burned
@@ -410,7 +423,7 @@ func (h *PairHandler) Poll(w http.ResponseWriter, r *http.Request) {
 	// One-shot: delete both keys so the same device_token can't redeem twice.
 	_ = h.store.Del(r.Context(), pairKeyDev+deviceToken, pairKeyPIN+rec.PIN)
 
-	if onMain && h.audit != nil { // Claim, which logs it otherwise, ran there
+	if rec.ApprovedOnMain && h.audit != nil { // Claim, which logs it otherwise, ran there
 		h.audit.Log(r.Context(), &uid, audit.ActionLoginSuccess, pair.Username, map[string]any{
 			"method": "device_pair", "approved_on": "main_server", "device_ip": rec.RequestIP, "device_agent": rec.UserAgent,
 		}, audit.ClientIP(r))
