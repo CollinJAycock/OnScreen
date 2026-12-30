@@ -1316,7 +1316,8 @@ async function captureTokens(pair: TokenPair): Promise<TokenPair> {
 }
 
 export const authApi = {
-  setupStatus: () => api.get<{ setup_required: boolean }>('/setup/status'),
+  /** outpost: a small server in a household's home, set up with a code. */
+  setupStatus: () => api.get<{ setup_required: boolean; outpost?: boolean }>('/setup/status'),
   login: async (username: string, password: string) => {
     // postNoRefresh, NOT post: on the login endpoint a 401 means "wrong
     // credentials — show the error", not "session expired, silently refresh".
@@ -2924,6 +2925,18 @@ export interface Household {
   accounts: string[];
   caretaker: string | null;
 }
+
+/** On an outpost: how far its setup is. */
+export interface OutpostStatus {
+  state: 'new' | 'connecting' | 'copying' | 'ready';
+  main?: string;
+  problem?: LinkProblem;
+}
+
+export const outpostApi = {
+  status: () => api.get<OutpostStatus>('/outpost/status'),
+  connect: (body: { code: string; name?: string; address?: string }) => api.post<OutpostStatus>('/outpost/connect', body),
+};
 
 export const outpostsApi = {
   get: () => api.get<OutpostsView>('/admin/outposts'),

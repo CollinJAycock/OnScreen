@@ -10,7 +10,6 @@
   "forgotPassword.emailPlaceholder": "you@example.com",
   "forgotPassword.sending": "Sending...",
   "forgotPassword.send": "Send Reset Link",
-
   "resetPassword.pageTitle": "OnScreen — Reset Password",
   "resetPassword.mismatch": "Passwords do not match.",
   "resetPassword.tooShort": "Password must be at least 8 characters.",
@@ -29,7 +28,6 @@
   "resetPassword.confirmPlaceholder": "Repeat password",
   "resetPassword.resetting": "Resetting...",
   "resetPassword.submit": "Reset Password",
-
   "invite.pageTitle": "OnScreen — Accept Invite",
   "invite.mismatch": "Passwords do not match.",
   "invite.tooShort": "Password must be at least 8 characters.",
@@ -50,7 +48,6 @@
   "invite.confirmPlaceholder": "Repeat password",
   "invite.creating": "Creating Account...",
   "invite.create": "Create Account",
-
   "pair.pageTitle": "OnScreen — Pair Device",
   "pair.enterCode": "Enter the 6-digit code shown on your TV.",
   "pair.failed": "Could not authorise this device.",
@@ -74,7 +71,6 @@
   "pair.checkAgain": "Check again",
   "pair.authorising": "Authorising…",
   "pair.authorise": "Authorise device",
-
   "accountDeletion.pageTitle": "OnScreen — Account & Data Deletion",
   "accountDeletion.metaDescription": "How to request deletion of your OnScreen account and associated data.",
   "accountDeletion.title": "Account & Data Deletion",
@@ -110,7 +106,6 @@
   "accountDeletion.retention": "Deleted accounts are removed from the live database immediately. Database backups, retained for up to 30 days for disaster recovery, are overwritten on rotation; deleted accounts are not restored from backup.",
   "accountDeletion.contactHeading": "Contact",
   "accountDeletion.contact": "Questions: {email} or open an issue at {issues}.",
-
   "account.copyFailed": "Could not copy; select the address and copy it instead.",
   "account.exportFailed": "Could not build your data export.",
   "account.pageTitle": "Account — OnScreen",
@@ -147,7 +142,6 @@
   "account.dataDesc": "Download a ZIP of what this server keeps about your account: profile and preferences, watch history and progress, ratings, favorites, playlists, reading positions, requests and signed-in devices. Passwords, two-factor secrets and keys are never included.",
   "account.preparing": "Preparing…",
   "account.downloadData": "Download my data",
-
   "account.scrobble.loadFailed": "Could not load scrobble status.",
   "account.scrobble.lbLinked": "ListenBrainz account linked.",
   "account.scrobble.linkFailed": "Could not link account.",
@@ -199,7 +193,6 @@
   "account.scrobble.traktDisconnectHint": "Disconnecting also revokes OnScreen's access on Trakt.",
   "account.scrobble.traktUnavailable": "Trakt isn't set up on this server yet: an admin adds a Trakt API app in Settings.",
   "account.scrobble.traktStep": "On any device, go to {url} and enter this code:",
-
   "profiles.failed": "Failed",
   "profiles.loadLibrariesFailed": "Failed to load libraries",
   "profiles.loadGrantsFailed": "Failed to load grants",
@@ -228,7 +221,6 @@
   "profiles.pickLibraries": "Pick libraries…",
   "profiles.edit": "Edit",
   "profiles.delete": "Delete",
-
   "setup.mismatch": "Passwords do not match.",
   "setup.registerFailed": "Registration failed.",
   "setup.saveKeysFailed": "Failed to save keys.",
@@ -262,17 +254,14 @@
   "setup.doneDesc": "Add libraries from {path} to start scanning.",
   "setup.librariesPath": "Settings → Libraries",
   "setup.goToDashboard": "Go to Dashboard",
-
   "analytics.loadFailed": "Couldn’t load analytics. Check that the server is reachable.",
   "analytics.stopFailed": "Couldn’t stop the stream.",
-
   "analytics.duration.zero": "0 min",
   "analytics.duration.daysHours": "{d}d {h}h",
   "analytics.duration.days": "{d}d",
   "analytics.duration.minutes": "{m} min",
   "analytics.duration.hours": "{h}h",
   "analytics.duration.hoursMinutes": "{h}h {m}m",
-
   "analytics.hourAm": "{h}a",
   "analytics.hourPm": "{h}p",
   "analytics.title": "Analytics",
@@ -322,14 +311,12 @@
   "analytics.libItems_other": "{count} items",
   "analytics.mostPlayed": "Most played",
   "analytics.recentPlays": "Recent plays",
-
   "analytics.col.title": "Title",
   "analytics.col.type": "Type",
   "analytics.col.user": "User",
   "analytics.col.client": "Client",
   "analytics.col.duration": "Duration",
   "analytics.col.played": "Played",
-
   "analytics.stream.notReportedNote": "Not reported: plays recorded before the server attributed stream types (older history), or from a client that didn’t report one.",
   "analytics.stream.directPlay": "Direct play",
   "analytics.stream.directPlayHint": "Direct play: the original file, served as-is.",
@@ -354,12 +341,10 @@
   "analytics.stream.shareNone": "{label}: no reported plays in this range",
   "analytics.stream.daysAria_one": "Daily plays split by stream type (direct play, direct stream, transcode, not reported) for the last {count} day.",
   "analytics.stream.daysAria_other": "Daily plays split by stream type (direct play, direct stream, transcode, not reported) for the last {count} days.",
-
   "analytics.decision.directPlay": "Direct Play",
   "analytics.decision.directStream": "Direct Stream",
   "analytics.decision.remux": "Remux",
   "analytics.decision.transcoding": "Transcoding",
-
   "analytics.optimizedLabel": "Optimized · {label}",
   "analytics.optimizedVersion": "Optimized version",
   "analytics.passthrough": "Audio passthrough",
@@ -370,7 +355,6 @@
   "analytics.mono": "Mono",
   "analytics.stereo": "Stereo",
   "analytics.originalFile": "Original file",
-
   "analytics.stop.tooLong": "Keep the message under {max} characters ({count}).",
   "analytics.stop.thisViewer": "this viewer",
   "analytics.stop.title": "Stop this stream?",
@@ -384,7 +368,6 @@
   "analytics.stop.cancel": "Cancel",
   "analytics.stop.stopping": "Stopping…",
   "analytics.stop.confirm": "Stop stream",
-
   "analytics.np.onDevice": "on {device}",
   "analytics.np.clientAddress": "Client address {ip}",
   "analytics.np.optimizedTitle": "Playing a pre-made optimized version instead of the original file",
@@ -394,7 +377,6 @@
   "analytics.np.stopTitle": "Stop this stream",
   "analytics.np.stopping": "Stopping…",
   "analytics.np.stop": "Stop",
-
   "requests.pageTitle": "Request — OnScreen",
   "requests.title": "Requests",
   "requests.unavailable": "Requests aren't available on this server.",
@@ -405,7 +387,6 @@
   "requests.search": "Search",
   "requests.filterMine": "Filter my requests by status",
   "requests.filterQueue": "Filter the queue by status",
-
   "requests.status.all": "All",
   "requests.status.pending": "Pending",
   "requests.status.approved": "Approved",
@@ -413,7 +394,6 @@
   "requests.status.available": "Available",
   "requests.status.declined": "Declined",
   "requests.status.failed": "Failed",
-
   "requests.empty": "No requests yet — head to {search} to request something.",
   "requests.partial": "Partially available",
   "requests.autoApproved": "Auto-approved",
@@ -448,7 +428,6 @@
   "requests.deleted": "Request deleted",
   "requests.deleteFailed": "Delete failed",
   "requests.noFailureReason": "No reason was reported by Radarr / Sonarr.",
-
   "requests.seasons.all": "All seasons",
   "requests.seasons.specials": "Specials",
   "requests.seasons.list_one": "Season {list}",
@@ -457,21 +436,18 @@
   "requests.seasons.listWithSpecials_other": "Seasons {list} + Specials",
   "requests.seasons.progressOf": "{seasons} ({done} of {asked} available)",
   "requests.seasons.progress": "{seasons} ({done} available)",
-
   "requests.eta.underMinute": "<1 min",
   "requests.eta.minutes": "~{min} min",
   "requests.eta.hoursMinutes": "~{hr} hr {min} min",
   "requests.eta.hours": "~{hr} hr",
   "requests.eta.days_one": "~{count} day",
   "requests.eta.days_other": "~{count} days",
-
   "requests.ago.justNow": "just now",
   "requests.ago.minutes": "{min} min ago",
   "requests.ago.hours": "{hr} hr ago",
   "requests.ago.yesterday": "yesterday",
   "requests.ago.days_one": "{count} day ago",
   "requests.ago.days_other": "{count} days ago",
-
   "requests.dl.searching": "Searching",
   "requests.dl.queued": "Queued",
   "requests.dl.downloading": "Downloading",
@@ -482,7 +458,6 @@
   "requests.dl.unknown": "Unknown",
   "requests.dl.updated": "updated {ago}",
   "requests.dl.progress": "Download progress",
-
   "requests.approve.wrongKindUsing": "The requested instance “{name}” is the wrong kind — using {fallback}.",
   "requests.approve.wrongKind": "The requested instance “{name}” is the wrong kind.",
   "requests.approve.disabledUsing": "The requested instance “{name}” is disabled — using {fallback}.",
@@ -520,7 +495,6 @@
   "requests.approve.withDefaults": "Approve with defaults",
   "requests.approve.approving": "Approving…",
   "requests.approve.approve": "Approve",
-
   "requests.upcoming.filterAll": "All",
   "requests.upcoming.filterMovies": "Movies",
   "requests.upcoming.filterTv": "TV",
@@ -558,5 +532,18 @@
   "requests.upcoming.release": "Release",
   "requests.upcoming.network": "Network",
   "requests.upcoming.from": "From",
-  "requests.upcoming.open": "Open in OnScreen"
+  "requests.upcoming.open": "Open in OnScreen",
+  "setup.outpost.title": "Set up this outpost",
+  "setup.outpost.intro": "This box keeps films and shows of your OnScreen server at home, for when the internet is down. Ask the person who runs the server for a setup code.",
+  "setup.outpost.code": "Setup code",
+  "setup.outpost.name": "Name of this box",
+  "setup.outpost.namePlaceholder": "Living room",
+  "setup.outpost.address": "The server has another address",
+  "setup.outpost.addressHint": "Only if you were given one, or while the box is still at the server's place.",
+  "setup.outpost.connect": "Connect",
+  "setup.outpost.connecting": "Connecting…",
+  "setup.outpost.failed": "Couldn't connect",
+  "setup.outpost.waiting": "Connected to {main}. Fetching the list of what you can watch…",
+  "setup.outpost.waitingHint": "This takes a minute or two. You can sign in as soon as it's done.",
+  "setup.outpost.unreachable": "Waiting for {main}: it can't be reached right now."
 }

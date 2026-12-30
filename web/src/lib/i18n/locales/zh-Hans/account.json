@@ -10,7 +10,6 @@
   "forgotPassword.emailPlaceholder": "you@example.com",
   "forgotPassword.sending": "正在发送…",
   "forgotPassword.send": "发送重置链接",
-
   "resetPassword.pageTitle": "OnScreen — 重置密码",
   "resetPassword.mismatch": "两次输入的密码不一致。",
   "resetPassword.tooShort": "密码至少需要 8 个字符。",
@@ -29,7 +28,6 @@
   "resetPassword.confirmPlaceholder": "再次输入密码",
   "resetPassword.resetting": "正在重置…",
   "resetPassword.submit": "重置密码",
-
   "invite.pageTitle": "OnScreen — 接受邀请",
   "invite.mismatch": "两次输入的密码不一致。",
   "invite.tooShort": "密码至少需要 8 个字符。",
@@ -50,7 +48,6 @@
   "invite.confirmPlaceholder": "再次输入密码",
   "invite.creating": "正在创建账户…",
   "invite.create": "创建账户",
-
   "pair.pageTitle": "OnScreen — 配对设备",
   "pair.enterCode": "输入电视上显示的 6 位代码。",
   "pair.failed": "无法授权此设备。",
@@ -74,7 +71,6 @@
   "pair.checkAgain": "再次检查",
   "pair.authorising": "正在授权…",
   "pair.authorise": "授权设备",
-
   "accountDeletion.pageTitle": "OnScreen — 账户与数据删除",
   "accountDeletion.metaDescription": "如何申请删除你的 OnScreen 账户及相关数据。",
   "accountDeletion.title": "账户与数据删除",
@@ -110,7 +106,6 @@
   "accountDeletion.retention": "已删除的账户会立即从在线数据库中移除。为灾难恢复保留最多 30 天的数据库备份会在轮换时被覆盖；已删除的账户不会从备份中恢复。",
   "accountDeletion.contactHeading": "联系方式",
   "accountDeletion.contact": "如有疑问：请发送邮件至 {email}，或在 {issues} 提交 issue。",
-
   "account.copyFailed": "无法复制；请选中地址后手动复制。",
   "account.exportFailed": "无法生成你的数据导出。",
   "account.pageTitle": "账户 — OnScreen",
@@ -147,7 +142,6 @@
   "account.dataDesc": "下载一个 ZIP 文件，包含此服务器保存的有关你账户的信息：个人资料和偏好设置、观看记录和进度、评分、收藏、播放列表、阅读位置、请求以及已登录的设备。绝不包含密码、两步验证密钥和 API 密钥。",
   "account.preparing": "正在准备…",
   "account.downloadData": "下载我的数据",
-
   "account.scrobble.loadFailed": "无法加载 Scrobble 状态。",
   "account.scrobble.lbLinked": "已关联 ListenBrainz 账户。",
   "account.scrobble.linkFailed": "无法关联账户。",
@@ -199,7 +193,6 @@
   "account.scrobble.traktDisconnectHint": "断开连接也会撤销 OnScreen 在 Trakt 上的访问权限。",
   "account.scrobble.traktUnavailable": "此服务器尚未设置 Trakt：需要管理员在“设置”中添加 Trakt API 应用。",
   "account.scrobble.traktStep": "在任意设备上前往 {url}，然后输入此代码：",
-
   "profiles.failed": "失败",
   "profiles.loadLibrariesFailed": "无法加载媒体库",
   "profiles.loadGrantsFailed": "无法加载访问权限",
@@ -228,7 +221,6 @@
   "profiles.pickLibraries": "选择媒体库…",
   "profiles.edit": "编辑",
   "profiles.delete": "删除",
-
   "setup.mismatch": "两次输入的密码不一致。",
   "setup.registerFailed": "注册失败。",
   "setup.saveKeysFailed": "无法保存密钥。",
@@ -262,17 +254,14 @@
   "setup.doneDesc": "在{path}中添加媒体库即可开始扫描。",
   "setup.librariesPath": "设置 → 媒体库",
   "setup.goToDashboard": "前往仪表板",
-
   "analytics.loadFailed": "无法加载分析数据。请检查服务器是否可以访问。",
   "analytics.stopFailed": "无法停止该串流。",
-
   "analytics.duration.zero": "0 分钟",
   "analytics.duration.daysHours": "{d} 天 {h} 小时",
   "analytics.duration.days": "{d} 天",
   "analytics.duration.minutes": "{m} 分钟",
   "analytics.duration.hours": "{h} 小时",
   "analytics.duration.hoursMinutes": "{h} 小时 {m} 分钟",
-
   "analytics.hourAm": "上午 {h} 点",
   "analytics.hourPm": "下午 {h} 点",
   "analytics.title": "分析",
@@ -315,14 +304,12 @@
   "analytics.libItems_other": "{count} 个项目",
   "analytics.mostPlayed": "播放最多",
   "analytics.recentPlays": "最近播放",
-
   "analytics.col.title": "标题",
   "analytics.col.type": "类型",
   "analytics.col.user": "用户",
   "analytics.col.client": "客户端",
   "analytics.col.duration": "时长",
   "analytics.col.played": "播放时间",
-
   "analytics.stream.notReportedNote": "未报告：服务器开始记录串流类型之前的播放（较早的历史记录），或来自未报告类型的客户端的播放。",
   "analytics.stream.directPlay": "直接播放",
   "analytics.stream.directPlayHint": "直接播放：按原样提供原始文件。",
@@ -341,12 +328,10 @@
   "analytics.stream.shareTitle": "{label}：已报告的 {reported} 次播放中占 {count} 次",
   "analytics.stream.shareNone": "{label}：此时间范围内没有已报告的播放",
   "analytics.stream.daysAria_other": "最近 {count} 天按串流类型（直接播放、直接串流、转码、未报告）划分的每日播放次数。",
-
   "analytics.decision.directPlay": "直接播放",
   "analytics.decision.directStream": "直接串流",
   "analytics.decision.remux": "重新封装",
   "analytics.decision.transcoding": "正在转码",
-
   "analytics.optimizedLabel": "优化版 · {label}",
   "analytics.optimizedVersion": "优化版本",
   "analytics.passthrough": "音频直通",
@@ -357,7 +342,6 @@
   "analytics.mono": "单声道",
   "analytics.stereo": "立体声",
   "analytics.originalFile": "原始文件",
-
   "analytics.stop.tooLong": "消息请少于 {max} 个字符（{count}）。",
   "analytics.stop.thisViewer": "此观看者",
   "analytics.stop.title": "要停止此串流吗？",
@@ -371,7 +355,6 @@
   "analytics.stop.cancel": "取消",
   "analytics.stop.stopping": "正在停止…",
   "analytics.stop.confirm": "停止串流",
-
   "analytics.np.onDevice": "在 {device} 上",
   "analytics.np.clientAddress": "客户端地址 {ip}",
   "analytics.np.optimizedTitle": "正在播放预先制作的优化版本，而不是原始文件",
@@ -381,7 +364,6 @@
   "analytics.np.stopTitle": "停止此串流",
   "analytics.np.stopping": "正在停止…",
   "analytics.np.stop": "停止",
-
   "requests.pageTitle": "请求 — OnScreen",
   "requests.title": "请求",
   "requests.unavailable": "此服务器不提供请求功能。",
@@ -392,7 +374,6 @@
   "requests.search": "搜索",
   "requests.filterMine": "按状态筛选我的请求",
   "requests.filterQueue": "按状态筛选队列",
-
   "requests.status.all": "全部",
   "requests.status.pending": "待处理",
   "requests.status.approved": "已批准",
@@ -400,7 +381,6 @@
   "requests.status.available": "可观看",
   "requests.status.declined": "已拒绝",
   "requests.status.failed": "失败",
-
   "requests.empty": "还没有请求——前往{search}请求内容。",
   "requests.partial": "部分可观看",
   "requests.autoApproved": "自动批准",
@@ -435,26 +415,22 @@
   "requests.deleted": "已删除请求",
   "requests.deleteFailed": "删除失败",
   "requests.noFailureReason": "Radarr / Sonarr 未报告原因。",
-
   "requests.seasons.all": "全部季",
   "requests.seasons.specials": "特别篇",
   "requests.seasons.list_other": "第 {list} 季",
   "requests.seasons.listWithSpecials_other": "第 {list} 季 + 特别篇",
   "requests.seasons.progressOf": "{seasons}（{asked} 季中 {done} 季可观看）",
   "requests.seasons.progress": "{seasons}（{done} 季可观看）",
-
   "requests.eta.underMinute": "不到 1 分钟",
   "requests.eta.minutes": "约 {min} 分钟",
   "requests.eta.hoursMinutes": "约 {hr} 小时 {min} 分钟",
   "requests.eta.hours": "约 {hr} 小时",
   "requests.eta.days_other": "约 {count} 天",
-
   "requests.ago.justNow": "刚刚",
   "requests.ago.minutes": "{min} 分钟前",
   "requests.ago.hours": "{hr} 小时前",
   "requests.ago.yesterday": "昨天",
   "requests.ago.days_other": "{count} 天前",
-
   "requests.dl.searching": "正在搜索",
   "requests.dl.queued": "已排队",
   "requests.dl.downloading": "正在下载",
@@ -465,7 +441,6 @@
   "requests.dl.unknown": "未知",
   "requests.dl.updated": "更新于{ago}",
   "requests.dl.progress": "下载进度",
-
   "requests.approve.wrongKindUsing": "所请求的实例“{name}”类型不符——将使用 {fallback}。",
   "requests.approve.wrongKind": "所请求的实例“{name}”类型不符。",
   "requests.approve.disabledUsing": "所请求的实例“{name}”已停用——将使用 {fallback}。",
@@ -503,7 +478,6 @@
   "requests.approve.withDefaults": "按默认设置批准",
   "requests.approve.approving": "正在批准…",
   "requests.approve.approve": "批准",
-
   "requests.upcoming.filterAll": "全部",
   "requests.upcoming.filterMovies": "电影",
   "requests.upcoming.filterTv": "剧集",
@@ -539,5 +513,18 @@
   "requests.upcoming.release": "发行日期",
   "requests.upcoming.network": "电视网",
   "requests.upcoming.from": "来源",
-  "requests.upcoming.open": "在 OnScreen 中打开"
+  "requests.upcoming.open": "在 OnScreen 中打开",
+  "setup.outpost.title": "设置此分站",
+  "setup.outpost.intro": "此设备会将您的 OnScreen 服务器中的电影和剧集保存在家中，以便断网时观看。请向服务器管理员索取设置代码。",
+  "setup.outpost.code": "设置代码",
+  "setup.outpost.name": "此设备的名称",
+  "setup.outpost.namePlaceholder": "客厅",
+  "setup.outpost.address": "服务器使用其他地址",
+  "setup.outpost.addressHint": "仅在您收到其他地址，或设备仍与服务器在同一地点时填写。",
+  "setup.outpost.connect": "连接",
+  "setup.outpost.connecting": "正在连接…",
+  "setup.outpost.failed": "无法连接",
+  "setup.outpost.waiting": "已连接到 {main}。正在获取可观看内容的列表…",
+  "setup.outpost.waitingHint": "这需要一两分钟。完成后即可登录。",
+  "setup.outpost.unreachable": "正在等待 {main}：目前无法连接。"
 }
