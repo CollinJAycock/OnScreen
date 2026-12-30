@@ -176,5 +176,6 @@
     background: var(--accent); color: #fff;
   }
   .btn-save:hover:not(:disabled) { filter: brightness(1.1); }
+  :global([data-theme="light"]) .btn-save:hover:not(:disabled) { filter: none; background: var(--accent-hover); }
   .btn-save:disabled, .btn-cancel:disabled { opacity: 0.5; cursor: not-allowed; }
 </style>

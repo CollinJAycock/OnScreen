@@ -599,6 +599,7 @@
   }
   .btn-play:disabled { opacity: 0.5; cursor: not-allowed; }
   .btn-play:hover:not(:disabled) { filter: brightness(1.1); }
+  :global([data-theme="light"]) .btn-play:hover:not(:disabled) { filter: none; background: var(--accent-hover); }
   .btn-play .ico { font-size: 0.7rem; }
   .resume-meta {
     font-size: 0.78rem; font-weight: 400; opacity: 0.85;

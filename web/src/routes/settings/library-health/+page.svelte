@@ -432,7 +432,7 @@
   }
   .btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
+  .btn.primary:hover:not(:disabled) { background: var(--accent-hover); color: #fff; }
   .btn:disabled { opacity: 0.5; cursor: progress; }
   .regrab { display: inline-flex; align-items: center; gap: 0.5rem; margin-left: 0.4rem; }
   .check { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.75rem; color: var(--text-muted); cursor: pointer; }

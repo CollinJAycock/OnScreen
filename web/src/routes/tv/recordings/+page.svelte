@@ -305,7 +305,7 @@
   .btn:hover:not(:disabled) { background: var(--bg-hover); }
   .btn:disabled { opacity: 0.5; cursor: not-allowed; }
   .btn-primary { background: var(--accent); color: white; border-color: var(--accent); }
-  .btn-primary:hover:not(:disabled) { filter: brightness(1.1); }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
   .btn-danger { color: var(--error); }
   .btn-danger:hover:not(:disabled) { background: var(--error-bg); }
 </style>

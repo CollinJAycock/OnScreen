@@ -268,6 +268,7 @@
     border-radius: 999px; font-size: 0.9rem; font-weight: 600; cursor: pointer;
   }
   .btn-mix:hover:not(:disabled) { filter: brightness(1.1); }
+  :global([data-theme="light"]) .btn-mix:hover:not(:disabled) { filter: none; background: var(--accent-hover); }
   .btn-mix:disabled { opacity: 0.6; cursor: default; }
 
   .appear-tracks {

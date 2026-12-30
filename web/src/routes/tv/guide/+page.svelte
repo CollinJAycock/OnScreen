@@ -295,9 +295,9 @@
     color: var(--text-primary); border: 1px solid var(--border);
     border-radius: 4px; font-size: 0.78rem; cursor: pointer; text-decoration: none;
   }
-  .btn:hover { background: var(--bg-hover); }
+  .btn:hover:not(:disabled) { background: var(--bg-hover); }
   .btn-primary { background: var(--accent); color: white; border-color: var(--accent); }
-  .btn-primary:hover:not(:disabled) { filter: brightness(1.1); }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
   .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
   .banner-error { background: var(--error-bg); border: 1px solid var(--error); color: var(--error); padding: 0.65rem 1rem; border-radius: 6px; margin-bottom: 1rem; }

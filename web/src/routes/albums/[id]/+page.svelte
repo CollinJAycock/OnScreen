@@ -317,6 +317,7 @@
   }
   .btn-play:disabled { opacity: 0.5; cursor: not-allowed; }
   .btn-play:hover:not(:disabled) { filter: brightness(1.1); }
+  :global([data-theme="light"]) .btn-play:hover:not(:disabled) { filter: none; background: var(--accent-hover); }
   .btn-play .ico { font-size: 0.7rem; }
   .btn-mix {
     margin-left: 0.5rem; background: transparent; color: var(--text-secondary);

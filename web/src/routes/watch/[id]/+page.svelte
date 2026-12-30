@@ -7284,9 +7284,10 @@
     border-radius: 6px;
     color: white; font-size: 0.95rem; font-weight: 600;
     cursor: pointer; padding: 0 1.4rem;
-    transition: filter 0.12s, transform 0.12s;
+    transition: filter 0.12s, background 0.12s, transform 0.12s;
   }
   .play-btn:hover { filter: brightness(1.1); }
+  :global([data-theme="light"]) .play-btn:hover { filter: none; background: var(--accent-hover); }
   .play-btn:active { transform: scale(0.98); }
 
   /* Item tools row below the cast: admin buttons, episode order, watching
