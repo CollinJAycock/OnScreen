@@ -8,7 +8,7 @@
 | Valkey or Redis | 7+ | Sessions, job queue, rate limiting |
 | FFmpeg | Latest stable | Transcoding, `ffprobe` media analysis |
 | Go | 1.26+ | Building from source (bare metal only) |
-| Node.js | 24+ | Building frontend from source (bare metal only) |
+| Node.js | 26+ | Building frontend from source (bare metal only) |
 | goose | v3 | Running database migrations (bundled in the Docker image) |
 
 ---
@@ -271,7 +271,8 @@ must be a real random key: the server refuses to boot with a placeholder value.
 ### 3. Create `init-app-role.sql`
 
 Postgres runs this once, when it creates its data directory. It gives OnScreen
-an ordinary database role, `onscreen`, instead of the image's superuser. (It is
+an ordinary database role, `onscreen`, instead of the image's superuser. Leave
+the file in place afterwards: the compose file mounts it at every start. (It is
 [`docker/postgres/init-app-role.sql`](../docker/postgres/init-app-role.sql)
 without the comments.)
 
@@ -309,6 +310,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   valkey:
     image: valkey/valkey:8-alpine
@@ -319,11 +321,12 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   # Runs the goose binary and migrations bundled in the OnScreen image, so
   # the schema always matches the image version.
   migrate:
-    image: ghcr.io/collinjaycock/onscreen:3.2
+    image: ghcr.io/collinjaycock/onscreen:3.3
     entrypoint: ["/usr/local/bin/goose"]
     depends_on:
       postgres:
@@ -334,7 +337,7 @@ services:
     restart: "no"
 
   server:
-    image: ghcr.io/collinjaycock/onscreen:3.2
+    image: ghcr.io/collinjaycock/onscreen:3.3
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -345,6 +348,11 @@ services:
       VALKEY_URL: redis://valkey:6379
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY required}
       TMDB_API_KEY: ${TMDB_API_KEY:-}
+      # This server's name under Settings ▸ Nodes. Without it the container's
+      # host name is used, which changes at every upgrade.
+      NODE_ID: onscreen
+      # Household time zone for parental watch limits. Set TZ in .env.
+      TZ: ${TZ:-UTC}
       # Container loopback is unreachable through a port publish; the host
       # side stays loopback-only.
       METRICS_ADDR: "0.0.0.0:7071"
@@ -363,7 +371,7 @@ services:
       retries: 10
 
   worker:
-    image: ghcr.io/collinjaycock/onscreen:3.2
+    image: ghcr.io/collinjaycock/onscreen:3.3
     entrypoint: ["/usr/local/bin/worker"]
     depends_on:
       migrate:
@@ -397,7 +405,7 @@ Replace `/path/to/your/media` with the actual path to your media library. Remove
 
 Release images are published as `ghcr.io/collinjaycock/onscreen:<version>`,
 with `:<major>.<minor>` (used above) and `:<major>` tags that follow the latest
-patch release. Pin a full version such as `:3.2.1` if you want upgrades only
+patch release. Pin a full version such as `:3.3.0` if you want upgrades only
 when you change the tag.
 
 If you'd rather not run a separate `migrate` service, drop it (and the
@@ -426,9 +434,8 @@ docker compose exec postgres psql -U postgres -d onscreen -c "
 ```
 
 To get the server's time limit and log lines instead, have the `migrate`
-service run the server's migrate step: keep its `depends_on` and `restart`,
-give it the OnScreen image (the HA compose's `migrate` uses goose's own), and
-replace `entrypoint` and `command` with
+service run the server's migrate step: keep its image, `depends_on` and
+`restart`, and replace `entrypoint` and `command` with
 
 ```yaml
   migrate:
@@ -674,9 +681,13 @@ goose -dir internal/db/migrations postgres "$DATABASE_URL" up
 ### 5. Start
 
 ```bash
-./bin/server &
+DISABLE_EMBEDDED_WORKER=true ./bin/server &
 ./bin/worker &
 ```
+
+The server has a worker of its own, which is off here because the separate one
+does the work. Don't run two on one machine: each clears the folder for streams
+when it starts, and with it the streams the other one is serving.
 
 ### systemd service example
 
@@ -691,6 +702,8 @@ Type=simple
 User=onscreen
 Group=onscreen
 EnvironmentFile=/etc/onscreen/env
+# onscreen-worker.service does the converting: one worker per machine
+Environment=DISABLE_EMBEDDED_WORKER=true
 ExecStart=/usr/local/bin/server
 Restart=on-failure
 RestartSec=5
@@ -762,16 +775,31 @@ and password, so `DATABASE_URL` and `DB_PASS` don't change.
 1. Take a backup and download it (**Settings ▸ Backup**, or `pg_dump`).
 2. Stop everything that uses the database, then run
    [`convert-app-role.sql`](../docker/postgres/convert-app-role.sql) inside the
-   Postgres container (add your `-f` options if you use them):
+   Postgres container. In the folder with your compose file (add your `-f`
+   options if you use them):
 
    ```bash
+   curl -fsSLO https://raw.githubusercontent.com/CollinJAycock/OnScreen/main/docker/postgres/convert-app-role.sql
    docker compose stop server worker
-   docker compose exec -T postgres psql -X -U onscreen -d onscreen < docker/postgres/convert-app-role.sql
+   docker compose exec -T postgres psql -X -U onscreen -d onscreen < convert-app-role.sql
    docker compose start server worker
    ```
 
+   Name the services you have. In the high-availability stack they are
+   `onscreen`, `worker` and `pgbouncer`, which keeps connections open; in
+   `docker-compose.postgres-ha.yml` the database is `postgres-primary`.
+   In Windows PowerShell, write `curl.exe` instead of `curl`, which is another
+   command there, and instead of the line with `<` use `Get-Content -Raw
+   convert-app-role.sql | docker compose exec -T postgres psql -X -U onscreen
+   -d onscreen`.
+3. Take another backup, to see that it still works: OnScreen's role can't read
+   tables that belong to other roles any more.
+
 It either finishes with `Done` or changes nothing and says why, and it can be
-run again. In a primary/standby pair, run it on the primary only.
+run again. In a primary/standby pair, run it on the primary only. Extensions,
+other databases in the same Postgres and settings you made on the role yourself
+stay with `postgres`. To go back:
+`docker compose exec postgres psql -U postgres -c "ALTER ROLE onscreen SUPERUSER"`.
 
 From then on, administer Postgres as `postgres`, from inside the container
 (that role has no password, so it can't log in over the network):
@@ -785,7 +813,8 @@ dump the old database, restore it into the new one with
 `pg_restore --no-owner --no-acl`, and point `DATABASE_URL` at it. The Windows
 installer sets new installs up this way too, and keeps the superuser's password
 in `%ProgramData%\OnScreen\postgres-superuser-password.txt` (administrators
-only); existing Windows installs keep the `postgres` role for now.
+only). Servers it set up before v3.3 keep connecting as `postgres` for now and
+log the same warning; nothing needs doing there.
 
 ### Run migrations
 
@@ -799,7 +828,7 @@ goose -dir internal/db/migrations postgres \
 
 # Using the OnScreen image's bundled goose and migrations (no local goose needed)
 docker run --rm --network host --entrypoint /usr/local/bin/goose \
-  ghcr.io/collinjaycock/onscreen:3.2 \
+  ghcr.io/collinjaycock/onscreen:3.3 \
   -dir /migrations postgres \
   "postgres://onscreen:pass@localhost:5432/onscreen?sslmode=disable" up
 
@@ -884,6 +913,24 @@ at the v2.2.0 cut — the table below matches `internal/db/migrations/`):
 | `00055_subtitle_offsets.sql` | Server-side subtitle timing offsets (downloaded and embedded subtitles) |
 | `00056_optimized_versions.sql` | Optimized versions as `download_conversions` rows (`purpose`, source hash, output size and bitrate) |
 | `00057_photo_raw_faces.sql` | Per-library photo settings (RAW + JPEG pairing), faces and people; photos leave the title-uniqueness index |
+| `00058_plugin_tasks.sql` | Scheduled tasks for task plugins, one per plugin |
+| `00059_default_backup_task.sql` | A daily `Database backup` task, on new installs only |
+| `00060_video_profile_level.sql` | A file's video codec profile and level |
+| `00061_label_check_inline.sql` | A label permission check the query planner can see into |
+| `00062_search_fold.sql` | A folded copy of every title for search: lower case, no accents (rewrites `media_items`) |
+| `00063_ui_language.sql` | A user's interface language |
+| `00064_read_path_indexes.sql` | Indexes for library grids and other busy pages |
+| `00065_task_run_heartbeat.sql` | A heartbeat per running task, so one whose server died is closed as failed |
+| `00066_english_track_defaults.sql` | English audio and subtitles by default, and the subtitle mode |
+| `00067_resume_floor.sql` | A film, episode or home video counts as started after 2 minutes, or 5% of a short one |
+| `00068_api_key_created_session.sql` | Which sign-in made each personal API key |
+| `00069_dvr_capture_owner.sql` | Which server captures and post-processes a recording |
+| `00070_taken_at_sort_indexes.sql` | Indexes for the "Date taken" sort, built `CONCURRENTLY` |
+| `00071_watch_progress_media_type.sql` | The item's type on `watch_progress`, so watch state reads one table |
+| `00072_media_watch_started.sql` | The function behind the library's watched / unwatched filter |
+| `00073_lookup_indexes.sql` | Indexes for playlist import and unnamed photo faces |
+| `00074_intro_detection_attempts.sql` | What intro detection has already tried |
+| `00075_dedupe_norm_index.sql` | Index for finding duplicate titles after a folder scan, built `CONCURRENTLY` |
 
 There is no `00053`.
 
@@ -902,20 +949,63 @@ Back up the database first (see [Database backups](#database-backups)).
 ### v3.2.x → v3.3.0
 
 1. **Back up** the database (above). There are no migrations, so you can go
-   back to v3.2.1 if you need to.
+   back to v3.2.1 if you need to. If nothing is mounted at
+   `/var/backups/onscreen`, the nightly backups are inside the container, and
+   updating deletes them: [copy them out first](#database-backups), then add
+   the volume. That is so with `docker-compose.truenas.yml`,
+   `docker-compose.ha.yml` and the Compose file in the admin guide until now
+   (the new ones have it), and perhaps with a compose file, a `docker run`
+   command or a TrueNAS app of your own.
 2. **Pull the new image** (`ghcr.io/collinjaycock/onscreen:3.3`, or `:3.3.0`;
    `:3` follows it too) or install the new binaries. Nothing has to be
-   configured, and a compose file you already have keeps working.
-3. **Remote transcode workers:** upgrade them with the server. Where only
-   older workers are running, night mode and converted video above normal
-   speed are declined and the title plays as before.
-4. **Copies of our compose files:** they now mount
-   `docker/postgres/init-app-role.sql`; copy that file along with them.
-5. **Optional:** in Docker installs from before v3.3, OnScreen connects to
-   Postgres as a superuser and now logs a warning about it at startup. See
-   [Run as an ordinary database role](#run-as-an-ordinary-database-role).
+   configured, and a compose file you already have keeps working. In the file
+   from on-screen.tv, change the number after `onscreen:`.
+3. **Remote transcode workers:** upgrade them with the server. Night mode,
+   converted video above normal speed and the fixes for sped-up audiobooks on
+   Samsung and Roku and for resuming films on Roku need a v3.3 worker. With
+   only older workers, night mode and those speeds are declined and the title
+   plays as before. If the server's own worker is on (the default), it takes
+   those jobs itself, even when an older worker with a graphics card is free.
+4. **Apps:** the web app, the Xbox app and Steam Deck TV mode come with the
+   server. Update the desktop app too; it carries its own copy of the web app.
+   The other apps keep working as they are. They get night mode, the scores
+   and (except Samsung, Roku and Kodi) video speed with a later update of
+   their own.
+5. **Scripts:** `POST /api/v1/admin/restore` answers with an error status and a
+   code when nothing was restored, no longer with a 200 that has `exit_error`
+   and `stderr`. After a 200, look at `migrate_error` too.
+6. **Tables or views of your own** in OnScreen's database: a restore now
+   replaces everything OnScreen's role owns in the `public` schema and leaves
+   other schemas alone. See [Database backups](#database-backups).
+7. **Copies of our compose files:** they now mount `postgres/init-app-role.sql`
+   from the folder they are in. Copy it to the same place beside yours and
+   leave it there, even for a database you already have: without it, the
+   Postgres container doesn't start. In a file you keep, add
+   `restart: unless-stopped` to `postgres` and `valkey`, unless they have it:
+   without it they stay off after a reboot, and OnScreen with them.
+8. **High-availability stack:** take the new `docker-compose.ha.yml` and
+   `nginx.conf`; the old compose file can't download its images. The database
+   connections are unencrypted now unless you set `DB_SSLMODE=require`: do that
+   if you gave Postgres and pgBouncer certificates. pgBouncer's settings have
+   other names now.
+9. **Unraid:** the template now installs version 3; until now it still named
+   version 2. If your container's Repository ends in `:2`, follow the steps
+   from v2.7.x → v3.0.0 on, then change it to `:3`.
+10. **Clean up,** unless you use Docker or the Linux tarball's service, where
+    these files go with the update: if you ever restored a backup of more than
+    32 MB through the page, delete the files named `multipart-…` in the server's
+    temp folder. They hold every account's password hash. For the Windows
+    service, look in `C:\Windows\SystemTemp` and `C:\Windows\Temp` as an
+    administrator; for a systemd unit of your own without `PrivateTmp=true`, in
+    `/tmp`; for a server started by hand, in your own temp folder.
+11. **Optional:** Docker installs from before v3.3 connect to Postgres as a
+    superuser, and the server now logs a warning about it at startup. See
+    [Run as an ordinary database role](#run-as-an-ordinary-database-role).
+    Installs made by the Windows installer log it too; there is no conversion
+    for them yet.
 
-Coming from v3.1.x, do the v3.1.x → v3.2.0 steps first.
+Coming from v3.1.x, follow the v3.1.x → v3.2.0 steps below as well, with the
+v3.3 image: migrations 00068 to 00075 run then, and you can't go back past v3.2.
 
 ### v3.2.0 → v3.2.1
 
@@ -941,9 +1031,9 @@ v3.2.1 too.
    migrate step first. 00070 and 00075 build indexes `CONCURRENTLY`: each
    waits for every transaction already open, and `server migrate` /
    `AUTO_MIGRATE` allow 15 minutes and log what they wait on. The plain
-   goose `migrate` service waits without a limit; step 3 of
-   [Create `docker-compose.yml`](#4-create-docker-composeyml) shows how to
-   list the sessions it waits for.
+   goose `migrate` service waits without a limit;
+   [step 4, Create `docker-compose.yml`](#4-create-docker-composeyml), shows
+   how to list the sessions it waits for.
 4. **Check the environment:**
    - `NODE_ID` is `onscreen` in the shipped compose files and the Unraid
      template. If you pinned `hostname:` or use host networking, set
@@ -1248,7 +1338,9 @@ For a fuller nginx setup, start from `docker/nginx.conf` in the repository. It
 keeps every `proxy_set_header` at server level: nginx drops inherited
 `proxy_set_header` lines for any location that sets one of its own, which loses
 `X-Forwarded-For` and `X-Forwarded-Proto` for that location. Set
-`TRUSTED_PROXIES` to the proxy's address either way.
+`TRUSTED_PROXIES` to the proxy's address either way. Outside Docker, put your
+server's address in the `upstream` block and leave out both `resolver` lines
+and the word `resolve`, which nginx knows only from 1.27.3 on.
 
 If you use Caddy instead:
 
@@ -1295,8 +1387,8 @@ it on breaks nothing.
 
 **Clients.** Current Chrome, Edge, Firefox and Safari (iOS and macOS 26 and
 later) offer it. In the desktop app, the window is Chromium (WebView2) or
-WebKitGTK, and the app's own audio player, downloads and server checks offer
-it from this release. The Android TV, Fire TV, phone, Roku, LG, Samsung, Xbox,
+WebKitGTK, and the app's own audio player, downloads and server checks have
+offered it since v3.1. The Android TV, Fire TV, phone, Roku, LG, Samsung, Xbox,
 Kodi and Chromecast apps use their platform's TLS, which OnScreen can't change.
 Many of them still negotiate X25519 only.
 
@@ -1351,7 +1443,23 @@ notification.
 
 - **Docker:** the images pre-create `/var/backups/onscreen`; mount a volume
   there (`backup_data:/var/backups/onscreen`, as in the compose files above),
-  or dumps are lost when the container is recreated.
+  or every update deletes the dumps together with the old container.
+  `docker-compose.truenas.yml`, `docker-compose.ha.yml` and the Compose file in
+  the admin guide have that volume since v3.3. Where there is none yet, copy the
+  dumps out of the running container before you change or update anything. Adding
+  the mount replaces the container too:
+
+  ```bash
+  docker compose cp server:/var/backups/onscreen ./onscreen-backups
+  ```
+
+  (Add `-f` and the file's name if it isn't `docker-compose.yml`. In the
+  high-availability stack the service is `onscreen`, and each of its three
+  containers may hold some: run it with `--index 1`, `2` and `3` and a folder
+  for each. Without Compose: `docker cp CONTAINER:/var/backups/onscreen
+  ./onscreen-backups`. That works on a stopped container as well, so an old one
+  that you haven't removed still has its dumps.) A TrueNAS app gets the folder in its storage settings;
+  the image's user, `onscreen`, has to be able to write there.
 - **Linux installer:** `install-service.sh` creates the directory for the
   service user.
 - **Windows:** the path resolves to `\var\backups\onscreen` on the install
@@ -1379,13 +1487,20 @@ to its end first, everything OnScreen's role owns in the `public` schema is
 replaced in one transaction, and if that fails, nothing has changed. If the
 migrations after it fail, the backup is in place, and the answer says so. The
 server answers nothing else meanwhile, and the restore goes on if the browser
-or a proxy stops waiting.
+or a proxy stops waiting. Until it is done, the database's disk needs room for a
+second copy of the database, and the server's temp folder for two copies of the
+file. Restart the server and its workers afterwards: some settings (public URL,
+server name, HTTPS, Settings ▸ System) are read only at startup.
 
 Tables, views and functions of your own in the `public` schema are replaced too
-if OnScreen's role owns them, so keep yours in another schema. A backup has that
-one as well, but a restore leaves it alone: on a new server, create the schema
-(first, if a view in `public` reads from it) and fetch it from the dump with
-`pg_restore --schema=NAME`.
+if OnScreen's role owns them, so keep yours in another schema. Create it, and
+what is in it, as `onscreen`, not as `postgres`: backups run as that role, and
+`pg_dump` stops at a table it can't read. A backup has that schema as well, but
+a restore leaves it alone: on a new server, create the schema (first, if a view
+in `public` reads from it) and fetch it from the dump with
+`pg_restore --schema=NAME`. A view of yours that reads OnScreen's tables has to
+be dropped before a restore and made again after it; while it is there, the
+restore is refused, and the message names it.
 
 **Rehearse restores.** [Restore drill](restore-drill.md) walks through
 restoring a backup into a throwaway server and checking it, via the API and by
@@ -1419,7 +1534,7 @@ old and current data if a newer version has updated it since; see the
 
 - Each library's directory must be readable by the onscreen process (and writable if transcoding writes alongside source files). Library paths are configured per-library in the admin UI, not via a global env var.
 - In Docker, bind-mount your host media directory and point libraries at the container path. Use `:ro` if you do not need transcoding to write alongside source files.
-- File changes are detected during library scans. After adding or removing media, trigger a scan from the web UI or wait for the next scheduled scan.
+- New and changed files are found within seconds where the file system reports changes (a local disk does, most network shares don't), and otherwise by the next scheduled scan. Removed files are noticed only by a full scan: the next scheduled one, or one you start from the web UI. After a restart, it can take some minutes until every folder of a large library is watched.
 - The artwork cache (`CACHE_PATH`) can be safely deleted; it will be regenerated on demand.
 
 ### Configuration changes require a restart

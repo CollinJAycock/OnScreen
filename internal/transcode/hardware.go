@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -597,6 +598,23 @@ func ProbeReadrateCatchup(ctx context.Context) bool {
 		"-readrate", "1.0", "-readrate_catchup", "2.0",
 		"-f", "lavfi", "-i", "color=c=black:s=64x64", "-t", "0.1", "-f", "null", "-")
 	return cmd.Run() == nil
+}
+
+// stallsOnSeek matches the first line of "ffmpeg -version" of the releases with
+// a bug in -readrate (new in 8.0, fixed in 8.0.4 and 8.1): a run that starts in
+// the middle of a file and keeps its timestamps first sleeps for as long as
+// the start is into the film, unless every track has a packet at once.
+var stallsOnSeek = regexp.MustCompile(`^ffmpeg version n?8\.0(\.[123])?([^.\d]|$)`)
+
+// ProbeSeekStall reports whether this ffmpeg has that bug. Every VOD-remux run
+// that doesn't begin at 0 is such a run, so the worker doesn't offer them then,
+// and the server uses the ordinary remux. Ubuntu 26.04 has 8.0.1; the Docker
+// images and the Windows installer have other versions.
+func ProbeSeekStall(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "ffmpeg", "-version").Output()
+	return err == nil && stallsOnSeek.Match(out)
 }
 
 // ProbeLibplaceboVulkan reports whether GPU HDR→SDR tonemapping via the

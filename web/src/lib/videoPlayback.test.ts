@@ -1,6 +1,7 @@
 import type { ItemFile } from '#lib/api.ts';
 import {
-  VIDEO_SPEEDS, loadNightMode, nightModeOffered, saveNightMode, speedNeedsRestart, speedOffered,
+  VIDEO_SPEEDS, carrySpeed, loadNightMode, nightModeOffered, saveNightMode, speedNeedsRestart, speedOffered,
+  takeCarriedSpeed,
 } from './videoPlayback';
 
 const video = { id: 'f', video_codec: 'h264', audio_codec: 'aac' } as ItemFile;
@@ -15,6 +16,34 @@ describe('speedOffered', () => {
   it('is not offered for sound, not even with a cover picture as its video stream', () => {
     expect(speedOffered({ type: 'audiobook', files: [{ ...video, video_codec: 'mjpeg' }] })).toBe(false);
     expect(speedOffered({ type: 'movie', files: [{ ...video, video_codec: undefined }] })).toBe(false);
+  });
+});
+
+describe('carrySpeed', () => {
+  beforeEach(() => sessionStorage.clear());
+  afterEach(() => vi.useRealTimers());
+
+  it('hands a speed to one title, once', () => {
+    carrySpeed('ep-2', 1.5);
+    expect(takeCarriedSpeed('ep-2')).toBe(1.5);
+    expect(takeCarriedSpeed('ep-2')).toBe(1);
+  });
+  it('is not for another title, and not for later', () => {
+    carrySpeed('ep-2', 1.5);
+    expect(takeCarriedSpeed('film')).toBe(1);
+    expect(takeCarriedSpeed('ep-2')).toBe(1);
+
+    vi.useFakeTimers();
+    carrySpeed('ep-2', 1.5);
+    vi.advanceTimersByTime(61_000);
+    expect(takeCarriedSpeed('ep-2')).toBe(1);
+  });
+  it('is 1 for anything it cannot use', () => {
+    expect(takeCarriedSpeed('ep-2')).toBe(1);
+    for (const raw of ['{', '5', '{"id":"ep-2","speed":9,"at":9e15}']) {
+      sessionStorage.setItem('onscreen_carried_speed', raw);
+      expect(takeCarriedSpeed('ep-2')).toBe(1);
+    }
   });
 });
 

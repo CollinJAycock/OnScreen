@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -81,7 +82,18 @@ func isRemote(root string) bool {
 func (t *trees) events() <-chan fsnotify.Event { return t.out }
 func (t *trees) errors() <-chan error          { return nil }
 func (t *trees) missed() <-chan string         { return t.lost }
-func (t *trees) appeared(string)               {} // it is below a folder that is watched
+
+// appeared has no new folder to watch: it is below one that is watched. But if it can't be listed yet, the scan of its
+// parent finds nothing in it.
+func (t *trees) appeared(dir string) {
+	if _, err := os.ReadDir(dir); err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+		return
+	}
+	go func() {
+		waitForListing(t.ctx, t.logger, dir)
+		t.add(treeChange{missed: dir})
+	}()
+}
 
 // Close stops it. The channels stay open: nobody is told of anything any more.
 func (t *trees) Close() error {
@@ -325,7 +337,6 @@ func (t *trees) watchFolders(root string, begun func()) error {
 	defer func() { go f.Close() }()
 	ctx, cancel := context.WithCancel(t.ctx)
 	defer cancel()
-	// To watch another folder, it needs somebody who takes what it tells meanwhile. So that is done beside.
 	all := make(chan struct{})
 	go func() {
 		if f.watch(ctx, root) == nil {
@@ -341,11 +352,13 @@ func (t *trees) watchFolders(root string, begun func()) error {
 			all = nil
 		case event := <-f.events():
 			if event.Op.Has(fsnotify.Create) && !shouldSkipDir(filepath.Base(event.Name)) && isFolder(event.Name) {
-				go f.appeared(event.Name)
+				f.appeared(event.Name)
 			}
 			if t.add(treeChange{event: event}); event.Name == root && event.Op.Has(fsnotify.Remove) {
 				return fmt.Errorf("%s is gone", root)
 			}
+		case dir := <-f.missed():
+			t.add(treeChange{missed: dir})
 		case err := <-f.errors():
 			if !errors.Is(err, fsnotify.ErrEventOverflow) {
 				return err

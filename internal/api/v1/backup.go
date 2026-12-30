@@ -413,10 +413,6 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 			i18n.Params{"dump": strconv.FormatInt(dumpVersion, 10), "server": strconv.FormatInt(h.expectedVersion, 10)})
 		return
 	}
-	if err := dbtools.CheckArchive(ctx, pgRestore, tmpPath); err != nil {
-		h.refuseArchive(w, r, hdr.Filename, err)
-		return
-	}
 
 	// Step-up re-authentication. Restore wipes and replaces the whole database,
 	// so require the admin to re-prove their password (and TOTP, if enrolled) at
@@ -424,11 +420,12 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 	// XSS-driven request from the admin's own browser) must not be enough. The
 	// password/totp_code fields ride the same multipart form as the upload.
 	//
-	// This runs AFTER a bad file is refused, on purpose: TOTP codes are
-	// single-use, so verifying first spent the code on an attempt that then
-	// 409'd, and the UI's "Restore anyway" retry (same form, same code) failed
-	// as a replay. Reading the uploaded dump before step-up exposes nothing an
-	// admin session could not already read.
+	// This runs AFTER the version check, on purpose: TOTP codes are single-use,
+	// so verifying first spent the code on an attempt that then 409'd, and the
+	// UI's "Restore anyway" retry (same form, same code) failed as a replay.
+	// Looking at the uploaded dump before step-up exposes nothing an admin
+	// session could not already read. And it runs BEFORE the file is read to its
+	// end: a large one takes longer than a code is valid.
 	if h.reauth != nil {
 		claims := middleware.ClaimsFromContext(ctx)
 		if claims == nil {
@@ -462,6 +459,11 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 			respond.Fail(w, r, http.StatusForbidden, "REAUTH_FAILED", "error.reauth.incorrectParens", nil)
 			return
 		}
+	}
+
+	if err := dbtools.CheckArchive(ctx, pgRestore, tmpPath); err != nil {
+		h.refuseArchive(w, r, hdr.Filename, err)
+		return
 	}
 
 	claims := middleware.ClaimsFromContext(ctx)

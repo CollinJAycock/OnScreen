@@ -68,19 +68,23 @@ func (w *Watcher) WatchLibrary(ctx context.Context, paths []string) error {
 // Events are debounced per directory with a 500ms window to avoid
 // triggering a scan for every file in a batch copy.
 func (w *Watcher) Run(ctx context.Context, libraryID uuid.UUID) {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 	debounce := map[string]*time.Timer{}
 	// debounceFired is used by AfterFunc callbacks to signal the main loop
 	// that a debounce timer has expired and the directory should be scanned.
-	// Buffered so timer callbacks never block.
 	debounceFired := make(chan string, 64)
 	const debounceDur = 500 * time.Millisecond
-	schedule := func(dir string) {
+	scanSoon := func(dir string) {
 		if t, exists := debounce[dir]; exists {
 			t.Reset(debounceDur)
 			return
 		}
 		debounce[dir] = time.AfterFunc(debounceDur, func() {
-			debounceFired <- dir
+			select {
+			case debounceFired <- dir:
+			case <-ctx.Done():
+			}
 		})
 	}
 
@@ -108,8 +112,12 @@ func (w *Watcher) Run(ctx context.Context, libraryID uuid.UUID) {
 					"dir", dir, "err", err)
 			}
 
-		case root := <-w.inner.missed():
-			schedule(root)
+		case dir := <-w.inner.missed():
+			// The scan of its parent finds what is there if it is still to come.
+			if _, due := debounce[dirOf(dir)]; due {
+				dir = dirOf(dir)
+			}
+			scanSoon(dir)
 
 		case event, ok := <-w.inner.events():
 			if !ok {
@@ -141,7 +149,7 @@ func (w *Watcher) Run(ctx context.Context, libraryID uuid.UUID) {
 				}
 			}
 
-			schedule(dirOf(event.Name))
+			scanSoon(dirOf(event.Name))
 
 		case err, ok := <-w.inner.errors():
 			if !ok {
@@ -152,7 +160,7 @@ func (w *Watcher) Run(ctx context.Context, libraryID uuid.UUID) {
 			if errors.Is(err, fsnotify.ErrEventOverflow) {
 				w.rootsMu.Lock()
 				for _, root := range w.roots {
-					schedule(root)
+					scanSoon(root)
 				}
 				w.rootsMu.Unlock()
 			}

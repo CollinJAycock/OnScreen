@@ -118,7 +118,7 @@
   // back to the host the admin used to reach the UI, but never "localhost"
   // (useless for a remote worker) — show a clear placeholder instead.
   let serverHost = '‹this-server-LAN-IP›';
-  $: dbExample = `postgres://postgres:‹password›@${serverHost}:5432/onscreen?sslmode=disable`;
+  $: dbExample = `postgres://‹user›:‹password›@${serverHost}:5432/onscreen?sslmode=disable`;
   $: valkeyExample = `redis://${serverHost}:6379`;
 
   async function copyText(s: string) {
@@ -662,7 +662,7 @@
       {/if}
 
       <p class="hint">
-        {#each $i18n.rich('settings.transcode.envHint', { password: '‹password›', db: 'DATABASE_URL', secret: 'SECRET_KEY', env: '.env', path: 'C:\\Program\u00a0Files\\OnScreen\\.env' }) as seg}{#if seg.param === 'password' || seg.param === 'env' || seg.param === 'path'}<code>{seg.text}</code>{:else}{seg.text}{/if}{/each}
+        {#each $i18n.rich('settings.transcode.envHint', { password: '‹user›:‹password›', db: 'DATABASE_URL', secret: 'SECRET_KEY', env: '.env', path: 'C:\\Program\u00a0Files\\OnScreen\\.env' }) as seg}{#if seg.param === 'password' || seg.param === 'env' || seg.param === 'path'}<code>{seg.text}</code>{:else}{seg.text}{/if}{/each}
       </p>
       <p class="hint warn">
         {#each $i18n.rich('settings.transcode.lanWarn', { listen: 'listen_addresses', pgHba: 'pg_hba.conf' }) as seg}{#if seg.param === 'listen' || seg.param === 'pgHba'}<code>{seg.text}</code>{:else}{seg.text}{/if}{/each}

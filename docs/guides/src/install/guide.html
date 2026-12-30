@@ -298,7 +298,7 @@
   <tr><td>Valkey or Redis</td><td>7 or newer</td><td>Sessions, job queue, rate limiting.</td></tr>
   <tr><td>FFmpeg (+ ffprobe)</td><td>latest stable</td><td>Bundled in the Docker images and the Windows packages; the Linux tarball uses the distribution's FFmpeg.</td></tr>
   <tr><td>Go</td><td>1.26+</td><td>Only to build from source.</td></tr>
-  <tr><td>Node.js</td><td>24+</td><td>Only to build the web app from source.</td></tr>
+  <tr><td>Node.js</td><td>26+</td><td>Only to build the web app from source.</td></tr>
   <tr><td>goose</td><td>v3</td><td>Migration runner. Bundled in the Docker image; the server binary can also apply migrations itself (<code>server migrate</code>).</td></tr>
 </table>
 <h3>Operating systems and binaries</h3>
@@ -393,6 +393,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   valkey:
     image: valkey/valkey:8-alpine
@@ -403,6 +404,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   # Runs the goose binary and migrations bundled in the image,
   # so the schema always matches the image version.
@@ -559,7 +561,7 @@ cp .env.example .env &amp;&amp; ${EDITOR:-nano} .env   # SECRET_KEY at minimum
 ./start-deps.sh                                 # Postgres + Valkey in Docker
 ./start.sh                                      # migrates, then runs in the foreground
 sudo ./install-service.sh                       # optional: systemd unit "onscreen"</code></pre>
-<p>The systemd unit runs as the invoking (sudo) user, applies migrations in <code>ExecStartPre</code>, and is hardened (<code>NoNewPrivileges</code>, <code>ProtectSystem=full</code>, <code>ProtectHome=read-only</code> and more). <code>install-service.sh</code> makes <code>.env</code> mode 0600. To update, stop the service, replace <code>server</code> and <code>worker</code>, and start it again; migrations run on start.</p>
+<p>The systemd unit runs as the invoking (sudo) user, applies migrations in <code>ExecStartPre</code>, and is hardened (<code>NoNewPrivileges</code>, <code>ProtectSystem=full</code>, <code>ProtectHome=read-only</code> and more). <code>install-service.sh</code> makes <code>.env</code> mode 0600. To update, stop the service, copy everything from the new tarball's folder over the old one (your <code>.env</code> stays), run the <code>chmod</code> again, and start the service: it applies the new migrations first.</p>
 <p>For VAAPI, add the run user to the <code>video</code> (and on some distributions <code>render</code>) group, and check that <code>vainfo</code> lists <code>VAEntrypointEncSlice</code>.</p>
 
 <h2 id="s2-6"><span class="num">2.6</span>Building from source (bare metal)</h2>
@@ -593,7 +595,7 @@ RestartSec=5
 
 [Install]
 WantedBy=multi-user.target</code></pre>
-<p>A matching <code>onscreen-worker.service</code> runs <code>/usr/local/bin/worker</code>. Enable both with <code>sudo systemctl enable --now onscreen-server onscreen-worker</code>.</p>
+<p>A matching <code>onscreen-worker.service</code> runs <code>/usr/local/bin/worker</code>. Enable both with <code>sudo systemctl enable --now onscreen-server onscreen-worker</code>. On the same machine, also add the line <code>Environment=DISABLE_EMBEDDED_WORKER=true</code> to the server's unit: the server has a worker of its own, and each worker clears the folder for streams when it starts, including those the other one is serving.</p>
 <div class="note"><p>The server also reads a <code>.env</code> file on its own: first in the working directory, then next to the executable. Variables already set in the environment (by systemd, Docker, WinSW or the shell) always win over the file.</p></div>
 
 <h2 id="s2-7"><span class="num">2.7</span>First-run setup</h2>
@@ -643,7 +645,7 @@ WantedBy=multi-user.target</code></pre>
   <thead><tr><th>Variable</th><th>Default</th><th>Meaning</th></tr></thead>
   <tr><td><code>DATABASE_RO_URL</code></td><td><code>DATABASE_URL</code></td><td>Read-replica connection string for query offloading.</td></tr>
   <tr><td><code>CACHE_PATH</code></td><td><code>~/.onscreen/cache/artwork</code> (image: <code>/var/cache/onscreen</code>)</td><td>Root of every on-disk cache: artwork, thumbnails, subtitles and OCR, Live TV, converted downloads (<code>downloads/</code>), optimized versions (<code>optimized/</code>).</td></tr>
-  <tr><td><code>NODE_ID</code></td><td>host name</td><td>Identity that keys this node's row under Settings &#9656; General &#9656; Nodes and routes DVR post-processing to the server that captured the recording. A container's host name changes every time it is recreated (each upgrade), so the shipped compose files (<code>docker/docker-compose.yml</code>, the TrueNAS file) and the Unraid template set <code>NODE_ID=onscreen</code>; add the same to a compose file you wrote yourself, such as the one in <a href="#s2-2">2.2</a>. Must be unique per replica: the HA stack leaves it unset so each replica keeps its own host name. An install that pinned <code>hostname:</code> or uses host networking has its Nodes settings saved under that host name (still listed under Nodes): set <code>NODE_ID</code> to the old host name when upgrading to keep them.</td></tr>
+  <tr><td><code>NODE_ID</code></td><td>host name</td><td>Identity that keys this node's row under Settings &#9656; General &#9656; Nodes and routes DVR post-processing to the server that captured the recording. A container's host name changes every time it is recreated (each upgrade), so the shipped compose files (<code>docker/docker-compose.yml</code>, the TrueNAS file) and the Unraid template set <code>NODE_ID=onscreen</code>, and so does the example in <a href="#s2-2">2.2</a>; add the same to a compose file you wrote yourself. Must be unique per replica: the HA stack leaves it unset so each replica keeps its own host name. An install that pinned <code>hostname:</code> or uses host networking has its Nodes settings saved under that host name (still listed under Nodes): set <code>NODE_ID</code> to the old host name when upgrading to keep them.</td></tr>
   <tr><td><code>IGNORE_NODE_DB_CONFIG</code></td><td><code>false</code></td><td>Break-glass: ignore this node's saved Nodes settings.</td></tr>
   <tr><td><code>AUTO_MIGRATE</code></td><td><code>false</code></td><td>Apply pending migrations at startup, before serving. For installs without a separate migrate step.</td></tr>
   <tr><td><code>BACKUP_ALLOWED_DIRS</code></td><td>(none)</td><td>Comma-separated network shares (<code>\\nas\backups</code>) or <code>\\?\</code> device paths the scheduled <code>backup_database</code> task may write to. Any local absolute directory needs no entry; a network or device output directory outside this list is refused (<a href="#s10-2">10.2</a>).</td></tr>
@@ -661,6 +663,7 @@ WantedBy=multi-user.target</code></pre>
   <tr><td><code>SERVER_NAME</code></td><td><code>OnScreen</code></td><td>Name shown in LAN discovery and capability responses.</td></tr>
   <tr><td><code>DISCOVERY_ENABLED</code></td><td><code>true</code></td><td>Answer LAN auto-discovery broadcasts.</td></tr>
   <tr><td><code>DISCOVERY_PORT</code></td><td><code>7368</code></td><td>UDP port for LAN discovery.</td></tr>
+  <tr><td><code>TZ</code></td><td>host zone (images: UTC)</td><td>Household time zone for parental watch limits, e.g. <code>America/Chicago</code>. Settings &#9656; System &#9656; Time zone overrides it.</td></tr>
   <tr><td><code>RETAIN_MONTHS</code></td><td><code>24</code></td><td>Months of watch history to keep.</td></tr>
 </table>
 
@@ -685,6 +688,7 @@ WantedBy=multi-user.target</code></pre>
   <tr><td><code>TRANSCODE_ABR</code></td><td><code>false</code></td><td>Serve an adaptive-bitrate ladder instead of a single rendition.</td></tr>
   <tr><td><code>TRANSCODE_ABR_MAX_HEIGHT</code></td><td><code>0</code></td><td>Hard cap on the ladder's top rung; 0 = source resolution.</td></tr>
   <tr><td><code>TRANSCODE_ABR_AUTO_MAX_HEIGHT</code></td><td><code>1080</code></td><td>Top rung when the viewer hasn't picked a quality; 0 = source.</td></tr>
+  <tr><td><code>TRANSCODE_VOD_REMUX</code></td><td><code>true</code></td><td>Serve a remux of an indexed MKV as one complete playlist to apps that ask for it. <code>false</code> goes back to the growing playlist.</td></tr>
   <tr><td><code>TRANSCODE_NVENC_PRESET</code></td><td><code>p4</code></td><td><code>p1</code> (fastest) to <code>p7</code> (best quality).</td></tr>
   <tr><td><code>TRANSCODE_NVENC_TUNE</code></td><td><code>hq</code></td><td><code>hq</code>, <code>ll</code> or <code>ull</code>.</td></tr>
   <tr><td><code>TRANSCODE_NVENC_RC</code></td><td><code>vbr</code></td><td><code>vbr</code>, <code>cbr</code> or <code>constqp</code>.</td></tr>
@@ -848,7 +852,7 @@ server {
 
     location /metrics { deny all; }
 }</code></pre>
-<p>For a fuller configuration start from <code>docker/nginx.conf</code> in the repository. It keeps every <code>proxy_set_header</code> at server level, because nginx drops all inherited <code>proxy_set_header</code> lines in a location that sets one of its own. Losing <code>X-Forwarded-For</code> that way makes every client look like nginx's private address, which opens the local-only setup gate to the internet and collapses all per-IP rate limits into one bucket. Don't add <code>proxy_set_header</code> or <code>add_header</code> inside a location. Behind a CDN in front of nginx, use <code>real_ip_header</code> / <code>set_real_ip_from</code>.</p>
+<p>For a fuller configuration start from <code>docker/nginx.conf</code> in the repository. Outside Docker, put your server's address in its <code>upstream</code> block and leave out both <code>resolver</code> lines and the word <code>resolve</code>, which nginx knows only from 1.27.3 on. The file keeps every <code>proxy_set_header</code> at server level, because nginx drops all inherited <code>proxy_set_header</code> lines in a location that sets one of its own. Losing <code>X-Forwarded-For</code> that way makes every client look like nginx's private address, which opens the local-only setup gate to the internet and collapses all per-IP rate limits into one bucket. Don't add <code>proxy_set_header</code> or <code>add_header</code> inside a location. Behind a CDN in front of nginx, use <code>real_ip_header</code> / <code>set_real_ip_from</code>.</p>
 <h3>Caddy</h3>
 <pre><code>media.example.com {
     reverse_proxy localhost:7070 {
@@ -1049,7 +1053,7 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
   <tr><td>Remux (direct stream)</td><td>Video is copied into HLS segments; audio is converted only if needed.</td><td>Low.</td></tr>
   <tr><td>Transcode</td><td>Video is re-encoded (codec, bit depth, HDR, resolution or bitrate).</td><td>High; uses an encoder slot.</td></tr>
 </table>
-<div class="new"><p><strong>The server's decision is final.</strong> Every v2.6 app plays the answer and decides on its own only when it gets none. The streaming routes enforce it: <code>GET /media/stream/{id}</code> refuses a video the server would convert for that viewer (over the internet limit from outside, or over their quality profile) with 409 <code>TRANSCODE_REQUIRED</code>, and a damaged file with 422. Music, audiobooks, books and downloads are never refused. Older app builds that decide on their own, and casting (which sends the original file), lose the original for those viewers.</p></div>
+<div class="new"><p><strong>The server's decision is final.</strong> Every v2.6 app plays the answer and decides on its own only when it gets none. The streaming routes enforce it: <code>GET /media/stream/{id}</code> refuses a video the server would convert for that viewer (over the internet limit from outside, or over their quality profile) with 409 <code>TRANSCODE_REQUIRED</code>, and a damaged file with 422. Music, audiobooks, books and downloads are never refused. Older app builds that decide on their own lose the original for those viewers.</p></div>
 <p>Now Playing (Analytics) shows each stream's decision and the reasons for a transcode.</p>
 <figure><img src="img/analytics.jpg" alt="Analytics dashboard with Now Playing"><figcaption><b>Figure 6-1.</b> Analytics: Now Playing shows the user, device, LAN/remote, decision, source and output formats, the transcode reasons and a Stop button.</figcaption></figure>
 
@@ -1138,7 +1142,7 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
 <ul>
   <li>For the declared codecs (AC-3, E-AC-3, TrueHD, DTS) the client's channel limit is ignored, so a 7.1 TrueHD or DTS-HD track plays as-is instead of being downmixed to 5.1 AAC.</li>
   <li>A remux copies the track. TrueHD and DTS are packaged in fMP4 segments, since MPEG-TS can't carry them; this needs a worker that advertises the <code>audio_passthrough</code> feature, otherwise the track is converted to AAC as before.</li>
-  <li>Full transcodes still output AAC. Apps that don't declare passthrough are unaffected. Track labels such as &ldquo;DTS-HD MA&rdquo; or &ldquo;Dolby TrueHD + Dolby Atmos&rdquo; appear for files scanned or re-probed from now on.</li>
+  <li>Full transcodes do the same since v2.7, unless a bitrate limit applies. A surround track that can't be copied is sent to the receiver as Dolby Digital Plus or Dolby Digital. Night mode always sends stereo AAC. Apps that don't declare passthrough are unaffected. Track labels such as &ldquo;DTS-HD MA&rdquo; or &ldquo;Dolby TrueHD + Dolby Atmos&rdquo; appear for files scanned or re-probed from now on.</li>
 </ul>
 </div>
 
@@ -1160,12 +1164,13 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
 
 <h2 id="s6-11"><span class="num">6.11</span>Night mode and video speed</h2>
 <div class="new v33">
-<p>Viewers turn these on in the player; there is nothing to configure. Both need the server <em>and</em> every standalone worker on v3.3. Where only older workers are running, they are declined and the title plays as usual.</p>
+<p>Viewers turn these on in the player; there is nothing to configure. Night mode, and speeds above 1&times; for a video the server is converting, need the server and at least one transcode worker on v3.3; the one built into the server counts, and the jobs go only to v3.3 workers. Where only older ones are running, they are declined and the title plays as usual. The web and Xbox apps have both with the server, the desktop app with its own v3.3 release, the other apps with a later update.</p>
 </div>
 <ul>
   <li><strong>Night mode</strong> makes loud scenes quieter and speech clearer. The server filters the sound and sends stereo AAC, so nothing is passed through to a receiver. A title that would play directly becomes a remux: the picture is copied where the app can take H.264, HEVC or AV1 over HLS, and only the sound is converted. Not for music, audiobooks or Live TV.</li>
   <li><strong>Video speed</strong> (0.5&times; to 2&times;) is done by the player. For a video the server is converting, the server works faster to keep up, up to 2&times;, and that stream counts for more of the worker's capacity while it lasts.</li>
 </ul>
+<p>In night mode a title runs through the server even if the device could play the file itself. It takes a transcode slot, counts toward the 5 server sessions a user may have, and writes about the size of the film to the temp folder until playback ends. The processor time is small as long as the picture is copied.</p>
 
 <!-- ═══════════════════════════ 7 USERS & SECURITY ═══════════════════════════ -->
 <h1 class="chapter" id="ch7"><span class="num">7</span>Users and security</h1>
@@ -1178,7 +1183,7 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
 
 <h2 id="s7-2"><span class="num">7.2</span>Managed profiles, PINs and rating limits</h2>
 <ul>
-  <li>Each account can have up to six <strong>managed profiles</strong> (the <em>Profiles</em> page in the sidebar), each with its own watch state, favorites and language preferences, an optional 4-digit <strong>PIN</strong>, and a <strong>Max rating</strong>.</li>
+  <li>Each account can have up to 20 <strong>managed profiles</strong> (the <em>Profiles</em> page in the sidebar), each with its own watch state, favorites and language preferences, an optional 4-digit <strong>PIN</strong>, and a <strong>Max rating</strong>.</li>
   <li>A PIN lets someone switch to that profile without a password. PIN switching can never enter an admin account.</li>
   <li>The <strong>content-rating limit</strong> is enforced everywhere on-demand content appears: browsing, search, the home screen, collections, playback, photos and their EXIF, lyrics, subtitles. Unrated items count as most restrictive. Live TV channels carry no rating and are not covered.</li>
   <li>A rating-limited profile's media requests always need approval.</li>
@@ -1319,10 +1324,10 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
 <figure class="short"><img src="img/settings-notifications.jpg" alt="Notifications page"><figcaption><b>Figure 9-2.</b> Settings &#9656; Integrations &#9656; Notifications.</figcaption></figure>
 
 <h2 id="s9-6"><span class="num">9.6</span>Plugins (MCP)</h2>
-<p>Plugins are external <strong>MCP servers</strong> that OnScreen calls; OnScreen is the MCP client. Register one under Integrations &#9656; <strong>Plugins</strong> with a name, role, endpoint URL and any extra allowed hosts. In this version the only role is <code>notification</code>: the plugin must expose an MCP Streamable HTTP endpoint and a <code>notify</code> tool, and receives events such as <code>media.play</code>, <code>media.stop</code>, <code>media.scrobble</code> and <code>library.scan.complete</code>.</p>
+<p>Plugins are external <strong>MCP servers</strong> that OnScreen calls; OnScreen is the MCP client. Register one under Integrations &#9656; <strong>Plugins</strong> with a name, role, endpoint URL and any extra allowed hosts. Each plugin has one role: <code>notification</code> (it offers a <code>notify</code> tool and receives events such as <code>media.play</code>, <code>media.stop</code>, <code>media.scrobble</code> and <code>library.scan.complete</code>), <code>metadata</code> (an <code>enrich_item</code> tool, called for each item during enrichment) or <code>task</code> (a <code>run_task</code> tool, run on a schedule from Settings &#9656; Library &#9656; Tasks). It must expose an MCP Streamable HTTP endpoint; <code>docs/plugins.md</code> has the details.</p>
 <ul>
   <li>Plugins must be reachable on a <strong>public</strong> IP; loopback, private and link-local endpoints are refused at dial time. Redirects are not followed.</li>
-  <li>Timeouts: 5 s to connect, 10 s per call. Three consecutive failures open a circuit breaker for five minutes; dropped dispatches are audited.</li>
+  <li>Timeouts: 5 s to connect, 10 s per call (30 s for a task). Three consecutive failures open a circuit breaker for five minutes; dropped dispatches are audited.</li>
 </ul>
 
 <h2 id="s9-7"><span class="num">9.7</span>Import from Plex, Jellyfin or Emby</h2>
@@ -1389,10 +1394,11 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
   <li><strong>Media and artwork</strong>, with file-system snapshots or object-storage versioning. The artwork cache (<code>CACHE_PATH</code>) can be deleted; it is rebuilt on demand.</li>
 </ul>
 <h3>From the web UI</h3>
-<p>Settings &#9656; Observability &#9656; <strong>Backup</strong>: <em>Download backup</em> saves a PostgreSQL custom-format dump whose file name includes the schema version (<code>-vN.dump</code>); it asks for your password (and 2FA code) first, because a dump holds every account's password hash. <em>Restore database</em> uploads such a dump and <strong>wipes and replaces</strong> the database, or changes nothing if the restore fails; it asks you to type RESTORE and confirm your password (and 2FA code). The server answers nothing else meanwhile, and once the file has been sent, the restore goes on even if you close the page. A dump from an older schema is migrated after the restore; a dump from a newer server is refused (409 <code>DUMP_NEWER_THAN_SERVER</code>) unless you override.</p>
+<p>Settings &#9656; Observability &#9656; <strong>Backup</strong>: <em>Download backup</em> saves a PostgreSQL custom-format dump whose file name includes the schema version (<code>-vN.dump</code>); it asks for your password (and 2FA code) first, because a dump holds every account's password hash. <em>Restore database</em> uploads such a dump and <strong>wipes and replaces</strong> the database, or changes nothing if the restore fails; it asks you to type RESTORE and confirm your password (and 2FA code). The server answers nothing else meanwhile, and once the file has been sent, the restore goes on even if you close the page. Until it is done, the database's disk needs room for a second copy of the database. Restart the server afterwards: some settings, such as the public URL and HTTPS, are read only at startup. A dump from an older schema is migrated after the restore; a dump from a newer server is refused (409 <code>DUMP_NEWER_THAN_SERVER</code>) unless you override.</p>
 <figure class="short"><img src="img/settings-backup.jpg" alt="Backup page"><figcaption><b>Figure 10-2.</b> Settings &#9656; Observability &#9656; Backup.</figcaption></figure>
 <h3>Scheduled backups</h3>
-<p>A new install has a <em>Database backup</em> task: every night at 03:11 it writes a dump to <code>/var/backups/onscreen</code> and keeps the newest 7. A server upgraded from before v2.7 doesn't get one: add a <code>backup_database</code> task on the Tasks page with an <em>Output directory</em> and <em>Keep last N backups</em>. It needs <code>pg_dump</code> (looked for in <code>&lt;exe dir&gt;/pgsql/bin</code>, then <code>PATH</code>; the Docker image includes the PostgreSQL 17 client and a <code>/var/backups/onscreen</code> directory). Dumps are written owner-only. Mount the output directory on persistent storage.</p>
+<p>A new install has a <em>Database backup</em> task: every night at 03:11 it writes a dump to <code>/var/backups/onscreen</code> and keeps the newest 7. A server upgraded from before v2.7 doesn't get one: add a <code>backup_database</code> task on the Tasks page with an <em>Output directory</em> and <em>Keep last N backups</em>. It needs <code>pg_dump</code> (looked for in <code>&lt;exe dir&gt;/pgsql/bin</code>, then <code>PATH</code>; the Docker image includes the PostgreSQL 17 client and a <code>/var/backups/onscreen</code> directory). Dumps are written owner-only.</p>
+<p><strong>In Docker, mount a volume at <code>/var/backups/onscreen</code></strong>, as in the Compose file in <a href="#s2-2">2.2</a>: without one, every update deletes the dumps together with the old container. Where there is none yet (<code>docker-compose.truenas.yml</code> and <code>docker-compose.ha.yml</code> had none before v3.3), copy the dumps out first: <code>docker compose cp server:/var/backups/onscreen ./onscreen-backups</code>, or without Compose <code>docker cp CONTAINER:/var/backups/onscreen ./onscreen-backups</code>. In the high-availability stack the service is <code>onscreen</code>, and each of its three containers may hold some: add <code>--index 1</code>, <code>2</code> and <code>3</code>, and copy into a folder for each.</p>
 <p>An output directory that is a network share (<code>\\nas\backups</code>, <code>//nas/backups</code>) or a <code>\\?\</code> / <code>\\.\</code> device path is refused unless the server's <code>BACKUP_ALLOWED_DIRS</code> lists it (or a directory above it): a dump holds every credential hash, and on Windows writing to a share also sends the service account's sign-in to that host, so only whoever controls the server's environment can name one. Local directories need no entry. Saving such a task is refused (422), and an existing one fails its runs with that reason (and sends the <em>backup failed</em> notification) until the directory is changed or allowed. Personal API keys can't create, change or run scheduled tasks (403 <code>API_KEY_NOT_ALLOWED</code>).</p>
 <h3>From the command line</h3>
 <pre><code># Docker
@@ -1411,7 +1417,7 @@ dropdb -U postgres onscreen &amp;&amp; createdb -U postgres -O onscreen onscreen
 <h2 id="s10-3"><span class="num">10.3</span>Upgrading</h2>
 <ol>
   <li><strong>Read the upgrade notes</strong> of every version you pass, in <code>CHANGELOG.md</code> or under &ldquo;Upgrading&rdquo; in <code>docs/deployment.md</code>.</li>
-  <li><strong>Back up the database</strong> (<a href="#s10-2">10.2</a>), and check that you have your <code>SECRET_KEY</code>.</li>
+  <li><strong>Back up the database</strong> (<a href="#s10-2">10.2</a>), and check that you have your <code>SECRET_KEY</code>. With Docker, if nothing is mounted at <code>/var/backups/onscreen</code>, also copy the nightly backups out of the container now: the next step deletes them.</li>
   <li><strong>Get the new version.</strong> With Docker, change the image tag if it names an older version, then:
 <pre><code>docker compose pull &amp;&amp; docker compose up -d</code></pre>
   The <code>migrate</code> service (or <code>AUTO_MIGRATE</code>) applies pending migrations first; <code>/health/ready</code> stays unready until they are in. If you built the GPU image, rebuild it. With the Windows installer, run the new one over the old.</li>
@@ -1421,8 +1427,12 @@ dropdb -U postgres onscreen &amp;&amp; createdb -U postgres -O onscreen onscreen
 <h3>To v3.3</h3>
 <p>From v3.2 there are no migrations and nothing you have to change, and you can go back to v3.2.1 if you need to.</p>
 <ul>
+  <li><strong>Before you update,</strong> copy the nightly backups out of the container if nothing is mounted at <code>/var/backups/onscreen</code>, as with <code>docker-compose.truenas.yml</code>, <code>docker-compose.ha.yml</code> and the Compose file in this guide until now (<a href="#s10-2">10.2</a>). Updating deletes them, and so does adding a mount, because either replaces the container.</li>
+  <li><strong>In a Compose file of your own,</strong> or one copied from an earlier version of this guide, add <code>restart: unless-stopped</code> to <code>postgres</code> and <code>valkey</code>. Without it they stay off after a reboot, and OnScreen with them.</li>
   <li><strong>Optional:</strong> stop the database role being a superuser (<a href="#s3-4">3.4</a>).</li>
-  <li><strong>The Compose files in <code>docker/</code> mount <code>docker/postgres/init-app-role.sql</code>.</strong> If you copy one of them elsewhere, copy that file too. A Compose file you already have keeps working as it is.</li>
+  <li><strong>The Compose files in <code>docker/</code> mount <code>postgres/init-app-role.sql</code></strong> from the folder they are in. If you copy one of them elsewhere, copy that file to the same place beside it and leave it there. A Compose file you already have keeps working as it is.</li>
+  <li><strong>Update the desktop app</strong> too. The apps from a store, except Xbox, get night mode, the scores and, where the device can do it, playback speed with a later update of their own.</li>
+  <li><strong>Unraid:</strong> until now the template named version 2. If your container's Repository ends in <code>:2</code>, follow the steps for v2.x below, then change it to <code>:3</code>.</li>
 </ul>
 <h3>From older versions</h3>
 <ul>

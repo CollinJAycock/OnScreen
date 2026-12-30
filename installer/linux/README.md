@@ -22,6 +22,7 @@ behavior on real hardware (NVIDIA NVENC, Intel VAAPI/QSV, AMD VAAPI).
 | `install-service.sh` | Register systemd unit + enable at boot |
 | `uninstall-service.sh` | Remove the unit (leaves files in place) |
 | `docker-compose.deps.yml` + `start-deps.sh` | Postgres + Valkey via Docker Compose |
+| `postgres/` | `init-app-role.sql`, which `docker-compose.deps.yml` mounts (leave it there), and `convert-app-role.sql` for databases from before v3.3 |
 | `.env.example` | Config template — copy to `.env` and edit |
 
 ## Quickstart
@@ -89,9 +90,10 @@ listens on 5432, Valkey on 6379, and the credentials match what
 
 **Upgrading from before v3.3 (optional).** New installs connect to
 Postgres as an ordinary role. A database created by an older bundle keeps
-its superuser role and works as before. To convert it, take a backup, stop
-OnScreen (and any workers), and run this in the new bundle's folder. The
-role's name and password stay the same, so `.env` doesn't change:
+its superuser role and works as before. To convert it, take a backup, update
+this folder first (see [Updating](#updating)), stop OnScreen (and any workers),
+and run this here, where your `.env` is. The role's name and password stay the
+same, so `.env` doesn't change:
 
 ```bash
 sudo systemctl stop onscreen
@@ -131,14 +133,16 @@ directory, `.env`, media, and Postgres/Valkey state are untouched.
 ## Updating
 
 1. Stop the service: `sudo systemctl stop onscreen`.
-2. Replace `server` / `worker` with the new binaries (and delete any
-   `devtoken` left by an older tarball — it can mint admin tokens)
-   (preserve `.env` and any data you've put alongside).
-3. Start the service: `sudo systemctl start onscreen`.
+2. Copy everything from the new tarball's folder over this one (your `.env`
+   isn't in it, so it stays), and run `chmod +x *.sh server worker goose`
+   again. Delete any `devtoken` left by an older tarball: it can mint admin
+   tokens.
+3. Start the service: `sudo systemctl start onscreen`. It applies the
+   migrations in `migrations/` before the server starts.
 
-The Postgres database holds all the state — schema migrations run
-automatically at server start. There's no separate "upgrade" step
-beyond replacing the binary.
+The Postgres database holds all the state. Replacing only `server` and
+`worker` isn't enough when a release has migrations, because those come from
+`migrations/`.
 
 ## Hardware transcoding — quick check
 

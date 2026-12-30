@@ -434,6 +434,14 @@ func BuildHLS(a BuildArgs) []string {
 		args = append(args, "-copyts")
 	}
 	if a.StartOffset > 0 {
+		if a.CopyTS {
+			// The offset is one of the container's own timestamps. By default -ss
+			// counts from the start of the file, which is a few ms below zero when
+			// a track has an encoder delay (Opus always, the other lossy codecs in
+			// files made with ffmpeg 6.0 or later): with B-frames the seek then
+			// lands a whole GOP early.
+			args = append(args, "-seek_timestamp", "1")
+		}
 		args = append(args, "-ss", fmt.Sprintf("%.3f", a.StartOffset))
 		if videoCopy {
 			args = append(args, "-noaccurate_seek")
@@ -1134,6 +1142,12 @@ func BuildHLS(a BuildArgs) []string {
 	// Browsers never get this (they don't ask for TS).
 	if (a.TSSegments || a.KeyframePieces) && segType == "mpegts" {
 		args = append(args, "-hls_segment_options", "mpegts_copyts=1")
+	} else if a.KeyframePieces {
+		// The same for fMP4. Its fragments otherwise count from 0 in every run,
+		// and where a run starts is only in its own init segment. A player keeps
+		// the one from the first run, so the picture of a restarted run came at
+		// the wrong time.
+		args = append(args, "-hls_segment_options", "movflags=+frag_discont")
 	}
 	args = append(args, playlistPath)
 

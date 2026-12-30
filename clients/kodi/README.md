@@ -107,8 +107,9 @@ burns it into the picture (a full transcode). If the server can't, the title
 plays without it and says why.
 
 **Night mode.** The server filters the sound and sends it as stereo AAC, so a
-title that would direct-play becomes a remux (the picture is untouched), with
-one audio track and no surround or passthrough. The server says in its answer
+title that would direct-play becomes a remux or a transcode (an H.264, HEVC or
+AV1 picture is copied, any other is converted, and Dolby Vision plays from its
+HDR10 or HLG base layer), with one audio track and no surround or passthrough. The server says in its answer
 when the sound is filtered. When it doesn't (a server before v3.3, or none of
 its workers can), the title plays as it would without night mode; if you turned
 it on in *Play with options…*, a message says so. That answer is for the one
