@@ -24,6 +24,20 @@ CREATE INDEX idx_link_accounts_user ON public.link_accounts (user_id);
 CREATE UNIQUE INDEX link_accounts_one_caretaker ON public.link_accounts (link_id) WHERE caretaker;
 -- +goose StatementEnd
 
+-- A setup code for an outpost has its household already.
+-- +goose StatementBegin
+ALTER TABLE public.link_invites
+    ADD COLUMN kind text NOT NULL DEFAULT 'server',
+    ADD CONSTRAINT link_invites_kind_check CHECK (kind IN ('server', 'outpost'));
+CREATE TABLE public.link_invite_accounts (
+    invite_id uuid    NOT NULL REFERENCES public.link_invites (id) ON DELETE CASCADE,
+    user_id   uuid    NOT NULL REFERENCES public.users (id) ON DELETE CASCADE,
+    caretaker boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (invite_id, user_id)
+);
+CREATE UNIQUE INDEX link_invite_accounts_one_caretaker ON public.link_invite_accounts (invite_id) WHERE caretaker;
+-- +goose StatementEnd
+
 -- Who may see which library over a link, and up to what. Another admin's server
 -- is one viewer, without a user, with the limits of link_shares. An outpost has
 -- a row for each person of the household and each library that person can open
@@ -50,6 +64,9 @@ WHERE u.is_admin
 -- +goose Down
 -- +goose StatementBegin
 DROP VIEW IF EXISTS public.link_viewers;
+DROP TABLE IF EXISTS public.link_invite_accounts;
+DELETE FROM public.link_invites WHERE kind <> 'server';
+ALTER TABLE public.link_invites DROP CONSTRAINT IF EXISTS link_invites_kind_check, DROP COLUMN IF EXISTS kind;
 DROP TABLE IF EXISTS public.link_accounts;
 DELETE FROM public.links WHERE kind <> 'server';
 ALTER TABLE public.links DROP CONSTRAINT IF EXISTS links_kind_check, DROP COLUMN IF EXISTS kind;

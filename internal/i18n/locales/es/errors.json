@@ -339,5 +339,12 @@
   "links.peerFailed": "Se llegó al otro servidor, pero no terminó. Inténtalo de nuevo en un momento.",
   "links.notHere": "Este título está en un servidor vinculado, así que eso solo se puede hacer allí.",
   "links.notShared": "El otro servidor ya no comparte esa biblioteca.",
-  "links.alreadyAdded": "Esa biblioteca ya se ha añadido."
+  "links.alreadyAdded": "Esa biblioteca ya se ha añadido.",
+  "links.codeOutpost": "Este código sirve para configurar un puesto remoto. Pégalo en la primera página del puesto remoto.",
+  "links.codeServer": "Esta invitación es para otro servidor, no para un puesto remoto. Pide al administrador un código para un puesto remoto.",
+  "outposts.noAccounts": "Elige al menos una cuenta para el puesto remoto.",
+  "outposts.accountInvalid": "Una de las cuentas no puede estar en un puesto remoto: se ha eliminado o es un perfil. Los perfiles van con su cuenta.",
+  "outposts.notReachable": "Los puestos remotos aún no pueden llegar a este servidor. Activa primero \"Permitir que otros servidores se conecten aquí\" e introduce una dirección.",
+  "outposts.mainUnreachable": "No se puede llegar al servidor principal. Comprueba la conexión a Internet aquí y pregunta al administrador si su puerto está abierto.",
+  "outposts.hasMain": "Este puesto remoto ya pertenece a un servidor. Desconéctalo primero."
 }

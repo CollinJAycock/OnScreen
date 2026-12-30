@@ -339,5 +339,12 @@
   "links.peerFailed": "The other server was reached but didn't finish. Try again in a moment.",
   "links.notHere": "This title is on a linked server, so that can only be done there.",
   "links.notShared": "The other server doesn't share that library any more.",
-  "links.alreadyAdded": "That library has already been added."
+  "links.alreadyAdded": "That library has already been added.",
+  "links.codeOutpost": "This code is for setting up an outpost. Paste it into the outpost's first page.",
+  "links.codeServer": "This invite is for another server, not for an outpost. Ask the admin for a setup code for an outpost.",
+  "outposts.noAccounts": "Choose at least one account for the outpost.",
+  "outposts.accountInvalid": "One of the accounts can't be on an outpost: it was deleted, or it's a profile. Profiles come with their account.",
+  "outposts.notReachable": "Outposts can't reach this server yet. Turn on \"Let other servers connect here\" and enter an address first.",
+  "outposts.mainUnreachable": "The main server can't be reached. Check the internet connection here, and ask the admin whether its port is open.",
+  "outposts.hasMain": "This outpost already belongs to a server. Disconnect it first."
 }

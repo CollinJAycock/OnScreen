@@ -11,7 +11,7 @@ SELECT * FROM link_shares WHERE link_id = $1 ORDER BY created_at, library_id;
 -- Before the shares of a link are replaced: no rows when it has ended. It can't
 -- end until they are saved, so nothing is left behind for the next time the two
 -- are linked. (Ending one locks the link and then its shares, in that order too.)
-SELECT id FROM links WHERE id = $1 AND status = 'active' FOR SHARE;
+SELECT id, kind FROM links WHERE id = $1 AND status = 'active' FOR SHARE;
 
 -- name: DeleteLinkShares :exec
 DELETE FROM link_shares WHERE link_id = $1;

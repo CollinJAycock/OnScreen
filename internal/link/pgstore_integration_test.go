@@ -4,7 +4,9 @@ package link
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -218,4 +220,122 @@ func TestPGStore_Integration(t *testing.T) {
 			t.Errorf("the key was replaced: %v", err)
 		}
 	})
+}
+
+func TestPGStore_Outposts_Integration(t *testing.T) {
+	pool := testdb.New(t)
+	ctx, s, now := t.Context(), NewPGStore(pool), time.Now()
+	user := func(name string, parent *uuid.UUID) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		if err := pool.QueryRow(ctx, `INSERT INTO users (username, parent_user_id) VALUES ($1, $2) RETURNING id`, name, parent).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	anna, ben := user("anna", nil), user("ben", nil)
+	kid := user("kid", &anna)
+	home := func(id uuid.UUID) string {
+		t.Helper()
+		all, err := s.Households(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := ""
+		for _, a := range all[id] {
+			out += fmt.Sprintf("%s/%d/%v ", a.Username, a.Profiles, a.Caretaker)
+		}
+		return strings.TrimSpace(out)
+	}
+	setup := func(h Household) (Invite, Secret, error) {
+		t.Helper()
+		sec, err := NewSecret()
+		if err != nil {
+			t.Fatal(err)
+		}
+		inv, err := s.CreateOutpostInvite(ctx, sec, uuid.Nil, now.Add(time.Hour), h)
+		return inv, sec, err
+	}
+
+	for name, c := range map[string]struct {
+		h    Household
+		want error
+	}{
+		"nobody":                        {Household{}, ErrNoAccounts},
+		"a profile":                     {Household{Accounts: []uuid.UUID{kid}}, ErrAccount},
+		"somebody who isn't there":      {Household{Accounts: []uuid.UUID{anna, uuid.New()}}, ErrAccount},
+		"the same one twice":            {Household{Accounts: []uuid.UUID{anna, anna}}, ErrAccount},
+		"looked after by somebody else": {Household{Accounts: []uuid.UUID{anna}, Caretaker: ben}, ErrAccount},
+	} {
+		if _, _, err := setup(c.h); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
+	}
+	if open, err := s.OpenInvites(ctx); err != nil || len(open) != 0 {
+		t.Errorf("a refused household left %v, %v", open, err)
+	}
+
+	inv, sec, err := setup(Household{Accounts: []uuid.UUID{anna, ben}, Caretaker: anna})
+	if err != nil || inv.Kind != KindOutpost {
+		t.Fatalf("%+v, %v", inv, err)
+	}
+	if got := home(inv.ID); got != "anna/1/true ben/0/false" {
+		t.Errorf("the code's household: %q", got)
+	}
+	box := Peer{Name: "Cabin", Fingerprint: Fingerprint{7}, Kind: KindOutpost, Learned: []string{"203.0.113.7:7369"}}
+	asServer := box
+	asServer.Kind = KindServer
+	if _, err := s.ClaimInvite(ctx, inv.ID, sec, asServer, now); !errors.Is(err, ErrInviteInvalid) {
+		t.Errorf("an ordinary server used a setup code: %v", err)
+	}
+	p, err := s.ClaimInvite(ctx, inv.ID, sec, box, now)
+	if err != nil || p.Status != StatusActive || p.Kind != KindOutpost || len(p.Learned) != 0 {
+		t.Fatalf("%+v, %v; want it active, and no address to call it at", p, err)
+	}
+	if got := home(p.ID); got != "anna/1/true ben/0/false" {
+		t.Errorf("the outpost's household: %q", got)
+	}
+
+	// It asks again because the answer got lost. What the admin changed stays.
+	if err := s.SetHousehold(ctx, p.ID, Household{Accounts: []uuid.UUID{ben}}); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := s.ClaimInvite(ctx, inv.ID, sec, box, now.Add(time.Minute)); err != nil || again.ID != p.ID || home(p.ID) != "ben/0/false" {
+		t.Errorf("asked again: %+v, %v, household %q", again, err, home(p.ID))
+	}
+	if err := s.SetHousehold(ctx, p.ID, Household{Accounts: []uuid.UUID{kid}}); !errors.Is(err, ErrAccount) || home(p.ID) != "ben/0/false" {
+		t.Errorf("a profile: %v, household %q; want it as it was", err, home(p.ID))
+	}
+
+	// An ordinary link has no household.
+	plain, _ := NewSecret()
+	i, err := s.CreateInvite(ctx, plain, uuid.Nil, now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimInvite(ctx, i.ID, plain, box, now); !errors.Is(err, ErrInviteInvalid) {
+		t.Errorf("an outpost used an ordinary invite: %v", err)
+	}
+	kim, err := s.ClaimInvite(ctx, i.ID, plain, Peer{Name: "Kim", Fingerprint: Fingerprint{8}}, now)
+	if err != nil || s.Activate(ctx, kim.ID) != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetHousehold(ctx, kim.ID, Household{Accounts: []uuid.UUID{anna}}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a household for another admin's server: %v, want ErrNotFound", err)
+	}
+
+	// Ending it leaves nobody on it, and a deleted account is off everywhere.
+	if err := s.End(ctx, p.ID); err != nil || home(p.ID) != "" {
+		t.Errorf("after the end: %v, household %q", err, home(p.ID))
+	}
+	inv, sec, err = setup(Household{Accounts: []uuid.UUID{ben}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, ben); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimInvite(ctx, inv.ID, sec, box, now); !errors.Is(err, ErrInviteInvalid) {
+		t.Errorf("a code whose only account is gone: %v, want ErrInviteInvalid", err)
+	}
 }

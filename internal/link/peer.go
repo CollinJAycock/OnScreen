@@ -790,7 +790,10 @@ func (m *Manager) pairHandler(fp Fingerprint, c *conn) http.Handler {
 			http.Error(w, "invite not valid", http.StatusForbidden)
 			return
 		}
-		p := Peer{Name: CleanName(req.Hello.Name), Fingerprint: fp, Version: cleanVersion(req.Hello.Version)}
+		p := Peer{Name: CleanName(req.Hello.Name), Fingerprint: fp, Version: cleanVersion(req.Hello.Version), Kind: KindServer}
+		if req.Outpost {
+			p.Kind = KindOutpost
+		}
 		if req.Hello.Accepts {
 			addrs := req.Hello.Addresses
 			if len(addrs) > 2*maxAddresses {
@@ -807,8 +810,11 @@ func (m *Manager) pairHandler(fp Fingerprint, c *conn) http.Handler {
 			http.Error(w, "try again", http.StatusServiceUnavailable)
 			return
 		}
-		m.log.InfoContext(r.Context(), "linked servers: another server used an invite and is waiting for approval",
-			"server", p.Name, "from", c.remote.String())
+		what := "linked servers: another server used an invite and is waiting for approval"
+		if req.Outpost {
+			what = "outposts: a new one used its setup code"
+		}
+		m.log.InfoContext(r.Context(), what, "server", p.Name, "from", c.remote.String())
 		m.Kick()
 		writeJSON(w, pairReply{Name: CleanName(m.cfg.Name(r.Context()))})
 	})

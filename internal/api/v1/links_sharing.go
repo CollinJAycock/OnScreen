@@ -41,7 +41,7 @@ func (h *LinksHandler) activeLink(w http.ResponseWriter, r *http.Request) (link.
 		respond.BadRequest(w, r, "invalid link id")
 		return link.Peer{}, false
 	}
-	p, err := h.store.Peer(r.Context(), id)
+	p, err := h.server(r.Context(), id)
 	if err != nil {
 		h.storeErr(w, r, err, "read link")
 		return p, false

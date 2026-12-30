@@ -29,6 +29,7 @@ type memInvite struct {
 	expires time.Time
 	by      Fingerprint
 	at      time.Time
+	outpost bool
 }
 
 type memStore struct {
@@ -95,8 +96,14 @@ func (s *memStore) ClaimInvite(_ context.Context, id uuid.UUID, secret Secret, p
 	if i == nil || !secret.Matches(i.hash) || now.After(i.expires) || (!i.by.IsZero() && i.by != p.Fingerprint) {
 		return Peer{}, ErrInviteInvalid
 	}
+	if i.outpost != (p.Kind == KindOutpost) {
+		return Peer{}, ErrInviteInvalid
+	}
 	i.by, i.at = p.Fingerprint, now
 	p.Status = StatusAwaitingApproval
+	if i.outpost {
+		p.Status = StatusActive
+	}
 	return s.save(p), nil
 }
 

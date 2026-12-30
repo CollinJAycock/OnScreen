@@ -1228,6 +1228,11 @@ func NewRouter(h *Handlers) http.Handler {
 					r.Get("/admin/links/{id}/sharing", h.Links.Sharing)
 					r.Put("/admin/links/{id}/shares", h.Links.UpdateShares)
 					r.Post("/admin/links/{id}/libraries", h.Links.AddLibrary)
+					r.Get("/admin/outposts", h.Links.Outposts)
+					r.Post("/admin/outposts/codes", h.Links.CreateSetupCode)
+					r.Delete("/admin/outposts/codes/{id}", h.Links.DeleteInvite)
+					r.Patch("/admin/outposts/{id}", h.Links.UpdateOutpost)
+					r.Delete("/admin/outposts/{id}", h.Links.DeleteOutpost)
 				})
 			}
 

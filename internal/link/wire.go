@@ -68,7 +68,9 @@ type checkReply struct {
 type pairRequest struct {
 	InviteID string `json:"invite_id"`
 	Secret   []byte `json:"secret"`
-	Hello    hello  `json:"hello"`
+	// Outpost: the sender is one, and its code has to be for one.
+	Outpost bool  `json:"outpost,omitempty"`
+	Hello   hello `json:"hello"`
 }
 
 type pairReply struct {

@@ -1663,16 +1663,22 @@ func (q *Queries) ListSharedLibraries(ctx context.Context, linkID uuid.UUID) ([]
 }
 
 const lockActiveLink = `-- name: LockActiveLink :one
-SELECT id FROM links WHERE id = $1 AND status = 'active' FOR SHARE
+SELECT id, kind FROM links WHERE id = $1 AND status = 'active' FOR SHARE
 `
+
+type LockActiveLinkRow struct {
+	ID   uuid.UUID `json:"id"`
+	Kind string    `json:"kind"`
+}
 
 // Before the shares of a link are replaced: no rows when it has ended. It can't
 // end until they are saved, so nothing is left behind for the next time the two
 // are linked. (Ending one locks the link and then its shares, in that order too.)
-func (q *Queries) LockActiveLink(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+func (q *Queries) LockActiveLink(ctx context.Context, id uuid.UUID) (LockActiveLinkRow, error) {
 	row := q.db.QueryRow(ctx, lockActiveLink, id)
-	err := row.Scan(&id)
-	return id, err
+	var i LockActiveLinkRow
+	err := row.Scan(&i.ID, &i.Kind)
+	return i, err
 }
 
 const removeLinkedItems = `-- name: RemoveLinkedItems :exec

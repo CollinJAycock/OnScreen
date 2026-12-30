@@ -135,6 +135,7 @@ func buildLinks(ctx context.Context, d linkDeps) links {
 	h := v1.NewLinksHandler(d.settings, store, mgr, d.cfg.ServerName, d.cfg.LinkListenAddr, d.logger).
 		WithRouter(router, mapper.Kick).
 		WithSharing(syncer).
+		WithOutposts(store, mgr).
 		WithAudit(d.audit)
 	return links{manager: mgr, mapper: mapper, sync: syncer, art: art, handler: h, servers: servers}
 }

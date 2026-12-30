@@ -72,6 +72,8 @@ type LinksHandler struct {
 	sharing     LinkSharing // nil: links carry nothing yet
 	audit       *audit.Logger
 	logger      *slog.Logger
+	outposts    OutpostStore // WithOutposts
+	setup       SetupCoder
 }
 
 // NewLinksHandler builds the handler. A nil manager means this server's own
@@ -162,6 +164,20 @@ func toLinkDTO(p link.Peer, live map[uuid.UUID]link.PeerStatus) linkDTO {
 	return d
 }
 
+// server reads a link to another admin's server. An outpost isn't one: it has
+// endpoints of its own.
+func (h *LinksHandler) server(ctx context.Context, id uuid.UUID) (link.Peer, error) {
+	p, err := h.store.Peer(ctx, id)
+	if err == nil && p.Kind == link.KindOutpost {
+		return link.Peer{}, link.ErrNotFound
+	}
+	return p, err
+}
+
+func toInviteDTO(i link.Invite) linkInviteDTO {
+	return linkInviteDTO{ID: i.ID, CreatedAt: i.CreatedAt, ExpiresAt: i.ExpiresAt}
+}
+
 func orEmpty(s []string) []string {
 	if s == nil {
 		return []string{}
@@ -226,10 +242,14 @@ func (h *LinksHandler) view(ctx context.Context) (linksDTO, error) {
 		out.Router = &rs
 	}
 	for _, p := range peers {
-		out.Links = append(out.Links, toLinkDTO(p, live))
+		if p.Kind != link.KindOutpost {
+			out.Links = append(out.Links, toLinkDTO(p, live))
+		}
 	}
 	for _, i := range invites {
-		out.Invites = append(out.Invites, linkInviteDTO(i))
+		if i.Kind != link.KindOutpost {
+			out.Invites = append(out.Invites, toInviteDTO(i))
+		}
 	}
 	return out, nil
 }
@@ -361,7 +381,7 @@ func (h *LinksHandler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 	respond.Created(w, r, struct {
 		linkInviteDTO
 		Code string `json:"code"`
-	}{linkInviteDTO(inv), h.manager.Invite(ctx, inv.ID, secret, inv.ExpiresAt)})
+	}{toInviteDTO(inv), h.manager.Invite(ctx, inv.ID, secret, inv.ExpiresAt)})
 }
 
 // DeleteInvite handles DELETE /api/v1/admin/links/invites/{id}.
@@ -429,6 +449,10 @@ func (h *LinksHandler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	}{
 		{link.ErrCodeInvalid, http.StatusUnprocessableEntity, "LINK_CODE_INVALID", "links.codeInvalid"},
 		{link.ErrCodeExpired, http.StatusUnprocessableEntity, "LINK_CODE_EXPIRED", "links.codeExpired"},
+		{link.ErrCodeOutpost, http.StatusUnprocessableEntity, "LINK_CODE_OUTPOST", "links.codeOutpost"},
+		{link.ErrCodeServer, http.StatusUnprocessableEntity, "LINK_CODE_SERVER", "links.codeServer"},
+		{link.ErrMainUnreachable, http.StatusConflict, "OUTPOST_MAIN_UNREACHABLE", "outposts.mainUnreachable"},
+		{link.ErrHasMain, http.StatusConflict, "OUTPOST_HAS_MAIN", "outposts.hasMain"},
 		{link.ErrCodeSelf, http.StatusUnprocessableEntity, "LINK_CODE_SELF", "links.codeSelf"},
 		{link.ErrAddressInvalid, http.StatusUnprocessableEntity, "LINK_ADDRESS_INVALID", "links.theirAddressInvalid"},
 		{link.ErrInviteInvalid, http.StatusConflict, "LINK_INVITE_USED", "links.inviteUsed"},
@@ -495,7 +519,7 @@ func (h *LinksHandler) Update(w http.ResponseWriter, r *http.Request) {
 		respond.BadRequest(w, r, "invalid request body")
 		return
 	}
-	cur, err := h.store.Peer(r.Context(), id)
+	cur, err := h.server(r.Context(), id)
 	if err != nil {
 		h.storeErr(w, r, err, "update link")
 		return
@@ -543,7 +567,10 @@ func (h *LinksHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		respond.BadRequest(w, r, "invalid link id")
 		return
 	}
-	p, err := h.store.Remove(r.Context(), id)
+	p, err := h.server(r.Context(), id)
+	if err == nil {
+		p, err = h.store.Remove(r.Context(), id)
+	}
 	if err != nil {
 		h.storeErr(w, r, err, "remove link")
 		return

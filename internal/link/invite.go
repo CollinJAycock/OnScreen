@@ -32,6 +32,7 @@ const (
 
 	kindInvite byte = 1
 	kindReply  byte = 2
+	kindSetup  byte = 3 // for an outpost
 )
 
 // Errors a pasted code can produce. The API turns each into its own message.
@@ -39,6 +40,10 @@ var (
 	ErrCodeInvalid = errors.New("link: this isn't a complete invite code")
 	ErrCodeExpired = errors.New("link: the invite has expired")
 	ErrCodeSelf    = errors.New("link: the invite was made by this server")
+	// ErrCodeOutpost: a setup code for an outpost, on an ordinary server.
+	// ErrCodeServer: an invite for another server, on an outpost.
+	ErrCodeOutpost = errors.New("link: this code is for an outpost")
+	ErrCodeServer  = errors.New("link: this code isn't for an outpost")
 )
 
 // Secret is an invite's one-time secret. Only its hash is stored.
@@ -68,7 +73,9 @@ func (s Secret) Matches(hash []byte) bool {
 type Code struct {
 	// Reply marks a reply code. InviteID and Secret are then the original
 	// invite's, which proves the sender holds it.
-	Reply       bool
+	Reply bool
+	// Outpost marks a setup code: it is for an outpost, and for nothing else.
+	Outpost     bool
 	InviteID    uuid.UUID
 	Secret      Secret
 	Fingerprint Fingerprint
@@ -81,7 +88,10 @@ type Code struct {
 func (c Code) Encode() string {
 	var b bytes.Buffer
 	kind := kindInvite
-	if c.Reply {
+	switch {
+	case c.Outpost:
+		kind = kindSetup
+	case c.Reply:
 		kind = kindReply
 	}
 	b.WriteByte(kind)
@@ -129,10 +139,10 @@ func ParseCode(text string) (Code, error) {
 	}
 	r := bytes.NewReader(body)
 	kind, err := r.ReadByte()
-	if err != nil || (kind != kindInvite && kind != kindReply) {
+	if err != nil || kind < kindInvite || kind > kindSetup {
 		return c, ErrCodeInvalid
 	}
-	c.Reply = kind == kindReply
+	c.Reply, c.Outpost = kind == kindReply, kind == kindSetup
 	var ts [8]byte
 	for _, dst := range [][]byte{c.InviteID[:], c.Secret[:], c.Fingerprint[:], ts[:]} {
 		if n, _ := r.Read(dst); n != len(dst) {

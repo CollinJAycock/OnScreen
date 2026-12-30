@@ -38,6 +38,9 @@ type Config struct {
 	Name       func(ctx context.Context) string
 	Version    string
 	ListenAddr string
+	// Outpost: this server is one. It has one link, to its main server, and
+	// is linked with a setup code.
+	Outpost bool
 	// Router reports the public address and port the router gave us, when
 	// automatic port mapping is on. Optional.
 	Router func(ctx context.Context) (netip.AddrPort, bool)
@@ -612,6 +615,10 @@ var (
 	ErrNoWayIn = errors.New("link: neither server can reach the other")
 	// ErrDisabled: linking is turned off.
 	ErrDisabled = errors.New("link: linked servers is turned off")
+	// ErrMainUnreachable: an outpost can't reach the server that made its code.
+	ErrMainUnreachable = errors.New("link: the main server can't be reached")
+	// ErrHasMain: an outpost belongs to one server at a time.
+	ErrHasMain = errors.New("link: this outpost has a main server already")
 )
 
 // Accepted is the outcome of using an invite.
@@ -637,14 +644,27 @@ func (m *Manager) Accept(ctx context.Context, code Code, typed string) (Accepted
 		m.set = set // a node that doesn't run the links still says hello
 	}
 	m.mu.Unlock()
-	if code.Fingerprint == m.id.Fingerprint {
+	switch {
+	case code.Fingerprint == m.id.Fingerprint:
 		return Accepted{}, ErrCodeSelf
+	case code.Outpost && !m.cfg.Outpost:
+		return Accepted{}, ErrCodeOutpost
+	case m.cfg.Outpost && !code.Outpost:
+		return Accepted{}, ErrCodeServer
+	}
+	if m.cfg.Outpost {
+		if err := m.onlyMain(ctx, code.Fingerprint); err != nil {
+			return Accepted{}, err
+		}
 	}
 	now := time.Now()
 	if now.After(code.Expires) {
 		return Accepted{}, ErrCodeExpired
 	}
-	p := Peer{Name: code.Name, Fingerprint: code.Fingerprint, Learned: m.usable(code.Addresses)}
+	p := Peer{Name: code.Name, Fingerprint: code.Fingerprint, Learned: m.usable(code.Addresses), Kind: KindServer}
+	if m.cfg.Outpost {
+		p.Kind = KindMain
+	}
 	if typed != "" {
 		a, err := NormalizeAddress(typed)
 		if err != nil {
@@ -697,6 +717,9 @@ func (m *Manager) Accept(ctx context.Context, code Code, typed string) (Accepted
 	default:
 		problem = reasonOf(err)
 	}
+	if m.cfg.Outpost {
+		return Accepted{Problem: problem}, ErrMainUnreachable // it is always the outpost that connects
+	}
 	own := m.addresses(ctx, set)
 	if len(own) == 0 {
 		return Accepted{Problem: problem}, ErrNoWayIn
@@ -713,10 +736,37 @@ func (m *Manager) Accept(ctx context.Context, code Code, typed string) (Accepted
 
 // Invite returns the code for a stored invite.
 func (m *Manager) Invite(ctx context.Context, id uuid.UUID, secret Secret, expires time.Time) string {
+	return m.code(ctx, id, secret, expires, false)
+}
+
+// SetupCode returns the code for an outpost, like Invite. ErrNoWayIn if this
+// server has no address to put into it: an outpost never waits for a connection.
+func (m *Manager) SetupCode(ctx context.Context, id uuid.UUID, secret Secret, expires time.Time) (string, error) {
+	if len(m.addresses(ctx, m.cfg.Settings(ctx))) == 0 {
+		return "", ErrNoWayIn
+	}
+	return m.code(ctx, id, secret, expires, true), nil
+}
+
+func (m *Manager) code(ctx context.Context, id uuid.UUID, secret Secret, expires time.Time, outpost bool) string {
 	set := m.cfg.Settings(ctx)
 	m.Kick()
-	return Code{InviteID: id, Secret: secret, Fingerprint: m.id.Fingerprint, Expires: expires,
+	return Code{Outpost: outpost, InviteID: id, Secret: secret, Fingerprint: m.id.Fingerprint, Expires: expires,
 		Name: m.cfg.Name(ctx), Addresses: m.addresses(ctx, set)}.Encode()
+}
+
+// onlyMain makes sure that an outpost has one main server.
+func (m *Manager) onlyMain(ctx context.Context, fp Fingerprint) error {
+	peers, err := m.cfg.Store.Peers(ctx)
+	if err != nil {
+		return err
+	}
+	for _, p := range peers {
+		if p.Status != StatusEnded && p.Fingerprint != fp {
+			return ErrHasMain
+		}
+	}
+	return nil
 }
 
 // pair presents an invite on a connection to the server that made it.
@@ -726,6 +776,6 @@ func (m *Manager) pair(ctx context.Context, c *conn, code Code) (string, error) 
 		return "", err
 	}
 	var rep pairReply
-	err := call(ctx, c, pathPair, pairRequest{InviteID: code.InviteID.String(), Secret: code.Secret[:], Hello: m.hello(ctx, nil)}, &rep)
+	err := call(ctx, c, pathPair, pairRequest{InviteID: code.InviteID.String(), Secret: code.Secret[:], Outpost: code.Outpost, Hello: m.hello(ctx, nil)}, &rep)
 	return rep.Name, err
 }

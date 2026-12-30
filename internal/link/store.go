@@ -22,6 +22,17 @@ const (
 	StatusEnded = "ended"
 )
 
+// What the other end of a link is (links.kind).
+const (
+	// KindServer is another admin's server.
+	KindServer = "server"
+	// KindOutpost is an outpost of this server: a small one in a household's
+	// home (docs/outposts-design.md).
+	KindOutpost = "outpost"
+	// KindMain is the main server of this outpost.
+	KindMain = "main"
+)
+
 // Errors a Store returns.
 var (
 	ErrNotFound      = errors.New("link: not found")
@@ -35,6 +46,7 @@ type Peer struct {
 	Label       string // this admin's own name for it, if any
 	Fingerprint Fingerprint
 	Status      string
+	Kind        string // KindServer when empty
 	// Addresses were typed by an admin here; Learned came from the peer.
 	Addresses []string
 	Learned   []string
@@ -88,6 +100,10 @@ type Store interface {
 	// code), in one transaction. The same peer presenting it again gets
 	// the same answer for a few minutes, so a lost reply can be retried.
 	// ErrInviteInvalid otherwise.
+	//
+	// p.Kind says what the peer is. An invite is for one kind: an outpost
+	// needs a setup code, and is active at once, with the household that the
+	// admin chose for the code.
 	ClaimInvite(ctx context.Context, id uuid.UUID, secret Secret, p Peer, now time.Time) (Peer, error)
 	RecordSeen(ctx context.Context, id uuid.UUID, s Seen) error
 	// SavePeer records a peer whose code an admin here used. A peer that was

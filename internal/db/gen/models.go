@@ -385,6 +385,13 @@ type LinkInvite struct {
 	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
 	UsedBy     []byte             `json:"used_by"`
 	UsedAt     pgtype.Timestamptz `json:"used_at"`
+	Kind       string             `json:"kind"`
+}
+
+type LinkInviteAccount struct {
+	InviteID  uuid.UUID `json:"invite_id"`
+	UserID    uuid.UUID `json:"user_id"`
+	Caretaker bool      `json:"caretaker"`
 }
 
 type LinkItem struct {
