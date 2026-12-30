@@ -214,7 +214,7 @@ func (s *Scanner) extractBookCover(ctx context.Context, book *media.Item, cbzPat
 		}
 	}
 	if outData == nil {
-		// Not decodable here (a WebP, say): keep the original bytes, but
+		// Not decodable here (an AVIF, say): keep the original bytes, but
 		// only if a browser can show them as an image.
 		if !isRasterImage(imgBytes) {
 			s.logger.DebugContext(ctx, "book cover is not a raster image; skipped", "book_id", book.ID)
