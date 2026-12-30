@@ -95,7 +95,7 @@ func TestRememberedItems_Integration(t *testing.T) {
 		e1: path("1.mkv", "1b.mkv"), e2: path("2.mkv"), missing: path("4.mkv"),
 	} {
 		r, ok := got[id]
-		slices.Sort(r.FilePaths) // the database's order depends on its locale
+		slices.Sort(r.FilePaths) // the database sorts by its language: "1b.mkv" before "1.mkv" in English
 		if !ok || !slices.Equal(r.FilePaths, files) {
 			t.Errorf("item %v (%v): files %q, want %q", id, ok, r.FilePaths, files)
 		}
