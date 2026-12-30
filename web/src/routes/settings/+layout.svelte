@@ -173,7 +173,7 @@
   .tab-bar {
     display: flex;
     gap: 0;
-    border-bottom: 1px solid rgba(255,255,255,0.07);
+    border-bottom: 1px solid var(--border);
   }
 
   .tab {
@@ -209,14 +209,14 @@
     font-weight: 500;
     color: var(--text-muted);
     text-decoration: none;
-    background: rgba(255,255,255,0.03);
-    border: 1px solid rgba(255,255,255,0.06);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
     border-radius: 999px;
     transition: color 0.12s, background 0.12s, border-color 0.12s;
   }
   .sub-tab:hover {
     color: var(--text-secondary);
-    background: rgba(255,255,255,0.06);
+    background: var(--bg-hover);
   }
   .sub-tab.active {
     color: var(--accent-text);

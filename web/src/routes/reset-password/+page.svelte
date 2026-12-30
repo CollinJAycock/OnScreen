@@ -164,7 +164,7 @@
   }
 
   /* Firefox fades a placeholder unless told not to. */
-  input::placeholder { color: var(--text-secondary); opacity: 1; }
+  input::placeholder { color: var(--text-hint); opacity: 1; }
 
   input:focus {
     border-color: var(--accent);

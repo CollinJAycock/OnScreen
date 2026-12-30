@@ -751,7 +751,7 @@
     text-decoration: none;
   }
   .hub-title-link:hover {
-    color: var(--accent);
+    color: var(--accent-ink);
   }
   .hub-scroll {
     display: flex;
@@ -833,10 +833,10 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: linear-gradient(135deg, var(--bg-secondary), var(--bg-primary));
+    background: var(--poster-blank);
     font-size: 2rem;
     font-weight: 700;
-    color: var(--border-strong);
+    color: color-mix(in srgb, var(--border-strong) var(--dark-share), var(--text-muted));
   }
   .hub-progress {
     height: 3px;
@@ -874,7 +874,7 @@
   .hub-card.skeleton {
     width: var(--card-w);
     height: calc(var(--card-w) * 1.5 + 40px);
-    background: linear-gradient(90deg, var(--bg-elevated) 25%, #16161f 50%, var(--bg-elevated) 75%);
+    background: linear-gradient(90deg, var(--bg-elevated) 25%, var(--bg-hover) 50%, var(--bg-elevated) 75%);
     background-size: 200% 100%;
     animation: shimmer 1.4s infinite;
   }
@@ -983,8 +983,8 @@
     margin-bottom: 0.3rem;
     /* Accent hue nudged toward the theme's text color so bright accents
        (amber, teal, green) stay legible on the near-white light-mode tile
-       while staying vivid on dark. */
-    color: color-mix(in srgb, var(--tile-accent) 78%, var(--text-primary));
+       (--dark-share) while staying vivid on dark. */
+    color: color-mix(in srgb, color-mix(in srgb, var(--tile-accent) 78%, var(--text-primary)) var(--dark-share), var(--text-primary));
   }
   .tile-name {
     font-size: 1rem;
@@ -1004,7 +1004,7 @@
   }
 
   .skeleton {
-    background: linear-gradient(90deg, var(--bg-elevated) 25%, #16161f 50%, var(--bg-elevated) 75%);
+    background: linear-gradient(90deg, var(--bg-elevated) 25%, var(--bg-hover) 50%, var(--bg-elevated) 75%);
     background-size: 200% 100%;
     animation: shimmer 1.4s infinite;
     min-height: 140px;

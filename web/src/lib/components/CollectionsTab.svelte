@@ -105,7 +105,7 @@
     transition: border-color 0.15s, transform 0.15s;
   }
   .card:hover { border-color: rgba(124,106,247,0.3); transform: translateY(-2px); }
-  .poster { aspect-ratio: 2/3; background: rgba(255,255,255,0.02); }
+  .poster { aspect-ratio: 2/3; background: var(--bg-subtle); }
   .poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .poster-blank {
     width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;

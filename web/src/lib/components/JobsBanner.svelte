@@ -55,9 +55,9 @@
     width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
     box-shadow: 0 0 0 0 currentColor;
   }
-  .dot.scan { background: #4f8df0; animation: pulse 1.6s ease-in-out infinite; }
-  .dot.art  { background: #f0c14f; }
-  .dot.warn { background: #f08080; }
+  .dot.scan { background: color-mix(in srgb, #4f8df0 var(--dark-share), var(--info)); animation: pulse 1.6s ease-in-out infinite; }
+  .dot.art  { background: var(--warning); }
+  .dot.warn { background: var(--error); }
   @keyframes pulse {
     0%, 100% { box-shadow: 0 0 0 0 rgba(79, 141, 240, 0.5); }
     50%      { box-shadow: 0 0 0 6px rgba(79, 141, 240, 0); }

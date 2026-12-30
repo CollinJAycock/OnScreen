@@ -432,7 +432,7 @@
   }
   .btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-  .btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
+  .btn.primary:hover:not(:disabled) { background: var(--accent-hover); color: #fff; }
   .btn.danger { color: var(--error); }
   .btn.danger.solid { background: var(--error); border-color: var(--error); color: #fff; }
   .btn:disabled { opacity: 0.5; cursor: progress; }

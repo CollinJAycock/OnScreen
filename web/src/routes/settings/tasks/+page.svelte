@@ -954,7 +954,7 @@
     height: 18px;
     border-radius: 9px;
     border: none;
-    background: rgba(255,255,255,0.1);
+    background: var(--switch-off);
     cursor: pointer;
     transition: background 0.2s;
     flex-shrink: 0;
