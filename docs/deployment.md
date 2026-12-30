@@ -975,9 +975,9 @@ Back up the database first (see [Database backups](#database-backups)).
 
 ### v3.2.x → v3.3.0
 
-1. **Back up** the database (above), and keep that backup. One migration,
-   00076, adds two empty tables for linked servers. It runs the way migrations
-   always do in your install and takes a moment. You can go back to v3.2.1 if you
+1. **Back up** the database (above), and keep that backup. Two migrations,
+   00076 and 00077, add empty tables and columns for linked servers. They run the
+   way migrations always do in your install and take a moment. You can go back to v3.2.1 if you
    need to; the tables don't disturb it (not with the full server from the
    Windows installer: its database doesn't start there). v3.2.1 refuses a backup
    made by v3.3, and its scans delete the entries of files that are away. If
@@ -1051,7 +1051,7 @@ Back up the database first (see [Database backups](#database-backups)).
     for them yet.
 
 Coming from v3.1.x, follow the v3.1.x → v3.2.0 steps below as well, with the
-v3.3 image: migrations 00068 to 00076 run then, and you can't go back past v3.2.
+v3.3 image: migrations 00068 to 00077 run then, and you can't go back past v3.2.
 
 ### v3.2.0 → v3.2.1
 

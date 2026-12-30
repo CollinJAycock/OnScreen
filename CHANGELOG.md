@@ -9,19 +9,6 @@ The v2.2.0 server lock was lifted after v2.3.0. Since v2.4, a breaking
 API change lands only when every first-party client moves with it — see
 [docs/server-lock.md](docs/server-lock.md).
 
-## [Unreleased]
-
-### Added
-
-- **Share libraries over a link**: choose which film, show, anime, cartoon and
-  music libraries the other home sees, up to a rating or without certain
-  labels. The other admin adds the ones they want, and gives their own users
-  access. The titles then appear in their home screen, search and libraries
-  like any others, marked with your server's name. Nothing about your users,
-  folders or labels is sent. Not shown in the Fire TV app, because of Amazon's
-  store rules; the Android TV and phone apps need the version released with
-  this one to show them.
-
 ## [v3.3.0] — unreleased
 
 Night mode and a playback speed for video, IMDb, Rotten Tomatoes and
@@ -32,8 +19,8 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 
 ### Upgrade notes
 
-- **One small migration, and nothing has to be configured.** 00076 adds two
-  empty tables for linked servers. You can go back to v3.2.1 if you need to,
+- **Two small migrations, and nothing has to be configured.** 00076 and 00077 add
+  empty tables and columns for linked servers. You can go back to v3.2.1 if you need to,
   and they don't disturb it there, except with the full server from the Windows
   installer: its database doesn't start there. v3.2.1 then scans as it did
   before, so it deletes the entries of files that are away. It also refuses a
@@ -124,13 +111,20 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 
 ### Added
 
-- **Linked servers, the first step**: connect your server with an OnScreen
-  server in another home. So far the two only connect. Libraries can't be
-  shared over the link yet; that comes with a later release. Settings ▸ General ▸ Linked servers makes an invite code; the other
+- **Linked servers**: connect your server with an OnScreen server in another
+  home. Settings ▸ General ▸ Linked servers makes an invite code; the other
   admin pastes it, and you approve them. Only one of the two homes needs an
   open port, addresses can change, and there is no VPN and no company in
   between. The connection uses post-quantum encryption, and each server
   accepts only the other's key. Off until you turn it on.
+- **Share libraries over a link**: choose which film, show, anime, cartoon and
+  music libraries the other home sees, up to a rating or without certain
+  labels. The other admin adds the ones they want, and gives their own users
+  access. The titles then appear in their home screen, search and libraries
+  like any others, marked with your server's name. Nothing about your users,
+  folders or labels is sent. Not shown in the Fire TV app, because of Amazon's
+  store rules; the Android TV and phone apps need the version released with
+  this one to show them.
 - **Night mode**: quieter loud scenes and clearer speech, for watching
   late. You turn it on in the player: in the audio menu on the web and the
   phone, with a button of its own on Android TV, Fire TV, LG, Samsung and
