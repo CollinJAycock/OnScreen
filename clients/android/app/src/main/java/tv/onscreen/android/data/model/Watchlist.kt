@@ -39,6 +39,8 @@ data class WatchlistItem(
     val status_created_at: String? = null,
     /** RFC 3339: when the item entered its current status. */
     val status_updated_at: String? = null,
+    /** The version of the pictures (see artworkUrl); 0 from an older server. */
+    val updated_at: Long = 0,
 )
 
 /**

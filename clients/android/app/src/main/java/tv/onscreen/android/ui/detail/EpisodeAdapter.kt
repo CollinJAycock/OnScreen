@@ -105,11 +105,12 @@ class EpisodeAdapter(
             // shadow a present poster_path. Fall through own still → own
             // poster → parent art; only a truly art-less item lands on the
             // neutral elevated tile (matching the movie-card treatment).
-            val artPath = ep.thumb_path?.takeIf { it.isNotBlank() }
+            val ownArt = ep.thumb_path?.takeIf { it.isNotBlank() }
                 ?: ep.poster_path?.takeIf { it.isNotBlank() }
-                ?: fallbackArtPath?.takeIf { it.isNotBlank() }
+            val artPath = ownArt ?: fallbackArtPath?.takeIf { it.isNotBlank() }
             if (artPath != null && serverUrl.isNotEmpty()) {
-                thumb.load(artworkUrl(serverUrl, artPath, 480)) {
+                val version = if (ownArt != null) ep.updated_at else null
+                thumb.load(artworkUrl(serverUrl, artPath, 480, version)) {
                     crossfade(true)
                     placeholder(R.color.bg_elevated)
                     error(R.color.bg_elevated)

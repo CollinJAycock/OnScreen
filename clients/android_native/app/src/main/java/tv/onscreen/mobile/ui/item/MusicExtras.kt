@@ -63,6 +63,8 @@ data class AppearsOnAlbum(
     val artistTitle: String?,
     /** How many of its tracks this artist is on. */
     val trackCount: Int,
+    /** The album's updated_at (see artworkUrl). */
+    val posterVersion: Long = 0,
 )
 
 /** Group appears-on tracks into their albums, in the server's order (each
@@ -79,6 +81,7 @@ fun appearsOnAlbums(tracks: List<ArtistAppearance>): List<AppearsOnAlbum> =
                 posterPath = t.album_poster_path,
                 artistTitle = t.album_artist_title,
                 trackCount = ts.distinctBy { it.id }.size,
+                posterVersion = t.album_updated_at,
             )
         }
 
@@ -187,7 +190,7 @@ internal fun SimilarArtistsRow(
             MusicCard(
                 title = a.title,
                 subtitle = a.shared_genres.firstOrNull(),
-                art = a.poster_path?.takeIf { serverUrl.isNotEmpty() }?.let { artworkUrl(serverUrl, it, width = 300) },
+                art = a.poster_path?.takeIf { serverUrl.isNotEmpty() }?.let { artworkUrl(serverUrl, it, width = 300, version = a.updated_at) },
                 shape = CircleShape,
                 onClick = { onOpen(a.id) },
             )
@@ -207,7 +210,7 @@ internal fun AppearsOnRow(
             MusicCard(
                 title = al.title.ifBlank { stringResource(R.string.music_untitled_album) },
                 subtitle = listOfNotNull(al.artistTitle, al.year?.toString()).joinToString(" · ").ifEmpty { null },
-                art = al.posterPath?.takeIf { serverUrl.isNotEmpty() }?.let { artworkUrl(serverUrl, it, width = 300) },
+                art = al.posterPath?.takeIf { serverUrl.isNotEmpty() }?.let { artworkUrl(serverUrl, it, width = 300, version = al.posterVersion) },
                 shape = RoundedCornerShape(8.dp),
                 onClick = { onOpen(al.id) },
             )

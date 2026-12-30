@@ -1,9 +1,42 @@
 package tv.onscreen.android.data
 
+import android.net.Uri
 import com.google.common.truth.Truth.assertThat
+import io.mockk.every
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
+import org.junit.After
 import org.junit.Test
 
 class ArtworkUrlTest {
+
+    @After
+    fun tearDown() = unmockkStatic(Uri::class)
+
+    /** android.net.Uri is a stub in JVM tests: let what it encodes through. */
+    private fun passThroughUriEncode() {
+        mockkStatic(Uri::class)
+        every { Uri.encode(any<String>()) } answers { firstArg() }
+    }
+
+    @Test
+    fun `artworkUrl has the version, so that a replaced picture has another address`() {
+        passThroughUriEncode()
+        assertThat(artworkUrl("http://srv", "Film/poster.jpg", 300, 1767000000000L))
+            .isEqualTo("http://srv/artwork/Film/poster.jpg?w=300&v=1767000000000")
+        // As a library listing has it.
+        assertThat(artworkUrl("http://srv", "Film/poster.jpg", version = "1767000000000"))
+            .isEqualTo("http://srv/artwork/Film/poster.jpg?w=500&v=1767000000000")
+    }
+
+    @Test
+    fun `artworkUrl has no version if the server gave none`() {
+        passThroughUriEncode()
+        for (none in listOf(null, 0L, "")) {
+            assertThat(artworkUrl("http://srv", "Film/poster.jpg", 300, none))
+                .isEqualTo("http://srv/artwork/Film/poster.jpg?w=300")
+        }
+    }
 
     @Test
     fun `normaliseScheme lowercases capital Https`() {
@@ -42,8 +75,7 @@ class ArtworkUrlTest {
         assertThat(normaliseScheme("")).isEqualTo("")
     }
 
-    // Full artworkUrl() coverage lives under the instrumented suite —
-    // the helper calls android.net.Uri.encode which isn't available in
-    // the pure-JVM unit suite. normaliseScheme is the part with logic
-    // worth locking in here; the format string is trivial.
+    // How a path is encoded is covered by the instrumented suite: the
+    // helper calls android.net.Uri.encode, which isn't available in the
+    // pure-JVM unit suite.
 }

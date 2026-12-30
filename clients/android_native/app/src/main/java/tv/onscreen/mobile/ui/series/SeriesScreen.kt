@@ -164,6 +164,7 @@ fun SeriesScreen(
                             BookCard(
                                 title = b.title,
                                 posterPath = b.poster_path,
+                                posterVersion = b.updated_at,
                                 year = b.year,
                                 serverUrl = ui.serverUrl,
                                 onClick = { onOpenBook(b.id) },

@@ -56,6 +56,8 @@ class CarBrowse(
         val artworkPath: String? = null,
         /** Show this node's children as a grid (artists, albums, books). */
         val gridChildren: Boolean = false,
+        /** The updated_at that came with [artworkPath] (see artworkUrl). */
+        val artworkVersion: String? = null,
     )
 
     /** One queue entry: a server item the player resolves to its stream. */
@@ -68,6 +70,7 @@ class CarBrowse(
         val artist: String? = null,
         val album: String? = null,
         val artworkPath: String? = null,
+        val artworkVersion: String? = null,
     )
 
     /** What a tap (or a voice request) plays: [entries] from [startIndex],
@@ -122,7 +125,7 @@ class CarBrowse(
         while (out.size < wanted) {
             val ask = minOf(PAGE, wanted - out.size)
             val page = source.items(libraryId, type, ask, at)
-            page.mapTo(out) { containerNode(it.type, it.id, it.title, it.year?.toString(), it.poster_path) }
+            page.mapTo(out) { containerNode(it.type, it.id, it.title, it.year?.toString(), it.poster_path, it.updated_at) }
             if (page.size < ask) break // the listing ended
             at += page.size
         }
@@ -133,18 +136,18 @@ class CarBrowse(
         val children = source.children(id)
         return when (type) {
             ARTIST -> children.filter { it.type == ALBUM }
-                .map { containerNode(it.type, it.id, it.title, it.year?.toString(), it.poster_path) }
+                .map { containerNode(it.type, it.id, it.title, it.year?.toString(), it.poster_path, it.updated_at) }
             ALBUM -> children.filter { it.type == TRACK }.sortedWith(ChildItem.PLAY_ORDER)
                 .map { leafNode(it, id) }
             BOOK_AUTHOR, BOOK_SERIES -> children.filter { it.type == BOOK_SERIES || it.type == AUDIOBOOK }
-                .map { containerNode(it.type, it.id, it.title, it.year?.toString(), it.poster_path) }
+                .map { containerNode(it.type, it.id, it.title, it.year?.toString(), it.poster_path, it.updated_at) }
             AUDIOBOOK -> AudiobookChapters.inOrder(children).map { leafNode(it, id) }
             PODCAST -> children.filter { it.type == EPISODE }.map { leafNode(it, id) }
             else -> emptyList()
         }
     }
 
-    private fun containerNode(type: String, id: String, title: String, subtitle: String?, art: String?) =
+    private fun containerNode(type: String, id: String, title: String, subtitle: String?, art: String?, version: Any?) =
         CarNode(
             id = CarIds.container(type, id), title = title, subtitle = subtitle, type = type,
             browsable = true,
@@ -152,6 +155,7 @@ class CarBrowse(
             // was left); an artist, author, series or podcast is a list.
             playable = type == ALBUM || type == AUDIOBOOK,
             artworkPath = art,
+            artworkVersion = version?.toString(),
             gridChildren = type == ARTIST || type == BOOK_AUTHOR || type == BOOK_SERIES,
         )
 
@@ -162,6 +166,7 @@ class CarBrowse(
         type = child.type,
         browsable = false, playable = true,
         artworkPath = child.thumb_path ?: child.poster_path,
+        artworkVersion = child.updated_at.toString(),
     )
 
     /** The node [id] names, fetched (a car asks for single items when it
@@ -176,12 +181,12 @@ class CarBrowse(
         }
         CarIds.parseContainer(id)?.let { (type, itemId) ->
             val item = source.item(itemId)
-            return containerNode(type, itemId, item.title, null, item.poster_path)
+            return containerNode(type, itemId, item.title, null, item.poster_path, item.updated_at)
         }
         CarIds.parseLeaf(id)?.let { (type, _, itemId) ->
             val item = source.item(itemId)
             return CarNode(id, item.title, item.duration_ms?.let(::clock), type,
-                browsable = false, playable = true, artworkPath = item.poster_path)
+                browsable = false, playable = true, artworkPath = item.poster_path, artworkVersion = item.updated_at.toString())
         }
         return null
     }
@@ -203,7 +208,8 @@ class CarBrowse(
                     val podcast = runCatching { source.item(parentId) }.getOrNull()
                     CarQueue(
                         listOf(entry(itemId, ep.title, EPISODE, parentId, ep.index,
-                            artist = podcast?.title, art = ep.poster_path ?: podcast?.poster_path)),
+                            artist = podcast?.title, art = ep.poster_path ?: podcast?.poster_path,
+                            version = if (ep.poster_path != null) ep.updated_at else podcast?.updated_at)),
                         0, ep.view_offset_ms,
                     )
                 }
@@ -229,7 +235,8 @@ class CarBrowse(
         return CarQueue(
             tracks.map {
                 entry(it.id, it.title, TRACK, albumId, it.index,
-                    artist = artist, album = album?.title, art = album?.poster_path ?: it.poster_path)
+                    artist = artist, album = album?.title, art = album?.poster_path ?: it.poster_path,
+                    version = if (album?.poster_path != null) album.updated_at else it.updated_at)
             },
             start, 0,
         )
@@ -245,7 +252,7 @@ class CarBrowse(
             if (book.files.isEmpty()) return null
             return CarQueue(
                 listOf(entry(bookId, book.title, AUDIOBOOK, book.parent_id, book.index,
-                    artist = author, art = book.poster_path)),
+                    artist = author, art = book.poster_path, version = book.updated_at)),
                 0, book.view_offset_ms,
             )
         }
@@ -257,7 +264,7 @@ class CarBrowse(
         return CarQueue(
             chapters.map {
                 entry(it.id, it.title, CHAPTER, bookId, it.index,
-                    artist = author, album = book.title, art = book.poster_path)
+                    artist = author, album = book.title, art = book.poster_path, version = book.updated_at)
             },
             start, chapters[start].view_offset_ms.takeUnless { chapters[start].watched } ?: 0,
         )
@@ -278,7 +285,7 @@ class CarBrowse(
             async {
                 when (r.type) {
                     ARTIST, ALBUM, BOOK_AUTHOR, BOOK_SERIES, AUDIOBOOK, PODCAST ->
-                        containerNode(r.type, r.id, r.title, r.year?.toString(), r.poster_path)
+                        containerNode(r.type, r.id, r.title, r.year?.toString(), r.poster_path, r.updated_at)
                     TRACK, CHAPTER, EPISODE -> {
                         // A search hit doesn't name its container; the queue
                         // needs it, so fetch it here (a handful of results).
@@ -290,7 +297,8 @@ class CarBrowse(
                             null
                         } ?: return@async null
                         CarNode(CarIds.leaf(r.type, parent, r.id), r.title, r.year?.toString(), r.type,
-                            browsable = false, playable = true, artworkPath = r.thumb_path ?: r.poster_path)
+                            browsable = false, playable = true, artworkPath = r.thumb_path ?: r.poster_path,
+                            artworkVersion = r.updated_at.toString())
                     }
                     else -> null // video, photos, books: not for the car
                 }
@@ -317,8 +325,8 @@ class CarBrowse(
 
     private fun entry(
         id: String, title: String, type: String, parentId: String?, index: Int?,
-        artist: String? = null, album: String? = null, art: String? = null,
-    ) = CarEntry(id, title, type, parentId, index, artist, album, art)
+        artist: String? = null, album: String? = null, art: String? = null, version: Any? = null,
+    ) = CarEntry(id, title, type, parentId, index, artist, album, art, version?.toString())
 
     private fun <T> List<T>.page(offset: Int, limit: Int): List<T> = drop(offset).take(limit)
 

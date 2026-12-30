@@ -201,6 +201,13 @@ class CastMediaInfoTest {
     }
 
     @Test
+    fun `poster URL has the version, as a Chromecast keeps what it loaded`() {
+        val got = CastMediaInfo.build(goodItem.copy(posterVersion = 1767000000000L), goodFile, "https://o.example", assetToken = "tok")
+        assertThat(got!!.imageUrls)
+            .containsExactly("https://o.example/artwork/Movies/Inception%20%282010%29/poster.jpg?w=500&v=1767000000000&token=tok")
+    }
+
+    @Test
     fun `omits images when posterPath is null`() {
         val got = CastMediaInfo.build(goodItem.copy(posterPath = null), goodFile, "https://o.example")
         assertThat(got!!.imageUrls).isEmpty()

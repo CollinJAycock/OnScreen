@@ -23,4 +23,6 @@ data class CollectionItem(
     val poster_path: String? = null,
     val duration_ms: Long? = null,
     val position: Int? = null,
+    /** The version of the pictures (see artworkUrl); 0 from an older server. */
+    val updated_at: Long = 0,
 )

@@ -456,9 +456,11 @@ class PlayerViewModel @Inject constructor(
     fun primeArtwork(itemId: String, type: String?, parentId: String?) {
         if (preparedItemId != itemId || _state.value.artworkUrl != null) return
         if (type !in PARENT_ART_TYPES || parentId == null) return
-        val path = itemRepo.cachedItem(parentId)?.poster_path ?: return
+        val parent = itemRepo.cachedItem(parentId) ?: return
+        val path = parent.poster_path ?: return
         val server = lastServerOrigin?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return
-        _state.update { it.copy(artworkUrl = artworkUrl(server, path, width = ARTWORK_WIDTH)) }
+        val url = artworkUrl(server, path, width = ARTWORK_WIDTH, version = parent.updated_at)
+        _state.update { it.copy(artworkUrl = url) }
     }
 
     /** The item's poster, else — for a track, a chapter or an episode — its
@@ -467,11 +469,14 @@ class PlayerViewModel @Inject constructor(
      *  recent-items cache: the page the player was opened from fetched it. */
     private suspend fun artworkUrlFor(item: ItemDetail): String? {
         val parentId = item.parent_id?.takeIf { item.type in PARENT_ART_TYPES }
-        val path = item.poster_path ?: parentId?.let { id ->
-            (itemRepo.cachedItem(id) ?: orNull { itemRepo.getItem(id) })?.poster_path
-        } ?: return null
+        val owner = if (item.poster_path != null) {
+            item
+        } else {
+            parentId?.let { id -> itemRepo.cachedItem(id) ?: orNull { itemRepo.getItem(id) } } ?: return null
+        }
+        val path = owner.poster_path ?: return null
         val server = serverPrefs.getServerUrl()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return null
-        return artworkUrl(server, path, width = ARTWORK_WIDTH)
+        return artworkUrl(server, path, width = ARTWORK_WIDTH, version = owner.updated_at)
     }
 
     // ── Lyrics ────────────────────────────────────────────────────────
