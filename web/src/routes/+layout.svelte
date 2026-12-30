@@ -798,16 +798,29 @@
     --accent-hover: #8f7ef9;
     --accent-bg: rgba(124,106,247,0.12);
     --accent-text: #a89ffa;
+    --accent-ink: #7c6af7;    /* text and icons in the violet of --accent */
     --border: rgba(255,255,255,0.055);
     --border-strong: rgba(255,255,255,0.12);
     --error: #fca5a5;
     --error-bg: rgba(248,113,113,0.12);
     --success: #86efac;
     --success-bg: rgba(52,211,153,0.12);
+    --warning: #fcd34d;
+    --warning-bg: rgba(251,191,36,0.12);
     --info: #93c5fd;
     --info-bg: rgba(96,165,250,0.12);
     --shadow: rgba(0,0,0,0.5);
     --input-bg: rgba(255,255,255,0.04);
+    /* Charts, and chips in the same colors */
+    --chart-sky: #3ab8f7;
+    --chart-blue: #5b8cf7;
+    --chart-violet: #7c6af7;
+    --chart-orange: #f7a03a;
+    --chart-yellow: #f7c948;
+    --chart-green: #3af7a0;
+    /* For color-mix(): how much a color for dark mode counts. The rest is the
+       color for light mode. */
+    --dark-share: 100%;
   }
   :global([data-theme="light"]) {
     color-scheme: light;
@@ -828,6 +841,7 @@
     --accent-hover: #5a4bd6;
     --accent-bg: rgba(108,92,231,0.10);
     --accent-text: #5a4bd6;   /* darker than --accent for AA on light surfaces */
+    --accent-ink: #4d3fc2;    /* --accent itself is too light for small text */
     /* Borders/shadows carry a faint cool tint (not flat black) and are a touch
      * stronger so the lighter cards still separate from the greyer canvas. */
     --border: rgba(20,22,50,0.10);
@@ -836,10 +850,20 @@
     --error-bg: rgba(220,38,38,0.10);
     --success: #166534;       /* dark enough to read on --success-bg */
     --success-bg: rgba(22,163,74,0.10);
+    --warning: #92400e;       /* dark enough to read on --warning-bg */
+    --warning-bg: rgba(217,119,6,0.12);
     --info: #1d4ed8;          /* dark enough to read on --info-bg */
     --info-bg: rgba(37,99,235,0.10);
     --shadow: rgba(20,22,50,0.14);
     --input-bg: #ffffff;
+    /* Darker than in the dark theme, so that they can be read as text. */
+    --chart-sky: #0369a1;
+    --chart-blue: #1d4ed8;
+    --chart-violet: #5b21b6;
+    --chart-orange: #9a3412;
+    --chart-yellow: #92400e;
+    --chart-green: #166534;
+    --dark-share: 25%;
   }
 
   /* Belt-and-suspenders for Firefox, which doesn't fully style native

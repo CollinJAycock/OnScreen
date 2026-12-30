@@ -177,9 +177,9 @@
   h1 { font-size: 1.25rem; font-weight: 700; color: var(--text-primary); letter-spacing: -0.02em; margin-bottom: 1.75rem; }
 
   .error-bar {
-    background: rgba(248,113,113,0.1);
+    background: var(--error-bg);
     border: 1px solid rgba(248,113,113,0.2);
-    color: #fca5a5;
+    color: var(--error);
     padding: 0.6rem 0.9rem;
     border-radius: 8px;
     font-size: 0.8rem;
@@ -319,7 +319,7 @@
     display: flex;
     align-items: center;
   }
-  .path-remove:hover { color: #fca5a5; }
+  .path-remove:hover { color: var(--error); }
 
   .add-path {
     background: none;

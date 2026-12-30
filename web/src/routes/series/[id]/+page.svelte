@@ -228,11 +228,11 @@
     background: var(--input-bg, transparent);
     border: 1px solid rgba(204,102,102,0.3);
     border-radius: 6px;
-    color: #c66; font-size: 0.78rem; font-weight: 500;
+    color: var(--error); font-size: 0.78rem; font-weight: 500;
     cursor: pointer; padding: 0.45rem 0.9rem;
     transition: all 0.12s;
   }
-  .btn-remove:hover { color: #e88; border-color: rgba(232,136,136,0.5); background: var(--bg-hover, rgba(204,102,102,0.06)); }
+  .btn-remove:hover { border-color: rgba(232,136,136,0.5); background: var(--bg-hover, rgba(204,102,102,0.06)); }
 
   @media (max-width: 600px) {
     .page { padding: 1.5rem 1rem 4rem; }

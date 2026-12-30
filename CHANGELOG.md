@@ -230,6 +230,12 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   the entry under the mouse couldn't be read in light mode either. Most error
   and success messages have a darker red and green in light mode, and messages
   that pop up over a film or a photo no longer let it show through.
+- **Labels, warnings and messages can be read in light mode.** Many had fixed
+  light colors that were chosen for dark mode, for example the state of a
+  request, the warnings in the settings and the labels of a stream under
+  Analytics. Dark mode looks almost the same: some reds are lighter, and the
+  danger zone in a library's settings, which was hard to read there too, is
+  clear now.
 - In a phone's browser, the app's menu bar no longer covers the video
   player's buttons, and the ones that didn't fit now go on a second row.
 - **A converted video that was paused for more than half an hour** could stop

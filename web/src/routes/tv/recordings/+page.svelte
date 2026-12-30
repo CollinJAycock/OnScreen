@@ -267,6 +267,7 @@
   }
   .rec.status-recording { border-color: #e74c3c; }
   .rec.status-failed { opacity: 0.7; }
+  :global([data-theme="light"]) .rec.status-failed { opacity: 0.9; } /* its error can be read */
 
   .rec-info { display: flex; align-items: center; gap: 0.75rem; min-width: 0; }
   .logo { width: 50px; height: 32px; object-fit: contain; background: #000; border-radius: 4px; flex-shrink: 0; }
@@ -283,6 +284,7 @@
   .status-chip {
     display: inline-block; padding: 0.05rem 0.4rem; margin-right: 0.4rem;
     background: rgba(255,255,255,0.06); border-radius: 3px;
+    color: color-mix(in srgb, var(--text-muted) var(--dark-share), var(--text-primary));
     font-size: 0.68rem; text-transform: uppercase; font-weight: 600; letter-spacing: 0.03em;
   }
   .status-recording .status-chip { background: #e74c3c; color: white; }

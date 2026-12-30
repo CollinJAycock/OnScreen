@@ -1325,7 +1325,7 @@
     font-size: 0.8rem;
     margin-bottom: 1.25rem;
   }
-  .banner.error { background: rgba(248,113,113,0.1); border: 1px solid rgba(248,113,113,0.2); color: #fca5a5; }
+  .banner.error { background: var(--error-bg); border: 1px solid rgba(248,113,113,0.2); color: var(--error); }
 
   .skeleton-block {
     height: 120px; border-radius: 10px;
@@ -1382,7 +1382,7 @@
     color: var(--text-muted); border-bottom: 1px solid var(--border);
   }
   td {
-    padding: 0.7rem 1rem; font-size: 0.85rem; color: #ccccd8;
+    padding: 0.7rem 1rem; font-size: 0.85rem; color: var(--text-primary);
     border-bottom: 1px solid var(--input-bg);
   }
   tr:last-child td { border-bottom: none; }
@@ -1392,7 +1392,7 @@
     display: inline-block; margin-left: 0.5rem;
     font-size: 0.62rem; font-weight: 600;
     text-transform: uppercase; letter-spacing: 0.05em;
-    color: var(--accent); background: var(--accent-bg);
+    color: var(--accent-ink); background: var(--accent-bg);
     border-radius: 4px; padding: 0.1rem 0.35rem;
     vertical-align: middle;
   }
@@ -1483,7 +1483,7 @@
     transition: color 0.12s, border-color 0.12s;
   }
   .limits-btn:hover { color: var(--text-secondary); border-color: var(--border-strong); }
-  .limits-btn.off { color: #f87171; border-color: rgba(248,113,113,0.35); }
+  .limits-btn.off { color: var(--error); border-color: rgba(248,113,113,0.35); }
   .limits-btn .chev { font-size: 0.6rem; }
   .limits-panel {
     display: flex; flex-direction: column; align-items: flex-start; gap: 0.4rem;
@@ -1568,7 +1568,7 @@
   .btn-delete {
     padding: 0.3rem 0.6rem; background: none;
     border: 1px solid rgba(248,113,113,0.25); border-radius: 6px;
-    color: #f87171; font-size: 0.72rem; font-weight: 500;
+    color: var(--error); font-size: 0.72rem; font-weight: 500;
     cursor: pointer; transition: all 0.15s;
   }
   .btn-delete:hover { background: rgba(248,113,113,0.1); border-color: rgba(248,113,113,0.4); }
@@ -1637,17 +1637,17 @@
   /* Invites section */
   .invites-section { margin-top: 2rem; }
   .invites-section h2, .defaults-section h2 {
-    font-size: 1rem; font-weight: 600; color: #8888a0;
+    font-size: 1rem; font-weight: 600; color: var(--text-secondary);
     margin: 0 0 0.75rem;
   }
   .status-pending {
-    font-size: 0.72rem; font-weight: 600; color: #facc15;
-    background: rgba(250,204,21,0.1); border-radius: 4px;
+    font-size: 0.72rem; font-weight: 600; color: var(--warning);
+    background: var(--warning-bg); border-radius: 4px;
     padding: 0.1rem 0.4rem;
   }
   .status-used {
-    font-size: 0.72rem; font-weight: 600; color: #34d399;
-    background: rgba(52,211,153,0.1); border-radius: 4px;
+    font-size: 0.72rem; font-weight: 600; color: var(--success);
+    background: var(--success-bg); border-radius: 4px;
     padding: 0.1rem 0.4rem;
   }
   .status-expired {

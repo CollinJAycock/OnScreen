@@ -1170,7 +1170,7 @@
     {@const color = typeColor[library.type] ?? '#aaa'}
     <div class="lib-head">
       <div>
-        <div class="lib-type" style="color:{color}">{typeLabel[library.type] ? $i18n(typeLabel[library.type]) : library.type}</div>
+        <div class="lib-type" style="--type:{color}">{typeLabel[library.type] ? $i18n(typeLabel[library.type]) : library.type}</div>
         <h1>{library.name}</h1>
         <div class="lib-paths">{(library.scan_paths ?? []).join('  ·  ')}</div>
       </div>
@@ -1885,6 +1885,7 @@
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.08em;
+    color: color-mix(in srgb, var(--type) var(--dark-share), var(--text-primary));
     opacity: 0.8;
     margin-bottom: 0.3rem;
   }
@@ -2297,6 +2298,8 @@
   }
   .item:hover .add-playlist-btn { opacity: 1; }
   .add-playlist-btn:hover { color: var(--accent); }
+  /* The circle is see-through: only grey on a light tile. */
+  :global([data-theme="light"]) :is(.edit-meta-btn, .add-playlist-btn):hover { background: rgba(0,0,0,0.85); }
 
   .item-foot { padding: 0.4rem 0.1rem 0; }
   .item-title {

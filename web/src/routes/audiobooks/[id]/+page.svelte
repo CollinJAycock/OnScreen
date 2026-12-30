@@ -604,6 +604,7 @@
     font-size: 0.78rem; font-weight: 400; opacity: 0.85;
     margin-left: 0.15rem;
   }
+  :global([data-theme="light"]) .resume-meta { opacity: 1; }
 
   .btn-restart {
     display: inline-flex; align-items: center; gap: 0.35rem;
@@ -621,11 +622,11 @@
     background: var(--input-bg, transparent);
     border: 1px solid rgba(204,102,102,0.3);
     border-radius: 6px;
-    color: #c66; font-size: 0.78rem; font-weight: 500;
+    color: var(--error); font-size: 0.78rem; font-weight: 500;
     cursor: pointer; padding: 0.45rem 0.9rem;
     transition: all 0.12s;
   }
-  .btn-remove:hover { color: #e88; border-color: rgba(232,136,136,0.5); background: var(--bg-hover, rgba(204,102,102,0.06)); }
+  .btn-remove:hover { border-color: rgba(232,136,136,0.5); background: var(--bg-hover, rgba(204,102,102,0.06)); }
 
   .tracks { list-style: none; padding: 0; margin: 0;
             border-top: 1px solid var(--border, rgba(255,255,255,0.08)); }
@@ -694,8 +695,8 @@
   .bm-btn:hover { color: var(--text-primary); background: var(--bg-hover, rgba(255,255,255,0.05)); }
   .bm-btn:disabled { opacity: 0.6; cursor: default; }
   .bm-btn.primary { background: var(--accent); border-color: var(--accent); color: white; }
-  .bm-btn.danger { color: #c66; border-color: rgba(204,102,102,0.3); }
-  .bm-btn.danger:hover { color: #e88; border-color: rgba(232,136,136,0.5); }
+  .bm-btn.danger { color: var(--error); border-color: rgba(204,102,102,0.3); }
+  .bm-btn.danger:hover { border-color: rgba(232,136,136,0.5); }
   .bm-edit { display: flex; gap: 0.4rem; align-items: center; margin-top: 0.25rem; }
   .bm-edit input {
     flex: 1; min-width: 0; padding: 0.35rem 0.55rem; font-size: 0.85rem;

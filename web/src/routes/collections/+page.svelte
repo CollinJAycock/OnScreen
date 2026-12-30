@@ -286,7 +286,7 @@
     transition: opacity 0.15s, color 0.15s;
   }
   .card:hover .card-delete { opacity: 1; }
-  .card-delete:hover { color: #f87171; }
+  .card-delete:hover { color: var(--error); }
 
   .error-bar {
     background: var(--error-bg);

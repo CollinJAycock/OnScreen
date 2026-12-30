@@ -149,8 +149,8 @@
   .msg {
     padding: 0.5rem 1rem; font-size: 0.75rem;
   }
-  .msg.error { color: #fca5a5; background: rgba(248,113,113,0.08); }
-  .msg.success { color: #86efac; background: rgba(134,239,172,0.08); }
+  .msg.error { color: var(--error); background: var(--error-bg); }
+  .msg.success { color: var(--success); background: var(--success-bg); }
 
   .list { padding: 0.3rem; }
 

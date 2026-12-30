@@ -379,7 +379,7 @@
     border-radius: 6px; color: var(--text-muted); font-size: 0.72rem; cursor: pointer;
   }
   .btn-edit:hover { color: var(--text-secondary); border-color: rgba(255,255,255,0.15); }
-  .btn-edit.danger:hover { color: #f87171; border-color: rgba(248,113,113,0.3); }
+  .btn-edit.danger:hover { color: var(--error); border-color: rgba(248,113,113,0.3); }
   .desc-input { max-width: 420px !important; }
 
   .toolbar { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; margin: -1rem 0 1.5rem; }
@@ -393,9 +393,9 @@
   .smart-line { font-size: 0.78rem; color: var(--text-secondary); margin: -1rem 0 1.25rem; }
   .smart-badge {
     display: inline-block; font-size: 0.62rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
-    padding: 0.1rem 0.4rem; border-radius: 4px; background: rgba(124,106,247,0.18); color: var(--accent); margin-right: 0.3rem;
+    padding: 0.1rem 0.4rem; border-radius: 4px; background: rgba(124,106,247,0.18); color: var(--accent-ink); margin-right: 0.3rem;
   }
-  .smart-badge.nfo { background: rgba(250,204,21,0.15); color: #facc15; }
+  .smart-badge.nfo { background: var(--warning-bg); color: var(--warning); }
   .cover-ctl { display: inline-flex; align-items: center; gap: 0.4rem; }
   .cover-thumb { width: 1.6rem; height: 2.4rem; object-fit: cover; border-radius: 3px; border: 1px solid var(--border-strong); }
   .sort input[type='checkbox'] { accent-color: var(--accent); }
@@ -406,7 +406,7 @@
   }
   .card:hover .admin-ctl, .card:focus-within .admin-ctl { opacity: 1; }
   .ctl {
-    background: rgba(0,0,0,0.6); border: none; color: #bbb;
+    background: rgba(0,0,0,0.6); border: none; color: color-mix(in srgb, #bbb var(--dark-share), #ccc);
     width: 1.4rem; height: 1.4rem; border-radius: 50%; font-size: 0.8rem; line-height: 1;
     cursor: pointer; display: flex; align-items: center; justify-content: center;
   }
@@ -457,13 +457,14 @@
 
   .remove {
     position: absolute; top: 0.35rem; right: 0.35rem;
-    background: rgba(0,0,0,0.6); border: none; color: #888;
+    background: rgba(0,0,0,0.6); border: none; color: color-mix(in srgb, #888 var(--dark-share), #fff);
     width: 1.4rem; height: 1.4rem; border-radius: 50%; font-size: 0.9rem;
     cursor: pointer; opacity: 0; transition: opacity 0.15s, color 0.15s;
     display: flex; align-items: center; justify-content: center;
   }
   .card:hover .remove, .card:focus-within .remove { opacity: 1; }
   .remove:hover { color: #f87171; }
+  :global([data-theme="light"]) .remove:hover { background: rgba(0,0,0,0.85); }
 
   .error-bar {
     background: var(--error-bg); border: 1px solid var(--error-bg);

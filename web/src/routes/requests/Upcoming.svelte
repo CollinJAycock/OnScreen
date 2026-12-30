@@ -379,8 +379,8 @@
 
   .warn {
     font-size: 0.76rem;
-    color: #fcd34d;
-    background: rgba(251,191,36,0.1);
+    color: var(--warning);
+    background: var(--warning-bg);
     border: 1px solid rgba(251,191,36,0.2);
     border-radius: 8px;
     padding: 0.45rem 0.8rem;
@@ -475,6 +475,7 @@
     font: inherit;
   }
   .entry:hover { filter: brightness(1.25); }
+  :global([data-theme="light"]) .entry:hover { filter: none; background: linear-gradient(var(--bg-hover), var(--bg-hover)), var(--st-bg); }
   .entry-title, .entry-sub {
     display: block;
     max-width: 100%;

@@ -1,7 +1,8 @@
 // Some pages and boxes had a fixed dark background under text in the theme's
 // color: right in dark mode, black on black in light mode. The first-run setup
-// was one of them. So these take their colors from the theme, and the theme's
-// colors have to be readable on each other in both modes.
+// was one of them. Many labels and messages had the opposite: fixed light
+// letters on a light page. So these take their colors from the theme, and the
+// theme's colors have to be readable on each other in both modes.
 const {
   '/src/routes/+layout.svelte': layout,
   '/src/lib/components/ToastContainer.svelte': toasts,
@@ -33,7 +34,7 @@ describe('pages and boxes that were dark in both modes', () => {
 
 describe('theme', () => {
   const theme = (selector: string) => {
-    const [, block] = layout.slice(layout.indexOf(selector)).match(/\{([^}]*)\}/)!;
+    const [, block] = layout.slice(layout.indexOf(selector)).replace(/\/\*.*?\*\//gs, '').match(/\{([^}]*)\}/)!;
     return Object.fromEntries([...block.matchAll(/--([\w-]+):\s*([^;]+);/g)].map(([, name, value]) => [name, value]));
   };
   const themes = { light: theme(':global([data-theme="light"])'), dark: theme(':global(:root)') };
@@ -66,12 +67,32 @@ describe('theme', () => {
     ['success', 'success-bg'],
     ['error', 'error-bg'],
     ['info', 'info-bg'],
+    ['warning', 'bg-elevated'],
+    ['warning', 'warning-bg'],
+    ['accent-ink', 'bg-elevated'],
+    ['accent-ink', 'bg-primary'],
   ];
   const cases = Object.entries(themes).flatMap(([mode, colors]) => pairs.map(([text, surface]) => ({ mode, text, surface, colors })));
 
   it.each(cases)('$mode: --$text can be read on --$surface', ({ text, surface, colors }) => {
     const on = over(parse(colors[surface]), parse(colors['bg-elevated']));
     expect(contrast(parse(colors[text]), on)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('both modes have the same variables', () => {
+    expect(Object.keys(themes.light).sort()).toEqual(Object.keys(themes.dark).sort());
+  });
+
+  it.each(Object.entries(themes))('%s: the chart colors can be read as labels of a stream', (_mode, colors) => {
+    const box = over([124, 106, 247, 0.07], parse(colors['bg-primary'])); // "Now playing" under Analytics
+    for (const color of ['sky', 'blue', 'violet', 'orange', 'yellow', 'green']) {
+      expect(contrast(parse(colors[`chart-${color}`]), box), color).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('color-mix() changes nothing in dark mode and leaves little of a dark-mode color in light mode', () => {
+    expect(themes.dark['dark-share']).toBe('100%');
+    expect(parseInt(themes.light['dark-share'])).toBeLessThan(30); // from 30 % on, some labels fall below 4.5
   });
 
   it('pop-up messages bring their card along: a film or a photo can be behind them', () => {

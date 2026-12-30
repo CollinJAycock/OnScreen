@@ -983,8 +983,8 @@
     margin-bottom: 0.3rem;
     /* Accent hue nudged toward the theme's text color so bright accents
        (amber, teal, green) stay legible on the near-white light-mode tile
-       while staying vivid on dark. */
-    color: color-mix(in srgb, var(--tile-accent) 78%, var(--text-primary));
+       (--dark-share) while staying vivid on dark. */
+    color: color-mix(in srgb, color-mix(in srgb, var(--tile-accent) 78%, var(--text-primary)) var(--dark-share), var(--text-primary));
   }
   .tile-name {
     font-size: 1rem;

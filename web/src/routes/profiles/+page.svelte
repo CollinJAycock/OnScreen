@@ -310,7 +310,7 @@
   }
   .btn-sm:hover { color: var(--text-secondary); border-color: rgba(255,255,255,0.15); }
   .btn-sm.save { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .btn-sm.danger:hover { color: #f87171; border-color: rgba(248,113,113,0.3); }
+  .btn-sm.danger:hover { color: var(--error); border-color: rgba(248,113,113,0.3); }
 
   .edit-inline { width: 100%; }
   .edit-inline input {

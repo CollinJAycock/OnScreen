@@ -123,7 +123,7 @@
           <div class="info-cell">
             <div class="info-title">{item.title}</div>
             <div class="info-meta">
-              <span class="type-badge" style="color:{badgeColor}; border-color:{badgeColor}">{badge ? $i18n(badge.labelKey) : item.type}</span>
+              <span class="type-badge" style="--type:{badgeColor}">{badge ? $i18n(badge.labelKey) : item.type}</span>
               {#if item.year}<span class="meta-year">{item.year}</span>{/if}
             </div>
           </div>
@@ -269,7 +269,8 @@
     text-transform: uppercase;
     letter-spacing: 0.06em;
     padding: 0.1rem 0.35rem;
-    border: 1px solid;
+    color: color-mix(in srgb, var(--type) var(--dark-share), var(--text-primary));
+    border: 1px solid var(--type);
     border-radius: 3px;
     opacity: 0.8;
   }

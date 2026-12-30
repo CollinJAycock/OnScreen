@@ -558,7 +558,7 @@
   .filter-row select { width: auto; min-width: 160px; }
 
   .banner { padding: 0.6rem 0.9rem; border-radius: 8px; font-size: 0.8rem; margin-bottom: 1.25rem; }
-  .banner.error { background: rgba(248,113,113,0.1); border: 1px solid rgba(248,113,113,0.2); color: #fca5a5; }
+  .banner.error { background: var(--error-bg); border: 1px solid rgba(248,113,113,0.2); color: var(--error); }
 
   .skeleton-block {
     background: linear-gradient(90deg, var(--bg-elevated) 25%, var(--bg-hover) 50%, var(--bg-elevated) 75%);
@@ -588,7 +588,7 @@
   .btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
   .btn.ghost { background: transparent; border-color: var(--border-strong); color: var(--text-secondary); }
   .btn.ghost:hover { background: var(--bg-hover); }
-  .btn.danger { background: rgba(248,113,113,0.12); color: #fca5a5; border-color: rgba(248,113,113,0.25); }
+  .btn.danger { background: var(--error-bg); color: var(--error); border-color: rgba(248,113,113,0.25); }
   .btn.danger:hover { background: rgba(248,113,113,0.22); }
   .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
@@ -614,7 +614,7 @@
   .row-meta { font-size: 0.7rem; color: var(--text-muted); display: flex; flex-wrap: wrap; column-gap: 0.35rem; row-gap: 0.1rem; }
   .row-meta + .row-meta { margin-top: 0.15rem; }
   .requester strong { color: var(--text-secondary); font-weight: 600; }
-  .decline-reason { color: #fca5a5; }
+  .decline-reason { color: var(--error); }
   .failure-reason { color: var(--error); font-size: 0.72rem; overflow-wrap: anywhere; }
   .row-actions { display: flex; flex-direction: column; gap: 0.4rem; align-items: stretch; flex-shrink: 0; min-width: 100px; }
 
@@ -626,12 +626,12 @@
     text-transform: uppercase;
     letter-spacing: 0.05em;
   }
-  .status-pending      { background: rgba(251,191,36,0.15); color: #fcd34d; }
+  .status-pending      { background: var(--warning-bg); color: var(--warning); }
   .status-approved     { background: rgba(124,106,247,0.15); color: var(--accent-text); }
-  .status-downloading  { background: rgba(96,165,250,0.15); color: #93c5fd; }
-  .status-available    { background: rgba(52,211,153,0.15); color: #6ee7b7; }
-  .status-declined     { background: rgba(248,113,113,0.15); color: #fca5a5; }
-  .status-failed       { background: rgba(248,113,113,0.15); color: #fca5a5; }
+  .status-downloading  { background: var(--info-bg); color: var(--info); }
+  .status-available    { background: var(--success-bg); color: var(--success); }
+  .status-declined     { background: var(--error-bg); color: var(--error); }
+  .status-failed       { background: var(--error-bg); color: var(--error); }
   /* Outlined rather than filled so it reads as a note on the status, not a
      second status. */
   .partial-pill {
@@ -639,8 +639,8 @@
     font-weight: 700;
     padding: 0.12rem 0.5rem;
     border-radius: 10px;
-    background: rgba(52,211,153,0.12);
-    color: #6ee7b7;
+    background: var(--success-bg);
+    color: var(--success);
     text-transform: uppercase;
     letter-spacing: 0.05em;
   }

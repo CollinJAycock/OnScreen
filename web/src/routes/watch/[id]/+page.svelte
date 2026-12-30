@@ -5437,11 +5437,11 @@
           {/if}
         </div>
         <div class="detail-tags" aria-label={$i18n('player.detail.yourRating')} style="align-items:center;gap:2px;">
-          <span style="margin-right:4px;opacity:0.7;">{$i18n('player.detail.yourRating')}</span>
+          <span style="margin-right:4px;">{$i18n('player.detail.yourRating')}</span>
           {#each [1, 2, 3, 4, 5] as s}
-            <button type="button" title="{s * 2}/10" aria-label={$i18n('player.detail.rateOutOf10', { n: s * 2 })}
+            <button type="button" class="rate-star" class:lit={(item.user_rating ?? 0) >= s * 2} title="{s * 2}/10" aria-label={$i18n('player.detail.rateOutOf10', { n: s * 2 })}
               on:click={() => setMyRating(s * 2)}
-              style="background:none;border:none;cursor:pointer;font-size:1.15rem;line-height:1;padding:0 1px;color:{(item.user_rating ?? 0) >= s * 2 ? '#f5c518' : '#555'};">&#9733;</button>
+              style="background:none;border:none;cursor:pointer;font-size:1.15rem;line-height:1;padding:0 1px;">&#9733;</button>
           {/each}
           {#if item.user_rating}
             <button type="button" on:click={clearMyRating} title={$i18n('player.detail.clearRating')}
@@ -6948,6 +6948,12 @@
     font-size: 0.8rem; color: var(--text-muted);
     margin-bottom: 0.4rem;
   }
+  .rate-star { color: var(--text-muted); }
+  /* Gold alone fades on a light page: a dark edge there, none in dark mode. */
+  .rate-star.lit {
+    color: #f5c518;
+    -webkit-text-stroke: 1px color-mix(in srgb, transparent var(--dark-share), var(--warning));
+  }
   /* IMDb / Rotten Tomatoes / Metacritic scores; the IMDb one links out. */
   .ext-rating { color: var(--text-muted); text-decoration: none; white-space: nowrap; }
   a.ext-rating:hover { color: var(--text-secondary); text-decoration: underline; }
@@ -7178,8 +7184,10 @@
     font-size: 0.6rem; font-weight: 700;
     letter-spacing: 0.04em;
     vertical-align: middle;
-    color: white;
+    color: var(--text-primary);
+    background: var(--bg-hover); /* PV, OAD: no color of their own */
   }
+  .ep-kind-pill:is(.ep-kind-ova, .ep-kind-ona, .ep-kind-special, .ep-kind-movie) { color: white; }
   .ep-kind-pill.ep-kind-ova     { background: #6c5ce7; } /* purple */
   .ep-kind-pill.ep-kind-ona     { background: #00b894; } /* teal */
   .ep-kind-pill.ep-kind-special { background: #e17055; } /* coral */
@@ -7461,14 +7469,14 @@
     background: var(--bg-elevated);
   }
   .match-result-info { flex: 1; min-width: 0; }
-  .match-result-title { font-size: 0.85rem; font-weight: 500; color: #ddd; }
+  .match-result-title { font-size: 0.85rem; font-weight: 500; color: var(--text-primary); }
   .match-result-meta {
     display: flex; gap: 0.5rem;
-    font-size: 0.75rem; color: #666;
+    font-size: 0.75rem; color: var(--text-secondary);
     margin-top: 0.15rem;
   }
   .match-result-summary {
-    font-size: 0.72rem; color: #555; line-height: 1.5;
+    font-size: 0.72rem; color: var(--text-muted); line-height: 1.5;
     margin-top: 0.3rem;
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -7477,18 +7485,18 @@
   }
   .match-empty {
     padding: 1.5rem; text-align: center;
-    font-size: 0.8rem; color: #444;
+    font-size: 0.8rem; color: var(--text-secondary);
   }
   .match-cancel {
     align-self: flex-end;
     background: none; border: 1px solid var(--border);
     border-radius: 6px; padding: 0.35rem 0.8rem;
-    color: #777; font-size: 0.78rem; cursor: pointer;
+    color: var(--text-secondary); font-size: 0.78rem; cursor: pointer;
   }
-  .match-cancel:hover { color: #bbb; border-color: rgba(255,255,255,0.15); }
+  .match-cancel:hover { color: var(--text-primary); border-color: var(--border-strong); }
 
-  .fix-match-btn--danger { color: #c66; border-color: rgba(204,102,102,0.3); }
-  .fix-match-btn--danger:hover { color: #e88; border-color: rgba(232,136,136,0.5); }
+  .fix-match-btn--danger { color: var(--error); border-color: rgba(204,102,102,0.3); }
+  .fix-match-btn--danger:hover { color: var(--error); border-color: rgba(232,136,136,0.5); }
 
   .poster-modal { max-width: 980px; }
   .poster-modal h2 {
@@ -7666,14 +7674,14 @@
     margin: 0 1.5rem 1rem;
     padding: 6px 14px;
     background: transparent;
-    border: 1px solid rgba(255,255,255,0.15);
+    border: 1px solid var(--border-strong);
     border-radius: 6px;
-    color: rgba(255,255,255,0.7);
+    color: color-mix(in srgb, var(--text-primary) 75%, transparent);
     font-size: 0.78rem;
     cursor: pointer;
     transition: border-color 0.15s, color 0.15s;
   }
-  .music-scan-btn:hover { border-color: rgba(124,106,247,0.5); color: #fff; }
+  .music-scan-btn:hover { border-color: rgba(124,106,247,0.5); color: var(--text-primary); }
   .music-scan-btn.running { opacity: 0.6; cursor: not-allowed; }
   .music-scan-btn:disabled { cursor: not-allowed; }
   .music-album-grid {
@@ -7710,16 +7718,16 @@
   .music-album-title {
     font-size: 0.85rem;
     font-weight: 500;
-    color: #e0e0e0;
+    color: color-mix(in srgb, #e0e0e0 var(--dark-share), var(--text-primary));
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .music-album-year {
     font-size: 0.75rem;
-    color: #666;
+    color: var(--text-secondary);
   }
-  .music-album-card:hover .music-album-title { color: #fff; }
+  .music-album-card:hover .music-album-title { color: var(--text-primary); }
 
   /* ── Double-tap ripple ───────────────────────────────── */
   .ripple-overlay {

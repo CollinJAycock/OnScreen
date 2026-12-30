@@ -175,8 +175,8 @@
   .icon.request_waiting { background: var(--bg-hover); color: var(--text-secondary); }
   .icon.request_approved { background: var(--success-bg); color: var(--success); }
   .icon.request_available { background: var(--success-bg); color: var(--success); }
-  .icon.request_problem { background: rgba(248, 113, 113, 0.12); color: #f87171; }
-  .icon.issue_reported { background: rgba(251, 191, 36, 0.12); color: #fbbf24; }
+  .icon.request_problem { background: var(--error-bg); color: var(--error); }
+  .icon.issue_reported { background: var(--warning-bg); color: var(--warning); }
   .icon.issue_resolved { background: var(--success-bg); color: var(--success); }
 
   .content {

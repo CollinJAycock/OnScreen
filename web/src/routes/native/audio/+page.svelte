@@ -401,8 +401,8 @@
   h2 { font-size: 1.1rem; margin: 0 0 0.75rem; }
   .hint { color: var(--text-muted); }
   .hint-warn {
-    background: color-mix(in oklab, var(--warning, orange) 12%, transparent);
-    border-left: 3px solid var(--warning, orange);
+    background: var(--warning-bg);
+    border-left: 3px solid var(--warning);
     padding: 0.6rem 0.8rem;
     margin-top: 0.5rem;
     border-radius: 4px;
@@ -440,7 +440,7 @@
   .status { display: flex; align-items: center; gap: 0.5rem; margin-top: 1rem; font-size: 0.85rem; }
   .status-dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; }
   .status-good { color: var(--text-primary); }
-  .status-good .status-dot { background: #4ade80; box-shadow: 0 0 6px rgba(74, 222, 128, 0.6); }
+  .status-good .status-dot { background: var(--success); box-shadow: 0 0 6px rgba(74, 222, 128, 0.6); }
   .status-ok { color: var(--text-secondary); }
   .status-ok .status-dot { background: var(--accent); }
   .status-muted { color: var(--text-muted); }

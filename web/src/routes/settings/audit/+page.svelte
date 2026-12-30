@@ -242,7 +242,7 @@
   }
   .action-success { background: var(--success-bg); color: var(--success); }
   .action-danger  { background: var(--error-bg); color: var(--error); }
-  .action-warn    { background: rgba(251,191,36,0.12);  color: #fcd34d; }
+  .action-warn    { background: var(--warning-bg); color: var(--warning); }
   .action-neutral { background: var(--accent-bg); color: var(--accent-text); }
 
   .load-more-wrap {

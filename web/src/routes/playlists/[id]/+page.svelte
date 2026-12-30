@@ -255,7 +255,7 @@
     font-size: 0.72rem; color: var(--text-muted); cursor: pointer;
   }
   .abs-toggle input { width: auto; margin: 0; }
-  .btn-delete:hover { color: #f87171; border-color: rgba(248,113,113,0.3); }
+  .btn-delete:hover { color: var(--error); border-color: rgba(248,113,113,0.3); }
 
   .edit-form { display: flex; gap: 0.5rem; align-items: center; flex: 1; flex-wrap: wrap; }
   .edit-form input {
@@ -338,7 +338,7 @@
     cursor: pointer;
     display: flex; align-items: center; justify-content: center;
   }
-  .remove:hover { color: #f87171; border-color: rgba(248,113,113,0.3); }
+  .remove:hover { color: var(--error); border-color: rgba(248,113,113,0.3); }
 
   .error-bar {
     background: var(--error-bg); border: 1px solid var(--error-bg); color: var(--error);

@@ -490,7 +490,7 @@
   .srv-actions { display: flex; gap: 0.4rem; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
 
   .kind-pill { font-size: 0.62rem; font-weight: 600; padding: 0.15rem 0.5rem; border-radius: 4px; text-transform: uppercase; letter-spacing: 0.05em; }
-  .kind-radarr { background: rgba(251,191,36,0.12); color: #fcd34d; }
+  .kind-radarr { background: var(--warning-bg); color: var(--warning); }
   .kind-sonarr { background: var(--info-bg); color: var(--info); }
   .default-pill { font-size: 0.62rem; padding: 0.15rem 0.5rem; border-radius: 4px; background: var(--success-bg); color: var(--success); text-transform: uppercase; letter-spacing: 0.05em; }
 
@@ -511,7 +511,7 @@
   .modal { background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 12px; padding: 1.5rem; max-width: 400px; width: 90%; }
   .modal-text { font-size: 0.92rem; font-weight: 600; color: var(--text-primary); margin-bottom: 0.35rem; }
   .modal-sub { font-size: 0.78rem; color: var(--text-muted); font-family: monospace; word-break: break-all; margin-bottom: 0.5rem; }
-  .modal-warn { font-size: 0.75rem; color: #fcd34d; margin-bottom: 1.25rem; }
+  .modal-warn { font-size: 0.75rem; color: var(--warning); margin-bottom: 1.25rem; }
   .modal-actions { display: flex; justify-content: flex-end; gap: 0.6rem; }
 
   @media (max-width: 600px) {

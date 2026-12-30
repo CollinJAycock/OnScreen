@@ -1669,7 +1669,7 @@
   .rg-preamp input { flex: 1; min-width: 0; }
   .rg-db { min-width: 3.6rem; text-align: right; font-variant-numeric: tabular-nums; }
   .rg-note { margin: 0; font-size: 0.7rem; color: var(--text-muted); line-height: 1.35; }
-  .rg-note.warn { color: var(--warning, #f59e0b); }
+  .rg-note.warn { color: var(--warning); }
   .rg-link { font-size: 0.7rem; color: var(--text-secondary); text-decoration: none; align-self: flex-start; }
   .rg-link:hover { color: var(--text-primary); text-decoration: underline; }
 
