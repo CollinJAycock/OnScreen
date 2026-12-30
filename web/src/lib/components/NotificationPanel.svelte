@@ -114,7 +114,7 @@
   .mark-all {
     background: none;
     border: none;
-    color: var(--accent);
+    color: var(--accent-ink);
     font-size: 0.68rem;
     font-weight: 500;
     cursor: pointer;
@@ -169,9 +169,9 @@
     color: var(--text-muted);
     margin-top: 1px;
   }
-  .icon.new_content { background: var(--accent-bg); color: var(--accent); }
+  .icon.new_content { background: var(--accent-bg); color: var(--accent-ink); }
   .icon.scan_complete { background: var(--success-bg); color: var(--success); }
-  .icon.request_pending { background: var(--accent-bg); color: var(--accent); }
+  .icon.request_pending { background: var(--accent-bg); color: var(--accent-ink); }
   .icon.request_waiting { background: var(--bg-hover); color: var(--text-secondary); }
   .icon.request_approved { background: var(--success-bg); color: var(--success); }
   .icon.request_available { background: var(--success-bg); color: var(--success); }

@@ -751,7 +751,7 @@
     text-decoration: none;
   }
   .hub-title-link:hover {
-    color: var(--accent);
+    color: var(--accent-ink);
   }
   .hub-scroll {
     display: flex;

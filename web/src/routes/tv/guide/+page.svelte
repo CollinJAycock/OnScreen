@@ -349,9 +349,9 @@
   }
 
   .empty { padding: 2rem; color: var(--text-muted); text-align: center; }
-  .empty a { color: var(--accent); }
+  .empty a { color: var(--accent-ink); }
   .legend { color: var(--text-muted); font-size: 0.75rem; margin-top: 0.75rem; text-align: center; }
-  .legend a { color: var(--accent); }
+  .legend a { color: var(--accent-ink); }
 
   .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.6); display: flex; align-items: center; justify-content: center; z-index: 100; }
   .modal { background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 10px; padding: 1.5rem; max-width: 520px; width: 90%; max-height: 80vh; overflow: auto; }

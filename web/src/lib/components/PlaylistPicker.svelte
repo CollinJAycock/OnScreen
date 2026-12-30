@@ -162,9 +162,9 @@
   }
   .playlist-row:hover { background: var(--bg-hover); }
   .playlist-row:disabled { opacity: 0.5; cursor: wait; }
-  .playlist-icon { color: var(--accent); font-size: 1rem; }
+  .playlist-icon { color: var(--accent-ink); font-size: 1rem; }
   .playlist-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .adding { color: var(--accent); font-size: 0.72rem; }
+  .adding { color: var(--accent-ink); font-size: 0.72rem; }
 
   .empty { padding: 1rem; text-align: center; color: var(--text-muted); font-size: 0.78rem; }
 

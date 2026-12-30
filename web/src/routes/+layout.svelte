@@ -1199,7 +1199,7 @@
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.05em;
-    color: var(--accent);
+    color: var(--accent-ink);
     background: var(--accent-bg);
     padding: 0.12rem 0.4rem;
     border-radius: 4px;
@@ -1272,7 +1272,7 @@
   }
   .switcher-pin-loading {
     font-size: 0.75rem;
-    color: var(--accent);
+    color: var(--accent-ink);
   }
 
   /* ── Mobile: bottom tab bar ────────────────────────────────────────────── */

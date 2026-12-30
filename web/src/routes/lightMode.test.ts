@@ -161,6 +161,13 @@ describe('theme', () => {
     expect(contrast(secondary, primary)).toBeGreaterThanOrEqual(1.6);
   });
 
+  it('violet text and icons use --accent-ink, except on what is dark in both modes', () => {
+    expect(filesWith((source) => /(?<![\w-])color:\s*var\(--accent[,)]/.test(source))).toEqual([
+      '/src/routes/libraries/[id]/+page.svelte', // buttons on a poster
+      '/src/routes/watch/[id]/+page.svelte', // the player
+    ]);
+  });
+
   it('pop-up messages bring their card along: a film or a photo can be behind them', () => {
     expect(toasts.match(/background: linear-gradient\(var\(--(success|error|info)-bg\), var\(--\1-bg\)\), var\(--bg-elevated\);/g)).toHaveLength(3);
   });

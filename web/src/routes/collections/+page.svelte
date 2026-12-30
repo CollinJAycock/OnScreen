@@ -263,9 +263,9 @@
   }
   .card:hover { border-color: rgba(124,106,247,0.3); background: rgba(124,106,247,0.05); }
 
-  .card-icon { font-size: 1.5rem; margin-bottom: 0.5rem; color: var(--accent); }
+  .card-icon { font-size: 1.5rem; margin-bottom: 0.5rem; color: var(--accent-ink); }
   .card-name { font-size: 0.82rem; font-weight: 600; color: var(--text-secondary); text-align: center; }
-  .smart-tag { margin-left: 0.35rem; font-size: 0.6rem; font-weight: 700; text-transform: uppercase; color: var(--accent); }
+  .smart-tag { margin-left: 0.35rem; font-size: 0.6rem; font-weight: 700; text-transform: uppercase; color: var(--accent-ink); }
 
   .card.genre { padding: 1rem; }
   .card.franchise { padding: 0 0 0.75rem; overflow: hidden; justify-content: flex-start; }

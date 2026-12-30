@@ -275,7 +275,7 @@
     background: none;
     border: none;
     padding: 0;
-    color: var(--accent);
+    color: var(--accent-ink);
     font-size: 0.78rem;
     cursor: pointer;
   }
@@ -323,7 +323,7 @@
     cursor: default;
   }
   .me-lock.locked {
-    color: var(--accent);
+    color: var(--accent-ink);
     opacity: 1;
     cursor: pointer;
   }
@@ -336,7 +336,7 @@
     cursor: pointer;
   }
   .me-lock.locking {
-    color: var(--accent);
+    color: var(--accent-ink);
     opacity: 0.7;
   }
   input,

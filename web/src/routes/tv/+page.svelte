@@ -126,7 +126,7 @@
   .page { padding: 2.5rem 2.5rem 4rem; max-width: 1400px; }
   .page-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; }
   .page-title { font-size: 1.1rem; font-weight: 700; color: var(--text-primary); letter-spacing: -0.02em; margin: 0; }
-  .guide-link { color: var(--accent); text-decoration: none; font-size: 0.85rem; }
+  .guide-link { color: var(--accent-ink); text-decoration: none; font-size: 0.85rem; }
   .guide-link:hover { text-decoration: underline; }
 
   .banner-error { background: var(--error-bg); border: 1px solid var(--error); color: var(--error); padding: 0.65rem 1rem; border-radius: 8px; font-size: 0.8rem; margin-bottom: 1.5rem; }
@@ -175,7 +175,7 @@
   .empty { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 6rem 2rem; gap: 0.5rem; }
   .empty-title { font-size: 1rem; font-weight: 600; color: var(--text-muted); }
   .empty-sub { font-size: 0.82rem; color: var(--text-muted); }
-  .empty-sub a { color: var(--accent); }
+  .empty-sub a { color: var(--accent-ink); }
 
   @media (max-width: 600px) { .page { padding: 1.25rem 1rem 3rem; } .grid { grid-template-columns: 1fr; } }
 </style>

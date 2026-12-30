@@ -146,7 +146,7 @@
   }
 
   a {
-    color: var(--accent, #60a5fa);
+    color: var(--accent-ink);
     text-decoration: underline;
     text-underline-offset: 2px;
   }

@@ -254,7 +254,7 @@
     font-size: 4rem; color: var(--text-muted); font-weight: 200;
   }
   .hero-meta { flex: 1; min-width: 0; }
-  .kind { text-transform: uppercase; font-size: 0.7rem; letter-spacing: 0.1em; color: var(--accent); margin-bottom: 0.5rem; }
+  .kind { text-transform: uppercase; font-size: 0.7rem; letter-spacing: 0.1em; color: var(--accent-ink); margin-bottom: 0.5rem; }
   .hero-meta h1 { font-size: 2.5rem; margin: 0 0 0.5rem; }
   .counts { color: var(--text-muted); font-size: 0.9rem; margin-bottom: 1rem; }
   .bio { color: var(--text-secondary); line-height: 1.5; max-width: 70ch; }

@@ -634,7 +634,7 @@
   .check-row > span { display: flex; flex-direction: column; gap: 0.2rem; }
   .check-title { font-size: 0.85rem; font-weight: 500; color: var(--text-primary); }
   .check-help { font-size: 0.75rem; color: var(--text-muted); line-height: 1.4; }
-  .check-help a { color: var(--accent); text-decoration: none; }
+  .check-help a { color: var(--accent-ink); text-decoration: none; }
   .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
   label, .field-heading { font-size: 0.75rem; font-weight: 500; color: var(--text-muted); }
 

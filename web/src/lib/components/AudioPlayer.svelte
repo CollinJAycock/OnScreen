@@ -1565,7 +1565,7 @@
     transition: color 0.12s;
   }
   .t-btn:hover { color: var(--text-primary); }
-  .t-btn.on { color: var(--accent); }
+  .t-btn.on { color: var(--accent-ink); }
   .t-btn.play {
     background: var(--text-primary); color: var(--bg-primary);
     border-radius: 999px; padding: 0.5rem;
@@ -1614,7 +1614,7 @@
     font-size: 0.62rem; font-weight: 700; letter-spacing: 0.04em; line-height: 1.4;
   }
   .rg-btn:hover { color: var(--text-primary); }
-  .rg-btn.on { color: var(--accent); border-color: var(--accent); }
+  .rg-btn.on { color: var(--accent-ink); border-color: var(--accent); }
   .rg-btn-mode { margin-left: 0.2rem; }
   .rg-menu, .ctl-menu {
     position: absolute; bottom: calc(100% + 10px); right: 0; z-index: 60;
@@ -1631,7 +1631,7 @@
     color: var(--text-secondary); font-size: 0.72rem; padding: 0.3rem 0;
   }
   .rg-mode:hover, .ctl-opt:hover { border-color: var(--accent); }
-  .rg-mode.active, .ctl-opt.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .rg-mode.active, .ctl-opt.active { border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 
   /* Listening controls: speed, bookmark, sleep timer. */
   .ctl-wrap { position: relative; display: inline-flex; }
@@ -1641,7 +1641,7 @@
     display: inline-flex; align-items: center; gap: 0.25rem;
   }
   .ctl-btn:hover { color: var(--text-primary); }
-  .ctl-btn.on { color: var(--accent); }
+  .ctl-btn.on { color: var(--accent-ink); }
   .rate-btn {
     border: 1px solid var(--border-strong); padding: 0.1rem 0.35rem;
     font-size: 0.68rem; font-weight: 700; line-height: 1.4; font-variant-numeric: tabular-nums;

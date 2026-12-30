@@ -215,7 +215,7 @@
   .dir-item:hover { background: var(--input-bg); color: var(--text-primary); }
   .dir-item span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .folder-ico { color: var(--text-muted); flex-shrink: 0; }
-  .dir-item:hover .folder-ico { color: var(--accent); }
+  .dir-item:hover .folder-ico { color: var(--accent-ink); }
   .chevron { color: var(--text-muted); flex-shrink: 0; }
   .dir-item:hover .chevron { color: var(--text-muted); }
 

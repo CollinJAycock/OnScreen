@@ -7504,7 +7504,7 @@
     display: flex; align-items: baseline; gap: 0.6rem; flex-wrap: wrap;
   }
   .poster-back {
-    background: none; border: none; color: var(--accent);
+    background: none; border: none; color: var(--accent-ink);
     font-size: 0.78rem; cursor: pointer; padding: 0;
   }
   .poster-back:hover { text-decoration: underline; }

@@ -177,7 +177,7 @@
   }
   .hero-meta { min-width: 0; flex: 1; }
   .kind {
-    font-size: 0.7rem; color: var(--accent); text-transform: uppercase;
+    font-size: 0.7rem; color: var(--accent-ink); text-transform: uppercase;
     letter-spacing: 0.08em; font-weight: 600; margin-bottom: 0.4rem;
   }
   .hero-meta h1 {
@@ -185,7 +185,7 @@
     margin: 0 0 0.5rem; line-height: 1.1;
   }
   .counts { font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 0.6rem; }
-  .feed-link, .empty a { color: var(--accent); text-decoration: none; }
+  .feed-link, .empty a { color: var(--accent-ink); text-decoration: none; }
   .feed-link:hover, .empty a:hover { text-decoration: underline; }
   .summary {
     font-size: 0.85rem; color: var(--text-secondary); line-height: 1.5;

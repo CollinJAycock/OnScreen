@@ -301,11 +301,11 @@
     width: 200px; height: 200px; object-fit: contain;
   }
   .hero-meta { flex: 1; min-width: 0; }
-  .kind { text-transform: uppercase; font-size: 0.7rem; letter-spacing: 0.1em; color: var(--accent); margin-bottom: 0.5rem; }
+  .kind { text-transform: uppercase; font-size: 0.7rem; letter-spacing: 0.1em; color: var(--accent-ink); margin-bottom: 0.5rem; }
   .hero-meta h1 { font-size: 2.5rem; margin: 0 0 0.4rem; line-height: 1.1; }
   .byline { color: var(--text-secondary); margin-bottom: 0.4rem; }
   .byline a { color: var(--text-secondary); text-decoration: none; }
-  .byline a:hover { color: var(--accent); }
+  .byline a:hover { color: var(--accent-ink); }
   .counts { color: var(--text-muted); font-size: 0.85rem; margin-bottom: 1rem; }
   .bio { color: var(--text-secondary); line-height: 1.5; max-width: 70ch; }
 
@@ -324,7 +324,7 @@
     border: 1px solid var(--border, rgba(255,255,255,0.2)); padding: 0.55rem 1.2rem;
     border-radius: 999px; font-size: 0.9rem; cursor: pointer;
   }
-  .btn-mix:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  .btn-mix:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-ink); }
   .btn-mix:disabled { opacity: 0.5; cursor: not-allowed; }
 
   .tracks { list-style: none; padding: 0; margin: 0;
@@ -355,7 +355,7 @@
     border-radius: 4px; opacity: 0;
   }
   .row:hover .info { opacity: 1; }
-  .info:hover:not(:disabled) { color: var(--accent); background: var(--bg-hover); }
+  .info:hover:not(:disabled) { color: var(--accent-ink); background: var(--bg-hover); }
   .info:disabled { cursor: not-allowed; }
   .row:hover:not(.disabled) { background: var(--bg-hover); }
   .row.playing { color: var(--accent-ink); }
@@ -368,12 +368,12 @@
   }
   .num:disabled { cursor: not-allowed; }
   .num-text { color: var(--text-muted); }
-  .num-play { display: none; color: var(--accent); }
+  .num-play { display: none; color: var(--accent-ink); }
   .row:hover .num-text { display: none; }
   .row:hover .num-play { display: inline; }
   .row.disabled:hover .num-text { display: inline; }
   .row.disabled:hover .num-play { display: none; }
-  .eq { color: var(--accent); }
+  .eq { color: var(--accent-ink); }
 
   .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dur { color: var(--text-muted); font-variant-numeric: tabular-nums; font-size: 0.85rem; }

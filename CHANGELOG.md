@@ -237,9 +237,10 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   longer fade into the page. The dialogs for resetting a user's password or
   two-factor sign-in no longer have black fields. No black band runs over a
   page any more while it loads. Some main buttons no longer lose their label
-  under the mouse. Grey text is a little darker. Dark mode looks almost the
-  same: some reds are lighter, and the danger zone in a library's settings,
-  which was hard to read there too, is clear now.
+  under the mouse. Grey text is a little darker. So are violet links and
+  labels. Dark mode looks almost the same: some reds are lighter, and the
+  danger zone in a library's settings, which was hard to read there too, is
+  clear now.
 - In a phone's browser, the app's menu bar no longer covers the video
   player's buttons, and the ones that didn't fit now go on a second row.
 - **A converted video that was paused for more than half an hour** could stop

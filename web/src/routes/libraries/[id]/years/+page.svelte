@@ -100,7 +100,7 @@
     background: none; border: none; color: var(--text-primary);
     font-size: 1.1rem; font-weight: 600; cursor: pointer; padding: 0;
   }
-  .decade-btn:hover { color: var(--accent); text-decoration: underline; }
+  .decade-btn:hover { color: var(--accent-ink); text-decoration: underline; }
   .grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));

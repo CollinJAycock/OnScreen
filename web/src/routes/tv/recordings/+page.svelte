@@ -243,7 +243,7 @@
   .page { padding: 2rem 2.5rem; max-width: 1100px; margin: 0 auto; }
   .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; }
   h1 { font-size: 1.15rem; font-weight: 700; margin: 0; color: var(--text-primary); }
-  .back-link { color: var(--accent); text-decoration: none; font-size: 0.85rem; }
+  .back-link { color: var(--accent-ink); text-decoration: none; font-size: 0.85rem; }
 
   .tabs { display: flex; gap: 0; border-bottom: 1px solid var(--border); margin-bottom: 1.5rem; }
   .tab {

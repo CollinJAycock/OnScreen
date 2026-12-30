@@ -70,7 +70,7 @@
   .tone-error   .dl-chip { background: var(--error-bg); color: var(--error); }
 
   .tone-info    .dl-bar { color: var(--info); }
-  .tone-accent  .dl-bar { color: var(--accent); }
+  .tone-accent  .dl-bar { color: var(--accent-ink); }
   .tone-success .dl-bar { color: var(--success); }
   .tone-warn    .dl-bar { color: var(--warning); }
   .tone-error   .dl-bar { color: var(--error); }

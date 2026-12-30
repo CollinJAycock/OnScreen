@@ -2401,7 +2401,7 @@
   .empty-t { font-size: 0.9rem; font-weight: 600; color: var(--text-muted); }
   .empty-s { font-size: 0.78rem; color: var(--text-muted); margin-bottom: 1rem; }
   .clear-link {
-    background: none; border: none; color: var(--accent); font-size: 0.8rem; cursor: pointer;
+    background: none; border: none; color: var(--accent-ink); font-size: 0.8rem; cursor: pointer;
     text-decoration: underline;
   }
 
