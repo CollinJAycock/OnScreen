@@ -238,9 +238,12 @@ of switching between them.
 - **Allow downloads** (off by default);
 - **labels** to exclude.
 
-**On the home server**, a linked library appears in Settings › Libraries. No
-one sees it until the admin grants it, as with a private library. Each viewer's
-own rating ceiling, labels and watch limits apply on top.
+**On the home server**, the link page lists what the other server shares, and
+the admin adds the libraries they want. Each becomes a private library: no one
+else sees it until the admin grants it. Each viewer's own rating ceiling,
+labels and watch limits apply on top. The admin can rename a linked library,
+put labels on its titles and add them to collections; everything else about it
+is changed on the server it comes from.
 
 **No passing on:** a linked library can't be shared again.
 
@@ -258,33 +261,54 @@ fast and still works while B is off. Linked libraries are ordinary rows:
 | `links` (new) | The peer: name, key, addresses, status, limits, last seen |
 | `link_shares` (new, on B) | Which libraries, with which limits |
 | `libraries.link_id` (new column) | Marks a library as linked |
-| `link_items` (new) | Local id ↔ B's id for items and files, and what's hidden as a duplicate |
+| `link_items` (new) | Local id ↔ B's id, the hash it was copied at, and what's hidden as a duplicate |
 | `media_files.file_path` | `link://<link>/<file id>` in place of a path |
 
-- **Sync** runs when the link comes up and every 15 minutes: changed items, a
-  list of removed ones, and a cursor. An unknown cursor means a full resync.
+- **Sync compares, then fetches.** For each library B sends a list of what A
+  may see: 25 bytes for each title, with a hash of everything that would be
+  sent for it. A fetches only the titles whose hash differs, 100 at a time, and
+  removes those not in the list. There is no cursor and no log of changes to
+  get out of step: a missed message, a new rating limit, a restored backup and
+  a first copy are all the same operation. When nothing changed, B answers
+  "same as before" without sending the list. The hashes are keyed with a secret
+  of B's, so A can't use them to test guesses about what B doesn't send.
+- **It runs** when the link comes up, when B says something changed (usually
+  within a second; once a minute if B keeps saying so), and every 15 minutes.
+  Each server is copied separately, so a slow one doesn't hold up the others.
+- **Ids are worked out, not assigned.** A title's id on A is a hash of B's key
+  and B's id. So the same title always has the same id, watch history survives
+  a library being withdrawn and shared again, and B can't choose an id that
+  belongs to one of A's own titles or another server's.
 - **Copied with each title:** details, external ids, ratings, streams,
-  chapters, intro and credits markers, loudness, and whether an MP4 can start
-  before it has fully loaded (today the title page opens the file to find out).
-  A never analyses B's files.
+  chapters, intro and credits markers, and loudness. Not B's labels, which may
+  be private. A never analyses B's files. (Whether an MP4 can start before it
+  has fully loaded comes with playing.)
 - **Fetched when needed, then cached by A:** artwork, seek previews and
-  subtitles. B extracts subtitles held inside a film, because doing it from A
-  would pull the whole film over the link.
-- **Shared types at first:** films, shows, anime and music. Audiobooks, books
-  and photos come later.
+  subtitles. Artwork is kept for a month, and removed as soon as its title is.
+  B extracts subtitles held inside a film, because doing it from A would pull
+  the whole film over the link.
+- **Shared types at first:** films, shows, anime, cartoons and music.
+  Audiobooks, books and photos come later.
 
 **The main risk is a background job treating a linked library as local files.**
 These must skip linked libraries: scanning, metadata refresh, missing-file
 clean-up, integrity checks, seek previews, intro detection, loudness, subtitle
 OCR and downloads, NFO files, pre-encoding, art refresh, and duplicate
 detection by hash. So must editing, matching and deleting from the item page.
-Each gets the check in its query, and one test runs every scheduled task
-against a linked library and fails if anything changed or any file was
-requested.
+Each gets the check in its query, and one test runs the query of every such job
+against a library and its linked copy: it must find work in the first and none
+in the second. Another fails when a new library, title or file route hasn't
+been sorted into those that work on a linked title and those that refuse it.
 
 **Duplicates:** a film or album A already has is hidden, by external id. A show
 is hidden only if A has every episode B has; otherwise both appear, B's marked
-with its server's name, so no episode gets lost.
+with its server's name, so no episode gets lost. A copy counts only if everyone
+who can see the linked library can see that copy too; otherwise someone could
+lose both.
+
+**Measured** on one PC: a first copy of 64,000 titles takes 20 s, a check that
+finds nothing new 1 s, and looking for duplicates among as many of A's own
+titles half a second.
 
 ## 5. Playing
 
@@ -319,7 +343,7 @@ file through the media store, where S3 storage plugs in today:
 |---|---|
 | B is off | Its titles stay listed, marked offline. Play says which server can't be reached |
 | Either admin unlinks | The key is removed, the connection closes, streams stop. A removes the library, as when a library is deleted |
-| B stops sharing a library | New requests are refused at once; A removes it at the next sync |
+| B stops sharing a library | New requests are refused at once, and A hides its titles and pictures within seconds. The empty library stays, marked, until A's admin removes it, so who may see it and their history are still there if B shares it again |
 | The servers run different versions | They agree on a protocol version when connecting; unknown fields and types are skipped. Too far apart: the link says which one to update |
 | A's connection is slow for a viewer who is away | A converts for them, as with its own films |
 
@@ -345,7 +369,9 @@ file through the media store, where S3 storage plugs in today:
 
 Apps don't change, but policies still apply. Amazon has rejected builds over
 media from third-party sources, so the server hides linked libraries from the
-Fire TV app, which it can recognise by its client name.
+Fire TV app. The Android apps say which one they are from v3.3.0 on
+(`X-OnScreen-App`). Older ones can't be told apart, so the server hides linked
+libraries from all of them until they are updated.
 
 ## Phases
 
