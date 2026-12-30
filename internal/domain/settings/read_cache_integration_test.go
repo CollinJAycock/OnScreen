@@ -40,6 +40,14 @@ func TestService_PublicReadKeysCached_Integration(t *testing.T) {
 	if got := svc.OIDC(ctx); got.ClientID != "a" {
 		t.Fatalf("OIDC within the TTL = %+v, want the cached config", got)
 	}
+	// Settings asks first what can't be read. After that it sees what the other
+	// instance has just stored: its page sends back what it was shown.
+	if _, err := svc.Unreadable(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.OIDC(ctx); got.ClientID != "" {
+		t.Fatalf("OIDC in Settings = %+v, want what is stored", got)
+	}
 	// A write through the Service shows on the very next read.
 	if err := svc.SetOIDC(ctx, OIDCConfig{Enabled: true, IssuerURL: "https://idp.example", ClientID: "b"}); err != nil {
 		t.Fatal(err)

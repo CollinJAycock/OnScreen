@@ -80,3 +80,18 @@ func TestTOTPReplayGuard_ErrorsWhenValkeyDown(t *testing.T) {
 		t.Fatal("an unreachable Valkey must surface an error so the caller falls back")
 	}
 }
+
+// A code is spent for every instance even if the client has left by then. With
+// an error the caller would ask only its own process, and on another instance
+// the same code would pass once more.
+func TestTOTPReplayGuard_AfterTheRequestEnded(t *testing.T) {
+	g, _ := newTestReplayGuard(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	u := uuid.New()
+	for i, want := range []bool{true, false} {
+		if got, err := g.ConsumeTOTPStep(ctx, u, 100); err != nil || got != want {
+			t.Fatalf("use %d: fresh=%v err=%v, want %v", i+1, got, err, want)
+		}
+	}
+}

@@ -72,6 +72,18 @@ func (e *Encryptor) DecryptContext(encoded, context string) (string, error) {
 	return e.open(encoded, []byte(context))
 }
 
+// PlaintextLen returns the length of the text in a value from Encrypt or
+// EncryptContext, or -1 if it isn't one. It takes no key: GCM doesn't hide the
+// length, only the nonce in front and the tag at the end add to it.
+func PlaintextLen(encoded string) int {
+	const nonce, tag = 12, 16
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(data) < nonce+tag {
+		return -1
+	}
+	return len(data) - nonce - tag
+}
+
 func (e *Encryptor) seal(plaintext string, aad []byte) (string, error) {
 	nonce := make([]byte, e.gcm.NonceSize())
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {

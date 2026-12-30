@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -39,6 +40,26 @@ type storageSettingDTO struct {
 	PathPrefix   string            `json:"path_prefix"`
 	CDNBaseURL   string            `json:"cdn_base_url"`
 	PathMappings map[string]string `json:"path_mappings"`
+	Unreadable   bool              `json:"unreadable"` // stored, but not with this SECRET_KEY; read-only
+}
+
+// storageBody and storageTestBody are the answers of GET /settings/storage and
+// POST /settings/storage/test: the fields under "data", like every other answer,
+// and again at the top level (as in watchStatusBody). Until v3.3 they were only
+// there. The web app reads "data", so its page opened empty. A script that sends
+// back what it got would clear the settings if the old form were gone.
+type storageBody struct {
+	storageSettingDTO
+	Data storageSettingDTO `json:"data"`
+}
+
+type storageTestBody struct {
+	storageTestResult
+	Data storageTestResult `json:"data"`
+}
+
+func writeStorageTest(w http.ResponseWriter, r *http.Request, res storageTestResult) {
+	respond.JSON(w, r, http.StatusOK, storageTestBody{storageTestResult: res, Data: res})
 }
 
 func toStorageDTO(cfg settings.StorageConfig) storageSettingDTO {
@@ -284,7 +305,15 @@ func (h *SettingsHandler) validatePathMappings(ctx context.Context, in map[strin
 
 // GetStorage handles GET /settings/storage.
 func (h *SettingsHandler) GetStorage(w http.ResponseWriter, r *http.Request) {
-	respond.JSON(w, r, http.StatusOK, toStorageDTO(h.svc.Storage(r.Context())))
+	unreadable, err := h.svc.Unreadable(r.Context())
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "get storage config", "err", err)
+		respond.InternalError(w, r)
+		return
+	}
+	dto := toStorageDTO(h.svc.Storage(r.Context()))
+	dto.Unreadable = slices.Contains(unreadable, "storage")
+	respond.JSON(w, r, http.StatusOK, storageBody{storageSettingDTO: dto, Data: dto})
 }
 
 // UpdateStorage handles PUT /settings/storage. It persists the config, then
@@ -292,12 +321,48 @@ func (h *SettingsHandler) GetStorage(w http.ResponseWriter, r *http.Request) {
 // restart. A config that saves but fails to initialise (bad endpoint/creds) is
 // reported as a 400 — the row is still written so the admin can correct it.
 func (h *SettingsHandler) UpdateStorage(w http.ResponseWriter, r *http.Request) {
-	var dto storageSettingDTO
-	if err := json.NewDecoder(r.Body).Decode(&dto); err != nil {
+	var body struct {
+		storageSettingDTO
+		Unreadable *bool `json:"unreadable"` // as the sender's page got it from GET
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		respond.BadRequest(w, r, "invalid request body")
 		return
 	}
-	ctx := r.Context()
+	ctx, dto := r.Context(), body.storageSettingDTO
+	unreadable, err := h.svc.Unreadable(ctx)
+	if err != nil {
+		h.logger.ErrorContext(ctx, "update storage config", "err", err)
+		respond.InternalError(w, r)
+		return
+	}
+	var seen *[]string
+	if body.Unreadable != nil {
+		seen = &[]string{}
+		if *body.Unreadable {
+			seen = &[]string{"storage"}
+		}
+	}
+	// The backend and TLS alone are the form's defaults, not something entered.
+	untouched := false
+	err = keepUnreadable(unreadable, seen, []sealedEntry{{name: "storage",
+		core:    []*string{&dto.Endpoint, &dto.Bucket, &dto.AccessKey},
+		secrets: []*string{&dto.SecretKey},
+		more:    []*string{&dto.Region, &dto.MediaRoot, &dto.PathPrefix, &dto.CDNBaseURL},
+		on:      dto.Enabled || len(dto.PathMappings) > 0,
+		leave:   func() { untouched = true }}})
+	var incomplete *incompleteEntryError
+	switch {
+	case errors.As(err, &incomplete):
+		respond.ValidationErrorT(w, r, "error.storage.unreadable", nil)
+		return
+	case err != nil:
+		refuseSave(w, r, err)
+		return
+	case untouched:
+		respond.NoContent(w)
+		return
+	}
 	cfg := storageFromDTO(dto, h.svc.Storage(ctx))
 
 	mappings, err := h.validatePathMappings(ctx, cfg.PathMappings)
@@ -362,7 +427,7 @@ func (h *SettingsHandler) TestStorage(w http.ResponseWriter, r *http.Request) {
 
 	store, err := BuildMediaStore(cfg)
 	if err != nil {
-		respond.JSON(w, r, http.StatusOK, storageTestResult{Error: err.Error()})
+		writeStorageTest(w, r, storageTestResult{Error: err.Error()})
 		return
 	}
 
@@ -371,15 +436,15 @@ func (h *SettingsHandler) TestStorage(w http.ResponseWriter, r *http.Request) {
 		Ping(context.Context) error
 	})
 	if !ok {
-		respond.JSON(w, r, http.StatusOK, storageTestResult{OK: true})
+		writeStorageTest(w, r, storageTestResult{OK: true})
 		return
 	}
 
 	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := pinger.Ping(pctx); err != nil {
-		respond.JSON(w, r, http.StatusOK, storageTestResult{Error: err.Error()})
+		writeStorageTest(w, r, storageTestResult{Error: err.Error()})
 		return
 	}
-	respond.JSON(w, r, http.StatusOK, storageTestResult{OK: true})
+	writeStorageTest(w, r, storageTestResult{OK: true})
 }

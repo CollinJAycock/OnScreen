@@ -244,6 +244,10 @@ func (s *stubSettingsService) OMDbDailyLimit(_ context.Context) int             
 func (s *stubSettingsService) SetOMDbDailyLimit(_ context.Context, _ int) error    { return nil }
 func (s *stubSettingsService) FanartTVAPIKey(_ context.Context) string             { return "" }
 func (s *stubSettingsService) SetFanartTVAPIKey(_ context.Context, _ string) error { return nil }
+func (s *stubSettingsService) Unreadable(_ context.Context) ([]string, error)      { return []string{}, nil }
+func (s *stubSettingsService) ForgetUnreadable(_ context.Context, _ []string) ([]string, error) {
+	return nil, nil
+}
 func (s *stubSettingsService) ArrAPIKey(_ context.Context) string                  { return "" }
 func (s *stubSettingsService) SetArrAPIKey(_ context.Context, _ string) error      { return nil }
 func (s *stubSettingsService) ArrPathMappings(_ context.Context) map[string]string { return nil }

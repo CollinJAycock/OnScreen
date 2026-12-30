@@ -2445,6 +2445,7 @@ export interface StorageSettings {
   path_prefix: string;       // prefix inside the bucket
   cdn_base_url: string;      // optional CDN origin for signed URLs
   path_mappings: Record<string, string>; // local backend: from→to prefix remap (multi-site DR)
+  unreadable?: boolean;      // stored, but not with the server's SECRET_KEY: the rest looks empty. Sent back: see settingsApi.update
 }
 
 export interface StorageTestResult {
@@ -2478,6 +2479,7 @@ export interface TLSStatus {
   source: 'env-file' | 'uploaded' | 'none';
   subject?: string;
   not_after?: string;
+  unreadable?: boolean; // one is stored, but not with the server's SECRET_KEY
 }
 
 export interface NodeSettings {
@@ -2555,6 +2557,9 @@ export interface ServerSettings {
   otel: OTelSettings;
   general: GeneralSettings;
   requests: RequestSettings;
+  /** Stored, but not with the SECRET_KEY the server has now: "tmdb_api_key",
+   *  "oidc", "storage"… They look empty above. */
+  unreadable?: string[];
 }
 
 /** The Last.fm API account users' Last.fm scrobbling runs under. The key is
@@ -2695,7 +2700,11 @@ export interface WorkerCredentials {
 
 export const settingsApi = {
   get: () => api.get<ServerSettings>('/settings'),
-  update: (body: Partial<ServerSettings>) => api.patch<void>('/settings', body),
+  /** `unreadable`: the list this page got from get(). If it is no longer right,
+   *  the page shows something else than what is stored, and the server refuses
+   *  (409 SETTINGS_CHANGED) instead of overwriting it. forget_unreadable clears
+   *  entries of that list; saving them empty doesn't. */
+  update: (body: Partial<ServerSettings> & { forget_unreadable?: string[] }) => api.patch<void>('/settings', body),
   getEncoders: () => api.get<EncoderInfo>('/settings/encoders'),
   getWorkers: () => api.get<WorkerInfo[]>('/settings/workers'),
   getFleet: () => api.get<FleetStatus>('/settings/fleet'),

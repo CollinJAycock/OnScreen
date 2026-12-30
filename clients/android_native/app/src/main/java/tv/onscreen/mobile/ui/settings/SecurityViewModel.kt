@@ -80,7 +80,7 @@ class SecurityViewModel @Inject constructor(
             _state.value = try {
                 SecurityUiState.Recovery(auth.totpActivate(code.trim()).recovery_codes)
             } catch (e: Exception) {
-                cur.copy(error = e.message.orRes(R.string.security_code_mismatch))
+                cur.copy(error = e.serverMessage().orRes(R.string.security_code_mismatch))
             } finally {
                 _busy.value = false
             }
@@ -100,7 +100,7 @@ class SecurityViewModel @Inject constructor(
                 auth.totpDisable(code.trim())
                 loadStatus()
             } catch (e: Exception) {
-                _state.value = cur.copy(error = e.message.orRes(R.string.security_code_mismatch))
+                _state.value = cur.copy(error = e.serverMessage().orRes(R.string.security_code_mismatch))
             } finally {
                 _busy.value = false
             }
