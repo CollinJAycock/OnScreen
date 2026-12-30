@@ -265,7 +265,7 @@ API change lands only when every first-party client moves with it — see
   new name, and so do its author and its series. If you move only some of its files, or put them
   into the folder of another book, their chapters go there with their progress. A title that you
   have edited stays. All that also goes for an audiobook in a single file, and it can get a folder
-  of its own, too.
+  of its own, too. If chapters get other numbers, in their names or tags, their order follows.
 - **Apps and pages show a new poster at once.** Posters and covers were kept for a week, so
   the apps went on showing the old one, and so did the home page for a show, the player
   bar, favourites, playlists, the search and other lists. Kodi never showed the new one.
