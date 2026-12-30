@@ -1006,6 +1006,10 @@ func TestIntegration_ReplacedFile_RenamedKeepsItsRow(t *testing.T) {
 			f.scan()
 			f.exec(`INSERT INTO media_items (library_id, type, title, sort_title, parent_id, poster_path)
 				SELECT library_id, type, 'Another Title', 'Another Title', parent_id, poster_path FROM media_items WHERE title = 'Book' AND type = 'audiobook'`)
+			if tc.renamed == "Author/Another Title.m4b" { // that is there, in another format
+				f.write("Author/Another Title.mp3")
+				f.scan()
+			}
 			before := f.row(old)
 			f.use(before.MediaItemID)
 			f.exec(`INSERT INTO external_subtitles (file_id, language, storage_path, source) VALUES ($1, 'en', 'x.srt', 'test')`, before.ID)
