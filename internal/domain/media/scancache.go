@@ -71,7 +71,17 @@ type ScanCache struct {
 
 	added map[uuid.UUID]map[string]*AlbumFile // see addToAlbum
 
-	made sync.Map // what this scan has made of audiobooks, by ID
+	made    sync.Map // what this scan has made of audiobooks, by ID
+	claimed sync.Map // the rows that this scan has moved to where the files are now, by ID
+}
+
+// claimFile reports whether the row of a file is still to be had: a scan moves each only once.
+func (c *ScanCache) claimFile(id uuid.UUID) bool {
+	if c == nil {
+		return true
+	}
+	_, claimed := c.claimed.LoadOrStore(id, true)
+	return !claimed
 }
 
 // hasMade reports whether this scan has made an item of an audiobook.

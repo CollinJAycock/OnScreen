@@ -345,6 +345,29 @@ func TestMoveMissingFile_TheMostAlike(t *testing.T) {
 	}
 }
 
+// The row of a file that a scan has just moved is missing until the file is stored. Another file with the same
+// content doesn't get it in that moment.
+func TestMoveMissingFile_OnlyOnce(t *testing.T) {
+	q := newMockQuerier()
+	for _, path := range []string{"/Austen/Emma/00.mp3", "/Austen/Persuasion/00.mp3"} {
+		q.filesByHash["intro"] = append(q.filesByHash["intro"], File{ID: uuid.New(), FilePath: path, Status: "active"})
+	}
+	cache := NewScanCache(0)
+	cache.FileGone = func(_ context.Context, path string) bool { return !strings.Contains(path, "(") }
+	ctx, svc := WithScanCache(context.Background(), cache), NewService(q, q, slog.New(slog.DiscardHandler))
+	for _, tc := range []struct{ to, from string }{
+		{"/Austen/Emma (1815)/00.mp3", "/Austen/Emma/00.mp3"},
+		{"/Austen/Persuasion (1817)/00.mp3", "/Austen/Persuasion/00.mp3"},
+	} {
+		if _, from, err := svc.MoveMissingFile(ctx, uuid.New(), "intro", tc.to); err != nil || from != tc.from {
+			t.Errorf("%s was %s, %v, want %s", tc.to, from, err, tc.from)
+		}
+	}
+	if _, from, err := svc.MoveMissingFile(ctx, uuid.New(), "intro", "/Austen/Lady Susan (1871)/00.mp3"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a third one was %s, %v; there were only two", from, err)
+	}
+}
+
 func TestAlike(t *testing.T) {
 	for _, tc := range []struct {
 		a, b string

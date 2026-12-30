@@ -1384,6 +1384,9 @@ func (s *Service) MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash
 		if renamed && !cache.gone(ctx, f.FilePath) {
 			continue // the new file is a copy
 		}
+		if !cache.claimFile(f.ID) {
+			continue // it is another file's by now, and only missing until that is stored
+		}
 		moved, err := s.rw.MoveMissingFile(ctx, f.ID, f.FilePath, path)
 		if errors.Is(mapNotFound(err), ErrNotFound) {
 			continue // another copy was quicker
