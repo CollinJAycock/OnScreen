@@ -342,3 +342,82 @@ func TestPGStore_Outposts_Integration(t *testing.T) {
 		t.Errorf("a code whose only account is gone: %v, want ErrInviteInvalid", err)
 	}
 }
+
+func TestPGStore_KindsAndRemovedOutposts_Integration(t *testing.T) {
+	pool := testdb.New(t)
+	ctx, s, now := t.Context(), NewPGStore(pool), time.Now()
+	var anna uuid.UUID
+	if err := pool.QueryRow(ctx, `INSERT INTO users (username) VALUES ('anna') RETURNING id`).Scan(&anna); err != nil {
+		t.Fatal(err)
+	}
+	box := Peer{Name: "Cabin", Fingerprint: Fingerprint{7}, Kind: KindOutpost}
+	setUp := func() Peer {
+		t.Helper()
+		sec, _ := NewSecret()
+		inv, err := s.CreateOutpostInvite(ctx, sec, uuid.Nil, now.Add(time.Hour), Household{Accounts: []uuid.UUID{anna}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := s.ClaimInvite(ctx, inv.ID, sec, box, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	removed := func(want int) {
+		t.Helper()
+		got, err := s.Removed(ctx)
+		if err != nil || len(got) != want || want == 1 && got[0] != box.Fingerprint {
+			t.Errorf("removed: %v, %v; want %d", got, err, want)
+		}
+	}
+	asServer := box
+	asServer.Kind = KindServer
+	invite := func() (Peer, error) {
+		t.Helper()
+		sec, _ := NewSecret()
+		inv, err := s.CreateInvite(ctx, sec, uuid.Nil, now.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.ClaimInvite(ctx, inv.ID, sec, asServer, now)
+	}
+
+	p := setUp()
+	if _, err := invite(); !errors.Is(err, ErrInviteInvalid) {
+		t.Errorf("an outpost used an ordinary invite: %v", err)
+	}
+	if _, err := s.SavePeer(ctx, asServer); !errors.Is(err, ErrOtherKind) {
+		t.Errorf("an ordinary code of an outpost: %v", err)
+	}
+	if got, err := s.Peer(ctx, p.ID); err != nil || got.Kind != KindOutpost || got.Status != StatusActive {
+		t.Errorf("after that: %+v, %v", got, err)
+	}
+	removed(0)
+	if _, err := s.Remove(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	removed(1)
+	p = setUp()
+	removed(0)
+
+	// It ended the link itself, and is an ordinary server from now on.
+	if err := s.End(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := invite(); err != nil || got.Kind != KindServer || got.Status != StatusAwaitingApproval {
+		t.Errorf("an ordinary invite after the end: %+v, %v", got, err)
+	}
+	if _, err := s.Remove(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	removed(0) // other servers aren't kept in mind
+
+	// Two setup codes at the same moment.
+	if _, err := s.SavePeer(ctx, Peer{Name: "Main", Fingerprint: Fingerprint{8}, Kind: KindMain}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SavePeer(ctx, Peer{Name: "Another", Fingerprint: Fingerprint{9}, Kind: KindMain}); !errors.Is(err, ErrHasMain) {
+		t.Errorf("a second main server: %v", err)
+	}
+}

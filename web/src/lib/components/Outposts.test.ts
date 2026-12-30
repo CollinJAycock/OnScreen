@@ -49,6 +49,15 @@ describe('Outposts', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Save' })).toBeNull());
   });
 
+  it('warns before an admin is put on a box in another home', async () => {
+    api.get.mockResolvedValue(view({ outposts: [], people: people.map((p) => ({ ...p, admin: p.username === 'cleo' })) }));
+    render(Outposts);
+    await fireEvent.click(await screen.findByRole('checkbox', { name: 'ben' }));
+    expect(screen.queryByText(/an admin here/)).toBeNull();
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'cleo' }));
+    expect(screen.getByText(/cleo: an admin here/)).toBeTruthy();
+  });
+
   it('asks before it removes one', async () => {
     api.remove.mockResolvedValue(undefined);
     render(Outposts);

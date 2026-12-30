@@ -1,7 +1,7 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { onMount } from 'svelte';
-  import { authApi, api, userApi, ApiRequestError, takeAuthNotice } from '#lib/api.ts';
+  import { authApi, api, userApi, outpostApi, ApiRequestError, takeAuthNotice } from '#lib/api.ts';
   import { applyAccountLocale, t, i18n } from '#lib/i18n/index.svelte.ts';
   import LanguagePicker from '#lib/components/LanguagePicker.svelte';
   import CodeSignIn from '#lib/components/CodeSignIn.svelte';
@@ -22,6 +22,7 @@
   let setupRequired = false;
   let outpost = false; // a code can be approved on its main server
   let withCode = false;
+  let main = ''; // the server this is an outpost of, so that people see whose it is
   let forgotEnabled = false;
   // Two-factor step: set when login returns totp_required. The password
   // form is swapped for a code entry that posts against the challenge.
@@ -69,6 +70,7 @@
         return;
       }
       outpost = !!status.outpost;
+      if (outpost) outpostApi.status().then((s) => { main = s.main ?? ''; }).catch(() => {});
     } catch { /* proceed to login */ }
 
     const params = new URLSearchParams(window.location.search);
@@ -218,7 +220,7 @@
       <img src="/favicon-96x96.png" alt="OnScreen" width="40" height="40" class="logo-icon" />
       <h1>OnScreen</h1>
     </div>
-    <p class="subtitle">{totpRequired ? $i18n('login.twoFactor') : $i18n('login.subtitle')}</p>
+    <p class="subtitle">{totpRequired ? $i18n('login.twoFactor') : main ? $i18n('login.outpostOf', { main }) : $i18n('login.subtitle')}</p>
 
     {#if desktop}
       <div class="server-line">

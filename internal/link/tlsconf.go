@@ -24,6 +24,7 @@ var (
 	errKeyType   = errors.New("link: the other server's key type isn't supported")
 	errNotPaired = errors.New("link: not a paired server")
 	errProtocol  = errors.New("link: the other server doesn't speak the link protocol")
+	errRemoved   = errors.New("link: the main server has removed this outpost")
 )
 
 // keyAgreement lists the only key exchanges a link accepts. Each combines a

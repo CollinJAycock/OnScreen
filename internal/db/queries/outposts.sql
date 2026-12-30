@@ -12,7 +12,7 @@ ORDER BY u.parent_user_id NULLS FIRST, u.username;
 -- name: GetOutpostPerson :one
 SELECT p.* FROM outpost_people p WHERE p.user_id = $1;
 
--- name: UpsertOutpostUser :exec
+-- name: AddOutpostUser :exec
 -- Nobody is an admin on an outpost, and nobody inherits access: each one's is said
 -- one by one. A profile that isn't an account's any more would be one of its own, so
 -- the parent has to be there.
@@ -20,9 +20,20 @@ INSERT INTO users (id, username, parent_user_id, is_admin, max_content_rating, i
                    preferred_audio_lang, preferred_subtitle_lang, can_request, pin)
 VALUES (sqlc.arg(id), sqlc.arg(username), sqlc.narg(parent_user_id), false, sqlc.narg(max_content_rating), false,
         ARRAY['not:' || sqlc.arg(id)::uuid::text], ARRAY['for:' || sqlc.arg(id)::uuid::text],
-        sqlc.narg(preferred_audio_lang), sqlc.narg(preferred_subtitle_lang), false, sqlc.narg(pin))
-ON CONFLICT (id) DO UPDATE
-SET username = EXCLUDED.username, max_content_rating = EXCLUDED.max_content_rating, updated_at = now();
+        sqlc.narg(preferred_audio_lang), sqlc.narg(preferred_subtitle_lang), false, sqlc.narg(pin));
+
+-- name: LimitOutpostUser :exec
+-- Tokens carry the limit, so those from before end.
+UPDATE users SET max_content_rating = sqlc.narg(max_content_rating), session_epoch = session_epoch + 1, updated_at = now()
+WHERE id = sqlc.arg(id) AND max_content_rating IS DISTINCT FROM sqlc.narg(max_content_rating);
+
+-- name: RenameOutpostUsers :exec
+-- Names can be swapped, and two people can't have one at the same time: first
+-- everybody gets one that nobody else has.
+UPDATE users SET username = '~' || id::text WHERE id = ANY (sqlc.arg(ids)::uuid[]);
+
+-- name: RenameOutpostUser :exec
+UPDATE users SET username = sqlc.arg(username), updated_at = now() WHERE id = sqlc.arg(id);
 
 -- name: UpsertOutpostPerson :exec
 INSERT INTO outpost_people (user_id, caretaker, password_tag, pin_tag)
@@ -31,16 +42,33 @@ ON CONFLICT (user_id) DO UPDATE
 SET caretaker = EXCLUDED.caretaker, password_tag = EXCLUDED.password_tag, pin_tag = EXCLUDED.pin_tag;
 
 -- name: ForgetPassword :exec
--- The password was changed on the main server: signing in needs it again, on every
--- device.
-WITH gone AS (DELETE FROM sessions s WHERE s.user_id = sqlc.arg(user_id))
+-- The password was changed on the main server, or the account was signed out
+-- everywhere: signing in needs it again, on every device, and API keys end too.
+WITH gone AS (DELETE FROM sessions s WHERE s.user_id = sqlc.arg(user_id)),
+     keys AS (DELETE FROM api_keys k WHERE k.user_id = sqlc.arg(user_id))
 UPDATE users SET password_hash = NULL, session_epoch = users.session_epoch + 1, updated_at = now() WHERE users.id = sqlc.arg(user_id);
 
 -- name: SetOutpostPIN :exec
 UPDATE users SET pin = sqlc.narg(pin), updated_at = now() WHERE id = sqlc.arg(id);
 
--- name: SetOutpostPassword :exec
-UPDATE users SET password_hash = sqlc.narg(password_hash), updated_at = now() WHERE id = sqlc.arg(id);
+-- name: KeepOutpostPIN :exec
+-- As KeepOutpostPassword.
+UPDATE users SET pin = sqlc.arg(pin)::text, updated_at = now()
+WHERE id = sqlc.arg(id) AND EXISTS (SELECT 1 FROM outpost_people p WHERE p.user_id = sqlc.arg(id) AND p.pin_tag = sqlc.arg(tag));
+
+-- name: KeepOutpostPassword :exec
+-- The main server said that a password is right. If it was changed there since (the
+-- tag is another one), this one isn't kept.
+UPDATE users SET password_hash = sqlc.arg(password_hash)::text, updated_at = now()
+WHERE id = sqlc.arg(id) AND EXISTS (SELECT 1 FROM outpost_people p WHERE p.user_id = sqlc.arg(id) AND p.password_tag = sqlc.arg(tag));
+
+-- name: DropOutpostPassword :exec
+UPDATE users SET password_hash = NULL, updated_at = now() WHERE id = $1;
+
+-- name: ForgetOutpostLabels :exec
+-- What titles say about somebody who left. If they come back, it is said anew.
+UPDATE media_items SET labels = array_remove(array_remove(labels, 'for:' || sqlc.arg(person)::uuid::text), 'not:' || sqlc.arg(person)::uuid::text)
+WHERE labels && ARRAY['for:' || sqlc.arg(person)::uuid::text, 'not:' || sqlc.arg(person)::uuid::text];
 
 -- name: DeleteOutpostPeopleExcept :many
 -- Who isn't of the household any more goes, with everything that was theirs.
@@ -70,3 +98,8 @@ FROM libraries l
 WHERE l.id = mi.library_id AND l.link_id IS NOT NULL
   AND NOT (mi.labels @> ARRAY['for:' || sqlc.arg(person)::uuid::text])
   AND NOT (mi.labels @> ARRAY['not:' || sqlc.arg(person)::uuid::text]);
+
+-- name: DropBackupTask :exec
+-- An outpost has nothing to back up: its main server has it all. A dump would only
+-- keep people who have left, and their password hashes.
+DELETE FROM scheduled_tasks WHERE task_type = 'backup_database';

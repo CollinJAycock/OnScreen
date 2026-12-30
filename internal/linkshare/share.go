@@ -65,14 +65,18 @@ type allowance struct {
 	// keeps them, so it asks for each only once.
 	pictures     *rate.Limiter
 	pictureSlots chan struct{}
-	// lists: working out a library's list reads all of it. One at a time, with
+	// signIns: checking a password is meant to be slow. Wrong ones have limits of
+	// their own.
+	signIns *rate.Limiter
+	// lists: working out a library's list reads all of it, and so does counting
+	// what is in each. One at a time, with
 	// a rest twice as long as it took.
 	lists chan struct{}
 }
 
 func newAllowance() *allowance {
 	return &allowance{
-		rate: rate.NewLimiter(30, 100), slots: make(chan struct{}, 4),
+		rate: rate.NewLimiter(30, 100), slots: make(chan struct{}, 4), signIns: rate.NewLimiter(1, 10),
 		pictures: rate.NewLimiter(20, 60), pictureSlots: make(chan struct{}, max(1, min(2, runtime.GOMAXPROCS(0)/2))),
 		lists: make(chan struct{}, 1),
 	}
@@ -151,7 +155,26 @@ func (s *Share) fail(w http.ResponseWriter, r *http.Request, p link.Peer, what s
 	http.Error(w, "try again", http.StatusServiceUnavailable)
 }
 
+// listing waits for this server's turn to have a list worked out; done ends it. See
+// allowance.lists.
+func (s *Share) listing(w http.ResponseWriter, r *http.Request, p link.Peer) (done func(), ok bool) {
+	a := s.allowance(p.ID)
+	select {
+	case a.lists <- struct{}{}:
+		started := time.Now()
+		return func() { time.AfterFunc(min(2*time.Since(started), 30*time.Second), func() { <-a.lists }) }, true
+	case <-r.Context().Done():
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+		return nil, false
+	}
+}
+
 func (s *Share) libraries(w http.ResponseWriter, r *http.Request, p link.Peer) {
+	done, ok := s.listing(w, r, p)
+	if !ok {
+		return
+	}
+	defer done()
 	rows, err := s.q.ListSharedLibraries(r.Context(), p.ID)
 	if err != nil {
 		s.fail(w, r, p, "list shared libraries", err)
@@ -182,15 +205,11 @@ func (s *Share) list(w http.ResponseWriter, r *http.Request, p link.Peer) {
 		http.NotFound(w, r)
 		return
 	}
-	a := s.allowance(p.ID)
-	select {
-	case a.lists <- struct{}{}:
-		started := time.Now()
-		defer func() { time.AfterFunc(min(2*time.Since(started), 30*time.Second), func() { <-a.lists }) }()
-	case <-r.Context().Done():
-		http.Error(w, "busy", http.StatusServiceUnavailable)
+	done, ok := s.listing(w, r, p)
+	if !ok {
 		return
 	}
+	defer done()
 	// Not shared (any more) is an answer, and not the same as empty.
 	shared, err := s.q.ListSharedLibraries(r.Context(), p.ID)
 	if err != nil {
@@ -236,8 +255,14 @@ func (s *Share) seal(id uuid.UUID, hash int64) int64 {
 	return int64(binary.BigEndian.Uint64(h.Sum(nil)))         //nolint:gosec // G115: the same
 }
 
+// seen is who may see a title, and the hash that goes with that.
+type seen struct {
+	viewers []uuid.UUID
+	hash    int64
+}
+
 // visible narrows ids down to the titles p may see, and says who may see each.
-func (s *Share) visible(ctx context.Context, p link.Peer, ids []uuid.UUID) (map[uuid.UUID][]uuid.UUID, error) {
+func (s *Share) visible(ctx context.Context, p link.Peer, ids []uuid.UUID) (map[uuid.UUID]seen, error) {
 	if len(ids) == 0 {
 		return nil, nil // to the query, no ids means every title
 	}
@@ -245,9 +270,9 @@ func (s *Share) visible(ctx context.Context, p link.Peer, ids []uuid.UUID) (map[
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[uuid.UUID][]uuid.UUID, len(rows))
+	out := make(map[uuid.UUID]seen, len(rows))
 	for _, r := range rows {
-		out[r.ID] = r.Viewers
+		out[r.ID] = seen{r.Viewers, s.seal(r.ID, r.Hash)}
 	}
 	return out, nil
 }
@@ -273,7 +298,7 @@ func (s *Share) items(w http.ResponseWriter, r *http.Request, p link.Peer) {
 	reply(w, r, itemsReply{Items: out})
 }
 
-func (s *Share) load(ctx context.Context, p link.Peer, visible map[uuid.UUID][]uuid.UUID) ([]item, error) {
+func (s *Share) load(ctx context.Context, p link.Peer, visible map[uuid.UUID]seen) ([]item, error) {
 	if len(visible) == 0 {
 		return []item{}, nil
 	}
@@ -288,7 +313,7 @@ func (s *Share) load(ctx context.Context, p link.Peer, visible map[uuid.UUID][]u
 	var imdb []string
 	for i, row := range rows {
 		out[i] = toItem(row)
-		out[i].Viewers = visible[row.ID]
+		out[i].Viewers, out[i].Hash = visible[row.ID].viewers, visible[row.ID].hash
 		at[row.ID] = &out[i]
 		if out[i].IMDB != "" {
 			imdb = append(imdb, out[i].IMDB)

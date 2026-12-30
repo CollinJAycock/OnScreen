@@ -456,6 +456,7 @@ func failLink(w http.ResponseWriter, r *http.Request, logger *slog.Logger, err e
 		{link.ErrCodeOutpost, http.StatusUnprocessableEntity, "LINK_CODE_OUTPOST", "links.codeOutpost"},
 		{link.ErrCodeServer, http.StatusUnprocessableEntity, "LINK_CODE_SERVER", "links.codeServer"},
 		{link.ErrMainUnreachable, http.StatusConflict, "OUTPOST_MAIN_UNREACHABLE", "outposts.mainUnreachable"},
+		{link.ErrOtherKind, http.StatusConflict, "LINK_OTHER_KIND", "links.otherKind"},
 		{link.ErrHasMain, http.StatusConflict, "OUTPOST_HAS_MAIN", "outposts.hasMain"},
 		{link.ErrCodeSelf, http.StatusUnprocessableEntity, "LINK_CODE_SELF", "links.codeSelf"},
 		{link.ErrAddressInvalid, http.StatusUnprocessableEntity, "LINK_ADDRESS_INVALID", "links.theirAddressInvalid"},

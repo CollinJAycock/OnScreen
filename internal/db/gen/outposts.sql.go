@@ -12,6 +12,40 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const addOutpostUser = `-- name: AddOutpostUser :exec
+INSERT INTO users (id, username, parent_user_id, is_admin, max_content_rating, inherit_library_access, blocked_labels, allowed_labels,
+                   preferred_audio_lang, preferred_subtitle_lang, can_request, pin)
+VALUES ($1, $2, $3, false, $4, false,
+        ARRAY['not:' || $1::uuid::text], ARRAY['for:' || $1::uuid::text],
+        $5, $6, false, $7)
+`
+
+type AddOutpostUserParams struct {
+	ID                    uuid.UUID   `json:"id"`
+	Username              string      `json:"username"`
+	ParentUserID          pgtype.UUID `json:"parent_user_id"`
+	MaxContentRating      *string     `json:"max_content_rating"`
+	PreferredAudioLang    *string     `json:"preferred_audio_lang"`
+	PreferredSubtitleLang *string     `json:"preferred_subtitle_lang"`
+	Pin                   *string     `json:"pin"`
+}
+
+// Nobody is an admin on an outpost, and nobody inherits access: each one's is said
+// one by one. A profile that isn't an account's any more would be one of its own, so
+// the parent has to be there.
+func (q *Queries) AddOutpostUser(ctx context.Context, arg AddOutpostUserParams) error {
+	_, err := q.db.Exec(ctx, addOutpostUser,
+		arg.ID,
+		arg.Username,
+		arg.ParentUserID,
+		arg.MaxContentRating,
+		arg.PreferredAudioLang,
+		arg.PreferredSubtitleLang,
+		arg.Pin,
+	)
+	return err
+}
+
 const closeOutpostTitles = `-- name: CloseOutpostTitles :execrows
 UPDATE media_items mi
 SET labels = array_append(mi.labels, 'not:' || $1::uuid::text)
@@ -59,13 +93,45 @@ func (q *Queries) DeleteOutpostPeopleExcept(ctx context.Context, keep []uuid.UUI
 	return items, nil
 }
 
+const dropBackupTask = `-- name: DropBackupTask :exec
+DELETE FROM scheduled_tasks WHERE task_type = 'backup_database'
+`
+
+// An outpost has nothing to back up: its main server has it all. A dump would only
+// keep people who have left, and their password hashes.
+func (q *Queries) DropBackupTask(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, dropBackupTask)
+	return err
+}
+
+const dropOutpostPassword = `-- name: DropOutpostPassword :exec
+UPDATE users SET password_hash = NULL, updated_at = now() WHERE id = $1
+`
+
+func (q *Queries) DropOutpostPassword(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, dropOutpostPassword, id)
+	return err
+}
+
+const forgetOutpostLabels = `-- name: ForgetOutpostLabels :exec
+UPDATE media_items SET labels = array_remove(array_remove(labels, 'for:' || $1::uuid::text), 'not:' || $1::uuid::text)
+WHERE labels && ARRAY['for:' || $1::uuid::text, 'not:' || $1::uuid::text]
+`
+
+// What titles say about somebody who left. If they come back, it is said anew.
+func (q *Queries) ForgetOutpostLabels(ctx context.Context, person uuid.UUID) error {
+	_, err := q.db.Exec(ctx, forgetOutpostLabels, person)
+	return err
+}
+
 const forgetPassword = `-- name: ForgetPassword :exec
-WITH gone AS (DELETE FROM sessions s WHERE s.user_id = $1)
+WITH gone AS (DELETE FROM sessions s WHERE s.user_id = $1),
+     keys AS (DELETE FROM api_keys k WHERE k.user_id = $1)
 UPDATE users SET password_hash = NULL, session_epoch = users.session_epoch + 1, updated_at = now() WHERE users.id = $1
 `
 
-// The password was changed on the main server: signing in needs it again, on every
-// device.
+// The password was changed on the main server, or the account was signed out
+// everywhere: signing in needs it again, on every device, and API keys end too.
 func (q *Queries) ForgetPassword(ctx context.Context, userID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, forgetPassword, userID)
 	return err
@@ -85,6 +151,57 @@ func (q *Queries) GetOutpostPerson(ctx context.Context, userID uuid.UUID) (Outpo
 		&i.PinTag,
 	)
 	return i, err
+}
+
+const keepOutpostPIN = `-- name: KeepOutpostPIN :exec
+UPDATE users SET pin = $1::text, updated_at = now()
+WHERE id = $2 AND EXISTS (SELECT 1 FROM outpost_people p WHERE p.user_id = $2 AND p.pin_tag = $3)
+`
+
+type KeepOutpostPINParams struct {
+	Pin string    `json:"pin"`
+	ID  uuid.UUID `json:"id"`
+	Tag string    `json:"tag"`
+}
+
+// As KeepOutpostPassword.
+func (q *Queries) KeepOutpostPIN(ctx context.Context, arg KeepOutpostPINParams) error {
+	_, err := q.db.Exec(ctx, keepOutpostPIN, arg.Pin, arg.ID, arg.Tag)
+	return err
+}
+
+const keepOutpostPassword = `-- name: KeepOutpostPassword :exec
+UPDATE users SET password_hash = $1::text, updated_at = now()
+WHERE id = $2 AND EXISTS (SELECT 1 FROM outpost_people p WHERE p.user_id = $2 AND p.password_tag = $3)
+`
+
+type KeepOutpostPasswordParams struct {
+	PasswordHash string    `json:"password_hash"`
+	ID           uuid.UUID `json:"id"`
+	Tag          string    `json:"tag"`
+}
+
+// The main server said that a password is right. If it was changed there since (the
+// tag is another one), this one isn't kept.
+func (q *Queries) KeepOutpostPassword(ctx context.Context, arg KeepOutpostPasswordParams) error {
+	_, err := q.db.Exec(ctx, keepOutpostPassword, arg.PasswordHash, arg.ID, arg.Tag)
+	return err
+}
+
+const limitOutpostUser = `-- name: LimitOutpostUser :exec
+UPDATE users SET max_content_rating = $1, session_epoch = session_epoch + 1, updated_at = now()
+WHERE id = $2 AND max_content_rating IS DISTINCT FROM $1
+`
+
+type LimitOutpostUserParams struct {
+	MaxContentRating *string   `json:"max_content_rating"`
+	ID               uuid.UUID `json:"id"`
+}
+
+// Tokens carry the limit, so those from before end.
+func (q *Queries) LimitOutpostUser(ctx context.Context, arg LimitOutpostUserParams) error {
+	_, err := q.db.Exec(ctx, limitOutpostUser, arg.MaxContentRating, arg.ID)
+	return err
 }
 
 const listOutpostPeople = `-- name: ListOutpostPeople :many
@@ -137,6 +254,31 @@ func (q *Queries) ListOutpostPeople(ctx context.Context) ([]ListOutpostPeopleRow
 	return items, nil
 }
 
+const renameOutpostUser = `-- name: RenameOutpostUser :exec
+UPDATE users SET username = $1, updated_at = now() WHERE id = $2
+`
+
+type RenameOutpostUserParams struct {
+	Username string    `json:"username"`
+	ID       uuid.UUID `json:"id"`
+}
+
+func (q *Queries) RenameOutpostUser(ctx context.Context, arg RenameOutpostUserParams) error {
+	_, err := q.db.Exec(ctx, renameOutpostUser, arg.Username, arg.ID)
+	return err
+}
+
+const renameOutpostUsers = `-- name: RenameOutpostUsers :exec
+UPDATE users SET username = '~' || id::text WHERE id = ANY ($1::uuid[])
+`
+
+// Names can be swapped, and two people can't have one at the same time: first
+// everybody gets one that nobody else has.
+func (q *Queries) RenameOutpostUsers(ctx context.Context, ids []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, renameOutpostUsers, ids)
+	return err
+}
+
 const setOutpostAccess = `-- name: SetOutpostAccess :exec
 WITH gone AS (
     DELETE FROM library_access la WHERE la.library_id = $1 AND NOT (la.user_id = ANY ($2::uuid[]))
@@ -185,20 +327,6 @@ func (q *Queries) SetOutpostPIN(ctx context.Context, arg SetOutpostPINParams) er
 	return err
 }
 
-const setOutpostPassword = `-- name: SetOutpostPassword :exec
-UPDATE users SET password_hash = $1, updated_at = now() WHERE id = $2
-`
-
-type SetOutpostPasswordParams struct {
-	PasswordHash *string   `json:"password_hash"`
-	ID           uuid.UUID `json:"id"`
-}
-
-func (q *Queries) SetOutpostPassword(ctx context.Context, arg SetOutpostPasswordParams) error {
-	_, err := q.db.Exec(ctx, setOutpostPassword, arg.PasswordHash, arg.ID)
-	return err
-}
-
 const upsertOutpostPerson = `-- name: UpsertOutpostPerson :exec
 INSERT INTO outpost_people (user_id, caretaker, password_tag, pin_tag)
 VALUES ($1, $2, $3, $4)
@@ -219,42 +347,6 @@ func (q *Queries) UpsertOutpostPerson(ctx context.Context, arg UpsertOutpostPers
 		arg.Caretaker,
 		arg.PasswordTag,
 		arg.PinTag,
-	)
-	return err
-}
-
-const upsertOutpostUser = `-- name: UpsertOutpostUser :exec
-INSERT INTO users (id, username, parent_user_id, is_admin, max_content_rating, inherit_library_access, blocked_labels, allowed_labels,
-                   preferred_audio_lang, preferred_subtitle_lang, can_request, pin)
-VALUES ($1, $2, $3, false, $4, false,
-        ARRAY['not:' || $1::uuid::text], ARRAY['for:' || $1::uuid::text],
-        $5, $6, false, $7)
-ON CONFLICT (id) DO UPDATE
-SET username = EXCLUDED.username, max_content_rating = EXCLUDED.max_content_rating, updated_at = now()
-`
-
-type UpsertOutpostUserParams struct {
-	ID                    uuid.UUID   `json:"id"`
-	Username              string      `json:"username"`
-	ParentUserID          pgtype.UUID `json:"parent_user_id"`
-	MaxContentRating      *string     `json:"max_content_rating"`
-	PreferredAudioLang    *string     `json:"preferred_audio_lang"`
-	PreferredSubtitleLang *string     `json:"preferred_subtitle_lang"`
-	Pin                   *string     `json:"pin"`
-}
-
-// Nobody is an admin on an outpost, and nobody inherits access: each one's is said
-// one by one. A profile that isn't an account's any more would be one of its own, so
-// the parent has to be there.
-func (q *Queries) UpsertOutpostUser(ctx context.Context, arg UpsertOutpostUserParams) error {
-	_, err := q.db.Exec(ctx, upsertOutpostUser,
-		arg.ID,
-		arg.Username,
-		arg.ParentUserID,
-		arg.MaxContentRating,
-		arg.PreferredAudioLang,
-		arg.PreferredSubtitleLang,
-		arg.Pin,
 	)
 	return err
 }

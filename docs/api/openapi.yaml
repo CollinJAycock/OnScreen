@@ -9382,6 +9382,7 @@ components:
               description: '`new`: no main server yet. `ready`: its people can sign in.'
             main:    { type: string, description: 'Name of the main server.' }
             problem: { type: string, description: 'Why the main server can''t be reached, as in `GET /admin/links`.' }
+            ended:   { type: string, description: 'Name of the main server that has removed this outpost.' }
     CapabilitiesEnvelope:
       type: object
       properties:
@@ -10405,6 +10406,7 @@ components:
         username:  { type: string }
         profiles:  { type: integer, description: How many profiles come with it. }
         caretaker: { type: boolean, description: Looks after the box in the home. }
+        admin:     { type: boolean, description: 'An admin of this server; only in `people`.' }
     LinkSharing:
       type: object
       properties:

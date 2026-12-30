@@ -43,6 +43,8 @@ type outpostAccountDTO struct {
 	// Profiles is how many come with the account.
 	Profiles  int  `json:"profiles"`
 	Caretaker bool `json:"caretaker"`
+	// Admin is said in the list of who can be picked.
+	Admin bool `json:"admin,omitempty"`
 }
 
 func toAccountDTOs(in []link.OutpostAccount) []outpostAccountDTO {

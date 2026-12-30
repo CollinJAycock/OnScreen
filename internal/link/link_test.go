@@ -36,6 +36,7 @@ type memStore struct {
 	mu      sync.Mutex
 	peers   map[uuid.UUID]Peer
 	invites map[uuid.UUID]*memInvite
+	removed []Fingerprint
 	claims  int
 	seen    int
 }
@@ -141,7 +142,16 @@ func (s *memStore) End(_ context.Context, id uuid.UUID) error { return s.setStat
 func (s *memStore) remove(id uuid.UUID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if p := s.peers[id]; p.Kind == KindOutpost {
+		s.removed = append(s.removed, p.Fingerprint)
+	}
 	delete(s.peers, id)
+}
+
+func (s *memStore) Removed(context.Context) ([]Fingerprint, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.removed), nil
 }
 
 func (s *memStore) only(t *testing.T) Peer {

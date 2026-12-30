@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -95,10 +96,18 @@ func (s *PGStore) UsableInvites(ctx context.Context, now time.Time) ([]OpenInvit
 
 // SavePeer implements Store.
 func (s *PGStore) SavePeer(ctx context.Context, p Peer) (Peer, error) {
-	return one(s.q.SaveLinkFromCode(ctx, gen.SaveLinkFromCodeParams{
+	out, err := one(s.q.SaveLinkFromCode(ctx, gen.SaveLinkFromCodeParams{
 		PeerFingerprint: p.Fingerprint[:], PeerName: p.Name, Addresses: strs(p.Addresses),
 		LearnedAddresses: strs(p.Learned), LastAddress: p.LastAddress, Kind: kindOf(p),
 	}))
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.ConstraintName == "links_one_main" {
+		return Peer{}, ErrHasMain
+	}
+	if errors.Is(err, ErrNotFound) {
+		return Peer{}, ErrOtherKind
+	}
+	return out, err
 }
 
 func kindOf(p Peer) string {
@@ -140,6 +149,9 @@ func (s *PGStore) ClaimInvite(ctx context.Context, id uuid.UUID, secret Secret, 
 			PeerFingerprint: p.Fingerprint[:], PeerName: p.Name, PeerVersion: p.Version,
 			Addresses: strs(p.Addresses), LearnedAddresses: strs(p.Learned), Now: ts(now),
 		}))
+		if errors.Is(err, ErrNotFound) {
+			return ErrInviteInvalid // it is an outpost of this server
+		}
 		return err
 	})
 	return out, err
@@ -209,7 +221,28 @@ func (s *PGStore) Peer(ctx context.Context, id uuid.UUID) (Peer, error) {
 
 // Remove ends a link from this side and forgets the peer.
 func (s *PGStore) Remove(ctx context.Context, id uuid.UUID) (Peer, error) {
-	return s.finish(ctx, func(q *gen.Queries) (gen.Link, error) { return q.DeleteLink(ctx, id) })
+	return s.finish(ctx, func(q *gen.Queries) (gen.Link, error) {
+		l, err := q.DeleteLink(ctx, id)
+		if err != nil || l.Kind != KindOutpost {
+			return l, err
+		}
+		return l, q.RememberRemovedOutpost(ctx, l.PeerFingerprint)
+	})
+}
+
+// Removed implements Store.
+func (s *PGStore) Removed(ctx context.Context) ([]Fingerprint, error) {
+	rows, err := s.q.ListRemovedOutposts(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list removed outposts: %w", err)
+	}
+	out := make([]Fingerprint, 0, len(rows))
+	for _, r := range rows {
+		if fp, err := ParseFingerprint(r); err == nil {
+			out = append(out, fp)
+		}
+	}
+	return out, nil
 }
 
 // Invite is one that hasn't been used yet.

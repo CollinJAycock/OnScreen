@@ -86,6 +86,7 @@ type Manager struct {
 	running   bool
 	set       Settings
 	peers     map[Fingerprint]*peerState
+	removed   map[Fingerprint]bool // outposts that an admin removed
 	ln        net.Listener
 	listenErr string
 	port      PortCheck
@@ -195,7 +196,18 @@ func (m *Manager) sync(ctx context.Context) {
 		}
 		return // keep what is running
 	}
+	removed, err := m.cfg.Store.Removed(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			m.log.WarnContext(ctx, "linked servers: list removed outposts", "err", err)
+		}
+		return
+	}
 	m.mu.Lock()
+	m.removed = make(map[Fingerprint]bool, len(removed))
+	for _, fp := range removed {
+		m.removed[fp] = true
+	}
 	want := make(map[Fingerprint]bool, len(rows))
 	var gone []*peerState
 	for _, row := range rows {
@@ -222,6 +234,13 @@ func (m *Manager) sync(ctx context.Context) {
 	for _, p := range gone {
 		go m.goodbye(ctx, p)
 	}
+}
+
+// wasRemoved reports whether the key is one of an outpost that an admin removed.
+func (m *Manager) wasRemoved(fp Fingerprint) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.removed[fp]
 }
 
 // goodbye drops a peer that is no longer linked. It tells the other side

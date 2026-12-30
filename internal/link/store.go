@@ -37,6 +37,8 @@ const (
 var (
 	ErrNotFound      = errors.New("link: not found")
 	ErrInviteInvalid = errors.New("link: the invite was used, withdrawn or has expired")
+	// ErrOtherKind is for a server that is linked as something else already.
+	ErrOtherKind = errors.New("link: that server is linked in another way")
 )
 
 // Peer is another OnScreen server.
@@ -112,4 +114,6 @@ type Store interface {
 	// Activate makes a waiting peer active; End marks a link ended.
 	Activate(ctx context.Context, id uuid.UUID) error
 	End(ctx context.Context, id uuid.UUID) error
+	// Removed lists the outposts that an admin here has removed.
+	Removed(ctx context.Context) ([]Fingerprint, error)
 }

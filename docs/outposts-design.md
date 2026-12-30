@@ -304,5 +304,8 @@ finished along the way.
   a third party. On an outpost it shows them, as it shows the same titles when it is
   connected to the main server directly: they come from the household's own server.
   Amazon hasn't been asked.
+- Before anything plays, in phase 2: the viewing hours of children have to reach the
+  outpost, and playing has to end where access does (segment tokens). The admin should
+  see when an outpost couldn't take over a change, and when it last did.
 - A jump of the clock ends what Valkey keeps for a limited time, such as a running
   conversion. To be looked at in phase 2, with a film playing.

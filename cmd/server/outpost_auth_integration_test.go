@@ -17,6 +17,7 @@ import (
 	v1 "github.com/onscreen/onscreen/internal/api/v1"
 	"github.com/onscreen/onscreen/internal/auth"
 	"github.com/onscreen/onscreen/internal/db/gen"
+	"github.com/onscreen/onscreen/internal/link"
 	"github.com/onscreen/onscreen/internal/linkshare"
 	"github.com/onscreen/onscreen/internal/testdb"
 )
@@ -24,6 +25,7 @@ import (
 // cable is the link from an outpost to its main server.
 type cable struct {
 	main   outpostAccounts
+	box    link.Peer
 	cut    bool
 	later  bool
 	slow   bool // it dropped, and nobody noticed yet
@@ -49,18 +51,18 @@ func (c *cable) ask(ctx context.Context, f func() (linkshare.SignIn, error)) (li
 
 func (c *cable) CheckPassword(ctx context.Context, id uuid.UUID, pw string) (_ linkshare.SignIn, challenge string, _ error) {
 	res, err := c.ask(ctx, func() (res linkshare.SignIn, err error) {
-		res, challenge, err = c.main.CheckPassword(ctx, id, pw)
+		res, challenge, err = c.main.CheckPassword(ctx, c.box, id, pw)
 		return res, err
 	})
 	return res, challenge, err
 }
 
 func (c *cable) CheckCode(ctx context.Context, id uuid.UUID, challenge, code string) (linkshare.SignIn, error) {
-	return c.ask(ctx, func() (linkshare.SignIn, error) { return c.main.CheckCode(ctx, id, challenge, code) })
+	return c.ask(ctx, func() (linkshare.SignIn, error) { return c.main.CheckCode(ctx, c.box, id, challenge, code) })
 }
 
 func (c *cable) CheckPIN(ctx context.Context, id uuid.UUID, pin string) (linkshare.SignIn, error) {
-	return c.ask(ctx, func() (linkshare.SignIn, error) { return c.main.CheckPIN(ctx, id, pin) })
+	return c.ask(ctx, func() (linkshare.SignIn, error) { return c.main.CheckPIN(ctx, c.box, id, pin) })
 }
 
 func TestOutpost_SignIn_Integration(t *testing.T) {
@@ -86,6 +88,9 @@ func TestOutpost_SignIn_Integration(t *testing.T) {
 	if _, err := box.Exec(ctx, `INSERT INTO users (id, username) VALUES ($1, 'anna')`, anna); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := box.Exec(ctx, `INSERT INTO outpost_people (user_id, password_tag) VALUES ($1, 'one')`, anna); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := box.Exec(ctx, `INSERT INTO users (id, username, parent_user_id, pin) VALUES ($1, 'kid', $2, $3)`, kid, anna, hash("nothing matches this")); err != nil {
 		t.Fatal(err)
 	}
@@ -95,10 +100,13 @@ func TestOutpost_SignIn_Integration(t *testing.T) {
 	}
 	clock := time.Now()
 	atHome := &authService{db: gen.New(home), tokens: tm, enc: enc, logger: slog.Default(), now: func() time.Time { return clock }}
-	line := &cable{main: outpostAccounts{atHome}}
+	line := &cable{main: outpostAccounts{auth: atHome}, box: link.Peer{ID: uuid.New(), Name: "Cabin"}}
 	svc := &authService{db: gen.New(box), tokens: tm, logger: slog.Default(), main: line, kept: gen.New(box)}
 	users := newUserService(gen.New(box))
 	users.main, users.kept = line, gen.New(box)
+	if _, err := box.Exec(ctx, `INSERT INTO outpost_people (user_id) VALUES ($1)`, kid); err != nil {
+		t.Fatal(err)
+	}
 	in := func(password string) error { _, err := svc.LoginLocal(ctx, "anna", password); return err }
 	pin := func(p string) error { _, err := users.VerifyPIN(ctx, anna, kid, p); return err }
 
@@ -155,6 +163,16 @@ func TestOutpost_SignIn_Integration(t *testing.T) {
 		t.Errorf("locked, and wrong: %v", err)
 	}
 	line.later = false
+
+	// The password is changed while the main server is saying that the old one is
+	// right: it isn't kept.
+	keep := gen.KeepOutpostPasswordParams{ID: anna, PasswordHash: "late", Tag: "zero"}
+	if err := gen.New(box).KeepOutpostPassword(ctx, keep); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := gen.New(box).GetUser(ctx, anna); err != nil || u.PasswordHash == nil || *u.PasswordHash == "late" {
+		t.Errorf("a password from before the change was kept (%v)", err)
+	}
 
 	// Changed on the main server: the old one stops working, offline too.
 	if _, err := home.Exec(ctx, `UPDATE users SET password_hash = $1 WHERE id = $2`, hash("second-password"), anna); err != nil {
@@ -236,10 +254,10 @@ func TestOutpost_SignIn_Integration(t *testing.T) {
 	if _, err := home.Exec(ctx, `UPDATE users SET pin = $1, totp_enabled = false, is_admin = true WHERE id = $2`, hash("5555"), anna); err != nil {
 		t.Fatal(err)
 	}
-	if res, err := line.main.CheckPIN(ctx, anna, "5555"); err != nil || res != linkshare.SignInNo {
+	if res, err := line.main.CheckPIN(ctx, line.box, anna, "5555"); err != nil || res != linkshare.SignInNo {
 		t.Errorf("the PIN of an admin: %v, %v; want no", res, err)
 	}
-	if res, _, err := line.main.CheckPassword(ctx, uuid.New(), "x"); err != nil || res != linkshare.SignInNo {
+	if res, _, err := line.main.CheckPassword(ctx, line.box, uuid.New(), "x"); err != nil || res != linkshare.SignInNo {
 		t.Errorf("somebody who isn't there: %v, %v; want no", res, err)
 	}
 }

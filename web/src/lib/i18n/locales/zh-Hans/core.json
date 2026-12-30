@@ -88,5 +88,6 @@
   "login.codeOnMain": "请在已登录的 {main} 上打开 {path}，然后输入此代码：",
   "login.codeHereOnly": "目前无法连接到 {main}。已在此分站登录的人可以在 {path} 输入此代码：",
   "login.codeWaiting": "正在等待批准…",
-  "login.codeFailed": "无法获取代码。请稍后重试。"
+  "login.codeFailed": "无法获取代码。请稍后重试。",
+  "login.outpostOf": "{main} 的分站"
 }

@@ -352,7 +352,7 @@ type deskClerk struct {
 	outpost  uuid.UUID
 }
 
-func (d *deskClerk) CheckPassword(_ context.Context, u uuid.UUID, pw string) (SignIn, string, error) {
+func (d *deskClerk) CheckPassword(_ context.Context, _ link.Peer, u uuid.UUID, pw string) (SignIn, string, error) {
 	d.asked = append(d.asked, u)
 	switch pw {
 	case "right":
@@ -367,7 +367,7 @@ func (d *deskClerk) CheckPassword(_ context.Context, u uuid.UUID, pw string) (Si
 	return SignInNo, "", nil
 }
 
-func (d *deskClerk) CheckCode(_ context.Context, u uuid.UUID, challenge, code string) (SignIn, error) {
+func (d *deskClerk) CheckCode(_ context.Context, _ link.Peer, u uuid.UUID, challenge, code string) (SignIn, error) {
 	d.asked = append(d.asked, u)
 	if challenge == "challenge" && code == "123456" {
 		return SignInOK, nil
@@ -375,7 +375,7 @@ func (d *deskClerk) CheckCode(_ context.Context, u uuid.UUID, challenge, code st
 	return SignInNo, nil
 }
 
-func (d *deskClerk) CheckPIN(_ context.Context, u uuid.UUID, pin string) (SignIn, error) {
+func (d *deskClerk) CheckPIN(_ context.Context, _ link.Peer, u uuid.UUID, pin string) (SignIn, error) {
 	d.asked = append(d.asked, u)
 	if pin == "1234" {
 		return SignInOK, nil
@@ -473,20 +473,32 @@ func TestOutpost_ForgetsPasswords(t *testing.T) {
 	signIn := func() {
 		r.exec(r.a, `UPDATE users SET password_hash = 'kept here' WHERE id = $1`, anna)
 		r.exec(r.a, `INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ($1, gen_random_uuid()::text, now() + interval '1 day')`, anna)
+		r.exec(r.a, `INSERT INTO api_keys (user_id, name, key_hash, key_prefix) VALUES ($1, 'script', gen_random_uuid()::text, 'x')`, anna)
 	}
 	state := func() string {
-		return query[string](t, r.a, `SELECT (password_hash IS NOT NULL)::text || ' ' || (SELECT count(*) FROM sessions WHERE user_id = u.id) FROM users u WHERE id = $1`, anna)
+		return query[string](t, r.a, `SELECT (password_hash IS NOT NULL)::text || ' ' ||
+			((SELECT count(*) FROM sessions WHERE user_id = u.id) + (SELECT count(*) FROM api_keys WHERE user_id = u.id)) FROM users u WHERE id = $1`, anna)
 	}
 	for _, c := range []struct{ what, sql, want string }{
-		{"nothing changes", `UPDATE users SET updated_at = now() WHERE id = $1`, "true 1"},
+		{"nothing changes", `UPDATE users SET updated_at = now() WHERE id = $1`, "true 2"},
 		{"another password", `UPDATE users SET password_hash = 'two' WHERE id = $1`, "false 0"},
 		{"two-factor on", `UPDATE users SET totp_enabled = true WHERE id = $1`, "false 0"},
 		{"two-factor off", `UPDATE users SET totp_enabled = false WHERE id = $1`, "false 0"},
+		{"no password any more", `UPDATE users SET password_hash = NULL WHERE id = $1`, "false 0"},
+		{"signed out everywhere", "", "false 0"},
+		{"and once more", "", "false 0"},
 	} {
 		r.exec(r.a, `DELETE FROM sessions`)
+		r.exec(r.a, `DELETE FROM api_keys`)
 		signIn()
 		mark, _, _ := r.look(people)
-		r.exec(r.b, c.sql, anna)
+		if c.sql == "" {
+			if err := gen.New(r.b).DeleteSessionsForUser(t.Context(), anna); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			r.exec(r.b, c.sql, anna)
+		}
 		if m, _, _ := r.look(people); (m != mark) != (c.want == "false 0") {
 			t.Errorf("%s: the outpost is told: %v", c.what, m != mark)
 		}
@@ -494,5 +506,117 @@ func TestOutpost_ForgetsPasswords(t *testing.T) {
 		if got := state(); got != c.want {
 			t.Errorf("%s: password kept and sign-ins: %s, want %s", c.what, got, c.want)
 		}
+	}
+}
+
+// Two profiles swap names. That must not keep out what else has changed: somebody
+// who left, and what somebody may not see any more.
+func TestOutpost_NamesAreSwapped(t *testing.T) {
+	r := newRig(t, "movie")
+	people := r.outpost()
+	r.exec(r.b, `UPDATE libraries SET is_private = false`)
+	r.add(r.b, r.lib, "movie", "Bear", nil, 0, `content_rating = 'PG'`)
+	r.add(r.b, r.lib, "movie", "Tape", nil, 0, `content_rating = 'PG', labels = '{private}'`)
+	r.sync.Sync(t.Context())
+	epoch := func(who string) int {
+		return query[int](t, r.a, `SELECT session_epoch FROM users WHERE id = $1`, people[who])
+	}
+	if got := r.sees(people["anna"]); got != "Bear, Tape" {
+		t.Fatalf("anna sees %q", got)
+	}
+	before := epoch("kid")
+
+	r.exec(r.b, `UPDATE users SET username = 'x' WHERE username = 'kid'`)
+	r.exec(r.b, `UPDATE users SET username = 'kid' WHERE username = 'teen'`)
+	r.exec(r.b, `UPDATE users SET username = 'teen', max_content_rating = 'G' WHERE username = 'x'`)
+	r.exec(r.b, `UPDATE users SET blocked_labels = '{private}' WHERE username = 'anna'`)
+	r.exec(r.b, `DELETE FROM link_accounts WHERE user_id = $1`, people["ben"])
+	r.sync.Sync(t.Context())
+	if got := r.people(); got != "anna kid teen" {
+		t.Errorf("accounts: %q, want ben gone", got)
+	}
+	for who, want := range map[string]string{"kid": "teen", "teen": "kid"} {
+		if got := query[string](t, r.a, `SELECT username FROM users WHERE id = $1`, people[who]); got != want {
+			t.Errorf("%s is called %q now, want %q", who, got, want)
+		}
+	}
+	if got := r.sees(people["anna"]); got != "Bear" {
+		t.Errorf("anna sees %q, want what is private gone", got)
+	}
+	if got := epoch("kid"); got != before+1 {
+		t.Errorf("the epoch went from %d to %d with a lower limit; tokens carry the old one", before, got)
+	}
+	if n := query[int](t, r.a, `SELECT count(*) FROM media_items WHERE array_to_string(labels, ' ') LIKE '%' || $1::text || '%'`, people["ben"]); n != 0 {
+		t.Errorf("%d titles still say something about ben", n)
+	}
+
+	// A name that can't be taken doesn't keep the rest out either.
+	r.exec(r.a, `INSERT INTO users (username) VALUES ('taken')`)
+	r.exec(r.b, `UPDATE users SET username = 'taken' WHERE id = $1`, people["teen"])
+	r.exec(r.b, `UPDATE media_items SET labels = '{private}' WHERE title = 'Bear'`)
+	r.sync.Sync(t.Context())
+	if got := r.sees(people["anna"]); got != "" {
+		t.Errorf("anna sees %q, want nothing", got)
+	}
+}
+
+// As many people and libraries as there may be.
+func TestOutpost_ALargeHousehold(t *testing.T) {
+	r := newRig(t, "movie")
+	r.outpost()
+	r.exec(r.b, `INSERT INTO users (username, parent_user_id) SELECT 'p' || n, (SELECT id FROM users WHERE username = 'anna') FROM generate_series(1, 400) n`)
+	r.exec(r.b, `INSERT INTO libraries (name, type, scan_paths, is_private) SELECT 'L' || n, 'movie', '{}', false FROM generate_series(1, 60) n`)
+	r.exec(r.b, `UPDATE libraries SET is_private = false`)
+	r.sync.Sync(t.Context())
+	if n := query[int](t, r.a, `SELECT count(*) FROM users`); n != 404 {
+		t.Errorf("%d people on the outpost, want 404", n)
+	}
+	if n := query[int](t, r.a, `SELECT count(*) FROM library_access`); n != 404*61 {
+		t.Errorf("%d can open something, want %d", n, 404*61)
+	}
+}
+
+// A restriction that is lifted and set again while titles are copied: what is stored
+// as unchanged must be what is true then.
+func TestOutpost_ARestrictionComesAndGoes(t *testing.T) {
+	r := newRig(t, "movie")
+	people := r.outpost()
+	r.exec(r.b, `UPDATE libraries SET is_private = false`)
+	r.add(r.b, r.lib, "movie", "Tape", nil, 0, `content_rating = 'PG'`)
+	r.exec(r.b, `UPDATE users SET blocked_labels = '{private}' WHERE username = 'ben'`)
+	tape := func(labels string) {
+		r.exec(r.b, `UPDATE media_items SET labels = $1::text[] WHERE title = 'Tape'`, labels)
+	}
+	tape("{private}")
+	r.wire.edit = func(path string, body []byte) []byte {
+		if strings.HasSuffix(path, "/list") {
+			tape("{}") // lifted between the list and the details
+		}
+		return body
+	}
+	r.sync.Sync(t.Context())
+	r.wire.edit = nil
+	tape("{private}")
+	r.sync.Sync(t.Context())
+	if got := r.sees(people["ben"]); got != "" {
+		t.Errorf("ben sees %q, which is private", got)
+	}
+	if got := r.sees(people["anna"]); got != "Tape" {
+		t.Errorf("anna sees %q", got)
+	}
+}
+
+// What nobody of the household may see any more doesn't stay on the box.
+func TestOutpost_NothingIsLeft(t *testing.T) {
+	r := newRig(t, "movie")
+	r.outpost()
+	r.exec(r.b, `UPDATE libraries SET is_private = false`)
+	r.add(r.b, r.lib, "movie", "Bear", nil, 0, `content_rating = 'PG'`)
+	r.add(r.b, r.lib, "movie", "Tape", nil, 0, `content_rating = 'PG'`)
+	r.sync.Sync(t.Context())
+	r.exec(r.b, `UPDATE media_items SET deleted_at = now() WHERE title = 'Tape'`)
+	r.sync.Sync(t.Context())
+	if n := query[int](t, r.a, `SELECT count(*) FROM media_items`); n != 1 {
+		t.Errorf("%d titles in the database, deleted ones included; want 1", n)
 	}
 }

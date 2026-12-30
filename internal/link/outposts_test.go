@@ -121,3 +121,46 @@ func TestOutpost_MainServerUnreachable(t *testing.T) {
 		t.Errorf("a code from a server without an address: %v, want ErrNoWayIn", err)
 	}
 }
+
+// An outpost that was off when it was removed is told when it calls. A server that
+// only hangs up, as one does while it starts, isn't believed to have removed it.
+func TestOutpost_RemovedWhileItWasOff(t *testing.T) {
+	main, out := newHome(t, "Main", true).run(t), newOutpost(t, "Cabin").run(t)
+	eventually(t, "listening", func() bool { return main.Status(t.Context()).Listening })
+	code, err := main.setup(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := out.use(t, code); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "linked", func() bool { return main.up(out.Fingerprint()) && out.up(main.Fingerprint()) })
+	out.stop()
+	row := main.store.only(t)
+
+	// Gone without a word, as after a restored backup: it stays linked, and tries on.
+	main.store.mu.Lock()
+	delete(main.store.peers, row.ID)
+	main.store.mu.Unlock()
+	main.Kick()
+	eventually(t, "forgotten", func() bool { return len(main.Status(t.Context()).Peers) == 0 })
+	back := homeWith(t, "Cabin", false, out.id, out.store)
+	back.cfg.Outpost = true
+	back.run(t)
+	eventually(t, "refused", func() bool {
+		p := back.Status(t.Context()).Peers
+		return len(p) == 1 && p[0].Problem == ReasonRefused
+	})
+	if p := back.store.only(t); p.Status != StatusActive {
+		t.Fatalf("after being hung up on: %s, want it to stay linked", p.Status)
+	}
+
+	// Removed by the admin.
+	main.store.mu.Lock()
+	main.store.peers[row.ID] = row
+	main.store.mu.Unlock()
+	main.store.remove(row.ID)
+	main.Kick()
+	eventually(t, "ended on the outpost", func() bool { return back.store.only(t).Status == StatusEnded })
+	eventually(t, "no longer calling", func() bool { return len(back.Status(t.Context()).Peers) == 0 })
+}

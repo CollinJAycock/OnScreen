@@ -349,5 +349,6 @@
   "outposts.hasMain": "Este puesto remoto ya pertenece a un servidor. Desconéctalo primero.",
   "outposts.onMainServer": "Eso solo se puede cambiar en tu servidor principal.",
   "outposts.signInOffline": "Esta vez hace falta el servidor principal para iniciar sesión y ahora no se puede llegar a él. Inténtalo de nuevo cuando vuelva Internet.",
-  "outposts.notHousehold": "El puesto remoto {name} no está configurado para tu cuenta. Quien administra el servidor puede añadirte."
+  "outposts.notHousehold": "El puesto remoto {name} no está configurado para tu cuenta. Quien administra el servidor puede añadirte.",
+  "links.otherKind": "Ese servidor ya está vinculado de otra forma. Quita antes ese vínculo."
 }

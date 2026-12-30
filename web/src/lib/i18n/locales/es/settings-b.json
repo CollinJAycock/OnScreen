@@ -909,5 +909,6 @@
   "settings.outposts.saveFailed": "No se pudo guardar el puesto remoto",
   "settings.outposts.remove": "Quitar",
   "settings.outposts.removeQuestion": "¿Quitar {name}? Deja de funcionar enseguida y borra lo que tiene la próxima vez que se conecte.",
-  "settings.outposts.removeFailed": "No se pudo quitar el puesto remoto"
+  "settings.outposts.removeFailed": "No se pudo quitar el puesto remoto",
+  "settings.outposts.adminHint": "{people}: administra este servidor. Las contraseñas se escriben en un equipo que está en casa de otra persona, y quien lo controle podría leerlas. Es mejor elegir una cuenta sin permisos de administración."
 }

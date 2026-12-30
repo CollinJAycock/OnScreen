@@ -189,7 +189,8 @@ USING libraries l
 WHERE mi.id = ANY ($1::uuid[]) AND mi.library_id = $2 AND mi.deleted_at IS NOT NULL
   AND l.id = mi.library_id AND l.link_id IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM link_items i WHERE i.item_id = mi.id)
-  AND mi.labels = '{}' AND mi.locked_fields = '{}'
+  AND NOT EXISTS (SELECT 1 FROM unnest(mi.labels) l WHERE l !~ '^(for|not):[0-9a-f-]{36}$') -- those are an outpost's own
+  AND mi.locked_fields = '{}'
   AND NOT EXISTS (SELECT 1 FROM watch_events x WHERE x.media_id = mi.id)
   AND NOT EXISTS (SELECT 1 FROM watch_progress x WHERE x.media_id = mi.id)
   AND NOT EXISTS (SELECT 1 FROM user_watch_status x WHERE x.media_item_id = mi.id)
@@ -1042,25 +1043,27 @@ func (q *Queries) ListEpisodeNumbers(ctx context.Context, arg ListEpisodeNumbers
 
 const listHousehold = `-- name: ListHousehold :many
 SELECT u.id, u.parent_user_id, u.username, (a.caretaker AND u.id = a.user_id)::boolean AS caretaker,
-       u.max_content_rating, u.password_hash, u.totp_enabled, u.pin, u.preferred_audio_lang, u.preferred_subtitle_lang
+       u.max_content_rating, u.password_hash, u.totp_enabled, so.at AS signed_out_at, u.pin, u.preferred_audio_lang, u.preferred_subtitle_lang
 FROM link_accounts a
 JOIN links k ON k.id = a.link_id AND k.kind = 'outpost' AND k.status = 'active'
 JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
+LEFT JOIN sign_outs so ON so.user_id = u.id
 WHERE a.link_id = $1
 ORDER BY u.parent_user_id NULLS FIRST, u.username
 `
 
 type ListHouseholdRow struct {
-	ID                    uuid.UUID   `json:"id"`
-	ParentUserID          pgtype.UUID `json:"parent_user_id"`
-	Username              string      `json:"username"`
-	Caretaker             bool        `json:"caretaker"`
-	MaxContentRating      *string     `json:"max_content_rating"`
-	PasswordHash          *string     `json:"password_hash"`
-	TotpEnabled           bool        `json:"totp_enabled"`
-	Pin                   *string     `json:"pin"`
-	PreferredAudioLang    *string     `json:"preferred_audio_lang"`
-	PreferredSubtitleLang *string     `json:"preferred_subtitle_lang"`
+	ID                    uuid.UUID          `json:"id"`
+	ParentUserID          pgtype.UUID        `json:"parent_user_id"`
+	Username              string             `json:"username"`
+	Caretaker             bool               `json:"caretaker"`
+	MaxContentRating      *string            `json:"max_content_rating"`
+	PasswordHash          *string            `json:"password_hash"`
+	TotpEnabled           bool               `json:"totp_enabled"`
+	SignedOutAt           pgtype.Timestamptz `json:"signed_out_at"`
+	Pin                   *string            `json:"pin"`
+	PreferredAudioLang    *string            `json:"preferred_audio_lang"`
+	PreferredSubtitleLang *string            `json:"preferred_subtitle_lang"`
 }
 
 // The people an outpost is for: its accounts and their profiles.
@@ -1081,6 +1084,7 @@ func (q *Queries) ListHousehold(ctx context.Context, linkID uuid.UUID) ([]ListHo
 			&i.MaxContentRating,
 			&i.PasswordHash,
 			&i.TotpEnabled,
+			&i.SignedOutAt,
 			&i.Pin,
 			&i.PreferredAudioLang,
 			&i.PreferredSubtitleLang,
@@ -1515,8 +1519,9 @@ WITH libs AS (
 SELECT k.id AS link_id,
        (COALESCE(string_agg(concat_ws(' ', v.library_id, v.user_id, v.max_rating, v.blocked_labels, v.allowed_labels, libs.titles, libs.latest), ','
                             ORDER BY v.library_id, v.user_id), '')
-        || COALESCE((SELECT md5(string_agg(concat_ws(' ', u.id, u.username, a.caretaker, u.password_hash, u.totp_enabled, u.pin), ',' ORDER BY u.id))
+        || COALESCE((SELECT md5(string_agg(concat_ws(' ', u.id, u.username, a.caretaker, u.password_hash, u.totp_enabled, so.at, u.pin), ',' ORDER BY u.id))
                      FROM link_accounts a JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
+                     LEFT JOIN sign_outs so ON so.user_id = u.id
                      WHERE a.link_id = k.id), ''))::text AS mark
 FROM links k
 LEFT JOIN link_viewers v ON v.link_id = k.id

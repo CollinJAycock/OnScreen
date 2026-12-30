@@ -349,5 +349,6 @@
   "outposts.hasMain": "This outpost already belongs to a server. Disconnect it first.",
   "outposts.onMainServer": "That can only be changed on your main server.",
   "outposts.signInOffline": "Signing in needs the main server this time, and it can't be reached right now. Try again once the internet is back.",
-  "outposts.notHousehold": "The outpost {name} isn't set up for your account. The server's admin can add you."
+  "outposts.notHousehold": "The outpost {name} isn't set up for your account. The server's admin can add you.",
+  "links.otherKind": "That server is linked in another way already. Remove that link first."
 }

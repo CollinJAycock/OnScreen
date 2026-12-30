@@ -36,7 +36,9 @@ const (
 	pingEvery        = 30 * time.Second
 	pingTimeout      = 10 * time.Second
 
+	// The first byte from the side that was called.
 	accepted byte = 1
+	removed  byte = 2 // you were an outpost here, and an admin has removed you
 )
 
 // hello is what each side tells the other when a connection opens.
@@ -155,6 +157,7 @@ const (
 	ReasonNoAddress   = "no_address"
 	ReasonUnreachable = "unreachable"
 	ReasonRefused     = "refused"      // reached, but we aren't linked (yet, or any more)
+	ReasonRemoved     = "removed"      // reached, and it says that it removed this outpost
 	ReasonWrongServer = "wrong_server" // some other server is at that address
 	ReasonNotOnScreen = "not_onscreen"
 	ReasonDuplicate   = "duplicate" // two copies of the peer are running
@@ -208,6 +211,9 @@ func (m *Manager) dialPeer(ctx context.Context, address string, typed bool, want
 	var b [1]byte
 	if _, err := io.ReadFull(t, b[:]); err != nil || b[0] != accepted {
 		_ = t.Close()
+		if err == nil && b[0] == removed {
+			return nil, &dialError{ReasonRemoved, errRemoved}
+		}
 		if err == nil {
 			err = errProtocol
 		}

@@ -55,7 +55,7 @@
     <p class="hint">{status.state === 'connecting' && status.problem ? linkProblemReason(status.problem, $i18n) : $i18n('setup.outpost.waitingHint')}</p>
   </div>
 {:else if status}
-  <p class="hint">{$i18n('setup.outpost.intro')}</p>
+  <p class="hint">{status.ended ? $i18n('setup.outpost.ended', { main: status.ended }) : $i18n('setup.outpost.intro')}</p>
   <form onsubmit={connect}>
     <label>{$i18n('setup.outpost.code')}<textarea rows="4" bind:value={code} required spellcheck="false" autocomplete="off" placeholder="osl1-…" disabled={busy}></textarea></label>
     <label>{$i18n('setup.outpost.name')}<input type="text" maxlength="64" bind:value={name} placeholder={$i18n('setup.outpost.namePlaceholder')} disabled={busy} /></label>

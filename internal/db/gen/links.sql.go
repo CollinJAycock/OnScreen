@@ -163,6 +163,16 @@ func (q *Queries) EndLink(ctx context.Context, id uuid.UUID) (Link, error) {
 	return i, err
 }
 
+const forgetRemovedOutpost = `-- name: ForgetRemovedOutpost :exec
+DELETE FROM removed_outposts WHERE peer_fingerprint = $1
+`
+
+// It was set up again.
+func (q *Queries) ForgetRemovedOutpost(ctx context.Context, peerFingerprint []byte) error {
+	_, err := q.db.Exec(ctx, forgetRemovedOutpost, peerFingerprint)
+	return err
+}
+
 const getActiveOutpost = `-- name: GetActiveOutpost :one
 SELECT id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind FROM links WHERE peer_fingerprint = $1 AND kind = 'outpost' AND status = 'active'
 `
@@ -258,13 +268,14 @@ func (q *Queries) InsertLinkAccount(ctx context.Context, arg InsertLinkAccountPa
 }
 
 const listHouseholdCandidates = `-- name: ListHouseholdCandidates :many
-SELECT u.id, u.username, (SELECT count(*) FROM users p WHERE p.parent_user_id = u.id)::int AS profiles
+SELECT u.id, u.username, u.is_admin, (SELECT count(*) FROM users p WHERE p.parent_user_id = u.id)::int AS profiles
 FROM users u WHERE u.parent_user_id IS NULL ORDER BY u.username LIMIT 1000
 `
 
 type ListHouseholdCandidatesRow struct {
 	ID       uuid.UUID `json:"id"`
 	Username string    `json:"username"`
+	IsAdmin  bool      `json:"is_admin"`
 	Profiles int32     `json:"profiles"`
 }
 
@@ -278,7 +289,12 @@ func (q *Queries) ListHouseholdCandidates(ctx context.Context) ([]ListHouseholdC
 	items := []ListHouseholdCandidatesRow{}
 	for rows.Next() {
 		var i ListHouseholdCandidatesRow
-		if err := rows.Scan(&i.ID, &i.Username, &i.Profiles); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Username,
+			&i.IsAdmin,
+			&i.Profiles,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -407,6 +423,30 @@ func (q *Queries) ListOutpostAccounts(ctx context.Context) ([]ListOutpostAccount
 	return items, nil
 }
 
+const listRemovedOutposts = `-- name: ListRemovedOutposts :many
+SELECT peer_fingerprint FROM removed_outposts
+`
+
+func (q *Queries) ListRemovedOutposts(ctx context.Context) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, listRemovedOutposts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := [][]byte{}
+	for rows.Next() {
+		var peer_fingerprint []byte
+		if err := rows.Scan(&peer_fingerprint); err != nil {
+			return nil, err
+		}
+		items = append(items, peer_fingerprint)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUsableLinkInvites = `-- name: ListUsableLinkInvites :many
 SELECT id, secret_hash FROM link_invites
 WHERE expires_at > $1::timestamptz AND (used_by IS NULL OR used_at > $2::timestamptz)
@@ -493,6 +533,15 @@ func (q *Queries) RecordLinkSeen(ctx context.Context, arg RecordLinkSeenParams) 
 	return err
 }
 
+const rememberRemovedOutpost = `-- name: RememberRemovedOutpost :exec
+INSERT INTO removed_outposts (peer_fingerprint) VALUES ($1) ON CONFLICT (peer_fingerprint) DO UPDATE SET removed_at = now()
+`
+
+func (q *Queries) RememberRemovedOutpost(ctx context.Context, peerFingerprint []byte) error {
+	_, err := q.db.Exec(ctx, rememberRemovedOutpost, peerFingerprint)
+	return err
+}
+
 const saveLinkFromCode = `-- name: SaveLinkFromCode :one
 INSERT INTO links (peer_fingerprint, peer_name, status, addresses, learned_addresses, last_address, kind)
 VALUES ($1, $2, 'awaiting_peer', $3, $4, $5, $6)
@@ -504,6 +553,7 @@ SET peer_name         = EXCLUDED.peer_name,
     last_address      = EXCLUDED.last_address,
     status            = CASE WHEN links.status IN ('active', 'awaiting_approval') THEN 'active' ELSE 'awaiting_peer' END,
     updated_at        = now()
+WHERE links.kind = EXCLUDED.kind OR links.status = 'ended' -- it can't become something else while it is linked
 RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind
 `
 
@@ -558,7 +608,9 @@ SET peer_name         = EXCLUDED.peer_name,
     learned_addresses = EXCLUDED.learned_addresses,
     last_seen_at      = EXCLUDED.last_seen_at,
     status            = CASE WHEN links.status IN ('active', 'awaiting_peer') THEN 'active' ELSE 'awaiting_approval' END,
+    kind              = 'server',
     updated_at        = now()
+WHERE links.kind = 'server' OR links.status = 'ended' -- it can't become something else while it is linked
 RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind
 `
 

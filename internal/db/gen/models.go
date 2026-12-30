@@ -808,6 +808,11 @@ type Recording struct {
 	CaptureHeartbeatAt pgtype.Timestamptz `json:"capture_heartbeat_at"`
 }
 
+type RemovedOutpost struct {
+	PeerFingerprint []byte             `json:"peer_fingerprint"`
+	RemovedAt       pgtype.Timestamptz `json:"removed_at"`
+}
+
 type Schedule struct {
 	ID             uuid.UUID          `json:"id"`
 	UserID         uuid.UUID          `json:"user_id"`
@@ -863,6 +868,11 @@ type Session struct {
 	PrevTokenHash      *string            `json:"prev_token_hash"`
 	AbsoluteExpiresAt  pgtype.Timestamptz `json:"absolute_expires_at"`
 	PairedBySessionIds []uuid.UUID        `json:"paired_by_session_ids"`
+}
+
+type SignOut struct {
+	UserID uuid.UUID          `json:"user_id"`
+	At     pgtype.Timestamptz `json:"at"`
 }
 
 type Studio struct {

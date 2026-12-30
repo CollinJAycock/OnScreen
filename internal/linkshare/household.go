@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -44,9 +45,9 @@ const (
 type Accounts interface {
 	// CheckPassword also returns, with SignInCode, a challenge that CheckCode
 	// takes once.
-	CheckPassword(ctx context.Context, user uuid.UUID, password string) (res SignIn, challenge string, err error)
-	CheckCode(ctx context.Context, user uuid.UUID, challenge, code string) (SignIn, error)
-	CheckPIN(ctx context.Context, user uuid.UUID, pin string) (SignIn, error)
+	CheckPassword(ctx context.Context, from link.Peer, user uuid.UUID, password string) (res SignIn, challenge string, err error)
+	CheckCode(ctx context.Context, from link.Peer, user uuid.UUID, challenge, code string) (SignIn, error)
+	CheckPIN(ctx context.Context, from link.Peer, user uuid.UUID, pin string) (SignIn, error)
 }
 
 // Pairing hands out codes for signing in on an outpost that somebody who is signed
@@ -82,13 +83,28 @@ type person struct {
 	Subtitles string `json:"subtitles,omitempty"`
 	// PasswordTag and PINTag change with the password and the PIN, and are
 	// empty without one. They can't be used to find either. Turning two-factor
-	// sign-in on or off counts as another password.
+	// sign-in on or off counts as another password, and so does signing the
+	// account out everywhere.
 	PasswordTag string `json:"password_tag,omitempty"`
 	PINTag      string `json:"pin_tag,omitempty"`
 }
 
 type householdReply struct {
 	People []person `json:"people"`
+}
+
+// passwordTag is another one after a new password, after two-factor sign-in was turned
+// on or off, and after the account was signed out everywhere.
+func (s *Share) passwordTag(u gen.ListHouseholdRow) string {
+	what := "password"
+	if u.TotpEnabled {
+		what = "password+code"
+	}
+	secret := deref(u.PasswordHash)
+	if u.SignedOutAt.Valid {
+		secret += "\x00" + u.SignedOutAt.Time.UTC().Format(time.RFC3339Nano)
+	}
+	return s.secretTag(u.ID, what, &secret)
 }
 
 func (s *Share) secretTag(user uuid.UUID, what string, hash *string) string {
@@ -109,13 +125,9 @@ func (s *Share) household(w http.ResponseWriter, r *http.Request, p link.Peer) {
 	}
 	out := householdReply{People: make([]person, len(rows))}
 	for i, u := range rows {
-		password := "password"
-		if u.TotpEnabled {
-			password = "password+code"
-		}
 		out.People[i] = person{ID: u.ID, Parent: uuidPtr(u.ParentUserID), Name: u.Username, Caretaker: u.Caretaker, MaxRating: deref(u.MaxContentRating),
 			Audio: deref(u.PreferredAudioLang), Subtitles: deref(u.PreferredSubtitleLang),
-			PasswordTag: s.secretTag(u.ID, password, u.PasswordHash), PINTag: s.secretTag(u.ID, "pin", u.Pin)}
+			PasswordTag: s.passwordTag(u), PINTag: s.secretTag(u.ID, "pin", u.Pin)}
 	}
 	reply(w, r, out)
 }
@@ -153,6 +165,10 @@ func (s *Share) signIn(w http.ResponseWriter, r *http.Request, p link.Peer) {
 		http.NotFound(w, r)
 		return
 	}
+	if !s.allowance(p.ID).signIns.Allow() {
+		reply(w, r, signInReply{Result: SignInLater})
+		return
+	}
 	ok, err := s.inHousehold(r.Context(), p.ID, req.Person)
 	if err != nil {
 		s.fail(w, r, p, "read a household", err)
@@ -162,11 +178,11 @@ func (s *Share) signIn(w http.ResponseWriter, r *http.Request, p link.Peer) {
 	switch {
 	case !ok:
 	case req.PIN != "":
-		out.Result, err = s.accounts.CheckPIN(r.Context(), req.Person, req.PIN)
+		out.Result, err = s.accounts.CheckPIN(r.Context(), p, req.Person, req.PIN)
 	case req.Code != "":
-		out.Result, err = s.accounts.CheckCode(r.Context(), req.Person, req.Challenge, req.Code)
+		out.Result, err = s.accounts.CheckCode(r.Context(), p, req.Person, req.Challenge, req.Code)
 	default:
-		out.Result, out.Challenge, err = s.accounts.CheckPassword(r.Context(), req.Person, req.Password)
+		out.Result, out.Challenge, err = s.accounts.CheckPassword(r.Context(), p, req.Person, req.Password)
 	}
 	if err != nil {
 		s.fail(w, r, p, "check a sign-in", err)

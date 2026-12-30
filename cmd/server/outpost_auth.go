@@ -12,7 +12,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	v1 "github.com/onscreen/onscreen/internal/api/v1"
+	"github.com/onscreen/onscreen/internal/audit"
 	"github.com/onscreen/onscreen/internal/db/gen"
+	"github.com/onscreen/onscreen/internal/link"
 	"github.com/onscreen/onscreen/internal/linkshare"
 )
 
@@ -35,8 +37,10 @@ const bcryptMax = 72
 
 // outpostUsers is what signing in on an outpost stores. *gen.Queries satisfies it.
 type outpostUsers interface {
-	SetOutpostPassword(ctx context.Context, arg gen.SetOutpostPasswordParams) error
-	SetOutpostPIN(ctx context.Context, arg gen.SetOutpostPINParams) error
+	GetOutpostPerson(ctx context.Context, user uuid.UUID) (gen.OutpostPerson, error)
+	KeepOutpostPassword(ctx context.Context, arg gen.KeepOutpostPasswordParams) error
+	DropOutpostPassword(ctx context.Context, user uuid.UUID) error
+	KeepOutpostPIN(ctx context.Context, arg gen.KeepOutpostPINParams) error
 }
 
 // knownWait is how long somebody waits for the main server when what they entered was
@@ -56,12 +60,17 @@ func waitFor(ctx context.Context, known bool) (context.Context, context.CancelFu
 // server's challenge, and nothing is kept: such an account can't sign in offline.
 func (s *authService) askMain(ctx context.Context, user gen.User, password string) (challenge string, _ error) {
 	known := user.PasswordHash != nil && bcrypt.CompareHashAndPassword([]byte(*user.PasswordHash), []byte(password)) == nil
+	// Read before asking: if the password is changed meanwhile, this one isn't kept.
+	person, err := s.kept.GetOutpostPerson(ctx, user.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("login: %w", err)
+	}
 	mctx, cancel := waitFor(ctx, known)
 	res, challenge, err := s.main.CheckPassword(mctx, user.ID, password)
 	cancel()
 	forget := func() {
 		if known {
-			_ = s.kept.SetOutpostPassword(context.WithoutCancel(ctx), gen.SetOutpostPasswordParams{ID: user.ID})
+			_ = s.kept.DropOutpostPassword(context.WithoutCancel(ctx), user.ID)
 		}
 	}
 	switch {
@@ -85,8 +94,7 @@ func (s *authService) askMain(ctx context.Context, user gen.User, password strin
 		if err != nil {
 			return "", fmt.Errorf("keep for signing in offline: %w", err)
 		}
-		h := string(hash)
-		if err := s.kept.SetOutpostPassword(ctx, gen.SetOutpostPasswordParams{ID: user.ID, PasswordHash: &h}); err != nil {
+		if err := s.kept.KeepOutpostPassword(ctx, gen.KeepOutpostPasswordParams{ID: user.ID, PasswordHash: string(hash), Tag: person.PasswordTag}); err != nil {
 			return "", fmt.Errorf("keep for signing in offline: %w", err)
 		}
 	}
@@ -121,6 +129,10 @@ func (s *authService) askMainCode(ctx context.Context, token, code string) (gen.
 // askMainPIN is askMain for the PIN of a profile.
 func (s *userService) askMainPIN(ctx context.Context, user gen.User, pin string) error {
 	known := user.Pin != nil && bcrypt.CompareHashAndPassword([]byte(*user.Pin), []byte(pin)) == nil
+	person, err := s.kept.GetOutpostPerson(ctx, user.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("check a PIN: %w", err)
+	}
 	mctx, cancel := waitFor(ctx, known)
 	res, err := s.main.CheckPIN(mctx, user.ID, pin)
 	cancel()
@@ -135,8 +147,7 @@ func (s *userService) askMainPIN(ctx context.Context, user gen.User, pin string)
 		if err != nil {
 			return fmt.Errorf("keep a PIN for offline: %w", err)
 		}
-		h := string(hash)
-		if err := s.kept.SetOutpostPIN(ctx, gen.SetOutpostPINParams{ID: user.ID, Pin: &h}); err != nil {
+		if err := s.kept.KeepOutpostPIN(ctx, gen.KeepOutpostPINParams{ID: user.ID, Pin: string(hash), Tag: person.PinTag}); err != nil {
 			return fmt.Errorf("keep a PIN for offline: %w", err)
 		}
 	}
@@ -146,22 +157,45 @@ func (s *userService) askMainPIN(ctx context.Context, user gen.User, pin string)
 // outpostAccounts answers this server's outposts about their households. It
 // implements linkshare.Accounts.
 type outpostAccounts struct {
-	auth *authService
+	auth  *authService
+	audit *audit.Logger
 }
 
-func (a outpostAccounts) CheckPassword(ctx context.Context, id uuid.UUID, password string) (linkshare.SignIn, string, error) {
+// from has the limits on wrong ones count each outpost by itself, as they do each
+// network, so that one can't use up another's tries.
+func from(ctx context.Context, p link.Peer) context.Context {
+	return v1.WithLoginSource(ctx, "outpost:"+p.ID.String())
+}
+
+func (a outpostAccounts) log(ctx context.Context, p link.Peer, action string, user gen.User, detail map[string]any) {
+	if a.audit == nil {
+		return
+	}
+	detail["outpost"], detail["outpost_id"] = p.DisplayName(), p.ID.String()
+	a.audit.Log(ctx, &user.ID, action, user.Username, detail, "")
+}
+
+// person returns somebody's account, and false when it is gone.
+func (a outpostAccounts) person(ctx context.Context, id uuid.UUID) (gen.User, bool, error) {
 	user, err := a.auth.db.GetUser(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return linkshare.SignInNo, "", nil
+		return gen.User{}, false, nil
 	}
-	if err != nil {
+	return user, err == nil, err
+}
+
+func (a outpostAccounts) CheckPassword(ctx context.Context, p link.Peer, id uuid.UUID, password string) (linkshare.SignIn, string, error) {
+	user, ok, err := a.person(ctx, id)
+	if !ok {
 		return linkshare.SignInNo, "", err
 	}
-	got, _, err := a.auth.checkPassword(ctx, user.Username, password)
+	got, _, err := a.auth.checkPassword(from(ctx, p), user.Username, password)
 	switch {
 	case errors.Is(err, v1.ErrLoginThrottled):
+		a.log(ctx, p, audit.ActionLoginFailed, user, map[string]any{"reason": "throttled"})
 		return linkshare.SignInLater, "", nil
 	case errors.Is(err, errInvalidCredentials):
+		a.log(ctx, p, audit.ActionLoginFailed, user, map[string]any{})
 		return linkshare.SignInNo, "", nil
 	case err != nil:
 		return linkshare.SignInNo, "", err
@@ -169,36 +203,39 @@ func (a outpostAccounts) CheckPassword(ctx context.Context, id uuid.UUID, passwo
 		challenge, err := a.auth.tokens.IssueTOTPChallengeToken(got.ID, got.SessionEpoch)
 		return linkshare.SignInCode, challenge, err
 	}
+	a.log(ctx, p, audit.ActionLoginSuccess, user, map[string]any{})
 	return linkshare.SignInOK, "", nil
 }
 
-func (a outpostAccounts) CheckCode(ctx context.Context, id uuid.UUID, challenge, code string) (linkshare.SignIn, error) {
+func (a outpostAccounts) CheckCode(ctx context.Context, p link.Peer, id uuid.UUID, challenge, code string) (linkshare.SignIn, error) {
 	// Whose it is comes first: an outpost may ask for its own people only.
 	if claims, err := a.auth.tokens.ValidateAccessToken(challenge); err != nil || claims.UserID != id {
 		return linkshare.SignInNo, nil
 	}
-	_, err := a.auth.checkSecondFactor(ctx, challenge, code)
+	user, err := a.auth.checkSecondFactor(ctx, challenge, code)
 	var failed *v1.TOTPFailedError
 	switch {
-	case errors.As(err, &failed) && failed.Locked:
-		return linkshare.SignInLater, nil
-	case errors.As(err, &failed), errors.Is(err, v1.ErrInvalidTOTPChallenge):
+	case errors.As(err, &failed):
+		a.log(ctx, p, audit.ActionTOTPFailed, gen.User{ID: failed.UserID, Username: failed.Username}, map[string]any{"locked": failed.Locked})
+		if failed.Locked {
+			return linkshare.SignInLater, nil
+		}
+		return linkshare.SignInNo, nil
+	case errors.Is(err, v1.ErrInvalidTOTPChallenge):
 		return linkshare.SignInNo, nil
 	case err != nil:
 		return linkshare.SignInNo, err
 	}
+	a.log(ctx, p, audit.ActionLoginSuccess, user, map[string]any{"two_factor": true})
 	return linkshare.SignInOK, nil
 }
 
-func (a outpostAccounts) CheckPIN(ctx context.Context, id uuid.UUID, pin string) (linkshare.SignIn, error) {
-	user, err := a.auth.db.GetUser(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return linkshare.SignInNo, nil
-	}
-	if err != nil {
+func (a outpostAccounts) CheckPIN(ctx context.Context, p link.Peer, id uuid.UUID, pin string) (linkshare.SignIn, error) {
+	user, ok, err := a.person(ctx, id)
+	if !ok {
 		return linkshare.SignInNo, err
 	}
-	attempt, err := a.auth.loginThrottle().Begin(ctx, "pin:"+strings.ToLower(id.String()))
+	attempt, err := a.auth.loginThrottle().Begin(from(ctx, p), "pin:"+strings.ToLower(id.String()))
 	if errors.Is(err, v1.ErrLoginThrottled) {
 		return linkshare.SignInLater, nil
 	}

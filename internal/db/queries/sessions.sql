@@ -94,7 +94,16 @@ WHERE id = $1 AND token_hash = $4;
 DELETE FROM sessions WHERE id = $1;
 
 -- name: DeleteSessionsForUser :exec
-DELETE FROM sessions WHERE user_id = $1;
+-- Signs an account out everywhere; its outposts go by sign_outs.
+WITH noted AS (
+    INSERT INTO sign_outs (user_id, at) SELECT u.id, clock_timestamp() FROM users u WHERE u.id = $1
+    ON CONFLICT ON CONSTRAINT sign_outs_pkey DO UPDATE SET at = EXCLUDED.at
+)
+DELETE FROM sessions s WHERE s.user_id = $1;
+
+-- name: IsSessionLive :one
+SELECT EXISTS (SELECT 1 FROM sessions WHERE id = $1 AND user_id = $2 AND expires_at > NOW()
+               AND (absolute_expires_at IS NULL OR absolute_expires_at > NOW()))::boolean;
 
 -- name: DeleteExpiredSessions :execrows
 -- Retention, run by the server's retention_purge task (and hourly by the
@@ -131,7 +140,11 @@ RETURNING id, client_name, platform;
 
 -- name: DeleteOtherSessionsForUser :execrows
 -- "Sign out everywhere else": every session of the user except the caller's.
-DELETE FROM sessions WHERE user_id = $1 AND id <> $2;
+WITH noted AS (
+    INSERT INTO sign_outs (user_id, at) SELECT u.id, clock_timestamp() FROM users u WHERE u.id = $1
+    ON CONFLICT ON CONSTRAINT sign_outs_pkey DO UPDATE SET at = EXCLUDED.at
+)
+DELETE FROM sessions s WHERE s.user_id = $1 AND s.id <> $2;
 
 -- name: UpdateSessionClient :exec
 -- Records where a refresh came from (trusted client IP, device label). Runs

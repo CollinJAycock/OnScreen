@@ -48,6 +48,8 @@ type outpostStatusDTO struct {
 	Main string `json:"main,omitempty"`
 	// Problem says why it can't be reached.
 	Problem string `json:"problem,omitempty"`
+	// Ended is the name of the main server that this was an outpost of before.
+	Ended string `json:"ended,omitempty"`
 }
 
 func (h *OutpostHandler) status(ctx context.Context) (outpostStatusDTO, error) {
@@ -55,8 +57,13 @@ func (h *OutpostHandler) status(ctx context.Context) (outpostStatusDTO, error) {
 	if err != nil {
 		return outpostStatusDTO{}, err
 	}
+	ended := ""
 	for _, p := range peers {
-		if p.Kind != link.KindMain || p.Status == link.StatusEnded {
+		if p.Kind != link.KindMain {
+			continue
+		}
+		if p.Status == link.StatusEnded {
+			ended = p.Name
 			continue
 		}
 		out := outpostStatusDTO{State: outpostConnecting, Main: p.Name}
@@ -79,7 +86,7 @@ func (h *OutpostHandler) status(ctx context.Context) (outpostStatusDTO, error) {
 		}
 		return out, nil
 	}
-	return outpostStatusDTO{State: outpostNew}, nil
+	return outpostStatusDTO{State: outpostNew, Ended: ended}, nil
 }
 
 // Status handles GET /api/v1/outpost/status. It is open to anyone who can open the

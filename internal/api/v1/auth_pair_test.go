@@ -661,11 +661,15 @@ func TestPair_OnOutpost(t *testing.T) {
 		}
 		return &TokenPair{AccessToken: "at", RefreshToken: "rt", UserID: uid, ExpiresAt: time.Now().Add(time.Hour)}, nil
 	}
+	burned := false
 	setup := func() (box, main *PairHandler, line *throughLink) {
 		main = newPairHandler(newMemPairStore(), func(context.Context, uuid.UUID, uuid.UUID) (*TokenPair, error) {
 			t.Error("the main server signs somebody in")
 			return nil, errors.New("no")
-		}).WithHousehold(func(_ context.Context, o, u uuid.UUID) (bool, error) { return o == cabin && u == anna, nil })
+		}).WithHousehold(func(_ context.Context, o, u uuid.UUID) (bool, error) { return o == cabin && u == anna, nil },
+			func(_ context.Context, u, by uuid.UUID) (bool, error) {
+				return u == anna && by != uuid.Nil && !burned, nil
+			})
 		line = &throughLink{main: main, outpost: cabin}
 		return newPairHandler(newMemPairStore(), issue).OnOutpost(line), main, line
 	}
@@ -711,6 +715,16 @@ func TestPair_OnOutpost(t *testing.T) {
 		}
 		if c := poll(box, dev).Code; c != http.StatusGone {
 			t.Errorf("a second time: %d, want 410", c)
+		}
+	})
+	t.Run("the sign-in that approved it was ended", func(t *testing.T) {
+		box, main, _ := setup()
+		pin, dev, _ := create(box, "")
+		claim(main, anna, pin)
+		burned = true
+		defer func() { burned = false }()
+		if c := poll(box, dev).Code; c != http.StatusAccepted {
+			t.Errorf("poll: %d; want nobody signed in", c)
 		}
 	})
 	t.Run("the account is still on its way", func(t *testing.T) {

@@ -30,6 +30,9 @@ and labels apply there as here, and changes arrive within seconds. Add or remove
 people at any time. "Remove" ends the outpost; it then deletes the accounts and titles
 that are on it, at the latest when it's online again.
 
+Better not put an admin's account in a household: passwords are typed on a box in
+somebody else's home, and whoever controls it could read them.
+
 ## In their home
 
 You need a small PC or a Raspberry Pi 5 with 64-bit Linux and Docker Compose 2.23.1
@@ -37,7 +40,7 @@ or later. Put [docker-compose.outpost.yml](../docker/docker-compose.outpost.yml)
 empty folder, next to a file named `.env`:
 
 ```
-DB_PASS=a-long-random-password
+DB_PASS=alongrandompasswordoflettersanddigits
 SECRET_KEY=another-one-with-at-least-32-characters
 TZ=Europe/Berlin
 ```
@@ -65,13 +68,14 @@ Don't turn an existing server into an outpost: use a new, empty one.
 Open `/pair` on the main server, where you are signed in, and enter them. A TV that
 shows a code can be approved there as well, or on the outpost.
 
-Passwords, PINs, profiles and two-factor sign-in are changed on the main server. A new
-password signs the account out on the outpost.
+Passwords, profiles and two-factor sign-in are changed on the main server. A new
+password signs the account out on the outpost, and so does "Sign out everywhere".
 
 ## Good to know
 
 - **Lost or stolen:** remove the outpost on your server, and have the household change
-  their passwords. The box holds hashes of the ones entered on it.
+  their passwords. The box holds hashes of the ones entered on it, and deletes them
+  when it next gets online. If it never does, they stay on it.
 - **A wrong clock** is fine. Boxes without a battery often start with an old date and
   put it right once they are online; sign-ins survive that.
 - **Backups** aren't needed. A new box gets everything again.

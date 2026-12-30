@@ -2919,6 +2919,8 @@ export interface OutpostAccount {
   profiles: number;
   /** Looks after the box in the home. */
   caretaker: boolean;
+  /** An admin of this server; only said about who can be picked. */
+  admin?: boolean;
 }
 
 /** A small server of this one in a household's home. */
@@ -2943,6 +2945,8 @@ export interface OutpostStatus {
   state: 'new' | 'connecting' | 'copying' | 'ready';
   main?: string;
   problem?: LinkProblem;
+  /** The main server that removed this outpost. */
+  ended?: string;
 }
 
 export const outpostApi = {

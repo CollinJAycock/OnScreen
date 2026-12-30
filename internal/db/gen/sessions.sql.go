@@ -147,7 +147,11 @@ func (q *Queries) DeleteExpiredSessions(ctx context.Context) (int64, error) {
 }
 
 const deleteOtherSessionsForUser = `-- name: DeleteOtherSessionsForUser :execrows
-DELETE FROM sessions WHERE user_id = $1 AND id <> $2
+WITH noted AS (
+    INSERT INTO sign_outs (user_id, at) SELECT u.id, clock_timestamp() FROM users u WHERE u.id = $1
+    ON CONFLICT ON CONSTRAINT sign_outs_pkey DO UPDATE SET at = EXCLUDED.at
+)
+DELETE FROM sessions s WHERE s.user_id = $1 AND s.id <> $2
 `
 
 type DeleteOtherSessionsForUserParams struct {
@@ -174,9 +178,14 @@ func (q *Queries) DeleteSession(ctx context.Context, id uuid.UUID) error {
 }
 
 const deleteSessionsForUser = `-- name: DeleteSessionsForUser :exec
-DELETE FROM sessions WHERE user_id = $1
+WITH noted AS (
+    INSERT INTO sign_outs (user_id, at) SELECT u.id, clock_timestamp() FROM users u WHERE u.id = $1
+    ON CONFLICT ON CONSTRAINT sign_outs_pkey DO UPDATE SET at = EXCLUDED.at
+)
+DELETE FROM sessions s WHERE s.user_id = $1
 `
 
+// Signs an account out everywhere; its outposts go by sign_outs.
 func (q *Queries) DeleteSessionsForUser(ctx context.Context, userID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteSessionsForUser, userID)
 	return err
@@ -294,6 +303,23 @@ func (q *Queries) GetSessionByTokenHash(ctx context.Context, tokenHash string) (
 		&i.PairedBySessionIds,
 	)
 	return i, err
+}
+
+const isSessionLive = `-- name: IsSessionLive :one
+SELECT EXISTS (SELECT 1 FROM sessions WHERE id = $1 AND user_id = $2 AND expires_at > NOW()
+               AND (absolute_expires_at IS NULL OR absolute_expires_at > NOW()))::boolean
+`
+
+type IsSessionLiveParams struct {
+	ID     uuid.UUID `json:"id"`
+	UserID uuid.UUID `json:"user_id"`
+}
+
+func (q *Queries) IsSessionLive(ctx context.Context, arg IsSessionLiveParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isSessionLive, arg.ID, arg.UserID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const listActiveSessionsForUser = `-- name: ListActiveSessionsForUser :many

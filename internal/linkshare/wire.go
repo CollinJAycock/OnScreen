@@ -182,7 +182,10 @@ type itemsReceived struct {
 // item is a title's details. Paths, labels, accounts and history are never in
 // it.
 type item struct {
-	ID         uuid.UUID  `json:"id"`
+	ID uuid.UUID `json:"id"`
+	// Hash is the one that the list has for it, from the same look at who may
+	// see it.
+	Hash       int64      `json:"hash"`
 	Type       string     `json:"type"`
 	Parent     *uuid.UUID `json:"parent,omitempty"`
 	ParentType string     `json:"parent_type,omitempty"`

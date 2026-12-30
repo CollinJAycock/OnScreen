@@ -423,7 +423,11 @@ func (s *Syncer) copyLibraries(ctx context.Context, p link.Peer, libs []gen.List
 // offers asks what the other server shares.
 func (s *Syncer) offers(ctx context.Context, p link.Peer) ([]Offer, error) {
 	var in []Offer
-	if _, err := s.ask(ctx, p.ID, http.MethodGet, pathLibraries, nil, &in, 256<<10); err != nil {
+	limit := int64(256 << 10)
+	if p.Kind == link.KindMain {
+		limit = 8 << 20 // with who may open each
+	}
+	if _, err := s.ask(ctx, p.ID, http.MethodGet, pathLibraries, nil, &in, limit); err != nil {
 		return nil, err
 	}
 	out := []Offer{}
@@ -593,16 +597,17 @@ func (s *Syncer) library(ctx context.Context, p link.Peer, l gen.ListLinkedLibra
 	}
 	// Shows before seasons before episodes.
 	slices.SortStableFunc(need, func(a, b entry) int { return cmp.Compare(a.kind, b.kind) })
-	missed, pages := 0, 0
+	missed, changed, pages := 0, 0, 0
 	for page := range slices.Chunk(need, pageItems) {
 		if size > maxLibrary {
 			return errTooMuch
 		}
-		n, bytes, err := s.page(ctx, p, l, page)
+		n, later, bytes, err := s.page(ctx, p, l, page)
 		if err != nil {
 			return err
 		}
 		missed += len(page) - n
+		changed += later
 		size += bytes
 		// On a new server the tables were empty when PostgreSQL chose how to
 		// run these statements. Without a look at how they've grown it keeps
@@ -620,8 +625,10 @@ func (s *Syncer) library(ctx context.Context, p link.Peer, l gen.ListLinkedLibra
 		s.log.InfoContext(ctx, "linked libraries: copied", "server", p.DisplayName(), "library", l.Name,
 			"titles", len(seen), "new_or_changed", len(need)-missed, "removed", len(gone), "skipped", missed)
 	}
-	// Remembered only when nothing was missed, so the next pass looks again.
-	if missed > 0 {
+	// Remembered only when what is here is what the list says, so the next pass looks
+	// again: nothing was missed, and nothing has changed since the list was made. (It
+	// may be back to how it was by then, and the list the same as this one.)
+	if missed+changed > 0 {
 		tag = ""
 	}
 	s.setTag(l.ID, tag)
@@ -746,8 +753,9 @@ type ready struct {
 	kind   byte
 }
 
-// page fetches and stores some titles, and returns how many, and their size.
-func (s *Syncer) page(ctx context.Context, p link.Peer, l gen.ListLinkedLibrariesRow, want []entry) (stored int, size int64, err error) {
+// page fetches and stores some titles. It returns how many, how many of all are other
+// ones by now than in the list, and their size.
+func (s *Syncer) page(ctx context.Context, p link.Peer, l gen.ListLinkedLibrariesRow, want []entry) (stored, changed int, size int64, err error) {
 	ids := make([]uuid.UUID, len(want))
 	asked := make(map[uuid.UUID]entry, len(want))
 	for i, e := range want {
@@ -755,7 +763,7 @@ func (s *Syncer) page(ctx context.Context, p link.Peer, l gen.ListLinkedLibrarie
 	}
 	got, err := s.details(ctx, p, l.ID, ids)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	now := time.Now().UTC()
 	var in []ready
@@ -769,8 +777,11 @@ func (s *Syncer) page(ctx context.Context, p link.Peer, l gen.ListLinkedLibrarie
 			continue
 		}
 		delete(asked, it.ID)
+		if it.Hash != e.hash {
+			changed++
+		}
 		size += int64(len(raw))
-		r := ready{item: it, id: itemID(p.Fingerprint, it.Type, it.ID), hash: e.hash, kind: e.kind, bytes: int32(len(raw))} //nolint:gosec // G115: at most maxPage
+		r := ready{item: it, id: itemID(p.Fingerprint, it.Type, it.ID), hash: it.Hash, kind: e.kind, bytes: int32(len(raw))} //nolint:gosec // G115: at most maxPage
 		if it.Parent != nil {
 			parent := itemID(p.Fingerprint, it.ParentType, *it.Parent)
 			r.parent = &parent
@@ -778,17 +789,17 @@ func (s *Syncer) page(ctx context.Context, p link.Peer, l gen.ListLinkedLibrarie
 		in = append(in, r)
 	}
 	if len(in) == 0 {
-		return 0, 0, nil
+		return 0, changed, 0, nil
 	}
 	// A title is stored only when what it belongs to is there.
 	slices.SortStableFunc(in, func(a, b ready) int { return cmp.Compare(a.kind, b.kind) })
 	stored, err = s.store(ctx, p, l.ID, in)
 	if err == nil {
-		return stored, size, nil
+		return stored, changed, size, nil
 	}
 	var pg *pgconn.PgError
 	if !errors.As(err, &pg) {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	// One title the database refuses shouldn't keep out the other 99.
 	stored = 0
@@ -796,14 +807,14 @@ func (s *Syncer) page(ctx context.Context, p link.Peer, l gen.ListLinkedLibrarie
 		one, err := s.store(ctx, p, l.ID, in[i:i+1])
 		if err != nil {
 			if ctx.Err() != nil {
-				return stored, size, ctx.Err()
+				return stored, changed, size, ctx.Err()
 			}
 			s.log.DebugContext(ctx, "linked libraries: title skipped", "server", p.DisplayName(), "title", in[i].Title, "err", err)
 			continue
 		}
 		stored += one
 	}
-	return stored, size, nil
+	return stored, changed, size, nil
 }
 
 // store writes titles in one transaction, and returns how many it took: not

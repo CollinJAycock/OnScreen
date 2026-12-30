@@ -120,6 +120,8 @@ type PairHandler struct {
 	main   MainPairing // on an outpost
 	// member reports whether an account is one of an outpost's people.
 	member func(ctx context.Context, outpost, user uuid.UUID) (bool, error)
+	// live reports whether a sign-in still stands.
+	live func(ctx context.Context, user, session uuid.UUID) (bool, error)
 
 	mu     sync.Mutex
 	limits map[uuid.UUID]*rate.Limiter // codes for each outpost
@@ -140,9 +142,9 @@ func (h *PairHandler) OnOutpost(m MainPairing) *PairHandler {
 }
 
 // WithHousehold lets this server's outposts ask for codes. member reports whether an
-// account is one of an outpost's people.
-func (h *PairHandler) WithHousehold(member func(ctx context.Context, outpost, user uuid.UUID) (bool, error)) *PairHandler {
-	h.member = member
+// account is one of an outpost's people, and live whether a sign-in still stands.
+func (h *PairHandler) WithHousehold(member func(ctx context.Context, outpost, user uuid.UUID) (bool, error), live func(ctx context.Context, user, session uuid.UUID) (bool, error)) *PairHandler {
+	h.member, h.live = member, live
 	return h
 }
 
@@ -305,6 +307,17 @@ func (h *PairHandler) PollOutpostPairing(ctx context.Context, outpost uuid.UUID,
 	user, err := uuid.Parse(rec.UserID)
 	if err != nil {
 		return uuid.Nil, err
+	}
+	// The sign-in that approved it may have been ended since, as a stolen one.
+	by, err := uuid.Parse(rec.ClaimedBySession)
+	if err != nil || h.live == nil {
+		return uuid.Nil, linkshare.ErrPairingOver
+	}
+	if ok, err := h.live(ctx, user, by); err != nil {
+		return uuid.Nil, err
+	} else if !ok {
+		h.logger.WarnContext(ctx, "pair: the session that approved an outpost's code is gone", "user_id", user, "claimed_by_session", by)
+		return uuid.Nil, linkshare.ErrPairingOver
 	}
 	// Once: whoever asks again gets ErrPairingOver.
 	return user, h.store.Del(ctx, pairKeyDev+token, pairKeyPIN+rec.PIN)

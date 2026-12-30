@@ -38,6 +38,7 @@ vi.mock('#lib/api.ts', async () => {
       totp: { verify: mockTotpVerify },
     },
     api: { setUser: mockSetUser },
+    outpostApi: { status: () => Promise.resolve({ state: 'ready', main: "Kim's server" }) },
   };
 });
 
@@ -65,6 +66,7 @@ describe('Login page', () => {
     mockSetupStatus.mockResolvedValue({ setup_required: false, outpost: true });
     render(Page);
     expect(await screen.findByText('Sign in with a code')).toBeInTheDocument();
+    expect(await screen.findByText("An outpost of Kim's server")).toBeInTheDocument();
   });
 
   it('renders username and password fields', () => {

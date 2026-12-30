@@ -100,13 +100,21 @@ func cleanPeople(in []person) []person {
 	return out
 }
 
-// keepPeople removes who isn't of the household any more, and updates the others.
+// keepPeople removes who isn't of the household any more, and updates the others. What
+// takes something away is saved first and by itself, so that nothing else can keep it
+// from happening.
 func (s *Syncer) keepPeople(ctx context.Context, people []person, ids []uuid.UUID) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	var renamed []person
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
 		gone, err := q.DeleteOutpostPeopleExcept(ctx, ids)
 		if err != nil {
 			return err
+		}
+		for _, id := range gone {
+			if err := q.ForgetOutpostLabels(ctx, id); err != nil {
+				return err
+			}
 		}
 		if len(gone) > 0 {
 			s.log.InfoContext(ctx, "outpost: no longer of the household", "people", len(gone))
@@ -120,7 +128,36 @@ func (s *Syncer) keepPeople(ctx context.Context, people []person, ids []uuid.UUI
 			if i < 0 {
 				continue
 			}
-			if err := s.keepPerson(ctx, q, people[i], &h); err != nil {
+			if err := s.keepPerson(ctx, q, people[i], h); err != nil {
+				return err
+			}
+			if people[i].Name != h.Username {
+				renamed = append(renamed, people[i])
+			}
+		}
+		return nil
+	})
+	if err != nil || len(renamed) == 0 {
+		return err
+	}
+	if err := s.rename(ctx, renamed); err != nil {
+		s.warn(ctx, "rename people", err) // they keep the old names for now
+	}
+	return nil
+}
+
+func (s *Syncer) rename(ctx context.Context, people []person) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		ids := make([]uuid.UUID, len(people))
+		for i, h := range people {
+			ids[i] = h.ID
+		}
+		if err := q.RenameOutpostUsers(ctx, ids); err != nil {
+			return err
+		}
+		for _, h := range people {
+			if err := q.RenameOutpostUser(ctx, gen.RenameOutpostUserParams{ID: h.ID, Username: h.Name}); err != nil {
 				return err
 			}
 		}
@@ -140,7 +177,15 @@ func (s *Syncer) addPeople(ctx context.Context, people []person) error {
 			if slices.ContainsFunc(have, func(r gen.ListOutpostPeopleRow) bool { return r.UserID == h.ID }) {
 				continue
 			}
-			if err := s.keepPerson(ctx, q, h, nil); err != nil {
+			pin, err := lockedPIN(h)
+			if err != nil {
+				return err
+			}
+			if err := q.AddOutpostUser(ctx, gen.AddOutpostUserParams{ID: h.ID, Username: h.Name, ParentUserID: pgUUID(h.Parent),
+				MaxContentRating: opt(h.MaxRating), PreferredAudioLang: opt(h.Audio), PreferredSubtitleLang: opt(h.Subtitles), Pin: pin}); err != nil {
+				return err
+			}
+			if err := q.UpsertOutpostPerson(ctx, h.row()); err != nil {
 				return err
 			}
 			s.log.InfoContext(ctx, "outpost: somebody new in the household", "name", h.Name)
@@ -150,38 +195,41 @@ func (s *Syncer) addPeople(ctx context.Context, people []person) error {
 }
 
 // lockedPIN is a PIN that nothing matches: somebody has one on the main server, but
-// it wasn't entered here yet.
-func lockedPIN() (*string, error) {
+// it wasn't entered here yet. nil for who has none.
+func lockedPIN(h person) (*string, error) {
+	if h.PINTag == "" {
+		return nil, nil
+	}
 	b, err := bcrypt.GenerateFromPassword([]byte(uuid.NewString()), bcrypt.MinCost)
 	hash := string(b)
 	return &hash, err
 }
 
-// keepPerson stores what the main server says about somebody. before is nil when
-// they are new.
-func (s *Syncer) keepPerson(ctx context.Context, q *gen.Queries, h person, before *gen.ListOutpostPeopleRow) error {
-	var pin *string
-	if h.PINTag != "" {
-		var err error
-		if pin, err = lockedPIN(); err != nil {
-			return err
-		}
-	}
-	if err := q.UpsertOutpostUser(ctx, gen.UpsertOutpostUserParams{ID: h.ID, Username: h.Name, ParentUserID: pgUUID(h.Parent),
-		MaxContentRating: opt(h.MaxRating), PreferredAudioLang: opt(h.Audio), PreferredSubtitleLang: opt(h.Subtitles), Pin: pin}); err != nil {
+func (h person) row() gen.UpsertOutpostPersonParams {
+	return gen.UpsertOutpostPersonParams{UserID: h.ID, Caretaker: h.Caretaker, PasswordTag: h.PasswordTag, PinTag: h.PINTag}
+}
+
+// keepPerson stores what the main server says about somebody who is here, except for
+// the name.
+func (s *Syncer) keepPerson(ctx context.Context, q *gen.Queries, h person, before gen.ListOutpostPeopleRow) error {
+	if err := q.LimitOutpostUser(ctx, gen.LimitOutpostUserParams{ID: h.ID, MaxContentRating: opt(h.MaxRating)}); err != nil {
 		return err
 	}
-	if before != nil && before.PasswordTag != h.PasswordTag {
+	if before.PasswordTag != h.PasswordTag {
 		if err := q.ForgetPassword(ctx, h.ID); err != nil {
 			return err
 		}
 	}
-	if before != nil && before.PinTag != h.PINTag {
+	if before.PinTag != h.PINTag {
+		pin, err := lockedPIN(h)
+		if err != nil {
+			return err
+		}
 		if err := q.SetOutpostPIN(ctx, gen.SetOutpostPINParams{ID: h.ID, Pin: pin}); err != nil {
 			return err
 		}
 	}
-	return q.UpsertOutpostPerson(ctx, gen.UpsertOutpostPersonParams{UserID: h.ID, Caretaker: h.Caretaker, PasswordTag: h.PasswordTag, PinTag: h.PINTag})
+	return q.UpsertOutpostPerson(ctx, h.row())
 }
 
 // keepLibraries has a library here for each one that is offered, and no other.

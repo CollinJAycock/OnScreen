@@ -142,8 +142,9 @@ WITH libs AS (
 SELECT k.id AS link_id,
        (COALESCE(string_agg(concat_ws(' ', v.library_id, v.user_id, v.max_rating, v.blocked_labels, v.allowed_labels, libs.titles, libs.latest), ','
                             ORDER BY v.library_id, v.user_id), '')
-        || COALESCE((SELECT md5(string_agg(concat_ws(' ', u.id, u.username, a.caretaker, u.password_hash, u.totp_enabled, u.pin), ',' ORDER BY u.id))
+        || COALESCE((SELECT md5(string_agg(concat_ws(' ', u.id, u.username, a.caretaker, u.password_hash, u.totp_enabled, so.at, u.pin), ',' ORDER BY u.id))
                      FROM link_accounts a JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
+                     LEFT JOIN sign_outs so ON so.user_id = u.id
                      WHERE a.link_id = k.id), ''))::text AS mark
 FROM links k
 LEFT JOIN link_viewers v ON v.link_id = k.id
@@ -154,10 +155,11 @@ GROUP BY k.id;
 -- name: ListHousehold :many
 -- The people an outpost is for: its accounts and their profiles.
 SELECT u.id, u.parent_user_id, u.username, (a.caretaker AND u.id = a.user_id)::boolean AS caretaker,
-       u.max_content_rating, u.password_hash, u.totp_enabled, u.pin, u.preferred_audio_lang, u.preferred_subtitle_lang
+       u.max_content_rating, u.password_hash, u.totp_enabled, so.at AS signed_out_at, u.pin, u.preferred_audio_lang, u.preferred_subtitle_lang
 FROM link_accounts a
 JOIN links k ON k.id = a.link_id AND k.kind = 'outpost' AND k.status = 'active'
 JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
+LEFT JOIN sign_outs so ON so.user_id = u.id
 WHERE a.link_id = $1
 ORDER BY u.parent_user_id NULLS FIRST, u.username;
 
@@ -309,7 +311,8 @@ USING libraries l
 WHERE mi.id = ANY (sqlc.arg(ids)::uuid[]) AND mi.library_id = sqlc.arg(library_id) AND mi.deleted_at IS NOT NULL
   AND l.id = mi.library_id AND l.link_id IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM link_items i WHERE i.item_id = mi.id)
-  AND mi.labels = '{}' AND mi.locked_fields = '{}'
+  AND NOT EXISTS (SELECT 1 FROM unnest(mi.labels) l WHERE l !~ '^(for|not):[0-9a-f-]{36}$') -- those are an outpost's own
+  AND mi.locked_fields = '{}'
   AND NOT EXISTS (SELECT 1 FROM watch_events x WHERE x.media_id = mi.id)
   AND NOT EXISTS (SELECT 1 FROM watch_progress x WHERE x.media_id = mi.id)
   AND NOT EXISTS (SELECT 1 FROM user_watch_status x WHERE x.media_item_id = mi.id)

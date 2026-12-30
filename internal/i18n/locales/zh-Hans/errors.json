@@ -345,5 +345,6 @@
   "outposts.hasMain": "此分站已属于某个服务器。请先断开连接。",
   "outposts.onMainServer": "此项只能在您的主服务器上更改。",
   "outposts.signInOffline": "此次登录需要主服务器，而目前无法连接到它。请在网络恢复后重试。",
-  "outposts.notHousehold": "分站 {name} 未为您的账户设置。服务器管理员可以添加您。"
+  "outposts.notHousehold": "分站 {name} 未为您的账户设置。服务器管理员可以添加您。",
+  "links.otherKind": "该服务器已以其他方式关联。请先移除该关联。"
 }

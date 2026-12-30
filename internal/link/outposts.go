@@ -38,6 +38,7 @@ type OutpostAccount struct {
 	Username  string
 	Profiles  int
 	Caretaker bool
+	Admin     bool // only from Candidates
 }
 
 // check sorts out a household before it is saved.
@@ -136,7 +137,7 @@ func (s *PGStore) Candidates(ctx context.Context) ([]OutpostAccount, error) {
 	}
 	out := make([]OutpostAccount, len(rows))
 	for i, r := range rows {
-		out[i] = OutpostAccount{ID: r.ID, Username: r.Username, Profiles: int(r.Profiles)}
+		out[i] = OutpostAccount{ID: r.ID, Username: r.Username, Profiles: int(r.Profiles), Admin: r.IsAdmin}
 	}
 	return out, nil
 }
@@ -153,6 +154,9 @@ func (s *PGStore) claimOutpost(ctx context.Context, q *gen.Queries, inv gen.Link
 	out, err := one(q.SaveOutpostFromInvite(ctx, gen.SaveOutpostFromInviteParams{
 		PeerFingerprint: p.Fingerprint[:], PeerName: p.Name, PeerVersion: p.Version, Now: ts(now)}))
 	if err != nil {
+		return Peer{}, err
+	}
+	if err := q.ForgetRemovedOutpost(ctx, p.Fingerprint[:]); err != nil {
 		return Peer{}, err
 	}
 	// Whatever it was before: only this household, and nothing shared by hand.

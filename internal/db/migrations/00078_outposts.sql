@@ -10,6 +10,29 @@ ALTER TABLE public.links
     ADD CONSTRAINT links_kind_check CHECK (kind IN ('server', 'outpost', 'main'));
 -- +goose StatementEnd
 
+-- An outpost has one main server at a time.
+-- +goose StatementBegin
+CREATE UNIQUE INDEX links_one_main ON public.links (kind) WHERE kind = 'main' AND status <> 'ended';
+-- +goose StatementEnd
+
+-- Outposts that an admin removed. One that was off then calls some day, and is told
+-- to delete what it has. (Any other server without a link is hung up on.)
+-- +goose StatementBegin
+CREATE TABLE public.removed_outposts (
+    peer_fingerprint bytea       PRIMARY KEY,
+    removed_at       timestamptz NOT NULL DEFAULT now()
+);
+-- +goose StatementEnd
+
+-- When an account was last signed out everywhere. An outpost keeps sign-ins of its
+-- own, and ends them when this changes.
+-- +goose StatementBegin
+CREATE TABLE public.sign_outs (
+    user_id uuid        PRIMARY KEY REFERENCES public.users (id) ON DELETE CASCADE,
+    at      timestamptz NOT NULL
+);
+-- +goose StatementEnd
+
 -- The household: the accounts that may use an outpost. Their profiles come with
 -- them. At most one of them looks after the box in the home.
 -- +goose StatementBegin
@@ -68,7 +91,8 @@ CREATE TABLE public.outpost_people (
     user_id      uuid    PRIMARY KEY REFERENCES public.users (id) ON DELETE CASCADE,
     caretaker    boolean NOT NULL DEFAULT false,
     -- They are other ones after a password or PIN was changed on the main
-    -- server. What is kept here for signing in offline is then dropped.
+    -- server, or the account was signed out everywhere. What is kept here for
+    -- signing in offline is then dropped.
     password_tag text    NOT NULL DEFAULT '',
     pin_tag      text    NOT NULL DEFAULT ''
 );
@@ -83,6 +107,9 @@ DROP TABLE IF EXISTS public.link_invite_accounts;
 DELETE FROM public.link_invites WHERE kind <> 'server';
 ALTER TABLE public.link_invites DROP CONSTRAINT IF EXISTS link_invites_kind_check, DROP COLUMN IF EXISTS kind;
 DROP TABLE IF EXISTS public.link_accounts;
+DROP TABLE IF EXISTS public.sign_outs;
+DROP TABLE IF EXISTS public.removed_outposts;
+DROP INDEX IF EXISTS public.links_one_main;
 DELETE FROM public.links WHERE kind <> 'server';
 ALTER TABLE public.links DROP CONSTRAINT IF EXISTS links_kind_check, DROP COLUMN IF EXISTS kind;
 -- +goose StatementEnd

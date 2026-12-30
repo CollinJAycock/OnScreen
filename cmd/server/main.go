@@ -786,6 +786,8 @@ func run() error {
 	).WithAudit(auditLogger).WithHousehold(func(ctx context.Context, outpost, user uuid.UUID) (bool, error) {
 		people, err := gen.New(rwPool).ListHousehold(ctx, outpost)
 		return slices.ContainsFunc(people, func(p gen.ListHouseholdRow) bool { return p.ID == user }), err
+	}, func(ctx context.Context, user, session uuid.UUID) (bool, error) {
+		return gen.New(rwPool).IsSessionLive(ctx, gen.IsSessionLiveParams{ID: session, UserID: user})
 	})
 
 	userSvc := newUserService(gen.New(rwPool))
@@ -1435,7 +1437,7 @@ func run() error {
 		cfg: cfg, settings: settingsSvc, pool: rwPool, kv: valkeyClient, audit: auditLogger, logger: logger,
 		artwork: artworkMgr, libraries: libSvc, libList: libList,
 		copied:   func(id uuid.UUID) { linkedCopied(id) },
-		accounts: outpostAccounts{authSvc},
+		accounts: outpostAccounts{authSvc, auditLogger},
 		pairing:  pairHandler,
 	})
 	var outpostHandler *v1.OutpostHandler
@@ -1936,6 +1938,11 @@ func run() error {
 	// Without it, a fresh install has handlers registered in memory but
 	// nothing to trigger them — DVR silently stops recording.
 	seedSystemTasks(ctx, gen.New(rwPool), logger)
+	if cfg.Outpost {
+		if err := gen.New(rwPool).DropBackupTask(ctx); err != nil {
+			logger.WarnContext(ctx, "outpost: drop the backup task", "err", err)
+		}
+	}
 	// Task-role plugins: one plugin_task row each, created with the plugin;
 	// the sync adds rows for plugins registered before v2.7 and drops rows
 	// whose plugin is gone.

@@ -32,6 +32,12 @@ describe('OutpostSetup', () => {
     await waitFor(() => expect(onready).toHaveBeenCalled());
   });
 
+  it('says who removed it', async () => {
+    api.status.mockResolvedValue({ state: 'new', ended: 'Main' });
+    render(OutpostSetup, { onready: vi.fn() });
+    expect(await screen.findByText(/Main has removed this outpost/)).toBeTruthy();
+  });
+
   it('says what is wrong with a code, and keeps it', async () => {
     api.status.mockResolvedValue({ state: 'new' });
     api.connect.mockRejectedValue(new Error('This invite has expired. Ask for a new one.'));

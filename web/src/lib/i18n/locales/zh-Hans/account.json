@@ -527,5 +527,6 @@
   "setup.outpost.waiting": "已连接到 {main}。正在获取可观看内容的列表…",
   "setup.outpost.waitingHint": "这需要一两分钟。完成后即可登录。",
   "setup.outpost.unreachable": "正在等待 {main}：目前无法连接。",
-  "pair.onOutpost": "所在分站"
+  "pair.onOutpost": "所在分站",
+  "setup.outpost.ended": "{main} 已移除此分站，其中的所有内容均已删除。仅在知道代码来源时才输入。"
 }

@@ -546,5 +546,6 @@
   "setup.outpost.waiting": "Conectado a {main}. Obteniendo la lista de lo que puedes ver…",
   "setup.outpost.waitingHint": "Tarda uno o dos minutos. Podrás iniciar sesión en cuanto termine.",
   "setup.outpost.unreachable": "Esperando a {main}: ahora mismo no se puede llegar a él.",
-  "pair.onOutpost": "En el puesto remoto"
+  "pair.onOutpost": "En el puesto remoto",
+  "setup.outpost.ended": "{main} ha quitado este puesto remoto, así que se ha borrado todo lo que tenía. Introduce un código solo si sabes de quién es."
 }

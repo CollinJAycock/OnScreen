@@ -891,5 +891,6 @@
   "settings.outposts.saveFailed": "无法保存分站",
   "settings.outposts.remove": "移除",
   "settings.outposts.removeQuestion": "移除 {name}？它会立即停止工作，并在下次联网时删除其内容。",
-  "settings.outposts.removeFailed": "无法移除分站"
+  "settings.outposts.removeFailed": "无法移除分站",
+  "settings.outposts.adminHint": "{people}：是此服务器的管理员。密码会在他人家中的设备上输入，控制该设备的人可能会读取到。最好选择没有管理员权限的账户。"
 }

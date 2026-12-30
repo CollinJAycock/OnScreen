@@ -2,7 +2,7 @@
 # OnScreen server (docs/outposts.md). This one file is all it needs.
 #
 #   1. Put it in an empty folder on the box, next to a file named .env with
-#        DB_PASS=<a long random password>
+#        DB_PASS=<a long random password, letters and digits only>
 #        SECRET_KEY=<another one, at least 32 characters>
 #      Keep both: without SECRET_KEY the box has to be set up again.
 #   2. docker compose -f docker-compose.outpost.yml up -d
@@ -26,7 +26,7 @@ services:
       OUTPOST: "true"
       AUTO_MIGRATE: "true"
       DATABASE_URL: postgres://onscreen:${DB_PASS:?set DB_PASS in .env}@127.0.0.1:${PG_PORT:-5433}/onscreen?sslmode=disable
-      VALKEY_URL: redis://127.0.0.1:${VALKEY_PORT:-6380}
+      VALKEY_URL: redis://:${DB_PASS}@127.0.0.1:${VALKEY_PORT:-6380}
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
       LISTEN_ADDR: ":${SERVER_PORT:-7070}"
       # The name that TVs show for it.
@@ -73,10 +73,15 @@ services:
 
   valkey:
     image: valkey/valkey:8-alpine
+    # With a password: older Docker versions let others on the home's network reach
+    # ports that are published on 127.0.0.1, and sign-ins in progress are kept here.
+    command: ["sh", "-c", "exec valkey-server --requirepass \"$$VALKEYCLI_AUTH\""]
+    environment:
+      VALKEYCLI_AUTH: ${DB_PASS}
     ports:
       - "127.0.0.1:${VALKEY_PORT:-6380}:6379"
     healthcheck:
-      test: ["CMD", "valkey-cli", "ping"]
+      test: ["CMD-SHELL", "valkey-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10

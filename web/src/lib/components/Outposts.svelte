@@ -106,6 +106,9 @@
     {#each people as p (p.id)}
       <label class="check"><input type="checkbox" value={p.id} bind:group={chosen} disabled={busy} /><span>{p.username}</span></label>
     {/each}
+    {#if people.some((p) => p.admin && chosen.includes(p.id))}
+      <p class="hint warn">{$i18n('settings.outposts.adminHint', { people: names(people.filter((p) => p.admin && chosen.includes(p.id))) })}</p>
+    {/if}
   </fieldset>
   {#if chosen.length}
     <label class="field">

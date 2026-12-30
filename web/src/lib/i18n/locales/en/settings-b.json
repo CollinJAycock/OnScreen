@@ -909,5 +909,6 @@
   "settings.outposts.saveFailed": "Couldn't save the outpost",
   "settings.outposts.remove": "Remove",
   "settings.outposts.removeQuestion": "Remove {name}? It stops working at once, and deletes what it has when it is next online.",
-  "settings.outposts.removeFailed": "Couldn't remove the outpost"
+  "settings.outposts.removeFailed": "Couldn't remove the outpost",
+  "settings.outposts.adminHint": "{people}: an admin here. Passwords are typed on a box in someone else's home, and whoever controls it could read them. Better pick an account without admin rights."
 }

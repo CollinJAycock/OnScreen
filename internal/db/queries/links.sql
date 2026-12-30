@@ -17,6 +17,7 @@ SET peer_name         = EXCLUDED.peer_name,
     last_address      = EXCLUDED.last_address,
     status            = CASE WHEN links.status IN ('active', 'awaiting_approval') THEN 'active' ELSE 'awaiting_peer' END,
     updated_at        = now()
+WHERE links.kind = EXCLUDED.kind OR links.status = 'ended' -- it can't become something else while it is linked
 RETURNING *;
 
 -- name: SaveLinkFromInvite :one
@@ -31,7 +32,9 @@ SET peer_name         = EXCLUDED.peer_name,
     learned_addresses = EXCLUDED.learned_addresses,
     last_seen_at      = EXCLUDED.last_seen_at,
     status            = CASE WHEN links.status IN ('active', 'awaiting_peer') THEN 'active' ELSE 'awaiting_approval' END,
+    kind              = 'server',
     updated_at        = now()
+WHERE links.kind = 'server' OR links.status = 'ended' -- it can't become something else while it is linked
 RETURNING *;
 
 -- name: SaveOutpostFromInvite :one
@@ -78,7 +81,7 @@ ORDER BY username;
 
 -- name: ListHouseholdCandidates :many
 -- Who can be on an outpost: accounts of their own. Profiles come with them.
-SELECT u.id, u.username, (SELECT count(*) FROM users p WHERE p.parent_user_id = u.id)::int AS profiles
+SELECT u.id, u.username, u.is_admin, (SELECT count(*) FROM users p WHERE p.parent_user_id = u.id)::int AS profiles
 FROM users u WHERE u.parent_user_id IS NULL ORDER BY u.username LIMIT 1000;
 
 -- name: ApproveLink :execrows
@@ -106,6 +109,16 @@ RETURNING *;
 
 -- name: DeleteLink :one
 DELETE FROM links WHERE id = $1 RETURNING *;
+
+-- name: RememberRemovedOutpost :exec
+INSERT INTO removed_outposts (peer_fingerprint) VALUES ($1) ON CONFLICT (peer_fingerprint) DO UPDATE SET removed_at = now();
+
+-- name: ForgetRemovedOutpost :exec
+-- It was set up again.
+DELETE FROM removed_outposts WHERE peer_fingerprint = $1;
+
+-- name: ListRemovedOutposts :many
+SELECT peer_fingerprint FROM removed_outposts;
 
 -- name: CreateLinkInvite :one
 INSERT INTO link_invites (secret_hash, created_by, expires_at, kind) VALUES ($1, $2, $3, $4) RETURNING *;
