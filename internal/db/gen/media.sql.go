@@ -1820,9 +1820,9 @@ func (q *Queries) ListAlbumsDatedLikeAnother(ctx context.Context, libraryID uuid
 const listAlbumsWithSongs = `-- name: ListAlbumsWithSongs :many
 WITH found AS (
     SELECT t.parent_id AS album_id, count(DISTINCT lower(t.title)) AS songs, false AS own
-    FROM unnest($1::text[]) AS wanted(title)
+    FROM unnest($2::text[]) AS wanted(title)
     JOIN media_items t ON lower(t.title) = lower(wanted.title)
-    WHERE t.library_id = $2
+    WHERE t.library_id = $3
       AND t.type = 'track'
       AND t.deleted_at IS NULL
     GROUP BY t.parent_id
@@ -1830,13 +1830,13 @@ WITH found AS (
     SELECT al.id, 0, true
     FROM media_items ar
     JOIN media_items al ON al.parent_id = ar.id
-    WHERE ar.library_id = $2
+    WHERE ar.library_id = $3
       AND ar.type = 'artist'
       AND ar.parent_id IS NULL
       AND ar.deleted_at IS NULL
-      AND normalize_dedupe_title(ar.title) = normalize_dedupe_title($3::text)
+      AND normalize_dedupe_title(ar.title) = normalize_dedupe_title($4::text)
       -- Nothing is left of a name in another script.
-      AND (normalize_dedupe_title(ar.title) <> '' OR ar.title = $3::text)
+      AND (normalize_dedupe_title(ar.title) <> '' OR ar.title = $4::text)
 ),
 albums AS (
     SELECT found.album_id, max(found.songs) AS songs, bool_or(found.own) AS own
@@ -1847,15 +1847,15 @@ SELECT al.id, al.title, ar.id AS artist_id, ar.title AS artist
 FROM albums
 JOIN media_items al ON al.id = albums.album_id AND al.type = 'album' AND al.deleted_at IS NULL
 JOIN media_items ar ON ar.id = al.parent_id AND ar.deleted_at IS NULL
-ORDER BY albums.songs DESC, (albums.own OR lower(al.title) = lower($4::text)) DESC, al.created_at, al.id
+ORDER BY albums.songs DESC, (albums.own OR lower(al.title) = lower($1::text)) DESC, al.created_at, al.id
 LIMIT 200
 `
 
 type ListAlbumsWithSongsParams struct {
+	Title     string    `json:"title"`
 	Titles    []string  `json:"titles"`
 	LibraryID uuid.UUID `json:"library_id"`
 	Artist    string    `json:"artist"`
-	Title     string    `json:"title"`
 }
 
 type ListAlbumsWithSongsRow struct {
@@ -1870,10 +1870,10 @@ type ListAlbumsWithSongsRow struct {
 // program has given them other tags and other names in one go (media.FormerSongs).
 func (q *Queries) ListAlbumsWithSongs(ctx context.Context, arg ListAlbumsWithSongsParams) ([]ListAlbumsWithSongsRow, error) {
 	rows, err := q.db.Query(ctx, listAlbumsWithSongs,
+		arg.Title,
 		arg.Titles,
 		arg.LibraryID,
 		arg.Artist,
-		arg.Title,
 	)
 	if err != nil {
 		return nil, err
@@ -6338,14 +6338,18 @@ func (q *Queries) ListScopeAncestors(ctx context.Context, arg ListScopeAncestors
 const listSharedArt = `-- name: ListSharedArt :many
 SELECT shared.id, shared.library_id, shared.kind::text AS kind, shared.path::text AS path, shared.last_enrich_attempted_at
 FROM (
-    SELECT mi.id, mi.library_id, mi.type, mi.index, mi.created_at, mi.last_enrich_attempted_at, art.kind, art.path,
-           COUNT(*) OVER (PARTITION BY mi.library_id, art.kind, art.path) AS titles
-    FROM media_items mi
-    CROSS JOIN LATERAL (VALUES ('poster', mi.poster_path), ('fanart', mi.fanart_path), ('logo', mi.logo_path),
-                               ('banner', mi.banner_path), ('disc', mi.disc_art_path)) AS art(kind, path)
-    WHERE mi.type IN ('movie', 'show', 'season', 'book')
-      AND mi.deleted_at IS NULL
-      AND art.path <> ''
+    SELECT art.id, art.library_id, art.type, art.index, art.created_at, art.last_enrich_attempted_at, art.kind, art.path,
+           COUNT(*) OVER (PARTITION BY art.library_id, art.kind, art.path) AS titles
+    FROM (
+        SELECT mi.id, mi.library_id, mi.type, mi.index, mi.created_at, mi.last_enrich_attempted_at, kinds.kind,
+               CASE kinds.kind WHEN 'poster' THEN mi.poster_path WHEN 'fanart' THEN mi.fanart_path WHEN 'logo' THEN mi.logo_path
+                               WHEN 'banner' THEN mi.banner_path ELSE mi.disc_art_path END AS path
+        FROM media_items mi
+        CROSS JOIN unnest(ARRAY['poster', 'fanart', 'logo', 'banner', 'disc']) AS kinds(kind)
+        WHERE mi.type IN ('movie', 'show', 'season', 'book')
+          AND mi.deleted_at IS NULL
+    ) art
+    WHERE art.path <> ''
 ) shared
 WHERE shared.titles > 1
 ORDER BY shared.library_id, shared.path, shared.kind, shared.type, shared.index, shared.created_at, shared.id
@@ -8364,7 +8368,6 @@ func (q *Queries) SoftDeleteEmptyContainerItemsIn(ctx context.Context, arg SoftD
 }
 
 const softDeleteItemsWithNoActiveFiles = `-- name: SoftDeleteItemsWithNoActiveFiles :exec
-
 UPDATE media_items
 SET deleted_at = NOW(), updated_at = NOW()
 WHERE library_id = $1
@@ -8377,10 +8380,6 @@ WHERE library_id = $1
   )
 `
 
-// (Removed: HardDeleteSoftDeletedFilesByLibrary. The two-phase
-// "soft-delete then purge" flow collapsed to a single hard-delete
-// when the "delete = hard delete" rule landed. DeleteMissingFilesByLibrary
-// now hard-removes rows directly so there's nothing to second-pass.)
 // Soft-delete leaf items (those that own files directly) with no active files.
 // Container types (show, season, artist, album, podcast) never own files —
 // they're handled by SoftDeleteEmptyContainerItems instead.
@@ -8489,27 +8488,27 @@ func (q *Queries) SoftDeleteMediaItemsByLibrary(ctx context.Context, libraryID u
 
 const touchItemsWithArt = `-- name: TouchItemsWithArt :execrows
 WITH art AS (
-    SELECT lower(p.path) AS path, ($3::timestamptz[])[p.i] AS written
+    SELECT lower(p.path) AS path, ($1::timestamptz[])[p.i] AS written
     FROM unnest($2::text[]) WITH ORDINALITY AS p(path, i)
 ),
 shown AS (
     SELECT mi.id, mi.updated_at, art.written
-    FROM art JOIN media_items mi ON lower(mi.poster_path) = art.path AND mi.library_id = $1 AND mi.deleted_at IS NULL
+    FROM art JOIN media_items mi ON lower(mi.poster_path) = art.path AND mi.library_id = $3 AND mi.deleted_at IS NULL
     UNION ALL
     SELECT mi.id, mi.updated_at, art.written
-    FROM art JOIN media_items mi ON lower(mi.fanart_path) = art.path AND mi.library_id = $1 AND mi.deleted_at IS NULL
+    FROM art JOIN media_items mi ON lower(mi.fanart_path) = art.path AND mi.library_id = $3 AND mi.deleted_at IS NULL
     UNION ALL
     SELECT mi.id, mi.updated_at, art.written
-    FROM art JOIN media_items mi ON lower(mi.thumb_path) = art.path AND mi.library_id = $1 AND mi.deleted_at IS NULL
+    FROM art JOIN media_items mi ON lower(mi.thumb_path) = art.path AND mi.library_id = $3 AND mi.deleted_at IS NULL
     UNION ALL
     SELECT mi.id, mi.updated_at, art.written
-    FROM art JOIN media_items mi ON lower(mi.logo_path) = art.path AND mi.library_id = $1 AND mi.deleted_at IS NULL
+    FROM art JOIN media_items mi ON lower(mi.logo_path) = art.path AND mi.library_id = $3 AND mi.deleted_at IS NULL
     UNION ALL
     SELECT mi.id, mi.updated_at, art.written
-    FROM art JOIN media_items mi ON lower(mi.banner_path) = art.path AND mi.library_id = $1 AND mi.deleted_at IS NULL
+    FROM art JOIN media_items mi ON lower(mi.banner_path) = art.path AND mi.library_id = $3 AND mi.deleted_at IS NULL
     UNION ALL
     SELECT mi.id, mi.updated_at, art.written
-    FROM art JOIN media_items mi ON lower(mi.disc_art_path) = art.path AND mi.library_id = $1 AND mi.deleted_at IS NULL
+    FROM art JOIN media_items mi ON lower(mi.disc_art_path) = art.path AND mi.library_id = $3 AND mi.deleted_at IS NULL
 )
 UPDATE media_items
 SET updated_at = NOW()
@@ -8517,9 +8516,9 @@ WHERE id IN (SELECT shown.id FROM shown WHERE shown.updated_at < shown.written)
 `
 
 type TouchItemsWithArtParams struct {
-	LibraryID uuid.UUID            `json:"library_id"`
-	Paths     []string             `json:"paths"`
 	Written   []pgtype.Timestamptz `json:"written"`
+	Paths     []string             `json:"paths"`
+	LibraryID uuid.UUID            `json:"library_id"`
 }
 
 // Somebody has put other pictures in the place of these. Clients load a picture again when the
@@ -8527,7 +8526,7 @@ type TouchItemsWithArtParams struct {
 // for an item stores something in it after that, too: only an item that was last changed before
 // its picture was written is touched. One picture can be that of several items.
 func (q *Queries) TouchItemsWithArt(ctx context.Context, arg TouchItemsWithArtParams) (int64, error) {
-	result, err := q.db.Exec(ctx, touchItemsWithArt, arg.LibraryID, arg.Paths, arg.Written)
+	result, err := q.db.Exec(ctx, touchItemsWithArt, arg.Written, arg.Paths, arg.LibraryID)
 	if err != nil {
 		return 0, err
 	}

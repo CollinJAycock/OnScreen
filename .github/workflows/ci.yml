@@ -83,6 +83,21 @@ jobs:
         with:
           persist-credentials: false
 
+      # internal/db/gen has to be what `make generate` writes. One query that sqlc
+      # can't read stops it for all files, and nothing else here would notice.
+      # Pinned: every version writes its own number into the files. To change it,
+      # run `make generate` with the new one and commit the result.
+      - name: Generated query code (sqlc diff)
+        env:
+          SQLC_VERSION: "1.30.0"
+          SQLC_SHA256: 468aecee071bfe55e97fcbcac52ea0208eeca444f67736f3b8f0f3d6a106132e
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/sqlc.tar.gz" \
+            "https://github.com/sqlc-dev/sqlc/releases/download/v${SQLC_VERSION}/sqlc_${SQLC_VERSION}_linux_amd64.tar.gz"
+          echo "$SQLC_SHA256  $RUNNER_TEMP/sqlc.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/sqlc.tar.gz" -C "$RUNNER_TEMP" sqlc
+          "$RUNNER_TEMP/sqlc" diff
+
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27"
