@@ -5,10 +5,11 @@ import type { ItemDetail } from '#lib/api.ts';
 const mockGet = vi.hoisted(() => vi.fn());
 const mockEdit = vi.hoisted(() => vi.fn());
 const mockEnrich = vi.hoisted(() => vi.fn());
+const mockReset = vi.hoisted(() => vi.fn());
 const mockToast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
 
 vi.mock('#lib/api.ts', () => ({
-  itemApi: { get: mockGet, editMetadata: mockEdit },
+  itemApi: { get: mockGet, editMetadata: mockEdit, resetPoster: mockReset },
   mediaApi: { enrichItem: mockEnrich },
 }));
 vi.mock('#lib/stores/toast.ts', () => ({ toast: mockToast }));
@@ -42,6 +43,18 @@ describe('MusicMetadataTools', () => {
     await waitFor(() => expect(onchange).toHaveBeenCalledOnce());
     expect(mockEdit).toHaveBeenCalledWith('a1', { title: 'Weezer (US)' });
     expect(onchange.mock.calls[0][0]).toMatchObject({ id: 'a1', type: 'artist', title: 'Weezer (US)', summary: undefined, locked_fields: ['title'], updated_at: 1000 });
+  });
+
+  it('sets another picture, and hands over the item with it', async () => {
+    const onchange = vi.fn();
+    const fresh = { ...weezer, updated_at: 2000 };
+    mockGet.mockResolvedValue(fresh);
+    mockReset.mockResolvedValue(undefined);
+    render(MusicMetadataTools, { item: weezer, onchange });
+    await fireEvent.click(screen.getByRole('button', { name: 'Change picture' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Use the one from the files' }));
+    await waitFor(() => expect(onchange).toHaveBeenCalledExactlyOnceWith(fresh));
+    expect(mockReset).toHaveBeenCalledWith('a1');
   });
 
   it('waits until the item has been looked up again', async () => {

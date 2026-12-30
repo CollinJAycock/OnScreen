@@ -3885,6 +3885,12 @@ export const itemApi = {
     api.get<PosterCandidate[]>(`/items/${id}/posters?tmdb_id=${tmdbId}`),
   applyPoster: (id: string, url: string) =>
     api.post<void>(`/items/${id}/poster`, { url }),
+  /** Admin: a picture for an item (a JPEG at most 1 MB — see fitCoverImage). */
+  uploadPoster: (id: string, image: Blob) =>
+    api.postBlob<void>(`/items/${id}/poster`, image),
+  /** Admin: an album or artist has the picture from their files again. If
+   *  they have none, that is a 409, and the old one stays. */
+  resetPoster: (id: string) => api.delete(`/items/${id}/poster`),
   // Admin: a show's own episode order; null follows the library's again.
   // The server re-enriches the show's episodes when it changes.
   setEpisodeOrder: (id: string, order: EpisodeOrder | null) =>

@@ -1,9 +1,10 @@
 <script lang="ts">
   // What an admin can do about the metadata of an artist or album: edit it,
-  // or have it looked up again.
+  // set another picture, or have it looked up again.
   import { onDestroy } from 'svelte';
   import { itemApi, mediaApi, type ItemDetail } from '#lib/api.ts';
   import ItemMetadataEditor from '#lib/components/ItemMetadataEditor.svelte';
+  import PictureEditor from '#lib/components/PictureEditor.svelte';
   import {
     MUSIC_POLL_ATTEMPTS,
     pollForItemChange,
@@ -17,13 +18,14 @@
 
   interface Props {
     item: ItemDetail;
-    /** Called with the item as it is after an edit or a refresh. */
+    /** Called with the item as it is after an edit, with another picture, or after a refresh. */
     onchange: (item: ItemDetail) => void;
   }
 
   let { item, onchange }: Props = $props();
 
   let editing = $state(false);
+  let picturing = $state(false);
   let refreshed = $state<string | null>(null); // the ID of the item that is looked up now
   let busy = $derived(refreshed === item.id);
   let gone = false;
@@ -60,12 +62,17 @@
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
   {$i18n('ui.metadata.title')}
 </button>
+<button type="button" class="tool" onclick={() => (picturing = true)}>
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+  {$i18n(item.type === 'album' ? 'ui.picture.titleAlbum' : 'ui.picture.titleArtist')}
+</button>
 <button type="button" class={['tool', { busy }]} disabled={busy} onclick={refresh} title={$i18n('ui.metadata.refreshMusicTitle')}>
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
   {busy ? $i18n('player.detail.refreshing') : $i18n('ui.metadata.refresh')}
 </button>
 
 <ItemMetadataEditor itemId={item.id} bind:open={editing} onsaved={(saved) => onchange(withSavedMetadata(item, saved))} />
+<PictureEditor {item} bind:open={picturing} {onchange} />
 
 <style>
   .tool {
