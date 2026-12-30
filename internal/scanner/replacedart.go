@@ -98,6 +98,7 @@ func (s *Scanner) walkArt(libraryID uuid.UUID, libraryType string) *artWalk {
 
 // see notes a picture.
 func (w *artWalk) see(path string, size int64, written time.Time, roots []string) {
+	path = filepath.Clean(path) // on Windows, a folder scan can have it with other slashes
 	hash := fnv.New64a()
 	_, _ = hash.Write([]byte(path))
 	key := hash.Sum64()
@@ -106,7 +107,7 @@ func (w *artWalk) see(path string, size int64, written time.Time, roots []string
 	sum := hash.Sum64()
 	w.seen[key] = seenPicture{sum, w.at.UnixNano()}
 	if since, ok := w.before.replaced(key, sum, written, w.at); ok {
-		w.replaced = append(w.replaced, media.ReplacedPicture{Path: artworkPathOf(filepath.Clean(path), roots), Written: since})
+		w.replaced = append(w.replaced, media.ReplacedPicture{Path: artworkPathOf(path, roots), Written: since})
 	}
 }
 

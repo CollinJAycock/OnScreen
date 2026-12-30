@@ -71,10 +71,10 @@ type ScanCache struct {
 
 	added map[uuid.UUID]map[string]*AlbumFile // see addToAlbum
 
-	made sync.Map // the items that this scan has made, by ID
+	made sync.Map // what this scan has made of audiobooks, by ID
 }
 
-// hasMade reports whether this scan has made an item.
+// hasMade reports whether this scan has made an item of an audiobook.
 func (c *ScanCache) hasMade(id uuid.UUID) bool {
 	if c == nil {
 		return false

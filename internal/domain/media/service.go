@@ -2555,11 +2555,15 @@ func (s *Service) moveOrCreate(ctx context.Context, p CreateItemParams) (Item, e
 	return s.makeItem(ctx, p)
 }
 
-// makeItem stores a new item, and notes that this scan has made it.
+// makeItem stores a new item. If it is something of an audiobook, it notes that this scan has
+// made it, for TakePlace.
 func (s *Service) makeItem(ctx context.Context, p CreateItemParams) (Item, error) {
 	item, err := s.rw.CreateMediaItem(ctx, p)
 	if cache := scanCacheFrom(ctx); cache != nil && err == nil {
-		cache.made.Store(item.ID, true)
+		switch p.Type {
+		case "book_author", "book_series", "audiobook", "audiobook_chapter":
+			cache.made.Store(item.ID, true)
+		}
 	}
 	return item, err
 }

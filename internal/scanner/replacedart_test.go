@@ -64,10 +64,13 @@ func TestArtWalk(t *testing.T) {
 		written time.Time
 		want    bool
 	}{
-		{"at first", 1, old, false}, {"the same", 1, old, false}, {"another size", 2, old, true}, {"another date", 2, old.Add(time.Second), true}, {"the same again", 2, old.Add(time.Second), false},
+		{"at first", 1, old, false}, {"the same", 1, old, false}, {"another size", 2, old, true}, {"another one, with other slashes", 3, old, true}, {"another date", 2, old.Add(time.Second), true}, {"the same again", 2, old.Add(time.Second), false},
 	} {
 		svc.replacedPictures = nil
-		walk := s.walkArt(library, "movie")
+		walk, path := s.walkArt(library, "movie"), path
+		if step.name == "another one, with other slashes" {
+			path = filepath.ToSlash(filepath.Dir(path)) + "//poster.jpg"
+		}
 		walk.see(path, step.size, step.written, []string{root})
 		s.showReplacedArt(context.Background(), library, &scanState{titleArt: walk})
 		if got := len(svc.replacedPictures) == 1 && svc.replacedPictures[0].Path == "Alpha (2020)/poster.jpg"; got != step.want {
