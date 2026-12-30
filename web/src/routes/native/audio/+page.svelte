@@ -428,6 +428,7 @@
   .mode.active { border-color: var(--accent); background: rgba(124, 106, 247, 0.12); }
   .mode-label { font-weight: 600; margin-bottom: 0.25rem; }
   .mode-hint { font-size: 0.8rem; color: var(--text-muted); line-height: 1.3; }
+  .mode.active .mode-hint { color: color-mix(in srgb, var(--text-muted) var(--dark-share), var(--text-secondary)); }
 
   .preamp-row { display: flex; align-items: center; gap: 1rem; }
   .preamp-row input[type="range"] { flex: 1; }

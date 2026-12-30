@@ -60,7 +60,7 @@ describe('theme', () => {
     return (light + 0.05) / (dark + 0.05);
   };
 
-  // Text and what it stands on. See-through backgrounds lie on a card.
+  // Text and what it stands on. See-through backgrounds lie on a card or on the page.
   const pairs = [
     ['text-primary', 'bg-elevated'],
     ['text-secondary', 'bg-elevated'],
@@ -84,8 +84,10 @@ describe('theme', () => {
   const cases = Object.entries(themes).flatMap(([mode, colors]) => pairs.map(([text, surface]) => ({ mode, text, surface, colors })));
 
   it.each(cases)('$mode: --$text can be read on --$surface', ({ text, surface, colors }) => {
-    const on = over(parse(colors[surface]), parse(colors['bg-elevated']));
-    expect(contrast(parse(colors[text]), on)).toBeGreaterThanOrEqual(4.5);
+    for (const under of ['bg-elevated', 'bg-primary']) {
+      const on = over(parse(colors[surface]), parse(colors[under]));
+      expect(contrast(parse(colors[text]), on)).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   it('both modes have the same variables', () => {
@@ -144,6 +146,19 @@ describe('theme', () => {
     const off = parse(themes.light['switch-off']);
     expect(contrast(off, parse(themes.light[surface]))).toBeGreaterThanOrEqual(3);
     expect(contrast(parse('#ffffff'), off)).toBeGreaterThanOrEqual(3);
+  });
+
+  // Dark mode keeps its muted grey faint on purpose.
+  it('light: the muted grey can be read on a tint over the page', () => {
+    const { light } = themes;
+    expect(contrast(parse(light['text-muted']), over(parse(light['bg-hover']), parse(light['bg-primary'])))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  // Many tabs, links and small buttons only go one step further under the mouse.
+  it('light: the three text colors stay apart', () => {
+    const [muted, secondary, primary] = ['text-muted', 'text-secondary', 'text-primary'].map((name) => parse(themes.light[name]));
+    expect(contrast(muted, secondary)).toBeGreaterThanOrEqual(1.6);
+    expect(contrast(secondary, primary)).toBeGreaterThanOrEqual(1.6);
   });
 
   it('pop-up messages bring their card along: a film or a photo can be behind them', () => {

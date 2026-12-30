@@ -841,13 +841,13 @@
     --bg-subtle: rgba(20,22,50,0.04);
     --poster-blank: linear-gradient(135deg, var(--bg-elevated), var(--bg-secondary));
     --text-primary: #1b1b2c;
-    --text-secondary: #51516a;
-    --text-muted: #71718a;    /* darkened from #9999aa for legibility on grey */
+    --text-secondary: #3f3f56;  /* a clear step from the muted grey, many hover rules go from one to the other */
+    --text-muted: #5f5f78;    /* dark enough to read on the canvas, also on --bg-hover */
     --text-hint: #5f5f78;     /* paler than typed text */
     --accent: #6c5ce7;
     --accent-hover: #5a4bd6;
     --accent-bg: rgba(108,92,231,0.10);
-    --accent-text: #5a4bd6;   /* darker than --accent for AA on light surfaces */
+    --accent-text: #4d3fc2;   /* darker than --accent for AA on light surfaces and accent tints */
     --accent-ink: #4d3fc2;    /* --accent itself is too light for small text */
     /* Borders/shadows carry a faint cool tint (not flat black) and are a touch
      * stronger so the lighter cards still separate from the greyer canvas. */
