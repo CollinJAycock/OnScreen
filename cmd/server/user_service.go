@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/crypto/bcrypt"
 
@@ -81,15 +83,20 @@ func (s *userService) ListSwitchable(ctx context.Context, callerID uuid.UUID) ([
 // Every failure returns the same ErrInvalidCredentials so the endpoint cannot be
 // used as an oracle for "does this account exist / is it an admin / is it in my
 // household" — the answer is uniform whether the target is unrelated, an admin,
-// second-factor protected, PIN-less, or the PIN is simply wrong.
+// second-factor protected, PIN-less, or the PIN is simply wrong. Only a database
+// that can't answer is another error.
 func (s *userService) VerifyPIN(ctx context.Context, callerID, targetID uuid.UUID, rawPIN string) (*v1.PINSwitchResult, error) {
 	if !pinDigitsOnly.MatchString(rawPIN) {
 		return nil, v1.ErrBadPIN
 	}
 
 	user, err := s.db.GetUser(ctx, targetID)
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, v1.ErrInvalidCredentials
+	}
+	if err != nil {
+		// Nothing about the account, and no wrong PIN: the caller counts those.
+		return nil, fmt.Errorf("get user: %w", err)
 	}
 
 	// Household gate: the target must be a managed profile OWNED by the caller.

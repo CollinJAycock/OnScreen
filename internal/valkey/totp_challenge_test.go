@@ -69,3 +69,15 @@ func TestTOTPChallengeGuard_ErrorsWhenValkeyDown(t *testing.T) {
 		t.Fatal("an unreachable Valkey must surface an error so the caller falls back")
 	}
 }
+
+// As with a spent code: redeemed for every instance even if the client has left.
+func TestTOTPChallengeGuard_AfterTheRequestEnded(t *testing.T) {
+	g, _ := newTestChallengeGuard(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i, want := range []bool{true, false} {
+		if got, err := g.RedeemTOTPChallenge(ctx, "jti", time.Minute); err != nil || got != want {
+			t.Fatalf("redeem %d: fresh=%v err=%v, want %v", i+1, got, err, want)
+		}
+	}
+}

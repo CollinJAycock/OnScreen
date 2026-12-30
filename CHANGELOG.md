@@ -132,6 +132,13 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 - **A failed restore can no longer reopen first-run setup, and an uploaded
   backup no longer stays in the server's temp folder.** Both are described
   under Fixed.
+- **Wrong passwords count even if the client hangs up.** Somebody who closed the
+  connection at the right moment never reached the limit, ten wrong passwords in
+  15 minutes, and could go on at about ten a minute. That was so at sign-in and
+  wherever OnScreen asks for the password again (backups, a worker's connection
+  details, resetting two-factor), and with a limit of five also when changing a
+  password and with the PINs of profiles. Wrong two-factor codes went uncounted in
+  the same way, and with them their limit of 30 a day.
 - **Desktop app on Linux: `zbus` 5.19.1** fixes RUSTSEC-2026-0724, published
   2026-12-26: with some versions of the message bus, another program could cut
   the app off from it, and so from notifications and the saved sign-in.

@@ -90,6 +90,41 @@ func TestCheckFailures_AbandonedReservationExpires(t *testing.T) {
 	}
 }
 
+// A client that hangs up while its password is being checked ends the request's
+// context. The failure counts all the same, and a success clears the count.
+func TestFailures_WrittenAfterTheRequestEnded(t *testing.T) {
+	r, mr, _ := newTestLimiter(t)
+	for i := range 3 {
+		ctx, cancel := context.WithCancel(context.Background())
+		if ok, err := r.CheckFailures(ctx, "k", 3); !ok || err != nil {
+			t.Fatalf("attempt %d: admitted=%v err=%v", i, ok, err)
+		}
+		cancel()
+		r.IncrFailure(ctx, "k", time.Minute)
+	}
+	if n, _ := r.Failures(context.Background(), "k"); n != 3 {
+		t.Fatalf("%d failures counted, want 3", n)
+	}
+	if mr.Exists(failurePendingKey("k")) {
+		t.Error("the failures left their reservations behind")
+	}
+	if ok, _ := r.CheckFailures(context.Background(), "k", 3); ok {
+		t.Fatal("4th attempt admitted")
+	}
+
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	r.ResetFailures(ended, "k")
+	if n, _ := r.Failures(context.Background(), "k"); n != 0 {
+		t.Errorf("%d failures left after a success, want 0", n)
+	}
+	// The gate itself stays shut on an ended context: whatever is checked has
+	// to hold a slot.
+	if ok, err := r.CheckFailures(ended, "k", 3); ok || err == nil {
+		t.Errorf("ended context: admitted=%v err=%v, want a refusal", ok, err)
+	}
+}
+
 // INCR and its TTL are one atomic step: a committed counter always expires.
 func TestIncrFailure_CounterAlwaysHasTTL(t *testing.T) {
 	r, mr, _ := newTestLimiter(t)

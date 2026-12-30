@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/crypto/bcrypt"
 
@@ -187,12 +188,23 @@ func TestVerifyPIN_MissingUserReturnsInvalidCredentials(t *testing.T) {
 	// No timing-attack divergence — missing user must surface as
 	// invalid-credentials, same as wrong PIN. (The DB error is mapped
 	// in the service layer; the handler doesn't get to see it.)
-	q := &stubUserQ{getErr: errors.New("not found")}
+	q := &stubUserQ{getErr: pgx.ErrNoRows}
 	svc := newUserService(q)
 
 	_, err := svc.VerifyPIN(context.Background(), uuid.New(), uuid.New(), "1234")
 	if !errors.Is(err, v1.ErrInvalidCredentials) {
 		t.Errorf("got %v, want ErrInvalidCredentials (no user-existence leak)", err)
+	}
+}
+
+// A database that can't answer, or a request that ended before it did, says
+// nothing about the PIN. The handler counts wrong PINs, so this can't be one.
+func TestVerifyPIN_DatabaseErrorIsNoWrongPIN(t *testing.T) {
+	for _, dbErr := range []error{errors.New("connection refused"), context.Canceled} {
+		_, err := newUserService(&stubUserQ{getErr: dbErr}).VerifyPIN(context.Background(), uuid.New(), uuid.New(), "1234")
+		if !errors.Is(err, dbErr) || errors.Is(err, v1.ErrInvalidCredentials) {
+			t.Errorf("got %v, want %v", err, dbErr)
+		}
 	}
 }
 

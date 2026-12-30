@@ -128,7 +128,9 @@ type LoginAttempt struct {
 // a peppered hash such as auth.HashUsernameForLog; it lands in Valkey keys
 // and log lines, so never a raw name). It returns a *LoginThrottledError
 // when a cap is hit, and otherwise waits out the growing per-account delay
-// before returning. The source network comes from the request's
+// before returning. Another error means that the request ended before it held a
+// slot: nothing may be checked then, but it is no lockout. The source network
+// comes from the request's
 // SessionClient (CaptureSessionClient on the sign-in routes).
 func (t *LoginThrottle) Begin(ctx context.Context, account string) (*LoginAttempt, error) {
 	if t == nil || t.counter == nil || account == "" {
@@ -147,11 +149,15 @@ func (t *LoginThrottle) Begin(ctx context.Context, account string) (*LoginAttemp
 
 	// Source first: when the account cap refuses instead, the reservation this
 	// leaves behind only weighs on this source, never on the shared cap.
-	if ok, _ := t.counter.CheckFailures(ctx, a.srcKey, MaxLoginFailuresPerSource); !ok {
+	if ok, err := t.counter.CheckFailures(ctx, a.srcKey, MaxLoginFailuresPerSource); err != nil {
+		return nil, err
+	} else if !ok {
 		t.logger.WarnContext(ctx, "login throttle hit", "scope", "source", "key", a.acctKey)
 		return nil, &LoginThrottledError{Scope: "source"}
 	}
-	if ok, _ := t.counter.CheckFailures(ctx, a.acctKey, MaxLoginFailuresPerAccount); ok {
+	if ok, err := t.counter.CheckFailures(ctx, a.acctKey, MaxLoginFailuresPerAccount); err != nil {
+		return nil, err
+	} else if ok {
 		a.acctHeld = true
 	} else if a.srcMember == "" || !t.knownSource(ctx, a) {
 		t.logger.WarnContext(ctx, "login throttle hit", "scope", "account", "key", a.acctKey)
