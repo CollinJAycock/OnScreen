@@ -163,7 +163,7 @@ describe('Home page', () => {
 
   describe('authenticated', () => {
     beforeEach(() => {
-      localStorage.setItem('onscreen_user', JSON.stringify({ id: '1', username: 'admin' }));
+      localStorage.setItem('onscreen_user', JSON.stringify({ id: '1', username: 'admin', is_admin: true }));
     });
 
     it('shows libraries after loading', async () => {
@@ -248,12 +248,23 @@ describe('Home page', () => {
         expect(links.length).toBeGreaterThan(0);
       });
     });
+
+    it('offers it to admins only', async () => {
+      localStorage.setItem('onscreen_user', JSON.stringify({ id: '2', username: 'anna', is_admin: false }));
+      mockListLibraries.mockResolvedValue([]);
+      mockHubGet.mockResolvedValue({ continue_watching: [], recently_added: [] });
+
+      render(Page);
+      await waitFor(() => expect(screen.getByText('No libraries')).toBeTruthy());
+      expect(screen.queryByText('New Library')).toBeNull();
+      expect(screen.queryByText(/Add a library/)).toBeNull();
+    });
   });
 });
 
 describe('Hub layout customization', () => {
   beforeEach(() => {
-    localStorage.setItem('onscreen_user', JSON.stringify({ id: '1', username: 'admin' }));
+    localStorage.setItem('onscreen_user', JSON.stringify({ id: '1', username: 'admin', is_admin: true }));
     mockListLibraries.mockResolvedValue([]);
     mockHubGet.mockResolvedValue({
       continue_watching: [],
@@ -355,7 +366,7 @@ describe('Hub layout customization', () => {
 
 describe('Libraries section in hub layout', () => {
   beforeEach(() => {
-    localStorage.setItem('onscreen_user', JSON.stringify({ id: '1', username: 'admin' }));
+    localStorage.setItem('onscreen_user', JSON.stringify({ id: '1', username: 'admin', is_admin: true }));
     mockListLibraries.mockResolvedValue([
       { id: 'lib-1', name: 'Movies', type: 'movie', scan_paths: ['/media/movies'] },
     ]);
@@ -394,7 +405,7 @@ describe('Libraries section in hub layout', () => {
 
 describe('Next Up and Plan to Watch rows', () => {
   beforeEach(() => {
-    localStorage.setItem('onscreen_user', JSON.stringify({ id: '1', username: 'admin' }));
+    localStorage.setItem('onscreen_user', JSON.stringify({ id: '1', username: 'admin', is_admin: true }));
     mockListLibraries.mockResolvedValue([]);
   });
 
@@ -507,7 +518,7 @@ describe('Continue Watching remove', () => {
   ];
 
   beforeEach(() => {
-    localStorage.setItem('onscreen_user', JSON.stringify({ id: '1', username: 'admin' }));
+    localStorage.setItem('onscreen_user', JSON.stringify({ id: '1', username: 'admin', is_admin: true }));
     mockListLibraries.mockResolvedValue([]);
     mockHubGet.mockResolvedValue({
       continue_watching: cw,

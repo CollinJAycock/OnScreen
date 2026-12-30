@@ -409,10 +409,6 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			respond.Fail(w, r, http.StatusServiceUnavailable, "OUTPOST_OFFLINE", "outposts.signInOffline", nil)
 			return
 		}
-		if errors.Is(err, ErrOutpostCode) {
-			respond.Fail(w, r, http.StatusConflict, "OUTPOST_TWO_FACTOR", "outposts.twoFactor", nil)
-			return
-		}
 		if errors.Is(err, ErrLoginThrottled) {
 			// A lockout, not one more wrong password: its own action so an
 			// operator can see the account is under attack. Same answer on

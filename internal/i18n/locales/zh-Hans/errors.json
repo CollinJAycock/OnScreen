@@ -344,6 +344,6 @@
   "outposts.mainUnreachable": "无法连接到主服务器。请检查此处的网络连接，并询问管理员其端口是否已开放。",
   "outposts.hasMain": "此分站已属于某个服务器。请先断开连接。",
   "outposts.onMainServer": "此项只能在您的主服务器上更改。",
-  "outposts.signInOffline": "这是您首次在此处登录，而目前无法连接到主服务器。请在网络恢复后重试。",
-  "outposts.twoFactor": "此账户启用了双重验证，分站目前尚不支持。"
+  "outposts.signInOffline": "此次登录需要主服务器，而目前无法连接到它。请在网络恢复后重试。",
+  "outposts.notHousehold": "分站 {name} 未为您的账户设置。服务器管理员可以添加您。"
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/onscreen/onscreen/internal/api/middleware"
 	"github.com/onscreen/onscreen/internal/auth"
+	"github.com/onscreen/onscreen/internal/linkshare"
 )
 
 // memPairStore is an in-memory PairStore used by the pairing tests.
@@ -626,4 +627,169 @@ func TestPair_ClaimRecordsTheClaimingSession(t *testing.T) {
 			t.Errorf("refused record %s left behind", k)
 		}
 	}
+}
+
+// ── Outposts ──────────────────────────────────────────────────────────────────
+
+// throughLink is an outpost's way to its main server.
+type throughLink struct {
+	main    *PairHandler
+	outpost uuid.UUID
+	cut     bool
+}
+
+func (l *throughLink) StartPairing(ctx context.Context, device, ip string) (string, string, error) {
+	if l.cut {
+		return "", "", linkshare.ErrOffline
+	}
+	return l.main.StartOutpostPairing(ctx, l.outpost, "Cabin", device, ip)
+}
+
+func (l *throughLink) PollPairing(ctx context.Context, token string) (uuid.UUID, error) {
+	if l.cut {
+		return uuid.Nil, linkshare.ErrOffline
+	}
+	return l.main.PollOutpostPairing(ctx, l.outpost, token)
+}
+
+func TestPair_OnOutpost(t *testing.T) {
+	anna, cleo := uuid.New(), uuid.New()
+	cabin, other := uuid.New(), uuid.New()
+	issue := func(_ context.Context, uid, by uuid.UUID) (*TokenPair, error) {
+		if by != uuid.Nil {
+			t.Errorf("signed in by session %v, which is one of the main server's", by)
+		}
+		return &TokenPair{AccessToken: "at", RefreshToken: "rt", UserID: uid, ExpiresAt: time.Now().Add(time.Hour)}, nil
+	}
+	setup := func() (box, main *PairHandler, line *throughLink) {
+		main = newPairHandler(newMemPairStore(), func(context.Context, uuid.UUID, uuid.UUID) (*TokenPair, error) {
+			t.Error("the main server signs somebody in")
+			return nil, errors.New("no")
+		}).WithHousehold(func(_ context.Context, o, u uuid.UUID) (bool, error) { return o == cabin && u == anna, nil })
+		line = &throughLink{main: main, outpost: cabin}
+		return newPairHandler(newMemPairStore(), issue).OnOutpost(line), main, line
+	}
+	create := func(h *PairHandler, body string) (pin, dev string, onMain bool) {
+		rec := httptest.NewRecorder()
+		h.CreateCode(rec, httptest.NewRequest("POST", "/api/v1/auth/pair/code", strings.NewReader(body)))
+		d := decodePairData(t, rec.Body.Bytes())
+		return d["pin"].(string), d["device_token"].(string), d["on_main"].(bool)
+	}
+	claim := func(h *PairHandler, who uuid.UUID, pin string) int {
+		req := httptest.NewRequest("POST", "/api/v1/auth/pair/claim", strings.NewReader(`{"pin":"`+pin+`"}`))
+		rec := httptest.NewRecorder()
+		h.Claim(rec, req.WithContext(middleware.WithClaims(req.Context(), &auth.Claims{UserID: who, SessionID: uuid.New()})))
+		return rec.Code
+	}
+	poll := func(h *PairHandler, dev string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.Poll(rec, pollRequest(dev))
+		return rec
+	}
+
+	t.Run("approved on the main server", func(t *testing.T) {
+		box, main, _ := setup()
+		pin, dev, onMain := create(box, `{"web":true}`)
+		if !onMain {
+			t.Fatal("the main server doesn't know the code")
+		}
+		if c := poll(box, dev).Code; c != http.StatusAccepted {
+			t.Fatalf("before anybody approved it: %d", c)
+		}
+		if c := claim(main, cleo, pin); c != http.StatusForbidden {
+			t.Errorf("somebody who isn't of the household: %d, want 403", c)
+		}
+		if c := claim(main, anna, pin); c != http.StatusOK {
+			t.Fatalf("anna approves it: %d", c)
+		}
+		rec := poll(box, dev)
+		if rec.Code != http.StatusOK || decodePairData(t, rec.Body.Bytes())["user_id"] != anna.String() {
+			t.Fatalf("poll: %d %s", rec.Code, rec.Body)
+		}
+		if len(rec.Result().Cookies()) == 0 {
+			t.Error("the browser got no cookies")
+		}
+		if c := poll(box, dev).Code; c != http.StatusGone {
+			t.Errorf("a second time: %d, want 410", c)
+		}
+	})
+	t.Run("approved here", func(t *testing.T) {
+		box, _, _ := setup()
+		box.issuer = func(_ context.Context, uid, _ uuid.UUID) (*TokenPair, error) { return &TokenPair{UserID: uid}, nil }
+		pin, dev, _ := create(box, "")
+		if c := claim(box, anna, pin); c != http.StatusOK {
+			t.Fatalf("claim: %d", c)
+		}
+		if rec := poll(box, dev); rec.Code != http.StatusOK || len(rec.Result().Cookies()) != 0 {
+			t.Errorf("poll: %d, cookies %v; a TV gets none", rec.Code, rec.Result().Cookies())
+		}
+	})
+	t.Run("offline", func(t *testing.T) {
+		box, _, line := setup()
+		line.cut = true
+		pin, dev, onMain := create(box, "")
+		if onMain || !validPIN(pin) || poll(box, dev).Code != http.StatusAccepted {
+			t.Errorf("offline: %q, on the main server %v", pin, onMain)
+		}
+		// It drops while the code is on the screen.
+		line.cut = false
+		pin, dev, _ = create(box, "")
+		line.cut = true
+		if c := poll(box, dev).Code; c != http.StatusAccepted {
+			t.Errorf("dropped meanwhile: %d, want to go on waiting", c)
+		}
+		_ = pin
+	})
+	t.Run("the outpost's token is worth nothing on the main server", func(t *testing.T) {
+		_, main, _ := setup()
+		pin, token, err := main.StartOutpostPairing(t.Context(), cabin, "Cabin", "TV", "192.168.1.5")
+		if err != nil || claim(main, anna, pin) != http.StatusOK {
+			t.Fatal(err)
+		}
+		if c := poll(main, token).Code; c != http.StatusGone {
+			t.Errorf("polled there: %d, want 410", c)
+		}
+		if _, err := main.PollOutpostPairing(t.Context(), other, token); !errors.Is(err, linkshare.ErrPairingOver) {
+			t.Errorf("another outpost asks: %v", err)
+		}
+		// And the other way round: a TV's own code can't be picked up by an outpost.
+		pin, dev, _ := create(main, "")
+		claim(main, anna, pin)
+		if _, err := main.PollOutpostPairing(t.Context(), cabin, dev); !errors.Is(err, linkshare.ErrPairingOver) {
+			t.Errorf("an outpost asks for a TV's code: %v", err)
+		}
+		if _, err := main.PollOutpostPairing(t.Context(), uuid.Nil, dev); err == nil {
+			t.Error("nobody asks for a TV's code, and gets it")
+		}
+	})
+	t.Run("too many", func(t *testing.T) {
+		_, main, _ := setup()
+		n := 0
+		for range 100 {
+			if _, _, err := main.StartOutpostPairing(t.Context(), cabin, "Cabin", "", ""); err == nil {
+				n++
+			}
+		}
+		if n < 10 || n > outpostCodes+1 {
+			t.Errorf("one outpost got %d codes", n)
+		}
+		if _, _, err := main.StartOutpostPairing(t.Context(), other, "Other", "", ""); err != nil {
+			t.Errorf("and another one none: %v", err)
+		}
+	})
+	t.Run("the code is taken here", func(t *testing.T) {
+		box, main, _ := setup()
+		defer func(f func() (string, error)) { pinSource = f }(pinSource)
+		pins := []string{"111111", "222222"} // the main server's, and the next try
+		pinSource = func() (string, error) { p := pins[0]; pins = pins[1:]; return p, nil }
+		_ = box.store.Set(t.Context(), pairKeyPIN+"111111", "another TV", time.Minute)
+		pin, _, onMain := create(box, "")
+		if pin != "222222" || onMain {
+			t.Errorf("code %s, on the main server %v; it doesn't know that one", pin, onMain)
+		}
+		if v, _ := box.store.Get(t.Context(), pairKeyPIN+"111111"); v != "another TV" {
+			t.Error("the other TV's code was taken over")
+		}
+		_ = main
+	})
 }

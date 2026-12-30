@@ -47,6 +47,7 @@ type Share struct {
 	// accounts answers for the people of an outpost's household; see
 	// WithAccounts.
 	accounts Accounts
+	pairing  Pairing
 	// salt goes into every hash; see ListSharedItems.
 	salt string
 	log  *slog.Logger
@@ -113,6 +114,8 @@ func (s *Share) Handler(p link.Peer) http.Handler {
 	if p.Kind == link.KindOutpost {
 		mux.HandleFunc("GET "+pathHousehold, func(w http.ResponseWriter, r *http.Request) { s.household(w, r, p) })
 		mux.HandleFunc("POST "+pathSignIn, func(w http.ResponseWriter, r *http.Request) { s.signIn(w, r, p) })
+		mux.HandleFunc("POST "+pathPair, func(w http.ResponseWriter, r *http.Request) { s.pair(w, r, p) })
+		mux.HandleFunc("POST "+pathPairPoll, func(w http.ResponseWriter, r *http.Request) { s.pairPoll(w, r, p) })
 	}
 	a := s.allowance(p.ID)
 	out := http.NewServeMux()

@@ -4,6 +4,7 @@ package linkshare
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -340,5 +341,158 @@ func TestOutpost_NewPersonWhenTheCopyFails(t *testing.T) {
 	r.sync.Sync(t.Context())
 	if got := r.sees(baby); got != "Bear" {
 		t.Errorf("sees %q after that, want Bear", got)
+	}
+}
+
+// deskClerk is the main server's side of signing in. It writes down who was asked
+// about.
+type deskClerk struct {
+	asked    []uuid.UUID
+	approved uuid.UUID
+	outpost  uuid.UUID
+}
+
+func (d *deskClerk) CheckPassword(_ context.Context, u uuid.UUID, pw string) (SignIn, string, error) {
+	d.asked = append(d.asked, u)
+	switch pw {
+	case "right":
+		return SignInOK, "", nil
+	case "right with code":
+		return SignInCode, "challenge", nil
+	case "code but no challenge":
+		return SignInCode, "", nil
+	case "broken":
+		return SignInOK, "", errors.New("database")
+	}
+	return SignInNo, "", nil
+}
+
+func (d *deskClerk) CheckCode(_ context.Context, u uuid.UUID, challenge, code string) (SignIn, error) {
+	d.asked = append(d.asked, u)
+	if challenge == "challenge" && code == "123456" {
+		return SignInOK, nil
+	}
+	return SignInNo, nil
+}
+
+func (d *deskClerk) CheckPIN(_ context.Context, u uuid.UUID, pin string) (SignIn, error) {
+	d.asked = append(d.asked, u)
+	if pin == "1234" {
+		return SignInOK, nil
+	}
+	return SignInLater, nil
+}
+
+func (d *deskClerk) StartOutpostPairing(_ context.Context, outpost uuid.UUID, name, device, ip string) (string, string, error) {
+	d.outpost = outpost
+	return "481920", name + "|" + device + "|" + ip, nil
+}
+
+func (d *deskClerk) PollOutpostPairing(_ context.Context, outpost uuid.UUID, token string) (uuid.UUID, error) {
+	if outpost != d.outpost || token == "over" {
+		return uuid.Nil, ErrPairingOver
+	}
+	return d.approved, nil
+}
+
+func TestOutpost_SigningInOverTheLink(t *testing.T) {
+	r := newRig(t, "movie")
+	people := r.outpost()
+	clerk := &deskClerk{}
+	r.wire.share.WithAccounts(clerk, clerk)
+	ctx := t.Context()
+	password := func(who, pw string) string {
+		res, challenge, err := r.sync.CheckPassword(ctx, people[who], pw)
+		return strings.TrimSpace(string(res) + " " + challenge + map[bool]string{true: "offline"}[errors.Is(err, ErrOffline)])
+	}
+	for _, c := range [][3]string{
+		{"anna", "right", "ok"}, {"anna", "wrong", "no"}, {"anna", "right with code", "code challenge"}, {"anna", "code but no challenge", "no"},
+		{"anna", "broken", "no offline"}, {"stranger", "right", "no"},
+	} {
+		if got := password(c[0], c[1]); got != c[2] {
+			t.Errorf("%s with %q: %q, want %q", c[0], c[1], got, c[2])
+		}
+	}
+	if res, err := r.sync.CheckCode(ctx, people["anna"], "challenge", "123456"); res != SignInOK || err != nil {
+		t.Errorf("the code: %v, %v", res, err)
+	}
+	if res, _ := r.sync.CheckCode(ctx, people["stranger"], "challenge", "123456"); res != SignInNo {
+		t.Errorf("a stranger's code: %v", res)
+	}
+	if res, _ := r.sync.CheckPIN(ctx, people["kid"], "1234"); res != SignInOK {
+		t.Errorf("the PIN of a profile: %v", res)
+	}
+	if res, _ := r.sync.CheckPIN(ctx, people["kid"], "9999"); res != SignInLater {
+		t.Errorf("too many PINs: %v", res)
+	}
+	if slices.Contains(clerk.asked, people["stranger"]) {
+		t.Error("the accounts were asked about somebody who isn't of the household")
+	}
+
+	pin, token, err := r.sync.StartPairing(ctx, "Fire TV", "192.168.1.5")
+	if err != nil || pin != "481920" || token != "Sam's server|Fire TV|192.168.1.5" || clerk.outpost != r.linkB {
+		t.Fatalf("a code: %q %q %v", pin, token, err)
+	}
+	if who, err := r.sync.PollPairing(ctx, token); who != uuid.Nil || err != nil {
+		t.Errorf("nobody approved it yet: %v, %v", who, err)
+	}
+	clerk.approved = people["stranger"]
+	if who, err := r.sync.PollPairing(ctx, token); who != uuid.Nil || !errors.Is(err, ErrPairingOver) {
+		t.Errorf("a stranger approved it: %v, %v", who, err)
+	}
+	clerk.approved = people["ben"]
+	if who, err := r.sync.PollPairing(ctx, token); who != people["ben"] || err != nil {
+		t.Errorf("ben approved it: %v, %v", who, err)
+	}
+	if _, err := r.sync.PollPairing(ctx, "over"); !errors.Is(err, ErrPairingOver) {
+		t.Errorf("an old code: %v", err)
+	}
+
+	// Another admin's server can ask none of it, whatever it calls itself.
+	r.wire.peer.Kind = link.KindServer
+	n := len(clerk.asked)
+	if got := password("anna", "right"); got != "no offline" {
+		t.Errorf("a linked server asks about a password: %q", got)
+	}
+	if _, _, err := r.sync.StartPairing(ctx, "", ""); err == nil {
+		t.Error("a linked server gets a code")
+	}
+	if len(clerk.asked) != n {
+		t.Error("the accounts were asked")
+	}
+}
+
+// What an outpost keeps for signing in offline is dropped when the password changes,
+// and when two-factor sign-in is turned on: the password isn't enough then.
+func TestOutpost_ForgetsPasswords(t *testing.T) {
+	r := newRig(t, "movie")
+	people := r.outpost()
+	anna := people["anna"]
+	r.exec(r.b, `UPDATE users SET password_hash = 'one' WHERE id = $1`, anna)
+	r.sync.Sync(t.Context())
+	signIn := func() {
+		r.exec(r.a, `UPDATE users SET password_hash = 'kept here' WHERE id = $1`, anna)
+		r.exec(r.a, `INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ($1, gen_random_uuid()::text, now() + interval '1 day')`, anna)
+	}
+	state := func() string {
+		return query[string](t, r.a, `SELECT (password_hash IS NOT NULL)::text || ' ' || (SELECT count(*) FROM sessions WHERE user_id = u.id) FROM users u WHERE id = $1`, anna)
+	}
+	for _, c := range []struct{ what, sql, want string }{
+		{"nothing changes", `UPDATE users SET updated_at = now() WHERE id = $1`, "true 1"},
+		{"another password", `UPDATE users SET password_hash = 'two' WHERE id = $1`, "false 0"},
+		{"two-factor on", `UPDATE users SET totp_enabled = true WHERE id = $1`, "false 0"},
+		{"two-factor off", `UPDATE users SET totp_enabled = false WHERE id = $1`, "false 0"},
+	} {
+		r.exec(r.a, `DELETE FROM sessions`)
+		signIn()
+		mark, _, _ := r.look(people)
+		r.exec(r.b, c.sql, anna)
+		if m, _, _ := r.look(people); (m != mark) != (c.want == "false 0") {
+			t.Errorf("%s: the outpost is told: %v", c.what, m != mark)
+		}
+		r.sync.Sync(t.Context())
+		if got := state(); got != c.want {
+			t.Errorf("%s: password kept and sign-ins: %s, want %s", c.what, got, c.want)
+		}
 	}
 }

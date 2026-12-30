@@ -39,6 +39,7 @@ type linkDeps struct {
 	copied func(library uuid.UUID)
 	// accounts answers this server's outposts about their households.
 	accounts linkshare.Accounts
+	pairing  linkshare.Pairing
 	logger   *slog.Logger
 }
 
@@ -102,7 +103,7 @@ func buildLinks(ctx context.Context, d linkDeps) links {
 			}
 		}
 		return nil
-	}, told, []byte(d.cfg.SecretKey), d.logger).WithAccounts(d.accounts)
+	}, told, []byte(d.cfg.SecretKey), d.logger).WithAccounts(d.accounts, d.pairing)
 
 	shared := link.SharedStatus{KV: d.kv}
 	mgr := link.New(link.Config{

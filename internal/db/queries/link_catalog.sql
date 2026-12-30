@@ -142,7 +142,7 @@ WITH libs AS (
 SELECT k.id AS link_id,
        (COALESCE(string_agg(concat_ws(' ', v.library_id, v.user_id, v.max_rating, v.blocked_labels, v.allowed_labels, libs.titles, libs.latest), ','
                             ORDER BY v.library_id, v.user_id), '')
-        || COALESCE((SELECT md5(string_agg(concat_ws(' ', u.id, u.username, a.caretaker, u.password_hash, u.pin), ',' ORDER BY u.id))
+        || COALESCE((SELECT md5(string_agg(concat_ws(' ', u.id, u.username, a.caretaker, u.password_hash, u.totp_enabled, u.pin), ',' ORDER BY u.id))
                      FROM link_accounts a JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
                      WHERE a.link_id = k.id), ''))::text AS mark
 FROM links k
@@ -154,7 +154,7 @@ GROUP BY k.id;
 -- name: ListHousehold :many
 -- The people an outpost is for: its accounts and their profiles.
 SELECT u.id, u.parent_user_id, u.username, (a.caretaker AND u.id = a.user_id)::boolean AS caretaker,
-       u.max_content_rating, u.password_hash, u.pin, u.preferred_audio_lang, u.preferred_subtitle_lang
+       u.max_content_rating, u.password_hash, u.totp_enabled, u.pin, u.preferred_audio_lang, u.preferred_subtitle_lang
 FROM link_accounts a
 JOIN links k ON k.id = a.link_id AND k.kind = 'outpost' AND k.status = 'active'
 JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id

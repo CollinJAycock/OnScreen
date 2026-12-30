@@ -348,6 +348,6 @@
   "outposts.mainUnreachable": "No se puede llegar al servidor principal. Comprueba la conexión a Internet aquí y pregunta al administrador si su puerto está abierto.",
   "outposts.hasMain": "Este puesto remoto ya pertenece a un servidor. Desconéctalo primero.",
   "outposts.onMainServer": "Eso solo se puede cambiar en tu servidor principal.",
-  "outposts.signInOffline": "Es la primera vez que inicias sesión aquí y ahora no se puede llegar al servidor principal. Inténtalo de nuevo cuando vuelva Internet.",
-  "outposts.twoFactor": "Esta cuenta usa el inicio de sesión en dos pasos, que los puestos remotos todavía no admiten."
+  "outposts.signInOffline": "Esta vez hace falta el servidor principal para iniciar sesión y ahora no se puede llegar a él. Inténtalo de nuevo cuando vuelva Internet.",
+  "outposts.notHousehold": "El puesto remoto {name} no está configurado para tu cuenta. Quien administra el servidor puede añadirte."
 }

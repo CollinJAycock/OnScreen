@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 
@@ -20,6 +21,8 @@ import (
 const (
 	pathHousehold = "/link/v1/household"
 	pathSignIn    = "/link/v1/sign-in"
+	pathPair      = "/link/v1/pair"
+	pathPairPoll  = "/link/v1/pair/poll"
 )
 
 // SignIn is the main server's answer about a password or PIN.
@@ -39,13 +42,30 @@ const (
 // Accounts checks passwords and PINs for outposts. Its limits on wrong ones count
 // for all of them together, and for this server's own sign-in.
 type Accounts interface {
-	CheckPassword(ctx context.Context, user uuid.UUID, password string) (SignIn, error)
+	// CheckPassword also returns, with SignInCode, a challenge that CheckCode
+	// takes once.
+	CheckPassword(ctx context.Context, user uuid.UUID, password string) (res SignIn, challenge string, err error)
+	CheckCode(ctx context.Context, user uuid.UUID, challenge, code string) (SignIn, error)
 	CheckPIN(ctx context.Context, user uuid.UUID, pin string) (SignIn, error)
 }
 
-// WithAccounts lets outposts ask about passwords.
-func (s *Share) WithAccounts(a Accounts) *Share {
-	s.accounts = a
+// Pairing hands out codes for signing in on an outpost that somebody who is signed
+// in on this server approves here.
+type Pairing interface {
+	// StartOutpostPairing returns the code to show, and a token to ask with
+	// whether it was approved. device and ip are of whoever will be signed in.
+	StartOutpostPairing(ctx context.Context, outpost uuid.UUID, name, device, ip string) (pin, token string, err error)
+	// PollOutpostPairing returns who approved it, once; uuid.Nil while nobody
+	// did. ErrPairingOver when there is nothing to wait for.
+	PollOutpostPairing(ctx context.Context, outpost uuid.UUID, token string) (uuid.UUID, error)
+}
+
+// ErrPairingOver: the code was used, has expired or never existed.
+var ErrPairingOver = errors.New("linkshare: the code is no longer valid")
+
+// WithAccounts lets outposts ask about signing in.
+func (s *Share) WithAccounts(a Accounts, p Pairing) *Share {
+	s.accounts, s.pairing = a, p
 	return s
 }
 
@@ -61,7 +81,8 @@ type person struct {
 	Audio     string `json:"audio,omitempty"` // preferred languages
 	Subtitles string `json:"subtitles,omitempty"`
 	// PasswordTag and PINTag change with the password and the PIN, and are
-	// empty without one. They can't be used to find either.
+	// empty without one. They can't be used to find either. Turning two-factor
+	// sign-in on or off counts as another password.
 	PasswordTag string `json:"password_tag,omitempty"`
 	PINTag      string `json:"pin_tag,omitempty"`
 }
@@ -88,9 +109,13 @@ func (s *Share) household(w http.ResponseWriter, r *http.Request, p link.Peer) {
 	}
 	out := householdReply{People: make([]person, len(rows))}
 	for i, u := range rows {
+		password := "password"
+		if u.TotpEnabled {
+			password = "password+code"
+		}
 		out.People[i] = person{ID: u.ID, Parent: uuidPtr(u.ParentUserID), Name: u.Username, Caretaker: u.Caretaker, MaxRating: deref(u.MaxContentRating),
 			Audio: deref(u.PreferredAudioLang), Subtitles: deref(u.PreferredSubtitleLang),
-			PasswordTag: s.secretTag(u.ID, "password", u.PasswordHash), PINTag: s.secretTag(u.ID, "pin", u.Pin)}
+			PasswordTag: s.secretTag(u.ID, password, u.PasswordHash), PINTag: s.secretTag(u.ID, "pin", u.Pin)}
 	}
 	reply(w, r, out)
 }
@@ -99,16 +124,28 @@ type signInRequest struct {
 	Person   uuid.UUID `json:"person"`
 	Password string    `json:"password,omitempty"`
 	PIN      string    `json:"pin,omitempty"`
+	// Challenge and Code go together: the second step after SignInCode.
+	Challenge string `json:"challenge,omitempty"`
+	Code      string `json:"code,omitempty"`
 }
 
 type signInReply struct {
-	Result SignIn `json:"result"`
+	Result    SignIn `json:"result"`
+	Challenge string `json:"challenge,omitempty"`
 }
 
-// signIn checks a password or PIN, for people of this outpost's household only.
+// inHousehold reports whether somebody is one of an outpost's people.
+func (s *Share) inHousehold(ctx context.Context, outpost, user uuid.UUID) (bool, error) {
+	rows, err := s.q.ListHousehold(ctx, outpost)
+	return slices.ContainsFunc(rows, func(u gen.ListHouseholdRow) bool { return u.ID == user }), err
+}
+
+// signIn checks a password, a PIN or a second factor, for people of this outpost's
+// household only.
 func (s *Share) signIn(w http.ResponseWriter, r *http.Request, p link.Peer) {
 	var req signInRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || (req.Password == "") == (req.PIN == "") {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil ||
+		(req.Code == "") != (req.Challenge == "") || count(req.Password != "", req.PIN != "", req.Code != "") != 1 {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -116,23 +153,107 @@ func (s *Share) signIn(w http.ResponseWriter, r *http.Request, p link.Peer) {
 		http.NotFound(w, r)
 		return
 	}
-	rows, err := s.q.ListHousehold(r.Context(), p.ID)
+	ok, err := s.inHousehold(r.Context(), p.ID, req.Person)
 	if err != nil {
 		s.fail(w, r, p, "read a household", err)
 		return
 	}
-	if !slices.ContainsFunc(rows, func(u gen.ListHouseholdRow) bool { return u.ID == req.Person }) {
-		reply(w, r, signInReply{SignInNo})
-		return
+	out := signInReply{Result: SignInNo}
+	switch {
+	case !ok:
+	case req.PIN != "":
+		out.Result, err = s.accounts.CheckPIN(r.Context(), req.Person, req.PIN)
+	case req.Code != "":
+		out.Result, err = s.accounts.CheckCode(r.Context(), req.Person, req.Challenge, req.Code)
+	default:
+		out.Result, out.Challenge, err = s.accounts.CheckPassword(r.Context(), req.Person, req.Password)
 	}
-	check, secret := s.accounts.CheckPassword, req.Password
-	if req.PIN != "" {
-		check, secret = s.accounts.CheckPIN, req.PIN
-	}
-	res, err := check(r.Context(), req.Person, secret)
 	if err != nil {
 		s.fail(w, r, p, "check a sign-in", err)
 		return
 	}
-	reply(w, r, signInReply{res})
+	reply(w, r, out)
+}
+
+func count(is ...bool) (n int) {
+	for _, b := range is {
+		if b {
+			n++
+		}
+	}
+	return n
+}
+
+type pairRequest struct {
+	Device string `json:"device,omitempty"`
+	IP     string `json:"ip,omitempty"`
+}
+
+type pairReply struct {
+	PIN   string `json:"pin"`
+	Token string `json:"token"`
+}
+
+type pairPollRequest struct {
+	Token string `json:"token"`
+}
+
+// pairPollReply says who approved the code. Neither: nobody yet.
+type pairPollReply struct {
+	Person *uuid.UUID `json:"person,omitempty"`
+	Over   bool       `json:"over,omitempty"`
+}
+
+// pair hands an outpost a code that somebody of its household can approve here:
+// for accounts without a password, which sign in through a provider.
+func (s *Share) pair(w http.ResponseWriter, r *http.Request, p link.Peer) {
+	var req pairRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if s.pairing == nil {
+		http.NotFound(w, r)
+		return
+	}
+	pin, token, err := s.pairing.StartOutpostPairing(r.Context(), p.ID, p.DisplayName(), req.Device, req.IP)
+	if err != nil {
+		s.fail(w, r, p, "make a pairing code", err)
+		return
+	}
+	reply(w, r, pairReply{PIN: pin, Token: token})
+}
+
+func (s *Share) pairPoll(w http.ResponseWriter, r *http.Request, p link.Peer) {
+	var req pairPollRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || req.Token == "" {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if s.pairing == nil {
+		http.NotFound(w, r)
+		return
+	}
+	user, err := s.pairing.PollOutpostPairing(r.Context(), p.ID, req.Token)
+	switch {
+	case errors.Is(err, ErrPairingOver):
+		reply(w, r, pairPollReply{Over: true})
+		return
+	case err != nil:
+		s.fail(w, r, p, "ask about a pairing code", err)
+		return
+	case user == uuid.Nil:
+		reply(w, r, pairPollReply{})
+		return
+	}
+	ok, err := s.inHousehold(r.Context(), p.ID, user)
+	if err != nil {
+		s.fail(w, r, p, "read a household", err)
+		return
+	}
+	if !ok {
+		reply(w, r, pairPollReply{Over: true})
+		return
+	}
+	reply(w, r, pairPollReply{Person: &user})
 }

@@ -27,6 +27,7 @@
   }
 
   let libraries: Library[] = [];
+  let isAdmin = false; // only admins can add a library
   let continueTV: HubItem[] = [];
   let continueMovies: HubItem[] = [];
   let continueOther: HubItem[] = [];
@@ -209,6 +210,7 @@
       }
       if (!localStorage.getItem('onscreen_user')) { goto('/login'); return; }
     }
+    try { isAdmin = !!JSON.parse(localStorage.getItem('onscreen_user') ?? '')?.is_admin; } catch { /* keep false */ }
     // Honor a stashed post-login redirect. Set by /login when the
     // user arrives via ?next= and clicks an SSO button (the IdP
     // round-trip discards URL state, so /login persists the target
@@ -485,19 +487,23 @@
         <section class="hub-section">
           <div class="topbar">
             <h1>{$i18n('home.libraries')}</h1>
+            {#if isAdmin}
             <a href="/libraries/new" class="btn-new">
               <svg viewBox="0 0 16 16" fill="currentColor" width="13" height="13">
                 <path d="M8.75 3.75a.75.75 0 00-1.5 0v3.5h-3.5a.75.75 0 000 1.5h3.5v3.5a.75.75 0 001.5 0v-3.5h3.5a.75.75 0 000-1.5h-3.5v-3.5z"/>
               </svg>
               {$i18n('home.newLibrary')}
             </a>
+            {/if}
           </div>
           {#if libraries.length === 0}
             <div class="empty">
               <div class="empty-glyph">⬡</div>
               <p class="empty-title">{$i18n('home.noLibraries')}</p>
-              <p class="empty-sub">{$i18n('home.noLibrariesHint')}</p>
-              <a href="/libraries/new" class="btn-new">{$i18n('home.newLibrary')}</a>
+              {#if isAdmin}
+                <p class="empty-sub">{$i18n('home.noLibrariesHint')}</p>
+                <a href="/libraries/new" class="btn-new">{$i18n('home.newLibrary')}</a>
+              {/if}
             </div>
           {:else}
             <div class="grid">

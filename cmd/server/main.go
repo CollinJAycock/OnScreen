@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -347,6 +348,12 @@ func run() error {
 	tokenMaker, err := auth.NewTokenMaker(secretKey)
 	if err != nil {
 		return fmt.Errorf("token maker: %w", err)
+	}
+	var box *clockKeeper
+	if cfg.Outpost {
+		box = &clockKeeper{clock: auth.NewClock(), q: gen.New(rwPool), uptime: boxUptime, logger: logger}
+		tokenMaker.WithClock(box.clock.Now)
+		go box.Run(ctx)
 	}
 	encryptor, err := auth.NewEncryptor(secretKey)
 	if err != nil {
@@ -776,7 +783,10 @@ func run() error {
 		&pairStore{v: valkeyClient},
 		pairTokenIssuer(authSvc, gen.New(rwPool)),
 		logger,
-	).WithAudit(auditLogger)
+	).WithAudit(auditLogger).WithHousehold(func(ctx context.Context, outpost, user uuid.UUID) (bool, error) {
+		people, err := gen.New(rwPool).ListHousehold(ctx, outpost)
+		return slices.ContainsFunc(people, func(p gen.ListHouseholdRow) bool { return p.ID == user }), err
+	})
 
 	userSvc := newUserService(gen.New(rwPool))
 
@@ -1426,6 +1436,7 @@ func run() error {
 		artwork: artworkMgr, libraries: libSvc, libList: libList,
 		copied:   func(id uuid.UUID) { linkedCopied(id) },
 		accounts: outpostAccounts{authSvc},
+		pairing:  pairHandler,
 	})
 	var outpostHandler *v1.OutpostHandler
 	if cfg.Outpost {
@@ -1434,7 +1445,9 @@ func run() error {
 			mgr = links.manager
 			authSvc.main, authSvc.kept = links.sync, gen.New(rwPool)
 			userSvc.main, userSvc.kept = links.sync, gen.New(rwPool)
+			pairHandler.OnOutpost(links.sync)
 		}
+		authSvc.box = box
 		authHandler.OnOutpost()
 		outpostHandler = v1.NewOutpostHandler(settingsSvc, links.store, mgr, authSvc.UserCount, cfg.AllowPublicSetup, logger)
 	}
@@ -1880,7 +1893,7 @@ func run() error {
 	// notifications and run history (seeded hourly). Runs here so a
 	// server-only install cleans up too; cmd/worker's hourly session purge
 	// is the same idempotent delete.
-	schedRegistry.Register("retention_purge", scheduler.NewRetentionHandler(gen.New(rwPool)))
+	schedRegistry.Register("retention_purge", scheduler.NewRetentionHandler(settledRetention{gen.New(rwPool), box}))
 	// Static-ABR pre-encode (HA roadmap §5). Off by default — wired only when
 	// STATIC_ABR_ENABLED is set, since each pass spawns ffmpeg encodes and is
 	// really worthwhile only with object storage + a CDN. It pre-encodes the

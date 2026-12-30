@@ -143,3 +143,16 @@ SET ip_addr     = COALESCE(sqlc.narg('ip_addr')::inet, ip_addr),
     client_name = COALESCE(sqlc.narg('client_name')::text, client_name),
     platform    = COALESCE(sqlc.narg('platform')::text, platform)
 WHERE id = sqlc.arg('id');
+
+-- name: ShiftSessions :execrows
+-- The system's clock was wrong and has been put right, by "by" (an outpost; see
+-- auth.Clock). What was written by the old clock, from since to until, moves along,
+-- so a sign-in lasts as long as it would have. Older rows were written by a clock
+-- that was right.
+UPDATE sessions
+SET expires_at          = CASE WHEN last_seen  BETWEEN @since AND @until THEN expires_at + @by::interval ELSE expires_at END,
+    absolute_expires_at = CASE WHEN created_at BETWEEN @since AND @until THEN absolute_expires_at + @by::interval ELSE absolute_expires_at END,
+    last_seen           = CASE WHEN last_seen  BETWEEN @since AND @until THEN last_seen + @by::interval ELSE last_seen END,
+    created_at          = CASE WHEN created_at BETWEEN @since AND @until THEN created_at + @by::interval ELSE created_at END
+WHERE last_seen BETWEEN @since::timestamptz AND @until::timestamptz
+   OR created_at BETWEEN @since AND @until;

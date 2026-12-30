@@ -262,35 +262,83 @@ var ErrOffline = errors.New("linkshare: the main server can't be reached")
 // what is known here.
 const signInTime = 8 * time.Second
 
-// CheckPassword asks the main server whether a password is somebody's. ErrOffline
-// when it doesn't answer.
-func (s *Syncer) CheckPassword(ctx context.Context, user uuid.UUID, password string) (SignIn, error) {
-	return s.checkSignIn(ctx, signInRequest{Person: user, Password: password})
+// pairTime is how long a device that shows a code waits for the main server.
+const pairTime = 3 * time.Second
+
+// CheckPassword asks the main server whether a password is right. ErrOffline when it
+// can't be asked. With SignInCode comes a challenge for CheckCode.
+func (s *Syncer) CheckPassword(ctx context.Context, user uuid.UUID, password string) (SignIn, string, error) {
+	out, err := s.checkSignIn(ctx, signInRequest{Person: user, Password: password})
+	return out.Result, out.Challenge, err
+}
+
+// CheckCode asks about the second factor.
+func (s *Syncer) CheckCode(ctx context.Context, user uuid.UUID, challenge, code string) (SignIn, error) {
+	out, err := s.checkSignIn(ctx, signInRequest{Person: user, Challenge: challenge, Code: code})
+	return out.Result, err
 }
 
 // CheckPIN is CheckPassword for the PIN of an account or profile.
 func (s *Syncer) CheckPIN(ctx context.Context, user uuid.UUID, pin string) (SignIn, error) {
-	return s.checkSignIn(ctx, signInRequest{Person: user, PIN: pin})
+	out, err := s.checkSignIn(ctx, signInRequest{Person: user, PIN: pin})
+	return out.Result, err
 }
 
-func (s *Syncer) checkSignIn(ctx context.Context, req signInRequest) (SignIn, error) {
-	peers, err := s.links.Peers(ctx)
-	if err != nil {
-		return SignInNo, err
-	}
-	i := slices.IndexFunc(peers, func(p link.Peer) bool { return p.Kind == link.KindMain && p.Status == link.StatusActive })
-	if i < 0 {
-		return SignInNo, ErrOffline
-	}
+func (s *Syncer) checkSignIn(ctx context.Context, req signInRequest) (signInReply, error) {
 	ctx, cancel := context.WithTimeout(ctx, signInTime)
 	defer cancel()
 	var out signInReply
-	if _, err := s.ask(ctx, peers[i].ID, http.MethodPost, pathSignIn, req, &out, 1<<10); err != nil {
-		return SignInNo, fmt.Errorf("%w: %w", ErrOffline, err)
+	if err := s.askMain(ctx, pathSignIn, req, &out); err != nil {
+		return signInReply{Result: SignInNo}, err
 	}
-	switch out.Result {
-	case SignInOK, SignInCode, SignInLater:
-		return out.Result, nil
+	switch {
+	case out.Result == SignInOK, out.Result == SignInLater, out.Result == SignInCode && out.Challenge != "":
+		return out, nil
 	}
-	return SignInNo, nil
+	return signInReply{Result: SignInNo}, nil
+}
+
+// StartPairing gets a code that can be approved on the main server, and the token to
+// ask for it with.
+func (s *Syncer) StartPairing(ctx context.Context, device, ip string) (pin, token string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, pairTime)
+	defer cancel()
+	var out pairReply
+	err = s.askMain(ctx, pathPair, pairRequest{Device: device, IP: ip}, &out)
+	return out.PIN, out.Token, err
+}
+
+// PollPairing returns who approved it on the main server, uuid.Nil while nobody did,
+// and ErrPairingOver when nobody can any more.
+func (s *Syncer) PollPairing(ctx context.Context, token string) (uuid.UUID, error) {
+	ctx, cancel := context.WithTimeout(ctx, pairTime)
+	defer cancel()
+	var out pairPollReply
+	if err := s.askMain(ctx, pathPairPoll, pairPollRequest{Token: token}, &out); err != nil {
+		return uuid.Nil, err
+	}
+	if out.Over {
+		return uuid.Nil, ErrPairingOver
+	}
+	if out.Person == nil {
+		return uuid.Nil, nil
+	}
+	return *out.Person, nil
+}
+
+// askMain asks the main server something that somebody is waiting for. ErrOffline
+// when there is no answer.
+func (s *Syncer) askMain(ctx context.Context, path string, req, out any) error {
+	peers, err := s.links.Peers(ctx)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(peers, func(p link.Peer) bool { return p.Kind == link.KindMain && p.Status == link.StatusActive })
+	if i < 0 {
+		return ErrOffline
+	}
+	if _, err := s.ask(ctx, peers[i].ID, http.MethodPost, path, req, out, 4<<10); err != nil {
+		return fmt.Errorf("%w: %w", ErrOffline, err)
+	}
+	return nil
 }

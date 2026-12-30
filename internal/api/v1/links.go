@@ -441,7 +441,9 @@ func (h *LinksHandler) Accept(w http.ResponseWriter, r *http.Request) {
 }
 
 // fail answers for a code that can't be used.
-func (h *LinksHandler) fail(w http.ResponseWriter, r *http.Request, err error) { failLink(w, r, h.logger, err) }
+func (h *LinksHandler) fail(w http.ResponseWriter, r *http.Request, err error) {
+	failLink(w, r, h.logger, err)
+}
 
 func failLink(w http.ResponseWriter, r *http.Request, logger *slog.Logger, err error) {
 	for _, e := range []struct {

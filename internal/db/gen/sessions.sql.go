@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"time"
 )
 
 const createPairedSession = `-- name: CreatePairedSession :one
@@ -470,6 +471,34 @@ func (q *Queries) RotateSessionConditional(ctx context.Context, arg RotateSessio
 		arg.ExpiresAt,
 		arg.TokenHash_2,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const shiftSessions = `-- name: ShiftSessions :execrows
+UPDATE sessions
+SET expires_at          = CASE WHEN last_seen  BETWEEN $1 AND $2 THEN expires_at + $3::interval ELSE expires_at END,
+    absolute_expires_at = CASE WHEN created_at BETWEEN $1 AND $2 THEN absolute_expires_at + $3::interval ELSE absolute_expires_at END,
+    last_seen           = CASE WHEN last_seen  BETWEEN $1 AND $2 THEN last_seen + $3::interval ELSE last_seen END,
+    created_at          = CASE WHEN created_at BETWEEN $1 AND $2 THEN created_at + $3::interval ELSE created_at END
+WHERE last_seen BETWEEN $1::timestamptz AND $2::timestamptz
+   OR created_at BETWEEN $1 AND $2
+`
+
+type ShiftSessionsParams struct {
+	Since pgtype.Timestamptz `json:"since"`
+	Until pgtype.Timestamptz `json:"until"`
+	By    time.Duration      `json:"by"`
+}
+
+// The system's clock was wrong and has been put right, by "by" (an outpost; see
+// auth.Clock). What was written by the old clock, from since to until, moves along,
+// so a sign-in lasts as long as it would have. Older rows were written by a clock
+// that was right.
+func (q *Queries) ShiftSessions(ctx context.Context, arg ShiftSessionsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, shiftSessions, arg.Since, arg.Until, arg.By)
 	if err != nil {
 		return 0, err
 	}

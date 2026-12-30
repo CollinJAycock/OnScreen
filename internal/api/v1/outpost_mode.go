@@ -13,14 +13,10 @@ import (
 	"github.com/onscreen/onscreen/internal/link"
 )
 
-// Errors of signing in on an outpost.
-var (
-	// ErrOutpostOffline: the password was never entered here while the main
-	// server could be reached, so there is nothing to check it against.
-	ErrOutpostOffline = errors.New("outpost: the main server can't be asked about this account yet")
-	// ErrOutpostCode: the account has two-factor sign-in.
-	ErrOutpostCode = errors.New("outpost: this account needs a second factor")
-)
+// ErrOutpostOffline: signing in on an outpost needs the main server this time, and it
+// can't be reached. The password was never entered here before, or was changed, or the
+// account has two-factor sign-in.
+var ErrOutpostOffline = errors.New("outpost: the main server is needed for this sign-in and can't be reached")
 
 // Outpost states, for the first page.
 const (

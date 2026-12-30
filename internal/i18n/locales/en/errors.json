@@ -348,6 +348,6 @@
   "outposts.mainUnreachable": "The main server can't be reached. Check the internet connection here, and ask the admin whether its port is open.",
   "outposts.hasMain": "This outpost already belongs to a server. Disconnect it first.",
   "outposts.onMainServer": "That can only be changed on your main server.",
-  "outposts.signInOffline": "This is the first time you sign in here, and the main server can't be reached right now. Try again once the internet is back.",
-  "outposts.twoFactor": "This account has two-factor sign-in, which outposts can't do yet."
+  "outposts.signInOffline": "Signing in needs the main server this time, and it can't be reached right now. Try again once the internet is back.",
+  "outposts.notHousehold": "The outpost {name} isn't set up for your account. The server's admin can add you."
 }

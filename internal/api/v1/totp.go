@@ -427,6 +427,10 @@ func (h *TOTPHandler) Verify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pair, err := h.svc.VerifyTOTPLogin(r.Context(), body.LoginChallengeToken, body.Code)
+	if errors.Is(err, ErrOutpostOffline) {
+		respond.Fail(w, r, http.StatusServiceUnavailable, "OUTPOST_OFFLINE", "outposts.signInOffline", nil)
+		return
+	}
 	if err != nil {
 		// A wrong (or capped) second factor for a real account is audited:
 		// whoever is guessing already has the password. A bad challenge names

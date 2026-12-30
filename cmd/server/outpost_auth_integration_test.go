@@ -6,9 +6,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/pquerna/otp/totp"
 	"golang.org/x/crypto/bcrypt"
 
 	v1 "github.com/onscreen/onscreen/internal/api/v1"
@@ -20,15 +23,22 @@ import (
 
 // cable is the link from an outpost to its main server.
 type cable struct {
-	main  outpostAccounts
-	cut   bool
-	later bool
-	asked int
+	main   outpostAccounts
+	cut    bool
+	later  bool
+	slow   bool // it dropped, and nobody noticed yet
+	asked  int
+	waited time.Duration
 }
 
-func (c *cable) ask(f func() (linkshare.SignIn, error)) (linkshare.SignIn, error) {
+func (c *cable) ask(ctx context.Context, f func() (linkshare.SignIn, error)) (linkshare.SignIn, error) {
 	c.asked++
 	switch {
+	case c.slow:
+		start := time.Now()
+		<-ctx.Done()
+		c.waited = time.Since(start)
+		return linkshare.SignInNo, linkshare.ErrOffline
 	case c.cut:
 		return linkshare.SignInNo, linkshare.ErrOffline
 	case c.later:
@@ -37,12 +47,20 @@ func (c *cable) ask(f func() (linkshare.SignIn, error)) (linkshare.SignIn, error
 	return f()
 }
 
-func (c *cable) CheckPassword(ctx context.Context, id uuid.UUID, pw string) (linkshare.SignIn, error) {
-	return c.ask(func() (linkshare.SignIn, error) { return c.main.CheckPassword(ctx, id, pw) })
+func (c *cable) CheckPassword(ctx context.Context, id uuid.UUID, pw string) (_ linkshare.SignIn, challenge string, _ error) {
+	res, err := c.ask(ctx, func() (res linkshare.SignIn, err error) {
+		res, challenge, err = c.main.CheckPassword(ctx, id, pw)
+		return res, err
+	})
+	return res, challenge, err
+}
+
+func (c *cable) CheckCode(ctx context.Context, id uuid.UUID, challenge, code string) (linkshare.SignIn, error) {
+	return c.ask(ctx, func() (linkshare.SignIn, error) { return c.main.CheckCode(ctx, id, challenge, code) })
 }
 
 func (c *cable) CheckPIN(ctx context.Context, id uuid.UUID, pin string) (linkshare.SignIn, error) {
-	return c.ask(func() (linkshare.SignIn, error) { return c.main.CheckPIN(ctx, id, pin) })
+	return c.ask(ctx, func() (linkshare.SignIn, error) { return c.main.CheckPIN(ctx, id, pin) })
 }
 
 func TestOutpost_SignIn_Integration(t *testing.T) {
@@ -71,7 +89,13 @@ func TestOutpost_SignIn_Integration(t *testing.T) {
 	if _, err := box.Exec(ctx, `INSERT INTO users (id, username, parent_user_id, pin) VALUES ($1, 'kid', $2, $3)`, kid, anna, hash("nothing matches this")); err != nil {
 		t.Fatal(err)
 	}
-	line := &cable{main: outpostAccounts{&authService{db: gen.New(home), tokens: tm, logger: slog.Default()}}}
+	enc, err := auth.NewEncryptor([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := time.Now()
+	atHome := &authService{db: gen.New(home), tokens: tm, enc: enc, logger: slog.Default(), now: func() time.Time { return clock }}
+	line := &cable{main: outpostAccounts{atHome}}
 	svc := &authService{db: gen.New(box), tokens: tm, logger: slog.Default(), main: line, kept: gen.New(box)}
 	users := newUserService(gen.New(box))
 	users.main, users.kept = line, gen.New(box)
@@ -116,7 +140,11 @@ func TestOutpost_SignIn_Integration(t *testing.T) {
 	if err := pin("4321"); !errors.Is(err, v1.ErrInvalidCredentials) {
 		t.Errorf("offline, a wrong PIN: %v", err)
 	}
-	line.cut = false
+	line.cut, line.slow = false, true
+	if err := in("first-password"); err != nil || line.waited > knownWait+time.Second {
+		t.Errorf("just dropped: %v after %v, want it let in after %v", err, line.waited, knownWait)
+	}
+	line.slow = false
 
 	// Somebody else used up the tries on the main server.
 	line.later = true
@@ -141,11 +169,61 @@ func TestOutpost_SignIn_Integration(t *testing.T) {
 	}
 	line.cut = false
 
-	if _, err := home.Exec(ctx, `UPDATE users SET totp_enabled = true WHERE id = $1`, anna); err != nil {
+	// With a second factor: the password here, the code here, both checked there.
+	if err := in("second-password"); err != nil { // so that something is kept
 		t.Fatal(err)
 	}
-	if err := in("second-password"); !errors.Is(err, v1.ErrOutpostCode) {
-		t.Errorf("with a second factor: %v, want ErrOutpostCode", err)
+	_, secret, err := atHome.SetupTOTP(ctx, anna, "anna")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := func() string {
+		clock = clock.Add(30 * time.Second)
+		c, err := totp.GenerateCode(secret, clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	recovery, err := atHome.ActivateTOTP(ctx, anna, next())
+	if err != nil {
+		t.Fatal(err)
+	}
+	challenge := func() string {
+		p, err := svc.LoginLocal(ctx, "anna", "second-password")
+		if err != nil || !p.TOTPRequired || p.AccessToken != "" || p.LoginChallengeToken == "" {
+			t.Fatalf("with a second factor: %+v, %v; want a challenge only", p, err)
+		}
+		return p.LoginChallengeToken
+	}
+	first := challenge()
+	if _, err := svc.VerifyTOTPLogin(ctx, first, "000000"); !errors.Is(err, v1.ErrBadTOTPCode) {
+		t.Errorf("a wrong code: %v", err)
+	}
+	line.cut = true
+	if _, err := svc.VerifyTOTPLogin(ctx, first, next()); !errors.Is(err, v1.ErrOutpostOffline) {
+		t.Errorf("a code while offline: %v", err)
+	}
+	if err := in("second-password"); !errors.Is(err, v1.ErrOutpostOffline) {
+		t.Errorf("offline with a second factor: %v; the password alone must not be enough", err)
+	}
+	line.cut = false
+	p, err := svc.VerifyTOTPLogin(ctx, first, next())
+	if err != nil || p.UserID != anna || p.AccessToken == "" {
+		t.Fatalf("the right code: %+v, %v", p, err)
+	}
+	if _, err := svc.VerifyTOTPLogin(ctx, first, next()); err == nil {
+		t.Error("a challenge works twice")
+	}
+	if _, err := svc.VerifyTOTPLogin(ctx, challenge(), recovery[0]); err != nil {
+		t.Errorf("a recovery code: %v", err)
+	}
+	// Somebody else's challenge, and challenges from elsewhere.
+	_, bare, _ := strings.Cut(challenge(), ".")
+	for what, tok := range map[string]string{"of anna for the kid": kid.String() + "." + bare, "without a name": bare, "empty": anna.String() + ".", "an access token": anna.String() + "." + p.AccessToken} {
+		if _, err := svc.VerifyTOTPLogin(ctx, tok, next()); err == nil {
+			t.Errorf("a challenge %s signs somebody in", what)
+		}
 	}
 	if err := in("wrong"); !errors.Is(err, errInvalidCredentials) {
 		t.Errorf("with a second factor, wrong password: %v; want no word about the second factor", err)
@@ -161,7 +239,7 @@ func TestOutpost_SignIn_Integration(t *testing.T) {
 	if res, err := line.main.CheckPIN(ctx, anna, "5555"); err != nil || res != linkshare.SignInNo {
 		t.Errorf("the PIN of an admin: %v, %v; want no", res, err)
 	}
-	if res, err := line.main.CheckPassword(ctx, uuid.New(), "x"); err != nil || res != linkshare.SignInNo {
+	if res, _, err := line.main.CheckPassword(ctx, uuid.New(), "x"); err != nil || res != linkshare.SignInNo {
 		t.Errorf("somebody who isn't there: %v, %v; want no", res, err)
 	}
 }

@@ -140,6 +140,7 @@ func setAPIKeyID(token *paseto.Token, id uuid.UUID) {
 // TokenMaker issues and validates Paseto v4 local tokens.
 type TokenMaker struct {
 	key paseto.V4SymmetricKey
+	now func() time.Time
 }
 
 // NewTokenMaker creates a TokenMaker from the 32-byte SECRET_KEY.
@@ -149,15 +150,21 @@ func NewTokenMaker(secretKey []byte) (*TokenMaker, error) {
 	if err != nil {
 		return nil, fmt.Errorf("auth: invalid secret key: %w", err)
 	}
-	return &TokenMaker{key: k}, nil
+	return &TokenMaker{key: k, now: time.Now}, nil
+}
+
+// WithClock makes tokens go by another clock than the system's; see Clock.
+func (m *TokenMaker) WithClock(now func() time.Time) *TokenMaker {
+	m.now = now
+	return m
 }
 
 // IssueAccessToken creates a Paseto v4 local token for the given user.
 func (m *TokenMaker) IssueAccessToken(claims Claims) (string, error) {
 	token := paseto.NewToken()
-	token.SetIssuedAt(time.Now())
-	token.SetNotBefore(time.Now())
-	token.SetExpiration(time.Now().Add(AccessTokenTTL))
+	token.SetIssuedAt(m.now())
+	token.SetNotBefore(m.now())
+	token.SetExpiration(m.now().Add(AccessTokenTTL))
 	token.SetString("user_id", claims.UserID.String())
 	token.SetString("username", claims.Username)
 	isAdminStr := "false"
@@ -207,9 +214,9 @@ func (c *Claims) LabelFilter() itemlabel.Filter {
 // /media/stream + /media/subtitles + /artwork + /trickplay.
 func (m *TokenMaker) IssueStreamToken(claims Claims, fileID uuid.UUID) (string, error) {
 	token := paseto.NewToken()
-	token.SetIssuedAt(time.Now())
-	token.SetNotBefore(time.Now())
-	token.SetExpiration(time.Now().Add(StreamTokenTTL))
+	token.SetIssuedAt(m.now())
+	token.SetNotBefore(m.now())
+	token.SetExpiration(m.now().Add(StreamTokenTTL))
 	token.SetString("user_id", claims.UserID.String())
 	token.SetString("username", claims.Username)
 	isAdminStr := "false"
@@ -240,9 +247,9 @@ func (m *TokenMaker) IssueStreamToken(claims Claims, fileID uuid.UUID) (string, 
 // access.
 func (m *TokenMaker) IssueAssetToken(claims Claims) (string, error) {
 	token := paseto.NewToken()
-	token.SetIssuedAt(time.Now())
-	token.SetNotBefore(time.Now())
-	token.SetExpiration(time.Now().Add(AssetTokenTTL))
+	token.SetIssuedAt(m.now())
+	token.SetNotBefore(m.now())
+	token.SetExpiration(m.now().Add(AssetTokenTTL))
 	token.SetString("user_id", claims.UserID.String())
 	token.SetString("username", claims.Username)
 	isAdminStr := "false"
@@ -281,9 +288,9 @@ func (m *TokenMaker) IssueTOTPChallengeToken(userID uuid.UUID, sessionEpoch int6
 		return "", fmt.Errorf("generate challenge id: %w", err)
 	}
 	token := paseto.NewToken()
-	token.SetIssuedAt(time.Now())
-	token.SetNotBefore(time.Now())
-	token.SetExpiration(time.Now().Add(TOTPChallengeTTL))
+	token.SetIssuedAt(m.now())
+	token.SetNotBefore(m.now())
+	token.SetExpiration(m.now().Add(TOTPChallengeTTL))
 	token.SetJti(jti.String())
 	token.SetString("user_id", userID.String())
 	token.SetString("session_epoch", fmt.Sprintf("%d", sessionEpoch))
@@ -301,13 +308,13 @@ func (m *TokenMaker) ValidateAccessToken(tokenStr string) (*Claims, error) {
 	}
 
 	exp, err := token.GetExpiration()
-	if err != nil || time.Now().After(exp) {
+	if err != nil || m.now().After(exp) {
 		return nil, fmt.Errorf("validate token: expired")
 	}
 	// The parser skips the built-in time checks, so re-enforce not-before too
 	// (every token we mint sets nbf). Prevents a future-dated token from being
 	// honored early should any issuance path ever set a forward nbf.
-	if nbf, nerr := token.GetNotBefore(); nerr == nil && time.Now().Before(nbf) {
+	if nbf, nerr := token.GetNotBefore(); nerr == nil && m.now().Before(nbf) {
 		return nil, fmt.Errorf("validate token: not yet valid")
 	}
 
