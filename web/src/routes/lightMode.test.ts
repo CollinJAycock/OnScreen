@@ -1,7 +1,7 @@
-// The setup, pairing, password and invitation pages had a card with a fixed
-// dark background under text in the theme's color: right in dark mode, black
-// on black in light mode. So these pages take their colors from the theme, and
-// the theme's colors have to be readable on each other in both modes.
+// Some pages and boxes had a fixed dark background under text in the theme's
+// color: right in dark mode, black on black in light mode. The first-run setup
+// was one of them. So these take their colors from the theme, and the theme's
+// colors have to be readable on each other in both modes.
 const {
   '/src/routes/+layout.svelte': layout,
   '/src/lib/components/ToastContainer.svelte': toasts,
@@ -9,21 +9,22 @@ const {
 } = import.meta.glob<string>(
   [
     '/src/routes/+layout.svelte',
+    '/src/routes/+error.svelte',
     '/src/routes/{login,setup,pair,forgot-password,reset-password,invite}/+page.svelte',
-    '/src/lib/components/ToastContainer.svelte',
+    '/src/lib/components/{ToastContainer,TrackInfo}.svelte',
   ],
   { query: '?raw', import: 'default', eager: true },
 );
 
-describe('pages around signing in', () => {
+describe('pages and boxes that were dark in both modes', () => {
   it('are found', () => {
-    expect(Object.keys(sources)).toHaveLength(6);
+    expect(Object.keys(sources)).toHaveLength(8);
   });
 
   it.each(Object.entries(sources))('%s has no fixed background or text color', (_path, source) => {
     const fixed: string[] = [];
     for (const [, selector, body] of source.slice(source.indexOf('<style>')).matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-      if (selector.includes('.btn-primary')) continue; // white on the accent color, in both modes
+      if (/\.btn-primary|\.badge\.hires/.test(selector)) continue; // white on the accent color, black on gold: in both modes
       for (const [decl] of body.matchAll(/(?<![\w-])(?:background(?:-color)?|color):[^;]*#[^;]*/g)) fixed.push(`${selector.trim()}: ${decl}`);
     }
     expect(fixed).toEqual([]);

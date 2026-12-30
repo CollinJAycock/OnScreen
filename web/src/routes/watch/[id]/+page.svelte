@@ -4797,7 +4797,7 @@
                       </button>
                     {/each}
                     {#if ocrError}
-                      <div class="subtitle-size-row" style="color: var(--accent-text)">{ocrError}</div>
+                      <div class="subtitle-size-row" style="color: #a89ffa">{ocrError}</div>
                     {/if}
                     <!-- Only when the server has OpenSubtitles set up: there is
                          nothing to search otherwise. -->
@@ -6527,7 +6527,7 @@
   /* Active state for the sleep-timer button — coloured outline tells the
      user a timer is running without taking the button out of the row. */
   .sleep-btn.active, .lit-btn.active {
-    color: var(--accent);
+    color: #7c6af7;
     border-color: rgba(124,106,247,0.4);
     background: rgba(124,106,247,0.12);
   }
@@ -6719,7 +6719,7 @@
     border-color: rgba(255,255,255,0.25);
   }
   .skip-marker-pref.active {
-    color: var(--accent);
+    color: #7c6af7;
     border-color: rgba(124,106,247,0.4);
     background: rgba(124,106,247,0.18);
   }

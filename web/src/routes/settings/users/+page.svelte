@@ -1414,19 +1414,19 @@
   .actions-menu {
     position: fixed; z-index: 200;
     min-width: 180px; padding: 0.35rem;
-    background: #16161f; border: 1px solid var(--border-strong);
-    border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,0.55);
+    background: var(--bg-elevated); border: 1px solid var(--border-strong);
+    border-radius: 10px; box-shadow: 0 12px 32px var(--shadow);
     display: flex; flex-direction: column; gap: 0.05rem;
   }
   .menu-item {
     display: block; width: 100%; text-align: left;
     padding: 0.5rem 0.7rem; background: none; border: none; border-radius: 6px;
-    color: #ccccd8; font-size: 0.82rem; font-family: inherit; cursor: pointer;
-    white-space: nowrap; transition: background 0.12s, color 0.12s;
+    color: var(--text-primary); font-size: 0.82rem; font-family: inherit; cursor: pointer;
+    white-space: nowrap; transition: background 0.12s;
   }
-  .menu-item:hover { background: rgba(255,255,255,0.06); color: var(--text-primary); }
-  .menu-item.danger { color: #f87171; }
-  .menu-item.danger:hover { background: rgba(248,113,113,0.12); }
+  .menu-item:hover { background: var(--bg-hover); }
+  .menu-item.danger { color: var(--error); }
+  .menu-item.danger:hover { background: var(--error-bg); }
   .menu-sep { height: 1px; background: var(--border); margin: 0.25rem 0.3rem; }
 
   /* Admin toggle (and the request auto-approve switches, which share it) */

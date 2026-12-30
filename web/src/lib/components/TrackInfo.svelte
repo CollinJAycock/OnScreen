@@ -231,7 +231,7 @@
     padding: 1rem;
   }
   .modal {
-    background: var(--surface, #1a1a1a); color: var(--text, #eee);
+    background: var(--bg-elevated); color: var(--text-primary);
     border-radius: 10px; padding: 1.5rem; max-width: 540px; width: 100%;
     max-height: 90vh; overflow-y: auto;
     box-shadow: 0 20px 60px rgba(0,0,0,0.5);
@@ -241,17 +241,17 @@
     gap: 1rem; margin-bottom: 1rem;
   }
   .title h2 { margin: 0 0 0.2rem; font-size: 1.2rem; line-height: 1.3; }
-  .sub { color: var(--text-muted); font-size: 0.8rem; }
+  .sub { color: var(--text-secondary); font-size: 0.8rem; }
   .x {
-    background: transparent; border: 0; color: var(--text-muted);
+    background: transparent; border: 0; color: var(--text-secondary);
     font-size: 1.6rem; line-height: 1; cursor: pointer; padding: 0 0.5rem;
   }
-  .x:hover { color: var(--text); }
+  .x:hover { color: var(--text-primary); }
 
   .mix-row { margin: -0.4rem 0 1rem; }
   .btn-mix {
-    background: transparent; color: var(--text, #eee);
-    border: 1px solid var(--border, rgba(255,255,255,0.2)); border-radius: 999px;
+    background: transparent; color: var(--text-primary);
+    border: 1px solid var(--border-strong); border-radius: 999px;
     padding: 0.35rem 0.9rem; font-size: 0.8rem; cursor: pointer;
   }
   .btn-mix:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
@@ -263,35 +263,35 @@
     font-size: 0.7rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
   }
   .badge.hires { background: linear-gradient(135deg, #d4af37, #b8941f); color: #1a1a1a; }
-  .badge.lossless { background: var(--accent, #4a9eff); color: white; }
-  .badge.lossy { background: var(--surface-hover, #2a2a2a); color: var(--text-muted); }
+  .badge.lossless { background: var(--accent); color: white; }
+  .badge.lossy { background: var(--bg-hover); color: var(--text-secondary); }
   .quality-line { color: var(--text-secondary); font-size: 0.85rem; }
 
   section { margin-bottom: 1.2rem; }
   section:last-child { margin-bottom: 0; }
   section h3 {
     margin: 0 0 0.5rem; font-size: 0.75rem; text-transform: uppercase;
-    letter-spacing: 0.08em; color: var(--text-muted); font-weight: 600;
+    letter-spacing: 0.08em; color: var(--text-secondary); font-weight: 600;
   }
   dl {
     display: grid; grid-template-columns: 8rem 1fr; gap: 0.35rem 1rem;
     margin: 0; font-size: 0.88rem;
   }
-  dt { color: var(--text-muted); }
+  dt { color: var(--text-secondary); }
   dd { margin: 0; font-variant-numeric: tabular-nums; }
   dl.mb dd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.75rem; word-break: break-all; }
   dl.mb a { color: var(--accent); text-decoration: none; }
   dl.mb a:hover { text-decoration: underline; }
 
-  .empty { color: var(--text-muted); margin: 0; }
+  .empty { color: var(--text-secondary); margin: 0; }
 
   .lyrics-section { margin-top: 1.5rem; }
   .lyrics {
     margin: 0;
     padding: 0.9rem 1rem;
-    background: var(--surface-hover, rgba(255,255,255,0.03));
+    background: var(--bg-hover);
     border-radius: 6px;
-    color: var(--text, #eee);
+    color: var(--text-primary);
     font-family: inherit;
     font-size: 0.9rem;
     line-height: 1.55;
