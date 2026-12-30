@@ -871,6 +871,65 @@ re-read the real admin's session.
 - The endpoints are admin-only and refused to personal API keys. Invites,
   approvals, changes and removals are audit-logged (`link.*`).
 
+**Shared libraries** (`internal/linkshare`, `docs/federation-design.md`)
+
+- **Nothing is shared by linking.** An admin picks each library, per link, and
+  can hold back titles above a rating (an unrated title counts as above it) or
+  with a label. Holding a show, season, artist or album back holds back what is
+  in it. One query, `ListSharedItems`, decides what the other server may see,
+  and lists, details and pictures all go through it on every request, so a
+  change applies at once. A library that came over a link can't be shared on.
+  The hashes in a list are keyed with a secret of this server (HMAC-SHA256), so
+  they can't be used to test guesses about what isn't sent.
+- **What leaves this server:** titles, descriptions, ratings, credits, pictures
+  (decoded and encoded again) and technical details of the files. Never file or
+  folder paths, labels, accounts, watch history, or anything about a title
+  that is held back; one that can't be seen is a 404 like one that isn't there.
+  One hint remains: "something changed" is also sent when that was a title that
+  is held back. The other server then finds its list as it was, and knows that
+  something it can't see is different, but not what.
+- **A linked server can't use up this one.** Each has its own limits, and has
+  to wait when it reaches them: 30 requests a second and four at a time;
+  pictures, which cost the most, 20 a second and two at a time; one list at a
+  time with a rest in between. In the other direction each server's libraries
+  are copied separately, for ten minutes at a stretch and at most once a minute
+  when it keeps announcing changes, so a slow or noisy one doesn't hold up the
+  others or the clean-up after a link that ended.
+- **What arrives is treated as hostile.** Replies are limited in size, in the
+  values they contain, number of titles and time, a library's details to
+  2 GB together, and what is fetched for it in a day to 6 GB, also when it can't
+  be used; every text is cut to length and stripped of control and
+  text-direction characters; numbers, dates and types are checked, and what
+  isn't valid is dropped or stops the copy. A peer can only make a mess of its
+  own library: ids are derived from its key, so it can't name, replace or join
+  on to this server's titles or another peer's. IMDb and critics' scores are
+  kept with the linked title and never change those of this server's own, and a
+  person or studio this server already knows isn't changed. A studio it doesn't
+  know gets only a name from the link; the id comes from this server's own
+  source, and the spelling with it. Pictures are checked (size, format, and no
+  more than one scan, which would cost minutes of decoding), decoded
+  and encoded again before they are stored, only when somebody looks at one,
+  and only at the path the title has now.
+- **Who sees it here is decided here.** A linked library starts private, is
+  never granted to new users automatically, and goes through the same library
+  access, rating ceiling, label and profile checks as any other.
+- **The other server owns it.** Every route that would change a linked title
+  or library, or read its file, is refused with 409 `LINKED_SERVER`; a test
+  fails when a new library, item or file route is on neither the refused nor
+  the allowed list. Background jobs skip linked titles, so none are looked up
+  at a metadata service or written to. Nor are their lyrics or credits when
+  somebody opens one.
+- **Its files can't be mistaken for local ones.** Their path is
+  `link://<link>/<file>`, made by this server from ids alone.
+- Linked libraries don't show in the Fire TV app, which says what it is in
+  `X-OnScreen-App`. That is a store rule, not protection: the same user sees
+  them on any other device.
+- When a link ends, its libraries, their titles and pictures are removed from
+  the server that used them, also when a restart interrupts that. Names of
+  people and studios that no title uses any more follow about an hour later.
+  What the other home has already seen
+  can't be taken back.
+
 **Optimized versions** (admin "Optimize…", `/api/v1/optimize`,
 `/media/optimized/{id}`)
 
@@ -1660,6 +1719,8 @@ What a large quantum computer would break, and where OnScreen stands
       when you don't need the server open to the internet.
 - [ ] Send a linked-server invite only in a message the other admin alone can
       read, and compare fingerprints before approving.
+- [ ] Share libraries only with an admin you trust: they decide who sees them
+      on their server.
 - [ ] Leave LDAP `skip_tls_verify` off in production.
 - [ ] Turn on a notification agent's "Allow private network" only for a
       self-hosted ntfy / Gotify on your LAN.

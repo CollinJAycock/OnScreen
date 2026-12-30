@@ -47,6 +47,8 @@ Settled 2026-12-30:
    without contact. The admin can change that or turn it off.
 7. **No films of the household's own on it.** That would need backups, scanning
    and an admin of its own, which is a normal OnScreen server, linked.
+8. **The next release has outposts complete,** and isn't made before. So nothing
+   of this needs a branch of its own: every phase goes into main.
 
 ## 1. What it's like to use
 
@@ -259,7 +261,8 @@ Each is its own pull request, off by default until all of them are in.
 | **4. From the main server** | Playing what the box doesn't have or can't convert. The same work as phases 3 and 4 of linked servers: reading through the link, and converting on the other side | L |
 | **5. Later** | A phone that switches between outpost and main server by itself; filling the box from a USB disk | M |
 
-**Phases 0 to 4 are the first release.** Decision 2 needs phase 4: the TVs know
+**Phases 0 to 4 come in the next release, v3.3.0,** which waits for them.
+Decision 2 needs phase 4: the TVs know
 only the outpost, so without it they'd lose everything that isn't kept.
 
 Phases 0 and 4 are also what linked servers still need, so that feature would be

@@ -2,7 +2,8 @@
 // about a problem. The page passes $i18n as tx so the text follows the
 // language (it defaults to the current one).
 import { get } from 'svelte/store';
-import type { LinkedServer, LinksView } from '#lib/api.ts';
+import type { LinkedInfo, LinkedServer, LinkOwnLibrary, LinkShareSetting, LinksView, LinkTheirLibrary } from '#lib/api.ts';
+import { normalizeLabel } from '#lib/api.ts';
 import { i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
 type State = Pick<LinkedServer, 'status' | 'connected' | 'problem'>;
@@ -51,6 +52,36 @@ export function linkProblemReason(p: LinkedServer['problem'], tx: Translator = g
     default:
       return '';
   }
+}
+
+/** "From Kim's server", and what's wrong with it. */
+export function linkedFromText(l: LinkedInfo, tx: Translator = get(i18n)): string {
+  const server = l.server || tx('settings.links.unnamed');
+  if (l.state === 'withdrawn') return tx('lib.links.fromWithdrawn', { server });
+  return l.online ? tx('lib.links.from', { server }) : tx('lib.links.fromOffline', { server });
+}
+
+/** The ratings a share can stop at (the ones a profile can). */
+export const SHARE_RATINGS: readonly string[] = ['G', 'PG', 'PG-13', 'R', 'NC-17'];
+
+/** What to save: the ticked libraries, with the labels as typed. */
+export function sharesToSave(own: readonly (LinkOwnLibrary & { blocked: string })[]): LinkShareSetting[] {
+  return own
+    .filter((l) => l.shared)
+    .map((l) => ({
+      library_id: l.id,
+      max_rating: l.max_rating,
+      blocked_labels: [...new Set(l.blocked.split(',').map(normalizeLabel).filter(Boolean))],
+    }));
+}
+
+/** How a library of the other server is doing here. */
+export function sharingState(l: LinkTheirLibrary, tx: Translator = get(i18n)): string {
+  if (l.state === 'withdrawn') return tx('lib.links.stateWithdrawn');
+  const titles = tx.n('library.titles', l.items);
+  if (!l.library_id) return titles;
+  if (l.state === 'failed') return tx('lib.links.stateFailed');
+  return l.synced_at ? titles : tx('lib.links.stateCopying');
 }
 
 /** Whether 100.64.0.0/10, a private range or loopback: not reachable from outside. */

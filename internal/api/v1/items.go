@@ -180,6 +180,8 @@ type ItemRatingService interface {
 
 // ItemHandler handles /api/v1/items.
 type ItemHandler struct {
+	// linked describes the server a linked library comes from (WithLinked).
+	linked      func(ctx context.Context, libraryID uuid.UUID) *LinkedInfo
 	media       ItemMediaService
 	watch       ItemWatchService
 	sessions    ItemSessionCleaner
@@ -846,6 +848,10 @@ type ItemDetailResponse struct {
 	// names a restriction policy, which is the admin's business. Omitted
 	// for everyone else and when the item has none.
 	Labels []string `json:"labels,omitempty"`
+	// LinkedFrom is set on a title that a linked server shares (additive,
+	// v3.3). While that server is offline the title can't be played, and its
+	// details can't be changed here.
+	LinkedFrom *LinkedInfo `json:"linked_from,omitempty"`
 }
 
 // ChildItemResponse is the JSON representation of a child item (season/episode).
@@ -879,6 +885,13 @@ type ChildItemResponse struct {
 	Watched               bool      `json:"watched"`
 	CreatedAt             time.Time `json:"created_at"`
 	UpdatedAt             int64     `json:"updated_at"`
+}
+
+// WithLinked names the server a linked title comes from; info returns nil for
+// this server's own libraries.
+func (h *ItemHandler) WithLinked(info func(ctx context.Context, libraryID uuid.UUID) *LinkedInfo) *ItemHandler {
+	h.linked = info
+	return h
 }
 
 // Get handles GET /api/v1/items/{id}.
@@ -993,6 +1006,9 @@ func (h *ItemHandler) Get(w http.ResponseWriter, r *http.Request) {
 			gp := parent.ParentID.String()
 			out.GrandparentID = &gp
 		}
+	}
+	if h.linked != nil {
+		out.LinkedFrom = h.linked(r.Context(), item.LibraryID)
 	}
 	out.TMDBID = item.TMDBID
 	out.TVDBID = item.TVDBID

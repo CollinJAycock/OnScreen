@@ -927,7 +927,9 @@ func (s *Service) ReconcileFulfillments(ctx context.Context) {
 			continue
 		}
 		for _, row := range rows {
-			if row.TmdbID == nil {
+			// A linked server's copy doesn't fulfil a request: whoever asked
+			// may not be able to see it, and it can be gone tomorrow.
+			if row.TmdbID == nil || row.Linked {
 				continue
 			}
 			itemByKey[lookupKey{mediaType: mediaType, tmdbID: *row.TmdbID}] = row.ID

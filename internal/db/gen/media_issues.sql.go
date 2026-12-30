@@ -62,6 +62,7 @@ JOIN media_items m ON m.id = mf.media_item_id
 WHERE mf.integrity_status = 'damaged'
   AND mf.status = 'active'
   AND m.deleted_at IS NULL
+  AND m.library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
 `
 
 // Same filter as ListDamagedMediaFiles.
@@ -214,6 +215,7 @@ LEFT JOIN media_items gp ON gp.id = p.parent_id
 WHERE mf.integrity_status = 'damaged'
   AND mf.status = 'active'
   AND m.deleted_at IS NULL
+  AND m.library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
 ORDER BY mf.integrity_checked_at DESC NULLS LAST, mf.id
 LIMIT $2::int OFFSET $1::int
 `

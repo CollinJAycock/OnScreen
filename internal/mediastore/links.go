@@ -21,6 +21,10 @@ import (
 // link resolves inside the library's own roots, or inside a directory the
 // operator allowlisted with LIBRARY_LINK_ROOTS.
 
+// IsRemote reports whether a file's path stands for one on a linked server
+// (link://<link>/<file>, internal/linkshare). Nothing here can open those.
+func IsRemote(path string) bool { return strings.HasPrefix(path, "link://") }
+
 // linkRoots holds the operator allowlist (LIBRARY_LINK_ROOTS).
 var linkRoots atomic.Pointer[[]string]
 

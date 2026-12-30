@@ -868,5 +868,19 @@
   "settings.links.use": "Link",
   "settings.links.replyTitle": "One more step: send this back to {name}",
   "settings.links.replyHint": "So their server connects to yours instead. They paste this code into their Linked servers page, and the link comes up by itself.",
-  "settings.links.replyCode": "Reply code"
+  "settings.links.replyCode": "Reply code",
+  "settings.links.sharingFailed": "Couldn't load what is shared",
+  "settings.links.theyShare": "What {name} shares with you",
+  "settings.links.theyShareNothing": "Nothing yet. The admin there chooses what to share.",
+  "settings.links.add": "Add",
+  "settings.links.addFailed": "Couldn't add the library",
+  "settings.links.added": "Added. Only admins can see it until you give people access under {users}.",
+  "settings.links.youShare": "What you share with {name}",
+  "settings.links.youShareHint": "The admin there decides who in their home can see it.",
+  "settings.links.nothingToShare": "You have no film, series or music libraries to share.",
+  "settings.links.maxRating": "Highest rating",
+  "settings.links.anyRating": "Share everything",
+  "settings.links.maxRatingHint": "Titles with a higher rating, or with none, aren't shared.",
+  "settings.links.keepBack": "Don't share titles labelled",
+  "settings.links.keepBackPlaceholder": "private, kids"
 }

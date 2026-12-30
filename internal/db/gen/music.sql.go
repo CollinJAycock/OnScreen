@@ -18,6 +18,7 @@ FROM media_files mf
 JOIN media_items t  ON t.id = mf.media_item_id AND t.type = 'track' AND t.deleted_at IS NULL
 JOIN media_items al ON al.id = t.parent_id AND al.type = 'album' AND al.deleted_at IS NULL
 WHERE mf.status = 'active'
+  AND t.library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
   AND (mf.replaygain_source IS NULL OR mf.replaygain_source = 'analyzed')
   AND NOT EXISTS (
       SELECT 1 FROM media_file_loudness l
@@ -181,6 +182,7 @@ FROM media_files mf
 JOIN media_items t  ON t.id = mf.media_item_id AND t.type = 'track' AND t.deleted_at IS NULL
 JOIN media_items al ON al.id = t.parent_id AND al.type = 'album' AND al.deleted_at IS NULL
 WHERE mf.status = 'active'
+  AND t.library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
   AND (mf.replaygain_source IS NULL OR mf.replaygain_source = 'analyzed')
   AND NOT EXISTS (
       SELECT 1 FROM media_file_loudness l

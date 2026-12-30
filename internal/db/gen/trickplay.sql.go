@@ -82,6 +82,7 @@ JOIN media_files mf ON mf.id = ts.file_id
 WHERE ts.status = 'done'
   AND ts.chapter_thumb_count IS NULL
   AND mi.deleted_at IS NULL
+  AND mi.library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
   AND mf.status = 'active'
   AND jsonb_typeof(mf.chapters) = 'array'
   AND jsonb_array_length(mf.chapters) > 0

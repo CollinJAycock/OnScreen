@@ -21,6 +21,7 @@ JOIN libraries l ON l.id = mi.library_id
 LEFT JOIN trickplay_status ts ON ts.item_id = mi.id
 WHERE mi.deleted_at IS NULL
   AND l.deleted_at IS NULL
+  AND l.link_id IS NULL
   AND mi.type IN ('movie', 'episode', 'home_video')
   AND (sqlc.narg('library_id')::uuid IS NULL OR mi.library_id = sqlc.narg('library_id')::uuid)
   AND (NOT sqlc.arg('only_enabled')::bool OR l.trickplay_enabled)
@@ -50,6 +51,7 @@ JOIN libraries l ON l.id = mi.library_id
 LEFT JOIN trickplay_status ts ON ts.item_id = mi.id
 WHERE mi.deleted_at IS NULL
   AND l.deleted_at IS NULL
+  AND l.link_id IS NULL
   AND mi.type IN ('movie', 'episode', 'home_video')
   AND (sqlc.narg('library_id')::uuid IS NULL OR mi.library_id = sqlc.narg('library_id')::uuid)
   AND (NOT sqlc.arg('only_enabled')::bool OR l.trickplay_enabled)
@@ -80,6 +82,7 @@ FROM media_items mi
 LEFT JOIN trickplay_status ts ON ts.item_id = mi.id
 WHERE mi.library_id = $1
   AND mi.deleted_at IS NULL
+  AND mi.library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
   AND mi.type IN ('movie', 'episode', 'home_video')
   AND EXISTS (
       SELECT 1 FROM media_files mf

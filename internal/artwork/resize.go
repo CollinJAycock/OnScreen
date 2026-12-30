@@ -9,6 +9,7 @@ package artwork
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"image"
 	"io"
@@ -52,6 +53,12 @@ const jpegQuality = 90
 // panics, but this also runs for uploaded covers and the email digest, where
 // a panic would take the goroutine down.
 func decodeResizeEncodeJPEG(src io.Reader, w, h, quality int) (out []byte, err error) {
+	return decodeResizeEncode(src, w, h, imaging.JPEG, imaging.JPEGQuality(quality))
+}
+
+// decodeResizeEncode is decodeResizeEncodeJPEG for any output format. PNG
+// keeps transparency.
+func decodeResizeEncode(src io.Reader, w, h int, format imaging.Format, opts ...imaging.EncodeOption) (out []byte, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			out, err = nil, fmt.Errorf("decode/resize image: %v", r)
@@ -90,8 +97,8 @@ func decodeResizeEncodeJPEG(src io.Reader, w, h, quality int) (out []byte, err e
 	}
 
 	var buf bytes.Buffer
-	if err := imaging.Encode(&buf, resized, imaging.JPEG, imaging.JPEGQuality(quality)); err != nil {
-		return nil, fmt.Errorf("encode jpeg: %w", err)
+	if err := imaging.Encode(&buf, resized, format, opts...); err != nil {
+		return nil, fmt.Errorf("encode %s: %w", format, err)
 	}
 	return buf.Bytes(), nil
 }
@@ -134,4 +141,52 @@ const (
 // coverMaxH. A file that isn't a decodable image is an error.
 func NormalizeCover(src io.Reader) ([]byte, error) {
 	return decodeResizeEncodeJPEG(src, coverMaxW, coverMaxH, coverQuality)
+}
+
+// Fit reads the picture at sourcePath and returns it decoded and encoded
+// again, no larger than width × height: as a PNG, which keeps transparency, or
+// a JPEG. Nothing but a real image comes out, whatever the file is. Not cached.
+func (m *Manager) Fit(ctx context.Context, sourcePath string, width, height int, png bool) ([]byte, error) {
+	if m.resizeSem != nil {
+		select {
+		case m.resizeSem <- struct{}{}:
+			defer func() { <-m.resizeSem }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	src, err := m.Store().Open(ctx, sourcePath)
+	if err != nil {
+		return nil, fmt.Errorf("open source image: %w", err)
+	}
+	defer src.Close()
+	if png {
+		return decodeResizeEncode(src, width, height, imaging.PNG)
+	}
+	return decodeResizeEncodeJPEG(src, width, height, jpegQuality)
+}
+
+// Received takes a picture another server made with Fit and returns it decoded
+// and encoded again, so that nothing but the picture is kept. One of another
+// format or over the given size is refused before it is decoded, and so is a JPEG
+// with more than one scan: Fit makes one, and each further one costs a pass over
+// the whole picture, for a few bytes. Decoding can't be interrupted.
+func Received(data []byte, png bool, maxWidth, maxHeight int) ([]byte, error) {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("not an image: %w", err)
+	}
+	if want := map[bool]string{true: "png", false: "jpeg"}[png]; format != want {
+		return nil, fmt.Errorf("a %s, not a %s", format, want)
+	}
+	if cfg.Width < 1 || cfg.Height < 1 || cfg.Width > maxWidth || cfg.Height > maxHeight {
+		return nil, fmt.Errorf("%d×%d is outside %d×%d", cfg.Width, cfg.Height, maxWidth, maxHeight)
+	}
+	if png {
+		return decodeResizeEncode(bytes.NewReader(data), 0, 0, imaging.PNG)
+	}
+	if n := bytes.Count(data, []byte{0xFF, 0xDA}); n != 1 { // the marker can't be part of a scan
+		return nil, fmt.Errorf("a jpeg with %d scans, not one", n)
+	}
+	return decodeResizeEncodeJPEG(bytes.NewReader(data), 0, 0, jpegQuality)
 }

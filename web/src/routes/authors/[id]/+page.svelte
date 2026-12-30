@@ -123,7 +123,7 @@
           {/if}
         </div>
         {#if author.summary}<LongText text={author.summary} />{/if}
-        {#if isAdmin}
+        {#if isAdmin && !author.linked_from}
           <div class="actions">
             <button class="btn-remove" on:click={removeItem}
                     title={$i18n('authors.removeHint')}>

@@ -20,6 +20,7 @@ LEFT JOIN external_ratings er ON er.imdb_id = mi.imdb_id
 WHERE mi.deleted_at IS NULL
   AND mi.type IN ('movie', 'show')
   AND mi.imdb_id IS NOT NULL AND mi.imdb_id <> ''
+  AND mi.library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
 `
 
 type CountExternalRatingCandidatesRow struct {
@@ -80,6 +81,7 @@ LEFT JOIN external_ratings er ON er.imdb_id = mi.imdb_id
 WHERE mi.deleted_at IS NULL
   AND mi.type IN ('movie', 'show')
   AND mi.imdb_id IS NOT NULL AND mi.imdb_id <> ''
+  AND mi.library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
   AND (
        er.imdb_id IS NULL
     OR (NOT er.found AND er.fetched_at < $1)

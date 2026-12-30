@@ -97,12 +97,13 @@ export function summarizeBulkResult(res: BulkEditResult, requested: number): str
   const parts = [tn('ui.bulkEdit.updated', requested, { updated: res.updated })];
   if (res.labels_added) parts.push(t('ui.bulkEdit.labelled', { n: res.labels_added }));
   if (res.labels_removed) parts.push(t('ui.bulkEdit.unlabelled', { n: res.labels_removed }));
-  const counts = { locked: 0, not_applicable: 0, not_found: 0 };
+  const counts = { locked: 0, not_applicable: 0, not_found: 0, linked: 0 };
   for (const s of res.skipped ?? []) counts[s.reason] = (counts[s.reason] ?? 0) + 1;
   const skipped: string[] = [];
   if (counts.locked) skipped.push(t('ui.bulkEdit.skippedLocked', { n: counts.locked }));
   if (counts.not_applicable) skipped.push(t('ui.bulkEdit.skippedNotApplicable', { n: counts.not_applicable }));
   if (counts.not_found) skipped.push(t('ui.bulkEdit.skippedNotFound', { n: counts.not_found }));
+  if (counts.linked) skipped.push(t('ui.bulkEdit.skippedLinked', { n: counts.linked }));
   const sep = t('ui.bulkEdit.listSeparator');
   return skipped.length
     ? t('ui.bulkEdit.summarySkipped', { done: parts.join(sep), skipped: skipped.join(sep) })
@@ -113,6 +114,7 @@ const REASON_TEXT: Record<string, MessageKey> = {
   locked: 'ui.bulkEdit.reason.locked',
   not_applicable: 'ui.bulkEdit.reason.notApplicable',
   not_found: 'ui.bulkEdit.reason.notFound',
+  linked: 'ui.bulkEdit.reason.linked',
 };
 
 export function skipReasonText(reason: string): string {

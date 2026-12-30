@@ -41,6 +41,9 @@ type LyricsHandler struct {
 	fetcher lyrics.Fetcher
 	logger  *slog.Logger
 	access  LibraryAccessChecker
+	// linked reports a linked server's track: it has the lyrics that came with
+	// it, and isn't looked up.
+	linked func(ctx context.Context, id uuid.UUID) bool
 }
 
 // NewLyricsHandler wires the handler. fetcher may be nil; when absent,
@@ -48,6 +51,12 @@ type LyricsHandler struct {
 // lookup fallback.
 func NewLyricsHandler(store LyricsStore, items LyricsItemSource, fetcher lyrics.Fetcher, logger *slog.Logger) *LyricsHandler {
 	return &LyricsHandler{store: store, items: items, fetcher: fetcher, logger: logger}
+}
+
+// WithLinked says which tracks are a linked server's.
+func (h *LyricsHandler) WithLinked(linked func(ctx context.Context, id uuid.UUID) bool) *LyricsHandler {
+	h.linked = linked
+	return h
 }
 
 // WithLibraryAccess attaches the per-library ACL checker.
@@ -123,7 +132,7 @@ func (h *LyricsHandler) Get(w http.ResponseWriter, r *http.Request) {
 	// LRCLIB fallback. If the fetcher isn't configured (tests, or
 	// server-side disabled lookup), return empty rather than 404 so
 	// clients keep rendering the "no lyrics" placeholder.
-	if h.fetcher == nil {
+	if h.fetcher == nil || h.linked != nil && h.linked(r.Context(), id) {
 		respond.Success(w, r, LyricsResponse{})
 		return
 	}

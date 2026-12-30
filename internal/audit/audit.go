@@ -56,6 +56,8 @@ const (
 	ActionLinkApprove        = "link.approve"
 	ActionLinkUpdate         = "link.update"
 	ActionLinkRemove         = "link.remove"
+	ActionLinkShare          = "link.share"
+	ActionLinkLibraryAdd     = "link.library_add"
 	ActionLoginSuccess       = "auth.login_success"
 	ActionLoginFailed        = "auth.login_failed"
 	// ActionLoginThrottled: a password sign-in (local or LDAP) refused by the

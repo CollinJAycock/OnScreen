@@ -68,9 +68,12 @@ type LibraryResponse struct {
 	EpisodeOrder string `json:"episode_order"`
 	// SaveNFO: write Kodi-compatible NFO files next to the media after
 	// enrichment, a manual edit or Fix Match. Additive (v2.6); default off.
-	SaveNFO   bool   `json:"save_nfo"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
+	SaveNFO bool `json:"save_nfo"`
+	// Linked is set on a library that a linked server shares. Only its name
+	// can be changed. Additive (v3.3).
+	Linked    *LinkedInfo `json:"linked,omitempty"`
+	CreatedAt string      `json:"created_at"`
+	UpdatedAt string      `json:"updated_at"`
 }
 
 // toLibraryResponse converts a domain Library into the API response.
@@ -208,6 +211,8 @@ type LibraryHandler struct {
 	// events answers which event folders a restricted viewer may see
 	// (WithEventFolderVisibility); nil hides them all from such viewers.
 	events EventFolderVisibilityDB
+	// linked describes the server behind a linked library (WithLinked).
+	linked func(ctx context.Context, libraryID uuid.UUID) *LinkedInfo
 }
 
 // WithEventFolderVisibility wires the check that hides, from a rating- or
@@ -320,6 +325,20 @@ func (h *LibraryHandler) WithAudit(a *audit.Logger) *LibraryHandler {
 	return h
 }
 
+// WithLinked names the server a linked library comes from.
+func (h *LibraryHandler) WithLinked(info func(ctx context.Context, libraryID uuid.UUID) *LinkedInfo) *LibraryHandler {
+	h.linked = info
+	return h
+}
+
+func (h *LibraryHandler) response(ctx context.Context, lib *library.Library, admin bool) LibraryResponse {
+	out := toLibraryResponse(lib, admin)
+	if lib.Linked() && h.linked != nil {
+		out.Linked = h.linked(ctx, lib.ID)
+	}
+	return out
+}
+
 // List handles GET /api/v1/libraries.
 func (h *LibraryHandler) List(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.ClaimsFromContext(r.Context())
@@ -335,7 +354,7 @@ func (h *LibraryHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]LibraryResponse, len(libs))
 	for i := range libs {
-		out[i] = toLibraryResponse(&libs[i], claims.IsAdmin)
+		out[i] = h.response(r.Context(), &libs[i], claims.IsAdmin)
 	}
 	respond.List(w, r, out, int64(len(out)), "")
 }
@@ -373,7 +392,7 @@ func (h *LibraryHandler) Get(w http.ResponseWriter, r *http.Request) {
 		respond.InternalError(w, r)
 		return
 	}
-	respond.Success(w, r, toLibraryResponse(lib, claims.IsAdmin))
+	respond.Success(w, r, h.response(r.Context(), lib, claims.IsAdmin))
 }
 
 // Create handles POST /api/v1/libraries.
@@ -606,11 +625,12 @@ func (h *LibraryHandler) Update(w http.ResponseWriter, r *http.Request) {
 		h.sweepNFOCollections(lib.ID)
 	}
 	// A new default episode order re-numbers every show that follows it.
-	if body.EpisodeOrder != nil && *body.EpisodeOrder != existing.EpisodeOrder && library.HasEpisodes(lib.Type) {
+	// Not in a linked library: its numbers are the other server's.
+	if body.EpisodeOrder != nil && *body.EpisodeOrder != existing.EpisodeOrder && library.HasEpisodes(lib.Type) && !lib.Linked() {
 		h.reenrichForEpisodeOrder(lib.ID)
 	}
 	// Update is admin-only at the router; admins always see scan_paths.
-	respond.Success(w, r, toLibraryResponse(lib, true))
+	respond.Success(w, r, h.response(r.Context(), lib, true))
 }
 
 // Delete handles DELETE /api/v1/libraries/:id.

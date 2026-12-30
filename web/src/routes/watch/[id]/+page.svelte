@@ -42,6 +42,7 @@
   import DownloadMenu from '#lib/components/DownloadMenu.svelte';
   import OptimizePanel from '#lib/components/OptimizePanel.svelte';
   import RequestMoreSeasonsButton from '#lib/components/RequestMoreSeasonsButton.svelte';
+  import LinkedFrom from '#lib/components/LinkedFrom.svelte';
   import MetadataEditor from '#lib/components/MetadataEditor.svelte';
   import ItemMetadataEditor from '#lib/components/ItemMetadataEditor.svelte';
   import { withSavedMetadata } from '#lib/metadataEdit.ts';
@@ -1416,6 +1417,9 @@
   // Admin gate for the manual marker editor. Non-admin users see only the
   // Skip Intro/Skip Credits buttons; the editor panel is hidden entirely.
   let isAdmin = false;
+  // What a linked server shares is looked after there: none of its details,
+  // artwork or files can be changed here.
+  $: canEdit = isAdmin && !item?.linked_from;
   onMount(() => {
     try {
       const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('onscreen_user') : null;
@@ -4617,7 +4621,7 @@
 
           <div class="controls-right">
             <!-- Admin: manual intro/credits markers (episodes only) -->
-            {#if isAdmin && item?.type === 'episode'}
+            {#if canEdit && item?.type === 'episode'}
               <div class="quality-picker" on:click|stopPropagation>
                 <button
                   class="icon-btn small quality-btn"
@@ -4852,7 +4856,7 @@
                           <button class="subtitle-size-btn" on:click|stopPropagation={() => subtitleDelay = 0}>{$i18n('player.subtitles.reset')}</button>
                         {/if}
                       </div>
-                      {#if isAdmin}
+                      {#if canEdit}
                         <div class="subtitle-size-row subtitle-sync-row">
                           <span class="subtitle-size-label">{$i18n('player.subStyle.server')}</span>
                           <span class="subtitle-delay-value" title={$i18n('player.subtitles.serverOffsetTitle')}>{formatOffset(selectedServerOffset)}</span>
@@ -5308,7 +5312,7 @@
                   <button class="subtitle-size-btn" on:click|stopPropagation={() => subtitleDelay = 0}>{$i18n('player.subtitles.reset')}</button>
                 {/if}
               </div>
-              {#if isAdmin && selectedSubtitle}
+              {#if canEdit && selectedSubtitle}
                 <div class="subtitle-size-row subtitle-sync-row" style="padding: 0.5rem 1.25rem;">
                   <span class="subtitle-size-label">{$i18n('player.subStyle.server')}</span>
                   <span class="subtitle-delay-value" title={$i18n('player.subtitles.serverOffsetTitle')}>{formatOffset(selectedServerOffset)}</span>
@@ -5424,6 +5428,7 @@
             </span>
           {/if}
         </div>
+        {#if item.linked_from}<div class="detail-linked"><LinkedFrom info={item.linked_from} /></div>{/if}
         <div class="detail-tags" aria-label={$i18n('player.detail.yourRating')} style="align-items:center;gap:2px;">
           <span style="margin-right:4px;">{$i18n('player.detail.yourRating')}</span>
           {#each [1, 2, 3, 4, 5] as s}
@@ -5491,7 +5496,7 @@
              query so it works from a mobile browser that can't carry
              cookies. Gated on the public capabilities flag — admin can
              disable server-wide via Settings → General. -->
-        {#if $capabilities?.features?.web_downloads && item.files?.[0]?.id && item.files[0].stream_token}
+        {#if $capabilities?.features?.web_downloads && !item.linked_from && item.files?.[0]?.id && item.files[0].stream_token}
           <DownloadMenu
             itemId={item.id}
             title={item.title}
@@ -5582,19 +5587,19 @@
 
     <!-- Optimize… (admin): pre-made lower-bitrate MP4 versions the player
          direct-plays instead of transcoding; with their progress. -->
-    {#if isAdmin && ['movie', 'episode', 'show', 'season', 'home_video', 'music_video'].includes(item.type)}
+    {#if canEdit && ['movie', 'episode', 'show', 'season', 'home_video', 'music_video'].includes(item.type)}
       <OptimizePanel itemId={item.id} itemType={item.type} title={item.title} />
     {/if}
 
     <!-- Item tools: the admin buttons, episode order, the user's watching
          status and tracker links share one wrapping row, so they line up
          at one height instead of stacking with per-button margins. -->
-    {#if item.type === 'show' || item.type === 'movie' || (isAdmin && (item.type === 'season' || item.type === 'home_video'))}
+    {#if item.type === 'show' || item.type === 'movie' || (canEdit && (item.type === 'season' || item.type === 'home_video'))}
     <div class="detail-tools">
     <!-- Edit Metadata (movies, shows and seasons, admin): edits lock the
          fields so refreshes and Fix Match keep them. Episodes are edited
          from the pencil on their row below. -->
-    {#if (item.type === 'show' || item.type === 'movie' || item.type === 'season') && isAdmin}
+    {#if (item.type === 'show' || item.type === 'movie' || item.type === 'season') && canEdit}
       <button class="fix-match-btn" on:click={() => item && openMetaEditor(item.id)}
               title={$i18n('player.detail.editMetadataTitle')}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
@@ -5604,6 +5609,7 @@
 
     <!-- Fix Match + Choose Poster + Refresh + Remove (shows and movies, admin) -->
     {#if (item.type === 'show' || item.type === 'movie') && isAdmin}
+      {#if canEdit}
       <button class="fix-match-btn" on:click={openMatchModal}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         {$i18n('player.detail.fixMatch')}
@@ -5617,19 +5623,22 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="M21 15l-5-5-11 11"/></svg>
         {$i18n('player.detail.choosePoster')}
       </button>
+      {/if}
       <button class="fix-match-btn" on:click={() => showCollectionPicker = true} title={$i18n('player.detail.addToCollectionTitle')}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M17.5 14v7M14 17.5h7"/></svg>
         {$i18n('player.detail.addToCollection')}
       </button>
+      {#if canEdit}
       <button class="fix-match-btn fix-match-btn--danger" on:click={removeItem} title={$i18n('player.detail.removeTitleTree')}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
         {$i18n('player.detail.remove')}
       </button>
+      {/if}
     {/if}
 
     <!-- Episode order (admin, shows): which numbering the show's files
          follow — aired, DVD or absolute — or the library's default. -->
-    {#if item.type === 'show' && isAdmin}
+    {#if item.type === 'show' && canEdit}
       <div class="watch-status-control">
         <label for="episode-order-select" class="watch-status-label">{$i18n('player.detail.episodeOrder')}</label>
         <select
@@ -5718,7 +5727,7 @@
          which quietly defeated the admin "Allow web downloads" kill switch.
          Only a fallback: when the file has a stream token the Download menu
          in the actions row already offers the original. -->
-    {#if $capabilities?.features?.web_downloads && item.files?.length && !item.files[0].stream_token}
+    {#if $capabilities?.features?.web_downloads && !item.linked_from && item.files?.length && !item.files[0].stream_token}
       <a
         class="download-btn"
         href="{assetUrl('/media/stream/' + item.files[0].id)}"
@@ -5767,7 +5776,7 @@
             : 0}
           <!-- Row link + a sibling quick toggle (not nested in the link, so
                it's its own tab stop and doesn't navigate). -->
-          <div class="episode-row-wrap" class:has-edit={isAdmin}>
+          <div class="episode-row-wrap" class:has-edit={canEdit}>
           <a href="/watch/{ep.id}" class="episode-row has-watch-toggle" class:ep-watched={ep.watched}>
             <div class="ep-number">{ep.index != null ? episodeNumberLabel(ep.index, ep.index_end) : '—'}</div>
             <div class="ep-info">
@@ -5818,7 +5827,7 @@
           >
             <svg viewBox="0 0 16 16" fill="currentColor" width="12" height="12" aria-hidden="true"><path d="M13.78 4.22a.75.75 0 010 1.06l-7.25 7.25a.75.75 0 01-1.06 0L2.22 9.28a.75.75 0 011.06-1.06L6 10.94l6.72-6.72a.75.75 0 011.06 0z"/></svg>
           </button>
-          {#if isAdmin}
+          {#if canEdit}
             <button
               type="button"
               class="ep-edit-btn"
@@ -6931,6 +6940,7 @@
     letter-spacing: -0.02em;
     margin: 0 0 0.5rem;
   }
+  .detail-linked { margin: 0.35rem 0; }
   .detail-tags {
     display: flex; flex-wrap: wrap; gap: 0.3rem 0.75rem;
     font-size: 0.8rem; color: var(--text-muted);

@@ -35,6 +35,7 @@ const (
 	ReasonLocked        = "locked"         // the item has the field locked; unlock it in the same request to override
 	ReasonNotApplicable = "not_applicable" // the item's type doesn't carry the field
 	ReasonNotFound      = "not_found"      // no live item with this id
+	ReasonLinked        = "linked"         // a linked server's title: only its labels are this server's
 )
 
 // applicable lists, per bulk-editable field, the item types that carry it.
@@ -74,11 +75,16 @@ type Request struct {
 	Unlock []string // dropped first, so a locked field can be overwritten
 }
 
+// editsDetails reports whether req changes anything but labels.
+func (r Request) editsDetails() bool {
+	return r.SetContentRating || r.SetGenres || len(r.AddGenres)+len(r.RemoveGenres)+len(r.Lock)+len(r.Unlock) > 0
+}
+
 // Skip is one field left unchanged on one item, and why.
 type Skip struct {
 	ItemID uuid.UUID
 	Title  string
-	Field  string // empty for ReasonNotFound
+	Field  string // empty for ReasonNotFound and ReasonLinked
 	Reason string
 }
 
@@ -202,6 +208,12 @@ func Plan(row gen.LockMediaItemsForBulkEditRow, req Request) (gen.EditMediaItemM
 	var skips []Skip
 	skip := func(field, reason string) {
 		skips = append(skips, Skip{ItemID: row.ID, Title: row.Title, Field: field, Reason: reason})
+	}
+	if row.Linked {
+		if req.editsDetails() {
+			skip("", ReasonLinked)
+		}
+		return p, skips, false
 	}
 	// writable reports whether field may be written on this item, recording
 	// the skip when not.

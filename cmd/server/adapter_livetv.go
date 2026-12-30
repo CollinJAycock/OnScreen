@@ -2,15 +2,14 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/onscreen/onscreen/internal/db"
 	"github.com/onscreen/onscreen/internal/db/gen"
 	"github.com/onscreen/onscreen/internal/livetv"
 )
@@ -376,11 +375,11 @@ func upsertEPGChunkSkippingFailures(ctx context.Context, tx pgx.Tx, chunk []live
 
 // sendEPGBatch sends chunk's upserts to tx as one pgx batch. The SQL and
 // argument order come from the generated UpsertEPGProgram, queued through
-// batchQueue instead of run. On failure it returns the index of the first
+// db.BatchQueue instead of run. On failure it returns the index of the first
 // row that failed; the transaction is then aborted.
 func sendEPGBatch(ctx context.Context, tx pgx.Tx, chunk []livetv.UpsertEPGProgramParams) (int, error) {
 	b := &pgx.Batch{}
-	queue := gen.New(batchQueue{b})
+	queue := gen.New(db.BatchQueue{Batch: b})
 	for _, p := range chunk {
 		_ = queue.UpsertEPGProgram(ctx, epgProgramArgs(p)) // only queues
 	}
@@ -393,30 +392,6 @@ func sendEPGBatch(ctx context.Context, tx pgx.Tx, chunk []livetv.UpsertEPGProgra
 	}
 	return 0, br.Close()
 }
-
-// batchQueue is a gen.DBTX whose Exec queues the statement on a pgx.Batch
-// instead of running it, so a generated :exec query can be batched without
-// copying its SQL out of the gen package. Queries are not supported.
-type batchQueue struct{ b *pgx.Batch }
-
-var errBatchQueueExecOnly = errors.New("batchQueue: only :exec queries can be queued")
-
-func (q batchQueue) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	q.b.Queue(sql, args...)
-	return pgconn.CommandTag{}, nil
-}
-
-func (batchQueue) Query(context.Context, string, ...any) (pgx.Rows, error) {
-	return nil, errBatchQueueExecOnly
-}
-
-func (batchQueue) QueryRow(context.Context, string, ...any) pgx.Row {
-	return batchQueueRow{}
-}
-
-type batchQueueRow struct{}
-
-func (batchQueueRow) Scan(...any) error { return errBatchQueueExecOnly }
 
 // epgProgramArgs maps a domain programme to the generated upsert's params.
 func epgProgramArgs(p livetv.UpsertEPGProgramParams) gen.UpsertEPGProgramParams {

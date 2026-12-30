@@ -15,6 +15,8 @@
   import PodcastSubscriptions from '#lib/components/PodcastSubscriptions.svelte';
   import AlbumPicker from '#lib/components/AlbumPicker.svelte';
   import CollectionPicker from '#lib/components/CollectionPicker.svelte';
+  import LinkedFrom from '#lib/components/LinkedFrom.svelte';
+  import { linkedFromText } from '#lib/linkedServers.ts';
   import LabelPicker from '#lib/components/LabelPicker.svelte';
   import BulkMetadataEditor from '#lib/components/BulkMetadataEditor.svelte';
   import { selectRange, toggleAll, allSelected, runLimited } from '#lib/gridSelection.ts';
@@ -388,7 +390,7 @@
   $: hasSubscriptionsTab = isAdmin && library?.type === 'podcast';
   // "Optimize…" (admin, video libraries): the whole library, or the
   // selected titles.
-  $: canOptimize = isAdmin && OPTIMIZABLE_LIBRARY_TYPES.includes(library?.type ?? '');
+  $: canOptimize = isAdmin && !library?.linked && OPTIMIZABLE_LIBRARY_TYPES.includes(library?.type ?? '');
   let optimizeOpen = false;
   let optimizeSelectionOnly = false;
   // Libraries whose movies and shows can go into a manual collection.
@@ -1172,7 +1174,7 @@
       <div>
         <div class="lib-type" style="--type:{color}">{typeLabel[library.type] ? $i18n(typeLabel[library.type]) : library.type}</div>
         <h1>{library.name}</h1>
-        <div class="lib-paths">{(library.scan_paths ?? []).join('  ·  ')}</div>
+        {#if library.linked}<LinkedFrom info={library.linked} />{:else}<div class="lib-paths">{(library.scan_paths ?? []).join('  ·  ')}</div>{/if}
       </div>
       <div class="head-actions">
         <button class="btn-refresh" title={$i18n('library.reloadItems')} disabled={loadingItems} on:click={refresh}>
@@ -1180,6 +1182,7 @@
             <path d="M1.705 8.005a.75.75 0 0 1 .834.656 5.5 5.5 0 0 0 9.592 2.97l-1.204-1.204a.25.25 0 0 1 .177-.427h3.646a.25.25 0 0 1 .25.25v3.646a.25.25 0 0 1-.427.177l-1.38-1.38A7.002 7.002 0 0 1 1.05 8.84a.75.75 0 0 1 .656-.834ZM8 2.5a5.487 5.487 0 0 0-4.131 1.869l1.204 1.204A.25.25 0 0 1 4.896 6H1.25A.25.25 0 0 1 1 5.75V2.104a.25.25 0 0 1 .427-.177l1.38 1.38A7.002 7.002 0 0 1 14.95 7.16a.75.75 0 0 1-1.49.178A5.5 5.5 0 0 0 8 2.5Z"/>
           </svg>
         </button>
+        {#if !library.linked}
         <button class="btn-scan" class:running={scanning} disabled={scanning} on:click={scan}>
           {#if scanning}
             <span class="spin">⟳</span> {$i18n('library.scanning')}
@@ -1190,6 +1193,7 @@
             {$i18n('library.scan')}
           {/if}
         </button>
+        {/if}
         {#if canOptimize}
           <button class="btn-settings" title={$i18n('library.optimizeHint')}
                   on:click={() => { optimizeSelectionOnly = false; optimizeOpen = true; }}>{$i18n('library.optimize')}</button>
@@ -1400,8 +1404,12 @@
     <div class="empty">
       <div class="empty-icon">⬡</div>
       <p class="empty-t">{$i18n('library.emptyTitle')}</p>
-      <p class="empty-s">{$i18n('library.emptyHint')}</p>
-      <button class="btn-scan" on:click={scan}>{$i18n('library.scanNow')}</button>
+      {#if library?.linked}
+        <p class="empty-s">{linkedFromText(library.linked, $i18n)}</p>
+      {:else}
+        <p class="empty-s">{$i18n('library.emptyHint')}</p>
+        <button class="btn-scan" on:click={scan}>{$i18n('library.scanNow')}</button>
+      {/if}
     </div>
   {:else}
     {#if isMusicLibrary && !albumsView && musicVideos.length > 0}
@@ -1550,12 +1558,12 @@
                        alt={item.title} loading="lazy" />
                 {:else}
                   <div class="poster-blank"><span>♪</span></div>
-                  <button
+                  {#if !library?.linked}<button
                     class="refresh-art"
                     class:spinning={enrichingIds.has(item.id)}
                     title={$i18n('library.refreshArt')}
                     on:click={(e) => enrichItem(e, item.id)}
-                  >⟳</button>
+                  >⟳</button>{/if}
                 {/if}
               </div>
               <div class="item-foot">
@@ -1641,7 +1649,7 @@
               <div class="rating">{item.rating.toFixed(1)}</div>
             {/if}
             <div class="poster-actions">
-              {#if !item.poster_path}
+              {#if !item.poster_path && !library?.linked}
                 <button
                   class="refresh-art"
                   class:spinning={enrichingIds.has(item.id)}
@@ -1760,7 +1768,7 @@
         disabled={selectedIds.size === 0}
         on:click={() => labelPickerOpen = true}
       >{$i18n('library.addLabel')}</button>
-      {#if !isPhotoLibrary}
+      {#if !isPhotoLibrary && !library?.linked}
         <button
           type="button"
           class="btn-scan"

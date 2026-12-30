@@ -332,5 +332,8 @@
   "links.inviteUsed": "此邀请已被使用或撤回。请索取新的邀请。",
   "links.noWayIn": "两台服务器都无法连接到对方。其中一台需要开放端口：请在其中一台上开启“允许其他服务器连接到这里”。",
   "links.disabled": "请先开启关联服务器。",
-  "links.peerFailed": "已连接到另一台服务器，但未能完成。请稍后重试。"
+  "links.peerFailed": "已连接到另一台服务器，但未能完成。请稍后重试。",
+  "links.notHere": "此内容位于已关联的服务器上，只能在那里执行此操作。",
+  "links.notShared": "对方服务器已不再共享该媒体库。",
+  "links.alreadyAdded": "该媒体库已添加。"
 }

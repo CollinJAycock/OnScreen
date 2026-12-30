@@ -113,6 +113,9 @@ func TestPlaylists_ExportM3U(t *testing.T) {
 		ID: visible, LibraryID: musicLib, Type: "track", Title: "One More Time", Artist: "Daft Punk",
 		FilePath: "/mnt/music/Daft Punk/Discovery/01.flac", FileDurationMs: &secs,
 		ScanPaths: []string{"/mnt/music"},
+	}, {
+		ID: uuid.New(), LibraryID: musicLib, Type: "track", Title: "A linked server's",
+		FilePath: "link://" + uuid.NewString() + "/" + uuid.NewString(),
 	}}}
 	access := &fakePlaylistAccess{allowed: map[uuid.UUID]struct{}{musicLib: {}}}
 	h := newPlaylistHandler(db).WithLibraryAccess(access).WithM3U(m3uDB)

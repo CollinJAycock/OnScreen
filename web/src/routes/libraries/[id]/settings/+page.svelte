@@ -6,6 +6,7 @@
   import { confirmAction } from '#lib/native.ts';
   import { libraryApi, subtitleAutoApi, type Library, type LibraryTrickplayStatus, type NFOCollectionsMode, type EpisodeOrder } from '#lib/api.ts';
   import DirPicker from '#lib/DirPicker.svelte';
+  import LinkedFrom from '#lib/components/LinkedFrom.svelte';
   import { t, i18n } from '#lib/i18n/index.svelte.ts';
   import { isVideoLibraryType, formatTrickplayProgress, trickplayQueuedMessage } from '#lib/trickplayProgress.ts';
 
@@ -150,6 +151,7 @@
     } catch (e: unknown) {
       error = e instanceof Error ? e.message : t('librarySettings.loadFailed');
     } finally { loading = false; }
+    if (library?.linked) return;
     void loadTrickplayStatus();
     void loadSubtitleAuto();
     void loadPhotoSettings();
@@ -196,9 +198,22 @@
   function removePath(i: number) { paths = paths.filter((_, j) => j !== i); }
   function updatePath(i: number, val: string) { paths = paths.map((p, j) => j === i ? val : p); }
 
+  // All that can be changed of a library a linked server shares.
+  async function saveName() {
+    saving = true;
+    try {
+      library = await libraryApi.update(id, { name: name.trim() });
+      saved = true;
+      savedTimeout = setTimeout(() => saved = false, 3000);
+    } catch (e: unknown) {
+      error = e instanceof Error ? e.message : t('librarySettings.saveFailed');
+    } finally { saving = false; }
+  }
+
   async function save() {
     error = ''; saved = false;
     if (!name.trim()) { error = t('libraryNew.nameRequired'); return; }
+    if (library?.linked) return saveName();
     const scanPaths = paths.map(p => p.trim()).filter(Boolean);
     if (!scanPaths.length) { error = t('libraryNew.pathRequired'); return; }
     saving = true;
@@ -302,8 +317,13 @@
           <span class="field-heading">{$i18n('librarySettings.type')}</span>
           <div class="readonly">{library?.type}</div>
         </div>
+        {#if library?.linked}
+          <LinkedFrom info={library.linked} />
+          <p class="linked-help">{$i18n('librarySettings.linkedHelp')}</p>
+        {/if}
       </section>
 
+      {#if !library?.linked}
       <section>
         <div class="sec-label">{$i18n('library.scanPaths')}</div>
         <div class="path-list">
@@ -508,7 +528,7 @@
           </label>
         {/if}
       </section>
-
+      {/if}
 
       <div class="form-foot">
         <a href="/libraries/{id}" class="btn-ghost">{$i18n('browse.cancel')}</a>
@@ -533,7 +553,7 @@
       </section>
     {/if}
 
-    {#if library?.type === 'show'}
+    {#if library?.type === 'show' && !library.linked}
       <section class="maint">
         <div class="sec-label">{$i18n('librarySettings.introSection')}</div>
         <p class="maint-sub">{$i18n('librarySettings.introHelp')}</p>
@@ -552,7 +572,7 @@
       <div class="dz-row">
         <div>
           <div class="dz-title">{$i18n('librarySettings.deleteLibraryTitle')}</div>
-          <div class="dz-sub">{$i18n('librarySettings.deleteLibrarySub')}</div>
+          <div class="dz-sub">{$i18n(library?.linked ? 'librarySettings.linkedDeleteSub' : 'librarySettings.deleteLibrarySub')}</div>
         </div>
         <button class="btn-del-outline" on:click={() => showDelete = true}>{$i18n('browse.delete')}</button>
       </div>
@@ -568,7 +588,7 @@
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <div class="dialog" role="dialog" aria-modal="true" tabindex="-1" on:click|stopPropagation>
       <p class="dlg-title">{$i18n('librarySettings.deleteDialogTitle', { name: library?.name ?? '' })}</p>
-      <p class="dlg-body">{$i18n('librarySettings.deleteDialogBody')}</p>
+      <p class="dlg-body">{$i18n(library?.linked ? 'librarySettings.linkedDeleteBody' : 'librarySettings.deleteDialogBody')}</p>
       <div class="dlg-foot">
         <button class="btn-ghost" on:click={() => showDelete = false}>{$i18n('browse.cancel')}</button>
         <button class="btn-del-solid" disabled={deleting} on:click={del}>
@@ -731,6 +751,7 @@
   .tp-msg { font-size: 0.75rem; color: var(--success); line-height: 1.4; margin-top: 0.6rem; }
 
   .maint { margin-top: 1.5rem; }
+  .linked-help { font-size: 0.8rem; color: var(--text-muted); line-height: 1.5; margin: 0.5rem 0 0; }
   .maint-sub {
     font-size: 0.75rem;
     color: var(--text-muted);

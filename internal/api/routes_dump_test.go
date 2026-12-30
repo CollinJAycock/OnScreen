@@ -24,9 +24,38 @@ func TestDumpRoutes(t *testing.T) {
 	if out == "" {
 		t.Skip("set ROUTES_OUT to write the route list")
 	}
+	lines := allRoutes(t)
+	if err := os.WriteFile(out, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d routes written to %s", len(lines), out)
+}
+
+// allRoutes returns every route, "METHOD /path", sorted.
+func allRoutes(t *testing.T) []string {
+	t.Helper()
 	var h *Handlers
 	newTestRouterWith(t, t.TempDir(), func(hs *Handlers) { h = hs })
+	fillHandlers(h)
+	routes, ok := NewRouter(h).(chi.Routes)
+	if !ok {
+		t.Fatal("NewRouter no longer returns a chi.Routes")
+	}
+	var lines []string
+	err := chi.Walk(routes, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		lines = append(lines, method+" "+strings.ReplaceAll(route, "/*/", "/"))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(lines)
+	return lines
+}
 
+// fillHandlers sets every handler that is not set to an empty one, so that all
+// routes are registered. Those handlers panic, or do nothing, when called.
+func fillHandlers(h *Handlers) {
 	for _, f := range reflect.ValueOf(h).Elem().Fields() {
 		if !f.CanSet() || !f.IsZero() {
 			continue
@@ -45,22 +74,4 @@ func TestDumpRoutes(t *testing.T) {
 			}))
 		}
 	}
-
-	routes, ok := NewRouter(h).(chi.Routes)
-	if !ok {
-		t.Fatal("NewRouter no longer returns a chi.Routes")
-	}
-	var lines []string
-	err := chi.Walk(routes, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
-		lines = append(lines, method+" "+strings.ReplaceAll(route, "/*/", "/"))
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sort.Strings(lines)
-	if err := os.WriteFile(out, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("%d routes written to %s", len(lines), out)
 }

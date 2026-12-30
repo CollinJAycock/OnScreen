@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +19,9 @@ import (
 var (
 	ErrNotFound = errors.New("library not found")
 	ErrConflict = errors.New("library already exists")
+	// ErrLinked: the library is a linked server's (internal/linkshare), and
+	// this can only be done there.
+	ErrLinked = errors.New("library belongs to a linked server")
 )
 
 // Library is the domain model for a media library.
@@ -73,6 +77,32 @@ type Library struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 	DeletedAt *time.Time
+
+	// LinkID is set on a library that a linked server shares: the link it
+	// comes over. It has no folders, only admins can see it until they give
+	// someone access, and nothing here scans it or changes its titles.
+	LinkID uuid.UUID
+	// LinkState is "", "withdrawn" (no longer shared with this server) or
+	// "failed" (the last copy of its catalog didn't finish).
+	LinkState    string
+	LinkSyncedAt *time.Time
+}
+
+// Linked reports whether the library belongs to a linked server.
+func (l Library) Linked() bool { return l.LinkID != uuid.Nil }
+
+type linkedHiddenKey struct{}
+
+// WithLinkedHidden marks a request that must see nothing of linked servers'
+// libraries, whoever makes it.
+func WithLinkedHidden(ctx context.Context) context.Context {
+	return context.WithValue(ctx, linkedHiddenKey{}, true)
+}
+
+// LinkedHidden reports whether ctx is such a request's.
+func LinkedHidden(ctx context.Context) bool {
+	hidden, _ := ctx.Value(linkedHiddenKey{}).(bool)
+	return hidden
 }
 
 // CreateLibraryParams holds the input for creating a new library.
@@ -224,6 +254,14 @@ func (s *Service) List(ctx context.Context) ([]Library, error) {
 // list unchanged; non-admins are filtered against the library_access table.
 // Default-deny: a user with no rows in library_access sees nothing.
 func (s *Service) ListForUser(ctx context.Context, userID uuid.UUID, isAdmin bool) ([]Library, error) {
+	libs, err := s.listForUser(ctx, userID, isAdmin)
+	if err != nil || !LinkedHidden(ctx) {
+		return libs, err
+	}
+	return slices.DeleteFunc(slices.Clone(libs), Library.Linked), nil
+}
+
+func (s *Service) listForUser(ctx context.Context, userID uuid.UUID, isAdmin bool) ([]Library, error) {
 	if isAdmin {
 		return s.List(ctx)
 	}
@@ -266,8 +304,34 @@ func (s *Service) GrantAutoLibrariesToUser(ctx context.Context, userID uuid.UUID
 
 // AllowedLibraryIDs returns a set of library IDs the user can access, or nil
 // for admins (meaning "all libraries, no filtering needed"). Callers can use
-// the nil return as a fast-path to skip filtering entirely.
+// the nil return as a fast-path to skip filtering entirely. An admin does get
+// a set when there are linked libraries and the request may not see them.
 func (s *Service) AllowedLibraryIDs(ctx context.Context, userID uuid.UUID, isAdmin bool) (map[uuid.UUID]struct{}, error) {
+	if LinkedHidden(ctx) {
+		return s.allowedWithoutLinked(ctx, userID, isAdmin)
+	}
+	return s.allowedLibraryIDs(ctx, userID, isAdmin)
+}
+
+func (s *Service) allowedWithoutLinked(ctx context.Context, userID uuid.UUID, isAdmin bool) (map[uuid.UUID]struct{}, error) {
+	libs, err := s.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	set, err := s.allowedLibraryIDs(ctx, userID, isAdmin)
+	if err != nil || !slices.ContainsFunc(libs, Library.Linked) {
+		return set, err
+	}
+	out := make(map[uuid.UUID]struct{}, len(libs))
+	for _, l := range libs {
+		if _, ok := set[l.ID]; (ok || set == nil) && !l.Linked() {
+			out[l.ID] = struct{}{}
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) allowedLibraryIDs(ctx context.Context, userID uuid.UUID, isAdmin bool) (map[uuid.UUID]struct{}, error) {
 	if isAdmin {
 		return nil, nil
 	}
@@ -286,6 +350,15 @@ func (s *Service) AllowedLibraryIDs(ctx context.Context, userID uuid.UUID, isAdm
 // library. Admins always return true. Non-admins are checked against the
 // library_access table.
 func (s *Service) CanAccessLibrary(ctx context.Context, userID, libraryID uuid.UUID, isAdmin bool) (bool, error) {
+	if LinkedHidden(ctx) {
+		lib, err := s.ro.GetLibrary(ctx, libraryID)
+		if err != nil && !errors.Is(mapNotFound(err), ErrNotFound) {
+			return false, fmt.Errorf("check library access: %w", err)
+		}
+		if err == nil && lib.Linked() {
+			return false, nil
+		}
+	}
 	if isAdmin {
 		return true, nil
 	}
@@ -374,8 +447,22 @@ func (s *Service) Create(ctx context.Context, p CreateLibraryParams) (*Library, 
 	return &lib, nil
 }
 
-// Update updates a library's mutable fields.
+// Update updates a library's mutable fields. Of a linked server's library only
+// the name can be changed.
 func (s *Service) Update(ctx context.Context, p UpdateLibraryParams) (*Library, error) {
+	cur, err := s.rw.GetLibrary(ctx, p.ID)
+	if err != nil {
+		return nil, fmt.Errorf("update library %s: %w", p.ID, mapNotFound(err))
+	}
+	if cur.Linked() {
+		p = UpdateLibraryParams{ID: p.ID, Name: p.Name, Paths: cur.Paths, Agent: cur.Agent, Lang: cur.Lang}
+		if cur.ScanInterval != nil {
+			p.ScanInterval = *cur.ScanInterval
+		}
+		if cur.MetadataRefreshInterval != nil {
+			p.MetadataRefreshInterval = *cur.MetadataRefreshInterval
+		}
+	}
 	lib, err := s.rw.UpdateLibrary(ctx, p)
 	if err != nil {
 		return nil, fmt.Errorf("update library %s: %w", p.ID, mapNotFound(err))
@@ -452,6 +539,13 @@ func (s *Service) Delete(ctx context.Context, id uuid.UUID) error {
 			"library_id", id, "items_deleted", n)
 	}()
 	return nil
+}
+
+// Purge finishes a Delete that was interrupted, by a restart for example. Only
+// titles of a library that is already deleted are touched.
+func (s *Service) Purge(ctx context.Context, id uuid.UUID) error {
+	_, err := s.purgeInBatches(ctx, id)
+	return err
 }
 
 // purgeBatchSize is the per-statement DELETE limit for the cascade

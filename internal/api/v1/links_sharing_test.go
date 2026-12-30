@@ -1,0 +1,93 @@
+package v1
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/onscreen/onscreen/internal/link"
+	"github.com/onscreen/onscreen/internal/linkshare"
+)
+
+type fakeSharing struct {
+	saved []linkshare.ShareSetting
+	added uuid.UUID
+	name  string
+	err   error
+}
+
+func (f *fakeSharing) Sharing(context.Context, uuid.UUID) (linkshare.Sharing, error) {
+	return linkshare.Sharing{Own: []linkshare.OwnLibrary{}, Theirs: []linkshare.TheirLibrary{}}, nil
+}
+func (f *fakeSharing) SetShares(_ context.Context, _ uuid.UUID, s []linkshare.ShareSetting) error {
+	f.saved = s
+	return nil
+}
+func (f *fakeSharing) Add(_ context.Context, _, library uuid.UUID, name string) (uuid.UUID, error) {
+	f.added, f.name = library, name
+	return uuid.New(), f.err
+}
+
+func TestLinks_Shares(t *testing.T) {
+	active, waiting := uuid.New(), uuid.New()
+	store := newFakeLinkStore(link.Peer{ID: active, Status: link.StatusActive}, link.Peer{ID: waiting, Status: link.StatusAwaitingApproval})
+	sh := &fakeSharing{}
+	h := NewLinksHandler(&memLinkSettings{}, store, &fakeLinkManager{}, "", ":7369", slog.Default()).WithSharing(sh)
+	lib := uuid.New()
+	put := func(id uuid.UUID, libs ...map[string]any) int {
+		sh.saved = nil
+		rec, _ := linkReq(t, h.UpdateShares, http.MethodPut, id.String(), map[string]any{"libraries": libs})
+		return rec.Code
+	}
+
+	if code := put(active, map[string]any{"library_id": lib, "max_rating": "PG-13", "blocked_labels": []string{" Kids ", "kids"}}); code != http.StatusOK ||
+		len(sh.saved) != 1 || sh.saved[0].LibraryID != lib || sh.saved[0].MaxRating != "PG-13" || !slices.Equal(sh.saved[0].BlockedLabels, []string{"kids"}) {
+		t.Errorf("save: %d %+v", code, sh.saved)
+	}
+	// A rating nobody knows would share everything, and so would a misspelt
+	// field: neither may be saved.
+	for name, bad := range map[string]map[string]any{
+		"unknown rating": {"library_id": lib, "max_rating": "PG13ish"},
+		"unknown field":  {"library_id": lib, "max_content_rating": "PG"},
+	} {
+		if code := put(active, bad); code/100 != 4 || sh.saved != nil {
+			t.Errorf("%s: %d, saved %+v", name, code, sh.saved)
+		}
+	}
+	if code := put(active, map[string]any{"library_id": lib}, map[string]any{"library_id": lib, "max_rating": "G"}); code/100 != 4 || sh.saved != nil {
+		t.Errorf("the same library twice: %d, saved %+v", code, sh.saved)
+	}
+	if rec, _ := linkReq(t, h.UpdateShares, http.MethodPut, active.String(), map[string]any{}); rec.Code != http.StatusBadRequest || sh.saved != nil {
+		t.Errorf("no list: %d, must not unshare everything", rec.Code)
+	}
+	// Nothing is shared with a server that wasn't approved.
+	if code := put(waiting, map[string]any{"library_id": lib}); code != http.StatusNotFound || sh.saved != nil {
+		t.Errorf("not approved: %d, saved %+v", code, sh.saved)
+	}
+}
+
+func TestLinks_AddLibrary(t *testing.T) {
+	id, theirs := uuid.New(), uuid.New()
+	sh := &fakeSharing{}
+	h := NewLinksHandler(&memLinkSettings{}, newFakeLinkStore(link.Peer{ID: id, Status: link.StatusActive}), &fakeLinkManager{}, "", ":7369", slog.Default()).WithSharing(sh)
+	body := map[string]any{"id": theirs, "name": " Kim's\u202e films "}
+	for _, c := range []struct {
+		err  error
+		code int
+		want string
+	}{{nil, http.StatusCreated, ""}, {linkshare.ErrNotOffered, http.StatusConflict, "LINK_NOT_SHARED"}, {linkshare.ErrAlreadyAdded, http.StatusConflict, "LINK_ALREADY_ADDED"}} {
+		sh.err = c.err
+		rec, env := linkReq(t, h.AddLibrary, http.MethodPost, id.String(), body)
+		if rec.Code != c.code || linkErrCode(env) != c.want {
+			t.Errorf("%v: %d %q, want %d %q", c.err, rec.Code, linkErrCode(env), c.code, c.want)
+		}
+	}
+	if sh.added != theirs || sh.name != "Kim's films" || strings.Contains(sh.name, "\u202e") {
+		t.Errorf("added %s as %q", sh.added, sh.name)
+	}
+}

@@ -1135,5 +1135,13 @@
   "lib.links.unreachable": "No se puede llegar a él. Este servidor sigue intentándolo.",
   "lib.links.refused": "Respondió, pero rechazó este servidor. Puede que la otra casa haya terminado el vínculo.",
   "lib.links.wrongServer": "En su dirección respondió otro servidor OnScreen.",
-  "lib.links.notOnScreen": "Algo respondió en su dirección, pero no es un puerto de vínculo de OnScreen."
+  "lib.links.notOnScreen": "Algo respondió en su dirección, pero no es un puerto de vínculo de OnScreen.",
+  "ui.bulkEdit.skippedLinked": "{n} en un servidor vinculado",
+  "ui.bulkEdit.reason.linked": "en un servidor vinculado",
+  "lib.links.from": "De {server}",
+  "lib.links.fromOffline": "De {server}, que ahora no está disponible",
+  "lib.links.fromWithdrawn": "{server} ya no comparte esto",
+  "lib.links.stateCopying": "Obteniendo la lista de títulos…",
+  "lib.links.stateFailed": "La última actualización no terminó. Este servidor sigue intentándolo.",
+  "lib.links.stateWithdrawn": "Ya no se comparte. Sus títulos están ocultos. Lo que se ha visto se conserva hasta que elimines la biblioteca."
 }

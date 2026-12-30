@@ -69,6 +69,7 @@ type LinksHandler struct {
 	listenPort  int
 	router      func(ctx context.Context) portmap.Status
 	kickRouter  func()
+	sharing     LinkSharing // nil: links carry nothing yet
 	audit       *audit.Logger
 	logger      *slog.Logger
 }

@@ -850,5 +850,19 @@
   "settings.links.use": "关联",
   "settings.links.replyTitle": "还差一步：将此代码发回给 {name}",
   "settings.links.replyHint": "因此改由对方服务器连接到您这边。对方在自己的“关联服务器”页面粘贴此代码后，关联会自动建立。",
-  "settings.links.replyCode": "回复码"
+  "settings.links.replyCode": "回复码",
+  "settings.links.sharingFailed": "无法加载共享内容",
+  "settings.links.theyShare": "{name} 与你共享的内容",
+  "settings.links.theyShareNothing": "暂无。由对方的管理员选择要共享的内容。",
+  "settings.links.add": "添加",
+  "settings.links.addFailed": "无法添加该媒体库",
+  "settings.links.added": "已添加。在你通过{users}授予访问权限之前，只有管理员能看到它。",
+  "settings.links.youShare": "你与 {name} 共享的内容",
+  "settings.links.youShareHint": "由对方的管理员决定他们家中谁可以看到。",
+  "settings.links.nothingToShare": "你没有可共享的电影、剧集或音乐媒体库。",
+  "settings.links.maxRating": "最高分级",
+  "settings.links.anyRating": "全部共享",
+  "settings.links.maxRatingHint": "分级更高或没有分级的内容不会共享。",
+  "settings.links.keepBack": "不共享带有以下标签的内容",
+  "settings.links.keepBackPlaceholder": "私人, 儿童"
 }

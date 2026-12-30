@@ -155,6 +155,7 @@ LEFT JOIN media_items show ON season.type = 'season' AND show.id = season.parent
 WHERE m.library_id = ANY($1::uuid[])
   AND m.type IN ('movie', 'episode')
   AND m.deleted_at IS NULL
+  AND m.library_id NOT IN (SELECT ll.id FROM libraries ll WHERE ll.link_id IS NOT NULL)
   AND EXISTS (
       SELECT 1
       FROM unnest($2::text[]) AS want(code)

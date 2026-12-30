@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { LinkedServer, LinksView } from './api';
-import { isInsideAddress, linkProblem, linkStateLabel, linkTone, portState } from './linkedServers';
+import type { LinkedServer, LinkOwnLibrary, LinksView, LinkTheirLibrary } from './api';
+import { isInsideAddress, linkedFromText, linkProblem, linkStateLabel, linkTone, portState, sharesToSave, sharingState } from './linkedServers';
 
 const link = (o: Partial<LinkedServer>) => ({ status: 'active', connected: false, ...o }) as LinkedServer;
 const view = (o: Partial<LinksView>) =>
@@ -8,6 +8,35 @@ const view = (o: Partial<LinksView>) =>
     settings: { enabled: true, accept: true, name: 'x', addresses: [], map_port: false, external_port: 0 },
     reachable: [], port: { checked: false, open: false }, ...o,
   }) as LinksView;
+
+describe('sharesToSave', () => {
+  const own = (o: Partial<LinkOwnLibrary & { blocked: string }>) =>
+    ({ id: 'a', name: 'Films', type: 'movie', shared: true, max_rating: '', blocked_labels: [], blocked: '', ...o });
+  it('sends only ticked libraries, with the labels as typed now', () => {
+    expect(sharesToSave([own({ max_rating: 'PG', blocked: ' Kids,, private ,KIDS', blocked_labels: ['old'] }), own({ id: 'b', shared: false })]))
+      .toEqual([{ library_id: 'a', max_rating: 'PG', blocked_labels: ['kids', 'private'] }]);
+  });
+});
+
+describe('sharingState', () => {
+  const theirs = (o: Partial<LinkTheirLibrary>) => ({ id: 'x', name: 'Films', type: 'movie', items: 2, ...o }) as LinkTheirLibrary;
+  it('says how the copy is doing', () => {
+    expect(sharingState(theirs({}))).toBe('2 titles');
+    expect(sharingState(theirs({ library_id: 'l' }))).toMatch(/^Getting the list/);
+    expect(sharingState(theirs({ library_id: 'l', synced_at: '2026-12-24T00:00:00Z' }))).toBe('2 titles');
+    expect(sharingState(theirs({ library_id: 'l', state: 'failed' }))).toMatch(/didn't finish/);
+    expect(sharingState(theirs({ library_id: 'l', state: 'withdrawn' }))).toMatch(/^Not shared any more/);
+  });
+});
+
+describe('linkedFromText', () => {
+  it('names the server and says when it is away', () => {
+    expect(linkedFromText({ server: 'Kim', online: true })).toBe('From Kim');
+    expect(linkedFromText({ server: 'Kim', online: false })).toMatch(/isn't reachable/);
+    expect(linkedFromText({ server: 'Kim', online: true, state: 'withdrawn' })).toMatch(/doesn't share this/);
+    expect(linkedFromText({ server: '', online: true })).toBe('From Unnamed server');
+  });
+});
 
 describe('linkStateLabel and linkTone', () => {
   it('names each state', () => {

@@ -8,6 +8,7 @@
   import { t, i18n } from '#lib/i18n/index.svelte.ts';
   import LongText from '#lib/components/LongText.svelte';
   import MusicMetadataTools from '#lib/components/MusicMetadataTools.svelte';
+  import LinkedFrom from '#lib/components/LinkedFrom.svelte';
 
   let artist: ItemDetail | null = null;
   let albums: ChildItem[] = [];
@@ -131,7 +132,7 @@
             · {$i18n.n('artists.musicVideos', musicVideos.length)}
           {/if}
         </div>
-        {#if isAdmin || albums.length > 0 || appearsOn.length > 0}
+        {#if (isAdmin && !artist.linked_from) || albums.length > 0 || appearsOn.length > 0}
           <div class="actions">
             {#if albums.length > 0 || appearsOn.length > 0}
               <button class="btn-mix" on:click={instantMix} disabled={mixing}
@@ -139,11 +140,12 @@
                 {mixing ? $i18n('artists.mixing') : $i18n('artists.instantMix')}
               </button>
             {/if}
-            {#if isAdmin}
+            {#if isAdmin && !artist.linked_from}
               <MusicMetadataTools item={artist} onchange={(fresh) => (artist = fresh)} />
             {/if}
           </div>
         {/if}
+        {#if artist.linked_from}<div class="from"><LinkedFrom info={artist.linked_from} /></div>{/if}
         {#if artist.summary}<LongText text={artist.summary} />{/if}
       </div>
     </header>
@@ -273,6 +275,7 @@
   .section-h { font-size: 1.1rem; margin: 0 0 1rem; }
   .extra-h { margin-top: 2.5rem; }
 
+  .from { margin-bottom: 1rem; }
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 1rem; }
   .btn-mix {
     background: var(--accent); color: white; border: 0; padding: 0.55rem 1.3rem;

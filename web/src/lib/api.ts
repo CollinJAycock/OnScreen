@@ -2226,6 +2226,8 @@ export interface Library {
   // Write Kodi-compatible NFO files next to the media. Optional: servers
   // before v2.6 don't send it (off).
   save_nfo?: boolean;
+  /** Set on a library that a linked server shares: only its name can change. */
+  linked?: LinkedInfo;
   created_at: string;
   updated_at: string;
 }
@@ -2837,6 +2839,49 @@ export interface LinksView {
   invites: LinkInvite[];
 }
 
+/** A library or title that a linked server shares. */
+export interface LinkedInfo {
+  /** What this server's admin calls the other one. */
+  server: string;
+  online: boolean;
+  /** "withdrawn": the other server stopped sharing the library. */
+  state?: 'withdrawn';
+}
+
+export interface LinkShareSetting {
+  library_id: string;
+  /** Titles rated above it, or not rated, aren't shared. "" = share all. */
+  max_rating: string;
+  blocked_labels: string[];
+}
+
+/** A library of this server, and what the other one sees of it. */
+export interface LinkOwnLibrary {
+  id: string;
+  name: string;
+  type: string;
+  shared: boolean;
+  max_rating: string;
+  blocked_labels: string[];
+}
+
+/** A library the other server shares. library_id is its copy here, once added. */
+export interface LinkTheirLibrary {
+  id: string;
+  name: string;
+  type: string;
+  items: number;
+  library_id?: string;
+  local_name?: string;
+  state?: '' | 'withdrawn' | 'failed';
+  synced_at?: string;
+}
+
+export interface LinkSharingView {
+  own: LinkOwnLibrary[];
+  theirs: LinkTheirLibrary[];
+}
+
 export const linksApi = {
   get: () => api.get<LinksView>('/admin/links'),
   updateSettings: (body: LinkSettings) => api.put<LinksView>('/admin/links/settings', body),
@@ -2847,6 +2892,11 @@ export const linksApi = {
   approve: (id: string) => api.post<LinkedServer>(`/admin/links/${id}/approve`, {}),
   update: (id: string, body: { label?: string; addresses?: string[] }) => api.patch<LinkedServer>(`/admin/links/${id}`, body),
   remove: (id: string) => api.delete(`/admin/links/${id}`),
+  sharing: (id: string) => api.get<LinkSharingView>(`/admin/links/${id}/sharing`),
+  updateShares: (id: string, libraries: LinkShareSetting[]) =>
+    api.put<LinkSharingView>(`/admin/links/${id}/shares`, { libraries }),
+  addLibrary: (id: string, library: string, name = '') =>
+    api.post<{ library_id: string }>(`/admin/links/${id}/libraries`, { id: library, name }),
 };
 
 // ── Filesystem browser ────────────────────────────────────────────────────────
@@ -3220,6 +3270,8 @@ export interface Marker {
 export interface ItemDetail {
   id: string;
   library_id: string;
+  /** Set on a title that a linked server shares: it's looked after there. */
+  linked_from?: LinkedInfo;
   title: string;
   type: string;
   // Foreign-language title for movies, author name for audiobooks
@@ -3347,7 +3399,7 @@ export interface BulkEditSkip {
   item_id: string;
   title?: string;
   field?: string;
-  reason: 'locked' | 'not_applicable' | 'not_found';
+  reason: 'locked' | 'not_applicable' | 'not_found' | 'linked';
 }
 
 export interface BulkEditResult {

@@ -1114,5 +1114,8 @@
   "year.topDevice": "Most-used device",
   "year.newArtists": "New artists discovered",
   "year.including": "including {names}",
-  "year.monthByMonth": "Your year, month by month"
+  "year.monthByMonth": "Your year, month by month",
+  "librarySettings.linkedHelp": "You can only change its name here. Its titles, artwork and settings are looked after on the other server.",
+  "librarySettings.linkedDeleteSub": "Removes it from this server only. Nothing changes on the other one.",
+  "librarySettings.linkedDeleteBody": "Its titles disappear from this server, along with what everyone here watched of them. Nothing changes on the other server, and you can add the library again."
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"sort"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -153,17 +152,13 @@ func franchiseParts(ctx context.Context, db tmdbItemLister, reqs FranchiseReques
 		return nil, 0, err
 	}
 	// The same film can sit in several libraries (4K + 1080p); the part
-	// links the lowest id so the link is stable across reloads, and lists
-	// every copy in ItemIDs.
+	// links the first one of copiesByTMDB, which is the same across reloads,
+	// and lists every copy in ItemIDs.
 	copies := make(map[int32][]string, len(rows))
-	for _, row := range rows {
-		if row.TmdbID == nil {
-			continue
+	for tmdb, ids := range copiesByTMDB(rows) {
+		for _, id := range ids {
+			copies[tmdb] = append(copies[tmdb], id.String())
 		}
-		copies[*row.TmdbID] = append(copies[*row.TmdbID], row.ID.String())
-	}
-	for _, ids := range copies {
-		sort.Strings(ids)
 	}
 
 	showMissing := v.missingPartsVisible()
