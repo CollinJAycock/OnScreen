@@ -227,6 +227,13 @@ API change lands only when every first-party client moves with it — see
   two folders, such as `CD1` and `CD2`, or were moved to another one, the server went back
   to the picture in the files, and the one from TheAudioDB was gone. An album now has one
   cover, which goes along when its songs move.
+- **Apps and pages show a new poster at once.** Posters and covers were kept for a week, so
+  the apps went on showing the old one, and so did the home page for a show, the player
+  bar, favourites, playlists, the search and other lists. Kodi never showed the new one.
+  They get it when they next load now. The Android apps, Roku and Kodi need an update for
+  that. A poster that was replaced by a file with an older date was never shown in lists;
+  it is now. The server makes the small versions of all pictures anew for that, each when
+  it is first shown, so pages can take a moment longer after the update.
 - **Artists and albums get their pictures and descriptions again.** Artist pictures,
   biographies, album covers, descriptions and genres come from TheAudioDB. It no
   longer takes the key that came with OnScreen, and its English texts have another
