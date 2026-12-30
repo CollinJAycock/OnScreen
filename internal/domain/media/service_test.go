@@ -211,8 +211,20 @@ func (m *mockQuerier) ListDuplicateTopLevelItems(_ context.Context, _ string, _ 
 func (m *mockQuerier) ListDuplicateChildItems(_ context.Context, _ string, _ *uuid.UUID) ([]DuplicatePair, error) {
 	return nil, nil
 }
-func (m *mockQuerier) ListLibraryAudiobookDuplicates(_ context.Context, _ uuid.UUID) ([]DuplicatePair, error) {
+func (m *mockQuerier) ListAudiobooksOfOneTitle(_ context.Context, _ uuid.UUID) ([]ShelvedBook, error) {
 	return nil, nil
+}
+func (m *mockQuerier) ListAudiobooksOfOneFolder(_ context.Context, _ uuid.UUID) ([]DuplicatePair, error) {
+	return nil, nil
+}
+func (m *mockQuerier) ListSpreadAudiobooks(_ context.Context, _ uuid.UUID) ([]AudiobookFile, error) {
+	return nil, nil
+}
+func (m *mockQuerier) ListAudiobookNamesakes(_ context.Context, _ uuid.UUID, _ []string) ([]ShelvedBook, error) {
+	return nil, nil
+}
+func (m *mockQuerier) RestoreAudiobookChapters(_ context.Context, _ uuid.UUID, _ []uuid.UUID) error {
+	return nil
 }
 func (m *mockQuerier) UpsertEventCollection(_ context.Context, _ uuid.UUID, _ string) (uuid.UUID, error) {
 	return uuid.Nil, nil

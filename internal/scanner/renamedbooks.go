@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/google/uuid"
 
@@ -60,6 +59,14 @@ func (p bookPlace) at(level string) string {
 	return ""
 }
 
+// shelf is what the book lies in: a series, or else its author.
+func (p bookPlace) shelf() string {
+	if p.series != "" {
+		return "book_series"
+	}
+	return "book_author"
+}
+
 // isIn reports whether two places have the folder for an author, a series or a book in common.
 func (p bookPlace) isIn(level string, other bookPlace) bool {
 	for _, l := range bookLevels {
@@ -73,9 +80,13 @@ func (p bookPlace) isIn(level string, other bookPlace) bool {
 	return p.at(level) != ""
 }
 
-// isBeside reports whether two files can be of one book by their folders. Books of one file can lie beside others.
+// isBeside reports whether two files can be of one book by their folders. Books of one file can lie beside others,
+// and at the top of a library, only the tags say who one is by.
 func (p bookPlace) isBeside(other bookPlace) bool {
-	return p.inFolder == other.inFolder && (!p.inFolder || p.isIn("audiobook", other))
+	if p.inFolder || other.inFolder {
+		return p.isIn("audiobook", other)
+	}
+	return p.author == "" || media.SameTitle(p.author, other.author)
 }
 
 // knownBook is what a file of an audiobook was filed under: a chapter, or a book of one file, and what
@@ -87,7 +98,8 @@ type knownBook struct {
 
 // knownBookOf returns what the file at path was filed under, by the item that it is on. nil if that is none of
 // an audiobook, or if there are files on it from the folder of another book than the ones that the file was in,
-// and is in now: an older version has mixed them up.
+// and is in now: an older version has mixed them up. Of two authors, a full scan knows whether that is so
+// (takeBooksApart).
 func (s *Scanner) knownBookOf(ctx context.Context, libraryID uuid.UUID, id *uuid.UUID, path string, roots []string, before, now bookPlace) *knownBook {
 	if id == nil {
 		return nil
@@ -100,20 +112,35 @@ func (s *Scanner) knownBookOf(ctx context.Context, libraryID uuid.UUID, id *uuid
 	if err != nil {
 		return nil
 	}
+	st := scanStateFrom(ctx)
 	for _, file := range files {
-		if other := bookPlaceOf(file.FilePath, roots); file.FilePath != path && !other.isBeside(before) && !other.isBeside(now) && !s.fileGone(ctx, file.FilePath, roots) {
+		other := bookPlaceOf(file.FilePath, roots)
+		if file.FilePath == path || other.isBeside(before) || other.isBeside(now) || s.fileGone(ctx, file.FilePath, roots) {
+			continue
+		}
+		if st == nil || st.takenBooks == nil || other.isIn(now.shelf(), now) {
 			return nil
 		}
 	}
-	was := &knownBook{item: item, above: map[string]*media.Item{}}
-	for next := item.ParentID; next != nil; {
-		above, err := s.media.GetItem(ctx, *next)
+	above, err := s.withAbove(ctx, *id)
+	if err != nil {
+		return nil
+	}
+	delete(above, item.Type)
+	return &knownBook{item: item, above: above}
+}
+
+// withAbove reads an item and what it lies in, by type.
+func (s *Scanner) withAbove(ctx context.Context, id uuid.UUID) (map[string]*media.Item, error) {
+	items := map[string]*media.Item{}
+	for next := &id; next != nil; {
+		item, err := s.media.GetItem(ctx, *next)
 		if err != nil {
-			return nil
+			return nil, err
 		}
-		was.above[above.Type], next = above, above.ParentID
+		items[item.Type], next = item, item.ParentID
 	}
-	return was
+	return items, nil
 }
 
 // at returns the author, the series or the book, or nil. A book of one file is one, too.
@@ -334,14 +361,9 @@ func (s *Scanner) dropPortrait(ctx context.Context, author *media.Item, name str
 	s.deletePicture(ctx, portrait)
 }
 
-// isSameName reports whether two names of an author have the same words: "Austen, Jane" is Jane Austen.
+// isSameName reports whether two names are one author's: "Austen, Jane" is Jane Austen.
 func isSameName(a, b string) bool {
-	words := func(name string) []string {
-		words := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-		slices.Sort(words)
-		return words
-	}
-	return slices.Equal(words(a), words(b))
+	return media.SameTitle(a, b) || media.NameKey(a) == media.NameKey(b)
 }
 
 // keepPortrait moves the picture that was stored for an author, or a series, to the folder of a book that they

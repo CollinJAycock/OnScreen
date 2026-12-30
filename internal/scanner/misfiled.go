@@ -230,9 +230,9 @@ func formerItem(ctx context.Context, path string, existing *media.File) *uuid.UU
 	return &id
 }
 
-// movingEpisode is the item that goes to another show with the file at path, or
-// nil (findMisfiled).
-func movingEpisode(ctx context.Context, path string) *uuid.UUID {
+// movingItem is the episode that goes to another show with the file at path, or the
+// chapter that goes to another audiobook; nil if none does (findMisfiled).
+func movingItem(ctx context.Context, path string) *uuid.UUID {
 	if st := scanStateFrom(ctx); st != nil {
 		if id := st.misfiled[path]; id != uuid.Nil {
 			return &id

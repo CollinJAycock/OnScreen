@@ -266,6 +266,15 @@ API change lands only when every first-party client moves with it — see
   into the folder of another book, their chapters go there with their progress. A title that you
   have edited stays. All that also goes for an audiobook in a single file, and it can get a folder
   of its own, too. If chapters get other numbers, in their names or tags, their order follows.
+- **Two audiobooks with the same title stay two.** Every scan made one of all audiobooks with one
+  title. So if two authors had written "Poems", one of the books was gone from the library, and
+  its chapters were other versions of the first one's. The same went for books in folders like
+  "CD 1" or "Book 1". Now, only books by the same author are one, and only in the same series. The
+  first full scan after the update takes apart what is mixed up: each book has its own entry again,
+  with the progress, favourites and edits that it had. If one author has two folders, "Jane Austen"
+  and "Austen, Jane", their books are still put together. Files at the top of the library have no
+  such folder, so there the author in the tags counts. And if you give two authors or two series one
+  name, they become one entry, and that keeps your edits now.
 - **Apps and pages show a new poster at once.** Posters and covers were kept for a week, so
   the apps went on showing the old one, and so did the home page for a show, the player
   bar, favourites, playlists, the search and other lists. Kodi never showed the new one.

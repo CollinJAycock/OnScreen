@@ -30,6 +30,9 @@ type scanState struct {
 	// path (findMisfiled). Read-only once the file pass has started.
 	misfiled map[string]uuid.UUID
 
+	// takenBooks are the audiobooks that such files are from, by path (Scanner.takeBooksApart).
+	takenBooks map[string]*takenBook
+
 	// apart are the files of the albums that takeAlbumsApart has taken apart.
 	apart []string
 

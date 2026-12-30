@@ -1898,6 +1898,212 @@ func (q *Queries) ListAlbumsWithSongs(ctx context.Context, arg ListAlbumsWithSon
 	return items, nil
 }
 
+const listAudiobookNamesakes = `-- name: ListAudiobookNamesakes :many
+SELECT mi.id, COALESCE(mi.original_title, '')::text AS first_author, mi.deleted_at,
+       author.id AS author_id, COALESCE(author.title, '')::text AS author,
+       series.id AS series_id, COALESCE(series.title, '')::text AS series,
+       ('title' = ANY(COALESCE(series.locked_fields, '{}')))::boolean AS series_retitled,
+       ARRAY(
+           SELECT c.index FROM media_items c
+           WHERE c.parent_id = mi.id AND c.type = 'audiobook_chapter' AND c.deleted_at IS NOT NULL AND c.index IS NOT NULL
+           ORDER BY c.index
+       )::int[] AS hidden_chapters
+FROM media_items mi
+LEFT JOIN media_items series ON series.id = mi.parent_id AND series.type = 'book_series'
+LEFT JOIN media_items author ON author.id = COALESCE(series.parent_id, mi.parent_id)
+WHERE mi.library_id = $1
+  AND mi.type = 'audiobook'
+  AND normalize_dedupe_title(mi.title) <> ''
+  AND normalize_dedupe_title(mi.title) IN (SELECT normalize_dedupe_title(t) FROM unnest($2::text[]) AS t)
+ORDER BY mi.created_at, mi.id
+`
+
+type ListAudiobookNamesakesParams struct {
+	LibraryID uuid.UUID `json:"library_id"`
+	Titles    []string  `json:"titles"`
+}
+
+type ListAudiobookNamesakesRow struct {
+	ID             uuid.UUID          `json:"id"`
+	FirstAuthor    string             `json:"first_author"`
+	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
+	AuthorID       pgtype.UUID        `json:"author_id"`
+	Author         string             `json:"author"`
+	SeriesID       pgtype.UUID        `json:"series_id"`
+	Series         string             `json:"series"`
+	SeriesRetitled bool               `json:"series_retitled"`
+	HiddenChapters []int32            `json:"hidden_chapters"`
+}
+
+// The audiobooks of a library that have one of these titles, with their authors and series, the oldest
+// first. The hidden ones, too: up to v3.2.1, a scan hid all of them but one (scanner.takeBooksApart).
+// hidden_chapters has the numbers of those that it hid then: the one that stayed had a chapter with that.
+func (q *Queries) ListAudiobookNamesakes(ctx context.Context, arg ListAudiobookNamesakesParams) ([]ListAudiobookNamesakesRow, error) {
+	rows, err := q.db.Query(ctx, listAudiobookNamesakes, arg.LibraryID, arg.Titles)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAudiobookNamesakesRow{}
+	for rows.Next() {
+		var i ListAudiobookNamesakesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.FirstAuthor,
+			&i.DeletedAt,
+			&i.AuthorID,
+			&i.Author,
+			&i.SeriesID,
+			&i.Series,
+			&i.SeriesRetitled,
+			&i.HiddenChapters,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAudiobooksOfOneFolder = `-- name: ListAudiobooksOfOneFolder :many
+WITH books AS (
+    SELECT chapter.parent_id AS id, min(regexp_replace(mf.file_path, '[^/\\]+$', '')) AS folder
+    FROM media_items chapter
+    JOIN media_files mf ON mf.media_item_id = chapter.id AND mf.status = 'active'
+    WHERE chapter.library_id = $1
+      AND chapter.type = 'audiobook_chapter'
+      AND chapter.deleted_at IS NULL
+    GROUP BY chapter.parent_id
+    HAVING count(DISTINCT regexp_replace(mf.file_path, '[^/\\]+$', '')) = 1
+),
+ranked AS (
+    SELECT mi.id,
+           FIRST_VALUE(mi.id) OVER w AS survivor_id,
+           ROW_NUMBER()       OVER w AS rn
+    FROM books
+    JOIN media_items mi ON mi.id = books.id AND mi.type = 'audiobook' AND mi.deleted_at IS NULL
+    LEFT JOIN media_items series ON series.id = mi.parent_id AND series.type = 'book_series'
+    LEFT JOIN media_items author ON author.id = COALESCE(series.parent_id, mi.parent_id)
+    WHERE books.folder IN (SELECT b.folder FROM books b GROUP BY b.folder HAVING count(*) > 1)
+    WINDOW w AS (
+        PARTITION BY books.folder
+        ORDER BY (cardinality(mi.locked_fields) > 0 OR COALESCE(cardinality(author.locked_fields), 0) > 0 OR COALESCE(cardinality(series.locked_fields), 0) > 0) DESC,
+                 (mi.poster_path IS NOT NULL) DESC, (mi.tmdb_id IS NOT NULL) DESC, mi.created_at, mi.id
+    )
+)
+SELECT ranked.id AS loser_id, ranked.survivor_id::uuid AS survivor_id
+FROM ranked
+WHERE ranked.rn > 1
+`
+
+type ListAudiobooksOfOneFolderRow struct {
+	LoserID    uuid.UUID `json:"loser_id"`
+	SurvivorID uuid.UUID `json:"survivor_id"`
+}
+
+// The live audiobooks of a library whose chapters all lie in one folder, together with those of another
+// one: they are the same book. Up to v2.4, the tags of each file said who it was by, and a new file got
+// another entry than the others if an admin had given the book, its author or its series another title.
+// Which one stays is as in ListAudiobooksOfOneTitle.
+func (q *Queries) ListAudiobooksOfOneFolder(ctx context.Context, libraryID uuid.UUID) ([]ListAudiobooksOfOneFolderRow, error) {
+	rows, err := q.db.Query(ctx, listAudiobooksOfOneFolder, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAudiobooksOfOneFolderRow{}
+	for rows.Next() {
+		var i ListAudiobooksOfOneFolderRow
+		if err := rows.Scan(&i.LoserID, &i.SurvivorID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAudiobooksOfOneTitle = `-- name: ListAudiobooksOfOneTitle :many
+WITH books AS (
+    SELECT mi.id, mi.parent_id, mi.year, mi.original_title, mi.created_at,
+           mi.poster_path IS NOT NULL        AS has_poster,
+           mi.tmdb_id IS NOT NULL            AS has_id,
+           cardinality(mi.locked_fields) > 0 AS edited,
+           normalize_dedupe_title(mi.title)  AS title_key
+    FROM media_items mi
+    WHERE mi.library_id = $1
+      AND mi.type = 'audiobook'
+      AND mi.deleted_at IS NULL
+)
+SELECT books.id, books.title_key::text AS title_key, books.year, COALESCE(books.original_title, '')::text AS first_author,
+       author.id AS author_id, COALESCE(author.title, '')::text AS author,
+       series.id AS series_id, COALESCE(series.title, '')::text AS series
+FROM books
+LEFT JOIN media_items series ON series.id = books.parent_id AND series.type = 'book_series'
+LEFT JOIN media_items author ON author.id = COALESCE(series.parent_id, books.parent_id)
+WHERE books.title_key <> ''
+  AND books.title_key IN (SELECT b.title_key FROM books b GROUP BY b.title_key HAVING count(*) > 1)
+  AND (EXISTS (SELECT 1 FROM media_files mf WHERE mf.media_item_id = books.id AND mf.status = 'active')
+       OR EXISTS (
+           SELECT 1 FROM media_items chapter
+           JOIN media_files mf ON mf.media_item_id = chapter.id AND mf.status = 'active'
+           WHERE chapter.parent_id = books.id AND chapter.deleted_at IS NULL
+       ))
+ORDER BY books.title_key,
+         (books.edited OR COALESCE(cardinality(author.locked_fields), 0) > 0 OR COALESCE(cardinality(series.locked_fields), 0) > 0) DESC,
+         books.has_poster DESC, books.has_id DESC, books.created_at, books.id
+`
+
+type ListAudiobooksOfOneTitleRow struct {
+	ID          uuid.UUID   `json:"id"`
+	TitleKey    string      `json:"title_key"`
+	Year        *int32      `json:"year"`
+	FirstAuthor string      `json:"first_author"`
+	AuthorID    pgtype.UUID `json:"author_id"`
+	Author      string      `json:"author"`
+	SeriesID    pgtype.UUID `json:"series_id"`
+	Series      string      `json:"series"`
+}
+
+// The live audiobooks of a library that share their title with another one, and have files. Whether two
+// of them are one book is up to who they are by, and from what series (scanner.mergeAudiobooks).
+//
+// The books of one title follow each other, and the one that others are merged into comes first: one
+// that an admin has edited, or its author or series, then one with a cover, and else the oldest.
+func (q *Queries) ListAudiobooksOfOneTitle(ctx context.Context, libraryID uuid.UUID) ([]ListAudiobooksOfOneTitleRow, error) {
+	rows, err := q.db.Query(ctx, listAudiobooksOfOneTitle, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAudiobooksOfOneTitleRow{}
+	for rows.Next() {
+		var i ListAudiobooksOfOneTitleRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TitleKey,
+			&i.Year,
+			&i.FirstAuthor,
+			&i.AuthorID,
+			&i.Author,
+			&i.SeriesID,
+			&i.Series,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCollabArtistMerges = `-- name: ListCollabArtistMerges :many
 WITH collabs AS (
     SELECT c.id AS collab_id,
@@ -2248,6 +2454,7 @@ const listDuplicateChildItems = `-- name: ListDuplicateChildItems :many
 WITH normalized AS (
     SELECT id, parent_id, type, year, tmdb_id, tvdb_id, musicbrainz_id,
            poster_path, created_at,
+           (type IN ('audiobook', 'book_series') AND 'title' = ANY(locked_fields)) AS retitled,
            normalize_dedupe_title(CASE WHEN type = 'audiobook' THEN title
                                        ELSE coalesce(NULLIF(original_title, ''), title) END) AS norm
     FROM media_items
@@ -2265,7 +2472,8 @@ ranked AS (
     WHERE norm <> ''
     WINDOW w AS (
         PARTITION BY parent_id, norm
-        ORDER BY (type <> 'album' AND (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL OR musicbrainz_id IS NOT NULL)) DESC,
+        ORDER BY retitled DESC,
+                 (type <> 'album' AND (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL OR musicbrainz_id IS NOT NULL)) DESC,
                  (poster_path IS NOT NULL) DESC,
                  (type <> 'album' AND year IS NOT NULL) DESC,
                  created_at ASC,
@@ -2308,7 +2516,8 @@ type ListDuplicateChildItemsRow struct {
 // using the same function is safe and keeps one definition.
 // Except audiobooks: their original_title holds the author (the scanner
 // stashes it there), so it would make every book by one author a
-// "duplicate" of the others. They compare by title alone.
+// "duplicate" of the others. They compare by title alone. One that an admin
+// has given the title of another one goes first, and so does a series.
 func (q *Queries) ListDuplicateChildItems(ctx context.Context, arg ListDuplicateChildItemsParams) ([]ListDuplicateChildItemsRow, error) {
 	rows, err := q.db.Query(ctx, listDuplicateChildItems, arg.Type, arg.ParentID)
 	if err != nil {
@@ -2332,6 +2541,7 @@ func (q *Queries) ListDuplicateChildItems(ctx context.Context, arg ListDuplicate
 const listDuplicateTopLevelItems = `-- name: ListDuplicateTopLevelItems :many
 WITH normalized AS (
     SELECT id, library_id, type, year, tmdb_id, tvdb_id, poster_path, created_at,
+           (type = 'book_author' AND 'title' = ANY(locked_fields)) AS retitled,
            normalize_dedupe_title(title) AS norm
     FROM media_items
     WHERE type = $1
@@ -2348,7 +2558,8 @@ ranked AS (
     WHERE norm <> ''
     WINDOW w AS (
         PARTITION BY library_id, norm
-        ORDER BY (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL) DESC,
+        ORDER BY retitled DESC,
+                 (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL) DESC,
                  (poster_path IS NOT NULL) DESC,
                  (year IS NOT NULL) DESC,
                  created_at ASC,
@@ -2386,7 +2597,9 @@ type ListDuplicateTopLevelItemsRow struct {
 // "Dune Prophecy"), & vs "and" ("Law & Order" vs "Law and Order"), and
 // HTML-escaped ampersands ("Love &amp; Death" vs "Love & Death").
 // Returns one row per loser with the survivor_id. Survivor is the most
-// enriched row (has external IDs > has poster > has year > oldest). Rows
+// enriched row (has external IDs > has poster > has year > oldest). An author
+// of audiobooks that an admin has given the title of another one goes first:
+// it says that the files of both belong there (scanner.goesBy). Rows
 // whose year conflicts with the survivor's year are NOT merged, so
 // two distinct shows that happen to share a title (e.g. "Heroes" 2006 and
 // "Heroes" 2024) stay separate.
@@ -2436,6 +2649,7 @@ scope_norms AS (
 ),
 normalized AS (
     SELECT m.id, m.library_id, m.type, m.year, m.tmdb_id, m.tvdb_id, m.poster_path, m.created_at,
+           (m.type = 'book_author' AND 'title' = ANY(m.locked_fields)) AS retitled,
            normalize_dedupe_title(m.title) AS norm
     FROM media_items m
     WHERE m.type = $2
@@ -2453,7 +2667,8 @@ ranked AS (
     WHERE norm <> ''
     WINDOW w AS (
         PARTITION BY library_id, norm
-        ORDER BY (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL) DESC,
+        ORDER BY retitled DESC,
+                 (tmdb_id IS NOT NULL OR tvdb_id IS NOT NULL) DESC,
                  (poster_path IS NOT NULL) DESC,
                  (year IS NOT NULL) DESC,
                  created_at ASC,
@@ -3058,89 +3273,6 @@ func (q *Queries) ListKnownFiles(ctx context.Context, paths []string) ([]ListKno
 	for rows.Next() {
 		var i ListKnownFilesRow
 		if err := rows.Scan(&i.FilePath, &i.Renamed); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listLibraryAudiobookDuplicates = `-- name: ListLibraryAudiobookDuplicates :many
-WITH normalized AS (
-    SELECT mi.id, mi.parent_id, mi.year, mi.poster_path, mi.tmdb_id, mi.created_at,
-           -- Title alone: an audiobook's original_title is its author.
-           normalize_dedupe_title(mi.title) AS norm,
-           EXISTS (
-               SELECT 1 FROM media_files mf
-               WHERE mf.media_item_id = mi.id
-                 AND mf.status = 'active'
-           ) OR EXISTS (
-               SELECT 1 FROM media_items child
-               JOIN media_files mf ON mf.media_item_id = child.id AND mf.status = 'active'
-               WHERE child.parent_id = mi.id
-                 AND child.deleted_at IS NULL
-           ) AS has_content
-    FROM media_items mi
-    WHERE mi.type = 'audiobook'
-      AND mi.library_id = $1
-      AND mi.deleted_at IS NULL
-),
-ranked AS (
-    SELECT id, parent_id, year,
-           FIRST_VALUE(id)   OVER w AS survivor_id,
-           FIRST_VALUE(year) OVER w AS survivor_year,
-           ROW_NUMBER()      OVER w AS rn
-    FROM normalized
-    WHERE norm <> ''
-    WINDOW w AS (
-        PARTITION BY norm
-        ORDER BY has_content DESC,
-                 (poster_path IS NOT NULL) DESC,
-                 (tmdb_id IS NOT NULL) DESC,
-                 created_at ASC,
-                 id ASC
-    )
-)
-SELECT id AS loser_id, survivor_id::uuid AS survivor_id
-FROM ranked
-WHERE rn > 1
-  AND (year IS NULL OR survivor_year IS NULL OR year = survivor_year)
-`
-
-type ListLibraryAudiobookDuplicatesRow struct {
-	LoserID    uuid.UUID `json:"loser_id"`
-	SurvivorID uuid.UUID `json:"survivor_id"`
-}
-
-// Cross-parent dedup for audiobook rows in one library: finds
-// audiobook rows whose normalized title collides regardless of which
-// author/series they're parented under. Catches the case where the
-// same physical book got scanned under two different book_author rows
-// (the inconsistent-AlbumArtist case where some chapter files tag the
-// author as "Graphic Audio LLC." and others as "Sarah J. Maas").
-//
-// Survivor preference is "the row a user can actually play":
-//  1. has streamable content (own files OR chapter children with files)
-//  2. has poster_path
-//  3. has external IDs (tmdb)
-//  4. oldest (created_at)
-//
-// A phantom row (no files, no chapters) under the wrong author always
-// loses to the working row under the right author, so the merge
-// reparents the chapters into the rightful author's audiobook tile.
-func (q *Queries) ListLibraryAudiobookDuplicates(ctx context.Context, libraryID uuid.UUID) ([]ListLibraryAudiobookDuplicatesRow, error) {
-	rows, err := q.db.Query(ctx, listLibraryAudiobookDuplicates, libraryID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListLibraryAudiobookDuplicatesRow{}
-	for rows.Next() {
-		var i ListLibraryAudiobookDuplicatesRow
-		if err := rows.Scan(&i.LoserID, &i.SurvivorID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -6321,6 +6453,70 @@ func (q *Queries) ListShowsInFolder(ctx context.Context, arg ListShowsInFolderPa
 	return items, nil
 }
 
+const listSpreadAudiobooks = `-- name: ListSpreadAudiobooks :many
+WITH files AS (
+    SELECT book.id AS book_id, book.created_at AS book_since, leaf.id AS item_id, leaf.index,
+           mf.id AS file_id, mf.file_path, mf.created_at
+    FROM media_items leaf
+    JOIN media_files mf   ON mf.media_item_id = leaf.id AND mf.status = 'active'
+    JOIN media_items book ON book.id = CASE WHEN leaf.type = 'audiobook' THEN leaf.id ELSE leaf.parent_id END
+                         AND book.type = 'audiobook' AND book.deleted_at IS NULL
+    WHERE leaf.library_id = $1
+      AND leaf.type IN ('audiobook', 'audiobook_chapter')
+      AND leaf.deleted_at IS NULL
+),
+spread AS (
+    SELECT files.book_id
+    FROM files
+    GROUP BY files.book_id
+    HAVING count(DISTINCT regexp_replace(files.file_path, '[^/\\]+$', '')) > 1
+        OR count(*) FILTER (WHERE files.item_id = files.book_id) > 1
+)
+SELECT files.book_id, files.item_id, files.index, files.file_id, files.file_path, files.created_at
+FROM files
+JOIN spread ON spread.book_id = files.book_id
+ORDER BY files.book_since, files.book_id, files.created_at, files.file_path
+`
+
+type ListSpreadAudiobooksRow struct {
+	BookID    uuid.UUID          `json:"book_id"`
+	ItemID    uuid.UUID          `json:"item_id"`
+	Index     *int32             `json:"index"`
+	FileID    uuid.UUID          `json:"file_id"`
+	FilePath  string             `json:"file_path"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+// The files of the live audiobooks of a library that lie in more than one folder, or that are several
+// without chapters, book by book, the oldest file first. item_id is the chapter, or the book itself.
+// An older scanner has made one of all books with one title (scanner.takeBooksApart).
+func (q *Queries) ListSpreadAudiobooks(ctx context.Context, libraryID uuid.UUID) ([]ListSpreadAudiobooksRow, error) {
+	rows, err := q.db.Query(ctx, listSpreadAudiobooks, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSpreadAudiobooksRow{}
+	for rows.Next() {
+		var i ListSpreadAudiobooksRow
+		if err := rows.Scan(
+			&i.BookID,
+			&i.ItemID,
+			&i.Index,
+			&i.FileID,
+			&i.FilePath,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTitlesInFolder = `-- name: ListTitlesInFolder :many
 SELECT DISTINCT ON (top.id) top.id, top.title, top.original_title, top.year, mf.file_path
 FROM media_files mf
@@ -7307,6 +7503,36 @@ type ReparentMediaItemParams struct {
 
 func (q *Queries) ReparentMediaItem(ctx context.Context, arg ReparentMediaItemParams) error {
 	_, err := q.db.Exec(ctx, reparentMediaItem, arg.ID, arg.ParentID)
+	return err
+}
+
+const restoreAudiobookChapters = `-- name: RestoreAudiobookChapters :exec
+UPDATE media_items mi
+SET deleted_at = NULL, updated_at = NOW()
+WHERE mi.id IN (
+    SELECT DISTINCT ON (c.index, CASE WHEN c.index IS NULL THEN c.title END) c.id
+    FROM media_items c
+    WHERE c.parent_id = $1::uuid
+      AND c.type = 'audiobook_chapter'
+      AND c.deleted_at IS NOT NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM media_items other
+          WHERE (other.id = ANY($2::uuid[]) OR other.parent_id = $1::uuid AND other.deleted_at IS NULL)
+            AND (other.index = c.index OR lower(other.title) = lower(c.title))
+      )
+    ORDER BY c.index, CASE WHEN c.index IS NULL THEN c.title END, c.created_at, c.id
+)
+`
+
+type RestoreAudiobookChaptersParams struct {
+	BookID uuid.UUID   `json:"book_id"`
+	Going  []uuid.UUID `json:"going"`
+}
+
+// Brings back the chapters of an audiobook that a merge has hidden with it, one of each number. Not
+// those that are still there: they were moved to the other book then, and come back themselves (@going).
+func (q *Queries) RestoreAudiobookChapters(ctx context.Context, arg RestoreAudiobookChaptersParams) error {
+	_, err := q.db.Exec(ctx, restoreAudiobookChapters, arg.BookID, arg.Going)
 	return err
 }
 

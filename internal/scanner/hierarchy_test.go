@@ -31,6 +31,13 @@ type mockMediaService struct {
 
 	// Track calls to FindOrCreateHierarchyItem.
 	hierarchyCalls []media.CreateItemParams
+	// namesakes are the audiobooks of one title, and spreadBooks the files of those in several folders.
+	// mergedBooks and restoredBooks are what was done about them, unless there is a noBooksErr.
+	namesakes     []media.ShelvedBook
+	spreadBooks   []media.AudiobookFile
+	mergedBooks   []media.DuplicatePair
+	restoredBooks [][]uuid.UUID
+	noBooksErr    error
 	// repairCalls counts RepairMergedAudiobooks calls.
 	repairCalls int
 	// ownItemCalls has, for each GiveRecordingsOwnItems call, how many files
@@ -669,9 +676,30 @@ func (m *mockMediaService) MergeCollabArtists(_ context.Context, libraryID *uuid
 	m.dedupeCalls = append(m.dedupeCalls, call)
 	return m.dedupeResult, m.dedupeErr
 }
-func (m *mockMediaService) MergeCrossParentAudiobooks(_ context.Context, libraryID uuid.UUID) (media.DedupeResult, error) {
+func (m *mockMediaService) ListAudiobooksOfOneTitle(_ context.Context, libraryID uuid.UUID) ([]media.ShelvedBook, error) {
 	m.dedupeCalls = append(m.dedupeCalls, dedupeCall{itemType: "cross-parent-audiobook", libraryID: libraryID})
+	return m.namesakes, m.dedupeErr
+}
+func (m *mockMediaService) MergeAudiobooks(_ context.Context, pairs []media.DuplicatePair) (media.DedupeResult, error) {
+	m.mergedBooks = append(m.mergedBooks, pairs...)
+	return media.DedupeResult{MergedItems: len(pairs)}, nil
+}
+func (m *mockMediaService) MergeAudiobooksOfOneFolder(_ context.Context, libraryID uuid.UUID) (media.DedupeResult, error) {
+	m.dedupeCalls = append(m.dedupeCalls, dedupeCall{itemType: "audiobooks of one folder", libraryID: libraryID})
 	return m.dedupeResult, m.dedupeErr
+}
+func (m *mockMediaService) ListSpreadAudiobooks(_ context.Context, _ uuid.UUID) ([]media.AudiobookFile, error) {
+	return m.spreadBooks, nil
+}
+func (m *mockMediaService) ListAudiobookNamesakes(_ context.Context, _ uuid.UUID, _ []string) ([]media.ShelvedBook, error) {
+	return m.namesakes, nil
+}
+func (m *mockMediaService) RestoreAudiobook(_ context.Context, id uuid.UUID, going []uuid.UUID) error {
+	if m.noBooksErr != nil {
+		return m.noBooksErr
+	}
+	m.restoredBooks = append(m.restoredBooks, append([]uuid.UUID{id}, going...))
+	return nil
 }
 func (m *mockMediaService) PrunePhantomAudiobooks(_ context.Context, _ uuid.UUID) (int, error) {
 	return 0, nil

@@ -462,7 +462,13 @@ type Querier interface {
 	ListShowsInFolder(ctx context.Context, libraryID uuid.UUID, folderPrefix string) ([]ShowFiles, error)
 	ListDuplicateTopLevelItems(ctx context.Context, itemType string, libraryID *uuid.UUID) ([]DuplicatePair, error)
 	ListDuplicateChildItems(ctx context.Context, itemType string, parentID *uuid.UUID) ([]DuplicatePair, error)
-	ListLibraryAudiobookDuplicates(ctx context.Context, libraryID uuid.UUID) ([]DuplicatePair, error)
+	ListAudiobooksOfOneTitle(ctx context.Context, libraryID uuid.UUID) ([]ShelvedBook, error)
+	ListAudiobooksOfOneFolder(ctx context.Context, libraryID uuid.UUID) ([]DuplicatePair, error)
+	ListSpreadAudiobooks(ctx context.Context, libraryID uuid.UUID) ([]AudiobookFile, error)
+	ListAudiobookNamesakes(ctx context.Context, libraryID uuid.UUID, titles []string) ([]ShelvedBook, error)
+	// RestoreAudiobookChapters brings back the hidden chapters of an audiobook, but none that is
+	// among going, by its title or number.
+	RestoreAudiobookChapters(ctx context.Context, bookID uuid.UUID, going []uuid.UUID) error
 	ListPhantomAudiobooks(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error)
 	// RestoreMergedAudiobooks restores books the old author-name dedupe
 	// merged away, returning each restored book's author.
@@ -2197,7 +2203,7 @@ func (s *Service) findItemByTitle(ctx context.Context, p CreateItemParams) *Item
 	normP := normalizeTitle(p.Title)
 	for i := range results {
 		r := &results[i]
-		if r.Type != p.Type {
+		if r.Type != p.Type || r.ParentID != nil { // an audiobook of an author isn't one without
 			continue
 		}
 		if normalizeTitle(r.Title) != normP {
@@ -2745,32 +2751,6 @@ func (s *Service) DedupeChildItems(ctx context.Context, itemType string, parentI
 	return res, nil
 }
 
-// MergeCrossParentAudiobooks finds audiobook rows in a library whose
-// normalized title collides regardless of which book_author / book_series
-// they're parented under, and merges each duplicate into the survivor.
-// The survivor is chosen as the row a user can actually play (has files
-// or chapter children with files), tie-breaking by poster_path, tmdb_id,
-// then created_at. Chapters and files reparent to the survivor; the
-// loser audiobook is soft-deleted. Empty-author cleanup happens
-// separately via PruneEmptyBookAuthors.
-//
-// Why this exists alongside DedupeChildItems: the existing dedup pass
-// only collapses rows under the same parent. Multi-file audiobooks
-// whose chapter files carry inconsistent AlbumArtist tags can land
-// under two different authors, where same-parent dedup never sees
-// them as duplicates. Safe to run repeatedly.
-func (s *Service) MergeCrossParentAudiobooks(ctx context.Context, libraryID uuid.UUID) (DedupeResult, error) {
-	var res DedupeResult
-	pairs, err := s.rw.ListLibraryAudiobookDuplicates(ctx, libraryID)
-	if err != nil {
-		return res, fmt.Errorf("list cross-parent audiobook duplicates: %w", err)
-	}
-	if err := s.applyDedupePairs(ctx, pairs, "audiobook", &res); err != nil {
-		return res, err
-	}
-	return res, nil
-}
-
 // RepairMergedAudiobooks undoes the damage the old post-scan dedupe did in
 // one library. That dedupe compared audiobooks by original_title, which
 // holds the author, so it folded every book by one author into one survivor:
@@ -2825,7 +2805,7 @@ func (s *Service) PrunePhantomAudiobooks(ctx context.Context, libraryID uuid.UUI
 
 // PruneEmptyBookAuthors soft-deletes book_author and book_series rows in
 // the library that no book is left of.
-// Run after MergeCrossParentAudiobooks so authors left empty by chapter
+// Run after MergeAudiobooks so authors left empty by chapter
 // reparenting collapse cleanly. Returns the number of rows soft-deleted.
 // Safe to run repeatedly.
 func (s *Service) PruneEmptyBookAuthors(ctx context.Context, libraryID uuid.UUID) (int, error) {

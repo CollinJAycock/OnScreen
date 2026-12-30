@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -64,29 +65,7 @@ var audiobookArtFilenames = []string{
 // item is the one that a known file is on, or nil, and from is where the file was, if it has another path
 // now ("" if it hasn't).
 func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, path string, roots []string, item *uuid.UUID, from string) (*media.Item, error) {
-	place := bookPlaceOf(path, roots)
-
-	// Read embedded tags so the chapter row carries a useful title
-	// (taggers commonly write "Chapter 3: …") and the book row's
-	// author can override the folder guess for the no-folder case
-	// (loose .m4b at the library root, where there's no author dir).
-	var tagTitle, tagAlbum, tagAuthor string
-	var tagTrack int
-	if f, err := os.Open(path); err == nil {
-		if m, err := readTagFrom(f); err == nil {
-			tagTitle, tagAlbum = strings.TrimSpace(m.Title()), strings.TrimSpace(m.Album())
-			tagTrack, _ = m.Track()
-			if tagTrack == 0 { // Vorbis "N/M" (see ReadMusicTags)
-				tagTrack, _ = xOfN(stringifyRaw(rawLookup(m.Raw(), "tracknumber")), 0)
-			}
-			if a := strings.TrimSpace(m.AlbumArtist()); a != "" {
-				tagAuthor = a
-			} else if a := strings.TrimSpace(m.Artist()); a != "" {
-				tagAuthor = a
-			}
-		}
-		_ = f.Close()
-	}
+	place, tags := bookPlaceOf(path, roots), readAudiobookTags(path)
 	// Tag-author override is restricted to layouts with NO folder author
 	// (loose .m4b at the root). For author-organized layouts —
 	// <root>/<Author>/<file>, <root>/<Author>/<Book>/<file>, and
@@ -99,7 +78,7 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 	// rows, breaking the author hub tile and creating audiobook dupes
 	// — exactly the QA bug that prompted this carve-out.
 	if place.author == "" {
-		place.author = tagAuthor
+		place.author = tags.author
 	}
 
 	// What the file lies in, as far as that is the same as before. Its item is, if it is the only file
@@ -107,7 +86,7 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 	before := place
 	if from != "" {
 		if before = bookPlaceOf(from, roots); before.author == "" {
-			before.author = tagAuthor
+			before.author = tags.author
 		}
 	}
 	was, former := s.knownBookOf(ctx, libraryID, item, path, roots, before, place), s.onlyFileOf(ctx, item)
@@ -116,13 +95,19 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 		itemType = "audiobook_chapter"
 	}
 	in, same := was.stillIn(before, place)
+	taken := scanStateFrom(ctx).takenBookAt(path)
+	if taken != nil {
+		in, same = s.entryOf(ctx, taken, roots), false
+	}
 	var own *media.Item
 	if same && from == "" && former != nil && was.item.Type == itemType {
 		own = was.item
 	}
-	// Else it goes along with the file, unless there is one with that name already.
+	// Else it goes along with the file, unless there is one with that name already. takeBooksApart has made
+	// sure that it can.
 	goesAlong := func() *media.Item {
-		if was == nil || was.item.Type != itemType || !s.allBelow(ctx, was.item.ID, roots, func(file string) bool { return file == path }) {
+		if was == nil || was.item.Type != itemType ||
+			taken == nil && !s.allBelow(ctx, was.item.ID, roots, func(file string) bool { return file == path }) {
 			return nil
 		}
 		return was.item
@@ -161,11 +146,11 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 
 	if !place.inFolder {
 		// Single-file: tag title (if present) wins over folder guess.
-		title := place.title
-		if tagTitle != "" {
-			title = tagTitle
+		title := cmp.Or(tags.title, place.title)
+		if book == nil {
+			book = own
 		}
-		if book = own; book == nil || !s.takesTitle(ctx, book, title) {
+		if book == nil || taken == nil && !s.takesTitle(ctx, book, title) {
 			if book, err = s.findOrCreateAudiobookRow(ctx, libraryID, path, title, place.author, bookParent, goesAlong); err != nil {
 				return nil, err
 			}
@@ -183,15 +168,15 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 		}
 	}
 
-	chapterTitle := tagTitle
-	likeTheBook := slices.ContainsFunc([]string{place.title, before.title, book.Title, tagAlbum}, func(title string) bool {
+	chapterTitle := tags.title
+	likeTheBook := slices.ContainsFunc([]string{place.title, before.title, book.Title, tags.album}, func(title string) bool {
 		return title != "" && media.SameTitle(chapterTitle, title)
 	})
 	if chapterTitle == "" || likeTheBook && s.isOneOfSeveral(ctx, path) && !s.hasTitle(ctx, former, chapterTitle) {
 		chapterTitle = fileStem(path)
 	}
 	var number *int
-	if n, ok := chapterNumber(path, tagTrack); ok {
+	if n, ok := chapterNumber(path, tags.track); ok {
 		number = &n
 	}
 
@@ -227,6 +212,32 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 	draw(book, chapter)
 	s.moveListening(ctx, was, chapter, path, roots)
 	return chapter, nil
+}
+
+// audiobookTags are the tags of a file that a chapter and its book go by: the chapter carries a useful
+// title (taggers commonly write "Chapter 3: …"), and a loose .m4b at the library root has no folder that
+// says who the author is. "" or 0 for what it doesn't have.
+type audiobookTags struct {
+	title, album, author string
+	track                int
+}
+
+func readAudiobookTags(path string) (tags audiobookTags) {
+	f, err := os.Open(path)
+	if err != nil {
+		return tags
+	}
+	defer f.Close()
+	m, err := readTagFrom(f)
+	if err != nil {
+		return tags
+	}
+	tags.title, tags.album = strings.TrimSpace(m.Title()), strings.TrimSpace(m.Album())
+	tags.author = cmp.Or(strings.TrimSpace(m.AlbumArtist()), strings.TrimSpace(m.Artist()))
+	if tags.track, _ = m.Track(); tags.track == 0 { // Vorbis "N/M" (see ReadMusicTags)
+		tags.track, _ = xOfN(stringifyRaw(rawLookup(m.Raw(), "tracknumber")), 0)
+	}
+	return tags
 }
 
 // isOneOfSeveral reports whether a book has other files than the one at path. In

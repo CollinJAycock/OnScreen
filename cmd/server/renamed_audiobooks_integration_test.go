@@ -8,6 +8,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -51,41 +52,53 @@ func (f *missingFixture) newShelf(t *testing.T, files ...string) *shelfFixture {
 	shelf.add(files...)
 	shelf.scan()
 	shelf.sc = shelf.newScanner(nil, oneByOne{})
-	rows, err := f.pool.Query(context.Background(), `SELECT id, title FROM media_items WHERE library_id = $1`, shelf.lib.ID)
+	shelf.know()
+	return shelf
+}
+
+// know notes what the entries are called, for books. Somebody has listened to all of them, and likes them.
+func (f *shelfFixture) know() {
+	f.t.Helper()
+	rows, err := f.pool.Query(context.Background(), `SELECT id, title FROM media_items WHERE library_id = $1 AND deleted_at IS NULL`, f.lib.ID)
 	if err != nil {
-		t.Fatal(err)
+		f.t.Fatal(err)
 	}
 	defer rows.Close()
+	known := map[uuid.UUID]bool{}
 	for rows.Next() {
 		var id uuid.UUID
 		var title string
 		if err := rows.Scan(&id, &title); err != nil {
-			t.Fatal(err)
+			f.t.Fatal(err)
 		}
-		shelf.was[id] = title
+		_, known[id] = f.was[id]
+		f.was[id] = title
 	}
-	for id := range shelf.was {
+	for id := range f.was {
+		if known[id] {
+			continue
+		}
 		var files int
-		if shelf.one(&files, `SELECT count(*) FROM media_files WHERE media_item_id = $1`, id); files > 0 {
-			shelf.use(id)
+		if f.one(&files, `SELECT count(*) FROM media_files WHERE media_item_id = $1`, id); files > 0 {
+			f.use(id)
 		}
-		shelf.favourite(id)
+		f.favourite(id)
 	}
-	return shelf
 }
 
 func (f *shelfFixture) at(name string) string { return filepath.Join(f.root, filepath.FromSlash(name)) }
 
-// add writes files. "Jane Austen/Emma/01.flac: Volume One" has a title in its tags. Those with the
-// same title and a "!" behind it have the same content.
+// add writes files. "Jane Austen/Emma/01.flac: Volume One" has a title in its tags, and "Emma.flac: Emma
+// by Jane Austen" an author as well. Those with the same title and a "!" behind it have the same content.
 func (f *shelfFixture) add(files ...string) {
 	f.t.Helper()
 	for _, file := range files {
 		name, title, _ := strings.Cut(file, ": ")
+		title, author, _ := strings.Cut(title, " by ")
 		if same, ok := strings.CutSuffix(title, "!"); ok {
 			writeVorbisFLAC(f.t, f.at(name), "TITLE="+same)
 		} else if title != "" {
-			f.put(name, "ARTIST=Somebody", "TITLE="+title)
+			f.put(name, "ARTIST="+cmp.Or(author, "Somebody"), "TITLE="+title)
 		} else {
 			f.put(name, "ARTIST=Somebody")
 		}

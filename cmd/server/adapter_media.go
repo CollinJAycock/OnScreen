@@ -583,8 +583,23 @@ func (a *mediaAdapter) ForceReimportAudiobookFiles(ctx context.Context, libraryI
 	return a.q.ForceReimportAudiobookFiles(ctx, gen.ForceReimportAudiobookFilesParams{LibraryID: libraryID, Authors: authors})
 }
 
-func (a *mediaAdapter) ListLibraryAudiobookDuplicates(ctx context.Context, libraryID uuid.UUID) ([]media.DuplicatePair, error) {
-	rows, err := a.q.ListLibraryAudiobookDuplicates(ctx, libraryID)
+func (a *mediaAdapter) ListAudiobooksOfOneTitle(ctx context.Context, libraryID uuid.UUID) ([]media.ShelvedBook, error) {
+	rows, err := a.q.ListAudiobooksOfOneTitle(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.ShelvedBook, len(rows))
+	for i, r := range rows {
+		out[i] = media.ShelvedBook{
+			ID: r.ID, Author: r.Author, Series: r.Series, AuthorID: r.AuthorID.Bytes, SeriesID: r.SeriesID.Bytes, // all zero for NULL
+			FirstAuthor: r.FirstAuthor, Year: int32PtrToIntPtr(r.Year), TitleKey: r.TitleKey,
+		}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListAudiobooksOfOneFolder(ctx context.Context, libraryID uuid.UUID) ([]media.DuplicatePair, error) {
+	rows, err := a.q.ListAudiobooksOfOneFolder(ctx, libraryID)
 	if err != nil {
 		return nil, err
 	}
@@ -593,6 +608,40 @@ func (a *mediaAdapter) ListLibraryAudiobookDuplicates(ctx context.Context, libra
 		out[i] = media.DuplicatePair{LoserID: r.LoserID, SurvivorID: r.SurvivorID}
 	}
 	return out, nil
+}
+
+func (a *mediaAdapter) ListSpreadAudiobooks(ctx context.Context, libraryID uuid.UUID) ([]media.AudiobookFile, error) {
+	rows, err := a.q.ListSpreadAudiobooks(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.AudiobookFile, len(rows))
+	for i, r := range rows {
+		out[i] = media.AudiobookFile{BookID: r.BookID, ItemID: r.ItemID, FileID: r.FileID, Number: int32PtrToIntPtr(r.Index), Path: r.FilePath, Since: r.CreatedAt.Time}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) ListAudiobookNamesakes(ctx context.Context, libraryID uuid.UUID, titles []string) ([]media.ShelvedBook, error) {
+	rows, err := a.q.ListAudiobookNamesakes(ctx, gen.ListAudiobookNamesakesParams{LibraryID: libraryID, Titles: titles})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.ShelvedBook, len(rows))
+	for i, r := range rows {
+		out[i] = media.ShelvedBook{
+			ID: r.ID, Author: r.Author, Series: r.Series, AuthorID: r.AuthorID.Bytes, SeriesID: r.SeriesID.Bytes,
+			FirstAuthor: r.FirstAuthor, SeriesRetitled: r.SeriesRetitled, HiddenAt: r.DeletedAt.Time, // zero for NULL
+		}
+		for _, number := range r.HiddenChapters {
+			out[i].HiddenChapters = append(out[i].HiddenChapters, int(number))
+		}
+	}
+	return out, nil
+}
+
+func (a *mediaAdapter) RestoreAudiobookChapters(ctx context.Context, bookID uuid.UUID, going []uuid.UUID) error {
+	return a.q.RestoreAudiobookChapters(ctx, gen.RestoreAudiobookChaptersParams{BookID: bookID, Going: going})
 }
 
 func (a *mediaAdapter) ListPhantomAudiobooks(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error) {

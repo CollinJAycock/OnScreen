@@ -177,7 +177,12 @@ type MediaService interface {
 	DedupeTopLevelItemsIn(ctx context.Context, itemType string, libraryID uuid.UUID, itemIDs []uuid.UUID) (media.DedupeResult, error)
 	ScopeAncestors(ctx context.Context, libraryID uuid.UUID, itemType string, itemIDs []uuid.UUID) ([]uuid.UUID, error)
 	MergeCollabArtists(ctx context.Context, libraryID *uuid.UUID) (media.DedupeResult, error)
-	MergeCrossParentAudiobooks(ctx context.Context, libraryID uuid.UUID) (media.DedupeResult, error)
+	ListAudiobooksOfOneTitle(ctx context.Context, libraryID uuid.UUID) ([]media.ShelvedBook, error)
+	MergeAudiobooks(ctx context.Context, pairs []media.DuplicatePair) (media.DedupeResult, error)
+	MergeAudiobooksOfOneFolder(ctx context.Context, libraryID uuid.UUID) (media.DedupeResult, error)
+	ListSpreadAudiobooks(ctx context.Context, libraryID uuid.UUID) ([]media.AudiobookFile, error)
+	ListAudiobookNamesakes(ctx context.Context, libraryID uuid.UUID, titles []string) ([]media.ShelvedBook, error)
+	RestoreAudiobook(ctx context.Context, id uuid.UUID, going []uuid.UUID) error
 	PrunePhantomAudiobooks(ctx context.Context, libraryID uuid.UUID) (int, error)
 	RepairMergedAudiobooks(ctx context.Context, libraryID uuid.UUID) (int, int64, error)
 	// FindRecording says which DVR recording a file is, AddRecording files it
@@ -764,6 +769,9 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	if fullScan && libraryType == "music" {
 		s.takeAlbumsApart(ctx, libraryID, state, parsingRoots)
 	}
+	if fullScan && libraryType == "audiobook" {
+		s.takeBooksApart(ctx, libraryID, state, parsingRoots)
+	}
 
 	// Process files concurrently using a semaphore (ADR-024).
 	// We use sync.WaitGroup instead of errgroup so that one file's error
@@ -1120,8 +1128,8 @@ func (s *Scanner) dedupe(ctx context.Context, libraryID uuid.UUID, libraryType s
 //
 // With a scope (a directory scan) the author merge and the per-author walk
 // cover only the authors the scan touched; the library-wide single-query
-// passes below (cross-parent merge, phantom and empty-author prunes) run
-// either way.
+// passes below (cross-parent merge by title, phantom and empty-author prunes)
+// run either way.
 func (s *Scanner) dedupeAudiobookLibrary(ctx context.Context, libraryID uuid.UUID, scope []uuid.UUID) {
 	// Top-level: book_author rows.
 	authorDedup, err := s.dedupeTopLevel(ctx, "book_author", libraryID, scope)
@@ -1171,11 +1179,16 @@ func (s *Scanner) dedupeAudiobookLibrary(ctx context.Context, libraryID uuid.UUI
 	}
 
 	// Cross-parent audiobook merge: collapses dupes that the same-parent
-	// pass can't see (chapters of a multi-file book scanned with
-	// inconsistent AlbumArtist tags land under two different authors).
-	// Survivor is the row with playable content; the loser's chapters
+	// pass can't see: the books of an author with two folders and, on a full
+	// scan, those whose chapters lie in one folder. The loser's chapters
 	// reparent into the survivor before the loser is soft-deleted.
-	crossDedup, err := s.media.MergeCrossParentAudiobooks(ctx, libraryID)
+	crossDedup, err := s.mergeAudiobooks(ctx, libraryID)
+	if err == nil && scope == nil {
+		var inOneFolder media.DedupeResult
+		inOneFolder, err = s.media.MergeAudiobooksOfOneFolder(ctx, libraryID)
+		crossDedup.MergedItems += inOneFolder.MergedItems
+		crossDedup.ReparentedRows += inOneFolder.ReparentedRows
+	}
 	if err != nil {
 		s.logger.WarnContext(ctx, "cross-parent audiobook merge failed", "library_id", libraryID, "err", err)
 	} else if crossDedup.MergedItems > 0 || crossDedup.ReparentedRows > 0 {
@@ -1581,6 +1594,9 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// ffprobe at playback time; a richer author/series hierarchy
 		// is planned for v2.1.
 		var abErr error
+		if former == nil && haveExisting && !displaced {
+			former = movingItem(ctx, path)
+		}
 		item, abErr = s.processAudiobook(ctx, libraryID, path, roots, former, renamedFrom)
 		if abErr != nil {
 			return nil, nil, false, fmt.Errorf("audiobook for %s: %w", path, abErr)
@@ -2254,7 +2270,7 @@ func (s *Scanner) processShowHierarchy(ctx context.Context, libraryID uuid.UUID,
 	if episodeTitle == "" {
 		episodeTitle = defaultEpisodeTitle(episodeNum, identity.episodeEnd)
 	}
-	moving := movingEpisode(ctx, path)
+	moving := movingItem(ctx, path)
 	episode, err := s.media.FindOrCreateHierarchyItem(ctx, media.CreateItemParams{
 		LibraryID:  libraryID,
 		Type:       "episode",
