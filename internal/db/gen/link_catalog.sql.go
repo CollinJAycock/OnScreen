@@ -1449,6 +1449,49 @@ func (q *Queries) ListShareableLibraries(ctx context.Context, linkID uuid.UUID) 
 	return items, nil
 }
 
+const listSharedContentMarks = `-- name: ListSharedContentMarks :many
+WITH libs AS (
+    SELECT mi.library_id, count(*) AS titles, max(mi.updated_at) AS latest
+    FROM media_items mi
+    WHERE mi.deleted_at IS NULL
+      AND mi.library_id IN (SELECT sh.library_id FROM link_shares sh)
+    GROUP BY mi.library_id
+)
+SELECT s.link_id, string_agg(s.library_id::text || ' ' || COALESCE(libs.titles, 0)::text || ' ' || COALESCE(libs.latest::text, ''), ',' ORDER BY s.library_id)::text AS mark
+FROM link_shares s
+JOIN links k ON k.id = s.link_id AND k.status = 'active'
+LEFT JOIN libs ON libs.library_id = s.library_id
+GROUP BY s.link_id
+`
+
+type ListSharedContentMarksRow struct {
+	LinkID uuid.UUID `json:"link_id"`
+	Mark   string    `json:"mark"`
+}
+
+// For each link, a text that is another one when a title in one of the libraries
+// shared over it was added, removed or changed. It covers the titles that are held
+// back as well: it only says when to look, never what is there.
+func (q *Queries) ListSharedContentMarks(ctx context.Context) ([]ListSharedContentMarksRow, error) {
+	rows, err := q.db.Query(ctx, listSharedContentMarks)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSharedContentMarksRow{}
+	for rows.Next() {
+		var i ListSharedContentMarksRow
+		if err := rows.Scan(&i.LinkID, &i.Mark); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSharedItems = `-- name: ListSharedItems :many
 SELECT mi.id, mi.type,
        hashtextextended(concat_ws('|', $1::text,

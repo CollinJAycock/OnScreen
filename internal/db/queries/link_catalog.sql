@@ -99,6 +99,23 @@ WHERE s.link_id = sqlc.arg(link_id)
           <= content_rating_rank(s.max_rating))
   AND media_item_labels_permitted(mi.labels, mi.parent_id, s.blocked_labels, NULL);
 
+-- name: ListSharedContentMarks :many
+-- For each link, a text that is another one when a title in one of the libraries
+-- shared over it was added, removed or changed. It covers the titles that are held
+-- back as well: it only says when to look, never what is there.
+WITH libs AS (
+    SELECT mi.library_id, count(*) AS titles, max(mi.updated_at) AS latest
+    FROM media_items mi
+    WHERE mi.deleted_at IS NULL
+      AND mi.library_id IN (SELECT sh.library_id FROM link_shares sh)
+    GROUP BY mi.library_id
+)
+SELECT s.link_id, string_agg(s.library_id::text || ' ' || COALESCE(libs.titles, 0)::text || ' ' || COALESCE(libs.latest::text, ''), ',' ORDER BY s.library_id)::text AS mark
+FROM link_shares s
+JOIN links k ON k.id = s.link_id AND k.status = 'active'
+LEFT JOIN libs ON libs.library_id = s.library_id
+GROUP BY s.link_id;
+
 -- name: CountSharedTopLevel :many
 -- How many films, shows or artists each shared library has, for the offer.
 SELECT s.library_id, count(mi.id)::int AS items

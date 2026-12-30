@@ -62,7 +62,8 @@ const (
 const (
 	syncEvery = 15 * time.Minute
 	// lookEvery is how soon a library added on another node of the cluster,
-	// or a link ended there, is noticed.
+	// or a link ended there, is noticed, and so are changed titles in the
+	// libraries shared with others (announce).
 	lookEvery = 20 * time.Second
 	// maxPass is how long one server's libraries are copied at a stretch. The
 	// next pass goes on where this one stopped.
@@ -100,6 +101,7 @@ type Syncer struct {
 	busy  map[uuid.UUID]bool // links with a pass; true: and it is to be repeated
 	told  map[uuid.UUID]*told
 	tags  map[uuid.UUID]string // the ETag of the list each library was last copied from
+	marks map[uuid.UUID]string // what each linked server was last told about (announce)
 	dirty map[uuid.UUID]bool   // libraries whose titles changed in this pass
 	// swept: libraries without titles their server no longer has, as far as
 	// this node knows.
@@ -185,6 +187,8 @@ func (s *Syncer) Run(ctx context.Context) {
 		case <-t.C:
 			s.look(everyLink)
 		case <-look.C:
+			// Beside this loop: it waits for answers, for less than lookEvery.
+			s.passes.Go(func() { s.announce(ctx) })
 			libs, err := s.q.ListLinkedLibraries(ctx)
 			if err == nil && slices.ContainsFunc(libs, func(l gen.ListLinkedLibrariesRow) bool {
 				return !l.Linked || !l.LinkSyncedAt.Valid && l.LinkState == "" && !s.tried(l.ID)
@@ -927,6 +931,38 @@ func (s *Syncer) Add(ctx context.Context, linkID, remote uuid.UUID, name string)
 	s.librariesChanged()
 	s.look(linkID)
 	return id, nil
+}
+
+// announce tells the linked servers when a title in a library that is shared with
+// them was added, removed or changed since the last call. It asks the database, so
+// it doesn't matter what changed the title, or on which node of a cluster.
+//
+// The first call only takes note: a server compares everything by itself when the
+// link comes up, and so a message that is lost with the connection isn't missed.
+func (s *Syncer) announce(ctx context.Context) {
+	rows, err := s.q.ListSharedContentMarks(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.WarnContext(ctx, "linked servers: look for changed titles", "err", err)
+		}
+		return
+	}
+	marks := make(map[uuid.UUID]string, len(rows))
+	var changed []uuid.UUID
+	s.mu.Lock()
+	for _, r := range rows {
+		marks[r.LinkID] = r.Mark
+		if before, known := s.marks[r.LinkID]; known && before != r.Mark {
+			changed = append(changed, r.LinkID)
+		}
+	}
+	s.marks = marks
+	s.mu.Unlock()
+	var told sync.WaitGroup
+	for _, id := range changed {
+		told.Go(func() { s.Notify(ctx, id) })
+	}
+	told.Wait()
 }
 
 // Notify tells a linked server that what is shared with it has changed, so it

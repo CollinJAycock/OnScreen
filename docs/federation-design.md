@@ -272,8 +272,11 @@ fast and still works while B is off. Linked libraries are ordinary rows:
   a first copy are all the same operation. When nothing changed, B answers
   "same as before" without sending the list. The hashes are keyed with a secret
   of B's, so A can't use them to test guesses about what B doesn't send.
-- **It runs** when the link comes up, when B says something changed (usually
-  within a second; once a minute if B keeps saying so), and every 15 minutes.
+- **It runs** when the link comes up, when B says something changed, and every 15
+  minutes. B says so at once when its admin changes what is shared, and within 20
+  seconds when a title in a shared library was added, removed or changed; A looks
+  at most once a minute if that goes on. B's message says no more than that, but
+  it also comes for titles that are held back.
   Each server is copied separately, so a slow one doesn't hold up the others.
 - **Ids are worked out, not assigned.** A title's id on A is a hash of B's key
   and B's id. So the same title always has the same id, watch history survives

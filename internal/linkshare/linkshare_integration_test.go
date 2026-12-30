@@ -581,3 +581,57 @@ func TestParentsOnlyInTheSameLibrary(t *testing.T) {
 		t.Error("a show got a parent")
 	}
 }
+
+// heard is a connection that only notes who was told that something changed.
+type heard struct {
+	mu    sync.Mutex
+	links []uuid.UUID
+}
+
+func (h *heard) Do(_ context.Context, id uuid.UUID, method, path string, _ http.Header, _ io.Reader) (*http.Response, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if method == http.MethodPost && path == pathChanged {
+		h.links = append(h.links, id)
+	}
+	return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+}
+
+func (h *heard) take() []uuid.UUID {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	got := h.links
+	h.links = nil
+	return got
+}
+
+// The other server hears about new, changed and removed titles soon, and not only
+// with its next look every 15 minutes.
+func TestAnnounce_WhenSharedTitlesChange(t *testing.T) {
+	r := newRig(t, "movie")
+	film := r.add(r.b, r.lib, "movie", "Film", nil, 0, "")
+	other := r.library(r.b, "movie")
+	conn := &heard{}
+	b := NewSyncer(r.b, link.NewPGStore(r.b), conn, deleter{r.b}, NewArtCache(t.TempDir(), r.b, conn, slog.Default()), Hooks{}, slog.Default())
+	told := func(what string, want ...uuid.UUID) {
+		t.Helper()
+		b.announce(t.Context())
+		if got := conn.take(); !slices.Equal(got, want) {
+			t.Errorf("%s: told %v, want %v", what, got, want)
+		}
+	}
+	told("the first look") // the other server compares by itself when the link comes up
+	told("nothing happened")
+	added := r.add(r.b, r.lib, "movie", "New", nil, 0, "")
+	told("a title was added", r.linkB)
+	told("nothing since then")
+	r.exec(r.b, `UPDATE media_items SET updated_at = now() + interval '1 second' WHERE id = $1`, film)
+	told("a title was changed", r.linkB)
+	r.exec(r.b, `UPDATE media_items SET deleted_at = now() WHERE id = $1`, added)
+	told("a title was removed", r.linkB)
+	r.add(r.b, other, "movie", "Not shared", nil, 0, "")
+	told("a library that isn't shared")
+	r.exec(r.b, `UPDATE links SET status = 'ended'`)
+	r.add(r.b, r.lib, "movie", "Later", nil, 0, "")
+	told("a link that has ended")
+}
