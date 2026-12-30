@@ -37,6 +37,11 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   file or a TrueNAS app of your own. Adding the missing mount replaces the
   container too, so copy them out before that. See "Database backups" in
   [docs/deployment.md](docs/deployment.md).
+- **If you started OnScreen with the `docker run` command in the README** from
+  before v3.3, its `SECRET_KEY` is only in that container. Save it before you
+  remove the container; the [README](README.md#docker-recommended) says how.
+  Without it the server can't read the API keys and passwords entered in
+  Settings, and codes from authenticator apps stop working.
 - **In a compose file of your own, or one copied from our docs,** add
   `restart: unless-stopped` to `postgres` and `valkey`. Without it they stay
   off after a reboot, and OnScreen with them.
@@ -149,6 +154,12 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   is closed. While it runs, the server answers nothing else, and the database's
   disk needs room for a second copy. The instructions for restoring by hand had
   the same trap; see [docs/restore-drill.md](docs/restore-drill.md).
+- **The restore drill no longer runs on the real database with
+  `docker-compose.truenas.yml`.** That file keeps the database in a folder of the
+  host, and the drill's copy, started as
+  [docs/restore-drill.md](docs/restore-drill.md) said, used the same folder. A
+  second PostgreSQL on the same files destroys them. The page now says to name
+  another folder first.
 - **A restore leaves no copy of the backup behind.** An uploaded backup of more
   than 32 MB stayed in the server's temp folder, with every account's password
   hash in it. Files named `multipart-…` there are left over from that and can
@@ -156,6 +167,19 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 - API: `POST /admin/restore` now answers with an error status when nothing was
   restored, instead of a 200 with `exit_error` and `stderr`. These two fields
   and `suppressed_partition_warnings` are gone.
+- **Two-factor sign-in: recovery codes work when the server has another
+  `SECRET_KEY`**, as after a backup was restored on a new server, or when the
+  key was lost. Nobody with two-factor on could sign in then: without the old
+  key the server can't check codes from an authenticator app, and it refused the
+  recovery codes along with them. It said "invalid code" each time and wrote
+  nothing to its log. Now recovery codes are accepted, the sign-in page says to
+  use one, and the log has the reason. What else to do after such a change is in
+  [docs/key-rotation.md](docs/key-rotation.md#if-the-key-was-changed-without-rotate-key).
+  API: `TOTP_SECRET_UNREADABLE` is a new error code of `POST /auth/totp/verify`
+  and `POST /auth/totp/disable`.
+- **Web sign-in: a code entered more than five minutes after the password** got
+  "invalid code", a good recovery code too, however often you tried. The page
+  now says that it took too long and asks for the password again.
 - **A server with a large library answers sooner after a restart.** It read
   every library folder, to watch them for changes, before it started
   listening: with nothing cached, right after a reboot, that could take

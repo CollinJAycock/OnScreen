@@ -24,6 +24,10 @@
   // form is swapped for a code entry that posts against the challenge.
   let totpRequired = false;
   let challengeToken = '';
+  // The server accepts the challenge for five minutes (auth.TOTPChallengeTTL).
+  // After that it refuses every code, good ones too, and doesn't say why.
+  const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+  let challengeAt = 0;
   let totpCode = '';
   let useRecoveryCode = false;
   // Post-login redirect target. Set when the login page is reached
@@ -111,6 +115,7 @@
         // Password OK, second factor owed. Hold the challenge and show
         // the code step — no session exists yet.
         challengeToken = pair.login_challenge_token ?? '';
+        challengeAt = Date.now();
         totpRequired = true;
         password = '';
         loading = false;
@@ -141,12 +146,24 @@
       syncAccountLanguage();
       goto(nextRedirect ?? '/');
     } catch (e: unknown) {
-      if (e instanceof ApiRequestError && e.code === 'TOTP_LOCKED') {
+      if (e instanceof ApiRequestError && e.status === 401 && Date.now() - challengeAt >= CHALLENGE_TTL_MS) {
+        // Looking for a recovery code can take that long. Back to the
+        // password, and from there to the same kind of code.
+        const recovery = useRecoveryCode;
+        cancelTotp();
+        useRecoveryCode = recovery;
+        error = t('login.challengeExpired');
+      } else if (e instanceof ApiRequestError && e.code === 'TOTP_LOCKED') {
         // Too many wrong codes today: the server refuses every authenticator
         // code now, the right one included, so retyping it can't work. A
         // recovery code still does (or an admin's reset): switch to it.
         useRecoveryCode = true;
         error = t('login.totpLocked');
+      } else if (e instanceof ApiRequestError && e.code === 'TOTP_SECRET_UNREADABLE') {
+        // The server's SECRET_KEY isn't the one this account's authenticator
+        // was set up under: the right code can't work here either.
+        useRecoveryCode = true;
+        error = t('login.totpUnreadable');
       } else {
         error = e instanceof Error ? e.message : t('login.verificationFailed');
       }

@@ -25,9 +25,11 @@ regenerable.
 - **The `SECRET_KEY` of the production server.** Stored API keys, SMTP
   credentials, OIDC secrets and the like are encrypted with a key derived from
   it. Restore with a different `SECRET_KEY` and the data restores fine, but
-  every encrypted setting comes back unreadable. Keep `SECRET_KEY` in your
+  every encrypted setting comes back unreadable, and accounts with two-factor on
+  can sign in only with a recovery code. Keep `SECRET_KEY` in your
   password manager alongside where the dumps go: the dump without it is a
-  partial restore.
+  partial restore. If it is gone, see
+  [what to do then](key-rotation.md#if-the-old-key-is-gone).
 - An admin account on production with a **local password** (restore asks for
   it again). Single-sign-on admins can restore too; the step-up check is
   skipped for them. With two-factor on, the code is checked when the file has
@@ -93,9 +95,18 @@ file, so a download that broke off passes.
 
 ## 3. Bring up a throwaway server
 
+**First look where your compose file keeps the database.** If it is a folder of
+the host, as with `docker-compose.truenas.yml` and
+`docker-compose.truenas-deps.yml` (`/mnt/apps/OnScreen/postgres`), name a new,
+empty folder in the drill copy before you start it. A project name of its own
+gives the drill its own network and its own named volumes, but a folder of the
+host stays the same folder. A second PostgreSQL would run on production's files
+and destroy the database. The same goes for a host folder at
+`/var/backups/onscreen`: the drill's own nightly backup would push out
+production's oldest there.
+
 Use the same image tag as production (or newer, never older) and the
-production `SECRET_KEY`, on a separate Compose project so nothing is shared
-with the real stack:
+production `SECRET_KEY`, on a separate Compose project:
 
 ```bash
 mkdir restore-drill && cd restore-drill
@@ -112,15 +123,25 @@ DEBUG_PORT=7091
 PG_PORT=5433
 VALKEY_PORT=6380
 EOF
-docker compose -p onscreen-drill up -d
 ```
 
 `SERVER_PORT`, `DEBUG_PORT`, `PG_PORT` and `VALKEY_PORT` are read by the
 repository's `docker/docker-compose.yml`. If your compose file has the ports
 written out, change the first number of each in the drill copy (`7070:7070` to
 `7090:7070`, and the same for 7071, 5432 and 6379 where they are published), so
-that it doesn't collide with production on the same host. The `-p
-onscreen-drill` project name gives the drill its own volumes and network.
+that it doesn't collide with production on the same host.
+
+The repository's `docker-compose.yml` and `docker-compose.truenas.yml` build the
+image from the folder above them, so make `restore-drill` in the repository's
+root. The file from on-screen.tv needs a `MEDIA=` line in `.env` too (any
+folder), and it has no `worker` and no `migrate` service: leave those out of the
+commands below.
+
+Then start it:
+
+```bash
+docker compose -p onscreen-drill up -d
+```
 
 Open `http://localhost:7090`, complete first-run setup with a throwaway admin
 (this account is about to be replaced by the restore), and sign in.
@@ -217,17 +238,22 @@ server or run `goose -dir internal/db/migrations postgres "$DATABASE_URL" up`.
 All of these should pass before you call the drill done:
 
 1. `curl -fsS http://localhost:7090/health/ready` returns 200 (database and
-   Valkey reachable, no pending migrations).
+   Valkey reachable, no pending migrations). If production's certificate was
+   uploaded in Settings, the drill server speaks HTTPS after the restart too:
+   `curl -kfsS https://localhost:7090/health/ready`, and `https://` in the
+   browser.
 2. The counts from step 1 match, run against the drill database
    (`docker compose -p onscreen-drill exec postgres psql -U onscreen onscreen`).
    Watch events and items taken after the dump are the only acceptable
    difference.
 3. A production account signs in, sees its libraries, its Continue Watching
-   row and its watch history.
-4. The `SECRET_KEY` check: **Settings ▸ General** shows the TMDB key as set,
-   **Refresh metadata** on one title succeeds, and the server log has no
-   `settings get: decrypt failed` lines. A decryption failure means the key
-   in your password manager is not the production one.
+   row and its watch history. Take one with two-factor on if you have it: a
+   code from its authenticator app is accepted only under the right `SECRET_KEY`.
+4. The `SECRET_KEY` check: the server log has no `settings get: decrypt failed`
+   lines, **Settings ▸ General** shows the TMDB key as set, and **Refresh
+   metadata** on one title succeeds. A decryption failure means the key in your
+   password manager is not the production one. Put that right before anyone
+   opens Settings ([why](key-rotation.md#if-you-have-the-old-key)).
 5. A title plays (with media mounted), or at least its detail page shows
    artwork and file info.
 6. **Settings ▸ Tasks** lists production's tasks, including the backup task.
@@ -241,7 +267,8 @@ anything that failed. That time is your real recovery time.
 docker compose -p onscreen-drill down -v
 ```
 
-`-v` deletes the drill's volumes, including its copy of the database. The
+`-v` deletes the drill's volumes, including its copy of the database. If you gave
+the drill a folder of the host for its database, delete that yourself. The
 drill server held production data (password hashes included), so don't leave
 it running.
 

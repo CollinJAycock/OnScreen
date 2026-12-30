@@ -11,6 +11,18 @@ import (
 	"github.com/pquerna/otp/totp"
 )
 
+// Anyone can compute the codes of an empty secret, so none of them matches.
+func TestMatchTOTPStep_EmptySecret(t *testing.T) {
+	now := time.Unix(1_700_000_010, 0)
+	code, err := totp.GenerateCode("", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := MatchTOTPStep(code, "", now); ok {
+		t.Fatal("the code of an empty secret matched")
+	}
+}
+
 func TestMatchTOTPStep_WindowAndStep(t *testing.T) {
 	secret, _, err := GenerateTOTPSecret("alice")
 	if err != nil {

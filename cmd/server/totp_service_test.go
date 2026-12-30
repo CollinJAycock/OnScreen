@@ -11,6 +11,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"testing"
 	"time"
@@ -179,5 +180,104 @@ func TestTOTP_Integration_FullFlow(t *testing.T) {
 	}
 	if post.TOTPRequired || post.AccessToken == "" {
 		t.Error("after disable, login should issue a normal pair")
+	}
+}
+
+// The way back in after the server got another SECRET_KEY (a backup restored on
+// a new install, or a key replaced without rotate-key), with the real queries:
+// the stored secret can't be opened any more, a recovery code signs in once, a
+// second one turns 2FA off, and enrolling again seals a secret that works.
+func TestTOTP_Integration_OtherSecretKey(t *testing.T) {
+	pool := testdb.New(t)
+	q := gen.New(pool)
+	ctx := context.Background()
+	clock := time.Now()
+	nextStep := func() time.Time { clock = clock.Add(30 * time.Second); return clock }
+	serverWithKey := func(secretKey string) *authService {
+		key := auth.DeriveKey32(secretKey)
+		tm, err := auth.NewTokenMaker(key)
+		if err != nil {
+			t.Fatalf("NewTokenMaker: %v", err)
+		}
+		enc, err := auth.NewEncryptor(key)
+		if err != nil {
+			t.Fatalf("NewEncryptor: %v", err)
+		}
+		return &authService{db: q, tokens: tm, enc: enc, logger: slog.Default(), now: func() time.Time { return clock }}
+	}
+	enroll := func(svc *authService, user gen.User) (secret string, codes []string) {
+		_, secret, err := svc.SetupTOTP(ctx, user.ID, user.Username)
+		if err != nil {
+			t.Fatalf("SetupTOTP: %v", err)
+		}
+		code, _ := totp.GenerateCode(secret, nextStep())
+		codes, err = svc.ActivateTOTP(ctx, user.ID, code)
+		if err != nil {
+			t.Fatalf("ActivateTOTP: %v", err)
+		}
+		return secret, codes
+	}
+
+	hash, _ := bcrypt.GenerateFromPassword([]byte("correct horse"), bcrypt.MinCost)
+	hs := string(hash)
+	user, err := q.CreateUser(ctx, gen.CreateUserParams{Username: "restored", PasswordHash: &hs})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	oldSecret, codes := enroll(serverWithKey("the-key-of-the-server-that-is-gone"), user)
+
+	svc := serverWithKey("the-key-of-the-new-server-32-bytes")
+	signIn := func(code string) error {
+		pair, err := svc.LoginLocal(ctx, "restored", "correct horse")
+		if err != nil {
+			t.Fatalf("LoginLocal: %v", err)
+		}
+		if !pair.TOTPRequired {
+			t.Fatal("the password alone signed in to an account with 2FA on")
+		}
+		_, err = svc.VerifyTOTPLogin(ctx, pair.LoginChallengeToken, code)
+		return err
+	}
+	remaining := func() int {
+		_, n, err := svc.TOTPStatus(ctx, user.ID)
+		if err != nil {
+			t.Fatalf("TOTPStatus: %v", err)
+		}
+		return n
+	}
+
+	live, _ := totp.GenerateCode(oldSecret, nextStep())
+	var fe *v1.TOTPFailedError
+	if err := signIn(live); !errors.As(err, &fe) || !fe.SecretUnreadable {
+		t.Fatalf("authenticator code under the new key: got %v, want a refusal with SecretUnreadable", err)
+	}
+	if err := signIn(codes[0]); err != nil {
+		t.Fatalf("recovery code under the new key: %v", err)
+	}
+	if err := signIn(codes[0]); !errors.Is(err, v1.ErrBadTOTPCode) {
+		t.Fatalf("the same recovery code again: got %v, want ErrBadTOTPCode", err)
+	}
+	if n := remaining(); n != auth.RecoveryCodeCount-1 {
+		t.Fatalf("%d recovery codes left, want %d", n, auth.RecoveryCodeCount-1)
+	}
+
+	// Off with a second recovery code, on again under the new key.
+	if err := svc.DisableTOTP(ctx, user.ID, codes[1]); err != nil {
+		t.Fatalf("DisableTOTP with a recovery code: %v", err)
+	}
+	newSecret, newCodes := enroll(svc, user)
+	if n := remaining(); n != auth.RecoveryCodeCount {
+		t.Fatalf("%d recovery codes after enrolling again, want %d", n, auth.RecoveryCodeCount)
+	}
+	live, _ = totp.GenerateCode(newSecret, nextStep())
+	if err := signIn(live); err != nil {
+		t.Fatalf("authenticator code after enrolling again: %v", err)
+	}
+	// Codes from before are gone, the new ones count.
+	if err := signIn(codes[2]); !errors.Is(err, v1.ErrBadTOTPCode) {
+		t.Fatalf("a recovery code from the old enrolment: got %v, want ErrBadTOTPCode", err)
+	}
+	if err := signIn(newCodes[0]); err != nil {
+		t.Fatalf("a new recovery code: %v", err)
 	}
 }

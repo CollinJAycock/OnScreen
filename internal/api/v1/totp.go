@@ -47,11 +47,19 @@ var (
 // did: no authenticator code is accepted now, the right one included, until
 // a day passes without a miss; a recovery code or an admin's reset still
 // gets the owner in, and the handler says so (TOTP_LOCKED).
+//
+// SecretUnreadable means an authenticator code was refused because the
+// account's stored secret doesn't open with this server's SECRET_KEY (the key
+// was changed without rotate-key, or the database comes from another server).
+// No authenticator code can be checked then, the right one included; a
+// recovery code or an admin's reset still works, and the handler says so
+// (TOTP_SECRET_UNREADABLE). Turning 2FA off answers the same.
 type TOTPFailedError struct {
-	UserID   uuid.UUID
-	Username string
-	Locked   bool
-	DailyCap bool
+	UserID           uuid.UUID
+	Username         string
+	Locked           bool
+	DailyCap         bool
+	SecretUnreadable bool
 }
 
 func (e *TOTPFailedError) Error() string { return ErrBadTOTPCode.Error() }
@@ -313,6 +321,11 @@ func (h *TOTPHandler) Disable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.svc.DisableTOTP(r.Context(), claims.UserID, body.Code); err != nil {
+		var fe *TOTPFailedError
+		if errors.As(err, &fe) && fe.SecretUnreadable {
+			respond.Fail(w, r, http.StatusBadRequest, "TOTP_SECRET_UNREADABLE", "error.totp.secretUnreadable", nil)
+			return
+		}
 		if errors.Is(err, ErrBadTOTPCode) {
 			respond.Fail(w, r, http.StatusBadRequest, "TOTP_BAD_CODE", "error.totp.badCodeStillOn", nil)
 			return
@@ -425,6 +438,9 @@ func (h *TOTPHandler) Verify(w http.ResponseWriter, r *http.Request) {
 			if fe.DailyCap {
 				detail["daily_cap"] = true
 			}
+			if fe.SecretUnreadable {
+				detail["secret_unreadable"] = true
+			}
 			h.audit.Log(r.Context(), &fe.UserID, audit.ActionTOTPFailed, fe.Username, detail, audit.ClientIP(r))
 		}
 		// Past the daily cap the owner's RIGHT code is refused too, so
@@ -435,6 +451,17 @@ func (h *TOTPHandler) Verify(w http.ResponseWriter, r *http.Request) {
 		if isFailed && fe.DailyCap {
 			respond.Fail(w, r, http.StatusUnauthorized, "TOTP_LOCKED", "error.totp.locked", nil)
 			return
+		}
+		// The same goes for a server that can't open the account's secret.
+		if isFailed && fe.SecretUnreadable {
+			respond.Fail(w, r, http.StatusUnauthorized, "TOTP_SECRET_UNREADABLE", "error.totp.secretUnreadable", nil)
+			return
+		}
+		// Neither a wrong code nor a bad challenge: the database, say. The
+		// answer below stays the generic one, so only the log can tell.
+		// Not logged when the client has left: that is what failed then.
+		if !errors.Is(err, ErrBadTOTPCode) && !errors.Is(err, ErrInvalidTOTPChallenge) && r.Context().Err() == nil {
+			h.logErr(r, "totp verify", err)
 		}
 		// Both bad-code and bad-challenge collapse to 401 — the client
 		// only needs "try again / restart login", and distinguishing them

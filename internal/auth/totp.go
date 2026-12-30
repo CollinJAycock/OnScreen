@@ -94,7 +94,8 @@ const (
 // spends to make the code single-use.
 func MatchTOTPStep(code, secret string, now time.Time) (step int64, ok bool) {
 	code = strings.TrimSpace(code)
-	if len(code) != otp.DigitsSix.Length() {
+	// Anyone can compute the codes of an empty secret.
+	if secret == "" || len(code) != otp.DigitsSix.Length() {
 		return 0, false
 	}
 	current := now.Unix() / totpPeriod

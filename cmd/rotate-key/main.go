@@ -9,7 +9,7 @@
 // bound to their row, see internal/secretseal), *arr API keys, and notification
 // agent credentials (notification_agents.secret). Rotating SECRET_KEY without re-encrypting these orphans
 // them: the new key can't decrypt them, webhook delivery refuses to send
-// unsigned, and 2FA logins break.
+// unsigned, and two-factor sign-in takes only recovery codes.
 //
 // This tool decrypts each value with the OLD key and re-encrypts with the NEW
 // key, in a single transaction. It's a DRY RUN by default — pass -apply to

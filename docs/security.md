@@ -1197,6 +1197,18 @@ area, each finding verified against the code before it was fixed).
   default** (`DB_SSLMODE`, now `disable`). They stay on the stack's own network,
   and neither the Postgres nor the pgBouncer image has a certificate. Set
   `require` only after giving both one.
+- **A TOTP secret that doesn't open with the current `SECRET_KEY`** (the key was
+  changed without `rotate-key`, or the database comes from a server with another
+  one) no longer locks its account out. Recovery codes are hashes that don't
+  depend on the key, and are still accepted, each once. A code from an
+  authenticator app can't be checked: sign-in, after the right password, and
+  turning 2FA off refuse it with `TOTP_SECRET_UNREADABLE`. It isn't counted
+  against the two-factor guess caps, because there is nothing to guess, and ten
+  tries would lock out the recovery code as well. A step-up refuses it with the
+  usual `REAUTH_FAILED` and counts and logs it like a wrong password, so that
+  neither the answer nor the log confirms the password to a stolen session. The
+  server logs the account's id each time, and the audit entry of a refused
+  sign-in (`auth.totp_failed`) has `secret_unreadable`.
 
 ## Deployment, packaging & supply-chain hardening
 
