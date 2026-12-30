@@ -328,16 +328,16 @@ ORDER BY COALESCE(r.starts_at, mf.created_at), mf.id;
 -- item then counts as added to the library when the file was.
 WITH file AS (
     UPDATE media_files
-    SET media_item_id = $2
-    WHERE id = $1
-    RETURNING created_at
+    SET media_item_id = sqlc.arg(media_item_id)
+    WHERE media_files.id = sqlc.arg(id)
+    RETURNING media_files.created_at
 )
 UPDATE media_items
 SET created_at = file.created_at,
     deleted_at = NULL,
     updated_at = NOW()
 FROM file
-WHERE media_items.id = $2
+WHERE media_items.id = sqlc.arg(media_item_id)
   AND (media_items.created_at <> file.created_at OR media_items.deleted_at IS NOT NULL);
 
 -- name: RenameRecordingItem :exec

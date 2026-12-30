@@ -849,14 +849,18 @@ LIMIT sqlc.arg(batch_limit);
 -- new show that of the season whose file was looked up first.
 SELECT shared.id, shared.library_id, shared.kind::text AS kind, shared.path::text AS path, shared.last_enrich_attempted_at
 FROM (
-    SELECT mi.id, mi.library_id, mi.type, mi.index, mi.created_at, mi.last_enrich_attempted_at, art.kind, art.path,
-           COUNT(*) OVER (PARTITION BY mi.library_id, art.kind, art.path) AS titles
-    FROM media_items mi
-    CROSS JOIN LATERAL (VALUES ('poster', mi.poster_path), ('fanart', mi.fanart_path), ('logo', mi.logo_path),
-                               ('banner', mi.banner_path), ('disc', mi.disc_art_path)) AS art(kind, path)
-    WHERE mi.type IN ('movie', 'show', 'season', 'book')
-      AND mi.deleted_at IS NULL
-      AND art.path <> ''
+    SELECT art.id, art.library_id, art.type, art.index, art.created_at, art.last_enrich_attempted_at, art.kind, art.path,
+           COUNT(*) OVER (PARTITION BY art.library_id, art.kind, art.path) AS titles
+    FROM (
+        SELECT mi.id, mi.library_id, mi.type, mi.index, mi.created_at, mi.last_enrich_attempted_at, kinds.kind,
+               CASE kinds.kind WHEN 'poster' THEN mi.poster_path WHEN 'fanart' THEN mi.fanart_path WHEN 'logo' THEN mi.logo_path
+                               WHEN 'banner' THEN mi.banner_path ELSE mi.disc_art_path END AS path
+        FROM media_items mi
+        CROSS JOIN unnest(ARRAY['poster', 'fanart', 'logo', 'banner', 'disc']) AS kinds(kind)
+        WHERE mi.type IN ('movie', 'show', 'season', 'book')
+          AND mi.deleted_at IS NULL
+    ) art
+    WHERE art.path <> ''
 ) shared
 WHERE shared.titles > 1
 ORDER BY shared.library_id, shared.path, shared.kind, shared.type, shared.index, shared.created_at, shared.id;

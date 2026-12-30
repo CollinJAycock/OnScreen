@@ -807,28 +807,28 @@ func (q *Queries) LockDVRCaptureClaims(ctx context.Context) error {
 const moveRecordingFile = `-- name: MoveRecordingFile :exec
 WITH file AS (
     UPDATE media_files
-    SET media_item_id = $2
-    WHERE id = $1
-    RETURNING created_at
+    SET media_item_id = $1
+    WHERE media_files.id = $2
+    RETURNING media_files.created_at
 )
 UPDATE media_items
 SET created_at = file.created_at,
     deleted_at = NULL,
     updated_at = NOW()
 FROM file
-WHERE media_items.id = $2
+WHERE media_items.id = $1
   AND (media_items.created_at <> file.created_at OR media_items.deleted_at IS NOT NULL)
 `
 
 type MoveRecordingFileParams struct {
-	ID          uuid.UUID `json:"id"`
 	MediaItemID uuid.UUID `json:"media_item_id"`
+	ID          uuid.UUID `json:"id"`
 }
 
 // Files a recording under an item of its own, which may be the one it is on. The
 // item then counts as added to the library when the file was.
 func (q *Queries) MoveRecordingFile(ctx context.Context, arg MoveRecordingFileParams) error {
-	_, err := q.db.Exec(ctx, moveRecordingFile, arg.ID, arg.MediaItemID)
+	_, err := q.db.Exec(ctx, moveRecordingFile, arg.MediaItemID, arg.ID)
 	return err
 }
 
