@@ -257,6 +257,38 @@ func (q *Queries) InsertLinkAccount(ctx context.Context, arg InsertLinkAccountPa
 	return result.RowsAffected(), nil
 }
 
+const listHouseholdCandidates = `-- name: ListHouseholdCandidates :many
+SELECT u.id, u.username, (SELECT count(*) FROM users p WHERE p.parent_user_id = u.id)::int AS profiles
+FROM users u WHERE u.parent_user_id IS NULL ORDER BY u.username LIMIT 1000
+`
+
+type ListHouseholdCandidatesRow struct {
+	ID       uuid.UUID `json:"id"`
+	Username string    `json:"username"`
+	Profiles int32     `json:"profiles"`
+}
+
+// Who can be on an outpost: accounts of their own. Profiles come with them.
+func (q *Queries) ListHouseholdCandidates(ctx context.Context) ([]ListHouseholdCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, listHouseholdCandidates)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListHouseholdCandidatesRow{}
+	for rows.Next() {
+		var i ListHouseholdCandidatesRow
+		if err := rows.Scan(&i.ID, &i.Username, &i.Profiles); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLinks = `-- name: ListLinks :many
 SELECT id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind FROM links ORDER BY created_at, id
 `

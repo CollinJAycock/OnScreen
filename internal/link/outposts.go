@@ -128,6 +128,19 @@ func (s *PGStore) Households(ctx context.Context) (map[uuid.UUID][]OutpostAccoun
 	return out, nil
 }
 
+// Candidates returns who can be on an outpost.
+func (s *PGStore) Candidates(ctx context.Context) ([]OutpostAccount, error) {
+	rows, err := s.q.ListHouseholdCandidates(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list accounts for outposts: %w", err)
+	}
+	out := make([]OutpostAccount, len(rows))
+	for i, r := range rows {
+		out[i] = OutpostAccount{ID: r.ID, Username: r.Username, Profiles: int(r.Profiles)}
+	}
+	return out, nil
+}
+
 // claimOutpost records an outpost that used its setup code.
 func (s *PGStore) claimOutpost(ctx context.Context, q *gen.Queries, inv gen.LinkInvite, p Peer, now time.Time) (Peer, error) {
 	// The answer got lost, and it asks again: the household may have been

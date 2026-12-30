@@ -76,6 +76,11 @@ SELECT i.invite_id, u.id, u.username, i.caretaker, (SELECT count(*) FROM users p
 FROM link_invite_accounts i JOIN users u ON u.id = i.user_id
 ORDER BY username;
 
+-- name: ListHouseholdCandidates :many
+-- Who can be on an outpost: accounts of their own. Profiles come with them.
+SELECT u.id, u.username, (SELECT count(*) FROM users p WHERE p.parent_user_id = u.id)::int AS profiles
+FROM users u WHERE u.parent_user_id IS NULL ORDER BY u.username LIMIT 1000;
+
 -- name: ApproveLink :execrows
 UPDATE links SET status = 'active', updated_at = now() WHERE id = $1 AND status = 'awaiting_approval';
 

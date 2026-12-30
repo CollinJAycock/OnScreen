@@ -50,6 +50,10 @@ func (f *fakeOutposts) Households(context.Context) (map[uuid.UUID][]link.Outpost
 	return out, nil
 }
 
+func (f *fakeOutposts) Candidates(context.Context) ([]link.OutpostAccount, error) {
+	return []link.OutpostAccount{{Username: "cleo"}}, nil
+}
+
 type fakeSetup struct{ err error }
 
 func (f *fakeSetup) SetupCode(context.Context, uuid.UUID, link.Secret, time.Time) (string, error) {
@@ -92,6 +96,9 @@ func TestOutposts_SetupCode(t *testing.T) {
 	}
 	if a := view.Data.Codes[0].Accounts; len(a) != 1 || a[0].ID != anna || !a[0].Caretaker || a[0].Profiles != 2 {
 		t.Errorf("the code is for %+v", a)
+	}
+	if len(view.Data.People) != 1 || view.Data.People[0].Username != "cleo" {
+		t.Errorf("who can be chosen: %+v", view.Data.People)
 	}
 	if strings.Contains(got, "OSL1-code") {
 		t.Error("the code is shown again")

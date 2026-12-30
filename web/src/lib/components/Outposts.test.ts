@@ -1,0 +1,70 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const api = vi.hoisted(() => ({ get: vi.fn(), createCode: vi.fn(), withdrawCode: vi.fn(), update: vi.fn(), remove: vi.fn() }));
+vi.mock('#lib/api.ts', async (original) => ({ ...(await original<object>()), outpostsApi: api }));
+
+import Outposts from './Outposts.svelte';
+
+const anna = { id: 'u1', username: 'anna', profiles: 2, caretaker: true };
+const cabin = {
+  id: 'o1', name: 'Cabin', label: '', peer_name: 'Cabin', fingerprint: 'aa', status: 'active', version: '3.3.0', addresses: [], learned_addresses: [],
+  created_at: '2026-12-30T00:00:00Z', connected: true, outbound: false, accounts: [anna, { id: 'u2', username: 'ben', profiles: 0, caretaker: false }],
+};
+const people = ['anna', 'ben', 'cleo'].map((username, i) => ({ id: `u${i + 1}`, username, profiles: 0, caretaker: false }));
+const view = (over = {}) => ({ ready: true, outposts: [cabin], codes: [], people, ...over });
+
+describe('Outposts', () => {
+  beforeEach(() => {
+    api.get.mockResolvedValue(view());
+  });
+  afterEach(() => { cleanup(); vi.resetAllMocks(); });
+
+  it('makes a setup code for the people who live there', async () => {
+    api.createCode.mockResolvedValue({ id: 'c1', code: 'osl1-abc', created_at: '2026-12-30T00:00:00Z', expires_at: '2026-12-31T00:00:00Z' });
+    render(Outposts);
+    const create = await screen.findByRole('button', { name: 'Create a setup code' });
+    expect((create as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('combobox')).toBeNull(); // nobody to look after it yet
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'ben' }));
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'cleo' }));
+    await fireEvent.change(screen.getByRole('combobox'), { target: { value: 'u3' } });
+    api.get.mockResolvedValue(view({ codes: [{ id: 'c1', created_at: '', expires_at: '2026-12-31T00:00:00Z', accounts: [{ ...anna, username: 'ben' }] }] }));
+    await fireEvent.click(create);
+    expect(api.createCode).toHaveBeenCalledWith({ accounts: ['u2', 'u3'], caretaker: 'u3' });
+    expect(((await screen.findByLabelText('Setup code')) as HTMLTextAreaElement).value).toBe('osl1-abc');
+    expect(screen.getByText(/Not used yet, for ben/)).toBeTruthy();
+  });
+
+  it('changes who an outpost is for, and drops a caretaker who is taken off', async () => {
+    api.update.mockResolvedValue(cabin);
+    render(Outposts);
+    expect(await screen.findByText(/For anna, ben/)).toBeTruthy();
+    expect(screen.getByText(/anna looks after it/)).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Change' }));
+    expect((screen.getByRole('checkbox', { name: 'anna' }) as HTMLInputElement).checked).toBe(true);
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'anna' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(api.update).toHaveBeenCalledWith('o1', { label: '', accounts: ['u2'], caretaker: null });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save' })).toBeNull());
+  });
+
+  it('asks before it removes one', async () => {
+    api.remove.mockResolvedValue(undefined);
+    render(Outposts);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+    expect(api.remove).not.toHaveBeenCalled();
+    expect(screen.getByRole('alertdialog').textContent).toContain('Cabin');
+    api.get.mockResolvedValue(view({ outposts: [] }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(screen.queryByText('Cabin')).toBeNull());
+    expect(api.remove).toHaveBeenCalledWith('o1');
+  });
+
+  it('says what is missing while no outpost can reach this server', async () => {
+    api.get.mockResolvedValue(view({ ready: false, outposts: [] }));
+    render(Outposts);
+    expect(await screen.findByText(/can't reach this server yet/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Create a setup code' })).toBeNull();
+  });
+});

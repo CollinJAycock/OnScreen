@@ -21,6 +21,7 @@ type OutpostStore interface {
 	CreateOutpostInvite(ctx context.Context, secret link.Secret, by uuid.UUID, expires time.Time, h link.Household) (link.Invite, error)
 	SetHousehold(ctx context.Context, id uuid.UUID, h link.Household) error
 	Households(ctx context.Context) (map[uuid.UUID][]link.OutpostAccount, error)
+	Candidates(ctx context.Context) ([]link.OutpostAccount, error)
 }
 
 // SetupCoder makes the code for an outpost. *link.Manager satisfies it.
@@ -67,6 +68,8 @@ type outpostsDTO struct {
 	Ready    bool           `json:"ready"`
 	Outposts []outpostDTO   `json:"outposts"`
 	Codes    []setupCodeDTO `json:"codes"`
+	// People are the accounts that can be on an outpost.
+	People []outpostAccountDTO `json:"people"`
 }
 
 // householdBody is who an outpost is for, as the admin sends it.
@@ -97,6 +100,11 @@ func (h *LinksHandler) outpostsView(ctx context.Context) (outpostsDTO, error) {
 	if err != nil {
 		return out, err
 	}
+	people, err := h.outposts.Candidates(ctx)
+	if err != nil {
+		return out, err
+	}
+	out.People = toAccountDTOs(people)
 	live := map[uuid.UUID]link.PeerStatus{}
 	if h.settings.Links(ctx).Enabled {
 		st := h.manager.Status(ctx)

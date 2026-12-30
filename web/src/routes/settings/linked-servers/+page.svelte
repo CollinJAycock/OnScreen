@@ -9,6 +9,7 @@
   import { t, i18n } from '#lib/i18n/index.svelte.ts';
   import { externalPortError } from '#lib/remoteAccess.ts';
   import LinkSharing from '#lib/components/LinkSharing.svelte';
+  import Outposts from '#lib/components/Outposts.svelte';
   import { linkProblem, linkProblemReason, linkStateLabel, linkTone, portState } from '#lib/linkedServers.ts';
 
   let loading = $state(true);
@@ -419,6 +420,8 @@
           </div>
         {/if}
       </section>
+
+      <Outposts />
     {/if}
   </div>
 {/if}

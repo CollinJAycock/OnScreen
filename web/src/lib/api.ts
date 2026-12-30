@@ -2899,6 +2899,40 @@ export const linksApi = {
     api.post<{ library_id: string }>(`/admin/links/${id}/libraries`, { id: library, name }),
 };
 
+/** An account of a household; its profiles come with it. */
+export interface OutpostAccount {
+  id: string;
+  username: string;
+  profiles: number;
+  /** Looks after the box in the home. */
+  caretaker: boolean;
+}
+
+/** A small server of this one in a household's home. */
+export type Outpost = LinkedServer & { accounts: OutpostAccount[] };
+
+export interface OutpostsView {
+  /** An outpost could reach this server, so a setup code can be made. */
+  ready: boolean;
+  outposts: Outpost[];
+  codes: (LinkInvite & { accounts: OutpostAccount[] })[];
+  /** Who can be on an outpost: accounts, not profiles. */
+  people: OutpostAccount[];
+}
+
+export interface Household {
+  accounts: string[];
+  caretaker: string | null;
+}
+
+export const outpostsApi = {
+  get: () => api.get<OutpostsView>('/admin/outposts'),
+  createCode: (household: Household) => api.post<LinkInvite & { code: string }>('/admin/outposts/codes', household),
+  withdrawCode: (id: string) => api.delete(`/admin/outposts/codes/${id}`),
+  update: (id: string, body: { label?: string } & Partial<Household>) => api.patch<Outpost>(`/admin/outposts/${id}`, body),
+  remove: (id: string) => api.delete(`/admin/outposts/${id}`),
+};
+
 // ── Filesystem browser ────────────────────────────────────────────────────────
 
 export interface BrowseResult {

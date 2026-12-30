@@ -257,6 +257,9 @@ func TestPGStore_Outposts_Integration(t *testing.T) {
 		return inv, sec, err
 	}
 
+	if can, err := s.Candidates(ctx); err != nil || len(can) != 2 || can[0].ID != anna || can[0].Profiles != 1 || can[1].ID != ben {
+		t.Errorf("who can be chosen: %+v, %v; want the two accounts, not the profile", can, err)
+	}
 	for name, c := range map[string]struct {
 		h    Household
 		want error

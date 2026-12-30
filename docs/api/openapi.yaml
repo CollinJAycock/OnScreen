@@ -6714,6 +6714,7 @@ paths:
                             created_at: { type: string, format: date-time }
                             expires_at: { type: string, format: date-time }
                             accounts:   { type: array, items: { $ref: '#/components/schemas/OutpostAccount' } }
+                      people: { type: array, items: { $ref: '#/components/schemas/OutpostAccount' }, description: 'Who can be on an outpost: accounts, not profiles.' }
 
   /api/v1/admin/outposts/codes:
     post:
