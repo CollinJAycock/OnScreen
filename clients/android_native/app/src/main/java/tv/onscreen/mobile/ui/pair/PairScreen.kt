@@ -42,6 +42,8 @@ import androidx.compose.ui.res.stringResource
 import tv.onscreen.mobile.R
 import tv.onscreen.mobile.i18n.UiText
 import tv.onscreen.mobile.i18n.asString
+import tv.onscreen.mobile.ui.components.SecondFactorField
+import tv.onscreen.mobile.ui.components.SecondFactorSwitch
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -71,9 +73,13 @@ fun PairScreen(
     var username by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
+    // Up here for the same reason: a refused code rebuilds the code step, which
+    // would go back to asking for the six digits.
+    var useRecoveryCode by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(state) {
         if (state is PairState.Done) onPaired()
+        if ((state as? PairState.TotpRequired)?.recoveryOnly == true) useRecoveryCode = true
     }
     // The pairing poll runs only while this screen is started.
     LifecycleStartEffect(vm) {
@@ -157,8 +163,13 @@ fun PairScreen(
 
             is PairState.TotpRequired -> TotpEntry(
                 error = s.error,
+                recovery = useRecoveryCode,
+                onRecoveryChange = { useRecoveryCode = it },
                 onSubmit = { code -> vm.verifyTotp(s.challengeToken, code) },
-                onCancel = vm::reset,
+                onCancel = {
+                    useRecoveryCode = false
+                    vm.reset()
+                },
             )
 
             PairState.LoggingIn -> Loading(stringResource(R.string.pair_signing_in))
@@ -364,7 +375,13 @@ private fun ServerReadyChoice(
 }
 
 @Composable
-private fun TotpEntry(error: UiText?, onSubmit: (String) -> Unit, onCancel: () -> Unit) {
+private fun TotpEntry(
+    error: UiText?,
+    recovery: Boolean,
+    onRecoveryChange: (Boolean) -> Unit,
+    onSubmit: (String) -> Unit,
+    onCancel: () -> Unit,
+) {
     // Not saved state: the field also takes a recovery code (see PairScreen).
     var code by remember { mutableStateOf("") }
     Text(stringResource(R.string.pair_totp_title), style = MaterialTheme.typography.titleLarge)
@@ -374,16 +391,12 @@ private fun TotpEntry(error: UiText?, onSubmit: (String) -> Unit, onCancel: () -
         style = MaterialTheme.typography.bodyMedium,
     )
     Spacer(Modifier.height(16.dp))
-    OutlinedTextField(
-        value = code,
-        onValueChange = { code = it },
-        singleLine = true,
-        label = { Text(stringResource(R.string.pair_totp_code)) },
-        keyboardOptions = KeyboardOptions(
-            keyboardType = KeyboardType.NumberPassword,
-            imeAction = ImeAction.Done,
-        ),
-        keyboardActions = KeyboardActions(onDone = { if (code.isNotBlank()) onSubmit(code.trim()) }),
+    SecondFactorField(
+        label = stringResource(R.string.pair_totp_code),
+        code = code,
+        onCodeChange = { code = it },
+        recovery = recovery,
+        onDone = { onSubmit(code.trim()) },
         modifier = Modifier.widthIn(max = 360.dp),
     )
     if (error != null) {
@@ -393,6 +406,10 @@ private fun TotpEntry(error: UiText?, onSubmit: (String) -> Unit, onCancel: () -
     Spacer(Modifier.height(12.dp))
     TextButton(onClick = { if (code.isNotBlank()) onSubmit(code.trim()) }) {
         Text(stringResource(R.string.pair_totp_verify))
+    }
+    SecondFactorSwitch(recovery) {
+        code = ""
+        onRecoveryChange(it)
     }
     TextButton(onClick = onCancel) { Text(stringResource(R.string.back)) }
 }

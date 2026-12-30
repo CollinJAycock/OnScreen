@@ -182,7 +182,6 @@
           inputmode="numeric"
           autocomplete="one-time-code"
           placeholder="123456"
-          maxlength="6"
         />
         <button class="btn-primary" type="submit" disabled={busy || !enrollCode.trim()}>
           {busy ? $i18n('ui.twoFactor.verifying') : $i18n('ui.twoFactor.confirm')}

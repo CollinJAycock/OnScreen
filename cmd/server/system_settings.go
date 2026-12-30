@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/onscreen/onscreen/internal/config"
@@ -271,6 +272,51 @@ func loadDBTLSConfig(ctx context.Context, svc *settings.Service, cfg *config.Con
 	}
 	logger.Info("UI-managed TLS certificate loaded — serving HTTPS")
 	return apiTLSConfig(cert)
+}
+
+// unreadableSettings is the part of settings.Service that names what is stored but
+// can't be opened with this SECRET_KEY.
+type unreadableSettings interface {
+	Unreadable(ctx context.Context) ([]string, error)
+}
+
+// logUnreadableSettings names these once, at the start: on the pages in Settings
+// they look like "not set". An uploaded certificate isn't used while certificate
+// files are set, and has no form there to remove it, so it isn't named then.
+func logUnreadableSettings(ctx context.Context, svc unreadableSettings, certFiles bool, logger *slog.Logger) {
+	lost, err := svc.Unreadable(ctx)
+	if err != nil {
+		logger.Warn("check stored settings", "err", err)
+		return
+	}
+	if certFiles {
+		lost = slices.DeleteFunc(lost, func(name string) bool { return name == "tls" })
+	}
+	if len(lost) > 0 {
+		logger.Error("settings are stored that can't be read with this SECRET_KEY; they are kept, "+
+			"see docs/key-rotation.md", "settings", lost)
+	}
+}
+
+// tmdbKeyStore is what seedTMDBKey needs of settings.Service.
+type tmdbKeyStore interface {
+	unreadableSettings
+	TMDBAPIKey(ctx context.Context) string
+	SetTMDBAPIKey(ctx context.Context, key string) error
+}
+
+// seedTMDBKey stores the environment's TMDB key on the first run. A stored key
+// stays, also one that can't be opened with this SECRET_KEY: the environment's
+// is used in its place (agentFn), and replacing it would lose it for good.
+func seedTMDBKey(ctx context.Context, svc tmdbKeyStore, envKey string) error {
+	if envKey == "" || svc.TMDBAPIKey(ctx) != "" {
+		return nil
+	}
+	unreadable, err := svc.Unreadable(ctx)
+	if err != nil || slices.Contains(unreadable, "tmdb_api_key") {
+		return err
+	}
+	return svc.SetTMDBAPIKey(ctx, envKey)
 }
 
 // apiTLSConfig is the TLS config the API listener serves with, for both an

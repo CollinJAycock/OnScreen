@@ -4,6 +4,7 @@
   import SignedInDevices from '#lib/components/SignedInDevices.svelte';
   import ApiKeys from '#lib/components/ApiKeys.svelte';
   import TwoFactor from '#lib/components/TwoFactor.svelte';
+  import UnreadableSettings from '#lib/components/UnreadableSettings.svelte';
   import type { TLSStatus } from '#lib/api.ts';
   import { toast } from '#lib/stores/toast.ts';
   import { t, i18n } from '#lib/i18n/index.svelte.ts';
@@ -15,9 +16,15 @@
   let tlsCertPem = '';
   let tlsKeyPem = '';
   let tlsSaving = false;
+  let unreadable: string[] = [];
+
+  async function loadTLS() {
+    tls = await settingsApi.getTLS();
+    unreadable = tls.unreadable ? ['tls'] : [];
+  }
 
   onMount(async () => {
-    try { tls = await settingsApi.getTLS(); } catch { /* non-fatal */ }
+    try { await loadTLS(); } catch { /* non-fatal */ }
   });
 
   async function saveTLS() {
@@ -27,7 +34,7 @@
       toast.success(tlsCertPem ? t('settings.security.tlsSaved') : t('settings.security.tlsCleared'));
       tlsCertPem = '';
       tlsKeyPem = '';
-      tls = await settingsApi.getTLS();
+      await loadTLS();
     } catch (e: unknown) {
       toast.error(e instanceof Error ? e.message : t('settings.security.saveFailed'));
     } finally {
@@ -96,6 +103,7 @@
       {/if}
     </div>
 
+    <UnreadableSettings bind:names={unreadable} />
     {#if tls.source === 'env-file'}
       <p class="muted">
         {#each $i18n.rich('settings.security.tlsEnv', { cert: 'TLS_CERT_FILE', key: 'TLS_KEY_FILE' }) as seg}{#if seg.param === 'cert'}<code>{seg.text}</code>{:else if seg.param === 'key'}<code>{seg.text}</code>{:else}{seg.text}{/if}{/each}

@@ -1,13 +1,20 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { settingsApi, subtitleAutoApi, type HearingImpairedPref } from '#lib/api.ts';
+  import { settingsApi, subtitleAutoApi, type HearingImpairedPref, type ServerSettings } from '#lib/api.ts';
   import { toast } from '#lib/stores/toast.ts';
   import LanguagePrefs from '#lib/components/LanguagePrefs.svelte';
+  import UnreadableSettings from '#lib/components/UnreadableSettings.svelte';
   import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   let loading = true;
   let saving = false;
   let error = '';
+
+  // Entries that are stored but look empty below, because the server can't
+  // read them. Saving them empty leaves them as they are.
+  let unreadable: string[] = [];
+  $: hintFor = (name: string, placeholder: string) =>
+    unreadable.includes(name) ? $i18n('settings.unreadable.placeholder') : placeholder;
 
   let tmdbApiKey = '';
   let tvdbApiKey = '';
@@ -57,39 +64,45 @@
   let webDownloadsEnabled = false;
 
 
+  // Fills the whole form. Every field goes back with the next save, so after one
+  // too it has to show what is stored.
+  function show(s: ServerSettings) {
+    unreadable = s.unreadable ?? [];
+    tmdbApiKey = s.tmdb_api_key ?? '';
+    tvdbApiKey = s.tvdb_api_key ?? '';
+    omdbApiKey = s.omdb_api_key ?? '';
+    fanartApiKey = s.fanarttv_api_key ?? '';
+    omdbDailyLimit = s.omdb_daily_limit ?? 1000;
+    arrApiKey = s.arr_api_key ?? '';
+    arrWebhookUrl = s.arr_webhook_url ?? '';
+    const pm = s.arr_path_mappings ?? {};
+    arrPathMappings = Object.entries(pm).map(([remote, local]) => ({ remote, local }));
+    if (arrPathMappings.length === 0) arrPathMappings = [{ remote: '', local: '' }];
+    const os = s.opensubtitles;
+    if (os) {
+      osApiKey = os.api_key ?? '';
+      osUsername = os.username ?? '';
+      osPassword = os.password ?? '';
+      osPasswordMasked = osPassword === '****';
+      osLanguages = os.languages ?? '';
+      osEnabled = !!os.enabled;
+    }
+    lastfmApiKey = s.lastfm?.api_key ?? '';
+    lastfmSecret = s.lastfm?.shared_secret ?? '';
+    traktClientId = s.trakt?.client_id ?? '';
+    traktSecret = s.trakt?.client_secret ?? '';
+    const gen = s.general;
+    if (gen) {
+      genBaseURL = gen.base_url ?? '';
+      genLogLevel = gen.log_level || 'info';
+      genCORS = (gen.cors_allowed_origins ?? []).join(', ');
+    }
+    webDownloadsEnabled = !!s.web_downloads_enabled;
+  }
+
   onMount(async () => {
     try {
-      const s = await settingsApi.get();
-      tmdbApiKey = s.tmdb_api_key ?? '';
-      tvdbApiKey = s.tvdb_api_key ?? '';
-      omdbApiKey = s.omdb_api_key ?? '';
-      fanartApiKey = s.fanarttv_api_key ?? '';
-      omdbDailyLimit = s.omdb_daily_limit ?? 1000;
-      arrApiKey = s.arr_api_key ?? '';
-      arrWebhookUrl = s.arr_webhook_url ?? '';
-      const pm = s.arr_path_mappings ?? {};
-      arrPathMappings = Object.entries(pm).map(([remote, local]) => ({ remote, local }));
-      if (arrPathMappings.length === 0) arrPathMappings = [{ remote: '', local: '' }];
-      const os = s.opensubtitles;
-      if (os) {
-        osApiKey = os.api_key ?? '';
-        osUsername = os.username ?? '';
-        osPassword = os.password ?? '';
-        osPasswordMasked = osPassword === '****';
-        osLanguages = os.languages ?? '';
-        osEnabled = !!os.enabled;
-      }
-      lastfmApiKey = s.lastfm?.api_key ?? '';
-      lastfmSecret = s.lastfm?.shared_secret ?? '';
-      traktClientId = s.trakt?.client_id ?? '';
-      traktSecret = s.trakt?.client_secret ?? '';
-      const gen = s.general;
-      if (gen) {
-        genBaseURL = gen.base_url ?? '';
-        genLogLevel = gen.log_level || 'info';
-        genCORS = (gen.cors_allowed_origins ?? []).join(', ');
-      }
-      webDownloadsEnabled = !!s.web_downloads_enabled;
+      show(await settingsApi.get());
     } catch (e: unknown) {
       error = e instanceof Error ? e.message : t('settings.main.loadFailed');
     } finally {
@@ -145,7 +158,9 @@
             .filter(Boolean),
         },
         web_downloads_enabled: webDownloadsEnabled,
+        unreadable,
       });
+      show(await settingsApi.get());
       if (subAutoLoaded) {
         const sa = await subtitleAutoApi.update({
           enabled: subAutoEnabled,
@@ -155,10 +170,6 @@
         });
         subAutoLangs = sa?.languages ?? subAutoLangs;
       }
-      // Reload to get updated webhook URL
-      const s = await settingsApi.get();
-      arrApiKey = s.arr_api_key ?? '';
-      arrWebhookUrl = s.arr_webhook_url ?? '';
       toast.success(t('settings.main.saved'));
     } catch (e: unknown) {
       toast.error(e instanceof Error ? e.message : t('settings.main.saveFailed'));
@@ -178,7 +189,8 @@
 
   {#if loading}
     <div class="skeleton-block"></div>
-  {:else}
+  {:else if !error}
+    <UnreadableSettings bind:names={unreadable} />
     <form on:submit|preventDefault={save}>
       <section>
         <div class="sec-label">{$i18n('settings.main.sharing')}</div>
@@ -245,7 +257,7 @@
             id="tmdb-key"
             type="text"
             bind:value={tmdbApiKey}
-            placeholder={$i18n('settings.main.tmdbPlaceholder')}
+            placeholder={hintFor('tmdb_api_key', $i18n('settings.main.tmdbPlaceholder'))}
             autocomplete="off"
             spellcheck="false"
           />
@@ -259,7 +271,7 @@
             id="tvdb-key"
             type="text"
             bind:value={tvdbApiKey}
-            placeholder={$i18n('settings.main.tvdbPlaceholder')}
+            placeholder={hintFor('tvdb_api_key', $i18n('settings.main.tvdbPlaceholder'))}
             autocomplete="off"
             spellcheck="false"
           />
@@ -273,7 +285,7 @@
             id="omdb-key"
             type="text"
             bind:value={omdbApiKey}
-            placeholder={$i18n('settings.main.omdbPlaceholder')}
+            placeholder={hintFor('omdb_api_key', $i18n('settings.main.omdbPlaceholder'))}
             autocomplete="off"
             spellcheck="false"
           />
@@ -294,7 +306,7 @@
             id="fanart-key"
             type="text"
             bind:value={fanartApiKey}
-            placeholder={$i18n('settings.main.fanartPlaceholder')}
+            placeholder={hintFor('fanarttv_api_key', $i18n('settings.main.fanartPlaceholder'))}
             autocomplete="off"
             spellcheck="false"
           />
@@ -312,7 +324,7 @@
             id="arr-key"
             type="text"
             bind:value={arrApiKey}
-            placeholder={$i18n('settings.main.arrKeyPlaceholder')}
+            placeholder={hintFor('arr_api_key', $i18n('settings.main.arrKeyPlaceholder'))}
             autocomplete="off"
             spellcheck="false"
           />
@@ -407,7 +419,7 @@
             id="os-key"
             type="text"
             bind:value={osApiKey}
-            placeholder={$i18n('settings.main.osKeyPlaceholder')}
+            placeholder={hintFor('opensubtitles', $i18n('settings.main.osKeyPlaceholder'))}
             autocomplete="off"
             spellcheck="false"
           />
