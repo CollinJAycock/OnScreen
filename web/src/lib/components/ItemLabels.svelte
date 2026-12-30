@@ -67,5 +67,5 @@
   }
   .item-labels-editor { flex: 1; min-width: 14rem; max-width: 32rem; }
   .hint { font-size: 0.7rem; color: var(--text-muted); margin: 0.3rem 0 0; }
-  .err { font-size: 0.72rem; color: #fca5a5; margin: 0.3rem 0 0; }
+  .err { font-size: 0.72rem; color: var(--error); margin: 0.3rem 0 0; }
 </style>

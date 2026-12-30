@@ -243,7 +243,7 @@
   .page { padding: 2rem 2.5rem; max-width: 1100px; margin: 0 auto; }
   .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; }
   h1 { font-size: 1.15rem; font-weight: 700; margin: 0; color: var(--text-primary); }
-  .back-link { color: var(--accent); text-decoration: none; font-size: 0.85rem; }
+  .back-link { color: var(--accent-ink); text-decoration: none; font-size: 0.85rem; }
 
   .tabs { display: flex; gap: 0; border-bottom: 1px solid var(--border); margin-bottom: 1.5rem; }
   .tab {
@@ -267,12 +267,13 @@
   }
   .rec.status-recording { border-color: #e74c3c; }
   .rec.status-failed { opacity: 0.7; }
+  :global([data-theme="light"]) .rec.status-failed { opacity: 0.9; } /* its error can be read */
 
   .rec-info { display: flex; align-items: center; gap: 0.75rem; min-width: 0; }
   .logo { width: 50px; height: 32px; object-fit: contain; background: #000; border-radius: 4px; flex-shrink: 0; }
   .logo-blank {
     width: 50px; height: 32px; display: flex; align-items: center; justify-content: center;
-    font-weight: 700; font-size: 0.75rem; background: var(--bg); border-radius: 4px; flex-shrink: 0;
+    font-weight: 700; font-size: 0.75rem; flex-shrink: 0;
   }
   .rec-text { min-width: 0; }
   .rec-title { font-size: 0.92rem; color: var(--text-primary); font-weight: 600; display: flex; align-items: center; gap: 0.5rem; }
@@ -282,7 +283,8 @@
   .rec-err { color: var(--error); margin-top: 0.2rem; }
   .status-chip {
     display: inline-block; padding: 0.05rem 0.4rem; margin-right: 0.4rem;
-    background: rgba(255,255,255,0.06); border-radius: 3px;
+    background: var(--bg-hover); border-radius: 3px;
+    color: color-mix(in srgb, var(--text-muted) var(--dark-share), var(--text-primary));
     font-size: 0.68rem; text-transform: uppercase; font-weight: 600; letter-spacing: 0.03em;
   }
   .status-recording .status-chip { background: #e74c3c; color: white; }
@@ -296,14 +298,14 @@
   .rule-meta { font-size: 0.72rem; color: var(--text-muted); margin-top: 0.2rem; }
 
   .btn {
-    padding: 0.4rem 0.75rem; background: var(--bg);
+    padding: 0.4rem 0.75rem; background: transparent;
     color: var(--text-primary); border: 1px solid var(--border);
     border-radius: 4px; font-size: 0.78rem; cursor: pointer; text-decoration: none;
   }
   .btn:hover:not(:disabled) { background: var(--bg-hover); }
   .btn:disabled { opacity: 0.5; cursor: not-allowed; }
   .btn-primary { background: var(--accent); color: white; border-color: var(--accent); }
-  .btn-primary:hover:not(:disabled) { filter: brightness(1.1); }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
   .btn-danger { color: var(--error); }
   .btn-danger:hover:not(:disabled) { background: var(--error-bg); }
 </style>

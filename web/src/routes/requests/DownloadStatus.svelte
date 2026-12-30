@@ -66,16 +66,16 @@
   .tone-info    .dl-chip { background: var(--info-bg); color: var(--info); }
   .tone-accent  .dl-chip { background: var(--accent-bg); color: var(--accent-text); }
   .tone-success .dl-chip { background: var(--success-bg); color: var(--success); }
-  .tone-warn    .dl-chip { background: rgba(251,191,36,0.15); color: #fcd34d; }
+  .tone-warn    .dl-chip { background: var(--warning-bg); color: var(--warning); }
   .tone-error   .dl-chip { background: var(--error-bg); color: var(--error); }
 
   .tone-info    .dl-bar { color: var(--info); }
-  .tone-accent  .dl-bar { color: var(--accent); }
+  .tone-accent  .dl-bar { color: var(--accent-ink); }
   .tone-success .dl-bar { color: var(--success); }
-  .tone-warn    .dl-bar { color: #fbbf24; }
+  .tone-warn    .dl-bar { color: var(--warning); }
   .tone-error   .dl-bar { color: var(--error); }
 
-  .tone-warn  .dl-msg { color: #fcd34d; }
+  .tone-warn  .dl-msg { color: var(--warning); }
   .tone-error .dl-msg { color: var(--error); }
 
   @media (prefers-reduced-motion: reduce) {
