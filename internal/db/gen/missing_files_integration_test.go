@@ -166,9 +166,10 @@ func TestMissingFiles_Integration(t *testing.T) {
 		if hide(); !deletedAt(item).Valid {
 			t.Error("not hidden although both versions are missing")
 		}
-		exec(`UPDATE media_items SET deleted_at = '2026-01-01' WHERE id = $1`, item)
-		if hide(); deletedAt(item).Time.Year() != 2026 || deletedAt(item).Time.YearDay() > 2 {
-			t.Errorf("hidden again at %v, want the first date", deletedAt(item).Time)
+		exec(`UPDATE media_items SET deleted_at = '2026-01-01 00:00:00+00' WHERE id = $1`, item)
+		hide()
+		if at := deletedAt(item).Time.UTC(); at.Year() != 2026 || at.YearDay() > 2 { // UTC: it is still 2025 in America
+			t.Errorf("hidden again at %v, want the first date", at)
 		}
 		exec(`UPDATE media_items SET deleted_at = NULL WHERE id = $1`, item)
 		exec(`DELETE FROM media_files WHERE id = ANY($1)`, []uuid.UUID{first, second})
