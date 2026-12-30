@@ -187,7 +187,7 @@
     flex: none;
     object-fit: cover;
     border-radius: 7px;
-    background: var(--surface);
+    background: var(--bg-hover); /* the dialog itself has --bg-elevated */
   }
   .pe-none {
     display: grid;
@@ -239,7 +239,7 @@
   .pe-error {
     margin: 0;
     font-size: 0.8rem;
-    color: #f87171;
+    color: var(--error);
   }
   .pe-actions {
     display: flex;
