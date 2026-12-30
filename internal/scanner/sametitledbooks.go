@@ -203,10 +203,11 @@ func (s *Scanner) takeBookApart(ctx context.Context, libraryID uuid.UUID, files 
 		s.logger.WarnContext(ctx, "look for audiobooks with a title failed", "book_id", entry.ID, "err", err)
 		return
 	}
+	byAuthor := shelves(namesakes)
 	others := map[int]*takenBook{which[ownPlace(places, entry)]: nil}
 	for i, n := range which {
 		if _, known := others[n]; !known {
-			others[n] = s.takenFrom(entry, places[i], files[i], namesakes)
+			others[n] = s.takenFrom(entry, places[i], files[i], byAuthor.by(places[i].author))
 		}
 	}
 
@@ -253,6 +254,38 @@ func (s *Scanner) shelvedBook(ctx context.Context, id uuid.UUID) (entry media.Sh
 		entry.Series, entry.SeriesID = series.Title, series.ID
 	}
 	return entry, book
+}
+
+// shelf has audiobooks by the names of their authors. Thousands of books can have a "CD 1".
+type shelf map[string][]media.ShelvedBook
+
+func shelves(books []media.ShelvedBook) shelf {
+	byAuthor := shelf{}
+	for _, book := range books {
+		keys := append(authorKeys(book.FirstAuthor), authorKeys(book.Author)...)
+		slices.Sort(keys)
+		for _, key := range slices.Compact(keys) {
+			byAuthor[key] = append(byAuthor[key], book)
+		}
+	}
+	return byAuthor
+}
+
+// by returns the books that isBy says are by an author.
+func (s shelf) by(author string) []media.ShelvedBook {
+	keys := authorKeys(author)
+	books := slices.Clone(s[keys[0]])
+	for _, book := range s[keys[1]] {
+		if !slices.ContainsFunc(books, func(b media.ShelvedBook) bool { return b.ID == book.ID }) {
+			books = append(books, book)
+		}
+	}
+	return books
+}
+
+// authorKeys are what isSameName compares: two names that have one in common are one author's.
+func authorKeys(name string) []string {
+	return []string{"title " + media.TitleKey(name), "name " + media.NameKey(name)}
 }
 
 // takenFrom returns the book that the files in a place are from while they are on the entry of another one, and nil

@@ -372,7 +372,8 @@ func (s *Scanner) dropPortrait(ctx context.Context, author *media.Item, name str
 
 // isSameName reports whether two names are one author's: "Austen, Jane" is Jane Austen.
 func isSameName(a, b string) bool {
-	return media.SameTitle(a, b) || media.NameKey(a) == media.NameKey(b)
+	one, other := authorKeys(a), authorKeys(b)
+	return one[0] == other[0] || one[1] == other[1]
 }
 
 // keepPortrait moves the picture that was stored for an author, or a series, to the folder of a book that they
