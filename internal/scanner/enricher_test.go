@@ -201,6 +201,14 @@ type mockArtwork struct {
 	thumbErr   error
 }
 
+func (m *mockArtwork) Load(_ context.Context, url string) ([]byte, error) {
+	return []byte(url), m.posterErr
+}
+func (m *mockArtwork) ChoosePoster(_ context.Context, _ uuid.UUID, _ []byte, _ string) (string, error) {
+	return m.posterPath, m.posterErr
+}
+func (m *mockArtwork) IsChosen(context.Context, string) bool { return false }
+
 func (m *mockArtwork) DownloadPoster(_ context.Context, _ uuid.UUID, _, _ string) (string, error) {
 	if m.posterErr != nil {
 		return "", m.posterErr
@@ -1873,6 +1881,11 @@ func TestEnricher_artistDirFromTrack(t *testing.T) {
 			name:      "deeply-nested: still walks up one level past track's parent",
 			trackPath: "/music/A/AC+DC/album/track.flac",
 			want:      "/music/A/AC+DC",
+		},
+		{
+			name:      "no folder at all: nothing is written above the library",
+			trackPath: "/music/track.flac",
+			want:      "/music",
 		},
 	}
 	for _, tc := range tests {

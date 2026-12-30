@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/onscreen/onscreen/internal/artwork"
 	"github.com/onscreen/onscreen/internal/domain/media"
 	"github.com/onscreen/onscreen/internal/metadata"
 )
@@ -359,6 +360,14 @@ func TestAlbumResult(t *testing.T) {
 // The metadata of another album with the same title goes: the year, the description, and
 // the cover, unless somebody can have chosen it.
 func TestGiveOwnMetadata(t *testing.T) {
+	path, err := artwork.New(t.TempDir()).ChoosePoster(context.Background(), uuid.New(), coloured(t, "red", 90), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	chosen, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name  string
 		files map[string]string // beside the song
@@ -368,6 +377,7 @@ func TestGiveOwnMetadata(t *testing.T) {
 		{"a cover beside the songs", map[string]string{"cover.jpg": "its own"}, "the other one's", "its own"},
 		{"none of its own", nil, "the other one's", ""},
 		{"none of its own, and another one than the other album has", nil, "a chosen one", "a chosen one"},
+		{"a cover beside the songs, and one that an admin has chosen", map[string]string{"cover.jpg": "its own"}, string(chosen), string(chosen)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, root, year := newMockMediaService(), t.TempDir(), 1994

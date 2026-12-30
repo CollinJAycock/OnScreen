@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/onscreen/onscreen/internal/artwork"
 	"github.com/onscreen/onscreen/internal/domain/media"
 	"github.com/onscreen/onscreen/internal/mediastore"
 	"github.com/onscreen/onscreen/internal/metadata"
@@ -272,10 +273,11 @@ func (s *Scanner) redated(ctx context.Context, was *media.Item, path string, tag
 }
 
 // giveOwnCover replaces an album's cover with the one that its song at path has, or lies
-// beside. If there is none, the cover only goes if the other album has the same.
+// beside. If there is none, the cover only goes if the other album has the same. One that
+// somebody has chosen stays.
 func (s *Scanner) giveOwnCover(ctx context.Context, album *media.Item, otherID uuid.UUID, path string, tags *MusicTags, roots []string) {
 	old, picture := s.readPoster(ctx, album, roots)
-	if old == "" {
+	if old == "" || artwork.IsChosen(picture) {
 		return
 	}
 	art, _ := s.readEmbeddedArt(ctx, path)
@@ -623,7 +625,8 @@ func (s *Scanner) takeAlbumApart(ctx context.Context, libraryID, id uuid.UUID, f
 }
 
 // keepOwnCover gives an album a new cover if the one it has lies with songs that aren't
-// its own any more: that is the cover of another album.
+// its own any more: that is the cover of another album. One that somebody has chosen for
+// it goes along with its own songs.
 func (s *Scanner) keepOwnCover(ctx context.Context, id uuid.UUID, songs []media.AlbumSong, roots []string) {
 	album, err := s.media.GetItem(ctx, id)
 	if err != nil || album.PosterPath == nil || *album.PosterPath == "" {
@@ -635,10 +638,12 @@ func (s *Scanner) keepOwnCover(ctx context.Context, id uuid.UUID, songs []media.
 			return
 		}
 	}
-	if err := s.media.ClearItemArtPaths(ctx, id, true, false); err != nil {
-		s.logger.WarnContext(ctx, "clear the path of a cover failed", "album_id", id, "err", err)
-		return
+	if !s.isChosen(ctx, s.resolveArtworkPath(ctx, album.PosterPath, roots)) {
+		if err := s.media.ClearItemArtPaths(ctx, id, true, false); err != nil {
+			s.logger.WarnContext(ctx, "clear the path of a cover failed", "album_id", id, "err", err)
+			return
+		}
+		album.PosterPath = nil
 	}
-	album.PosterPath = nil
 	s.extractAlbumArt(ctx, album, songs[0].Path, roots, true)
 }

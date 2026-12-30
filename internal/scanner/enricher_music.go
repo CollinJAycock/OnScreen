@@ -139,9 +139,9 @@ func (e *Enricher) reread(ctx context.Context, item *media.Item) *media.Item {
 
 // mayReplaceCover reports whether a cover that was found goes in the place of the one that an
 // album has. That is so the first time, when it is the one from its files. After that, somebody
-// can have chosen it.
+// can have chosen it: one that doesn't say so is from an older version, or from another program.
 func (e *Enricher) mayReplaceCover(ctx context.Context, album *media.Item) bool {
-	return album.PosterPath == nil || shouldForceReenrich(ctx) || e.lastAnswer(ctx, album) == nil
+	return album.PosterPath == nil || (shouldForceReenrich(ctx) || e.lastAnswer(ctx, album) == nil) && !e.hasChosenPoster(ctx, album)
 }
 
 // archivedCover asks Cover Art Archive for an album's cover, by its MusicBrainz IDs. "" if it

@@ -60,6 +60,12 @@ type ArtworkFetcher interface {
 	// ID-qualified filename prevents cross-album collisions in flat
 	// layouts (see DownloadArtistPoster).
 	ReplacePoster(ctx context.Context, itemID uuid.UUID, url, mediaDir string) (string, error)
+	// Load downloads a picture, and ChoosePoster stores one that somebody has
+	// chosen for an item, under the same name as ReplacePoster. IsChosen tells
+	// such a one from the others.
+	Load(ctx context.Context, url string) ([]byte, error)
+	ChoosePoster(ctx context.Context, itemID uuid.UUID, picture []byte, mediaDir string) (string, error)
+	IsChosen(ctx context.Context, absPath string) bool
 	// ReplaceFanart is ReplacePoster for mediaDir/{itemID}-fanart.jpg.
 	ReplaceFanart(ctx context.Context, itemID uuid.UUID, url, mediaDir string) (string, error)
 	// ReplaceShowPoster / ReplaceShowFanart force-overwrite the bare
@@ -2220,7 +2226,7 @@ func (e *Enricher) enrichArtist(ctx context.Context, agent metadata.MusicAgent, 
 		p.Summary = &result.Biography
 	}
 	var pictureErr error
-	if result.ThumbURL != "" && artDir != "" && e.artwork != nil {
+	if result.ThumbURL != "" && artDir != "" && e.artwork != nil && !e.hasChosenPoster(ctx, item) {
 		abs, err := e.artwork.DownloadArtistPoster(ctx, item.ID, result.ThumbURL, artDir)
 		if err == nil {
 			e.setRelPath(&p.PosterPath, abs)
@@ -2748,16 +2754,12 @@ func (e *Enricher) ListPosters(ctx context.Context, itemType string, tmdbID int)
 	}
 }
 
-// SetItemPoster downloads the chosen poster URL into the item's art
-// directory and updates poster_path. Used by the manual poster-picker
-// after the user picks one of the variants from ListPosters. Works for
-// any item that has on-disk files reachable via parent traversal —
-// shows resolve to the show root directory, movies to the file's
-// containing folder, episodes to the season/show folder.
+// SetItemPoster downloads the chosen poster URL and gives it to the item
+// (ChooseItemPoster). Used by the manual poster-picker after the user
+// picks one of the variants from ListPosters.
 //
 // posterURL can be any HTTP(S) URL (TMDB image, TVDB image, or a
-// user-pasted URL); the artwork manager fetches the bytes and writes
-// them atomically over {item.id}-poster.jpg in the art directory.
+// user-pasted URL).
 func (e *Enricher) SetItemPoster(ctx context.Context, itemID uuid.UUID, posterURL string) error {
 	if e.artwork == nil {
 		return fmt.Errorf("artwork manager not configured")
@@ -2765,7 +2767,23 @@ func (e *Enricher) SetItemPoster(ctx context.Context, itemID uuid.UUID, posterUR
 	if posterURL == "" {
 		return fmt.Errorf("posterURL is required")
 	}
+	picture, err := e.artwork.Load(ctx, posterURL)
+	if err != nil {
+		return fmt.Errorf("download poster: %w", err)
+	}
+	return e.ChooseItemPoster(ctx, itemID, picture)
+}
 
+// ChooseItemPoster writes a picture that somebody has chosen for an item
+// atomically over {item.id}-poster.jpg in the item's art directory, and
+// updates poster_path. Works for any item that has on-disk files
+// reachable via parent traversal — see posterDir.
+//
+// It stays from then on, whatever its files or the providers have.
+func (e *Enricher) ChooseItemPoster(ctx context.Context, itemID uuid.UUID, picture []byte) error {
+	if e.artwork == nil {
+		return fmt.Errorf("artwork manager not configured")
+	}
 	item, err := e.updater.GetItem(ctx, itemID)
 	if err != nil {
 		return fmt.Errorf("get item %s: %w", itemID, err)
@@ -2792,33 +2810,23 @@ func (e *Enricher) SetItemPoster(ctx context.Context, itemID uuid.UUID, posterUR
 		return fmt.Errorf("no active file under item %s — can't resolve art directory", itemID)
 	}
 
-	var artDir string
-	switch item.Type {
-	case "show":
-		artDir = showDirFromFile(file.FilePath)
-	case "season":
-		// Season posters live next to the season's episodes.
-		artDir = filepath.Dir(file.FilePath)
-	default:
-		// movies, episodes, albums, etc.: drop alongside the file.
-		artDir = filepath.Dir(file.FilePath)
-	}
+	artDir := e.posterDir(ctx, item, file)
 	if artDir == "" || artDir == "." {
 		return fmt.Errorf("could not resolve art directory for item %s", itemID)
 	}
 
-	absPath, err := e.artwork.ReplacePoster(ctx, item.ID, posterURL, artDir)
+	absPath, err := e.artwork.ChoosePoster(ctx, item.ID, picture, artDir)
 	if err != nil {
-		return fmt.Errorf("download poster: %w", err)
+		return fmt.Errorf("store poster: %w", err)
 	}
 
 	rel := e.relPath(absPath)
 	if rel == "" {
-		// The downloaded file landed somewhere /artwork/* can't serve
-		// from. Surface the misconfiguration to the caller (manual
-		// poster picker UI) instead of silently writing an unservable
+		// The file landed somewhere /artwork/* can't serve from.
+		// Surface the misconfiguration to the caller (manual poster
+		// picker UI) instead of silently writing an unservable
 		// poster_path that 404s on every render.
-		return fmt.Errorf("downloaded poster %s falls outside library scan_paths", absPath)
+		return fmt.Errorf("poster %s falls outside library scan_paths", absPath)
 	}
 	// UpdateItemMetadata writes every text column it's given (a nil
 	// summary clears the summary), so carry the item's current values
@@ -2830,9 +2838,47 @@ func (e *Enricher) SetItemPoster(ctx context.Context, itemID uuid.UUID, posterUR
 	if _, err := e.updater.UpdateItemMetadata(ctx, p); err != nil {
 		return fmt.Errorf("update poster_path: %w", err)
 	}
-	e.logger.InfoContext(ctx, "poster updated via manual picker",
-		"item_id", item.ID, "poster_url", posterURL, "rel_path", rel)
+	e.logger.InfoContext(ctx, "poster chosen by hand", "item_id", item.ID, "rel_path", rel)
 	return nil
+}
+
+// posterDir is where a picture goes that somebody has chosen for an item. file is one of its own, or of
+// what is below it.
+func (e *Enricher) posterDir(ctx context.Context, item *media.Item, file *media.File) string {
+	switch item.Type {
+	case "show":
+		return showDirFromFile(file.FilePath)
+	case "artist":
+		// As one that is looked up. An album's folder can get another name.
+		return e.artistDirFromTrack(file.FilePath)
+	case "album", "audiobook":
+		// They can have several folders. The old picture is in one of them.
+		if old := e.posterFile(ctx, item); strings.HasPrefix(filepath.Base(old), item.ID.String()) {
+			return filepath.Dir(old)
+		}
+	}
+	return filepath.Dir(file.FilePath)
+}
+
+// posterFile is the file with an item's picture, or "".
+func (e *Enricher) posterFile(ctx context.Context, item *media.Item) string {
+	files, ok := e.artwork.(ExtraArtDownloader)
+	if !ok || item.PosterPath == nil || *item.PosterPath == "" || e.scanPaths == nil {
+		return ""
+	}
+	for _, root := range e.scanPaths() {
+		if path := filepath.Join(root, filepath.FromSlash(*item.PosterPath)); files.ArtFileExists(ctx, path) {
+			return path
+		}
+	}
+	return ""
+}
+
+// hasChosenPoster reports whether somebody has chosen an item's picture (ChooseItemPoster). What is
+// looked up doesn't take its place then.
+func (e *Enricher) hasChosenPoster(ctx context.Context, item *media.Item) bool {
+	path := e.posterFile(ctx, item)
+	return path != "" && e.artwork.IsChosen(ctx, path)
 }
 
 // currentMetadata is a write that changes nothing. UpdateItemMetadata stores every value it is
@@ -2906,17 +2952,13 @@ func (e *Enricher) setRelPath(dest **string, abs string) {
 //
 // The fix: if going up one level lands on a library scan root, the layout
 // is flat-album — the track's own dir IS the artist dir. Only walk up the
-// extra level when the parent isn't a scan root.
+// extra level when the parent isn't a scan root. And a track can lie in the
+// scan root itself: above that, nothing belongs to the library.
 func (e *Enricher) artistDirFromTrack(trackPath string) string {
 	dir := filepath.Dir(trackPath)
 	upOne := filepath.Dir(dir)
-	if e.scanPaths != nil {
-		cleanUp := filepath.Clean(upOne)
-		for _, root := range e.scanPaths() {
-			if filepath.Clean(root) == cleanUp {
-				return dir
-			}
-		}
+	if e.isScanRoot(upOne) || e.isScanRoot(dir) {
+		return dir
 	}
 	return upOne
 }

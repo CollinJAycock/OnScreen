@@ -1081,6 +1081,7 @@ func run() error {
 		WithAudit(auditLogger).
 		WithStreamTokenMaker(tokenMaker).
 		WithPosterPicker(metaAgent).
+		WithFilePictures(filePictures{libraries: libSvc, scanner: libScanner}).
 		WithSubtreeDeleter(&subtreeDeleter{q: gen.New(rwPool)}).
 		WithCreditsRefresher(peopleSvc).
 		WithDownloadGate(settingsSvc).

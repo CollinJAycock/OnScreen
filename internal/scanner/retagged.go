@@ -365,9 +365,14 @@ func (s *Scanner) retitledArtists(ctx context.Context, libraryID uuid.UUID) []re
 }
 
 // dropPictures deletes the pictures that were loaded for an artist's old name: they would be
-// found again under the new one. The ones that lie beside the music stay.
+// found again under the new one. The ones that lie beside the music stay, and so does one that
+// somebody has chosen: the artist gets it back.
 func (s *Scanner) dropPictures(ctx context.Context, artist *media.Item, roots []string) {
-	for _, picture := range []*string{artist.PosterPath, artist.FanartPath, artist.LogoPath, artist.BannerPath} {
+	poster := artist.PosterPath
+	if chosen := s.resolveArtworkPath(ctx, poster, roots); s.isChosen(ctx, chosen) && s.setPoster(ctx, artist, chosen, roots) {
+		poster = nil
+	}
+	for _, picture := range []*string{poster, artist.FanartPath, artist.LogoPath, artist.BannerPath} {
 		if picture == nil || !strings.HasPrefix(filepath.Base(filepath.FromSlash(*picture)), artist.ID.String()) {
 			continue
 		}

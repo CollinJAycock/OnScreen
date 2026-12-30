@@ -308,14 +308,26 @@ func (l *coverLibrary) posterOf(item *media.Item) (path, colour string) {
 	return path, map[uint32]string{r: "red", g: "green", b: "blue"}[max(r, g, b)]
 }
 
-// choose stores a picture as one that was looked up, or chosen by an admin. It can be from
-// OnScreen itself.
+// choose stores a picture as one that was looked up, or that an admin has chosen in an older version.
+// It can be from OnScreen itself.
 func (l *coverLibrary) choose(item *media.Item, folder, colour string) {
 	l.t.Helper()
 	provider := roundTrip(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(coloured(l.t, colour, 90)))}, nil
 	})
 	path, err := artwork.New(l.t.TempDir()).WithHTTPClient(&http.Client{Transport: provider}).ReplacePoster(context.Background(), item.ID, "https://pictures.test/1.jpg", l.path(folder))
+	l.stored(item, path, err)
+}
+
+// pick stores a picture as an admin's choice.
+func (l *coverLibrary) pick(item *media.Item, folder, colour string) {
+	l.t.Helper()
+	path, err := artwork.New(l.t.TempDir()).ChoosePoster(context.Background(), item.ID, coloured(l.t, colour, 90), l.path(folder))
+	l.stored(item, path, err)
+}
+
+func (l *coverLibrary) stored(item *media.Item, path string, err error) {
+	l.t.Helper()
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -376,6 +388,9 @@ func TestCovers(t *testing.T) {
 	choose := func(colour string) step {
 		return func(l *coverLibrary, album *media.Item) { l.choose(album, dir, colour) }
 	}
+	pick := func(colour string) step {
+		return func(l *coverLibrary, album *media.Item) { l.pick(album, dir, colour) }
+	}
 	older := func(colour string) step { // an older version has made the cover
 		return func(l *coverLibrary, album *media.Item) {
 			path, _ := l.posterOf(album)
@@ -433,7 +448,8 @@ func TestCovers(t *testing.T) {
 		{"in all songs that can have one", []step{all(in("red"), untagged), in("blue")}, []string{"red", "blue"}},
 
 		{"the cover of another album", []step{in("red"), all(copied("green"), in("blue"))}, []string{"red", "green"}},
-		{"an admin has chosen one", []step{in("red"), choose("green"), in("blue"), beside("blue"), again}, []string{"red", "green", "green", "green", "green"}},
+		{"an admin has chosen one", []step{in("red"), pick("green"), in("blue"), beside("blue"), again}, []string{"red", "green", "green", "green", "green"}},
+		{"an admin had chosen one in an older version", []step{in("red"), choose("green"), in("blue"), beside("blue"), again}, []string{"red", "green", "green", "green", "green"}},
 		{"one was looked up, and there is a new one beside the songs", []step{redBeside, choose("green"), beside("blue"), in("blue"), again}, []string{"red", "green", "green", "green", "green"}},
 		{"one was chosen, and its path is lost", []step{in("red"), all(choose("green"), noPath, in("blue"))}, []string{"red", "green"}},
 		{"there wasn't any, and one was looked up", []step{in(""), choose("green"), all(in("blue"), beside("blue")), again}, []string{"none", "green", "green", "green"}},
@@ -862,6 +878,20 @@ func TestKeepOwnCover(t *testing.T) {
 		if _, got := l.posterOf(album); got != want {
 			t.Errorf("the cover is %s, want %s", got, want)
 		}
+	}
+}
+
+// One that an admin has chosen is the album's own, wherever it lies.
+func TestKeepOwnCover_Chosen(t *testing.T) {
+	l := newCoverLibrary(t)
+	l.song("Weezer/Green/01 Photograph", "Weezer", "green")
+	l.scan("")
+	album := l.item("album", "Weezer")
+	l.pick(album, "Weezer/Green", "red")
+	blue := l.song("Weezer/Blue/01 Jonas", "Weezer", "blue")
+	l.s.keepOwnCover(context.Background(), album.ID, []media.AlbumSong{{Path: blue}}, []string{l.root})
+	if path, got := l.posterOf(album); got != "red" {
+		t.Errorf("the cover is %s, in %s", got, path)
 	}
 }
 

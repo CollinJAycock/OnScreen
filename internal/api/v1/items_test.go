@@ -1392,6 +1392,9 @@ func (m *mockPosterPicker) ListPosters(_ context.Context, _ string, _ int) ([]me
 func (m *mockPosterPicker) SetItemPoster(_ context.Context, _ uuid.UUID, _ string) error {
 	return m.setErr
 }
+func (m *mockPosterPicker) ChooseItemPoster(context.Context, uuid.UUID, []byte) error {
+	return m.setErr
+}
 
 // TestApplyPoster_DownloadHTTPError_Returns400 locks the contract that
 // surfaced the user-confusion bug: when the pasted URL is a Wikipedia

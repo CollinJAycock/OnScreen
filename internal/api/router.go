@@ -1613,6 +1613,7 @@ func NewRouter(h *Handlers) http.Handler {
 				r.Post("/items/{id}/match", h.Items.ApplyMatch)
 				r.Get("/items/{id}/posters", h.Items.ListPosters)
 				r.Post("/items/{id}/poster", h.Items.ApplyPoster)
+				r.Delete("/items/{id}/poster", h.Items.ResetPoster) // back to the picture in the files
 				r.Delete("/items/{id}", h.Items.Delete)
 				r.Get("/items/{id}/markers", h.Items.ListMarkers)
 				r.Put("/items/{id}/markers/{kind}", h.Items.UpsertMarker)

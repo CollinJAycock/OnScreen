@@ -9,6 +9,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/url"
+	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -40,6 +42,7 @@ type musicShelf struct {
 	away     error            // Cover Art Archive's
 	archived int              // how often it was asked
 	pictures map[uuid.UUID]string
+	chosen   map[string]bool  // where the ones of an admin are, and the others (false)
 	broken   map[string]error // pictures that can't be loaded
 	written  int              // how often an item was stored
 }
@@ -48,7 +51,7 @@ func newMusicShelf() *musicShelf {
 	return &musicShelf{
 		mockUpdater: newMockUpdater(), looked: map[uuid.UUID]time.Time{}, pictures: map[uuid.UUID]string{},
 		artists: map[string]*metadata.ArtistResult{}, albums: map[string][]metadata.AlbumResult{},
-		fails: map[string]error{}, broken: map[string]error{},
+		fails: map[string]error{}, broken: map[string]error{}, chosen: map[string]bool{},
 	}
 }
 
@@ -168,12 +171,30 @@ func (m *musicShelf) ReplacePoster(_ context.Context, id uuid.UUID, url, dir str
 	if err := m.broken[url]; err != nil {
 		return "", err
 	}
-	m.pictures[id] = url
-	return dir + "/" + id.String() + "-poster.jpg", nil
+	path := filepath.Join(dir, id.String()+"-poster.jpg")
+	m.pictures[id], m.chosen[path] = url, false
+	return path, nil
 }
 
 func (m *musicShelf) DownloadArtistPoster(ctx context.Context, id uuid.UUID, url, dir string) (string, error) {
 	return m.ReplacePoster(ctx, id, url, dir)
+}
+
+func (m *musicShelf) ChoosePoster(_ context.Context, id uuid.UUID, picture []byte, dir string) (string, error) {
+	path := filepath.Join(dir, id.String()+"-poster.jpg")
+	m.pictures[id], m.chosen[path] = string(picture), true
+	return path, nil
+}
+
+func (m *musicShelf) IsChosen(_ context.Context, path string) bool { return m.chosen[path] }
+
+func (m *musicShelf) ArtFileExists(_ context.Context, path string) bool {
+	_, ok := m.chosen[path]
+	return ok
+}
+
+func (m *musicShelf) DownloadArtFile(_ context.Context, _, path string, _ bool) (string, error) {
+	return path, nil
 }
 
 var _ MusicStore = (*musicShelf)(nil)
@@ -301,6 +322,103 @@ func TestEnrichAlbum_WhichCoverStays(t *testing.T) {
 			t.Errorf("a refresh by hand left the cover %q", *album.PosterPath)
 		}
 	})
+}
+
+// What an admin has chosen stays: also if the album is only looked up later, as new ones can be for
+// hours, and if somebody refreshes the metadata by hand. The rest of what is found is taken.
+func TestChooseItemPoster_Stays(t *testing.T) {
+	for _, looked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("looked up before: %v", looked), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := newMusicShelf()
+				m.albums["Album"] = []metadata.AlbumResult{{Name: "Album", Description: "about the album", ThumbURL: "found.jpg"}}
+				m.artists["Artist"] = &metadata.ArtistResult{Name: "Artist", Biography: "about the artist", ThumbURL: "found.jpg"}
+				artist := m.add(media.Item{Title: "Artist"}, nil)
+				album := m.add(media.Item{Title: "Album", PosterPath: ptr("files.jpg")}, artist)
+				e, both := m.server(), []*media.Item{album, artist}
+				if looked {
+					m.scan(t, e, album)
+				}
+				for _, item := range both {
+					if err := e.ChooseItemPoster(context.Background(), item.ID, []byte("chosen")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				check := func(when string) {
+					t.Helper()
+					for _, item := range both {
+						if m.pictures[item.ID] != "chosen" || !strings.HasSuffix(*item.PosterPath, item.ID.String()+"-poster.jpg") {
+							t.Errorf("%s, the %s has the picture %q at %s", when, item.Type, m.pictures[item.ID], *item.PosterPath)
+						}
+					}
+				}
+				check("at first")
+				m.scan(t, e, album)
+				if _, err := e.LookUpMusic(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				check("after a lookup")
+				time.Sleep(musicRetryAfter)
+				m.scan(t, m.server(), album)
+				check("after a month and a restart")
+				for _, item := range both {
+					item.Summary = nil
+					if err := e.EnrichItem(context.Background(), item.ID); err != nil {
+						t.Fatal(err)
+					}
+					if want := "about the " + item.Type; derefStr(item.Summary) != want {
+						t.Errorf("a refresh gives the %s the summary %q, want %q", item.Type, derefStr(item.Summary), want)
+					}
+				}
+				check("after a refresh by hand")
+			})
+		})
+	}
+}
+
+// Where a picture goes that an admin has chosen. An artist's isn't left with one of the albums, whose
+// folder can get another name. An album in two folders has one, not two.
+func TestChooseItemPoster_Place(t *testing.T) {
+	id := uuid.New()
+	own := id.String() + "-poster.jpg"
+	for _, tc := range []struct {
+		name, kind, file string
+		has              string // the picture that the item has
+		want             string // the folder
+	}{
+		{"an album", "album", "Elton John/Blue Moves/01.flac", "", "Elton John/Blue Moves"},
+		{"an album in two folders", "album", "Elton John/Blue Moves/CD2/01.flac", "Elton John/Blue Moves/CD1/" + own, "Elton John/Blue Moves/CD1"},
+		{"an album whose picture is lost", "album", "Elton John/Blue Moves/CD2/01.flac", "Elton John/Blue Moves/CD3/" + own, "Elton John/Blue Moves/CD2"},
+		{"an album with a picture that isn't only its own", "album", "Elton John/Blue Moves/01.flac", "Elton John/poster.jpg", "Elton John/Blue Moves"},
+		{"an audiobook in two folders", "audiobook", "Jane Austen/Emma vol 2/01.mp3", "Jane Austen/Emma vol 1/" + own, "Jane Austen/Emma vol 1"},
+		{"an artist", "artist", "Elton John/Blue Moves/01.flac", "", "Elton John"},
+		{"an artist whose picture lies with an album", "artist", "Elton John/Blue Moves/01.flac", "Elton John/Blue Moves/" + own, "Elton John"},
+		{"an artist without folders for the albums", "artist", "Elton John/01.flac", "", "Elton John"},
+		{"an artist without any folder", "artist", "01.flac", "", "."},
+		{"a show", "show", "Dark (2017)/Season 01/S01E01.mkv", "Dark (2017)/poster.jpg", "Dark (2017)"},
+		{"a film", "movie", "Alien (1979)/Alien.mkv", "Alien (1979)/poster.jpg", "Alien (1979)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, root := newMusicShelf(), filepath.FromSlash("/music")
+			item := &media.Item{ID: id, Type: tc.kind, Title: tc.name}
+			if tc.has != "" {
+				item.PosterPath = &tc.has
+				if !strings.Contains(tc.name, "lost") {
+					m.chosen[filepath.Join(root, filepath.FromSlash(tc.has))] = false
+				}
+			}
+			m.items[id], m.files[id] = item, []media.File{
+				{ID: uuid.New(), MediaItemID: id, FilePath: filepath.Join(root, "gone.flac"), Status: "missing"},
+				{ID: uuid.New(), MediaItemID: id, FilePath: filepath.Join(root, filepath.FromSlash(tc.file)), Status: "active"},
+			}
+			if err := m.server().ChooseItemPoster(context.Background(), id, []byte("chosen")); err != nil {
+				t.Fatal(err)
+			}
+			if want := path.Join(tc.want, own); *item.PosterPath != want {
+				t.Errorf("it is stored as %s, want %s", *item.PosterPath, want)
+			}
+		})
+	}
 }
 
 // A page that has asked for a refresh sees by the album that there was an answer, also if that is

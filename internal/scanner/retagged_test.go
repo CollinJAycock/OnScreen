@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/onscreen/onscreen/internal/artwork"
 	"github.com/onscreen/onscreen/internal/domain/media"
 	"github.com/onscreen/onscreen/internal/mediastore"
 )
@@ -137,6 +138,9 @@ func (l *taggedLibrary) FindOrCreateHierarchyItem(ctx context.Context, p media.C
 			item = l.items[item.ID]
 			if !slices.Contains(item.LockedFields, media.FieldTitle) {
 				item.Title = p.Title
+				if p.Type == "artist" {
+					item.PosterPath = nil
+				}
 			}
 			item.ParentID = p.ParentID
 			return l.GetItem(ctx, item.ID)
@@ -160,6 +164,7 @@ func TestAlbumOf_Corrected(t *testing.T) {
 		first         string                                            // the tags of "01 Tonight", without the title
 		others        map[string]string                                 // of the same album
 		more          func(l *taggedLibrary, artist, album *media.Item) // in the library
+		chosen        bool                                              // the artist's picture is an admin's
 		artist, album bool                                              // whether they are the same ones
 		want          string                                            // what they are called
 	}{
@@ -183,6 +188,8 @@ func TestAlbumOf_Corrected(t *testing.T) {
 			artist: true, album: true, want: "Elton John / Blue Moves [Remastered]"},
 		{name: "both were corrected", first: newBoth, others: map[string]string{"02 Chameleon": newBoth + "Chameleon"},
 			artist: true, album: true, want: "Elton John / Blue Moves"},
+		{name: "both were corrected, and an admin has chosen a picture of the artist", first: newBoth, others: map[string]string{"02 Chameleon": newBoth + "Chameleon"},
+			chosen: true, artist: true, album: true, want: "Elton John / Blue Moves"},
 		{name: "another album has the old name", first: newName, others: map[string]string{"02 Chameleon": newName + "Chameleon"},
 			more: func(l *taggedLibrary, artist, _ *media.Item) {
 				l.song(l.add("album", "Madman", artist), "Madman/01 Levon.flac", "Elton Jon|Madman|Levon")
@@ -221,8 +228,15 @@ func TestAlbumOf_Corrected(t *testing.T) {
 			if tc.more != nil {
 				tc.more(l, artist, album)
 			}
+			// A picture that was looked up, or one that an admin has chosen.
 			poster := "Blue Moves/" + artist.ID.String() + "-poster.jpg"
-			if err := os.WriteFile(filepath.Join(l.root, filepath.FromSlash(poster)), []byte("a picture"), 0o644); err != nil {
+			var err error
+			if tc.chosen {
+				_, err = artwork.New(t.TempDir()).ChoosePoster(context.Background(), artist.ID, coloured(t, "red", 90), filepath.Join(l.root, "Blue Moves"))
+			} else {
+				err = os.WriteFile(filepath.Join(l.root, filepath.FromSlash(poster)), []byte("a picture"), 0o644)
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			artist.PosterPath = &poster
@@ -249,8 +263,11 @@ func TestAlbumOf_Corrected(t *testing.T) {
 
 			// What was looked up under the old name goes, and is looked up again.
 			renamed := gotArtist.ID == artist.ID && gotArtist.Title != oldArtist.Title
-			if there := s.posterExists(ctx, filepath.Join(l.root, filepath.FromSlash(poster))); there == renamed {
+			if there := s.posterExists(ctx, filepath.Join(l.root, filepath.FromSlash(poster))); there != (!renamed || tc.chosen) {
 				t.Errorf("the artist's picture is there: %v", there)
+			}
+			if now := l.items[artist.ID].PosterPath; tc.chosen && (now == nil || *now != poster) {
+				t.Errorf("the artist has the picture %v", now)
 			}
 			if slices.Contains(l.forgot, artist.ID) != renamed {
 				t.Errorf("looked up again are %v", l.forgot)

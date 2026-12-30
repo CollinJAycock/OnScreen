@@ -200,6 +200,29 @@ func (m *Manager) ReplacePoster(ctx context.Context, itemID uuid.UUID, url strin
 	return m.download(ctx, url, filepath.Join(absDir, itemID.String()+"-poster.jpg"), true)
 }
 
+// ChoosePoster stores a picture that somebody has chosen for an item, as absDir/{itemID}-poster.jpg,
+// like ReplacePoster. IsChosen says so of it from then on. It is an ErrNotAPicture if it can't be read
+// as one.
+func (m *Manager) ChoosePoster(ctx context.Context, itemID uuid.UUID, picture []byte, absDir string) (string, error) {
+	picture, err := asChosen(picture)
+	if err != nil {
+		return "", err
+	}
+	return m.put(ctx, filepath.Join(absDir, itemID.String()+"-poster.jpg"), picture)
+}
+
+// IsChosen reports whether somebody has chosen the picture at absPath for its item.
+func (m *Manager) IsChosen(ctx context.Context, absPath string) bool {
+	f, err := m.Store().Open(ctx, absPath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head := make([]byte, MadeHead)
+	n, _ := io.ReadFull(f, head)
+	return IsChosen(head[:n])
+}
+
 // ReplaceFanart is ReplacePoster for absDir/{itemID}-fanart.jpg.
 func (m *Manager) ReplaceFanart(ctx context.Context, itemID uuid.UUID, url string, absDir string) (string, error) {
 	return m.download(ctx, url, filepath.Join(absDir, itemID.String()+"-fanart.jpg"), true)
@@ -269,10 +292,18 @@ func (m *Manager) download(ctx context.Context, url, absPath string, force bool)
 			return strings.ReplaceAll(absPath, `\`, "/"), nil
 		}
 	}
+	data, err := m.Load(ctx, url)
+	if err != nil {
+		return "", err
+	}
+	return m.put(ctx, absPath, asLoaded(data))
+}
 
+// Load downloads the picture at url. Nobody has looked at what that is.
+func (m *Manager) Load(ctx context.Context, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return "", fmt.Errorf("artwork download: build request: %w", err)
+		return nil, fmt.Errorf("artwork download: build request: %w", err)
 	}
 	// Wikimedia (and a few other hosts) reject the Go default
 	// "Go-http-client/1.1" UA — set a real one so user-pasted poster
@@ -281,26 +312,29 @@ func (m *Manager) download(ctx context.Context, url, absPath string, force bool)
 
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("artwork download: %w", err)
+		return nil, fmt.Errorf("artwork download: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", &DownloadHTTPError{URL: url, StatusCode: resp.StatusCode}
+		return nil, &DownloadHTTPError{URL: url, StatusCode: resp.StatusCode}
 	}
-
-	// Buffer the image (capped) and write it through the store, so artwork lands
-	// next to media on disk or in object storage. Local.Put still writes
-	// atomically (temp file + rename) and creates parent dirs.
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxArtFileBytes))
 	if err != nil {
-		return "", fmt.Errorf("artwork read: %w", err)
+		return nil, fmt.Errorf("artwork read: %w", err)
 	}
+	return data, nil
+}
+
+// put writes a picture through the store, so artwork lands next to media on disk or in object
+// storage. Local.Put still writes atomically (temp file + rename) and creates parent dirs. It
+// returns the absolute path.
+func (m *Manager) put(ctx context.Context, absPath string, data []byte) (string, error) {
 	putter, ok := m.Store().(mediastore.Putter)
 	if !ok {
 		return "", fmt.Errorf("artwork: media store is read-only, cannot write %s", absPath)
 	}
-	if err := putter.Put(ctx, absPath, asLoaded(data)); err != nil {
+	if err := putter.Put(ctx, absPath, data); err != nil {
 		return "", fmt.Errorf("artwork put: %w", err)
 	}
 

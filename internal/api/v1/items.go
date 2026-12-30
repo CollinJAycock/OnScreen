@@ -25,7 +25,6 @@ import (
 
 	"github.com/onscreen/onscreen/internal/api/middleware"
 	"github.com/onscreen/onscreen/internal/api/respond"
-	"github.com/onscreen/onscreen/internal/artwork"
 	"github.com/onscreen/onscreen/internal/audit"
 	"github.com/onscreen/onscreen/internal/auth"
 	"github.com/onscreen/onscreen/internal/contentrating"
@@ -35,7 +34,6 @@ import (
 	"github.com/onscreen/onscreen/internal/domain/watchevent"
 	"github.com/onscreen/onscreen/internal/domain/watchlimit"
 	"github.com/onscreen/onscreen/internal/ffsafe"
-	"github.com/onscreen/onscreen/internal/i18n"
 	"github.com/onscreen/onscreen/internal/intromarker"
 	"github.com/onscreen/onscreen/internal/mediastore"
 	"github.com/onscreen/onscreen/internal/metadata"
@@ -73,11 +71,13 @@ type ItemEnricher interface {
 }
 
 // ItemPosterPicker drives the manual poster-picker workflow: list every
-// poster TMDB has for a given show / movie, and download one to apply.
-// Optional — when nil, the related routes return BadRequest.
+// poster TMDB has for a given show / movie, and download one to apply, or
+// take one that was uploaded. Optional — when nil, the related routes return
+// BadRequest.
 type ItemPosterPicker interface {
 	ListPosters(ctx context.Context, itemType string, tmdbID int) ([]metadata.PosterCandidate, error)
 	SetItemPoster(ctx context.Context, itemID uuid.UUID, posterURL string) error
+	ChooseItemPoster(ctx context.Context, itemID uuid.UUID, picture []byte) error
 }
 
 // ItemSubtreeDeleter soft-deletes a media item plus everything reachable
@@ -214,6 +214,7 @@ type ItemHandler struct {
 	tokens    *auth.TokenMaker     // optional; when set, Get embeds a 24h stream token per file
 	epDB      EpisodePosterDB      // optional; when set, episode rows get the show's poster substituted (per user pref)
 	posters   ItemPosterPicker     // optional; when set, /posters and /poster routes are admin-served
+	fromFiles ItemFilePictures     // optional; when set, DELETE /poster goes back to the picture in the files
 	deleter   ItemSubtreeDeleter   // optional; when set, DELETE /items/{id} is admin-served
 	credits   ItemCreditsRefresher // optional; when set, ApplyMatch refreshes cast/crew after the match
 	dlGate    DownloadGate         // optional; when nil, downloads are allowed (test-friendly default — production wires the settings-backed gate)
@@ -2365,60 +2366,6 @@ func (h *ItemHandler) ListPosters(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	respond.Success(w, r, out)
-}
-
-// ApplyPoster handles POST /api/v1/items/{id}/poster.
-// Body: {"url": "<image url>"}. Downloads the image, writes it next to
-// the item's media files, and updates poster_path. Admin-only.
-func (h *ItemHandler) ApplyPoster(w http.ResponseWriter, r *http.Request) {
-	claims := middleware.ClaimsFromContext(r.Context())
-	if claims == nil || !claims.IsAdmin {
-		respond.Forbidden(w, r)
-		return
-	}
-	if h.posters == nil {
-		respond.BadRequestT(w, r, "error.metadata.posterPickerUnavailable", nil)
-		return
-	}
-	id, err := parseUUID(r, "id")
-	if err != nil {
-		respond.BadRequest(w, r, "invalid item id")
-		return
-	}
-	if _, err := h.media.GetItem(r.Context(), id); err != nil {
-		if errors.Is(err, media.ErrNotFound) {
-			respond.NotFound(w, r)
-			return
-		}
-		h.logger.ErrorContext(r.Context(), "get item for apply poster", "id", id, "err", err)
-		respond.InternalError(w, r)
-		return
-	}
-	var body struct {
-		URL string `json:"url"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.URL == "" {
-		respond.BadRequest(w, r, "url is required")
-		return
-	}
-	if h.audit != nil {
-		actor := claims.UserID
-		h.audit.Log(r.Context(), &actor, audit.ActionItemMatchApply, id.String(),
-			map[string]any{"poster_url": body.URL}, audit.ClientIP(r))
-	}
-	if err := h.posters.SetItemPoster(r.Context(), id, body.URL); err != nil {
-		var dlErr *artwork.DownloadHTTPError
-		if errors.As(err, &dlErr) {
-			h.logger.WarnContext(r.Context(), "apply poster: upstream non-200",
-				"id", id, "url", body.URL, "status", dlErr.StatusCode)
-			respond.BadRequestT(w, r, "error.metadata.posterURLStatus", i18n.Params{"status": dlErr.StatusCode})
-			return
-		}
-		h.logger.ErrorContext(r.Context(), "apply poster", "id", id, "url", body.URL, "err", err)
-		respond.InternalError(w, r)
-		return
-	}
-	respond.NoContent(w)
 }
 
 // Delete handles DELETE /api/v1/items/{id}. Soft-deletes the item plus

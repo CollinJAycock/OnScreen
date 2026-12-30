@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
@@ -17,6 +19,9 @@ import (
 //
 // The cover of an audiobook is only looked up if its files have none. The scan does that itself, and
 // it makes way for one from the files. So it counts as made, too.
+//
+// One that somebody has chosen says so as well (asChosen). It stays, whatever the files have, and
+// whatever is looked up.
 
 // Made says what a cover was made from.
 type Made struct {
@@ -35,6 +40,7 @@ func PictureHash(picture []byte) string {
 const (
 	madeText   = "OnScreen cover " // followed by the ID, the place and the hash
 	loadedText = "OnScreen loaded this"
+	chosenText = "OnScreen: somebody has chosen this"
 	// MadeHead is how much of a file MadeFrom has to see.
 	MadeHead = 256
 )
@@ -86,13 +92,36 @@ func (m Made) Mark(cover []byte) []byte {
 	return withComment(cover, madeText+m.Of.String()+" "+place+" "+m.Picture)
 }
 
-// asLoaded returns a picture that was loaded, so that it doesn't pass for a made one: it can be
-// a cover of this server, or of another one.
+// asLoaded returns a picture that was loaded, so that it doesn't pass for a made or a chosen one: it
+// can be a cover of this server, or of another one.
 func asLoaded(picture []byte) []byte {
-	if _, made := MadeFrom(picture); made {
+	if _, made := MadeFrom(picture); made || IsChosen(picture) {
 		return withComment(picture, loadedText)
 	}
 	return picture
+}
+
+// asChosen returns a picture that somebody has chosen for an item, with a comment that says so. Only a
+// JPEG has room for it, so others become one. What can't be read as a picture would never be shown: that
+// is an ErrNotAPicture.
+func asChosen(picture []byte) ([]byte, error) {
+	encoded, err := decodeResizeEncodeJPEG(bytes.NewReader(picture), 0, 0, jpegQuality)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrNotAPicture, err)
+	}
+	if bytes.HasPrefix(picture, []byte{0xFF, 0xD8}) {
+		encoded = picture // as good as it was
+	}
+	return withComment(encoded, chosenText), nil
+}
+
+// ErrNotAPicture is returned for a file that can't be read as a picture.
+var ErrNotAPicture = errors.New("artwork: this can't be read as a picture")
+
+// IsChosen reports whether somebody has chosen a picture for its item. head are its first MadeHead
+// bytes, or all of it.
+func IsChosen(head []byte) bool {
+	return bytes.HasPrefix(head, withComment([]byte{0xFF, 0xD8}, chosenText))
 }
 
 // withComment puts a comment at the start of a JPEG.

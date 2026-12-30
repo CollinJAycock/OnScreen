@@ -1962,13 +1962,21 @@ paths:
   /api/v1/items/{id}/poster:
     parameters: [{ $ref: '#/components/parameters/UUID' }]
     post:
-      summary: Apply a poster URL to an item
+      summary: Give an item another picture
       description: |
-        Downloads the supplied URL and writes it next to the item's
-        media files, then updates `poster_path`. URL must point at a
-        direct image (jpg / png / webp). Page URLs (IMDB mediaviewer,
-        Wikipedia file pages) are rejected with 400 + the upstream HTTP
-        status. Admin-only.
+        Either the address of a picture, which the server downloads, or the
+        picture itself. It is written next to the item's media files, and
+        `poster_path` and `updated_at` change. Nothing replaces it by itself
+        after that: no scan, and no metadata refresh of an album or artist.
+        Admin-only.
+
+        An address must lead straight to a picture (JPEG, PNG, GIF, WebP).
+        Page URLs (IMDB mediaviewer, Wikipedia file pages) are rejected.
+
+        An uploaded one is the raw request body (typed by its Content-Type)
+        or the multipart field `poster`, at most 1 MB (the API's body
+        limit: scale a photo down first). It is stored as a JPEG of at most
+        1000×1500.
       tags: [Items]
       requestBody:
         required: true
@@ -1981,15 +1989,37 @@ paths:
                 url:
                   type: string
                   format: uri
-                  description: 'Direct image URL (jpg/png/webp). Stream tokens, query strings allowed.'
+                  description: 'Direct image URL (jpg/png/gif/webp). Stream tokens, query strings allowed.'
+          image/*: { schema: { type: string, format: binary } }
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                poster: { type: string, format: binary }
       responses:
         '204': { description: Applied. }
         '400':
           description: |
-            Bad URL. Returned with `code = DOWNLOADS_DISABLED` when the
-            admin toggle is off, or with the upstream HTTP status in
-            the message when the URL didn't return an image.
+            There is no picture that the server can read: in the upload, or
+            at that address. The message says which, with the upstream HTTP
+            status if it isn't 200.
         '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '413': { description: 'PAYLOAD_TOO_LARGE: over 1 MB.' }
+    delete:
+      summary: Give an album or artist the picture from their files again
+      description: |
+        Admins only. Instead of one that was set or looked up, an album has
+        the picture in its songs again, or the `cover.jpg` beside them, and an
+        artist the `artist.jpg` in the folder above the albums. Scans follow
+        the files from then on, as before.
+      tags: [Items]
+      responses:
+        '204': { description: Done. }
+        '400': { description: 'The item is neither an album nor an artist.' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 'NO_PICTURE_IN_FILES: there is none, and the old one stays.' }
 
   /api/v1/items/{id}/watch-status:
     parameters: [{ $ref: '#/components/parameters/UUID' }]

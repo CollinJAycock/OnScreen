@@ -59,11 +59,12 @@ var artistArtFilenames = []string{
 }
 
 // picturePlace is where a picture for a cover is: in a song, or beside the songs in a folder. book is
-// set for those of an audiobook.
+// set for those of an audiobook, and artist for the folder of an artist.
 type picturePlace struct {
 	path   string
 	beside bool
 	book   bool
+	artist bool
 }
 
 // albumCover is what a scan knows about the cover of an album. That of an audiobook works in the same
@@ -375,8 +376,11 @@ func (s *Scanner) sourceOf(ctx context.Context, album uuid.UUID, known *albumCov
 func (s *Scanner) pictureAt(ctx context.Context, at picturePlace, roots []string) (picture []byte, err error) {
 	if at.beside {
 		names := albumArtFilenames
-		if at.book {
+		switch {
+		case at.book:
 			names = audiobookArtFilenames
+		case at.artist:
+			names = artistArtFilenames
 		}
 		picture, _ = s.findArt(ctx, at.path, names, roots)
 		return picture, nil
@@ -453,20 +457,121 @@ func (s *Scanner) takeArtistPicture(ctx context.Context, artist *media.Item, dir
 	}
 }
 
+// ErrNoPictureInFiles is returned by PosterFromFiles for an item whose files have none.
+var ErrNoPictureInFiles = errors.New("scanner: the files have no picture")
+
+// PosterFromFiles gives an album or an artist the picture from their files again, whatever they have now:
+// it can be one that somebody has chosen, or one that was looked up. A scan takes over a new one in the
+// files from then on. If they have none, that is an ErrNoPictureInFiles, and the old one stays.
+func (s *Scanner) PosterFromFiles(ctx context.Context, item *media.Item, roots []string) error {
+	defer s.lockPicture(item.ID)()
+	if now, err := s.media.GetItem(ctx, item.ID); err == nil {
+		item = now
+	}
+	places, err := s.picturePlaces(ctx, item, roots)
+	if err != nil {
+		return err
+	}
+	none := ErrNoPictureInFiles
+	for _, at := range places {
+		picture, err := s.pictureAt(ctx, at, roots)
+		if err != nil {
+			none = fmt.Errorf("read the picture in %s: %w", at.path, err) // there can be one
+			continue
+		}
+		cover, err := coverFrom(picture)
+		if err != nil {
+			continue // there is none, or no program can show it
+		}
+		dir := at.path
+		if !at.beside {
+			dir = filepath.Dir(at.path)
+		}
+		old, own := s.resolveArtworkPath(ctx, item.PosterPath, roots), filepath.Join(dir, item.ID.String()+"-poster.jpg")
+		if isOwn := filepath.Base(old) == filepath.Base(own); isOwn && item.Type == "album" {
+			own = old // whatever folder of the album that lies in
+		} else if !isOwn {
+			old = ""
+		}
+		if err := s.writePoster(ctx, own, artwork.Made{Of: item.ID, Beside: at.beside, Picture: artwork.PictureHash(picture)}.Mark(cover)); err != nil {
+			return fmt.Errorf("write the picture from the files: %w", err)
+		}
+		if !s.setPoster(ctx, item, own, roots) {
+			return errors.New("the path of the picture from the files can't be stored")
+		}
+		if same, ok := s.isSameFile(old, own); old != "" && ok && !same {
+			s.deletePicture(ctx, old)
+		}
+		return nil
+	}
+	return none
+}
+
+// picturePlaces lists where an album or an artist can have a picture, in the order in which the first
+// scan looks: in a song and beside it, in the next one, and so on.
+func (s *Scanner) picturePlaces(ctx context.Context, item *media.Item, roots []string) (places []picturePlace, err error) {
+	albums := []uuid.UUID{item.ID}
+	if item.Type == "artist" {
+		below, err := s.media.ListChildren(ctx, item.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list the albums of an artist: %w", err)
+		}
+		albums = nil
+		for _, child := range below {
+			if child.Type == "album" {
+				albums = append(albums, child.ID)
+			}
+		}
+	}
+	songs, err := s.media.ListAlbumSongs(ctx, albums)
+	if err != nil {
+		return nil, fmt.Errorf("list the songs of an album: %w", err)
+	}
+	folders := map[string]bool{}
+	for _, path := range pathsOf(songs) {
+		dir := filepath.Dir(path)
+		if item.Type == "artist" {
+			dir = filepath.Dir(dir)
+		} else {
+			places = append(places, picturePlace{path: path})
+		}
+		if !folders[dir] && (item.Type != "artist" || !isLibraryRoot(dir, roots)) {
+			folders[dir] = true
+			places = append(places, picturePlace{path: dir, beside: true, artist: item.Type == "artist"})
+		}
+	}
+	return places, nil
+}
+
+// isChosen reports whether somebody has chosen the picture at path for its item.
+func (s *Scanner) isChosen(ctx context.Context, path string) bool {
+	head, _ := s.headOf(ctx, path)
+	return artwork.IsChosen(head)
+}
+
 // madeFrom reads what the picture of an item at path was made from. false if a scan hasn't made it.
 func (s *Scanner) madeFrom(ctx context.Context, path string, item uuid.UUID) (artwork.Made, bool) {
-	if path == "" {
+	head, ok := s.headOf(ctx, path)
+	if !ok {
 		return artwork.Made{}, false
+	}
+	made, ok := artwork.MadeFrom(head)
+	return made, ok && (made.Of == item || made.Of == uuid.Nil)
+}
+
+// headOf reads as much of a picture as tells where it is from.
+func (s *Scanner) headOf(ctx context.Context, path string) (head []byte, ok bool) {
+	if path == "" {
+		return nil, false
 	}
 	f, err := s.mediaStore().Open(ctx, path)
 	if err != nil {
-		return artwork.Made{}, false
+		return nil, false
 	}
 	defer f.Close()
-	head := make([]byte, artwork.MadeHead)
+	head = make([]byte, artwork.MadeHead)
 	n, _ := io.ReadFull(f, head)
-	made, ok := artwork.MadeFrom(head[:n])
-	return made, ok && (made.Of == item || made.Of == uuid.Nil)
+	return head[:n], true
 }
 
 // makePoster gives an item a picture that it makes from another one, and writes it to path. old is
