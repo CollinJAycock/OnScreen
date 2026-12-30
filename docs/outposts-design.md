@@ -1,7 +1,8 @@
 # Outposts: design
 
-Status: **draft 3, 2026-12-30.** All seven questions are
-[decided](#decisions). Being built: phase 0, on `claude/link-2-browse`.
+Status: **draft 3, 2026-12-30.** All questions are [decided](#decisions). Phase 0
+is in main. Being built: phase 1. Setup codes and households work, and so does
+the answer to who may see what; the outpost itself comes next.
 
 An outpost is a small OnScreen server in someone's home. It belongs to one
 **household** with accounts on your server, and keeps part of what they can
@@ -134,6 +135,12 @@ it.
 - TVs stay signed in for 30 days after last use, as today, offline too.
 - History, favorites and ratings stay private to each account, as on the main
   server.
+- **Sign-ins must survive a wrong clock.** A sign-in is valid from the moment it is
+  made, for 30 days. A small box often starts with an old date and puts it right
+  once it has internet, which can be a jump of weeks: a step back makes a sign-in
+  "not valid yet", and a big step forward ends it. So on an outpost they go by how
+  long the box has been running as well. Seen on 2026-12-30: a step back of one
+  second was enough for a refusal.
 - A changed password, a new rating limit or a closed account reaches the
   outpost when it's next online. When someone moves out, the admin takes their
   account off, and their data on the box is deleted.
@@ -254,7 +261,7 @@ Each is its own pull request, off by default until all of them are in.
 
 | Phase | Contents | Size |
 |---|---|---|
-| **0. Linked servers, phase 2** | The catalog copy. In progress on `claude/link-2-browse`: up to date with main since 2026-12-30, and its tests pass. Still to do: two whole servers end to end, and a security review | L |
+| **0. Linked servers, phase 2** | The catalog copy. In main since 2026-12-30 (#447) | L |
 | **1. Pair** | The outpost setting and its first page, a link with a list of accounts, the catalog with who may see what, signing in on- and offline | L |
 | **2. Keep and play** | The lists, taking turns, copying, space, playing from the box, the check for each TV, lists while offline | L |
 | **3. History** | Both ways, clocks, scrobbles, limits | M |
