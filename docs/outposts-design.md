@@ -1,7 +1,7 @@
 # Outposts: design
 
-Status: **draft 2, 2026-12-30.** Three questions are [decided](#decisions), four
-are [still open](#open-questions). Nothing is built yet.
+Status: **draft 3, 2026-12-30.** All seven questions are
+[decided](#decisions). Being built: phase 0, on `claude/link-2-browse`.
 
 An outpost is a small OnScreen server in someone's home. It belongs to one
 **household** with accounts on your server, and keeps part of what they can
@@ -39,17 +39,14 @@ Settled 2026-12-30:
 2. **A title plays from the outpost if it has it and can stream it to that
    device.** Otherwise it comes from the main server.
 3. **Kept files are the originals.** No smaller copies.
-
-## Open questions
-
-Each has a recommendation; the rest of this document assumes it.
-
-| # | Question | Recommendation |
-|---|---|---|
-| 4 | **Who picks what's kept?** | OnScreen does, from what each person is watching. Everyone can pin titles |
-| 5 | **Who looks after the box in the home?** | One account that the admin names. It sets space, hours and speed, and can disconnect the box |
-| 6 | **What if an outpost never comes back online?** | Its files lock after 60 days without contact. The admin can change that or turn it off |
-| 7 | **Can the household add its own films to it?** | No. It would need backups, scanning and an admin of its own. That's a normal OnScreen server, linked |
+4. **OnScreen picks what's kept,** from what each person is watching. Everyone can
+   pin titles.
+5. **One account looks after the box in the home.** The admin names it. It sets
+   space, hours and speed, and can disconnect the box.
+6. **An outpost that never comes back online locks its files after 60 days**
+   without contact. The admin can change that or turn it off.
+7. **No films of the household's own on it.** That would need backups, scanning
+   and an admin of its own, which is a normal OnScreen server, linked.
 
 ## 1. What it's like to use
 
@@ -255,7 +252,7 @@ Each is its own pull request, off by default until all of them are in.
 
 | Phase | Contents | Size |
 |---|---|---|
-| **0. Linked servers, phase 2** | The catalog copy. Work in progress on `claude/link-2-browse`: it compiles, but is neither tested nor reviewed | L |
+| **0. Linked servers, phase 2** | The catalog copy. In progress on `claude/link-2-browse`: up to date with main since 2026-12-30, and its tests pass. Still to do: two whole servers end to end, and a security review | L |
 | **1. Pair** | The outpost setting and its first page, a link with a list of accounts, the catalog with who may see what, signing in on- and offline | L |
 | **2. Keep and play** | The lists, taking turns, copying, space, playing from the box, the check for each TV, lists while offline | L |
 | **3. History** | Both ways, clocks, scrobbles, limits | M |
