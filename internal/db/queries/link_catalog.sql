@@ -7,6 +7,9 @@
 -- name: ListLinkShares :many
 SELECT * FROM link_shares WHERE link_id = $1 ORDER BY created_at, library_id;
 
+-- name: RenameLinkedLibrary :exec
+UPDATE libraries SET name = sqlc.arg(name), updated_at = now() WHERE id = sqlc.arg(id) AND link_id IS NOT NULL;
+
 -- name: LockActiveLink :one
 -- Before the shares of a link are replaced: no rows when it has ended. It can't
 -- end until they are saved, so nothing is left behind for the next time the two
@@ -127,7 +130,8 @@ JOIN media_items mi ON mi.id = seen.id;
 -- back as well: it only says when to look, never what is there.
 --
 -- For an outpost it is another one as well when somebody of the household may see
--- more, or less, than before.
+-- more, or less, than before, or was renamed or has another password. (It never
+-- leaves this server.)
 WITH libs AS (
     SELECT mi.library_id, count(*) AS titles, max(mi.updated_at) AS latest
     FROM media_items mi
@@ -135,12 +139,27 @@ WITH libs AS (
       AND mi.library_id IN (SELECT lv.library_id FROM link_viewers lv)
     GROUP BY mi.library_id
 )
-SELECT v.link_id, string_agg(concat_ws(' ', v.library_id, v.user_id, v.max_rating, v.blocked_labels, v.allowed_labels, libs.titles, libs.latest), ','
-                             ORDER BY v.library_id, v.user_id)::text AS mark
-FROM link_viewers v
-JOIN links k ON k.id = v.link_id AND k.status = 'active'
+SELECT k.id AS link_id,
+       (COALESCE(string_agg(concat_ws(' ', v.library_id, v.user_id, v.max_rating, v.blocked_labels, v.allowed_labels, libs.titles, libs.latest), ','
+                            ORDER BY v.library_id, v.user_id), '')
+        || COALESCE((SELECT md5(string_agg(concat_ws(' ', u.id, u.username, a.caretaker, u.password_hash, u.pin), ',' ORDER BY u.id))
+                     FROM link_accounts a JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
+                     WHERE a.link_id = k.id), ''))::text AS mark
+FROM links k
+LEFT JOIN link_viewers v ON v.link_id = k.id
 LEFT JOIN libs ON libs.library_id = v.library_id
-GROUP BY v.link_id;
+WHERE k.status = 'active'
+GROUP BY k.id;
+
+-- name: ListHousehold :many
+-- The people an outpost is for: its accounts and their profiles.
+SELECT u.id, u.parent_user_id, u.username, (a.caretaker AND u.id = a.user_id)::boolean AS caretaker,
+       u.max_content_rating, u.password_hash, u.pin, u.preferred_audio_lang, u.preferred_subtitle_lang
+FROM link_accounts a
+JOIN links k ON k.id = a.link_id AND k.kind = 'outpost' AND k.status = 'active'
+JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
+WHERE a.link_id = $1
+ORDER BY u.parent_user_id NULLS FIRST, u.username;
 
 -- name: CountSharedTopLevel :many
 -- How many films, shows or artists each shared library has, for the offer.

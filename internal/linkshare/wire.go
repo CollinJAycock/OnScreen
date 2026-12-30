@@ -55,6 +55,8 @@ type Offer struct {
 	Name  string    `json:"name"`
 	Type  string    `json:"type"`
 	Items int       `json:"items"`
+	// Viewers, for an outpost, are those of the household who can open it.
+	Viewers []uuid.UUID `json:"viewers,omitempty"`
 }
 
 // libraryTypes are the kinds of library links carry, and the kinds of title
@@ -224,6 +226,9 @@ type item struct {
 
 	Added   time.Time `json:"added"`
 	Updated time.Time `json:"updated"`
+
+	// Viewers, for an outpost, are those of the household who may see it.
+	Viewers []uuid.UUID `json:"viewers,omitempty"`
 
 	// Art has a short tag for each picture there is. A new tag is a new
 	// picture.

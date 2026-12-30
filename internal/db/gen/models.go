@@ -638,6 +638,13 @@ type NotificationAgent struct {
 	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
 }
 
+type OutpostPerson struct {
+	UserID      uuid.UUID `json:"user_id"`
+	Caretaker   bool      `json:"caretaker"`
+	PasswordTag string    `json:"password_tag"`
+	PinTag      string    `json:"pin_tag"`
+}
+
 type PasswordResetToken struct {
 	ID        uuid.UUID          `json:"id"`
 	UserID    uuid.UUID          `json:"user_id"`

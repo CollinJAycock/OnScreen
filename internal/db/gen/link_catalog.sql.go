@@ -1040,6 +1040,59 @@ func (q *Queries) ListEpisodeNumbers(ctx context.Context, arg ListEpisodeNumbers
 	return items, nil
 }
 
+const listHousehold = `-- name: ListHousehold :many
+SELECT u.id, u.parent_user_id, u.username, (a.caretaker AND u.id = a.user_id)::boolean AS caretaker,
+       u.max_content_rating, u.password_hash, u.pin, u.preferred_audio_lang, u.preferred_subtitle_lang
+FROM link_accounts a
+JOIN links k ON k.id = a.link_id AND k.kind = 'outpost' AND k.status = 'active'
+JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
+WHERE a.link_id = $1
+ORDER BY u.parent_user_id NULLS FIRST, u.username
+`
+
+type ListHouseholdRow struct {
+	ID                    uuid.UUID   `json:"id"`
+	ParentUserID          pgtype.UUID `json:"parent_user_id"`
+	Username              string      `json:"username"`
+	Caretaker             bool        `json:"caretaker"`
+	MaxContentRating      *string     `json:"max_content_rating"`
+	PasswordHash          *string     `json:"password_hash"`
+	Pin                   *string     `json:"pin"`
+	PreferredAudioLang    *string     `json:"preferred_audio_lang"`
+	PreferredSubtitleLang *string     `json:"preferred_subtitle_lang"`
+}
+
+// The people an outpost is for: its accounts and their profiles.
+func (q *Queries) ListHousehold(ctx context.Context, linkID uuid.UUID) ([]ListHouseholdRow, error) {
+	rows, err := q.db.Query(ctx, listHousehold, linkID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListHouseholdRow{}
+	for rows.Next() {
+		var i ListHouseholdRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ParentUserID,
+			&i.Username,
+			&i.Caretaker,
+			&i.MaxContentRating,
+			&i.PasswordHash,
+			&i.Pin,
+			&i.PreferredAudioLang,
+			&i.PreferredSubtitleLang,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLibrariesInsteadOfLinked = `-- name: ListLibrariesInsteadOfLinked :many
 
 SELECT l.id FROM libraries l
@@ -1457,12 +1510,17 @@ WITH libs AS (
       AND mi.library_id IN (SELECT lv.library_id FROM link_viewers lv)
     GROUP BY mi.library_id
 )
-SELECT v.link_id, string_agg(concat_ws(' ', v.library_id, v.user_id, v.max_rating, v.blocked_labels, v.allowed_labels, libs.titles, libs.latest), ','
-                             ORDER BY v.library_id, v.user_id)::text AS mark
-FROM link_viewers v
-JOIN links k ON k.id = v.link_id AND k.status = 'active'
+SELECT k.id AS link_id,
+       (COALESCE(string_agg(concat_ws(' ', v.library_id, v.user_id, v.max_rating, v.blocked_labels, v.allowed_labels, libs.titles, libs.latest), ','
+                            ORDER BY v.library_id, v.user_id), '')
+        || COALESCE((SELECT md5(string_agg(concat_ws(' ', u.id, u.username, a.caretaker, u.password_hash, u.pin), ',' ORDER BY u.id))
+                     FROM link_accounts a JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
+                     WHERE a.link_id = k.id), ''))::text AS mark
+FROM links k
+LEFT JOIN link_viewers v ON v.link_id = k.id
 LEFT JOIN libs ON libs.library_id = v.library_id
-GROUP BY v.link_id
+WHERE k.status = 'active'
+GROUP BY k.id
 `
 
 type ListSharedContentMarksRow struct {
@@ -1475,7 +1533,8 @@ type ListSharedContentMarksRow struct {
 // back as well: it only says when to look, never what is there.
 //
 // For an outpost it is another one as well when somebody of the household may see
-// more, or less, than before.
+// more, or less, than before, or was renamed or has another password. (It never
+// leaves this server.)
 func (q *Queries) ListSharedContentMarks(ctx context.Context) ([]ListSharedContentMarksRow, error) {
 	rows, err := q.db.Query(ctx, listSharedContentMarks)
 	if err != nil {
@@ -1709,6 +1768,20 @@ type RemoveLinkedItemsParams struct {
 // DeleteLinkedLeftovers then removes those nobody here has anything on.
 func (q *Queries) RemoveLinkedItems(ctx context.Context, arg RemoveLinkedItemsParams) error {
 	_, err := q.db.Exec(ctx, removeLinkedItems, arg.LibraryID, arg.Ids)
+	return err
+}
+
+const renameLinkedLibrary = `-- name: RenameLinkedLibrary :exec
+UPDATE libraries SET name = $1, updated_at = now() WHERE id = $2 AND link_id IS NOT NULL
+`
+
+type RenameLinkedLibraryParams struct {
+	Name string    `json:"name"`
+	ID   uuid.UUID `json:"id"`
+}
+
+func (q *Queries) RenameLinkedLibrary(ctx context.Context, arg RenameLinkedLibraryParams) error {
+	_, err := q.db.Exec(ctx, renameLinkedLibrary, arg.Name, arg.ID)
 	return err
 }
 

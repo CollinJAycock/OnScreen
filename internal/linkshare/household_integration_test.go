@@ -13,6 +13,7 @@ import (
 
 	"github.com/onscreen/onscreen/internal/contentrating"
 	"github.com/onscreen/onscreen/internal/db/gen"
+	"github.com/onscreen/onscreen/internal/link"
 )
 
 // household makes the other end of the rig's link an outpost, and gives it people
@@ -198,5 +199,146 @@ func TestHousehold_KindsStayApart(t *testing.T) {
 	rows, err := gen.New(r.b).ListSharedItems(context.Background(), gen.ListSharedItemsParams{Salt: "x", LinkID: r.linkB, LibraryID: pgtype.UUID{Bytes: r.lib, Valid: true}})
 	if err != nil || len(rows) != 1 || len(rows[0].Viewers) != 0 {
 		t.Errorf("another admin's server: %+v, %v; want one title and no people", rows, err)
+	}
+}
+
+// outpost makes the rig's a side an outpost of b, with the household.
+func (r *rig) outpost() map[string]uuid.UUID {
+	r.t.Helper()
+	people := r.household()
+	r.exec(r.a, `UPDATE links SET kind = 'main'`)
+	r.wire.peer.Kind = link.KindOutpost
+	return people
+}
+
+// sees lists what somebody is shown on the outpost: its own rules for libraries and
+// labels, which every page goes by.
+func (r *rig) sees(user uuid.UUID) string {
+	r.t.Helper()
+	return query[string](r.t, r.a, `SELECT COALESCE(string_agg(mi.title, ', ' ORDER BY mi.title), '')
+		FROM users u, media_items mi JOIN libraries l ON l.id = mi.library_id
+		WHERE u.id = $1 AND mi.deleted_at IS NULL AND l.deleted_at IS NULL
+		  AND (NOT l.is_private OR EXISTS (SELECT 1 FROM library_access la WHERE la.library_id = l.id AND la.user_id = u.id))
+		  AND media_item_id_labels_permitted(mi.id, u.blocked_labels, u.allowed_labels)`, user)
+}
+
+func (r *rig) people() string {
+	r.t.Helper()
+	return query[string](r.t, r.a, `SELECT COALESCE(string_agg(username || CASE WHEN is_admin THEN '!' ELSE '' END, ' ' ORDER BY username), '') FROM users`)
+}
+
+// Each of the household is shown on the outpost exactly what the main server shows
+// them, whatever changes.
+func TestOutpost_ShowsWhatTheMainServerShows(t *testing.T) {
+	r := newRig(t, "movie")
+	people := r.outpost()
+	private := r.library(r.b, "movie")
+	r.exec(r.b, `UPDATE libraries SET is_private = (id = $1)`, private)
+	r.exec(r.b, `INSERT INTO library_access (user_id, library_id) VALUES ($1, $2)`, people["anna"], private)
+	shows := r.library(r.b, "show")
+	r.add(r.b, r.lib, "movie", "Bear", nil, 0, `content_rating = 'PG'`)
+	r.add(r.b, r.lib, "movie", "Heat", nil, 0, `content_rating = 'R'`)
+	r.add(r.b, r.lib, "movie", "Tape", nil, 0, `content_rating = 'PG', labels = '{private}'`)
+	r.add(r.b, r.lib, "movie", "Picnic", nil, 0, `content_rating = 'G', labels = '{family}'`)
+	r.add(r.b, private, "movie", "Secret", nil, 0, `content_rating = 'PG'`)
+	show := r.add(r.b, shows, "show", "Show", nil, 0, `content_rating = 'TV-PG'`)
+	season := r.add(r.b, shows, "season", "Show 1", &show, 1, "")
+	r.add(r.b, shows, "episode", "Show 1x1", &season, 1, "")
+	r.add(r.b, shows, "episode", "Show 1x2", &season, 2, `content_rating = 'TV-MA'`)
+
+	compare := func(when string, want map[string]string) {
+		t.Helper()
+		r.sync.Sync(t.Context())
+		if t.Failed() {
+			return
+		}
+		main := r.viewers(people)
+		for name, id := range people {
+			var there []string
+			for title, who := range main {
+				if slices.Contains(strings.Fields(who), name) {
+					there = append(there, title)
+				}
+			}
+			slices.Sort(there)
+			here := r.sees(id)
+			if here != strings.Join(there, ", ") {
+				t.Errorf("%s: %s sees %q, on the main server %q", when, name, here, strings.Join(there, ", "))
+			}
+			if w, ok := want[name]; ok && here != w {
+				t.Errorf("%s: %s sees %q, want %q", when, name, here, w)
+			}
+		}
+	}
+	compare("set up", map[string]string{
+		"anna": "Bear, Heat, Picnic, Secret, Show, Show 1, Show 1x1, Show 1x2, Tape", "ben": "Bear, Heat, Picnic, Show, Show 1, Show 1x1, Show 1x2",
+		"kid": "Bear, Picnic, Secret, Show, Show 1, Show 1x1, Tape", "teen": "Picnic", "stranger": "",
+	})
+	if got := r.people(); got != "anna ben kid teen" {
+		t.Errorf("accounts on the outpost: %q; want the household, and nobody an admin", got)
+	}
+	if n := query[int](t, r.a, `SELECT count(*) FROM users WHERE password_hash IS NOT NULL OR email IS NOT NULL`); n != 0 {
+		t.Errorf("%d accounts came with a password or an e-mail address", n)
+	}
+
+	// Somebody new: the titles they may not see are the same ones as before for the
+	// main server, so they aren't sent again.
+	r.exec(r.b, `INSERT INTO users (username, parent_user_id, max_content_rating) VALUES ('baby', $1, 'PG')`, people["anna"])
+	people["baby"] = query[uuid.UUID](t, r.b, `SELECT id FROM users WHERE username = 'baby'`)
+	compare("a profile more", map[string]string{"baby": "Bear, Picnic, Secret, Show, Show 1, Show 1x1, Tape"}) // and not the episode for adults
+
+	r.exec(r.b, `UPDATE users SET max_content_rating = 'G' WHERE username = 'kid'`)
+	compare("a lower limit", map[string]string{"kid": "Picnic"})
+	r.exec(r.b, `UPDATE users SET max_content_rating = NULL WHERE username = 'kid'`)
+	compare("no limit", map[string]string{"kid": "Bear, Heat, Picnic, Secret, Show, Show 1, Show 1x1, Show 1x2, Tape"})
+	r.exec(r.b, `DELETE FROM library_access`)
+	compare("no access to the private library", map[string]string{"anna": "Bear, Heat, Picnic, Show, Show 1, Show 1x1, Show 1x2, Tape"})
+	if n := query[int](t, r.a, `SELECT count(*) FROM libraries WHERE deleted_at IS NULL`); n != 2 {
+		t.Errorf("%d libraries on the outpost, want the 2 that somebody can open", n)
+	}
+	r.exec(r.b, `UPDATE media_items SET labels = '{private}' WHERE title = 'Show 1x1'`)
+	compare("an episode that is labelled", map[string]string{"ben": "Bear, Heat, Picnic, Show, Show 1, Show 1x2"})
+
+	r.exec(r.b, `DELETE FROM link_accounts WHERE user_id = $1`, people["ben"])
+	delete(people, "ben")
+	compare("ben moves out", nil)
+	if got := r.people(); got != "anna baby kid teen" {
+		t.Errorf("accounts after ben moved out: %q", got)
+	}
+
+	// The main server ends it: nobody and nothing stays.
+	r.exec(r.a, `UPDATE links SET status = 'ended'`)
+	r.sync.Sync(t.Context())
+	if got := r.people(); got != "" || r.titles() != "" {
+		t.Errorf("after the end: accounts %q, titles %q", got, r.titles())
+	}
+}
+
+// Somebody who joined while the copy didn't get through isn't let in to titles that
+// say nothing about them.
+func TestOutpost_NewPersonWhenTheCopyFails(t *testing.T) {
+	r := newRig(t, "movie")
+	people := r.outpost()
+	r.exec(r.b, `UPDATE libraries SET is_private = false`)
+	r.add(r.b, r.lib, "movie", "Bear", nil, 0, `content_rating = 'PG'`)
+	r.add(r.b, r.lib, "movie", "Heat", nil, 0, `content_rating = 'R'`)
+	r.sync.Sync(t.Context())
+	r.exec(r.b, `INSERT INTO users (username, parent_user_id, max_content_rating) VALUES ('baby', $1, 'PG')`, people["anna"])
+	r.wire.edit = func(path string, body []byte) []byte {
+		if path == pathItems {
+			return []byte(`{"items":[]}`)
+		}
+		return body
+	}
+	r.sync.Sync(t.Context())
+	baby := query[uuid.UUID](t, r.a, `SELECT id FROM users WHERE username = 'baby'`)
+	if got := r.sees(baby); got != "" {
+		t.Errorf("sees %q before the titles were copied again, want nothing", got)
+	}
+	r.wire.edit = nil
+	r.sync.setTag(query[uuid.UUID](t, r.a, `SELECT id FROM libraries WHERE link_id IS NOT NULL AND deleted_at IS NULL`), "")
+	r.sync.Sync(t.Context())
+	if got := r.sees(baby); got != "Bear" {
+		t.Errorf("sees %q after that, want Bear", got)
 	}
 }

@@ -108,6 +108,9 @@ type Syncer struct {
 	swept  map[uuid.UUID]bool
 	copied map[uuid.UUID]*copied
 	names  time.Time // when unused people and studios were last removed
+	// people: on an outpost, the household as of the last pass. Titles are
+	// labelled for them.
+	people map[uuid.UUID][]uuid.UUID
 }
 
 // copied is how much was copied into a library since a time.
@@ -129,7 +132,7 @@ var everyLink = uuid.Nil
 func NewSyncer(pool *pgxpool.Pool, links Links, conn Conn, libraries Libraries, art *ArtCache, hooks Hooks, log *slog.Logger) *Syncer {
 	return &Syncer{pool: pool, q: gen.New(pool), links: links, conn: conn, libraries: libraries, art: art, hooks: hooks,
 		log: log, every: syncEvery, wake: make(chan struct{}, 1), slots: make(chan struct{}, 4), due: map[uuid.UUID]bool{},
-		busy: map[uuid.UUID]bool{}, told: map[uuid.UUID]*told{}, tags: map[uuid.UUID]string{}, dirty: map[uuid.UUID]bool{},
+		busy: map[uuid.UUID]bool{}, told: map[uuid.UUID]*told{}, tags: map[uuid.UUID]string{}, dirty: map[uuid.UUID]bool{}, people: map[uuid.UUID][]uuid.UUID{},
 		swept: map[uuid.UUID]bool{}, copied: map[uuid.UUID]*copied{}}
 }
 
@@ -237,6 +240,14 @@ func (s *Syncer) start(ctx context.Context, due map[uuid.UUID]bool) {
 	if err != nil {
 		s.warn(ctx, "list linked servers", err)
 		return
+	}
+	if !slices.ContainsFunc(peers, func(p link.Peer) bool { return p.Kind == link.KindMain && p.Status != link.StatusEnded }) {
+		// Not an outpost, or not any more: then nobody lives here either.
+		if gone, err := s.q.DeleteOutpostPeopleExcept(ctx, []uuid.UUID{}); err != nil {
+			s.warn(ctx, "remove the household", err)
+		} else if len(gone) > 0 {
+			s.log.InfoContext(ctx, "outpost: disconnected, the household is removed", "people", len(gone))
+		}
 	}
 	for _, p := range peers {
 		if p.Status == link.StatusActive && (due[everyLink] || due[p.ID]) {
@@ -365,6 +376,18 @@ func (s *Syncer) peer(ctx context.Context, p link.Peer, libs []gen.ListLinkedLib
 	if err != nil {
 		s.warn(ctx, "keep what is shared", err, "server", p.DisplayName())
 	}
+	if p.Kind == link.KindMain {
+		if err := s.main(ctx, p, offers); err != nil && !errors.Is(err, link.ErrNotConnected) && ctx.Err() == nil {
+			s.warn(ctx, "follow the main server", err)
+		}
+		return
+	}
+	s.copyLibraries(ctx, p, libs, offers)
+}
+
+// copyLibraries copies what is offered of a server's libraries that are used here.
+func (s *Syncer) copyLibraries(ctx context.Context, p link.Peer, libs []gen.ListLinkedLibrariesRow, offers []Offer) {
+	var err error
 	for _, l := range libs {
 		if ctx.Err() != nil {
 			return
@@ -787,6 +810,7 @@ func (s *Syncer) page(ctx context.Context, p link.Peer, l gen.ListLinkedLibrarie
 // one whose parent isn't here.
 func (s *Syncer) store(ctx context.Context, p link.Peer, library uuid.UUID, items []ready) (int, error) {
 	stored := 0
+	people := s.household(p.ID)
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		took := map[int]bool{} // which statements in the batch say so
 		batch := &pgx.Batch{}
@@ -812,6 +836,9 @@ func (s *Syncer) store(ctx context.Context, p link.Peer, library uuid.UUID, item
 				row.ImdbRating, row.ImdbVotes, row.RottenTomatoes, row.Metacritic = e.IMDBRating, e.IMDBVotes, e.RottenTomatoes, e.Metacritic
 			}
 			_ = q.UpsertLinkItem(ctx, row)
+			if people != nil {
+				_ = q.SetOutpostLabels(ctx, gen.SetOutpostLabelsParams{ID: it.id, Labels: labelsFor(people, it.Viewers)})
+			}
 		}
 		_ = q.ClearLinkedDetails(ctx, ids)
 		_ = q.DeleteLinkedFilesExcept(ctx, gen.DeleteLinkedFilesExceptParams{LibraryID: library, ItemIds: ids, Keep: keep})

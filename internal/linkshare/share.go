@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"path"
 	"path/filepath"
@@ -43,6 +44,9 @@ type Share struct {
 	folders func(ctx context.Context, library uuid.UUID) []string
 	// changed is told that a linked server says its shares have changed.
 	changed func(p link.Peer)
+	// accounts answers for the people of an outpost's household; see
+	// WithAccounts.
+	accounts Accounts
 	// salt goes into every hash; see ListSharedItems.
 	salt string
 	log  *slog.Logger
@@ -106,6 +110,10 @@ func (s *Share) Handler(p link.Peer) http.Handler {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	if p.Kind == link.KindOutpost {
+		mux.HandleFunc("GET "+pathHousehold, func(w http.ResponseWriter, r *http.Request) { s.household(w, r, p) })
+		mux.HandleFunc("POST "+pathSignIn, func(w http.ResponseWriter, r *http.Request) { s.signIn(w, r, p) })
+	}
 	a := s.allowance(p.ID)
 	out := http.NewServeMux()
 	out.Handle("/", limited(a.rate, a.slots, mux))
@@ -153,7 +161,7 @@ func (s *Share) libraries(w http.ResponseWriter, r *http.Request, p link.Peer) {
 	}
 	out := make([]Offer, 0, len(rows))
 	for _, l := range rows {
-		o := Offer{ID: l.ID, Name: l.Name, Type: l.Type}
+		o := Offer{ID: l.ID, Name: l.Name, Type: l.Type, Viewers: l.Viewers}
 		for _, c := range counts {
 			if c.LibraryID == l.ID {
 				o.Items = int(c.Items)
@@ -225,8 +233,8 @@ func (s *Share) seal(id uuid.UUID, hash int64) int64 {
 	return int64(binary.BigEndian.Uint64(h.Sum(nil)))         //nolint:gosec // G115: the same
 }
 
-// visible narrows ids down to the titles p may see.
-func (s *Share) visible(ctx context.Context, p link.Peer, ids []uuid.UUID) ([]uuid.UUID, error) {
+// visible narrows ids down to the titles p may see, and says who may see each.
+func (s *Share) visible(ctx context.Context, p link.Peer, ids []uuid.UUID) (map[uuid.UUID][]uuid.UUID, error) {
 	if len(ids) == 0 {
 		return nil, nil // to the query, no ids means every title
 	}
@@ -234,9 +242,9 @@ func (s *Share) visible(ctx context.Context, p link.Peer, ids []uuid.UUID) ([]uu
 	if err != nil {
 		return nil, err
 	}
-	out := make([]uuid.UUID, len(rows))
-	for i, r := range rows {
-		out[i] = r.ID
+	out := make(map[uuid.UUID][]uuid.UUID, len(rows))
+	for _, r := range rows {
+		out[r.ID] = r.Viewers
 	}
 	return out, nil
 }
@@ -249,12 +257,12 @@ func (s *Share) items(w http.ResponseWriter, r *http.Request, p link.Peer) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	ids, err := s.visible(r.Context(), p, req.IDs)
+	visible, err := s.visible(r.Context(), p, req.IDs)
 	if err != nil {
 		s.fail(w, r, p, "read shared titles", err)
 		return
 	}
-	out, err := s.load(r.Context(), p, ids)
+	out, err := s.load(r.Context(), p, visible)
 	if err != nil {
 		s.fail(w, r, p, "read shared titles", err)
 		return
@@ -262,10 +270,11 @@ func (s *Share) items(w http.ResponseWriter, r *http.Request, p link.Peer) {
 	reply(w, r, itemsReply{Items: out})
 }
 
-func (s *Share) load(ctx context.Context, p link.Peer, ids []uuid.UUID) ([]item, error) {
-	if len(ids) == 0 {
+func (s *Share) load(ctx context.Context, p link.Peer, visible map[uuid.UUID][]uuid.UUID) ([]item, error) {
+	if len(visible) == 0 {
 		return []item{}, nil
 	}
+	ids := slices.Collect(maps.Keys(visible))
 	rows, err := s.q.GetItemsToShare(ctx, ids)
 	if err != nil {
 		return nil, err
@@ -276,6 +285,7 @@ func (s *Share) load(ctx context.Context, p link.Peer, ids []uuid.UUID) ([]item,
 	var imdb []string
 	for i, row := range rows {
 		out[i] = toItem(row)
+		out[i].Viewers = visible[row.ID]
 		at[row.ID] = &out[i]
 		if out[i].IMDB != "" {
 			imdb = append(imdb, out[i].IMDB)
@@ -327,11 +337,13 @@ func (s *Share) load(ctx context.Context, p link.Peer, ids []uuid.UUID) ([]item,
 		names[i] = a.ArtistID
 	}
 	// An artist can be held back when the track isn't.
-	if names, err = s.visible(ctx, p, names); err != nil {
+	seen, err := s.visible(ctx, p, names)
+	if err != nil {
 		return nil, err
 	}
 	for _, a := range artists {
-		if it := at[a.TrackID]; slices.Contains(names, a.ArtistID) {
+		if _, ok := seen[a.ArtistID]; ok {
+			it := at[a.TrackID]
 			it.Artists = append(it.Artists, trackArtist{a.ArtistID, a.Role})
 		}
 	}
@@ -416,7 +428,7 @@ func (s *Share) art(w http.ResponseWriter, r *http.Request, p link.Peer) {
 		http.NotFound(w, r)
 		return
 	}
-	rows, err := s.q.GetItemsToShare(r.Context(), ids)
+	rows, err := s.q.GetItemsToShare(r.Context(), []uuid.UUID{id})
 	if err != nil || len(rows) == 0 {
 		s.fail(w, r, p, "read a shared picture", err)
 		return

@@ -61,8 +61,23 @@ WHERE u.is_admin
                 AND la.user_id = CASE WHEN u.parent_user_id IS NOT NULL AND u.inherit_library_access THEN u.parent_user_id ELSE u.id END);
 -- +goose StatementEnd
 
+-- On an outpost: the people of its household, as the main server last told it. The
+-- ids are theirs on the main server.
+-- +goose StatementBegin
+CREATE TABLE public.outpost_people (
+    user_id      uuid    PRIMARY KEY REFERENCES public.users (id) ON DELETE CASCADE,
+    caretaker    boolean NOT NULL DEFAULT false,
+    -- They are other ones after a password or PIN was changed on the main
+    -- server. What is kept here for signing in offline is then dropped.
+    password_tag text    NOT NULL DEFAULT '',
+    pin_tag      text    NOT NULL DEFAULT ''
+);
+-- +goose StatementEnd
+
 -- +goose Down
 -- +goose StatementBegin
+DELETE FROM public.users u USING public.outpost_people p WHERE p.user_id = u.id;
+DROP TABLE IF EXISTS public.outpost_people;
 DROP VIEW IF EXISTS public.link_viewers;
 DROP TABLE IF EXISTS public.link_invite_accounts;
 DELETE FROM public.link_invites WHERE kind <> 'server';
