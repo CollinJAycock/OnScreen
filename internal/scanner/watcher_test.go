@@ -481,6 +481,12 @@ func TestWatcher_MissedChanges(t *testing.T) {
 		t.Errorf("too many changes: scans of %q, too", others)
 	}
 	l.wantNoScan("after that")
-	b.lost <- l.path("one")
+	for range 8 { // for much longer than it waits for more
+		b.lost <- l.path("one")
+		time.Sleep(100 * time.Millisecond)
+	}
+	if n := len(trigger); n > 0 {
+		t.Errorf("%d scans while there are more changes", n)
+	}
 	l.wantScan("one")
 }

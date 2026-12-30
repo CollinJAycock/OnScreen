@@ -229,6 +229,10 @@ API change lands only when every first-party client moves with it — see
   itself. If a library's folder or drive is gone for a while, it is watched and scanned again when it
   is back. And if more changes at once than the system can tell, the library is scanned: until now,
   the server missed such files until the next full scan. That goes for Linux, too.
+- **New files are noticed in all folders of a share on another Windows computer.** Such a computer
+  lets only 64 folders be watched, or 512 if it runs Windows Server. In a larger library, new files
+  in the others, or in all of them, only turned up with the next full scan. Such a library is watched
+  as a whole now, and its folders can be renamed there as well.
 - **Apps and pages show a new poster at once.** Posters and covers were kept for a week, so
   the apps went on showing the old one, and so did the home page for a show, the player
   bar, favourites, playlists, the search and other lists. Kodi never showed the new one.

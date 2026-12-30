@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -24,7 +25,7 @@ func newTestTrees(t *testing.T, remote bool) *trees {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.retry, w.check, w.remote = 50*time.Millisecond, 100*time.Millisecond, func(string) bool { return remote }
+	w.retry, w.check, w.settle, w.remote = 50*time.Millisecond, 100*time.Millisecond, 200*time.Millisecond, func(string) bool { return remote }
 	return w
 }
 
@@ -106,6 +107,101 @@ func TestTrees_OnANetworkDrive(t *testing.T) {
 	l.wantNoScan("a file in the trash")
 }
 
+// testShare is a network drive that can say that something is wrong.
+type testShare struct {
+	*everyFolder
+	t       *testing.T
+	errs    chan error
+	sending *atomic.Bool // there are more errors to come
+	closed  *atomic.Bool
+}
+
+func (s testShare) errors() <-chan error { return s.errs }
+
+func (s testShare) Close() error {
+	if s.sending.Load() {
+		s.t.Error("closed while it tells of errors, which fsnotify never answers")
+	}
+	err := s.everyFolder.Close()
+	time.Sleep(time.Second) // it can take long
+	s.closed.Store(true)
+	return err
+}
+
+// Windows lets only so many folders of its shares be watched, and says so for each one that is too many. Then the
+// library is watched as a whole. But if the connection is lost, it is watched folder by folder again.
+func TestTrees_ErrorsOnANetworkDrive(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		err           error
+		atOnce, whole bool
+	}{
+		{"too many folders", windows.ERROR_NO_SYSTEM_RESOURCES, true, true},
+		{"one new folder too many", windows.ERROR_NO_SYSTEM_RESOURCES, false, true},
+		{"the connection is lost", windows.ERROR_NETNAME_DELETED, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _ := watchedTree(t)
+			w, errs, sending, closed := newTestTrees(t, true), make(chan error), new(atomic.Bool), new(atomic.Bool)
+			began := false
+			w.each = func(logger *slog.Logger) (treeWatcher, error) {
+				f, err := newEveryFolder(logger)
+				if err != nil || began {
+					return f, err // nothing is wrong any more
+				}
+				began = true
+				return testShare{f, t, errs, sending, closed}, nil
+			}
+			sending.Store(true)
+			fail := func() {
+				for range 4 {
+					time.Sleep(100 * time.Millisecond)
+					select {
+					case errs <- os.NewSyscallError("GetQueuedCompletionPort", tc.err):
+					case <-time.After(5 * time.Second):
+						t.Error("nobody takes an error")
+					}
+				}
+				sending.Store(false)
+			}
+			if tc.atOnce {
+				go fail()
+			}
+			l := watchTestTrees(t, w, root)
+			if tc.atOnce {
+				l.wantNoScan("it is watched for the first time")
+			} else {
+				l.write("Show/Season 01/e01.mkv")
+				l.wantScan("Show/Season 01")
+				fail()
+				l.wantScan("") // it wasn't watched for a moment
+			}
+			if tc.whole && !closed.Load() {
+				t.Error("it is watched as a whole before the folders are closed, for which there is no room")
+			}
+			l.wantQuiet()
+			if err := os.Rename(l.path("Show"), l.path("Show (2020)")); (err == nil) != tc.whole {
+				t.Errorf("rename a folder with others in it: %v", err)
+			}
+			if tc.whole {
+				l.wantScan("")
+				l.write("Show (2020)/Season 01/e02.mkv")
+				l.wantScan("Show (2020)/Season 01")
+			}
+		})
+	}
+}
+
+// New folders on a network drive are scanned when they are watched: files that came before that sent no event.
+func TestTrees_WatchedLateOnANetworkDrive(t *testing.T) {
+	root, _ := watchedTree(t)
+	w, lost := newTestTrees(t, true), make(chan string)
+	w.each = func(*slog.Logger) (treeWatcher, error) { return brokenWatcher{lost: lost}, nil }
+	l := watchTestTrees(t, w, root)
+	lost <- l.path("Show")
+	l.wantScan("Show")
+}
+
 // A library's folder is gone for a while, and so is its drive now and then. When it is back, it is scanned, and
 // watched as before.
 func TestTrees_ComesBack(t *testing.T) {
@@ -132,8 +228,13 @@ func TestTrees_ComesBack(t *testing.T) {
 				l.wantQuiet()
 				eventually(t, "bring it back", func() error { return tc.back(root) })
 				l.wantScan("")
-				l.write("Show/e01.mkv")
-				l.wantScan("Show")
+				l.wantQuiet()
+				for _, name := range []string{"e01.mkv", "e02.mkv"} {
+					l.write("Show/" + name)
+					if others := l.wantScan("Show"); len(others) > 0 {
+						t.Errorf("%s has %q scanned, too", name, others)
+					}
+				}
 			})
 		}
 	}

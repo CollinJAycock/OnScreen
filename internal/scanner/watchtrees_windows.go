@@ -24,15 +24,19 @@ import (
 // as of v1.10.1, it doesn't let others ask for it.)
 //
 // Network drives are still watched folder by folder. If a program on a NAS changes a file, and not another computer by
-// way of the share, Samba only tells those who watch the very folder that the file is in.
+// way of the share, Samba only tells those who watch the very folder that the file is in. Windows tells those who watch
+// a folder above it as well, but it lets no computer watch more than 512 folders of its shares, or 64 if it is no
+// server ("AsynchronousCredits"). So a share where that isn't enough is watched as a whole.
 
 // trees watches the folders of libraries with all that is below them.
 type trees struct {
 	logger *slog.Logger
-	retry  time.Duration          // how long to wait until a folder that is gone is looked for again
-	check  time.Duration          // how often to look whether a folder is still the one that is watched
-	room   int                    // how many bytes Windows can write at once
-	remote func(root string) bool // whether a folder is on a network drive
+	retry  time.Duration                           // how long to wait until a folder that is gone is looked for again
+	check  time.Duration                           // how often to look whether a folder is still the one that is watched
+	settle time.Duration                           // how long the server of a network drive can take to say that it can't watch a folder
+	room   int                                     // how many bytes Windows can write at once
+	remote func(root string) bool                  // whether a folder is on a network drive
+	each   func(*slog.Logger) (treeWatcher, error) // what watches it folder by folder then
 
 	ctx     context.Context // until it is closed
 	cancel  context.CancelFunc
@@ -63,7 +67,8 @@ func newTrees(logger *slog.Logger) (*trees, error) {
 	if err != nil {
 		return nil, os.NewSyscallError("CreateEvent", err)
 	}
-	t := &trees{logger: logger, retry: 30 * time.Second, check: 5 * time.Minute, room: 64 << 10, remote: isRemote, closed: closed,
+	t := &trees{logger: logger, retry: 30 * time.Second, check: 5 * time.Minute, settle: 500 * time.Millisecond, room: 64 << 10, closed: closed,
+		remote: isRemote, each: func(logger *slog.Logger) (treeWatcher, error) { return newEveryFolder(logger) },
 		more: make(chan struct{}, 1), out: make(chan fsnotify.Event), lost: make(chan string)}
 	t.ctx, t.cancel = context.WithCancel(context.Background())
 	t.running.Go(t.passOn)
@@ -172,8 +177,8 @@ type treeRead struct {
 	buffer     []uint32 // aligned as it needs it
 }
 
-// watchTree has Windows tell of what changes below a folder. It returns nil when the watcher is closed, and else why
-// that is over.
+// watchTree has Windows tell of what changes below a folder. It calls begun once that is so. It returns nil when the
+// watcher is closed, and else why that is over.
 func (t *trees) watchTree(root string, begun func()) error {
 	path, err := windows.UTF16PtrFromString(root)
 	if err != nil {
@@ -191,13 +196,21 @@ func (t *trees) watchTree(root string, begun func()) error {
 	}
 	defer windows.CloseHandle(changed)
 	read := newTreeRead(changed, t.room)
-	for {
+	for first := true; ; first = false {
 		if err := windows.ReadDirectoryChanges(folder, (*byte)(unsafe.Pointer(unsafe.SliceData(read.buffer))), uint32(4*len(read.buffer)), true,
 			windows.FILE_NOTIFY_CHANGE_FILE_NAME|windows.FILE_NOTIFY_CHANGE_DIR_NAME|windows.FILE_NOTIFY_CHANGE_LAST_WRITE, nil, &read.overlapped, 0); err != nil {
 			return os.NewSyscallError("ReadDirectoryChanges", err)
 		}
-		begun()
 		var size uint32
+		if first {
+			if t.remote(root) {
+				time.Sleep(t.settle)
+				if err := windows.GetOverlappedResult(folder, &read.overlapped, &size, false); errors.Is(err, windows.ERROR_NO_SYSTEM_RESOURCES) {
+					return os.NewSyscallError("ReadDirectoryChanges", err)
+				}
+			}
+			begun()
+		}
 		if err := t.waitFor(folder, changed, root); err != nil || t.ctx.Err() != nil {
 			// It mustn't write there any more when this returns.
 			_ = windows.CancelIoEx(folder, &read.overlapped)
@@ -329,17 +342,42 @@ func (t *trees) passOn() {
 
 // watchFolders is watchTree for a network drive.
 func (t *trees) watchFolders(root string, begun func()) error {
-	f, err := newEveryFolder(t.logger)
+	f, err := t.each(t.logger)
 	if err != nil {
 		return err
 	}
-	// It can take long until it has closed all folders, or forever if it was just about to tell of an error.
-	defer func() { go f.Close() }()
 	ctx, cancel := context.WithCancel(t.ctx)
-	defer cancel()
+	complete := false
+	err = t.passOnFrom(ctx, f, root, func() { complete = true; begun() })
+	cancel()
+	closed := make(chan struct{})
+	go func() { // it can take long until it has closed all folders
+		defer close(closed)
+		closeQuietly(f, t.settle)
+	}()
+	if !errors.Is(err, windows.ERROR_NO_SYSTEM_RESOURCES) {
+		return err
+	}
+	select { // there is no room for another request until then
+	case <-closed:
+	case <-time.After(10 * time.Second):
+	case <-t.ctx.Done():
+		return nil
+	}
+	return t.watchTree(root, func() {
+		t.logger.Info("a network drive doesn't let every folder of a library be watched; watching it as a whole", "path", root)
+		if begun(); complete {
+			t.add(treeChange{missed: root}) // it wasn't watched for a moment
+		}
+	})
+}
+
+// passOnFrom passes on what f tells of a folder and all below it, until ctx is cancelled or it can't any more.
+func (t *trees) passOnFrom(ctx context.Context, f treeWatcher, root string, begun func()) error {
 	all := make(chan struct{})
 	go func() {
 		if f.watch(ctx, root) == nil {
+			time.Sleep(t.settle)
 			close(all)
 		}
 	}()
@@ -366,4 +404,20 @@ func (t *trees) watchFolders(root string, begun func()) error {
 			t.add(treeChange{missed: root})
 		}
 	}
+}
+
+// closeQuietly closes it when it has no more errors to tell of. If one folder can't be watched any more, others can't
+// either, and fsnotify (v1.10.1) never closes if it is just about to say so.
+func closeQuietly(f treeWatcher, settle time.Duration) {
+	for quiet := time.After(settle); quiet != nil; {
+		select {
+		case <-f.events():
+		case <-f.missed():
+		case <-f.errors():
+			quiet = time.After(settle)
+		case <-quiet:
+			quiet = nil
+		}
+	}
+	f.Close()
 }
