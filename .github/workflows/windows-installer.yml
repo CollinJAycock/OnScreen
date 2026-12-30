@@ -1,0 +1,74 @@
+name: Windows installer
+
+# Builds the all-in-one installer as a release does, then installs, uses,
+# updates and uninstalls it for real, on a machine that is thrown away. Run it
+# by hand before a release; by itself it runs when the installer changes.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'installer/windows-msi/**'
+      - '.github/workflows/windows-installer.yml'
+
+# Only reads the repo; see ci.yml.
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: install, update, uninstall
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        # What the installer itself uses, not PowerShell 7.
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+
+      # Inno Setup 6 and Visual Studio are part of the image. Without the progress
+      # bar, Windows PowerShell downloads many times faster.
+      - name: Build the installer
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          installer\windows-msi\build.ps1
+
+      # v3.2.1, and the last release if it is later. Its installer is built by
+      # hand and attached some time after the release, so take the last one there is.
+      - name: Get earlier installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v3.2.1 --repo $env:GITHUB_REPOSITORY --pattern 'OnScreen-Setup-*.exe' --dir v3.2.1
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $tags = gh release list --repo $env:GITHUB_REPOSITORY --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          foreach ($tag in $tags) {
+            if ($tag -eq 'v3.2.1') { break }
+            $files = gh release view $tag --repo $env:GITHUB_REPOSITORY --json assets --jq '.assets[].name'
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            if ($files -like 'OnScreen-Setup-*.exe') {
+              gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern 'OnScreen-Setup-*.exe' --dir last
+              exit $LASTEXITCODE
+            }
+          }
+          exit 0
+
+      - name: Install, use, update, uninstall
+        run: |
+          $last = Get-Item last\*.exe -ErrorAction SilentlyContinue
+          installer\windows-msi\test-install.ps1 -New (Get-Item dist\OnScreen-Setup-*.exe).FullName -V321 (Get-Item v3.2.1\*.exe).FullName -Last "$($last.FullName)"

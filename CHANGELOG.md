@@ -19,8 +19,16 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 ### Upgrade notes
 
 - **No migrations, and nothing has to be configured.** You can go back to
-  v3.2.1 if you need to. Coming from v3.1.x or older, the v3.2.0 upgrade
-  notes below apply too.
+  v3.2.1 if you need to, except with the full server from the Windows
+  installer: its database doesn't start there. Coming from v3.1.x or older,
+  the v3.2.0 upgrade notes below apply too.
+- **Full server from the Windows installer:** if yours never came up, as in
+  every version before (see Fixed), uninstall it and answer Yes to deleting its
+  data, which is still empty. Then install this version, and OnScreen opens with
+  the page for the first account. Its database needs port 5432: if another
+  PostgreSQL on the PC uses that port, give that one another port first. If your
+  server works because it uses a PostgreSQL of your own, install this version
+  over the old one while that PostgreSQL is running.
 - **Night mode, video speed and the scores reach each app with its own
   update.** The web app, the Xbox app and Steam Deck TV mode have them with
   this server, which serves them, and the desktop app with its v3.3.0
@@ -200,6 +208,17 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   request waited for each other. Nothing was lost, but the new server didn't
   start until the update was run again. A server that is already on v3.2
   doesn't run this migration again.
+- **Windows: the full server from the all-in-one installer works.** In every
+  version before, its database couldn't start: it ran under an account with
+  administrator rights, which PostgreSQL refuses, and on a freshly installed
+  Windows it also lacked Microsoft's Visual C++ runtime. The installer brings
+  that now. The database runs as Network Service, and its messages are in the
+  Windows event log (Application, source `OnScreenPostgres`). If you tried it,
+  see the upgrade notes. "Worker only" installs weren't affected.
+- **Windows: the installer no longer takes a server for a worker, or a worker for
+  a server.** If the PC is set up as one and you choose the other, it stops and
+  says so. Until now, "Worker only" overwrote the settings of a server. On a
+  worker's PC, the setup page now starts with that choice.
 - **Windows: a new version can be installed while OnScreen is running.** The
   installer couldn't replace the programs in use, unless OnScreen's services had
   been stopped by hand. It stops them itself now. If you cancel before it copies
@@ -207,15 +226,23 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 - **Windows: OnScreen can be installed again after its data was deleted.** The
   `.env` file of the earlier install stays, because the keys and passwords
   stored in an old backup can't be read without its `SECRET_KEY`. Its database
-  password didn't fit the new database, and the installer stopped before it had
-  set up the service. The new database now gets the password that is in the
-  file. If your install is stuck like that, uninstall it, delete the data once
-  more and install this version. Remote workers can connect again once you have
-  opened Postgres and Redis to your network again; those set up before v3.3
-  also need the new address, from Settings ▸ Transcode.
+  password didn't fit the new database, which now gets the password that is in
+  the file. If you have done this with an earlier version and OnScreen hasn't
+  come up since, uninstall it, delete the data once more and install this one.
+  Remote workers can connect again once you have opened Postgres and Redis to
+  your network again; those set up before v3.3 also need the new address, from
+  Settings ▸ Transcode.
+- **Windows: a library that you keep when you uninstall can be opened again,**
+  even if you delete the rest of the program folder. `.env` was only there, with
+  the database's password and the `SECRET_KEY`. A copy is now kept with the data,
+  in `%ProgramData%\OnScreen\server.env`. This version makes it when it is
+  installed, so don't delete the `.env` of an earlier one before that.
 - **Windows: the installer says so when it couldn't set up OnScreen**, and where
   the reason is. It reported success before, and the reason often wasn't in its
   log.
+- **Windows:** uninstalling silently no longer waits for an answer about your
+  data; it keeps the data. By hand it still asks, and Enter now means No. It
+  also removes the last of OnScreen's programs, `service-*.exe`.
 - **Windows:** an update no longer stops when the `DATABASE_URL` line in `.env`
   was edited to have `export`, blanks or single quotes in it.
 - Restoring a backup no longer reports errors when the database's

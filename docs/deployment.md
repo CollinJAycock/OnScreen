@@ -976,7 +976,8 @@ Back up the database first (see [Database backups](#database-backups)).
 ### v3.2.x → v3.3.0
 
 1. **Back up** the database (above). There are no migrations, so you can go
-   back to v3.2.1 if you need to. If nothing is mounted at
+   back to v3.2.1 if you need to (not with the full server from the Windows
+   installer: its database doesn't start there). If nothing is mounted at
    `/var/backups/onscreen`, the nightly backups are inside the container, and
    updating deletes them: [copy them out first](#database-backups), then add
    the volume. That is so with `docker-compose.truenas.yml`,
@@ -988,7 +989,13 @@ Back up the database first (see [Database backups](#database-backups)).
 2. **Pull the new image** (`ghcr.io/collinjaycock/onscreen:3.3`, or `:3.3.0`;
    `:3` follows it too) or install the new binaries. Nothing has to be
    configured, and a compose file you already have keeps working. In the file
-   from on-screen.tv, change the number after `onscreen:`.
+   from on-screen.tv, change the number after `onscreen:`. With the Windows
+   installer, run the new one over the old. If its full server never came up (its
+   database couldn't start before v3.3), uninstall it first and answer Yes to
+   deleting its data, which is still empty; and if another PostgreSQL on the PC
+   uses port 5432, give that one another port, because OnScreen's database needs
+   it. If your server works because it uses a PostgreSQL of your own, have that
+   running.
 3. **Remote transcode workers:** upgrade them with the server. Night mode,
    converted video above normal speed and the fixes for sped-up audiobooks on
    Samsung and Roku and for resuming films on Roku need a v3.3 worker. With

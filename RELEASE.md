@@ -42,6 +42,9 @@ One commit, `chore(release): prep the vX.Y.Z cut`:
   image built from the release commit with `up -d --force-recreate migrate
   server worker`. Migrations must apply cleanly and the same data, plus
   existing sign-ins, must still be there.
+- `windows-installer.yml` passes on the release commit (Actions → Windows
+  installer → Run workflow). It builds the all-in-one installer, then installs,
+  uses, updates and uninstalls it on one of GitHub's Windows machines.
 - QA deployed from the release commit and smoke-tested.
 - The hardware and manual checks in
   [docs/v2.1-release-test-plan.md](docs/v2.1-release-test-plan.md) that the
