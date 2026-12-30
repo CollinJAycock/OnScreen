@@ -280,6 +280,13 @@ API change lands only when every first-party client moves with it — see
   with the old name, and so did a new book of the author. Now they go to the entry with your title.
   Where there are two entries already, the next full scan puts them together, with the progress in
   their chapters.
+- **Folders can be renamed on Windows while OnScreen runs.** Windows refused to rename or move a
+  folder with other folders in it, such as a show with seasons or an author with books: "Access is
+  denied". The server had each of them open to notice what changes. Now it only has the library's own
+  folder open. On a network drive it still needs all of them, so rename a folder there on the NAS
+  itself. If a library's folder or drive is gone for a while, it is watched and scanned again when it
+  is back. And if more changes at once than the system can tell, the library is scanned: until now,
+  the server missed such files until the next full scan. That goes for Linux, too.
 - **Apps and pages show a new poster at once.** Posters and covers were kept for a week, so
   the apps went on showing the old one, and so did the home page for a show, the player
   bar, favourites, playlists, the search and other lists. Kodi never showed the new one.
