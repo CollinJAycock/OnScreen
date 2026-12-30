@@ -141,7 +141,7 @@
   .msg {
     padding: 0.55rem 1rem; font-size: 0.75rem;
   }
-  .msg.error { color: #fca5a5; background: rgba(248,113,113,0.08); }
+  .msg.error { color: var(--error); background: var(--error-bg); }
 
   .form { padding: 0.9rem 1rem 1rem; display: flex; flex-direction: column; gap: 0.85rem; }
   label { display: flex; flex-direction: column; gap: 0.3rem; }
@@ -176,5 +176,6 @@
     background: var(--accent); color: #fff;
   }
   .btn-save:hover:not(:disabled) { filter: brightness(1.1); }
+  :global([data-theme="light"]) .btn-save:hover:not(:disabled) { filter: none; background: var(--accent-hover); }
   .btn-save:disabled, .btn-cancel:disabled { opacity: 0.5; cursor: not-allowed; }
 </style>

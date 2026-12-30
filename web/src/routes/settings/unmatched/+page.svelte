@@ -281,9 +281,8 @@
     color: var(--text-muted);
     flex-shrink: 0;
   }
-  /* warning amber: no token — canonical literal #fcd34d */
   .type-show { color: var(--info); }
-  .type-movie { color: #fcd34d; }
+  .type-movie { color: var(--warning); }
 
   .title { flex: 1; font-weight: 500; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .year { color: var(--text-muted); font-size: 0.8rem; flex-shrink: 0; }

@@ -255,13 +255,13 @@
   .program-block { display: flex; flex-direction: column; gap: 0.3rem; }
   .program-title { font-size: 1rem; color: var(--text-primary); }
   .program-meta { font-size: 0.78rem; color: var(--text-muted); }
-  .progress { background: var(--bg); height: 4px; border-radius: 2px; overflow: hidden; }
+  .progress { background: var(--bg-primary); height: 4px; border-radius: 2px; overflow: hidden; }
   .bar { background: var(--accent); height: 100%; transition: width 0.5s; }
   .next { font-size: 0.78rem; color: var(--text-muted); }
 
   .controls { display: flex; gap: 0.5rem; }
   .btn {
-    padding: 0.5rem 0.85rem; background: var(--bg);
+    padding: 0.5rem 0.85rem; background: transparent;
     color: var(--text-primary); border: 1px solid var(--border);
     border-radius: 6px; font-size: 0.85rem; cursor: pointer; text-decoration: none;
   }

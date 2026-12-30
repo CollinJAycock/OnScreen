@@ -272,7 +272,6 @@
   .create-form {
     display: flex; flex-direction: column; gap: 0.5rem;
     margin-bottom: 1.5rem; padding: 1rem;
-    background: var(--surface); border-radius: 8px;
     max-width: 600px;
   }
   .form-row { display: flex; gap: 0.5rem; }
@@ -349,7 +348,7 @@
     min-height: 140px;
   }
   .card:hover { border-color: rgba(124,106,247,0.3); background: rgba(124,106,247,0.05); }
-  .card-icon { font-size: 1.6rem; margin-bottom: 0.5rem; color: var(--accent); }
+  .card-icon { font-size: 1.6rem; margin-bottom: 0.5rem; color: var(--accent-ink); }
   .card-name { font-size: 0.9rem; font-weight: 700; color: var(--text-primary); text-align: center; }
   .card-desc { font-size: 0.75rem; color: var(--text-muted); margin-top: 0.3rem; text-align: center; }
   .card-meta { font-size: 0.7rem; color: var(--text-muted); margin-top: 0.6rem; }
@@ -360,7 +359,7 @@
     cursor: pointer; opacity: 0; transition: opacity 0.15s, color 0.15s;
   }
   .card:hover .card-delete { opacity: 1; }
-  .card-delete:hover { color: #f87171; }
+  .card-delete:hover { color: var(--error); }
 
   .error-bar {
     background: var(--error-bg); border: 1px solid var(--error-bg); color: var(--error);

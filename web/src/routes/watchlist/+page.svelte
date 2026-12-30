@@ -458,7 +458,7 @@
   .btn-link {
     background: none;
     border: none;
-    color: var(--accent);
+    color: var(--accent-ink);
     font-size: 0.82rem;
     cursor: pointer;
     padding: 0.25rem;

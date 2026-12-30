@@ -127,7 +127,7 @@
   }
   .save {
     margin-top: 0.9rem; width: auto; padding: 0.45rem 1.1rem; font: inherit; font-size: 0.82rem; font-weight: 600;
-    border: 0; border-radius: 6px; cursor: pointer; background: var(--accent); color: var(--accent-contrast, #fff);
+    border: 0; border-radius: 6px; cursor: pointer; background: var(--accent); color: #fff;
   }
   .save:disabled { opacity: 0.6; cursor: progress; }
   .muted { color: var(--text-muted); font-size: 0.82rem; margin: 0; }

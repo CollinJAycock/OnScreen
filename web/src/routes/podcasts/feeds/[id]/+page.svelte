@@ -323,11 +323,11 @@
   }
   .art img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .hero-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 0.3rem; }
-  .kind { font-size: 0.7rem; color: var(--accent); text-transform: uppercase; letter-spacing: 0.08em; font-weight: 600; }
+  .kind { font-size: 0.7rem; color: var(--accent-ink); text-transform: uppercase; letter-spacing: 0.08em; font-weight: 600; }
   h1 { font-size: 1.6rem; font-weight: 700; color: var(--text-primary); margin: 0; line-height: 1.15; }
   .author { font-size: 0.85rem; color: var(--text-secondary); }
   .facts { display: flex; flex-wrap: wrap; gap: 0.35rem 0.9rem; font-size: 0.78rem; color: var(--text-muted); }
-  .facts a { color: var(--accent); text-decoration: none; }
+  .facts a { color: var(--accent-ink); text-decoration: none; }
   .facts a:hover { text-decoration: underline; }
   .feed-url {
     font-size: 0.72rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -386,7 +386,7 @@
   .ep-error { font-size: 0.72rem; color: var(--error); margin-top: 0.25rem; }
   .ep-side { display: flex; flex-direction: column; align-items: flex-end; gap: 0.35rem; flex-shrink: 0; }
   .status { font-size: 0.68rem; color: var(--text-muted); }
-  .status-downloaded { color: var(--accent); }
+  .status-downloaded { color: var(--accent-ink); }
   .status-downloading { color: var(--text-secondary); }
   .status-failed { color: var(--error); }
 

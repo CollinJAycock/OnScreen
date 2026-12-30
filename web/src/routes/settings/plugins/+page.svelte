@@ -648,7 +648,7 @@
   }
   .role-notification { background: var(--accent-bg); color: var(--accent-text); }
   .role-metadata { background: var(--success-bg); color: var(--success); }
-  .role-task { background: rgba(251,191,36,0.12); color: #fcd34d; }
+  .role-task { background: var(--warning-bg); color: var(--warning); }
 
   .p-actions {
     display: flex;
@@ -690,7 +690,7 @@
     height: 20px;
     border-radius: 10px;
     border: none;
-    background: rgba(255,255,255,0.1);
+    background: var(--switch-off);
     cursor: pointer;
     transition: background 0.2s;
     flex-shrink: 0;

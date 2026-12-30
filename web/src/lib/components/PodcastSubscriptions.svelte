@@ -199,7 +199,7 @@
   .feed:hover { border-color: rgba(124,106,247,0.35); }
   .art {
     width: 64px; height: 64px; flex-shrink: 0; border-radius: 6px; overflow: hidden;
-    background: rgba(255,255,255,0.03); display: flex; align-items: center; justify-content: center; font-size: 1.6rem;
+    background: var(--bg-subtle); display: flex; align-items: center; justify-content: center; font-size: 1.6rem;
   }
   .art img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .meta { min-width: 0; display: flex; flex-direction: column; gap: 0.15rem; }

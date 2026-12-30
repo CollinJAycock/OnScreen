@@ -282,6 +282,7 @@
   .device:disabled { cursor: progress; opacity: 0.7; }
   .device-name { font-size: 0.82rem; font-weight: 500; }
   .device-seen { font-size: 0.68rem; opacity: 0.6; }
+  :global([data-theme="light"]) .detail :is(.menu-head, .device-seen) { opacity: 0.8; }
 
   .state {
     font-size: 0.75rem;
@@ -289,7 +290,9 @@
     padding: 0.4rem 0.6rem;
     opacity: 0.85;
   }
-  .state.error { color: #f87171; opacity: 1; }
+  .state.error { opacity: 1; }
+  .overlay .state.error { color: #f87171; }
+  .detail .state.error { color: var(--error); }
   .retry {
     background: none;
     border: none;

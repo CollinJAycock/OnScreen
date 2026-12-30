@@ -105,11 +105,11 @@
     cursor: pointer; padding: 0 0.2rem; line-height: 1;
   }
   .msg { padding: 0.5rem 1rem; font-size: 0.75rem; }
-  .msg.error { color: #fca5a5; background: rgba(248,113,113,0.08); }
-  .msg.success { color: #86efac; background: rgba(134,239,172,0.08); }
+  .msg.error { color: var(--error); background: var(--error-bg); }
+  .msg.success { color: var(--success); background: var(--success-bg); }
   .body { padding: 0.8rem 1rem 1rem; }
   .hint { font-size: 0.72rem; color: var(--text-muted); margin: 0.5rem 0 0; }
-  .hint.warn { color: #fcd34d; }
+  .hint.warn { color: var(--warning); }
   .actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.8rem; }
   .btn-go {
     padding: 0.4rem 0.9rem; background: var(--accent); border: none; border-radius: 6px;

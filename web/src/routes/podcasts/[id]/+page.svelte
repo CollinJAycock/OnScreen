@@ -177,7 +177,7 @@
   }
   .hero-meta { min-width: 0; flex: 1; }
   .kind {
-    font-size: 0.7rem; color: var(--accent); text-transform: uppercase;
+    font-size: 0.7rem; color: var(--accent-ink); text-transform: uppercase;
     letter-spacing: 0.08em; font-weight: 600; margin-bottom: 0.4rem;
   }
   .hero-meta h1 {
@@ -185,7 +185,7 @@
     margin: 0 0 0.5rem; line-height: 1.1;
   }
   .counts { font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 0.6rem; }
-  .feed-link, .empty a { color: var(--accent); text-decoration: none; }
+  .feed-link, .empty a { color: var(--accent-ink); text-decoration: none; }
   .feed-link:hover, .empty a:hover { text-decoration: underline; }
   .summary {
     font-size: 0.85rem; color: var(--text-secondary); line-height: 1.5;
@@ -194,7 +194,7 @@
 
   .empty {
     padding: 2rem 1rem; color: var(--text-muted); font-size: 0.85rem;
-    text-align: center; background: var(--surface); border-radius: 8px;
+    text-align: center;
   }
 
   .section-title {
@@ -209,7 +209,6 @@
   .ep {
     display: flex; gap: 0.9rem; padding: 0.75rem;
     border-radius: 8px; text-decoration: none; color: inherit;
-    background: var(--surface);
     transition: background 0.12s;
   }
   .ep:hover { background: var(--bg-elevated); }

@@ -125,13 +125,13 @@
     font-size: 0.64rem; font-weight: 600; letter-spacing: 0.02em;
     border: 1px solid currentColor; line-height: 1.4;
   }
-  .chip.location { color: #3af7a0; }
-  .chip.location.remote { color: #f7c948; }
-  .chip.decision.direct { color: #3ab8f7; }
-  .chip.decision.stream { color: #7c6af7; }
-  .chip.decision.transcode { color: #f7a03a; }
+  .chip.location { color: var(--chart-green); }
+  .chip.location.remote { color: var(--chart-yellow); }
+  .chip.decision.direct { color: var(--chart-sky); }
+  .chip.decision.stream { color: var(--chart-violet); }
+  .chip.decision.transcode { color: var(--chart-orange); }
   .chip.optimized { color: var(--accent-text, var(--accent)); }
-  .chip.passthrough { color: #3ab8f7; }
+  .chip.passthrough { color: var(--chart-sky); }
   .stream-meta {
     font-size: 0.72rem; color: var(--text-muted); margin-bottom: 0.3rem;
     display: flex; align-items: center; flex-wrap: wrap; gap: 0.4rem;
@@ -140,7 +140,7 @@
   .arrow { color: var(--text-muted); }
   .reasons {
     margin: 0 0 0.35rem; padding-left: 1rem;
-    font-size: 0.7rem; color: #f7a03a; line-height: 1.35;
+    font-size: 0.7rem; color: var(--chart-orange); line-height: 1.35;
   }
   .stream-stop {
     flex-shrink: 0; padding: 0.3rem 0.7rem;
@@ -149,7 +149,7 @@
     font-size: 0.75rem; cursor: pointer;
     transition: color 0.15s, border-color 0.15s;
   }
-  .stream-stop:hover:not(:disabled) { color: #f87171; border-color: #f87171; }
+  .stream-stop:hover:not(:disabled) { color: var(--error); border-color: var(--error); }
   .stream-stop:disabled { opacity: 0.6; cursor: default; }
   .stream-progress-track {
     height: 3px; background: var(--border-strong);
