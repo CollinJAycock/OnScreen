@@ -62,7 +62,7 @@ func (q *Queries) CreateLinkInvite(ctx context.Context, arg CreateLinkInvitePara
 }
 
 const deleteLink = `-- name: DeleteLink :one
-DELETE FROM links WHERE id = $1 RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers
+DELETE FROM links WHERE id = $1 RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind
 `
 
 func (q *Queries) DeleteLink(ctx context.Context, id uuid.UUID) (Link, error) {
@@ -83,6 +83,7 @@ func (q *Queries) DeleteLink(ctx context.Context, id uuid.UUID) (Link, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Offers,
+		&i.Kind,
 	)
 	return i, err
 }
@@ -120,7 +121,7 @@ func (q *Queries) DeleteOldLinkInvites(ctx context.Context) error {
 }
 
 const endLink = `-- name: EndLink :one
-UPDATE links SET status = 'ended', updated_at = now() WHERE id = $1 RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers
+UPDATE links SET status = 'ended', updated_at = now() WHERE id = $1 RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind
 `
 
 func (q *Queries) EndLink(ctx context.Context, id uuid.UUID) (Link, error) {
@@ -141,12 +142,13 @@ func (q *Queries) EndLink(ctx context.Context, id uuid.UUID) (Link, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Offers,
+		&i.Kind,
 	)
 	return i, err
 }
 
 const getLink = `-- name: GetLink :one
-SELECT id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers FROM links WHERE id = $1
+SELECT id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind FROM links WHERE id = $1
 `
 
 func (q *Queries) GetLink(ctx context.Context, id uuid.UUID) (Link, error) {
@@ -167,12 +169,13 @@ func (q *Queries) GetLink(ctx context.Context, id uuid.UUID) (Link, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Offers,
+		&i.Kind,
 	)
 	return i, err
 }
 
 const listLinks = `-- name: ListLinks :many
-SELECT id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers FROM links ORDER BY created_at, id
+SELECT id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind FROM links ORDER BY created_at, id
 `
 
 func (q *Queries) ListLinks(ctx context.Context) ([]Link, error) {
@@ -199,6 +202,7 @@ func (q *Queries) ListLinks(ctx context.Context) ([]Link, error) {
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Offers,
+			&i.Kind,
 		); err != nil {
 			return nil, err
 		}
@@ -337,7 +341,7 @@ SET peer_name         = EXCLUDED.peer_name,
     last_address      = EXCLUDED.last_address,
     status            = CASE WHEN links.status IN ('active', 'awaiting_approval') THEN 'active' ELSE 'awaiting_peer' END,
     updated_at        = now()
-RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers
+RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind
 `
 
 type SaveLinkFromCodeParams struct {
@@ -374,6 +378,7 @@ func (q *Queries) SaveLinkFromCode(ctx context.Context, arg SaveLinkFromCodePara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Offers,
+		&i.Kind,
 	)
 	return i, err
 }
@@ -389,7 +394,7 @@ SET peer_name         = EXCLUDED.peer_name,
     last_seen_at      = EXCLUDED.last_seen_at,
     status            = CASE WHEN links.status IN ('active', 'awaiting_peer') THEN 'active' ELSE 'awaiting_approval' END,
     updated_at        = now()
-RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers
+RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind
 `
 
 type SaveLinkFromInviteParams struct {
@@ -428,6 +433,7 @@ func (q *Queries) SaveLinkFromInvite(ctx context.Context, arg SaveLinkFromInvite
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Offers,
+		&i.Kind,
 	)
 	return i, err
 }
@@ -435,7 +441,7 @@ func (q *Queries) SaveLinkFromInvite(ctx context.Context, arg SaveLinkFromInvite
 const updateLink = `-- name: UpdateLink :one
 UPDATE links SET label = $1, addresses = $2, updated_at = now()
 WHERE id = $3
-RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers
+RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind
 `
 
 type UpdateLinkParams struct {
@@ -462,6 +468,7 @@ func (q *Queries) UpdateLink(ctx context.Context, arg UpdateLinkParams) (Link, e
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Offers,
+		&i.Kind,
 	)
 	return i, err
 }

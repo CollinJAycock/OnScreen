@@ -1,0 +1,56 @@
+-- +goose Up
+-- Outposts, phase 1 (docs/outposts-design.md): small servers in people's homes
+-- that belong to a household with accounts here.
+
+-- What the other end of a link is: 'server', another admin's server; 'outpost',
+-- an outpost of this server; 'main', the main server of this outpost.
+-- +goose StatementBegin
+ALTER TABLE public.links
+    ADD COLUMN kind text NOT NULL DEFAULT 'server',
+    ADD CONSTRAINT links_kind_check CHECK (kind IN ('server', 'outpost', 'main'));
+-- +goose StatementEnd
+
+-- The household: the accounts that may use an outpost. Their profiles come with
+-- them. At most one of them looks after the box in the home.
+-- +goose StatementBegin
+CREATE TABLE public.link_accounts (
+    link_id    uuid        NOT NULL REFERENCES public.links (id) ON DELETE CASCADE,
+    user_id    uuid        NOT NULL REFERENCES public.users (id) ON DELETE CASCADE,
+    caretaker  boolean     NOT NULL DEFAULT false,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (link_id, user_id)
+);
+CREATE INDEX idx_link_accounts_user ON public.link_accounts (user_id);
+CREATE UNIQUE INDEX link_accounts_one_caretaker ON public.link_accounts (link_id) WHERE caretaker;
+-- +goose StatementEnd
+
+-- Who may see which library over a link, and up to what. Another admin's server
+-- is one viewer, without a user, with the limits of link_shares. An outpost has
+-- a row for each person of the household and each library that person can open
+-- here, with that person's own limits (the rule of ListAllowedLibraryIDsForUser;
+-- an admin can open all). ListSharedItems is the only one to apply them.
+-- +goose StatementBegin
+CREATE VIEW public.link_viewers AS
+SELECT s.link_id, s.library_id, NULL::uuid AS user_id, s.max_rating, s.blocked_labels, '{}'::text[] AS allowed_labels
+FROM public.link_shares s
+JOIN public.links k ON k.id = s.link_id AND k.kind = 'server'
+UNION ALL
+SELECT a.link_id, l.id, u.id, NULLIF(u.max_content_rating, ''), u.blocked_labels, u.allowed_labels
+FROM public.link_accounts a
+JOIN public.links k ON k.id = a.link_id AND k.kind = 'outpost'
+JOIN public.users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
+JOIN public.libraries l ON l.type IN ('movie', 'show', 'anime', 'cartoons', 'music')
+WHERE u.is_admin
+   OR NOT l.is_private
+   OR EXISTS (SELECT 1 FROM public.library_access la
+              WHERE la.library_id = l.id
+                AND la.user_id = CASE WHEN u.parent_user_id IS NOT NULL AND u.inherit_library_access THEN u.parent_user_id ELSE u.id END);
+-- +goose StatementEnd
+
+-- +goose Down
+-- +goose StatementBegin
+DROP VIEW IF EXISTS public.link_viewers;
+DROP TABLE IF EXISTS public.link_accounts;
+DELETE FROM public.links WHERE kind <> 'server';
+ALTER TABLE public.links DROP CONSTRAINT IF EXISTS links_kind_check, DROP COLUMN IF EXISTS kind;
+-- +goose StatementEnd

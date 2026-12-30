@@ -367,6 +367,14 @@ type Link struct {
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 	Offers           []byte             `json:"offers"`
+	Kind             string             `json:"kind"`
+}
+
+type LinkAccount struct {
+	LinkID    uuid.UUID          `json:"link_id"`
+	UserID    uuid.UUID          `json:"user_id"`
+	Caretaker bool               `json:"caretaker"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
 type LinkInvite struct {
@@ -398,6 +406,15 @@ type LinkShare struct {
 	MaxRating     *string            `json:"max_rating"`
 	BlockedLabels []string           `json:"blocked_labels"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
+type LinkViewer struct {
+	LinkID        uuid.UUID   `json:"link_id"`
+	LibraryID     uuid.UUID   `json:"library_id"`
+	UserID        pgtype.UUID `json:"user_id"`
+	MaxRating     *string     `json:"max_rating"`
+	BlockedLabels []string    `json:"blocked_labels"`
+	AllowedLabels []string    `json:"allowed_labels"`
 }
 
 type MediaCredit struct {

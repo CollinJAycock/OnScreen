@@ -1,0 +1,202 @@
+//go:build integration
+
+package linkshare
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/onscreen/onscreen/internal/contentrating"
+	"github.com/onscreen/onscreen/internal/db/gen"
+)
+
+// household makes the other end of the rig's link an outpost, and gives it people
+// who may see different things: name -> user id. stranger has an account on the
+// main server, but doesn't live there.
+func (r *rig) household() map[string]uuid.UUID {
+	r.t.Helper()
+	r.exec(r.b, `UPDATE links SET kind = 'outpost'`)
+	people := map[string]uuid.UUID{}
+	user := func(name, set string, args ...any) {
+		r.t.Helper()
+		id := query[uuid.UUID](r.t, r.b, `INSERT INTO users (username) VALUES ($1) RETURNING id`, name)
+		r.exec(r.b, `UPDATE users SET `+set+` WHERE id = $1`, append([]any{id}, args...)...)
+		people[name] = id
+	}
+	user("anna", `max_content_rating = NULL`)
+	user("ben", `blocked_labels = '{private}'`)
+	user("kid", `parent_user_id = $2, max_content_rating = 'PG'`, people["anna"])
+	user("teen", `parent_user_id = $2, inherit_library_access = false, allowed_labels = '{family}'`, people["anna"])
+	user("stranger", `max_content_rating = NULL`)
+	r.exec(r.b, `INSERT INTO link_accounts (link_id, user_id, caretaker) VALUES ($1, $2, true), ($1, $3, false)`, r.linkB, people["anna"], people["ben"])
+	return people
+}
+
+// viewers returns who may see each title over the rig's link, by title.
+func (r *rig) viewers(people map[string]uuid.UUID) map[string]string {
+	r.t.Helper()
+	rows, err := gen.New(r.b).ListSharedItems(r.t.Context(), gen.ListSharedItemsParams{Salt: "x", LinkID: r.linkB})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, row := range rows {
+		var names []string
+		for name, id := range people {
+			if slices.Contains(row.Viewers, id) {
+				names = append(names, name)
+			}
+		}
+		slices.Sort(names)
+		if len(names) != len(row.Viewers) {
+			r.t.Errorf("viewers %v include somebody else than %v", row.Viewers, names)
+		}
+		out[query[string](r.t, r.b, `SELECT title FROM media_items WHERE id = $1`, row.ID)] = strings.Join(names, " ")
+	}
+	return out
+}
+
+// An outpost is told, title by title, who of its household may see it. That has to
+// be what the main server itself shows each of them: no more, and no less.
+func TestHousehold_WhoMaySeeWhat(t *testing.T) {
+	r := newRig(t, "movie")
+	people := r.household()
+	private := r.library(r.b, "movie")
+	r.exec(r.b, `UPDATE libraries SET is_private = (id = $1)`, private)
+	r.exec(r.b, `INSERT INTO library_access (user_id, library_id) VALUES ($1, $2), ($3, $2)`, people["anna"], private, people["stranger"])
+	shows := r.library(r.b, "show")
+
+	r.add(r.b, r.lib, "movie", "Bear", nil, 0, `content_rating = 'PG'`)
+	r.add(r.b, r.lib, "movie", "Heat", nil, 0, `content_rating = 'R'`)
+	r.add(r.b, r.lib, "movie", "Unrated", nil, 0, "")
+	r.add(r.b, r.lib, "movie", "Tape", nil, 0, `content_rating = 'PG', labels = '{private}'`)
+	r.add(r.b, r.lib, "movie", "Picnic", nil, 0, `content_rating = 'G', labels = '{family}'`)
+	r.add(r.b, private, "movie", "Secret", nil, 0, `content_rating = 'PG'`)
+	r.add(r.b, private, "movie", "Secret picnic", nil, 0, `content_rating = 'PG', labels = '{family}'`)
+	rough := r.add(r.b, shows, "show", "Rough", nil, 0, `content_rating = 'TV-MA'`)
+	season := r.add(r.b, shows, "season", "Rough 1", &rough, 1, "")
+	r.add(r.b, shows, "episode", "Rough 1x1", &season, 1, `content_rating = 'TV-Y'`)
+
+	got := r.viewers(people)
+	for title, want := range map[string]string{
+		"Bear": "anna ben kid", "Heat": "anna ben", "Unrated": "anna ben", "Tape": "anna kid", "Picnic": "anna ben kid teen",
+		"Secret": "anna kid", "Secret picnic": "anna kid", // the teen has no access of their own, and doesn't inherit any
+		"Rough": "anna ben", "Rough 1": "anna ben", "Rough 1x1": "anna ben", // an episode isn't let out of a show that is held back
+	} {
+		if got[title] != want {
+			t.Errorf("%s: %q, want %q", title, got[title], want)
+		}
+	}
+	if len(got) != 10 {
+		t.Errorf("%d titles, want 10", len(got))
+	}
+
+	// The same question to the main server's own rules, person by person.
+	q := gen.New(r.b)
+	for name, id := range people {
+		if name == "stranger" {
+			continue
+		}
+		libs, err := q.ListAllowedLibraryIDsForUser(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ceiling := query[string](t, r.b, `SELECT COALESCE(max_content_rating, '') FROM users WHERE id = $1`, id)
+		rows, err := r.b.Query(t.Context(), `SELECT mi.title, mi.library_id, COALESCE(mi.content_rating, ''),
+			media_item_id_labels_permitted(mi.id, u.blocked_labels, u.allowed_labels) FROM media_items mi, users u WHERE u.id = $1 AND mi.parent_id IS NULL`, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var title, rating string
+			var lib uuid.UUID
+			var labels bool
+			if err := rows.Scan(&title, &lib, &rating, &labels); err != nil {
+				t.Fatal(err)
+			}
+			here := slices.Contains(libs, lib) && labels && contentrating.IsAllowed(rating, ceiling)
+			if there := slices.Contains(strings.Fields(got[title]), name); here != there {
+				t.Errorf("%s: %s sees it on the main server: %v, on the outpost: %v", title, name, here, there)
+			}
+		}
+	}
+}
+
+// Access changes reach the outpost: the list changes, and it is told to look.
+func TestHousehold_AccessChanges(t *testing.T) {
+	r := newRig(t, "movie")
+	people := r.household()
+	r.exec(r.b, `UPDATE libraries SET is_private = false`)
+	r.add(r.b, r.lib, "movie", "Bear", nil, 0, `content_rating = 'PG'`)
+	mark, hash, who := r.look(people)
+	for _, c := range []struct{ what, sql, want string }{
+		{"a lower rating limit", `UPDATE users SET max_content_rating = 'G' WHERE username = 'kid'`, "anna ben teen"},
+		{"a label of theirs", `UPDATE users SET allowed_labels = '{}', blocked_labels = '{x}' WHERE username = 'teen'`, "anna ben teen"},
+		{"an account that is taken off", `DELETE FROM link_accounts a USING users u WHERE u.id = a.user_id AND u.username = 'ben'`, "anna teen"},
+		{"a library that is made private", `UPDATE libraries SET is_private = true`, ""},
+	} {
+		if c.what == "a lower rating limit" {
+			r.exec(r.b, `UPDATE users SET allowed_labels = '{}' WHERE username = 'teen'`)
+			mark, hash, who = r.look(people)
+		}
+		r.exec(r.b, c.sql)
+		m, h, w := r.look(people)
+		if m == mark {
+			t.Errorf("%s: the outpost isn't told", c.what)
+		}
+		if w != c.want {
+			t.Errorf("%s: %q see it, want %q", c.what, w, c.want)
+		}
+		if w != who && h == hash {
+			t.Errorf("%s: the title's hash is the same, so the outpost would keep the old answer", c.what)
+		}
+		mark, hash, who = m, h, w
+	}
+	// Not even a title's existence goes to an outpost where nobody may see it.
+	if n := len(r.viewers(people)); n != 0 {
+		t.Errorf("%d titles, want none", n)
+	}
+}
+
+// look returns what the outpost would notice, and who may see the film "Bear".
+func (r *rig) look(people map[string]uuid.UUID) (mark string, hash int64, viewers string) {
+	t, q := r.t, gen.New(r.b)
+	t.Helper()
+	marks, err := q.ListSharedContentMarks(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range marks {
+		mark = m.Mark
+	}
+	rows, err := q.ListSharedItems(t.Context(), gen.ListSharedItemsParams{Salt: "x", LinkID: r.linkB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) == 1 {
+		hash = rows[0].Hash
+	}
+	return mark, hash, r.viewers(people)["Bear"]
+}
+
+// Another admin's server gets no list of people, whatever is in link_accounts, and
+// an outpost gets nothing by way of link_shares.
+func TestHousehold_KindsStayApart(t *testing.T) {
+	r := newRig(t, "movie")
+	r.add(r.b, r.lib, "movie", "Bear", nil, 0, `content_rating = 'PG'`)
+	people := r.household()
+	r.exec(r.b, `UPDATE libraries SET is_private = true`) // shared by link_shares, but nobody there may open it
+	if got := r.viewers(people); len(got) != 0 {
+		t.Errorf("an outpost got %v by way of link_shares", got)
+	}
+	r.exec(r.b, `UPDATE links SET kind = 'server'`)
+	rows, err := gen.New(r.b).ListSharedItems(context.Background(), gen.ListSharedItemsParams{Salt: "x", LinkID: r.linkB, LibraryID: pgtype.UUID{Bytes: r.lib, Valid: true}})
+	if err != nil || len(rows) != 1 || len(rows[0].Viewers) != 0 {
+		t.Errorf("another admin's server: %+v, %v; want one title and no people", rows, err)
+	}
+}
