@@ -252,6 +252,9 @@ func (rescanMedia) PromoteExpiredMissing(context.Context, uuid.UUID, time.Durati
 	return 0, nil
 }
 func (rescanMedia) CleanupEmptyItems(context.Context, uuid.UUID) error { return nil }
+func (rescanMedia) PicturesReplaced(context.Context, uuid.UUID, []media.ReplacedPicture) (int64, error) {
+	return 0, nil
+}
 func (rescanMedia) DedupeTopLevelItems(context.Context, string, *uuid.UUID) (media.DedupeResult, error) {
 	return media.DedupeResult{}, nil
 }
