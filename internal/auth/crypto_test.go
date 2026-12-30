@@ -1,6 +1,9 @@
 package auth
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func newTestEncryptor(t *testing.T) *Encryptor {
 	t.Helper()
@@ -88,5 +91,24 @@ func TestEncryptContext_NonceIsFresh(t *testing.T) {
 	b, _ := e.EncryptContext("same", "k")
 	if a == b {
 		t.Fatal("two encryptions produced identical ciphertext — nonce reuse")
+	}
+}
+
+func TestPlaintextLen(t *testing.T) {
+	enc, err := NewEncryptor(DeriveKey32("plaintext-len-test-key-32-bytes!"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"", "x", `{"api_key":"","enabled":false}`, strings.Repeat("ü", 100)} {
+		plain, _ := enc.Encrypt(text)
+		bound, _ := enc.EncryptContext(text, "some context")
+		if a, b := PlaintextLen(plain), PlaintextLen(bound); a != len(text) || b != len(text) {
+			t.Errorf("%q: %d and %d, want %d", text, a, b, len(text))
+		}
+	}
+	for _, other := range []string{"", "not base64!", "AAAA"} {
+		if n := PlaintextLen(other); n != -1 {
+			t.Errorf("%q: %d, want -1", other, n)
+		}
 	}
 }

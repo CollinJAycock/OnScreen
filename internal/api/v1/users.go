@@ -759,9 +759,11 @@ func (h *UserHandler) PINSwitch(w http.ResponseWriter, r *http.Request) {
 	// requests that could never succeed, locking the real parent out forever.
 	failKey := "ratelimit:pinswitch:" + claims.UserID.String() + ":" + targetID.String()
 	if h.throttle != nil {
-		allowed, _ := h.throttle.CheckFailures(r.Context(), failKey, pinSwitchMaxFailures)
+		// An error means that the request ended before it held a slot. The PIN
+		// isn't checked then, but nobody hit the limit.
+		allowed, err := h.throttle.CheckFailures(r.Context(), failKey, pinSwitchMaxFailures)
 		if !allowed {
-			if h.logger != nil {
+			if h.logger != nil && err == nil {
 				h.logger.WarnContext(r.Context(), "pin-switch throttle hit", "target_id", targetID)
 			}
 			respond.Fail(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "error.rateLimit.failedAttempts", nil)
@@ -775,10 +777,12 @@ func (h *UserHandler) PINSwitch(w http.ResponseWriter, r *http.Request) {
 			if h.throttle != nil {
 				h.throttle.IncrFailure(r.Context(), failKey, pinSwitchFailWindow)
 			}
-			respond.Fail(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "error.pinSwitch.invalidPin", nil)
+			// Not 401: the web app would renew the session and send the PIN
+			// again, and it would count twice.
+			respond.Fail(w, r, http.StatusForbidden, "INVALID_CREDENTIALS", "error.pinSwitch.invalidPin", nil)
 			return
 		}
-		if h.logger != nil {
+		if h.logger != nil && r.Context().Err() == nil { // not when the client has left
 			h.logger.ErrorContext(r.Context(), "pin switch", "err", err)
 		}
 		respond.InternalError(w, r)

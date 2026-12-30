@@ -70,7 +70,11 @@
   });
 
   function onPinInput(e: Event) {
-    const v = (e.target as HTMLInputElement).value.replace(/\D/g, '').slice(0, 6);
+    const input = e.target as HTMLInputElement;
+    const v = input.value.replace(/\D/g, '').slice(0, 6);
+    const cut = input.value !== v;
+    input.value = v; // Kodi shows "1 2 3 4 5 6"; a blank isn't one of the six
+    if (cut && v === pin) return; // only a blank or a seventh digit
     pin = v;
     if (error) error = '';
     pending = null;
@@ -156,7 +160,6 @@
             value={pin}
             on:input={onPinInput}
             class="pin-input"
-            maxlength="6"
             autofocus
           />
         </div>

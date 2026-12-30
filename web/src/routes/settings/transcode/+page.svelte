@@ -645,7 +645,7 @@
             </div>
             <div class="field" style="flex:1;">
               <label for="reveal-totp">{$i18n('settings.transcode.twoFactor')} <span class="muted">{$i18n('settings.transcode.ifEnabled')}</span></label>
-              <input id="reveal-totp" type="text" inputmode="numeric" bind:value={revealTotp} placeholder="000000" autocomplete="one-time-code" />
+              <input id="reveal-totp" type="text" inputmode="text" bind:value={revealTotp} placeholder="000000" autocomplete="one-time-code" />
             </div>
           </div>
           <div class="reveal-actions">
