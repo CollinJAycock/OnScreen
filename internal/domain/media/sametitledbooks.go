@@ -76,7 +76,7 @@ func (s *Service) MergeAudiobooksOfOneFolder(ctx context.Context, libraryID uuid
 }
 
 // MergeAudiobooks makes one audiobook of two for each pair: the chapters go to the one that survives. Those of
-// one number are versions of each other then.
+// one number are versions of each other then. It does so for authors and series, too, whose books go along.
 func (s *Service) MergeAudiobooks(ctx context.Context, pairs []DuplicatePair) (DedupeResult, error) {
 	var res DedupeResult
 	err := s.applyDedupePairs(ctx, pairs, "audiobook", &res)

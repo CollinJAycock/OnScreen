@@ -275,6 +275,11 @@ API change lands only when every first-party client moves with it — see
   and "Austen, Jane", their books are still put together. Files at the top of the library have no
   such folder, so there the author in the tags counts. And if you give two authors or two series one
   name, they become one entry, and that keeps your edits now.
+- **New files go to an audiobook that has another title in OnScreen.** If you had edited the title
+  of a book, or the name of its author or series, the next file in its folder made a second entry
+  with the old name, and so did a new book of the author. Now they go to the entry with your title.
+  Where there are two entries already, the next full scan puts them together, with the progress in
+  their chapters.
 - **Apps and pages show a new poster at once.** Posters and covers were kept for a week, so
   the apps went on showing the old one, and so did the home page for a show, the player
   bar, favourites, playlists, the search and other lists. Kodi never showed the new one.

@@ -6209,6 +6209,92 @@ func (q *Queries) ListRetitledArtists(ctx context.Context, libraryID uuid.UUID) 
 	return items, nil
 }
 
+const listRetitledBooks = `-- name: ListRetitledBooks :many
+WITH RECURSIVE below AS (
+    SELECT mi.id AS retitled_id, mi.type AS retitled_type, mi.id, mi.type,
+           CASE WHEN mi.type = 'audiobook' THEN mi.id END AS book_id,
+           CASE WHEN mi.type = 'audiobook' THEN mi.original_title END AS first_author
+    FROM media_items mi
+    WHERE mi.library_id = $1
+      AND mi.type IN ('book_author', 'book_series', 'audiobook')
+      AND mi.deleted_at IS NULL
+      AND 'title' = ANY(mi.locked_fields)
+    UNION ALL
+    SELECT below.retitled_id, below.retitled_type, child.id, child.type,
+           CASE WHEN child.type = 'audiobook' THEN child.id ELSE below.book_id END,
+           CASE WHEN child.type = 'audiobook' THEN child.original_title ELSE below.first_author END
+    FROM below
+    CROSS JOIN LATERAL (
+        SELECT c.id, c.type, c.original_title
+        FROM media_items c
+        WHERE c.parent_id = below.id AND c.deleted_at IS NULL
+        OFFSET 0
+    ) child
+),
+files AS (
+    SELECT below.retitled_id, below.retitled_type, below.book_id, below.first_author,
+           mf.id AS file_id, mf.file_path, mf.created_at,
+           regexp_replace(mf.file_path, '[^/\\]+$', '') AS folder
+    FROM below
+    CROSS JOIN LATERAL (
+        SELECT f.id, f.file_path, f.created_at
+        FROM media_files f
+        WHERE f.media_item_id = below.id AND f.status = 'active'
+        OFFSET 0
+    ) mf
+    WHERE below.book_id IS NOT NULL
+)
+SELECT DISTINCT ON (files.retitled_id, files.book_id, files.folder)
+       files.retitled_id, files.retitled_type, files.book_id::uuid AS book_id, COALESCE(files.first_author, '')::text AS first_author,
+       files.file_id, files.file_path, files.created_at
+FROM files
+ORDER BY files.retitled_id, files.book_id, files.folder, files.created_at, files.file_path
+`
+
+type ListRetitledBooksRow struct {
+	RetitledID   uuid.UUID          `json:"retitled_id"`
+	RetitledType string             `json:"retitled_type"`
+	BookID       uuid.UUID          `json:"book_id"`
+	FirstAuthor  string             `json:"first_author"`
+	FileID       uuid.UUID          `json:"file_id"`
+	FilePath     string             `json:"file_path"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+}
+
+// The authors, the series and the audiobooks of a library that an admin has given another title, each with
+// the books below it, and of these the oldest file in each folder: it says what the folders are called
+// (scanner.loadRetitledBooks). first_author is who a book was by when it was filed.
+//
+// Mostly there are few of them, but the planner takes them for many, and would read the whole library
+// for that. OFFSET 0 has it look up what is below each.
+func (q *Queries) ListRetitledBooks(ctx context.Context, libraryID uuid.UUID) ([]ListRetitledBooksRow, error) {
+	rows, err := q.db.Query(ctx, listRetitledBooks, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRetitledBooksRow{}
+	for rows.Next() {
+		var i ListRetitledBooksRow
+		if err := rows.Scan(
+			&i.RetitledID,
+			&i.RetitledType,
+			&i.BookID,
+			&i.FirstAuthor,
+			&i.FileID,
+			&i.FilePath,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listScopeAncestors = `-- name: ListScopeAncestors :many
 WITH RECURSIVE scope AS (
     SELECT mi.id, mi.parent_id FROM media_items mi WHERE mi.id = ANY($3::uuid[])

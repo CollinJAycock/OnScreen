@@ -223,6 +223,9 @@ func (m *mockQuerier) ListSpreadAudiobooks(_ context.Context, _ uuid.UUID) ([]Au
 func (m *mockQuerier) ListAudiobookNamesakes(_ context.Context, _ uuid.UUID, _ []string) ([]ShelvedBook, error) {
 	return nil, nil
 }
+func (m *mockQuerier) ListRetitledBooks(_ context.Context, _ uuid.UUID) ([]RetitledBook, error) {
+	return nil, nil
+}
 func (m *mockQuerier) RestoreAudiobookChapters(_ context.Context, _ uuid.UUID, _ []uuid.UUID) error {
 	return nil
 }

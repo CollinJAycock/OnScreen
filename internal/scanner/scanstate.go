@@ -33,6 +33,11 @@ type scanState struct {
 	// takenBooks are the audiobooks that such files are from, by path (Scanner.takeBooksApart).
 	takenBooks map[string]*takenBook
 
+	// retitledBooks are the authors, the series and the audiobooks that an admin has given another
+	// title, by what their folders are called (Scanner.loadRetitledBooks). Read-only once the file
+	// pass has started.
+	retitledBooks map[bookKey]retitledBook
+
 	// apart are the files of the albums that takeAlbumsApart has taken apart.
 	apart []string
 

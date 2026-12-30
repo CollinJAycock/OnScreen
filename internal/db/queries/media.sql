@@ -675,6 +675,53 @@ WHERE a.library_id = $1
   AND 'title' = ANY(a.locked_fields)
 ORDER BY a.created_at, a.id, al.id, mf.created_at, mf.file_path;
 
+-- name: ListRetitledBooks :many
+-- The authors, the series and the audiobooks of a library that an admin has given another title, each with
+-- the books below it, and of these the oldest file in each folder: it says what the folders are called
+-- (scanner.loadRetitledBooks). first_author is who a book was by when it was filed.
+--
+-- Mostly there are few of them, but the planner takes them for many, and would read the whole library
+-- for that. OFFSET 0 has it look up what is below each.
+WITH RECURSIVE below AS (
+    SELECT mi.id AS retitled_id, mi.type AS retitled_type, mi.id, mi.type,
+           CASE WHEN mi.type = 'audiobook' THEN mi.id END AS book_id,
+           CASE WHEN mi.type = 'audiobook' THEN mi.original_title END AS first_author
+    FROM media_items mi
+    WHERE mi.library_id = $1
+      AND mi.type IN ('book_author', 'book_series', 'audiobook')
+      AND mi.deleted_at IS NULL
+      AND 'title' = ANY(mi.locked_fields)
+    UNION ALL
+    SELECT below.retitled_id, below.retitled_type, child.id, child.type,
+           CASE WHEN child.type = 'audiobook' THEN child.id ELSE below.book_id END,
+           CASE WHEN child.type = 'audiobook' THEN child.original_title ELSE below.first_author END
+    FROM below
+    CROSS JOIN LATERAL (
+        SELECT c.id, c.type, c.original_title
+        FROM media_items c
+        WHERE c.parent_id = below.id AND c.deleted_at IS NULL
+        OFFSET 0
+    ) child
+),
+files AS (
+    SELECT below.retitled_id, below.retitled_type, below.book_id, below.first_author,
+           mf.id AS file_id, mf.file_path, mf.created_at,
+           regexp_replace(mf.file_path, '[^/\\]+$', '') AS folder
+    FROM below
+    CROSS JOIN LATERAL (
+        SELECT f.id, f.file_path, f.created_at
+        FROM media_files f
+        WHERE f.media_item_id = below.id AND f.status = 'active'
+        OFFSET 0
+    ) mf
+    WHERE below.book_id IS NOT NULL
+)
+SELECT DISTINCT ON (files.retitled_id, files.book_id, files.folder)
+       files.retitled_id, files.retitled_type, files.book_id::uuid AS book_id, COALESCE(files.first_author, '')::text AS first_author,
+       files.file_id, files.file_path, files.created_at
+FROM files
+ORDER BY files.retitled_id, files.book_id, files.folder, files.created_at, files.file_path;
+
 -- name: ReparentMediaFilesByItem :exec
 -- Reassigns every media_file pointing at $1 to point at $2 instead.
 -- Used when merging two duplicate episode rows.

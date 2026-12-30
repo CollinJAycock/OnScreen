@@ -640,6 +640,19 @@ func (a *mediaAdapter) ListAudiobookNamesakes(ctx context.Context, libraryID uui
 	return out, nil
 }
 
+func (a *mediaAdapter) ListRetitledBooks(ctx context.Context, libraryID uuid.UUID) ([]media.RetitledBook, error) {
+	rows, err := a.q.ListRetitledBooks(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]media.RetitledBook, len(rows))
+	for i, r := range rows {
+		out[i] = media.RetitledBook{ID: r.RetitledID, Type: r.RetitledType, FirstAuthor: r.FirstAuthor,
+			File: media.AudiobookFile{BookID: r.BookID, FileID: r.FileID, Path: r.FilePath, Since: r.CreatedAt.Time}}
+	}
+	return out, nil
+}
+
 func (a *mediaAdapter) RestoreAudiobookChapters(ctx context.Context, bookID uuid.UUID, going []uuid.UUID) error {
 	return a.q.RestoreAudiobookChapters(ctx, gen.RestoreAudiobookChaptersParams{BookID: bookID, Going: going})
 }

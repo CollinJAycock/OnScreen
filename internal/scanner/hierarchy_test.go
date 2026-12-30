@@ -34,10 +34,14 @@ type mockMediaService struct {
 	// namesakes are the audiobooks of one title, and spreadBooks the files of those in several folders.
 	// mergedBooks and restoredBooks are what was done about them, unless there is a noBooksErr.
 	namesakes     []media.ShelvedBook
+	noNamesakes   error
 	spreadBooks   []media.AudiobookFile
 	mergedBooks   []media.DuplicatePair
 	restoredBooks [][]uuid.UUID
 	noBooksErr    error
+	// retitledBooks are those that an admin has given another title.
+	retitledBooks []media.RetitledBook
+	retitledErr   error
 	// repairCalls counts RepairMergedAudiobooks calls.
 	repairCalls int
 	// ownItemCalls has, for each GiveRecordingsOwnItems call, how many files
@@ -692,7 +696,10 @@ func (m *mockMediaService) ListSpreadAudiobooks(_ context.Context, _ uuid.UUID) 
 	return m.spreadBooks, nil
 }
 func (m *mockMediaService) ListAudiobookNamesakes(_ context.Context, _ uuid.UUID, _ []string) ([]media.ShelvedBook, error) {
-	return m.namesakes, nil
+	return m.namesakes, m.noNamesakes
+}
+func (m *mockMediaService) ListRetitledBooks(_ context.Context, _ uuid.UUID) ([]media.RetitledBook, error) {
+	return m.retitledBooks, m.retitledErr
 }
 func (m *mockMediaService) RestoreAudiobook(_ context.Context, id uuid.UUID, going []uuid.UUID) error {
 	if m.noBooksErr != nil {

@@ -119,14 +119,17 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 	var err error
 	authorRow, seriesRow, book := in["book_author"], in["book_series"], in["audiobook"]
 	if place.author != "" && authorRow == nil {
-		if authorRow, err = s.findOrCreateAuthor(ctx, libraryID, place.author); err != nil {
-			return nil, err
+		if authorRow = s.retitledBookAt(ctx, libraryID, "book_author", place, nil); authorRow == nil {
+			authorRow, err = s.findOrCreateAuthor(ctx, libraryID, place.author)
 		}
 	}
-	if place.series != "" && authorRow != nil && seriesRow == nil {
-		if seriesRow, err = s.findOrCreateSeries(ctx, libraryID, place.series, authorRow.ID); err != nil {
-			return nil, err
+	if err == nil && place.series != "" && authorRow != nil && seriesRow == nil {
+		if seriesRow = s.retitledBookAt(ctx, libraryID, "book_series", place, authorRow); seriesRow == nil {
+			seriesRow, err = s.findOrCreateSeries(ctx, libraryID, place.series, authorRow.ID)
 		}
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	bookParent := (*uuid.UUID)(nil)
@@ -162,6 +165,9 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 
 	// Multi-file: ensure the book row exists (one per <Book>
 	// directory), then create a chapter row pointing at it.
+	if book == nil {
+		book = s.retitledBookAt(ctx, libraryID, "audiobook", place, cmp.Or(seriesRow, authorRow))
+	}
 	if book == nil {
 		if book, err = s.findOrCreateAudiobookRow(ctx, libraryID, "", place.title, place.author, bookParent, nil); err != nil {
 			return nil, err

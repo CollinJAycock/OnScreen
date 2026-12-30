@@ -469,6 +469,7 @@ type Querier interface {
 	// RestoreAudiobookChapters brings back the hidden chapters of an audiobook, but none that is
 	// among going, by its title or number.
 	RestoreAudiobookChapters(ctx context.Context, bookID uuid.UUID, going []uuid.UUID) error
+	ListRetitledBooks(ctx context.Context, libraryID uuid.UUID) ([]RetitledBook, error)
 	ListPhantomAudiobooks(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error)
 	// RestoreMergedAudiobooks restores books the old author-name dedupe
 	// merged away, returning each restored book's author.

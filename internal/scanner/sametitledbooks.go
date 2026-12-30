@@ -186,10 +186,7 @@ func (s *Scanner) takeBooksApart(ctx context.Context, libraryID uuid.UUID, st *s
 func (s *Scanner) takeBookApart(ctx context.Context, libraryID uuid.UUID, files []media.AudiobookFile, st *scanState, roots []string) {
 	places, lines, titles := make([]bookPlace, len(files)), make([]byline, len(files)), map[string]bool{}
 	for i, file := range files {
-		places[i] = bookPlaceOf(file.Path, roots)
-		if places[i].author == "" {
-			places[i].author = readAudiobookTags(file.Path).author
-		}
+		places[i] = placeOf(file.Path, roots)
 		lines[i], titles[places[i].title] = byline{author: places[i].author, series: places[i].series}, true
 	}
 	which := tellApart(lines)

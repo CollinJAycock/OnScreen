@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -59,11 +60,18 @@ var sameTitled = []struct {
 }
 
 // titles is what books says without its remarks.
-func (f *shelfFixture) titles() (out []string) {
+func (f *shelfFixture) titles() []string {
 	f.t.Helper()
-	for _, line := range f.books() {
-		out = append(out, strings.TrimSuffix(strings.ReplaceAll(line, " <new>", ""), ", without the progress"))
+	return bare(f.books())
+}
+
+var remarks = regexp.MustCompile(` <[^>]*>|, without the progress$`)
+
+func bare(books []string) (out []string) {
+	for _, line := range books {
+		out = append(out, remarks.ReplaceAllString(line, ""))
 	}
+	slices.Sort(out)
 	return out
 }
 
@@ -236,6 +244,11 @@ func TestIntegration_SameTitledAudiobooks_ChangedSince(t *testing.T) {
 			f.scanFolders("Anne Bronte/Poems/04.flac")
 		}, []string{agnes, "Anne Bronte / Poems <new> / 1 Eins <new>, without the progress", "Anne Bronte / Poems <new> / 2 Zwei", "Anne Bronte / Poems <new> / 3 Drei",
 			"Anne Bronte / Poems <new> / 4 Vier <new>, without the progress", "Jane Austen / Poems / 1 One"}},
+		{"there is a new file, and the entry has an author with an edited name", poems[:4], func(f *shelfFixture) { f.edit("Jane Austen", "J. A.") }, func(f *shelfFixture) {
+			f.add("Anne Bronte/Poems/04.flac: Vier")
+			f.scanFolders("Anne Bronte/Poems/04.flac")
+		}, []string{"Anne Bronte <new> / Poems <new> / 1 Eins <new>, without the progress", "Anne Bronte <new> / Poems <new> / 2 Zwei", "Anne Bronte <new> / Poems <new> / 3 Drei",
+			"Anne Bronte <new> / Poems <new> / 4 Vier <new>, without the progress", "J. A. <Jane Austen> / Poems / 1 One"}},
 		{"there is another author with that name by now", poems[:4], nil, func(f *shelfFixture) {
 			f.add("Anne Bronte/Agnes Grey/01.flac: The Parsonage")
 			f.scanFolders("Anne Bronte/Agnes Grey/01.flac")

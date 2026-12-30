@@ -46,6 +46,15 @@ func bookPlaceOf(path string, roots []string) bookPlace {
 	}
 }
 
+// placeOf is bookPlaceOf, with the author whom the tags name if the file lies in no folder of one.
+func placeOf(path string, roots []string) bookPlace {
+	place := bookPlaceOf(path, roots)
+	if place.author == "" {
+		place.author = readAudiobookTags(path).author
+	}
+	return place
+}
+
 // at is the name of the folder for an author, a series or a book, or "" if there is none.
 func (p bookPlace) at(level string) string {
 	switch {

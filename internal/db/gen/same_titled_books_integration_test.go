@@ -317,6 +317,77 @@ func TestRestoreAudiobookChapters_Integration(t *testing.T) {
 	}
 }
 
+func TestListRetitledBooks_Integration(t *testing.T) {
+	b := newBookShelf(t)
+	names := map[uuid.UUID]string{}
+	item := func(kind, title string, parent uuid.UUID, edited string) uuid.UUID {
+		id := b.item(kind, title, parent, -1)
+		names[id] = title
+		b.exec(`UPDATE media_items SET locked_fields = $2 WHERE id = $1`, id, "{"+edited+"}")
+		if kind == "audiobook" {
+			b.exec(`UPDATE media_items SET original_title = 'by ' || title WHERE id = $1 AND title <> 'Letters'`, id)
+		}
+		return id
+	}
+	file := func(on uuid.UUID, path string) { names[b.file(on, path)] = path }
+	chapter := func(book uuid.UUID, path string) uuid.UUID {
+		id := item("audiobook_chapter", path, book, "")
+		file(id, path)
+		return id
+	}
+	jane := item("book_author", "Jane", uuid.Nil, "summary,title")
+	novels := item("book_series", "Novels", jane, "")
+	emma := item("audiobook", "Emma", novels, "title")
+	chapter(emma, "/b/Jane/Novels/Emma/02.mp3")
+	chapter(emma, "/b/Jane/Novels/Emma/01.mp3")
+	chapter(emma, `C:\b\Emma\01.mp3`)
+	b.exec(`UPDATE media_files SET status = 'missing' WHERE file_path = $1`, names[b.lastFile()])
+	b.hide(chapter(emma, "/b/Jane/hidden/01.mp3"))
+	file(item("audiobook", "Letters", jane, "summary"), "/b/Jane/Letters.m4b")
+	file(item("audiobook", "Poems", jane, ""), "/b/Jane/Poems.m4b")
+	item("audiobook", "Without files", jane, "title")
+	b.hide(item("book_author", "Hidden", uuid.Nil, "title"))
+	anne := item("book_author", "Anne", uuid.Nil, "")
+	works := item("book_series", "Works", anne, "title")
+	chapter(item("audiobook", "Agnes", works, ""), `C:\b\Anne\Works\Agnes\01.mp3`)
+	chapter(item("audiobook", "Wildfell", anne, ""), "/b/Anne/Wildfell/01.mp3")
+	chapter(item("audiobook", "Alone", uuid.Nil, "title"), "/b/Alone/01.mp3")
+	item("track", "A song", uuid.Nil, "title")
+
+	rows, err := b.q.ListRetitledBooks(context.Background(), b.lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range rows {
+		if names[r.FileID] != r.FilePath || !r.CreatedAt.Valid {
+			t.Errorf("%s has the ID of %s, and is from %v", r.FilePath, names[r.FileID], r.CreatedAt)
+		}
+		got = append(got, strings.Join([]string{r.RetitledType, names[r.RetitledID], names[r.BookID], r.FirstAuthor, r.FilePath}, "|"))
+	}
+	slices.Sort(got)
+	want := []string{
+		"audiobook|Alone|Alone|by Alone|/b/Alone/01.mp3",
+		"audiobook|Emma|Emma|by Emma|/b/Jane/Novels/Emma/02.mp3", // the oldest one
+		"book_author|Jane|Emma|by Emma|/b/Jane/Novels/Emma/02.mp3",
+		"book_author|Jane|Letters||/b/Jane/Letters.m4b",
+		"book_author|Jane|Poems|by Poems|/b/Jane/Poems.m4b",
+		`book_series|Works|Agnes|by Agnes|C:\b\Anne\Works\Agnes\01.mp3`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got\n  %s, want\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+// lastFile is the newest one.
+func (b *bookShelf) lastFile() (id uuid.UUID) {
+	b.t.Helper()
+	if err := b.pool.QueryRow(context.Background(), `SELECT id FROM media_files ORDER BY created_at DESC LIMIT 1`).Scan(&id); err != nil {
+		b.t.Fatal(err)
+	}
+	return id
+}
+
 // An entry that an admin has given the title of another one is the one that stays.
 func TestListDuplicates_RetitledBooks_Integration(t *testing.T) {
 	b := newBookShelf(t)

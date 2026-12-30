@@ -183,6 +183,7 @@ type MediaService interface {
 	ListSpreadAudiobooks(ctx context.Context, libraryID uuid.UUID) ([]media.AudiobookFile, error)
 	ListAudiobookNamesakes(ctx context.Context, libraryID uuid.UUID, titles []string) ([]media.ShelvedBook, error)
 	RestoreAudiobook(ctx context.Context, id uuid.UUID, going []uuid.UUID) error
+	ListRetitledBooks(ctx context.Context, libraryID uuid.UUID) ([]media.RetitledBook, error)
 	PrunePhantomAudiobooks(ctx context.Context, libraryID uuid.UUID) (int, error)
 	RepairMergedAudiobooks(ctx context.Context, libraryID uuid.UUID) (int, int64, error)
 	// FindRecording says which DVR recording a file is, AddRecording files it
@@ -769,8 +770,11 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	if fullScan && libraryType == "music" {
 		s.takeAlbumsApart(ctx, libraryID, state, parsingRoots)
 	}
-	if fullScan && libraryType == "audiobook" {
-		s.takeBooksApart(ctx, libraryID, state, parsingRoots)
+	if libraryType == "audiobook" {
+		if fullScan {
+			s.takeBooksApart(ctx, libraryID, state, parsingRoots)
+		}
+		s.loadRetitledBooks(ctx, libraryID, state, parsingRoots)
 	}
 
 	// Process files concurrently using a semaphore (ADR-024).
@@ -986,6 +990,9 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	// files belong to (so an arr import still collapses promptly) without
 	// regrouping the whole library.
 	if fullScan {
+		if libraryType == "audiobook" {
+			s.joinRetitledBooks(ctx, libraryID, state, parsingRoots)
+		}
 		s.dedupeLibrary(ctx, libraryID, libraryType)
 		if libraryType == "music" {
 			s.giveOwnMetadata(ctx, libraryID, parsingRoots)

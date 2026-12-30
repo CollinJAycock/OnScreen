@@ -37,6 +37,18 @@ func TestNameKey(t *testing.T) {
 	}
 }
 
+// Two titles have the same key if they are the same title.
+func TestTitleKey(t *testing.T) {
+	titles := []string{"The Hobbit", "hobbit", "Emma", "Émma", "東京", "大阪", "", "?"}
+	for _, a := range titles {
+		for _, b := range titles {
+			if got := TitleKey(a) == TitleKey(b); got != SameTitle(a, b) {
+				t.Errorf("%q and %q have the same key: %v", a, b, got)
+			}
+		}
+	}
+}
+
 // An audiobook without an author isn't the one of an author with its title.
 func TestFindOrCreateHierarchyItem_WithoutAnAuthor(t *testing.T) {
 	library, author := uuid.New(), uuid.New()
@@ -85,6 +97,10 @@ func (q *shelfQuerier) ListAudiobookNamesakes(_ context.Context, _ uuid.UUID, ti
 	return []ShelvedBook{{Author: titles[0]}}, q.err
 }
 
+func (q *shelfQuerier) ListRetitledBooks(context.Context, uuid.UUID) ([]RetitledBook, error) {
+	return []RetitledBook{{Type: "book_author"}}, q.err
+}
+
 func (q *shelfQuerier) RestoreMediaItemAncestry(context.Context, uuid.UUID) error {
 	return q.restoreErr
 }
@@ -107,6 +123,9 @@ func TestAudiobooksOfOneTitle(t *testing.T) {
 	if books, err := svc.ListAudiobookNamesakes(ctx, uuid.New(), []string{"Poems"}); err != nil || len(books) != 1 || books[0].Author != "Poems" {
 		t.Errorf("got %+v, %v", books, err)
 	}
+	if books, err := svc.ListRetitledBooks(ctx, uuid.New()); err != nil || len(books) != 1 || books[0].Type != "book_author" {
+		t.Errorf("got %+v, %v", books, err)
+	}
 	if err := svc.RestoreAudiobook(ctx, book, going); err != nil || len(q.restored) != 1 || q.restored[0] != book || q.going[0] != going[0] {
 		t.Errorf("got %v, %v, %v", q.restored, q.going, err)
 	}
@@ -122,6 +141,9 @@ func TestAudiobooksOfOneTitle(t *testing.T) {
 		t.Error("the error is gone")
 	}
 	if _, err := svc.ListAudiobookNamesakes(ctx, uuid.New(), []string{"Poems"}); !errors.Is(err, q.err) {
+		t.Error("the error is gone")
+	}
+	if _, err := svc.ListRetitledBooks(ctx, uuid.New()); !errors.Is(err, q.err) {
 		t.Error("the error is gone")
 	}
 	if err := svc.RestoreAudiobook(ctx, book, going); !errors.Is(err, q.err) {
