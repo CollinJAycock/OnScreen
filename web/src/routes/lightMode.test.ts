@@ -17,6 +17,11 @@ const {
   { query: '?raw', import: 'default', eager: true },
 );
 
+const withoutComments = (source: string) => source.replace(/(?<!\S)\/\*.*?\*\//gs, '');
+const components = Object.fromEntries(
+  Object.entries(import.meta.glob<string>('/src/**/*.svelte', { query: '?raw', import: 'default', eager: true })).map(([path, source]) => [path, withoutComments(source)]),
+);
+
 describe('pages and boxes that were dark in both modes', () => {
   it('are found', () => {
     expect(Object.keys(sources)).toHaveLength(8);
@@ -34,14 +39,17 @@ describe('pages and boxes that were dark in both modes', () => {
 
 describe('theme', () => {
   const theme = (selector: string) => {
-    const [, block] = layout.slice(layout.indexOf(selector)).replace(/\/\*.*?\*\//gs, '').match(/\{([^}]*)\}/)!;
+    const [, block] = withoutComments(layout.slice(layout.indexOf(selector))).match(/\{([^}]*)\}/)!;
     return Object.fromEntries([...block.matchAll(/--([\w-]+):\s*([^;]+);/g)].map(([, name, value]) => [name, value]));
   };
   const themes = { light: theme(':global([data-theme="light"])'), dark: theme(':global(:root)') };
 
   // [r, g, b, opacity]
-  const parse = (value: string) =>
-    value.startsWith('#') ? [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16)).concat(1) : value.match(/[\d.]+/g)!.map(Number);
+  const parse = (value: string) => {
+    if (!value.startsWith('#')) return value.match(/[\d.]+/g)!.map(Number).concat(1);
+    const hex = value.length === 4 ? value.replace(/\w/g, '$&$&') : value;
+    return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).concat(1);
+  };
   const over = (top: number[], under: number[]) => [0, 1, 2].map((i) => top[i] * top[3] + under[i] * (1 - top[3])).concat(1);
   const luminance = (color: number[]) => {
     const [r, g, b] = color.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
@@ -60,6 +68,7 @@ describe('theme', () => {
     ['text-secondary', 'bg-secondary'],
     ['text-primary', 'input-bg'],
     ['text-secondary', 'input-bg'],
+    ['text-hint', 'input-bg'],
     ['text-secondary', 'accent-bg'],
     ['accent-text', 'bg-elevated'],
     ['accent-text', 'accent-bg'],
@@ -93,6 +102,22 @@ describe('theme', () => {
   it('color-mix() changes nothing in dark mode and leaves little of a dark-mode color in light mode', () => {
     expect(themes.dark['dark-share']).toBe('100%');
     expect(parseInt(themes.light['dark-share'])).toBeLessThan(30); // from 30 % on, some labels fall below 4.5
+  });
+
+  // The player, photos and what lies on a poster are dark in both modes.
+  const filesWith = (found: (source: string) => boolean) => Object.keys(components).filter((path) => found(components[path])).sort();
+
+  it('fixed light text is only in files with such dark places', () => {
+    const page = parse(themes.light['bg-primary']);
+    const fades = ([, color]: RegExpMatchArray) => !/^#(fff){1,2}$/i.test(color) && contrast(over(parse(color), page), page) < 4.5;
+    expect(filesWith((source) => [...source.matchAll(/(?<![\w-])color:\s*(#(?:[\da-f]{3}){1,2}\b|rgba?\((?!255, ?255, ?255)[^)]*\))/gi)].some(fades))).toEqual([
+      '/src/lib/components/FranchiseShelf.svelte',
+      '/src/lib/components/PlayOnButton.svelte',
+      '/src/routes/collections/[id]/+page.svelte',
+      '/src/routes/libraries/[id]/+page.svelte',
+      '/src/routes/photos/[id]/+page.svelte',
+      '/src/routes/watch/[id]/+page.svelte',
+    ]);
   });
 
   it('pop-up messages bring their card along: a film or a photo can be behind them', () => {

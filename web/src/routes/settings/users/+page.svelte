@@ -1259,7 +1259,7 @@
             placeholder={$i18n('settings.users.yourPassword')}
             autocomplete="current-password"
             required
-            style="width:100%;padding:0.5rem 0.7rem;border:1px solid #333;border-radius:6px;background:#0d0d14;color:#eee;font-size:0.9rem;margin:0.75rem 0 0.5rem;"
+            style="margin:0.75rem 0 0.5rem;"
           />
           <input
             type="text"
@@ -1268,7 +1268,7 @@
             placeholder={$i18n('settings.users.yourTwoFactorCode')}
             autocomplete="one-time-code"
             inputmode="text"
-            style="width:100%;padding:0.5rem 0.7rem;border:1px solid #333;border-radius:6px;background:#0d0d14;color:#eee;font-size:0.9rem;margin:0 0 0.75rem;"
+            style="margin:0 0 0.75rem;"
           />
           <div class="dialog-actions">
             <button type="button" class="btn-cancel" on:click={() => tfaTarget = null}>{$i18n('settings.users.cancel')}</button>
@@ -1297,7 +1297,7 @@
             autocomplete="new-password"
             required
             minlength="8"
-            style="width:100%;padding:0.5rem 0.7rem;border:1px solid #333;border-radius:6px;background:#0d0d14;color:#eee;font-size:0.9rem;margin:0.75rem 0;"
+            style="margin:0.75rem 0;"
           />
           <div class="dialog-actions">
             <button type="button" class="btn-cancel" on:click={() => resetTarget = null}>{$i18n('settings.users.cancel')}</button>
@@ -1365,7 +1365,8 @@
     width: 100%;
   }
   input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
-  ::placeholder { color: #2a2a3d; }
+  /* Firefox fades a placeholder unless told not to. */
+  ::placeholder { color: var(--text-hint); opacity: 1; }
 
   /* Table */
   .table-wrap {

@@ -794,6 +794,7 @@
     --text-primary: #eeeef8;
     --text-secondary: #8888aa;
     --text-muted: #55556a;
+    --text-hint: #8888aa;     /* hints in empty fields */
     --accent: #7c6af7;
     --accent-hover: #8f7ef9;
     --accent-bg: rgba(124,106,247,0.12);
@@ -837,6 +838,7 @@
     --text-primary: #1b1b2c;
     --text-secondary: #51516a;
     --text-muted: #71718a;    /* darkened from #9999aa for legibility on grey */
+    --text-hint: #5f5f78;     /* paler than typed text */
     --accent: #6c5ce7;
     --accent-hover: #5a4bd6;
     --accent-bg: rgba(108,92,231,0.10);
@@ -1255,7 +1257,7 @@
     border-color: var(--accent);
     box-shadow: 0 0 0 3px var(--accent-bg);
   }
-  .switcher-pin-input::placeholder { color: #2a2a3d; letter-spacing: 0.4em; }
+  .switcher-pin-input::placeholder { color: var(--text-muted); opacity: 1; letter-spacing: 0.4em; }
   .switcher-pin-error {
     font-size: 0.75rem;
     color: var(--error);
