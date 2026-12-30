@@ -203,6 +203,10 @@ func TestRouter_ArtworkETagOfAnotherWidth(t *testing.T) {
 			t.Errorf("If-None-Match %s: status %d, want 200", header, rec.Code)
 		}
 	}
+	// What a link outside the library leads to is sent re-encoded, also at its own size.
+	if file := (mediastore.FileInfo{Size: 1}); artworkETag("poster.jpg", file, 0, 0, true) == artworkETag("poster.jpg", file, 0, 0, false) {
+		t.Error("a re-encoded picture has the ETag of the original")
+	}
 }
 
 // Whoever may not see a picture any more isn't told that it is still the same.
