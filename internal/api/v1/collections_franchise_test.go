@@ -92,6 +92,7 @@ type frItem struct {
 	lib    uuid.UUID
 	tmdb   int32
 	rating string
+	linked bool
 }
 
 // frFranchiseDB implements CollectionFranchiseDB and ItemFranchiseDB,
@@ -154,7 +155,7 @@ func (f *frFranchiseDB) ListMediaItemsByTMDBIDs(_ context.Context, arg gen.ListM
 			continue
 		}
 		tm := it.tmdb
-		out = append(out, gen.ListMediaItemsByTMDBIDsRow{ID: it.id, LibraryID: it.lib, TmdbID: &tm})
+		out = append(out, gen.ListMediaItemsByTMDBIDsRow{ID: it.id, LibraryID: it.lib, TmdbID: &tm, Linked: it.linked})
 	}
 	return out, nil
 }

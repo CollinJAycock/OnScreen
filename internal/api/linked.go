@@ -9,7 +9,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/onscreen/onscreen/internal/api/middleware"
 	"github.com/onscreen/onscreen/internal/api/respond"
+	v1 "github.com/onscreen/onscreen/internal/api/v1"
 	"github.com/onscreen/onscreen/internal/domain/library"
 )
 
@@ -53,12 +55,13 @@ var linkedRefused = map[string]string{
 	"GET /media/subtitles/{fileId}/{streamIndex}":                 "fileId",
 }
 
-// refuseLinked answers 409 LINKED_SERVER on those routes when isLinked says the
-// id belongs to a linked server. Use it in a chi group, where the route is
-// known by the time it runs.
-func refuseLinked(isLinked func(ctx context.Context, id uuid.UUID) (bool, error), logger *slog.Logger) func(http.Handler) http.Handler {
+// refuseLinked answers 409 LINKED_SERVER on those routes when libraryOf says the
+// id belongs to a linked server, and 404 to those who may not see that library.
+// Use it in a chi group, where the route is known by the time it runs, and after
+// the caller is.
+func refuseLinked(libraryOf func(ctx context.Context, id uuid.UUID) (uuid.UUID, bool, error), access v1.LibraryAccessChecker, logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
-		if isLinked == nil {
+		if libraryOf == nil {
 			return next
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -76,16 +79,23 @@ func refuseLinked(isLinked func(ctx context.Context, id uuid.UUID) (bool, error)
 				next.ServeHTTP(w, r) // the handler says what's wrong with it
 				return
 			}
-			linked, err := isLinked(r.Context(), id)
-			if err != nil {
+			lib, linked, err := libraryOf(r.Context(), id)
+			if err == nil && !linked {
+				next.ServeHTTP(w, r)
+				return
+			}
+			sees := access == nil
+			if claims := middleware.ClaimsFromContext(r.Context()); err == nil && access != nil && claims != nil {
+				sees, err = access.CanAccessLibrary(r.Context(), claims.UserID, lib, claims.IsAdmin)
+			}
+			switch {
+			case err != nil:
 				respond.ServerError(w, r, logger, err, "linked servers: look up "+param)
-				return
-			}
-			if linked {
+			case !sees:
+				respond.NotFound(w, r)
+			default:
 				respond.Fail(w, r, http.StatusConflict, "LINKED_SERVER", "links.notHere", nil)
-				return
 			}
-			next.ServeHTTP(w, r)
 		})
 	}
 }

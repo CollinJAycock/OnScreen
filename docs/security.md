@@ -879,12 +879,15 @@ re-read the real admin's session.
   in it. One query, `ListSharedItems`, decides what the other server may see,
   and lists, details and pictures all go through it on every request, so a
   change applies at once. A library that came over a link can't be shared on.
-  The hashes in a list are keyed with a secret of this server, so they can't be
-  used to test guesses about what isn't sent.
+  The hashes in a list are keyed with a secret of this server (HMAC-SHA256), so
+  they can't be used to test guesses about what isn't sent.
 - **What leaves this server:** titles, descriptions, ratings, credits, pictures
   (decoded and encoded again) and technical details of the files. Never file or
   folder paths, labels, accounts, watch history, or anything about a title
   that is held back; one that can't be seen is a 404 like one that isn't there.
+  One hint remains: "something changed" is also sent when that was a title that
+  is held back. The other server then finds its list as it was, and knows that
+  something it can't see is different, but not what.
 - **A linked server can't use up this one.** Each has its own limits, and has
   to wait when it reaches them: 30 requests a second and four at a time;
   pictures, which cost the most, 20 a second and two at a time; one list at a
@@ -893,14 +896,18 @@ re-read the real admin's session.
   when it keeps announcing changes, so a slow or noisy one doesn't hold up the
   others or the clean-up after a link that ended.
 - **What arrives is treated as hostile.** Replies are limited in size, in the
-  values they contain, number of titles and time, and a library's details to
-  3 GB together; every text is cut to length and stripped of control and
+  values they contain, number of titles and time, a library's details to
+  2 GB together, and what is fetched for it in a day to 6 GB, also when it can't
+  be used; every text is cut to length and stripped of control and
   text-direction characters; numbers, dates and types are checked, and what
   isn't valid is dropped or stops the copy. A peer can only make a mess of its
   own library: ids are derived from its key, so it can't name, replace or join
   on to this server's titles or another peer's. IMDb and critics' scores are
   kept with the linked title and never change those of this server's own, and a
-  person or studio this server already knows isn't changed. Pictures are decoded, checked
+  person or studio this server already knows isn't changed. A studio it doesn't
+  know gets only a name from the link; the id comes from this server's own
+  source, and the spelling with it. Pictures are checked (size, format, and no
+  more than one scan, which would cost minutes of decoding), decoded
   and encoded again before they are stored, only when somebody looks at one,
   and only at the path the title has now.
 - **Who sees it here is decided here.** A linked library starts private, is

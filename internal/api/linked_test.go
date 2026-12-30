@@ -74,11 +74,13 @@ func TestLinkedRefused_CoversEveryRoute(t *testing.T) {
 // The refusal has to happen inside the real router: the middleware only knows
 // the route when it runs in a group.
 func TestLinkedRefused_InTheRouter(t *testing.T) {
-	linked, own := uuid.New(), uuid.New()
+	linked, own, kims := uuid.New(), uuid.New(), uuid.New()
 	var fail error
+	access := true
 	router, _, tok := newTestRouterWith(t, t.TempDir(), func(h *Handlers) {
-		h.IsLinked = func(_ context.Context, id uuid.UUID) (bool, error) { return id == linked, fail }
+		h.LinkedLibrary = func(_ context.Context, id uuid.UUID) (uuid.UUID, bool, error) { return kims, id == linked, fail }
 		fillHandlers(h)
+		h.LibraryAccess = libraryAccessFunc(func(library uuid.UUID) (bool, error) { return library != kims || access, nil })
 	})
 	call := func(route, id string) (code int, body string) {
 		method, path, _ := strings.Cut(route, " ")
@@ -104,11 +106,29 @@ func TestLinkedRefused_InTheRouter(t *testing.T) {
 			t.Errorf("%s on this server's own was refused", route)
 		}
 	}
+	// Who can't see the library isn't told that there is one.
+	access = false
+	for route := range linkedRefused {
+		if code, body := call(route, linked.String()); code != http.StatusNotFound || strings.Contains(body, "LINKED_SERVER") {
+			t.Errorf("%s without access: %d %s, want 404", route, code, body)
+		}
+	}
+	access = true
 	// Not knowing is not a yes.
 	fail = errors.New("database is down")
 	if code, _ := call("DELETE /api/v1/items/{id}", linked.String()); code != http.StatusInternalServerError {
 		t.Errorf("when the lookup fails: %d, want 500", code)
 	}
+}
+
+type libraryAccessFunc func(library uuid.UUID) (bool, error)
+
+func (f libraryAccessFunc) CanAccessLibrary(_ context.Context, _, library uuid.UUID, _ bool) (bool, error) {
+	return f(library)
+}
+
+func (f libraryAccessFunc) AllowedLibraryIDs(context.Context, uuid.UUID, bool) (map[uuid.UUID]struct{}, error) {
+	return nil, nil
 }
 
 func TestHideLinked(t *testing.T) {

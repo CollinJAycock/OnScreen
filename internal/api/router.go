@@ -158,9 +158,10 @@ type Handlers struct {
 	// closed — unlike the rating hook, there is no dev bypass, because a
 	// restriction an admin set must never silently stop applying).
 	ArtworkLabelsPermitted func(ctx context.Context, libraryID uuid.UUID, relPath string, labels itemlabel.Filter) bool
-	// IsLinked reports whether a library, title or file belongs to a linked
-	// server, for the routes that refuse those (linkedRefused). Nil: none do.
-	IsLinked func(ctx context.Context, id uuid.UUID) (bool, error)
+	// LinkedLibrary returns the library of a linked server that a library, title
+	// or file belongs to, if it does, for the routes that refuse those
+	// (linkedRefused). Nil: none do.
+	LinkedLibrary func(ctx context.Context, id uuid.UUID) (library uuid.UUID, linked bool, err error)
 	// LinkedArt gets a linked title's picture onto this server's disk.
 	LinkedArt func(ctx context.Context, relPath string) error
 	// LabelGate is the per-item label check every handler reaches through
@@ -259,7 +260,7 @@ func NewRouter(h *Handlers) http.Handler {
 	// log/Referer leak trade-off — asset routes only.
 	r.Group(func(r chi.Router) {
 		r.Use(h.Auth_mw.RequiredAllowQueryToken)
-		r.Use(refuseLinked(h.IsLinked, h.Logger))
+		r.Use(refuseLinked(h.LinkedLibrary, h.LibraryAccess, h.Logger))
 		if h.Items != nil {
 			r.Get("/media/stream/{id}", h.Items.StreamFile)
 			// Same auth + ACL + content-rating gate as StreamFile, plus a
@@ -288,7 +289,7 @@ func NewRouter(h *Handlers) http.Handler {
 		r.Options("/media/external-subtitles/{subId}", http.NotFound)
 		r.Group(func(r chi.Router) {
 			r.Use(h.Auth_mw.RequiredAllowQueryToken)
-			r.Use(refuseLinked(h.IsLinked, h.Logger))
+			r.Use(refuseLinked(h.LinkedLibrary, h.LibraryAccess, h.Logger))
 			if h.Items != nil {
 				r.Get("/media/subtitles/{fileId}/{streamIndex}", h.Items.ServeSubtitle)
 			}
@@ -921,7 +922,7 @@ func NewRouter(h *Handlers) http.Handler {
 			if h.Impersonate != nil {
 				r.Use(h.Auth_mw.ViewAs(h.Impersonate, h.ViewAsAuditor))
 			}
-			r.Use(refuseLinked(h.IsLinked, h.Logger))
+			r.Use(refuseLinked(h.LinkedLibrary, h.LibraryAccess, h.Logger))
 			r.Use(middleware.RateLimit(h.RateLimiter, middleware.SessionLimit,
 				middleware.SessionKey("ratelimit:session")))
 

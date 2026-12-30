@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/onscreen/onscreen/internal/artwork"
+	"github.com/onscreen/onscreen/internal/db/gen"
 	"github.com/onscreen/onscreen/internal/link"
 	"github.com/onscreen/onscreen/internal/testdb"
 )
@@ -634,4 +635,143 @@ func TestAnnounce_WhenSharedTitlesChange(t *testing.T) {
 	r.exec(r.b, `UPDATE links SET status = 'ended'`)
 	r.add(r.b, r.lib, "movie", "Later", nil, 0, "")
 	told("a link that has ended")
+}
+
+// The same library twice in an offer broke the page on which the admin decides
+// what is shared.
+func TestOffers_EachLibraryOnce(t *testing.T) {
+	r := newRig(t, "movie")
+	id := r.lib.String()
+	r.wire.edit = func(path string, body []byte) []byte {
+		if path != pathLibraries {
+			return body
+		}
+		return []byte(`[{"id":"` + id + `","name":"One","type":"movie","items":1},{"id":"` + id + `","name":"Two","type":"movie","items":2}]`)
+	}
+	r.sync.Sync(t.Context())
+	got, err := r.sync.Offers(t.Context(), r.linkA)
+	if err != nil || len(got) != 1 || got[0].Name != "One" {
+		t.Errorf("offers = %+v, %v; want the first one only", got, err)
+	}
+}
+
+// Whatever comes over the link counts towards the daily limit, whether or not it
+// can be used. Otherwise a server could send junk forever.
+func TestLimit_CountsRefusedReplies(t *testing.T) {
+	r := newRig(t, "movie")
+	for i := range 4 {
+		r.add(r.b, r.lib, "movie", fmt.Sprintf("Film %d", i), nil, 0, "")
+	}
+	lib := r.adopt()
+	counted := func() int64 {
+		r.sync.mu.Lock()
+		defer r.sync.mu.Unlock()
+		if c := r.sync.copied[lib]; c != nil {
+			return c.bytes
+		}
+		return 0
+	}
+	for name, junk := range map[string][]byte{
+		"not what was asked for": []byte(`{"items":[{"id":"` + uuid.NewString() + `","type":"movie","title":"` + strings.Repeat("x", 1<<20) + `"}]}`),
+		"not JSON":               bytes.Repeat([]byte("x"), 1<<20),
+		"too big":                bytes.Repeat([]byte(" "), maxPage+1),
+	} {
+		r.exec(r.a, `UPDATE link_items SET hash = NULL`)
+		r.sync.setTag(lib, "")
+		before, sent := counted(), 0
+		r.wire.edit = func(path string, body []byte) []byte {
+			if path != pathItems {
+				return body
+			}
+			sent += len(junk)
+			return junk
+		}
+		r.sync.Sync(t.Context())
+		if got := counted() - before; sent == 0 || got < int64(sent) {
+			t.Errorf("%s: %d bytes sent, %d counted", name, sent, got)
+		}
+	}
+	// And once the limit is reached, nothing more is asked for.
+	r.sync.spend(lib, maxDaily)
+	r.exec(r.a, `UPDATE link_items SET hash = NULL`)
+	r.sync.setTag(lib, "")
+	r.wire.count(pathItems) // it starts again after each call
+	r.sync.Sync(t.Context())
+	if n := r.wire.count(pathItems); n != 0 {
+		t.Errorf("%d more requests over the limit", n)
+	}
+}
+
+// A studio that a linked server named first gets its name and id from this
+// server's own source once that knows it.
+func TestStudios_OwnSourceWins(t *testing.T) {
+	r := newRig(t, "movie")
+	id := r.add(r.b, r.lib, "movie", "Film", nil, 0, "")
+	r.adopt()
+	r.wire.edit = func(path string, body []byte) []byte {
+		if path != pathItems {
+			return body
+		}
+		return []byte(`{"items":[{"id":"` + id.String() + `","type":"movie","title":"Film","studios":[{"name":"nETFLIX","kind":"studio","tmdb":666}]}]}`)
+	}
+	r.exec(r.a, `UPDATE link_items SET hash = NULL`)
+	r.sync.setTag(query[uuid.UUID](t, r.a, `SELECT id FROM libraries WHERE link_id IS NOT NULL`), "")
+	r.sync.Sync(t.Context())
+	stored := func() string {
+		return query[string](t, r.a, `SELECT concat_ws(' ', s.name, s.tmdb_id) FROM studios s`)
+	}
+	if got := stored(); got != "nETFLIX" {
+		t.Errorf("from the link: %q, want the name without an id", got)
+	}
+	tmdb := int32(213)
+	if _, err := gen.New(r.a).UpsertStudio(t.Context(), gen.UpsertStudioParams{Name: "Netflix", Kind: "studio", TmdbID: &tmdb}); err != nil {
+		t.Fatal(err)
+	}
+	if got := stored(); got != "Netflix 213" {
+		t.Errorf("after this server looked it up: %q, want its own", got)
+	}
+}
+
+// Saving what is shared while the other server ends the link leaves nothing for
+// the next time the two are linked.
+func TestShares_NotOnALinkThatEnded(t *testing.T) {
+	r := newRig(t, "movie")
+	b := NewSyncer(r.b, link.NewPGStore(r.b), &heard{}, deleter{r.b}, NewArtCache(t.TempDir(), r.b, &heard{}, slog.Default()), Hooks{}, slog.Default())
+	if err := link.NewPGStore(r.b).End(t.Context(), r.linkB); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetShares(t.Context(), r.linkB, []ShareSetting{{LibraryID: r.lib}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := query[int](t, r.b, `SELECT count(*) FROM link_shares`); n != 0 {
+		t.Errorf("%d libraries are shared on a link that has ended", n)
+	}
+}
+
+// A picture that arrives after its title has gone isn't kept.
+func TestArt_NotKeptWhenTheTitleIsGone(t *testing.T) {
+	r := newRig(t, "movie")
+	var b bytes.Buffer
+	if err := jpeg.Encode(&b, image.NewRGBA(image.Rect(0, 0, 20, 30)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.folder, "poster.jpg"), b.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.add(r.b, r.lib, "movie", "Film", nil, 0, `poster_path = 'poster.jpg'`)
+	r.adopt()
+	r.want("Film")
+	rel := query[string](t, r.a, `SELECT poster_path FROM media_items`)
+	r.wire.edit = func(path string, body []byte) []byte {
+		if strings.Contains(path, "/art/") {
+			r.exec(r.a, `DELETE FROM link_items`) // what removing a title does first
+		}
+		return body
+	}
+	if err := r.art.Ensure(t.Context(), rel); err == nil {
+		t.Error("the picture of a title that is gone was fetched")
+	}
+	if _, err := os.Stat(filepath.Join(r.art.dir, filepath.FromSlash(rel))); !os.IsNotExist(err) {
+		t.Errorf("it is still on disk: %v", err)
+	}
 }

@@ -2024,7 +2024,7 @@ func run() error {
 		Optimize:        optimizeHandler,
 		RemoteAccess:    remoteAccessHandler,
 		Links:           links.handler,
-		IsLinked:        links.servers.IsLinked,
+		LinkedLibrary:   links.servers.LibraryOf,
 		Imports:         importHandler,
 		Requests:        requestsHandler,
 		Discover:        discoverHandler,

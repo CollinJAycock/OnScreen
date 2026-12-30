@@ -328,11 +328,8 @@ func (h *DiscoverHandler) lookupLibrary(ctx context.Context, mediaType string, i
 		return nil
 	}
 	out := make(map[int32]uuid.UUID, len(rows))
-	for _, row := range rows {
-		if row.TmdbID == nil {
-			continue
-		}
-		out[*row.TmdbID] = row.ID
+	for tmdb, copies := range copiesByTMDB(rows) {
+		out[tmdb] = copies[0]
 	}
 	return out
 }

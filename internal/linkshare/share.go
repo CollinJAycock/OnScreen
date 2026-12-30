@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -201,7 +202,7 @@ func (s *Share) list(w http.ResponseWriter, r *http.Request, p link.Peer) {
 		if kind < 0 {
 			continue
 		}
-		body = appendEntry(body, entry{byte(kind), row.ID, row.Hash})
+		body = appendEntry(body, entry{byte(kind), row.ID, s.seal(row.ID, row.Hash)})
 	}
 	sum := sha256.Sum256(body)
 	tag := `"` + hex.EncodeToString(sum[:16]) + `"`
@@ -213,6 +214,15 @@ func (s *Share) list(w http.ResponseWriter, r *http.Request, p link.Peer) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	_, _ = w.Write(body)
+}
+
+// seal makes a title's hash safe to send. The database's own hash is quick, but it
+// isn't made to keep a secret, even with one in front of it.
+func (s *Share) seal(id uuid.UUID, hash int64) int64 {
+	h := hmac.New(sha256.New, []byte(s.salt))
+	h.Write(id[:])
+	h.Write(binary.BigEndian.AppendUint64(nil, uint64(hash))) //nolint:gosec // G115: the bits, not the number
+	return int64(binary.BigEndian.Uint64(h.Sum(nil)))         //nolint:gosec // G115: the same
 }
 
 // visible narrows ids down to the titles p may see.

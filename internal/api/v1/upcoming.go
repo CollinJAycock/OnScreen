@@ -799,10 +799,8 @@ func (h *UpcomingHandler) lookupItems(ctx context.Context, v upcomingViewer, ite
 		return nil
 	}
 	out := make(map[int32]uuid.UUID, len(rows))
-	for _, row := range rows {
-		if row.TmdbID != nil {
-			out[*row.TmdbID] = row.ID
-		}
+	for tmdb, copies := range copiesByTMDB(rows) {
+		out[tmdb] = copies[0]
 	}
 	return out
 }

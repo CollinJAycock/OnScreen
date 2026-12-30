@@ -642,6 +642,22 @@ func (q *Queries) GetLinkedArtSource(ctx context.Context, arg GetLinkedArtSource
 	return i, err
 }
 
+const getLinkedLibraryOf = `-- name: GetLinkedLibraryOf :one
+SELECT l.id FROM libraries l
+WHERE l.link_id IS NOT NULL AND l.id IN (
+        SELECT $1::uuid
+        UNION ALL SELECT mi.library_id FROM media_items mi WHERE mi.id = $1::uuid
+        UNION ALL SELECT mi.library_id FROM media_files f JOIN media_items mi ON mi.id = f.media_item_id WHERE f.id = $1::uuid)
+LIMIT 1
+`
+
+// The library of a linked server that id is, or that the title or file id is in.
+func (q *Queries) GetLinkedLibraryOf(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getLinkedLibraryOf, id)
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getLinkedScores = `-- name: GetLinkedScores :one
 SELECT imdb_rating, imdb_votes, rotten_tomatoes, metacritic FROM link_items WHERE item_id = $1
 `
@@ -919,18 +935,20 @@ func (q *Queries) InsertLinkedPerson(ctx context.Context, arg InsertLinkedPerson
 }
 
 const insertLinkedStudio = `-- name: InsertLinkedStudio :exec
-INSERT INTO studios (name, kind, tmdb_id) VALUES ($1::text, $2::text, $3::int)
+INSERT INTO studios (name, kind) VALUES ($1::text, $2::text)
 ON CONFLICT (kind, lower(name)) DO NOTHING
 `
 
 type InsertLinkedStudioParams struct {
-	Name   string `json:"name"`
-	Kind   string `json:"kind"`
-	TmdbID *int32 `json:"tmdb_id"`
+	Name string `json:"name"`
+	Kind string `json:"kind"`
 }
 
+// Without the TMDB id it came with: this server's own titles use the row as well,
+// and UpsertStudio fills in the id, and takes its own spelling, when one of them
+// needs it.
 func (q *Queries) InsertLinkedStudio(ctx context.Context, arg InsertLinkedStudioParams) error {
-	_, err := q.db.Exec(ctx, insertLinkedStudio, arg.Name, arg.Kind, arg.TmdbID)
+	_, err := q.db.Exec(ctx, insertLinkedStudio, arg.Name, arg.Kind)
 	return err
 }
 
@@ -957,24 +975,6 @@ func (q *Queries) InsertLinkedTrackArtist(ctx context.Context, arg InsertLinkedT
 		arg.TrackID,
 	)
 	return err
-}
-
-const isLinked = `-- name: IsLinked :one
-SELECT EXISTS (
-    SELECT 1 FROM libraries l
-    WHERE l.link_id IS NOT NULL AND l.id IN (
-        SELECT $1::uuid
-        UNION ALL SELECT mi.library_id FROM media_items mi WHERE mi.id = $1::uuid
-        UNION ALL SELECT mi.library_id FROM media_files f JOIN media_items mi ON mi.id = f.media_item_id WHERE f.id = $1::uuid)
-)::bool AS linked
-`
-
-// Whether id is a library, a title or a file that belongs to a linked server.
-func (q *Queries) IsLinked(ctx context.Context, id uuid.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, isLinked, id)
-	var linked bool
-	err := row.Scan(&linked)
-	return linked, err
 }
 
 const listEpisodeNumbers = `-- name: ListEpisodeNumbers :many
@@ -1628,6 +1628,19 @@ func (q *Queries) ListSharedLibraries(ctx context.Context, linkID uuid.UUID) ([]
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockActiveLink = `-- name: LockActiveLink :one
+SELECT id FROM links WHERE id = $1 AND status = 'active' FOR SHARE
+`
+
+// Before the shares of a link are replaced: no rows when it has ended. It can't
+// end until they are saved, so nothing is left behind for the next time the two
+// are linked. (Ending one locks the link and then its shares, in that order too.)
+func (q *Queries) LockActiveLink(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockActiveLink, id)
+	err := row.Scan(&id)
+	return id, err
 }
 
 const removeLinkedItems = `-- name: RemoveLinkedItems :exec

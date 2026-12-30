@@ -102,7 +102,7 @@ func (c *ArtCache) Ensure(ctx context.Context, rel string) error {
 	_, err, _ = c.flight.Do(rel, func() (any, error) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 		defer cancel()
-		return nil, c.fetch(ctx, src, kind, path)
+		return nil, c.fetch(ctx, src, library, item, kind, rel)
 	})
 	if err != nil {
 		c.mu.Lock()
@@ -153,7 +153,8 @@ func (c *ArtCache) get(ctx context.Context, src gen.GetLinkedArtSourceRow, kind 
 	return data, err
 }
 
-func (c *ArtCache) fetch(ctx context.Context, src gen.GetLinkedArtSourceRow, kind artKind, path string) error {
+func (c *ArtCache) fetch(ctx context.Context, src gen.GetLinkedArtSourceRow, library, item uuid.UUID, kind artKind, rel string) error {
+	path := filepath.Join(c.dir, filepath.FromSlash(rel))
 	data, err := c.get(ctx, src, kind)
 	if err != nil {
 		return err
@@ -190,8 +191,14 @@ func (c *ArtCache) fetch(ctx context.Context, src gen.GetLinkedArtSourceRow, kin
 	}
 	if err != nil {
 		_ = os.Remove(tmp.Name())
+		return err
 	}
-	return err
+	// The title may have gone while its picture was on the way, and drop with it.
+	if _, err := c.q.GetLinkedArtSource(ctx, gen.GetLinkedArtSourceParams{ItemID: item, LibraryID: library, Path: rel}); err != nil {
+		_ = os.Remove(path)
+		return errNoPicture
+	}
+	return nil
 }
 
 // drop removes the pictures of titles that are gone.

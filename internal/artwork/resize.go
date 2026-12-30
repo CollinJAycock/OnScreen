@@ -168,7 +168,9 @@ func (m *Manager) Fit(ctx context.Context, sourcePath string, width, height int,
 
 // Received takes a picture another server made with Fit and returns it decoded
 // and encoded again, so that nothing but the picture is kept. One of another
-// format or over the given size is refused before it is decoded.
+// format or over the given size is refused before it is decoded, and so is a JPEG
+// with more than one scan: Fit makes one, and each further one costs a pass over
+// the whole picture, for a few bytes. Decoding can't be interrupted.
 func Received(data []byte, png bool, maxWidth, maxHeight int) ([]byte, error) {
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
@@ -182,6 +184,9 @@ func Received(data []byte, png bool, maxWidth, maxHeight int) ([]byte, error) {
 	}
 	if png {
 		return decodeResizeEncode(bytes.NewReader(data), 0, 0, imaging.PNG)
+	}
+	if n := bytes.Count(data, []byte{0xFF, 0xDA}); n != 1 { // the marker can't be part of a scan
+		return nil, fmt.Errorf("a jpeg with %d scans, not one", n)
 	}
 	return decodeResizeEncodeJPEG(bytes.NewReader(data), 0, 0, jpegQuality)
 }

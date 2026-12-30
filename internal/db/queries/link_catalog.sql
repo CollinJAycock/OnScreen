@@ -7,6 +7,12 @@
 -- name: ListLinkShares :many
 SELECT * FROM link_shares WHERE link_id = $1 ORDER BY created_at, library_id;
 
+-- name: LockActiveLink :one
+-- Before the shares of a link are replaced: no rows when it has ended. It can't
+-- end until they are saved, so nothing is left behind for the next time the two
+-- are linked. (Ending one locks the link and then its shares, in that order too.)
+SELECT id FROM links WHERE id = $1 AND status = 'active' FOR SHARE;
+
 -- name: DeleteLinkShares :exec
 DELETE FROM link_shares WHERE link_id = $1;
 
@@ -428,7 +434,10 @@ WHERE p.tmdb_id = sqlc.arg(tmdb_id)::int
 ON CONFLICT DO NOTHING;
 
 -- name: InsertLinkedStudio :exec
-INSERT INTO studios (name, kind, tmdb_id) VALUES (sqlc.arg(name)::text, sqlc.arg(kind)::text, sqlc.narg(tmdb_id)::int)
+-- Without the TMDB id it came with: this server's own titles use the row as well,
+-- and UpsertStudio fills in the id, and takes its own spelling, when one of them
+-- needs it.
+INSERT INTO studios (name, kind) VALUES (sqlc.arg(name)::text, sqlc.arg(kind)::text)
 ON CONFLICT (kind, lower(name)) DO NOTHING;
 
 -- name: InsertLinkedItemStudio :exec
@@ -553,12 +562,11 @@ WITH top AS (
 UPDATE media_items mi SET deleted_at = CASE WHEN changed.duplicate THEN now() END
 FROM changed WHERE mi.id = changed.item_id;
 
--- name: IsLinked :one
--- Whether id is a library, a title or a file that belongs to a linked server.
-SELECT EXISTS (
-    SELECT 1 FROM libraries l
-    WHERE l.link_id IS NOT NULL AND l.id IN (
+-- name: GetLinkedLibraryOf :one
+-- The library of a linked server that id is, or that the title or file id is in.
+SELECT l.id FROM libraries l
+WHERE l.link_id IS NOT NULL AND l.id IN (
         SELECT sqlc.arg(id)::uuid
         UNION ALL SELECT mi.library_id FROM media_items mi WHERE mi.id = sqlc.arg(id)::uuid
         UNION ALL SELECT mi.library_id FROM media_files f JOIN media_items mi ON mi.id = f.media_item_id WHERE f.id = sqlc.arg(id)::uuid)
-)::bool AS linked;
+LIMIT 1;

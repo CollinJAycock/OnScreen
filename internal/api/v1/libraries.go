@@ -625,7 +625,8 @@ func (h *LibraryHandler) Update(w http.ResponseWriter, r *http.Request) {
 		h.sweepNFOCollections(lib.ID)
 	}
 	// A new default episode order re-numbers every show that follows it.
-	if body.EpisodeOrder != nil && *body.EpisodeOrder != existing.EpisodeOrder && library.HasEpisodes(lib.Type) {
+	// Not in a linked library: its numbers are the other server's.
+	if body.EpisodeOrder != nil && *body.EpisodeOrder != existing.EpisodeOrder && library.HasEpisodes(lib.Type) && !lib.Linked() {
 		h.reenrichForEpisodeOrder(lib.ID)
 	}
 	// Update is admin-only at the router; admins always see scan_paths.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/netip"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	v1 "github.com/onscreen/onscreen/internal/api/v1"
@@ -201,13 +203,24 @@ func (s *linkedServers) server(ctx context.Context, id uuid.UUID) v1.LinkedInfo 
 	return s.byLink[id]
 }
 
-// IsLinked reports whether a library, title or file belongs to a linked server.
-func (s *linkedServers) IsLinked(ctx context.Context, id uuid.UUID) (bool, error) {
+// LibraryOf returns the linked server's library that a library, title or file
+// belongs to; false when it is this server's own, or unknown.
+func (s *linkedServers) LibraryOf(ctx context.Context, id uuid.UUID) (uuid.UUID, bool, error) {
 	// Most servers have none, and the check is on the path of every stream.
 	if libs, err := s.libs.Libraries(ctx); err == nil && !slices.ContainsFunc(libs, library.Library.Linked) {
-		return false, nil
+		return uuid.Nil, false, nil
 	}
-	return s.q.IsLinked(ctx, id)
+	lib, err := s.q.GetLinkedLibraryOf(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, false, nil
+	}
+	return lib, err == nil, err
+}
+
+// IsLinked reports whether a library, title or file belongs to a linked server.
+func (s *linkedServers) IsLinked(ctx context.Context, id uuid.UUID) (bool, error) {
+	_, linked, err := s.LibraryOf(ctx, id)
+	return linked, err
 }
 
 // mappedAddress is the public address and port a router gave out.

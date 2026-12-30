@@ -2,6 +2,7 @@ package linkshare
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -104,6 +105,11 @@ func (t *TheirLibrary) fill(l gen.ListLinkedLibrariesRow) {
 func (s *Syncer) SetShares(ctx context.Context, linkID uuid.UUID, shares []ShareSetting) error {
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
+		if _, err := q.LockActiveLink(ctx, linkID); errors.Is(err, pgx.ErrNoRows) {
+			return nil // it has ended meanwhile, and its shares with it
+		} else if err != nil {
+			return err
+		}
 		if err := q.DeleteLinkShares(ctx, linkID); err != nil {
 			return err
 		}

@@ -324,7 +324,12 @@ const upsertStudio = `-- name: UpsertStudio :one
 INSERT INTO studios (name, kind, tmdb_id)
 VALUES ($1::text, $2::text, $3::int)
 ON CONFLICT (kind, lower(name)) DO UPDATE
-SET tmdb_id = COALESCE(studios.tmdb_id, EXCLUDED.tmdb_id)
+SET name    = CASE WHEN (SELECT bool_and(l.link_id IS NOT NULL)
+                         FROM media_item_studios mis
+                         JOIN media_items mi ON mi.id = mis.media_item_id
+                         JOIN libraries l ON l.id = mi.library_id
+                         WHERE mis.studio_id = studios.id) THEN EXCLUDED.name ELSE studios.name END,
+    tmdb_id = COALESCE(studios.tmdb_id, EXCLUDED.tmdb_id)
 RETURNING id
 `
 
@@ -344,7 +349,8 @@ type UpsertStudioParams struct {
 // ceiling) and the label restriction (blocked_labels / allowed_labels, NULL
 // = none).
 // One row per (kind, name) whatever the case; a TMDB id fills in the first
-// time one is known and is kept after that.
+// time one is known and is kept after that. So is the first spelling of the name,
+// unless only titles of linked servers have used it: then it's theirs.
 func (q *Queries) UpsertStudio(ctx context.Context, arg UpsertStudioParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, upsertStudio, arg.Name, arg.Kind, arg.TmdbID)
 	var id uuid.UUID

@@ -400,14 +400,16 @@ func (s *Syncer) peer(ctx context.Context, p link.Peer, libs []gen.ListLinkedLib
 // offers asks what the other server shares.
 func (s *Syncer) offers(ctx context.Context, p link.Peer) ([]Offer, error) {
 	var in []Offer
-	if err := s.ask(ctx, p.ID, http.MethodGet, pathLibraries, nil, &in, 256<<10); err != nil {
+	if _, err := s.ask(ctx, p.ID, http.MethodGet, pathLibraries, nil, &in, 256<<10); err != nil {
 		return nil, err
 	}
 	out := []Offer{}
+	seen := map[uuid.UUID]bool{}
 	for _, o := range first(in, maxLibraries) {
-		if o.ID == uuid.Nil || !Shareable(o.Type) {
+		if o.ID == uuid.Nil || seen[o.ID] || !Shareable(o.Type) {
 			continue
 		}
+		seen[o.ID] = true
 		if o.Name = link.CleanName(o.Name); o.Name == "" {
 			o.Name = o.Type
 		}
@@ -573,16 +575,12 @@ func (s *Syncer) library(ctx context.Context, p link.Peer, l gen.ListLinkedLibra
 		if size > maxLibrary {
 			return errTooMuch
 		}
-		if !s.spend(l.ID, 0) {
-			return errTooOften
-		}
 		n, bytes, err := s.page(ctx, p, l, page)
 		if err != nil {
 			return err
 		}
 		missed += len(page) - n
 		size += bytes
-		s.spend(l.ID, bytes)
 		// On a new server the tables were empty when PostgreSQL chose how to
 		// run these statements. Without a look at how they've grown it keeps
 		// reading them from end to end.
@@ -642,8 +640,9 @@ type statusError int
 
 func (e statusError) Error() string { return fmt.Sprintf("the other server answered %d", int(e)) }
 
-// ask makes a JSON request.
-func (s *Syncer) ask(ctx context.Context, id uuid.UUID, method, path string, in, out any, limit int64) error {
+// ask makes a JSON request. It returns how much came back, unpacked, also when
+// that couldn't be used.
+func (s *Syncer) ask(ctx context.Context, id uuid.UUID, method, path string, in, out any, limit int64) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	var body io.Reader
@@ -651,24 +650,24 @@ func (s *Syncer) ask(ctx context.Context, id uuid.UUID, method, path string, in,
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		body = bytes.NewReader(b)
 		h.Set("Content-Type", "application/json")
 	}
 	res, err := s.conn.Do(ctx, id, method, path, h, body)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return statusError(res.StatusCode)
+		return 0, statusError(res.StatusCode)
 	}
 	var r io.Reader = res.Body
 	if strings.EqualFold(res.Header.Get("Content-Encoding"), "gzip") {
 		z, err := gzip.NewReader(r)
 		if err != nil {
-			return errBadData
+			return 0, errBadData
 		}
 		defer z.Close()
 		r = z
@@ -677,23 +676,28 @@ func (s *Syncer) ask(ctx context.Context, id uuid.UUID, method, path string, in,
 	b, err := io.ReadAll(io.LimitReader(r, limit+1))
 	switch {
 	case ctx.Err() != nil:
-		return ctx.Err()
+		return int64(len(b)), ctx.Err()
 	case err != nil:
-		return fmt.Errorf("%w: %w", errBadData, err)
+		return int64(len(b)), fmt.Errorf("%w: %w", errBadData, err)
 	case int64(len(b)) > limit || values(b) > maxValues:
-		return errTooBig
+		return int64(len(b)), errTooBig
 	}
 	if err := json.Unmarshal(b, out); err != nil {
-		return fmt.Errorf("%w: %w", errBadData, err)
+		return int64(len(b)), fmt.Errorf("%w: %w", errBadData, err)
 	}
-	return nil
+	return int64(len(b)), nil
 }
 
 // details fetches titles, in smaller parts when a reply is too big. One that is
-// too big by itself is left out.
-func (s *Syncer) details(ctx context.Context, p link.Peer, ids []uuid.UUID) ([]json.RawMessage, error) {
+// too big by itself is left out. Everything that arrives counts towards the day's
+// limit of the library, used or not.
+func (s *Syncer) details(ctx context.Context, p link.Peer, library uuid.UUID, ids []uuid.UUID) ([]json.RawMessage, error) {
+	if !s.spend(library, 0) {
+		return nil, errTooOften
+	}
 	var res itemsReceived
-	err := s.ask(ctx, p.ID, http.MethodPost, pathItems, itemsRequest{IDs: ids}, &res, maxPage)
+	n, err := s.ask(ctx, p.ID, http.MethodPost, pathItems, itemsRequest{IDs: ids}, &res, maxPage)
+	s.spend(library, n)
 	if !errors.Is(err, errTooBig) {
 		return first(res.Items, len(ids)), err
 	}
@@ -701,11 +705,11 @@ func (s *Syncer) details(ctx context.Context, p link.Peer, ids []uuid.UUID) ([]j
 		return nil, nil
 	}
 	half := len(ids) / 2
-	a, err := s.details(ctx, p, ids[:half])
+	a, err := s.details(ctx, p, library, ids[:half])
 	if err != nil {
 		return nil, err
 	}
-	b, err := s.details(ctx, p, ids[half:])
+	b, err := s.details(ctx, p, library, ids[half:])
 	return append(a, b...), err
 }
 
@@ -726,7 +730,7 @@ func (s *Syncer) page(ctx context.Context, p link.Peer, l gen.ListLinkedLibrarie
 	for i, e := range want {
 		ids[i], asked[e.id] = e.id, e
 	}
-	got, err := s.details(ctx, p, ids)
+	got, err := s.details(ctx, p, l.ID, ids)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -824,7 +828,7 @@ func (s *Syncer) store(ctx context.Context, p link.Peer, library uuid.UUID, item
 					MediaItemID: it.id, TmdbID: c.TMDB})
 			}
 			for i, st := range it.Studios {
-				_ = q.InsertLinkedStudio(ctx, gen.InsertLinkedStudioParams{Name: st.Name, Kind: st.Kind, TmdbID: opt(max(st.TMDB, 0))})
+				_ = q.InsertLinkedStudio(ctx, gen.InsertLinkedStudioParams{Name: st.Name, Kind: st.Kind})
 				_ = q.InsertLinkedItemStudio(ctx, gen.InsertLinkedItemStudioParams{Position: int32(i), MediaItemID: it.id, Kind: st.Kind, Name: st.Name}) //nolint:gosec // G115: at most 20
 			}
 			for i, a := range it.Artists {

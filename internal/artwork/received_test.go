@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/jpeg"
 	"image/png"
+	"strings"
 	"testing"
 )
 
@@ -53,5 +54,23 @@ func TestReceived(t *testing.T) {
 		if _, err := Received(bad, false, 100, 150); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// A picture may hold thousands of tiny scans, each of which is a pass over all of
+// it: a few kilobytes that take minutes to decode, and nothing stops a decoder.
+func TestReceived_OneScanOnly(t *testing.T) {
+	var b bytes.Buffer
+	if err := jpeg.Encode(&b, image.NewRGBA(image.Rect(0, 0, 64, 64)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Received(b.Bytes(), false, 100, 100); err != nil {
+		t.Fatalf("an ordinary picture: %v", err)
+	}
+	end := bytes.LastIndex(b.Bytes(), []byte{0xFF, 0xD9})
+	scan := []byte{0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0, 0x7F}
+	bad := append(append(bytes.Clone(b.Bytes()[:end]), scan...), 0xFF, 0xD9)
+	if _, err := Received(bad, false, 100, 100); err == nil || !strings.Contains(err.Error(), "scan") {
+		t.Errorf("a second scan: %v, want it refused before decoding", err)
 	}
 }
