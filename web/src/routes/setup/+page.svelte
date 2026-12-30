@@ -173,8 +173,8 @@
       <div class="done-section">
         <div class="done-icon">
           <svg width="48" height="48" viewBox="0 0 48 48" fill="none">
-            <circle cx="24" cy="24" r="24" fill="rgba(52,211,153,0.12)"/>
-            <path d="M15 24l6 6 12-12" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="24" cy="24" r="24" fill="var(--success-bg)"/>
+            <path d="M15 24l6 6 12-12" stroke="var(--success)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         </div>
         <h2>{$i18n('setup.doneTitle')}</h2>
@@ -197,7 +197,7 @@
   }
 
   .setup-card {
-    background: #0e0e18;
+    background: var(--bg-elevated);
     border: 1px solid var(--border);
     border-radius: 16px;
     padding: 2.5rem;
@@ -245,7 +245,7 @@
     align-items: center;
     gap: 0.35rem;
     font-size: 0.75rem;
-    color: var(--text-muted);
+    color: var(--text-secondary);
     font-weight: 500;
   }
 
@@ -298,15 +298,12 @@
     display: block;
     font-size: 0.8rem;
     font-weight: 500;
-    color: #8888a0;
+    color: var(--text-secondary);
     margin-bottom: 0.4rem;
     letter-spacing: 0.02em;
   }
 
-  .optional {
-    color: var(--text-muted);
-    font-weight: 400;
-  }
+  .optional { font-weight: 400; }
 
   .get-link {
     float: right;
@@ -319,10 +316,10 @@
 
   .get-link:hover { text-decoration: underline; }
 
-  input, select {
+  input {
     width: 100%;
     padding: 0.7rem 0.85rem;
-    background: #111120;
+    background: var(--input-bg);
     border: 1px solid var(--border-strong);
     border-radius: 8px;
     font-size: 0.95rem;
@@ -333,28 +330,16 @@
     box-sizing: border-box;
   }
 
-  input::placeholder { color: var(--text-muted); }
+  /* Firefox fades a placeholder unless told not to. */
+  input::placeholder { color: var(--text-secondary); opacity: 1; }
 
-  input:focus, select:focus {
-    border-color: rgba(124,106,247,0.5);
+  input:focus {
+    border-color: var(--accent);
     box-shadow: 0 0 0 3px var(--accent-bg);
   }
 
-  select {
-    appearance: none;
-    background-image: url("data:image/svg+xml,%3Csvg width='10' height='6' viewBox='0 0 10 6' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%2355556a' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-    background-repeat: no-repeat;
-    background-position: right 0.85rem center;
-    padding-right: 2.5rem;
-  }
-
-  select option {
-    background: #111120;
-    color: var(--text-primary);
-  }
-
   .step-desc {
-    color: var(--text-muted);
+    color: var(--text-secondary);
     font-size: 0.82rem;
     margin: -0.75rem 0 1.25rem;
     line-height: 1.5;
@@ -386,14 +371,14 @@
 
   .btn-primary:hover:not(:disabled) { background: #6b5ce6; }
   .btn-primary:active:not(:disabled) { transform: scale(0.98); }
-  .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-primary:disabled { background: var(--accent-bg); color: var(--text-secondary); cursor: not-allowed; }
 
   .btn-secondary {
     padding: 0.75rem 1.5rem;
     background: var(--bg-hover);
     border: 1px solid var(--border-strong);
     border-radius: 8px;
-    color: #8888a0;
+    color: var(--text-secondary);
     font-size: 0.95rem;
     font-weight: 500;
     cursor: pointer;
@@ -402,7 +387,7 @@
 
   .btn-secondary:hover {
     background: var(--border);
-    color: #b0b0c8;
+    color: var(--text-primary);
   }
 
   .btn-row {
