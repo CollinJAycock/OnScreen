@@ -177,9 +177,18 @@ func (l *coverLibrary) GetFiles(_ context.Context, item uuid.UUID) (files []medi
 	return files, nil
 }
 
-func (l *coverLibrary) ListChildren(ctx context.Context, item uuid.UUID) ([]media.Item, error) {
+func (l *coverLibrary) ListFilePathsBelow(_ context.Context, item uuid.UUID) (paths []string, err error) {
 	l.list++
-	return l.mockMediaService.ListChildren(ctx, item)
+	for _, path := range l.rows {
+		on := l.items[l.fileByPath[path].MediaItemID]
+		for on.ID != item && on.ParentID != nil {
+			on = l.items[*on.ParentID]
+		}
+		if on.ID == item {
+			paths = append(paths, path)
+		}
+	}
+	return paths, nil
 }
 
 func (l *coverLibrary) ListAlbumSongs(_ context.Context, albums []uuid.UUID) (songs []media.AlbumTrack, err error) {

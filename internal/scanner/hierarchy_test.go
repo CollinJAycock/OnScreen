@@ -118,6 +118,7 @@ type mockMediaService struct {
 	trackMoves       [][2]uuid.UUID
 	remeasured       []string // RemeasureAlbumsOf's files
 	moveErr          error
+	listeningMoves   [][2]uuid.UUID // that MoveListening was called with
 	// takenTitles are the ones that UpdateItemTitle refuses: another item has them.
 	takenTitles []string
 	// corrected are the songs that CorrectSong was called with, as "Tonight: 1976 Rock", and
@@ -441,6 +442,16 @@ func (m *mockMediaService) ScannedSongs(context.Context, []media.AlbumSong) ([]m
 }
 func (m *mockMediaService) RenumberTracks(context.Context, uuid.UUID, []media.TrackNumber) error {
 	return nil
+}
+func (m *mockMediaService) ListFilePathsBelow(context.Context, uuid.UUID) ([]string, error) {
+	return nil, nil
+}
+func (m *mockMediaService) TakePlace(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+	return false, nil
+}
+func (m *mockMediaService) MoveListening(_ context.Context, from, to uuid.UUID) error {
+	m.listeningMoves = append(m.listeningMoves, [2]uuid.UUID{from, to})
+	return m.moveErr
 }
 func (m *mockMediaService) CorrectSong(_ context.Context, song *media.Item, year *int, genres []string) (*media.Item, error) {
 	value := song.Title + ":"

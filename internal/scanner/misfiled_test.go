@@ -372,7 +372,7 @@ func TestProcessAudiobook_ChapterCalledLikeTheBook(t *testing.T) {
 			if tc.former != "" {
 				former = &svc.itemWith("audiobook_chapter", tc.former, path).ID
 			}
-			if _, err := newTestScanner(svc).processAudiobook(context.Background(), uuid.New(), path, []string{root}, former, nil); err != nil {
+			if _, err := newTestScanner(svc).processAudiobook(context.Background(), uuid.New(), path, []string{root}, former, ""); err != nil {
 				t.Fatal(err)
 			}
 			got := svc.hierarchyCalls[len(svc.hierarchyCalls)-1]

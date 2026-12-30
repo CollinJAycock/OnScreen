@@ -72,8 +72,13 @@ type scanState struct {
 	art    map[artFolder]folderArt
 
 	// numbers are those that songs have in their files now, if they had others
-	// (Scanner.renumberSongs). Values are numberOn, by song.
+	// (Scanner.renumberSongs). Values are numberOn, by song. So it is with chapters of audiobooks.
 	numbers sync.Map
+
+	// movedBooks are the files of audiobooks that lie in something else than before
+	// (Scanner.keepRenamedBooks).
+	movedBooksMu sync.Mutex
+	movedBooks   []movedBook
 
 	// touched collects the items this run touched: each processed file's
 	// owner before the scan (the row it was found on) and after it. A

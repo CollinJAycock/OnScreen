@@ -627,6 +627,29 @@ func (a *mediaAdapter) RefileMusicItem(ctx context.Context, id uuid.UUID, p medi
 	})
 }
 
+func (a *mediaAdapter) RefileBookItem(ctx context.Context, id uuid.UUID, p media.CreateItemParams) error {
+	return a.q.RefileBookItem(ctx, gen.RefileBookItemParams{
+		ID:            id,
+		ParentID:      uuidPtrToPgtype(p.ParentID),
+		Title:         p.Title,
+		SortTitle:     p.SortTitle,
+		OriginalTitle: p.OriginalTitle,
+		Number:        intPtrToInt32Ptr(p.Number),
+	})
+}
+
+func (a *mediaAdapter) IsBookRenamed(ctx context.Context, older, newer uuid.UUID) (bool, error) {
+	return a.q.IsBookRenamed(ctx, gen.IsBookRenamedParams{OlderID: older, NewerID: newer})
+}
+
+func (a *mediaAdapter) MoveListening(ctx context.Context, from, to uuid.UUID) error {
+	return a.q.MoveListening(ctx, gen.MoveListeningParams{FromID: from, ToID: to})
+}
+
+func (a *mediaAdapter) ListFilePathsBelow(ctx context.Context, itemID uuid.UUID) ([]string, error) {
+	return a.q.ListFilePathsBelow(ctx, itemID)
+}
+
 func (a *mediaAdapter) RenameArtist(ctx context.Context, id uuid.UUID, p media.CreateItemParams) (bool, error) {
 	n, err := a.q.RenameArtist(ctx, gen.RenameArtistParams{
 		ID:                  id,
@@ -729,8 +752,8 @@ func (a *mediaAdapter) ListVersionsOfItems(ctx context.Context, itemIDs []uuid.U
 	return out, nil
 }
 
-func (a *mediaAdapter) ListFilesWithHash(ctx context.Context, libraryID uuid.UUID, hash string) ([]media.File, error) {
-	rows, err := a.q.ListFilesWithHash(ctx, gen.ListFilesWithHashParams{LibraryID: libraryID, FileHash: &hash})
+func (a *mediaAdapter) ListFilesWithHash(ctx context.Context, libraryID uuid.UUID, hash, pathEnd string) ([]media.File, error) {
+	rows, err := a.q.ListFilesWithHash(ctx, gen.ListFilesWithHashParams{LibraryID: libraryID, FileHash: &hash, PathEnd: pathEnd})
 	if err != nil {
 		return nil, err
 	}

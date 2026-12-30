@@ -171,6 +171,19 @@ func (m *mockQuerier) RenameArtist(_ context.Context, id uuid.UUID, p CreateItem
 func (m *mockQuerier) IsArtistRenamed(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
 	return false, nil
 }
+func (m *mockQuerier) RefileBookItem(_ context.Context, id uuid.UUID, p CreateItemParams) error {
+	item := m.items[id]
+	item.ParentID, item.Title, item.SortTitle = p.ParentID, p.Title, p.SortTitle
+	m.items[id] = item
+	return nil
+}
+func (m *mockQuerier) IsBookRenamed(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+	return false, nil
+}
+func (m *mockQuerier) MoveListening(context.Context, uuid.UUID, uuid.UUID) error { return nil }
+func (m *mockQuerier) ListFilePathsBelow(context.Context, uuid.UUID) ([]string, error) {
+	return nil, nil
+}
 func (m *mockQuerier) SetTrackNumber(context.Context, uuid.UUID, *int, *int) error { return nil }
 func (m *mockQuerier) SetYearAndGenres(context.Context, uuid.UUID, *int, []string) error {
 	return nil
@@ -444,7 +457,7 @@ func (m *mockQuerier) GetMediaFileByPath(_ context.Context, path string) (File, 
 	}
 	return File{}, pgx.ErrNoRows
 }
-func (m *mockQuerier) ListFilesWithHash(_ context.Context, _ uuid.UUID, hash string) ([]File, error) {
+func (m *mockQuerier) ListFilesWithHash(_ context.Context, _ uuid.UUID, hash, _ string) ([]File, error) {
 	return m.filesByHash[hash], nil
 }
 func (m *mockQuerier) MoveMissingFile(_ context.Context, id uuid.UUID, oldPath, newPath string) (File, error) {

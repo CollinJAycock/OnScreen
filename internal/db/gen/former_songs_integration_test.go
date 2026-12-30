@@ -177,6 +177,7 @@ func TestSetTrackNumber_Integration(t *testing.T) {
 	album := seedChild(ctx, t, q, lib, uuid.Nil, "album", "Album", -1, "")
 	song := seedChild(ctx, t, q, lib, album, "track", "Song", 1, "")
 	seedChild(ctx, t, q, lib, album, "track", "Another", 2, "")
+	chapter := seedChild(ctx, t, q, lib, seedChild(ctx, t, q, lib, uuid.Nil, "audiobook", "Emma", -1, ""), "audiobook_chapter", "Volume One", 1, "")
 	set := func(id uuid.UUID, number, disc *int32) error {
 		return q.SetTrackNumber(ctx, gen.SetTrackNumberParams{ID: id, TrackIndex: number, DiscNumber: disc})
 	}
@@ -198,6 +199,12 @@ func TestSetTrackNumber_Integration(t *testing.T) {
 	}
 	if got, err := q.GetMediaItem(ctx, album); err != nil || got.Index != nil {
 		t.Errorf("an album has the number %v, %v", got.Index, err)
+	}
+	if err := set(chapter, &five, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := q.GetMediaItem(ctx, chapter); err != nil || !sameInt32(got.Index, &five) {
+		t.Errorf("a chapter has the number %v, %v, want 5", got.Index, err)
 	}
 }
 

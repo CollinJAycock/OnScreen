@@ -89,7 +89,7 @@ func TestReplaceLostArt(t *testing.T) {
 			svc, agent := &artMedia{mockMediaService: newMockMediaService(), cleared: map[uuid.UUID][2]bool{}}, &forgetful{}
 			s := New(svc, agent, nil, slog.Default())
 			item := &media.Item{ID: uuid.New(), PosterPath: tc.poster, FanartPath: tc.fanart}
-			s.replaceLostArt(context.Background(), item, []string{first, second})
+			s.replaceLostArt(context.Background(), item, "", "", []string{first, second})
 			if svc.cleared[item.ID] != tc.cleared {
 				t.Errorf("cleared %v, want %v", svc.cleared[item.ID], tc.cleared)
 			}
@@ -103,7 +103,7 @@ func TestReplaceLostArt(t *testing.T) {
 
 			svc.err = errors.New("connection lost")
 			item = &media.Item{ID: uuid.New(), PosterPath: tc.poster, FanartPath: tc.fanart}
-			s.replaceLostArt(context.Background(), item, []string{first, second})
+			s.replaceLostArt(context.Background(), item, "", "", []string{first, second})
 			if item.PosterPath != tc.poster || item.FanartPath != tc.fanart {
 				t.Error("the item has other paths than the database")
 			}

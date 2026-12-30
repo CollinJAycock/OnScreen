@@ -84,7 +84,7 @@ func (s *Scanner) formerSongs(ctx context.Context, libraryID uuid.UUID, of folde
 			continue
 		}
 		st.touch(song.TrackID)
-		s.replaceLostArtAbove(ctx, song.TrackID, roots)
+		s.replaceLostArtAbove(ctx, song.TrackID, song.Path, path, roots)
 		if st.successors == nil {
 			st.successors = map[uuid.UUID][]media.AlbumTrack{}
 		}

@@ -61,19 +61,10 @@ var audiobookArtFilenames = []string{
 // is returned, so book / author / series rows never carry files
 // directly.
 //
-// former is the item that a known file is on, if no other file is. So is own, but only
-// while the file has the name that it was filed there by (ownBook).
-func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, path string, roots []string, former, own *uuid.UUID) (*media.Item, error) {
-	bookTitle, author, series := parseAudiobookPath(path, roots)
-	if bookTitle == "" {
-		bookTitle = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-	}
-	// Strip release-group encoding from folder-derived names so the UI
-	// doesn't show "A.Court.of.Silver.Flames.1-2.by.Sarah.J.Maas" as
-	// the author tile. No-op for already-clean folder names like
-	// "Brandon Sanderson" / "Mistborn".
-	author = cleanReleaseGroupAuthor(author)
-	bookTitle = cleanReleaseGroupBookTitle(bookTitle)
+// item is the one that a known file is on, or nil, and from is where the file was, if it has another path
+// now ("" if it hasn't).
+func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, path string, roots []string, item *uuid.UUID, from string) (*media.Item, error) {
+	place := bookPlaceOf(path, roots)
 
 	// Read embedded tags so the chapter row carries a useful title
 	// (taggers commonly write "Chapter 3: …") and the book row's
@@ -107,28 +98,49 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 	// would split a single logical author into N separate book_author
 	// rows, breaking the author hub tile and creating audiobook dupes
 	// — exactly the QA bug that prompted this carve-out.
-	if tagAuthor != "" && author == "" {
-		author = tagAuthor
+	if place.author == "" {
+		place.author = tagAuthor
 	}
 
-	multiFile := isMultiFileBookPath(path, roots) || isSeriesBookPath(path, roots)
-	known := s.ownBook(ctx, libraryID, own, multiFile, bookTitle, series, author)
+	// What the file lies in, as far as that is the same as before. Its item is, if it is the only file
+	// there, and has the name that it was filed there by.
+	before := place
+	if from != "" {
+		if before = bookPlaceOf(from, roots); before.author == "" {
+			before.author = tagAuthor
+		}
+	}
+	was, former := s.knownBookOf(ctx, libraryID, item, path, roots, before, place), s.onlyFileOf(ctx, item)
+	itemType := "audiobook"
+	if place.inFolder {
+		itemType = "audiobook_chapter"
+	}
+	in, same := was.stillIn(before, place)
+	var own *media.Item
+	if same && from == "" && former != nil && was.item.Type == itemType {
+		own = was.item
+	}
+	// Else it goes along with the file, unless there is one with that name already.
+	goesAlong := func() *media.Item {
+		if was == nil || was.item.Type != itemType || !s.allBelow(ctx, was.item.ID, roots, func(file string) bool { return file == path }) {
+			return nil
+		}
+		return was.item
+	}
 
 	// Resolve the parent chain. authorRow is nil for "loose at root"
 	// books — those keep the historical parent_id=NULL shape so an
 	// untagged drop at the library root doesn't gain a phantom author.
-	authorRow, seriesRow := known["book_author"], known["book_series"]
-	if author != "" && authorRow == nil {
-		var err error
-		authorRow, err = s.findOrCreateAuthor(ctx, libraryID, author)
-		if err != nil {
+	var err error
+	authorRow, seriesRow, book := in["book_author"], in["book_series"], in["audiobook"]
+	if place.author != "" && authorRow == nil {
+		if authorRow, err = s.findOrCreateAuthor(ctx, libraryID, place.author); err != nil {
 			return nil, err
 		}
-		if series != "" {
-			seriesRow, err = s.findOrCreateSeries(ctx, libraryID, series, authorRow.ID)
-			if err != nil {
-				return nil, err
-			}
+	}
+	if place.series != "" && authorRow != nil && seriesRow == nil {
+		if seriesRow, err = s.findOrCreateSeries(ctx, libraryID, place.series, authorRow.ID); err != nil {
+			return nil, err
 		}
 	}
 
@@ -139,39 +151,40 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 	case authorRow != nil:
 		bookParent = &authorRow.ID
 	}
+	// The covers of a book that has been moved have to wait: it can get back the one that it had.
+	draw := func(book, chapter *media.Item) {
+		if !s.noteMovedBook(ctx, path, before, place, was, authorRow, seriesRow, book, chapter) {
+			s.extractAudiobookArt(ctx, book, authorRow, path, roots)
+			s.fetchExternalAudiobookArt(ctx, book, authorRow, path, roots, place.author)
+		}
+	}
 
-	if !multiFile {
+	if !place.inFolder {
 		// Single-file: tag title (if present) wins over folder guess.
-		title := bookTitle
+		title := place.title
 		if tagTitle != "" {
 			title = tagTitle
 		}
-		book := known["audiobook"]
-		if book == nil || !s.takesTitle(ctx, book, title) {
-			var err error
-			if book, err = s.findOrCreateAudiobookRow(ctx, libraryID, path, title, author, bookParent); err != nil {
+		if book = own; book == nil || !s.takesTitle(ctx, book, title) {
+			if book, err = s.findOrCreateAudiobookRow(ctx, libraryID, path, title, place.author, bookParent, goesAlong); err != nil {
 				return nil, err
 			}
 		}
-		s.extractAudiobookArt(ctx, book, authorRow, path, roots)
-		s.fetchExternalAudiobookArt(ctx, book, authorRow, path, roots, author)
+		draw(book, nil)
+		s.moveListening(ctx, was, book, path, roots)
 		return book, nil
 	}
 
 	// Multi-file: ensure the book row exists (one per <Book>
 	// directory), then create a chapter row pointing at it.
-	book := known["audiobook"]
 	if book == nil {
-		var err error
-		if book, err = s.findOrCreateAudiobookRow(ctx, libraryID, "", bookTitle, author, bookParent); err != nil {
+		if book, err = s.findOrCreateAudiobookRow(ctx, libraryID, "", place.title, place.author, bookParent, nil); err != nil {
 			return nil, err
 		}
 	}
-	s.extractAudiobookArt(ctx, book, authorRow, path, roots)
-	s.fetchExternalAudiobookArt(ctx, book, authorRow, path, roots, author)
 
 	chapterTitle := tagTitle
-	likeTheBook := slices.ContainsFunc([]string{bookTitle, book.Title, tagAlbum}, func(title string) bool {
+	likeTheBook := slices.ContainsFunc([]string{place.title, before.title, book.Title, tagAlbum}, func(title string) bool {
 		return title != "" && media.SameTitle(chapterTitle, title)
 	})
 	if chapterTitle == "" || likeTheBook && s.isOneOfSeveral(ctx, path) && !s.hasTitle(ctx, former, chapterTitle) {
@@ -186,9 +199,8 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 	// ordering data only. Matching on it would let a bad number (every file
 	// tagged track 1) fold one chapter's file into another's row. It only tells
 	// two chapters of one title apart.
-	chapter := known["audiobook_chapter"]
+	chapter := own
 	if chapter == nil || !s.takesTitle(ctx, chapter, chapterTitle) {
-		var err error
 		if chapter, err = s.media.FindOrCreateHierarchyItem(ctx, media.CreateItemParams{
 			LibraryID:  libraryID,
 			Type:       "audiobook_chapter",
@@ -198,44 +210,23 @@ func (s *Scanner) processAudiobook(ctx context.Context, libraryID uuid.UUID, pat
 			FilePath:   path,
 			Number:     number,
 			FormerItem: former,
+			Corrected:  goesAlong,
 		}); err != nil {
 			return nil, err
 		}
 	}
-	if chapter.Index == nil && number != nil {
+	switch st := scanStateFrom(ctx); {
+	case number == nil:
+	case chapter.Index == nil:
 		s.numberChapter(ctx, chapter, *number, path)
+	case st != nil && from != "" && *chapter.Index != *number && former != nil && *former == chapter.ID:
+		// The file's new name has another number. That goes in when all files are read: two can have
+		// changed theirs.
+		st.numbers.Store(chapter.ID, numberOn{book.ID, media.TrackNumber{ID: chapter.ID, Number: *number, Disc: chapter.DiscNumber}})
 	}
+	draw(book, chapter)
+	s.moveListening(ctx, was, chapter, path, roots)
 	return chapter, nil
-}
-
-// ownBook returns the item that a known file is on, own, and all those above it, by
-// type. They stay what they are if the file still goes there by its folders, or an
-// author by the tags: whatever is above it is called so, or somebody has edited its
-// title. Else it is nil, and they are looked up. An old dedupe has put books of one
-// author together (RepairMergedAudiobooks).
-func (s *Scanner) ownBook(ctx context.Context, libraryID uuid.UUID, own *uuid.UUID, multiFile bool, bookTitle, series, author string) map[string]*media.Item {
-	itemType, above := "audiobook", map[string]string{"book_series": series, "book_author": author}
-	if multiFile {
-		itemType, above["audiobook"] = "audiobook_chapter", bookTitle
-	}
-	item := s.ownItem(ctx, libraryID, own, itemType)
-	if item == nil {
-		return nil
-	}
-	known := map[string]*media.Item{itemType: item}
-	for item.ParentID != nil {
-		var err error
-		if item, err = s.media.GetItem(ctx, *item.ParentID); err != nil || above[item.Type] == "" || !goesBy(item, above[item.Type]) {
-			return nil
-		}
-		known[item.Type] = item
-	}
-	for itemType, title := range above {
-		if title != "" && known[itemType] == nil {
-			return nil
-		}
-	}
-	return known
 }
 
 // isOneOfSeveral reports whether a book has other files than the one at path. In
@@ -698,12 +689,14 @@ func (s *Scanner) findOrCreateSeries(
 
 // findOrCreateAudiobookRow centralises the "stash author on
 // OriginalTitle" detail so both the single-file and multi-file paths
-// emit the same DB shape. path is the book's file if it is in one, else "".
+// emit the same DB shape. path is the book's file if it is in one, else "",
+// and moved the book that this can be under another name (Corrected).
 func (s *Scanner) findOrCreateAudiobookRow(
 	ctx context.Context,
 	libraryID uuid.UUID,
 	path, title, author string,
 	parentID *uuid.UUID,
+	moved func() *media.Item,
 ) (*media.Item, error) {
 	p := media.CreateItemParams{
 		LibraryID: libraryID,
@@ -712,14 +705,12 @@ func (s *Scanner) findOrCreateAudiobookRow(
 		Title:     title,
 		SortTitle: sortTitle(title),
 		ParentID:  parentID,
+		Corrected: moved,
 	}
 	if author != "" {
 		p.OriginalTitle = &author
 	}
-	if parentID != nil {
-		return s.media.FindOrCreateHierarchyItem(ctx, p)
-	}
-	return s.media.FindOrCreateItem(ctx, p)
+	return s.media.FindOrCreateHierarchyItem(ctx, p)
 }
 
 // isMultiFileBookPath returns true when the path matches the

@@ -70,6 +70,17 @@ type ScanCache struct {
 	renamed      map[liveItemsKey][]*rememberedEntry // see rememberName
 
 	added map[uuid.UUID]map[string]*AlbumFile // see addToAlbum
+
+	made sync.Map // the items that this scan has made, by ID
+}
+
+// hasMade reports whether this scan has made an item.
+func (c *ScanCache) hasMade(id uuid.UUID) bool {
+	if c == nil {
+		return false
+	}
+	_, made := c.made.Load(id)
+	return made
 }
 
 type scanCacheEntry struct {

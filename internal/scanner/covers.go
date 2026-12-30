@@ -264,24 +264,11 @@ func (s *Scanner) listPlaces(ctx context.Context, album uuid.UUID, known *albumC
 
 // listSongs returns the files of an album, or those of an audiobook: its own one, or its chapters'.
 func (s *Scanner) listSongs(ctx context.Context, item uuid.UUID, book bool) (paths []string, err error) {
-	if !book {
-		songs, err := s.media.ListAlbumSongs(ctx, []uuid.UUID{item})
-		return pathsOf(songs), err
+	if book {
+		return s.media.ListFilePathsBelow(ctx, item)
 	}
-	chapters, err := s.media.ListChildren(ctx, item)
-	if err != nil {
-		return nil, err
-	}
-	for _, part := range append([]media.Item{{ID: item}}, chapters...) {
-		files, err := s.media.GetFiles(ctx, part.ID)
-		if err != nil {
-			return nil, err
-		}
-		for _, file := range files {
-			paths = append(paths, file.FilePath)
-		}
-	}
-	return paths, nil
+	songs, err := s.media.ListAlbumSongs(ctx, []uuid.UUID{item})
+	return pathsOf(songs), err
 }
 
 // isStillThere reports whether an album still has the picture that its cover was made from, where it

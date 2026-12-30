@@ -107,8 +107,8 @@ SELECT b.id, b.item_id, i.title AS item_title, i.index AS item_index,
        b.position_ms, b.note, b.created_at
 FROM audiobook_bookmarks b
 JOIN media_items i ON i.id = b.item_id AND i.deleted_at IS NULL
-WHERE b.user_id = $1 AND b.book_id = $2
-ORDER BY CASE WHEN b.item_id = b.book_id THEN NULL ELSE i.index END NULLS FIRST,
+WHERE b.user_id = $1 AND (b.item_id = $2 OR i.parent_id = $2)
+ORDER BY CASE WHEN b.item_id = $2 THEN NULL ELSE i.index END NULLS FIRST,
          i.sort_title, b.position_ms, b.created_at, b.id
 `
 
@@ -129,7 +129,8 @@ type ListAudiobookBookmarksRow struct {
 
 // A user's bookmarks in one book, in listening order: a single-file book's
 // by position, a multi-file book's by chapter then position. Bookmarks in a
-// chapter that has since been removed are left out.
+// chapter that has since been removed are left out, and those in one that lies
+// in another book now are listed there.
 func (q *Queries) ListAudiobookBookmarks(ctx context.Context, arg ListAudiobookBookmarksParams) ([]ListAudiobookBookmarksRow, error) {
 	rows, err := q.db.Query(ctx, listAudiobookBookmarks, arg.UserID, arg.BookID)
 	if err != nil {

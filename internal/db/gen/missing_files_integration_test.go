@@ -74,6 +74,12 @@ func TestMissingFiles_Integration(t *testing.T) {
 		if got := withHash(movies, "many"); len(got) != 10 {
 			t.Errorf("%d of 12 files, want a few of them, 10", len(got))
 		}
+		// The ones whose path ends like that of the new file come first.
+		hash := "many"
+		rows, err := q.ListFilesWithHash(ctx, gen.ListFilesWithHashParams{LibraryID: movies, FileHash: &hash, PathEnd: "/many-0.mkv"})
+		if err != nil || len(rows) != 10 || rows[0].FilePath != "/m/many-0.mkv" {
+			t.Errorf("got %+v, %v, want /m/many-0.mkv first", rows, err)
+		}
 	})
 
 	t.Run("MoveMissingFile", func(t *testing.T) {

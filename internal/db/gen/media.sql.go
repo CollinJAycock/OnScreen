@@ -1557,6 +1557,44 @@ func (q *Queries) IsArtistRenamed(ctx context.Context, arg IsArtistRenamedParams
 	return renamed, err
 }
 
+const isBookRenamed = `-- name: IsBookRenamed :one
+WITH RECURSIVE below AS (
+    SELECT mi.id FROM media_items mi WHERE mi.id = $1
+    UNION ALL
+    SELECT mi.id
+    FROM below
+    JOIN media_items mi ON mi.parent_id = below.id AND mi.deleted_at IS NULL
+),
+files AS (
+    SELECT mf.created_at
+    FROM below
+    JOIN media_files mf ON mf.media_item_id = below.id
+)
+SELECT (older.created_at < newer.created_at
+        AND cardinality(newer.locked_fields) = 0
+        AND EXISTS (SELECT 1 FROM files)
+        AND NOT EXISTS (SELECT 1 FROM files WHERE files.created_at >= newer.created_at))::boolean AS renamed
+FROM media_items older
+JOIN media_items newer ON newer.id = $1
+WHERE older.id = $2
+`
+
+type IsBookRenamedParams struct {
+	NewerID uuid.UUID `json:"newer_id"`
+	OlderID uuid.UUID `json:"older_id"`
+}
+
+// IsArtistRenamed for an audiobook, a chapter of it, its author or its series: whether an item can take
+// the place of a newer one, which has the name that its folder has now (media.TakePlace). If the files
+// get there one after the other, an earlier scan has made that for the first ones. The library knew all
+// files there before then.
+func (q *Queries) IsBookRenamed(ctx context.Context, arg IsBookRenamedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isBookRenamed, arg.NewerID, arg.OlderID)
+	var renamed bool
+	err := row.Scan(&renamed)
+	return renamed, err
+}
+
 const listActiveFileRefsForLibrary = `-- name: ListActiveFileRefsForLibrary :many
 SELECT mf.id, mf.media_item_id, mf.file_path
 FROM media_files mf
@@ -2469,7 +2507,21 @@ func (q *Queries) ListDuplicateTopLevelItemsIn(ctx context.Context, arg ListDupl
 }
 
 const listEmptyBookAuthors = `-- name: ListEmptyBookAuthors :many
-SELECT id
+WITH empty_series AS (
+    SELECT mi.id
+    FROM media_items mi
+    WHERE mi.type = 'book_series'
+      AND mi.library_id = $1
+      AND mi.deleted_at IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM media_items child
+          WHERE child.parent_id = mi.id
+            AND child.deleted_at IS NULL
+      )
+)
+SELECT id FROM empty_series
+UNION ALL
+SELECT mi.id
 FROM media_items mi
 WHERE mi.type = 'book_author'
   AND mi.library_id = $1
@@ -2478,13 +2530,12 @@ WHERE mi.type = 'book_author'
       SELECT 1 FROM media_items child
       WHERE child.parent_id = mi.id
         AND child.deleted_at IS NULL
+        AND child.id NOT IN (SELECT empty_series.id FROM empty_series)
   )
 `
 
-// book_author rows in a library with no remaining live children
-// (audiobook or book_series). After cross-parent audiobook merges
-// reparent chapters away from a duplicate author, that author is left
-// empty — soft-deleting it removes the orphan author tile.
+// The authors and the series in a library of audiobooks that no book is left of: the last one was
+// moved, or merged into another one. The scan hides them (PruneEmptyBookAuthors).
 func (q *Queries) ListEmptyBookAuthors(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listEmptyBookAuthors, libraryID)
 	if err != nil {
@@ -2498,6 +2549,41 @@ func (q *Queries) ListEmptyBookAuthors(ctx context.Context, libraryID uuid.UUID)
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFilePathsBelow = `-- name: ListFilePathsBelow :many
+WITH RECURSIVE below AS (
+    SELECT mi.id FROM media_items mi WHERE mi.id = $1
+    UNION ALL
+    SELECT mi.id
+    FROM below
+    JOIN media_items mi ON mi.parent_id = below.id AND mi.deleted_at IS NULL
+)
+SELECT mf.file_path
+FROM below
+JOIN media_files mf ON mf.media_item_id = below.id AND mf.status = 'active'
+ORDER BY mf.file_path
+`
+
+// The active files of an item and of all items below it.
+func (q *Queries) ListFilePathsBelow(ctx context.Context, id uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listFilePathsBelow, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var file_path string
+		if err := rows.Scan(&file_path); err != nil {
+			return nil, err
+		}
+		items = append(items, file_path)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -2686,13 +2772,15 @@ FROM media_files mf
 JOIN media_items mi ON mi.id = mf.media_item_id
 WHERE mi.library_id = $1
   AND mf.file_hash = $2
-ORDER BY (mf.status = 'missing') DESC, mf.missing_since DESC, mf.created_at DESC
+ORDER BY (right(mf.file_path, length($3::text)) = $3::text) DESC,
+         (mf.status = 'missing') DESC, mf.missing_since DESC, mf.created_at DESC
 LIMIT 10
 `
 
 type ListFilesWithHashParams struct {
 	LibraryID uuid.UUID `json:"library_id"`
 	FileHash  *string   `json:"file_hash"`
+	PathEnd   string    `json:"path_end"`
 }
 
 type ListFilesWithHashRow struct {
@@ -2703,11 +2791,12 @@ type ListFilesWithHashRow struct {
 }
 
 // What a file that is new to a scan may have been before: the library's files with
-// this content, the missing ones first. For the others the scan looks whether they
-// are still there (media.MoveMissingFile). Only within a library: in another one
-// the file is new. And only a few, as many files can have the same content.
+// this content. For those that aren't missing the scan looks whether they are still
+// there (media.MoveMissingFile). Only within a library: in another one the file is new.
+// And only a few, as many files can have the same content: first those whose path ends
+// like that of the new one (path_end), and of these the missing ones.
 func (q *Queries) ListFilesWithHash(ctx context.Context, arg ListFilesWithHashParams) ([]ListFilesWithHashRow, error) {
-	rows, err := q.db.Query(ctx, listFilesWithHash, arg.LibraryID, arg.FileHash)
+	rows, err := q.db.Query(ctx, listFilesWithHash, arg.LibraryID, arg.FileHash, arg.PathEnd)
 	if err != nil {
 		return nil, err
 	}
@@ -6821,6 +6910,31 @@ func (q *Queries) MoveEpisode(ctx context.Context, arg MoveEpisodeParams) error 
 	return err
 }
 
+const moveListening = `-- name: MoveListening :exec
+WITH events AS (
+    UPDATE watch_events SET media_id = $1 WHERE media_id = $2
+),
+progress AS (
+    UPDATE watch_progress p SET media_id = $1
+    WHERE p.media_id = $2
+      AND NOT EXISTS (SELECT 1 FROM watch_progress other WHERE other.media_id = $1 AND other.user_id = p.user_id)
+)
+UPDATE audiobook_bookmarks SET item_id = $1 WHERE item_id = $2
+`
+
+type MoveListeningParams struct {
+	ToID   uuid.UUID `json:"to_id"`
+	FromID uuid.UUID `json:"from_id"`
+}
+
+// The file of an audiobook is on another item now: a book of one file has got a folder, and so a
+// chapter, or it is the other way round. What the users have heard of it goes along, with their
+// bookmarks. What somebody has heard of the new item stays.
+func (q *Queries) MoveListening(ctx context.Context, arg MoveListeningParams) error {
+	_, err := q.db.Exec(ctx, moveListening, arg.ToID, arg.FromID)
+	return err
+}
+
 const moveMissingFile = `-- name: MoveMissingFile :one
 UPDATE media_files
 SET file_path     = $1,
@@ -6987,6 +7101,43 @@ func (q *Queries) PurgeExpiredMissingFiles(ctx context.Context, arg PurgeExpired
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const refileBookItem = `-- name: RefileBookItem :exec
+UPDATE media_items
+SET parent_id      = $1::uuid,
+    title          = CASE WHEN 'title' = ANY(locked_fields) THEN title ELSE $2::text END,
+    sort_title     = CASE WHEN locked_fields && ARRAY['title', 'sort_title'] THEN sort_title ELSE $3::text END,
+    original_title = CASE WHEN type = 'audiobook' AND NOT ('original_title' = ANY(locked_fields))
+                          THEN COALESCE($4::text, original_title) ELSE original_title END,
+    index          = CASE WHEN parent_id IS NOT DISTINCT FROM $1::uuid THEN index ELSE $5::int END,
+    updated_at     = NOW()
+WHERE id = $6 AND type IN ('book_author', 'book_series', 'audiobook', 'audiobook_chapter') AND deleted_at IS NULL
+`
+
+type RefileBookItemParams struct {
+	ParentID      pgtype.UUID `json:"parent_id"`
+	Title         string      `json:"title"`
+	SortTitle     string      `json:"sort_title"`
+	OriginalTitle *string     `json:"original_title"`
+	Number        *int32      `json:"number"`
+	ID            uuid.UUID   `json:"id"`
+}
+
+// The folder of an audiobook has another name now, or that of its author or series, or a book lies
+// below another one of these. The item gets the title and the place that go with it, a book its
+// author, and a chapter its number in another book. It keeps the rest, and what an admin has edited
+// (locked_fields).
+func (q *Queries) RefileBookItem(ctx context.Context, arg RefileBookItemParams) error {
+	_, err := q.db.Exec(ctx, refileBookItem,
+		arg.ParentID,
+		arg.Title,
+		arg.SortTitle,
+		arg.OriginalTitle,
+		arg.Number,
+		arg.ID,
+	)
+	return err
 }
 
 const refileMusicItem = `-- name: RefileMusicItem :exec
@@ -7766,7 +7917,7 @@ SET index       = $1::int,
     disc_number = $2::int,
     updated_at  = NOW()
 WHERE id = $3
-  AND type = 'track'
+  AND type IN ('track', 'audiobook_chapter')
   AND deleted_at IS NULL
 `
 
@@ -7776,7 +7927,8 @@ type SetTrackNumberParams struct {
 	ID         uuid.UUID `json:"id"`
 }
 
-// Gives a song another number, or none for the moment (media.RenumberTracks).
+// Gives a song, or the chapter of an audiobook, another number, or none for the moment
+// (media.RenumberTracks).
 func (q *Queries) SetTrackNumber(ctx context.Context, arg SetTrackNumberParams) error {
 	_, err := q.db.Exec(ctx, setTrackNumber, arg.TrackIndex, arg.DiscNumber, arg.ID)
 	return err
@@ -7941,10 +8093,15 @@ WHERE media_items.id = $1
       SELECT 1 FROM media_files
       WHERE media_files.media_item_id = $1 AND media_files.status = 'active'
   )
+  AND NOT EXISTS (
+      SELECT 1 FROM media_items below
+      WHERE below.parent_id = $1 AND below.deleted_at IS NULL
+  )
 `
 
 // Hides an item when none of its files is there. A missing one brings it back
-// when it is found again (RestoreMediaItemAncestry).
+// when it is found again (RestoreMediaItemAncestry). An audiobook can have chapters
+// instead of a file.
 func (q *Queries) SoftDeleteMediaItemIfAllFilesDeleted(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, softDeleteMediaItemIfAllFilesDeleted, id)
 	return err

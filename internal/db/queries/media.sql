@@ -330,11 +330,23 @@ WHERE mi.type = 'audiobook'
   );
 
 -- name: ListEmptyBookAuthors :many
--- book_author rows in a library with no remaining live children
--- (audiobook or book_series). After cross-parent audiobook merges
--- reparent chapters away from a duplicate author, that author is left
--- empty — soft-deleting it removes the orphan author tile.
-SELECT id
+-- The authors and the series in a library of audiobooks that no book is left of: the last one was
+-- moved, or merged into another one. The scan hides them (PruneEmptyBookAuthors).
+WITH empty_series AS (
+    SELECT mi.id
+    FROM media_items mi
+    WHERE mi.type = 'book_series'
+      AND mi.library_id = $1
+      AND mi.deleted_at IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM media_items child
+          WHERE child.parent_id = mi.id
+            AND child.deleted_at IS NULL
+      )
+)
+SELECT id FROM empty_series
+UNION ALL
+SELECT mi.id
 FROM media_items mi
 WHERE mi.type = 'book_author'
   AND mi.library_id = $1
@@ -343,6 +355,7 @@ WHERE mi.type = 'book_author'
       SELECT 1 FROM media_items child
       WHERE child.parent_id = mi.id
         AND child.deleted_at IS NULL
+        AND child.id NOT IN (SELECT empty_series.id FROM empty_series)
   );
 
 -- name: ListCollabArtistMerges :many
@@ -469,6 +482,21 @@ SET parent_id                    = sqlc.narg(parent_id)::uuid,
     updated_at                   = NOW()
 WHERE id = @id AND type IN ('album', 'track') AND deleted_at IS NULL;
 
+-- name: RefileBookItem :exec
+-- The folder of an audiobook has another name now, or that of its author or series, or a book lies
+-- below another one of these. The item gets the title and the place that go with it, a book its
+-- author, and a chapter its number in another book. It keeps the rest, and what an admin has edited
+-- (locked_fields).
+UPDATE media_items
+SET parent_id      = sqlc.narg(parent_id)::uuid,
+    title          = CASE WHEN 'title' = ANY(locked_fields) THEN title ELSE @title::text END,
+    sort_title     = CASE WHEN locked_fields && ARRAY['title', 'sort_title'] THEN sort_title ELSE @sort_title::text END,
+    original_title = CASE WHEN type = 'audiobook' AND NOT ('original_title' = ANY(locked_fields))
+                          THEN COALESCE(sqlc.narg(original_title)::text, original_title) ELSE original_title END,
+    index          = CASE WHEN parent_id IS NOT DISTINCT FROM sqlc.narg(parent_id)::uuid THEN index ELSE sqlc.narg(number)::int END,
+    updated_at     = NOW()
+WHERE id = @id AND type IN ('book_author', 'book_series', 'audiobook', 'audiobook_chapter') AND deleted_at IS NULL;
+
 -- name: RenameArtist :execrows
 -- Somebody has corrected the name of an artist in the tags of all songs. What was looked up
 -- under the old name goes: it can be another artist's. Nothing happens if an admin has named
@@ -515,6 +543,31 @@ SELECT (older.created_at < newer.created_at
             JOIN media_items al ON al.id = t.parent_id
             WHERE ta.artist_id IN (older.id, newer.id)
               AND al.parent_id NOT IN (older.id, newer.id)))::boolean AS renamed
+FROM media_items older
+JOIN media_items newer ON newer.id = @newer_id
+WHERE older.id = @older_id;
+
+-- name: IsBookRenamed :one
+-- IsArtistRenamed for an audiobook, a chapter of it, its author or its series: whether an item can take
+-- the place of a newer one, which has the name that its folder has now (media.TakePlace). If the files
+-- get there one after the other, an earlier scan has made that for the first ones. The library knew all
+-- files there before then.
+WITH RECURSIVE below AS (
+    SELECT mi.id FROM media_items mi WHERE mi.id = @newer_id
+    UNION ALL
+    SELECT mi.id
+    FROM below
+    JOIN media_items mi ON mi.parent_id = below.id AND mi.deleted_at IS NULL
+),
+files AS (
+    SELECT mf.created_at
+    FROM below
+    JOIN media_files mf ON mf.media_item_id = below.id
+)
+SELECT (older.created_at < newer.created_at
+        AND cardinality(newer.locked_fields) = 0
+        AND EXISTS (SELECT 1 FROM files)
+        AND NOT EXISTS (SELECT 1 FROM files WHERE files.created_at >= newer.created_at))::boolean AS renamed
 FROM media_items older
 JOIN media_items newer ON newer.id = @newer_id
 WHERE older.id = @older_id;
@@ -1072,7 +1125,8 @@ WHERE mi.id = batch.id;
 
 -- name: SoftDeleteMediaItemIfAllFilesDeleted :exec
 -- Hides an item when none of its files is there. A missing one brings it back
--- when it is found again (RestoreMediaItemAncestry).
+-- when it is found again (RestoreMediaItemAncestry). An audiobook can have chapters
+-- instead of a file.
 UPDATE media_items
 SET deleted_at = NOW(), updated_at = NOW()
 WHERE media_items.id = $1
@@ -1080,6 +1134,10 @@ WHERE media_items.id = $1
   AND NOT EXISTS (
       SELECT 1 FROM media_files
       WHERE media_files.media_item_id = $1 AND media_files.status = 'active'
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM media_items below
+      WHERE below.parent_id = $1 AND below.deleted_at IS NULL
   );
 
 -- name: PurgeExpiredMissingFiles :one
@@ -2058,16 +2116,46 @@ WHERE id = $1;
 
 -- name: ListFilesWithHash :many
 -- What a file that is new to a scan may have been before: the library's files with
--- this content, the missing ones first. For the others the scan looks whether they
--- are still there (media.MoveMissingFile). Only within a library: in another one
--- the file is new. And only a few, as many files can have the same content.
+-- this content. For those that aren't missing the scan looks whether they are still
+-- there (media.MoveMissingFile). Only within a library: in another one the file is new.
+-- And only a few, as many files can have the same content: first those whose path ends
+-- like that of the new one (path_end), and of these the missing ones.
 SELECT mf.id, mf.media_item_id, mf.file_path, mf.status
 FROM media_files mf
 JOIN media_items mi ON mi.id = mf.media_item_id
-WHERE mi.library_id = $1
-  AND mf.file_hash = $2
-ORDER BY (mf.status = 'missing') DESC, mf.missing_since DESC, mf.created_at DESC
+WHERE mi.library_id = @library_id
+  AND mf.file_hash = @file_hash
+ORDER BY (right(mf.file_path, length(@path_end::text)) = @path_end::text) DESC,
+         (mf.status = 'missing') DESC, mf.missing_since DESC, mf.created_at DESC
 LIMIT 10;
+
+-- name: ListFilePathsBelow :many
+-- The active files of an item and of all items below it.
+WITH RECURSIVE below AS (
+    SELECT mi.id FROM media_items mi WHERE mi.id = $1
+    UNION ALL
+    SELECT mi.id
+    FROM below
+    JOIN media_items mi ON mi.parent_id = below.id AND mi.deleted_at IS NULL
+)
+SELECT mf.file_path
+FROM below
+JOIN media_files mf ON mf.media_item_id = below.id AND mf.status = 'active'
+ORDER BY mf.file_path;
+
+-- name: MoveListening :exec
+-- The file of an audiobook is on another item now: a book of one file has got a folder, and so a
+-- chapter, or it is the other way round. What the users have heard of it goes along, with their
+-- bookmarks. What somebody has heard of the new item stays.
+WITH events AS (
+    UPDATE watch_events SET media_id = @to_id WHERE media_id = @from_id
+),
+progress AS (
+    UPDATE watch_progress p SET media_id = @to_id
+    WHERE p.media_id = @from_id
+      AND NOT EXISTS (SELECT 1 FROM watch_progress other WHERE other.media_id = @to_id AND other.user_id = p.user_id)
+)
+UPDATE audiobook_bookmarks SET item_id = @to_id WHERE item_id = @from_id;
 
 -- name: MoveMissingFile :one
 -- Moves the row of a file to where the file is now, with all that hangs on it. The
@@ -2644,13 +2732,14 @@ WHERE id = sqlc.arg('id')
        OR (disc_number IS NULL AND sqlc.narg('disc_number')::int IS NOT NULL));
 
 -- name: SetTrackNumber :exec
--- Gives a song another number, or none for the moment (media.RenumberTracks).
+-- Gives a song, or the chapter of an audiobook, another number, or none for the moment
+-- (media.RenumberTracks).
 UPDATE media_items
 SET index       = sqlc.narg('track_index')::int,
     disc_number = sqlc.narg('disc_number')::int,
     updated_at  = NOW()
 WHERE id = sqlc.arg('id')
-  AND type = 'track'
+  AND type IN ('track', 'audiobook_chapter')
   AND deleted_at IS NULL;
 
 -- name: SetYearAndGenres :exec

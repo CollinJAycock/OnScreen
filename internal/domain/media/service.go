@@ -476,8 +476,9 @@ type Querier interface {
 	GetMediaFile(ctx context.Context, id uuid.UUID) (File, error)
 	GetMediaFileByPath(ctx context.Context, path string) (File, error)
 	// ListFilesWithHash returns the files of a library with this content; of
-	// each only the ID, MediaItemID, FilePath and Status.
-	ListFilesWithHash(ctx context.Context, libraryID uuid.UUID, hash string) ([]File, error)
+	// each only the ID, MediaItemID, FilePath and Status. Those whose path ends
+	// with pathEnd come first.
+	ListFilesWithHash(ctx context.Context, libraryID uuid.UUID, hash, pathEnd string) ([]File, error)
 	MoveMissingFile(ctx context.Context, id uuid.UUID, oldPath, newPath string) (File, error)
 	ListRememberedItems(ctx context.Context, libraryID uuid.UUID) ([]RememberedItem, error)
 	ListVersionsOfItems(ctx context.Context, itemIDs []uuid.UUID) ([]FileRef, error)
@@ -502,6 +503,17 @@ type Querier interface {
 	// name; false if it isn't the artist's to give.
 	RefileMusicItem(ctx context.Context, id uuid.UUID, p CreateItemParams) error
 	RenameArtist(ctx context.Context, id uuid.UUID, p CreateItemParams) (bool, error)
+	// RefileBookItem does it for an audiobook, one of its chapters, its series or its
+	// author. A chapter gets the number of p in another book.
+	RefileBookItem(ctx context.Context, id uuid.UUID, p CreateItemParams) error
+	// IsBookRenamed reports whether a newer audiobook, author or series is only there
+	// because the files of an older one get another place one after the other.
+	IsBookRenamed(ctx context.Context, older, newer uuid.UUID) (bool, error)
+	// MoveListening moves what the users have heard of an item, and their bookmarks in it,
+	// to another one.
+	MoveListening(ctx context.Context, from, to uuid.UUID) error
+	// ListFilePathsBelow lists the active files of an item and of those below it.
+	ListFilePathsBelow(ctx context.Context, itemID uuid.UUID) ([]string, error)
 	// IsArtistRenamed reports whether a newer artist is only there because the songs of an
 	// older one got that name one after the other.
 	IsArtistRenamed(ctx context.Context, older, newer uuid.UUID) (bool, error)
@@ -737,7 +749,8 @@ type CreateItemParams struct {
 	// Corrected returns the song, album or artist that the new one would be under another
 	// title or in another place, or nil. It is asked before a new item is made: if somebody
 	// has corrected the tags of its files, that one gets the title and the place that they
-	// have now (moveOrCreate). It can be nil.
+	// have now (moveOrCreate). So it is with a chapter, or a book of one file, that has been
+	// moved. It can be nil.
 	Corrected func() *Item
 	// OtherTitles are the titles to try for a new item if another one has Title
 	// already, which can't be there twice at the top of a library.
@@ -1324,11 +1337,15 @@ func (s *Service) GetFile(ctx context.Context, id uuid.UUID) (*File, error) {
 // up. It went missing at an earlier scan, or it was only renamed since the last
 // one. The row is missing until CreateOrUpdateFile stores the file. ErrNotFound
 // when there is none. from is where the file was.
+//
+// Of several, it is the one whose path is the most like the new one: all books of
+// an author can begin with the same file, and their folder get another name.
 func (s *Service) MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash, path string) (file *File, from string, err error) {
-	files, err := s.rw.ListFilesWithHash(ctx, libraryID, hash)
+	files, err := s.rw.ListFilesWithHash(ctx, libraryID, hash, strings.TrimPrefix(path, filepath.Dir(filepath.Dir(path))))
 	if err != nil {
 		return nil, "", fmt.Errorf("list files with the content of %s: %w", path, err)
 	}
+	slices.SortStableFunc(files, func(a, b File) int { return alike(b.FilePath, path) - alike(a.FilePath, path) })
 	cache := scanCacheFrom(ctx)
 	for _, f := range files {
 		renamed := f.Status != "missing"
@@ -1351,6 +1368,20 @@ func (s *Service) MoveMissingFile(ctx context.Context, libraryID uuid.UUID, hash
 		return &moved, f.FilePath, nil
 	}
 	return nil, "", fmt.Errorf("move missing file to %s: %w", path, ErrNotFound)
+}
+
+// alike is how many names two paths have in common, at their beginning and at their end: three for
+// "/books/Austen/Emma/01.mp3" and "/books/Jane Austen/Emma/01.mp3".
+func alike(a, b string) (names int) {
+	isSeparator := func(r rune) bool { return r == '/' || r == '\\' }
+	one, other := strings.FieldsFunc(a, isSeparator), strings.FieldsFunc(b, isSeparator)
+	for ; len(one) > 0 && len(other) > 0 && one[0] == other[0]; names++ {
+		one, other = one[1:], other[1:]
+	}
+	for ; len(one) > 0 && len(other) > 0 && one[len(one)-1] == other[len(other)-1]; names++ {
+		one, other = one[:len(one)-1], other[:len(other)-1]
+	}
+	return names
 }
 
 // CreateOrUpdateFile upserts a media file record during a scan pass.
@@ -2453,12 +2484,15 @@ func (p *CreateItemParams) number() *int {
 
 // moveOrCreate makes a new item. But an episode that was on another show by
 // mistake, with nothing else on its item, moves that one: the watch progress is
-// the episode's. So do songs, albums and artists whose tags were corrected.
+// the episode's. So do songs, albums and artists whose tags were corrected, and
+// chapters and books of one file that were moved.
 func (s *Service) moveOrCreate(ctx context.Context, p CreateItemParams) (Item, error) {
 	if p.Corrected != nil {
 		if item := p.Corrected(); item != nil {
 			moved, err := true, error(nil)
 			switch {
+			case p.Type == "audiobook" || p.Type == "audiobook_chapter":
+				err = s.refileBook(ctx, item, p)
 			case p.Type != "artist":
 				err = s.rw.RefileMusicItem(ctx, item.ID, p)
 			case slices.Contains(item.LockedFields, FieldTitle):
@@ -2486,7 +2520,16 @@ func (s *Service) moveOrCreate(ctx context.Context, p CreateItemParams) (Item, e
 			return s.rw.GetMediaItem(ctx, item.ID)
 		}
 	}
-	return s.rw.CreateMediaItem(ctx, p)
+	return s.makeItem(ctx, p)
+}
+
+// makeItem stores a new item, and notes that this scan has made it.
+func (s *Service) makeItem(ctx context.Context, p CreateItemParams) (Item, error) {
+	item, err := s.rw.CreateMediaItem(ctx, p)
+	if cache := scanCacheFrom(ctx); cache != nil && err == nil {
+		cache.made.Store(item.ID, true)
+	}
+	return item, err
 }
 
 // renamedArtist returns the artist whom the songs were by until now, instead of one who has
@@ -2741,8 +2784,8 @@ func (s *Service) PrunePhantomAudiobooks(ctx context.Context, libraryID uuid.UUI
 	return len(ids), nil
 }
 
-// PruneEmptyBookAuthors soft-deletes book_author rows in the library
-// that have no remaining live children (audiobook or book_series).
+// PruneEmptyBookAuthors soft-deletes book_author and book_series rows in
+// the library that no book is left of.
 // Run after MergeCrossParentAudiobooks so authors left empty by chapter
 // reparenting collapse cleanly. Returns the number of rows soft-deleted.
 // Safe to run repeatedly.

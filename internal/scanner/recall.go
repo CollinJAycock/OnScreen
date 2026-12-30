@@ -3,8 +3,11 @@ package scanner
 import (
 	"context"
 	"errors"
+	"os"
+	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -91,8 +94,9 @@ func (s *Scanner) takesTitle(ctx context.Context, item *media.Item, title string
 // replaceLostArt has an item that is back get new pictures if the ones it had
 // are gone. They lie beside its files, and it is back for a file in another
 // place, or for another one altogether. Their paths are cleared: an item without
-// a picture gets one, like a new item does.
-func (s *Scanner) replaceLostArt(ctx context.Context, item *media.Item, roots []string) {
+// a picture gets one, like a new item does. But if a file has moved, from one path
+// to another, with its folder, its pictures are in the new folder.
+func (s *Scanner) replaceLostArt(ctx context.Context, item *media.Item, from, to string, roots []string) {
 	gone := func(rel *string) bool {
 		if rel == nil || *rel == "" {
 			return false
@@ -105,6 +109,20 @@ func (s *Scanner) replaceLostArt(ctx context.Context, item *media.Item, roots []
 		return true
 	}
 	poster, fanart := gone(item.PosterPath), gone(item.FanartPath)
+	if poster {
+		if now := s.movedPicture(ctx, *item.PosterPath, from, to, roots); now != "" && s.media.UpdateItemPosterPath(ctx, item.ID, now) == nil {
+			item.PosterPath, poster = &now, false
+		}
+	}
+	if fanart {
+		if now := s.movedPicture(ctx, *item.FanartPath, from, to, roots); now != "" {
+			p := currentMetadata(item)
+			p.FanartPath = &now
+			if _, err := s.media.UpdateItemMetadata(ctx, p); err == nil {
+				item.FanartPath, fanart = &now, false
+			}
+		}
+	}
 	if !poster && !fanart {
 		return
 	}
@@ -121,14 +139,38 @@ func (s *Scanner) replaceLostArt(ctx context.Context, item *media.Item, roots []
 	s.lookUpAgain(ctx, item)
 }
 
+// movedPicture returns where a picture is now that lay in a folder with another name, or "" if it isn't
+// there. from and to are the paths of a file that has moved along with it: "Emma/CD 1/01.mp3" and
+// "Emma (1815)/CD 1/01.mp3" for "Emma/<id>-poster.jpg". It has to have the ID of an item in its name: a
+// "poster.jpg" in the new folder can be that of another film.
+func (s *Scanner) movedPicture(ctx context.Context, rel, from, to string, roots []string) string {
+	name := path.Base(rel)
+	if _, err := uuid.Parse(name[:min(len(name), 36)]); err != nil || from == "" {
+		return ""
+	}
+	for _, root := range roots {
+		old := filepath.Join(root, filepath.FromSlash(rel))
+		for was, is := from, to; was != is && !isLibraryRoot(was, roots) && !isLibraryRoot(is, roots); was, is = filepath.Dir(was), filepath.Dir(is) {
+			below, ok := strings.CutPrefix(old, was)
+			if !ok || below != "" && !os.IsPathSeparator(below[0]) {
+				continue
+			}
+			if now := is + below; s.isPicture(ctx, now) {
+				return artworkPathOf(now, roots)
+			}
+		}
+	}
+	return ""
+}
+
 // replaceLostArtAbove is replaceLostArt for an item and those above it.
-func (s *Scanner) replaceLostArtAbove(ctx context.Context, id uuid.UUID, roots []string) {
+func (s *Scanner) replaceLostArtAbove(ctx context.Context, id uuid.UUID, from, to string, roots []string) {
 	for next := &id; next != nil; {
 		item, err := s.media.GetItem(ctx, *next)
 		if err != nil {
 			return
 		}
-		s.replaceLostArt(ctx, item, roots)
+		s.replaceLostArt(ctx, item, from, to, roots)
 		next = item.ParentID
 	}
 }

@@ -142,6 +142,9 @@ type MediaService interface {
 	ListUnevenAlbums(ctx context.Context, libraryID uuid.UUID) ([]uuid.UUID, error)
 	MoveTrack(ctx context.Context, id, albumID uuid.UUID) error
 	RenumberTracks(ctx context.Context, albumID uuid.UUID, numbers []media.TrackNumber) error
+	ListFilePathsBelow(ctx context.Context, itemID uuid.UUID) ([]string, error)
+	TakePlace(ctx context.Context, olderID, newerID uuid.UUID) (bool, error)
+	MoveListening(ctx context.Context, from, to uuid.UUID) error
 	CorrectSong(ctx context.Context, song *media.Item, year *int, genres []string) (redated *media.Item, err error)
 	SetTagValues(ctx context.Context, id uuid.UUID, v media.TagValues) error
 	SetArtistMusicBrainzID(ctx context.Context, id, mbid uuid.UUID) (bool, error)
@@ -630,7 +633,7 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	itemCache.OnRecall = func(ctx context.Context, item *media.Item) {
 		s.logger.InfoContext(ctx, "a new file replaces one that is gone; it goes to the same item",
 			"library_id", libraryID, "item_id", item.ID, "type", item.Type, "title", item.Title)
-		s.replaceLostArt(ctx, item, parsingRoots)
+		s.replaceLostArt(ctx, item, "", "", parsingRoots)
 	}
 	ctx = media.WithScanCache(ctx, itemCache)
 	// And one scanState: the file-row snapshot (loaded below, full scans
@@ -816,6 +819,7 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	// reader was a file goroutine, and wg.Wait has seen them all finish.)
 	state.files = nil
 	s.renumberSongs(ctx, state)
+	s.keepRenamedBooks(ctx, state, parsingRoots)
 	if len(state.apart) > 0 {
 		if err := s.media.RemeasureAlbumsOf(ctx, state.apart); err != nil {
 			s.logger.WarnContext(ctx, "have albums measured again failed", "library_id", libraryID, "err", err)
@@ -1377,7 +1381,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 				return nil, nil, false, err
 			}
 			recorded = recorded && displaced
-			s.replaceLostArtAbove(ctx, existing.MediaItemID, roots)
+			s.replaceLostArtAbove(ctx, existing.MediaItemID, from, path, roots)
 		} else if !errors.Is(err, media.ErrNotFound) {
 			s.logger.WarnContext(ctx, "look for a moved file failed", "path", path, "err", err)
 		}
@@ -1554,10 +1558,7 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		// ffprobe at playback time; a richer author/series hierarchy
 		// is planned for v2.1.
 		var abErr error
-		if former = s.onlyFileOf(ctx, former); former == nil {
-			own = nil
-		}
-		item, abErr = s.processAudiobook(ctx, libraryID, path, roots, former, own)
+		item, abErr = s.processAudiobook(ctx, libraryID, path, roots, former, renamedFrom)
 		if abErr != nil {
 			return nil, nil, false, fmt.Errorf("audiobook for %s: %w", path, abErr)
 		}
@@ -1771,9 +1772,13 @@ func (s *Scanner) processFile(ctx context.Context, libraryID uuid.UUID, libraryT
 		s.followRename(ctx, libraryType, item, renamedFrom, path, roots)
 	}
 	// A file that is back can turn out to belong elsewhere, by its new name or
-	// tags. The item that came back for it is hidden again then.
+	// tags. The item that came back for it is hidden again then. That of an
+	// audiobook only when the scan cleans up: it can still take the place of the
+	// new one (keepRenamedBooks).
 	if wasMissing && !displaced && file.MediaItemID != existing.MediaItemID {
-		if err := s.media.SoftDeleteItemIfEmpty(ctx, existing.MediaItemID); err != nil {
+		if libraryType == "audiobook" {
+			scanStateFrom(ctx).touch(existing.MediaItemID)
+		} else if err := s.media.SoftDeleteItemIfEmpty(ctx, existing.MediaItemID); err != nil {
 			s.logger.WarnContext(ctx, "hide item failed", "path", path, "item_id", existing.MediaItemID, "err", err)
 		}
 	}

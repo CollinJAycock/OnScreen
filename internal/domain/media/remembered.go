@@ -169,7 +169,7 @@ func (s *Service) findByFile(ctx context.Context, p CreateItemParams) (*Item, er
 	if p.FileHash == nil || cache == nil || cache.FileTitle == nil {
 		return nil, nil
 	}
-	copies, err := s.rw.ListFilesWithHash(ctx, p.LibraryID, *p.FileHash)
+	copies, err := s.rw.ListFilesWithHash(ctx, p.LibraryID, *p.FileHash, "")
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +192,7 @@ const maxOtherTitles = 100
 // last resort a number.
 func (s *Service) createItem(ctx context.Context, p CreateItemParams) (Item, error) {
 	if p.FileKey == "" {
-		return s.rw.CreateMediaItem(ctx, p)
+		return s.makeItem(ctx, p)
 	}
 	cache := scanCacheFrom(ctx)
 	remembered, err := cache.rememberedItems(ctx, p.LibraryID, s.rw.ListRememberedItems)
