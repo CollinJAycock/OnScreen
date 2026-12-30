@@ -7145,8 +7145,7 @@ UPDATE media_items
 SET parent_id      = $1::uuid,
     title          = CASE WHEN 'title' = ANY(locked_fields) THEN title ELSE $2::text END,
     sort_title     = CASE WHEN locked_fields && ARRAY['title', 'sort_title'] THEN sort_title ELSE $3::text END,
-    original_title = CASE WHEN type = 'audiobook' AND NOT ('original_title' = ANY(locked_fields))
-                          THEN COALESCE($4::text, original_title) ELSE original_title END,
+    original_title = CASE WHEN 'original_title' = ANY(locked_fields) THEN original_title ELSE COALESCE($4::text, original_title) END,
     index          = CASE WHEN parent_id IS NOT DISTINCT FROM $1::uuid THEN index ELSE $5::int END,
     updated_at     = NOW()
 WHERE id = $6 AND type IN ('book_author', 'book_series', 'audiobook', 'audiobook_chapter') AND deleted_at IS NULL

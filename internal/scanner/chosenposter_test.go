@@ -117,6 +117,11 @@ func TestChosenPoster_Refresh(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				if c.own != "" { // which isn't loaded any more
+					if err := os.Remove(filepath.Join(c.root, c.own, "poster.jpg")); err != nil {
+						t.Fatal(err)
+					}
+				}
 				old := "an old text"
 				item.Summary = &old
 				c.items[c.item] = item
@@ -132,6 +137,10 @@ func TestChosenPoster_Refresh(t *testing.T) {
 					if _, err := os.Stat(filepath.Join(c.root, filepath.FromSlash(*now.FanartPath))); err != nil {
 						t.Errorf("the backdrop wasn't loaded again: %v", err)
 					}
+				}
+
+				if _, err := os.Stat(filepath.Join(c.root, c.own, "poster.jpg")); c.own != "" && err == nil {
+					t.Error("the other poster was loaded again")
 				}
 
 				// If its file is gone, there is nothing to keep.

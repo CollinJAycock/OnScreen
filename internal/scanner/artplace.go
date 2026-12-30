@@ -260,8 +260,8 @@ func (e *Enricher) keepsPoster(ctx context.Context, id uuid.UUID, place artPlace
 		return false
 	}
 	path := e.posterFile(ctx, item)
-	return path != "" && (e.artwork.IsChosen(ctx, path) ||
-		!replace && place.own && item.Type != "book" && path == filepath.Join(place.dir, id.String()+"-poster.jpg"))
+	return e.artwork.IsChosen(ctx, path) ||
+		!replace && place.own && item.Type != "book" && path == filepath.Join(place.dir, id.String()+"-poster.jpg")
 }
 
 // ownFile returns a file of an item, or of one below it, and else the one that is

@@ -245,15 +245,12 @@ func renamesOf(files []movedBook, level string) (renames []*bookRename) {
 func (s *Scanner) keepRenamedBooks(ctx context.Context, st *scanState, roots []string) {
 	files := st.movedBooks
 	slices.SortFunc(files, func(a, b movedBook) int { return strings.Compare(a.path, b.path) })
-	kept, taken := map[uuid.UUID]bool{}, map[uuid.UUID]uuid.UUID{} // the older ones, and by the newer ones
+	taken := map[uuid.UUID]uuid.UUID{} // the older ones, by those whose place they are in now
 	for _, level := range append([]string{"audiobook_chapter"}, bookLevels...) {
 		for _, r := range renamesOf(files, level) {
-			if kept[r.older] ||
-				!s.allBelow(ctx, r.older, roots, func(path string) bool { return r.place.isIn(level, bookPlaceOf(path, roots)) }) {
-				continue
-			}
-			if s.keepRenamedBook(ctx, r, roots) {
-				kept[r.older], taken[r.newer] = true, r.older
+			inPlace := func(path string) bool { return r.place.isIn(level, bookPlaceOf(path, roots)) }
+			if s.allBelow(ctx, r.older, roots, inPlace) && s.keepRenamedBook(ctx, r, roots) {
+				taken[r.newer] = r.older
 			}
 		}
 	}

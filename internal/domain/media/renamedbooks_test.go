@@ -204,11 +204,13 @@ func TestTakePlace(t *testing.T) {
 			ctx := WithScanCache(context.Background(), cache)
 			author := q.add("book_author", "Austen", nil, 0)
 			older := q.add("audiobook", "Emma", &author, 0)
-			made, err := svc.FindOrCreateHierarchyItem(ctx, CreateItemParams{Type: "audiobook", Title: "Emma (1815)", SortTitle: "emma (1815)", OriginalTitle: &austen, ParentID: &author})
+			made, err := svc.FindOrCreateHierarchyItem(ctx, CreateItemParams{Type: "audiobook", Title: "Emma (1815)", SortTitle: "emma (1815)", ParentID: &author})
 			if err != nil {
 				t.Fatal(err)
 			}
-			newer := made.ID
+			newer, item := made.ID, *made
+			item.OriginalTitle = &austen
+			q.items[newer] = item
 			q.add("audiobook_chapter", "Volume One", &newer, 1)
 			q.add("audiobook_chapter", "Volume Two", &newer, 2)
 			was := q.books()
@@ -228,6 +230,8 @@ func TestTakePlace(t *testing.T) {
 				}
 			} else if books := q.books(); books != want || !slices.Equal(q.hidden, []uuid.UUID{newer}) {
 				t.Errorf("the books are %q, want %q", books, want)
+			} else if by := q.items[older].OriginalTitle; by == nil || *by != austen {
+				t.Errorf("the book is by %v, want %s", by, austen)
 			}
 		})
 	}
@@ -246,6 +250,16 @@ func TestTakePlace_Fails(t *testing.T) {
 		if got, err := NewService(q, q, nil).TakePlace(context.Background(), older, newer); got || !errors.Is(err, errShelf) || len(q.hidden) > 0 != tc.hidden {
 			t.Errorf("%s: got %v, %v, hidden: %v", tc.method, got, err, q.hidden)
 		}
+	}
+}
+
+// A chapter gets the number that the new one has in the other book.
+func TestTakePlace_Chapter(t *testing.T) {
+	q := &chapterShelf{mockQuerier: newMockQuerier(), renamed: true}
+	from, to := q.add("audiobook", "Emma", nil, 0), q.add("audiobook", "Emma (1815)", nil, 0)
+	older, newer := q.add("audiobook_chapter", "Volume One", &from, 1), q.add("audiobook_chapter", "Volume One", &to, 4)
+	if got, err := NewService(q, q, nil).TakePlace(context.Background(), older, newer); err != nil || !got || q.books() != "Emma (1815)/4 Volume One" || q.items[older].ID != older {
+		t.Errorf("got %v, %v, and the books are %q", got, err, q.books())
 	}
 }
 

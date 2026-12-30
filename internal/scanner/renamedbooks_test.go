@@ -269,8 +269,8 @@ func TestRenamedAudiobooks(t *testing.T) {
 
 		{"whose files are all called like it", []string{"Jane Austen/Emma/01 Emma", "Jane Austen/Emma/02 Emma"}, nil, [][2]string{{"Jane Austen/Emma", "Jane Austen/Emma (1815)"}},
 			[]string{"Jane Austen / Emma (1815) <Emma> / 1 01 Emma", "Jane Austen / Emma (1815) <Emma> / 2 02 Emma"}},
-		{"at the top of the library, by an author with an edited name", []string{"Emma!"}, func(l *renamedBooks) { l.edit("Jane Austen", "J. A.") }, [][2]string{{"Emma.flac", "Emma (1815).flac"}},
-			[]string{"J. A. <Jane Austen> / Emma (1815) <Emma>"}},
+		{"at the top of the library, by an author with an edited name", []string{"Emma!", "Persuasion!"}, func(l *renamedBooks) { l.edit("Jane Austen", "J. A.") }, [][2]string{{"Emma.flac", "Emma (1815).flac"}},
+			[]string{"J. A. <Jane Austen> / Emma (1815) <Emma>", "J. A. <Jane Austen> / Persuasion"}},
 		{"one format of a chapter, which gets another number", []string{"Jane Austen/Emma/01 Volume One", "Jane Austen/Emma/01 Volume One.m4b"}, nil, [][2]string{{"Jane Austen/Emma/01 Volume One.m4b", "Jane Austen/Emma/05 Volume One.m4b"}},
 			[]string{"Jane Austen / Emma / 1 Volume One", "Jane Austen / Emma / 1 Volume One"}},
 
@@ -336,7 +336,9 @@ func TestRenamedAudiobooks(t *testing.T) {
 					l.scan("")
 				}
 			}
-			l.scan("")
+			if !l.slowly {
+				l.scan("")
+			}
 			l.wantBooks("after the scan", tc.want...)
 			l.scan("")
 			l.wantBooks("after another one", tc.want...)
@@ -460,7 +462,7 @@ func TestRenamedAudiobooks_Listening(t *testing.T) {
 		{"the database is away", "Jane Austen/Emma.flac", "Jane Austen/Emma/Emma.flac", func(l *renamedBooks) { l.moveErr = errors.New("connection lost") }, "audiobook to audiobook_chapter"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			l := newRenamedBooks(t, strings.TrimSuffix(tc.from, ".flac"))
+			l := newRenamedBooks(t, strings.TrimSuffix(tc.from, ".flac")+"!") // it is called like its file
 			if tc.as != nil {
 				tc.as(l)
 			}
@@ -472,6 +474,9 @@ func TestRenamedAudiobooks_Listening(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("what was heard goes from %q, want %q", got, tc.want)
+			}
+			if tc.name == "another name" && len(l.made) > 0 {
+				t.Errorf("%d entries were made, although the book has gone along with its file", len(l.made))
 			}
 		})
 	}
@@ -503,9 +508,13 @@ func TestRenamedAudiobooks_Covers(t *testing.T) {
 			if author.PosterPath = book.PosterPath; tc.portrait {
 				l.pick(author, "Jane Austen/Emma", "green")
 			}
+			l.set = 0
 			for _, m := range tc.moves {
 				l.move(m[0], m[1])
 				l.scan("")
+			}
+			if tc.name == "the book" && l.set > 0 {
+				t.Errorf("%d covers were made or moved, although all are in the folder", l.set)
 			}
 			for _, when := range []string{"after the scan", "after two more"} {
 				var got []string

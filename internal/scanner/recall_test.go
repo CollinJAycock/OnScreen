@@ -236,7 +236,7 @@ func TestMarkReplacedFiles(t *testing.T) {
 func TestMovedPicture(t *testing.T) {
 	root, other := t.TempDir(), t.TempDir()
 	poster, film := uuid.NewString()+"-poster.jpg", uuid.New()
-	for _, dir := range []string{"Emma (1815)", "Emma (1815)/CD 1", "Austen, Jane/Persuasion", "Alpha (2020)", "Films", "Unknown"} {
+	for _, dir := range []string{"Emma (1815)", "Emma (1815)/CD 1", "Austen, Jane/Persuasion", "Alpha (2020)", "Films", "Emma (1815)s"} {
 		for _, name := range []string{poster, "poster.jpg"} {
 			touchFile(t, filepath.Join(root, filepath.FromSlash(dir), name))
 		}

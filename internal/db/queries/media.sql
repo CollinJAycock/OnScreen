@@ -491,8 +491,7 @@ UPDATE media_items
 SET parent_id      = sqlc.narg(parent_id)::uuid,
     title          = CASE WHEN 'title' = ANY(locked_fields) THEN title ELSE @title::text END,
     sort_title     = CASE WHEN locked_fields && ARRAY['title', 'sort_title'] THEN sort_title ELSE @sort_title::text END,
-    original_title = CASE WHEN type = 'audiobook' AND NOT ('original_title' = ANY(locked_fields))
-                          THEN COALESCE(sqlc.narg(original_title)::text, original_title) ELSE original_title END,
+    original_title = CASE WHEN 'original_title' = ANY(locked_fields) THEN original_title ELSE COALESCE(sqlc.narg(original_title)::text, original_title) END,
     index          = CASE WHEN parent_id IS NOT DISTINCT FROM sqlc.narg(parent_id)::uuid THEN index ELSE sqlc.narg(number)::int END,
     updated_at     = NOW()
 WHERE id = @id AND type IN ('book_author', 'book_series', 'audiobook', 'audiobook_chapter') AND deleted_at IS NULL;

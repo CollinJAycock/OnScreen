@@ -233,6 +233,7 @@ func TestEnrichManga_Cover(t *testing.T) {
 	}
 	l.enrich(first, "Naruto/Naruto v01.cbz")
 	l.want("the first volume", first, "poster", "Naruto cover")
+	l.share("poster", "Naruto v03/"+alone.String()+"-poster.jpg", "first page", alone)
 	l.enrich(alone, "Naruto v03/Naruto v03.cbz")
 	if got := *l.items[alone].PosterPath; got != "Naruto v03/poster.jpg" {
 		t.Errorf("a volume in its own folder has %s", got)

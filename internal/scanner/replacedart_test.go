@@ -54,6 +54,28 @@ func TestSeenArt_Replaced(t *testing.T) {
 	}
 }
 
+// A picture is another one if its size or its date is, and its path is the one that items have.
+func TestArtWalk(t *testing.T) {
+	svc, root, library := newMockMediaService(), t.TempDir(), uuid.New()
+	s, path, old := newTestScanner(svc), filepath.Join(root, "Alpha (2020)", "poster.jpg"), time.Now().Add(-1000*time.Hour)
+	for _, step := range []struct {
+		name    string
+		size    int64
+		written time.Time
+		want    bool
+	}{
+		{"at first", 1, old, false}, {"the same", 1, old, false}, {"another size", 2, old, true}, {"another date", 2, old.Add(time.Second), true}, {"the same again", 2, old.Add(time.Second), false},
+	} {
+		svc.replacedPictures = nil
+		walk := s.walkArt(library, "movie")
+		walk.see(path, step.size, step.written, []string{root})
+		s.showReplacedArt(context.Background(), library, &scanState{titleArt: walk})
+		if got := len(svc.replacedPictures) == 1 && svc.replacedPictures[0].Path == "Alpha (2020)/poster.jpg"; got != step.want {
+			t.Errorf("%s: got %+v, want it replaced: %v", step.name, svc.replacedPictures, step.want)
+		}
+	}
+}
+
 // artOnDisk is a library of films and shows with pictures beside them.
 type artOnDisk struct {
 	*mockMediaService

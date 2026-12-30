@@ -187,7 +187,7 @@ func TestBooksBelow_Integration(t *testing.T) {
 	b.exec(`UPDATE media_items SET deleted_at = NOW() WHERE id = $1`, b.item("book_author", "Hidden", uuid.Nil, -1))
 	b.exec(`DELETE FROM media_items WHERE title = 'Another'`)
 	elsewhere := seedLibrary(ctx, t, b.q, "elsewhere-"+uuid.NewString()[:8])
-	seedChild(ctx, t, b.q, elsewhere, uuid.Nil, "book_author", "Empty", -1, "")
+	seedChild(ctx, t, b.q, elsewhere, seedChild(ctx, t, b.q, elsewhere, uuid.Nil, "book_author", "Empty", -1, ""), "book_series", "Empty", -1, "")
 	got, err := b.q.ListEmptyBookAuthors(ctx, b.lib)
 	want := []uuid.UUID{empty, of, inside, beside, gone}
 	byID := func(x, y uuid.UUID) int { return strings.Compare(x.String(), y.String()) }
@@ -385,7 +385,6 @@ func TestListAudiobookBookmarks_Integration(t *testing.T) {
 	mark(emma, two, 3)
 	mark(loose, loose, 5)
 	mark(loose, loose, 4)
-	b.exec(`UPDATE media_items SET parent_id = $2 WHERE id = $1`, three, end)
 	want := func(book uuid.UUID, want ...int64) {
 		t.Helper()
 		rows, err := b.q.ListAudiobookBookmarks(ctx, gen.ListAudiobookBookmarksParams{UserID: user.ID, BookID: book})
@@ -400,6 +399,8 @@ func TestListAudiobookBookmarks_Integration(t *testing.T) {
 			t.Errorf("got %v, want %v", got, want)
 		}
 	}
+	want(emma, 2, 3, 20, 1)
+	b.exec(`UPDATE media_items SET parent_id = $2 WHERE id = $1`, three, end)
 	want(emma, 2, 3, 20)
 	want(end, 1)
 	want(loose, 4, 5)
