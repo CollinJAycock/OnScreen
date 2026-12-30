@@ -850,7 +850,7 @@
     border: 1px solid transparent;
   }
   .load-badge.load-low { background: var(--success-bg); color: var(--success); }
-  .load-badge.load-mid { background: rgba(251,191,36,0.12); color: #fcd34d; }
+  .load-badge.load-mid { background: var(--warning-bg); color: var(--warning); }
   .load-badge.load-high { background: var(--error-bg); color: var(--error); }
   .btn-remove {
     flex-shrink: 0;
@@ -914,7 +914,7 @@
     transition: background 0.12s, border-color 0.12s;
   }
   .btn-copy:hover { background: var(--bg-hover); border-color: var(--text-muted); }
-  .hint.warn { color: #fcd34d; }
+  .hint.warn { color: var(--warning); }
   .muted { color: var(--text-muted); }
 
   .reveal-form {

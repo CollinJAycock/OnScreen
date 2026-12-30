@@ -113,6 +113,7 @@
     transition: opacity 0.12s, background 0.12s;
     margin-top: -0.05rem;
   }
+  :global([data-theme="light"]) .toast-close { opacity: 0.7; }
   .toast-close:hover {
     opacity: 1;
     background: var(--bg-hover);

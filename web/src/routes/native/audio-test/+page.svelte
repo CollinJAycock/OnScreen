@@ -210,7 +210,7 @@
     border: 1px solid var(--border-strong); border-radius: 7px;
     color: var(--text-secondary); font-size: 0.78rem; cursor: pointer;
   }
-  .controls .stop:hover { border-color: rgba(248,113,113,0.4); color: #f87171; }
+  .controls .stop:hover { border-color: rgba(248,113,113,0.4); color: var(--error); }
 
   .devices { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.75rem; }
   .devices li {
@@ -268,5 +268,7 @@
     font-family: inherit;
   }
   .transport:hover { background: rgba(0, 0, 0, 0.28); }
+  :global([data-theme="light"]) .transport { background: var(--bg-elevated); border-color: var(--border-strong); }
+  :global([data-theme="light"]) .transport:hover { background: var(--bg-hover); }
   .devices-heading { font-size: 1rem; font-weight: 700; color: var(--text-primary); margin: 0 0 0.75rem; }
 </style>

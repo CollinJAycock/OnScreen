@@ -425,7 +425,7 @@
                 {/if}
               </div>
               <div class="result-info">
-                <span class="type-badge" style="color:{badge.color};border-color:{badge.color}">{badge.labelKey ? $i18n(badge.labelKey) : item.type}</span>
+                <span class="type-badge" style="--type:{badge.color}">{badge.labelKey ? $i18n(badge.labelKey) : item.type}</span>
                 <div class="result-title">{item.title}</div>
                 {#if item.year}<div class="result-year">{item.year}</div>{/if}
               </div>
@@ -652,9 +652,9 @@
   .quota-hints.disabled .quota-line { color: var(--text-secondary); }
 
   .banner-error {
-    background: rgba(248,113,113,0.1);
+    background: var(--error-bg);
     border: 1px solid rgba(248,113,113,0.2);
-    color: #fca5a5;
+    color: var(--error);
     padding: 0.6rem 0.9rem;
     border-radius: 8px;
     font-size: 0.8rem;
@@ -699,10 +699,10 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: linear-gradient(135deg, var(--bg-secondary), var(--bg-primary));
+    background: var(--poster-blank);
     font-size: 2rem;
     font-weight: 700;
-    color: var(--border-strong);
+    color: color-mix(in srgb, var(--border-strong) var(--dark-share), var(--text-muted));
   }
 
   .type-pill {
@@ -726,7 +726,8 @@
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.06em;
-    border: 1px solid;
+    color: color-mix(in srgb, var(--type) var(--dark-share), var(--text-primary));
+    border: 1px solid var(--type);
     border-radius: 3px;
     padding: 0.1rem 0.3rem;
     margin-bottom: 0.25rem;
@@ -766,7 +767,7 @@
 
   .partial-note {
     font-size: 0.62rem;
-    color: #6ee7b7;
+    color: var(--success);
     margin-top: 0.15rem;
   }
   .more-seasons-btn {
@@ -792,16 +793,16 @@
     text-transform: uppercase;
     letter-spacing: 0.05em;
   }
-  .status-pending      { background: rgba(251,191,36,0.15); color: #fcd34d; }
+  .status-pending      { background: var(--warning-bg); color: var(--warning); }
   .status-approved     { background: rgba(124,106,247,0.15); color: var(--accent-text); }
-  .status-downloading  { background: rgba(96,165,250,0.15); color: #93c5fd; }
-  .status-available    { background: rgba(52,211,153,0.15); color: #6ee7b7; }
-  .status-declined     { background: rgba(248,113,113,0.15); color: #fca5a5; }
-  .status-failed       { background: rgba(248,113,113,0.15); color: #fca5a5; }
+  .status-downloading  { background: var(--info-bg); color: var(--info); }
+  .status-available    { background: var(--success-bg); color: var(--success); }
+  .status-declined     { background: var(--error-bg); color: var(--error); }
+  .status-failed       { background: var(--error-bg); color: var(--error); }
 
   .result-card.skeleton {
     aspect-ratio: 2/3;
-    background: linear-gradient(90deg, var(--bg-elevated) 25%, #16161f 50%, var(--bg-elevated) 75%);
+    background: linear-gradient(90deg, var(--bg-elevated) 25%, var(--bg-hover) 50%, var(--bg-elevated) 75%);
     background-size: 200% 100%;
     animation: shimmer 1.4s infinite;
     border: none;

@@ -247,14 +247,14 @@
   .hero { display: flex; gap: 2rem; margin-bottom: 2.5rem; align-items: flex-end; }
   .hero-poster {
     width: 200px; height: 200px; object-fit: cover; border-radius: 50%;
-    background: var(--surface); box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+    background: var(--bg-elevated); box-shadow: 0 8px 24px rgba(0,0,0,0.4);
   }
   .hero-poster.placeholder {
     display: flex; align-items: center; justify-content: center;
     font-size: 4rem; color: var(--text-muted); font-weight: 200;
   }
   .hero-meta { flex: 1; min-width: 0; }
-  .kind { text-transform: uppercase; font-size: 0.7rem; letter-spacing: 0.1em; color: var(--accent); margin-bottom: 0.5rem; }
+  .kind { text-transform: uppercase; font-size: 0.7rem; letter-spacing: 0.1em; color: var(--accent-ink); margin-bottom: 0.5rem; }
   .hero-meta h1 { font-size: 2.5rem; margin: 0 0 0.5rem; }
   .counts { color: var(--text-muted); font-size: 0.9rem; margin-bottom: 1rem; }
   .bio { color: var(--text-secondary); line-height: 1.5; max-width: 70ch; }
@@ -268,6 +268,7 @@
     border-radius: 999px; font-size: 0.9rem; font-weight: 600; cursor: pointer;
   }
   .btn-mix:hover:not(:disabled) { filter: brightness(1.1); }
+  :global([data-theme="light"]) .btn-mix:hover:not(:disabled) { filter: none; background: var(--accent-hover); }
   .btn-mix:disabled { opacity: 0.6; cursor: default; }
 
   .appear-tracks {
@@ -285,7 +286,7 @@
   }
   .similar img, .similar-blank {
     width: 120px; height: 120px; border-radius: 50%; object-fit: cover;
-    background: var(--surface); box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+    background: var(--bg-elevated); box-shadow: 0 4px 12px rgba(0,0,0,0.3);
     display: flex; align-items: center; justify-content: center;
     font-size: 2.5rem; color: var(--text-muted); font-weight: 200;
   }
@@ -304,7 +305,7 @@
   .card { text-decoration: none; color: inherit; display: block; }
   .poster {
     aspect-ratio: 1 / 1; border-radius: 6px; overflow: hidden;
-    background: var(--surface); margin-bottom: 0.5rem;
+    background: var(--bg-elevated); margin-bottom: 0.5rem;
     box-shadow: 0 4px 12px rgba(0,0,0,0.3);
     transition: transform 0.15s ease, box-shadow 0.15s ease;
   }
@@ -319,7 +320,7 @@
   .year { font-size: 0.75rem; color: var(--text-muted); margin-top: 0.15rem; }
 
   .empty, .loading, .err { color: var(--text-muted); padding: 2rem 0; }
-  .err { color: var(--danger, #f87171); }
+  .err { color: var(--error); }
 
   /* Music-video row sits below albums with a 16:9 poster so it reads
      visually as video (albums are square). Slightly wider minmax so

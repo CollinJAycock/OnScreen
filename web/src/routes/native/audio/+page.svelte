@@ -401,8 +401,8 @@
   h2 { font-size: 1.1rem; margin: 0 0 0.75rem; }
   .hint { color: var(--text-muted); }
   .hint-warn {
-    background: color-mix(in oklab, var(--warning, orange) 12%, transparent);
-    border-left: 3px solid var(--warning, orange);
+    background: var(--warning-bg);
+    border-left: 3px solid var(--warning);
     padding: 0.6rem 0.8rem;
     margin-top: 0.5rem;
     border-radius: 4px;
@@ -411,16 +411,16 @@
     margin-top: 0.5rem;
     font-size: 0.9em;
   }
-  .err { color: var(--danger, #f87171); margin-bottom: 1rem; }
+  .err { color: var(--error); margin-bottom: 1rem; }
   .desc { color: var(--text-secondary); line-height: 1.5; margin: 0 0 1.25rem; }
-  .desc code { background: var(--surface); padding: 0 0.25rem; border-radius: 3px; }
+  .desc code { padding: 0 0.25rem; }
 
   section + section { margin-top: 2.5rem; }
 
   .mode-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.75rem; }
   .mode {
     text-align: left; padding: 1rem; border-radius: 8px;
-    border: 2px solid var(--border); background: var(--surface);
+    border: 2px solid var(--border); background: transparent;
     color: var(--text-primary); cursor: pointer;
     transition: border-color 0.1s ease, background 0.1s ease;
   }
@@ -428,6 +428,7 @@
   .mode.active { border-color: var(--accent); background: rgba(124, 106, 247, 0.12); }
   .mode-label { font-weight: 600; margin-bottom: 0.25rem; }
   .mode-hint { font-size: 0.8rem; color: var(--text-muted); line-height: 1.3; }
+  .mode.active .mode-hint { color: color-mix(in srgb, var(--text-muted) var(--dark-share), var(--text-secondary)); }
 
   .preamp-row { display: flex; align-items: center; gap: 1rem; }
   .preamp-row input[type="range"] { flex: 1; }
@@ -440,7 +441,7 @@
   .status { display: flex; align-items: center; gap: 0.5rem; margin-top: 1rem; font-size: 0.85rem; }
   .status-dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; }
   .status-good { color: var(--text-primary); }
-  .status-good .status-dot { background: #4ade80; box-shadow: 0 0 6px rgba(74, 222, 128, 0.6); }
+  .status-good .status-dot { background: var(--success); box-shadow: 0 0 6px rgba(74, 222, 128, 0.6); }
   .status-ok { color: var(--text-secondary); }
   .status-ok .status-dot { background: var(--accent); }
   .status-muted { color: var(--text-muted); }

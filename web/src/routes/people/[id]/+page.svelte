@@ -138,7 +138,7 @@
   .profile-photo {
     width: 200px; height: 300px;
     object-fit: cover; border-radius: 10px;
-    background: var(--surface);
+    background: var(--bg-elevated);
     flex-shrink: 0;
   }
   .profile-placeholder {
@@ -181,7 +181,7 @@
   .tile-poster {
     width: 100%; aspect-ratio: 2 / 3;
     object-fit: cover; border-radius: 6px;
-    background: var(--surface);
+    background: var(--bg-elevated);
     margin-bottom: 0.4rem;
   }
   .tile-placeholder {

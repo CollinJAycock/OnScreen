@@ -149,8 +149,8 @@
   .msg {
     padding: 0.5rem 1rem; font-size: 0.75rem;
   }
-  .msg.error { color: #fca5a5; background: rgba(248,113,113,0.08); }
-  .msg.success { color: #86efac; background: rgba(134,239,172,0.08); }
+  .msg.error { color: var(--error); background: var(--error-bg); }
+  .msg.success { color: var(--success); background: var(--success-bg); }
 
   .list { padding: 0.3rem; }
 
@@ -162,9 +162,9 @@
   }
   .playlist-row:hover { background: var(--bg-hover); }
   .playlist-row:disabled { opacity: 0.5; cursor: wait; }
-  .playlist-icon { color: var(--accent); font-size: 1rem; }
+  .playlist-icon { color: var(--accent-ink); font-size: 1rem; }
   .playlist-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .adding { color: var(--accent); font-size: 0.72rem; }
+  .adding { color: var(--accent-ink); font-size: 0.72rem; }
 
   .empty { padding: 1rem; text-align: center; color: var(--text-muted); font-size: 0.78rem; }
 

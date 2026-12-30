@@ -35,7 +35,7 @@
   .error-code {
     font-size: 5rem;
     font-weight: 900;
-    color: var(--accent);
+    color: var(--accent-ink);
     line-height: 1;
     margin-bottom: 0.5rem;
   }

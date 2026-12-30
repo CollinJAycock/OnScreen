@@ -513,7 +513,7 @@
               <div class="hbar-row">
                 <span class="hbar-label user" title={u.username}>{u.username}</span>
                 <div class="hbar-track">
-                  <div class="hbar-fill" style="width:{pct(u.watch_time_ms, maxUserWatch)}%; background:#7c6af7"></div>
+                  <div class="hbar-fill" style="width:{pct(u.watch_time_ms, maxUserWatch)}%; background:var(--chart-violet)"></div>
                 </div>
                 <span class="hbar-count wide" title={$i18n.n('analytics.plays', u.play_count)}>{fmtDuration(u.watch_time_ms)}</span>
               </div>
@@ -533,7 +533,7 @@
               <div class="hbar-row">
                 <span class="hbar-label user" title={c.client}>{c.client}</span>
                 <div class="hbar-track">
-                  <div class="hbar-fill" style="width:{pct(c.count, maxClient)}%; background:#3ab8f7"></div>
+                  <div class="hbar-fill" style="width:{pct(c.count, maxClient)}%; background:var(--chart-sky)"></div>
                 </div>
                 <span class="hbar-count">{c.count}</span>
               </div>
@@ -567,7 +567,7 @@
       <section class="panel">
         <h2>{$i18n('analytics.resolution')}</h2>
         <div class="hbars">
-          {#each [['4K', res4k, '#7c6af7'], ['1080p', res1080, '#5b8cf7'], ['720p', res720, '#3ab8f7'], ['SD', resSd, '#3af7a0']] as [label, val, color]}
+          {#each [['4K', res4k, 'var(--chart-violet)'], ['1080p', res1080, 'var(--chart-blue)'], ['720p', res720, 'var(--chart-sky)'], ['SD', resSd, 'var(--chart-green)']] as [label, val, color]}
             <div class="hbar-row">
               <span class="hbar-label">{label}</span>
               <div class="hbar-track">
@@ -590,7 +590,7 @@
               <div class="hbar-row">
                 <span class="hbar-label">{c.codec}</span>
                 <div class="hbar-track">
-                  <div class="hbar-fill" style="width:{pct(c.count, maxCodec)}%; background:#7c6af7"></div>
+                  <div class="hbar-fill" style="width:{pct(c.count, maxCodec)}%; background:var(--chart-violet)"></div>
                 </div>
                 <span class="hbar-count">{c.count}</span>
               </div>
@@ -610,7 +610,7 @@
               <div class="hbar-row">
                 <span class="hbar-label">{c.container}</span>
                 <div class="hbar-track">
-                  <div class="hbar-fill" style="width:{pct(c.count, maxCont)}%; background:#5b8cf7"></div>
+                  <div class="hbar-fill" style="width:{pct(c.count, maxCont)}%; background:var(--chart-blue)"></div>
                 </div>
                 <span class="hbar-count">{c.count}</span>
               </div>
@@ -742,14 +742,14 @@
 
   .stale-banner {
     margin-bottom: 1.2rem; padding: 0.55rem 0.9rem; border-radius: 8px;
-    font-size: 0.8rem; color: #f7c46a;
-    background: rgba(247, 196, 106, 0.08); border: 1px solid rgba(247, 196, 106, 0.25);
+    font-size: 0.8rem; color: var(--warning);
+    background: var(--warning-bg); border: 1px solid rgba(247, 196, 106, 0.25);
   }
   h2 { font-size: 0.78rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase;
        letter-spacing: 0.07em; margin-bottom: 1rem; }
 
   .empty { color: var(--text-muted); padding: 4rem; text-align: center; }
-  .error { color: #f76a6a; }
+  .error { color: var(--error); }
   .muted { color: var(--text-muted); }
   .small { font-size: 0.82rem; }
 
@@ -803,8 +803,8 @@
     cursor: default;
   }
   .bar-col:hover .bar-fill { background: var(--accent-text); }
-  .bar-col:hover .bar-fill.bw { background: #3ab8f7; }
-  .bar-fill.bw { background: #5b8cf7; }
+  .bar-col:hover .bar-fill.bw { background: var(--chart-sky); }
+  .bar-fill.bw { background: var(--chart-blue); }
   .bar-col:hover .bar-tip { opacity: 1; }
   .bar-fill {
     width: 100%;
@@ -838,11 +838,14 @@
   /* Series colours: blue direct play, violet direct stream (remux), orange
      transcode, recessive grey for not reported. */
   .page {
-    --st-direct-play: #3ab8f7;
-    --st-direct-stream: #7c6af7;
-    --st-transcode: #f7a03a;
+    --st-direct-play: var(--chart-sky);
+    --st-direct-stream: var(--chart-violet);
+    --st-transcode: var(--chart-orange);
     --st-unknown: var(--border-strong);
   }
+  /* The light theme's blue is dark enough for text. The bars need a lighter
+     one: with red-green color blindness it looks like the violet beside it. */
+  :global([data-theme="light"]) .page { --st-direct-play: #0284c7; }
 
   /* Stacked day segments, bottom-up: direct play, direct stream, transcode,
      not reported. A 1px surface gap keeps adjacent segments distinct. */
@@ -958,7 +961,7 @@
   }
   .live-dot {
     display: inline-block; width: 7px; height: 7px;
-    border-radius: 50%; background: #3af7a0;
+    border-radius: 50%; background: var(--chart-green);
     animation: pulse 1.4s ease-in-out infinite;
   }
   @media (prefers-reduced-motion: reduce) {

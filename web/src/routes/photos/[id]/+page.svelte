@@ -923,6 +923,7 @@
   .fe-primary { background: var(--accent); color: #fff; border-color: var(--accent) !important; }
   .fe-secondary { background: transparent; color: var(--text-primary); }
   .face-editor-actions button:hover:not(:disabled) { filter: brightness(1.1); }
+  :global([data-theme="light"]) .fe-primary:hover:not(:disabled) { filter: none; background: var(--accent-hover); }
   .face-editor-actions button:disabled { opacity: 0.5; cursor: not-allowed; }
 
   .people-list { display: flex; flex-wrap: wrap; gap: 0.35rem 0.6rem; }
