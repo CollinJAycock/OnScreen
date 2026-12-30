@@ -395,6 +395,7 @@ type Querier interface {
 	ListTopLevelItemsWithArt(ctx context.Context, afterID uuid.UUID, limit int32) ([]ArtPathsItem, error)
 	ClearMediaItemArtPaths(ctx context.Context, id uuid.UUID, clearPoster, clearFanart bool) error
 	MoveMediaItemArt(ctx context.Context, id uuid.UUID, to ArtPaths) error
+	TouchItemsWithArt(ctx context.Context, libraryID uuid.UUID, pictures []ReplacedPicture) (int64, error)
 	CountUnmatchedTopLevelItems(ctx context.Context) (int32, error)
 	ListMediaItemsFiltered(ctx context.Context, libraryID uuid.UUID, itemType string, limit, offset int32, f FilterParams) ([]Item, error)
 	ListMediaItemChildren(ctx context.Context, parentID uuid.UUID) ([]Item, error)
@@ -1062,6 +1063,25 @@ func (s *Service) MoveItemArt(ctx context.Context, id uuid.UUID, to ArtPaths) er
 		return fmt.Errorf("store where the pictures of %s are: %w", id, err)
 	}
 	return nil
+}
+
+// ReplacedPicture is a file that somebody has put in the place of another picture.
+type ReplacedPicture struct {
+	Path    string    // as items have it: relative to the folder of the library
+	Written time.Time // an item that was changed after that knows it already
+}
+
+// PicturesReplaced has clients load these pictures again: the items that show them count as
+// changed. It returns how many these are.
+func (s *Service) PicturesReplaced(ctx context.Context, libraryID uuid.UUID, pictures []ReplacedPicture) (int64, error) {
+	if len(pictures) == 0 {
+		return 0, nil
+	}
+	items, err := s.rw.TouchItemsWithArt(ctx, libraryID, pictures)
+	if err != nil {
+		return 0, fmt.Errorf("find the items with replaced pictures: %w", err)
+	}
+	return items, nil
 }
 
 // ClearItemArtPaths NULLs the selected artwork paths on an item whose files

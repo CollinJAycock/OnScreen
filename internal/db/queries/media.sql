@@ -868,6 +868,38 @@ SET logo_path     = NULLIF(COALESCE(sqlc.narg(logo_path)::text, logo_path), ''),
     updated_at    = NOW()
 WHERE id = sqlc.arg(id) AND deleted_at IS NULL;
 
+-- name: TouchItemsWithArt :execrows
+-- Somebody has put other pictures in the place of these. Clients load a picture again when the
+-- item that shows it has changed (?v= in its address), so the items do. Whoever writes a picture
+-- for an item stores something in it after that, too: only an item that was last changed before
+-- its picture was written is touched. One picture can be that of several items.
+WITH art AS (
+    SELECT lower(p.path) AS path, (@written::timestamptz[])[p.i] AS written
+    FROM unnest(@paths::text[]) WITH ORDINALITY AS p(path, i)
+),
+shown AS (
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.poster_path) = art.path AND mi.library_id = @library_id AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.fanart_path) = art.path AND mi.library_id = @library_id AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.thumb_path) = art.path AND mi.library_id = @library_id AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.logo_path) = art.path AND mi.library_id = @library_id AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.banner_path) = art.path AND mi.library_id = @library_id AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.disc_art_path) = art.path AND mi.library_id = @library_id AND mi.deleted_at IS NULL
+)
+UPDATE media_items
+SET updated_at = NOW()
+WHERE id IN (SELECT shown.id FROM shown WHERE shown.updated_at < shown.written);
+
 -- name: UpdateMediaItemTakenAt :exec
 -- Sets only an item's originally_available_at: a photo's EXIF capture date.
 -- Same reason as UpdateMediaItemDuration.

@@ -91,12 +91,14 @@ type PosterFetcher interface {
 // way a full scan drops a file that vanished: a folder rescan doesn't look for
 // missing files, so without this a deleted episode stayed listed until the
 // next full scan. CleanupEmptyItems then hides a show left with no episodes.
-// Satisfied by *media.Service.
+// PicturesReplaced has clients load a show's new poster, which has the path of
+// the old one. Satisfied by *media.Service.
 type LibraryFiles interface {
 	GetFileByPath(ctx context.Context, path string) (*media.File, error)
 	DeleteFile(ctx context.Context, id uuid.UUID) error
 	SoftDeleteItemIfEmpty(ctx context.Context, id uuid.UUID) error
 	CleanupEmptyItems(ctx context.Context, libraryID uuid.UUID) error
+	PicturesReplaced(ctx context.Context, libraryID uuid.UUID, pictures []media.ReplacedPicture) (int64, error)
 }
 
 // Errors the API maps to client responses.
@@ -281,7 +283,7 @@ func (s *Service) Subscribe(ctx context.Context, p SubscribeParams) (gen.Podcast
 	if _, err := s.storeEpisodes(ctx, row.ID, f.Episodes); err != nil {
 		return row, err
 	}
-	s.savePoster(ctx, row.Folder, f.ImageURL, false)
+	s.savePoster(ctx, row, f.ImageURL, false)
 
 	if p.DownloadLatest > 0 {
 		latest, err := s.q.ListLatestPodcastEpisodes(ctx, gen.ListLatestPodcastEpisodesParams{
@@ -418,7 +420,7 @@ func (s *Service) refresh(ctx context.Context, feed gen.PodcastFeed) (RefreshRes
 			return out, fmt.Errorf("update podcast feed: %w", err)
 		}
 		if f.ImageURL != "" && (feed.ImageUrl == nil || *feed.ImageUrl != f.ImageURL) {
-			s.savePoster(ctx, feed.Folder, f.ImageURL, feed.ImageUrl != nil)
+			s.savePoster(ctx, feed, f.ImageURL, feed.ImageUrl != nil)
 		}
 		if feed.AutoDownload && len(added) > 0 {
 			queue := newestFirst(added)
@@ -857,19 +859,40 @@ func (s *Service) rescan(feed gen.PodcastFeed) {
 
 // savePoster writes the feed's artwork to <folder>/poster.jpg. Best effort:
 // a show without a poster still plays.
-func (s *Service) savePoster(ctx context.Context, folder, imageURL string, replace bool) {
+func (s *Service) savePoster(ctx context.Context, feed gen.PodcastFeed, imageURL string, replace bool) {
 	if s.poster == nil || imageURL == "" {
 		return
 	}
+	var path string
 	var err error
 	if replace {
-		_, err = s.poster.ReplaceShowPoster(ctx, uuid.Nil, imageURL, folder)
+		if path, err = s.poster.ReplaceShowPoster(ctx, uuid.Nil, imageURL, feed.Folder); err == nil {
+			err = s.showPoster(ctx, feed.LibraryID, path)
+		}
 	} else {
-		_, err = s.poster.DownloadPoster(ctx, uuid.Nil, imageURL, folder)
+		_, err = s.poster.DownloadPoster(ctx, uuid.Nil, imageURL, feed.Folder)
 	}
 	if err != nil {
-		s.logger.WarnContext(ctx, "podcast artwork download failed", "folder", folder, "err", err)
+		s.logger.WarnContext(ctx, "podcast artwork download failed", "folder", feed.Folder, "err", err)
 	}
+}
+
+// showPoster has clients load a poster that has just taken the place of another one.
+func (s *Service) showPoster(ctx context.Context, libraryID uuid.UUID, path string) error {
+	if s.files == nil {
+		return nil
+	}
+	lib, err := s.libs.Get(ctx, libraryID)
+	if err != nil {
+		return fmt.Errorf("get library: %w", err)
+	}
+	for _, root := range lib.Paths {
+		if rel, err := filepath.Rel(root, path); err == nil && filepath.IsLocal(rel) {
+			_, err = s.files.PicturesReplaced(ctx, libraryID, []media.ReplacedPicture{{Path: filepath.ToSlash(rel), Written: time.Now()}})
+			return err
+		}
+	}
+	return nil
 }
 
 // ── Feed fetch ────────────────────────────────────────────────────────────

@@ -71,6 +71,10 @@ type scanState struct {
 	covers sync.Map
 	art    map[artFolder]folderArt
 
+	// titleArt has what this run sees of the pictures beside films, shows and others, until it has
+	// compared them with the last one (Scanner.showReplacedArt).
+	titleArt *artWalk
+
 	// numbers are those that songs have in their files now, if they had others
 	// (Scanner.renumberSongs). Values are numberOn, by song. So it is with chapters of audiobooks.
 	numbers sync.Map

@@ -131,6 +131,9 @@ type mockMediaService struct {
 	tagErr error
 	// events are the event folders that LeaveEventCollections left an item in.
 	events map[uuid.UUID][]string
+	// replacedPictures are the ones that PicturesReplaced was called with.
+	replacedPictures []media.ReplacedPicture
+	replacedErr      error
 	// titlesIn is what ListTitlesInFolder returns, by folder.
 	titlesIn map[string][]media.FolderTitle
 	// missingByHash are the missing files that MoveMissingFile can find.
@@ -292,6 +295,10 @@ func (m *mockMediaService) MoveItemArt(_ context.Context, id uuid.UUID, to media
 		}
 	}
 	return nil
+}
+func (m *mockMediaService) PicturesReplaced(_ context.Context, _ uuid.UUID, pictures []media.ReplacedPicture) (int64, error) {
+	m.replacedPictures = append(m.replacedPictures, pictures...)
+	return int64(len(pictures)), m.replacedErr
 }
 func (m *mockMediaService) ListTitlesInFolder(_ context.Context, _ uuid.UUID, folder string) ([]media.FolderTitle, error) {
 	return m.titlesIn[folder], m.mixedErr

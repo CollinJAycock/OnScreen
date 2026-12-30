@@ -172,9 +172,6 @@ func (s *Scanner) followArt(ctx context.Context, item *media.Item, top uuid.UUID
 // One that has no ID in its name, such as a film's poster.jpg, can be that of another title, if the file was
 // moved into a folder that was there. So no other one may have files in there.
 func (s *Scanner) movedPicture(ctx context.Context, rel string, libraryID, top uuid.UUID, from, to string, roots []string) *string {
-	name := path.Base(rel)
-	_, err := uuid.Parse(name[:min(len(name), 36)])
-	hasID := err == nil
 	for _, root := range roots {
 		old := filepath.Join(root, filepath.FromSlash(rel))
 		for was, is := from, to; was != is && !isLibraryRoot(was, roots) && !isLibraryRoot(is, roots); was, is = filepath.Dir(was), filepath.Dir(is) {
@@ -186,7 +183,7 @@ func (s *Scanner) movedPicture(ctx context.Context, rel string, libraryID, top u
 			if !s.isPicture(ctx, now) {
 				continue
 			}
-			if !hasID {
+			if !hasItemID(path.Base(rel)) {
 				titles, err := s.media.ListTitlesInFolder(ctx, libraryID, filepath.Dir(now))
 				if err != nil || slices.ContainsFunc(titles, func(title media.FolderTitle) bool { return title.ID != top }) {
 					return nil

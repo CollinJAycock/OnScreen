@@ -8181,6 +8181,53 @@ func (q *Queries) SoftDeleteMediaItemsByLibrary(ctx context.Context, libraryID u
 	return err
 }
 
+const touchItemsWithArt = `-- name: TouchItemsWithArt :execrows
+WITH art AS (
+    SELECT lower(p.path) AS path, ($3::timestamptz[])[p.i] AS written
+    FROM unnest($2::text[]) WITH ORDINALITY AS p(path, i)
+),
+shown AS (
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.poster_path) = art.path AND mi.library_id = $1 AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.fanart_path) = art.path AND mi.library_id = $1 AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.thumb_path) = art.path AND mi.library_id = $1 AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.logo_path) = art.path AND mi.library_id = $1 AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.banner_path) = art.path AND mi.library_id = $1 AND mi.deleted_at IS NULL
+    UNION ALL
+    SELECT mi.id, mi.updated_at, art.written
+    FROM art JOIN media_items mi ON lower(mi.disc_art_path) = art.path AND mi.library_id = $1 AND mi.deleted_at IS NULL
+)
+UPDATE media_items
+SET updated_at = NOW()
+WHERE id IN (SELECT shown.id FROM shown WHERE shown.updated_at < shown.written)
+`
+
+type TouchItemsWithArtParams struct {
+	LibraryID uuid.UUID            `json:"library_id"`
+	Paths     []string             `json:"paths"`
+	Written   []pgtype.Timestamptz `json:"written"`
+}
+
+// Somebody has put other pictures in the place of these. Clients load a picture again when the
+// item that shows it has changed (?v= in its address), so the items do. Whoever writes a picture
+// for an item stores something in it after that, too: only an item that was last changed before
+// its picture was written is touched. One picture can be that of several items.
+func (q *Queries) TouchItemsWithArt(ctx context.Context, arg TouchItemsWithArtParams) (int64, error) {
+	result, err := q.db.Exec(ctx, touchItemsWithArt, arg.LibraryID, arg.Paths, arg.Written)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const touchMediaItemEnrichAttempt = `-- name: TouchMediaItemEnrichAttempt :exec
 UPDATE media_items
 SET last_enrich_attempted_at = NOW()

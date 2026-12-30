@@ -374,11 +374,32 @@ func TestMoveItemArt(t *testing.T) {
 	}
 }
 
+func TestPicturesReplaced(t *testing.T) {
+	q := &movedArt{mockQuerier: newMockQuerier()}
+	svc, library := NewService(q, q, nil), uuid.New()
+	if n, err := svc.PicturesReplaced(context.Background(), library, nil); n != 0 || err != nil || q.id == library {
+		t.Errorf("got %d, %v for no pictures, and the database was asked: %v", n, err, q.id == library)
+	}
+	pictures := []ReplacedPicture{{Path: "Alpha/poster.jpg"}, {Path: "Alpha/fanart.jpg"}}
+	if n, err := svc.PicturesReplaced(context.Background(), library, pictures); n != 2 || err != nil || q.id != library {
+		t.Errorf("got %d, %v", n, err)
+	}
+	q.err = errShelf
+	if _, err := svc.PicturesReplaced(context.Background(), library, pictures); !errors.Is(err, errShelf) {
+		t.Errorf("got %v, want the error", err)
+	}
+}
+
 type movedArt struct {
 	*mockQuerier
 	id  uuid.UUID
 	to  ArtPaths
 	err error
+}
+
+func (q *movedArt) TouchItemsWithArt(_ context.Context, library uuid.UUID, pictures []ReplacedPicture) (int64, error) {
+	q.id = library
+	return int64(len(pictures)), q.err
 }
 
 func (q *movedArt) MoveMediaItemArt(_ context.Context, id uuid.UUID, to ArtPaths) error {

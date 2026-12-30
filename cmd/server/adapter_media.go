@@ -126,6 +126,14 @@ func (a *mediaAdapter) ClearMediaItemArtPaths(ctx context.Context, id uuid.UUID,
 	})
 }
 
+func (a *mediaAdapter) TouchItemsWithArt(ctx context.Context, libraryID uuid.UUID, pictures []media.ReplacedPicture) (int64, error) {
+	p := gen.TouchItemsWithArtParams{LibraryID: libraryID, Paths: make([]string, len(pictures)), Written: make([]pgtype.Timestamptz, len(pictures))}
+	for i, picture := range pictures {
+		p.Paths[i], p.Written[i] = picture.Path, pgtype.Timestamptz{Time: picture.Written, Valid: true}
+	}
+	return a.q.TouchItemsWithArt(ctx, p)
+}
+
 func (a *mediaAdapter) MoveMediaItemArt(ctx context.Context, id uuid.UUID, to media.ArtPaths) error {
 	return a.q.MoveMediaItemArt(ctx, gen.MoveMediaItemArtParams{
 		ID:          id,

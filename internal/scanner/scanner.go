@@ -120,6 +120,7 @@ type MediaService interface {
 	UpdateItemPosterPath(ctx context.Context, id uuid.UUID, posterPath string) error
 	ClearItemArtPaths(ctx context.Context, id uuid.UUID, clearPoster, clearFanart bool) error
 	MoveItemArt(ctx context.Context, id uuid.UUID, to media.ArtPaths) error
+	PicturesReplaced(ctx context.Context, libraryID uuid.UUID, pictures []media.ReplacedPicture) (int64, error)
 	ListTitlesInFolder(ctx context.Context, libraryID uuid.UUID, folder string) ([]media.FolderTitle, error)
 	UpdateItemTakenAt(ctx context.Context, id uuid.UUID, takenAt time.Time) error
 	StoredTrackDisc(ctx context.Context, id uuid.UUID) (*int, error)
@@ -277,6 +278,9 @@ type Scanner struct {
 	// artSeen holds sums of the pictures beside music and audiobooks that the last scan has seen
 	// (isNewArt), by artFor: an album, an artist or a book, and a folder.
 	artSeen sync.Map
+	// titleArt has what the scans have seen of the pictures beside films, shows and others, by library
+	// (showReplacedArt). Values are *seenArt.
+	titleArt sync.Map
 	// pictureLocks are for the pictures of albums and artists (lockPicture).
 	pictureLocks [32]sync.Mutex
 
@@ -525,6 +529,10 @@ func (s *Scanner) walkLibraryFiles(ctx context.Context, walkPaths, paths []strin
 		st.art = map[artFolder]folderArt{}
 		isArt = func(path string) bool { return isArtOf(albumArtFilenames, path) || isArtOf(artistArtFilenames, path) }
 	}
+	var titleArt *artWalk
+	if st != nil {
+		titleArt = st.titleArt // those of films, shows and others
+	}
 	// collect applies the shared media-file filters and records keepers. Used by
 	// both walk modes so local and remote discovery yield the same set.
 	collect := func(path string) {
@@ -562,6 +570,9 @@ func (s *Scanner) walkLibraryFiles(ctx context.Context, walkPaths, paths []strin
 				if isArt(o.Key) {
 					noteArt(st.art, o.Key, o.Size, o.ModTime)
 				}
+				if titleArt != nil && isTitleArt(filepath.Base(o.Key)) {
+					titleArt.see(o.Key, o.Size, o.ModTime, paths)
+				}
 				collect(o.Key)
 				return nil
 			}); err != nil {
@@ -588,6 +599,15 @@ func (s *Scanner) walkLibraryFiles(ctx context.Context, walkPaths, paths []strin
 			if isArt(path) {
 				if fi, serr := os.Stat(path); serr == nil && fi.Mode().IsRegular() {
 					noteArt(st.art, path, fi.Size(), fi.ModTime())
+				}
+			}
+			if titleArt != nil && isTitleArt(d.Name()) {
+				fi, serr := d.Info()
+				if d.Type()&fs.ModeSymlink != 0 {
+					fi, serr = os.Stat(path)
+				}
+				if serr == nil && fi.Mode().IsRegular() {
+					titleArt.see(path, fi.Size(), fi.ModTime(), paths)
 				}
 			}
 			// Only regular files are media. A symbolic link is followed only
@@ -641,7 +661,7 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	// And one scanState: the file-row snapshot (loaded below, full scans
 	// only) and the parent cache, so an unchanged file costs one query
 	// instead of four or five (see scanState).
-	state := &scanState{}
+	state := &scanState{titleArt: s.walkArt(libraryID, libraryType)}
 	ctx = withScanState(ctx, state)
 
 	// All path-shape parsing inside the scan body uses parsingRoots. The
@@ -822,6 +842,7 @@ func (s *Scanner) scan(ctx context.Context, libraryID uuid.UUID, libraryType str
 	state.files = nil
 	s.renumberSongs(ctx, state)
 	s.keepRenamedBooks(ctx, state, parsingRoots)
+	s.showReplacedArt(ctx, libraryID, state)
 	if len(state.apart) > 0 {
 		if err := s.media.RemeasureAlbumsOf(ctx, state.apart); err != nil {
 			s.logger.WarnContext(ctx, "have albums measured again failed", "library_id", libraryID, "err", err)

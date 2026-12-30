@@ -10,8 +10,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/onscreen/onscreen/internal/db/gen"
@@ -268,6 +270,69 @@ func TestMoveMediaItemArt_Integration(t *testing.T) {
 		if err := b.pool.QueryRow(ctx, `SELECT concat_ws(' ', poster_path, fanart_path, thumb_path, logo_path, banner_path, COALESCE(disc_art_path, '-')) || CASE WHEN updated_at < NOW() - interval '1 hour' THEN ', but clients keep the old ones' ELSE '' END FROM media_items WHERE id = $1`, id).Scan(&got); err != nil || got != step.want {
 			t.Errorf("the pictures are %s, %v, want %s", got, err, step.want)
 		}
+	}
+}
+
+// Items that show a replaced picture change, unless they did so after it was written.
+func TestTouchItemsWithArt_Integration(t *testing.T) {
+	b := newBookShelf(t)
+	ctx := context.Background()
+	kids := seedLibrary(ctx, t, b.q, "kids-"+uuid.NewString()[:8])
+	now := time.Now()
+	ids := map[string]uuid.UUID{}
+	add := func(title string, lib uuid.UUID, column, path string) {
+		id := seedChild(ctx, t, b.q, lib, uuid.Nil, "movie", title, -1, "")
+		b.exec(`UPDATE media_items SET `+column+` = $2, updated_at = $3 WHERE id = $1`, id, path, now.Add(-time.Hour))
+		ids[title] = id
+	}
+	for _, column := range []string{"poster_path", "fanart_path", "thumb_path", "logo_path", "banner_path", "disc_art_path"} {
+		add(column, b.lib, column, "Alpha/"+column+".jpg")
+	}
+	add("shares it", b.lib, "poster_path", "Alpha/poster_path.jpg")
+	add("in other letters", b.lib, "poster_path", "alpha/Poster_Path.JPG") // on Windows, that is the same file
+	add("another picture", b.lib, "poster_path", "Bravo/poster_path.jpg")
+	add("in another library", kids, "poster_path", "Alpha/poster_path.jpg")
+	add("deleted", b.lib, "poster_path", "Alpha/poster_path.jpg")
+	b.exec(`UPDATE media_items SET deleted_at = NOW() WHERE id = $1`, ids["deleted"])
+	touch := func(when time.Time, paths ...string) (touched []string) {
+		t.Helper()
+		p := gen.TouchItemsWithArtParams{LibraryID: b.lib, Paths: paths}
+		for range paths {
+			p.Written = append(p.Written, pgtype.Timestamptz{Time: when, Valid: true})
+		}
+		b.exec(`UPDATE media_items SET updated_at = $1`, now.Add(-time.Hour))
+		n, err := b.q.TouchItemsWithArt(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for title, id := range ids {
+			var is bool
+			if err := b.pool.QueryRow(ctx, `SELECT updated_at > $2 FROM media_items WHERE id = $1`, id, now.Add(-time.Minute)).Scan(&is); err != nil {
+				t.Fatal(err)
+			}
+			if is {
+				touched = append(touched, title)
+			}
+		}
+		if int(n) != len(touched) {
+			t.Errorf("%d items, but %q have changed", n, touched)
+		}
+		slices.Sort(touched)
+		return touched
+	}
+	sharing := []string{"in other letters", "poster_path", "shares it"}
+	if got := touch(now, "Alpha/poster_path.jpg"); !slices.Equal(got, sharing) {
+		t.Errorf("got %q, want %q", got, sharing)
+	}
+	if got := touch(now.Add(-2*time.Hour), "Alpha/poster_path.jpg"); len(got) > 0 {
+		t.Errorf("%q changed again, although they did after the picture was written", got)
+	}
+	all := []string{"banner_path", "disc_art_path", "fanart_path", "in other letters", "logo_path", "poster_path", "shares it", "thumb_path"}
+	if got := touch(now, "Alpha/poster_path.jpg", "Alpha/fanart_path.jpg", "Alpha/thumb_path.jpg", "Alpha/logo_path.jpg", "Alpha/banner_path.jpg", "Alpha/disc_art_path.jpg", "nobody/poster.jpg", "Alpha/poster_path.jpg"); !slices.Equal(got, all) {
+		t.Errorf("got %q, want %q", got, all)
+	}
+	if got := touch(now); len(got) > 0 {
+		t.Errorf("%q changed for no picture", got)
 	}
 }
 
