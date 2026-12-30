@@ -50,6 +50,13 @@ API change lands only when every first-party client moves with it — see
   can take up to a minute. An artist with another title is sorted like the others, without
   "The". And of a long biography only the beginning is shown, with "Show more", so that the
   albums aren't many screens further down. Authors have that too.
+- **Your own picture for an album or artist.** Admins have "Change cover" or "Change
+  picture" on their pages: upload a file, or paste the address of a picture. What you set
+  there stays, whatever the files have, and "Refresh metadata" keeps it too. "Use the one
+  from the files" goes back to the picture in the songs, the `cover.jpg` or the
+  `artist.jpg`.
+- API: `POST /items/{id}/poster` also takes the picture itself, and `DELETE` gives an
+  album or artist the one from their files again.
 - API: `night_mode` on playback-decision and transcode start, and
   `playback_rate` on transcode start. Both responses say what was applied;
   a field left out means it wasn't.
@@ -221,8 +228,17 @@ API change lands only when every first-party client moves with it — see
   `cover.jpg` beside them. The next scan now shows the new one, and the same goes for an
   artist's `artist.jpg`. If the songs have several pictures, the cover only changes when
   none of them has the old one any more. A cover from TheAudioDB or Cover Art Archive
-  stays, and so does one that was set through the API. If you replaced pictures before
-  this version, run "Re-probe technical metadata" in Settings ▸ Maintenance once.
+  stays, and so does one that an admin has set. If you replaced pictures before this
+  version, run "Re-probe technical metadata" in Settings ▸ Maintenance once.
+- **Albums and artists keep the picture that an admin has set.** One that was set through
+  the API could be replaced after all: by TheAudioDB's, when an album was looked up for the
+  first time, which can be hours after the scan, and by "Refresh metadata". An artist's was
+  gone when the name was corrected in the tags. Pictures that were set before this version
+  can't be told from those that were looked up, so a refresh can still replace them.
+- **WebP pictures work.** The server couldn't make smaller ones of them, so comics with
+  WebP pages had no cover in lists, and the address of a WebP picture in "Set Poster" left
+  the poster empty. "Set Poster" also says so now if an address leads to a web page and
+  not to a picture.
 - **An album keeps a cover from elsewhere when its songs are read again.** If they lie in
   two folders, such as `CD1` and `CD2`, or were moved to another one, the server went back
   to the picture in the files, and the one from TheAudioDB was gone. An album now has one
