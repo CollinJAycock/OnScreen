@@ -27,17 +27,19 @@ import (
 	"github.com/onscreen/onscreen/internal/mediastore"
 )
 
-// coverLibrary is a music library on disk that whole scans run on, one file at a time.
+// coverLibrary is a library on disk that whole scans run on, one file at a time.
 type coverLibrary struct {
 	*mockMediaService
 	mu   sync.Mutex
 	t    *testing.T
 	id   uuid.UUID
+	kind string // "music", or "audiobook"
 	root string
 	s    *Scanner
 	rows []string // the files, the oldest first
 	made int      // songs that were written; no two have the same size
 	set  int      // how often the path of a picture was stored
+	list int      // how often the files of an album or a book were listed
 	lost bool     // no path can be stored
 
 	remote bool             // see moveAway. For that:
@@ -48,7 +50,7 @@ type coverLibrary struct {
 }
 
 func newCoverLibrary(t *testing.T) *coverLibrary {
-	l := &coverLibrary{mockMediaService: newMockMediaService(), t: t, id: uuid.New(), root: t.TempDir()}
+	l := &coverLibrary{mockMediaService: newMockMediaService(), t: t, id: uuid.New(), kind: "music", root: t.TempDir()}
 	l.restart()
 	return l
 }
@@ -126,7 +128,24 @@ func (l *coverLibrary) FindOrCreateHierarchyItem(ctx context.Context, p media.Cr
 			return l.GetItem(ctx, item.ID)
 		}
 	}
-	return l.mockMediaService.FindOrCreateHierarchyItem(ctx, p)
+	item, err := l.mockMediaService.FindOrCreateHierarchyItem(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return l.GetItem(ctx, item.ID)
+}
+
+func (l *coverLibrary) FindOrCreateItem(ctx context.Context, p media.CreateItemParams) (*media.Item, error) {
+	for _, item := range l.items {
+		if item.Type == p.Type && item.Title == p.Title {
+			return l.GetItem(ctx, item.ID)
+		}
+	}
+	item, err := l.mockMediaService.FindOrCreateItem(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return l.GetItem(ctx, item.ID)
 }
 
 func (l *coverLibrary) CreateOrUpdateFile(ctx context.Context, p media.CreateFileParams) (*media.File, bool, error) {
@@ -158,10 +177,16 @@ func (l *coverLibrary) GetFiles(_ context.Context, item uuid.UUID) (files []medi
 	return files, nil
 }
 
+func (l *coverLibrary) ListChildren(ctx context.Context, item uuid.UUID) ([]media.Item, error) {
+	l.list++
+	return l.mockMediaService.ListChildren(ctx, item)
+}
+
 func (l *coverLibrary) ListAlbumSongs(_ context.Context, albums []uuid.UUID) (songs []media.AlbumTrack, err error) {
+	l.list++
 	for _, path := range l.rows {
 		song := l.items[l.fileByPath[path].MediaItemID]
-		if slices.Contains(albums, *song.ParentID) {
+		if song.Type == "track" && slices.Contains(albums, *song.ParentID) {
 			songs = append(songs, media.AlbumTrack{AlbumID: *song.ParentID, TrackID: song.ID, AlbumSong: media.AlbumSong{Path: path, Title: song.Title}})
 		}
 	}
@@ -173,9 +198,9 @@ func (l *coverLibrary) scan(folder string) {
 	l.t.Helper()
 	var err error
 	if folder == "" {
-		_, err = l.s.ScanLibrary(context.Background(), l.id, "music", []string{l.root})
+		_, err = l.s.ScanLibrary(context.Background(), l.id, l.kind, []string{l.root})
 	} else {
-		_, err = l.s.ScanDirectory(context.Background(), l.id, "music", l.path(folder), []string{l.root})
+		_, err = l.s.ScanDirectory(context.Background(), l.id, l.kind, l.path(folder), []string{l.root})
 	}
 	if err != nil {
 		l.t.Fatal(err)

@@ -269,8 +269,8 @@ type Scanner struct {
 	// looked at to see whether they are two (albumChanged).
 	albumsRead sync.Map
 
-	// artSeen holds sums of the pictures beside music that the last scan has seen (isNewArt), by
-	// artFor: an album or artist, and a folder.
+	// artSeen holds sums of the pictures beside music and audiobooks that the last scan has seen
+	// (isNewArt), by artFor: an album, an artist or a book, and a folder.
 	artSeen sync.Map
 	// pictureLocks are for the pictures of albums and artists (lockPicture).
 	pictureLocks [32]sync.Mutex
@@ -512,10 +512,11 @@ func outermostDirs(dirs []string) []string {
 // and by the orphan-detection re-walk, so their counts are directly comparable.
 func (s *Scanner) walkLibraryFiles(ctx context.Context, walkPaths, paths []string, libraryType string) ([]string, error) {
 	var filePaths []string
-	// The first walk of a scan sees what pictures lie beside music, too (noticeArt).
+	// The first walk of a scan sees what pictures lie beside music and audiobooks, too
+	// (noticeArt, noticeBookArt).
 	isArt := func(string) bool { return false }
 	st := scanStateFrom(ctx)
-	if st != nil && st.art == nil && libraryType == "music" {
+	if st != nil && st.art == nil && (libraryType == "music" || libraryType == "audiobook") {
 		st.art = map[artFolder]folderArt{}
 		isArt = func(path string) bool { return isArtOf(albumArtFilenames, path) || isArtOf(artistArtFilenames, path) }
 	}
@@ -1926,6 +1927,8 @@ func (s *Scanner) resolveUnchangedFile(ctx context.Context, libraryID uuid.UUID,
 	if libraryType == "audiobook" {
 		s.healUnchangedChapter(ctx, item, existing, path)
 		s.nameUnchangedChapter(ctx, item, path)
+		// And its book gains a new cover that lies beside it.
+		s.noticeBookArt(ctx, item, path, roots)
 	}
 	// And an EPUB scanned before the OPF's title and author were read
 	// gains them (one read per file, ever).

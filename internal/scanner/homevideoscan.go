@@ -145,8 +145,7 @@ func (s *Scanner) extractHomeVideoArt(ctx context.Context, item *media.Item, fil
 }
 
 // syncHomeVideoPoster writes relPath to item.poster_path when it
-// differs. Mirrors syncAudiobookPosterPaths' shape minus the author
-// cascade — home_video has no parent row to inherit the poster.
+// differs. A home_video has no parent row that could inherit the poster.
 func (s *Scanner) syncHomeVideoPoster(ctx context.Context, item *media.Item, relPath string) {
 	if item.PosterPath != nil && *item.PosterPath == relPath {
 		return

@@ -58,14 +58,19 @@ var artistArtFilenames = []string{
 	"artist.jpg", "artist.jpeg", "artist.png",
 }
 
-// picturePlace is where a picture for a cover is: in a song, or beside the songs in a folder.
+// picturePlace is where a picture for a cover is: in a song, or beside the songs in a folder. book is
+// set for those of an audiobook.
 type picturePlace struct {
 	path   string
 	beside bool
+	book   bool
 }
 
-// albumCover is what a scan knows about the cover of an album.
+// albumCover is what a scan knows about the cover of an album. That of an audiobook works in the same
+// way (extractAudiobookArt): its files are the songs then, and book is set.
 type albumCover struct {
+	book bool
+
 	// folders have songs of the album. places are the songs and these folders, once they are
 	// listed: that takes a query, and a look at the disk.
 	folders map[string]bool
@@ -203,7 +208,7 @@ func (s *Scanner) coverFile(ctx context.Context, album *media.Item, own string, 
 		err = s.writePoster(ctx, own, picture)
 	}
 	if err != nil {
-		s.logger.WarnContext(ctx, "move a cover failed", "album_id", album.ID, "from", cover, "to", own, "err", err)
+		s.logger.WarnContext(ctx, "move a cover failed", "item_id", album.ID, "from", cover, "to", own, "err", err)
 		known.skip = true
 		return cover
 	}
@@ -235,25 +240,47 @@ func (s *Scanner) listPlaces(ctx context.Context, album uuid.UUID, known *albumC
 	if known.listed {
 		return true
 	}
-	songs, err := s.media.ListAlbumSongs(ctx, []uuid.UUID{album})
+	songs, err := s.listSongs(ctx, album, known.book)
 	if err != nil {
-		s.logger.WarnContext(ctx, "list the files of an album failed", "album_id", album, "err", err)
+		s.logger.WarnContext(ctx, "list the files with a cover failed", "item_id", album, "err", err)
 		return false
 	}
-	for _, path := range pathsOf(songs) {
+	for _, path := range songs {
 		if scanStateFrom(ctx).hasMisfiled(path) {
 			continue
 		}
-		known.places = append(known.places, picturePlace{path: path})
+		known.places = append(known.places, picturePlace{path: path, book: known.book})
 		if dir := filepath.Dir(path); !known.folders[dir] && s.posterExists(ctx, path) {
 			known.folders[dir] = true
 		}
 	}
 	for _, dir := range slices.Sorted(maps.Keys(known.folders)) {
-		known.places = append(known.places, picturePlace{path: dir, beside: true})
+		known.places = append(known.places, picturePlace{path: dir, beside: true, book: known.book})
 	}
 	known.listed = true
 	return true
+}
+
+// listSongs returns the files of an album, or those of an audiobook: its own one, or its chapters'.
+func (s *Scanner) listSongs(ctx context.Context, item uuid.UUID, book bool) (paths []string, err error) {
+	if !book {
+		songs, err := s.media.ListAlbumSongs(ctx, []uuid.UUID{item})
+		return pathsOf(songs), err
+	}
+	chapters, err := s.media.ListChildren(ctx, item)
+	if err != nil {
+		return nil, err
+	}
+	for _, part := range append([]media.Item{{ID: item}}, chapters...) {
+		files, err := s.media.GetFiles(ctx, part.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, file := range files {
+			paths = append(paths, file.FilePath)
+		}
+	}
+	return paths, nil
 }
 
 // isStillThere reports whether an album still has the picture that its cover was made from, where it
@@ -347,7 +374,11 @@ func (s *Scanner) sourceOf(ctx context.Context, album uuid.UUID, known *albumCov
 // if there can be one that can't be read.
 func (s *Scanner) pictureAt(ctx context.Context, at picturePlace, roots []string) (picture []byte, err error) {
 	if at.beside {
-		picture, _ = s.findArt(ctx, at.path, albumArtFilenames, roots)
+		names := albumArtFilenames
+		if at.book {
+			names = audiobookArtFilenames
+		}
+		picture, _ = s.findArt(ctx, at.path, names, roots)
 		return picture, nil
 	}
 	defer func() {
@@ -479,17 +510,21 @@ func (s *Scanner) markPoster(ctx context.Context, path string, from artwork.Made
 
 // setPoster stores where an item's picture is. Clients load it again, also if it is the same path.
 func (s *Scanner) setPoster(ctx context.Context, item *media.Item, path string, roots []string) bool {
-	// The /artwork/* route resolves the path against the library's scan_paths.
-	rel := relToRoots(path, roots)
-	if rel == "" {
-		rel = filepath.ToSlash(filepath.Join(filepath.Base(filepath.Dir(path)), filepath.Base(path)))
-	}
 	// Only the poster: UpdateItemMetadata would also blank the genres and the summary.
-	if err := s.media.UpdateItemPosterPath(ctx, item.ID, rel); err != nil {
+	if err := s.media.UpdateItemPosterPath(ctx, item.ID, artworkPathOf(path, roots)); err != nil {
 		s.logger.WarnContext(ctx, "failed to update poster_path", "item_id", item.ID, "type", item.Type, "err", err)
 		return false
 	}
 	return true
+}
+
+// artworkPathOf is the poster_path for a picture. The /artwork/* route resolves it against the
+// library's scan_paths.
+func artworkPathOf(path string, roots []string) string {
+	if rel := relToRoots(path, roots); rel != "" {
+		return rel
+	}
+	return filepath.ToSlash(filepath.Join(filepath.Base(filepath.Dir(path)), filepath.Base(path)))
 }
 
 // readCover reads a cover. One that is linked to a file outside the library isn't read: it would be
@@ -552,8 +587,8 @@ func (s *Scanner) isPicture(ctx context.Context, path string) bool {
 	return err == nil && info.Size > 0
 }
 
-// artFolder is a folder with pictures for the albums in it, or with one for the artist whose folder
-// it is. folderArt is what a scan sees of them on its way: their names, sizes and dates.
+// artFolder is a folder with pictures for the albums or audiobooks in it, or with one for the artist
+// whose folder it is. folderArt is what a scan sees of them on its way: their names, sizes and dates.
 type artFolder struct {
 	dir    string
 	artist bool
@@ -570,7 +605,7 @@ type artFor struct {
 	folder artFolder
 }
 
-// noteArt notes a picture that lies beside music.
+// noteArt notes a picture that lies beside music or audiobooks.
 func noteArt(seen map[artFolder]folderArt, path string, size int64, written time.Time) {
 	folder := artFolder{dir: filepath.Dir(path), artist: isArtOf(artistArtFilenames, path)}
 	sum := fnv.New64a()
@@ -622,20 +657,19 @@ func (s *Scanner) noticeArt(ctx context.Context, song *media.Item, path string, 
 // last asked about. The first time since the server has started, one of them has to be newer than
 // the item's picture.
 func (s *Scanner) isNewArt(ctx context.Context, item *media.Item, folder artFolder, roots []string) bool {
-	art := scanStateFrom(ctx).art[folder]
+	art, any := scanStateFrom(ctx).art[folder]
 	last, known := s.artSeen.Swap(artFor{item.ID, folder}, art.sum)
-	if known {
-		return last != art.sum
+	if known || !any {
+		return known && last != art.sum
 	}
 	info, err := mediastore.StatFile(ctx, s.mediaStore(), s.resolveArtworkPath(ctx, item.PosterPath, roots))
 	return err != nil || art.newest.After(info.ModTime)
 }
 
-// sawArt notes that an item has got what this scan has seen in a folder, if it takes that.
+// sawArt notes that an item has got what this scan has seen in a folder, if it takes that. It can be
+// nothing.
 func (s *Scanner) sawArt(ctx context.Context, item uuid.UUID, folder artFolder) {
-	if st := scanStateFrom(ctx); st != nil {
-		if art, ok := st.art[folder]; ok {
-			s.artSeen.Store(artFor{item, folder}, art.sum)
-		}
+	if st := scanStateFrom(ctx); st != nil && st.art != nil {
+		s.artSeen.Store(artFor{item, folder}, st.art[folder].sum)
 	}
 }

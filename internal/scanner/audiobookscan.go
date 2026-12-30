@@ -1,9 +1,8 @@
 package scanner
 
 import (
-	"bytes"
 	"context"
-	"image/jpeg"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/onscreen/onscreen/internal/artwork"
 	"github.com/onscreen/onscreen/internal/domain/media"
 	"github.com/onscreen/onscreen/internal/metadata/openlibrary"
 	"github.com/onscreen/onscreen/internal/metadata/wikipedia"
@@ -343,111 +343,155 @@ func (s *Scanner) nameUnchangedChapter(ctx context.Context, item *media.Item, pa
 	item.Title = title
 }
 
-// extractAudiobookArt writes the audiobook's cover to {book.id}-poster.jpg
-// in the book directory and updates book.poster_path. Source order:
-// on-disk cover files first (cover.jpg / folder.jpg / poster.jpg in the
-// book dir or its parent for single-file-with-author layouts), then the
-// audio file's embedded picture tag. When the author row has no
-// poster_path yet, it inherits the same path so the author tile shows
-// the first scanned book's cover until something better lands (currently
-// nothing — there's no audiobook-side equivalent of TheAudioDB).
+// extractAudiobookArt gives a book the picture beside its file at path, or else the one in the file,
+// if it has no cover yet, or if its cover was made from another one that isn't in its files any more.
+// It works like extractAlbumArt, but the picture beside the files goes first, and a cover that was
+// looked up makes way for one from the files: only a book whose files have none is looked up. What
+// somebody has chosen stays.
 //
-// Idempotent: if the {id}-poster.jpg already exists on disk, we just
-// ensure the DB pointers are correct without re-extracting. Re-scans
-// of the same library are cheap.
-//
-// Mirrors extractAlbumArt in shape; kept separate because the parent
-// chain differs (audiobook → book_author, vs album → artist) and
-// because the candidate filename list is narrower for books (no
-// "front.jpg" / "album.jpg" — those only appear in music libraries).
-func (s *Scanner) extractAudiobookArt(ctx context.Context, book *media.Item, author *media.Item, filePath string, roots []string) string {
+// An author without a picture has the cover of a book: the first one that has got one.
+func (s *Scanner) extractAudiobookArt(ctx context.Context, book, author *media.Item, path string, roots []string) {
 	if book == nil {
-		return ""
+		return
 	}
-	bookDir := filepath.Dir(filePath)
-
-	// Look in the book's own directory first; if nothing there and the
-	// layout is "single-file at <Author>/<file>", the cover may be in
-	// the author dir alongside other books. We don't walk further up.
-	artData, ok := s.findArt(ctx, bookDir, audiobookArtFilenames, roots)
-	if !ok {
-		// Embedded picture tag from the audio file itself.
-		if data, err := s.readEmbeddedArt(ctx, filePath); err == nil && len(data) > 0 {
-			artData = data
-		}
+	defer s.lockPicture(book.ID)()
+	had := book.PosterPath
+	if now, err := s.media.GetItem(ctx, book.ID); err == nil {
+		had = now.PosterPath // another chapter can have given it a cover
 	}
-	if len(artData) == 0 {
-		return ""
+	cover, changed := s.takeBookCover(ctx, &media.Item{ID: book.ID, LibraryID: book.LibraryID, Type: book.Type, Title: book.Title, PosterPath: had}, path, roots)
+	if cover == "" {
+		return
 	}
-
-	posterFile := filepath.Join(bookDir, book.ID.String()+"-poster.jpg")
-
-	relPath := ""
-	for _, root := range roots {
-		if rel, err := filepath.Rel(root, posterFile); err == nil && !strings.HasPrefix(rel, "..") {
-			relPath = filepath.ToSlash(rel)
-			break
-		}
+	now := artworkPathOf(cover, roots)
+	book.PosterPath = &now
+	if author != nil && (changed || had == nil || *had != now || !hasPoster(author)) {
+		s.shareCover(ctx, author, had, now, changed)
 	}
-	if relPath == "" {
-		relPath = filepath.ToSlash(filepath.Join(filepath.Base(bookDir), book.ID.String()+"-poster.jpg"))
-	}
-
-	// Idempotent re-scan: if the ID-qualified poster already exists,
-	// only sync the DB pointers (book + author).
-	if s.posterExists(ctx, posterFile) {
-		s.syncAudiobookPosterPaths(ctx, book, author, relPath)
-		return relPath
-	}
-
-	// Re-encode through stdlib JPEG when possible for consistent quality;
-	// fall through to raw bytes when the source isn't a decodable image
-	// the stdlib supports (some m4b embeds are JPEG-2000 etc).
-	var outData []byte
-	if img, imgErr := decodeImageBytes(artData); imgErr == nil {
-		var buf bytes.Buffer
-		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err == nil {
-			outData = buf.Bytes()
-		}
-	}
-	if outData == nil {
-		outData = artData
-	}
-
-	if err := s.writePoster(ctx, posterFile, outData); err != nil {
-		s.logger.WarnContext(ctx, "failed to write audiobook art",
-			"book_id", book.ID, "err", err)
-		return ""
-	}
-
-	s.syncAudiobookPosterPaths(ctx, book, author, relPath)
-	return relPath
 }
 
-// syncAudiobookPosterPaths sets book.poster_path to relPath, and
-// cascades the same path to the author row when the author has no
-// poster yet. Skips the author update when the author already has a
-// poster — first-book-wins keeps later scans from churning the
-// author tile every time another book is added.
-func (s *Scanner) syncAudiobookPosterPaths(ctx context.Context, book *media.Item, author *media.Item, relPath string) {
-	// Only the poster: UpdateItemMetadata would also blank the book's
-	// author (original_title), summary, genres and the rest.
-	if book.PosterPath == nil || *book.PosterPath != relPath {
-		if err := s.media.UpdateItemPosterPath(ctx, book.ID, relPath); err != nil {
-			s.logger.WarnContext(ctx, "failed to update audiobook poster_path",
-				"book_id", book.ID, "err", err)
-		} else {
-			book.PosterPath = &relPath
+func (s *Scanner) takeBookCover(ctx context.Context, book *media.Item, path string, roots []string) (cover string, changed bool) {
+	known, file, folder := scanStateFrom(ctx).coverOf(book.ID), picturePlace{path: path, book: true}, picturePlace{path: filepath.Dir(path), beside: true, book: true}
+	known.book, known.folders[folder.path] = true, true
+	s.sawArt(ctx, book.ID, artFolder{dir: folder.path})
+
+	own := filepath.Join(folder.path, book.ID.String()+"-poster.jpg")
+	cover = s.coverFile(ctx, book, own, known, roots)
+	marked, isMade := s.madeFrom(ctx, cover, book.ID)
+	if known.skip || cover != "" && !isMade {
+		return cover, false
+	}
+	at := folder
+	picture, _ := s.pictureAt(ctx, folder, roots)
+	if len(picture) == 0 {
+		at = file
+		picture, _ = s.pictureAt(ctx, file, roots)
+	}
+	if len(picture) == 0 {
+		return cover, false
+	}
+	made := marked
+	if cover != "" && made.Picture == "" {
+		var err error
+		if made, err = s.sourceOf(ctx, book.ID, known, cover, at, picture, roots); err != nil {
+			s.artSeen.Store(artFor{book.ID, artFolder{dir: folder.path}}, uint64(0)) // the next scan tries it again
+			known.skip = true
+			return cover, false
 		}
 	}
-	if author != nil && (author.PosterPath == nil || *author.PosterPath == "") {
-		if err := s.media.UpdateItemPosterPath(ctx, author.ID, relPath); err != nil {
-			s.logger.WarnContext(ctx, "failed to update author poster_path",
-				"author_id", author.ID, "err", err)
-		} else {
-			author.PosterPath = &relPath
+	if at.beside && cover != "" && !made.Beside && s.isAmongBooks(ctx, path, roots) {
+		at = file
+		if picture, _ = s.pictureAt(ctx, file, roots); len(picture) == 0 {
+			return cover, false
 		}
 	}
+
+	// The one beside the files takes the place of one that was in them, too.
+	want := artwork.Made{Of: book.ID, Beside: at.beside, Picture: artwork.PictureHash(picture)}
+	stays := want.Picture == made.Picture ||
+		!made.LookedUp && (made.Beside || !at.beside) && s.isStillThere(ctx, book.ID, known, made, at, roots)
+	switch {
+	case cover == "":
+		if known.skip = !s.makePoster(ctx, book, own, nil, want, picture, roots); known.skip {
+			return "", false
+		}
+		cover = own
+	case stays:
+		if made != marked {
+			known.skip = !s.markPoster(ctx, cover, made, roots)
+		}
+		return cover, false
+	default:
+		if !s.makePoster(ctx, book, cover, &marked, want, picture, roots) {
+			return cover, false
+		}
+	}
+	return cover, true
+}
+
+// isAmongBooks reports whether a book of one file lies in a folder with others, such as
+// "Jane Austen/Emma.m4b" and "Jane Austen/Persuasion.m4b". A picture there is only for a book that has
+// no cover: it can be for another one, or a portrait of the author.
+func (s *Scanner) isAmongBooks(ctx context.Context, path string, roots []string) bool {
+	return !isMultiFileBookPath(path, roots) && !isSeriesBookPath(path, roots) && s.isOneOfSeveral(ctx, path)
+}
+
+func hasPoster(item *media.Item) bool {
+	return item.PosterPath != nil && *item.PosterPath != ""
+}
+
+// shareCover gives an author the cover of a book at path, if they have no picture, or if they have that
+// cover from before: had is where it was. If it is another one now, but in the same file, its path is
+// stored, too, so that clients load it again.
+func (s *Scanner) shareCover(ctx context.Context, author *media.Item, had *string, path string, changed bool) {
+	if now, err := s.media.GetItem(ctx, author.ID); err == nil {
+		author.PosterPath = now.PosterPath // somebody can have chosen a portrait
+	}
+	if hasPoster(author) && (had == nil || *author.PosterPath != *had || *had == path && !changed) {
+		return
+	}
+	if err := s.media.UpdateItemPosterPath(ctx, author.ID, path); err != nil {
+		s.logger.WarnContext(ctx, "failed to update author poster_path", "author_id", author.ID, "err", err)
+		return
+	}
+	author.PosterPath = &path
+}
+
+// noticeBookArt gives a book the picture beside its files if that is another one than when the last
+// scan came by, or if there is none any more. It is noticeArt for audiobooks.
+func (s *Scanner) noticeBookArt(ctx context.Context, item *media.Item, path string, roots []string) {
+	st, folder := scanStateFrom(ctx), artFolder{dir: filepath.Dir(path)}
+	if st == nil || st.art == nil {
+		return
+	}
+	id := item.ID
+	if item.Type == "audiobook_chapter" && item.ParentID != nil {
+		id = *item.ParentID
+	}
+	s.oncePerScan(ctx, fmt.Sprint("art\x00", id, folder.dir), func() bool {
+		found, err := s.parentItem(ctx, id)
+		if err != nil || found == nil || found.Type != "audiobook" || !s.isNewArt(ctx, found, folder, roots) {
+			return false
+		}
+		book := *found
+		s.extractAudiobookArt(ctx, &book, s.authorOf(ctx, &book), path, roots)
+		return true
+	})
+}
+
+// authorOf returns the author of a book, whether that is in a series or not, or nil.
+func (s *Scanner) authorOf(ctx context.Context, book *media.Item) *media.Item {
+	for above := book; above != nil && above.ParentID != nil; {
+		next, err := s.media.GetItem(ctx, *above.ParentID)
+		if err != nil || next == nil {
+			return nil
+		}
+		if next.Type == "book_author" {
+			return next
+		}
+		above = next
+	}
+	return nil
 }
 
 // externalArtHTTPClient is shared across openlibrary/wikipedia metadata
@@ -469,13 +513,12 @@ var externalArtHTTPClient = safehttp.NewClient(safehttp.DialPolicy{}, 15*time.Se
 // extractAudiobookArt didn't find anything local. Skipped silently
 // for any field that already has poster_path set — both upstream
 // services are best-effort fallbacks, never authoritative over
-// hand-curated cover.jpg / m4b embedded art.
+// hand-curated cover.jpg / m4b embedded art: a cover says that it was
+// looked up, and one that the files get later takes its place.
 //
 // Each lookup is idempotent: the saved file is named with the row's
-// UUID so re-scans see the cover already on disk and reuse it (the
-// audiobookArtFilenames disk-scan picks the {id}-poster.jpg back up
-// on the next pass via syncAudiobookPosterPaths). The actual
-// HTTP fetches only happen on the first scan that lands an empty
+// UUID so re-scans see the cover already on disk and reuse it. The
+// actual HTTP fetches only happen on the first scan that lands an empty
 // poster_path; once a row has art, we never re-query.
 //
 // Within a scan each book and each author is looked up at most once
@@ -504,16 +547,23 @@ func (s *Scanner) fetchExternalAudiobookArt(ctx context.Context, book, author *m
 			releaseExternalArtLookup(ctx, book.ID)
 		} else if coverURL != "" {
 			if relPath, ok := s.downloadAndStorePoster(ctx, book.ID, coverURL, bookDir, roots); ok {
-				s.syncAudiobookPosterPaths(ctx, book, author, relPath)
-				s.logger.InfoContext(ctx, "OpenLibrary cover applied",
-					"book_id", book.ID, "title", book.Title, "url", coverURL)
+				if err := s.media.UpdateItemPosterPath(ctx, book.ID, relPath); err != nil {
+					s.logger.WarnContext(ctx, "failed to update audiobook poster_path",
+						"book_id", book.ID, "err", err)
+				} else {
+					book.PosterPath = &relPath
+					if author != nil && !hasPoster(author) {
+						s.shareCover(ctx, author, nil, relPath, true)
+					}
+					s.logger.InfoContext(ctx, "OpenLibrary cover applied",
+						"book_id", book.ID, "title", book.Title, "url", coverURL)
+				}
 			}
 		}
 	}
 
-	// Author portrait. Skip if author already has art (either from
-	// cascading book cover via syncAudiobookPosterPaths above, or from
-	// an earlier scan, or from Fix Match).
+	// Author portrait. Skip if author already has art (either the cover of
+	// a book via shareCover, or from an earlier scan, or from Fix Match).
 	if author != nil && (author.PosterPath == nil || *author.PosterPath == "") && claimExternalArtLookup(ctx, author.ID) {
 		// Authors live in their own directory at <root>/<Author>/...; we
 		// store the portrait there so the /artwork/* route can resolve
@@ -561,17 +611,7 @@ func (s *Scanner) fetchExternalAudiobookArt(ctx context.Context, book, author *m
 // library don't re-spam upstream services.
 func (s *Scanner) downloadAndStorePoster(ctx context.Context, itemID uuid.UUID, imageURL, targetDir string, roots []string) (string, bool) {
 	posterFile := filepath.Join(targetDir, itemID.String()+"-poster.jpg")
-
-	relPath := ""
-	for _, root := range roots {
-		if rel, err := filepath.Rel(root, posterFile); err == nil && !strings.HasPrefix(rel, "..") {
-			relPath = filepath.ToSlash(rel)
-			break
-		}
-	}
-	if relPath == "" {
-		relPath = filepath.ToSlash(filepath.Join(filepath.Base(targetDir), itemID.String()+"-poster.jpg"))
-	}
+	relPath := artworkPathOf(posterFile, roots)
 
 	// Idempotent: if we already wrote this poster, skip the network hop.
 	if s.posterExists(ctx, posterFile) {
@@ -612,16 +652,11 @@ func (s *Scanner) downloadAndStorePoster(ctx context.Context, itemID uuid.UUID, 
 	// Re-encode through stdlib JPEG when possible (uniform quality 90,
 	// drops alpha channels, normalises to JPEG); fall through to raw
 	// bytes when the source isn't a stdlib-decodable image.
-	var outData []byte
-	if img, imgErr := decodeImageBytes(raw); imgErr == nil {
-		var buf bytes.Buffer
-		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err == nil {
-			outData = buf.Bytes()
-		}
-	}
-	if outData == nil {
+	outData, err := coverFrom(raw)
+	if err != nil {
 		outData = raw
 	}
+	outData = artwork.Made{Of: itemID, LookedUp: true, Picture: artwork.PictureHash(raw)}.Mark(outData)
 	if err := s.writePoster(ctx, posterFile, outData); err != nil {
 		s.logger.WarnContext(ctx, "external art write failed", "path", posterFile, "err", err)
 		return "", false

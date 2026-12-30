@@ -11,15 +11,19 @@ import (
 	"github.com/google/uuid"
 )
 
-// A scan makes the cover of an album from a picture in its music files. Others are loaded: they
-// were looked up, or somebody has chosen them. When there is another picture in the files, only
+// A scan makes the cover of an album or an audiobook from a picture in its files. Others are loaded:
+// they were looked up, or somebody has chosen them. When there is another picture in the files, only
 // one that was made may be replaced. So it has a comment that says what it was made from.
+//
+// The cover of an audiobook is only looked up if its files have none. The scan does that itself, and
+// it makes way for one from the files. So it counts as made, too.
 
 // Made says what a cover was made from.
 type Made struct {
-	Of      uuid.UUID // the album or artist whose cover it is
-	Beside  bool      // the picture lies beside the music, and isn't in it
-	Picture string    // PictureHash of it; "" if this version of OnScreen didn't make the cover
+	Of       uuid.UUID // the item whose cover it is
+	Beside   bool      // the picture lies beside the files, and isn't in one
+	LookedUp bool      // the files had none
+	Picture  string    // PictureHash of it; "" if this version of OnScreen didn't make the cover
 }
 
 // PictureHash tells pictures apart.
@@ -63,7 +67,7 @@ func MadeFrom(head []byte) (m Made, made bool) {
 	if err != nil {
 		return Made{}, false
 	}
-	return Made{Of: id, Beside: fields[1] == "beside", Picture: fields[2]}, true
+	return Made{Of: id, Beside: fields[1] == "beside", LookedUp: fields[1] == "online", Picture: fields[2]}, true
 }
 
 // Mark returns a cover with a comment that says what it was made from, instead of the one that it
@@ -73,8 +77,11 @@ func (m Made) Mark(cover []byte) []byte {
 		cover = withoutComment(cover)
 	}
 	place := "inside"
-	if m.Beside {
+	switch {
+	case m.Beside:
 		place = "beside"
+	case m.LookedUp:
+		place = "online"
 	}
 	return withComment(cover, madeText+m.Of.String()+" "+place+" "+m.Picture)
 }
