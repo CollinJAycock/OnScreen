@@ -294,7 +294,7 @@ func TestRestoreAudiobookChapters_Integration(t *testing.T) {
 		return b.item("audiobook_chapter", title, in, number)
 	}
 	b.hide(add("One", book, 1), add("Two", book, 2), add("Three", book, 3), add("Four", book, 4), add("LOOSE", book, -1))
-	b.hide(add("Two, again", book, 2), add("Note", book, -1), add("Note", book, -1), add("Not of this book", other, 1))
+	b.hide(add("Two, again", book, 2), add("Note", book, -1), add("Note", book, -1), add("Not of this book", other, 9))
 	add("The first one", book, 1)
 	going := []uuid.UUID{add("Drei", other, 3), add("four", other, -1), add("Loose", other, 7)}
 	if err := b.q.RestoreAudiobookChapters(context.Background(), gen.RestoreAudiobookChaptersParams{BookID: book, Going: going}); err != nil {
@@ -343,13 +343,15 @@ func TestListRetitledBooks_Integration(t *testing.T) {
 	file(item("audiobook", "Letters", jane, "summary"), "/b/Jane/Letters.m4b")
 	file(item("audiobook", "Poems", jane, ""), "/b/Jane/Poems.m4b")
 	item("audiobook", "Without files", jane, "title")
-	b.hide(item("book_author", "Hidden", uuid.Nil, "title"))
+	hidden := item("book_author", "Hidden", uuid.Nil, "title")
+	chapter(item("audiobook", "Without an author", hidden, ""), "/b/Hidden/Book/01.mp3")
+	b.hide(hidden)
 	anne := item("book_author", "Anne", uuid.Nil, "")
 	works := item("book_series", "Works", anne, "title")
 	chapter(item("audiobook", "Agnes", works, ""), `C:\b\Anne\Works\Agnes\01.mp3`)
 	chapter(item("audiobook", "Wildfell", anne, ""), "/b/Anne/Wildfell/01.mp3")
 	chapter(item("audiobook", "Alone", uuid.Nil, "title"), "/b/Alone/01.mp3")
-	item("track", "A song", uuid.Nil, "title")
+	b.exec(`UPDATE media_items SET locked_fields = '{title}' WHERE type = 'audiobook_chapter'`)
 
 	rows, err := b.q.ListRetitledBooks(context.Background(), b.lib)
 	if err != nil {
