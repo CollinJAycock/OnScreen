@@ -1301,6 +1301,31 @@ func TestKeep_AnothersDisk(t *testing.T) {
 }
 
 // Copying stops soon after the hours for it end, also when it is slow.
+// Copying waits while somebody watches something from the main server.
+func TestKeep_WaitsForWhoIsWatching(t *testing.T) {
+	b := newBox(t, "movie", 1000*mb)
+	b.plan("anna", b.film("Heat", 40*mb, ""), b.film("Alien", mb, ""))
+	if err := b.k.SetRules(t.Context(), Rules{Kbps: ptr(int32(40_000))}); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	b.k.cfg.Busy = func() bool { return time.Since(began) > time.Second } // they begin in the middle of it
+	b.follow()
+	if d := time.Since(began); d > 7*time.Second {
+		t.Errorf("it went on for %s", d)
+	}
+	if done := query[int64](t, b.a, `SELECT done FROM outpost_files`); done == 0 || done >= 40*mb {
+		t.Errorf("%d bytes are there", done)
+	}
+	b.wantKept("while somebody watches", "")
+	b.k.cfg.Busy = func() bool { return false }
+	if err := b.k.SetRules(t.Context(), Rules{}); err != nil {
+		t.Fatal(err)
+	}
+	b.work()
+	b.wantKept("afterwards", "Alien, Heat")
+}
+
 func TestKeep_StopsWithTheHour(t *testing.T) {
 	b := newBox(t, "movie", 1000*mb)
 	b.plan("anna", b.film("Heat", 40*mb, ""))

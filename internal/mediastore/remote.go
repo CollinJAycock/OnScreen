@@ -39,6 +39,12 @@ type Remote interface {
 	Address(ctx context.Context, key string) (string, error)
 }
 
+// Preparer is a file that can say, before anything was answered, whether a request for it is
+// going to work: with its Range header.
+type Preparer interface {
+	Prepare(span string) error
+}
+
 // WithRemote has a Provider read files on linked servers through r. Returns p for
 // chaining.
 func (p *Provider) WithRemote(r Remote) *Provider {

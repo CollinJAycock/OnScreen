@@ -551,6 +551,12 @@ func ServeWithLinkCheck(w http.ResponseWriter, r *http.Request, store Store, key
 		}
 	}
 
+	if p, ok := f.(Preparer); ok && r.Method != http.MethodHead {
+		if err := p.Prepare(r.Header.Get("Range")); err != nil {
+			return err
+		}
+	}
+
 	http.ServeContent(w, r, name, info.ModTime, f)
 	return nil
 }

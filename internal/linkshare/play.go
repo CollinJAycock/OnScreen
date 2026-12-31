@@ -283,9 +283,36 @@ func (f *remoteFile) Read(b []byte) (int, error) {
 	}
 }
 
+// Prepare implements mediastore.Preparer: it asks for the part that is wanted, so that a
+// refusal can be passed on. What came is there for the first Read.
+func (f *remoteFile) Prepare(span string) error {
+	from, _, _, ok := oneRange(span, f.info.Size)
+	if !ok || f.info.Size == 0 {
+		return nil // it is answered without reading anything
+	}
+	var err error
+	for range 2 { // often only one of the two connections broke
+		f.pos = from
+		if from == 0 {
+			err = f.vet()
+		} else if err = f.open(); err != nil {
+			err = offline(err)
+		}
+		if err == nil || !errors.Is(err, mediastore.ErrOffline) {
+			break
+		}
+	}
+	return err
+}
+
 // vet reads the beginning, and refuses a playlist.
 func (f *remoteFile) vet() error {
 	f.vetted = true // for the reads below
+	f.pos, f.head = 0, nil
+	if err := f.open(); err != nil { // without waiting for a better connection
+		f.vetted = false
+		return offline(err)
+	}
 	var seen bytes.Buffer
 	playlist, err := ffsafe.SniffReference(io.TeeReader(f, &seen))
 	f.pos = 0
@@ -351,6 +378,7 @@ func (f *remoteFile) some(b []byte) (int, error) {
 }
 
 func (f *remoteFile) open() error {
+	f.hangUp()
 	ctx, cancel := context.WithCancel(f.ctx)
 	stop := f.watch()
 	res, err := f.p.conn.Do(ctx, f.link, http.MethodGet, f.path, http.Header{
@@ -462,12 +490,12 @@ func (p *Player) forProgram(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no such range", http.StatusRequestedRangeNotSatisfiable)
 		return
 	}
-	if _, err := f.Seek(from, io.SeekStart); err != nil {
-		p.failProgram(w, r, err)
-		return
-	}
-	if from == 0 && r.Method != http.MethodHead { // before anything is said
-		if err := f.(*remoteFile).vet(); err != nil {
+	if r.Method != http.MethodHead {
+		if err := f.(*remoteFile).Prepare(r.Header.Get("Range")); err != nil {
+			p.failProgram(w, r, err)
+			return
+		}
+		if _, err := f.Seek(from, io.SeekStart); err != nil {
 			p.failProgram(w, r, err)
 			return
 		}

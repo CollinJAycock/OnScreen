@@ -11,6 +11,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -255,9 +256,35 @@ func TestPlay_OnlyWhatTheyMay(t *testing.T) {
 	if err := try("anna", film); !errors.As(err, &refused) || refused.Reason != mediastore.RefusedStopped {
 		t.Errorf("stopped: %v", err)
 	}
+	// The player is told why, also when the film was open a moment ago.
+	for _, span := range []string{"", "bytes=0-", "bytes=500-600"} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(c.as("anna"))
+		if span != "" {
+			r.Header.Set("Range", span)
+		}
+		rec := httptest.NewRecorder()
+		if err := mediastore.Serve(rec, r, c.store, c.key(film), "film.mkv", 0); !errors.As(err, &refused) || rec.Body.Len() > 0 {
+			t.Errorf("stopped, %q: %v, %d bytes", span, err, rec.Body.Len())
+		}
+	}
 	c.mu.Lock()
 	clear(c.stopped)
 	c.mu.Unlock()
+	want := c.original(film)
+	for span, part := range map[string][]byte{"": want, "bytes=0-99": want[:100], "bytes=500-600": want[500:601], "bytes=-7": want[len(want)-7:]} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(c.as("anna"))
+		if span != "" {
+			r.Header.Set("Range", span)
+		}
+		rec := httptest.NewRecorder()
+		c.wire.count("")
+		if err := mediastore.Serve(rec, r, c.store, c.key(film), "film.mkv", 0); err != nil || !bytes.Equal(rec.Body.Bytes(), part) {
+			t.Errorf("%q: %v, %d bytes, want %d", span, err, rec.Body.Len(), len(part))
+		}
+		if n := c.wire.count(pathPlay); n > 1 {
+			t.Errorf("%q takes %d requests", span, n)
+		}
+	}
 	c.loose.down = true
 	clear(c.p.facts)
 	if err := try("anna", film); !errors.Is(err, mediastore.ErrOffline) {

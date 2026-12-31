@@ -1,6 +1,6 @@
 # Linked servers: design (federation)
 
-Status: **draft 2, approved 2026-12-24, in progress.** All of it comes in
+Status: **draft 2, approved 2026-12-24, in progress:** phases 1 to 3 are built. All of it comes in
 v3.3.0, together with [outposts](outposts-design.md) ([decision 9](#decisions)).
 Draft 1 (2026-11-05) is in this file's history. Its five decisions still
 stand, one of them refined ([Decisions](#decisions)); what's new is how two
@@ -151,7 +151,8 @@ containers such as ddclient.
   can't pass through one. Forward the port, or proxy it as plain TCP.
   Cloudflare also restricts video on its CDN to paid services.
 - **HA:** the node holding the master lock runs the links; the others go
-  through it.
+  through it. (Not built yet: until then linked titles have no pictures and
+  don't play through the other nodes.)
 
 ### Testing the port
 

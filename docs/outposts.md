@@ -5,9 +5,8 @@ your server. They sign in there with the same names and passwords and see the sa
 titles, also when the internet is down. How it works inside is in
 [outposts-design.md](outposts-design.md).
 
-> **Being built for v3.3.0.** What the box keeps plays there, with and without internet.
-> Titles that it doesn't keep are listed while it's online, but don't play there yet. That
-> comes next.
+> **Being built for v3.3.0.** Still to come: your server converting a title for a box that
+> is too slow for it, and for a line that is.
 
 | | Your server | The outpost |
 |---|---|---|
@@ -87,6 +86,13 @@ rest will take, and which titles won't play on which TV without internet. Whoeve
 after the box sets there how much space it may use, at which hours it copies and how fast,
 gives the TVs names, and can disconnect it.
 
+**Everything else plays from your server** while the box is online. The TV doesn't notice:
+it talks to the box, and the box fetches the film. That takes your upload, as for anybody
+who watches away from home. While somebody watches like that, the box doesn't copy
+anything, so that it doesn't take the line from them. If the connection breaks for a
+moment, the film goes on by itself; players have a buffer for that. You see what they watch
+in Now Playing, and can stop it there.
+
 **Without internet** lists and search show only what is kept, within a minute. Everything
 returns when the connection does.
 
@@ -114,8 +120,9 @@ Two outposts can't share a folder.
 Anything that a TV plays as it is, or that only needs another container or other sound,
 plays from any box. Converting the picture (another codec, 4K or HDR for a TV that can't)
 takes a graphics unit or a fast processor. At its first start the box converts two short
-clips to find out how fast it is, and goes by that. A title it can't convert fast enough
-doesn't play on that TV from the box, and the page says so beforehand.
+clips to find out how fast it is, and goes by that, also for films that come from your
+server. A title it can't convert fast enough doesn't play on that TV, and the page says so
+beforehand.
 
 ## What you watch
 

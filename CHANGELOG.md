@@ -19,7 +19,7 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 
 ### Upgrade notes
 
-- **Five small migrations, and nothing has to be configured.** 00076 to 00080 add
+- **Six small migrations, and nothing has to be configured.** 00076 to 00081 add
   empty tables and columns for linked servers and outposts, and triggers that do nothing
   for people without an outpost. You can go back to v3.2.1 if you need to, and none of it
   disturbs it there, except with the full server from the Windows
@@ -122,8 +122,11 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   music libraries the other home sees, up to a rating or without certain
   labels. The other admin adds the ones they want, and gives their own users
   access. The titles then appear in their home screen, search and libraries
-  like any others, marked with your server's name. Nothing about your users,
-  folders or labels is sent. Not shown in the Fire TV app, because of Amazon's
+  like any others, marked with your server's name, and play in every app; if the
+  connection breaks for a moment, the film goes on. You choose how many of them
+  may watch at once (2 unless you change it) and how fast, see what they play,
+  and can stop it. Nothing about your users, folders or labels is sent, and you
+  don't learn who is watching. Not shown in the Fire TV app, because of Amazon's
   store rules; the Android TV and phone apps need the version released with
   this one to show them.
 - **Outposts**: a small OnScreen server in the home of people who have accounts on
@@ -135,7 +138,9 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   that plays without internet. The page "At home" there shows what it keeps, and which
   titles won't play on which TV without internet. What they watch, mark, rate and list is
   the same there and on your server, whichever they used, and children's viewing time counts
-  together. *Being built: playing what isn't kept comes before this version is released.* See
+  together. While the box is online,
+  everything else plays too, from your server. *Being built: your server converting what the
+  box or the line is too slow for comes before this version is released.* See
   [docs/outposts.md](docs/outposts.md).
 - **Night mode**: quieter loud scenes and clearer speech, for watching
   late. You turn it on in the player: in the audio menu on the web and the
