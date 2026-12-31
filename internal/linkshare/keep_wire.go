@@ -151,6 +151,8 @@ type keepThumbs struct {
 	Cols     int32     `json:"cols"`
 	Rows     int32     `json:"rows"`
 	Chapters int32     `json:"chapters"`
+	// Tag is another one when they were made again.
+	Tag string `json:"tag,omitempty"`
 }
 
 var (

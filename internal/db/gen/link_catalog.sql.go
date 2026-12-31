@@ -1765,6 +1765,31 @@ func (q *Queries) ListSharedLibraries(ctx context.Context, linkID uuid.UUID) ([]
 	return items, nil
 }
 
+const listStillLinked = `-- name: ListStillLinked :many
+SELECT item_id FROM link_items WHERE item_id = ANY ($1::uuid[])
+`
+
+// Those of these titles that are on a linked server.
+func (q *Queries) ListStillLinked(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listStillLinked, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var item_id uuid.UUID
+		if err := rows.Scan(&item_id); err != nil {
+			return nil, err
+		}
+		items = append(items, item_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockActiveLink = `-- name: LockActiveLink :one
 SELECT id, kind FROM links WHERE id = $1 AND status = 'active' FOR SHARE
 `

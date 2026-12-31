@@ -398,6 +398,9 @@ func loadMKVKeyframes(ctx context.Context, path string, size int64, mod time.Tim
 	key := path + "\x00" + strconv.FormatInt(size, 10) + "\x00" + strconv.FormatInt(mod.UnixNano(), 10)
 	v, err, _ := mkvKeyframeLoads.Do(key, func() (any, error) {
 		if RemoteSource != nil && mediastore.IsRemote(path) {
+			// For everybody who waits, also when the first one has left.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+			defer cancel()
 			return readRemoteKeyframes(ctx, path, size)
 		}
 		return readMKVKeyframes(path)
@@ -432,26 +435,57 @@ func readRemoteKeyframes(ctx context.Context, path string, size int64) ([]float6
 		return nil, err
 	}
 	defer f.Close()
-	return ReadMKVVideoKeyframes(seekReaderAt{f}, size)
+	return ReadMKVVideoKeyframes(&pieces{r: f, size: size, left: maxPieces}, size)
+}
+
+const (
+	// pieceSize is how much of a film over a link is read at once: the parts of an MKV are
+	// asked for a few bytes at a time.
+	pieceSize = 64 << 10
+	// maxPieces is how often. An index at the beginning or the end takes a handful, and
+	// looking for one in all of a film would take minutes.
+	maxPieces = 48
+)
+
+// errFarIndex refuses such a plan for good, like everything that is about the file.
+var errFarIndex = errors.New("mkv: no index within reach")
+
+// pieces is an io.ReaderAt over a film on a linked server, for one reader at a time.
+type pieces struct {
+	r    io.ReadSeeker
+	size int64
+	buf  []byte
+	at   int64
+	left int
+}
+
+func (p *pieces) ReadAt(b []byte, off int64) (int, error) {
+	if off >= p.at && off+int64(len(b)) <= p.at+int64(len(p.buf)) {
+		return copy(b, p.buf[off-p.at:]), nil
+	}
+	if off >= p.size {
+		return 0, io.EOF
+	}
+	if p.left--; p.left < 0 {
+		return 0, errFarIndex
+	}
+	if _, err := p.r.Seek(off, io.SeekStart); err != nil {
+		return 0, err
+	}
+	buf := make([]byte, min(int64(max(len(b), pieceSize)), p.size-off))
+	if _, err := io.ReadFull(p.r, buf); err != nil {
+		return 0, fmt.Errorf("read a film over a link: %v", err) //nolint:errorlint // an EOF here isn't the end of the film
+	}
+	p.buf, p.at = buf, off
+	if len(buf) < len(b) {
+		return copy(b, p.buf), io.EOF
+	}
+	return copy(b, p.buf), nil
 }
 
 // isMKVError reports whether err is about what is in the file (mkvcues.go), and not about
 // reading it.
 func isMKVError(err error) bool { return strings.HasPrefix(err.Error(), "mkv: ") }
-
-// seekReaderAt is an io.ReaderAt for one reader at a time.
-type seekReaderAt struct{ io.ReadSeeker }
-
-func (r seekReaderAt) ReadAt(b []byte, off int64) (int, error) {
-	if _, err := r.Seek(off, io.SeekStart); err != nil {
-		return 0, err
-	}
-	n, err := io.ReadFull(r, b)
-	if errors.Is(err, io.ErrUnexpectedEOF) {
-		err = io.EOF
-	}
-	return n, err
-}
 
 // IsMatroskaPath reports whether the file is Matroska/WebM by extension —
 // the only containers whose keyframe index LoadRemuxPlan can read.

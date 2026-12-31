@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -759,8 +760,12 @@ func redactURLToken(raw string) string {
 	if i := strings.Index(raw, "token="); i >= 0 {
 		return raw[:i+len("token=")] + "REDACTED"
 	}
-	return raw
+	return loopbackSecret.ReplaceAllString(raw, "/REDACTED/")
 }
+
+// loopbackSecret is in the addresses that this process gives itself for films on linked
+// servers (WithRemote).
+var loopbackSecret = regexp.MustCompile(`/[0-9a-f]{64}/`)
 
 // redactArgs joins an ffmpeg command line for the log with every URL's query
 // masked. The input of a storage-less worker is the primary's /media/stream

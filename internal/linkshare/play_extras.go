@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,9 +22,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/onscreen/onscreen/internal/artwork"
 	"github.com/onscreen/onscreen/internal/db/gen"
 	"github.com/onscreen/onscreen/internal/link"
 	"github.com/onscreen/onscreen/internal/mediastore"
+	"github.com/onscreen/onscreen/internal/trickplay"
 )
 
 const (
@@ -48,13 +51,16 @@ type Extras struct {
 	log    *slog.Logger
 
 	flight singleflight.Group
-	mu     sync.Mutex
-	asked  map[uuid.UUID]time.Time
+	// decoding: pictures take memory to look at.
+	decoding chan struct{}
+
+	mu    sync.Mutex
+	asked map[uuid.UUID]time.Time
 }
 
 // NewExtras needs the writable database.
 func NewExtras(pool *pgxpool.Pool, links Links, p *Player, thumbs func(item uuid.UUID) string, log *slog.Logger) *Extras {
-	return &Extras{pool: pool, q: gen.New(pool), links: links, p: p, thumbs: thumbs, log: log, asked: map[uuid.UUID]time.Time{}}
+	return &Extras{pool: pool, q: gen.New(pool), links: links, p: p, thumbs: thumbs, log: log, decoding: make(chan struct{}, 2), asked: map[uuid.UUID]time.Time{}}
 }
 
 // remoteTitle is a title whose files are all on a linked server.
@@ -195,12 +201,103 @@ func (e *Extras) store(ctx context.Context, item uuid.UUID, t *remoteTitle, in p
 	if err != nil {
 		return fmt.Errorf("store what belongs to a title: %w", err)
 	}
+	return e.freshen(item, in.Seek)
+}
+
+// linkedMark is a file in the folder of the seek pictures of a title on a linked server. It
+// says which ones they are, and that they are nobody else's.
+const linkedMark = "linked"
+
+// freshen empties the folder of a title's seek pictures when there are others now.
+func (e *Extras) freshen(item uuid.UUID, t *keepThumbs) error {
+	dir := e.thumbs(item)
+	want := ""
+	if t.ok() {
+		want = "of " + text(t.Tag, 32)
+	}
+	have, err := os.ReadFile(filepath.Join(dir, linkedMark))
+	if want != "" && err == nil && string(have) == want {
+		return nil
+	}
+	if err := os.RemoveAll(dir); err != nil || want == "" {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, linkedMark), []byte(want), 0o600)
+}
+
+// Run removes the seek pictures of titles that aren't here any more, now and then.
+func (e *Extras) Run(ctx context.Context) {
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		if err := e.sweep(ctx); err != nil && ctx.Err() == nil {
+			e.log.WarnContext(ctx, "linked servers: remove old seek pictures", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (e *Extras) sweep(ctx context.Context) error {
+	root := filepath.Dir(e.thumbs(uuid.Nil))
+	dirs, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var ids []uuid.UUID
+	for _, d := range dirs {
+		id, err := uuid.Parse(d.Name())
+		if err != nil {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(root, d.Name(), linkedMark)); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	here, err := e.q.ListStillLinked(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if !slices.Contains(here, id) {
+			if err := os.RemoveAll(e.thumbs(id)); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
+// Limits on seek pictures: well above what the generator makes (ten sheets of 3200×1800 for a
+// film), and low enough for this server to decode them.
+const (
+	maxSheets     = 300
+	maxSheetSide  = 8000
+	maxSheetArea  = 10_000_000
+	maxSeekFrames = 30_000
+	maxSeekBytes  = 300 << 20 // for one title
+)
+
 // ok reports whether these can be the pictures of a title.
 func (t *keepThumbs) ok() bool {
-	return t != nil && t.Sprites >= 1 && t.Sprites <= 999 && t.Chapters >= 0 && t.Chapters <= 999 && min(t.Interval, t.Width, t.Height, t.Cols, t.Rows) >= 1
+	if t == nil || t.Sprites < 1 || t.Sprites > maxSheets || t.Chapters < 0 || t.Chapters > 999 || t.Interval < 1 || t.Interval > 3600 ||
+		min(t.Width, t.Height, t.Cols, t.Rows) < 1 || max(t.Width, t.Height, t.Cols, t.Rows) > maxSheetSide {
+		return false
+	}
+	w, h, frames := int64(t.Width)*int64(t.Cols), int64(t.Height)*int64(t.Rows), int64(t.Sprites)*int64(t.Cols)*int64(t.Rows)
+	return w <= maxSheetSide && h <= maxSheetSide && w*h <= maxSheetArea && frames <= maxSeekFrames
 }
 
 // remoteSubtitle is where a subtitle on a linked server is, as its path in the database.
@@ -235,11 +332,20 @@ func (e *Extras) Text(ctx context.Context, path string, stream int) ([]byte, err
 // fetches all of them.
 func (e *Extras) Thumb(ctx context.Context, item uuid.UUID, name string) error {
 	names := []string{name}
-	if name == "" {
-		st, err := e.q.GetTrickplayStatus(ctx, item)
-		if err != nil {
+	if _, err := os.Stat(filepath.Join(e.thumbs(item), linkedMark)); err != nil {
+		if t, err := e.find(ctx, item); err != nil || t == nil {
 			return err
 		}
+		e.Prepare(ctx, item)
+	}
+	st, err := e.q.GetTrickplayStatus(ctx, item)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if name == "" {
 		names = []string{"index.vtt"}
 		for i := range min(st.SpriteCount, 999) {
 			names = append(names, fmt.Sprintf("sprite_%03d.jpg", i+1))
@@ -263,8 +369,11 @@ func (e *Extras) Thumb(ctx context.Context, item uuid.UUID, name string) error {
 			if err != nil {
 				return nil, err
 			}
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return nil, err
+			if b, err = e.picture(ctx, n, b, st); err != nil {
+				return nil, fmt.Errorf("%w: %s: %w", errBadData, n, err)
+			}
+			if sizeOf(dir)+int64(len(b)) > maxSeekBytes {
+				return nil, errTooBig
 			}
 			return nil, writeFile(path, b)
 		}); err != nil {
@@ -272,6 +381,50 @@ func (e *Extras) Thumb(ctx context.Context, item uuid.UUID, name string) error {
 		}
 	}
 	return nil
+}
+
+// picture makes of what the other server sent what is kept here: a picture decoded and
+// encoded again, and an index written anew. What reads them later takes them for this
+// server's own.
+func (e *Extras) picture(ctx context.Context, name string, b []byte, st gen.TrickplayStatus) ([]byte, error) {
+	spec := trickplay.Spec{IntervalSec: int(st.IntervalSec), ThumbWidth: int(st.ThumbWidth), ThumbHeight: int(st.ThumbHeight), GridCols: int(st.GridCols), GridRows: int(st.GridRows)}
+	if name == "index.vtt" {
+		cues, err := trickplay.ParseVTT(b)
+		if err != nil {
+			return nil, err
+		}
+		if len(cues) == 0 || len(cues) > maxSeekFrames {
+			return nil, fmt.Errorf("%d pictures", len(cues))
+		}
+		sheets := make([]string, st.SpriteCount)
+		for i := range sheets {
+			sheets[i] = fmt.Sprintf("sprite_%03d.jpg", i+1)
+		}
+		// Only how long it goes on is theirs.
+		vtt, err := spec.WriteVTT(int(cues[len(cues)-1].End/time.Second), sheets)
+		return []byte(vtt), err
+	}
+	w, h := spec.ThumbWidth*spec.GridCols, spec.ThumbHeight*spec.GridRows
+	if strings.HasPrefix(name, "chapter_") {
+		w, h = 1920, 1080
+	}
+	done, err := slot(ctx, e.decoding)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return artwork.Received(b, false, w, h)
+}
+
+// sizeOf is how much is in a folder.
+func sizeOf(dir string) (n int64) {
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		if fi, err := f.Info(); err == nil {
+			n += fi.Size()
+		}
+	}
+	return n
 }
 
 // get fetches something small.

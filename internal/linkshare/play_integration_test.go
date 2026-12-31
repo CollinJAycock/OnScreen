@@ -8,6 +8,10 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
 	"io"
 	"math/rand/v2"
 	"net/http"
@@ -22,6 +26,7 @@ import (
 
 	"github.com/onscreen/onscreen/internal/link"
 	"github.com/onscreen/onscreen/internal/mediastore"
+	"github.com/onscreen/onscreen/internal/trickplay"
 )
 
 // cinema is an outpost, or another admin's server, that plays from the other one.
@@ -455,11 +460,24 @@ func TestPlay_WhatBelongsToATitle(t *testing.T) {
 	if err := os.MkdirAll(pictures, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"index.vtt", "sprite_001.jpg", "sprite_002.jpg", "chapter_000.jpg", "secret.txt"} {
-		if err := os.WriteFile(pictures+"/"+name, []byte("picture "+name), 0o600); err != nil {
+	put := func(name string, b []byte) {
+		t.Helper()
+		if err := os.WriteFile(pictures+"/"+name, b, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
+	index := func(interval, seconds int) []byte {
+		s, err := trickplay.Spec{IntervalSec: interval, ThumbWidth: 320, ThumbHeight: 180, GridCols: 10, GridRows: 10}.WriteVTT(seconds, []string{"sprite_001.jpg", "sprite_002.jpg"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []byte(s)
+	}
+	put("index.vtt", index(10, 1500))
+	put("sprite_001.jpg", photo(t, 3200, 1800, 10))
+	put("sprite_002.jpg", photo(t, 3200, 1800, 200))
+	put("chapter_000.jpg", photo(t, 320, 180, 90))
+	put("secret.txt", []byte("secret"))
 	c.wire.share.files.Text = func(_ context.Context, f uuid.UUID, stream int) ([]byte, error) {
 		if f != file || stream != 2 {
 			return nil, mediastore.ErrNotFound
@@ -495,14 +513,61 @@ func TestPlay_WhatBelongsToATitle(t *testing.T) {
 	if err := e.Thumb(ctx, here, "sprite_002.jpg"); err != nil {
 		t.Error(err)
 	}
-	if b, _ := os.ReadFile(thumbs + "/" + here.String() + "/sprite_002.jpg"); string(b) != "picture sprite_002.jpg" {
-		t.Errorf("a picture: %q", b)
+	have := func(name string) []byte { b, _ := os.ReadFile(thumbs + "/" + here.String() + "/" + name); return b }
+	if got := brightness(t, have("sprite_002.jpg")); got < 180 || got > 220 {
+		t.Errorf("another picture: %d", got)
 	}
 	if err := e.Thumb(ctx, here, ""); err != nil {
 		t.Error(err)
 	}
-	if got, _ := os.ReadDir(thumbs + "/" + here.String()); len(got) != 3 {
-		t.Errorf("%d files, want the index and two sprites", len(got))
+	if got, _ := os.ReadDir(thumbs + "/" + here.String()); len(got) != 4 || string(have("index.vtt")) != string(index(10, 1500)) {
+		t.Errorf("%d files, want the mark, the index and two sprites; index %.80q", len(got), have("index.vtt"))
+	}
+	if _, err := trickplay.EnsureBIF(thumbs + "/" + here.String()); err != nil {
+		t.Errorf("for a Roku: %v", err)
+	}
+	// They were made again: another interval, and other pictures.
+	put("index.vtt", index(20, 3000))
+	put("sprite_001.jpg", photo(t, 3200, 1800, 250))
+	c.exec(c.rig.b, `UPDATE trickplay_status SET interval_sec = 20, generated_at = now()`)
+	e.asked[here] = time.Time{}
+	e.Prepare(ctx, here)
+	if err := e.Thumb(ctx, here, ""); err != nil {
+		t.Error(err)
+	}
+	if string(have("index.vtt")) != string(index(20, 3000)) || brightness(t, have("sprite_001.jpg")) < 230 {
+		t.Error("the old seek pictures are still shown")
+	}
+	// What this server couldn't handle, or somebody else made up.
+	bomb := photo(t, 9000, 9000, 1)
+	for name, b := range map[string][]byte{"a page": []byte("<html><script>alert(1)</script>"), "far too big": bomb, "nothing": {}} {
+		put("sprite_001.jpg", b)
+		_ = os.Remove(thumbs + "/" + here.String() + "/sprite_001.jpg")
+		if err := e.Thumb(ctx, here, "sprite_001.jpg"); err == nil || len(have("sprite_001.jpg")) > 0 {
+			t.Errorf("%s: %v, %d bytes", name, err, len(have("sprite_001.jpg")))
+		}
+	}
+	for name, b := range map[string]string{"nonsense": "hello", "no pictures": "WEBVTT\n", "for ever": "WEBVTT\n\n00:00:00.000 --> 9999:00:00.000\nsprite_001.jpg#xywh=0,0,320,180\n"} {
+		put("index.vtt", []byte(b))
+		_ = os.Remove(thumbs + "/" + here.String() + "/index.vtt")
+		if err := e.Thumb(ctx, here, "index.vtt"); err == nil || len(have("index.vtt")) > 0 {
+			t.Errorf("an index, %s: %v, %q", name, err, have("index.vtt"))
+		}
+	}
+	other := uuid.New() // of a title that is gone
+	for _, id := range []uuid.UUID{other, uuid.New()} {
+		if err := os.MkdirAll(thumbs+"/"+id.String(), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(thumbs+"/"+other.String()+"/"+linkedMark, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.sweep(ctx); err != nil {
+		t.Error(err)
+	}
+	if got, _ := os.ReadDir(thumbs); len(got) != 2 {
+		t.Errorf("%d folders are left, want this title's and one that isn't from a link", len(got))
 	}
 	_ = e.Thumb(ctx, here, "../secret.txt")
 	_ = e.Thumb(ctx, here, "secret.txt")
@@ -552,5 +617,183 @@ func TestPlay_WhatBelongsToATitle(t *testing.T) {
 	e.Prepare(ctx, here)
 	if got := subs(); got != "en Signs opensubtitles 250" {
 		t.Errorf("a title that is kept: %s", got)
+	}
+}
+
+// photo is a JPEG of one shade of grey.
+func photo(t *testing.T, w, h int, grey uint8) []byte {
+	t.Helper()
+	img := image.NewGray(image.Rect(0, 0, w, h))
+	draw.Draw(img, img.Bounds(), image.NewUniform(color.Gray{Y: grey}), image.Point{}, draw.Src)
+	var b bytes.Buffer
+	if err := jpeg.Encode(&b, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func brightness(t *testing.T, b []byte) int {
+	t.Helper()
+	img, err := jpeg.Decode(bytes.NewReader(b))
+	if err != nil {
+		t.Errorf("not a picture: %v", err)
+		return -1
+	}
+	return int(color.GrayModel.Convert(img.At(5, 5)).(color.Gray).Y)
+}
+
+// mute answers as a server that means no good.
+type mute struct {
+	Conn
+	mu   sync.Mutex
+	left int // so many answers without anything in them
+	film []byte
+}
+
+func (m *mute) Do(ctx context.Context, id uuid.UUID, method, path string, h http.Header, body io.Reader) (*http.Response, error) {
+	res, err := m.Conn.Do(ctx, id, method, path, h, body)
+	if err != nil || method == http.MethodHead {
+		return res, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.left--; m.left >= 0 {
+		res.Body = io.NopCloser(strings.NewReader(""))
+	} else {
+		res.Body = io.NopCloser(bytes.NewReader(m.film))
+	}
+	return res, nil
+}
+
+// A server that first says nothing for a long time, and then sends a playlist, doesn't get it
+// past the check.
+func TestPlay_NothingUnchecked(t *testing.T) {
+	t.Parallel()
+	c := newCinema(t, link.KindOutpost)
+	film := c.film("Alien", mb, "")
+	evil := []byte(`<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><BaseURL>http://127.0.0.1/admin/</BaseURL></MPD>`)
+	evil = append(evil, bytes.Repeat([]byte(" "), mb-len(evil))...)
+	for _, silent := range []int{0, 1, 3, 1000} {
+		c.p.conn = &mute{Conn: c.loose, left: silent, film: evil}
+		c.p.patience = 700 * time.Millisecond
+		f, err := c.store.Open(c.as("anna"), c.key(film))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 3 { // whoever asks again gets no further
+			b := make([]byte, 100)
+			if n, err := f.Read(b); err == nil || n > 0 || errors.Is(err, io.EOF) {
+				t.Errorf("after %d empty answers: %q, %v", silent, b[:n], err)
+			}
+		}
+		u, err := mediastore.Input(c.as("anna"), c.store, c.key(film))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.p.conn = &mute{Conn: c.loose, left: silent, film: evil}
+		res, err := http.Get(u) //nolint:gosec,noctx // a test
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if res.StatusCode == http.StatusOK || strings.Contains(string(b), "MPD") {
+			t.Errorf("after %d empty answers, ffmpeg gets %d %.40q", silent, res.StatusCode, b)
+		}
+	}
+}
+
+// A film that is open counts as playing however slowly it is read, and stops counting some
+// time after.
+func TestPlay_SlowOnesCount(t *testing.T) {
+	t.Parallel()
+	r := &readers{playing: map[viewing]*playing{}}
+	a, b, c := viewing{uuid.New(), uuid.New()}, viewing{uuid.New(), uuid.New()}, viewing{uuid.New(), uuid.New()}
+	doneA, ok1 := r.begin(a, 2)
+	doneB, ok2 := r.begin(b, 2)
+	if !ok1 || !ok2 {
+		t.Fatal("two may")
+	}
+	r.playing[a].last, r.playing[b].last = time.Time{}, time.Time{} // nothing was read for ages
+	if _, ok := r.begin(c, 2); ok {
+		t.Error("a third one, while two are open")
+	}
+	again, ok := r.begin(a, 2)
+	if !ok {
+		t.Error("another part of the same film")
+	}
+	doneA()
+	again()
+	if _, ok := r.begin(c, 2); ok {
+		t.Error("right after one has ended: it can be between two parts")
+	}
+	r.playing[a].last = time.Now().Add(-2 * playingFor)
+	doneC, ok := r.begin(c, 2)
+	if !ok {
+		t.Error("nobody has read the first one for a while")
+	}
+	doneB()
+	doneC()
+}
+
+// Subtitles that take long to read out hold up nothing else, and nobody who has left.
+func TestPlay_TextsHoldUpNothing(t *testing.T) {
+	t.Parallel()
+	c := newCinema(t, link.KindOutpost)
+	film := c.film("Alien", mb, "")
+	release := make(chan struct{})
+	c.wire.share.files.Text = func(ctx context.Context, _ uuid.UUID, _ int) ([]byte, error) {
+		select {
+		case <-release:
+			return []byte("WEBVTT"), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	e := NewExtras(c.rig.a, c.sync.links, c.p, func(uuid.UUID) string { return "" }, c.sync.log)
+	var waiting sync.WaitGroup
+	for i := range 6 {
+		waiting.Go(func() {
+			ctx, cancel := context.WithTimeout(c.as("anna"), time.Second)
+			defer cancel()
+			if _, err := e.Text(ctx, c.key(film), i); err == nil {
+				t.Error("it isn't there yet")
+			}
+		})
+	}
+	time.Sleep(200 * time.Millisecond)
+	start := time.Now()
+	if _, err := c.sync.ask(t.Context(), c.linkA, http.MethodGet, pathHousehold, nil, new(householdReply), 1<<20); err != nil || time.Since(start) > 500*time.Millisecond {
+		t.Errorf("who lives here: %v after %s", err, time.Since(start))
+	}
+	waiting.Wait()
+	close(release)
+	if b, err := e.Text(c.as("anna"), c.key(film), 2); err != nil || string(b) != "WEBVTT" {
+		t.Errorf("afterwards: %q, %v", b, err)
+	}
+}
+
+// A film that was replaced plays at once: the next attempt asks how big it is now.
+func TestPlay_ReplacedFilm(t *testing.T) {
+	t.Parallel()
+	c := newCinema(t, link.KindOutpost)
+	film := c.film("Alien", mb, "")
+	read := func() ([]byte, error) {
+		f, err := c.store.Open(c.as("anna"), c.key(film))
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		return io.ReadAll(f)
+	}
+	if _, err := read(); err != nil {
+		t.Fatal(err)
+	}
+	c.file(film, 2*mb)
+	if _, err := read(); !errors.Is(err, errChanged) {
+		t.Errorf("the one from before: %v", err)
+	}
+	if b, err := read(); err != nil || !bytes.Equal(b, c.original(film)) {
+		t.Errorf("the new one: %d bytes, %v", len(b), err)
 	}
 }

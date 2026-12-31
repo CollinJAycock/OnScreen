@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -557,7 +558,7 @@ func (s *Share) seekOf(ctx context.Context, item uuid.UUID) (*keepThumbs, error)
 		return nil, nil
 	}
 	return &keepThumbs{File: seek.FileID.Bytes, Sprites: seek.SpriteCount, Interval: seek.IntervalSec, Width: seek.ThumbWidth, Height: seek.ThumbHeight,
-		Cols: seek.GridCols, Rows: seek.GridRows, Chapters: deref(seek.ChapterThumbCount)}, nil
+		Cols: seek.GridCols, Rows: seek.GridRows, Chapters: deref(seek.ChapterThumbCount), Tag: strconv.FormatInt(seek.GeneratedAt.Time.UnixMicro(), 36)}, nil
 }
 
 // fileTag is another one when a file is another one.

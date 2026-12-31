@@ -922,9 +922,13 @@ re-read the real admin's session.
   an address on the loopback interface behind a secret made at each start.
   Before anybody gets a file, its beginning is checked for playlists and other
   documents that would make ffmpeg fetch more, and those very bytes are what it
-  then gets. A browser gets it as video or audio, never as something it would
-  run. Subtitles and seek pictures are limited to 16 MB and go through the
-  same handlers as this server's own.
+  then gets. An answer that stops early is an error, never the end of a short
+  file, so that the check can't be made to look at nothing. A browser gets it as
+  video or audio, never as something it would run. Subtitles are limited to 16
+  MB and go through the same handlers as this server's own. Seek pictures are
+  decoded and encoded again, only up to a size that costs little, and their
+  index is written here. The pictures of one title take 300 MB at most, and are
+  removed with it.
 - **The other server owns it.** Every route that would change a linked title
   or library is refused with 409 `LINKED_SERVER`; a test
   fails when a new library, item or file route is on neither the refused nor

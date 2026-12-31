@@ -1760,6 +1760,9 @@ func (h *NativeTranscodeHandler) refuseReferenceContainer(ctx context.Context, f
 		return nil
 	}
 	ref, err := h.sniffObjectReference(ctx, store, file)
+	if errors.Is(err, mediastore.ErrReferenceObject) {
+		return scanner.ErrUnsafeContainer
+	}
 	if err != nil {
 		return uncheckedSource(err)
 	}

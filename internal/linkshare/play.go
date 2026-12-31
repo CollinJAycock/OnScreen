@@ -28,9 +28,6 @@ import (
 // The side that plays. Player opens files on linked servers as if they were here.
 
 const (
-	// patience is how long a film waits for a connection that broke. By then the player
-	// has nothing left to show.
-	patience = 60 * time.Second
 	// silence is how long nothing may arrive before the connection is looked at: one that
 	// is dead doesn't say so.
 	silence = 8 * time.Second
@@ -55,6 +52,9 @@ type Player struct {
 	// people are its main server's.
 	mask []byte
 	log  *slog.Logger
+	// patience is how long a film waits for a connection that broke. By then the player
+	// has nothing left to show.
+	patience time.Duration
 	// address begins the addresses for ffmpeg: http://127.0.0.1:<port>/<secret>/
 	address string
 
@@ -78,7 +78,7 @@ type facts struct {
 // nobody in particular. With a secret, other servers get ids that mean nothing outside this
 // one, and not the same for two of them. nil is for an outpost.
 func NewPlayer(conn Conn, viewer func(ctx context.Context) uuid.UUID, secret []byte, log *slog.Logger) *Player {
-	return &Player{conn: conn, viewer: viewer, mask: secret, log: log, facts: map[factsKey]facts{}}
+	return &Player{conn: conn, viewer: viewer, mask: secret, log: log, patience: time.Minute, facts: map[factsKey]facts{}}
 }
 
 // called is what the other server knows a viewer as.
@@ -190,6 +190,13 @@ func (p *Player) factsOf(ctx context.Context, key string) (facts, error) {
 	return f, nil
 }
 
+// forget has the size of a file asked for again.
+func (p *Player) forget(k factsKey) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.facts, k)
+}
+
 // Open implements mediastore.Remote. Nothing is asked for until it is read.
 func (p *Player) Open(ctx context.Context, key string) (io.ReadSeekCloser, error) {
 	f, err := p.factsOf(ctx, key)
@@ -197,7 +204,7 @@ func (p *Player) Open(ctx context.Context, key string) (io.ReadSeekCloser, error
 		return nil, err
 	}
 	linkID, file, _ := parseRemote(key)
-	return &remoteFile{p: p, ctx: ctx, link: linkID, path: pathPlay + "/" + file.String(), viewer: p.viewerOf(ctx), facts: f}, nil
+	return &remoteFile{p: p, ctx: ctx, link: linkID, path: pathPlay + "/" + file.String(), viewer: p.viewerOf(ctx), key: factsKey{key, p.viewerOf(ctx)}, facts: f}, nil
 }
 
 // remoteFile is an open file on a linked server. When the connection breaks, it goes on
@@ -213,6 +220,7 @@ type remoteFile struct {
 	link   uuid.UUID
 	path   string
 	viewer uuid.UUID
+	key    factsKey
 	facts
 
 	pos    int64  // where the next Read is
@@ -316,8 +324,11 @@ func (f *remoteFile) vet() error {
 	var seen bytes.Buffer
 	playlist, err := ffsafe.SniffReference(io.TeeReader(f, &seen))
 	f.pos = 0
-	if err == nil && playlist {
+	switch {
+	case err == nil && playlist:
 		err = mediastore.ErrReferenceObject
+	case err == nil && seen.Len() == 0:
+		err = io.ErrUnexpectedEOF // nothing was looked at
 	}
 	if err != nil {
 		f.vetted = false
@@ -341,7 +352,7 @@ func (f *remoteFile) again(err error) error {
 		return nil // at once: often only one of the two connections broke
 	}
 	gone := now.Sub(f.broken)
-	if gone > patience {
+	if gone > f.p.patience {
 		return offline(err)
 	}
 	select {
@@ -371,8 +382,13 @@ func (f *remoteFile) some(b []byte) (int, error) {
 	n, err := f.watched(f.body).Read(b)
 	f.at += int64(n)
 	f.pos = f.at
-	if n == 0 && err == nil {
+	switch {
+	case n > 0:
+	case err == nil:
 		err = io.ErrNoProgress
+	case errors.Is(err, io.EOF):
+		// Not the end: nobody may take a film that stopped coming for a short one.
+		err = io.ErrUnexpectedEOF
 	}
 	return n, err
 }
@@ -397,6 +413,7 @@ func (f *remoteFile) open() error {
 		_ = res.Body.Close()
 		switch res.StatusCode {
 		case http.StatusPreconditionFailed, http.StatusPartialContent, http.StatusOK, http.StatusRequestedRangeNotSatisfiable:
+			f.p.forget(f.key)
 			return errChanged
 		}
 		return playError(res)

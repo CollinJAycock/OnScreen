@@ -2417,6 +2417,12 @@ func run() error {
 		servePlayer()
 		return nil
 	})
+	if links.extras != nil {
+		g.Go(func() error {
+			links.extras.Run(gCtx)
+			return nil
+		})
+	}
 	if keeper != nil { // an outpost is one server, not a cluster
 		g.Go(func() error {
 			keeper.Run(gCtx)

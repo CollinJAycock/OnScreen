@@ -634,3 +634,7 @@ SELECT max_streams, max_kbps FROM links WHERE id = $1;
 -- name: SetLinkLimits :execrows
 UPDATE links SET max_streams = sqlc.arg(max_streams), max_kbps = sqlc.arg(max_kbps), updated_at = now()
 WHERE id = sqlc.arg(id) AND kind = 'server' AND status <> 'ended';
+
+-- name: ListStillLinked :many
+-- Those of these titles that are on a linked server.
+SELECT item_id FROM link_items WHERE item_id = ANY (sqlc.arg(ids)::uuid[]);

@@ -152,7 +152,6 @@ func (s *Share) Handler(p link.Peer) http.Handler {
 		mux.HandleFunc("GET "+pathExtras+"/{id}", func(w http.ResponseWriter, r *http.Request) { s.extras(w, r, p) })
 		mux.HandleFunc("GET "+pathExtras+"/{id}/seek/{name}", func(w http.ResponseWriter, r *http.Request) { s.playThumb(w, r, p) })
 		mux.HandleFunc("GET "+pathPlay+"/{id}/subtitles/{sub}", func(w http.ResponseWriter, r *http.Request) { s.playSubtitle(w, r, p) })
-		mux.HandleFunc("GET "+pathPlay+"/{id}/text/{stream}", func(w http.ResponseWriter, r *http.Request) { s.playText(w, r, p) })
 	}
 	a := s.allowance(p.ID)
 	out := http.NewServeMux()
@@ -173,6 +172,7 @@ func (s *Share) Handler(p link.Peer) http.Handler {
 	if plays {
 		// No time limit either. It has limits of its own.
 		out.HandleFunc("GET "+pathPlay+"/{id}", func(w http.ResponseWriter, r *http.Request) { s.play(w, r, p) })
+		out.HandleFunc("GET "+pathPlay+"/{id}/text/{stream}", func(w http.ResponseWriter, r *http.Request) { s.playText(w, r, p) })
 	}
 	return out
 }

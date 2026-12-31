@@ -3022,14 +3022,16 @@ func (h *ItemHandler) ServeSubtitle(w http.ResponseWriter, r *http.Request) {
 	// remux is 25–60s of disk+CPU each) so a fan of distinct-file requests
 	// can't saturate the box; deduped followers share the leader's result.
 	ch := h.subtitleExtract.DoChan(cachePath, func() (any, error) {
+		if mediastore.IsRemote(file.FilePath) {
+			// Another server's work, and it can take as long as it likes: not in the way of
+			// this one's own.
+			return h.remoteText(context.WithoutCancel(r.Context()), file.FilePath, streamIdx, cachePath)
+		}
 		select {
 		case h.subtitleExtractSem <- struct{}{}:
 			defer func() { <-h.subtitleExtractSem }()
 		case <-time.After(2 * time.Minute):
 			return nil, fmt.Errorf("subtitle extraction queue saturated")
-		}
-		if mediastore.IsRemote(file.FilePath) {
-			return h.remoteText(context.WithoutCancel(r.Context()), file.FilePath, streamIdx, cachePath)
 		}
 		return extractEmbeddedSubtitleToCache(file.FilePath, streamIdx, cachePath)
 	})
@@ -3117,7 +3119,7 @@ func (h *ItemHandler) EmbeddedText(ctx context.Context, fileID uuid.UUID, stream
 		return data, nil
 	}
 	// The same work, and the same limits, as for a viewer here (ServeSubtitle).
-	res := <-h.subtitleExtract.DoChan(cachePath, func() (any, error) {
+	done := h.subtitleExtract.DoChan(cachePath, func() (any, error) {
 		select {
 		case h.subtitleExtractSem <- struct{}{}:
 			defer func() { <-h.subtitleExtractSem }()
@@ -3126,11 +3128,16 @@ func (h *ItemHandler) EmbeddedText(ctx context.Context, fileID uuid.UUID, stream
 		}
 		return extractEmbeddedSubtitleToCache(file.FilePath, streamIdx, cachePath)
 	})
-	if res.Err != nil {
-		return nil, res.Err
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err() // it goes on, and is there for the next time
+	case res := <-done:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		data, _ := res.Val.([]byte)
+		return data, nil
 	}
-	data, _ := res.Val.([]byte)
-	return data, nil
 }
 
 // extractEmbeddedSubtitleToCache runs ffmpeg to convert one embedded subtitle

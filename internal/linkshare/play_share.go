@@ -44,11 +44,20 @@ type viewing struct{ viewer, item uuid.UUID }
 // readers is what one linked server is playing from here.
 type readers struct {
 	slots chan struct{}
+	// texts: reading a subtitle out of a film takes all of the film.
+	texts chan struct{}
 	pace  *pacer
 
 	mu      sync.Mutex
 	may     map[viewing]time.Time // until when they may see it
-	playing map[viewing]time.Time // when they last read some of it
+	playing map[viewing]*playing
+}
+
+// playing is a title that somebody is watching: as long as a request for it is open, however
+// slowly it is read, and for a while after.
+type playing struct {
+	open int
+	last time.Time
 }
 
 func (s *Share) readers(p link.Peer) *readers {
@@ -56,7 +65,7 @@ func (s *Share) readers(p link.Peer) *readers {
 	defer s.mu.Unlock()
 	r := s.reading[p.ID]
 	if r == nil {
-		r = &readers{slots: make(chan struct{}, maxReads), may: map[viewing]time.Time{}, playing: map[viewing]time.Time{}}
+		r = &readers{slots: make(chan struct{}, maxReads), texts: make(chan struct{}, 1), may: map[viewing]time.Time{}, playing: map[viewing]*playing{}}
 		r.pace = &pacer{kbps: func(ctx context.Context) int {
 			l, err := s.q.GetLinkLimits(ctx, p.ID)
 			if err != nil {
@@ -69,23 +78,30 @@ func (s *Share) readers(p link.Peer) *readers {
 	return r
 }
 
-// begin counts somebody as playing a title. false when that is one too many.
-func (r *readers) begin(v viewing, most int) bool {
+// begin counts somebody as playing a title, until done. false when that is one too many.
+func (r *readers) begin(v viewing, most int) (done func(), ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	n := 0
-	for k, at := range r.playing {
-		if time.Since(at) > playingFor {
+	for k, p := range r.playing {
+		if p.open == 0 && time.Since(p.last) > playingFor {
 			delete(r.playing, k)
-		} else if k != v {
-			n++
 		}
 	}
-	if _, on := r.playing[v]; !on && most > 0 && n >= most {
-		return false
+	p := r.playing[v]
+	if p == nil {
+		if most > 0 && len(r.playing) >= most {
+			return nil, false
+		}
+		p = &playing{}
+		r.playing[v] = p
 	}
-	r.playing[v] = time.Now()
-	return true
+	p.open++
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		p.open--
+		p.last = time.Now()
+	}, true
 }
 
 // mayPlay finds the file, and checks that this viewer may see its title right now, by the
@@ -173,9 +189,13 @@ func (s *Share) play(w http.ResponseWriter, r *http.Request, p link.Peer) {
 	if p.Kind == link.KindOutpost {
 		most = 0 // its people have limits of their own
 	}
-	if r.Method != http.MethodHead && !rs.begin(v, most) {
-		refuse(w, http.StatusTooManyRequests, mediastore.RefusedStreams)
-		return
+	if r.Method != http.MethodHead {
+		done, ok := rs.begin(v, most)
+		if !ok {
+			refuse(w, http.StatusTooManyRequests, mediastore.RefusedStreams)
+			return
+		}
+		defer done()
 	}
 	info, err := mediastore.StatFile(ctx, s.files.Store, f.FilePath)
 	if err != nil {
@@ -192,7 +212,6 @@ func (s *Share) play(w http.ResponseWriter, r *http.Request, p link.Peer) {
 		if s.stopped(ctx, p, v) {
 			return mediastore.ErrRefused
 		}
-		rs.begin(v, 0)
 		if s.watching.Playing != nil {
 			s.watching.Playing(p, viewer, f.MediaItemID, f.ID, f.FilePath)
 		}
@@ -301,8 +320,18 @@ func (s *Share) playSubtitle(w http.ResponseWriter, r *http.Request, p link.Peer
 }
 
 // playText sends a subtitle stream that is in the file. Reading it out takes all of the
-// file, so that is done here and not over the link.
+// file, so that is done here and not over the link. One at a time for each link, beside
+// everything else that it asks for.
 func (s *Share) playText(w http.ResponseWriter, r *http.Request, p link.Peer) {
+	ctx, cancel := context.WithTimeout(r.Context(), textTime)
+	defer cancel()
+	r = r.WithContext(ctx)
+	done, err := slot(ctx, s.readers(p).texts)
+	if err != nil {
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+		return
+	}
+	defer done()
 	_, f, ok := s.forViewer(w, r, p, true)
 	if !ok {
 		return

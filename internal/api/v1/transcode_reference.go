@@ -73,6 +73,10 @@ func (h *NativeTranscodeHandler) sniffObjectReference(ctx context.Context, store
 }
 
 func (h *NativeTranscodeHandler) sniffObjectReferenceOnce(ctx context.Context, store mediastore.Store, file *media.File) (bool, error) {
+	if mediastore.IsRemote(file.FilePath) {
+		// Always: this also tells whether the linked server sends it now.
+		return mediastore.SniffReference(ctx, store, file.FilePath)
+	}
 	before, err := mediastore.StatFile(ctx, store, file.FilePath)
 	if err != nil {
 		return false, err
