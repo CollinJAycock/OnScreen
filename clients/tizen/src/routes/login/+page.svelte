@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation'; // navigation to pairing screen
+  import { forgetServers } from '#lib/home.ts';
   import { api, ApiError } from '#lib/api/index.ts';
   import OnScreenKeyboard from '#lib/components/OnScreenKeyboard.svelte';
   import { focusable } from '#lib/focus/focusable.ts';
@@ -59,7 +60,7 @@
   async function changeServer() {
     if (changingServer || submitting) return;
     changingServer = true;
-    await api.forgetServer();
+    await forgetServers();
     goto('#/setup');
   }
 

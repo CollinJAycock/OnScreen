@@ -18,6 +18,7 @@
 
   import { onMount, onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
+  import { forgetServers } from '#lib/home.ts';
   import { api, endpoints, type EnabledProvider } from '#lib/api/index.ts';
   import { focusable } from '#lib/focus/focusable.ts';
   import { focusManager } from '#lib/focus/manager.ts';
@@ -112,7 +113,7 @@
   async function changeServer() {
     if (changingServer) return;
     changingServer = true;
-    await api.forgetServer();
+    await forgetServers();
     goto('#/setup');
   }
 

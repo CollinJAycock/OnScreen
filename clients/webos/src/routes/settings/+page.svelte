@@ -10,6 +10,7 @@
 
   import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
+  import { forgetServers, signOut, storedBox } from '#lib/home.ts';
   import { api, endpoints, Unauthorized } from '#lib/api/index.ts';
   import { focusable, focusScope } from '#lib/focus/focusable.ts';
   import { focusManager } from '#lib/focus/manager.ts';
@@ -303,7 +304,7 @@
     // Best-effort — the network call invalidates the refresh token
     // server-side, but `clearTokens()` runs in `finally` so the local
     // session ends cleanly even if the request fails.
-    await api.logout();
+    await signOut();
     goto('#/login');
   }
 
@@ -312,7 +313,7 @@
     signingOut = true;
     // Signs out (tokens cleared) and removes the origin, so the next launch
     // starts at /setup again. Shared with the home screen's Change server.
-    await api.forgetServer();
+    await forgetServers();
     goto('#/setup');
   }
 </script>
@@ -334,7 +335,9 @@
         {/if}
         {#if serverUrl}
           <div class="identity-server">{serverUrl}</div>
-          {#if serverUrl.toLowerCase().startsWith('http://')}
+          {#if api.slot === 'box'}
+            <div class="identity-server">{$i18n('settings.atHome', { name: storedBox()?.name ?? '' })}</div>
+          {:else if serverUrl.toLowerCase().startsWith('http://')}
             <!-- Persistent reminder that this session (password, refresh
                  token) travels in cleartext; fine on a trusted LAN only. -->
             <div class="identity-insecure">{$i18n('settings.insecure')}</div>

@@ -9,6 +9,7 @@
     type HubRowPref,
     type MediaCollection,
   } from '#lib/api/index.ts';
+  import { forgetServers } from '#lib/home.ts';
   import { Unauthorized, collectionCoverPath } from '#lib/api/index.ts';
   import { focusable } from '#lib/focus/focusable.ts';
   import { focusManager } from '#lib/focus/manager.ts';
@@ -145,7 +146,7 @@
     await tick();
     // The dialog's gone: focus back on the button, now "Signing out…".
     focusFirstOf('.message .secondary');
-    await api.forgetServer();
+    await forgetServers();
     goto('#/setup');
   }
 
