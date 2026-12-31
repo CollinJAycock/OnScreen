@@ -160,7 +160,9 @@ const (
 	ReasonRemoved     = "removed"      // reached, and it says that it removed this outpost
 	ReasonWrongServer = "wrong_server" // some other server is at that address
 	ReasonNotOnScreen = "not_onscreen"
-	ReasonDuplicate   = "duplicate" // two copies of the peer are running
+	ReasonNoWebSocket = "no_websocket" // a proxy in front of it doesn't pass WebSockets on
+	ReasonCertificate = "certificate"  // its web address has none that is valid
+	ReasonDuplicate   = "duplicate"    // two copies of the peer are running
 )
 
 type dialError struct {
@@ -183,9 +185,16 @@ func reasonOf(err error) string {
 // TLS 1.3 the dialler's handshake finishes before the listener has judged the
 // dialler's key, so the listener says so explicitly with one byte.
 func (m *Manager) dialPeer(ctx context.Context, address string, typed bool, want Fingerprint, proto string) (*conn, error) {
-	d := m.dialer(typed)
-	raw, err := d.DialContext(ctx, "tcp", address)
-	if err != nil {
+	var raw net.Conn
+	var err error
+	if isWeb(address) {
+		if raw, err = m.dialWeb(ctx, address, typed); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
+		}
+	} else if raw, err = m.dialer(typed).DialContext(ctx, "tcp", address); err != nil {
 		return nil, &dialError{ReasonUnreachable, err}
 	}
 	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })

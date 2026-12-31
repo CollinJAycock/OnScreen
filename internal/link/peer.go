@@ -147,12 +147,15 @@ func (p *peerState) outgoing() *conn { return p.find(true) }
 
 func (p *peerState) connected() bool { return p.find(true) != nil && p.find(false) != nil }
 
-func (p *peerState) setProblem(reason string) {
+// setProblem reports whether it is a new one.
+func (p *peerState) setProblem(reason string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.problem != reason {
-		p.problem, p.problemAt = reason, time.Now()
+	if p.problem == reason {
+		return false
 	}
+	p.problem, p.problemAt = reason, time.Now()
+	return true
 }
 
 func (p *peerState) status() PeerStatus {
@@ -243,7 +246,8 @@ type candidate struct {
 }
 
 // candidates lists where to try a peer: what last worked, what the admin
-// typed, then what the peer told us.
+// typed, then what the peer told us. Web addresses come after all others, even
+// if one worked last: the port may have been opened since, and is faster.
 func candidates(p Peer) []candidate {
 	var out []candidate
 	add := func(a string, typed bool) {
@@ -260,12 +264,21 @@ func candidates(p Peer) []candidate {
 	for _, a := range p.Learned {
 		add(a, false)
 	}
+	slices.SortStableFunc(out, func(a, b candidate) int {
+		switch {
+		case isWeb(a.address) == isWeb(b.address):
+			return 0
+		case isWeb(a.address):
+			return 1
+		}
+		return -1
+	})
 	return out
 }
 
 // worse keeps the more informative of two reasons.
 func worse(a, b string) string {
-	rank := map[string]int{ReasonNoAddress: 0, ReasonUnreachable: 1, ReasonNotOnScreen: 2, ReasonWrongServer: 3, ReasonRefused: 4, ReasonRemoved: 5}
+	rank := map[string]int{ReasonNoAddress: 0, ReasonUnreachable: 1, ReasonNotOnScreen: 2, ReasonNoWebSocket: 3, ReasonCertificate: 4, ReasonWrongServer: 5, ReasonRefused: 6, ReasonRemoved: 7}
 	if rank[b] > rank[a] {
 		return b
 	}
@@ -339,7 +352,10 @@ func (m *Manager) keepConnected(ctx context.Context, p *peerState) {
 			if reasonOf(err) == ReasonRemoved {
 				m.removedByMain(ctx, p)
 			}
-			p.setProblem(reasonOf(err))
+			// Without an address it is always the other side that connects.
+			if reason := reasonOf(err); p.setProblem(reason) && reason != ReasonNoAddress {
+				m.log.InfoContext(ctx, "linked servers: can't connect", "server", p.snapshot().DisplayName(), "err", err)
+			}
 			sleep(backoff())
 		} else if !p.connected() {
 			sleep(m.t.retryMin)
@@ -688,7 +704,6 @@ func (m *Manager) testPort(ctx context.Context, fp Fingerprint, addrs []string) 
 
 // accept runs the link port.
 func (m *Manager) accept(ctx context.Context, ln net.Listener) {
-	conf := listenTLS(m.id)
 	for {
 		raw, err := ln.Accept()
 		if err != nil {
@@ -713,20 +728,24 @@ func (m *Manager) accept(ctx context.Context, ln net.Listener) {
 			_ = raw.Close()
 			continue
 		}
-		go func() {
-			t := tls.Server(raw, conf)
-			hctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
-			err := t.HandshakeContext(hctx)
-			cancel()
-			done()
-			if err != nil {
-				_ = raw.Close()
-				m.log.DebugContext(ctx, "linked servers: refused a connection", "from", ap.Addr().String(), "err", err)
-				return
-			}
-			m.accepted(ctx, t)
-		}()
+		go m.shake(ctx, raw, ap.Addr(), done)
 	}
+}
+
+// shake has a caller prove its key, and goes on with whoever could. done ends its place among
+// those who are doing that.
+func (m *Manager) shake(ctx context.Context, raw net.Conn, from netip.Addr, done func()) {
+	t := tls.Server(raw, listenTLS(m.id))
+	hctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	err := t.HandshakeContext(hctx)
+	cancel()
+	done()
+	if err != nil {
+		_ = raw.Close()
+		m.log.DebugContext(ctx, "linked servers: refused a connection", "from", from.String(), "err", err)
+		return
+	}
+	m.accepted(ctx, t)
 }
 
 // accepted decides what a caller that has proven its key may do. Nothing it

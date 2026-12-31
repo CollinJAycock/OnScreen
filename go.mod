@@ -9,6 +9,7 @@ require (
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/beevik/etree v1.8.1
 	github.com/caarlos0/env/v11 v11.4.2
+	github.com/coder/websocket v1.8.17
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/crewjam/saml v0.6.5
 	github.com/dhowden/tag v0.0.0-20240417053706-3d75831295e8

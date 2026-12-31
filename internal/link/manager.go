@@ -3,6 +3,7 @@ package link
 import (
 	"context"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -82,8 +84,14 @@ type Manager struct {
 	inviteAt time.Time
 	pairing  map[netip.Prefix]int // connections presenting an invite
 
+	// roots are the certificate authorities for web addresses. nil: the system's.
+	roots *x509.CertPool
+
 	mu        sync.Mutex
 	running   bool
+	ctx       context.Context //nolint:containedctx // of Run
+	way       context.Context //nolint:containedctx // of connections that come in at the web address; nil while none may
+	wayOff    context.CancelFunc
 	set       Settings
 	peers     map[Fingerprint]*peerState
 	removed   map[Fingerprint]bool // outposts that an admin removed
@@ -135,11 +143,12 @@ func (m *Manager) Kick() {
 // Run keeps the links up until ctx ends.
 func (m *Manager) Run(ctx context.Context) {
 	m.mu.Lock()
-	m.running = true
+	m.running, m.ctx = true, ctx
 	m.mu.Unlock()
 	defer func() {
 		m.stop()
 		m.mu.Lock()
+		m.setWay(Settings{})
 		m.running = false
 		m.mu.Unlock()
 	}()
@@ -190,6 +199,7 @@ func (m *Manager) sync(ctx context.Context) {
 	if !set.Enabled {
 		m.mu.Lock()
 		m.set, m.listenErr, m.port = set, "", PortCheck{}
+		m.setWay(set)
 		m.mu.Unlock()
 		m.stop()
 		return
@@ -290,6 +300,7 @@ func (m *Manager) listen(ctx context.Context, set Settings) {
 	m.mu.Lock()
 	changed := m.set.Accept != set.Accept || m.set.Port != set.Port || !slices.Equal(m.set.Addresses, set.Addresses)
 	m.set = set
+	m.setWay(set)
 	if changed {
 		m.port = PortCheck{}
 	}
@@ -484,20 +495,28 @@ func (m *Manager) publicPort(set Settings) int {
 
 // ownAddresses is where peers can reach this server, best first: what the
 // admin typed, what the router says, what peers have seen, and this machine's
-// own IPv6 addresses. Whether they work is for the port check to find out.
+// own IPv6 addresses. Web addresses come last, because what goes there takes a
+// way around. Whether they work is for the port check to find out.
 func (m *Manager) ownAddresses(ctx context.Context, set Settings) []string {
 	if !set.Accept {
 		return nil
 	}
 	port := m.publicPort(set)
-	var out []string
+	var out, web []string
 	add := func(a string) {
-		if n, err := NormalizeAddress(a); err == nil && !slices.Contains(out, n) && len(out) < maxAddresses {
+		n, err := NormalizeAddress(a)
+		switch {
+		case err != nil:
+		case isWeb(n):
+			if !slices.Contains(web, n) && len(web) < maxAddresses {
+				web = append(web, n)
+			}
+		case !slices.Contains(out, n) && len(out)+len(web) < maxAddresses:
 			out = append(out, n)
 		}
 	}
 	for _, a := range set.Addresses {
-		if _, _, err := net.SplitHostPort(a); err != nil {
+		if _, _, err := net.SplitHostPort(a); err != nil && !strings.Contains(a, "://") {
 			a = net.JoinHostPort(trimBrackets(a), strconv.Itoa(port))
 		}
 		add(a)
@@ -513,7 +532,7 @@ func (m *Manager) ownAddresses(ctx context.Context, set Settings) []string {
 	for _, ip := range m.local6() {
 		add(net.JoinHostPort(ip.String(), strconv.Itoa(port)))
 	}
-	return out
+	return append(out, web...)
 }
 
 // observed is this server's public address as its peers see it, once two of

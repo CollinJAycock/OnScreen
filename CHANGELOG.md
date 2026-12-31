@@ -114,9 +114,11 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 
 - **Linked servers**: connect your server with an OnScreen server in another
   home. Settings ▸ General ▸ Linked servers makes an invite code; the other
-  admin pastes it, and you approve them. Only one of the two homes needs an
-  open port, addresses can change, and there is no VPN and no company in
-  between. The connection uses post-quantum encryption, and each server
+  admin pastes it, and you approve them. Only one of the two homes has to be
+  reachable: at the web address it has already, with nothing to open in the
+  router, or on a port of its own. Addresses can change, and there is no VPN.
+  The connection uses post-quantum encryption from one server to the other, also
+  through a reverse proxy or a Cloudflare Tunnel, and each server
   accepts only the other's key. Off until you turn it on.
 - **Share libraries over a link**: choose which film, show, anime, cartoon and
   music libraries the other home sees, up to a rating or without certain

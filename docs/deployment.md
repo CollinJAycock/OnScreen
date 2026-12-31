@@ -20,7 +20,7 @@
 | `:7070` | `LISTEN_ADDR` | HTTP/S API + web UI | Public (front with TLS / reverse proxy) |
 | `127.0.0.1:7071` | `METRICS_ADDR` | Prometheus `/metrics` **and unauthenticated `/debug/pprof`** | Loopback by default — keep private. pprof leaks heap/goroutine memory (live tokens), cmdline, and webhook URLs. Only widen behind a firewall. |
 | `:1935` | `RTMP_LISTEN_ADDR` (only with `RTMP_ENABLED=true`; off by default) | RTMP "go live" ingest | Reachable by broadcasters; publishes require a valid stream key. Until a publish is authorized a peer may send at most 64 KiB, and at most 64 such unauthenticated connections are open at once (8 per source IP, or per IPv6 /64); more are hung up on. |
-| `:7369` | `LINK_LISTEN_ADDR` (only while Settings ▸ General ▸ Linked servers lets others connect; off by default) | Other homes' OnScreen servers | Forward it straight to the server: a reverse proxy or CDN in front breaks it, because the two servers check each other's keys. Refuses every caller that isn't a linked server; see [security.md](security.md). |
+| `:7369` | `LINK_LISTEN_ADDR` (only while Settings ▸ General ▸ Linked servers lets others connect; off by default) | Other homes' OnScreen servers | Only needed when they don't connect through the web address. Forward it straight to the server, not through a reverse proxy or CDN. Refuses every caller that isn't a linked server; see [security.md](security.md). |
 | `:7073` | `WORKER_ADDR` (standalone `cmd/worker`) | Transcode-fleet HLS segment server | Requires a `SECRET_KEY`-derived bearer, so every fleet node needs the same `SECRET_KEY`. The embedded worker binds loopback. |
 | `:7368/udp` | `DISCOVERY_PORT` | LAN auto-discovery | Unauthenticated; answers only loopback / private / link-local senders with server name / machine-id / version. Set `DISCOVERY_ENABLED=false` on untrusted L2 segments. |
 
@@ -133,8 +133,33 @@ An empty, zero or unparseable value falls back to the default.
 | `LINK_LISTEN_ADDR` | `:7369` | Where other homes' OnScreen servers connect. Nothing listens until an admin turns on Settings ▸ General ▸ Linked servers and "Let other servers connect here". |
 | `NODE_ADDRESS` | (found out) | Only with more than one server node, or transcode workers that can't reach the media folders: where those reach this node, as `host` or `host:port`. Set it when a node has several networks, or the address it finds isn't reachable from the others. |
 
-Only one of the two homes needs the port. The other one connects out, and
-everything then runs over that connection in both directions.
+Only one of the two homes has to be reachable. The other one connects out, and
+everything then runs over that connection in both directions. There are two ways
+to be reachable, and you can use both:
+
+**Through the web address.** If people already open your server at an address like
+`https://films.example.net`, tick "Through this server's web address". There is
+nothing to open or forward.
+
+- It works through a reverse proxy and through a Cloudflare Tunnel, if they pass
+  WebSocket connections on. Cloudflare and Caddy do so without being asked; for
+  nginx see the `map` block and the two lines with `Upgrade` in the
+  [example below](#reverse-proxy-nginx).
+- The encryption between the two servers runs inside that connection, from one
+  server to the other. The proxy can't read or change what they send.
+- The address has to have a valid certificate, sent with the ones in between (Let's
+  Encrypt's `fullchain.pem`, not `cert.pem`), and must not ask for
+  a sign-in of its own (Cloudflare Access, basic authentication): let
+  `/link/connect` through without one.
+- Films that the other home plays take the same way. Cloudflare's terms restrict
+  video on its network, as they do for your own streams through a Tunnel, and it
+  may be slower than a direct connection.
+- Restarting the proxy interrupts the connection. It comes back by itself, and
+  what is playing goes on.
+
+**On a port of its own.** Faster, because nothing is in between. Where a server has
+both, the port is tried first each time they connect. After opening the port later,
+untick the web address, or the link stays on it until the next time it breaks.
 
 - **Docker:** publish the port (`7369:7369`; the compose files here do). A
   compose file you copied earlier needs that line.
@@ -145,9 +170,13 @@ everything then runs over that connection in both directions.
 - **Changing public address:** use a name that follows it (dynamic DNS) as the
   home's public address. It matters only when the home whose port is open gets
   a new address; the other one can change freely.
-- **More than one server node:** only the active node listens. Put a plain TCP
-  load balancer in front that checks the port, never an HTTP one. The other
-  nodes use its connections, through its ordinary port (`LISTEN_ADDR`). They
+
+In both cases:
+
+- **More than one server node:** only the active node listens on the port. Put a
+  plain TCP load balancer in front that checks it, never an HTTP one. The web
+  address may lead to any node; that one passes the connection on. The other
+  nodes use the active one's connections, through its ordinary port (`LISTEN_ADDR`). They
   find each other's addresses through Valkey; if that doesn't work, set
   `NODE_ADDRESS`.
 - **What others play from here** comes over your upload. On the page of the
@@ -1351,6 +1380,11 @@ upstream onscreen {
     server 127.0.0.1:7070;
 }
 
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+
 server {
     listen 80;
     server_name media.example.com;
@@ -1387,6 +1421,10 @@ server {
 
         proxy_http_version 1.1;
 
+        # WebSocket: only for linked servers and outposts that connect here
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
         # Long timeouts for transcoding streams and the notification
         # event stream (SSE), which stays open as long as a tab is open
         proxy_read_timeout 3600s;
@@ -1400,10 +1438,11 @@ server {
 }
 ```
 
-OnScreen uses no WebSockets. The one long-lived connection is the
-server-sent events stream at `/api/v1/notifications/stream`, which needs
-`proxy_buffering off` (set above; the server also sends
-`X-Accel-Buffering: no`) and a read timeout well above a few minutes.
+Two kinds of connection stay open for long. The server-sent events stream at
+`/api/v1/notifications/stream` needs `proxy_buffering off` (set above; the server
+also sends `X-Accel-Buffering: no`) and a read timeout well above a few minutes.
+And linked servers and outposts that connect through the web address use a
+WebSocket at `/link/connect`; nothing else does.
 
 For a fuller nginx setup, start from `docker/nginx.conf` in the repository. It
 keeps every `proxy_set_header` at server level: nginx drops inherited

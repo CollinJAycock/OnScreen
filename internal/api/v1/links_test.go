@@ -186,7 +186,9 @@ func TestLinks_SettingsAreChecked(t *testing.T) {
 		"private address":  {map[string]any{"enabled": true, "name": "x", "addresses": []string{"192.168.1.5"}}, "LINK_ADDRESS_LOCAL"},
 		"provider address": {map[string]any{"enabled": true, "name": "x", "addresses": []string{"100.70.1.2"}}, "LINK_ADDRESS_LOCAL"},
 		"local name":       {map[string]any{"enabled": true, "name": "x", "addresses": []string{"nas.local"}}, "LINK_ADDRESS_LOCAL"},
-		"a web address":    {map[string]any{"enabled": true, "name": "x", "addresses": []string{"https://home.example.net"}}, "LINK_ADDRESS_INVALID"},
+		"a page":           {map[string]any{"enabled": true, "name": "x", "addresses": []string{"https://home.example.net/films"}}, "LINK_ADDRESS_INVALID"},
+		"not encrypted":    {map[string]any{"enabled": true, "name": "x", "addresses": []string{"http://home.example.net"}}, "LINK_ADDRESS_INVALID"},
+		"at home":          {map[string]any{"enabled": true, "name": "x", "addresses": []string{"https://10.0.0.5"}}, "LINK_ADDRESS_LOCAL"},
 		"too many":         {map[string]any{"name": "x", "addresses": []string{"a.example", "b.example", "c.example", "d.example", "e.example"}}, "VALIDATION"},
 		"port":             {map[string]any{"name": "x", "external_port": 70000}, "VALIDATION"},
 	}
@@ -205,8 +207,8 @@ func TestLinks_SettingsAreChecked(t *testing.T) {
 	}
 	set, mgr := &memLinkSettings{}, &fakeLinkManager{}
 	h := NewLinksHandler(set, newFakeLinkStore(), mgr, "", ":7369", slog.Default())
-	rec, _ := linkReq(t, h.UpdateSettings, http.MethodPut, "", map[string]any{"enabled": true, "name": " Sam's\u202e server ", "accept": true, "addresses": []string{" Home.Example.net ", ""}})
-	if rec.Code != http.StatusOK || set.cfg.Name != "Sam's server" || len(set.cfg.Addresses) != 1 || set.cfg.Addresses[0] != "home.example.net" || mgr.kicks != 1 {
+	rec, _ := linkReq(t, h.UpdateSettings, http.MethodPut, "", map[string]any{"enabled": true, "name": " Sam's\u202e server ", "accept": true, "addresses": []string{" Home.Example.net ", "", "https://Films.Example.net:443/"}})
+	if rec.Code != http.StatusOK || set.cfg.Name != "Sam's server" || strings.Join(set.cfg.Addresses, " ") != "home.example.net https://films.example.net" || mgr.kicks != 1 {
 		t.Errorf("%d %+v kicks=%d", rec.Code, set.cfg, mgr.kicks)
 	}
 }

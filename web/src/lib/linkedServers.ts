@@ -49,6 +49,10 @@ export function linkProblemReason(p: LinkedServer['problem'], tx: Translator = g
       return tx('lib.links.wrongServer');
     case 'not_onscreen':
       return tx('lib.links.notOnScreen');
+    case 'no_websocket':
+      return tx('lib.links.noWebSocket');
+    case 'certificate':
+      return tx('lib.links.certificate');
     default:
       return '';
   }
@@ -95,6 +99,24 @@ export function sharingState(l: LinkTheirLibrary, tx: Translator = get(i18n)): s
   return l.synced_at ? titles : tx('lib.links.stateCopying');
 }
 
+const isWebAddress = (a: string) => /^https:\/\//i.test(a.trim());
+
+/** The web address that others may connect through: the one entered, or else where this page is open, if that can be reached from outside. */
+export function webAddress(addresses: readonly string[], origin: string): string {
+  const entered = addresses.find(isWebAddress);
+  if (entered) return entered.trim();
+  if (!isWebAddress(origin)) return '';
+  const host = new URL(origin).hostname;
+  const name = host.includes('.') && !/\.(local|lan|home|internal)$/.test(host) && !/^[\d.]+$/.test(host);
+  return name ? origin : '';
+}
+
+/** The addresses with the web address among them, or without any. */
+export function withWebAddress(addresses: readonly string[], web: string, on: boolean): string[] {
+  const others = addresses.filter((a) => !isWebAddress(a));
+  return on && web ? [web, ...others] : others;
+}
+
 /** Whether 100.64.0.0/10, a private range or loopback: not reachable from outside. */
 export function isInsideAddress(ip: string | undefined): boolean {
   const m = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(ip ?? '');
@@ -104,13 +126,18 @@ export function isInsideAddress(ip: string | undefined): boolean {
   return a === 10 || a === 127 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b < 128);
 }
 
-export type PortState = 'off' | 'failed' | 'shared' | 'open' | 'closed' | 'unknown' | 'nowhere';
+export type PortState = 'off' | 'failed' | 'shared' | 'open' | 'closed' | 'web_closed' | 'unknown' | 'nowhere';
 
 /** What is known about whether other servers can connect here. */
 export function portState(v: LinksView): PortState {
   if (!v.settings.enabled || !v.settings.accept) return 'off';
+  if (v.port.checked && v.port.open) return 'open';
+  // With a web address alone, whatever the port and the router do doesn't matter.
+  const web = v.reachable.length > 0 && v.reachable.every(isWebAddress);
+  if (web) return v.port.checked ? 'web_closed' : 'unknown';
   if (v.listen_error) return 'failed';
-  if (v.port.checked) return v.port.open ? 'open' : 'closed';
+  if (v.port.checked) return 'closed';
+  if (v.reachable.some(isWebAddress)) return 'unknown';
   // The router's own "public" address is private: the provider puts many
   // homes behind one address, and no port opened here can be reached.
   if (isInsideAddress(v.router?.external_ip)) return 'shared';

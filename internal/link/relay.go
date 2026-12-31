@@ -12,12 +12,15 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 )
 
 // One node of a cluster holds the connections to linked servers (Manager). Relay lets the
@@ -27,20 +30,26 @@ import (
 type Holder interface {
 	Do(ctx context.Context, id uuid.UUID, method, path string, header http.Header, body io.Reader) (*http.Response, error)
 	Check(ctx context.Context, id uuid.UUID)
+	// ServeWeb takes a connection that comes in at WebPath.
+	ServeWeb(w http.ResponseWriter, r *http.Request, from netip.Addr)
 	// Running: this node is the one.
 	Running() bool
 }
 
 const (
-	// RelayPath is where the others ask: RelayPath/{id}.
-	RelayPath = "/internal/link"
+	// RelayPath is where the others ask: RelayPath/{id}. RelayWebPath is where they pass on
+	// what comes in at WebPath.
+	RelayPath    = "/internal/link"
+	RelayWebPath = "/internal/link-connect"
 
 	relayKey   = "link:relay"
 	relayTTL   = 20 * time.Second
 	relayEvery = 5 * time.Second
 	// relayFor is how long an address is used again, and relayFresh how old a request may
 	// be: the clocks of two nodes aren't the same.
-	relayFor   = 3 * time.Second
+	relayFor = 3 * time.Second
+	// relayFind is how long finding it may take.
+	relayFind  = 2 * time.Second
 	relayFresh = time.Minute
 	relayBody  = 32 << 20
 
@@ -50,8 +59,10 @@ const (
 	headerRelayGone   = "X-Onscreen-Relay-Gone"
 	// relayed begins the headers that are meant for the linked server.
 	relayed = "X-Onscreen-Relay-Header-"
-	// relayCheck in place of a path has the connection looked at.
-	relayCheck = "check"
+	// relayCheck in place of a path has the connection looked at, and relayConnect with an
+	// address means a connection from there.
+	relayCheck   = "check"
+	relayConnect = "connect "
 )
 
 // Relay makes requests to linked servers from any node. It implements the same as Manager
@@ -105,15 +116,21 @@ func (r *Relay) Run(ctx context.Context) {
 	}
 }
 
-// find returns the node that holds the connections, "" when there is none.
+// find returns the node that holds the connections, "" when there is none. What it finds is
+// for everyone, so it doesn't matter whether the one who asked is still there.
 func (r *Relay) find(ctx context.Context) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.kv == nil || r.now().Sub(r.at) < relayFor {
 		return r.holder
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), relayFind)
+	defer cancel()
 	a, err := r.kv.Get(ctx, relayKey)
-	if err != nil || r.address != nil && a == r.address() {
+	switch {
+	case err != nil && !errors.Is(err, redis.Nil):
+		a = r.holder // most likely it still is
+	case err != nil, r.address != nil && a == r.address():
 		a = "" // it was this one until a moment ago
 	}
 	r.holder, r.at = a, r.now()
@@ -252,4 +269,68 @@ func (r *Relay) Serve(w http.ResponseWriter, req *http.Request, id uuid.UUID) {
 			panic(http.ErrAbortHandler) // so that nobody takes it for all of it
 		}
 	}
+}
+
+// Connect takes a connection at WebPath. The web address of a cluster leads to any of its
+// nodes, and this one passes it on to the one that holds the links.
+func (r *Relay) Connect(w http.ResponseWriter, req *http.Request) {
+	from, err := callerOf(req)
+	if err != nil {
+		http.NotFound(w, req)
+		return
+	}
+	if r.links.Running() {
+		r.links.ServeWeb(w, req, from)
+		return
+	}
+	node := r.find(req.Context())
+	if node == "" {
+		http.NotFound(w, req)
+		return
+	}
+	if !webRequest(w, req) {
+		return
+	}
+	path := relayConnect + from.String()
+	at := strconv.FormatInt(r.now().Unix(), 10)
+	ctx, cancel := context.WithTimeout(req.Context(), handshakeTimeout)
+	defer cancel()
+	there, res, err := websocket.Dial(ctx, node+RelayWebPath, &websocket.DialOptions{ //nolint:bodyclose // it leaves none to close
+		Subprotocols: []string{webProtocol}, CompressionMode: websocket.CompressionDisabled, HTTPClient: r.client,
+		HTTPHeader: http.Header{headerRelayPath: {path}, headerRelaySigned: {at + "." + r.sign(http.MethodGet, uuid.Nil, path, at, "")}},
+	})
+	if err != nil {
+		status := http.StatusBadGateway
+		if res != nil && res.StatusCode >= 400 && res.StatusCode < 500 {
+			status = res.StatusCode // it is turned off there, or there are too many
+		}
+		http.Error(w, "not available", status)
+		return
+	}
+	inside := newWebConn(there, nil)
+	defer inside.Close()
+	here, err := websocket.Accept(w, req, &websocket.AcceptOptions{Subprotocols: []string{webProtocol}, CompressionMode: websocket.CompressionDisabled})
+	if err != nil {
+		return // it has answered
+	}
+	outside := newWebConn(here, nil)
+	defer outside.Close()
+	go func() {
+		defer outside.Close()
+		defer inside.Close()
+		_, _ = io.Copy(outside, inside)
+	}()
+	_, _ = io.Copy(inside, outside)
+}
+
+// ServeConnect takes what another node passes on: RelayWebPath.
+func (r *Relay) ServeConnect(w http.ResponseWriter, req *http.Request) {
+	path := req.Header.Get(headerRelayPath)
+	address, ok := strings.CutPrefix(path, relayConnect)
+	from, err := netip.ParseAddr(address)
+	if !ok || err != nil || !r.signed(req, uuid.Nil, path) || !r.links.Running() {
+		http.NotFound(w, req)
+		return
+	}
+	r.links.ServeWeb(w, req, from)
 }

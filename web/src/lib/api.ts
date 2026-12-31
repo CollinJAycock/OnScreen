@@ -2805,7 +2805,7 @@ export interface LinkSettings {
 
 export type LinkStatus = 'awaiting_approval' | 'awaiting_peer' | 'active' | 'ended';
 export type LinkProblem =
-  | 'no_address' | 'unreachable' | 'refused' | 'wrong_server' | 'not_onscreen' | 'duplicate';
+  | 'no_address' | 'unreachable' | 'refused' | 'wrong_server' | 'not_onscreen' | 'no_websocket' | 'certificate' | 'duplicate';
 
 export interface LinkedServer {
   id: string;

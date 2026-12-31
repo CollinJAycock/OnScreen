@@ -1207,13 +1207,16 @@ func TestCleanVersion(t *testing.T) {
 func TestNormalizeAddress(t *testing.T) {
 	for in, want := range map[string]string{
 		"Home.Example.net": "home.example.net:7369", "home.example.net:443": "home.example.net:443", " 203.0.113.7 ": "203.0.113.7:7369",
+		"https://Films.example.net": "https://films.example.net", " HTTPS://films.example.net:443/ ": "https://films.example.net", "https://films.example.net:8443": "https://films.example.net:8443",
+		"http://192.168.1.20:7070": "http://192.168.1.20:7070", "https://[2001:db8::7]:8443/": "https://[2001:db8::7]:8443",
 		"2001:db8::7": "[2001:db8::7]:7369", "[2001:db8::7]": "[2001:db8::7]:7369", "[2001:db8::7]:8000": "[2001:db8::7]:8000", "::ffff:203.0.113.7": "203.0.113.7:7369",
 	} {
 		if got, err := NormalizeAddress(in); err != nil || got != want {
 			t.Errorf("%q = %q, %v; want %q", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"", "https://home.example.net", "user@host", "home.example.net:0", "home.example.net:99999", "a b", "-x.example", "300.1.1.1", "home..net", "[::1", "x:y:z"} {
+	for _, bad := range []string{"", "https://home.example.net/onscreen", "https://user:pass@home.example.net", "https://home.example.net/?a=b", "https://home.example.net/#a", "https://", "https:///x",
+		"ftp://home.example.net", "javascript://home.example.net", "https://home.example.net:99999", "https://-x.example", "https://home.example.net\r\nHost: x", "https://home%2eexample.net", "user@host", "home.example.net:0", "home.example.net:99999", "a b", "-x.example", "300.1.1.1", "home..net", "[::1", "x:y:z"} {
 		if got, err := NormalizeAddress(bad); err == nil {
 			t.Errorf("%q accepted as %q", bad, got)
 		}
@@ -1221,8 +1224,9 @@ func TestNormalizeAddress(t *testing.T) {
 }
 
 func TestPublicOnly_DropsWhatAPeerMayNotSend(t *testing.T) {
-	got := publicOnly([]string{"192.168.1.1:80", "10.0.0.66", "127.0.0.1", "169.254.169.254:80", "100.101.102.103", "::1", "fd00::1", "fe80::1", "localhost", "router", "0.0.0.0", "203.0.113.7", "203.0.113.7:7369", "home.example.net"})
-	if want := []string{"203.0.113.7:7369", "home.example.net:7369"}; !slices.Equal(got, want) {
+	got := publicOnly([]string{"192.168.1.1:80", "10.0.0.66", "127.0.0.1", "169.254.169.254:80", "100.101.102.103", "::1", "fd00::1", "fe80::1", "localhost", "router", "0.0.0.0", "203.0.113.7", "203.0.113.7:7369", "home.example.net",
+		"https://films.example.net/", "http://films.example.net", "https://192.168.1.1", "https://localhost:7070", "https://nas"})
+	if want := []string{"203.0.113.7:7369", "home.example.net:7369", "https://films.example.net"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 	many := make([]string, 50)

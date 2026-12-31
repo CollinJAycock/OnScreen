@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LinkedServer, LinkOwnLibrary, LinksView, LinkTheirLibrary } from './api';
-import { isInsideAddress, linkedFromText, linkProblem, linkStateLabel, linkTone, portState, sharesToSave, sharingState } from './linkedServers';
+import { isInsideAddress, linkedFromText, linkProblem, linkStateLabel, linkTone, portState, sharesToSave, sharingState, webAddress, withWebAddress } from './linkedServers';
 
 const link = (o: Partial<LinkedServer>) => ({ status: 'active', connected: false, ...o }) as LinkedServer;
 const view = (o: Partial<LinksView>) =>
@@ -82,6 +82,15 @@ describe('portState', () => {
     expect(portState(view({ reachable: ['home.example.net:7369'] }))).toBe('unknown');
     expect(portState(view({}))).toBe('nowhere');
   });
+  it('with a web address, the port and the router do not matter', () => {
+    const web = { reachable: ['https://films.example.net'], router: { external_ip: '100.72.1.9' } as LinksView['router'], listen_error: 'in use' };
+    expect(portState(view(web))).toBe('unknown');
+    expect(portState(view({ ...web, port: { checked: true, open: true } }))).toBe('open');
+    expect(portState(view({ ...web, port: { checked: true, open: false } }))).toBe('web_closed');
+    const both = { ...web, reachable: ['home.example.net:7369', 'https://films.example.net'], listen_error: '' };
+    expect(portState(view(both))).toBe('unknown');
+    expect(portState(view({ ...both, port: { checked: true, open: false } }))).toBe('closed');
+  });
   it('a test from outside beats what the router says', () => {
     expect(portState(view({ port: { checked: true, open: true }, router: { external_ip: '10.0.0.1' } as LinksView['router'] }))).toBe('open');
   });
@@ -90,4 +99,21 @@ describe('portState', () => {
 describe('isInsideAddress', () => {
   it.each(['10.1.2.3', '172.16.0.1', '192.168.1.1', '100.64.0.1', '100.127.255.1', '127.0.0.1'])('%s', (ip) => expect(isInsideAddress(ip)).toBe(true));
   it.each(['100.63.0.1', '100.128.0.1', '172.32.0.1', '203.0.113.7', '2001:db8::1', '', undefined])('%s', (ip) => expect(isInsideAddress(ip)).toBe(false));
+});
+
+describe('webAddress', () => {
+  it('is the one that was entered, or else where the page is open', () => {
+    expect(webAddress(['home.example.net', 'https://films.example.net'], 'https://other.example.net')).toBe('https://films.example.net');
+    expect(webAddress(['home.example.net'], 'https://films.example.net:8443')).toBe('https://films.example.net:8443');
+  });
+  it('is none when that only works at home, or is not encrypted', () => {
+    for (const origin of ['http://films.example.net', 'https://nas', 'https://nas.local', 'https://10.0.0.5:7070', 'https://localhost:7070']) {
+      expect(webAddress([], origin)).toBe('');
+    }
+  });
+  it('is put with the others, and taken out again', () => {
+    expect(withWebAddress(['home.example.net'], 'https://films.example.net', true)).toEqual(['https://films.example.net', 'home.example.net']);
+    expect(withWebAddress(['https://old.example.net', 'home.example.net'], 'https://films.example.net', true)).toEqual(['https://films.example.net', 'home.example.net']);
+    expect(withWebAddress(['https://films.example.net', 'home.example.net'], 'https://films.example.net', false)).toEqual(['home.example.net']);
+  });
 });

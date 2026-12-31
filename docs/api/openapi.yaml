@@ -6673,9 +6673,10 @@ paths:
     put:
       summary: Change the linked-servers setting (admin)
       description: |
-        `accept` opens the link port (`LINK_LISTEN_ADDR`) so others can
-        connect here. `addresses` are this server's public names or
-        addresses, at most four. Audited as `settings.update`. Not available
+        `accept` lets others connect here, on the link port
+        (`LINK_LISTEN_ADDR`) and, while an `https://` address is among
+        `addresses`, through that (`/link/connect`). `addresses` are this
+        server's public names or addresses, at most four. Audited as `settings.update`. Not available
         to API keys.
       tags: [Settings]
       requestBody:
@@ -10574,8 +10575,8 @@ components:
       properties:
         enabled:       { type: boolean }
         name:          { type: string, maxLength: 64, description: What the other home sees. }
-        accept:        { type: boolean, description: Open the link port so others can connect here. }
-        addresses:     { type: array, maxItems: 4, items: { type: string }, example: [home.example.net] }
+        accept:        { type: boolean, description: Let others connect here, on the link port and through the web address. }
+        addresses:     { type: array, maxItems: 4, items: { type: string }, example: ['https://films.example.net', home.example.net], description: 'Where others can connect: this server''s web address (https://), or a host with the link port forwarded to it.' }
         map_port:      { type: boolean, description: Ask the router to forward the port. }
         external_port: { type: integer, minimum: 0, maximum: 65535, description: '0 = the link port itself.' }
     LinkInvite:
@@ -10603,7 +10604,7 @@ components:
         address:           { type: string }
         since:             { type: string, format: date-time }
         rtt_ms:            { type: integer }
-        problem:           { type: string, enum: [no_address, unreachable, refused, wrong_server, not_onscreen, duplicate] }
+        problem:           { type: string, enum: [no_address, unreachable, refused, wrong_server, not_onscreen, no_websocket, certificate, duplicate] }
         problem_at:        { type: string, format: date-time }
     OutpostAccount:
       type: object
