@@ -191,4 +191,32 @@ describe('the box at home', () => {
     expect(silent).toHaveBeenCalledWith('box');
     off();
   });
+
+  it('is told when the box takes long, and the request goes on', async () => {
+    const silent = vi.fn();
+    const off = onSilent(silent);
+    vi.useFakeTimers();
+    let answer!: () => void;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((done) => { answer = () => done(ok({ here: true })); })));
+    for (const slot of ['box', 'main'] as const) {
+      servers[slot].setOrigin(slot === 'box' ? BOX : MAIN);
+      const got = servers[slot].get('/api/v1/hub');
+      await vi.advanceTimersByTimeAsync(2900);
+      expect(silent).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(3000);
+      // A slow main server is no reason to look for another one.
+      expect(silent.mock.calls).toEqual(slot === 'box' ? [['box']] : []);
+      answer();
+      expect(await got).toEqual({ here: true });
+      silent.mockClear();
+    }
+    // Answered in time: nobody asks.
+    const quick = servers.box.get('/api/v1/hub');
+    await vi.advanceTimersByTimeAsync(1000);
+    answer();
+    await quick;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(silent).not.toHaveBeenCalled();
+    off();
+  });
 });
