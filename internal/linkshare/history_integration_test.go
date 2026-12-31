@@ -20,6 +20,7 @@ import (
 
 	"github.com/onscreen/onscreen/internal/db/gen"
 	"github.com/onscreen/onscreen/internal/domain/watchlimit"
+	"github.com/onscreen/onscreen/internal/link"
 )
 
 // diary is an outpost and its main server that exchange what is watched. Everything is
@@ -66,7 +67,9 @@ func newDiary(t *testing.T, films ...string) *diary {
 func (x *diary) main() *pgxpool.Pool { return x.rig.b }
 
 // ago says when something was, in whole hours.
-func ago(t time.Time) string { return fmt.Sprintf("%dh ago", int(time.Since(t).Round(time.Hour).Hours())) }
+func ago(t time.Time) string {
+	return fmt.Sprintf("%dh ago", int(time.Since(t).Round(time.Hour).Hours()))
+}
 
 // restart is one of the outpost.
 func (x *diary) restart() {
@@ -737,6 +740,53 @@ func TestHistory_AsksWhatToKeep(t *testing.T) {
 	wants("a mark on the main server", true)
 	home.mark("ben", "Alien", "unwatched")
 	wants("a mark at home", true)
+}
+
+// Somebody can have two outposts, at home and in a cabin. What they do on one gets to the
+// other by way of the main server.
+func TestHistory_TwoOutposts(t *testing.T) {
+	t.Parallel()
+	x := newDiary(t, "Alien", "Brazil")
+	home := x.atHome()
+	cabin := link.Peer{Kind: link.KindOutpost, Status: link.StatusActive}
+	cabin.ID = query[uuid.UUID](t, x.main(), `INSERT INTO links (peer_fingerprint, peer_name, kind, status) SELECT decode(repeat('ab', 32), 'hex'), 'Cabin', 'outpost', 'active' RETURNING id`)
+	x.exec(x.main(), `INSERT INTO link_accounts (link_id, user_id) VALUES ($1, $2)`, cabin.ID, x.people["anna"])
+	after := int64(0)
+	hears := func() []string {
+		t.Helper()
+		w := &wire{share: x.wire.share, peer: cabin}
+		var in historyReply
+		s := NewSyncer(x.a, x.sync.links, w, x.sync.libraries, nil, Hooks{}, x.sync.log)
+		if _, err := s.ask(t.Context(), cabin.ID, http.MethodPost, pathHistory, historyRequest{After: &after}, &in, 1<<20); err != nil {
+			t.Fatal(err)
+		}
+		after = in.Next
+		var out []string
+		for _, c := range in.Changes {
+			out = append(out, fmt.Sprintf("%s %s %v", query[string](t, x.main(), `SELECT username FROM users WHERE id = $1`, c.Person), c.Kind, c.Gone))
+		}
+		slices.Sort(out)
+		return out
+	}
+	hears()
+	home.watch("anna", "Alien", "stop", 95)
+	home.like("anna", "Brazil", true)
+	home.like("ben", "Brazil", true) // who has nothing to do with the cabin
+	list := home.list("anna", "Evenings", "Alien")
+	x.swapAll()
+	if got := strings.Join(hears(), ", "); got != "anna event false, anna favorite false, anna list false, anna listed false, anna progress false" {
+		t.Errorf("the cabin hears: %s", got)
+	}
+	home.like("anna", "Brazil", false)
+	home.remove(list, "Alien")
+	x.swapAll()
+	if got := strings.Join(hears(), ", "); got != "anna favorite true, anna listed true" {
+		t.Errorf("and later: %s", got)
+	}
+	x.swapAll()
+	if got := hears(); len(got) != 0 {
+		t.Errorf("and without anything new: %s", got)
+	}
 }
 
 // A main server that was restored from a backup gets back what it doesn't know any more.

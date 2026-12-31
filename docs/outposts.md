@@ -117,6 +117,29 @@ takes a graphics unit or a fast processor. At its first start the box converts t
 clips to find out how fast it is, and goes by that. A title it can't convert fast enough
 doesn't play on that TV from the box, and the page says so beforehand.
 
+## What you watch
+
+It's the same on the box and on your server: where everybody is in a film or a show, what
+they marked as watched, their history, ratings, favorites, watchlist and playlists. Begin a
+film at home, and go on with it on your phone somewhere else.
+
+- **While online,** what happens at home is on your server within a few seconds, and the
+  other way round within half a minute.
+- **Without internet** everything goes on. When the connection is back, the two are put
+  together: for each title the later one counts, whether that was at home or elsewhere.
+  Titles added to the same playlist on both sides are all on it.
+- **What is kept moves on** with what was watched at home: the next episodes come by
+  themselves.
+- **Trakt, Last.fm and ListenBrainz** hear of it from your server, with the time it was
+  watched, also when that was days ago. (Last.fm takes nothing older than two weeks.)
+  They are linked there, not on the box.
+- **Children's viewing hours** apply at home too, by the time zone of the box (`TZ`), and
+  time watched there and elsewhere counts together. Without internet, the box goes by what
+  it knew last.
+
+A new box, or somebody new in the household, gets what they did before as well: all of it,
+and of the history the latest 2,000 plays.
+
 ## Signing in
 
 | | While online | Without internet |
@@ -137,14 +160,14 @@ password signs the account out on the outpost, and so does "Sign out everywhere"
 
 - **Lost or stolen:** remove the outpost on your server, and have the household change
   their passwords. The box holds hashes of the ones entered on it, and deletes them
-  when it next gets online. If it never does, they stay on it.
+  when it next gets online. If it never does, they stay on it. Until you remove it, whoever
+  controls the box can also change what the household has watched, rated and listed.
 - **Without contact for 60 days** the box stops playing until it's connected again. You
   can change the days on your server; 0 turns that off.
 - **A wrong clock** is fine. Boxes without a battery often start with an old date and
-  put it right once they are online; sign-ins survive that. If it's put right by more than
-  four hours while a film is being converted, that film stops once; press Play again.
-- **Children's viewing hours** apply on the box as well, in its own time zone (`TZ`). Time
-  watched there and elsewhere isn't added up yet.
+  put it right once they are online; sign-ins survive that, and what was watched meanwhile
+  gets the right time. If it's put right by more than four hours while a film is being
+  converted, that film stops once; press Play again.
 - **Downloads** to a phone come from your server, not from the box.
 - **The files aren't encrypted.** Whoever has the box can copy them, which is why you can
   leave out libraries.

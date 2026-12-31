@@ -1001,6 +1001,13 @@ re-read the real admin's session.
   is deleted from the box as soon as that is known, and that person's streams end. After
   60 days without contact (set by the admin) nothing plays. All of this binds the
   program, not somebody who takes the disk out: the files are originals, not encrypted.
+- **What people watch goes both ways** (`/link/v1/history`), only for the accounts of that
+  household and their profiles, and only about titles in libraries that they can open: the
+  ids of others are ignored, and the box isn't told about them. A playlist can be changed
+  only by a box of its owner. A request has at most 1,000 changes; each one is checked,
+  nothing is later than now, and one box has one request at a time. So a tampered box can
+  change the history, ratings and lists of its own household, and can say that a child
+  watched less than they did; nothing of anybody else's.
 - **Only the one who looks after the box** changes its limits and the main server's
   address, and disconnects it. The address can't lead to another server: the box goes by
   the key. Its page shows others only titles that they may see, and counts the rest.

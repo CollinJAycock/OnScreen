@@ -1,8 +1,8 @@
 # Outposts: design
 
-Status: **draft 4, 2026-12-31.** All questions are [decided](#decisions). Phases 0
-and 1 are in main, and phase 2 is built: [outposts.md](outposts.md) is the guide. Next:
-phase 3, history.
+Status: **draft 5, 2026-12-31.** All questions are [decided](#decisions). Phases 0
+to 2 are in main, and phase 3 is built: [outposts.md](outposts.md) is the guide. Next:
+phase 4, playing from the main server what the box doesn't have.
 
 An outpost is a small OnScreen server in someone's home. It belongs to one
 **household** with accounts on your server, and keeps part of what they can
@@ -210,11 +210,16 @@ Both sides record what's watched, and exchange it as soon as they can.
 
 - **Every event has its own id,** so one that is sent twice counts once.
 - **The latest position wins.** "Watched" and "not watched" go by when they were
-  set.
+  set, and so do ratings, favorites, the watchlist, and each title of a playlist: also
+  that something was taken away.
 - **The outpost's clock may be wrong.** Small boxes such as a Raspberry Pi often
   have no battery for it, and after a power cut without internet they start at
-  an old date. So events are numbered as well, and the two clocks are compared
-  before events are taken over.
+  an old date. So the box's time goes on evenly from the last one it knew, however the
+  clock is set. The two clocks are compared before anything is sent, and what was
+  noted since they last were is moved by the difference.
+- **Changes are numbered** on each side, and each asks for what comes after the last
+  number it has. After a restore from a backup the numbers don't fit any more; then
+  both say everything again, as they do once a week.
 - **Scrobbles** to Trakt, Last.fm and ListenBrainz go out from the main server
   only, with the original time.
 - **Watch limits** for children apply offline with what the outpost knows. Time
@@ -264,8 +269,8 @@ Each is its own pull request, off by default until all of them are in.
 | Phase | Contents | Size |
 |---|---|---|
 | **0. Linked servers, phase 2** | The catalog copy. In main since 2026-12-30 (#447) | L |
-| **1. Pair** | The outpost setting and its first page, a link with a list of accounts, the catalog with who may see what, signing in on- and offline | L |
-| **2. Keep and play** | The lists, taking turns, copying, space, playing from the box, the check for each TV, lists while offline | L |
+| **1. Pair** | The outpost setting and its first page, a link with a list of accounts, the catalog with who may see what, signing in on- and offline. In main since 2026-12-30 (#448) | L |
+| **2. Keep and play** | The lists, taking turns, copying, space, playing from the box, the check for each TV, lists while offline. In main since 2026-12-31 (#449) | L |
 | **3. History** | Both ways, clocks, scrobbles, limits | M |
 | **4. From the main server** | Playing what the box doesn't have or can't convert. The same work as phases 3 and 4 of linked servers: reading through the link, and converting on the other side | L |
 | **5. Later** | A phone that switches between outpost and main server by itself; filling the box from a USB disk | M |
@@ -306,8 +311,22 @@ finished along the way.
   a third party. On an outpost it shows them, as it shows the same titles when it is
   connected to the main server directly: they come from the household's own server.
   Amazon hasn't been asked.
-- For phase 3: pins and lists come from the main server, so what is watched on the outpost
-  only moves them on once history goes both ways.
+
+## Found while building phase 3
+
+- **Triggers note the changes,** not the code that makes them. So a new page, an import or a
+  merge of two titles can't forget to. For people without an outpost they do nothing. A
+  progress report of somebody who has one takes 0.1 ms longer.
+- **A title that goes takes nothing along.** When a library is taken from an outpost, its
+  rows go there, and with them favorites and ratings. That isn't something anybody did, so
+  the main server isn't told, and it sends them again when the title is back.
+- **The clocks of a database and its server** differ by a little, and so do those of any two
+  computers. Differences of up to two seconds are left alone, and nobody's times are changed
+  because they are a few seconds ahead: the same thing would then have two times.
+- **Restarted several times without internet, with a wrong clock:** only the time since the
+  last start can be put right exactly. What was watched before keeps its order.
+- **A box that was away for long** needs up to a minute to connect again, since it tries less
+  and less often. Then it has sent everything within a second or two.
 
 ## Found while building phase 2
 
