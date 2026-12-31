@@ -202,6 +202,39 @@ func TestItemGet_Success(t *testing.T) {
 
 // The readers choose by the container. An older scan can have stored "mjpeg" for a book
 // with uncompressed pictures, and the comic reader opened an EPUB then.
+// An outpost says what a title is called on the main server, where downloads
+// come from; other servers say nothing of the kind.
+func TestItemGet_MainItemID(t *testing.T) {
+	id, there := uuid.New(), uuid.New()
+	get := func(h *ItemHandler) (string, bool) {
+		rec := httptest.NewRecorder()
+		h.Get(rec, withItemParam(httptest.NewRequest("GET", "/api/v1/items/"+id.String(), nil), "id", id.String()))
+		var resp struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %v", rec.Code, err)
+		}
+		got, ok := resp.Data["main_item_id"].(string)
+		return got, ok
+	}
+	handler := func() *ItemHandler {
+		return newItemHandler(&mockItemMedia{item: &media.Item{ID: id, Title: "Film", Type: "movie"}})
+	}
+	if got, ok := get(handler()); ok {
+		t.Errorf("not an outpost: %q", got)
+	}
+	known := true
+	h := handler().WithMainItem(func(_ context.Context, item uuid.UUID) (uuid.UUID, bool) { return there, known && item == id })
+	if got, _ := get(h); got != there.String() {
+		t.Errorf("on an outpost: got %q, want %s", got, there)
+	}
+	known = false
+	if got, ok := get(h); ok {
+		t.Errorf("a title that isn't from the main server: %q", got)
+	}
+}
+
 func TestItemGet_BookFormat(t *testing.T) {
 	mjpeg, matroska := "mjpeg", "matroska"
 	for _, tc := range []struct {

@@ -199,7 +199,8 @@ password signs the account out on the outpost, and so does "Sign out everywhere"
   put it right once they are online; sign-ins survive that, and what was watched meanwhile
   gets the right time. If it's put right by more than four hours while a film is being
   converted, that film stops once; press Play again.
-- **Downloads** to a phone come from your server, not from the box.
+- **Downloads** to a phone come from your server, not from the box. The Download button is there
+  at home too, and needs internet.
 - **The files aren't encrypted.** Whoever has the box can copy them, which is why you can
   leave out libraries.
 - **Backups** aren't needed. A new box gets everything again.

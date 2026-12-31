@@ -327,6 +327,12 @@ func (s *linkedServers) server(ctx context.Context, id uuid.UUID) v1.LinkedInfo 
 	return s.byLink[id]
 }
 
+// OnMain returns what a title is called on the server it comes from.
+func (s *linkedServers) OnMain(ctx context.Context, item uuid.UUID) (uuid.UUID, bool) {
+	there, err := s.q.GetRemoteID(ctx, item)
+	return there.RemoteID, err == nil
+}
+
 // LibraryOf returns the linked server's library that a library, title or file
 // belongs to; false when it is this server's own, or unknown.
 func (s *linkedServers) LibraryOf(ctx context.Context, id uuid.UUID) (uuid.UUID, bool, error) {
