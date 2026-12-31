@@ -7,6 +7,7 @@ one interpreter uses."""
 import ipaddress
 import json
 import re
+import socket
 import threading
 import time
 import urllib.parse
@@ -419,6 +420,28 @@ def test_asking_about_the_box_keeps_the_main_sign_in_alive(two):
     assert used == ["refresh-anna-1"]
     assert h.main.store.load()["refresh_token"] == "refresh-anna-2"
     assert h.box.store.load()["refresh_token"] == "refresh-anna-1"
+
+
+def test_a_box_without_power_is_noticed_soon_and_a_slow_answer_is_waited_for(two, monkeypatch):
+    asked = []
+
+    def connect(address, timeout=None, *_args, **_kwargs):
+        asked.append(timeout)
+        raise socket.timeout("timed out")  # nobody there to refuse it
+
+    box = api.Client(two.box.url, api.MemoryTokenStore(pair("anna")), opener=api.direct_opener())
+    with monkeypatch.context() as m:
+        m.setattr(socket, "create_connection", connect)
+        assert box.request(*HUB).status == 0
+    assert asked == [api.NEAR_SEC]
+
+    def slowly(_req):
+        time.sleep(0.6)
+        return 200, {"data": {"here": True}}
+
+    monkeypatch.setattr(api, "NEAR_SEC", 0.2)
+    two.box.routes[HUB] = slowly
+    assert box.request(*HUB).data == {"here": True}
 
 
 def test_signed_out_on_the_main_server_is_signed_out_on_the_box(two):

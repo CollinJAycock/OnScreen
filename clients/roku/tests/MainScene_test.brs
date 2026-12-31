@@ -17,6 +17,7 @@ sub Main()
     testElsewhere()
     testUnderThePlayer()
     testSilent()
+    testSlow()
     testRejected()
     testDeepLink()
     testTransfer()
@@ -181,6 +182,45 @@ sub testSilent()
     request()
     m.house.RunTasks()
     runStr("the main server gives no answer: the box", screen(scene) + using(), "HomeScenebox")
+end sub
+
+' The box takes long: it's asked whether it's there, and the request goes on.
+sub testSlow()
+    signInOnBoth()
+    scene = launch()
+    m.house.RunTasks()
+    scene.callFunc("navigateToWithItem", "DetailScene", "x")
+    m.house.Set("speed", 50)
+    m.house.Set("late", 5000)
+    m.house.Clear()
+    request()
+    runStr("a slow box: not asked yet", asked("hello").ToStr(), "0")
+    m.house.RunTasks()
+    runBool("a slow box is asked whether it's there", asked("hello") > 0, true)
+    runStr("it is: nothing changes", screen(scene) + using(), "DetailScenebox")
+
+    m.house.Set("late", 2000)
+    m.house.Clear()
+    request()
+    m.house.RunTasks()
+    runStr("an answer in time: nobody asks", asked("hello").ToStr(), "0")
+
+    ' It lost its power: nothing answers any more.
+    m.house.Set("late", 0)
+    m.house.Set("up", false)
+    m.house.Set("hangs", true)
+    request()
+    m.house.RunTasks()
+    runStr("it isn't there: the main server", screen(scene) + using(), "HomeScenemain")
+
+    ' A slow main server is no reason to look for another one.
+    m.house.Set("up", true)
+    m.house.Set("hangs", false)
+    m.house.Set("late", 5000)
+    m.house.Clear()
+    request()
+    m.house.RunTasks()
+    runStr("a slow main server", asked("hello").ToStr() + using(), "0main")
 end sub
 
 sub testRejected()

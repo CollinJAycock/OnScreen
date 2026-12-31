@@ -4,8 +4,9 @@
 // ask for it.
 //
 // A transfer goes to globalThis.rokuServe({ method, url, headers, body }),
-// which answers { code, body, ip } like a server, or null for one that never
-// answers (tests/support/household.cjs).
+// which answers { code, body, ip, late } like a server (late: after so many
+// milliseconds), or null for one that never answers
+// (tests/support/household.cjs).
 //
 // A Task whose control is set to RUN waits until the test has it run (runTasks),
 // so a test decides what happens before it is done.
@@ -39,8 +40,10 @@ class Component extends BrsComponent {
 const str = (s) => new BrsString(s);
 const yes = BrsBoolean.True;
 
-// Nobody has to wait here.
+// Nobody has to wait here. A test can have time go by faster for wait().
+globalThis.rokuSpeed = 1;
 stdlib.Sleep.call = () => BrsInvalid.Instance;
+stdlib.Wait.call = (interpreter, ms, port) => port.wait(interpreter, ms.getValue() / globalThis.rokuSpeed);
 
 // ── roRegistrySection ─────────────────────────────────────────────────
 
@@ -100,7 +103,20 @@ class UrlTransfer extends Component {
     const send = (self, method, body) => globalThis.rokuServe({ method: self.verb ?? method, url: self.url, headers: self.headers, body });
     const start = (self, method, body) => {
       const answer = send(self, method, body);
-      if (answer) self.port.pushMessage(new UrlEvent(self.id, answer));
+      if (answer?.late) {
+        const due = performance.now() + answer.late / globalThis.rokuSpeed;
+        const { port } = self;
+        const next = port.getNextMessage.bind(port);
+        let event = new UrlEvent(self.id, answer);
+        port.getNextMessage = () => {
+          if (!event || performance.now() < due) return next();
+          const now = event;
+          event = null;
+          return now;
+        };
+      } else if (answer) {
+        self.port.pushMessage(new UrlEvent(self.id, answer));
+      }
       return yes;
     };
     super('roUrlTransfer', [

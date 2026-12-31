@@ -20,6 +20,8 @@ const usual = {
   up: true, // the box is there
   hangs: false, // it isn't, and there is nobody to say so
   mainUp: true, // the main server does
+  late: 0, // how long either takes for the hub, in milliseconds
+  speed: 1, // how much faster time goes by while something waits for an answer
   key: KEY, // what the server at the box's address proves with
   ip: '192.168.1.20', // where its answers come from
   onMain: true,
@@ -60,6 +62,7 @@ globalThis.rokuServe = ({ method, url, headers, body }) => {
   const main = u.origin === MAIN;
   if (main ? !state.mainUp : u.origin !== BOX || !state.up) return state.hangs ? null : { code: -7 };
   const at = main ? 'main' : 'box';
+  const hub = () => ({ ...ok({}), late: state.late });
   if (u.pathname === '/api/v1/auth/refresh') {
     const token = JSON.parse(body).refresh_token;
     if (state[`${at}Dead`] || used.includes(at + token)) return no(401);
@@ -74,7 +77,7 @@ globalThis.rokuServe = ({ method, url, headers, body }) => {
       return ok(Array.from({ length: state.boxes }, () => home));
     }
     if (u.pathname === '/api/v1/auth/pair/claim') state.approved = true;
-    return u.pathname.endsWith('/tried') ? { code: 204, body: '' } : ok({});
+    return u.pathname.endsWith('/tried') ? { code: 204, body: '' } : hub();
   }
   if (u.pathname === '/api/v1/outpost/hello') {
     const text = ['onscreen outpost at home', u.searchParams.get('person'), u.searchParams.get('at'), u.searchParams.get('nonce')].join('\n');
@@ -83,7 +86,7 @@ globalThis.rokuServe = ({ method, url, headers, body }) => {
   if (u.pathname === '/api/v1/auth/pair/code') return ok({ pin: '123456', device_token: 'device', on_main: state.onMain }, 201);
   if (u.pathname === '/api/v1/auth/pair/poll') return ++polls < 2 || !state.approved ? { code: 202, body: '{"status":"pending"}' } : ok(pair(state.signsIn, 1));
   if (u.pathname === '/api/v1/playback/transfer/claim' && state.transfer) return ok({ item_id: state.transfer, position_ms: 0 });
-  return ok({});
+  return hub();
 };
 
 class Household extends Component {
@@ -91,9 +94,10 @@ class Household extends Component {
     super('testHousehold', [
       ['Set', [['name', ValueKind.String], ['value', ValueKind.Dynamic]], ValueKind.Void, (name, value) => {
         state[name.value] = value instanceof BrsBoolean ? value.toBoolean() : value.getValue();
+        globalThis.rokuSpeed = state.speed;
         return BrsInvalid.Instance;
       }],
-      ['Reset', [], ValueKind.Void, () => { state = { ...usual }; calls = []; sent = {}; polls = 0; used = []; return BrsInvalid.Instance; }],
+      ['Reset', [], ValueKind.Void, () => { state = { ...usual }; globalThis.rokuSpeed = 1; calls = []; sent = {}; polls = 0; used = []; return BrsInvalid.Instance; }],
       ['Clear', [], ValueKind.Void, () => { calls = []; sent = {}; return BrsInvalid.Instance; }],
       ['RunTasks', [], ValueKind.Object, function () { return new RoArray(runTasks(this.interpreter).map(str)); }],
       ['CloseChannel', [], ValueKind.Void, () => (closeChannel(), BrsInvalid.Instance)],

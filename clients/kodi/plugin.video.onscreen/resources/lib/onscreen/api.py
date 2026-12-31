@@ -21,6 +21,7 @@ the add-on changes to the other server still ends in the right place.
 """
 
 import contextlib
+import http.client
 import json
 import os
 import re
@@ -438,10 +439,36 @@ def default_opener():
     return urllib.request.build_opener(_RedirectHandler())
 
 
+# The longest the add-on waits for a connection to the box at home.
+NEAR_SEC = 3
+
+
+class _NearConnection(http.client.HTTPConnection):
+    """A connection to the box, which is in the same home: there at once, or
+    not at all. One that lost its power refuses nothing, it just never answers,
+    and the whole timeout is long to look at an empty folder. Once there is a
+    connection it applies as ever: the answer may take a while."""
+
+    def connect(self):
+        whole = self.timeout
+        self.timeout = NEAR_SEC
+        try:
+            super().connect()
+        finally:
+            self.timeout = whole
+        self.sock.settimeout(whole)
+
+
+class _NearHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_NearConnection, req)
+
+
 def direct_opener():
-    """default_opener(), but never through a proxy: for the box at home, which
-    a proxy couldn't reach and needn't hear about."""
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _RedirectHandler())
+    """default_opener() for the box at home: a connection is there soon or not
+    at all, and never through a proxy, which couldn't reach the box and needn't
+    hear about it."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NearHandler(), _RedirectHandler())
 
 
 class Client:

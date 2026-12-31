@@ -240,6 +240,13 @@ function Client_RequestTimeoutMs() as Integer
     return 20000
 end function
 
+' How long the box at home may take before MainScene asks whether it is
+' still there. One that lost its power refuses nothing, it just never
+' answers, and Client_RequestTimeoutMs is long to look at an empty screen.
+function Client_BoxSlowMs() as Integer
+    return 3000
+end function
+
 ' Synchronous request that keeps the status code and the response body,
 ' error bodies included — for callers that must tell a 403
 ' PLAYBACK_STOPPED or a 409 ALREADY_REPORTED from a network failure (the
@@ -303,8 +310,19 @@ function Client_SendOnce(method as String, path as String, body as Dynamic, head
         started = transfer.AsyncGetToString()
     end if
     if not started then return failed
+    patience = Client_RequestTimeoutMs()
+    slow = 0
+    if Prefs_Slot() = "box" then slow = Client_BoxSlowMs()
     while true
-        msg = wait(Client_RequestTimeoutMs(), port)
+        msg = invalid
+        if slow > 0
+            msg = wait(slow, port)
+            if msg = invalid then Client_TellApp("serverSilent")
+            ' It goes on: a box that is there may only be slow.
+            patience = patience - slow
+            slow = 0
+        end if
+        if msg = invalid then msg = wait(patience, port)
         if msg = invalid
             transfer.AsyncCancel()
             return failed
