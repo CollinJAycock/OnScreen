@@ -41,6 +41,10 @@ msgctxt "#30007"
 msgid "Server and account"
 msgstr "Servidor y cuenta"
 
+msgctxt "#30008"
+msgid "At home"
+msgstr "En casa"
+
 msgctxt "#30010"
 msgid "Playback"
 msgstr "Reproducción"
@@ -592,3 +596,11 @@ msgstr "Para avanzar o retroceder en un vídeo convertido, Kodi necesita InputSt
 msgctxt "#30320"
 msgid "Night mode isn't available for this video on this server."
 msgstr "El modo nocturno no está disponible para este vídeo en este servidor."
+
+msgctxt "#30321"
+msgid "Playing from {name}, the box at home. What isn't on it comes from your server."
+msgstr "Reproduciendo desde {name}, el equipo de casa. Lo que no está en él llega de tu servidor."
+
+msgctxt "#30322"
+msgid "This is from the box at home, which can't be used right now. Look for it in OnScreen again."
+msgstr "Esto es del equipo de casa, que ahora no se puede usar. Búscalo de nuevo en OnScreen."

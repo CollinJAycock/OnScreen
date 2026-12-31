@@ -34,6 +34,7 @@ STRINGS = [
     (30005, "Change server…", "Cambiar de servidor…", "更换服务器…"),
     (30006, "Server", "Servidor", "服务器"),
     (30007, "Server and account", "Servidor y cuenta", "服务器和账户"),
+    (30008, "At home", "En casa", "在家"),
     (30010, "Playback", "Reproducción", "播放"),
     (30011, "What this device plays", "Lo que reproduce este dispositivo", "此设备可播放的内容"),
     (30012, "Highest resolution", "Resolución máxima", "最高分辨率"),
@@ -394,6 +395,18 @@ STRINGS = [
         "Night mode isn't available for this video on this server.",
         "El modo nocturno no está disponible para este vídeo en este servidor.",
         "此服务器无法为该视频启用夜间模式。",
+    ),
+    (
+        30321,
+        "Playing from {name}, the box at home. What isn't on it comes from your server.",
+        "Reproduciendo desde {name}, el equipo de casa. Lo que no está en él llega de tu servidor.",
+        "正在通过家中的设备 {name} 播放。设备上没有的内容来自你的服务器。",
+    ),
+    (
+        30322,
+        "This is from the box at home, which can't be used right now. Look for it in OnScreen again.",
+        "Esto es del equipo de casa, que ahora no se puede usar. Búscalo de nuevo en OnScreen.",
+        "此内容来自家中的设备，该设备目前无法使用。请在 OnScreen 中重新查找。",
     ),
 ]
 

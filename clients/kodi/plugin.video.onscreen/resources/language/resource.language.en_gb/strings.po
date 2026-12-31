@@ -41,6 +41,10 @@ msgctxt "#30007"
 msgid "Server and account"
 msgstr ""
 
+msgctxt "#30008"
+msgid "At home"
+msgstr ""
+
 msgctxt "#30010"
 msgid "Playback"
 msgstr ""
@@ -591,4 +595,12 @@ msgstr ""
 
 msgctxt "#30320"
 msgid "Night mode isn't available for this video on this server."
+msgstr ""
+
+msgctxt "#30321"
+msgid "Playing from {name}, the box at home. What isn't on it comes from your server."
+msgstr ""
+
+msgctxt "#30322"
+msgid "This is from the box at home, which can't be used right now. Look for it in OnScreen again."
 msgstr ""

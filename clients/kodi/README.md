@@ -44,6 +44,9 @@ keeps the server the single source of truth, so there's nothing to rescan.
   end of one and plays on its own.
 - **"Play on…":** this Kodi shows up in the other OnScreen apps' "Play on"
   list once it has played something, and starts what they send it.
+- **The box at home:** when the household has an outpost, a small server at
+  home that keeps some of the titles, the add-on finds it by itself and uses
+  it there, without internet too (see below).
 - **Sign in** with a PIN or with a password. For a PIN, open `<server>/pair` on
   a phone or computer that's signed in (single sign-on works there too). A
   password sign-in asks for a two-factor code when the account has one.
@@ -134,6 +137,42 @@ too (`/photo/<id>.jpg`). It answers loopback requests for those two paths
 only. If the proxy is off or its port is taken, images load straight from
 the server with the 24-hour token.
 
+## The box at home
+
+An outpost ([docs/outposts.md](../../docs/outposts.md)) is a small OnScreen
+server in the household's home that keeps part of what the main server has.
+Nobody sets anything up in Kodi. The add-on is signed in on the main server,
+which tells it where the box is. The box proves that it is the right one, and
+the add-on signs in there as the same person. From then on it uses the box
+when it answers and the main server when it doesn't. The add-on's settings
+then say "Playing from … , the box at home".
+
+- **Which server a URL is for.** An id is only good on the server it came
+  from. Kodi keeps the add-on's URLs in favourites, widgets and its own
+  database, so a URL of the box says so (`b=<the box's id>`), and is only ever
+  asked of that box. When it isn't there, a message says that, and nothing
+  plays. The main server's URLs are what they have always been and go to the
+  main server, also while the box is in use. Only what has no id follows the
+  server in use: the menu, the home rows, the Watchlist, search.
+- **Who looks.** Kodi starts a new interpreter for each folder, so the service
+  does the looking: when Kodi starts or wakes, every minute while the box is
+  in use (every five otherwise), and sooner when a server gave no answer. It
+  leaves the answer in a property of Kodi's main window. The plugin has the
+  box prove itself again when that is older than 20 seconds, which takes a few
+  milliseconds. When the box isn't there, finding out takes at most 1.5
+  seconds, and is remembered.
+- **When it changes.** The first time, the menu is read again when it's on the
+  screen; somebody who is further in stays where they are. When the box goes,
+  a folder of the box gives way to the menu. What plays stays with its server,
+  its progress reports too, and the add-on doesn't go over to the box while
+  something plays.
+- **Two sign-ins**, each in a file of its own with a lock of its own
+  (`auth.json`, `box.json`); `home.json` has the box. *Sign out* counts for
+  both, *Change server…* leaves the box. The main server is asked about the
+  box a moment after Kodi starts and every six hours, which also keeps the
+  sign-in there from running out while the box is used.
+- **Without an outpost** that one question is all there is.
+
 ## Settings
 
 | Setting | Default | What it does |
@@ -198,8 +237,8 @@ Not done: a submission to Kodi's official repository (a pull request to
 plugin.video.onscreen/
   addon.xml, default.py (plugin), service.py (service)
   resources/settings.xml, resources/language/*/strings.po (generated)
-  resources/lib/onscreen/   no Kodi imports: api, caps, playback, tracks, listing, upnext, artproxy
-  resources/lib/kodi/       the Kodi glue: plugin router, player, service, auth, list items
+  resources/lib/onscreen/   no Kodi imports: api, home, caps, playback, tracks, listing, upnext, artproxy
+  resources/lib/kodi/       the Kodi glue: plugin router, servers, player, service, auth, list items
 repository.onscreen/        the repository add-on
 scripts/strings.py          the string table and .po generator
 scripts/package.py          the zip

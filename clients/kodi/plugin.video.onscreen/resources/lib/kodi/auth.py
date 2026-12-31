@@ -11,7 +11,7 @@ import time
 import xbmc
 import xbmcgui
 
-from resources.lib.kodi import common
+from resources.lib.kodi import common, servers
 from resources.lib.onscreen import api
 
 
@@ -88,10 +88,13 @@ def sign_in(force=False):
     else:
         return False
     if ok and switching:
-        c.logout()  # revoke the old sign-in on the server, then forget it
+        # Revoke the old sign-in on the server, and on the box at home, then
+        # forget it.
+        servers.servers().sign_out()
         with c.store.lock():
             c.store.save(target.store.load())
     if ok:
+        servers.look_again()
         common.notify(common.t("signed_in", user=c.username()))
     return ok
 
@@ -165,5 +168,6 @@ def sign_out():
         return
     if not xbmcgui.Dialog().yesno("OnScreen", common.t("sign_out_confirm", user=c.username())):
         return
-    c.logout()
+    servers.servers().sign_out()
+    servers.look_again()
     common.notify(common.t("signed_out"))

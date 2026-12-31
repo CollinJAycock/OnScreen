@@ -48,7 +48,7 @@ def _fmt_time(ms):
     return "%d:%02d:%02d" % (h, m, s) if h else "%d:%02d" % (m, s)
 
 
-def _fail(handle, message=""):
+def fail(handle, message=""):
     if message:
         xbmcgui.Dialog().ok("OnScreen", message)
     if handle >= 0:
@@ -115,23 +115,19 @@ class Choice:
         return ""
 
 
-def resolve(handle, params, argv_resume):
+def resolve(handle, params, argv_resume, c):
     """Resolve params["id"] for Kodi's player. argv_resume is sys.argv[3]
-    ("resume:true", "resume:false" or "")."""
-    c = common.client()
+    ("resume:true", "resume:false" or ""), c the client of the server that the
+    id is from. Raises api.ApiError when that doesn't give the item."""
     if not c.signed_in():
-        _fail(handle, common.t("session_expired"))
+        fail(handle, common.t("session_expired"))
         return
     item_id = params.get("id", "")
-    try:
-        item = c.item(item_id)
-    except api.ApiError as e:
-        _fail(handle, e.message or common.t("playback_failed"))
-        return
+    item = c.item(item_id)
     options = params.get("options") == "1" or params.get("choose") == "1"
     version = choose_version(item, params.get("file_id"), options)
     if version is None:
-        _fail(handle, common.t("no_files") if not item.get("files") else "")
+        fail(handle, common.t("no_files") if not item.get("files") else "")
         return
     f = version.primary
     duration = playback.item_duration_ms(item, f)
@@ -140,7 +136,7 @@ def resolve(handle, params, argv_resume):
     else:
         start_ms = start_position(item, duration, params.get("r") == "1", argv_resume)
     if start_ms is None:
-        _fail(handle)  # the person backed out of the resume question
+        fail(handle)  # the person backed out of the resume question
         return
 
     audio_only = playback.is_audio(item, f) and not version.stacked
@@ -149,7 +145,7 @@ def resolve(handle, params, argv_resume):
     if ask_night:
         night = choose_night_mode(night)
         if night is None:
-            _fail(handle)  # backed out of the picker
+            fail(handle)  # backed out of the picker
             return
     plan = (
         playback.Plan(playback.DIRECT)
@@ -158,7 +154,7 @@ def resolve(handle, params, argv_resume):
     )
     if plan.kind in (playback.LIMIT, playback.REFUSED, playback.UNPLAYABLE):
         common.log("play %s file=%s refused: %s %s" % (item_id, f["id"], plan.kind, plan.code))
-        _fail(handle, refusal_text(plan))
+        fail(handle, refusal_text(plan))
         return
 
     choice = Choice()
@@ -170,7 +166,7 @@ def resolve(handle, params, argv_resume):
             prefs = {}
         choice = choose_tracks(f, plan, prefs, options)
         if choice is None:
-            _fail(handle)  # backed out of a picker
+            fail(handle)  # backed out of a picker
             return
         if choice.burn_index is not None and plan.kind in (playback.REMUX, playback.OPTIMIZED):
             # Burning a picture subtitle in re-encodes the video.
@@ -189,9 +185,9 @@ def resolve(handle, params, argv_resume):
         # plays without one.
         stream = build_stream(c, item_id, f, plan.fallback, start_ms, choice)
     if stream is None:
-        return _fail(handle, common.t("playback_failed"))
+        return fail(handle, common.t("playback_failed"))
     if isinstance(stream, playback.Plan):  # a refusal at session start
-        return _fail(handle, refusal_text(stream))
+        return fail(handle, refusal_text(stream))
     if ask_night and night and not stream.get("night"):
         common.notify(common.t("night_unavailable"), icon=xbmcgui.NOTIFICATION_WARNING, ms=8000)
 
@@ -206,7 +202,7 @@ def resolve(handle, params, argv_resume):
             tag = listitems.video_tag(li, e.info, e.mediatype)
             if stream["start_sec"] > 0:
                 listitems._call(tag, "setResumePoint", stream["start_sec"], duration / 1000.0)
-        art = listitems.ArtResolver(c.server_url, c.store.load().get("asset_token", ""))
+        art = listitems.ArtResolver(c)
         images = {k: art.url(p, w, e.art_version) for k, (p, w) in e.art.items()}
         li.setArt({k: v for k, v in images.items() if v})
     if stream["hls"]:
@@ -243,6 +239,9 @@ def resolve(handle, params, argv_resume):
             {
                 "item_id": item_id,
                 "file_id": f["id"],
+                # Whose item it is: that server hears how far it was watched.
+                "server": c.server_url,
+                "box": c.box_id,
                 "url": stream["url"],
                 "duration_ms": duration,
                 "offset_ms": stream["offset_ms"],

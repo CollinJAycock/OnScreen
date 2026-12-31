@@ -18,6 +18,8 @@ ADDON_ID = "plugin.video.onscreen"
 # separate interpreters).
 PROP_PLAYBACK = "onscreen.playback"  # JSON: the stream the plugin just resolved
 PROP_ART_PORT = "onscreen.artport"  # the artwork proxy's port, when it runs
+PROP_SERVER = "onscreen.server"  # JSON: which server is in use (kodi/servers.py)
+PROP_LOOK = "onscreen.look"  # set to have the service look for the box at home
 
 # String ids (resources/language/*/strings.po). Keys are what the pure
 # modules pass to t().
@@ -126,6 +128,8 @@ STRINGS = {
     "burn_failed": 30318,
     "adaptive_why": 30319,
     "night_unavailable": 30320,
+    "at_home": 30321,
+    "box_away": 30322,
 }
 
 
@@ -226,7 +230,8 @@ def user_agent():
 
 
 def client(server=None, store=None):
-    """An API client for the configured server with this device's headers.
+    """An API client for the configured (the main) server with this device's
+    headers. For the server in use, see kodi/servers.py.
     store: the token store (the shared token file by default)."""
     headers = {
         "Accept-Language": language(),

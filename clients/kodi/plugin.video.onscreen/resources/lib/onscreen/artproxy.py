@@ -14,6 +14,10 @@ Photos go the same way: /photo/<item id>.jpg?w=1920 is the server's
 /api/v1/items/<id>/image (resized to JPEG; the .jpg tells Kodi's picture
 viewer what it is).
 
+The box at home (home.py) has artwork of its own under the same kind of paths,
+so the URL of an image from there says so: b=<the box's id>. The main server's
+don't, and stay what they were.
+
 Only /artwork/ and /photo/ are served, only to loopback, and only with a
 loopback Host header (a web page can't reach it by rebinding a DNS name to
 127.0.0.1).
@@ -40,22 +44,33 @@ SLOT_WAIT = 5  # seconds a new connection waits for a free slot before it's drop
 _TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif"}
 
 
-def proxy_url(port, path, width=0, version=0):
+def proxy_url(port, path, width=0, version=0, box=""):
     """The proxy URL for a server artwork path (as the API gives it:
     "Movies/Film (2020)/poster.jpg", no leading slash). width 0 asks for the
     original (clear logos are transparent PNGs; resizing makes them JPEG).
-    version is the updated_at that came with the path, 0 without one."""
+    version is the updated_at that came with the path, 0 without one. box is
+    the id of the box at home when the image is from there."""
     url = "http://127.0.0.1:%d/artwork/%s" % (port, urllib.parse.quote(path.lstrip("/"), safe="/"))
-    query = ["%s=%d" % (k, n) for k, n in (("w", width), ("v", version)) if n]
-    return url + ("?" + "&".join(query) if query else "")
+    return url + _query(width, version, box)
 
 
-def photo_url(port, item_id, width=0):
+def photo_url(port, item_id, width=0, box=""):
     """The proxy URL for a photo item's image."""
     url = "http://127.0.0.1:%d/photo/%s.jpg" % (port, urllib.parse.quote(item_id, safe=""))
-    if width:
-        url += "?w=%d" % width
-    return url
+    return url + _query(width, 0, box)
+
+
+def _query(width, version, box):
+    query = ["%s=%d" % (k, n) for k, n in (("w", width), ("v", version)) if n]
+    if box:
+        query.append("b=" + urllib.parse.quote(box, safe=""))
+    return "?" + "&".join(query) if query else ""
+
+
+def box_of(request_path):
+    """The id of the box at home that a proxy request path is for, "" for the
+    main server."""
+    return dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(request_path).query)).get("b", "")
 
 
 def server_path(request_path):
@@ -131,7 +146,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             return
         try:
-            status, content_type, body = proxy.fetch(path)
+            status, content_type, body = proxy.fetch(path, box_of(self.path))
         except Exception as e:  # noqa: BLE001 - one bad image must not kill the server thread
             proxy.log("artwork %s: %s" % (path, e))
             status, content_type, body = 502, "text/plain", b""
@@ -183,9 +198,10 @@ class _Server(http.server.ThreadingHTTPServer):
 
 
 class ArtProxy:
-    """fetch(path) -> (status, content_type, body) gets one image from the
-    server (the service wires it to the API client, which refreshes the
-    access token on a 401). log(message) reports errors."""
+    """fetch(path, box) -> (status, content_type, body) gets one image from the
+    server, the box at home or the main one (the service wires it to the API
+    client, which refreshes the access token on a 401). log(message) reports
+    errors."""
 
     def __init__(self, fetch, log=None):
         self.fetch = fetch

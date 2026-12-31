@@ -57,8 +57,8 @@ def test_host_allowed():
 def proxy():
     fetched = []
 
-    def fetch(path):
-        fetched.append(path)
+    def fetch(path, box):
+        fetched.append(path + (" from " + box if box else ""))
         if "missing" in path:
             return 404, "text/plain", b""
         return 200, "image/png", b"PNG!"
@@ -134,7 +134,7 @@ def test_idle_connections_are_closed(proxy, monkeypatch):
 def test_connections_are_capped(monkeypatch):
     monkeypatch.setattr(artproxy, "MAX_CONNECTIONS", 2)
     monkeypatch.setattr(artproxy, "SLOT_WAIT", 0.2)
-    p = artproxy.ArtProxy(lambda path: (200, "image/png", b"PNG!"))
+    p = artproxy.ArtProxy(lambda path, box: (200, "image/png", b"PNG!"))
     port = p.start(free_port())
     held = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(2)]
     try:
@@ -164,7 +164,7 @@ def test_next_port_when_taken():
     taken = s.getsockname()[1]
     s.listen(1)
     try:
-        p = artproxy.ArtProxy(lambda path: (200, "image/png", b""))
+        p = artproxy.ArtProxy(lambda path, box: (200, "image/png", b""))
         port = p.start(taken, tries=5)
         assert port and port != taken
         p.stop()

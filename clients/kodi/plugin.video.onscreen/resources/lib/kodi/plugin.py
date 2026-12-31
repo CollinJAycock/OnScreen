@@ -13,7 +13,7 @@ import xbmc
 import xbmcgui
 import xbmcplugin
 
-from resources.lib.kodi import auth, common, listitems, player
+from resources.lib.kodi import auth, common, listitems, player, servers
 from resources.lib.onscreen import api, listing, playback
 
 SORTS = {
@@ -43,6 +43,10 @@ ROW_LABELS = {
 }
 
 
+class BoxAway(Exception):
+    """The URL is from the box at home, and that can't be used now."""
+
+
 class Router:
     def __init__(self, argv):
         self.base = argv[0]
@@ -56,12 +60,23 @@ class Router:
         self.section = self.params.get("s") or {"video": "video", "audio": "audio", "image": "image"}.get(
             self.params.get("content_type", ""), ""
         )
+        self._home = None
         self._client = None
 
     @property
+    def home(self):
+        """The main server and the box at home (kodi/servers.py)."""
+        if self._home is None:
+            self._home = servers.servers()
+        return self._home
+
+    @property
     def client(self):
+        """The server that this URL is for."""
         if self._client is None:
-            self._client = common.client()
+            self._client = servers.of_url(self.home, self.params)
+            if self._client is None:
+                raise BoxAway()
         return self._client
 
     def run(self):
@@ -71,9 +86,20 @@ class Router:
             common.log("unknown action %r" % action, xbmc.LOGWARNING)
             return self.end(False)
         try:
-            fn()
+            try:
+                fn()
+            except api.ApiError as e:
+                if not self.other_server(e):
+                    raise
+                fn()
+        except BoxAway:
+            self.box_away(action)
         except api.ApiError as e:
             common.log("%s: %s %s" % (action or "root", e.status, e), xbmc.LOGWARNING)
+            if self.client.box_id and e.status in (0, 401):
+                return self.box_away(action)
+            if action == "play":
+                return player.fail(self.handle, e.message or common.t("playback_failed"))
             if e.signed_out:
                 common.notify(common.t("session_expired"), icon=xbmcgui.NOTIFICATION_WARNING)
             elif e.code == api.CLEARTEXT_REMOTE:
@@ -81,16 +107,37 @@ class Router:
                 common.notify(common.t("server_cleartext", host=host), icon=xbmcgui.NOTIFICATION_ERROR, ms=10000)
             else:
                 common.notify(e.message or common.t("error"), icon=xbmcgui.NOTIFICATION_ERROR)
-            if action != "play" and self.handle >= 0:
+            if self.handle >= 0:
                 self.end(False)
-            elif action == "play":
-                xbmcplugin.setResolvedUrl(self.handle, False, xbmcgui.ListItem())
+
+    def other_server(self, error):
+        """The server in use gave no answer, or ended the sign-in: True when
+        the other one can answer this instead. Not what has an id, which is
+        only good where it came from."""
+        if not servers.lost(self.home, self.client, error) or "id" in self.params:
+            return False
+        self._client = None
+        return True
+
+    def box_away(self, action):
+        """The URL is from the box at home, and that can't be used."""
+        signed_in = self.home.main.signed_in()
+        common.log("%s: the box isn't there" % (action or "root"), xbmc.LOGWARNING)
+        common.notify(
+            common.t("box_away" if signed_in else "session_expired"), icon=xbmcgui.NOTIFICATION_WARNING, ms=8000
+        )
+        if action in ("play", "channel"):
+            xbmcplugin.setResolvedUrl(self.handle, False, xbmcgui.ListItem())
+        elif self.handle >= 0:
+            self.end(False)
 
     # ── helpers ──
 
     def url(self, action, **params):
         if self.section:
             params.setdefault("s", self.section)
+        if "id" in params:
+            params["b"] = self.client.box_id  # the server that the id is from
         return listitems.plugin_url(action, **params)
 
     def add(self, items):
@@ -106,7 +153,7 @@ class Router:
         xbmcplugin.endOfDirectory(self.handle, succeeded=ok, cacheToDisc=cache)
 
     def art(self):
-        return listitems.ArtResolver(self.client.server_url, self.client.store.load().get("asset_token", ""))
+        return listitems.ArtResolver(self.client)
 
     def list_entries(self, items, row="", extra=None, parent=None):
         es = listing.entries(items, common.t, row, parent)
@@ -187,6 +234,9 @@ class Router:
         items.append(self.action(common.t("search"), "search", "DefaultAddonsSearch.png"))
         url, li, _ = self.action(common.t("settings"), "settings", "DefaultAddonService.png")
         li.setLabel2(common.t("signed_in_as", user=c.username()))
+        at_home = servers.at_home(self.home)
+        if at_home:
+            listitems._call(li.getVideoInfoTag(), "setPlot", at_home)
         items.append((url, li, False))
         self.add(items)
         self.end(True, cache=False)
@@ -410,7 +460,7 @@ class Router:
     # ── playback ──
 
     def do_play(self):
-        player.resolve(self.handle, self.params, self.resume)
+        player.resolve(self.handle, self.params, self.resume, self.client)
 
     # ── actions (RunPlugin) ──
 
@@ -423,10 +473,16 @@ class Router:
         xbmc.executebuiltin("Container.Refresh")
 
     def do_server(self):
-        if auth.ask_server(common.server_url()):
+        before, home = common.server_url(), self.home
+        now = auth.ask_server(before)
+        if now and now != before:
+            home.leave()  # the box belongs to the one before
+            servers.look_again()
+        if now:
             xbmc.executebuiltin("Container.Refresh")
 
     def do_settings(self):
+        servers.show(self.home)
         common.addon().openSettings()
 
     def do_watched(self):
