@@ -46,7 +46,9 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   release (it carries its own copy of the web app). Android TV, Fire TV, the
   phone, Quest and LG get them with a later store update, and so do Samsung
   and Roku and, with the add-on's next version, Kodi, but without video
-  speed. Until then those apps work with this server as before.
+  speed. Until then those apps work with this server as before. Finding an
+  outpost by itself takes an update of every app, also of the Xbox app and the
+  desktop app.
 - **Before you update, copy your nightly backups out of the container** if
   nothing is mounted at `/var/backups/onscreen`. They are inside the container
   then, and updating deletes them. That is so with
@@ -145,6 +147,16 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   together. While the box is online,
   everything else plays too, from your server, which also converts what the box or the line
   is too slow for. See [docs/outposts.md](docs/outposts.md).
+- **The apps find an outpost by themselves.** An app that is signed in to your
+  server hears from it where the household's box is, makes sure that it's the
+  right one, signs in there and uses it at home, without internet too. Everywhere
+  else, and when the box doesn't answer, it uses your server. There is nothing to
+  enter, and nothing changes under a film, a channel or music that plays. On a
+  phone it works too when the Wi-Fi at home has lost the internet and everything
+  else goes over mobile data. If a device is at home and can't reach the box, the
+  page "At home" on the box names it. For Android TV, Fire TV, phones and tablets,
+  Quest, LG, Samsung, Roku, Kodi, Xbox, Steam Deck TV mode and the desktop app, in
+  the versions released with this one. In a browser, open the box's address.
 - **Night mode**: quieter loud scenes and clearer speech, for watching
   late. You turn it on in the player: in the audio menu on the web and the
   phone, with a button of its own on Android TV, Fire TV, LG, Samsung and
