@@ -23,6 +23,11 @@ const (
 	diaryEvery = 5 * time.Second
 	// askEvery is how often it asks for what is new on the main server.
 	askEvery = 20 * time.Second
+	// askTime is how long it waits for an answer. After a cut there is none, and nobody
+	// knows yet.
+	askTime = 30 * time.Second
+	// maxWait is how long it waits at most after something went wrong.
+	maxWait = 5 * time.Minute
 	// notedEvery is how often it stores what time it is.
 	notedEvery = time.Minute
 	// wantEvery is how often something that was watched gets a new list of what to keep.
@@ -65,6 +70,7 @@ type Diary struct {
 	compared bool
 	asked    time.Time
 	wait     time.Time // after something went wrong
+	failed   int       // so many times in a row
 	want     bool      // a new list of what to keep would be another one
 	wanted   time.Time
 }
@@ -223,7 +229,7 @@ func (d *Diary) Run(ctx context.Context) {
 func (d *Diary) tick(ctx context.Context) {
 	d.lookAtClock(ctx)
 	if !d.cfg.Online(ctx) {
-		d.compared, d.wait = false, time.Time{}
+		d.compared, d.wait, d.failed = false, time.Time{}, 0
 		return
 	}
 	if d.want && time.Since(d.wanted) >= wantEvery {
@@ -244,11 +250,18 @@ func (d *Diary) tick(ctx context.Context) {
 		}
 	}
 	d.asked = time.Now()
-	if err := d.exchange(ctx); err != nil {
-		d.wait = time.Now().Add(time.Minute)
-		if !errors.Is(err, link.ErrNotConnected) {
-			d.warn(ctx, "exchange with the main server what was watched", err)
-		}
+	err := d.exchange(ctx)
+	switch {
+	case err == nil:
+		d.failed = 0
+	case errors.Is(err, link.ErrNotConnected):
+		// Right after a start or a cut, it can seem to be there for a while. Asking
+		// costs nothing, and it may be back in a moment.
+		d.compared = false
+	default:
+		d.failed++
+		d.wait = time.Now().Add(min(diaryEvery<<min(d.failed, 8), maxWait))
+		d.warn(ctx, "exchange with the main server what was watched", err)
 	}
 }
 
@@ -256,6 +269,8 @@ func (d *Diary) tick(ctx context.Context) {
 func (d *Diary) ask(ctx context.Context, p link.Peer, req historyRequest) (historyReply, error) {
 	var out historyReply
 	start := d.cfg.running()
+	ctx, cancel := context.WithTimeout(ctx, askTime)
+	defer cancel()
 	if _, err := d.s.ask(ctx, p.ID, http.MethodPost, pathHistory, req, &out, 8<<20); err != nil {
 		return out, err
 	}

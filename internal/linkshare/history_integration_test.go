@@ -363,6 +363,44 @@ func TestHistory_TheLaterOneCounts(t *testing.T) {
 	}
 }
 
+// A box that is sure to be connected, but isn't, as right after it lost its power, sends
+// what it has as soon as it is. After other errors it takes its time.
+func TestHistory_TriesAgain(t *testing.T) {
+	t.Parallel()
+	x := newDiary(t, "Alien")
+	home := x.atHome()
+	u := &unreliable{Conn: x.sync.conn}
+	x.sync.conn = u
+	home.watch("anna", "Alien", "stop", 50)
+	x.wire.mu.Lock()
+	x.wire.down = true
+	x.wire.mu.Unlock()
+	for range 3 {
+		x.d.tick(t.Context())
+	}
+	if x.d.compared || !x.d.wait.IsZero() {
+		t.Errorf("not connected: compared %v, waits until %v", x.d.compared, x.d.wait)
+	}
+	x.wire.mu.Lock()
+	x.wire.down = false
+	x.wire.mu.Unlock()
+	u.lose = true
+	var waits []time.Duration
+	for range 7 {
+		x.d.tick(t.Context())
+		waits = append(waits, time.Until(x.d.wait).Round(time.Second))
+		x.d.wait = time.Time{}
+	}
+	if got := fmt.Sprint(waits); got != "[10s 20s 40s 1m20s 2m40s 5m0s 5m0s]" {
+		t.Errorf("waits %s", got)
+	}
+	u.lose = false
+	x.d.tick(t.Context())
+	if got := x.onMain().has(); !strings.Contains(got, "anna is Alien in_progress") || x.d.failed != 0 {
+		t.Errorf("once it works again:\n%s", got)
+	}
+}
+
 // unreliable loses the main server's answers.
 type unreliable struct {
 	Conn
