@@ -316,6 +316,11 @@ pub fn now_playing_set_playback(
 /// the last track even though the app is idle.
 #[tauri::command]
 pub fn now_playing_clear(state: State<'_, NowPlayingState>) -> Result<(), String> {
+    clear(&state)
+}
+
+/// Also for a page that is gone (lib.rs).
+pub fn clear(state: &NowPlayingState) -> Result<(), String> {
     let Ok(mut slot) = state.0.lock() else {
         return Ok(());
     };

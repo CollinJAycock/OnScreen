@@ -256,13 +256,20 @@ export function noteAnswer(): void {
   answers++;
 }
 
+/** Something in front of a server that is down answered, or a router while the
+ *  internet is. The server itself may say 503 too: whoever hears of it asks. */
+function somebodyElses(resp: Response): boolean {
+  return (resp.status >= 502 && resp.status <= 504) || !!resp.headers?.get('content-type')?.startsWith('text/html');
+}
+
 /** fetch, with a word to those when it gets no answer. One that was called off isn't that. */
 async function reach(doFetch: () => Promise<Response>, wanted: ProofWanted = {}): Promise<Response> {
   try {
     const proof = beforeRequest(wanted);
     if (proof) await proof;
     const resp = await doFetch();
-    noteAnswer();
+    if (somebodyElses(resp)) for (const fn of [...noAnswerListeners]) fn();
+    else noteAnswer();
     return resp;
   } catch (e) {
     if (!(e instanceof DOMException && e.name === 'AbortError')) for (const fn of [...noAnswerListeners]) fn();

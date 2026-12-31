@@ -166,6 +166,8 @@ export type HomeAnswer = { id: string; name: string; key: string; addresses: str
 export type HomeStart = {
   /** The server that this page shows; null before one was picked. */
   server: string | null;
+  /** The main server, whichever is shown. */
+  main: string | null;
   /** The name of the box, when that is the one. */
   box: string | null;
   /** The last page was the other server's. */
@@ -203,10 +205,11 @@ export type HomeCheck = {
   later: boolean;
 };
 
-/** `silent`: the server that is shown gave no answer. */
-export async function homeCheck(silent: boolean): Promise<HomeCheck> {
+/** `silent`: the server that is shown gave no answer. `heard`: whether the main
+ *  server gave this page one when it asked that once more. */
+export async function homeCheck(silent: boolean, heard?: boolean): Promise<HomeCheck> {
   const { invoke } = await import('@tauri-apps/api/core');
-  return await invoke<HomeCheck>('home_check', { silent });
+  return await invoke<HomeCheck>('home_check', { silent, heard: heard ?? null });
 }
 
 /** There is a box at home, whoever is signed in there, or nobody. */
@@ -328,6 +331,14 @@ export async function audioState(): Promise<PlaybackStatus> {
   }
   const { invoke } = await import('@tauri-apps/api/core');
   return await invoke<PlaybackStatus>('audio_state');
+}
+
+/** Whether the native engine plays and gets on. For when this page hears of it
+ *  too seldom to tell, in a minimised window. */
+export async function audioSounds(): Promise<boolean> {
+  if (!isTauri()) return false;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return (await invoke<boolean>('audio_sounds')) === true;
 }
 
 /** Pauses the active stream. cpal callback writes silence; decoder

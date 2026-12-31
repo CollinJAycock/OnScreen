@@ -17,9 +17,13 @@
 //!     tokens {pair, at}          it has renewed it
 //!     look {pair, at, homes, device}  what the main server says about the box, and
 //!                                what this one is called (for a shell that can't say)
-//!     check {silent, look}       the server gives no answer (`silent`), or it is
-//!                                time to look for the box; `look`: the network
-//!                                changed, so ask the main server as well
+//!     check {silent, heard, look}  the server gives no answer (`silent`), or it
+//!                                is time to look for the box. `heard`: whether
+//!                                the page of the main server got its answer when
+//!                                it asked once more. `look`: the network changed,
+//!                                so ask the main server as well
+//!     main                       is the main server there? Asked before somebody
+//!                                signs out on the box
 //!     move                       it is ready to start over on the box
 //!     idle                       the answer to "leave": nothing plays any more
 //!     signedOut {rejected, leaving}   by the server, or by the user; `leaving`:
@@ -36,15 +40,17 @@
 //!                                `gone`: because the box gives no answer
 //!     stay                       the answer to "move" when it can't
 //!     login                      signed out, and this is where one can sign in
+//!     main {there}               the answer to "main"
 //!
 //! The two copies of a sign-in go by `at`, when it was made: the later one is
 //! the one that still works.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::home::{Home, HomeAnswer, Look, SignIn, Slot, Vault};
+use crate::home::{Home, HomeAnswer, Look, MainServer, SignIn, Slot, Vault};
 
 /// Signed out on the main server while its page wasn't there: it has to be
 /// told, or it would come back with a sign-in that is over.
@@ -59,8 +65,32 @@ pub enum Act {
     Say(Value),
     /// Load the TV app of this server, which was there a moment ago.
     Go(Slot),
-    /// The desktop UI, which can say that no server is there.
+    /// The desktop UI, which can say that no server is there, and which can ask
+    /// the main server itself: it isn't bound to the server that it came from.
     Local,
+}
+
+/// How soon the web view tries the main server again when this part of the app
+/// can't tell whether it is there; twice as long each time. Nobody is signed in
+/// on the box then, and what is on the screen goes away for a moment. (The page
+/// asks every 30 seconds.)
+#[cfg(not(test))]
+const TRY_AGAIN: Duration = Duration::from_secs(25);
+#[cfg(test)]
+const TRY_AGAIN: Duration = Duration::from_millis(100);
+/// And at most so. It is also for when this part gets no answer at all: the web
+/// view may know a proxy that it doesn't.
+#[cfg(not(test))]
+const TRY_SELDOM: Duration = Duration::from_secs(10 * 60);
+#[cfg(test)]
+const TRY_SELDOM: Duration = Duration::from_millis(600);
+
+#[derive(Default)]
+struct Tries {
+    /// The web view is about to try the main server, whatever this part takes it for.
+    now: bool,
+    last: Option<Instant>,
+    count: u32,
 }
 
 pub struct TvShell<V: Vault> {
@@ -68,11 +98,12 @@ pub struct TvShell<V: Vault> {
     /// Whether the server at an address has a TV app to show.
     has_tv_app: fn(&str) -> bool,
     checking: Mutex<()>,
+    tries: Mutex<Tries>,
 }
 
 impl<V: Vault> TvShell<V> {
     pub fn new(home: Home<V>, has_tv_app: fn(&str) -> bool) -> Self {
-        TvShell { home, has_tv_app, checking: Mutex::new(()) }
+        TvShell { home, has_tv_app, checking: Mutex::new(()), tries: Mutex::default() }
     }
 
     /// What the page's address says beside the server: that there is somebody
@@ -105,7 +136,7 @@ impl<V: Vault> TvShell<V> {
 
     /// These ask the servers, and can take a while; the others don't.
     pub fn takes_long(m: &Value) -> bool {
-        m["op"] == "look" || m["op"] == "check"
+        m["op"] == "look" || m["op"] == "check" || m["op"] == "main"
     }
 
     /// At once, in the order in which the page said it: who is signed in there.
@@ -183,29 +214,29 @@ impl<V: Vault> TvShell<V> {
             "check" => {
                 // One at a time: whoever asks meanwhile gets the same answer.
                 let Ok(_one) = self.checking.try_lock() else { return vec![] };
-                // Both at once: when the box is gone, somebody is waiting.
-                let (found, main) = std::thread::scope(|s| {
-                    let main = s.spawn(|| slot == Slot::Box && self.home.main_answers());
-                    (self.home.check(m["silent"] == true), main.join().unwrap_or(false))
-                });
+                let found = self.home.check(m["silent"] == true, m["heard"].as_bool());
                 let ready = |gone: bool| {
                     let keep = slot == Slot::Box || vault.sign_in(Slot::Box).is_some();
                     vec![Act::Say(json!({ "op": "ready", "ready": true, "keep": keep, "gone": gone }))]
                 };
-                match found.to {
-                    Some(Slot::Box) => ready(true),
-                    // The page comes from the server: with neither of them there,
-                    // the one that is on the screen is better than none.
-                    Some(Slot::Main) if main => vec![Act::Say(json!({ "op": "leave", "gone": true }))],
-                    None if found.later => ready(false),
+                let leave = || vec![Act::Say(json!({ "op": "leave", "gone": true }))];
+                match (found.to, found.ask) {
+                    (Some(Slot::Box), _) => ready(true),
+                    (Some(Slot::Main), _) => {
+                        *self.tries() = Tries::default();
+                        leave()
+                    }
+                    (None, Some(state)) if self.may_try(state) => leave(),
+                    _ if found.later => ready(false),
                     _ => vec![],
                 }
             }
+            "main" => vec![Act::Say(json!({ "op": "main", "there": self.home.main_state() == MainServer::There }))],
             "move" => match self.home.change(Slot::Box) {
                 Ok(()) => vec![Act::Go(Slot::Box)],
                 Err(_) => vec![Act::Say(json!({ "op": "stay" }))],
             },
-            "idle" => self.go_main(),
+            "idle" => self.go_main(self.home.main_state()),
             "signedOut" if m["leaving"] == true => {
                 // The page asks for the server screen next, and isn't replaced before.
                 self.sign_out();
@@ -238,13 +269,47 @@ impl<V: Vault> TvShell<V> {
     /// The box's page didn't come up, or never said hello.
     pub fn unusable(&self) -> Vec<Act> {
         self.home.avoid_box();
-        let go = self.go_main();
-        if self.home.main_answers() { go } else { vec![Act::Local] }
+        self.go_main(self.home.main_state())
     }
 
-    /// Which server, when the app starts.
+    /// Which server, when the app starts, or when it starts over.
     pub fn decide(&self) {
-        self.minding_main_page(|| self.home.decide());
+        // Not when the web view is to find out.
+        if !std::mem::take(&mut self.tries().now) {
+            self.minding_main_page(|| self.home.decide());
+        }
+    }
+
+    /// The desktop UI is shown, and got no answer from the main server, asked
+    /// twice. True: it is the box now.
+    pub fn main_is_silent(&self) -> bool {
+        {
+            let mut t = self.tries();
+            t.last = Some(Instant::now());
+            t.count = t.count.saturating_add(1);
+        }
+        self.minding_main_page(|| self.home.decide_without_main());
+        self.home.active() == Slot::Box
+    }
+
+    /// It got one, whatever this part of the app takes the server for.
+    pub fn main_is_heard(&self) {
+        *self.tries() = Tries::default();
+    }
+
+    fn tries(&self) -> MutexGuard<'_, Tries> {
+        self.tries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The box's page is there, and nothing speaks for it.
+    fn may_try(&self, state: MainServer) -> bool {
+        let mut t = self.tries();
+        let Some(last) = t.last else {
+            t.last = Some(Instant::now());
+            return state == MainServer::Unclear;
+        };
+        let wait = if state == MainServer::Unclear { TRY_AGAIN * 2u32.pow(t.count.saturating_sub(1).min(8)) } else { TRY_SELDOM };
+        last.elapsed() >= wait.min(TRY_SELDOM)
     }
 
     /// The main server's page has what it was given last in its own storage, and
@@ -296,12 +361,21 @@ impl<V: Vault> TvShell<V> {
     /// Nobody is signed in on the box any more. They can sign in there when the
     /// main server isn't there.
     fn go_main_or_sign_in_here(&self) -> Vec<Act> {
-        if self.home.main_answers() { self.go_main() } else { vec![Act::Say(json!({ "op": "login" }))] }
+        match self.home.main_state() {
+            MainServer::Gone => vec![Act::Say(json!({ "op": "login" }))],
+            state => self.go_main(state),
+        }
     }
 
-    fn go_main(&self) -> Vec<Act> {
+    /// To its TV app, or to the desktop UI where only that can find out whether
+    /// it is there.
+    fn go_main(&self, state: MainServer) -> Vec<Act> {
         let _ = self.minding_main_page(|| self.home.change(Slot::Main));
-        vec![Act::Go(Slot::Main)]
+        if state == MainServer::There {
+            return vec![Act::Go(Slot::Main)];
+        }
+        self.tries().now = true;
+        vec![Act::Local]
     }
 }
 

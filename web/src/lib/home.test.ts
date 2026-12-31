@@ -12,6 +12,7 @@ const shell = vi.hoisted(() => ({
   reloadApp: vi.fn(),
   reloadPage: vi.fn(),
   homeKnown: vi.fn(),
+  audioSounds: vi.fn(),
   isTauri: vi.fn(() => true),
   setStoredTokens: vi.fn(),
   clearStoredTokens: vi.fn(),
@@ -26,7 +27,7 @@ vi.mock('#lib/stores/page.svelte.ts', async () => {
 import { api, apiBeacon, authApi, setApiBase, setBearerToken, SLOW_ANSWER_MS, takeAuthNotice, userApi } from './api';
 import {
   atHome, followHome, leaveBox, LOOK_AFTER_MS, LOOK_BACK_MS, PATIENT_WAIT_MS, PAUSED_MS, PROOF_MS, PROOF_WAIT_MS, resetHome,
-  STALLED_MS, startServer,
+  STALLED_MS, startServer, withoutMain,
 } from './home';
 import { fetchHere, hlsProof } from './serverProof';
 import { audio, type AudioTrack } from './stores/audio';
@@ -49,16 +50,28 @@ const NEVER = new Promise<{ status: number }>(() => {});
 type Answer = { status: number; body?: unknown } | 'nothing' | Promise<{ status: number; body?: unknown }>;
 /** What a proxy in front of a stopped server says, or a hotel's Wi-Fi. */
 const PAGE = '<h1>Not here</h1>';
+/** An OnScreen server's own answer about itself. */
+const ITS_OWN = { status: 200, body: { server: { name: 'OnScreen' }, features: {} } };
+/** What the main server says when the page asks whether it is there, and how often it did. */
+let mainSays: Answer;
+let asked: number;
 let answers: Record<string, Answer>;
 let calls: string[];
 let stop = () => {};
 
 async function serve(url: string, init: RequestInit = {}): Promise<Response> {
   const path = new URL(url).pathname.replace('/api/v1', '');
-  calls.push(`${init.method ?? 'GET'} ${path}`);
-  const a = await (answers[path] ?? { status: 200, body: {} });
+  const probe = url === `${MAIN}/api/v1/system/capabilities`;
+  if (probe) {
+    asked++;
+    expect(init).toMatchObject({ credentials: 'omit', cache: 'no-store' });
+    expect(new Headers(init.headers).has('Authorization')).toBe(false);
+  } else calls.push(`${init.method ?? 'GET'} ${path}`);
+  const cut = new Promise<never>((_, no) => init.signal?.addEventListener('abort', () => no(new DOMException('aborted', 'AbortError'))));
+  const a = await (probe ? Promise.race([mainSays, cut]) : (answers[path] ?? { status: 200, body: {} }));
   if (a === 'nothing') throw new TypeError('Failed to fetch');
-  return { ok: a.status < 300, status: a.status, json: async () => {
+  const headers = new Headers({ 'Content-Type': a.body === PAGE ? 'text/html' : 'application/json' });
+  return { ok: a.status < 300, status: a.status, headers, json: async () => {
     if (a.body === PAGE) throw new SyntaxError('Unexpected token <');
     if (a.status < 300) return { data: a.body };
     return { error: a.body ?? { code: 'X', message: 'x' } };
@@ -91,6 +104,9 @@ beforeEach(() => {
   shell.homeLook.mockResolvedValue(LOOK);
   shell.homeCheck.mockResolvedValue(STAY);
   shell.homeProven.mockResolvedValue(true);
+  shell.audioSounds.mockResolvedValue(false);
+  mainSays = ITS_OWN;
+  asked = 0;
   answers = { '/outposts/home': { status: 200, body: HOMES } };
   calls = [];
   vi.stubGlobal('fetch', vi.fn(serve));
@@ -99,7 +115,7 @@ beforeEach(() => {
   audio.clear();
   document.body.replaceChildren();
   goTo('/');
-  resetHome();
+  resetHome(MAIN);
 });
 afterEach(() => {
   stop();
@@ -111,7 +127,7 @@ afterEach(() => {
 describe('the box at home: starting', () => {
   it('starts on the server that the shell says, as who is signed in there', async () => {
     api.setViewAs({ id: 'ben', username: 'ben' });
-    shell.homeStart.mockResolvedValue({ server: BOX, box: 'Cabin', changed: true, user: { ...ANNA, is_admin: false } });
+    shell.homeStart.mockResolvedValue({ server: BOX, main: MAIN, box: 'Cabin', changed: true, user: { ...ANNA, is_admin: false } });
     expect(await startServer()).toBe(BOX);
     expect(get(atHome)).toBe('Cabin');
     expect(api.getUser()).toEqual({ ...ANNA, is_admin: false });
@@ -119,7 +135,7 @@ describe('the box at home: starting', () => {
   });
 
   it('changes nothing about who is signed in without a change of servers', async () => {
-    shell.homeStart.mockResolvedValue({ server: MAIN, box: null, changed: false, user: null });
+    shell.homeStart.mockResolvedValue({ server: MAIN, main: MAIN, box: null, changed: false, user: null });
     expect(await startServer()).toBe(MAIN);
     expect(api.getUser()).toEqual(ANNA);
     expect(get(atHome)).toBeNull();
@@ -544,6 +560,27 @@ describe('the box at home: leaving it, and coming back', () => {
     expect(shell.homeChange).toHaveBeenCalledWith(true, undefined);
   });
 
+  it('nor under music in a minimised window when the box gives no answer, as long as the engine gets on', async () => {
+    onServer('Cabin');
+    audio.play([TRACK]);
+    await sounds(5_000);
+    shell.homeCheck.mockResolvedValue(TO_MAIN);
+    shell.audioSounds.mockResolvedValue(true);
+    answers['/hub'] = 'nothing';
+    // Its position comes about once a minute, and every request fails.
+    for (let i = 1; i <= 10; i++) {
+      await api.get('/hub').catch(() => {});
+      await after(60_000);
+      audio.setPosition(i * 60_000);
+    }
+    expect(shell.audioSounds).toHaveBeenCalled();
+    expect(shell.homeCheck).not.toHaveBeenCalled();
+    // The track runs out of what had come before the box was gone.
+    shell.audioSounds.mockResolvedValue(false);
+    await after(60_000);
+    expect(shell.homeChange).toHaveBeenCalledWith(false, undefined);
+  });
+
   it('nor does it move under music in a minimised window, which hears of it once a minute', async () => {
     onServer(null);
     audio.play([TRACK]);
@@ -568,7 +605,7 @@ describe('the box at home: leaving it, and coming back', () => {
     await after(60_000); // the box isn't this household's any more, but it is there
     expect(shell.homeChange).not.toHaveBeenCalled();
     stop();
-    resetHome();
+    resetHome(MAIN);
     onServer('Cabin');
     arrange();
     answers['/hub'] = 'nothing';
@@ -578,6 +615,21 @@ describe('the box at home: leaving it, and coming back', () => {
     expect(shell.homeChange).toHaveBeenCalledWith(false, undefined);
   });
 
+  it.each([
+    ['the volume', '<main></main><input type="range">', true],
+    ['the volume of a player on the page', '<main><input type="range"></main>', true],
+    ['the search in the sidebar', '<aside><input type="search"></aside><main></main>', true],
+    ['a form of the page', '<main><input></main>', false],
+    ['the sign-in page, which has no sidebar', '<form><input></form>', false],
+  ])('%s: moves to the box from Home = %s', async (_what, html, moves) => {
+    document.body.innerHTML = html;
+    onServer(null);
+    shell.homeCheck.mockResolvedValue(BOTH);
+    document.querySelector('input')!.dispatchEvent(new Event('input', { bubbles: true }));
+    await after(60_000);
+    expect(shell.homeChange).toHaveBeenCalledTimes(moves ? 1 : 0);
+  });
+
   it('stays on a page of the main server after one request that failed', async () => {
     onServer(null);
     goTo('/movies');
@@ -585,7 +637,7 @@ describe('the box at home: leaving it, and coming back', () => {
     shell.homeCheck.mockResolvedValue(BOTH); // it answers when the shell asks
     await api.get('/hub').catch(() => {});
     await after(60_000);
-    expect(shell.homeCheck).toHaveBeenCalledWith(true); // it gave no answer, says the page
+    expect(shell.homeCheck).toHaveBeenCalledWith(true, true); // but it did when the page asked again
     expect(shell.homeChange).not.toHaveBeenCalled();
   });
 
@@ -719,6 +771,105 @@ describe('the box at home: proving itself again', () => {
   });
 });
 
+// The shell may not reach a main server that the page does, and a router may
+// answer for every server. So the page asks itself.
+describe('the box at home: is the main server there?', () => {
+  const NOT_ITS_OWN: [string, Answer][] = [
+    ['nothing answers', 'nothing'],
+    ['it takes the request and says nothing', NEVER],
+    ['a router answers with a page', { status: 200, body: PAGE }],
+    ['another service answers', { status: 200, body: { hello: 1 } }],
+    ['a proxy says that it is down', { status: 502, body: PAGE }],
+    ['something turns it away', { status: 403, body: PAGE }],
+  ];
+
+  it.each(NOT_ITS_OWN)('no, when %s, asked twice', async (_what, says) => {
+    onServer(null);
+    goTo('/login');
+    api.setUser(null);
+    mainSays = says;
+    answers['/auth/oidc/enabled'] = 'nothing';
+    shell.homeCheck.mockImplementation(async (_silent, heard) => (heard ? BOTH : TO_BOX));
+    await authApi.oidcEnabled().catch(() => {});
+    await after(3_000);
+    expect(shell.homeCheck.mock.calls).toEqual([[true, false]]);
+    expect(shell.homeChange).toHaveBeenCalledWith(true, undefined);
+    expect(await Promise.race([withoutMain(), after(3_000).then(() => 'late')])).toBe(false); // that is about the box's page
+  });
+
+  it('no, at the start: the page goes on to the sign-in page by itself meanwhile, and then to the box', async () => {
+    api.setUser(null);
+    onServer(null);
+    mainSays = 'nothing';
+    answers['/setup/status'] = 'nothing';
+    let found = (_: object) => {};
+    shell.homeCheck.mockReturnValue(new Promise((done) => (found = done)));
+    await authApi.setupStatus().catch(() => {});
+    await after(0);
+    goTo('/login');
+    found(TO_BOX);
+    await after(0);
+    expect(shell.homeChange).toHaveBeenCalledWith(true, undefined);
+  });
+
+  it('no, and the box is only starting: it is found later, though nothing is asked any more', async () => {
+    onServer(null);
+    mainSays = 'nothing';
+    answers['/hub'] = 'nothing';
+    await api.get('/hub').catch(() => {});
+    await after(20_000);
+    expect(shell.homeChange).not.toHaveBeenCalled();
+    shell.homeCheck.mockResolvedValue(TO_BOX);
+    await after(15_000);
+    expect(shell.homeChange).toHaveBeenCalledWith(true, undefined);
+  });
+
+  it.each([
+    ['a proxy', { status: 503, body: PAGE }],
+    ['a router', { status: 200, body: PAGE }],
+  ] as [string, Answer][])('is asked when %s answers in its place', async (_what, answer) => {
+    onServer(null);
+    answers['/hub'] = answer;
+    await api.get('/hub').catch(() => {});
+    await after(0);
+    expect(shell.homeCheck).toHaveBeenCalledWith(true, true);
+  });
+
+  it('is asked at once and again and again on the sign-in page of the box', async () => {
+    api.setUser(null);
+    goTo('/login');
+    mainSays = 'nothing';
+    onServer('Cabin');
+    shell.homeCheck.mockImplementation(async (_silent, heard) => (heard ? TO_MAIN : STAY));
+    await after(0);
+    expect(asked).toBe(1);
+    await after(60_000);
+    expect(shell.homeChange).not.toHaveBeenCalled();
+    mainSays = ITS_OWN;
+    await after(15_000);
+    expect(shell.homeChange).toHaveBeenCalledWith(false, undefined);
+  });
+
+  it("isn't the place to go to from a box that the page can't use, when it is silent too", async () => {
+    onServer('Cabin');
+    mainSays = 'nothing';
+    expect(await leaveBox()).toBe(false);
+    expect(shell.homeChange).not.toHaveBeenCalled();
+    mainSays = ITS_OWN;
+    expect(await leaveBox()).toBe(true);
+    expect(shell.homeChange).toHaveBeenCalledWith(false, 'unusable');
+  });
+
+  it('decides whether somebody is asked before signing out on the box', async () => {
+    onServer('Cabin');
+    expect(await withoutMain()).toBe(false);
+    mainSays = 'nothing';
+    expect(await withoutMain()).toBe(true);
+    atHome.set(null); // the main server's page, which knows by itself
+    expect(await withoutMain()).toBe(false);
+  });
+});
+
 describe('the box at home: nobody is signed in there', () => {
   beforeEach(() => {
     api.setUser(null);
@@ -727,7 +878,7 @@ describe('the box at home: nobody is signed in there', () => {
 
   it('starts there, and not as whoever was signed in before', async () => {
     api.setUser(ANNA);
-    shell.homeStart.mockResolvedValue({ server: BOX, box: 'Cabin', changed: false, user: null });
+    shell.homeStart.mockResolvedValue({ server: BOX, main: MAIN, box: 'Cabin', changed: false, user: null });
     await startServer();
     expect(api.getUser()).toBeNull();
   });

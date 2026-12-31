@@ -295,8 +295,9 @@ something plays.
   the main server's while the box is shown. When the answer to a renewal is lost, the native
   part tries again for up to 90 seconds: for two minutes the server only refuses a token that was
   used already, and later that ends all of somebody's sessions. After that the sign-in isn't used
-  again, also not after a restart, and people sign in on the main server anew. The app doesn't start a renewal while it closes, or while the Xbox suspends
-  it. That a computer is going to sleep, the desktop app doesn't know.
+  again, also not after a restart, and people sign in on the main server anew. A proxy's 502, 503
+  or 504 is no answer either. The app doesn't start a renewal while it closes, or while the Xbox
+  suspends it. That a computer is going to sleep, the desktop app doesn't know.
 - **In the desktop app** the page is part of the app and talks to a server by its address. So a
   change is a reload with another address and the other sign-in, both of which stay in the
   system's keychain (`clients/desktop/src-tauri/src/home.rs`, `web/src/lib/home.ts`).
@@ -313,15 +314,30 @@ something plays.
 - **Without a sign-in** the app still knows the box: its id, its key and its addresses, but no
   token. A PIN's session ends after an hour, and people sign out, and either can happen without
   internet. When the main server gives no answer then and the box proves itself, the app opens
-  the box where one can sign in, and goes back once the main server answers. Only "Change
-  server" makes it forget the box, or the main server saying that there is none.
+  the box's sign-in page. There one can sign in if the password was entered on that box before,
+  while it was online: it can't check another one alone. As the app signs in by itself, that is
+  often not so. So before somebody signs out on the box, or switches to a profile with its PIN,
+  while the main server gives no answer, the app says what that means, and Cancel is chosen. As
+  long as nobody has signed in there, the app goes back once the main server answers. Only
+  "Change server" makes it forget the box, or the main server saying that there is none.
+- **Is the main server there?** Its own answer says yes, and no answer or a proxy's 502 to 504 says
+  no. Anything else is unclear to the native part, which knows neither a home's own certificates
+  nor how to pass for a browser: a TLS error or somebody else's page may be a server that the web
+  view reaches, or a router that answers for everybody while the internet is down. Then the app
+  starts on the main server and believes the page, which asks a second time before it leaves for
+  the box. The way back is the same: the desktop app's page asks the main server itself, every 15
+  seconds; the TV app's page can't, so now and then the app opens the main server's page (in TV
+  mode the desktop UI) to find out, after half a minute and then less and less often, at least
+  every 10 minutes. With such a certificate the native part can't sign in on the box by itself
+  either, so there the app stays on the main server.
 - **A box that says nothing any more** (its plug was pulled) is left when a request has had no
-  answer for 3 seconds and it doesn't prove itself within 3 more. The main server is left when a
-  request got no answer and it doesn't say within 3 seconds that it is there; if it does, the
-  app moves to the box the next time that the user is on Home. It looks for the box again every
-  5 minutes. A film, a channel or music that plays is never interrupted. A paused queue, an open
-  book or a form that somebody has typed into keep the app where it is only as long as that
-  server answers.
+  answer for 3 seconds and it doesn't prove itself within 3 more, but only if the main server is
+  there. The main server is left when a request got no answer and it doesn't say within 3 seconds
+  that it is there; if it does, the app moves to the box the next time that the user is on Home. It
+  looks for the box again every 5 minutes. A film, a channel or music isn't interrupted as long as
+  it goes on; music that has had nothing to play for 20 seconds doesn't count any more. A paused
+  queue, an open book or a form that somebody has typed into keep the app where it is only as long
+  as that server answers.
 - **The box proves itself again** before the app sends it a token, at most 10 seconds after the
   last time: a laptop wakes up in another network, where somebody else's device has the address.
   That goes for the requests of the page and of the native part, for the event stream, for every

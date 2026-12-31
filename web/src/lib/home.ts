@@ -15,7 +15,10 @@ import { get, writable } from 'svelte/store';
 import {
   answersSoFar, api, ApiRequestError, NO_SUCH_PATH_CODE, noteAnswer, onNoAnswer, onRefused, onSignOut, onSlowAnswer, waitForTokensKept,
 } from '#lib/api.ts';
-import { homeChange, homeCheck, homeLook, homeProven, homeStart, reloadApp, reloadPage, type HomeAnswer } from '#lib/native.ts';
+import {
+  audioSounds, homeChange, homeCheck, homeLook, homeProven, homeStart, reloadApp, reloadPage, type HomeAnswer,
+} from '#lib/native.ts';
+import { isOnScreenCapabilities } from '#lib/serverConnect.ts';
 import { holdPictures, onBeforeRequest, type ProofWanted } from '#lib/serverProof.ts';
 import { audio } from '#lib/stores/audio.ts';
 import { page } from '#lib/stores/page.svelte.ts';
@@ -46,11 +49,16 @@ const SETTLE_SOON_MS = 500;
 const SETTLE_MS = 15_000;
 /** Several requests that wait for the box at once are one reason to look for it. */
 const CHECK_AGAIN_MS = 2_500;
+/** How long the main server has when it is asked once more. */
+const MAIN_WAIT_MS = 3_000;
 /** A refresh isn't waited for when the box is gone: its answer doesn't come. */
 const GONE_WAIT_MS = 250;
 
 /** The name of the box while the app plays from it. */
 export const atHome = writable<string | null>(null);
+
+/** The main server's address, whichever is shown. */
+let mainServer: string | null = null;
 
 /** What the page starts on: the address of the box or of the main server, or
  *  null before one was picked. */
@@ -63,7 +71,34 @@ export async function startServer(): Promise<string | null> {
     sessionStorage.removeItem('onscreen_post_login_redirect'); // it may have an id
   }
   atHome.set(s.box);
+  mainServer = s.main;
   return s.server;
+}
+
+/** Whether the main server gives this page an answer that is its own. The page
+ *  is what uses that server, so its word counts and not the shell's: the shell
+ *  may not trust a certificate that this computer does, or be turned away for
+ *  not being a browser. And a router that answers for every server while the
+ *  internet is down doesn't say this. */
+async function hearsMain(): Promise<boolean> {
+  if (!mainServer) return false;
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), MAIN_WAIT_MS);
+  try {
+    const r = await fetch(`${mainServer.replace(/\/$/, '')}/api/v1/system/capabilities`, { credentials: 'omit', cache: 'no-store', signal: stop.signal });
+    return r.ok && isOnScreenCapabilities(await r.json());
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** On the box, and the main server gives no answer: whoever isn't signed in any
+ *  more may not get in again until it does. The box alone can only check a
+ *  password that was typed on it before. */
+export async function withoutMain(): Promise<boolean> {
+  return get(atHome) !== null && !(await hearsMain());
 }
 
 const where = () => get(page).url.pathname;
@@ -77,8 +112,21 @@ function playing(): boolean {
   return get(audio).playing && Date.now() - movedAt < STALLED_MS;
 }
 
+/** The same before anything is done about it. In a minimised window this page
+ *  hears of the music about once a minute, so whatever plays it is asked. */
+async function reallyPlaying(): Promise<boolean> {
+  if (playing()) return true;
+  if (!get(audio).playing) return false;
+  // Enough of it is there to go on; without its server that runs out.
+  const here = Array.from(document.querySelectorAll('audio')).some((a) => !a.paused && a.readyState > 2);
+  if (!here && !(await audioSounds().catch(() => false))) return false;
+  movedAt = Date.now();
+  return true;
+}
+
 /** What the user has typed into a form on this page. */
 let typed: Element | null = null;
+const typing = () => typed instanceof HTMLElement && typed.isConnected;
 /** Changing now would interrupt something else: music that may go on, a book, a
  *  form, or what an admin looks at as somebody else. All of it is from the
  *  server that is shown, so it holds the app only while that answers. */
@@ -89,7 +137,7 @@ function occupied(): boolean {
     api.getViewAs() !== null ||
     (get(audio).queue.length > 0 && Date.now() - quietSince < PAUSED_MS) ||
     where().startsWith('/books/') ||
-    (typed instanceof HTMLElement && typed.isConnected)
+    typing()
   );
 }
 
@@ -108,6 +156,9 @@ let usable: boolean | undefined;
 let checkedAt = 0;
 /** The user is signing out: the page doesn't move any more. */
 let ending = false;
+/** The main server is shown, and gives no answer. The page may ask nothing more
+ *  then, on the screen that says so, and the box may only be starting. */
+let mainSilent = false;
 /** Lets the page renew its sign-in again, when it stays after all. */
 let release = () => {};
 
@@ -143,21 +194,25 @@ async function reconsider(): Promise<void> {
   provenAt = 0;
   if (checking || changing || ending || waiting === 'leave') return;
   const shown = get(atHome) !== null;
-  if (playing()) {
+  checking = true;
+  if (await reallyPlaying()) {
+    checking = false;
     // The box proves itself when nothing plays any more, and is the one in use
     // until then. The main server may answer again by then, and its page stays.
-    if (shown) waiting = 'check';
+    if (shown) waiting ??= 'check';
     else homeward = usable !== false;
     return;
   }
-  checking = true;
   const from = where();
   checkedAt = Date.now();
   const answers = answersSoFar();
-  // Whatever else is on the page came from a server that is gone.
-  const still = () => !playing() && (shown || where() === from || where() === '/');
+  // Whatever else is on the page came from a server that is gone, but not what
+  // the user has opened since. With nobody signed in the page changes by itself.
+  const still = () => !playing() && (api.getUser() === null ? !typing() : shown || where() === from || where() === '/');
   try {
-    const found = await homeCheck(true);
+    const heard = await hearsMain();
+    mainSilent = !shown && !heard;
+    const found = await homeCheck(true, heard);
     // Only busy, or gone for a moment: it has answered another request.
     const back = answersSoFar() > answers;
     if (found.to === null || back) homeward = !shown && (found.later || found.to === 'box');
@@ -247,8 +302,8 @@ async function look(): Promise<void> {
 }
 
 /** The box proved itself to the shell, but the page can't use it. */
-export function leaveBox(): Promise<boolean> {
-  return change(false, () => true, 'unusable');
+export async function leaveBox(): Promise<boolean> {
+  return (await hearsMain()) && (await change(false, () => true, 'unusable'));
 }
 
 /** Before the user is signed out: the page doesn't move to the other server any
@@ -316,7 +371,13 @@ export function followHome(): () => void {
     at = now;
     sounded = a.playing;
   });
-  const onInput = (e: Event) => (typed = e.target as Element);
+  const onInput = (e: Event) => {
+    const field = e.target as Element;
+    // The volume, or the search in the sidebar, isn't a form that is lost. The
+    // pages without the sidebar, to sign in say, have no <main>.
+    const main = document.querySelector('main');
+    if ((field as HTMLInputElement).type !== 'range' && (!main || main.contains(field))) typed = field;
+  };
   const onSubmit = () => (typed = null);
   document.addEventListener('input', onInput);
   document.addEventListener('submit', onSubmit);
@@ -332,6 +393,12 @@ export function followHome(): () => void {
       homeward = ending = false;
     } else first ??= setTimeout(() => void look(), LOOK_AFTER_MS);
   });
+  // Nobody is signed in on the box: that is only for when the main server can't
+  // be reached. The shell may have been wrong about that, so at once as well.
+  const lookAgain = () => {
+    if (mainSilent || (shown && !api.getUser() && !occupied())) void reconsider();
+  };
+  const soon = setTimeout(lookAgain, 0);
   let tick = Date.now();
   const timers = [
     setInterval(() => {
@@ -341,11 +408,7 @@ export function followHome(): () => void {
     }, TICK_MS),
     setInterval(() => void look(), LOOK_AGAIN_MS),
     setInterval(settle, SETTLE_MS),
-    setInterval(() => {
-      // Nobody is signed in on the box: that is only for when the main server
-      // can't be reached.
-      if (shown && !api.getUser() && !occupied()) void reconsider();
-    }, SETTLE_MS),
+    setInterval(lookAgain, SETTLE_MS),
     setInterval(() => {
       if (!shown && first !== undefined && usable !== false) void look();
     }, LOOK_BACK_MS),
@@ -396,6 +459,7 @@ export function followHome(): () => void {
     document.removeEventListener('submit', onSubmit);
     document.removeEventListener('visibilitychange', onVisible);
     clearTimeout(first);
+    clearTimeout(soon);
     timers.forEach(clearInterval);
     window.removeEventListener('online', onOnline);
     window.removeEventListener('offline', onOffline);
@@ -403,11 +467,12 @@ export function followHome(): () => void {
 }
 
 /** Test hook. */
-export function resetHome(): void {
-  changing = looking = checking = homeward = ending = false;
+export function resetHome(main: string | null = null): void {
+  changing = looking = checking = homeward = ending = mainSilent = false;
   waiting = typed = giveBack = null;
   leaveWhy = usable = undefined;
   quietSince = movedAt = checkedAt = provenAt = 0;
+  mainServer = main;
   proving.clear();
   release();
   atHome.set(null);

@@ -191,6 +191,8 @@ pub struct Look {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Start {
     pub server: Option<String>,
+    /// The main server, whichever is shown: the page can ask it as well.
+    pub main: Option<String>,
     /// The name of the box, when that is what the page starts on.
     #[serde(rename = "box")]
     pub box_name: Option<String>,
@@ -209,6 +211,26 @@ pub struct Check {
     /// The main server is shown and answers, and the box can be used as well:
     /// a good moment is soon enough.
     pub later: bool,
+    /// Nothing speaks for the box that is shown, and what the main server says
+    /// isn't its answer: only the web view can find out whether it is there.
+    pub ask: Option<MainServer>,
+}
+
+/// Whether the main server is there, as far as this part of the app can tell.
+/// The web view may get through where this doesn't: it goes by the certificates
+/// and the proxy of the computer, which a private CA or a virus scanner that
+/// reads along needs, and something in front of the server may turn away
+/// whatever isn't a browser. The other way round, many routers answer for every
+/// server while the internet is down. So where the answer isn't the server's
+/// own, the page has the last word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainServer {
+    /// Its own answer.
+    There,
+    /// Something answers, or a certificate isn't trusted here.
+    Unclear,
+    /// Nothing does, or a proxy says that it is down.
+    Gone,
 }
 
 struct State {
@@ -235,6 +257,10 @@ struct State {
     /// the page of the old one is still there, under a film: what it renews
     /// doesn't count any more.
     over: bool,
+    /// The box that is shown, when the main server has taken it away or set it
+    /// up again: until the page has left it, a film goes on asking for its next
+    /// piece, and that takes the proof of this one.
+    old: Option<HomeBox>,
 }
 
 pub struct Home<V: Vault> {
@@ -279,6 +305,7 @@ impl<V: Vault> Home<V> {
             proven_at: 0,
             closing: false,
             over: false,
+            old: None,
         };
         Home { vault, device, allowed, state: Mutex::new(state), renewing: Mutex::new(()), looking: Mutex::new(()) }
     }
@@ -340,47 +367,48 @@ impl<V: Vault> Home<V> {
         ok
     }
 
-    /// Which of the two to use. Without a box nothing is asked, and it costs no
-    /// time. `leave`: also when somebody's only sign-in is on the box, and that
-    /// gives no answer.
-    fn choose(&self, wait: Duration, leave: bool) -> Slot {
-        let Some(b) = self.known_box() else { return Slot::Main };
-        if self.state().avoid_until.is_some_and(|t| Instant::now() < t) {
+    /// Which of the two to use at the start. Without a box nothing is asked, and
+    /// it costs no time. `main`: what is known about the main server already.
+    fn choose(&self, main: Option<MainServer>) -> Slot {
+        let Some(b) = self.usable_box() else { return Slot::Main };
+        if self.vault.sign_in(Slot::Box).is_some() {
+            return if self.find_box(&b, FIND_WAIT) { Slot::Box } else { Slot::Main };
+        }
+        // Nobody is signed in on the box. People can do that there when the main
+        // server can't be reached. Both at once, but a main server that is there
+        // isn't kept waiting.
+        let (other, allowed, first) = (b.clone(), self.allowed, self.box_in_use());
+        let there = std::thread::spawn(move || find(&other, FIND_WAIT, allowed, first.as_deref()));
+        if main.unwrap_or_else(|| self.main_state()) != MainServer::Gone {
             return Slot::Main;
         }
-        match (self.vault.sign_in(Slot::Main), self.vault.sign_in(Slot::Box)) {
-            (Some(_), Some(_)) if self.same_person() && self.find_box(&b, wait) => Slot::Box,
-            (Some(_), Some(_)) => Slot::Main,
-            // Only there: a child's profile that was opened with its PIN, or
-            // somebody who signed in without internet. They stay with the box.
-            (None, Some(_)) if self.find_box(&b, wait) => Slot::Box,
-            (None, Some(_)) if !leave && self.active() == Slot::Box => Slot::Box,
-            (None, Some(_)) => Slot::Main,
-            // Nobody is signed in on the box. People can do that there when the
-            // main server can't be reached.
-            (_, None) => {
-                // Both at once, but a main server that is there isn't kept waiting.
-                let (other, allowed, first) = (b.clone(), self.allowed, self.box_in_use());
-                let there = std::thread::spawn(move || find(&other, FIND_WAIT, allowed, first.as_deref()));
-                if self.main_answers() {
-                    return Slot::Main;
-                }
-                match there.join().ok().flatten() {
-                    Some(at) => {
-                        self.state().found_at = Some(at);
-                        Slot::Box
-                    }
-                    None => Slot::Main,
-                }
+        match there.join().ok().flatten() {
+            Some(at) => {
+                self.state().found_at = Some(at);
+                Slot::Box
             }
+            None => Slot::Main,
         }
+    }
+
+    /// The box, unless its page couldn't be used a while ago, or somebody else
+    /// is signed in there.
+    fn usable_box(&self) -> Option<HomeBox> {
+        let avoided = self.state().avoid_until.is_some_and(|t| Instant::now() < t);
+        let both = self.vault.sign_in(Slot::Main).is_some() && self.vault.sign_in(Slot::Box).is_some();
+        self.known_box().filter(|_| !avoided && (!both || self.same_person()))
     }
 
     /// Choose, and go by it from now on.
     pub fn decide(&self) {
         self.settle_renewal();
-        let to = self.choose(FIND_WAIT, true);
-        self.set_active(to);
+        self.set_active(self.choose(None));
+    }
+
+    /// The same when the page got no answer from the main server, asked twice.
+    pub fn decide_without_main(&self) {
+        self.settle_renewal();
+        self.set_active(self.choose(Some(MainServer::Gone)));
     }
 
     /// A page is starting: which server it shows. Decided anew each time (a
@@ -399,6 +427,7 @@ impl<V: Vault> Home<V> {
         let says_who = changed || active == Slot::Box;
         Start {
             server: self.active_server(),
+            main: self.vault.main_server(),
             box_name: self.box_name(),
             changed,
             user: says_who.then(|| self.vault.sign_in(active).and_then(|s| s.user)).flatten(),
@@ -410,7 +439,8 @@ impl<V: Vault> Home<V> {
     /// Then nobody is signed in on it: a sign-in that is over would lead from
     /// there to the sign-in page, and so back to the TV app.
     pub fn start_on_main(&self, choosing: bool) -> Start {
-        Start { server: self.vault.main_server(), box_name: None, changed: choosing, user: None }
+        let main = self.vault.main_server();
+        Start { server: main.clone(), main, box_name: None, changed: choosing, user: None }
     }
 
     /// Where the box was found last.
@@ -432,6 +462,7 @@ impl<V: Vault> Home<V> {
             }
             s.active = if to == Slot::Box && s.box_at.is_none() { Slot::Main } else { to };
             s.over = false;
+            s.old = None;
         }
         // The page would use a token that maybe was renewed, and not at once.
         if to == Slot::Main && self.vault.note(NOTE_RENEWING).is_some() {
@@ -440,31 +471,65 @@ impl<V: Vault> Home<V> {
         }
     }
 
-    /// Whether the main server can be reached, for a page that comes from it.
-    pub fn main_answers(&self) -> bool {
-        let Some(server) = self.vault.main_server() else { return false };
-        call("GET", &format!("{server}/api/v1/system/capabilities"), None, None, MAIN_WAIT).is_ok_and(|r| r.status == 200)
+    /// Whether the main server is there: the answer has to be its own.
+    pub fn main_state(&self) -> MainServer {
+        let Some(server) = self.vault.main_server() else { return MainServer::Gone };
+        match call("GET", &format!("{server}/api/v1/system/capabilities"), None, None, MAIN_WAIT) {
+            Ok(r) if r.status == 200 && r.data()["server"].is_object() && r.data()["features"].is_object() => MainServer::There,
+            Ok(r) if (502..=504).contains(&r.status) => MainServer::Gone,
+            Ok(_) => MainServer::Unclear,
+            Err(e) if is_tls(&e) => MainServer::Unclear,
+            Err(e) if not_sent(&e) || matches!(e, ureq::Error::Timeout(_)) => MainServer::Gone,
+            Err(_) => MainServer::Unclear,
+        }
     }
 
     /// The server that is shown gave no answer (`silent`), or it is time to look
-    /// whether the box is there. One request that failed says little about the
-    /// main server: the app leaves it only when it doesn't answer this either.
-    pub fn check(&self, silent: bool) -> Check {
-        let shown = self.active();
-        let to = self.choose(if shown == Slot::Box { BUSY_WAIT } else { FIND_WAIT }, false);
-        if shown == Slot::Box {
+    /// whether the other one is there. `heard`: whether the page got an answer
+    /// from the main server when it asked once more; None: it can't ask, or
+    /// didn't. One request that failed says little about that server.
+    pub fn check(&self, silent: bool, heard: Option<bool>) -> Check {
+        let main = || match heard {
+            Some(true) => MainServer::There,
+            Some(false) => MainServer::Gone,
+            None => self.main_state(),
+        };
+        let nobody = self.vault.sign_in(Slot::Box).is_none();
+        if self.active() == Slot::Main {
+            // Nobody is signed in on the box: that is only for when the main
+            // server can't be reached.
+            let Some(b) = self.usable_box().filter(|_| !nobody || (silent && main() == MainServer::Gone)) else {
+                return Check::default();
+            };
+            if !self.find_box(&b, FIND_WAIT) {
+                return Check::default();
+            }
+            // With a sign-in on the box alone there is nothing to stay for.
+            let gone = nobody || self.vault.sign_in(Slot::Main).is_none() || (silent && main() == MainServer::Gone);
+            return Check { to: gone.then_some(Slot::Box), later: !gone, ask: None };
+        }
+        // Both at once: when the box is gone, somebody is waiting.
+        let (found, main) = std::thread::scope(|s| {
+            let main = s.spawn(main);
+            let found = self.usable_box().is_some_and(|b| self.find_box(&b, BUSY_WAIT));
+            (found, main.join().unwrap_or(MainServer::Unclear))
+        });
+        let moved = found && {
             let s = self.state();
-            let moved = to == Slot::Box && s.found_at.is_some() && s.found_at != s.box_at;
-            return Check { to: (to != shown || moved).then_some(to), later: false };
+            s.found_at.is_some() && s.found_at != s.box_at
+        };
+        let there = Check { to: moved.then_some(Slot::Box), ..Check::default() };
+        if found && !nobody {
+            return there;
         }
-        if to != Slot::Box {
-            return Check::default();
+        // A box that gives no answer isn't left for a server that doesn't
+        // either: what is on the screen is better than nothing.
+        match main {
+            MainServer::There => Check { to: Some(Slot::Main), ..Check::default() },
+            _ if moved => there,
+            MainServer::Gone if !nobody => there,
+            unsure => Check { ask: Some(unsure), ..there },
         }
-        // With a sign-in on the box alone there is nothing to stay for, and
-        // without one the main server was asked already.
-        let both = self.vault.sign_in(Slot::Main).is_some() && self.vault.sign_in(Slot::Box).is_some();
-        let gone = !both || (silent && !self.main_answers());
-        Check { to: gone.then_some(Slot::Box), later: !gone }
     }
 
     /// Whether the box that is shown is still what is at its address. Asked
@@ -472,7 +537,8 @@ impl<V: Vault> Home<V> {
     /// network, where the address is somebody else's.
     pub fn proves_now(&self, wait: Duration) -> bool {
         let Some(at) = self.state().box_at.clone() else { return true };
-        let ok = self.known_box().is_some_and(|b| unhex(&b.key).is_some_and(|k| proves(&at, &k, &b.person, wait)));
+        let shown = self.state().old.clone().or_else(|| self.known_box());
+        let ok = shown.is_some_and(|b| unhex(&b.key).is_some_and(|k| proves(&at, &k, &b.person, wait)));
         self.state().proven_at = if ok { now_ms() } else { 0 };
         ok
     }
@@ -706,7 +772,7 @@ impl<V: Vault> Home<V> {
     /// Only while the box is shown: otherwise the page does it.
     fn renew_main(&self, server: &str) -> Renewed {
         // One that is down, or hangs, gets no chance to lose the answer.
-        if !self.main_answers() {
+        if self.main_state() != MainServer::There {
             return Renewed::Failed;
         }
         let mut waits = RENEW_AGAIN.iter();
@@ -758,6 +824,12 @@ impl<V: Vault> Home<V> {
                 Renewed::Lost
             }
             Ok(r) if (r.status == 401 || r.status == 403) && r.own_error() => Renewed::Rejected,
+            // Something in front of the server gave up on it, and the server may
+            // have renewed it all the same. Its own 503 says that it hasn't.
+            Ok(r) if (502..=504).contains(&r.status) && !(r.status == 503 && r.own_error()) => {
+                *doubtful = true;
+                return None;
+            }
             // An answer, and none about the token; or it wasn't even sent.
             Ok(_) => {
                 if *doubtful {
@@ -785,14 +857,14 @@ impl<V: Vault> Home<V> {
             .or_else(|| homes.first());
         let Some(h) = h else {
             self.forget_box();
-            self.state().over = shown;
+            self.leaving(shown, known);
             return Look { leave: shown, ..Look::default() };
         };
         // Another box, or one that was set up again.
         let replaced = known.as_ref().is_some_and(|k| k.key != h.at.key);
         if replaced {
             self.forget_box();
-            self.state().over = shown;
+            self.leaving(shown, known);
         }
         let person = main.person().map(String::from).unwrap_or_default();
         let b = HomeBox { person: person.clone(), ..h.at.clone() };
@@ -834,6 +906,13 @@ impl<V: Vault> Home<V> {
             self.vault.keep(Slot::Box, Some(&new));
         }
         Look { ready: self.same_person(), ..Look::default() }
+    }
+
+    /// The box isn't the one any more, and is still shown.
+    fn leaving(&self, shown: bool, old: Option<HomeBox>) {
+        let mut s = self.state();
+        s.over = shown;
+        s.old = s.old.take().or(old).filter(|_| shown);
     }
 
     /// Tell the main server whether this device could reach the box.
@@ -960,16 +1039,25 @@ fn ask(server: &str, access: &str) -> Result<Reply, ureq::Error> {
     call("GET", &format!("{server}/api/v1/outposts/home"), Some(access), None, REQUEST_WAIT)
 }
 
+/// The other end isn't trusted, or doesn't speak TLS: a request never gets
+/// further.
+fn is_tls(e: &ureq::Error) -> bool {
+    match e {
+        ureq::Error::Tls(_) | ureq::Error::Rustls(_) => true,
+        ureq::Error::Io(io) => io.get_ref().is_some_and(|inner| inner.is::<rustls::Error>()),
+        _ => false,
+    }
+}
+
 /// The request didn't get as far as the server.
 fn not_sent(e: &ureq::Error) -> bool {
     use std::io::ErrorKind::{ConnectionRefused, HostUnreachable, NetworkUnreachable};
     match e {
-        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::Tls(_) | ureq::Error::Rustls(_) => true,
+        e if is_tls(e) => true,
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => true,
         ureq::Error::Timeout(ureq::Timeout::Resolve | ureq::Timeout::Connect) => true,
         ureq::Error::Io(io) => {
-            matches!(io.kind(), ConnectionRefused | HostUnreachable | NetworkUnreachable)
-                || io.get_ref().is_some_and(|inner| inner.is::<rustls::Error>())
-                || crate::is_dns_failure(io)
+            matches!(io.kind(), ConnectionRefused | HostUnreachable | NetworkUnreachable) || crate::is_dns_failure(io)
         }
         _ => false,
     }

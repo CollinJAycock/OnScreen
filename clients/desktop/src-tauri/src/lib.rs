@@ -1056,14 +1056,22 @@ struct HomeCheck {
 }
 
 /// The server that is shown gave no answer (`silent`), or it is time to look
-/// for the box.
+/// for the box. `heard`: whether the page got an answer from the main server
+/// when it asked that once more.
 #[tauri::command]
-async fn home_check(app: AppHandle, silent: bool) -> Result<HomeCheck, String> {
+async fn home_check(app: AppHandle, silent: bool, heard: Option<bool>) -> Result<HomeCheck, String> {
     if app.try_state::<TvHome>().is_some() {
-        return Ok(HomeCheck::default()); // its TV app does that
+        // The TV app does that, once it is shown. This is the desktop UI, and
+        // it is there because the app couldn't tell whether the server is.
+        match heard {
+            Some(false) => tauri::async_runtime::spawn_blocking(move || tv_without_main(&app)).await.map_err(|e| e.to_string())?,
+            Some(true) => app.state::<TvHome>().shell.main_is_heard(),
+            None => {}
+        }
+        return Ok(HomeCheck::default());
     }
     with_home(app, move |h| {
-        let c = h.check(silent);
+        let c = h.check(silent, heard);
         let to = c.to.map(|to| if to == home::Slot::Box { "box" } else { "main" });
         HomeCheck { to, later: c.later }
     })
@@ -1414,6 +1422,21 @@ fn tv_handle(app: &AppHandle, page: u32, m: &serde_json::Value) {
     }
 }
 
+/// The desktop UI got no answer from the main server: the box, if it is there.
+fn tv_without_main(app: &AppHandle) {
+    let (tv, Some(win)) = (app.state::<TvHome>(), app.get_webview_window("main")) else { return };
+    let page = tv.page.load(Ordering::SeqCst);
+    if tv.choosing.load(Ordering::SeqCst) || !tv.shell.main_is_silent() {
+        return;
+    }
+    let local = |u: &url::Url| tv.local.get().is_some_and(|l| tv_mode::hand_over(u, l));
+    if tv.page.load(Ordering::SeqCst) == page && win.url().is_ok_and(|now| local(&now)) {
+        if let Some(target) = tv.url() {
+            tv_open(app, &win, target);
+        }
+    }
+}
+
 /// While this page of the box is shown.
 fn tv_look_now_and_again(app: &AppHandle, page: u32) {
     let app = app.clone();
@@ -1452,6 +1475,7 @@ fn tv_act(app: &AppHandle, page: u32, acts: Vec<tv_home::Act>) {
             // It says that it can't connect, and has a "Try again".
             tv_home::Act::Local => {
                 if let Some(local) = tv.local.get() {
+                    tv.page.fetch_add(1, Ordering::SeqCst);
                     let _ = win.navigate(local.clone());
                 }
             }
@@ -1515,6 +1539,14 @@ fn build_main_window(app: &tauri::App, tv: bool) -> Result<(), Box<dyn std::erro
     // build() the window's URL is still about:blank.)
     let local: Arc<OnceLock<url::Url>> = Arc::new(OnceLock::new());
 
+    /// Whatever page comes next.
+    fn new_page(win: &tauri::WebviewWindow) {
+        audio::stop_for_new_page();
+        if let Some(Err(e)) = win.try_state::<now_playing::NowPlayingState>().map(|s| now_playing::clear(&s)) {
+            eprintln!("{e}");
+        }
+    }
+
     let nav_app = app.handle().clone();
     let nav_local = local.clone();
     let mut builder = WebviewWindowBuilder::from_config(app, &config)?.on_navigation(move |url| {
@@ -1569,6 +1601,9 @@ fn build_main_window(app: &tauri::App, tv: bool) -> Result<(), Box<dyn std::erro
         let load_app = app.handle().clone();
         let load_local = local.clone();
         builder = builder.fullscreen(true).on_page_load(move |win, payload| {
+            if payload.event() == PageLoadEvent::Started {
+                new_page(&win);
+            }
             if payload.url().scheme() != "about" {
                 let _ = load_local.set(payload.url().clone());
             }
@@ -1592,7 +1627,9 @@ fn build_main_window(app: &tauri::App, tv: bool) -> Result<(), Box<dyn std::erro
                 // half; otherwise the main server.
                 tv.shell.decide();
                 let Some(target) = tv.url() else { return };
-                if !tv_mode::tvapp_answers(&target) {
+                // A router's page says 200 as well, while the internet is down.
+                let there = || tv.on_box() || tv.shell.home.main_state() == home::MainServer::There;
+                if !(there() && tv_mode::tvapp_answers(&target)) {
                     eprintln!("tv mode: the server's TV app doesn't answer; keeping the desktop UI");
                     return;
                 }
@@ -1600,6 +1637,14 @@ fn build_main_window(app: &tauri::App, tv: bool) -> Result<(), Box<dyn std::erro
                     tv_open(&app, &win, target);
                 }
             });
+        });
+    }
+
+    if !tv {
+        builder = builder.on_page_load(|win, payload| {
+            if payload.event() == PageLoadEvent::Started {
+                new_page(&win);
+            }
         });
     }
 
@@ -1826,6 +1871,7 @@ pub fn run() {
             audio::audio_preload_url,
             audio::audio_seek,
             audio::audio_state,
+            audio::audio_sounds,
             audio::audio_pause,
             audio::audio_resume,
             audio::replay_gain_set_mode,

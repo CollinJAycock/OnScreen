@@ -8,7 +8,8 @@
     isTauri, setServerUrl, getStoredTokens, reloadApp, onOpenServerSettings,
     onCloseToTray, pauseVisibleVideos, homeKnown,
   } from '#lib/native.ts';
-  import { atHome, followHome, leaveBox, startServer } from '#lib/home.ts';
+  import { atHome, followHome, leaveBox, startServer, withoutMain } from '#lib/home.ts';
+  import OfflineWarning from '#lib/components/OfflineWarning.svelte';
   import { connectToServer, errorText, originOf, type ConnectResult } from '#lib/serverConnect.ts';
   import { rememberSetupDone, setupKnownDone } from '#lib/setupStatusCache.ts';
   import { isOutpost } from '#lib/outpost.ts';
@@ -37,7 +38,7 @@
   import { audio } from '#lib/stores/audio.ts';
   import { currentTrack } from '#lib/stores/audio.ts';
   import { transferAction } from '#lib/playback-transfer.ts';
-  import { applyAccountLocale, initLocale, t, i18n } from '#lib/i18n/index.svelte.ts';
+  import { applyAccountLocale, initLocale, t, i18n, type MessageKey } from '#lib/i18n/index.svelte.ts';
 
   $: hasAudio = $currentTrack !== null;
 
@@ -312,10 +313,25 @@
     }
   }
 
+  // On the box at home, while the main server gives no answer: the way back into
+  // this account may be closed until it does. Asked then, and only then.
+  let warning: { text: string; action: string; onanswer: (goOn: boolean) => void } | null = null;
+  async function agreed(text: MessageKey, action: MessageKey): Promise<boolean> {
+    if ($atHome === null || !(await withoutMain())) return true;
+    const goOn = await new Promise<boolean>((onanswer) => (warning = { text: t(text), action: t(action), onanswer }));
+    warning = null;
+    return goOn;
+  }
+
   async function submitPinSwitch() {
     if (!switchTarget || pinDigits.length !== 4) return;
     switching = true;
     pinError = '';
+    if (!(await agreed('switcher.offline', 'switcher.anyway'))) {
+      switching = false;
+      closeSwitcher();
+      return;
+    }
     try {
       const pair = await userApi.pinSwitch(switchTarget.id, pinDigits);
       const newUser = { user_id: pair.user_id, username: pair.username, is_admin: pair.is_admin };
@@ -348,8 +364,15 @@
   // "Signing out…" until a reload.
   const LOGOUT_SETTLE_CAP_MS = 60_000;
 
+  let asking = false;
   async function logout() {
-    if (signingOut) return;
+    if (signingOut || asking) return;
+    if ($atHome !== null) {
+      asking = true;
+      const goOn = await agreed('shell.signOutOffline', 'shell.signOutAnyway');
+      asking = false;
+      if (!goOn) return;
+    }
     signingOut = true;
     // Stopped now, not after the revoke; syncLiveFeeds leaves them stopped
     // while signingOut holds.
@@ -732,6 +755,9 @@
     <AudioPlayer />
   </div>
 
+  {#if warning}
+    <OfflineWarning {...warning} />
+  {/if}
   {#if switcherOpen}
     <!-- svelte-ignore a11y-click-events-have-key-events -- backdrop dismiss does not need keyboard equivalent; Escape is handled elsewhere -->
     <!-- svelte-ignore a11y-no-static-element-interactions -- backdrop is a click-to-dismiss overlay, not interactive content -->

@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { writable, type Writable } from 'svelte/store';
 import { page } from '#lib/stores/page.svelte.ts';
-import { api, authApi, type CapabilitiesResponse, type RequestQuota, type UserMeta } from '#lib/api.ts';
+import { api, authApi, userApi, type CapabilitiesResponse, type RequestQuota, type UserMeta } from '#lib/api.ts';
+import { atHome } from '#lib/home.ts';
 import { getStoredTokens } from '#lib/native.ts';
 import { audio } from '#lib/stores/audio.ts';
 import { initNotifications, playbackTransfers, stopNotifications } from '#lib/stores/notifications.ts';
@@ -20,6 +21,7 @@ const mockRefreshSession = vi.hoisted(() => vi.fn());
 const mockTrackAuthBootstrap = vi.hoisted(() => vi.fn(<T>(refresh: Promise<T>) => refresh));
 const mockStartServer = vi.hoisted(() => vi.fn());
 const mockHomeKnown = vi.hoisted(() => vi.fn(async () => false));
+const mockWithoutMain = vi.hoisted(() => vi.fn(async () => false));
 const mockLeaveBox = vi.hoisted(() => vi.fn());
 const mockStopFollowing = vi.hoisted(() => vi.fn());
 const mockSetServerUrl = vi.hoisted(() => vi.fn());
@@ -73,7 +75,7 @@ vi.mock('#lib/native.ts', () => ({
 // Which server it is, and when it changes, is covered by #lib/home's own suite.
 vi.mock('#lib/home.ts', async () => {
   const { writable } = await import('svelte/store');
-  return { atHome: writable(null), startServer: mockStartServer, followHome: () => mockStopFollowing, leaveBox: mockLeaveBox };
+  return { atHome: writable(null), startServer: mockStartServer, followHome: () => mockStopFollowing, leaveBox: mockLeaveBox, withoutMain: mockWithoutMain };
 });
 // The probing itself is covered by #lib/serverConnect's own suite.
 vi.mock('#lib/serverConnect.ts', async () => {
@@ -392,6 +394,69 @@ describe('Sign out', () => {
 // that doesn't work. Before, a bare host was blocked by type="url"
 // validation, a saved server that never answered dropped the user on a
 // sign-in page with no way back, and nothing linked the server page.
+// The box alone can only check a password that was typed on it before, so these
+// may have no way back until the main server answers.
+describe('on the box at home', () => {
+  const button = (name: string) => screen.getByRole('button', { name });
+  const question = () => screen.findByRole('alertdialog', { name: "Can't connect to your server" });
+  beforeEach(() => atHome.set('Cabin'));
+  afterEach(() => atHome.set(null));
+
+  it('asks before signing out while the main server gives no answer, and Cancel is what Enter presses', async () => {
+    mockWithoutMain.mockResolvedValue(true);
+    await renderShell();
+    await fireEvent.click(button('Sign out'));
+    expect((await question()).textContent).toContain('you may not be able to sign in here again');
+    expect(document.activeElement).toBe(button('Cancel'));
+    await fireEvent.click(button('Cancel'));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await fireEvent.click(button('Sign out'));
+    await question();
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(authApi.logout).not.toHaveBeenCalled();
+    await fireEvent.click(button('Sign out'));
+    await question();
+    await fireEvent.click(button('Sign out anyway'));
+    await waitFor(() => expect(authApi.logout).toHaveBeenCalledTimes(1));
+  });
+
+  it('and before a switch to a profile, whose session ends after an hour', async () => {
+    mockWithoutMain.mockResolvedValue(true);
+    vi.mocked(userApi.listSwitchable).mockResolvedValue([{ id: 'kid', username: 'kid', is_admin: false, has_pin: true }] as never);
+    await renderShell();
+    const switchTo = async () => {
+      await fireEvent.click(button('Switch user'));
+      await fireEvent.click(await screen.findByRole('button', { name: /kid/ }));
+      await fireEvent.input(screen.getByLabelText('Enter 4-digit PIN'), { target: { value: '1234' } });
+      expect((await question()).textContent).toContain('ends after an hour');
+    };
+    await switchTo();
+    await fireEvent.click(button('Cancel'));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(userApi.pinSwitch).not.toHaveBeenCalled();
+    vi.mocked(userApi.pinSwitch).mockRejectedValue(new Error('no'));
+    await switchTo();
+    await fireEvent.click(button('Switch anyway'));
+    await waitFor(() => expect(userApi.pinSwitch).toHaveBeenCalledWith('kid', '1234'));
+  });
+
+  it('asks nothing while the main server answers, nor on the main server', async () => {
+    mockWithoutMain.mockResolvedValue(false);
+    await renderShell();
+    await fireEvent.click(button('Sign out'));
+    await waitFor(() => expect(authApi.logout).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    cleanup();
+    atHome.set(null);
+    mockWithoutMain.mockClear();
+    await renderShell();
+    await fireEvent.click(button('Sign out'));
+    await waitFor(() => expect(authApi.logout).toHaveBeenCalledTimes(2));
+    expect(mockWithoutMain).not.toHaveBeenCalled();
+  });
+});
+
 describe('desktop server setup', () => {
   // The tray menu's "Change server…" handler the layout registered.
   let trayChangeServer: (() => void) | undefined;

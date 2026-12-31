@@ -1221,17 +1221,60 @@ pub fn audio_state() -> Result<PlaybackStatus, String> {
 
 #[tauri::command]
 pub async fn stop_audio() -> Result<(), String> {
-    // A stop is the newest call for both slots: it supersedes any play,
-    // seek or preload still fetching, so none of them installs after it.
+    off_main_thread(begin_stop()).await
+}
+
+/// A stop is the newest call for both slots from here on: it supersedes any
+/// play, seek or preload still fetching, so none of them installs after it. The
+/// stop itself is what this returns.
+fn begin_stop() -> impl FnOnce() -> Result<(), String> + Send + 'static {
     let current_gen = CURRENT_GEN.begin();
     let preload_gen = PRELOAD_GEN.begin();
-    off_main_thread(move || {
+    move || {
         let result = stop_now(&current_gen, &preload_gen);
         CURRENT_GEN.end(&current_gen);
         PRELOAD_GEN.end(&preload_gen);
         result
-    })
-    .await
+    }
+}
+
+/// The window has a new page: the player of the old one is gone, whatever took
+/// it away (a sign-out, a change of server, F5), and it had no chance to stop
+/// the engine. Without this a track went on with nobody signed in and nothing
+/// to stop it with, or began again when its server was back. What the new page
+/// plays comes later, and isn't stopped by this.
+pub fn stop_for_new_page() {
+    let stop = begin_stop();
+    std::thread::spawn(move || {
+        if let Err(e) = stop() {
+            eprintln!("{e}");
+        }
+    });
+}
+
+/// How long the engine's position is watched.
+const SOUNDS_WAIT: Duration = Duration::from_millis(1000);
+
+/// Whether music plays and gets on. Its position moves only with real samples:
+/// not when it is paused, and not when its server gives none any more. For the
+/// page in a minimised window, whose own clock runs once a minute there.
+#[tauri::command]
+pub async fn audio_sounds() -> Result<bool, String> {
+    off_main_thread(|| gets_on(audio_state, SOUNDS_WAIT)).await
+}
+
+fn gets_on(state: impl Fn() -> Result<PlaybackStatus, String>, wait: Duration) -> Result<bool, String> {
+    let before = state()?;
+    if !before.playing || before.paused {
+        return Ok(false);
+    }
+    // Between two tracks: the page starts the next one when it hears of it.
+    if before.ended {
+        return Ok(true);
+    }
+    std::thread::sleep(wait);
+    let now = state()?;
+    Ok(now.playing && (now.ended || now.position_ms != before.position_ms || now.source_url != before.source_url))
 }
 
 fn stop_now(current_gen: &AtomicBool, preload_gen: &AtomicBool) -> Result<(), String> {
@@ -3582,6 +3625,43 @@ mod tests {
 
     // Response headers slower than one read poll (a disk spinning up)
     // are retried rather than failing the play.
+    fn status(playing: bool, paused: bool, ended: bool, position_ms: u64) -> PlaybackStatus {
+        PlaybackStatus { playing, paused, ended, position_ms, source_url: None, sample_rate_hz: None, bit_depth: None, channels: None }
+    }
+
+    // What the page of a minimised window goes by: the position moves or it
+    // doesn't, whatever the engine says about itself.
+    #[test]
+    fn music_gets_on_when_its_position_moves() {
+        let watch = |before: (bool, bool, bool, u64), after: (bool, bool, bool, u64)| {
+            let asked = std::cell::Cell::new(0);
+            let state = || {
+                let (p, z, e, at) = if asked.replace(asked.get() + 1) == 0 { before } else { after };
+                Ok(status(p, z, e, at))
+            };
+            gets_on(state, Duration::ZERO).unwrap()
+        };
+        assert!(watch((true, false, false, 5_000), (true, false, false, 6_000)));
+        assert!(!watch((true, false, false, 5_000), (true, false, false, 5_000)), "its server gives nothing any more");
+        assert!(!watch((true, true, false, 5_000), (true, true, false, 5_000)), "paused");
+        assert!(!watch((false, false, false, 0), (false, false, false, 0)));
+        assert!(watch((true, false, true, 9_000), (true, false, true, 9_000)), "between two tracks");
+    }
+
+    // The page of the player is gone: a play that is still fetching is called
+    // off, and what the next page plays isn't.
+    #[test]
+    fn a_new_page_stops_what_the_old_one_played() {
+        let theirs = CURRENT_GEN.begin();
+        let next = PRELOAD_GEN.begin();
+        stop_for_new_page();
+        assert!(theirs.load(Ordering::Acquire) && next.load(Ordering::Acquire), "at once, and not when the thread gets to it");
+        let mine = CURRENT_GEN.begin();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!mine.load(Ordering::Acquire));
+        CURRENT_GEN.end(&mine);
+    }
+
     // The box at home, after the laptop slept: every request asks first, the
     // repeated ones too, and none goes out before the answer is yes.
     #[test]

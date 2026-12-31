@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,12 @@ const LOST: u16 = 0;
 /// What a proxy in front of a stopped server says, or a hotel's Wi-Fi.
 const PAGE: &str = "<h1>Not here</h1>";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+const REFRESH: &str = "POST /api/v1/auth/refresh";
+const CAPABILITIES: &str = "GET /api/v1/system/capabilities";
+/// An OnScreen server's own answer to that.
+fn its_own() -> Value {
+    json!({ "server": { "name": "OnScreen", "version": "3.3.0" }, "features": { "transcode": true } })
+}
 
 #[derive(Clone, Debug)]
 struct Seen {
@@ -41,9 +47,28 @@ struct Server {
 
 impl Server {
     fn start() -> Server {
+        Self::start_with(None)
+    }
+
+    /// With https, and a certificate of a CA of its own (testdata/, made with
+    /// openssl for this test alone): nothing here trusts it, as with a home's
+    /// private CA, which only the web view knows from the system.
+    fn start_https() -> Server {
+        let cert = include_bytes!("../testdata/own-ca-cert.der").to_vec().into();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(include_bytes!("../testdata/own-ca-key.der").to_vec().into());
+        let config = rustls::ServerConfig::builder_with_provider(crate::tls::crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .unwrap();
+        Self::start_with(Some(Arc::new(config)))
+    }
+
+    fn start_with(tls: Option<Arc<rustls::ServerConfig>>) -> Server {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let s = Server {
-            at: format!("http://{}", listener.local_addr().unwrap()),
+            at: format!("http{}://{}", if tls.is_some() { "s" } else { "" }, listener.local_addr().unwrap()),
             seen: Arc::default(),
             routes: Arc::default(),
             key: Arc::default(),
@@ -52,10 +77,13 @@ impl Server {
         let (seen, routes, key, slow) = (s.seen.clone(), s.routes.clone(), s.key.clone(), s.slow.clone());
         std::thread::spawn(move || {
             for c in listener.incoming().flatten() {
-                let (seen, routes, key, slow) = (seen.clone(), routes.clone(), key.clone(), slow.clone());
+                let (seen, routes, key, slow, tls) = (seen.clone(), routes.clone(), key.clone(), slow.clone(), tls.clone());
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(slow.load(std::sync::atomic::Ordering::SeqCst)));
-                    answer(c, &seen, &routes, &key)
+                    match tls {
+                        None => answer(c, &seen, &routes, &key),
+                        Some(t) => answer(rustls::StreamOwned::new(rustls::ServerConnection::new(t).unwrap(), c), &seen, &routes, &key),
+                    }
                 });
             }
         });
@@ -85,12 +113,12 @@ impl Server {
 }
 
 fn answer(
-    mut c: TcpStream,
+    c: impl Read + Write,
     seen: &Mutex<Vec<Seen>>,
     routes: &Mutex<HashMap<String, Vec<(u16, Value)>>>,
     key: &Mutex<Option<String>>,
 ) {
-    let mut r = BufReader::new(c.try_clone().unwrap());
+    let mut r = BufReader::new(c);
     let mut line = String::new();
     if r.read_line(&mut line).is_err() || line.is_empty() {
         return;
@@ -145,7 +173,9 @@ fn answer(
         400.. => json!({ "error": { "code": "X" } }).to_string(),
         _ => json!({ "data": data }).to_string(),
     };
+    let mut c = r.into_inner();
     let _ = write!(c, "HTTP/1.1 {status} X\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+    let _ = c.flush();
 }
 
 #[derive(Default)]
@@ -226,7 +256,7 @@ impl World {
         w.main.on("POST /api/v1/auth/pair/claim", &[(200, json!({}))]);
         w.main.on("POST /api/v1/auth/logout", &[(204, Value::Null)]);
         w.main.on("POST /api/v1/auth/refresh", &[(200, pair("anna", 2))]);
-        w.main.on("GET /api/v1/system/capabilities", &[(200, json!({}))]);
+        w.main.on(CAPABILITIES, &[(200, its_own())]);
         *w.home.key.lock().unwrap() = Some(KEY.into());
         w.home.on("POST /api/v1/auth/pair/code", &[(201, json!({ "pin": "123456", "device_token": "device", "on_main": true }))]);
         w.home.on("GET /api/v1/auth/pair/poll", &[(202, Value::Null), (200, pair("anna", 1))]);
@@ -344,7 +374,7 @@ fn uses_the_main_server_when_the_box_does_not_answer_and_finds_it_without_intern
     // It is back, and the main server can't be reached.
     *w.home.key.lock().unwrap() = Some(KEY.into());
     w.kept.0.lock().unwrap().main = Some("http://127.0.0.1:1".into());
-    assert_eq!(app.check(true).to, Some(Slot::Box));
+    assert_eq!(app.check(true, None).to, Some(Slot::Box));
     assert_eq!(w.app().start().server.as_deref(), Some(w.home.at.as_str()));
 }
 
@@ -453,11 +483,12 @@ fn a_childs_profile_on_the_box_does_not_end_up_in_the_parents_account() {
     assert_eq!(w.kept.sign_in(Slot::Main), None, "the parent isn't signed in anywhere any more");
     until("ending the parent's session", || w.main.count("POST /api/v1/auth/logout") == 1);
     assert_eq!(w.main.last("POST /api/v1/auth/logout").body, json!({ "refresh_token": "refresh-anna-1" }));
-    // It stays there, also when the box is gone for a moment, and approves nothing.
+    // It stays there and approves nothing.
     assert_eq!(app.start().server.as_deref(), Some(w.home.at.as_str()));
-    w.box_is_off();
-    assert_eq!(app.check(true), Check::default());
     assert_eq!(app.look_from_box(), Look::default());
+    // A box that is gone is no place to stay when the main server is there.
+    w.box_is_off();
+    assert_eq!(app.check(true, None), TO_MAIN);
     // Its hour is over, or the app is started again: the main server, signed out.
     let again = w.app();
     assert_eq!(again.start().server.as_deref(), Some(w.main.at.as_str()));
@@ -476,7 +507,7 @@ fn a_childs_profile_on_the_main_server_does_not_end_up_in_the_parents_account_ei
     app.start();
     *w.home.key.lock().unwrap() = Some(KEY.into());
     app.keep_from(&format!("{}/api/v1", w.main.at), &by_pin("kid"));
-    assert_eq!(app.check(true), Check::default());
+    assert_eq!(app.check(true, None), Check::default());
     w.home.forget_calls();
     assert!(!app.look(w.homes(json!({}))).ready);
     assert_eq!(w.home.count("POST /api/v1/auth/pair/code"), 0, "a PIN approves no code");
@@ -557,8 +588,11 @@ fn signed_out_when_the_main_server_refuses_the_sign_in() {
     assert_eq!((s.server.as_deref(), s.user), (Some(w.main.at.as_str()), None));
 }
 
+const TO_MAIN: Check = Check { to: Some(Slot::Main), later: false, ask: None };
+const TO_BOX: Check = Check { to: Some(Slot::Box), later: false, ask: None };
+
 fn main_is_off(w: &World) {
-    w.main.on("GET /api/v1/system/capabilities", &[(502, json!(PAGE))]);
+    w.main.on(CAPABILITIES, &[(502, json!(PAGE))]);
 }
 
 // ── Without internet ────────────────────────────────────────────────────────
@@ -590,7 +624,7 @@ fn opens_the_box_to_sign_in_when_the_main_server_is_not_there() {
         assert_eq!(w.kept.sign_in(Slot::Main), None);
         // With the main server back, somebody who is signed out goes there.
         app.sign_out(Some(Slot::Box));
-        w.main.on("GET /api/v1/system/capabilities", &[(200, json!({}))]);
+        w.main.on(CAPABILITIES, &[(200, its_own())]);
         assert_eq!(w.app().start().server.as_deref(), Some(w.main.at.as_str()));
     }
 }
@@ -628,6 +662,197 @@ fn only_another_main_server_forgets_the_box() {
     assert_eq!((app.known_box(), w.app().start().server.as_deref()), (None, Some(w.main.at.as_str())));
 }
 
+// ── A main server that only the web view can tell anything about ────────────
+
+/// The box is known, nobody is signed in on it, and the main server is one of
+/// these. Each may be there for the web view or not: a private CA or a virus
+/// scanner looks the same from here as a router that answers for everybody
+/// while the internet is down.
+fn unclear() -> Vec<(&'static str, World)> {
+    let answers = |status: u16, body: Value| {
+        let w = World::new();
+        w.main.on(CAPABILITIES, &[(status, body)]);
+        w
+    };
+    let mut own_ca = World::new();
+    own_ca.main = Server::start_https();
+    own_ca.main.on(CAPABILITIES, &[(200, its_own())]);
+    own_ca.kept.0.lock().unwrap().main = Some(own_ca.main.at.clone());
+    let all = vec![
+        ("https with a CA of its own", own_ca),
+        ("403 for whatever isn't a browser", answers(403, json!(PAGE))),
+        ("a router's page", answers(200, json!(PAGE))),
+        ("a router's redirect", answers(302, json!("http://192.168.1.1/"))),
+        ("another service", answers(200, json!({ "hello": 1 }))),
+    ];
+    for (_, w) in &all {
+        w.kept.keep(Slot::Main, None);
+        w.kept.set_note(NOTE_BOX, Some(w.answer(json!({ "person": "anna" }))));
+    }
+    all
+}
+
+#[test]
+fn tells_an_answer_of_the_main_server_from_somebody_elses() {
+    let w = World::new();
+    assert_eq!(w.app().main_state(), MainServer::There);
+    for status in [502, 503, 504] {
+        w.main.on(CAPABILITIES, &[(status, json!(PAGE))]);
+        assert_eq!(w.app().main_state(), MainServer::Gone, "{status}");
+    }
+    w.kept.0.lock().unwrap().main = Some("http://127.0.0.1:1".into());
+    assert_eq!(w.app().main_state(), MainServer::Gone, "refused");
+    w.kept.0.lock().unwrap().main = Some("http://onscreen.invalid".into());
+    assert_eq!(w.app().main_state(), MainServer::Gone, "no such name");
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    w.kept.0.lock().unwrap().main = Some(format!("http://{}", silent.local_addr().unwrap()));
+    assert_eq!(w.app().main_state(), MainServer::Gone, "takes the connection and says nothing");
+    for (what, w) in unclear() {
+        assert_eq!(w.app().main_state(), MainServer::Unclear, "{what}");
+    }
+    // The certificate it is, and not a server that doesn't speak https.
+    let own_ca = Server::start_https();
+    assert!(call("GET", &own_ca.at, None, None, MAIN_WAIT).is_err_and(|e| is_tls(&e)));
+}
+
+/// The page reaches it: it is as usable as ever.
+#[test]
+fn a_main_server_that_only_the_page_reaches_is_used() {
+    for (what, w) in unclear() {
+        let app = w.app();
+        assert_eq!(app.start().server.as_deref(), Some(w.main.at.as_str()), "{what}: at the start");
+        assert_eq!(app.check(true, Some(true)), Check::default(), "{what}: one request failed");
+        assert_eq!(app.check(false, None), Check::default(), "{what}: nothing is wrong");
+        // On the box's sign-in page, which was opened while it was down.
+        app.decide_without_main();
+        assert_eq!(app.active(), Slot::Box, "{what}");
+        assert_eq!(app.check(true, Some(true)), TO_MAIN, "{what}: the way back");
+        app.change(Slot::Main).unwrap();
+        assert_eq!(app.start().server.as_deref(), Some(w.main.at.as_str()), "{what}: and it stays there");
+        // Signed in on both, and the box is gone.
+        w.kept.keep(Slot::Main, Some(&signed_in("anna", 1)));
+        w.kept.keep(Slot::Box, Some(&signed_in("anna", 1)));
+        assert_eq!(app.start().server.as_deref(), Some(w.home.at.as_str()));
+        w.box_is_off();
+        assert_eq!(app.check(true, Some(true)), TO_MAIN, "{what}: when the box is gone");
+    }
+}
+
+/// It doesn't: the internet is down, and something else answers.
+#[test]
+fn a_main_server_that_the_page_does_not_reach_either_is_left_for_the_box() {
+    for (what, w) in unclear() {
+        let app = w.app();
+        app.start();
+        assert_eq!(app.check(true, Some(false)), TO_BOX, "{what}: from its page");
+        app.change(Slot::Box).unwrap();
+        assert_eq!(app.start().server.as_deref(), Some(w.home.at.as_str()));
+        assert_eq!(app.check(true, Some(false)).to, None, "{what}: and stays there");
+        // The same for somebody who is signed in on both.
+        app.change(Slot::Main).unwrap();
+        w.kept.keep(Slot::Main, Some(&signed_in("anna", 1)));
+        w.kept.keep(Slot::Box, Some(&signed_in("anna", 1)));
+        assert_eq!(app.check(true, Some(false)), TO_BOX, "{what}: signed in");
+    }
+}
+
+/// The TV app's page can't ask another server than its own. The desktop UI can.
+#[test]
+fn tv_mode_lets_the_desktop_ui_find_out_whether_the_main_server_is_there() {
+    let check = json!({ "op": "check", "silent": false });
+    for (what, w) in unclear() {
+        let shell = tv(&w);
+        shell.decide();
+        assert_eq!(shell.home.active(), Slot::Main, "{what}: at the start");
+        assert!(shell.main_is_silent(), "{what}: the desktop UI got no answer");
+        assert_eq!(shell.home.active(), Slot::Box);
+        // The way back: now and then the desktop UI has another look.
+        assert_eq!(shell.handle(&check), vec![], "{what}: not at once");
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(say(&shell.handle(&check)), json!({ "op": "leave", "gone": true }), "{what}");
+        assert_eq!(shell.handle(&json!({ "op": "idle" })), vec![Act::Local], "{what}");
+        shell.decide(); // its page is there, and asks
+        assert_eq!(shell.home.active(), Slot::Main, "{what}: nothing is decided before it has");
+        assert!(shell.main_is_silent());
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(shell.handle(&check), vec![], "{what}: less often each time");
+        std::thread::sleep(Duration::from_millis(120));
+        shell.handle(&check);
+        shell.handle(&json!({ "op": "idle" }));
+        shell.decide();
+        shell.main_is_heard();
+        assert_eq!(shell.home.active(), Slot::Main, "{what}: it was there after all");
+    }
+}
+
+/// A computer whose way out is a proxy: the web view knows it, and this part of
+/// the app gets no answer at all.
+#[test]
+fn tv_mode_finds_a_main_server_that_seems_to_be_gone_as_well() {
+    let w = World::new();
+    w.kept.keep(Slot::Main, None);
+    w.kept.set_note(NOTE_BOX, Some(w.answer(json!({ "person": "anna" }))));
+    main_is_off(&w);
+    let (shell, check) = (tv(&w), json!({ "op": "check", "silent": false }));
+    shell.decide();
+    assert_eq!(shell.home.active(), Slot::Box);
+    assert_eq!(shell.handle(&check), vec![]);
+    std::thread::sleep(Duration::from_millis(650));
+    assert_eq!(say(&shell.handle(&check))["op"], "leave", "seldom, but it does");
+    assert_eq!(shell.handle(&json!({ "op": "idle" })), vec![Act::Local]);
+    shell.decide();
+    assert_eq!(shell.home.active(), Slot::Main, "the desktop UI finds out");
+}
+
+#[test]
+fn a_tv_page_on_a_box_that_is_gone_is_left_for_a_main_server_that_may_be_there() {
+    for (what, w) in unclear() {
+        w.kept.keep(Slot::Box, Some(&signed_in("anna", 1)));
+        let shell = tv(&w);
+        shell.decide();
+        assert_eq!(shell.home.active(), Slot::Box, "{what}");
+        w.box_is_off();
+        assert_eq!(say(&shell.handle(&json!({ "op": "check", "silent": true })))["op"], "leave", "{what}");
+        assert_eq!(shell.handle(&json!({ "op": "idle" })), vec![Act::Local], "{what}");
+    }
+}
+
+/// Two films at once: its proof takes too long, and there is no internet.
+#[test]
+fn a_busy_box_is_not_left_for_a_main_server_that_is_not_there() {
+    for only_there in [false, true] {
+        let w = World::new();
+        let app = w.on_box();
+        if only_there {
+            app.keep_from(&w.home.at, &signed_in("ben", 1));
+        }
+        w.box_is_off();
+        main_is_off(&w);
+        assert_eq!(app.check(true, None), Check::default());
+        assert_eq!(app.check(true, Some(false)), Check::default());
+        // With the main server there, that is the place to go to.
+        w.main.on(CAPABILITIES, &[(200, its_own())]);
+        assert_eq!(app.check(true, None), TO_MAIN);
+        assert_eq!(app.check(true, Some(true)), TO_MAIN);
+    }
+}
+
+/// Somebody watches from the box while it is taken away on the main server.
+#[test]
+fn a_box_that_was_taken_away_proves_itself_until_its_page_has_left() {
+    for homes in [vec![], vec![json!({ "key": "cd".repeat(32) })]] {
+        let w = World::new();
+        let app = w.on_box();
+        w.main.on("GET /api/v1/outposts/home", &[(200, homes.iter().map(|h| w.answer(h.clone())).collect())]);
+        assert!(app.look_from_box().leave);
+        assert!(app.proves_now(BUSY_WAIT) && app.may_ask(&w.home.at), "the next piece of the film");
+        app.look_from_box();
+        assert!(app.proves_now(BUSY_WAIT), "and after the next look");
+        app.change(Slot::Main).unwrap();
+        assert!(!app.proves_now(BUSY_WAIT), "then it is over");
+    }
+}
+
 /// One request that failed says little.
 #[test]
 fn has_a_second_look_before_it_leaves_the_main_server() {
@@ -637,11 +862,11 @@ fn has_a_second_look_before_it_leaves_the_main_server() {
     w.box_is_off();
     app.start();
     *w.home.key.lock().unwrap() = Some(KEY.into());
-    assert_eq!(app.check(true), Check { to: None, later: true });
-    assert_eq!(app.check(false), Check { to: None, later: true });
+    assert_eq!(app.check(true, None), Check { to: None, later: true, ask: None });
+    assert_eq!(app.check(false, None), Check { to: None, later: true, ask: None });
     main_is_off(&w);
-    assert_eq!(app.check(false), Check { to: None, later: true }, "nobody said that something is wrong");
-    assert_eq!(app.check(true), Check { to: Some(Slot::Box), later: false });
+    assert_eq!(app.check(false, None), Check { to: None, later: true, ask: None }, "nobody said that something is wrong");
+    assert_eq!(app.check(true, None), Check { to: Some(Slot::Box), later: false, ask: None });
 }
 
 #[test]
@@ -654,10 +879,10 @@ fn stays_at_the_address_that_works() {
     // The one in use is the slower one now.
     w.home.slow.store(400, std::sync::atomic::Ordering::SeqCst);
     for _ in 0..5 {
-        assert_eq!(app.check(true), Check::default());
+        assert_eq!(app.check(true, None), Check::default());
     }
     w.box_is_off();
-    assert_eq!(app.check(true).to, Some(Slot::Box));
+    assert_eq!(app.check(true, None).to, Some(Slot::Box));
     app.change(Slot::Box).unwrap();
     assert_eq!(app.start().server.as_deref(), Some(other.at.as_str()));
 }
@@ -686,8 +911,37 @@ fn tries_a_renewal_again_at_once_when_its_answer_is_lost() {
     assert_eq!(w.main.count("POST /api/v1/auth/refresh"), 2);
     assert_eq!(w.kept.sign_in(Slot::Main), None);
     assert!(w.kept.sign_in(Slot::Box).is_some());
-    assert_eq!(app.check(true), Check::default());
+    assert_eq!(app.check(true, None), Check::default());
     assert_eq!(w.app().start().user.unwrap().user_id, "anna");
+}
+
+/// A proxy in front of the server gave up on it. That says nothing about what
+/// the server did with the token.
+#[test]
+fn a_proxys_error_on_a_renewal_is_no_answer() {
+    for status in [502, 503, 504] {
+        let w = World::new();
+        let app = w.on_box();
+        due(&w);
+        w.main.on(REFRESH, &[(status, json!(PAGE)), (401, Value::Null)]);
+        app.look_from_box();
+        assert_eq!(w.main.count(REFRESH), 2, "{status}: again at once");
+        assert_eq!(w.kept.sign_in(Slot::Main), None, "{status}: it had been renewed");
+        assert!(w.kept.sign_in(Slot::Box).is_some(), "{status}: over on this device alone");
+        // No answer at all to any of them: not hours later.
+        due(&w);
+        w.main.on(REFRESH, &[(status, json!(PAGE))]);
+        app.look_from_box();
+        assert!(w.kept.note(NOTE_RENEWING).is_some(), "{status}");
+    }
+    // The server's own 503: it couldn't look the token up, and hasn't used it.
+    let w = World::new();
+    let app = w.on_box();
+    due(&w);
+    w.main.on(REFRESH, &[(503, Value::Null)]);
+    app.look_from_box();
+    assert_eq!((w.main.count(REFRESH), w.kept.note(NOTE_RENEWING)), (1, None));
+    assert!(w.kept.sign_in(Slot::Main).is_some());
 }
 
 #[test]
@@ -827,7 +1081,7 @@ fn a_box_that_is_only_busy_is_not_left() {
     let w = World::new();
     let app = w.on_box();
     w.home.slow.store(2000, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(app.check(true), Check::default());
+    assert_eq!(app.check(true, None), Check::default());
     assert!(app.proves_now(BUSY_WAIT));
     // The start doesn't wait so long.
     assert_eq!(w.app().start().server.as_deref(), Some(w.main.at.as_str()));
@@ -840,7 +1094,7 @@ fn a_full_disk_breaks_nothing() {
     let app = Home::with_allowed(full, "KITCHEN-PC (Windows)".into(), here);
     for _ in 0..2 {
         assert_eq!(app.look(w.homes(json!({}))), Look::default());
-        assert_eq!(app.check(true), Check::default());
+        assert_eq!(app.check(true, None), Check::default());
     }
     assert_eq!(app.start().server.as_deref(), Some(w.main.at.as_str()));
 }
@@ -901,12 +1155,12 @@ fn signs_out_on_both() {
 fn follows_the_box_to_another_address() {
     let w = World::new();
     let app = w.on_box();
-    assert_eq!(app.check(true), Check::default());
+    assert_eq!(app.check(true, None), Check::default());
     let moved = Server::start();
     *moved.key.lock().unwrap() = Some(KEY.into());
     w.box_is_off();
     w.kept.set_note(NOTE_BOX, Some(w.answer(json!({ "addresses": [w.home.at, moved.at], "person": "anna" }))));
-    assert_eq!(app.check(true).to, Some(Slot::Box));
+    assert_eq!(app.check(true, None).to, Some(Slot::Box));
     app.change(Slot::Box).unwrap();
     assert_eq!(app.start().server.as_deref(), Some(moved.at.as_str()));
 }
@@ -918,7 +1172,7 @@ fn leaves_the_box_alone_for_a_while_when_the_page_cannot_use_it() {
     app.avoid_box();
     app.change(Slot::Main).unwrap();
     assert_eq!(app.start().box_name, None);
-    assert_eq!(app.check(true), Check::default());
+    assert_eq!(app.check(true, None), Check::default());
     assert_eq!(app.start().box_name, None);
 }
 
@@ -1000,7 +1254,7 @@ fn a_tv_page_stays_where_it_is_when_the_main_server_is_not_there_either() {
     let w = World::new();
     let shell = tv_on_box(&w);
     w.box_is_off();
-    w.main.on("GET /api/v1/system/capabilities", &[(502, Value::Null)]);
+    w.main.on(CAPABILITIES, &[(502, Value::Null)]);
     assert_eq!(shell.handle(&json!({ "op": "check" })), vec![]);
 }
 
@@ -1023,7 +1277,7 @@ fn a_box_that_vanished_is_noticed_soon() {
         assert!(from.elapsed() < BUSY_WAIT + Duration::from_millis(500), "{at}: {:?}", from.elapsed());
         // The same for the desktop UI.
         let from = Instant::now();
-        assert_eq!(shell.home.check(true).to, Some(Slot::Main));
+        assert_eq!(shell.home.check(true, None).to, Some(Slot::Main));
         assert!(from.elapsed() < BUSY_WAIT + Duration::from_millis(500), "{at}: {:?}", from.elapsed());
     }
 }
@@ -1101,7 +1355,7 @@ fn a_tv_page_of_the_box_has_people_sign_in_there_without_internet() {
     shell.decide();
     assert_eq!(say(&shell.handle(&json!({ "op": "hello" })))["pair"]["user_id"], "ben");
     w.box_is_off();
-    w.main.on("GET /api/v1/system/capabilities", &[(200, json!({}))]);
+    w.main.on(CAPABILITIES, &[(200, its_own())]);
     shell.decide();
     assert_eq!(shell.home.active(), Slot::Main);
     assert_eq!(say(&shell.handle(&json!({ "op": "hello" })))["out"], true);

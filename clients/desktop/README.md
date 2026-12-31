@@ -477,8 +477,11 @@ there by itself, and uses it when it is there (docs/outposts-design.md,
 the box's are the keychain entries with `box_` in front.
 `web/src/lib/home.ts` decides when the page changes. The server address
 in the settings stays the main server's. Signed out, the app still knows
-the box (not its tokens): without internet it opens there to sign in.
-Changing the server forgets it.
+the box (not its tokens): without internet it opens there. One can sign in
+there if the password was entered on that box before. Changing the server
+forgets it. Rust can't always tell whether the main server is there (a
+private CA, a proxy that turns non-browsers away), so the page has the
+last word on that.
 
 In TV mode the page comes from the server and has its own sign-in, so
 `src/tv_home.rs` hands it over. It keeps both in `tv-home.json` in the

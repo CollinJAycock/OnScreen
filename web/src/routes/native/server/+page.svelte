@@ -9,7 +9,7 @@
   } from '#lib/native.ts';
   import { nativeEngine } from '#lib/stores/nativeEngine.ts';
   import { api, authApi, getApiBase } from '#lib/api.ts';
-  import { atHome } from '#lib/home.ts';
+  import { atHome, withoutMain } from '#lib/home.ts';
   import { cleartextWarning, errorText, originOf, type ConnectResult } from '#lib/serverConnect.ts';
   import ServerConnectForm from '#lib/components/ServerConnectForm.svelte';
   import { i18n } from '#lib/i18n/index.svelte.ts';
@@ -20,6 +20,8 @@
   let signedIn = false;
   let pageError = '';
   let disconnecting = false;
+  // On the box at home, and the main server gives no answer.
+  let offline = false;
   // Disconnect asks for a second click in the page itself: window.confirm
   // doesn't block in the desktop webview (the dialog plugin replaces it
   // with an async call), so `if (!confirm(…)) return` never stopped it.
@@ -63,7 +65,11 @@
   }
 
   async function disconnect() {
-    if (!confirmingDisconnect) { confirmingDisconnect = true; return; }
+    if (!confirmingDisconnect) {
+      confirmingDisconnect = true;
+      offline = await withoutMain();
+      return;
+    }
     disconnecting = true;
     pageError = '';
     try {
@@ -148,6 +154,7 @@
       </p>
       {#if confirmingDisconnect}
         <p class="confirm-text">{currentUrl ? $i18n('native.server.confirmForget', { server: currentUrl }) : $i18n('native.server.confirmForgetThis')}</p>
+        {#if offline}<p class="confirm-text" role="alert">{$i18n('shell.signOutOffline')}</p>{/if}
         <div class="row">
           <button type="button" class="danger" disabled={disconnecting} on:click={disconnect}>
             {disconnecting ? $i18n('native.server.disconnecting') : $i18n('native.server.yesDisconnect')}
