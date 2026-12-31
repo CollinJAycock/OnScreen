@@ -9,6 +9,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -109,43 +110,16 @@ func TestGauge_SmallPieces(t *testing.T) {
 		return time.Now().Add(-time.Second)
 	}
 	for range 10 {
-		l.piece(second(), 1_000_000, time.Second)
+		l.piece(second(), 1_000_000) // 8 Mbit/s: at the beginning, or to a slow viewer
 	}
 	if l.kbps() != 100_000 {
 		t.Errorf("a line of 100 Mbit/s counts as %d", l.kbps())
 	}
-	for range 3 {
-		l.piece(second(), 25_000_000, 100*time.Millisecond) // most of the time went to the viewer
-	}
-	if l.kbps() != 100_000 {
-		t.Errorf("a slow viewer: %d", l.kbps())
-	}
 	for range 2 {
-		l.piece(second(), 25_000_000, time.Second)
+		l.piece(second(), 25_000_000)
 	}
 	if got := l.kbps(); got < 180_000 {
 		t.Errorf("a line that has got faster: %d", got)
-	}
-}
-
-func TestPlayer_Room(t *testing.T) {
-	p := NewPlayer(nil, nil, nil, nil)
-	link, other, anna, ben := uuid.New(), uuid.New(), uuid.New(), uuid.New()
-	if _, known := p.Room(link, anna); known {
-		t.Error("nothing is known about it")
-	}
-	p.line(link).rates = []int{20_000}
-	p.using("a film", use{link: link, viewer: anna, kbps: 8000})
-	p.using("elsewhere", use{link: other, viewer: ben, kbps: 5000})
-	if got, _ := p.Room(link, anna); got != 20_000 {
-		t.Errorf("for the one who is watching: %d", got)
-	}
-	if got, _ := p.Room(link, ben); got != 12_000 {
-		t.Errorf("for a second one: %d", got)
-	}
-	p.using("another", use{link: link, viewer: uuid.New(), kbps: 11_000})
-	if got, _ := p.Room(link, ben); got != 5_000 {
-		t.Errorf("for a third one, when it is full: %d", got)
 	}
 }
 
@@ -271,6 +245,10 @@ func overALine(t *testing.T, mbit int, delay time.Duration) (*Player, uuid.UUID,
 			return
 		}
 		(&http2.Server{}).ServeConn(&slowConn{Conn: c, perSecond: mbit * 1_000_000 / 8}, &http2.ServeConnOpts{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if n, err := strconv.Atoi(r.URL.Query().Get("bytes")); err == nil {
+				_, _ = w.Write(film[:n])
+				return
+			}
 			w.Header().Set("ETag", `"x"`)
 			http.ServeContent(w, r, "", time.Unix(1, 0), bytes.NewReader(film))
 		})})
@@ -328,6 +306,20 @@ func TestLine_NotStuckLow(t *testing.T) {
 	}
 	if l.kbps() < 30_000 {
 		t.Errorf("50 Mbit/s count as %d: %v", l.kbps(), l.rates)
+	}
+}
+
+// A test comes in steps, and what is known afterwards is only what it found.
+func TestLine_Test(t *testing.T) {
+	t.Parallel()
+	for _, mbit := range []int{4, 80} {
+		p, link, _ := overALine(t, mbit, 20*time.Millisecond)
+		p.pause = 0
+		p.line(link).rates = []int{1, 2, 3}
+		p.Reached(t.Context(), link)
+		if got := p.line(link).kbps(); got < mbit*750 || got > mbit*1200 {
+			t.Errorf("%d Mbit/s count as %d", mbit, got)
+		}
 	}
 }
 

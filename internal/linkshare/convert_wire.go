@@ -24,7 +24,7 @@ const (
 	// /{name}/files/{part} fetches what was made, GET /{name}/head how far it is, and
 	// DELETE /{name} ends it. The name is the reading side's.
 	pathConvert = "/link/v1/convert"
-	// pathSpeed sends something for a few seconds, to see how fast it arrives.
+	// pathSpeed sends ?bytes=, to see how fast they arrive: speedBytes at most.
 	pathSpeed = "/link/v1/speed"
 
 	speedBytes = 16 << 20

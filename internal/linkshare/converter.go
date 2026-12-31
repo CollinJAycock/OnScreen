@@ -348,14 +348,8 @@ func (c *Converter) part(w http.ResponseWriter, r *http.Request) {
 
 // pass sends on what comes after the first bytes.
 func (c *Converter) pass(ctx context.Context, w http.ResponseWriter, res *http.Response, link uuid.UUID, skip int64) (n int64, err error) {
-	line, began, waited := c.p.line(link), time.Now(), time.Duration(0)
-	measured := (&reading{g: line}).reader(c.p.watchedBody(ctx, link, res.Body))
-	body := readerFunc(func(b []byte) (int, error) {
-		at := time.Now()
-		n, err := measured.Read(b)
-		waited += time.Since(at)
-		return n, err
-	})
+	line, began := c.p.line(link), time.Now()
+	body := (&reading{g: line}).reader(c.p.watchedBody(ctx, link, res.Body))
 	if skip > 0 {
 		if _, err := io.CopyN(io.Discard, body, skip); err != nil {
 			return 0, err
@@ -365,7 +359,7 @@ func (c *Converter) pass(ctx context.Context, w http.ResponseWriter, res *http.R
 	}
 	n, err = io.Copy(w, io.LimitReader(body, maxPart-skip))
 	if err == nil {
-		line.piece(began, n+skip, waited)
+		line.piece(began, n+skip)
 	}
 	return n, err
 }

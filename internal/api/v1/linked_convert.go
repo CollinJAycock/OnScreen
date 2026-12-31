@@ -217,7 +217,7 @@ func ConvertedHead(ctx context.Context, s *transcode.Session, ending string) int
 type SourceFiles struct {
 	files  fileByID
 	store  mediastore.Store
-	listen string
+	host   func() string
 	secret []byte
 	log    *slog.Logger
 	now    func() time.Time
@@ -227,9 +227,9 @@ type fileByID interface {
 	GetFile(ctx context.Context, id uuid.UUID) (*media.File, error)
 }
 
-// NewSourceFiles builds it. listen is the address this server listens on.
-func NewSourceFiles(files fileByID, store mediastore.Store, listen, secretKey string, log *slog.Logger) *SourceFiles {
-	return &SourceFiles{files: files, store: store, listen: listen, secret: []byte(secretKey), log: log, now: time.Now}
+// NewSourceFiles builds it. host is where the workers reach this server (NodeHost).
+func NewSourceFiles(files fileByID, store mediastore.Store, host func() string, secretKey string, log *slog.Logger) *SourceFiles {
+	return &SourceFiles{files: files, store: store, host: host, secret: []byte(secretKey), log: log, now: time.Now}
 }
 
 // sourceFor is how long such an address works: longer than anybody watches one film.
@@ -246,7 +246,7 @@ func (h *SourceFiles) Address(ctx context.Context, file uuid.UUID, path string) 
 	if signed, err := h.store.SignedURL(ctx, path, sourceFor); err == nil && signed != "" {
 		return signed
 	}
-	host := NodeHost("", h.listen)
+	host := h.host()
 	if host == "" || len(h.secret) == 0 {
 		return ""
 	}

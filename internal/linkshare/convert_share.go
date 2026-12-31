@@ -486,15 +486,20 @@ func (s *Share) endConversion(w http.ResponseWriter, r *http.Request, p link.Pee
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// speed sends zeros for a few seconds, as fast as this server lets that one have a film.
+// speed sends so many zeros, as fast as this server lets that one have a film.
 func (s *Share) speed(w http.ResponseWriter, r *http.Request, p link.Peer) {
+	size, err := strconv.Atoi(r.URL.Query().Get("bytes"))
+	if err != nil || size < 1 || size > speedBytes {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), testTime)
 	defer cancel()
 	out := pacedWriter{w, ctx, s.readers(p).pace}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	piece := make([]byte, paceStep)
-	for sent := 0; sent < speedBytes; sent += len(piece) {
-		if _, err := out.Write(piece); err != nil {
+	for sent := 0; sent < size; sent += len(piece) {
+		if _, err := out.Write(piece[:min(len(piece), size-sent)]); err != nil {
 			return
 		}
 	}

@@ -238,6 +238,7 @@ func TestABR_Elsewhere(t *testing.T) {
 // A worker of this server reads a film with an address that is for this film only, and for
 // a day.
 func TestSourceFiles(t *testing.T) {
+	home := func() string { return NodeHost("10.0.0.5", ":7070") }
 	dir := t.TempDir()
 	path := filepath.Join(dir, "film.mkv")
 	if err := os.WriteFile(path, []byte("a whole film"), 0o600); err != nil {
@@ -246,7 +247,7 @@ func TestSourceFiles(t *testing.T) {
 	film := media.File{ID: uuid.New(), FilePath: path, Status: "active", VideoCodec: strPtr("h264")}
 	other := media.File{ID: uuid.New(), FilePath: path, Status: "missing", VideoCodec: strPtr("h264")}
 	files := &mockTranscodeMedia{files: []media.File{film, other}}
-	h := NewSourceFiles(files, mediastore.Local{}, ":7070", "a secret", slog.Default())
+	h := NewSourceFiles(files, mediastore.Local{}, home, "a secret", slog.Default())
 	get := func(id uuid.UUID, query, span string) *httptest.ResponseRecorder {
 		req := withChiParam(httptest.NewRequest(http.MethodGet, "/media/source/"+id.String()+"?"+query, nil), "id", id.String())
 		if span != "" {
@@ -266,8 +267,8 @@ func TestSourceFiles(t *testing.T) {
 	for what, query := range map[string]string{
 		"nothing": "", "another film's": signed(h, other.ID, soon), "yesterday's": signed(h, film.ID, time.Now().Add(-time.Minute)),
 		"with another day":    strings.Replace(signed(h, film.ID, soon), "until=", "until=9", 1),
-		"another server's":    signed(NewSourceFiles(files, mediastore.Local{}, "", "another secret", nil), film.ID, soon),
-		"without any secrets": signed(NewSourceFiles(files, mediastore.Local{}, "", "", nil), film.ID, soon),
+		"another server's":    signed(NewSourceFiles(files, mediastore.Local{}, home, "another secret", nil), film.ID, soon),
+		"without any secrets": signed(NewSourceFiles(files, mediastore.Local{}, home, "", nil), film.ID, soon),
 	} {
 		if rec := get(film.ID, query, ""); rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "whole") {
 			t.Errorf("%s: %d %q", what, rec.Code, rec.Body)
@@ -276,10 +277,10 @@ func TestSourceFiles(t *testing.T) {
 	if rec := get(other.ID, signed(h, other.ID, soon), ""); rec.Code != http.StatusNotFound {
 		t.Errorf("one that is gone: %d", rec.Code)
 	}
-	if a := h.Address(t.Context(), film.ID, path); a != "" && !strings.Contains(a, "/media/source/"+film.ID.String()+"?until=") {
+	if a := h.Address(t.Context(), film.ID, path); !strings.HasPrefix(a, "http://10.0.0.5:7070/media/source/"+film.ID.String()+"?until=") {
 		t.Errorf("the address: %s", a)
 	}
-	if a := NewSourceFiles(files, mediastore.Local{}, ":7070", "", nil).Address(t.Context(), film.ID, path); a != "" {
+	if a := NewSourceFiles(files, mediastore.Local{}, home, "", nil).Address(t.Context(), film.ID, path); a != "" {
 		t.Errorf("without a secret: %s", a)
 	}
 }
@@ -351,7 +352,8 @@ func TestSourceFiles_TakesItsTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	film := media.File{ID: uuid.New(), FilePath: path, Status: "active", VideoCodec: strPtr("h264")}
-	h := NewSourceFiles(&mockTranscodeMedia{files: []media.File{film}}, mediastore.Local{}, "", "a secret", slog.Default())
+	home := func() string { return "" }
+	h := NewSourceFiles(&mockTranscodeMedia{files: []media.File{film}}, mediastore.Local{}, home, "a secret", slog.Default())
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.Serve(w, withChiParam(r, "id", film.ID.String())) }))
 	srv.Config.WriteTimeout = 500 * time.Millisecond
 	srv.Start()

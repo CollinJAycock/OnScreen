@@ -131,7 +131,7 @@ An empty, zero or unparseable value falls back to the default.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `LINK_LISTEN_ADDR` | `:7369` | Where other homes' OnScreen servers connect. Nothing listens until an admin turns on Settings ▸ General ▸ Linked servers and "Let other servers connect here". |
-| `NODE_ADDRESS` | (found out) | Only with more than one server node: where the other nodes reach this one, as `host` or `host:port`. Set it when a node has several networks, or its own address isn't reachable from the others. |
+| `NODE_ADDRESS` | (found out) | Only with more than one server node, or transcode workers that can't reach the media folders: where those reach this node, as `host` or `host:port`. Set it when a node has several networks, or the address it finds isn't reachable from the others. |
 
 Only one of the two homes needs the port. The other one connects out, and
 everything then runs over that connection in both directions.

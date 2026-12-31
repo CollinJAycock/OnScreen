@@ -1436,11 +1436,12 @@ func run() error {
 	var linkedCopied func(library uuid.UUID) // set once the music handler exists
 	playbackStops := v1.NewPlaybackStopGuard(valkeyClient, logger)
 	ender := streamEnder{tokens: segTokenMgr, sessions: sessionStore, stop: nativeTranscodeHandler, logger: logger}
-	linkSources := v1.NewSourceFiles(mediaSvc, mediaStoreProvider, cfg.ListenAddr, cfg.SecretKey, logger)
+	nodeHost := func() string { return v1.NodeHost(cfg.NodeAddress, cfg.ListenAddr) }
+	linkSources := v1.NewSourceFiles(mediaSvc, mediaStoreProvider, nodeHost, cfg.SecretKey, logger)
 	links := buildLinks(ctx, linkDeps{
 		converting: convertForLinked(cfg, sessionStore, embeddedWorker, linkSources),
 		address: func() string {
-			host := v1.NodeHost(cfg.NodeAddress, cfg.ListenAddr)
+			host := nodeHost()
 			switch {
 			case host == "":
 				return ""

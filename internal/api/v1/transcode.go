@@ -10,7 +10,6 @@ import (
 	"io"
 	"log/slog"
 	"math"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -321,8 +320,8 @@ func (h *NativeTranscodeHandler) buildSourceURL(ctx context.Context, claims *aut
 	if h.tokens == nil || claims == nil {
 		return ""
 	}
-	lan := detectLANIP()
-	if lan == "" {
+	host := NodeHost(h.cfg.NodeAddress, h.cfg.ListenAddr)
+	if host == "" {
 		return ""
 	}
 	tok, err := h.tokens.IssueStreamToken(*claims, fileID)
@@ -330,12 +329,7 @@ func (h *NativeTranscodeHandler) buildSourceURL(ctx context.Context, claims *aut
 		h.logger.Warn("build source url: issue stream token", "err", err)
 		return ""
 	}
-	port := "7070"
-	if _, p, err := net.SplitHostPort(h.cfg.ListenAddr); err == nil && p != "" {
-		port = p
-	}
-	return fmt.Sprintf("http://%s:%s/media/stream/%s?token=%s",
-		lan, port, fileID, url.QueryEscape(tok))
+	return fmt.Sprintf("http://%s/media/stream/%s?token=%s", host, fileID, url.QueryEscape(tok))
 }
 
 type transcodeStartRequest struct {

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -21,8 +22,10 @@ const (
 	enough = 128 << 10
 	// remember is how many of these count.
 	remember = 5
-	// testTime is how long a test lasts at most.
+	// testTime is how long a step of a test lasts at most, and testStep how long one has to
+	// take to say how fast the line is.
 	testTime = 5 * time.Second
+	testStep = 700 * time.Millisecond
 	// A test is made when the latest number is older than testAfter and somebody starts to
 	// watch something, or else than testIdle. It takes up to 16 MB of the other home's
 	// upload. testEvery is how long there is between two of them at least.
@@ -121,25 +124,23 @@ func rateOf(bytes int64, took time.Duration) int {
 	return int(float64(bytes) * 8 / 1000 / max(took, time.Millisecond).Seconds())
 }
 
-// test notes what a test of its own found, if nothing was noted while it ran: a fast line is
-// done before there is anything to see.
-func (g *gauge) test(began time.Time, bytes int64) {
+// test notes what a test found.
+func (g *gauge) test(bytes int64, took time.Duration) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if now := time.Now(); g.at.Before(began) && bytes >= enough {
-		g.note(now, bytes, now.Sub(began))
-	}
+	// What was known is old, or there was nothing: this counts by itself.
+	g.rates = nil
+	g.note(time.Now(), bytes, took)
 }
 
 // piece notes that something small came faster than the line is known to be. That it came
-// slower says little: a connection takes a moment to get up to speed. waited is how much
-// of the time was spent waiting for it, and not on whoever gets it.
-func (g *gauge) piece(began time.Time, bytes int64, waited time.Duration) {
+// slower says nothing: a connection takes a moment to get up to speed, and whoever gets it
+// may be slow.
+func (g *gauge) piece(began time.Time, bytes int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()
-	took := now.Sub(began)
-	if g.at.Before(began) && bytes >= enough && waited >= took*9/10 && rateOf(bytes, took) > g.best() {
+	if took := now.Sub(began); g.at.Before(began) && bytes >= enough && rateOf(bytes, took) > g.best() {
 		g.note(now, bytes, took)
 	}
 }
@@ -218,18 +219,30 @@ func (p *Player) measure(ctx context.Context, link uuid.UUID, after time.Duratio
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*testTime)
 	defer cancel()
-	began := time.Now()
-	res, err := p.conn.Do(ctx, link, http.MethodGet, pathSpeed, nil, nil)
-	if err != nil {
-		return // it isn't connected
+	// In steps, so that there is never much on its way: somebody may begin to watch. Each
+	// is as large as the one before says takes a moment, and one that does is enough.
+	var n int64
+	var took time.Duration
+	for size, spent := int64(firstPiece), int64(0); took < testStep && spent < speedBytes; {
+		began := time.Now()
+		res, err := p.conn.Do(ctx, link, http.MethodGet, pathSpeed+"?bytes="+strconv.FormatInt(size, 10), nil, nil)
+		if err != nil {
+			return // it isn't connected
+		}
+		n, err = io.Copy(io.Discard, io.LimitReader(res.Body, size))
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusOK || err != nil || n < size {
+			return
+		}
+		took = time.Since(began)
+		spent += n
+		size = min(max(int64(float64(n)/took.Seconds()*pieceTime.Seconds()), firstPiece), n*8, max(speedBytes-spent, firstPiece))
+		if p.watched() {
+			return
+		}
 	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return
-	}
-	n, _ := io.Copy(io.Discard, io.LimitReader((&reading{g: l}).reader(res.Body), speedBytes))
-	l.test(began, n)
-	p.log.DebugContext(ctx, "linked servers: measured a link", "link", link, "bytes", n, "kbps", l.kbps())
+	l.test(n, took)
+	p.log.DebugContext(ctx, "linked servers: measured a link", "link", link, "kbps", l.kbps())
 }
 
 // watched reports whether somebody is getting a film over a link.
