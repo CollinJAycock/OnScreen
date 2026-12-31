@@ -312,6 +312,8 @@
     <string name="up_next_countdown">即将播放 · %1$d 秒</string>
 
     <string name="account_unknown_user">未知</string>
+    <string name="settings_at_home">正在通过家中的设备 %1$s 播放。设备上没有的内容来自您的服务器。</string>
+    <string name="sign_out_failed">无法退出登录：此设备无法保存更改。请释放一些空间后重试。</string>
     <string name="error_save_failed">保存失败</string>
     <string name="error_save_failed_http">无法保存（HTTP %1$d）</string>
     <string name="lang_system_default">系统默认</string>

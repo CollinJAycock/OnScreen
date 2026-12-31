@@ -371,6 +371,9 @@
 
     <!-- Settings -->
     <string name="account_unknown_user">unknown</string>
+    <!-- Settings, under the account. %1$s: what its caretaker calls the box. -->
+    <string name="settings_at_home">Playing from %1$s, the box at home. What isn\'t on it comes from your server.</string>
+    <string name="sign_out_failed">Couldn\'t sign out: this device couldn\'t save the change. Free up some space and try again.</string>
     <string name="error_save_failed">save failed</string>
     <string name="error_save_failed_http">Couldn\'t save (HTTP %1$d)</string>
     <!-- Preferred audio / subtitle language choices -->

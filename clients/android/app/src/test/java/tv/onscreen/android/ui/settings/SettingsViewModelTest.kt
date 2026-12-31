@@ -19,6 +19,7 @@ import org.junit.Before
 import org.junit.Test
 import tv.onscreen.android.data.model.ScrobbleStatusResponse
 import tv.onscreen.android.data.model.UserPreferences
+import tv.onscreen.android.data.prefs.ServerPrefs
 import tv.onscreen.android.data.repository.AuthRepository
 import tv.onscreen.android.data.repository.LanguageRepository
 import io.mockk.every
@@ -48,6 +49,7 @@ class SettingsViewModelTest {
         prefsRepo: PreferencesRepository,
         authRepo: AuthRepository,
         language: LanguageRepository = mockk(relaxed = true),
+        prefs: ServerPrefs = mockk(relaxed = true),
     ) = SettingsViewModel(
         prefsRepo,
         authRepo,
@@ -55,6 +57,7 @@ class SettingsViewModelTest {
         mockk(relaxed = true),
         mockk(relaxed = true),
         language,
+        prefs,
     )
 
     @Test
@@ -86,6 +89,7 @@ class SettingsViewModelTest {
             prefsRepo,
             authRepo,
             scrobbleRepo(ScrobbleStatusResponse(listenbrainz_linked = true, listenbrainz_enabled = true)),
+            mockk(relaxed = true),
             mockk(relaxed = true),
             mockk(relaxed = true),
             mockk(relaxed = true),
@@ -166,7 +170,7 @@ class SettingsViewModelTest {
         coEvery { scrobble.status() } returns
             ScrobbleStatusResponse(listenbrainz_linked = true, listenbrainz_enabled = true)
 
-        val vm = SettingsViewModel(prefsRepo, authRepo, scrobble, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true))
+        val vm = SettingsViewModel(prefsRepo, authRepo, scrobble, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true))
         vm.linkListenBrainz("  tok123  ")
         advanceUntilIdle()
 
@@ -183,13 +187,31 @@ class SettingsViewModelTest {
         coEvery { scrobble.status() } returns ScrobbleStatusResponse()
 
         val vm = SettingsViewModel(
-            prefsRepo, authRepo, scrobble, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+            prefsRepo, authRepo, scrobble, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
         )
         vm.unlinkListenBrainz()
         advanceUntilIdle()
 
         coVerify { scrobble.setListenBrainz("", false) }
         assertThat(vm.uiState.value.scrobbleLinked).isFalse()
+    }
+
+    // ── Signing out ────────────────────────────────────────────────────────
+
+    @Test
+    fun `a sign-out that couldn't be stored says so, and doesn't forget the server`() = runTest(dispatcher) {
+        val authRepo = mockk<AuthRepository>()
+        val prefs = mockk<ServerPrefs>(relaxed = true)
+        coEvery { authRepo.logout() } throws java.io.IOException("no space left on device")
+        val vm = newViewModel(mockk(), authRepo, prefs = prefs)
+        assertThat(vm.logout()).isFalse()
+        assertThat(vm.forgetServer()).isFalse()
+        coVerify(exactly = 0) { prefs.clearAll() }
+
+        coEvery { authRepo.logout() } returns Unit
+        assertThat(vm.logout()).isTrue()
+        assertThat(vm.forgetServer()).isTrue()
+        coVerify(exactly = 1) { prefs.clearAll() }
     }
 
     // ── App language (v3) ──────────────────────────────────────────────────

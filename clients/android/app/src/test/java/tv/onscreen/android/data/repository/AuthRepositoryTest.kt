@@ -13,6 +13,11 @@ import org.junit.Test
 import tv.onscreen.android.data.api.ApiResponse
 import tv.onscreen.android.data.api.AuthInterceptor
 import tv.onscreen.android.data.api.OnScreenApi
+import tv.onscreen.android.data.api.TokenRefresher
+import tv.onscreen.android.data.home.HomeRepository
+import tv.onscreen.android.data.home.ServerSignIn
+import tv.onscreen.android.data.home.Servers
+import tv.onscreen.android.data.home.Slot
 import tv.onscreen.android.data.model.LogoutRequest
 import tv.onscreen.android.data.model.TokenPair
 import tv.onscreen.android.data.prefs.ServerPrefs
@@ -24,20 +29,27 @@ class AuthRepositoryTest {
 
     private val authInterceptor = mockk<AuthInterceptor>(relaxed = true)
 
-    private fun prefs(serverUrls: List<String?> = listOf("https://old.example")): ServerPrefs =
-        mockk<ServerPrefs>(relaxed = true).also {
-            coEvery { it.getServerUrl() } returnsMany serverUrls
-            coEvery { it.getRefreshToken() } returns "refresh-1"
-            coEvery { it.getAccessToken() } returns "access-1"
-        }
+    private val signedIn = Servers(Slot.MAIN, ServerSignIn.of("https://old.example", "access-1", "refresh-1"))
 
-    private fun repo(prefs: ServerPrefs, authApi: OnScreenApi) = AuthRepository(
-        api = mockk(), // the main client: sign-out must not use it
-        authApi = authApi,
+    /** The user is already entering a new server once the TV is signed out. */
+    private fun prefs(was: Servers = signedIn): ServerPrefs = mockk<ServerPrefs>(relaxed = true).also {
+        coEvery { it.servers() } returnsMany listOf(was, Servers(Slot.MAIN, ServerSignIn.of("https://new.example")))
+    }
+
+    private fun repo(
+        prefs: ServerPrefs,
+        authApi: OnScreenApi = mockk(),
+        api: OnScreenApi = mockk(), // the main client: sign-out must not use it
+        notifications: NotificationsRepository = mockk(relaxed = true),
+        home: HomeRepository = mockk(),
+    ) = AuthRepository(
+        api = api,
+        refresher = TokenRefresher(prefs, { authApi }, authInterceptor),
+        home = home,
         prefs = prefs,
         preferences = mockk(relaxed = true),
         capabilities = mockk(relaxed = true),
-        notifications = mockk(relaxed = true),
+        notifications = notifications,
         authInterceptor = authInterceptor,
     )
 
@@ -60,7 +72,7 @@ class AuthRepositoryTest {
     fun `a caller cancelled mid sign-out still leaves the TV signed out`() = runBlocking {
         // BACK, BACK finishing the activity cancels the scope sign-out runs on.
         val prefs = prefs()
-        coEvery { prefs.getRefreshToken() } coAnswers { delay(200); "refresh-1" }
+        coEvery { prefs.servers() } coAnswers { delay(200); signedIn }
         val authApi = mockk<OnScreenApi>(relaxed = true)
 
         val job = launch { repo(prefs, authApi).logout() }
@@ -73,8 +85,7 @@ class AuthRepositoryTest {
 
     @Test
     fun `the revoke rotates then revokes on the captured origin with the rotated pair`() = runBlocking {
-        // The user is already entering a new server while the revoke runs.
-        val prefs = prefs(listOf("https://old.example", "https://new.example"))
+        val prefs = prefs()
         val authApi = mockk<OnScreenApi>(relaxed = true).also {
             coEvery { it.refreshAt(any(), any()) } returns ApiResponse(TokenPair("access-2", "refresh-2"))
         }
@@ -117,9 +128,7 @@ class AuthRepositoryTest {
             coEvery { it.login(any()) } returns ApiResponse(TokenPair("a", "r", user_id = "u1", username = "alice"))
         }
         val notifications = mockk<NotificationsRepository>(relaxed = true)
-        val repo = AuthRepository(
-            api, mockk(), prefs, mockk(relaxed = true), mockk(relaxed = true), notifications, authInterceptor,
-        )
+        val repo = repo(prefs, api = api, notifications = notifications)
 
         repo.login("alice", "pw")
 
@@ -135,9 +144,7 @@ class AuthRepositoryTest {
     fun `pairing stores the tokens before it re-dials the notifications stream`() = runBlocking {
         val prefs = prefs()
         val notifications = mockk<NotificationsRepository>(relaxed = true)
-        val repo = AuthRepository(
-            mockk(), mockk(), prefs, mockk(relaxed = true), mockk(relaxed = true), notifications, authInterceptor,
-        )
+        val repo = repo(prefs, notifications = notifications)
 
         repo.completePairing(TokenPair("a", "r", user_id = "u1", username = "alice"))
 
@@ -160,9 +167,7 @@ class AuthRepositoryTest {
         val api = mockk<OnScreenApi>().also {
             coEvery { it.healthCheck() } coAnswers { awaitCancellation() }
         }
-        val repo = AuthRepository(
-            api, mockk(), prefs, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), authInterceptor,
-        )
+        val repo = repo(prefs, api = api)
 
         val job = launch { repo.checkServer("http://typo.lan:7070") }
         delay(100)
@@ -182,25 +187,54 @@ class AuthRepositoryTest {
         val api = mockk<OnScreenApi>().also {
             coEvery { it.healthCheck() } throws java.io.IOException("unreachable")
         }
-        val repo = AuthRepository(
-            api, mockk(), prefs, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), authInterceptor,
-        )
+        val repo = repo(prefs, api = api)
 
         org.junit.Assert.assertFalse(repo.checkServer("http://typo.lan:7070"))
         coVerify { prefs.setServerUrl("http://10.0.0.5:7070") }
     }
 
     @Test
-    fun `a localhost origin is not revoked once another server is configured`() = runBlocking {
-        // BaseUrlInterceptor re-points `localhost` at the CURRENT server.
-        val prefs = prefs(listOf("http://localhost:7070", "https://new.example"))
+    fun `nothing is revoked while the TV couldn't store that it is signed out`() = runBlocking {
+        val prefs = prefs()
+        coEvery { prefs.clearAuth() } throws java.io.IOException("no space left on device")
         val authApi = mockk<OnScreenApi>(relaxed = true)
-
-        repo(prefs, authApi).logout()
-        delay(300)
-
+        org.junit.Assert.assertThrows(java.io.IOException::class.java) { runBlocking { repo(prefs, authApi).logout() } }
+        delay(200)
         coVerify(exactly = 0) { authApi.refreshAt(any(), any()) }
         coVerify(exactly = 0) { authApi.logoutAt(any(), any(), any()) }
-        coVerify(exactly = 1) { prefs.clearAuth() }
+    }
+
+    // ── The box at home ────────────────────────────────────────────────────
+
+    private val onBoth = Servers(
+        Slot.BOX,
+        main = ServerSignIn.of("https://old.example", "access-1", "refresh-1", userId = "anna"),
+        box = ServerSignIn.of("http://192.168.1.20:7070", "access-box", "refresh-box", userId = "anna"),
+    )
+
+    @Test
+    fun `sign-out revokes on the main server and on the box`() = runBlocking {
+        val authApi = mockk<OnScreenApi>(relaxed = true).also {
+            coEvery { it.refreshAt(any(), any()) } throws java.io.IOException("no rotation")
+        }
+        repo(prefs(onBoth), authApi, home = mockk { coEvery { isThere(onBoth) } returns true }).logout()
+
+        coVerify(timeout = 5_000) {
+            authApi.logoutAt("https://old.example/api/v1/auth/logout", LogoutRequest("refresh-1"), "Bearer access-1")
+            authApi.logoutAt("http://192.168.1.20:7070/api/v1/auth/logout", LogoutRequest("refresh-box"), "Bearer access-box")
+        }
+    }
+
+    @Test
+    fun `away from home the box's address is told nothing`() = runBlocking {
+        val authApi = mockk<OnScreenApi>(relaxed = true).also {
+            coEvery { it.refreshAt(any(), any()) } throws java.io.IOException("no rotation")
+        }
+        repo(prefs(onBoth), authApi, home = mockk { coEvery { isThere(onBoth) } returns false }).logout()
+
+        coVerify(timeout = 5_000) { authApi.logoutAt("https://old.example/api/v1/auth/logout", any(), any()) }
+        delay(200)
+        coVerify(exactly = 0) { authApi.refreshAt(match { "192.168." in it }, any()) }
+        coVerify(exactly = 0) { authApi.logoutAt(match { "192.168." in it }, any(), any()) }
     }
 }

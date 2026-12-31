@@ -8,8 +8,11 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
+import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
+import androidx.fragment.app.FragmentManager
 import java.util.UUID
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -20,16 +23,23 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import tv.onscreen.android.BuildConfig
 import tv.onscreen.android.R
 import tv.onscreen.android.data.device.ClientName
+import tv.onscreen.android.data.home.Interruption
+import tv.onscreen.android.data.home.ServerSwitch
+import tv.onscreen.android.data.home.Slot
 import tv.onscreen.android.data.prefs.ServerPrefs
 import tv.onscreen.android.data.repository.AuthRepository
 import tv.onscreen.android.data.repository.CapabilitiesRepository
 import tv.onscreen.android.data.repository.NotificationsRepository
 import tv.onscreen.android.i18n.AppLocale
+import tv.onscreen.android.ui.livetv.LiveChannelPlayerFragment
+import tv.onscreen.android.ui.photo.PhotoViewFragment
 import tv.onscreen.android.ui.playback.PlaybackFragment
 import tv.onscreen.android.ui.setup.ServerSetupFragment
 import tv.onscreen.android.ui.setup.LoginFragment
@@ -69,6 +79,17 @@ class MainActivity : FragmentActivity() {
     @Inject
     lateinit var authRepo: AuthRepository
 
+    @Inject
+    lateinit var servers: ServerSwitch
+
+    @Inject
+    lateinit var interruption: Interruption
+
+    /** The server that the screens on the stack are from, main or the box at
+     *  home; null until the first one is up. Their ids mean nothing on the
+     *  other one, so when the app changes servers it starts over at Home. */
+    private var shownFrom: Slot? = null
+
     /** Registered at field-init time — [registerForActivityResult] must be
      *  called before the activity reaches STARTED or it throws. */
     private val notificationPermissionLauncher =
@@ -101,15 +122,18 @@ class MainActivity : FragmentActivity() {
     private var dreamStartedAtMs: Long? = null
     private var dreamStoppedAtMs: Long? = null
 
-    /** A Watch Next deep link that arrived while fragment state was saved
-     *  (itemId to positionMs), for onStart to deliver. A guard only:
+    /** A Watch Next deep link that arrived while fragment state was saved,
+     *  for onStart to deliver. A guard only:
      *  FragmentActivity clears the saved-state flag as a new intent comes in,
      *  so a link from a tile clicked while the app is backgrounded commits
      *  at once from onNewIntent, on whichever side of onStart that lands.
      *  Before onStart, [showPlayback] clearing the pending reset
      *  ([pendingHomeReset], [stoppedAtMs]) keeps it; after onStart (API 30
      *  Fire TV), cancelling [homeResetJob] does. */
-    private var pendingDeepLink: Pair<String, Long>? = null
+    private var pendingDeepLink: WatchLink? = null
+
+    /** What a Watch Next tile opens: [itemId] on the server [from]. */
+    private class WatchLink(val itemId: String, val positionMs: Long, val from: Slot)
 
     /** The Home reset in flight ([resetToHome]), or the wake from the
      *  screensaver ([keepScreenAfterScreensaver]). It reads the auth prefs
@@ -212,6 +236,25 @@ class MainActivity : FragmentActivity() {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
 
+        // What is in front, for ServerSwitch: it changes servers by itself
+        // only from Home, and never under a player.
+        supportFragmentManager.registerFragmentLifecycleCallbacks(
+            object : FragmentManager.FragmentLifecycleCallbacks() {
+                override fun onFragmentResumed(fm: FragmentManager, f: Fragment) {
+                    if (f.id != R.id.main_container) return
+                    servers.homeInFront = f is HomeFragment
+                    interruption.playerInFront =
+                        f is PlaybackFragment || f is PhotoViewFragment ||
+                        // The Fire TV build leaves the class out.
+                        (BuildConfig.LIVE_TV && f is LiveChannelPlayerFragment)
+                }
+            },
+            false,
+        )
+        lifecycleScope.launch {
+            servers.slot.filterNotNull().collect { now -> if (shownFrom != null && shownFrom != now) startOver(now) }
+        }
+
         // App-wide listeners that depend on auth — capabilities prefetch
         // and the cross-device playback.transfer handler. Both gate on
         // isLoggedIn so the SSE subscription doesn't try to dial the
@@ -281,7 +324,7 @@ class MainActivity : FragmentActivity() {
             // routes by current auth state. Except the recreate a language
             // picked in Settings causes: the restored stack is the screen
             // the user is on, and stays.
-            if (!AppLocale.consumeKeepScreen()) pendingHomeReset = true
+            if (AppLocale.consumeKeepScreen()) shownFrom = servers.slot.value else pendingHomeReset = true
             return
         }
 
@@ -307,12 +350,13 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        servers.onVisible()
         // A deep link stashed by handleWatchNextDeepLink's saved-state guard
         // (not expected: a new intent clears that flag) wins over the home
         // reset — the tile IS the user's chosen destination.
-        pendingDeepLink?.let { (itemId, position) ->
+        pendingDeepLink?.let { link ->
             pendingDeepLink = null
-            showPlayback(itemId, position)
+            openWatchLink(link)
             return
         }
         // The last stop's Home reset, unless that stop was the screensaver
@@ -339,6 +383,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        servers.onHidden()
         // Home-on-every-start: any exit from the foreground (HOME press,
         // launcher switch, TV power-off on devices that do deliver
         // lifecycle) means the next entry starts from the Home screen.
@@ -393,7 +438,8 @@ class MainActivity : FragmentActivity() {
      * sign-in the screensaver covered that finished meanwhile (the pairing
      * code entered on a phone): its move to Home was dropped with the
      * activity stopped, and waking on the finished sign-in screen left the
-     * user there. Held as [homeResetJob] so a player [showPlayback] commits
+     * user there. And when the app changed servers meanwhile: the screen is
+     * the other one's. Held as [homeResetJob] so a player [showPlayback] commits
      * meanwhile wins.
      */
     private fun keepScreenAfterScreensaver() {
@@ -404,7 +450,51 @@ class MainActivity : FragmentActivity() {
             val current = supportFragmentManager.findFragmentById(R.id.main_container)
             val onSignIn = current is LoginFragment || current is PairingFragment || current is ServerSetupFragment
             val playback = current as? PlaybackFragment
-            if (!signedIn || onSignIn || playback?.resumeAfterScreensaver() == false) {
+            val otherServer = shownFrom != null && shownFrom != servers.slot.value
+            if (!signedIn || onSignIn || otherServer || playback?.resumeAfterScreensaver() == false) {
+                routeToRoot(popBackStack = true)
+            }
+        }
+    }
+
+    /** The app changed to its other server: the screens are the old one's. */
+    private suspend fun startOver(now: Slot) {
+        if (!prefs.isLoggedIn.first()) {
+            shownFrom = now // signed out; the sign-in screens have no ids
+            return
+        }
+        resetToHome()
+    }
+
+    /**
+     * Open what a Watch Next tile stands for (or what another device sent
+     * here). The first one since the app started waits until it's decided
+     * which server is in use, which takes no time without a box at home. Its
+     * id is good only on the server that it is from, so the app goes there for
+     * it, whatever was decided or is still being decided; when it can't, it
+     * opens Home.
+     */
+    private fun openWatchLink(link: WatchLink) {
+        // From here on nothing may put Home in its place.
+        interruption.opening()
+        pendingHomeReset = false
+        stoppedAtMs = null
+        homeResetJob?.cancel()
+        homeResetJob = lifecycleScope.launch {
+            // The screens there are make way for it, so a change of servers is
+            // no reason to start over.
+            val shown = shownFrom
+            shownFrom = null
+            val here = servers.use(link.from)
+            if (!here) shownFrom = shown
+            if (supportFragmentManager.isStateSaved) {
+                if (here) pendingDeepLink = link else pendingHomeReset = true
+                return@launch
+            }
+            if (here) {
+                homeResetJob = null // this one: showPlayback would cancel it
+                showPlayback(link.itemId, link.positionMs)
+            } else {
                 routeToRoot(popBackStack = true)
             }
         }
@@ -430,6 +520,7 @@ class MainActivity : FragmentActivity() {
         supportFragmentManager.beginTransaction()
             .replace(R.id.main_container, PlaybackFragment.newInstance(itemId, positionMs))
             .commitAllowingStateLoss()
+        shownFrom = servers.slot.value
     }
 
     /**
@@ -437,6 +528,10 @@ class MainActivity : FragmentActivity() {
      * already checked [androidx.fragment.app.FragmentManager.isStateSaved].
      */
     private suspend fun routeToRoot(popBackStack: Boolean = false) {
+        // Which of the two servers it is. Without a box at home this takes no
+        // time.
+        servers.settle()
+        val from = servers.slot.value
         val serverConfigured = prefs.hasServer.first()
         val signedIn = prefs.isLoggedIn.first()
         // Cancelled while those reads were suspended ([showPlayback]):
@@ -453,7 +548,10 @@ class MainActivity : FragmentActivity() {
         // sitting on Home doesn't needlessly rebuild it. A null container
         // always needs a commit even though no type would match it.
         val current = supportFragmentManager.findFragmentById(R.id.main_container)
-        if (current != null && current::class == target::class) return
+        if (current != null && current::class == target::class && (shownFrom == null || shownFrom == from)) {
+            shownFrom = from
+            return
+        }
         // Pairing is the other way to sign in, its code still on screen and
         // polled for: swapping it for the login screen (HOME and back, the
         // TV's power or screensaver) threw the code away while the user was
@@ -473,6 +571,7 @@ class MainActivity : FragmentActivity() {
         supportFragmentManager.beginTransaction()
             .replace(R.id.main_container, target)
             .commitAllowingStateLoss()
+        shownFrom = from
     }
 
     /**
@@ -544,7 +643,8 @@ class MainActivity : FragmentActivity() {
                 notifications.subscribePlaybackTransfers().collect { ev ->
                     if (ev.target_client_name != clientName.value) return@collect
                     if (supportFragmentManager.isStateSaved) return@collect
-                    showPlayback(ev.item_id, ev.position_ms)
+                    // The id is one of the server that sent it.
+                    openWatchLink(WatchLink(ev.item_id, ev.position_ms, servers.slot.value ?: return@collect))
                 }
             } catch (_: Exception) {
                 // Stream dropped (timeout, server restart, network blip);
@@ -568,7 +668,7 @@ class MainActivity : FragmentActivity() {
 
     /**
      * If [intent] carries an `onscreen://watch/<item_id>?position=<ms>`
-     * URI, route into PlaybackFragment for that item and return true.
+     * URI (`&box=1`: an item of the box at home), route into PlaybackFragment for that item and return true.
      * Otherwise return false so the caller can fall through to the
      * normal startup path. Auth / server checks are skipped here —
      * if the user can't reach the server PlaybackFragment will
@@ -601,6 +701,7 @@ class MainActivity : FragmentActivity() {
             return false
         }
         val position = data.getQueryParameter("position")?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        val link = WatchLink(itemId, position, if (data.getQueryParameter("box") == "1") Slot.BOX else Slot.MAIN)
         // Consume the deep link so it fires exactly once. getIntent() is
         // sticky for the life of the ActivityRecord, so without clearing the
         // data every later recreation of an instance that was originally
@@ -615,7 +716,7 @@ class MainActivity : FragmentActivity() {
             // before any save. But a commit now would throw, and the URI is
             // already consumed above (it must fire once), so stash it for
             // onStart rather than drop the user's chosen title.
-            pendingDeepLink = itemId to position
+            pendingDeepLink = link
             return true
         }
         // A deep-link launch IS the user's chosen destination — don't let
@@ -624,7 +725,7 @@ class MainActivity : FragmentActivity() {
         // delivered before onStart), or already started by an onStart that
         // ran first (API 30 delivers onNewIntent after onStart, and then
         // landed every backgrounded tile click on Home).
-        showPlayback(itemId, position)
+        openWatchLink(link)
         return true
     }
 
@@ -659,6 +760,11 @@ class MainActivity : FragmentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    /** The sign-out couldn't be stored, so the TV is still signed in. */
+    fun sayNotSignedOut() {
+        Toast.makeText(this, R.string.sign_out_failed, Toast.LENGTH_LONG).show()
+    }
+
     /** Navigate to a destination, replacing the current fragment. */
     fun navigateTo(destination: NavigationDestination) {
         // Most callers are coroutines resuming after a network call (login,
@@ -672,6 +778,8 @@ class MainActivity : FragmentActivity() {
             NavigationDestination.PAIRING -> PairingFragment()
             NavigationDestination.HOME -> HomeFragment()
         }
+
+        shownFrom = servers.slot.value
 
         // HOME is a terminal state — the user has finished
         // setup/login/pairing. Drop the entire back stack so the

@@ -3,6 +3,9 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Which network this is: on another one the box at home is looked for
+         again (HomeNetwork). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- WAKE_LOCK lets ExoPlayer hold a CPU wake lock during playback
          (setWakeMode(WAKE_MODE_LOCAL) in PlaybackFragment). The
          screen-on flag is window-level and doesn't need a permission. -->

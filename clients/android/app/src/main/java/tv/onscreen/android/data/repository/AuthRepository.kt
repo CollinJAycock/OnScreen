@@ -2,16 +2,16 @@ package tv.onscreen.android.data.repository
 
 import tv.onscreen.android.data.api.AuthInterceptor
 import tv.onscreen.android.data.api.OnScreenApi
+import tv.onscreen.android.data.api.TokenRefresher
+import tv.onscreen.android.data.home.HomeRepository
+import tv.onscreen.android.data.home.Slot
 import tv.onscreen.android.data.model.LoginRequest
-import tv.onscreen.android.data.model.LogoutRequest
 import tv.onscreen.android.data.model.PairCodeResponse
-import tv.onscreen.android.data.model.RefreshRequest
 import tv.onscreen.android.data.model.TokenPair
 import tv.onscreen.android.data.model.TotpVerifyRequest
 import tv.onscreen.android.data.prefs.ServerPrefs
 import tv.onscreen.android.playback.StreamTokenVault
 import tv.onscreen.android.data.backgroundScope
-import tv.onscreen.android.di.AuthClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
@@ -25,11 +25,13 @@ import javax.inject.Singleton
 @Singleton
 class AuthRepository @Inject constructor(
     private val api: OnScreenApi,
-    // The plain auth client (no AuthInterceptor, no TokenAuthenticator) for
-    // the detached sign-out revoke: it runs after local auth is cleared, and
-    // the main client's authenticator answered a 401 there by retrying with
-    // whatever token is stored by then — a NEW sign-in's, if one landed.
-    @AuthClient private val authApi: OnScreenApi,
+    // For the detached sign-out revoke. On its plain auth client (no
+    // AuthInterceptor, no TokenAuthenticator): it runs after local auth is
+    // cleared, and the main client's authenticator answered a 401 there by
+    // retrying with whatever token is stored by then — a NEW sign-in's, if
+    // one landed.
+    private val refresher: TokenRefresher,
+    private val home: HomeRepository,
     private val prefs: ServerPrefs,
     // Process-lifetime @Singleton caches that are keyed to nothing. Every
     // identity transition below has to clear them, or the next user on a shared
@@ -104,23 +106,16 @@ class AuthRepository @Inject constructor(
      *  superseded, and its next use read as reuse. Clearing first makes the
      *  sign-out immediate and durable; the revoke is best-effort after, on
      *  an app-lifetime scope, with the tokens and the origin captured before
-     *  the clear.
+     *  the clear ([TokenRefresher.revoke]).
      *
-     *  The revoke has to run under VALID claims or it is a silent no-op: the
-     *  logout route runs under Optional auth, which never rejects, so an
-     *  expired bearer yields nil claims and the handler clears cookies and
-     *  answers 204 having revoked nothing — leaving the 30-day refresh session
-     *  alive after a sign-out that reported success. The access token lapses
-     *  after an hour and nothing refreshes it while the app idles, so
-     *  [revokeDetached] rotates first and sends the resulting token
-     *  explicitly. */
+     *  On the main server and on the box at home, whichever is in use. The
+     *  box only if it is here: elsewhere its address can be somebody else's,
+     *  who would be handed the token. */
     suspend fun logout() {
         // The local half must not be interrupted half-way by the caller's
         // scope going away; it is a few DataStore reads and one edit.
         withContext(NonCancellable) {
-            val origin = prefs.getServerUrl()?.trimEnd('/')
-            val refreshToken = prefs.getRefreshToken()
-            val accessToken = prefs.getAccessToken()
+            val was = prefs.servers()
             prefs.clearAuth()
             // The bearer cache would otherwise keep attaching the just-revoked
             // token for up to its 5 s TTL.
@@ -129,55 +124,11 @@ class AuthRepository @Inject constructor(
             // In-memory stream/asset credentials the player re-attaches per
             // request.
             StreamTokenVault.clear()
-            if (!refreshToken.isNullOrEmpty()) {
-                detachedScope.launch { revokeDetached(origin, refreshToken, accessToken) }
+            if (was.main.signedIn) detachedScope.launch { refresher.revoke(Slot.MAIN, was.main) }
+            if (was.box.signedIn) {
+                detachedScope.launch { refresher.revoke(Slot.BOX, was.box) { home.isThere(was) } }
             }
         }
-    }
-
-    /** The server half of [logout], with the tokens and origin it captured.
-     *  Every call is pinned to [origin] by an absolute URL on the plain auth
-     *  client: the user can be entering a NEW server (Change server) while a
-     *  slow or dead old one times out, and the placeholder-base route
-     *  re-reads the server URL per request — which would have sent the old
-     *  server's tokens to the new host. */
-    private suspend fun revokeDetached(origin: String?, refreshToken: String, accessToken: String?) {
-        try {
-            if (!pinnedOriginUsable(origin)) return
-            // Refresh rotates the refresh token, so revoke the one the
-            // rotation issued — replaying the superseded token would trip the
-            // server's reuse detection instead of reading as a clean sign-out.
-            // Fall back to the stored pair if rotation fails.
-            val rotated = runCatching {
-                authApi.refreshAt("$origin/api/v1/auth/refresh", RefreshRequest(refreshToken)).data
-            }.getOrNull()
-            val bearer = rotated?.access_token?.takeIf { it.isNotEmpty() }
-                ?: accessToken?.takeIf { it.isNotEmpty() }
-            val revokeToken = rotated?.refresh_token?.takeIf { it.isNotEmpty() }
-                ?: refreshToken
-            // Re-check right before the second send: the refresh above can
-            // take the full timeout on a dead server.
-            if (!pinnedOriginUsable(origin)) return
-            authApi.logoutAt(
-                "$origin/api/v1/auth/logout",
-                LogoutRequest(revokeToken),
-                bearer?.let { "Bearer $it" },
-            )
-        } catch (_: Exception) {
-            // Best-effort — the server may be unreachable. Local state is
-            // already clear, so the TV is signed out regardless.
-        }
-    }
-
-    /** Whether an absolute URL on [origin] will really reach [origin].
-     *  BaseUrlInterceptor leaves absolute URLs alone EXCEPT the placeholder
-     *  host `localhost`, which it re-points at the CURRENT server — so a
-     *  localhost origin (an emulator behind `adb reverse`) is only safe to use
-     *  while it is still the configured server. Mirrors the phone client. */
-    private suspend fun pinnedOriginUsable(origin: String?): Boolean {
-        val url = origin?.toHttpUrlOrNull() ?: return false
-        if (!url.host.equals("localhost", ignoreCase = true)) return true
-        return prefs.getServerUrl()?.trimEnd('/') == origin
     }
 
     /** Local half of an INVOLUNTARY sign-out — TokenAuthenticator cleared the
@@ -251,7 +202,8 @@ class AuthRepository @Inject constructor(
         val asked = requested?.toHttpUrlOrNull() ?: return
         if (asked.isHttps || !finalUrl.isHttps) return
         if (!asked.host.equals(finalUrl.host, ignoreCase = true)) return
-        prefs.setServerUrl("https://" + finalUrl.host + portSuffix(finalUrl))
+        prefs.moveMainServer(from = requested, to = "https://" + finalUrl.host + portSuffix(finalUrl))
+        authInterceptor.invalidateCache()
     }
 
     private fun portSuffix(u: HttpUrl): String =
@@ -275,12 +227,13 @@ class AuthRepository @Inject constructor(
      *  nothing changes. Probe failures are swallowed — the caller's own
      *  request will surface the real reachability error. */
     private suspend fun ensureTlsUpgradedOrigin() {
-        val stored = prefs.serverUrl.first()?.toHttpUrlOrNull() ?: return
+        val origin = prefs.serverUrl.first()
+        val stored = origin?.toHttpUrlOrNull() ?: return
         if (stored.isHttps) return
         try {
             val resp = api.healthCheck()
             if (resp.isSuccessful) {
-                adoptRedirectedOrigin(prefs.serverUrl.first(), resp.raw().request.url)
+                adoptRedirectedOrigin(origin, resp.raw().request.url)
             }
         } catch (_: Exception) {
             // Unreachable — let the caller's request report it.

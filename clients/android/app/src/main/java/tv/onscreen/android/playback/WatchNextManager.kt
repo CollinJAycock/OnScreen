@@ -9,8 +9,12 @@ import android.util.Log
 import androidx.tvprovider.media.tv.TvContractCompat
 import androidx.tvprovider.media.tv.WatchNextProgram
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import tv.onscreen.android.R
+import tv.onscreen.android.data.home.Slot
 import tv.onscreen.android.data.model.ItemDetail
+import tv.onscreen.android.data.prefs.ServerPrefs
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -51,6 +55,7 @@ import javax.inject.Singleton
 @Singleton
 class WatchNextManager @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val prefs: ServerPrefs,
 ) {
 
     private val resolver get() = context.contentResolver
@@ -152,11 +157,13 @@ class WatchNextManager @Inject constructor(
      *
      * The query is already scoped to this package: the provider only returns
      * rows the calling app wrote.
+     *
+     * Returns how many there were.
      */
-    fun removeAll() {
-        if (!watchNextAvailable) return
+    fun removeAll(): Int {
+        if (!watchNextAvailable) return 0
+        val ids = mutableListOf<Long>()
         try {
-            val ids = mutableListOf<Long>()
             resolver.query(
                 TvContractCompat.WatchNextPrograms.CONTENT_URI,
                 arrayOf(TvContractCompat.WatchNextPrograms._ID),
@@ -170,6 +177,7 @@ class WatchNextManager @Inject constructor(
         } catch (e: Exception) {
             Log.w(TAG, "WatchNext clear-all failed", e)
         }
+        return ids.size
     }
 
     /**
@@ -222,8 +230,10 @@ class WatchNextManager @Inject constructor(
         // Custom scheme that MainActivity intercepts. Carrying the
         // resume offset in the URI means the launcher tile picks up
         // exactly where the user left off without an extra round
-        // trip to fetch progress.
-        return Uri.parse("onscreen://watch/$itemId?position=$positionMs")
+        // trip to fetch progress. The id is one of the server in use, so the
+        // link says when that is the box at home (MainActivity).
+        val onBox = runBlocking { prefs.slot.first() } == Slot.BOX
+        return Uri.parse("onscreen://watch/$itemId?position=$positionMs" + if (onBox) "&box=1" else "")
     }
 
     private fun typeFor(itemType: String): Int = when (itemType) {

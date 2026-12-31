@@ -1,13 +1,19 @@
 package tv.onscreen.android.data.api
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Interceptor
+import okhttp3.Request
 import okhttp3.Response
 import tv.onscreen.android.BuildConfig
 import tv.onscreen.android.data.device.isFireTv
+import tv.onscreen.android.data.home.Servers
+import tv.onscreen.android.data.home.Slot
 import tv.onscreen.android.data.prefs.ServerPrefs
 import tv.onscreen.android.ui.playback.PlaybackHelper
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 /**
  * Attaches Authorization: Bearer header to API requests. Used for
@@ -31,7 +37,7 @@ import tv.onscreen.android.ui.playback.PlaybackHelper
  * builds": every image request hit the server unauthenticated → 401 →
  * Coil rendered the placeholder colour for every card.
  *
- * Cached server-host + token: every image fetch through Coil hits this
+ * Cached servers + tokens: every image fetch through Coil hits this
  * interceptor on an OkHttp dispatcher thread, and DataStore's reader
  * is single-coroutine-context. Reading it via runBlocking on every
  * request serialised dispatcher threads — symptom was photo viewer
@@ -39,7 +45,10 @@ import tv.onscreen.android.ui.playback.PlaybackHelper
  * maxRequestsPerHost). The cached values are refreshed lazily after
  * a short TTL so token rotation still picks up within seconds.
  */
-class AuthInterceptor(private val prefs: ServerPrefs) : Interceptor {
+class AuthInterceptor(
+    private val prefs: ServerPrefs,
+    private val gate: () -> ServerGate = { ServerGate.NONE },
+) : Interceptor {
 
     private val skipPaths = listOf(
         "auth/login",
@@ -48,48 +57,47 @@ class AuthInterceptor(private val prefs: ServerPrefs) : Interceptor {
         "/media/stream/",
     )
 
-    /** The configured server's scheme, host and port — the origin the bearer
-     *  is scoped to. All three must match, the same check as
-     *  [TokenAuthenticator]'s (see the note there): the host alone is not
-     *  enough on a shared LAN host, and the port does not tell `https://h:7070`
-     *  from `http://h:7070`, so without the scheme an http URL on the server's
-     *  own host and port got the bearer in cleartext. */
-    @Volatile private var cachedServerScheme: String? = null
-    @Volatile private var cachedServerHost: String? = null
-    /** -1 when no server URL is configured yet. */
-    @Volatile private var cachedServerPort: Int = -1
-    @Volatile private var cachedToken: String? = null
+    /** The configured server and the box at home, each with its token: the
+     *  origins a bearer is scoped to. An address and its token come from one
+     *  read, so neither server is ever sent the other one's. Scheme, host and
+     *  port must all match (ServerSignIn.serves), the same check as
+     *  [TokenAuthenticator]'s: the host alone is not enough on a shared LAN
+     *  host, and the port does not tell `https://h:7070` from
+     *  `http://h:7070`, so without the scheme an http URL on the server's own
+     *  host and port got the bearer in cleartext. */
+    @Volatile private var cached: Servers? = null
     @Volatile private var cacheLoadedAtMs: Long = 0L
 
     override fun intercept(chain: Interceptor.Chain): Response {
-        refreshCacheIfStale()
+        val servers = servers()
 
         val request = chain.request()
         val path = request.url.encodedPath
 
-        // Scope auth to our own server. The shared OkHttp/Coil stack
+        // Scope auth to our own servers. The shared OkHttp/Coil stack
         // also fetches external images (M3U channel logos, external
         // artwork), and a third-party host must never see the user's
         // bearer — many also reject an unknown bearer with 401, which
         // Coil swallows into a placeholder. Match by origin (scheme, host
-        // and port): anything that isn't the configured server passes
-        // through unmodified.
-        val serverHost = cachedServerHost
-        if (serverHost != null &&
-            (request.url.scheme != cachedServerScheme ||
-                !request.url.host.equals(serverHost, ignoreCase = true) ||
-                request.url.port != cachedServerPort)
-        ) {
-            return chain.proceed(request)
+        // and port): anything that isn't one of the configured servers
+        // passes through unmodified.
+        val slot = servers.slotOf(request.url) ?: return chain.proceed(request)
+
+        // On another network somebody else's device can have the box's
+        // address, so it is told nothing before it has proven itself on this
+        // one.
+        if (slot == Slot.BOX && !boxIsAt(servers.box.origin, chain)) {
+            gate().silent(slot)
+            throw IOException("The box at home isn't on this network")
         }
 
         if (skipPaths.any { path.contains(it) }) {
-            return chain.proceed(request)
+            return proceed(chain, request, slot, servers)
         }
 
-        val token = cachedToken
+        val token = servers[slot].accessToken
         if (token.isNullOrEmpty()) {
-            return chain.proceed(request)
+            return proceed(chain, request, slot, servers)
         }
 
         val authed = request.newBuilder()
@@ -99,35 +107,66 @@ class AuthInterceptor(private val prefs: ServerPrefs) : Interceptor {
             // app (internal/api/linked.go).
             .header("X-OnScreen-App", if (BuildConfig.FLAVOR == "firetv" || isFireTv()) "firetv" else "androidtv")
             .build()
-        return chain.proceed(authed)
+        return proceed(chain, authed, slot, servers)
+    }
+
+    /** Ask [gate], on this background thread. A call that was given up doesn't
+     *  wait for the answer: it would keep others from going out, as OkHttp
+     *  sends only so many at a time. */
+    private fun boxIsAt(origin: String?, chain: Interceptor.Chain): Boolean = runBlocking {
+        val answer = async { gate().boxIsAt(origin, isLastWord(chain.request())) }
+        while (withTimeoutOrNull(GIVEN_UP_CHECK_MS) { answer.join() } == null) {
+            if (chain.call().isCanceled()) {
+                answer.cancel()
+                throw IOException("Canceled")
+            }
+        }
+        answer.await()
+    }
+
+    /** Where a film stopped, and the end of its session on the server: told
+     *  once, as the player closes. */
+    private fun isLastWord(request: Request): Boolean = when (request.method) {
+        "PUT" -> request.url.encodedPath.endsWith("/progress")
+        "DELETE" -> request.url.encodedPath.contains("/transcode/sessions/")
+        else -> false
+    }
+
+    /** [Interceptor.Chain.proceed], and word of it when the server gives no
+     *  answer at all, or none for a while: the other one may (ServerSwitch).
+     *  The box is in the same home, so a connection to it is there at once or
+     *  not at all. */
+    private fun proceed(chain: Interceptor.Chain, request: Request, slot: Slot, servers: Servers): Response {
+        val over = if (slot == Slot.BOX) gate().awaitBox(servers.box.origin) else { _ -> }
+        var answered = false
+        try {
+            val patient = slot != Slot.BOX || isLastWord(request)
+            val with = if (patient) chain else chain.withConnectTimeout(BOX_CONNECT_S, TimeUnit.SECONDS)
+            return with.proceed(request).also { answered = true }
+        } catch (e: IOException) {
+            if (!chain.call().isCanceled()) gate().silent(slot)
+            throw e
+        } finally {
+            over(answered)
+        }
     }
 
     /**
-     * Refresh the cached host + token at most once every [CACHE_TTL_MS].
-     * The first call (cacheLoadedAtMs == 0) does the load synchronously
-     * via runBlocking — has to, the very first request after process
-     * start has nothing else to fall back to. Subsequent refreshes are
-     * still synchronous but only fire on a slow cadence so runBlocking
-     * isn't on the hot path.
+     * Both servers, read at most once every [CACHE_TTL_MS]. The first call
+     * (cacheLoadedAtMs == 0) does the load synchronously via runBlocking —
+     * has to, the very first request after process start has nothing else to
+     * fall back to. Subsequent refreshes are still synchronous but only fire
+     * on a slow cadence so runBlocking isn't on the hot path.
      */
-    private fun refreshCacheIfStale() {
+    private fun servers(): Servers {
         val now = System.currentTimeMillis()
-        if (now - cacheLoadedAtMs < CACHE_TTL_MS) return
-        synchronized(this) {
-            if (now - cacheLoadedAtMs < CACHE_TTL_MS) return
-            // HttpUrl, not android.net.Uri — the host comparison below is a
-            // security boundary, and under JVM unit tests android.jar is
-            // stubbed so Uri.parse() returns null, which would quietly
-            // neutralise the check under test while it still worked in
-            // production. Same parse the rest of the OkHttp stack uses.
-            val (parsed, token) = runBlocking {
-                prefs.getServerUrl()?.toHttpUrlOrNull() to prefs.getAccessToken()
-            }
-            cachedServerScheme = parsed?.scheme
-            cachedServerHost = parsed?.host
-            cachedServerPort = parsed?.port ?: -1
-            cachedToken = token
-            cacheLoadedAtMs = now
+        cached?.takeIf { now - cacheLoadedAtMs < CACHE_TTL_MS }?.let { return it }
+        return synchronized(this) {
+            cached?.takeIf { now - cacheLoadedAtMs < CACHE_TTL_MS }
+                ?: runBlocking { prefs.servers() }.also {
+                    cached = it
+                    cacheLoadedAtMs = now
+                }
         }
     }
 
@@ -140,14 +179,11 @@ class AuthInterceptor(private val prefs: ServerPrefs) : Interceptor {
      * carried the PREVIOUS user's token (or none), and after a refresh every
      * request carried the rotated-out one, 401'd and queued through the
      * synchronized authenticator. Called after every token write: sign-in,
-     * pairing and sign-out (AuthRepository) and refresh (TokenAuthenticator).
+     * pairing and sign-out (AuthRepository) and refresh (TokenRefresher).
      */
     fun invalidateCache() {
         synchronized(this) {
-            cachedToken = null
-            cachedServerScheme = null
-            cachedServerHost = null
-            cachedServerPort = -1
+            cached = null
             cacheLoadedAtMs = 0L
         }
     }
@@ -158,5 +194,8 @@ class AuthInterceptor(private val prefs: ServerPrefs) : Interceptor {
         // fetches (4 100 photos in the viewer, library grids on
         // scroll) all hit the cache.
         private const val CACHE_TTL_MS = 5_000L
+
+        private const val BOX_CONNECT_S = 3
+        private const val GIVEN_UP_CHECK_MS = 100L
     }
 }

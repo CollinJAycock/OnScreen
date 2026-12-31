@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import tv.onscreen.android.R
 import tv.onscreen.android.data.prefs.ServerPrefs
+import tv.onscreen.android.playback.StreamTokenVault
 import tv.onscreen.android.playback.withoutStuckDetection
 import tv.onscreen.android.ui.common.focusableOnTv
 import tv.onscreen.android.ui.playback.PlaybackHelper
@@ -147,9 +148,11 @@ class LiveChannelPlayerFragment : Fragment() {
             .setReadTimeoutMs(60_000)
             .setAllowCrossProtocolRedirects(true)
             .setUserAgent("OnScreen-Android/1.0 (ExoPlayer)")
+        // Its URLs carry their token themselves; the vault keeps them from
+        // going to a stranger at the address of the box at home.
         val errorPolicy =
             androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(6)
-        val source = HlsMediaSource.Factory(httpFactory)
+        val source = HlsMediaSource.Factory(StreamTokenVault.resolverFactory(httpFactory))
             .setLoadErrorHandlingPolicy(errorPolicy)
             .createMediaSource(MediaItem.fromUri(Uri.parse(url)))
         exo.addListener(playerListener)
