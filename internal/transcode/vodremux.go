@@ -3,6 +3,7 @@ package transcode
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -17,6 +18,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/onscreen/onscreen/internal/ffsafe"
+	"github.com/onscreen/onscreen/internal/mediastore"
 )
 
 // VOD remux: a stream-copy session served as one complete VOD playlist over
@@ -392,9 +394,15 @@ var readMKVKeyframes = MKVVideoKeyframes
 // loadMKVKeyframes is MKVVideoKeyframes shared between concurrent callers
 // asking about the same (path, size, mtime). The returned slice is shared:
 // callers only read it.
-func loadMKVKeyframes(path string, size int64, mod time.Time) ([]float64, error) {
+func loadMKVKeyframes(ctx context.Context, path string, size int64, mod time.Time) ([]float64, error) {
 	key := path + "\x00" + strconv.FormatInt(size, 10) + "\x00" + strconv.FormatInt(mod.UnixNano(), 10)
 	v, err, _ := mkvKeyframeLoads.Do(key, func() (any, error) {
+		if RemoteSource != nil && mediastore.IsRemote(path) {
+			// For everybody who waits, also when the first one has left.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+			defer cancel()
+			return readRemoteKeyframes(ctx, path, size)
+		}
 		return readMKVKeyframes(path)
 	})
 	if err != nil {
@@ -403,6 +411,81 @@ func loadMKVKeyframes(path string, size int64, mod time.Time) ([]float64, error)
 	kf, _ := v.([]float64)
 	return kf, nil
 }
+
+// Remote is a file on a linked server (mediastore.IsRemote): how to read it here, and
+// where ffprobe can.
+type Remote struct {
+	Info    mediastore.FileInfo
+	Open    func(ctx context.Context) (io.ReadSeekCloser, error)
+	Address string
+}
+
+// RemoteSource finds such a file for whoever the context belongs to. nil when this server
+// has no links. Set once, before anything plays.
+var RemoteSource func(ctx context.Context, path string) (Remote, error)
+
+// readRemoteKeyframes reads the index of an MKV over a link: a few small pieces of it.
+func readRemoteKeyframes(ctx context.Context, path string, size int64) ([]float64, error) {
+	src, err := RemoteSource(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	f, err := src.Open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return ReadMKVVideoKeyframes(&pieces{r: f, size: size, left: maxPieces}, size)
+}
+
+const (
+	// pieceSize is how much of a film over a link is read at once: the parts of an MKV are
+	// asked for a few bytes at a time.
+	pieceSize = 64 << 10
+	// maxPieces is how often. An index at the beginning or the end takes a handful, and
+	// looking for one in all of a film would take minutes.
+	maxPieces = 48
+)
+
+// errFarIndex refuses such a plan for good, like everything that is about the file.
+var errFarIndex = errors.New("mkv: no index within reach")
+
+// pieces is an io.ReaderAt over a film on a linked server, for one reader at a time.
+type pieces struct {
+	r    io.ReadSeeker
+	size int64
+	buf  []byte
+	at   int64
+	left int
+}
+
+func (p *pieces) ReadAt(b []byte, off int64) (int, error) {
+	if off >= p.at && off+int64(len(b)) <= p.at+int64(len(p.buf)) {
+		return copy(b, p.buf[off-p.at:]), nil
+	}
+	if off >= p.size {
+		return 0, io.EOF
+	}
+	if p.left--; p.left < 0 {
+		return 0, errFarIndex
+	}
+	if _, err := p.r.Seek(off, io.SeekStart); err != nil {
+		return 0, err
+	}
+	buf := make([]byte, min(int64(max(len(b), pieceSize)), p.size-off))
+	if _, err := io.ReadFull(p.r, buf); err != nil {
+		return 0, fmt.Errorf("read a film over a link: %v", err) //nolint:errorlint // an EOF here isn't the end of the film
+	}
+	p.buf, p.at = buf, off
+	if len(buf) < len(b) {
+		return copy(b, p.buf), io.EOF
+	}
+	return copy(b, p.buf), nil
+}
+
+// isMKVError reports whether err is about what is in the file (mkvcues.go), and not about
+// reading it.
+func isMKVError(err error) bool { return strings.HasPrefix(err.Error(), "mkv: ") }
 
 // IsMatroskaPath reports whether the file is Matroska/WebM by extension —
 // the only containers whose keyframe index LoadRemuxPlan can read.
@@ -419,26 +502,48 @@ func IsMatroskaPath(path string) bool {
 // caching the answer (a refusal too) until the file's size or mtime
 // changes. ok=false means the file is served as an EVENT remux.
 func LoadRemuxPlan(ctx context.Context, path string, durationMS int64) (RemuxPlan, float64, bool) {
-	if !IsMatroskaPath(path) || durationMS <= 0 {
+	// The path of a file on a linked server doesn't say what it is.
+	remote := RemoteSource != nil && mediastore.IsRemote(path)
+	if !remote && !IsMatroskaPath(path) || durationMS <= 0 {
 		return RemuxPlan{}, 0, false
 	}
-	st, err := os.Stat(path)
-	if err != nil {
-		return RemuxPlan{}, 0, false
+	var size int64
+	var mod time.Time
+	input := path
+	if remote {
+		src, err := RemoteSource(ctx, path)
+		if err != nil {
+			// The link is away for a moment: what is playing goes on by the plan it has.
+			remuxPlanCache.Lock()
+			defer remuxPlanCache.Unlock()
+			e, hit := remuxPlanCache.m[path]
+			return e.plan, e.offset, hit && e.ok && e.durMS == durationMS
+		}
+		size, mod, input = src.Info.Size, src.Info.ModTime, src.Address
+	} else {
+		st, err := os.Stat(path)
+		if err != nil {
+			return RemuxPlan{}, 0, false
+		}
+		size, mod = st.Size(), st.ModTime()
 	}
 	remuxPlanCache.Lock()
-	if e, hit := remuxPlanCache.m[path]; hit && e.size == st.Size() && e.mod.Equal(st.ModTime()) && e.durMS == durationMS {
+	if e, hit := remuxPlanCache.m[path]; hit && e.size == size && e.mod.Equal(mod) && e.durMS == durationMS {
 		remuxPlanCache.Unlock()
 		return e.plan, e.offset, e.ok
 	}
 	remuxPlanCache.Unlock()
 
-	e := remuxPlanEntry{size: st.Size(), mod: st.ModTime(), durMS: durationMS}
-	if kf, err := loadMKVKeyframes(path, st.Size(), st.ModTime()); err == nil {
+	e := remuxPlanEntry{size: size, mod: mod, durMS: durationMS}
+	kf, err := loadMKVKeyframes(ctx, path, size, mod)
+	if err != nil && remote && !errors.Is(err, mediastore.ErrReferenceObject) && ctx.Err() == nil && !isMKVError(err) {
+		return RemuxPlan{}, 0, false // the connection, not the file: ask again next time
+	}
+	if err == nil {
 		e.plan, e.ok = PlanRemux(kf, float64(durationMS)/1000)
 	}
 	if e.ok {
-		e.offset = RemuxTSOffset(ProbeVideoDelay(ctx, path))
+		e.offset = RemuxTSOffset(ProbeVideoDelay(ctx, input))
 	}
 
 	remuxPlanCache.Lock()

@@ -603,6 +603,24 @@ func (q *Queries) GetItemsToShare(ctx context.Context, ids []uuid.UUID) ([]GetIt
 	return items, nil
 }
 
+const getLinkLimits = `-- name: GetLinkLimits :one
+
+SELECT max_streams, max_kbps FROM links WHERE id = $1
+`
+
+type GetLinkLimitsRow struct {
+	MaxStreams int32 `json:"max_streams"`
+	MaxKbps    int32 `json:"max_kbps"`
+}
+
+// ── Playing ──────────────────────────────────────────────────────────────────
+func (q *Queries) GetLinkLimits(ctx context.Context, id uuid.UUID) (GetLinkLimitsRow, error) {
+	row := q.db.QueryRow(ctx, getLinkLimits, id)
+	var i GetLinkLimitsRow
+	err := row.Scan(&i.MaxStreams, &i.MaxKbps)
+	return i, err
+}
+
 const getLinkOffers = `-- name: GetLinkOffers :one
 SELECT offers FROM links WHERE id = $1 AND status = 'active'
 `
@@ -1747,6 +1765,31 @@ func (q *Queries) ListSharedLibraries(ctx context.Context, linkID uuid.UUID) ([]
 	return items, nil
 }
 
+const listStillLinked = `-- name: ListStillLinked :many
+SELECT item_id FROM link_items WHERE item_id = ANY ($1::uuid[])
+`
+
+// Those of these titles that are on a linked server.
+func (q *Queries) ListStillLinked(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listStillLinked, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var item_id uuid.UUID
+		if err := rows.Scan(&item_id); err != nil {
+			return nil, err
+		}
+		items = append(items, item_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockActiveLink = `-- name: LockActiveLink :one
 SELECT id, kind FROM links WHERE id = $1 AND status = 'active' FOR SHARE
 `
@@ -1809,6 +1852,25 @@ type RenameLinkedLibraryParams struct {
 func (q *Queries) RenameLinkedLibrary(ctx context.Context, arg RenameLinkedLibraryParams) error {
 	_, err := q.db.Exec(ctx, renameLinkedLibrary, arg.Name, arg.ID)
 	return err
+}
+
+const setLinkLimits = `-- name: SetLinkLimits :execrows
+UPDATE links SET max_streams = $1, max_kbps = $2, updated_at = now()
+WHERE id = $3 AND kind = 'server' AND status <> 'ended'
+`
+
+type SetLinkLimitsParams struct {
+	MaxStreams int32     `json:"max_streams"`
+	MaxKbps    int32     `json:"max_kbps"`
+	ID         uuid.UUID `json:"id"`
+}
+
+func (q *Queries) SetLinkLimits(ctx context.Context, arg SetLinkLimitsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setLinkLimits, arg.MaxStreams, arg.MaxKbps, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setLinkOffers = `-- name: SetLinkOffers :exec

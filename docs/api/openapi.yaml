@@ -6866,6 +6866,7 @@ paths:
                       library_id:     { type: string, format: uuid }
                       max_rating:     { type: string, example: PG-13, description: 'Titles rated above it, or not rated, are held back. Empty shares everything.' }
                       blocked_labels: { type: array, items: { type: string }, description: Titles with one of these labels are held back. }
+                play: { $ref: '#/components/schemas/LinkPlayLimits' }
       responses:
         '200':
           description: Both sides, as saved.
@@ -6876,7 +6877,7 @@ paths:
                 properties:
                   data: { $ref: '#/components/schemas/LinkSharing' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '422': { description: A rating this server doesn't know. }
+        '422': { description: 'A rating this server doesn''t know, or limits that can''t be.' }
 
   /api/v1/admin/links/{id}/libraries:
     post:
@@ -10700,9 +10701,20 @@ components:
             waiting: { type: boolean }
             pinned:  { type: boolean }
             can_pin: { type: boolean, description: The main server can be reached. }
+    LinkPlayLimits:
+      type: object
+      description: |
+        What the other server's viewers may play from here. A new speed
+        counts at once, also for what is playing; nobody is cut off for a
+        lower number of streams. When it's left out of a request, nothing
+        about it changes.
+      properties:
+        max_streams: { type: integer, minimum: 0, maximum: 100, default: 2, description: 'How many may watch at the same time. 0: no limit.' }
+        max_kbps:    { type: integer, minimum: 0, default: 0, description: 'For all of them together, in kilobits a second, at least 500. 0: no limit.' }
     LinkSharing:
       type: object
       properties:
+        play: { $ref: '#/components/schemas/LinkPlayLimits' }
         own:
           type: array
           description: This server's libraries that can be shared.
@@ -10733,8 +10745,9 @@ components:
       type: object
       description: |
         Present on a library (`linked`) or title (`linked_from`) of a linked
-        server. Requests that would change it, or read its file, are answered
-        409 `LINKED_SERVER`.
+        server. It plays like any other, and 503 `LINK_OFFLINE` says that the
+        other server can't be reached. Requests that would change it are
+        answered 409 `LINKED_SERVER`.
       properties:
         server: { type: string, description: What this server's admin calls the other one. }
         online: { type: boolean }

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -26,6 +27,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/onscreen/onscreen/internal/ffsafe"
+	"github.com/onscreen/onscreen/internal/mediastore"
 	"github.com/onscreen/onscreen/internal/observability"
 	"github.com/onscreen/onscreen/internal/valkey"
 )
@@ -184,6 +186,34 @@ func sourceProbeArgs(input string) []string {
 	return append(args, "-protocol_whitelist", ffsafe.Whitelist(input), input)
 }
 
+// WithRemote lets the worker that is in the same process as a server's links read films on
+// linked servers by itself. Others read them through that server, like all that isn't on
+// their disks.
+func (w *Worker) WithRemote(address func(ctx context.Context, viewer uuid.UUID, path string) (string, error)) *Worker {
+	w.remote = address
+	return w
+}
+
+// useRemote has a job read a film on a linked server directly.
+func (w *Worker) useRemote(ctx context.Context, job *TranscodeJob) {
+	if w.remote == nil || !mediastore.IsRemote(job.FilePath) {
+		return
+	}
+	sess, err := w.store.Get(ctx, job.SessionID)
+	if err != nil {
+		return // it was stopped already
+	}
+	if u, err := w.remote(ctx, sess.UserID, job.FilePath); err == nil {
+		job.SourceURL = u
+	}
+	job.Parts = slices.Clone(job.Parts)
+	for i, p := range job.Parts {
+		if u, err := w.remote(ctx, sess.UserID, p.FilePath); err == nil {
+			job.Parts[i].SourceURL = u
+		}
+	}
+}
+
 const heartbeatInterval = 2 * time.Second
 
 // Worker is a transcode worker that picks up jobs from the Valkey queue,
@@ -221,7 +251,8 @@ type Worker struct {
 	mu               sync.Mutex
 	activeJobs       map[string]*os.Process // session_id → ffmpeg PID
 	segAuthToken     string                 // bearer required on the segment server (SECRET_KEY-derived); empty = open (tests / no SECRET_KEY)
-	probeCache       sourceProbeCache       // probeSource results per source identity (path, size, mtime)
+	remote           func(ctx context.Context, viewer uuid.UUID, path string) (string, error)
+	probeCache       sourceProbeCache // probeSource results per source identity (path, size, mtime)
 }
 
 // SetMaxSessions adjusts the worker's concurrent-session cap at runtime. Takes
@@ -729,8 +760,12 @@ func redactURLToken(raw string) string {
 	if i := strings.Index(raw, "token="); i >= 0 {
 		return raw[:i+len("token=")] + "REDACTED"
 	}
-	return raw
+	return loopbackSecret.ReplaceAllString(raw, "/REDACTED/")
 }
+
+// loopbackSecret is in the addresses that this process gives itself for films on linked
+// servers (WithRemote).
+var loopbackSecret = regexp.MustCompile(`/[0-9a-f]{64}/`)
 
 // redactArgs joins an ffmpeg command line for the log with every URL's query
 // masked. The input of a storage-less worker is the primary's /media/stream
@@ -799,6 +834,7 @@ func (w *Worker) runJob(ctx context.Context, job TranscodeJob) (err error) {
 	// reachable on this worker's filesystem (a remote worker with no shared
 	// mount). The primary serves it from /media/stream with a stream token,
 	// and ffmpeg seeks via HTTP Range — see buildSourceURL in the API.
+	w.useRemote(ctx, &job)
 	input := job.FilePath
 	if _, statErr := os.Stat(job.FilePath); statErr != nil && job.SourceURL != "" {
 		input = job.SourceURL

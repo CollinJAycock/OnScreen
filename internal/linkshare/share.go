@@ -58,8 +58,12 @@ type Share struct {
 	salt string
 	log  *slog.Logger
 
-	mu    sync.Mutex
-	peers map[uuid.UUID]*allowance
+	// watching is what this server knows about what is playing; see WithWatching.
+	watching Watching
+
+	mu      sync.Mutex
+	peers   map[uuid.UUID]*allowance
+	reading map[uuid.UUID]*readers
 }
 
 // allowance is what one linked server may use of this one. More than that has
@@ -99,7 +103,7 @@ func NewShare(db gen.DBTX, pictures Pictures, folders func(ctx context.Context, 
 	h := hmac.New(sha256.New, secret)
 	h.Write([]byte("onscreen linked server lists/" + format))
 	return &Share{q: gen.New(db), pictures: pictures, folders: folders, changed: changed, salt: hex.EncodeToString(h.Sum(nil)), log: log,
-		peers: map[uuid.UUID]*allowance{}}
+		peers: map[uuid.UUID]*allowance{}, reading: map[uuid.UUID]*readers{}}
 }
 
 func (s *Share) allowance(id uuid.UUID) *allowance {
@@ -143,6 +147,12 @@ func (s *Share) Handler(p link.Peer) http.Handler {
 		mux.HandleFunc("GET "+pathItems+"/{id}/seek/{name}", func(w http.ResponseWriter, r *http.Request) { s.thumb(w, r, p) })
 		mux.HandleFunc("GET "+pathFiles+"/{id}/subtitles/{sub}", func(w http.ResponseWriter, r *http.Request) { s.subtitle(w, r, p) })
 	}
+	plays := s.files.Store != nil
+	if plays {
+		mux.HandleFunc("GET "+pathExtras+"/{id}", func(w http.ResponseWriter, r *http.Request) { s.extras(w, r, p) })
+		mux.HandleFunc("GET "+pathExtras+"/{id}/seek/{name}", func(w http.ResponseWriter, r *http.Request) { s.playThumb(w, r, p) })
+		mux.HandleFunc("GET "+pathPlay+"/{id}/subtitles/{sub}", func(w http.ResponseWriter, r *http.Request) { s.playSubtitle(w, r, p) })
+	}
 	a := s.allowance(p.ID)
 	out := http.NewServeMux()
 	out.Handle("/", limited(a.rate, a.slots, mux))
@@ -158,6 +168,11 @@ func (s *Share) Handler(p link.Peer) http.Handler {
 			defer done()
 			s.file(w, r, p)
 		})
+	}
+	if plays {
+		// No time limit either. It has limits of its own.
+		out.HandleFunc("GET "+pathPlay+"/{id}", func(w http.ResponseWriter, r *http.Request) { s.play(w, r, p) })
+		out.HandleFunc("GET "+pathPlay+"/{id}/text/{stream}", func(w http.ResponseWriter, r *http.Request) { s.playText(w, r, p) })
 	}
 	return out
 }

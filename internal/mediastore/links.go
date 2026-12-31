@@ -22,7 +22,8 @@ import (
 // operator allowlisted with LIBRARY_LINK_ROOTS.
 
 // IsRemote reports whether a file's path stands for one on a linked server
-// (link://<link>/<file>, internal/linkshare). Nothing here can open those.
+// (link://<link>/<file>, internal/linkshare). Only a Provider with a Remote can open
+// those.
 func IsRemote(path string) bool { return strings.HasPrefix(path, "link://") }
 
 // linkRoots holds the operator allowlist (LIBRARY_LINK_ROOTS).

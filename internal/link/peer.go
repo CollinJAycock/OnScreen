@@ -21,8 +21,9 @@ import (
 
 // peerState is a linked server while the manager runs.
 type peerState struct {
-	cancel context.CancelFunc
-	wake   chan struct{}
+	cancel   context.CancelFunc
+	wake     chan struct{}
+	checking sync.Mutex // see Manager.Check
 
 	mu        sync.Mutex
 	row       Peer

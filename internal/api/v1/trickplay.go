@@ -84,6 +84,8 @@ type TrickplayHandler struct {
 	// decodes the item's sprite sheets and re-encodes every frame.
 	bifBuild singleflight.Group
 	bifSlots chan struct{}
+
+	remote func(ctx context.Context, item uuid.UUID, name string) error // see WithRemote
 }
 
 // maxConcurrentBIFBuilds bounds in-flight BIF assemblies (pure-Go JPEG
@@ -125,6 +127,13 @@ func (h *TrickplayHandler) WithLibraryAccess(a LibraryAccessChecker) *TrickplayH
 func (h *TrickplayHandler) WithPlanner(p TrickplayPlanner, libs TrickplayLibraryLookup) *TrickplayHandler {
 	h.planner = p
 	h.libraries = libs
+	return h
+}
+
+// WithRemote also shows the pictures of titles on linked servers: fetch gets one of them, or
+// all with "", into the title's folder. For other titles it does nothing.
+func (h *TrickplayHandler) WithRemote(fetch func(ctx context.Context, item uuid.UUID, name string) error) *TrickplayHandler {
+	h.remote = fetch
 	return h
 }
 
@@ -383,6 +392,7 @@ func (h *TrickplayHandler) ServeFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	full := filepath.Join(h.svc.ItemDir(id), name)
+	h.fetchRemote(r.Context(), id, name)
 	if _, err := os.Stat(full); err != nil {
 		http.NotFound(w, r)
 		return
@@ -424,6 +434,7 @@ func (h *TrickplayHandler) ServeBIF(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dir := h.svc.ItemDir(id)
+	h.fetchRemote(r.Context(), id, "")
 	// Not tied to the request context: a build a client gave up on still
 	// lands in the cache for its retry, and singleflight shares one build
 	// between callers whose contexts end at different times.
@@ -447,6 +458,17 @@ func (h *TrickplayHandler) ServeBIF(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "private, max-age=86400, must-revalidate")
 	http.ServeFile(w, r, v.(string))
+}
+
+// fetchRemote gets a picture of a title on a linked server, "" for all of them, unless it is
+// here. When that doesn't work, it is as if there were none.
+func (h *TrickplayHandler) fetchRemote(ctx context.Context, item uuid.UUID, name string) {
+	if h.remote == nil {
+		return
+	}
+	if err := h.remote(ctx, item, name); err != nil && ctx.Err() == nil {
+		h.logger.DebugContext(ctx, "trickplay: fetch from a linked server", "id", item, "err", err)
+	}
 }
 
 // requireItemAccess parses {id}, loads the item, and enforces library ACLs.

@@ -7,6 +7,7 @@ vi.mock('#lib/api.ts', async (original) => ({ ...(await original<object>()), lin
 import LinkSharing from './LinkSharing.svelte';
 
 const view = () => ({
+  play: { max_streams: 2, max_kbps: 0 },
   own: [
     { id: 'films', name: 'Films', type: 'movie', shared: true, max_rating: 'PG-13', blocked_labels: ['private'] },
     { id: 'music', name: 'Music', type: 'music', shared: false, max_rating: '', blocked_labels: [] },
@@ -39,8 +40,22 @@ describe('LinkSharing', () => {
     expect(api.updateShares).toHaveBeenCalledWith('l1', [
       { library_id: 'films', max_rating: 'PG-13', blocked_labels: ['private'] },
       { library_id: 'music', max_rating: '', blocked_labels: [] },
-    ]);
+    ], { max_streams: 2, max_kbps: 0 });
     await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(true));
+  });
+
+  it('limits what their viewers play from here', async () => {
+    render(LinkSharing, { linkId: 'l1', name: 'Kim' });
+    const save = await screen.findByRole('button', { name: 'Save' }) as HTMLButtonElement;
+    const streams = screen.getByRole('spinbutton', { name: 'Watching at the same time' });
+    const speed = screen.getByRole('spinbutton', { name: 'Speed limit in Mbit/s' }) as HTMLInputElement;
+    expect(speed.value).toBe('');
+    await fireEvent.input(speed, { target: { value: '0.1' } }); // nothing would play
+    expect(save.disabled).toBe(true);
+    await fireEvent.input(speed, { target: { value: '12.5' } });
+    await fireEvent.input(streams, { target: { value: '0' } });
+    await fireEvent.click(save);
+    expect(api.updateShares).toHaveBeenCalledWith('l1', expect.anything(), { max_streams: 0, max_kbps: 12500 });
   });
 
   it('adds a library and says who can see it', async () => {

@@ -275,6 +275,9 @@ func (p *mkvParser) videoKeyframes() ([]float64, error) {
 	for i := 0; pos < segEnd && i < mkvMaxTopLevelScan; i++ {
 		e, err := p.readElem(pos)
 		if err != nil {
+			if !isMKVError(err) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+				return nil, err // it couldn't be read, which says nothing about the file
+			}
 			break
 		}
 		switch e.id {

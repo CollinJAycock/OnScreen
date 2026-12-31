@@ -2,10 +2,10 @@
   // One link's libraries: what this server shares with the other one, and
   // what the other one shares.
   import { onDestroy, onMount } from 'svelte';
-  import { linksApi, type LinkOwnLibrary, type LinkTheirLibrary } from '#lib/api.ts';
+  import { linksApi, type LinkOwnLibrary, type LinkSharingView, type LinkTheirLibrary } from '#lib/api.ts';
   import { toast } from '#lib/stores/toast.ts';
   import { i18n, t } from '#lib/i18n/index.svelte.ts';
-  import { SHARE_RATINGS, sharesToSave, sharingState } from '#lib/linkedServers.ts';
+  import { SHARE_RATINGS, playToSave, sharesToSave, sharingState } from '#lib/linkedServers.ts';
 
   let { linkId, name }: { linkId: string; name: string } = $props();
 
@@ -20,19 +20,26 @@
   let adding = $state('');
   let added = $state(false);
 
-  const wanted = $derived(JSON.stringify(sharesToSave(own)));
+  // What their viewers may play from here. The speed is in Mbit/s, empty for no limit.
+  let streams = $state<number | null>(2);
+  let mbit = $state<number | null>(null);
+  const play = $derived(playToSave(streams, mbit));
+
+  const wanted = $derived(JSON.stringify([sharesToSave(own), play]));
   const message = (e: unknown, key: Parameters<typeof t>[0]) => (e instanceof Error && e.message ? e.message : t(key));
 
-  function applyOwn(list: LinkOwnLibrary[]) {
-    own = list.map((l) => ({ ...l, blocked: l.blocked_labels.join(', ') }));
-    saved = JSON.stringify(sharesToSave(own));
+  function applyOwn(s: LinkSharingView) {
+    own = s.own.map((l) => ({ ...l, blocked: l.blocked_labels.join(', ') }));
+    streams = s.play.max_streams;
+    mbit = s.play.max_kbps ? s.play.max_kbps / 1000 : null;
+    saved = JSON.stringify([sharesToSave(own), s.play]);
   }
 
   async function load(everything: boolean) {
     try {
       const s = await linksApi.sharing(linkId);
       theirs = s.theirs;
-      if (everything) applyOwn(s.own);
+      if (everything) applyOwn(s);
       loaded = true;
       error = '';
     } catch (e) {
@@ -50,8 +57,8 @@
   async function save() {
     saving = true;
     try {
-      const s = await linksApi.updateShares(linkId, sharesToSave(own));
-      applyOwn(s.own);
+      const s = await linksApi.updateShares(linkId, sharesToSave(own), play ?? undefined);
+      applyOwn(s);
       theirs = s.theirs;
       toast.success(t('settings.links.saved'));
     } catch (e) {
@@ -136,7 +143,18 @@
             </li>
           {/each}
         </ul>
-        <button class="btn btn-primary" disabled={saving || wanted === saved} onclick={save}>
+        <div class="limits play">
+          <label>
+            {$i18n('settings.links.maxStreams')}
+            <input type="number" min="0" max="100" step="1" bind:value={streams} disabled={saving} />
+          </label>
+          <label>
+            {$i18n('settings.links.maxSpeed')}
+            <input type="number" min="0.5" step="any" bind:value={mbit} disabled={saving} placeholder={$i18n('settings.links.noSpeedLimit')} />
+          </label>
+        </div>
+        <p class="hint">{$i18n('settings.links.playHint')}</p>
+        <button class="btn btn-primary" disabled={saving || !play || wanted === saved} onclick={save}>
           {saving ? $i18n('settings.links.saving') : $i18n('settings.links.save')}
         </button>
       {/if}
@@ -161,11 +179,12 @@
   .limits { display: grid; gap: 0.6rem; margin: 0.4rem 0 0 1.5rem; }
   .limits label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.75rem; color: var(--text-secondary); min-width: 0; }
   .limits-note { margin-left: 1.5rem; }
-  select, input[type="text"] {
+  .limits.play { margin: 0.6rem 0 0; grid-template-columns: 1fr 1fr; }
+  select, input[type="text"], input[type="number"] {
     padding: 0.4rem 0.55rem; border-radius: 7px; border: 1px solid var(--border-strong);
     background: var(--input-bg); color: var(--text-primary); font: inherit; font-size: 0.82rem; width: 100%; box-sizing: border-box;
   }
-  select:focus, input[type="text"]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
+  select:focus, input[type="text"]:focus, input[type="number"]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
   .btn {
     padding: 0.4rem 0.8rem; border-radius: 7px; font-size: 0.8rem; font-weight: 500; flex: none;
     border: 1px solid var(--border-strong); background: transparent; color: var(--text-primary); cursor: pointer;

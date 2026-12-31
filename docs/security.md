@@ -913,8 +913,24 @@ re-read the real admin's session.
 - **Who sees it here is decided here.** A linked library starts private, is
   never granted to new users automatically, and goes through the same library
   access, rating ceiling, label and profile checks as any other.
+- **Playing** (`/link/v1/play`): the sharing server checks for every film, and
+  again every 20 seconds while it is read, that its title is shared, and on an
+  outpost that this person may see it now. Another admin's server says who is
+  watching with an id made for that link, which means nothing elsewhere. How
+  many watch at once and how fast is the sharing admin's to limit, and to stop.
+- **What the other server sends is only ever played.** ffmpeg reads it through
+  an address on the loopback interface behind a secret made at each start.
+  Before anybody gets a file, its beginning is checked for playlists and other
+  documents that would make ffmpeg fetch more, and those very bytes are what it
+  then gets. An answer that stops early is an error, never the end of a short
+  file, so that the check can't be made to look at nothing. A browser gets it as
+  video or audio, never as something it would run. Subtitles are limited to 16
+  MB and go through the same handlers as this server's own. Seek pictures are
+  decoded and encoded again, only up to a size that costs little, and their
+  index is written here. The pictures of one title take 300 MB at most, and are
+  removed with it.
 - **The other server owns it.** Every route that would change a linked title
-  or library, or read its file, is refused with 409 `LINKED_SERVER`; a test
+  or library is refused with 409 `LINKED_SERVER`; a test
   fails when a new library, item or file route is on neither the refused nor
   the allowed list. Background jobs skip linked titles, so none are looked up
   at a metadata service or written to. Nor are their lyrics or credits when

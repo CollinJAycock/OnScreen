@@ -368,6 +368,8 @@ type Link struct {
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 	Offers           []byte             `json:"offers"`
 	Kind             string             `json:"kind"`
+	MaxStreams       int32              `json:"max_streams"`
+	MaxKbps          int32              `json:"max_kbps"`
 }
 
 type LinkAccount struct {

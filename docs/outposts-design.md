@@ -1,8 +1,9 @@
 # Outposts: design
 
-Status: **draft 5, 2026-12-31.** All questions are [decided](#decisions). Phases 0
-to 2 are in main, and phase 3 is built: [outposts.md](outposts.md) is the guide. Next:
-phase 4, playing from the main server what the box doesn't have.
+Status: **draft 6, 2026-12-31.** All questions are [decided](#decisions). Phases 0
+to 3 are in main, and half of phase 4 is built: the box plays from the main server what it
+doesn't have. Next: the main server converts what the box or the line is too slow for.
+[outposts.md](outposts.md) is the guide.
 
 An outpost is a small OnScreen server in someone's home. It belongs to one
 **household** with accounts on your server, and keeps part of what they can
@@ -275,7 +276,7 @@ Each is its own pull request, off by default until all of them are in.
 | **0. Linked servers, phase 2** | The catalog copy. In main since 2026-12-30 (#447) | L |
 | **1. Pair** | The outpost setting and its first page, a link with a list of accounts, the catalog with who may see what, signing in on- and offline. In main since 2026-12-30 (#448) | L |
 | **2. Keep and play** | The lists, taking turns, copying, space, playing from the box, the check for each TV, lists while offline. In main since 2026-12-31 (#449) | L |
-| **3. History** | Both ways, clocks, scrobbles, limits | M |
+| **3. History** | Both ways, clocks, scrobbles, limits. In main since 2026-12-31 (#450) | M |
 | **4. From the main server** | Playing what the box doesn't have or can't convert. The same work as phases 3 and 4 of linked servers: reading through the link, and converting on the other side | L |
 | **5. Later** | A phone that switches between outpost and main server by itself; filling the box from a USB disk | M |
 
@@ -315,6 +316,20 @@ finished along the way.
   a third party. On an outpost it shows them, as it shows the same titles when it is
   connected to the main server directly: they come from the household's own server.
   Amazon hasn't been asked.
+
+## Found while building phase 4
+
+- **A film on the main server is a path** like any other, `link://<link>/<file>`. What opens
+  files asks the media store, which reads those over the link. So direct play, repackaging,
+  converting, seeking and stacked films needed no code of their own.
+- **ffmpeg gets an address on the box itself,** on the loopback interface and behind a secret
+  that is another one after each start. The beginning of every file is looked at before
+  anybody gets it: a playlist under a film's name would have ffmpeg fetch what that lists,
+  from the home's network.
+- **A connection that is dead doesn't say so.** Noticing it took up to 40 seconds. While
+  somebody waits for their film, it is asked after 8, and replaced.
+- **What was cut out of a film** (text subtitles) is asked for as such. Reading it here would
+  take all of the film.
 
 ## Found while building phase 3
 

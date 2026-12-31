@@ -2890,7 +2890,14 @@ export interface LinkTheirLibrary {
   synced_at?: string;
 }
 
+/** What the other server's viewers may play from here. 0: no limit. */
+export interface LinkPlayLimits {
+  max_streams: number;
+  max_kbps: number;
+}
+
 export interface LinkSharingView {
+  play: LinkPlayLimits;
   own: LinkOwnLibrary[];
   theirs: LinkTheirLibrary[];
 }
@@ -2906,8 +2913,8 @@ export const linksApi = {
   update: (id: string, body: { label?: string; addresses?: string[] }) => api.patch<LinkedServer>(`/admin/links/${id}`, body),
   remove: (id: string) => api.delete(`/admin/links/${id}`),
   sharing: (id: string) => api.get<LinkSharingView>(`/admin/links/${id}/sharing`),
-  updateShares: (id: string, libraries: LinkShareSetting[]) =>
-    api.put<LinkSharingView>(`/admin/links/${id}/shares`, { libraries }),
+  updateShares: (id: string, libraries: LinkShareSetting[], play?: LinkPlayLimits) =>
+    api.put<LinkSharingView>(`/admin/links/${id}/shares`, { libraries, play }),
   addLibrary: (id: string, library: string, name = '') =>
     api.post<{ library_id: string }>(`/admin/links/${id}/libraries`, { id: library, name }),
 };

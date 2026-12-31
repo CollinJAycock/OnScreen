@@ -21,6 +21,7 @@ import (
 type LinkSharing interface {
 	Sharing(ctx context.Context, linkID uuid.UUID) (linkshare.Sharing, error)
 	SetShares(ctx context.Context, linkID uuid.UUID, shares []linkshare.ShareSetting) error
+	SetPlayLimits(ctx context.Context, linkID uuid.UUID, l linkshare.PlayLimits) error
 	Add(ctx context.Context, linkID, library uuid.UUID, name string) (uuid.UUID, error)
 }
 
@@ -81,6 +82,8 @@ func (h *LinksHandler) UpdateShares(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Libraries []linkshare.ShareSetting `json:"libraries"`
+		// Play stays as it is when it's left out.
+		Play *linkshare.PlayLimits `json:"play"`
 	}
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
@@ -107,11 +110,23 @@ func (h *LinksHandler) UpdateShares(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body.Play != nil && !body.Play.OK() {
+		respond.ValidationError(w, r, "max_streams must be 0 to 100, and max_kbps 0 or at least 500")
+		return
+	}
 	if err := h.sharing.SetShares(r.Context(), p.ID, body.Libraries); err != nil {
 		respond.ServerError(w, r, h.logger, err, "linked servers: save shares")
 		return
 	}
-	h.record(r, audit.ActionLinkShare, p.ID.String(), map[string]any{"name": p.DisplayName(), "libraries": body.Libraries})
+	detail := map[string]any{"name": p.DisplayName(), "libraries": body.Libraries}
+	if body.Play != nil {
+		if err := h.sharing.SetPlayLimits(r.Context(), p.ID, *body.Play); err != nil {
+			respond.ServerError(w, r, h.logger, err, "linked servers: save limits")
+			return
+		}
+		detail["play"] = *body.Play
+	}
+	h.record(r, audit.ActionLinkShare, p.ID.String(), detail)
 	h.writeSharing(w, r, p.ID)
 }
 

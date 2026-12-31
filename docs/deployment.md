@@ -145,7 +145,13 @@ everything then runs over that connection in both directions.
   home's public address. It matters only when the home whose port is open gets
   a new address; the other one can change freely.
 - **More than one server node:** only the active node listens. Put a plain TCP
-  load balancer in front that checks the port, never an HTTP one.
+  load balancer in front that checks the port, never an HTTP one. Titles of
+  linked servers play only through that node.
+- **What others play from here** comes over your upload. On the page of the
+  other server you set how many of its viewers may watch at the same time (2
+  unless you change it) and how fast all of them together may load. It shows in
+  Now Playing under that server's name, without saying who it is, and you can
+  stop it there.
 - **A restored backup** carries the server's key. Don't run the copy next to
   the original with linked servers on; the page on the other server warns when
   that happens.

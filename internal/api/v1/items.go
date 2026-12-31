@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -269,6 +270,8 @@ type ItemHandler struct {
 	// optional; embedded subtitle streams' server timing offsets, applied by
 	// ServeSubtitle and listed on item details (items_subtitle_offsets.go)
 	subOffsets SubtitleStreamOffsetReader
+
+	remote Remote // see WithRemote
 }
 
 // ChapterThumbLookup returns the file whose chapters have thumbnails
@@ -907,6 +910,9 @@ func (h *ItemHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.remote.Prepare != nil {
+		h.remote.Prepare(r.Context(), id)
+	}
 	files, err := h.media.GetFiles(r.Context(), id)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "get files for item", "id", id, "err", err)
@@ -2719,8 +2725,20 @@ func (h *ItemHandler) StreamFile(w http.ResponseWriter, r *http.Request) {
 	// opened through a link must be the one the scan probed (see
 	// linkedFileCheck).
 	ttl := offloadTTL(r.Context(), h.mediaStore(), middleware.ClaimsFromContext(r.Context()), h.watchLimit, h.streamLimit, file.DurationMS)
+	remote := mediastore.IsRemote(file.FilePath)
+	if remote {
+		// Its path says nothing, and what the other server sends doesn't get to say what
+		// it is.
+		w.Header().Set("Content-Type", remoteType(file))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+	}
 	if err := mediastore.ServeWithLinkCheck(w, r, h.mediaStore(), file.FilePath, filepath.Base(file.FilePath), ttl,
 		linkedFileCheck(h.logger, file, item)); err != nil {
+		if remote {
+			w.Header().Del("Content-Type")
+			failRemote(w, r, h.logger, file, err)
+			return
+		}
 		if errors.Is(err, mediastore.ErrNotFound) {
 			respond.NotFound(w, r)
 			return
@@ -3004,6 +3022,11 @@ func (h *ItemHandler) ServeSubtitle(w http.ResponseWriter, r *http.Request) {
 	// remux is 25–60s of disk+CPU each) so a fan of distinct-file requests
 	// can't saturate the box; deduped followers share the leader's result.
 	ch := h.subtitleExtract.DoChan(cachePath, func() (any, error) {
+		if mediastore.IsRemote(file.FilePath) {
+			// Another server's work, and it can take as long as it likes: not in the way of
+			// this one's own.
+			return h.remoteText(context.WithoutCancel(r.Context()), file.FilePath, streamIdx, cachePath)
+		}
 		select {
 		case h.subtitleExtractSem <- struct{}{}:
 			defer func() { <-h.subtitleExtractSem }()
@@ -3039,6 +3062,81 @@ func (h *ItemHandler) ServeSubtitle(w http.ResponseWriter, r *http.Request) {
 			defer release()
 		}
 		serveVTT(w, r, data, offset)
+	}
+}
+
+// Remote is what a server needs for titles on linked servers (their files' paths are
+// mediastore.IsRemote). The zero value is for one without links.
+type Remote struct {
+	// Prepare has the subtitles beside a title, and whether it has seek pictures, in the
+	// database before its page is shown.
+	Prepare func(ctx context.Context, item uuid.UUID)
+	// Text reads a text subtitle stream out of a film, as WebVTT. The other server does it.
+	Text func(ctx context.Context, path string, stream int) ([]byte, error)
+}
+
+// WithRemote plays those titles.
+func (h *ItemHandler) WithRemote(r Remote) *ItemHandler {
+	h.remote = r
+	return h
+}
+
+// remoteText is extractEmbeddedSubtitleToCache for a film on a linked server.
+func (h *ItemHandler) remoteText(ctx context.Context, path string, streamIdx int, cachePath string) ([]byte, error) {
+	if h.remote.Text == nil {
+		return nil, mediastore.ErrNotFound
+	}
+	data, err := h.remote.Text(ctx, path, streamIdx)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, errors.New("empty subtitle output")
+	}
+	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
+		return nil, fmt.Errorf("mkdir subtitle cache: %w", err)
+	}
+	if err := os.WriteFile(cachePath+".tmp", data, 0o600); err != nil {
+		return nil, err
+	}
+	return data, os.Rename(cachePath+".tmp", cachePath)
+}
+
+// EmbeddedText reads a text subtitle stream out of one of this server's files, as WebVTT, for
+// a linked server that plays it. Whether that may have it was checked. ErrNotFound when there
+// is no such stream.
+func (h *ItemHandler) EmbeddedText(ctx context.Context, fileID uuid.UUID, streamIdx int) ([]byte, error) {
+	file, err := h.media.GetFile(ctx, fileID)
+	if err != nil {
+		return nil, err
+	}
+	if file.Status != "active" || h.subtitleCacheDir == "" || mediastore.IsRemote(file.FilePath) ||
+		!slices.ContainsFunc(parseJSONBSubtitleStreams(file.SubtitleStreams), func(s SubtitleStreamJSON) bool { return s.Index == streamIdx && !ocr.IsImageBased(s.Codec) }) {
+		return nil, mediastore.ErrNotFound
+	}
+	cachePath := filepath.Join(h.subtitleCacheDir, "embedded", fileID.String(), strconv.Itoa(streamIdx)+".vtt")
+	if data, err := os.ReadFile(cachePath); err == nil && int64(len(data)) <= maxEmbeddedSubtitleBytes {
+		return data, nil
+	}
+	// The same work, and the same limits, as for a viewer here (ServeSubtitle).
+	done := h.subtitleExtract.DoChan(cachePath, func() (any, error) {
+		select {
+		case h.subtitleExtractSem <- struct{}{}:
+			defer func() { <-h.subtitleExtractSem }()
+		case <-time.After(2 * time.Minute):
+			return nil, errors.New("subtitle extraction queue saturated")
+		}
+		return extractEmbeddedSubtitleToCache(file.FilePath, streamIdx, cachePath)
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err() // it goes on, and is there for the next time
+	case res := <-done:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		data, _ := res.Val.([]byte)
+		return data, nil
 	}
 }
 
