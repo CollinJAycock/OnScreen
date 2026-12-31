@@ -31,8 +31,6 @@ const (
 	maxWait = 5 * time.Minute
 	// notedEvery is how often it stores what time it is.
 	notedEvery = time.Minute
-	// wantEvery is how often something that was watched gets a new list of what to keep.
-	wantEvery = 2 * time.Minute
 	// clockJump is a change of the clock that nobody's clock is off by just so. The clock
 	// of the database, which times come from as well, can be off this one's by less.
 	clockJump = 2 * time.Second
@@ -78,8 +76,6 @@ type Diary struct {
 	retried  time.Time
 	wait     time.Time // after something went wrong
 	failed   int       // so many times in a row
-	want     bool      // a new list of what to keep would be another one
-	wanted   time.Time
 }
 
 // NewDiary builds the outpost's side of the exchange. Call Load before anything is
@@ -271,10 +267,6 @@ func (d *Diary) tick(ctx context.Context) {
 		d.compared, d.wait, d.failed = false, time.Time{}, 0
 		return
 	}
-	if d.want && time.Since(d.wanted) >= wantEvery {
-		d.want, d.wanted = false, time.Now()
-		d.s.look(everyLink)
-	}
 	if time.Now().Before(d.wait) {
 		return
 	}
@@ -461,9 +453,6 @@ func (d *Diary) swap(ctx context.Context, p link.Peer, people []uuid.UUID) (bool
 			park = append(park, req.Changes[i].nr)
 		}
 	}
-	if slices.ContainsFunc(req.Changes, change.matters) {
-		d.want = true
-	}
 	return sent < last || in.More, d.take(ctx, p, people, in, func(ctx context.Context, tx pgx.Tx) error {
 		if err := takeUsed(ctx, tx, p.ID, people, in.Used); err != nil {
 			return err
@@ -502,17 +491,6 @@ func (d *Diary) repeat(ctx context.Context, p link.Peer, people []uuid.UUID, box
 		}
 		return d.s.q.WithTx(tx).BeginRepeat(ctx, gen.BeginRepeatParams{Heard: heard, UpTo: last})
 	})
-}
-
-// matters reports whether something else is to be kept because of it.
-func (c change) matters() bool {
-	switch c.Kind {
-	case kindFavorite, kindRating:
-		return false
-	case kindProgress: // a mark. When somebody stops playing, there is an event too.
-		return c.Marked != nil && c.At.Sub(*c.Marked) < time.Minute
-	}
-	return true
 }
 
 // about asks for all there is about somebody, or about some titles.
@@ -559,17 +537,14 @@ func (d *Diary) take(ctx context.Context, p link.Peer, people []uuid.UUID, in hi
 			cs[i].Title = here[cs[i].Title]
 		}
 	}
-	var got taken
 	if err := swapTx(ctx, d.s.pool, func(tx pgx.Tx) error {
-		var err error
-		if got, err = takeOver(ctx, tx, cs, false); err != nil || also == nil {
+		if _, err := takeOver(ctx, tx, cs, false); err != nil || also == nil {
 			return err
 		}
 		return also(ctx, tx)
 	}); err != nil {
 		return fmt.Errorf("take over what the main server says: %w", err)
 	}
-	d.want = d.want || got.matters && also != nil // not when all is new anyway
 	return nil
 }
 

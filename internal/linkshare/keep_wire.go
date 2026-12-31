@@ -22,21 +22,12 @@ const (
 	pathReport = "/link/v1/report"
 	pathFiles  = "/link/v1/files"
 
-	// maxWanted is how many titles one person's list has at most.
-	maxWanted = 3000
-	// maxPins is how many things one person can pin.
+	// maxWanted is how many titles are copied to one outpost at most.
+	maxWanted = 10_000
+	// maxPins is how many things can be picked for one.
 	maxPins = 500
 	// maxSubtitle is the biggest subtitle or seek picture that is sent.
 	maxExtra = 16 << 20
-)
-
-// Why somebody wants a title there, the most important first.
-const (
-	WhyPinned    = "pin"
-	WhyWatching  = "watching"
-	WhyNext      = "next"
-	WhyWatchlist = "watchlist"
-	WhyNew       = "new"
 )
 
 type wantedRequest struct {
@@ -46,42 +37,43 @@ type wantedRequest struct {
 
 type wantedReply struct {
 	// LockDays: it stops playing after so many days without contact. 0: never.
-	LockDays int          `json:"lock_days"`
-	People   []wantedList `json:"people"`
-	// Titles are those of the lists, and those the outpost has, that it may keep.
+	LockDays int `json:"lock_days"`
+	// Wanted is what was picked for this outpost, the titles that play. Never null.
+	Wanted []uuid.UUID `json:"wanted"`
+	// Titles are those, and those the outpost has, that it may keep.
 	Titles map[uuid.UUID]wantedTitle `json:"titles"`
 	// Away are titles that the outpost has and that aren't here right now, but may be
 	// again. It keeps its copies.
 	Away []uuid.UUID `json:"away,omitempty"`
 }
 
-// wantedList is what one person wants, the most important first.
-type wantedList struct {
-	Person uuid.UUID   `json:"person"`
-	Titles []uuid.UUID `json:"titles"`
-	Why    []string    `json:"why"` // of each
-}
-
 type wantedTitle struct {
 	Type string `json:"type"`
 	// Tag is another one when its files, subtitles or seek pictures change.
-	Tag     string `json:"tag"`
-	Watched bool   `json:"watched,omitempty"`
+	Tag string `json:"tag"`
 }
 
-// pinsRequest asks what somebody has pinned. With Item or Library it is changed first.
+// pinsRequest asks what was picked for an outpost, on behalf of whoever looks after it.
+// With Item or Playlist it is changed first.
 type pinsRequest struct {
-	Person  uuid.UUID  `json:"person"`
-	Item    *uuid.UUID `json:"item,omitempty"`
-	Library *uuid.UUID `json:"library,omitempty"` // keep what is new in it
-	On      bool       `json:"on,omitempty"`
+	Person   uuid.UUID  `json:"person"`
+	Item     *uuid.UUID `json:"item,omitempty"`
+	Playlist *uuid.UUID `json:"playlist,omitempty"` // can only be taken off
+	On       bool       `json:"on,omitempty"`
 }
 
+// pinsReply has the newest first.
 type pinsReply struct {
-	Items     []pinnedItem `json:"items"`
-	Libraries []uuid.UUID  `json:"libraries"`
-	// Refused: too many, or not a title that this person may see.
+	Items     []pinnedItem     `json:"items"`
+	Playlists []PinnedPlaylist `json:"playlists,omitempty"`
+	// Refused: too many, or not a title that this person may pick.
 	Refused string `json:"refused,omitempty"`
+}
+
+// PinnedPlaylist is a playlist that was picked on the main server.
+type PinnedPlaylist struct {
+	ID   uuid.UUID `json:"id"` // there
+	Name string    `json:"name"`
 }
 
 type pinnedItem struct {

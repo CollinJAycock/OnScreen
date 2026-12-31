@@ -1,9 +1,10 @@
 <script lang="ts">
-  // "Keep at home": have an outpost always keep a title or a playlist. On the outpost
-  // itself it pins there; on the main server there is one for each outpost that the
-  // account is on, and nothing for everybody else.
+  // "Keep at home": pick a title or a playlist for an outpost. On the outpost itself it
+  // picks there; on the main server there is one for each outpost that the account looks
+  // after. Everybody else only sees, on the outpost, whether a title is there.
   import { myOutpostsApi, outpostApi, type KeptState, type MyOutpost } from '#lib/api.ts';
   import { isOutpost } from '#lib/outpost.ts';
+  import { formatBytes } from '#lib/downloads.ts';
   import { toast } from '#lib/stores/toast.ts';
   import { i18n, t } from '#lib/i18n/index.svelte.ts';
 
@@ -58,7 +59,7 @@
 
 {#if here}
   {#if here.can_pin}
-    {@render pin(here.pinned, here.pinned ? $i18n('outpost.pin.on') : $i18n('outpost.pin.off'), async () => {
+    {@render pin(here.pinned, here.pinned ? $i18n('outpost.pin.on') : here.size ? $i18n('outpost.pin.offSize', { size: formatBytes(here.size) }) : $i18n('outpost.pin.off'), async () => {
       here = await outpostApi.pin(id, !here?.pinned);
     })}
   {/if}

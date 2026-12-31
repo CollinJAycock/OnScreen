@@ -22,13 +22,13 @@ import (
 
 // ShelfKeeper is what an outpost keeps on its disk. *linkshare.Keeper satisfies it.
 type ShelfKeeper interface {
-	Shelf(ctx context.Context, sees itemlabel.Filter) (linkshare.Shelf, error)
-	Title(ctx context.Context, person, item uuid.UUID, sees itemlabel.Filter) (linkshare.TitleState, error)
+	Shelf(ctx context.Context, viewer uuid.UUID, sees itemlabel.Filter) (linkshare.Shelf, error)
+	Title(ctx context.Context, person, item uuid.UUID, caretaker bool, sees itemlabel.Filter) (linkshare.TitleState, error)
 	Caretaker(ctx context.Context, person uuid.UUID) (bool, error)
 	SetRules(ctx context.Context, r linkshare.Rules) error
-	Pins(ctx context.Context, person uuid.UUID) (linkshare.Pins, error)
-	Pin(ctx context.Context, person, item uuid.UUID, on bool) error
-	KeepNew(ctx context.Context, person, library uuid.UUID, on bool) error
+	Picks(ctx context.Context, caretaker uuid.UUID, sees itemlabel.Filter) ([]linkshare.Pick, error)
+	Pin(ctx context.Context, caretaker, item uuid.UUID, on bool) error
+	UnpinPlaylist(ctx context.Context, caretaker, playlist uuid.UUID) error
 	LabelDevice(ctx context.Context, id uuid.UUID, label string) (bool, error)
 	ForgetDevice(ctx context.Context, id uuid.UUID) (bool, error)
 	NewDisk(ctx context.Context) error
@@ -36,7 +36,7 @@ type ShelfKeeper interface {
 }
 
 // ShelfHandler serves an outpost's page about itself: what it keeps, for anybody of the
-// household, and its settings, for the one who looks after it.
+// household, and its settings and picks, for the one who looks after it.
 type ShelfHandler struct {
 	keeper  ShelfKeeper
 	store   LinkStore
@@ -78,16 +78,43 @@ type shelfTitleDTO struct {
 	Year    *int32    `json:"year,omitempty"`
 	Size    int64     `json:"size"`
 	Done    int64     `json:"done"`
-	Pinned  bool      `json:"pinned"`
-	Why     string    `json:"why,omitempty"`
+	Watched bool      `json:"watched,omitempty"`
 	Problem string    `json:"problem,omitempty"`
+}
+
+func toShelfTitle(t linkshare.ShelfTitle) shelfTitleDTO {
+	return shelfTitleDTO{ID: t.ID, Title: t.Title, Type: t.Type, Parent: t.Parent, Season: t.Season, Number: t.Number, Year: t.Year,
+		Size: t.Size, Done: t.Done, Watched: t.Watched, Problem: t.Problem}
 }
 
 func toShelfTitles(in []linkshare.ShelfTitle) []shelfTitleDTO {
 	out := make([]shelfTitleDTO, len(in))
 	for i, t := range in {
-		out[i] = shelfTitleDTO{ID: t.ID, Title: t.Title, Type: t.Type, Parent: t.Parent, Season: t.Season, Number: t.Number, Year: t.Year,
-			Size: t.Size, Done: t.Done, Pinned: t.Pinned, Why: t.Why, Problem: t.Problem}
+		out[i] = toShelfTitle(t)
+	}
+	return out
+}
+
+// pickDTO is something that was picked: a title, with how much of it is here, or a playlist.
+type pickDTO struct {
+	ID     uuid.UUID `json:"id"`
+	Title  string    `json:"title"`
+	Type   string    `json:"type"` // "playlist" too
+	Parent string    `json:"parent,omitempty"`
+	Season *int32    `json:"season,omitempty"`
+	Number *int32    `json:"number,omitempty"`
+	Year   *int32    `json:"year,omitempty"`
+	Total  int       `json:"total"`
+	Kept   int       `json:"kept"`
+}
+
+func toPicks(in []linkshare.Pick) []pickDTO {
+	out := make([]pickDTO, len(in))
+	for i, p := range in {
+		out[i] = pickDTO{ID: p.ID, Title: p.Title, Type: p.Type, Parent: p.Parent, Season: p.Season, Number: p.Number, Year: p.Year, Total: p.Total, Kept: p.Here}
+		if p.Playlist {
+			out[i].Type = "playlist"
+		}
 	}
 	return out
 }
@@ -120,7 +147,7 @@ type shelfDTO struct {
 	Room         int64            `json:"room"`
 	WaitingCount int              `json:"waiting_count"`
 	WaitingBytes int64            `json:"waiting_bytes"`
-	PinsLeft     int              `json:"pins_left"`
+	LeftCount    int              `json:"left_count"`
 	Copying      *shelfTitleDTO   `json:"copying,omitempty"`
 	Active       bool             `json:"active"` // something is being copied
 	Speed        int64            `json:"speed"`  // bytes a second
@@ -138,9 +165,8 @@ type shelfDTO struct {
 	// Main and Addresses are the main server. Addresses only for the caretaker.
 	Main      string   `json:"main"`
 	Addresses []string `json:"addresses,omitempty"`
-	// News are the libraries whose new titles are kept for the viewer. nil: that can't be
-	// asked right now.
-	News []uuid.UUID `json:"news"`
+	// Picks is what was picked, for the caretaker. nil: that can't be asked right now.
+	Picks []pickDTO `json:"picks"`
 }
 
 func (h *ShelfHandler) main(ctx context.Context) (link.Peer, error) {
@@ -163,8 +189,9 @@ func (h *ShelfHandler) Get(w http.ResponseWriter, r *http.Request) {
 		respond.Unauthorized(w, r)
 		return
 	}
+	sees := itemlabel.Filter{Blocked: claims.BlockedLabels, Allowed: claims.AllowedLabels}
 	// Also while it is offline: what is missing then is what this page is about.
-	s, err := h.keeper.Shelf(r.Context(), itemlabel.Filter{Blocked: claims.BlockedLabels, Allowed: claims.AllowedLabels})
+	s, err := h.keeper.Shelf(r.Context(), claims.UserID, sees)
 	if err != nil {
 		respond.ServerError(w, r, h.logger, err, "describe the outpost")
 		return
@@ -175,7 +202,7 @@ func (h *ShelfHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := shelfDTO{Kept: toShelfTitles(s.Kept), Waiting: toShelfTitles(s.Waiting), Left: toShelfTitles(s.Left), Hidden: s.Hidden, HiddenBytes: s.HiddenBytes,
-		Titles: s.Titles, Bytes: s.Bytes, Room: s.Room, WaitingCount: s.WaitingCount, WaitingBytes: s.WaitingBytes, PinsLeft: s.PinsLeft,
+		Titles: s.Titles, Bytes: s.Bytes, Room: s.Room, WaitingCount: s.WaitingCount, WaitingBytes: s.WaitingBytes, LeftCount: s.LeftCount,
 		Active: s.Work.Item != uuid.Nil, Speed: s.Work.Speed, Paused: !s.Copying, Rules: rulesOf(s.Rules),
 		Offline: s.Offline, Locked: s.Locked, LockDays: s.LockDays, Problem: s.Problem, Caretaker: caretaker, Devices: []shelfDeviceDTO{}}
 	if s.Working != nil {
@@ -200,10 +227,9 @@ func (h *ShelfHandler) Get(w http.ResponseWriter, r *http.Request) {
 			out.Addresses = orEmpty(p.Addresses)
 		}
 	}
-	if pins, err := h.keeper.Pins(r.Context(), claims.UserID); err == nil {
-		out.News = []uuid.UUID{}
-		for id := range pins.Libraries {
-			out.News = append(out.News, id)
+	if caretaker {
+		if picks, err := h.keeper.Picks(r.Context(), claims.UserID, sees); err == nil {
+			out.Picks = toPicks(picks)
 		}
 	}
 	respond.Success(w, r, out)
@@ -254,11 +280,12 @@ func (h *ShelfHandler) SetRules(w http.ResponseWriter, r *http.Request) {
 }
 
 type titleStateDTO struct {
-	Total   int  `json:"total"`
-	Kept    int  `json:"kept"`
-	Waiting bool `json:"waiting"`
-	Pinned  bool `json:"pinned"`
-	CanPin  bool `json:"can_pin"`
+	Total   int   `json:"total"`
+	Kept    int   `json:"kept"`
+	Waiting bool  `json:"waiting"`
+	Pinned  bool  `json:"pinned"`
+	CanPin  bool  `json:"can_pin"`
+	Size    int64 `json:"size,omitempty"`
 }
 
 // Title handles GET /api/v1/outpost/titles/{id}: whether a title is kept.
@@ -288,7 +315,12 @@ func (h *ShelfHandler) title(w http.ResponseWriter, r *http.Request) (*auth.Clai
 }
 
 func (h *ShelfHandler) respondTitle(w http.ResponseWriter, r *http.Request, claims *auth.Claims, id uuid.UUID) {
-	t, err := h.keeper.Title(r.Context(), claims.UserID, id, itemlabel.Filter{Blocked: claims.BlockedLabels, Allowed: claims.AllowedLabels})
+	caretaker, err := h.keeper.Caretaker(r.Context(), claims.UserID)
+	if err != nil {
+		respond.ServerError(w, r, h.logger, err, "look up the caretaker")
+		return
+	}
+	t, err := h.keeper.Title(r.Context(), claims.UserID, id, caretaker, itemlabel.Filter{Blocked: claims.BlockedLabels, Allowed: claims.AllowedLabels})
 	if err != nil {
 		respond.ServerError(w, r, h.logger, err, "look up whether a title is kept")
 		return
@@ -305,11 +337,14 @@ func (h *ShelfHandler) pinErr(w http.ResponseWriter, r *http.Request, err error)
 	case errors.Is(err, linkshare.ErrNotPinnable), errors.Is(err, pgx.ErrNoRows):
 		respond.NotFound(w, r)
 	default:
-		respond.ServerError(w, r, h.logger, err, "change what is pinned")
+		respond.ServerError(w, r, h.logger, err, "change what was picked")
 	}
 }
 
 func (h *ShelfHandler) pin(w http.ResponseWriter, r *http.Request, on bool) {
+	if !h.caretaker(w, r) {
+		return
+	}
 	claims, id, ok := h.title(w, r)
 	if !ok {
 		return
@@ -321,38 +356,29 @@ func (h *ShelfHandler) pin(w http.ResponseWriter, r *http.Request, on bool) {
 	h.respondTitle(w, r, claims, id)
 }
 
-// Pin handles PUT /api/v1/outpost/pins/{id}: always keep a title.
+// Pin handles PUT /api/v1/outpost/pins/{id}: keep a title.
 func (h *ShelfHandler) Pin(w http.ResponseWriter, r *http.Request) { h.pin(w, r, true) }
 
-// Unpin handles DELETE /api/v1/outpost/pins/{id}.
+// Unpin handles DELETE /api/v1/outpost/pins/{id}: it is deleted here.
 func (h *ShelfHandler) Unpin(w http.ResponseWriter, r *http.Request) { h.pin(w, r, false) }
 
-func (h *ShelfHandler) news(w http.ResponseWriter, r *http.Request, on bool) {
+// UnpinPlaylist handles DELETE /api/v1/outpost/pins/playlists/{id}: a playlist that was picked
+// on the main server, by its id there.
+func (h *ShelfHandler) UnpinPlaylist(w http.ResponseWriter, r *http.Request) {
 	id, err := parseUUID(r, "id")
 	if err != nil {
-		respond.BadRequest(w, r, "invalid library id")
+		respond.BadRequest(w, r, "invalid playlist id")
 		return
 	}
-	claims := middleware.ClaimsFromContext(r.Context())
-	if claims == nil {
-		respond.Unauthorized(w, r)
+	if !h.caretaker(w, r) {
 		return
 	}
-	if !libraryVisible(w, r, claims, h.access, h.logger, id) {
-		return
-	}
-	if err := h.keeper.KeepNew(r.Context(), claims.UserID, id, on); err != nil {
+	if err := h.keeper.UnpinPlaylist(r.Context(), middleware.ClaimsFromContext(r.Context()).UserID, id); err != nil {
 		h.pinErr(w, r, err)
 		return
 	}
 	respond.NoContent(w)
 }
-
-// KeepNew handles PUT /api/v1/outpost/news/{id}: keep the new titles of a library.
-func (h *ShelfHandler) KeepNew(w http.ResponseWriter, r *http.Request) { h.news(w, r, true) }
-
-// KeepNoNew handles DELETE /api/v1/outpost/news/{id}.
-func (h *ShelfHandler) KeepNoNew(w http.ResponseWriter, r *http.Request) { h.news(w, r, false) }
 
 var errBadBody = errors.New("invalid request body")
 

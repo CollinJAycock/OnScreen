@@ -22,7 +22,7 @@ TVs go on playing.
 |---|---|---|---|
 | Joins | Two servers with their own admins | One server and a small part of itself | A server and a phone |
 | Accounts | Separate | The same people on both | The same person |
-| Files | Stay where they are | Copied ahead of time | Copied by hand |
+| Files | Stay where they are | Copied when picked | Copied by hand |
 | Without the link | Titles are listed, but don't play | Kept titles play | Downloads play |
 | Watch history | Stays with the viewer's server | The same on both | Sent back later |
 | Devices | All apps | All apps in that home, TVs above all | That phone |
@@ -40,10 +40,11 @@ Settled 2026-12-30:
 2. **A title plays from the outpost if it has it and can stream it to that
    device.** Otherwise it comes from the main server.
 3. **Kept files are the originals.** No smaller copies.
-4. **OnScreen picks what's kept,** from what each person is watching. Everyone can
-   pin titles.
-5. **One account looks after the box in the home.** The admin names it. It sets
-   space, hours and speed, and can disconnect the box.
+4. **The person who looks after the box picks what's kept.** Nothing is copied by
+   itself. (Changed 2026-12-31, after the first real use. Until then OnScreen picked
+   it, from what each person was watching, and everyone could pin titles.)
+5. **One account looks after the box in the home.** The admin names it. It picks
+   what is kept, sets space, hours and speed, and can disconnect the box.
 6. **An outpost that never comes back online locks its files after 60 days**
    without contact. The admin can change that or turn it off.
 7. **No films of the household's own on it.** That would need backups, scanning
@@ -63,7 +64,7 @@ Settled 2026-12-30:
 - **Away:** the phone uses the main server directly, as today. A film started at
   home resumes there.
 - **Back online:** what was watched is sent to the main server, and the box
-  fetches what's next.
+  copies what was picked meanwhile.
 
 **The apps don't change.** They see an ordinary OnScreen server. That's why the
 lists leave out what isn't kept while offline: today's apps couldn't mark it.
@@ -153,22 +154,17 @@ There is no admin on an outpost, only the page for whoever looks after it.
 
 ## 5. What it keeps
 
-The main server makes a list for each account, since it knows the whole history:
+Only what the person who looks after it picks: a film, a show, a season, an episode, an
+album, or on the main server a playlist. The main server remembers the picks, since it
+knows what is in them and who may see it, and tells the outpost which titles that makes.
 
-1. **Pinned:** a film, a season, a playlist
-2. **Continue Watching**
-3. **The next 3 episodes** of each show they're watching (the existing Next Up
-   rule)
-4. **Their watchlist**, films first
-5. Optional, off by default: **what's new** in the libraries they pick
+**Making room:** nothing is removed for a new pick. One that doesn't fit waits, and leaves
+the room to smaller ones. The page says so. Watched titles stay until they're removed; the
+page marks what the viewer has watched.
 
-**Sharing the space.** The lists take turns: everyone's first title, then
-everyone's second, and so on until the disk is full. So nobody's long watchlist
-crowds out the others. A title on several lists is stored once.
-
-**Making room:** first what everybody who wanted it has watched, then what has
-dropped off all lists. Never something that's pinned or playing. The page says so
-when the pins alone don't fit.
+**Taken off** means deleted, as soon as nobody is watching it. The main server says so for
+each title that the outpost has. So a list that never arrived, or a drive that is unplugged
+there, deletes nothing.
 
 **Copying** resumes where it stopped and is checked at the end. A title counts
 as kept once the file, its subtitles, artwork and markers (intro, credits,
@@ -189,9 +185,6 @@ upload.
 in which nobody else can use that upload. On the main server's own network it's
 about 3 hours. So the setup suggests filling the box there first, before it's
 carried home. The page shows how far it is and how long the rest will take.
-
-A title that would take up more than a quarter of the space is kept only if
-someone pins it.
 
 ## 6. When the connection drops
 

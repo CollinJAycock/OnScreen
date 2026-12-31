@@ -29,18 +29,20 @@ type fakeKeeper struct {
 	sees      itemlabel.Filter
 	rules     *linkshare.Rules
 	pinErr    error
+	picks     []linkshare.Pick
+	lists     []uuid.UUID
 	pins      map[uuid.UUID]bool
 	saw       []string
 	labels    []string
 	newDisks  int
 }
 
-func (k *fakeKeeper) Shelf(_ context.Context, sees itemlabel.Filter) (linkshare.Shelf, error) {
+func (k *fakeKeeper) Shelf(_ context.Context, _ uuid.UUID, sees itemlabel.Filter) (linkshare.Shelf, error) {
 	k.sees = sees
 	return k.shelf, nil
 }
-func (k *fakeKeeper) Title(_ context.Context, _, item uuid.UUID, _ itemlabel.Filter) (linkshare.TitleState, error) {
-	return linkshare.TitleState{Total: 1, Pinned: k.pins[item], CanPin: true}, nil
+func (k *fakeKeeper) Title(_ context.Context, _, item uuid.UUID, caretaker bool, _ itemlabel.Filter) (linkshare.TitleState, error) {
+	return linkshare.TitleState{Total: 1, Pinned: k.pins[item], CanPin: caretaker}, nil
 }
 func (k *fakeKeeper) Caretaker(_ context.Context, person uuid.UUID) (bool, error) {
 	return person == k.caretaker, nil
@@ -52,8 +54,11 @@ func (k *fakeKeeper) SetRules(_ context.Context, r linkshare.Rules) error {
 	k.rules = &r
 	return nil
 }
-func (k *fakeKeeper) Pins(context.Context, uuid.UUID) (linkshare.Pins, error) {
-	return linkshare.Pins{}, linkshare.ErrOffline
+func (k *fakeKeeper) Picks(context.Context, uuid.UUID, itemlabel.Filter) ([]linkshare.Pick, error) {
+	if k.picks == nil {
+		return nil, linkshare.ErrOffline
+	}
+	return k.picks, nil
 }
 func (k *fakeKeeper) Pin(_ context.Context, _, item uuid.UUID, on bool) error {
 	if k.pinErr == nil {
@@ -61,7 +66,10 @@ func (k *fakeKeeper) Pin(_ context.Context, _, item uuid.UUID, on bool) error {
 	}
 	return k.pinErr
 }
-func (k *fakeKeeper) KeepNew(context.Context, uuid.UUID, uuid.UUID, bool) error { return k.pinErr }
+func (k *fakeKeeper) UnpinPlaylist(_ context.Context, _, list uuid.UUID) error {
+	k.lists = append(k.lists, list)
+	return k.pinErr
+}
 func (k *fakeKeeper) LabelDevice(_ context.Context, _ uuid.UUID, label string) (bool, error) {
 	k.labels = append(k.labels, label)
 	return true, nil
@@ -95,6 +103,7 @@ func TestShelf(t *testing.T) {
 	r.Put("/rules", h.SetRules)
 	r.Put("/pins/{id}", h.Pin)
 	r.Delete("/pins/{id}", h.Unpin)
+	r.Delete("/pins/playlists/{id}", h.UnpinPlaylist)
 	r.Patch("/devices/{id}", h.LabelDevice)
 	r.Delete("/devices/{id}", h.ForgetDevice)
 	r.Put("/main", h.SetMain)
@@ -134,8 +143,8 @@ func TestShelf(t *testing.T) {
 		if v.Data.Caretaker != caretaker || (v.Data.Addresses != nil) != caretaker || (v.Data.Devices[0].Address != "") != caretaker || v.Data.Main != "Main" {
 			t.Errorf("caretaker %v: %s", caretaker, got)
 		}
-		if v.Data.News != nil {
-			t.Error("libraries are named that couldn't be asked about")
+		if v.Data.Picks != nil {
+			t.Error("there are picks, and nobody could be asked about them")
 		}
 		if len(k.sees.Blocked) != 1 {
 			t.Errorf("the page leaves out %v: it is about what isn't kept, too", k.sees.Blocked)
@@ -145,16 +154,25 @@ func TestShelf(t *testing.T) {
 		t.Errorf("devices: %v", k.saw)
 	}
 
-	dev := "/devices/" + uuid.NewString()
+	k.picks = []linkshare.Pick{{ShelfTitle: linkshare.ShelfTitle{ID: film, Title: "Lost", Type: "show"}, Total: 9, Here: 3}, {ShelfTitle: linkshare.ShelfTitle{Title: "Trip"}, Playlist: true}}
+	if _, got := call(anna, "GET", "/shelf", ""); !strings.Contains(got, `"title":"Lost","type":"show","total":9,"kept":3`) || !strings.Contains(got, `"title":"Trip","type":"playlist"`) {
+		t.Errorf("the picks: %s", got)
+	}
+	if _, got := call(ben, "GET", "/shelf", ""); !strings.Contains(got, `"picks":null`) {
+		t.Errorf("somebody else sees the picks: %s", got)
+	}
+
+	dev, pin, list := "/devices/"+uuid.NewString(), "/pins/"+film.String(), uuid.New()
 	for _, c := range []struct{ method, path, body string }{
 		{"PUT", "/rules", `{"bytes":2147483648}`}, {"PATCH", dev, `{"label":"Bedroom"}`}, {"DELETE", dev, ""},
 		{"PUT", "/main", `{"address":"new.example.com"}`}, {"POST", "/disk", ""}, {"DELETE", "/main", ""},
+		{"PUT", pin, ""}, {"DELETE", pin, ""}, {"DELETE", "/pins/playlists/" + list.String(), ""},
 	} {
 		if code, got := call(ben, c.method, c.path, c.body); code != http.StatusForbidden || !strings.Contains(got, "NOT_CARETAKER") {
 			t.Errorf("%s %s by somebody else: %d %s", c.method, c.path, code, got)
 		}
 	}
-	if k.rules != nil || k.labels != nil || k.newDisks != 0 || len(store.peers) != 1 || store.peers[main.ID].Addresses[0] != "tv.example.com:7369" {
+	if k.rules != nil || k.labels != nil || len(k.pins) != 0 || k.lists != nil || k.newDisks != 0 || len(store.peers) != 1 || store.peers[main.ID].Addresses[0] != "tv.example.com:7369" {
 		t.Fatal("somebody else changed something")
 	}
 	if code, _ := call(anna, "PUT", "/rules", `{"bytes":2147483648,"kbps":5000}`); code != http.StatusNoContent || *k.rules.Bytes != 2<<30 || *k.rules.Kbps != 5000 || k.rules.From != nil {
@@ -182,16 +200,18 @@ func TestShelf(t *testing.T) {
 		t.Errorf("back to its own addresses: %d", code)
 	}
 
-	pin := "/pins/" + film.String()
-	if code, got := call(ben, "PUT", pin, ""); code != http.StatusOK || !strings.Contains(got, `"pinned":true`) {
+	if code, got := call(anna, "PUT", pin, ""); code != http.StatusOK || !strings.Contains(got, `"pinned":true`) {
 		t.Errorf("pin: %d %s", code, got)
 	}
-	if code, got := call(ben, "DELETE", pin, ""); code != http.StatusOK || !strings.Contains(got, `"pinned":false`) {
+	if code, _ := call(anna, "DELETE", "/pins/playlists/"+list.String(), ""); code != http.StatusNoContent || len(k.lists) != 1 || k.lists[0] != list {
+		t.Errorf("a playlist: %d %v", code, k.lists)
+	}
+	if code, got := call(anna, "DELETE", pin, ""); code != http.StatusOK || !strings.Contains(got, `"pinned":false`) {
 		t.Errorf("unpin: %d %s", code, got)
 	}
 	for err, want := range map[error]string{linkshare.ErrOffline: "409 OUTPOST_OFFLINE", linkshare.ErrTooManyPins: "409 TOO_MANY_PINS", linkshare.ErrNotPinnable: "404 NOT_FOUND", errors.New("x"): "500 "} {
 		k.pinErr = err
-		code, got := call(ben, "PUT", pin, "")
+		code, got := call(anna, "PUT", pin, "")
 		if status, name, _ := strings.Cut(want, " "); !strings.Contains(got, name) || status != strconv.Itoa(code) {
 			t.Errorf("%v: %d %s, want %s", err, code, got, want)
 		}

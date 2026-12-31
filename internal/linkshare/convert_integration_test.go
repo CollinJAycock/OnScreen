@@ -626,7 +626,7 @@ func TestConvert_OriginalOfWhatIsKept(t *testing.T) {
 	if key, ok := s.conv.Original(t.Context(), media.File{ID: file, FilePath: s.key(film)}); !ok || key != s.key(film) {
 		t.Errorf("one that isn't kept: %q, %v", key, ok)
 	}
-	s.plan("anna", film)
+	s.pick(film)
 	s.follow()
 	s.work()
 	path := query[string](t, s.rig.a, `SELECT file_path FROM media_files WHERE id = $1`, file)

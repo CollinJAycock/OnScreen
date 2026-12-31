@@ -28,6 +28,7 @@ vi.mock('#lib/api.ts', () => ({
   collectionApi: { forLibrary: mockForLibrary },
   assetUrl: (p: string) => p,
 }));
+vi.mock('#lib/outpost.ts', () => ({ picksHere: async () => null, pickable: () => false }));
 vi.mock('#lib/stores/toast.ts', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 import Page from './+page.svelte';

@@ -28,7 +28,7 @@ import (
 )
 
 // Keeper keeps files of the main server on an outpost's disk (docs/outposts-design.md,
-// section 5): what each of the household wants, as far as there is room. Such a title
+// section 5): what was picked for it, as far as there is room. Such a title
 // has its place on this disk as its files' path, so everything that plays, converts or
 // reads subtitles treats it like any other server's own.
 type Keeper struct {
@@ -57,7 +57,7 @@ type Keeper struct {
 	problem string // why it couldn't take over something
 	failed  time.Time
 	took_   time.Time
-	pins    map[uuid.UUID]heldPins
+	pins    heldPins
 	seen    map[string]time.Time // devices already noted
 	// replan: something changed that matters to what is being copied.
 	replan bool
@@ -69,7 +69,7 @@ type KeeperConfig struct {
 	Dir string
 	// Online reports whether the main server can be reached right now.
 	Online func(ctx context.Context) bool
-	// Playing are the titles somebody is watching. They aren't removed for others.
+	// Playing are the titles somebody is watching. They aren't removed yet.
 	Playing func(ctx context.Context) map[uuid.UUID]bool
 	// Busy: somebody is watching something from the main server. Copying waits, so that it
 	// doesn't take the line from them. Optional.
@@ -132,6 +132,7 @@ var (
 	errChanged = errors.New("linkshare: it is another file now")
 	errDamaged = errors.New("linkshare: the copy isn't like the original")
 	errGone    = errors.New("linkshare: the main server doesn't have it")
+	errOldMain = errors.New("linkshare: the main server has to be updated first")
 )
 
 // NewKeeper makes the keeper of an outpost. It follows what the Syncer copies.
@@ -142,7 +143,7 @@ func NewKeeper(s *Syncer, cfg KeeperConfig, log *slog.Logger) *Keeper {
 	if cfg.now == nil {
 		cfg.now = time.Now
 	}
-	k := &Keeper{s: s, cfg: cfg, log: log, wake: make(chan struct{}, 1), started: time.Now(), pins: map[uuid.UUID]heldPins{}, seen: map[string]time.Time{},
+	k := &Keeper{s: s, cfg: cfg, log: log, wake: make(chan struct{}, 1), started: time.Now(), seen: map[string]time.Time{},
 		plan: planned{in: map[uuid.UUID]int{}}}
 	k.pace = &pacer{kbps: func(context.Context) int {
 		k.mu.Lock()
@@ -411,7 +412,7 @@ func (k *Keeper) room(used int64) (all, free int64, err error) {
 
 // ── What to keep ─────────────────────────────────────────────────────────────
 
-// follow asks the main server what each of the household wants.
+// follow asks the main server what was picked.
 func (k *Keeper) follow(ctx context.Context, p link.Peer) error {
 	titles, err := k.s.q.ListOutpostTitles(ctx)
 	if err != nil {
@@ -427,30 +428,29 @@ func (k *Keeper) follow(ctx context.Context, p link.Peer) error {
 	if _, err := k.s.ask(ctx, p.ID, http.MethodPost, pathWanted, req, &in, 16<<20); err != nil {
 		return fmt.Errorf("ask what to keep: %w", err)
 	}
+	if in.Wanted == nil { // an empty list is one too, and has everything here deleted
+		return errOldMain
+	}
 	local := map[uuid.UUID]uuid.UUID{}
 	for id, t := range in.Titles {
 		if slices.Contains(itemTypes, t.Type) {
 			local[id] = itemID(p.Fingerprint, t.Type, id)
 		}
 	}
+	wanted, picked := []uuid.UUID{}, map[uuid.UUID]bool{}
+	for _, id := range first(in.Wanted, maxWanted) {
+		picked[id] = true
+		if here, ok := local[id]; ok {
+			wanted = append(wanted, here)
+		}
+	}
 	err = pgx.BeginFunc(ctx, k.s.pool, func(tx pgx.Tx) error {
 		q := k.s.q.WithTx(tx)
-		for _, l := range first(in.People, maxPeople) {
-			if len(l.Titles) != len(l.Why) {
-				return errBadData
-			}
-			add := gen.AddOutpostWantedParams{UserID: l.Person, Items: []uuid.UUID{}, Why: []string{}}
-			for i, id := range first(l.Titles, maxWanted) {
-				if here, ok := local[id]; ok {
-					add.Items, add.Why = append(add.Items, here), append(add.Why, text(l.Why[i], 16))
-				}
-			}
-			if err := q.ClearOutpostWanted(ctx, l.Person); err != nil {
-				return err
-			}
-			if err := q.AddOutpostWanted(ctx, add); err != nil {
-				return err
-			}
+		if err := q.ClearOutpostWanted(ctx); err != nil {
+			return err
+		}
+		if err := q.AddOutpostWanted(ctx, wanted); err != nil {
+			return err
 		}
 		for remote, item := range here {
 			t, may := in.Titles[remote]
@@ -460,7 +460,7 @@ func (k *Keeper) follow(ctx context.Context, p link.Peer) error {
 			if t.Tag = text(t.Tag, 64); t.Tag == "" {
 				t.Tag = tagRefused
 			}
-			if err := q.SetLatestOutpostTag(ctx, gen.SetLatestOutpostTagParams{ItemID: item, Tag: t.Tag, Watched: t.Watched}); err != nil {
+			if err := q.SetLatestOutpostTag(ctx, gen.SetLatestOutpostTagParams{ItemID: item, Tag: t.Tag, Dropped: may && !picked[remote]}); err != nil {
 				return err
 			}
 		}
@@ -513,7 +513,7 @@ func (k *Keeper) unlinked(ctx context.Context) {
 		return
 	}
 	k.mu.Lock()
-	k.peer, k.away, k.pins = link.Peer{}, 0, map[uuid.UUID]heldPins{}
+	k.peer, k.away, k.pins = link.Peer{}, 0, heldPins{}
 	k.mu.Unlock()
 	k.Kick()
 }
@@ -596,25 +596,11 @@ func (k *Keeper) devices(ctx context.Context) ([]transcode.ClientCapabilities, e
 
 // look works out what to keep right now.
 func (k *Keeper) look(ctx context.Context, titles []gen.ListOutpostTitlesRow, files []gen.ListOutpostPathsRow) (planned, error) {
-	rows, err := k.s.q.ListOutpostWanted(ctx)
+	picked, err := k.s.q.ListOutpostWanted(ctx)
 	if err != nil {
 		return planned{}, err
 	}
-	var lists [][]want
-	var last uuid.UUID
-	items := map[uuid.UUID]bool{}
-	for _, r := range rows {
-		if len(lists) == 0 || r.UserID != last {
-			lists, last = append(lists, nil), r.UserID
-		}
-		lists[len(lists)-1] = append(lists[len(lists)-1], want{r.ItemID, r.Why})
-		items[r.ItemID] = true
-	}
-	ids := make([]uuid.UUID, 0, len(items))
-	for id := range items {
-		ids = append(ids, id)
-	}
-	all, err := k.candidates(ctx, ids)
+	all, err := k.candidates(ctx, picked)
 	if err != nil {
 		return planned{}, err
 	}
@@ -634,7 +620,7 @@ func (k *Keeper) look(ctx context.Context, titles []gen.ListOutpostTitlesRow, fi
 	if err != nil {
 		return planned{}, fmt.Errorf("look how much is free: %w", err)
 	}
-	return decide(lists, all, devices, k.Speed().Converts, has, room), nil
+	return decide(picked, all, devices, k.Speed().Converts, has, room), nil
 }
 
 // step does the next thing there is to do, and reports whether there may be more.
@@ -665,6 +651,16 @@ func (k *Keeper) step(ctx context.Context) bool {
 		return false
 	}
 	titles = slices.DeleteFunc(titles, ended)
+	playing := map[uuid.UUID]bool{}
+	if k.cfg.Playing != nil {
+		playing = k.cfg.Playing(ctx)
+	}
+	off := func(t gen.ListOutpostTitlesRow) bool { return t.Dropped && !playing[t.ItemID] }
+	if err := k.dropAll(ctx, titles, off, "it was taken off"); err != nil {
+		k.warn(ctx, "remove titles", err)
+		return false
+	}
+	titles = slices.DeleteFunc(titles, off)
 	files, err := k.s.q.ListOutpostPaths(ctx)
 	if err != nil {
 		k.warn(ctx, "list the files", err)
@@ -688,16 +684,16 @@ func (k *Keeper) step(ctx context.Context) bool {
 			used[f.ItemID] = append(used[f.ItemID], f.FileID)
 		}
 	}
-	// Begun, or replaced on the main server, and nobody wants it now. One that isn't in the
-	// catalog right now stays: the main server says when it is gone for good.
+	// Begun, or replaced on the main server, and there is no room for it now. One that isn't
+	// in the catalog right now stays: the main server says when it is gone for good.
 	if err := k.dropAll(ctx, titles, func(t gen.ListOutpostTitlesRow) bool {
-		_, wanted := plan.in[t.ItemID]
-		return !wanted && !t.Gone && !t.Here && !(t.Kept && plan.leftPin(t.ItemID))
-	}, "nobody wants it any more"); err != nil {
+		_, fits := plan.in[t.ItemID]
+		return !fits && !t.Gone && !t.Here && !t.Dropped && !(t.Kept && plan.noRoom(t.ItemID))
+	}, "there is no room for it"); err != nil {
 		k.warn(ctx, "remove titles", err)
 		return false
 	}
-	if !k.fits(ctx, plan, titles) {
+	if !k.fits(ctx, plan, titles, playing) {
 		return true
 	}
 	if peer.ID == uuid.Nil || !k.mayCopy(k.cfg.now()) {
@@ -708,7 +704,7 @@ func (k *Keeper) step(ctx context.Context) bool {
 		if t.Here && t.Tag == t.LatestTag && sameFiles(used[c.item], c.files) || begun && t.RetryAt.Valid && t.RetryAt.Time.After(time.Now()) {
 			continue
 		}
-		err := k.keep(ctx, peer, c, plan)
+		err := k.keep(ctx, peer, c)
 		k.mu.Lock()
 		k.work = Work{}
 		k.mu.Unlock()
@@ -760,9 +756,11 @@ func problemOf(err error) string {
 	return problemConnection
 }
 
-// fits removes titles nobody wants when the space was made smaller. It reports false
-// when it did something.
-func (k *Keeper) fits(ctx context.Context, plan planned, titles []gen.ListOutpostTitlesRow) bool {
+// fits removes titles when less space is allowed than they take: first those that the picks
+// leave no room for, the ones that have been here the longest first, and those that are gone
+// from the main server for now last. Never one that is playing. It reports false when it did
+// something.
+func (k *Keeper) fits(ctx context.Context, plan planned, titles []gen.ListOutpostTitlesRow, playing map[uuid.UUID]bool) bool {
 	k.mu.Lock()
 	limit := k.box.LimitBytes
 	k.mu.Unlock()
@@ -773,60 +771,37 @@ func (k *Keeper) fits(ctx context.Context, plan planned, titles []gen.ListOutpos
 	if limit == nil || used <= *limit {
 		return true
 	}
-	freed, err := k.evict(ctx, plan, titles, true)
-	if err != nil {
-		k.warn(ctx, "make room", err)
-	}
-	return !freed
-}
-
-// evict removes one title that isn't to be kept: first what they have watched, then what
-// has been here the longest, then what is gone from the main server for now. Never one that
-// is playing, and a pinned one only when less space is allowed than before (pins).
-func (k *Keeper) evict(ctx context.Context, plan planned, titles []gen.ListOutpostTitlesRow, pins bool) (bool, error) {
-	playing := map[uuid.UUID]bool{}
-	if k.cfg.Playing != nil {
-		playing = k.cfg.Playing(ctx)
-	}
-	for _, turn := range []func(t gen.ListOutpostTitlesRow) bool{
-		func(t gen.ListOutpostTitlesRow) bool { return t.Watched && !t.Gone && !plan.leftPin(t.ItemID) },
-		func(t gen.ListOutpostTitlesRow) bool { return !t.Watched && !t.Gone && !plan.leftPin(t.ItemID) },
-		func(t gen.ListOutpostTitlesRow) bool { return t.Gone },
-		func(t gen.ListOutpostTitlesRow) bool { return pins && plan.leftPin(t.ItemID) },
-	} {
-		for _, t := range titles { // the oldest first
-			if _, wanted := plan.in[t.ItemID]; !wanted && t.Kept && turn(t) && !playing[t.ItemID] {
-				err := k.drop(ctx, t.ItemID, "to make room")
-				k.relabel(ctx)
-				return err == nil, err
-			}
-		}
-	}
-	return false, nil
-}
-
-// makeRoom frees as much as is needed.
-func (k *Keeper) makeRoom(ctx context.Context, plan planned, need int64) error {
-	for {
-		titles, err := k.s.q.ListOutpostTitles(ctx)
-		if err != nil {
-			return err
-		}
-		used := int64(0)
+	for _, gone := range []bool{false, true} {
 		for _, t := range titles {
-			used += t.Done
-		}
-		_, free, err := k.room(used)
-		if err != nil {
-			return err
-		}
-		if free >= need {
-			return nil
-		}
-		if freed, err := k.evict(ctx, plan, titles, false); err != nil || !freed {
-			return errors.Join(errNoRoom, err)
+			if _, fits := plan.in[t.ItemID]; fits || !t.Kept || t.Gone != gone || playing[t.ItemID] {
+				continue
+			}
+			if err := k.drop(ctx, t.ItemID, "to make room"); err != nil {
+				k.warn(ctx, "make room", err)
+				return true
+			}
+			k.relabel(ctx)
+			return false
 		}
 	}
+	return true
+}
+
+// enough reports errNoRoom when there isn't as much as is needed. Nothing is removed for it.
+func (k *Keeper) enough(ctx context.Context, need int64) error {
+	titles, err := k.s.q.ListOutpostTitles(ctx)
+	if err != nil {
+		return err
+	}
+	used := int64(0)
+	for _, t := range titles {
+		used += t.Done
+	}
+	_, free, err := k.room(used)
+	if err == nil && free < need {
+		return errNoRoom
+	}
+	return err
 }
 
 // dropAll removes the titles that say so.
@@ -890,7 +865,7 @@ func (k *Keeper) unkeep(ctx context.Context, item uuid.UUID) error {
 
 // keep copies a title with everything it needs, or what has changed of it. When it was
 // cut short it goes on where it stopped.
-func (k *Keeper) keep(ctx context.Context, p link.Peer, c choice, plan planned) error {
+func (k *Keeper) keep(ctx context.Context, p link.Peer, c choice) error {
 	remote, err := k.s.q.GetRemoteID(ctx, c.item)
 	if err != nil {
 		return fmt.Errorf("look up a title: %w", err)
@@ -927,7 +902,7 @@ func (k *Keeper) keep(ctx context.Context, p link.Peer, c choice, plan planned) 
 	for _, f := range now {
 		total, done = total+f.Size, done+f.Done
 	}
-	err = k.makeRoom(ctx, plan, total-done)
+	err = k.enough(ctx, total-done)
 	if errors.Is(err, errNoRoom) && old {
 		// Both versions don't fit. The one from before goes.
 		if err := k.unkeep(ctx, c.item); err != nil {
@@ -936,7 +911,7 @@ func (k *Keeper) keep(ctx context.Context, p link.Peer, c choice, plan planned) 
 		if _, err := k.note(ctx, p, c, files, dir); err != nil {
 			return err
 		}
-		err = k.makeRoom(ctx, plan, total-done)
+		err = k.enough(ctx, total-done)
 	}
 	if err != nil {
 		return err

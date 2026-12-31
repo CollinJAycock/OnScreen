@@ -3,7 +3,7 @@
   import { goto, replaceState } from '$app/navigation';
   import { page } from '#lib/stores/page.svelte.ts';
   import type { Snapshot } from './$types';
-  import { libraryApi, mediaApi, itemApi, searchApi, artworkUrl, assetUrl, type Library, type MediaItem, type SortField, type ListItemsParams, type GenreCount, type EventCollection, type WatchFilter, type SearchResult, type ItemLetter } from '#lib/api.ts';
+  import { libraryApi, mediaApi, itemApi, outpostApi, searchApi, artworkUrl, assetUrl, type Library, type MediaItem, type SortField, type ListItemsParams, type GenreCount, type EventCollection, type WatchFilter, type SearchResult, type ItemLetter } from '#lib/api.ts';
   import { itemHref as resolveItemHref } from '#lib/itemHref.ts';
   import { photoViewerHref } from '#lib/photoViewerContext.ts';
   import { libraryStudioKind } from '#lib/studios.ts';
@@ -23,6 +23,8 @@
   import OptimizeDialog from '#lib/components/OptimizeDialog.svelte';
   import { OPTIMIZABLE_LIBRARY_TYPES } from '#lib/optimize.ts';
   import { toast } from '#lib/stores/toast.ts';
+  import { formatBytes } from '#lib/downloads.ts';
+  import { pickable, picksHere } from '#lib/outpost.ts';
   import { t, tn, i18n, type MessageKey, type Translator } from '#lib/i18n/index.svelte.ts';
   import { toggleSelected } from '#lib/photoAlbums.ts';
   import { isBrowserImage, photoImageUrl } from '#lib/photos.ts';
@@ -885,11 +887,31 @@
     }
   }
 
-  function cardActions(item: MediaItem, tx: Translator) {
-    return watchMenuActions(item).map((a) => ({
+  function cardActions(item: MediaItem, tx: Translator, picks: Set<string> | null) {
+    const actions = (watchable && canMarkWatched(item.type) ? watchMenuActions(item) : []).map((a) => ({
       label: a === 'watched' ? tx('library.markWatched') : tx('library.markUnwatched'),
       onSelect: () => markItem(item, a === 'watched'),
     }));
+    if (picks && pickable(item.type)) {
+      const on = !picks.has(item.id);
+      actions.push({ label: on ? tx('outpost.pin.off') : tx('outpost.takeOff'), onSelect: () => pickItem(item, on) });
+    }
+    return actions;
+  }
+
+  // On an outpost, for the one who looks after it: what they picked.
+  let homePicks: Set<string> | null = null;
+  async function pickItem(item: MediaItem, on: boolean) {
+    try {
+      const s = await outpostApi.pin(item.id, on);
+      const next = new Set(homePicks);
+      if (on) next.add(item.id);
+      else next.delete(item.id);
+      homePicks = next;
+      toast.success(on ? t('outpost.picked', { title: item.title, size: formatBytes(s.size ?? 0) || '0 B' }) : t('outpost.takenOff', { title: item.title }));
+    } catch (e) {
+      toast.error(e instanceof Error && e.message ? e.message : t('outpost.pin.failed'));
+    }
   }
 
   // Set while the sentinel is mounted: makes its observer report again.
@@ -932,6 +954,7 @@
     const raw = localStorage.getItem('onscreen_user');
     if (!raw) { goto('/login'); return; }
     try { isAdmin = !!JSON.parse(raw)?.is_admin; } catch { /* keep false */ }
+    void picksHere().then((p) => (homePicks = p));
     prevId = id;
     appliedSearch = $page.url.search;
     readFiltersFromURL();
@@ -1593,7 +1616,7 @@
     {:else}
     <div class="grid" class:photo-grid={isPhotoLibrary} class:music-grid={isMusicLibrary || isAudiobookLibrary}>
       {#each allItems as item, i (item.id)}
-        {@const withMenu = watchable && canMarkWatched(item.type)}
+        {@const withMenu = (watchable && canMarkWatched(item.type)) || (homePicks !== null && pickable(item.type))}
         <!-- The cell holds the card link plus the ⋯ menu as a sibling (not
              nested in the link), so the menu is its own tab stop. -->
         {@const tileSelected = selecting && selectedIds.has(item.id)}
@@ -1686,7 +1709,7 @@
         </a>
         {#if withMenu}
           <div class="item-menu">
-            <CardMenu label={$i18n('library.moreActions', { title: item.title })} actions={cardActions(item, $i18n)} />
+            <CardMenu label={$i18n('library.moreActions', { title: item.title })} actions={cardActions(item, $i18n, homePicks)} />
           </div>
         {/if}
         {#if canSelect && !selecting && selectable(item)}

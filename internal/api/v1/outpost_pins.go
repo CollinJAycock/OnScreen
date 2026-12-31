@@ -22,8 +22,8 @@ type OutpostPinner interface {
 	PinFor(ctx context.Context, person, outpost uuid.UUID, what linkshare.Pin, on bool) error
 }
 
-// OutpostPinsHandler lets people choose on the main server what their outposts always
-// keep.
+// OutpostPinsHandler lets whoever looks after an outpost pick on the main server what it
+// keeps.
 type OutpostPinsHandler struct {
 	pins     OutpostPinner
 	playlist func(ctx context.Context, id uuid.UUID) (gen.Collection, error)
@@ -35,8 +35,8 @@ func NewOutpostPinsHandler(p OutpostPinner, playlist func(ctx context.Context, i
 	return &OutpostPinsHandler{pins: p, playlist: playlist, logger: logger}
 }
 
-// Mine handles GET /api/v1/outposts: the outposts the caller is on. With ?item= or
-// ?playlist= it says for each whether that is pinned there.
+// Mine handles GET /api/v1/outposts: the outposts the caller looks after. With ?item= or
+// ?playlist= it says for each whether that is picked for it.
 func (h *OutpostPinsHandler) Mine(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.ClaimsFromContext(r.Context())
 	if claims == nil {
