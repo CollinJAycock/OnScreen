@@ -6,8 +6,8 @@ titles, also when the internet is down. How it works inside is in
 [outposts-design.md](outposts-design.md).
 
 > **Being built for v3.3.0.** What the box keeps plays there, with and without internet.
-> Titles that it doesn't keep are listed while it's online, but don't play there yet, and
-> what is watched on it isn't known to the main server yet. Both come next.
+> Titles that it doesn't keep are listed while it's online, but don't play there yet. That
+> comes next.
 
 | | Your server | The outpost |
 |---|---|---|

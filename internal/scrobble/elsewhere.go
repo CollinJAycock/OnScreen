@@ -49,7 +49,9 @@ func (s *Service) OnElsewhere(ctx context.Context, userID uuid.UUID, plays []Pla
 	}
 	if st.musicLinked() {
 		for _, p := range plays {
-			one(func(ctx context.Context) { s.dispatchMusic(ctx, playStop, st, p.MediaID, p.PositionMS, p.DurationMS, p.At) })
+			one(func(ctx context.Context) {
+				s.dispatchMusic(ctx, playStop, st, p.MediaID, p.PositionMS, p.DurationMS, p.At)
+			})
 		}
 	}
 	if !st.Trakt.linked() {
