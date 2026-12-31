@@ -97,6 +97,7 @@
   "settings.diagnosticsDesc": "Lo que esta consola puede reproducir y lo que envía el mando.",
   "settings.signOutTitle": "¿Cerrar sesión?",
   "settings.signOutBody": "Tendrás que volver a iniciar sesión para seguir usando OnScreen en esta TV.",
+  "settings.signOutOffline": "Tu servidor no responde en este momento. Si cierras sesión, puede que no puedas volver a iniciarla aquí hasta que vuelva a estar disponible.",
   "settings.signingOut": "Cerrando sesión…",
   "settings.forgetTitle": "¿Olvidar el servidor?",
   "settings.forgetBody": "Se eliminan la URL del servidor y todos los datos de la sesión. Volverás a empezar desde la pantalla de la URL del servidor.",

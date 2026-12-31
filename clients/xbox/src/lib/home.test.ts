@@ -24,6 +24,8 @@ const LOOK_BACK_MS = 5 * 60_000;
 const PAGE = '<h1>Not here</h1>';
 /** What a box does when its plug is pulled. */
 const NEVER = new Promise<{ status: number }>(() => {});
+/** An OnScreen server's own answer about itself. */
+const ITS_OWN = { status: 200, data: { server: { name: 'OnScreen' }, features: {} } };
 
 type Message = Record<string, unknown> & { op?: string };
 /** What the page said to the shell about the box. */
@@ -31,6 +33,9 @@ let said: Message[];
 let hear: (data: unknown) => void;
 let answers: Record<string, { status: number; data?: unknown } | 'nothing' | Promise<{ status: number; data?: unknown }>>;
 let calls: string[];
+/** What the main server says when its page asks whether it is there, and how often it did. */
+let mainSays: { status: number; data?: unknown } | 'nothing' | Promise<{ status: number; data?: unknown }>;
+let asked: number;
 let proofs: number;
 /** How long the server takes for everything (ms). */
 let busy: number;
@@ -90,19 +95,27 @@ beforeEach(() => {
       const proof = hmacSha256(fromHex(boxKey), ['onscreen outpost at home', q.get('person'), q.get('at'), q.get('nonce')].join('\n'));
       return { ok: true, json: async () => ({ data: { proof } }) };
     }
-    calls.push(`${init.method ?? 'GET'} ${path}`);
+    const probe = path === '/api/v1/system/capabilities';
+    if (probe) {
+      asked++;
+      expect(init).toMatchObject({ credentials: 'omit', cache: 'no-store' });
+      expect(init.headers).toBeUndefined();
+    } else calls.push(`${init.method ?? 'GET'} ${path}`);
     if (busy) await new Promise((r) => setTimeout(r, busy));
     const aborted = new Promise<never>((_, reject) => init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
-    const a = await Promise.race([aborted, answers[path] ?? { status: 200, data: {} }]);
+    const a = await Promise.race([aborted, probe ? mainSays : (answers[path] ?? { status: 200, data: {} })]);
     if (a === 'nothing') throw new TypeError('Failed to fetch');
     const json = async () => {
       if (a.data === PAGE) throw new SyntaxError('Unexpected token <');
       return a.status < 300 ? { data: a.data } : { error: a.data ?? { code: 'X', message: 'x' } };
     };
-    return { status: a.status, ok: a.status < 300, type: 'basic', redirected: false, url: '', json };
+    const headers = new Headers({ 'Content-Type': a.data === PAGE ? 'text/html' : 'application/json' });
+    return { status: a.status, ok: a.status < 300, headers, type: 'basic', redirected: false, url: '', json };
   }));
   said = [];
   calls = [];
+  mainSays = ITS_OWN;
+  asked = 0;
   answers = { '/api/v1/outposts/home': { status: 200, data: HOMES } };
   playing = false;
   onHub = true;
@@ -249,6 +262,7 @@ describe('moving to the box', () => {
     screen = '#/library/1';
     answers['/api/v1/hub'] = 'nothing';
     await api.get('/api/v1/hub').catch(() => {});
+    await after(0);
     expect(ops()).toEqual(['check']);
     screen = '#/item/2'; // it is there again: this screen came from it
     tell({ op: 'ready', ready: true, keep: true, gone: true });
@@ -256,7 +270,8 @@ describe('moving to the box', () => {
     expect(ops()).not.toContain('move');
     await after(3_000);
     await api.get('/api/v1/hub').catch(() => {});
-    expect(last()).toMatchObject({ op: 'check', silent: true });
+    await after(0);
+    expect(last()).toMatchObject({ op: 'check', silent: true, heard: true });
     // One request that failed: the main server answers when the shell asks.
     tell({ op: 'ready', ready: true, keep: true, gone: false });
     await after(0);
@@ -266,6 +281,36 @@ describe('moving to the box', () => {
     tell({ op: 'ready', ready: true, keep: true, gone: true });
     await after(0);
     expect(last().op).toBe('move');
+  });
+
+  // The shell may not reach a main server that the page does, and a router may
+  // answer for every server while the internet is down.
+  it.each([
+    ['its own', ITS_OWN, true],
+    ['nothing', 'nothing', false],
+    ['silence', NEVER, false],
+    ["a router's page", { status: 200, data: PAGE }, false],
+    ["a proxy's error", { status: 502, data: PAGE }, false],
+    ['a refusal', { status: 403, data: PAGE }, false],
+  ] as [string, typeof mainSays, boolean][])('asks the main server once more itself, and says what it heard: %s', async (_what, says, heard) => {
+    const { api } = await onMain();
+    mainSays = says;
+    answers['/api/v1/hub'] = 'nothing';
+    await api.get('/api/v1/hub').catch(() => {});
+    await after(3_000);
+    expect(asked).toBe(1);
+    expect(said).toEqual([{ type: 'home', op: 'check', silent: true, look: false, heard }]);
+  });
+
+  it.each([
+    ['a proxy', { status: 503, data: PAGE }],
+    ['a router', { status: 200, data: PAGE }],
+  ])('and does so when %s answers in its place', async (_what, answer) => {
+    const { api } = await onMain();
+    answers['/api/v1/hub'] = answer;
+    await api.get('/api/v1/hub').catch(() => {});
+    await after(0);
+    expect(said).toMatchObject([{ op: 'check', heard: true }]);
   });
 
   it('does not put Home in the place of a film that was opened while it was deciding', async () => {
@@ -304,7 +349,7 @@ describe('moving to the box', () => {
     const { home } = await onMain();
     answers['/api/v1/outposts/home'] = answer;
     await home.look();
-    expect(said).toEqual([]);
+    expect(ops()).not.toContain('look');
     answers['/api/v1/outposts/home'] = { status: 404, data: 'not found' };
     await home.look();
     expect(last()).toMatchObject({ op: 'look', homes: [] });
@@ -572,12 +617,38 @@ describe('nobody is signed in on it', () => {
     home.signInBegun(true);
     await after(60_000);
     expect(ops()).toEqual([]);
+    // The shell found the main server just when somebody began.
+    home.check();
+    home.signInBegun(true);
+    tell({ op: 'leave', gone: true });
+    await after(0);
+    expect(ops()).toEqual(['check']);
+    said = [];
     home.signInBegun(false);
     await after(30_000);
     expect(said).toEqual([{ type: 'home', op: 'check', silent: false, look: false }]);
     tell({ op: 'leave', gone: true });
     await after(0);
     expect(last().op).toBe('idle');
+  });
+
+  it('knows before a sign-out whether the main server is there', async () => {
+    const { home } = await toSignIn();
+    let without = home.withoutMain();
+    expect(last()).toEqual({ type: 'home', op: 'main' });
+    tell({ op: 'main', there: false });
+    expect(await without).toBe(true);
+    without = home.withoutMain();
+    tell({ op: 'main', there: true });
+    expect(await without).toBe(false);
+    without = home.withoutMain();
+    await after(5_000); // a shell that doesn't know the question
+    expect(await without).toBe(false);
+    stop();
+    const main = await open('&home=1', pair(1));
+    said = [];
+    expect(await main.home.withoutMain()).toBe(false);
+    expect(said).toEqual([]);
   });
 
   it('shows where to sign in after a sign-out without internet', async () => {
@@ -598,8 +669,10 @@ describe('nobody is signed in on it', () => {
     onHub = false;
     screen = '#/login';
     answers['/api/v1/auth/login'] = 'nothing';
+    mainSays = 'nothing';
     await api.login('anna', 'x').catch(() => {});
-    expect(ops()).toEqual(['check']);
+    await after(0);
+    expect(last()).toMatchObject({ op: 'check', silent: true, heard: false });
     tell({ op: 'ready', ready: true, keep: false, gone: true });
     await after(0);
     expect(last().op).toBe('move');

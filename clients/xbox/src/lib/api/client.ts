@@ -115,7 +115,7 @@ export async function fetchWithin<T>(
     return await noticeSlow(async () => {
       await beforeRequest();
       const resp = await fetch(url, { ...init, signal: controller.signal });
-      noteAnswer();
+      noteResponse(resp);
       return read(resp);
     });
   } catch (e) {
@@ -204,6 +204,14 @@ let answers = 0;
 export const answersSoFar = (): number => answers;
 export function noteAnswer(): void {
   answers++;
+}
+/** The same for a response, or a word to those who want to know when there is
+ *  none: something in front of a server that is down answered, or a router while
+ *  the internet is. The server itself may say 503 too; whoever hears of it asks. */
+function noteResponse(resp: Response): void {
+  const somebodyElses = (resp.status >= 502 && resp.status <= 504) || !!resp.headers?.get('content-type')?.startsWith('text/html');
+  if (!somebodyElses) return noteAnswer();
+  for (const fn of [...silentListeners]) fn();
 }
 
 async function noticeSlow<T>(request: () => Promise<T>): Promise<T> {
@@ -702,7 +710,7 @@ export class ApiClient {
           // redirects; a stale http origin is healed below via a probe.
           redirect: 'manual'
         });
-        noteAnswer();
+        noteResponse(resp);
         break;
       } catch (e) {
         clearTimeout(timer);

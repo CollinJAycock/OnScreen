@@ -10,7 +10,7 @@
 
   import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
-  import { atHome } from '#lib/home.ts';
+  import { atHome, withoutMain } from '#lib/home.ts';
   import { afterForgetServer } from '#lib/shell.ts';
   import { api, endpoints, Unauthorized } from '#lib/api/index.ts';
   import { focusable, focusScope } from '#lib/focus/focusable.ts';
@@ -299,9 +299,24 @@
   const subLabel = $derived(langLabel(SUBTITLE_LANGUAGE_OPTIONS, subLang));
   const subtitleModeText = $derived(subtitleModeLabel(subtitleMode));
 
+  // On the box at home, while the main server gives no answer: the way back in
+  // may be closed until it does. The dialog says so, and nobody signs out before
+  // it had the chance to.
+  let offline = $state(false);
+  let offlineAsked: Promise<boolean> = Promise.resolve(false);
+  function askSignOut() {
+    confirming = 'signOut';
+    offline = false;
+    offlineAsked = withoutMain().then((yes) => (offline = yes));
+  }
+
   async function doSignOut() {
     if (signingOut) return;
     signingOut = true;
+    if (!offline && (await offlineAsked)) {
+      signingOut = false; // it has only just been said
+      return;
+    }
     // Best-effort — the network call invalidates the refresh token
     // server-side, but `clearTokens()` runs in `finally` so the local
     // session ends cleanly even if the request fails.
@@ -352,7 +367,7 @@
       use:focusable={{ autofocus: !backMemo?.focusedId }}
       class="action-row"
       data-confirm="signOut"
-      onclick={() => (confirming = 'signOut')}
+      onclick={askSignOut}
     >
       <div class="action-title">{$i18n('settings.signOut')}</div>
       <div class="action-desc">{$i18n('settings.signOutDesc')}</div>
@@ -551,7 +566,7 @@
   <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirm-title" use:focusScope>
     <div class="modal">
       <div class="modal-title" id="confirm-title">{$i18n('settings.signOutTitle')}</div>
-      <div class="modal-body">{$i18n('settings.signOutBody')}</div>
+      <div class="modal-body">{$i18n(offline ? 'settings.signOutOffline' : 'settings.signOutBody')}</div>
       <div class="modal-actions">
         <button
           use:focusable

@@ -7,8 +7,11 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -65,10 +68,15 @@ namespace OnScreen.Xbox.Tests
         private readonly Dictionary<string, Queue<(int, string)>> routes = new Dictionary<string, Queue<(int, string)>>();
         private readonly List<Seen> seen = new List<Seen>();
 
-        public Server()
+        private readonly X509Certificate2 certificate;
+
+        /// <param name="https">With a certificate of its own, which nothing here
+        /// trusts: as with a home's private CA.</param>
+        public Server(bool https = false)
         {
             listener.Start();
-            At = "http://" + listener.LocalEndpoint;
+            if (https) certificate = OwnCertificate();
+            At = (https ? "https://" : "http://") + listener.LocalEndpoint;
             _ = Task.Run(async () =>
             {
                 while (true)
@@ -77,6 +85,22 @@ namespace OnScreen.Xbox.Tests
                     _ = Task.Run(() => Answer(c));
                 }
             });
+        }
+
+        private static X509Certificate2 OwnCertificate()
+        {
+            using (RSA key = RSA.Create(2048))
+            {
+                var wanted = new CertificateRequest("CN=OnScreen test CA", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                var names = new SubjectAlternativeNameBuilder();
+                names.AddIpAddress(IPAddress.Loopback);
+                wanted.CertificateExtensions.Add(names.Build());
+                using (X509Certificate2 made = wanted.CreateSelfSigned(DateTimeOffset.Now.AddDays(-1), DateTimeOffset.Now.AddDays(1)))
+                {
+                    // Windows serves only with a key that it has loaded itself.
+                    return X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pfx), null);
+                }
+            }
         }
 
         /// <summary>What it answers from now on; the last of them again and again.</summary>
@@ -95,7 +119,20 @@ namespace OnScreen.Xbox.Tests
             using (c)
             {
                 Thread.Sleep(SlowMs);
-                NetworkStream s = c.GetStream();
+                Stream s = c.GetStream();
+                if (certificate != null)
+                {
+                    var tls = new SslStream(s);
+                    try
+                    {
+                        tls.AuthenticateAsServer(certificate);
+                    }
+                    catch (Exception)
+                    {
+                        return; // it doesn't trust this one
+                    }
+                    s = tls;
+                }
                 var r = new StreamReader(s, new UTF8Encoding(false));
                 string[] first = (r.ReadLine() ?? "").Split(' ');
                 if (first.Length < 2) return;
@@ -159,6 +196,9 @@ namespace OnScreen.Xbox.Tests
     {
         private const string KEY = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f";
         private const long Hour = 60 * 60 * 1000;
+        private const string Capabilities = "GET /api/v1/system/capabilities";
+        /// <summary>An OnScreen server's own answer to that.</summary>
+        private const string ItsOwn = "{\"server\":{\"name\":\"OnScreen\"},\"features\":{}}";
         private readonly Server main = new Server();
         private readonly Server box = new Server { Key = KEY };
         private readonly Memory kept = new Memory();
@@ -172,7 +212,7 @@ namespace OnScreen.Xbox.Tests
             main.On("POST /api/v1/auth/pair/claim", (200, "{}"));
             main.On("POST /api/v1/auth/logout", (204, "null"));
             main.On("POST /api/v1/auth/refresh", (200, Pair("anna", 2)));
-            main.On("GET /api/v1/system/capabilities", (200, "{}"));
+            main.On(Capabilities, (200, ItsOwn));
             box.On("POST /api/v1/auth/pair/code", (201, "{\"pin\":\"123456\",\"device_token\":\"device\",\"on_main\":true}"));
             box.On("GET /api/v1/auth/pair/poll", (202, "null"), (200, Pair("anna", 1)));
             box.On("POST /api/v1/auth/logout", (204, "null"));
@@ -182,6 +222,7 @@ namespace OnScreen.Xbox.Tests
         private Home App() => new Home(kept, "Xbox", _ => Task.FromResult(tvApp), a => a.StartsWith("http://127.0.0.1:") || a.StartsWith("http://10.255.255.1:"))
         {
             PollWait = TimeSpan.FromMilliseconds(5),
+            TryAgain = TimeSpan.FromMilliseconds(100),
             RenewAgain = Enumerable.Repeat(TimeSpan.FromMilliseconds(10), 3).ToArray(),
         };
 
@@ -480,7 +521,7 @@ namespace OnScreen.Xbox.Tests
             await Say(app, "{\"op\":\"idle\"}");
             Is("&home=1&known=1&signin=1", app.PageParams());
             Is(true, (await Say(app, "{\"op\":\"hello\"}")).GetNamedBoolean("out"));
-            Is("&home=1&known=1", app.PageParams());
+            Is(false, (await Say(app, "{\"op\":\"hello\"}")).GetNamedBoolean("out")); // once
         }
 
         /// <summary>A proxy in front of a main server that is down answers for
@@ -592,9 +633,9 @@ namespace OnScreen.Xbox.Tests
         {
             Home app = await OnBox();
             box.Key = null;
-            main.On("GET /api/v1/system/capabilities", (502, "null"));
+            main.On(Capabilities, (502, "null"));
             Is(null, await Say(app, "{\"op\":\"check\"}"));
-            main.On("GET /api/v1/system/capabilities", (200, "{}"));
+            main.On(Capabilities, (200, ItsOwn));
             Is("leave", OpOf(await Say(app, "{\"op\":\"check\"}")));
         }
 
@@ -686,7 +727,7 @@ namespace OnScreen.Xbox.Tests
             Is(true, (await Say(app, "{\"op\":\"hello\"}")).GetNamedBoolean("out"));
         }
 
-        private void MainIsOff() => main.On("GET /api/v1/system/capabilities", (502, Server.Page));
+        private void MainIsOff() => main.On(Capabilities, (502, Server.Page));
 
         [Test]
         public async Task People_sign_in_on_the_box_without_internet()
@@ -708,7 +749,7 @@ namespace OnScreen.Xbox.Tests
             await app.DecideAsync();
             Is("access-ben-1", AccessOf(await Say(app, "{\"op\":\"hello\"}")));
             // The internet is back, and ben is still here.
-            main.On("GET /api/v1/system/capabilities", (200, "{}"));
+            main.On(Capabilities, (200, ItsOwn));
             Is(null, await Say(app, "{\"op\":\"check\",\"silent\":true}"));
             box.Key = null;
             await app.DecideAsync();
@@ -723,7 +764,7 @@ namespace OnScreen.Xbox.Tests
             MainIsOff();
             await Say(app, "{\"op\":\"signedOut\",\"rejected\":false}");
             Is(null, await Say(app, "{\"op\":\"check\"}"));
-            main.On("GET /api/v1/system/capabilities", (200, "{}"));
+            main.On(Capabilities, (200, ItsOwn));
             Is("leave", OpOf(await Say(app, "{\"op\":\"check\"}")));
             Is("go", OpOf(await Say(app, "{\"op\":\"idle\"}")));
             Is(main.At, app.Server);
@@ -732,6 +773,128 @@ namespace OnScreen.Xbox.Tests
             Is("{\"gone\":true,\"keep\":false,\"op\":\"ready\",\"ready\":true,\"type\":\"home\"}", Sorted(await Say(app, "{\"op\":\"check\",\"silent\":true}")));
             Is("go", OpOf(await Say(app, "{\"op\":\"move\"}")));
             Is(box.At, app.Server);
+        }
+
+        // ── A main server that only the web view can tell anything about ─────
+
+        /// <summary>The box is known, nobody is signed in on it, and the main
+        /// server is each of these in turn. It may be there for the web view or
+        /// not: something that turns away whatever isn't a browser looks the same
+        /// from here as a router that answers for everybody while the internet is
+        /// down.</summary>
+        private IEnumerable<string> Unclear()
+        {
+            kept.SetNote("box", "{\"id\":\"o1\",\"name\":\"Cabin\",\"key\":\"" + KEY + "\",\"person\":\"anna\",\"addresses\":[\"" + box.At + "\"]}");
+            foreach (var (what, status, data) in new[]
+            {
+                ("https with a certificate that isn't trusted", 0, ""), ("403 for whatever isn't a browser", 403, Server.Page),
+                ("a router's page", 200, Server.Page), ("a router's redirect", 302, "http://192.168.1.1/"), ("another service", 200, "{\"hello\":1}"),
+            })
+            {
+                var server = new Server(https: status == 0);
+                server.On(Capabilities, status == 0 ? (200, ItsOwn) : (status, data));
+                kept.MainServer = server.At;
+                kept.SignIns.Clear();
+                box.Key = KEY;
+                yield return what;
+            }
+        }
+
+        [Test]
+        public async Task Tells_an_answer_of_the_main_server_from_somebody_elses()
+        {
+            Is(MainServer.There, await App().MainStateAsync());
+            foreach (int status in new[] { 502, 503, 504 })
+            {
+                main.On(Capabilities, (status, Server.Page));
+                Is(MainServer.Gone, await App().MainStateAsync());
+            }
+            var silent = new TcpListener(IPAddress.Loopback, 0);
+            silent.Start();
+            foreach (string at in new[] { "http://127.0.0.1:1", "http://onscreen.invalid", "http://" + silent.LocalEndpoint })
+            {
+                kept.MainServer = at;
+                That(await App().MainStateAsync() == MainServer.Gone, at);
+            }
+            foreach (string what in Unclear()) That(await App().MainStateAsync() == MainServer.Unclear, what);
+        }
+
+        [Test]
+        public async Task A_main_server_that_only_its_page_can_tell_anything_about_is_opened()
+        {
+            foreach (string what in Unclear())
+            {
+                Home app = App();
+                await app.DecideAsync();
+                That(app.Active == Slot.Main && app.Unsure, what + ": at the start");
+                That(app.PageParams().Contains("&signin=1"), "its page has to say hello");
+                // It is there: nothing is wrong with it.
+                app.MainIsHeard();
+                Is(null, await Say(app, "{\"op\":\"check\",\"silent\":true,\"heard\":true}"));
+                Is(null, await Say(app, "{\"op\":\"check\",\"silent\":false}"));
+                // It isn't, asked twice: from its page while running, or at the start.
+                Is(true, (await Say(app, "{\"op\":\"check\",\"silent\":true,\"heard\":false}")).GetNamedBoolean("gone"));
+                await app.DecideAsync(withoutMain: true);
+                That(app.Active == Slot.Box, what + ": without it");
+            }
+        }
+
+        [Test]
+        public async Task There_is_a_way_back_from_the_box_to_a_main_server_that_may_be_there()
+        {
+            const string check = "{\"op\":\"check\",\"silent\":false}";
+            foreach (string what in Unclear())
+            {
+                Home app = App();
+                await app.DecideAsync(withoutMain: true);
+                Is(null, await Say(app, check)); // not at once
+                await Task.Delay(120);
+                That(OpOf(await Say(app, check)) == "leave", what);
+                Is("go", OpOf(await Say(app, "{\"op\":\"idle\"}")));
+                That(app.Active == Slot.Main && app.Unsure, what + ": its page finds out");
+                await app.DecideAsync(withoutMain: true);
+                await Task.Delay(120);
+                Is(null, await Say(app, check)); // less often each time
+                await Task.Delay(120);
+                Is("leave", OpOf(await Say(app, check)));
+                // Signed in on the box, and that gives no answer any more.
+                app = App();
+                kept.Keep(Slot.Box, SignIn.FromPair(JsonObject.Parse(Pair("anna", 1)), Now()));
+                await app.DecideAsync();
+                Is(Slot.Box, app.Active);
+                box.Key = null;
+                That(OpOf(await Say(app, "{\"op\":\"check\",\"silent\":true}")) == "leave", what + ": when the box is gone");
+            }
+        }
+
+        [Test]
+        public async Task Says_whether_the_main_server_is_there_before_somebody_signs_out()
+        {
+            Home app = await OnBox();
+            Is(true, (await Say(app, "{\"op\":\"main\"}")).GetNamedBoolean("there"));
+            MainIsOff();
+            Is(false, (await Say(app, "{\"op\":\"main\"}")).GetNamedBoolean("there"));
+        }
+
+        /// <summary>Two films at once: its proof takes too long, and there is no
+        /// internet.</summary>
+        [Test]
+        public async Task A_busy_box_is_not_left_for_a_main_server_that_is_not_there()
+        {
+            foreach (bool onlyThere in new[] { false, true })
+            {
+                box.Key = KEY;
+                main.On(Capabilities, (200, ItsOwn));
+                kept.SignIns.Clear();
+                Home app = await OnBox();
+                if (onlyThere) kept.Keep(Slot.Main, null);
+                box.Key = null;
+                MainIsOff();
+                Is(null, await Say(app, "{\"op\":\"check\",\"silent\":true}"));
+                // With the main server there, that is the place to go to.
+                main.On(Capabilities, (200, ItsOwn));
+                Is("leave", OpOf(await Say(app, "{\"op\":\"check\",\"silent\":true}")));
+            }
         }
 
         /// <summary>One request that failed says little.</summary>
@@ -794,6 +957,30 @@ namespace OnScreen.Xbox.Tests
             // Its page has the old one too, and is told.
             await Say(app, "{\"op\":\"idle\"}");
             Is(true, (await Say(app, "{\"op\":\"hello\"}")).GetNamedBoolean("out"));
+        }
+
+        /// <summary>A proxy in front of the server gave up on it. That says
+        /// nothing about what the server did with the token.</summary>
+        [Test]
+        public async Task A_proxys_error_on_a_renewal_is_no_answer()
+        {
+            Home app = await OnBox();
+            foreach (int status in new[] { 502, 503, 504 })
+            {
+                Due();
+                kept.SetNote("renewing", null);
+                main.On(Refresh, (status, Server.Page), (401, "null"));
+                Is(0, (await app.LookFromBoxAsync()).Count);
+                Is(2, main.Count(Refresh)); // again at once
+                Is(null, kept.Read(Slot.Main)); // it had been renewed
+                That(kept.Read(Slot.Box) != null, "over on this console alone");
+            }
+            // The server's own 503: it couldn't look the token up, and hasn't used it.
+            Due();
+            main.On(Refresh, (503, "null"));
+            await app.LookFromBoxAsync();
+            Is(1, main.Count(Refresh));
+            That(kept.Read(Slot.Main) != null && kept.Note("renewing") == null, "it is still good");
         }
 
         [Test]

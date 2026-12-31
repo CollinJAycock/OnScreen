@@ -97,6 +97,7 @@
   "settings.diagnosticsDesc": "What this console can play, and what the controller sends.",
   "settings.signOutTitle": "Sign out?",
   "settings.signOutBody": "You'll need to sign in again to continue using OnScreen on this TV.",
+  "settings.signOutOffline": "Your server gives no answer right now. If you sign out, you may not be able to sign in here again until it is back.",
   "settings.signingOut": "Signing out…",
   "settings.forgetTitle": "Forget server?",
   "settings.forgetBody": "This removes the server URL and all session state. You'll start over from the server-URL prompt.",

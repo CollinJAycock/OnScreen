@@ -41,6 +41,10 @@ const PROOF_TEXT = 'onscreen outpost at home\n';
 export const SIGN_IN_WAIT_MS = 8_000;
 /** The shell loads the other page at once, or says that it can't. */
 const MOVE_WAIT_MS = 20_000;
+/** How long the main server has when it is asked once more. */
+const MAIN_WAIT_MS = 3_000;
+/** The shell asks the main server, which has as long, and answers. */
+const SHELL_ASKS_MS = 5_000;
 /** Several requests that get no answer at once are one reason to look for the box. */
 const CHECK_AGAIN_MS = 2_500;
 /** The shell's word that the box is there is good for this long. */
@@ -252,6 +256,8 @@ function receive(m: HomeMessage): void {
       if (kept && !moving) tellTokens(); // it may have been renewed since it was given
       break;
     case 'leave':
+      // Somebody has begun to sign in here meanwhile.
+      if (m.gone === true && !api.getToken() && typing) break;
       // Only busy: it has answered another request meanwhile.
       if (m.gone === true && api.getToken() && answersSoFar() > answersThen) break;
       gone = m.gone === true;
@@ -259,6 +265,9 @@ function receive(m: HomeMessage): void {
       break;
     case 'stay':
       stay();
+      break;
+    case 'main':
+      saidMain?.(m.there === true);
       break;
     case 'login':
       stay();
@@ -280,8 +289,12 @@ export function settle(): void {
   if (what === 'check') {
     checkedAt = Date.now();
     answersThen = answersSoFar();
-    tellHome({ op: 'check', silent, look: networkChanged });
+    const ask = { op: 'check', silent, look: networkChanged };
     networkChanged = silent = false;
+    // The page is what uses the main server, so its word counts: the shell may
+    // not get through where it does, and a router may answer for every server.
+    if (ask.silent && atHome() === null) void hearsMain().then((heard) => !ending && tellHome({ ...ask, heard }));
+    else tellHome(ask);
   } else if (what === 'leave') void leave();
   else if (what === 'move') void move(deps.where());
   else if (homeward && deps.onHub()) {
@@ -289,6 +302,38 @@ export function settle(): void {
     if (Date.now() - foundAt < FOUND_MS) void move(null);
     else want('check'); // it was found a while ago: its answer moves the page
   }
+}
+
+/** Whether this page's own server, the main one, gives an answer that is its own. */
+async function hearsMain(): Promise<boolean> {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), MAIN_WAIT_MS);
+  try {
+    const r = await fetch(`${api.getOrigin()}/api/v1/system/capabilities`, { credentials: 'omit', cache: 'no-store', signal: stop.signal });
+    const said = r.ok ? ((await r.json()) as { data?: { server?: unknown; features?: unknown } } | null)?.data : null;
+    return !!said && typeof said.server === 'object' && typeof said.features === 'object';
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+let saidMain: ((there: boolean) => void) | null = null;
+/** On the box, and the main server gives no answer: whoever signs out may not
+ *  get in again until it does. The box alone can only check a password that was
+ *  typed on it before. This page can't ask that server, so the shell does. */
+export async function withoutMain(): Promise<boolean> {
+  if (atHome() === null) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const there = await new Promise<boolean>((done) => {
+    saidMain = done;
+    timer = setTimeout(() => done(true), SHELL_ASKS_MS); // a shell that doesn't know the question
+    tellHome({ op: 'main' });
+  });
+  clearTimeout(timer);
+  saidMain = null;
+  return !there;
 }
 
 /** To the box, from Home (null) or from the screen `from`. */

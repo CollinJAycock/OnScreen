@@ -22,6 +22,23 @@ namespace OnScreen.Xbox
         Box,
     }
 
+    /// <summary>
+    /// Whether the main server is there, as far as the shell can tell. The web
+    /// view may get through where the shell doesn't: something in front of the
+    /// server may turn away whatever isn't a browser. The other way round, many
+    /// routers answer for every server while the internet is down. So where the
+    /// answer isn't the server's own, its page has the last word.
+    /// </summary>
+    internal enum MainServer
+    {
+        /// <summary>Its own answer.</summary>
+        There,
+        /// <summary>Something answers, or a certificate isn't trusted.</summary>
+        Unclear,
+        /// <summary>Nothing does, or a proxy says that it is down.</summary>
+        Gone,
+    }
+
     /// <summary>A sign-in on one server.</summary>
     internal sealed class SignIn
     {
@@ -225,6 +242,16 @@ namespace OnScreen.Xbox
         /// <summary>A renewal whose answer didn't come is tried again after
         /// these, all within the server's two minutes.</summary>
         internal TimeSpan[] RenewAgain = { TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(25) };
+        /// <summary>How soon the web view tries the main server again when the
+        /// shell can't tell whether it is there; twice as long each time. Nobody
+        /// is signed in on the box then, and what is on the screen goes away for
+        /// a moment. (The page asks every 30 seconds.)</summary>
+        internal TimeSpan TryAgain = TimeSpan.FromSeconds(25);
+        /// <summary>And at most so. It is also for when the shell gets no answer at all.</summary>
+        private static readonly TimeSpan TrySeldom = TimeSpan.FromMinutes(10);
+        private DateTimeOffset? lastTry;
+        private int tries;
+
         /// <summary>How long to wait between two questions whether the account is on the box yet.</summary>
         internal TimeSpan PollWait = TimeSpan.FromSeconds(1);
 
@@ -240,8 +267,15 @@ namespace OnScreen.Xbox
 
         public Slot Active { get; private set; } = Slot.Main;
 
+        /// <summary>The main server is the one to show, and it takes its page to
+        /// find out whether it is there: one that says hello.</summary>
+        public bool Unsure { get; private set; }
+
         /// <summary>The address of the server whose page is shown.</summary>
         public string Server => Active == Slot.Box ? boxAt : store.MainServer;
+
+        /// <summary>There is a box, whoever is signed in there, or nobody.</summary>
+        public bool Known => KnownBox != null;
 
         internal HomeBox KnownBox => HomeBox.Parse(Json.Parse(store.Note(NoteBox)));
 
@@ -251,14 +285,15 @@ namespace OnScreen.Xbox
         private bool SignedOutMeanwhile => Active == Slot.Main ? store.Note(NoteOut) != null : store.Read(Slot.Box) == null;
 
         /// <summary>What the page's address says beside the server: that there
-        /// is somebody to talk to about the box, whether one is known, whether
-        /// something about its sign-in waits here, and the name of the box when
-        /// it is the box's page.</summary>
+        /// is somebody to talk to about the box, whether one is known, that it
+        /// has to say hello and hears about its sign-in, and the name of the box
+        /// when it is the box's page.</summary>
         public string PageParams()
         {
             string q = "&home=1";
-            if (KnownBox != null) q += "&known=1";
-            if (Active == Slot.Box || SignedOutMeanwhile || store.Read(Slot.Main) != null) q += "&signin=1";
+            bool known = KnownBox != null;
+            if (known) q += "&known=1";
+            if (known || Active == Slot.Box || SignedOutMeanwhile || store.Read(Slot.Main) != null) q += "&signin=1";
             if (Active == Slot.Box) q += "&box=" + Uri.EscapeDataString(KnownBox?.Name ?? "");
             return q;
         }
@@ -274,36 +309,53 @@ namespace OnScreen.Xbox
                 main.Refresh.Length > 0 && box.Refresh.Length > 0;
         }
 
-        /// <summary>Which of the two to use now. Without a box nothing is asked,
-        /// and it costs no time. <paramref name="leave"/>: also when somebody's
-        /// only sign-in is on the box, and that gives no answer.</summary>
-        private async Task<Slot> ChooseAsync(TimeSpan wait, bool leave)
+        /// <summary>The box, unless its page couldn't be used a while ago, or
+        /// somebody else is signed in there.</summary>
+        private HomeBox UsableBox()
         {
-            HomeBox box = KnownBox;
-            if (box == null || DateTimeOffset.Now < avoidUntil) return Slot.Main;
-            bool main = store.Read(Slot.Main) != null, there = store.Read(Slot.Box) != null;
-            if (main && there && !SamePerson()) return Slot.Main;
-            Task<string> finding = FindAsync(box, there ? wait : FindWait, Active == Slot.Box ? boxAt : null);
-            // Nobody is signed in on the box. People can do that there when the
-            // main server can't be reached.
-            if (!there && await MainAnswersAsync()) return Slot.Main;
-            string at = await finding;
-            if (at != null)
-            {
-                foundAt = at;
-                return Slot.Box;
-            }
-            // Somebody who is signed in only there stays with it.
-            return there && !main && !leave ? Active : Slot.Main;
+            bool both = store.Read(Slot.Main) != null && store.Read(Slot.Box) != null;
+            return DateTimeOffset.Now < avoidUntil || (both && !SamePerson()) ? null : KnownBox;
         }
 
-        /// <summary>Choose, and go by it from now on: when the app starts.</summary>
-        public Task DecideAsync() => MindMainPageAsync(async () =>
+        private async Task<bool> FindUsableAsync(TimeSpan wait)
         {
+            HomeBox box = UsableBox();
+            string at = box == null ? null : await FindAsync(box, wait, Active == Slot.Box ? boxAt : null);
+            if (at != null) foundAt = at;
+            return at != null;
+        }
+
+        /// <summary>Which of the two to use at the start. Without a box nothing
+        /// is asked, and it costs no time. <paramref name="main"/>: what is known
+        /// about the main server already.</summary>
+        private async Task<Slot> ChooseAsync(MainServer? main)
+        {
+            Unsure = false;
+            if (UsableBox() == null) return Slot.Main;
+            Task<bool> finding = FindUsableAsync(FindWait);
+            if (store.Read(Slot.Box) != null) return await finding ? Slot.Box : Slot.Main;
+            // Nobody is signed in on the box. People can do that there when the
+            // main server can't be reached.
+            MainServer state = main ?? await MainStateAsync();
+            if (state == MainServer.Gone && await finding) return Slot.Box;
+            Unsure = state != MainServer.There;
+            return Slot.Main;
+        }
+
+        /// <summary>Choose, and go by it from now on: when the app starts, or when
+        /// the main server's page didn't come up, asked twice (<paramref
+        /// name="withoutMain"/>).</summary>
+        public Task DecideAsync(bool withoutMain = false) => MindMainPageAsync(async () =>
+        {
+            if (withoutMain)
+            {
+                lastTry = DateTimeOffset.Now;
+                tries++;
+            }
             try
             {
                 SettleRenewal();
-                Use(await ChooseAsync(FindWait, true));
+                Use(await ChooseAsync(withoutMain ? MainServer.Gone : (MainServer?)null));
             }
             catch (Exception)
             {
@@ -311,6 +363,27 @@ namespace OnScreen.Xbox
             }
             return true;
         });
+
+        /// <summary>The main server's page said hello, whatever the shell takes
+        /// the server for.</summary>
+        public void MainIsHeard()
+        {
+            Unsure = false;
+            lastTry = null;
+            tries = 0;
+        }
+
+        /// <summary>The box's page is there, and nothing speaks for it.</summary>
+        private bool MayTry(MainServer state)
+        {
+            if (lastTry == null)
+            {
+                lastTry = DateTimeOffset.Now;
+                return state == MainServer.Unclear;
+            }
+            double wait = state == MainServer.Unclear ? TryAgain.TotalMilliseconds * Math.Pow(2, Math.Min(Math.Max(tries - 1, 0), 8)) : double.MaxValue;
+            return (DateTimeOffset.Now - lastTry.Value).TotalMilliseconds >= Math.Min(wait, TrySeldom.TotalMilliseconds);
+        }
 
         /// <summary>The main server's page has what it was given last in its own
         /// storage, and that is of no use any more once the shell has renewed
@@ -429,16 +502,22 @@ namespace OnScreen.Xbox
                     checking = true;
                     try
                     {
-                        return await CheckAsync(Json.IsTrue(m, "silent"));
+                        return await CheckAsync(Json.IsTrue(m, "silent"), Json.Value(m, "heard")?.ValueType == JsonValueType.Boolean ? Json.IsTrue(m, "heard") : (bool?)null);
                     }
                     finally
                     {
                         checking = false;
                     }
+                case "main":
+                {
+                    JsonObject answer = Op("main");
+                    Json.Set(answer, "there", await MainStateAsync() == MainServer.There);
+                    return Say(answer);
+                }
                 case "move":
                     return await ChangeAsync(Slot.Box) ? new List<Act> { new Act() } : Say(Op("stay"));
                 case "idle":
-                    return await GoMainAsync();
+                    return await GoMainAsync(await MainStateAsync());
                 case "signedOut" when Json.IsTrue(m, "leaving"):
                     // The page asks for the server prompt next, and isn't replaced before.
                     SignOut(Active);
@@ -456,50 +535,62 @@ namespace OnScreen.Xbox
                     }
                     else SignOut(Active);
                     // Where one can sign in: there when the main server can't be reached.
-                    return await MainAnswersAsync() ? await GoMainAsync() : Say(Op("login"));
+                    MainServer state = await MainStateAsync();
+                    return state == MainServer.Gone ? Say(Op("login")) : await GoMainAsync(state);
             }
             return new List<Act>();
         }
 
         /// <summary>The server that is shown gave no answer (<paramref
-        /// name="silent"/>), or it is time to look whether the box is there. One
-        /// request that failed says little about the main server: the app leaves
-        /// it only when it doesn't answer this either.</summary>
-        private async Task<List<Act>> CheckAsync(bool silent)
+        /// name="silent"/>), or it is time to look whether the other one is
+        /// there. <paramref name="heard"/>: whether the page got an answer from
+        /// the main server when it asked once more; null: it can't, or didn't.
+        /// One request that failed says little about that server.</summary>
+        private async Task<List<Act>> CheckAsync(bool silent, bool? heard)
         {
             var nothing = new List<Act>();
-            bool onBox = Active == Slot.Box;
-            // Both at once: when the box is gone, somebody is waiting.
-            Task<bool> main = onBox ? MainAnswersAsync() : Task.FromResult(false);
-            Slot to = await ChooseAsync(onBox ? BusyWait : FindWait, false);
-            if (onBox)
+            async Task<MainServer> Main() => heard == null ? await MainStateAsync() : heard.Value ? MainServer.There : MainServer.Gone;
+            bool nobody = store.Read(Slot.Box) == null;
+            if (Active == Slot.Main)
             {
-                if (to == Slot.Box) return foundAt != boxAt ? Say(Ready(true, true)) : nothing;
-                // The page comes from the server: with neither of them there,
-                // the one that is on the screen is better than none.
-                if (!await main) return nothing;
-                JsonObject leave = Op("leave");
-                Json.Set(leave, "gone", true);
-                return Say(leave);
+                // Nobody is signed in on the box: that is only for when the main
+                // server can't be reached.
+                if (nobody && !(silent && await Main() == MainServer.Gone)) return nothing;
+                if (!await FindUsableAsync(FindWait)) return nothing;
+                // With a sign-in on the box alone there is nothing to stay for.
+                return Say(Ready(true, nobody || store.Read(Slot.Main) == null || (silent && await Main() == MainServer.Gone)));
             }
-            if (to != Slot.Box) return nothing;
-            // With a sign-in on the box alone there is nothing to stay for, and
-            // without one the main server was asked already.
-            bool both = store.Read(Slot.Main) != null && store.Read(Slot.Box) != null;
-            return Say(Ready(true, !both || (silent && !await MainAnswersAsync())));
+            // Both at once: when the box is gone, somebody is waiting.
+            Task<MainServer> asked = Main();
+            bool found = await FindUsableAsync(BusyWait);
+            List<Act> stay = found && foundAt != boxAt ? Say(Ready(true, true)) : nothing;
+            if (found && !nobody) return stay;
+            // A box that gives no answer isn't left for a server that doesn't
+            // either: what is on the screen is better than nothing.
+            MainServer main = await asked;
+            if (main == MainServer.There) MainIsHeard();
+            else if (stay.Count > 0 || (main == MainServer.Gone && !nobody) || !MayTry(main)) return stay;
+            JsonObject leave = Op("leave");
+            Json.Set(leave, "gone", true);
+            return Say(leave);
         }
 
-        private async Task<bool> MainAnswersAsync()
+        /// <summary>Whether the main server is there: the answer has to be its own.</summary>
+        internal async Task<MainServer> MainStateAsync()
         {
-            Reply r = await CallAsync(HttpMethod.Get, store.MainServer + "/api/v1/system/capabilities", null, null, MainWait);
-            return r?.Status == 200;
+            Exception why = null;
+            Reply r = await CallAsync(HttpMethod.Get, store.MainServer + "/api/v1/system/capabilities", null, null, MainWait, e => why = e);
+            if (r == null) return NeverSent(why) || TimedOut(why) ? MainServer.Gone : MainServer.Unclear;
+            JsonObject said = r.Status == 200 ? Json.Object(r.Data) : null;
+            if (said != null && Json.Object(Json.Value(said, "server")) != null && Json.Object(Json.Value(said, "features")) != null) return MainServer.There;
+            return r.Status >= 502 && r.Status <= 504 ? MainServer.Gone : MainServer.Unclear;
         }
 
         /// <summary>The box's page didn't come up, or never said hello.</summary>
         public async Task<List<Act>> UnusableAsync()
         {
             LeaveAlone();
-            return await GoMainAsync();
+            return await GoMainAsync(await MainStateAsync());
         }
 
         private void LeaveAlone()
@@ -532,9 +623,10 @@ namespace OnScreen.Xbox
 
         public void Resume() => closing = false;
 
-        private async Task<List<Act>> GoMainAsync()
+        private async Task<List<Act>> GoMainAsync(MainServer state)
         {
             await MindMainPageAsync(() => ChangeAsync(Slot.Main));
+            Unsure = state != MainServer.There;
             return new List<Act> { new Act() };
         }
 
@@ -743,7 +835,7 @@ namespace OnScreen.Xbox
         private async Task<Renewed> RenewMainAsync(string server)
         {
             // One that is down, or hangs, gets no chance to lose the answer.
-            if (!await MainAnswersAsync()) return new Renewed();
+            if (await MainStateAsync() != MainServer.There) return new Renewed();
             // The answer to an earlier try was lost, so the server may have renewed it.
             bool doubtful = store.Note(NoteRenewing) != null;
             for (int tries = 0; ; tries++)
@@ -773,7 +865,7 @@ namespace OnScreen.Xbox
                 var body = new JsonObject();
                 Json.Set(body, "refresh_token", old.Refresh);
                 bool sent = true;
-                Reply r = await CallAsync(HttpMethod.Post, server + "/api/v1/auth/refresh", null, body, RequestWait, () => sent = false);
+                Reply r = await CallAsync(HttpMethod.Post, server + "/api/v1/auth/refresh", null, body, RequestWait, e => sent = !NeverSent(e));
                 // Later than the old one whatever the clock does: the page goes by it.
                 SignIn made = r?.Status == 200 && r.IsJson ? SignIn.FromPair(r.Data, Math.Max(Now(), old.At + 1)) : null;
                 if (store.Read(Slot.Main)?.Refresh != old.Refresh)
@@ -795,8 +887,11 @@ namespace OnScreen.Xbox
                     DropRenewed();
                     return new Renewed();
                 }
-                // No answer, or a sign-in that can't be read.
-                bool lost = r == null ? sent : r.Status == 200 && r.IsJson;
+                // No answer, or a sign-in that can't be read. Or something in
+                // front of the server gave up on it, and it may have renewed it
+                // all the same; its own 503 says that it hasn't.
+                bool lost = r == null ? sent
+                    : (r.Status == 200 && r.IsJson) || (r.Status >= 502 && r.Status <= 504 && !(r.Status == 503 && r.IsOwnError));
                 if (lost || (doubtful && !refusal)) return null;
                 store.SetNote(NoteRenewing, null);
                 return new Renewed { Rejected = refusal };
@@ -984,9 +1079,9 @@ namespace OnScreen.Xbox
             public IJsonValue Data;
         }
 
-        /// <summary>One request; null when it gets no answer. <paramref
-        /// name="notSent"/> is called when it didn't get as far as the server.</summary>
-        private static async Task<Reply> CallAsync(HttpMethod method, string url, string bearer, JsonObject body, TimeSpan wait, Action notSent = null)
+        /// <summary>One request; null when it gets no answer, and then <paramref
+        /// name="failed"/> hears why.</summary>
+        private static async Task<Reply> CallAsync(HttpMethod method, string url, string bearer, JsonObject body, TimeSpan wait, Action<Exception> failed = null)
         {
             using (var cts = new CancellationTokenSource(wait))
             using (var req = new HttpRequestMessage(method, url))
@@ -1011,12 +1106,15 @@ namespace OnScreen.Xbox
                 }
                 catch (Exception e)
                 {
-                    if (NeverSent(e)) notSent?.Invoke();
+                    failed?.Invoke(e);
                     return null; // no answer, or not in time
                 }
             }
         }
 
+        private static bool TimedOut(Exception e) => e is OperationCanceledException || e?.HResult == unchecked((int)0x80072EE2);
+
+        /// <summary>It didn't get as far as the server.</summary>
         private static bool NeverSent(Exception e)
         {
             for (; e != null; e = e.InnerException)

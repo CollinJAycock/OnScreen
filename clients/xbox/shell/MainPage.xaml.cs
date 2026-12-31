@@ -40,6 +40,9 @@ namespace OnScreen.Xbox
         // A page of the box that says nothing in this time isn't one that can
         // be used.
         private static readonly TimeSpan HelloWait = TimeSpan.FromSeconds(15);
+        // The same for a page that is loaded: it says hello as its first thing,
+        // and a router's page never does.
+        private static readonly TimeSpan LoadedWait = TimeSpan.FromSeconds(5);
         // When the main server is asked about the box while the box's page is
         // shown: after its first screen, and from then on now and again.
         private static readonly TimeSpan FirstLook = TimeSpan.FromSeconds(3);
@@ -77,6 +80,8 @@ namespace OnScreen.Xbox
         private int helloFrom;
         // The web view's own number for the last one.
         private ulong navigation;
+        // The main server's page is asked for the second time.
+        private bool again;
 
         public MainPage()
         {
@@ -157,7 +162,8 @@ namespace OnScreen.Xbox
             if (saved != null && Candidates(typed).Contains(saved))
             {
                 await home.DecideAsync();
-                if (home.Active == Slot.Box)
+                // Or the web view gets through where the check below doesn't.
+                if (home.Active == Slot.Box || home.Unsure)
                 {
                     await OpenAsync(home.Server);
                     return;
@@ -241,8 +247,10 @@ namespace OnScreen.Xbox
             await OpenAsync(home.Server);
         }
 
-        private async Task OpenAsync(string server)
+        /// <param name="secondTime">Its page didn't come up a moment ago.</param>
+        private async Task OpenAsync(string server, bool secondTime = false)
         {
+            again = secondTime;
             if (!Uri.TryCreate(server, UriKind.Absolute, out Uri origin) || !IsHttp(origin))
             {
                 ShowPrompt("That isn't a server address.");
@@ -283,6 +291,7 @@ namespace OnScreen.Xbox
                 Web.CoreWebView2.Navigate(TvAppUrl(server) + home.PageParams());
                 Web.Focus(FocusState.Programmatic);
                 if (home.Active == Slot.Box) _ = LeaveSilentBoxAsync(page);
+                else if (home.Unsure || again) _ = LeaveSilentMainAsync(page, HelloWait);
             }
             catch (Exception ex)
             {
@@ -343,20 +352,40 @@ namespace OnScreen.Xbox
 
         private async void OnNavigationCompleted(CoreWebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
         {
-            if (args.IsSuccess || Prompt.Visibility == Visibility.Visible) return;
+            if (Prompt.Visibility == Visibility.Visible) return;
             // The box's page, say, given up for the main server's before it was there.
             if (args.NavigationId != navigation) return;
-            if (home.Active == Slot.Box)
+            if (args.IsSuccess)
             {
-                await ActAsync(await home.UnusableAsync(), page);
+                // A router's page, maybe, while the internet is down.
+                if (home.Active == Slot.Main && (home.Unsure || again)) await LeaveSilentMainAsync(page, LoadedWait);
+            }
+            else if (home.Active == Slot.Box) await ActAsync(await home.UnusableAsync(), page);
+            else await MainIsSilentAsync(page, $"Couldn't load the TV app ({args.WebErrorStatus}). Check the server, or enter another.");
+        }
+
+        private async Task LeaveSilentMainAsync(int from, TimeSpan wait)
+        {
+            await Task.Delay(wait);
+            if (from == page && helloFrom != from) await MainIsSilentAsync(from, "The server didn't answer. Check it, or enter another.");
+        }
+
+        /// <summary>The main server's page didn't come up. It is asked once more;
+        /// then the box, if there is one: without internet that is there.</summary>
+        private async Task MainIsSilentAsync(int from, string why)
+        {
+            if (from != page || Prompt.Visibility == Visibility.Visible) return;
+            if (home.Known && !again)
+            {
+                await OpenAsync(home.Server, true);
                 return;
             }
-            // Without internet the box at home is there, if there is one.
-            int from = page;
-            await home.DecideAsync();
+            page++; // only once, whoever noticed it
+            from = page;
+            if (home.Known) await home.DecideAsync(true);
             if (from != page) return;
             if (home.Active == Slot.Box) await OpenAsync(home.Server);
-            else ShowPrompt($"Couldn't load the TV app ({args.WebErrorStatus}). Check the server, or enter another.");
+            else ShowPrompt(why);
         }
 
         /// <summary><server>/tvapp/index.html with what only native code
@@ -470,6 +499,7 @@ namespace OnScreen.Xbox
             if (op == "hello" && helloFrom != from) // and not a reload of it
             {
                 helloFrom = from;
+                if (home.Active == Slot.Main) home.MainIsHeard();
                 if (home.Active == Slot.Box) _ = LookNowAndAgainAsync(from);
             }
             List<Act> acts = await home.HandleAsync(message);
