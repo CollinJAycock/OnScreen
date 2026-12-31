@@ -168,8 +168,9 @@ fun PlayerScreen(
     // picture stream would then swap the player out for this gate mid-play.
     val isVideo = !ui.playingInService && ui.item?.files?.firstOrNull()?.video_codec != null
     LaunchedEffect(ui.source, isVideo) {
-        if (ui.source != null && isVideo && !cellularConfirmed && !cellularPromptVisible) {
-            if (vm.shouldWarnCellular() && isOnCellular(context)) {
+        val source = ui.source
+        if (source != null && isVideo && !cellularConfirmed && !cellularPromptVisible) {
+            if (vm.shouldWarnCellular(source) && isOnCellular(context)) {
                 cellularPromptVisible = true
             } else {
                 cellularConfirmed = true

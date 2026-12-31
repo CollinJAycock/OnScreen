@@ -1529,6 +1529,38 @@ class PlayerViewModelTest {
     }
 
     @Test
+    fun `a download on the box at home doesn't wait long for the main server, and starts where the page says`() = runTest(dispatcher) {
+        val itemRepo = itemRepo()
+        coEvery { itemRepo.getItem("movie-1") } coAnswers { kotlinx.coroutines.awaitCancellation() }
+        val servers = mockk<tv.onscreen.mobile.data.home.ItemServers>(relaxed = true)
+        coEvery { servers.isElsewhere("movie-1") } returns true
+
+        val vm = PlayerViewModel(itemRepo, mockk(relaxed = true), prefs(), serverPrefs(), subPrefs(), playbackPrefs(), downloadsWithMovie(), emptyNotifications(), stubSubtitles(), stubTrickplay(), stubWatchLimit(), stubAudiobooks(), stubCapabilities(), servers)
+        vm.prepare("movie-1", startAtMs = 20_000L)
+        advanceUntilIdle()
+
+        val src = vm.state.value.source as PlaybackSource.DirectPlay
+        assertThat(src.url).startsWith("file://")
+        assertThat(src.startMs).isEqualTo(20_000L)
+        assertThat(testScheduler.currentTime).isLessThan(5_000L)
+    }
+
+    @Test
+    fun `mobile data is asked about only for what goes over it`() = runTest(dispatcher) {
+        val playback = playbackPrefs()
+        coEvery { playback.getWarnOnCellularStream() } returns true
+        val vm = PlayerViewModel(itemRepo(), mockk(relaxed = true), prefs(), serverPrefs(), subPrefs(), playback, emptyDownloads(), emptyNotifications(), stubSubtitles(), stubTrickplay(), stubWatchLimit(), stubAudiobooks(), stubCapabilities())
+        StreamTokenVault.overHome = { url -> if ("192.168." in url) mockk() else null }
+        try {
+            assertThat(vm.shouldWarnCellular(PlaybackSource.DirectPlay("https://main.example/media/stream/f", 0L))).isTrue()
+            assertThat(vm.shouldWarnCellular(PlaybackSource.Hls("http://192.168.1.20:7070/p.m3u8", 0L, 0L))).isFalse()
+            assertThat(vm.shouldWarnCellular(PlaybackSource.DirectPlay("file:///data/f.mkv", 0L))).isFalse()
+        } finally {
+            StreamTokenVault.overHome = { null }
+        }
+    }
+
+    @Test
     fun `any 403 on a playing heartbeat stops playback`() = runTest(dispatcher) {
         val itemRepo = itemRepo()
         val transcodeRepo = mockk<TranscodeRepository>(relaxed = true)

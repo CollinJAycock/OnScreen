@@ -69,15 +69,13 @@ import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import tv.onscreen.mobile.R
@@ -107,7 +105,7 @@ import tv.onscreen.mobile.ui.watch.isWatchContainerType
 import tv.onscreen.mobile.ui.watch.isWatchLeafType
 import tv.onscreen.mobile.ui.watch.leafPlayLabel
 import javax.inject.Inject
-import kotlinx.coroutines.flow.map
+import tv.onscreen.mobile.data.home.ItemServers
 import tv.onscreen.mobile.data.home.Slot
 
 @HiltViewModel
@@ -116,37 +114,21 @@ class ItemDetailViewModel @Inject constructor(
     private val downloads: OnScreenDownloadManager,
     private val favorites: FavoritesRepository,
     private val serverPrefs: ServerPrefs,
+    private val itemServers: ItemServers,
 ) : ViewModel() {
-
-    /** Whether this title can be downloaded: the box at home gives out no
-     *  files, and it can't be told which title of the main server this is. */
-    val downloadsOffered: StateFlow<Boolean> =
-        serverPrefs.slot.map { it == Slot.MAIN }.stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     private val _state = MutableStateFlow(ItemDetailUi())
     val state: StateFlow<ItemDetailUi> = _state.asStateFlow()
 
-    /** Per-file download state for the currently-loaded item. The
-     *  detail page uses this to render the Download / Downloading X% /
-     *  Downloaded ✓ button. Combines the persisted manifest entry
-     *  with the live WorkManager progress so the user sees byte
-     *  counters update in real time. */
-    val downloadState: StateFlow<Map<String, DownloadButtonState>> =
-        downloads.store.state
-            .combine(flowOf(Unit)) { manifest, _ -> manifest }
-            .stateIn(viewModelScope, SharingStarted.Eagerly, downloads.store.state.value)
-            .let { manifestFlow ->
-                MutableStateFlow<Map<String, DownloadButtonState>>(emptyMap()).also { dest ->
-                    viewModelScope.launch(Dispatchers.Default) {
-                        manifestFlow.collect { manifest ->
-                            dest.value = manifest.entries.associate { e ->
-                                e.file_id to DownloadButtonState.fromEntry(e)
-                            }
-                        }
-                    }
-                }
-            }
+    /** The page's Download / Downloading X% / Downloaded button; null: none.
+     *  From the persisted manifest, which the worker keeps up to date as it
+     *  writes, so the user sees byte counters move in real time. */
+    val download: StateFlow<DownloadUi?> =
+        combine(_state, serverPrefs.slot, downloads.store.state) { ui, slot, manifest ->
+            DownloadUi.of(ui, slot, manifest.entries)
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    private var mainJob: Job? = null
     private var loadJob: Job? = null
 
     /**
@@ -192,6 +174,7 @@ class ItemDetailViewModel @Inject constructor(
                 // offline children fetch, and a refresh that cancelled this
                 // load cancelled it too, leaving the button on stale state.
                 viewModelScope.launch { downloads.store.load() }
+                askMainServer(detail)
                 // Watching-status is best-effort — the detail page is
                 // useful even when the server is on an older build that
                 // 404s the route. Fetched after the main detail so the
@@ -239,6 +222,25 @@ class ItemDetailViewModel @Inject constructor(
                     ItemDetailUi(loading = false, error = e.message, loadSeq = s.loadSeq)
                 }
             }
+        }
+    }
+
+    /**
+     * While the box at home is in use, what can be downloaded is up to the main
+     * server: the box gives out no files. Asked over the internet, so the page
+     * doesn't wait for it, and without an answer there is no Download button.
+     */
+    private fun askMainServer(detail: ItemDetail) {
+        val id = detail.main_item_id ?: return
+        // Nothing of these can be downloaded, only what is in them.
+        if (isWatchContainerType(detail.type) || MusicQueue.startsFromContainer(detail.type)) return
+        if (_state.value.mainDetail?.id == id) return
+        mainJob?.cancel()
+        mainJob = viewModelScope.launch {
+            if (serverPrefs.slot.first() != Slot.BOX) return@launch
+            itemServers.isOn(Slot.MAIN, id)
+            val main = attempt { repo.getItem(id) }.getOrNull() ?: return@launch
+            if (_state.value.detail?.id == detail.id) _state.value = _state.value.copy(mainDetail = main)
         }
     }
 
@@ -372,7 +374,9 @@ class ItemDetailViewModel @Inject constructor(
             // OS-level reasons (foreground-service-type mismatch on
             // Android 14+, missing Hilt worker factory wiring, etc.).
             try {
-                val detail = _state.value.detail
+                // The title as its own server has it: on the box's page the
+                // main server's.
+                val detail = _state.value.let { ui -> ui.mainDetail?.takeIf { it.id == itemId } ?: ui.detail }
                 val file = detail?.files?.firstOrNull { it.id == fileId }
                 downloads.enqueue(
                     fileId = fileId,
@@ -430,6 +434,9 @@ class ItemDetailViewModel @Inject constructor(
 data class ItemDetailUi(
     val loading: Boolean = false,
     val detail: ItemDetail? = null,
+    /** On the box at home: the same title on the main server, which is what
+     *  Download is about. Null until that has answered, and elsewhere. */
+    val mainDetail: ItemDetail? = null,
     /** Trimmed server origin (no trailing slash). Used to build artwork
      *  URLs for the hero image; empty until [load] resolves. */
     val serverUrl: String = "",
@@ -466,6 +473,46 @@ data class ItemDetailUi(
     /** The size dialog, while it is up. */
     val downloadChoice: DownloadChoiceUi? = null,
 )
+
+/**
+ * The Download button. [itemId] and [fileId] are always the main server's, so
+ * that a download is the same one whichever server is in use; the page of the
+ * box at home shows another id of the same title.
+ */
+data class DownloadUi(
+    val itemId: String,
+    val fileId: String,
+    val state: DownloadButtonState,
+    /** What there is to download; null while the main server can't be
+     *  reached. */
+    val version: ItemVersions.Version? = null,
+) {
+    companion object {
+        fun of(ui: ItemDetailUi, slot: Slot, entries: List<DownloadEntry>): DownloadUi? {
+            val page = ui.detail ?: return null
+            val picked = ItemVersions.pick(ItemVersions.of(page.files), ui.selectedFileId)
+            fun offer(itemId: String, version: ItemVersions.Version) = DownloadUi(
+                itemId, version.fileId,
+                entries.firstOrNull { it.file_id == version.fileId }?.let(DownloadButtonState::fromEntry)
+                    ?: DownloadButtonState.NotDownloaded,
+                version,
+            )
+            if (slot == Slot.MAIN) return picked?.let { offer(page.id, it) }
+
+            val itemId = page.main_item_id ?: return null
+            // The version on the phone already, or else the one like the
+            // page's: the files have ids of their own on the box.
+            val versions = ui.mainDetail?.takeIf { it.id == itemId }?.let { ItemVersions.of(it.files) }.orEmpty()
+            val version = versions.firstOrNull { v -> entries.any { it.file_id == v.fileId } }
+                ?: versions.firstOrNull { it.label == picked?.label }
+                ?: versions.firstOrNull()
+            if (version != null) return offer(itemId, version)
+            // No answer. What is on the phone is there all the same.
+            val entry = entries.firstOrNull { it.item_id == itemId && it.status != DownloadStatus.FAILED } ?: return null
+            return DownloadUi(itemId, entry.file_id, DownloadButtonState.fromEntry(entry))
+        }
+    }
+}
 
 /** The "Download" size dialog: [choices] for [fileId] of [itemId]. */
 data class DownloadChoiceUi(
@@ -783,8 +830,7 @@ fun ItemDetailScreen(
                 ui.error != null -> ErrorState(message = ui.error, onRetry = { vm.load(itemId) })
                 ui.detail != null -> {
                     val d = ui.detail!!
-                    val downloadStates by vm.downloadState.collectAsStateWithLifecycle()
-                    val downloadsOffered by vm.downloadsOffered.collectAsStateWithLifecycle()
+                    val download by vm.download.collectAsStateWithLifecycle()
                     val chapters = d.files.firstOrNull()?.chapters.orEmpty()
                     val showChapters = d.type == "audiobook" && chapters.isNotEmpty()
                     // A multi-disc album's tracks, disc by disc. Display
@@ -941,8 +987,9 @@ fun ItemDetailScreen(
                                     // VM's copy wins once bound: a mark
                                     // clears the resume point.
                                     val bound = watchUi.itemId == d.id
+                                    val resumeMs = if (bound) watchUi.resumeMs else d.view_offset_ms
                                     val leafLabel = leafPlayLabel(
-                                        resumeMs = if (bound) watchUi.resumeMs else d.view_offset_ms,
+                                        resumeMs = resumeMs,
                                         watched = if (bound) watchUi.itemWatched
                                             else d.watch_state == WatchStateValue.WATCHED,
                                     ).asString()
@@ -951,9 +998,16 @@ fun ItemDetailScreen(
                                         // of its own; the player resolves it
                                         // to the chapter to resume.)
                                         val label = if (isBook) stringResource(R.string.item_read) else leafLabel
+                                        // On the box's page: the download has
+                                        // the main server's id.
+                                        val onPhone = download?.takeIf {
+                                            it.itemId != itemId && it.state == DownloadButtonState.Completed &&
+                                                ui.selectedFileId == null
+                                        }
                                         Button(onClick = {
                                             when {
                                                 isBook -> onOpenBook(itemId)
+                                                onPhone != null -> onPlayAt(onPhone.itemId, resumeMs)
                                                 // A version picked among several.
                                                 versions.size > 1 && version != null ->
                                                     onPlayVersion(itemId, version.fileId)
@@ -1000,13 +1054,13 @@ fun ItemDetailScreen(
                                     // Multi-file items (audiobooks with
                                     // chapters) would need a per-file picker,
                                     // scoped out for v1 of offline.
-                                    version?.takeIf { downloadsOffered }?.let { v ->
+                                    download?.let { dl ->
                                         Spacer(Modifier.width(8.dp))
                                         DownloadButton(
-                                            state = downloadStates[v.fileId] ?: DownloadButtonState.NotDownloaded,
+                                            state = dl.state,
                                             pending = ui.downloadPending,
-                                            onDownload = { vm.requestDownload(itemId, v) },
-                                            onDelete = { vm.deleteDownload(v.fileId) },
+                                            onDownload = { dl.version?.let { vm.requestDownload(dl.itemId, it) } },
+                                            onDelete = { vm.deleteDownload(dl.fileId) },
                                         )
                                     }
                                 }

@@ -61,7 +61,11 @@ import tv.onscreen.mobile.playback.StreamTokenVault
 import tv.onscreen.mobile.trickplay.TrickplayVtt
 import javax.inject.Inject
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import tv.onscreen.mobile.data.home.ItemServers
+import java.io.IOException
 
 sealed class PlaybackSource {
     /** [container]: the container of what [url] serves when it isn't the
@@ -297,8 +301,18 @@ class PlayerViewModel @Inject constructor(
 
     /** Whether to gate video playback behind a "you're on cellular,
      *  continue?" confirmation. Reads the user pref; PlayerScreen
-     *  pairs this with a connectivity check before deciding. */
-    suspend fun shouldWarnCellular(): Boolean = playbackPrefs.getWarnOnCellularStream()
+     *  pairs this with a connectivity check before deciding. Not for what
+     *  doesn't go over the network that everything else takes: a download,
+     *  and the box at home, reached over a Wi-Fi without internet. */
+    suspend fun shouldWarnCellular(source: PlaybackSource): Boolean {
+        val url = when (source) {
+            is PlaybackSource.DirectPlay -> source.url
+            is PlaybackSource.Hls -> source.playlistUrl
+        }
+        if (url.startsWith("file:")) return false
+        if (withContext(Dispatchers.IO) { StreamTokenVault.overHome(url) } != null) return false
+        return playbackPrefs.getWarnOnCellularStream()
+    }
 
     /** Per-session sprite-sheet cache. Trickplay sheets are typically
      *  10x10 grids of small JPGs, so the whole movie's worth is just a
@@ -897,7 +911,7 @@ class PlayerViewModel @Inject constructor(
                 // a leaf before doing anything else.
                 var resolvedId = itemId
                 var item = try {
-                    itemRepo.getItem(resolvedId)
+                    fetch(resolvedId)
                 } catch (e: Exception) {
                     // Offline path: server unreachable, but the user
                     // may have downloaded this exact item. Look in the
@@ -915,7 +929,7 @@ class PlayerViewModel @Inject constructor(
                     // Such errors fall through to the catch below and surface
                     // the restricted / not-found message instead.
                     if (isServerRefusal(e)) throw e
-                    val offline = playFromLocalIfDownloaded(resolvedId)
+                    val offline = playFromLocalIfDownloaded(resolvedId, startAtMs)
                     if (offline != null) return@launch
                     throw e
                 }
@@ -1501,6 +1515,19 @@ class PlayerViewModel @Inject constructor(
                 ?: START_FAILED_MESSAGE
         }
 
+    /** The item to play. While the box at home is in use a download is the
+     *  other server's, which is often away just then: the film is on the phone
+     *  already, so that one has only a moment to answer. */
+    private suspend fun fetch(itemId: String): ItemDetail {
+        if (itemServers?.isElsewhere(itemId) != true || !isDownloaded(itemId)) return itemRepo.getItem(itemId)
+        return withTimeoutOrNull(ELSEWHERE_MS) { itemRepo.getItem(itemId) } ?: throw IOException("The main server doesn't answer")
+    }
+
+    private suspend fun isDownloaded(itemId: String): Boolean {
+        downloads.store.load()
+        return downloads.store.state.value.entries.any { it.item_id == itemId && it.status == "completed" }
+    }
+
     /** Offline fallback: walk the download manifest for a completed
      *  entry whose item_id matches [itemId], and if one exists, build
      *  a minimal PlayerUiState pointing at the on-disk file. Returns
@@ -1510,7 +1537,7 @@ class PlayerViewModel @Inject constructor(
      *  The synthesised ItemFile carries no audio/subtitle stream
      *  metadata since the manifest doesn't store it — pickers just
      *  hide the buttons, which matches Plex's offline-mode UI. */
-    private suspend fun playFromLocalIfDownloaded(itemId: String): PlayerUiState? {
+    private suspend fun playFromLocalIfDownloaded(itemId: String, startAtMs: Long?): PlayerUiState? {
         downloads.store.load()
         val entry = downloads.store.state.value.entries.firstOrNull {
             it.item_id == itemId && it.status == "completed"
@@ -1560,7 +1587,7 @@ class PlayerViewModel @Inject constructor(
         )
         val state = PlayerUiState(
             loading = false,
-            source = PlaybackSource.DirectPlay("file://${localFile.absolutePath}", 0L),
+            source = PlaybackSource.DirectPlay("file://${localFile.absolutePath}", startAtMs?.coerceAtLeast(0L) ?: 0L),
             item = syntheticItem,
             videoSpeed = wantedSpeed,
         )
@@ -2550,6 +2577,9 @@ private val PARENT_ART_TYPES = setOf("track", "audiobook_chapter", "podcast_epis
  *  width. The album and book pages ask the same, so the player finds the
  *  cover they showed in the image cache. */
 private const val ARTWORK_WIDTH = 1080
+
+/** How long the server that isn't in use has to answer for a download. */
+private const val ELSEWHERE_MS = 4_000L
 
 /** A failed start that carries no message of its own. */
 internal val START_FAILED_MESSAGE: UiText = UiText.res(R.string.player_start_failed)
