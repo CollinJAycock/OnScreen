@@ -10,7 +10,7 @@
   import { externalPortError } from '#lib/remoteAccess.ts';
   import LinkSharing from '#lib/components/LinkSharing.svelte';
   import Outposts from '#lib/components/Outposts.svelte';
-  import { linkProblem, linkProblemReason, linkStateLabel, linkTone, portState } from '#lib/linkedServers.ts';
+  import { linkProblem, linkProblemReason, linkStateLabel, linkTone, portState, webAddress, withWebAddress } from '#lib/linkedServers.ts';
 
   let loading = $state(true);
   let error = $state('');
@@ -43,6 +43,12 @@
   let timer: ReturnType<typeof setInterval> | null = null;
 
   const lines = (s: string) => s.split(/[\n,]/).map((a) => a.trim()).filter(Boolean);
+  // Where the page is open is this server's web address, unless that is inside the home.
+  let web = $state('');
+  const throughWeb = $derived(lines(addresses).some((a) => /^https:\/\//i.test(a)));
+  function chooseWeb(on: boolean) {
+    addresses = withWebAddress(lines(addresses), web, on).join('\n');
+  }
   const portErr = $derived(externalPortError(externalPort ?? 0, $i18n));
   const dirty = $derived.by(() => {
     if (!view) return false;
@@ -62,6 +68,7 @@
     name = v.settings.name || v.suggested_name || '';
     accept = v.settings.accept;
     addresses = v.settings.addresses.join('\n');
+    web = webAddress(v.settings.addresses, location.origin);
     mapPort = v.settings.map_port;
     externalPort = v.settings.external_port || null;
   }
@@ -251,11 +258,19 @@
 
         <label class="check">
           <input type="checkbox" bind:checked={accept} disabled={saving} />
-          <span>{$i18n('settings.links.accept')}<span class="hint block">{$i18n('settings.links.acceptHint', { port: String(view.listen_port) })}</span></span>
+          <span>{$i18n('settings.links.accept')}<span class="hint block">{$i18n('settings.links.acceptHint')}</span></span>
         </label>
 
         {#if accept}
           <div class="sub">
+            {#if web || throughWeb}
+              <label class="check">
+                <input type="checkbox" checked={throughWeb} onchange={(e) => chooseWeb(e.currentTarget.checked)} disabled={saving} />
+                <span>{$i18n('settings.links.web', { address: webAddress(lines(addresses), '') || web })}<span class="hint block">{$i18n('settings.links.webHint')}</span></span>
+              </label>
+            {:else}
+              <p class="hint">{$i18n('settings.links.webElsewhere')}</p>
+            {/if}
             <label class="field">
               {$i18n('settings.links.addresses')}
               <textarea rows="2" bind:value={addresses} disabled={saving} placeholder="home.example.net"></textarea>
@@ -263,7 +278,7 @@
             </label>
             <label class="check">
               <input type="checkbox" bind:checked={mapPort} disabled={saving} />
-              <span>{$i18n('settings.links.mapPort')}</span>
+              <span>{$i18n('settings.links.mapPort')}<span class="hint block">{$i18n('settings.links.portHint', { port: String(view.listen_port) })}</span></span>
             </label>
             <label class="field narrow">
               {$i18n('settings.links.externalPort')}

@@ -66,10 +66,11 @@ requests then flow both ways over that connection.
 
 | The two homes | Works | How |
 |---|---|---|
+| One has a web address (a reverse proxy, a Cloudflare Tunnel) | Yes | The other connects through it |
 | Both can open a port | Yes | Either connects |
 | One can; the other can't (provider's shared address, strict router) | Yes | The closed one connects to the open one and stays connected |
 | Neither, but one accepts IPv6 connections | Yes, if the other has IPv6 | An IPv6 firewall rule counts as an open port |
-| Neither, and no IPv6 | **No**, in the first release | Say so while linking, and explain what either home could change: a port rule, IPv6, or asking the provider for a public address |
+| None of these | **No** | Say so while linking, and explain what either home could change: a web address, a port rule, IPv6, or asking the provider for a public address |
 
 **No VPN.** The link is one ordinary encrypted connection between the two
 servers, like a browser's to a website. Neither home installs anything else or
@@ -146,10 +147,16 @@ containers such as ddclient.
   When both connect at once, one connection is kept by a fixed rule.
 - **Kept alive** by a ping every 30 seconds, 10 while something is playing.
   Retries start at 1 second and slow to 1 minute.
-- **It must reach OnScreen untouched.** A web proxy (nginx's `http` block,
-  Cloudflare's proxy or Tunnel) ends the TLS connection itself, so the link
-  can't pass through one. Forward the port, or proxy it as plain TCP.
-  Cloudflare also restricts video on its CDN to paid services.
+- **Two ways in.** The link port must reach OnScreen untouched: forward it, or
+  proxy it as plain TCP. A web proxy (nginx's `http` block, Cloudflare's proxy
+  or Tunnel) ends the TLS connection itself. For those there is the server's web
+  address: the other server opens a WebSocket at `/link/connect`, and the same
+  TLS connection, with the same keys on both ends, runs inside it
+  (`internal/link/web.go`). What is in between sees who is connected, when, and
+  how much they send, but not what. Added 2026-12-31.
+- **Direct first.** Where a server has both, others are told the direct
+  addresses first: a way around costs time, and Cloudflare restricts video on
+  its CDN to paid services.
 - **HA:** the node holding the master lock runs the links; the others go
   through it (`internal/link/relay.go`). It says in Valkey where it is, and
   their requests are signed with a key made from `SECRET_KEY`.

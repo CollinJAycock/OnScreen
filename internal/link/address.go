@@ -20,9 +20,13 @@ const DefaultPort = 7369
 var ErrAddressInvalid = errors.New("link: not a host name or address, with an optional port")
 
 // NormalizeAddress turns "home.example.net", "203.0.113.7:7400" or an IPv6
-// address, bracketed or not, into host:port.
+// address, bracketed or not, into host:port, and a server's web address
+// ("https://films.example.net/") into its shortest form.
 func NormalizeAddress(s string) (string, error) {
 	s = strings.TrimSpace(s)
+	if len(s) <= maxAddressLen && strings.Contains(s, "://") && !strings.ContainsAny(s, "% \t\r\n") {
+		return normalizeWeb(s)
+	}
 	if s == "" || len(s) > maxAddressLen || strings.ContainsAny(s, "/@?#% \t\r\n") {
 		return "", ErrAddressInvalid
 	}
@@ -109,7 +113,10 @@ func publicOnly(addrs []string) []string {
 		if err != nil || seen[n] {
 			continue
 		}
-		host, _, _ := net.SplitHostPort(n)
+		if isWeb(n) && !IsWebAddress(n) {
+			continue // not without a certificate
+		}
+		host := AddressHost(n)
 		if ip, err := netip.ParseAddr(host); err == nil && !IsPublicIP(ip) {
 			continue
 		} else if err != nil && (host == "localhost" || !strings.Contains(host, ".")) {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -277,7 +276,10 @@ func ownAddress(s string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	host, _, _ := net.SplitHostPort(n)
+	if strings.Contains(n, "://") && !link.IsWebAddress(n) {
+		return "", errLinkAddressPlain
+	}
+	host := link.AddressHost(n)
 	if ip, err := netip.ParseAddr(host); err == nil {
 		if !link.IsPublicIP(ip) {
 			return "", errLinkAddressLocal
@@ -285,10 +287,16 @@ func ownAddress(s string) (string, error) {
 	} else if !strings.Contains(host, ".") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".lan") {
 		return "", errLinkAddressLocal
 	}
-	return strings.ToLower(strings.TrimSpace(s)), nil
+	if link.IsWebAddress(n) {
+		return n, nil
+	}
+	return strings.ToLower(strings.TrimSpace(s)), nil // without the port, which can change
 }
 
-var errLinkAddressLocal = errors.New("address only works inside this home")
+var (
+	errLinkAddressLocal = errors.New("address only works inside this home")
+	errLinkAddressPlain = errors.New("a web address has to begin with https://")
+)
 
 // UpdateSettings handles PUT /api/v1/admin/links/settings.
 func (h *LinksHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
@@ -313,6 +321,9 @@ func (h *LinksHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		clean, err := ownAddress(a)
 		switch {
+		case errors.Is(err, errLinkAddressPlain):
+			respond.Fail(w, r, http.StatusUnprocessableEntity, "LINK_ADDRESS_INVALID", "links.addressPlain", map[string]any{"address": a})
+			return
 		case errors.Is(err, errLinkAddressLocal):
 			respond.Fail(w, r, http.StatusUnprocessableEntity, "LINK_ADDRESS_LOCAL", "links.addressLocal", map[string]any{"address": a})
 			return

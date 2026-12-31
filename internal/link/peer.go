@@ -265,7 +265,7 @@ func candidates(p Peer) []candidate {
 
 // worse keeps the more informative of two reasons.
 func worse(a, b string) string {
-	rank := map[string]int{ReasonNoAddress: 0, ReasonUnreachable: 1, ReasonNotOnScreen: 2, ReasonWrongServer: 3, ReasonRefused: 4, ReasonRemoved: 5}
+	rank := map[string]int{ReasonNoAddress: 0, ReasonUnreachable: 1, ReasonNotOnScreen: 2, ReasonNoWebSocket: 3, ReasonWrongServer: 4, ReasonRefused: 5, ReasonRemoved: 6}
 	if rank[b] > rank[a] {
 		return b
 	}
@@ -688,7 +688,6 @@ func (m *Manager) testPort(ctx context.Context, fp Fingerprint, addrs []string) 
 
 // accept runs the link port.
 func (m *Manager) accept(ctx context.Context, ln net.Listener) {
-	conf := listenTLS(m.id)
 	for {
 		raw, err := ln.Accept()
 		if err != nil {
@@ -713,20 +712,24 @@ func (m *Manager) accept(ctx context.Context, ln net.Listener) {
 			_ = raw.Close()
 			continue
 		}
-		go func() {
-			t := tls.Server(raw, conf)
-			hctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
-			err := t.HandshakeContext(hctx)
-			cancel()
-			done()
-			if err != nil {
-				_ = raw.Close()
-				m.log.DebugContext(ctx, "linked servers: refused a connection", "from", ap.Addr().String(), "err", err)
-				return
-			}
-			m.accepted(ctx, t)
-		}()
+		go m.shake(ctx, raw, ap.Addr(), done)
 	}
+}
+
+// shake has a caller prove its key, and goes on with whoever could. done ends its place among
+// those who are doing that.
+func (m *Manager) shake(ctx context.Context, raw net.Conn, from netip.Addr, done func()) {
+	t := tls.Server(raw, listenTLS(m.id))
+	hctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	err := t.HandshakeContext(hctx)
+	cancel()
+	done()
+	if err != nil {
+		_ = raw.Close()
+		m.log.DebugContext(ctx, "linked servers: refused a connection", "from", from.String(), "err", err)
+		return
+	}
+	m.accepted(ctx, t)
 }
 
 // accepted decides what a caller that has proven its key may do. Nothing it

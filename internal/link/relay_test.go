@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,8 +43,9 @@ type holds struct {
 	checked []uuid.UUID
 }
 
-func (h *holds) Running() bool                         { return h.yes }
-func (h *holds) Check(_ context.Context, id uuid.UUID) { h.checked = append(h.checked, id) }
+func (h *holds) Running() bool                                           { return h.yes }
+func (h *holds) Check(_ context.Context, id uuid.UUID)                   { h.checked = append(h.checked, id) }
+func (h *holds) ServeWeb(http.ResponseWriter, *http.Request, netip.Addr) {}
 func (h *holds) Do(_ context.Context, _ uuid.UUID, method, path string, header http.Header, body io.Reader) (*http.Response, error) {
 	if !h.yes {
 		return nil, ErrNotConnected

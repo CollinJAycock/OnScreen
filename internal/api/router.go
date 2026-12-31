@@ -291,6 +291,10 @@ func NewRouter(h *Handlers) http.Handler {
 	// The other nodes of this server ask linked servers through the one that is connected to
 	// them. The requests are signed.
 	if h.LinkRelay != nil {
+		// Linked servers connect here when this server's web address is one of its own for
+		// them. Callers prove their keys inside, as on the link port.
+		r.Get(link.WebPath, h.LinkRelay.Connect)
+		r.Get(link.RelayWebPath, h.LinkRelay.ServeConnect)
 		r.HandleFunc(link.RelayPath+"/{id}", func(w http.ResponseWriter, r *http.Request) {
 			id, err := uuid.Parse(chi.URLParam(r, "id"))
 			if err != nil {

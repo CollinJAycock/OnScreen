@@ -107,7 +107,7 @@ one that the TVs in that home play from the box.
 ## 3. The connection
 
 The outpost always calls the main server, so **nothing has to be opened in the
-home**. The main server needs an open port, or IPv6 if the home has that too.
+home**. It connects through the main server's web address, or to its link port.
 This is one row of the table in
 [Who can link](federation-design.md#who-can-link).
 

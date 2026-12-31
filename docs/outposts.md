@@ -10,13 +10,14 @@ titles, also when the internet is down. How it works inside is in
 | Runs | At your place | In their home |
 | Has an admin | Yes, you | No |
 | Accounts | All | Theirs, and their profiles |
-| Port to open in the router | One (7369), or IPv6 on both sides | None |
+| Port to open in the router | None, if it has a web address (https://…) | None |
 
 ## On your server
 
 1. Settings ▸ General ▸ Linked servers: turn it on, and "Let other servers connect
-   here". Your server has to be reachable from outside on port 7369; the page tests
-   that. See [Linked servers](deployment.md#linked-servers).
+   here", and choose how they reach it: through your server's web address, which needs
+   nothing more, or on port 7369. The page says whether it works, once a server has
+   connected. See [Linked servers](deployment.md#linked-servers).
 2. Under **Outposts** on the same page, pick the accounts of the household and who
    looks after the box, and make a setup code. It works once, for 24 hours.
 3. Send them the code. Whoever has it can set up an outpost for those accounts, so

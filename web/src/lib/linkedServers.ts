@@ -49,6 +49,8 @@ export function linkProblemReason(p: LinkedServer['problem'], tx: Translator = g
       return tx('lib.links.wrongServer');
     case 'not_onscreen':
       return tx('lib.links.notOnScreen');
+    case 'no_websocket':
+      return tx('lib.links.noWebSocket');
     default:
       return '';
   }
@@ -93,6 +95,24 @@ export function sharingState(l: LinkTheirLibrary, tx: Translator = get(i18n)): s
   if (!l.library_id) return titles;
   if (l.state === 'failed') return tx('lib.links.stateFailed');
   return l.synced_at ? titles : tx('lib.links.stateCopying');
+}
+
+const isWebAddress = (a: string) => /^https:\/\//i.test(a.trim());
+
+/** The web address that others may connect through: the one entered, or else where this page is open, if that can be reached from outside. */
+export function webAddress(addresses: readonly string[], origin: string): string {
+  const entered = addresses.find(isWebAddress);
+  if (entered) return entered.trim();
+  if (!isWebAddress(origin)) return '';
+  const host = new URL(origin).hostname;
+  const name = host.includes('.') && !/\.(local|lan|home|internal)$/.test(host) && !/^[\d.]+$/.test(host);
+  return name ? origin : '';
+}
+
+/** The addresses with the web address among them, or without any. */
+export function withWebAddress(addresses: readonly string[], web: string, on: boolean): string[] {
+  const others = addresses.filter((a) => !isWebAddress(a));
+  return on && web ? [web, ...others] : others;
 }
 
 /** Whether 100.64.0.0/10, a private range or loopback: not reachable from outside. */
