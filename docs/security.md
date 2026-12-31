@@ -1053,6 +1053,12 @@ re-read the real admin's session.
   server, and a symbolic link in a library folder is followed only to the file that the
   scan found media in, as for streams. A copy that is cut short goes on only if the file is
   still the same one, and is compared with the original at the end.
+- **The apps of a household learn where its outpost is** from the main server
+  (`GET /api/v1/outposts/home`): addresses in private networks only, whatever the box says,
+  and a key with which the box proves that it is the one (HMAC-SHA256 over a number that the
+  app made up). An app says nothing about itself before that. The key gives no access to
+  anything. In the home the apps speak plain HTTP, so somebody in the same network can read
+  along, as with any server that is used at its local address.
 - **Only the person who looks after a box picks what it keeps.** The main server checks
   that for each change, whether it comes from the box or from its own pages, and that they
   may see the title. What somebody has watched isn't shown to them.

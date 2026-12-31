@@ -52,6 +52,7 @@ func (k *Keeper) tick(ctx context.Context) {
 	if report {
 		k.news, k.told = false, now
 	}
+	home := online && (came || now.Sub(k.homeTold) >= homeEvery)
 	k.mu.Unlock()
 
 	if save {
@@ -73,6 +74,9 @@ func (k *Keeper) tick(ctx context.Context) {
 	}
 	if report {
 		k.report(ctx)
+	}
+	if home {
+		k.tellHome(ctx)
 	}
 }
 

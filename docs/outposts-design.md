@@ -257,8 +257,34 @@ the design assumes that whoever has it can read everything on it.
 | **Backup** | None needed. A new box fetches everything again; only history that wasn't sent yet is lost |
 | **Updates** | The admin sees each outpost's version. The main server works with outposts one minor version behind, and says when one is too old |
 
-TVs find it by themselves through the existing search on the local network,
-which needs host networking in Docker.
+### Finding it
+
+Settled 2026-12-31. (Until then this said that the apps find it through a search on the local
+network. The server answers one, but no app ever sent it, and the apps for LG and Samsung TVs
+can't.)
+
+**The main server tells the apps.** An app is signed in there. It asks for the outposts of its
+household (`GET /api/v1/outposts/home`) and hears where each is in the home: the addresses at
+which devices have reached it, and the box's own if it knows it.
+
+1. **Is it the right one?** Somebody else's device can have that address on another network. So
+   the app makes up a number, and the box proves with a key that only it and the apps of its
+   household have that it is the one (`internal/linkshare/home.go`). Until then the app says
+   nothing about itself. This keeps an app from talking to the wrong device. It doesn't protect
+   against somebody in the same network who reads along or stands in between: in the home the
+   apps speak plain HTTP, as with any address that is typed in.
+2. **Signing in** takes a code that the box makes and the app approves on the main server,
+   where it is signed in. Nobody types anything.
+3. **From then on** the app tries the box first, for a second or two, and otherwise uses the
+   main server. It remembers the box, so it finds it without internet too.
+4. **Never another person:** the app changes between the two only as the same person. Somebody
+   who switched to a child's profile on the box doesn't end up in the parent's account.
+
+**When a device can't reach the box** it isn't worse off than without one, but has nothing when
+the internet is down. So it isn't kept quiet: a device that is in the same home (by the public
+address of both) and gets no answer says so, and the page of the box names it, with the usual
+reasons: the firewall of the computer it runs on, or Wi-Fi that keeps devices apart. There is no
+way around those. A TV app can only open connections, so the box has to accept one.
 
 ## Phases
 

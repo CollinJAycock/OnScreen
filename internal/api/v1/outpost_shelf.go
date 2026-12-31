@@ -35,6 +35,9 @@ type ShelfKeeper interface {
 	ForgetDevice(ctx context.Context, id uuid.UUID) (bool, error)
 	NewDisk(ctx context.Context) error
 	Saw(ctx context.Context, platform, name, address, caps string)
+	SawAt(ctx context.Context, address string)
+	AtHome(ctx context.Context) (linkshare.HomeInfo, error)
+	Prove(nonce string) (string, bool)
 }
 
 // ShelfHandler serves an outpost's page about itself: what it keeps, for anybody of the
@@ -65,6 +68,9 @@ func (h *ShelfHandler) NoteDevice(next http.Handler) http.Handler {
 				address = c.IP.String()
 			}
 			h.keeper.Saw(r.Context(), c.Platform, c.ClientName, address, caps)
+			if r.TLS == nil && c.IP != nil && (c.IP.IsPrivate() || c.IP.IsLoopback()) {
+				h.keeper.SawAt(r.Context(), "http://"+r.Host)
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -133,6 +139,25 @@ type shelfDeviceDTO struct {
 	Fails    []shelfTitleDTO `json:"fails"`
 }
 
+// Hello handles GET /api/v1/outpost/hello?nonce=: an app that is signed in on the main server
+// asks whether this is the outpost of its household, before it says anything about itself.
+func (h *ShelfHandler) Hello(w http.ResponseWriter, r *http.Request) {
+	proof, ok := h.keeper.Prove(r.URL.Query().Get("nonce"))
+	if !ok {
+		respond.BadRequest(w, r, "nonce has to be 32 to 128 hexadecimal digits")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	respond.Success(w, r, map[string]string{"proof": proof})
+}
+
+type shelfHomeDTO struct {
+	// Addresses are where devices in the home reach it.
+	Addresses []string `json:"addresses"`
+	// Misses are the ones that couldn't.
+	Misses []linkshare.Miss `json:"misses"`
+}
+
 type shelfRulesDTO struct {
 	Bytes *int64 `json:"bytes"`
 	From  *int16 `json:"from"`
@@ -173,6 +198,8 @@ type shelfDTO struct {
 	Addresses []string `json:"addresses,omitempty"`
 	// Picks is what was picked, for the caretaker. nil: that can't be asked right now.
 	Picks []pickDTO `json:"picks"`
+	// Home is for the caretaker.
+	Home *shelfHomeDTO `json:"home,omitempty"`
 }
 
 func (h *ShelfHandler) main(ctx context.Context) (link.Peer, error) {
@@ -236,6 +263,15 @@ func (h *ShelfHandler) Get(w http.ResponseWriter, r *http.Request) {
 	if caretaker {
 		if picks, err := h.keeper.Picks(r.Context(), claims.UserID, sees); err == nil {
 			out.Picks = toPicks(picks)
+		}
+		home, err := h.keeper.AtHome(r.Context())
+		if err != nil {
+			respond.ServerError(w, r, h.logger, err, "say where the outpost is")
+			return
+		}
+		out.Home = &shelfHomeDTO{Addresses: orEmpty(home.Addresses), Misses: home.Misses}
+		if out.Home.Misses == nil {
+			out.Home.Misses = []linkshare.Miss{}
 		}
 	}
 	respond.Success(w, r, out)

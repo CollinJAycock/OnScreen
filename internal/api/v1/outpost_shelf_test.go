@@ -32,6 +32,7 @@ type fakeKeeper struct {
 	picks     []linkshare.Pick
 	lists     []uuid.UUID
 	rest      int
+	at        []string
 	pins      map[uuid.UUID]bool
 	saw       []string
 	labels    []string
@@ -85,6 +86,11 @@ func (k *fakeKeeper) LabelDevice(_ context.Context, _ uuid.UUID, label string) (
 }
 func (k *fakeKeeper) ForgetDevice(context.Context, uuid.UUID) (bool, error) { return false, nil }
 func (k *fakeKeeper) NewDisk(context.Context) error                         { k.newDisks++; return nil }
+func (k *fakeKeeper) SawAt(_ context.Context, address string)               { k.at = append(k.at, address) }
+func (k *fakeKeeper) AtHome(context.Context) (linkshare.HomeInfo, error) {
+	return linkshare.HomeInfo{Addresses: []string{"http://192.168.1.20:7070"}, Misses: []linkshare.Miss{{Device: "TV"}}}, nil
+}
+func (k *fakeKeeper) Prove(nonce string) (string, bool) { return "proof of " + nonce, nonce != "" }
 func (k *fakeKeeper) Saw(_ context.Context, platform, name, address, _ string) {
 	k.saw = append(k.saw, platform+"|"+name+"|"+address)
 }
@@ -109,6 +115,7 @@ func TestShelf(t *testing.T) {
 	r := chi.NewRouter()
 	r.Use(h.NoteDevice)
 	r.Get("/shelf", h.Get)
+	r.Get("/hello", h.Hello)
 	r.Put("/rules", h.SetRules)
 	r.Put("/pins/{id}", h.Pin)
 	r.Delete("/pins/{id}", h.Unpin)
@@ -153,6 +160,9 @@ func TestShelf(t *testing.T) {
 		if v.Data.Caretaker != caretaker || (v.Data.Addresses != nil) != caretaker || (v.Data.Devices[0].Address != "") != caretaker || v.Data.Main != "Main" {
 			t.Errorf("caretaker %v: %s", caretaker, got)
 		}
+		if (v.Data.Home != nil) != caretaker || caretaker && (len(v.Data.Home.Addresses) != 1 || v.Data.Home.Misses[0].Device != "TV") {
+			t.Errorf("caretaker %v, where it is: %+v", caretaker, v.Data.Home)
+		}
 		if v.Data.Picks != nil {
 			t.Error("there are picks, and nobody could be asked about them")
 		}
@@ -160,8 +170,14 @@ func TestShelf(t *testing.T) {
 			t.Errorf("the page leaves out %v: it is about what isn't kept, too", k.sees.Blocked)
 		}
 	}
-	if len(k.saw) != 2 || k.saw[0] != "roku|Roku|192.168.1.9" {
-		t.Errorf("devices: %v", k.saw)
+	if len(k.saw) != 2 || k.saw[0] != "roku|Roku|192.168.1.9" || len(k.at) != 2 || k.at[0] != "http://example.com" {
+		t.Errorf("devices: %v at %v", k.saw, k.at)
+	}
+	if code, got := call(uuid.Nil, "GET", "/hello?nonce=12", ""); code != http.StatusOK || !strings.Contains(got, `"proof":"proof of 12"`) {
+		t.Errorf("an app asks who it is: %d %s", code, got)
+	}
+	if code, _ := call(uuid.Nil, "GET", "/hello", ""); code != http.StatusBadRequest {
+		t.Errorf("without a question: %d", code)
 	}
 
 	k.picks = []linkshare.Pick{{ShelfTitle: linkshare.ShelfTitle{ID: film, Title: "Lost", Type: "show"}, Total: 9, Here: 3}, {ShelfTitle: linkshare.ShelfTitle{Title: "Trip"}, Playlist: true}}

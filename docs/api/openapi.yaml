@@ -420,6 +420,69 @@ paths:
       responses:
         '204': { description: Done. }
 
+  /api/v1/outpost/hello:
+    get:
+      summary: Ask an outpost to prove that it is the one
+      description: |
+        For apps, before they say anything to an address in the home. `proof` is
+        HMAC-SHA256 over the text `onscreen outpost at home`, a line break and the
+        nonce, with the `key` from `GET /api/v1/outposts/home` (its 32 bytes, not the
+        text), in lower-case hexadecimal. Anything else at that address is another server.
+      tags: [System]
+      security: []
+      parameters:
+        - { name: nonce, in: query, required: true, schema: { type: string, pattern: '^[0-9a-f]{32,128}$' }, description: Made up by the app for each question. }
+      responses:
+        '200':
+          description: Its proof.
+          content:
+            application/json:
+              schema: { type: object, properties: { data: { type: object, properties: { proof: { type: string } } } } }
+        '400': { description: No nonce, or not one like this. }
+
+  /api/v1/outposts/home:
+    get:
+      summary: Where the outposts of the caller's household are in the home
+      description: |
+        On a main server. An app at home uses the outpost: it checks one of the `addresses`
+        with `GET /api/v1/outpost/hello` there, and signs in with a code of the outpost
+        (`POST /api/v1/auth/pair/code` there) that it approves here
+        (`POST /api/v1/auth/pair/claim`).
+      tags: [System]
+      responses:
+        '200':
+          description: Often none.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:        { type: string, format: uuid }
+                        name:      { type: string }
+                        addresses: { type: array, items: { type: string }, example: ['http://192.168.1.20:7070'], description: Only private addresses. }
+                        key:       { type: string, description: What the outpost proves with that it is this one. }
+                        near:      { type: boolean, nullable: true, description: 'Whether the caller is in the same home, by the public address of both. null: that can''t be told.' }
+
+  /api/v1/outposts/{id}/missed:
+    post:
+      summary: Say that the caller is at home and couldn't reach an outpost there
+      description: The page of the outpost names the device then. Not noted while `near` isn't true.
+      tags: [System]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { address: { type: string } } }
+      responses:
+        '204': { description: Noted, or not at home. }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /api/v1/outposts:
     get:
       summary: The outposts the caller looks after
@@ -10704,6 +10767,15 @@ components:
         caretaker: { type: boolean, description: The caller looks after this outpost. }
         main:      { type: string }
         addresses: { type: array, items: { type: string } }
+        home:
+          type: object
+          description: For the caretaker.
+          properties:
+            addresses: { type: array, items: { type: string }, description: Where devices in the home reach it. }
+            misses:
+              type: array
+              description: Devices that are at home and couldn't reach it.
+              items: { type: object, properties: { device: { type: string }, address: { type: string }, at: { type: string, format: date-time } } }
         picks:
           type: array
           nullable: true

@@ -54,8 +54,20 @@ docker compose -f docker-compose.outpost.yml up -d
 ```
 
 Then open `http://<address of the box>:7070` on the same network and paste the code.
-A minute later everybody of the household can sign in, and the apps find the box by
-themselves on that network.
+A minute later everybody of the household can sign in there.
+
+**Check that your devices reach it,** now and not when the internet is down: open the same
+address on a phone, on the same Wi-Fi. If nothing answers, it is most often the firewall of the
+computer that the box runs on. Allow the port for your own network, for example with ufw on
+Ubuntu: `sudo ufw allow from 192.168.1.0/24 to any port 7070 proto tcp`. Raspberry Pi OS and
+Debian have none that is active unless you set one up. Guest Wi-Fi, and Wi-Fi with "client
+isolation", keeps devices apart as well.
+
+**In the apps there is nothing to enter.** An app that is signed in to your server hears from it
+where the box is, and uses it by itself at home. Away from home, or when the box doesn't answer,
+it uses your server. If a device is at home and can't reach the box, the page "At home" on the
+box names it. This needs the version of the app that comes with v3.3; until then, choose "Change
+server" in the app and enter the address of the box.
 
 Don't turn an existing server into an outpost: use a new, empty one.
 

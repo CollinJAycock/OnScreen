@@ -44,6 +44,7 @@
     no_room: 'outpost.problem.noRoom', changed: 'outpost.problem.changed', unreadable: 'outpost.problem.unreadable',
     damaged: 'outpost.problem.damaged', disk: 'outpost.problem.disk', connection: 'outpost.problem.connection',
   };
+  const portOf = (address: string) => /:(\d+)$/.exec(address)?.[1] ?? '80';
   const deviceName = (d: ShelfDevice) => d.label || d.name;
 
   function fill(s: Shelf) {
@@ -236,6 +237,26 @@
       </section>
     {/if}
 
+    {#if s.home}
+      {@const at = s.home}
+      <section>
+        <h2>{$i18n('outpost.reach')}</h2>
+        {#if at.addresses.length}<p>{$i18n('outpost.reachAt', { addresses: at.addresses.join(', '), main: s.main })}</p>
+        {:else}<p>{$i18n('outpost.reachUnknown')}</p>{/if}
+        {#if at.misses.length}
+          <div class="notice" role="alert">
+            <p>{$i18n('outpost.misses', { main: s.main })}</p>
+            <ul class="misses">
+              {#each at.misses as m (m.device)}<li>{$i18n('outpost.missed', { device: m.device, when: when(m.at) })}</li>{/each}
+            </ul>
+            <p class="hint">{$i18n('outpost.missesWhy', { port: portOf(at.misses[0].address) })}</p>
+          </div>
+        {:else if at.addresses.length && s.devices.length < 2}
+          <p class="warn">{$i18n('outpost.reachNobody', { address: at.addresses[0] })}</p>
+        {/if}
+      </section>
+    {/if}
+
     <section>
       <h2>{$i18n('outpost.kept')}</h2>
       {#if !s.caretaker}<p class="hint">{$i18n('outpost.keptHint')}</p>{/if}
@@ -316,6 +337,7 @@
   .bar span { display: block; height: 100%; background: var(--accent); }
   .now { color: var(--text-primary); }
   ul { list-style: none; margin: 0.5rem 0 0; padding: 0; }
+  .misses { margin: 0.3rem 0 0.5rem; padding-left: 1.1rem; list-style: disc; font-size: 0.86rem; }
   .titles { max-height: 22rem; overflow-y: auto; }
   .titles li { display: flex; gap: 0.8rem; align-items: baseline; padding: 0.35rem 0; border-top: 1px solid var(--border); font-size: 0.85rem; }
   .titles .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }

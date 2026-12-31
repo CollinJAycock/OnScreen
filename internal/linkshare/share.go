@@ -148,6 +148,7 @@ func (s *Share) Handler(p link.Peer) http.Handler {
 		mux.HandleFunc("POST "+pathWanted, func(w http.ResponseWriter, r *http.Request) { s.wanted(w, r, p) })
 		mux.HandleFunc("POST "+pathPins, func(w http.ResponseWriter, r *http.Request) { s.pins(w, r, p) })
 		mux.HandleFunc("POST "+pathReport, func(w http.ResponseWriter, r *http.Request) { s.report(w, r, p) })
+		mux.HandleFunc("POST "+pathHome, func(w http.ResponseWriter, r *http.Request) { s.home(w, r, p) })
 		mux.HandleFunc("GET "+pathItems+"/{id}/files", func(w http.ResponseWriter, r *http.Request) { s.titleFiles(w, r, p) })
 		mux.HandleFunc("GET "+pathItems+"/{id}/seek/{name}", func(w http.ResponseWriter, r *http.Request) { s.thumb(w, r, p) })
 		mux.HandleFunc("GET "+pathFiles+"/{id}/subtitles/{sub}", func(w http.ResponseWriter, r *http.Request) { s.subtitle(w, r, p) })

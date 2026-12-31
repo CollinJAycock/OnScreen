@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/netip"
 	"slices"
 	"sync"
@@ -378,4 +379,16 @@ func linkIdentity(ctx context.Context, s *settings.Service) (*link.Identity, err
 		return nil, err
 	}
 	return link.LoadIdentity(link.StoredIdentity(stored))
+}
+
+// homeAddresses is where an outpost can be reached in the home, as far as it can tell by
+// itself: not when it speaks HTTPS, for which a number in place of a name won't do.
+func homeAddresses(cfg *config.Config) func() []string {
+	return func() []string {
+		_, port, err := net.SplitHostPort(cfg.ListenAddr)
+		if err != nil || cfg.TLSCertFile != "" {
+			return nil
+		}
+		return linkshare.LocalAddress(port)
+	}
 }
