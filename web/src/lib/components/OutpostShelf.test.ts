@@ -63,6 +63,24 @@ describe('OutpostShelf', () => {
     expect(api.takeOffRest).toHaveBeenCalled();
   });
 
+  it('tells the caretaker where devices reach the box, and which could not', async () => {
+    const tv = { id: 'd1', name: 'Chrome on Windows', label: '', platform: 'web', address: '', seen_at: '', fails: [] };
+    start({ caretaker: true, picks: [], devices: [tv], home: { addresses: ['http://192.168.1.20:7070'], misses: [] } });
+    expect(await screen.findByText(/reach it at http:\/\/192\.168\.1\.20:7070/)).toBeTruthy();
+    expect(screen.getByText(/No other device has used this box yet.*open http:\/\/192\.168\.1\.20:7070 on your phone/)).toBeTruthy();
+    cleanup();
+    start({ caretaker: true, picks: [], devices: [tv, { ...tv, id: 'd2' }], home: { addresses: ['http://192.168.1.20:7070'], misses: [{ device: 'LG TV', address: 'http://192.168.1.20:7070', at: '2026-12-31T19:40:00Z' }] } });
+    expect(await screen.findByText(/^LG TV, last tried/)).toBeTruthy();
+    expect(screen.getByText(/allow port 7070 for devices in your home/)).toBeTruthy();
+    expect(screen.queryByText(/No other device has used/)).toBeNull();
+    cleanup();
+    start({ caretaker: true, picks: [], home: { addresses: [], misses: [] } });
+    expect(await screen.findByText(/It isn't known yet where devices/)).toBeTruthy();
+    cleanup();
+    start({ caretaker: true, picks: [], home: { addresses: [], secure: true, misses: [] } });
+    expect(await screen.findByText(/This box speaks HTTPS/)).toBeTruthy();
+  });
+
   it('says how to pick something, and when the list cannot be asked for', async () => {
     start({ caretaker: true, picks: [], kept: [], titles: 0, bytes: 0 });
     expect(await screen.findByText(/Only that is copied, and it stays until you remove it/)).toBeTruthy();

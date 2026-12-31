@@ -19,7 +19,7 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 
 ### Upgrade notes
 
-- **Eight small migrations, and nothing has to be configured.** 00076 to 00083 add
+- **Nine small migrations, and nothing has to be configured.** 00076 to 00084 add
   empty tables and columns for linked servers and outposts, and triggers that do nothing
   for people without an outpost. You can go back to v3.2.1 if you need to, and none of it
   disturbs it there, except with the full server from the Windows

@@ -60,6 +60,12 @@ type Keeper struct {
 	pins    heldPins
 	listed  bool                 // it has taken over what is picked since it started
 	seen    map[string]time.Time // devices already noted
+	at      map[string]time.Time // and addresses
+	misses  []Miss
+	// homeTold is when the main server was last told where this outpost is.
+	homeTold time.Time
+	mine     []string // where it is, as of mineAt
+	mineAt   time.Time
 	// replan: something changed that matters to what is being copied.
 	replan bool
 }
@@ -80,6 +86,11 @@ type KeeperConfig struct {
 	Piece func(link uuid.UUID) int64
 	// Thumbs is the folder of a title's seek pictures.
 	Thumbs func(item uuid.UUID) string
+	// Addresses are where this server can be reached in the home, as far as it can tell by
+	// itself. Optional: it notes where it has been reached.
+	Addresses func() []string
+	// Secure: it speaks HTTPS.
+	Secure bool
 	// Changed is told that lists have changed for everybody.
 	Changed func()
 
@@ -144,7 +155,7 @@ func NewKeeper(s *Syncer, cfg KeeperConfig, log *slog.Logger) *Keeper {
 	if cfg.now == nil {
 		cfg.now = time.Now
 	}
-	k := &Keeper{s: s, cfg: cfg, log: log, wake: make(chan struct{}, 1), started: time.Now(), seen: map[string]time.Time{},
+	k := &Keeper{s: s, cfg: cfg, log: log, wake: make(chan struct{}, 1), started: time.Now(), seen: map[string]time.Time{}, at: map[string]time.Time{},
 		plan: planned{in: map[uuid.UUID]int{}}}
 	k.pace = &pacer{kbps: func(context.Context) int {
 		k.mu.Lock()
@@ -176,10 +187,10 @@ func (k *Keeper) Load(ctx context.Context) error {
 		return fmt.Errorf("read the outpost's settings: %w", err)
 	}
 	k.mu.Lock()
-	defer k.mu.Unlock()
 	k.box, k.speed = box, readSpeed(box.Speed)
 	k.away = time.Duration(box.AwaySeconds) * time.Second
-	return nil
+	k.mu.Unlock()
+	return k.makeHomeKey(ctx)
 }
 
 // Run copies and removes files until ctx ends.
@@ -514,6 +525,10 @@ func (k *Keeper) unlinked(ctx context.Context) {
 	if fresh {
 		return
 	}
+	if err := k.s.q.ForgetOutpostAddresses(ctx); err != nil {
+		k.warn(ctx, "forget where it was", err)
+		return
+	}
 	if err := k.s.q.ResetOutpostBox(ctx); err != nil {
 		k.warn(ctx, "forget the main server", err)
 		return
@@ -524,6 +539,8 @@ func (k *Keeper) unlinked(ctx context.Context) {
 	}
 	k.mu.Lock()
 	k.peer, k.away, k.pins, k.listed = link.Peer{}, 0, heldPins{}, false
+	k.misses, k.mine, k.homeTold = nil, nil, time.Time{}
+	clear(k.at)
 	k.mu.Unlock()
 	k.Kick()
 }

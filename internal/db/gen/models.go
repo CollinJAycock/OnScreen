@@ -645,11 +645,18 @@ type NotificationAgent struct {
 }
 
 type Outpost struct {
-	LinkID      uuid.UUID          `json:"link_id"`
-	LockDays    int32              `json:"lock_days"`
-	Report      []byte             `json:"report"`
-	ReportedAt  pgtype.Timestamptz `json:"reported_at"`
-	HistoryTold int64              `json:"history_told"`
+	LinkID        uuid.UUID          `json:"link_id"`
+	LockDays      int32              `json:"lock_days"`
+	Report        []byte             `json:"report"`
+	ReportedAt    pgtype.Timestamptz `json:"reported_at"`
+	HistoryTold   int64              `json:"history_told"`
+	HomeKey       string             `json:"home_key"`
+	HomeAddresses []string           `json:"home_addresses"`
+}
+
+type OutpostAddress struct {
+	Address string             `json:"address"`
+	SeenAt  pgtype.Timestamptz `json:"seen_at"`
 }
 
 type OutpostBox struct {
@@ -668,6 +675,7 @@ type OutpostBox struct {
 	HistorySent   int64              `json:"history_sent"`
 	HistoryHeard  int64              `json:"history_heard"`
 	HistoryRepeat int64              `json:"history_repeat"`
+	HomeKey       string             `json:"home_key"`
 }
 
 type OutpostCovered struct {
@@ -699,6 +707,14 @@ type OutpostFile struct {
 
 type OutpostHere struct {
 	ItemID uuid.UUID `json:"item_id"`
+}
+
+type OutpostMiss struct {
+	LinkID   uuid.UUID          `json:"link_id"`
+	DeviceID string             `json:"device_id"`
+	Device   string             `json:"device"`
+	Address  string             `json:"address"`
+	MissedAt pgtype.Timestamptz `json:"missed_at"`
 }
 
 type OutpostOff struct {

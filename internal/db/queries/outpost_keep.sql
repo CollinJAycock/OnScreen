@@ -89,6 +89,37 @@ WHERE o.link_id = sqlc.arg(link_id)
   AND (EXISTS (SELECT 1 FROM outpost_covered c WHERE c.link_id = o.link_id AND c.item_id = o.item_id)
        OR o.at < now() - interval '1 hour' AND NOT (o.item_id = ANY (sqlc.arg(have)::uuid[])));
 
+-- name: SaveOutpostHome :exec
+INSERT INTO outposts (link_id, home_key, home_addresses) VALUES (sqlc.arg(link_id), sqlc.arg(home_key), sqlc.arg(home_addresses)::text[])
+ON CONFLICT (link_id) DO UPDATE SET home_key = EXCLUDED.home_key, home_addresses = EXCLUDED.home_addresses
+WHERE (outposts.home_key, outposts.home_addresses) IS DISTINCT FROM (EXCLUDED.home_key, EXCLUDED.home_addresses);
+
+-- name: ListOutpostHomes :many
+-- The outposts that somebody, or the account their profile belongs to, is on, and that have
+-- said where they are.
+SELECT k.id, COALESCE(NULLIF(k.label, ''), k.peer_name)::text AS name, o.home_key, o.home_addresses
+FROM links k JOIN outposts o ON o.link_id = k.id
+WHERE k.kind = 'outpost' AND k.status = 'active' AND o.home_key <> '' AND cardinality(o.home_addresses) > 0
+  AND EXISTS (SELECT 1 FROM link_accounts a JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id WHERE a.link_id = k.id AND u.id = sqlc.arg(user_id))
+ORDER BY 2, k.id;
+
+-- name: NoteOutpostMiss :exec
+-- Whoever is signed in can make up devices, so there is an end to it.
+INSERT INTO outpost_misses (link_id, device_id, device, address)
+SELECT sqlc.arg(link_id)::uuid, sqlc.arg(device_id)::text, sqlc.arg(device)::text, sqlc.arg(address)::text
+WHERE (SELECT count(*) FROM outpost_misses m WHERE m.link_id = sqlc.arg(link_id)::uuid) < 50
+   OR EXISTS (SELECT 1 FROM outpost_misses m WHERE m.link_id = sqlc.arg(link_id)::uuid AND m.device_id = sqlc.arg(device_id)::text)
+ON CONFLICT (link_id, device_id) DO UPDATE SET device = EXCLUDED.device, address = EXCLUDED.address, missed_at = now();
+
+-- name: DropOutpostMiss :exec
+-- It has reached it after all.
+DELETE FROM outpost_misses WHERE link_id = sqlc.arg(link_id) AND device_id = sqlc.arg(device_id);
+
+-- name: ListOutpostMisses :many
+-- The old ones go: whether they still count, nobody knows.
+WITH old AS (DELETE FROM outpost_misses o WHERE o.missed_at < now() - interval '14 days')
+SELECT m.device, m.address, m.missed_at FROM outpost_misses m WHERE m.link_id = sqlc.arg(link_id) AND m.missed_at >= now() - interval '14 days' ORDER BY m.missed_at DESC, m.device, m.device_id;
+
 -- name: ListPlayableUnder :many
 -- What plays among these titles and under them, in the order of the ids and then the
 -- order it is watched in. Specials come after the seasons.
@@ -170,6 +201,18 @@ SELECT * FROM outpost_box;
 -- What the caretaker may set.
 UPDATE outpost_box SET limit_bytes = sqlc.narg(limit_bytes), from_minute = sqlc.narg(from_minute), until_minute = sqlc.narg(until_minute), kbps = sqlc.narg(kbps);
 
+-- name: SetOutpostHomeKey :exec
+UPDATE outpost_box SET home_key = sqlc.arg(home_key);
+
+-- name: ForgetOutpostAddresses :exec
+DELETE FROM outpost_addresses;
+
+-- name: SawOutpostAddress :exec
+INSERT INTO outpost_addresses (address) VALUES (sqlc.arg(address)) ON CONFLICT (address) DO UPDATE SET seen_at = now();
+
+-- name: ListOutpostAddresses :many
+SELECT address, seen_at FROM outpost_addresses WHERE seen_at > now() - interval '60 days' ORDER BY seen_at DESC LIMIT 3;
+
 -- name: SetOutpostDisk :exec
 UPDATE outpost_box SET disk_id = sqlc.arg(disk_id);
 
@@ -185,7 +228,7 @@ UPDATE outpost_box SET lock_days = sqlc.arg(lock_days)::int WHERE lock_days <> s
 -- name: ResetOutpostBox :exec
 -- It has no main server any more: the next one starts afresh.
 UPDATE outpost_box SET lock_days = 60, contact_at = NULL, away_seconds = 0, limit_bytes = NULL, from_minute = NULL, until_minute = NULL, kbps = NULL,
-    history_sent = 0, history_heard = 0, history_repeat = 0;
+    history_sent = 0, history_heard = 0, history_repeat = 0, home_key = '';
 
 -- name: ClearOutpostWanted :exec
 DELETE FROM outpost_wanted;

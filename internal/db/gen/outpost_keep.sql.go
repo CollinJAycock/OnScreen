@@ -235,6 +235,21 @@ func (q *Queries) DropOutpostFiles(ctx context.Context, arg DropOutpostFilesPara
 	return items, nil
 }
 
+const dropOutpostMiss = `-- name: DropOutpostMiss :exec
+DELETE FROM outpost_misses WHERE link_id = $1 AND device_id = $2
+`
+
+type DropOutpostMissParams struct {
+	LinkID   uuid.UUID `json:"link_id"`
+	DeviceID string    `json:"device_id"`
+}
+
+// It has reached it after all.
+func (q *Queries) DropOutpostMiss(ctx context.Context, arg DropOutpostMissParams) error {
+	_, err := q.db.Exec(ctx, dropOutpostMiss, arg.LinkID, arg.DeviceID)
+	return err
+}
+
 const dropOutpostTitle = `-- name: DropOutpostTitle :exec
 WITH room AS (
     UPDATE outpost_titles o SET retry_at = NULL, tries = 0 WHERE o.problem = 'no_room' AND o.item_id <> $1::uuid
@@ -273,6 +288,15 @@ type FailOutpostTitleParams struct {
 // It is tried again: after a minute, and then less and less often.
 func (q *Queries) FailOutpostTitle(ctx context.Context, arg FailOutpostTitleParams) error {
 	_, err := q.db.Exec(ctx, failOutpostTitle, arg.Problem, arg.ItemID)
+	return err
+}
+
+const forgetOutpostAddresses = `-- name: ForgetOutpostAddresses :exec
+DELETE FROM outpost_addresses
+`
+
+func (q *Queries) ForgetOutpostAddresses(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, forgetOutpostAddresses)
 	return err
 }
 
@@ -382,7 +406,7 @@ func (q *Queries) GetFilesToKeep(ctx context.Context, itemID uuid.UUID) ([]GetFi
 
 const getOutpostBox = `-- name: GetOutpostBox :one
 
-SELECT one, lock_days, contact_at, away_seconds, limit_bytes, from_minute, until_minute, kbps, speed, disk_id, clock_fix, clock_at, history_sent, history_heard, history_repeat FROM outpost_box
+SELECT one, lock_days, contact_at, away_seconds, limit_bytes, from_minute, until_minute, kbps, speed, disk_id, clock_fix, clock_at, history_sent, history_heard, history_repeat, home_key FROM outpost_box
 `
 
 // ── On the outpost ───────────────────────────────────────────────────────────
@@ -405,6 +429,7 @@ func (q *Queries) GetOutpostBox(ctx context.Context) (OutpostBox, error) {
 		&i.HistorySent,
 		&i.HistoryHeard,
 		&i.HistoryRepeat,
+		&i.HomeKey,
 	)
 	return i, err
 }
@@ -659,6 +684,30 @@ func (q *Queries) ListFilesOfTitles(ctx context.Context, titles []uuid.UUID) ([]
 	return items, nil
 }
 
+const listOutpostAddresses = `-- name: ListOutpostAddresses :many
+SELECT address, seen_at FROM outpost_addresses WHERE seen_at > now() - interval '60 days' ORDER BY seen_at DESC LIMIT 3
+`
+
+func (q *Queries) ListOutpostAddresses(ctx context.Context) ([]OutpostAddress, error) {
+	rows, err := q.db.Query(ctx, listOutpostAddresses)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []OutpostAddress{}
+	for rows.Next() {
+		var i OutpostAddress
+		if err := rows.Scan(&i.Address, &i.SeenAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOutpostDevices = `-- name: ListOutpostDevices :many
 SELECT id, platform, name, address, caps, label, seen_at FROM outpost_devices WHERE seen_at > now() - interval '60 days' ORDER BY COALESCE(NULLIF(label, ''), name), address, id LIMIT 50
 `
@@ -715,6 +764,80 @@ func (q *Queries) ListOutpostFiles(ctx context.Context, itemID uuid.UUID) ([]Out
 			&i.Hash,
 			&i.Used,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOutpostHomes = `-- name: ListOutpostHomes :many
+SELECT k.id, COALESCE(NULLIF(k.label, ''), k.peer_name)::text AS name, o.home_key, o.home_addresses
+FROM links k JOIN outposts o ON o.link_id = k.id
+WHERE k.kind = 'outpost' AND k.status = 'active' AND o.home_key <> '' AND cardinality(o.home_addresses) > 0
+  AND EXISTS (SELECT 1 FROM link_accounts a JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id WHERE a.link_id = k.id AND u.id = $1)
+ORDER BY 2, k.id
+`
+
+type ListOutpostHomesRow struct {
+	ID            uuid.UUID `json:"id"`
+	Name          string    `json:"name"`
+	HomeKey       string    `json:"home_key"`
+	HomeAddresses []string  `json:"home_addresses"`
+}
+
+// The outposts that somebody, or the account their profile belongs to, is on, and that have
+// said where they are.
+func (q *Queries) ListOutpostHomes(ctx context.Context, userID uuid.UUID) ([]ListOutpostHomesRow, error) {
+	rows, err := q.db.Query(ctx, listOutpostHomes, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListOutpostHomesRow{}
+	for rows.Next() {
+		var i ListOutpostHomesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.HomeKey,
+			&i.HomeAddresses,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOutpostMisses = `-- name: ListOutpostMisses :many
+WITH old AS (DELETE FROM outpost_misses o WHERE o.missed_at < now() - interval '14 days')
+SELECT m.device, m.address, m.missed_at FROM outpost_misses m WHERE m.link_id = $1 AND m.missed_at >= now() - interval '14 days' ORDER BY m.missed_at DESC, m.device, m.device_id
+`
+
+type ListOutpostMissesRow struct {
+	Device   string             `json:"device"`
+	Address  string             `json:"address"`
+	MissedAt pgtype.Timestamptz `json:"missed_at"`
+}
+
+// The old ones go: whether they still count, nobody knows.
+func (q *Queries) ListOutpostMisses(ctx context.Context, linkID uuid.UUID) ([]ListOutpostMissesRow, error) {
+	rows, err := q.db.Query(ctx, listOutpostMisses, linkID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListOutpostMissesRow{}
+	for rows.Next() {
+		var i ListOutpostMissesRow
+		if err := rows.Scan(&i.Device, &i.Address, &i.MissedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1373,6 +1496,32 @@ func (q *Queries) MarkOutpostTitleKept(ctx context.Context, arg MarkOutpostTitle
 	return err
 }
 
+const noteOutpostMiss = `-- name: NoteOutpostMiss :exec
+INSERT INTO outpost_misses (link_id, device_id, device, address)
+SELECT $1::uuid, $2::text, $3::text, $4::text
+WHERE (SELECT count(*) FROM outpost_misses m WHERE m.link_id = $1::uuid) < 50
+   OR EXISTS (SELECT 1 FROM outpost_misses m WHERE m.link_id = $1::uuid AND m.device_id = $2::text)
+ON CONFLICT (link_id, device_id) DO UPDATE SET device = EXCLUDED.device, address = EXCLUDED.address, missed_at = now()
+`
+
+type NoteOutpostMissParams struct {
+	LinkID   uuid.UUID `json:"link_id"`
+	DeviceID string    `json:"device_id"`
+	Device   string    `json:"device"`
+	Address  string    `json:"address"`
+}
+
+// Whoever is signed in can make up devices, so there is an end to it.
+func (q *Queries) NoteOutpostMiss(ctx context.Context, arg NoteOutpostMissParams) error {
+	_, err := q.db.Exec(ctx, noteOutpostMiss,
+		arg.LinkID,
+		arg.DeviceID,
+		arg.Device,
+		arg.Address,
+	)
+	return err
+}
+
 const pinOnOutpost = `-- name: PinOnOutpost :exec
 INSERT INTO outpost_pins (link_id, item_id, collection_id)
 VALUES ($1, $2, $3)
@@ -1463,7 +1612,7 @@ func (q *Queries) PutOutpostFile(ctx context.Context, arg PutOutpostFileParams) 
 
 const resetOutpostBox = `-- name: ResetOutpostBox :exec
 UPDATE outpost_box SET lock_days = 60, contact_at = NULL, away_seconds = 0, limit_bytes = NULL, from_minute = NULL, until_minute = NULL, kbps = NULL,
-    history_sent = 0, history_heard = 0, history_repeat = 0
+    history_sent = 0, history_heard = 0, history_repeat = 0, home_key = ''
 `
 
 // It has no main server any more: the next one starts afresh.
@@ -1495,6 +1644,23 @@ func (q *Queries) SaveOutpostContact(ctx context.Context, arg SaveOutpostContact
 	return err
 }
 
+const saveOutpostHome = `-- name: SaveOutpostHome :exec
+INSERT INTO outposts (link_id, home_key, home_addresses) VALUES ($1, $2, $3::text[])
+ON CONFLICT (link_id) DO UPDATE SET home_key = EXCLUDED.home_key, home_addresses = EXCLUDED.home_addresses
+WHERE (outposts.home_key, outposts.home_addresses) IS DISTINCT FROM (EXCLUDED.home_key, EXCLUDED.home_addresses)
+`
+
+type SaveOutpostHomeParams struct {
+	LinkID        uuid.UUID `json:"link_id"`
+	HomeKey       string    `json:"home_key"`
+	HomeAddresses []string  `json:"home_addresses"`
+}
+
+func (q *Queries) SaveOutpostHome(ctx context.Context, arg SaveOutpostHomeParams) error {
+	_, err := q.db.Exec(ctx, saveOutpostHome, arg.LinkID, arg.HomeKey, arg.HomeAddresses)
+	return err
+}
+
 const saveOutpostReport = `-- name: SaveOutpostReport :exec
 INSERT INTO outposts (link_id, report, reported_at) VALUES ($1, $2::jsonb, now())
 ON CONFLICT (link_id) DO UPDATE SET report = EXCLUDED.report, reported_at = EXCLUDED.reported_at
@@ -1507,6 +1673,15 @@ type SaveOutpostReportParams struct {
 
 func (q *Queries) SaveOutpostReport(ctx context.Context, arg SaveOutpostReportParams) error {
 	_, err := q.db.Exec(ctx, saveOutpostReport, arg.LinkID, arg.Report)
+	return err
+}
+
+const sawOutpostAddress = `-- name: SawOutpostAddress :exec
+INSERT INTO outpost_addresses (address) VALUES ($1) ON CONFLICT (address) DO UPDATE SET seen_at = now()
+`
+
+func (q *Queries) SawOutpostAddress(ctx context.Context, address string) error {
+	_, err := q.db.Exec(ctx, sawOutpostAddress, address)
 	return err
 }
 
@@ -1580,6 +1755,15 @@ type SetOutpostFileDoneParams struct {
 
 func (q *Queries) SetOutpostFileDone(ctx context.Context, arg SetOutpostFileDoneParams) error {
 	_, err := q.db.Exec(ctx, setOutpostFileDone, arg.Done, arg.FileID)
+	return err
+}
+
+const setOutpostHomeKey = `-- name: SetOutpostHomeKey :exec
+UPDATE outpost_box SET home_key = $1
+`
+
+func (q *Queries) SetOutpostHomeKey(ctx context.Context, homeKey string) error {
+	_, err := q.db.Exec(ctx, setOutpostHomeKey, homeKey)
 	return err
 }
 

@@ -167,6 +167,8 @@ type Handlers struct {
 	Shelf *v1.ShelfHandler
 	// OutpostPins, on a main server: what outposts keep, for those who look after them.
 	OutpostPins *v1.OutpostPinsHandler
+	// OutpostHome, on a main server: where outposts are in their homes, for the apps.
+	OutpostHome *v1.OutpostHomeHandler
 	// LinkRelay makes the other nodes' requests to linked servers. Optional.
 	LinkRelay *link.Relay
 	// Sources sends this server's workers the films they convert for linked servers.
@@ -714,6 +716,9 @@ func NewRouter(h *Handlers) http.Handler {
 			if h.Outpost != nil {
 				r.Get("/outpost/status", h.Outpost.Status)
 			}
+			if h.Shelf != nil {
+				r.Get("/outpost/hello", h.Shelf.Hello)
+			}
 			r.Get("/email/enabled", h.Email.Enabled)
 			r.Get("/auth/forgot-password/enabled", h.PasswordReset.Enabled)
 			if h.OIDCAuth != nil {
@@ -997,6 +1002,10 @@ func NewRouter(h *Handlers) http.Handler {
 				r.Put("/outpost/main", h.Shelf.SetMain)
 				r.Delete("/outpost/main", h.Shelf.Disconnect)
 				r.Post("/outpost/disk", h.Shelf.NewDisk)
+			}
+			if h.OutpostHome != nil {
+				r.Get("/outposts/home", h.OutpostHome.Get)
+				r.Post("/outposts/{id}/tried", h.OutpostHome.Tried)
 			}
 			if h.OutpostPins != nil {
 				r.Get("/outposts", h.OutpostPins.Mine)

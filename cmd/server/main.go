@@ -1481,7 +1481,13 @@ func run() error {
 		if links.manager != nil {
 			mgr = links.manager
 			keeper = linkshare.NewKeeper(links.sync, linkshare.KeeperConfig{Dir: keepDir(cfg), Online: mainOnline(links.manager, links.store.Peers),
-				Playing: watched(sessionStore, streamTracker, logger), Busy: links.player.Busy, Piece: links.player.Piece, Thumbs: trickplayGen.ItemDir, Changed: hubHandler.InvalidateItemCaches}, logger)
+				Playing: watched(sessionStore, streamTracker, logger), Busy: links.player.Busy, Piece: links.player.Piece, Thumbs: trickplayGen.ItemDir, Changed: hubHandler.InvalidateItemCaches,
+				Secure: cfg.TLSCertFile != "", Addresses: func() []string {
+					if cfg.TLSCertFile != "" {
+						return nil
+					}
+					return linkshare.LocalAddress(cfg.ListenAddr)
+				}}, logger)
 			if err := keeper.Load(ctx); err != nil {
 				return err
 			}
@@ -2033,8 +2039,12 @@ func run() error {
 		linkedArt = links.art.Ensure
 	}
 	var outpostPins *v1.OutpostPinsHandler
+	var outpostHome *v1.OutpostHomeHandler
 	if links.share != nil && !cfg.Outpost {
 		outpostPins = v1.NewOutpostPinsHandler(links.share, gen.New(rwPool).GetCollection, logger)
+		if links.manager != nil {
+			outpostHome = v1.NewOutpostHomeHandler(links.share, v1.ConnectedFrom(links.manager), logger)
+		}
 	}
 	h := &api.Handlers{
 		LinkedArt:       linkedArt,
@@ -2118,6 +2128,7 @@ func run() error {
 		Outpost:         outpostHandler,
 		Shelf:           shelfHandler,
 		OutpostPins:     outpostPins,
+		OutpostHome:     outpostHome,
 		Imports:         importHandler,
 		Requests:        requestsHandler,
 		Discover:        discoverHandler,
