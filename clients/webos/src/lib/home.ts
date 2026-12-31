@@ -137,8 +137,10 @@ async function learnNow(): Promise<boolean> {
   try {
     homes = (await servers.main.get<HomeAnswer[]>('/api/v1/outposts/home')) ?? [];
   } catch (e) {
-    // An older main server, or the box itself, whose address was entered by hand.
-    if (e instanceof ApiError && e.status === 404) forgetBox();
+    // An older main server, or the box itself, whose address was entered by hand. Only when
+    // OnScreen says so ('ERROR': no JSON): a proxy in front of a main server that is stopped can
+    // answer 404 too, and that is when the box is needed.
+    if (e instanceof ApiError && e.status === 404 && e.code !== 'ERROR') forgetBox();
     return false;
   }
   const known = storedBox();

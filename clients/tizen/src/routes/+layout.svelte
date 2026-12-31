@@ -19,6 +19,7 @@
   } from '#lib/events.ts';
   import { forgetHistory, goBack, playItem, resetStack } from '#lib/nav.ts';
   import { choose, forgetBox, learn } from '#lib/home.ts';
+  import { onAir } from '#lib/onAir.svelte.ts';
   import { ensureNavGates, resetNavGates } from '#lib/navGates.ts';
   import { forgetSearch } from '#lib/searchMemory.ts';
   import { ensureFreshAssetToken, type AssetTokenDeps } from '#lib/assetToken.ts';
@@ -94,7 +95,7 @@
   // one it came from, so changing starts over at Home, and waits while something plays.
   let waiting = $state(false);
   let looking = false;
-  const playing = () => page.route.id?.startsWith('/watch') ?? false;
+  const playing = () => onAir.live || (page.route.id?.startsWith('/watch') ?? false);
 
   function change(slot: Slot) {
     if (api.slot === slot) return;
@@ -127,10 +128,42 @@
     }
   });
 
-  // Asks the main server where the box is. The first time, the app moves there by itself, but
-  // only from Home: elsewhere somebody is looking at something.
+  // The box is there, and the main server in use: over to it, but only from Home. Elsewhere
+  // somebody is looking at something, so it waits until they are back there.
+  let atHome = $state(false);
+  function toBox() {
+    if (page.route.id === '/hub') change('box');
+    else atHome = true;
+  }
+  $effect(() => {
+    if (atHome && page.route.id === '/hub') {
+      atHome = false;
+      void comeBack();
+    }
+  });
+
+  // Asks the main server where the box is.
   async function look() {
-    if ((await learn()) && api.slot === 'main' && page.route.id === '/hub') change('box');
+    if ((await learn()) && api.slot === 'main') toBox();
+  }
+
+  // Once for each sign-in, whether it is from before or was just made, and after the first
+  // screen's own requests.
+  let looked = false;
+  $effect(() => {
+    if (!booted || page.route.id !== '/hub' || !api.getToken() || looked) return;
+    looked = true;
+    setTimeout(() => void look(), 3000);
+  });
+
+  // Looks for a box that wasn't there. Without one nothing is asked.
+  const COME_BACK_MS = 5 * 60_000;
+  async function comeBack() {
+    if (looking || document.hidden || api.slot === 'box' || !api.getToken()) return;
+    looking = true;
+    const slot = await choose();
+    looking = false;
+    if (slot === 'box' && api.slot === 'main' && api.getToken()) toBox();
   }
 
   // The app's one event stream (#lib/events) follows the route: open on every
@@ -214,6 +247,7 @@
       return;
     }
     if (reason === 'rejected') forgetBox();
+    looked = false;
     events.stop();
     forgetHistory();
     forgetSearch();
@@ -233,7 +267,6 @@
     });
     void Promise.all([ready.catch(() => {}), initLocale()]).finally(() => {
       booted = true;
-      setTimeout(() => void look(), 3000); // after the first screen's own requests
     });
     // The media keys, colour keys and channel rocker reach the app only
     // once asked for.
@@ -246,6 +279,7 @@
     const offSilent = onSilent((slot) => {
       if (slot === api.slot) void reconsider();
     });
+    const backTimer = setInterval(() => void comeBack(), COME_BACK_MS);
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('online', onOnline);
     return () => {
@@ -254,6 +288,7 @@
       offSignedOut();
       offRejected();
       offSilent();
+      clearInterval(backTimer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('online', onOnline);
       events.stop();

@@ -23,7 +23,7 @@ const ok = (data: unknown, status = 200) => ({ status, ok: status < 300, type: '
 
 /** The two servers, and what else may be at the box's address. */
 let box: { up: boolean; key: string; user: string | null; polls: number };
-let homes: unknown[] | number;
+let homes: unknown[] | number | Response;
 let onMain: boolean;
 let calls: string[];
 let sent: Record<string, Record<string, unknown>>;
@@ -34,7 +34,7 @@ function serve(url: string, init: RequestInit = {}): Promise<Response> {
   calls.push(`${init.method ?? 'GET'} ${u.origin}${u.pathname}${auth ? ` ${auth}` : ''}`);
   if (init.body) sent[u.pathname] = JSON.parse(String(init.body)) as Record<string, unknown>;
   if (u.origin === MAIN) {
-    if (u.pathname === '/api/v1/outposts/home') return Promise.resolve(typeof homes === 'number' ? ok(null, homes) : ok(homes));
+    if (u.pathname === '/api/v1/outposts/home') return Promise.resolve(typeof homes === 'number' ? ok(null, homes) : Array.isArray(homes) ? ok(homes) : homes);
     if (u.pathname === '/api/v1/auth/pair/claim') box.user = 'anna';
     return Promise.resolve(ok({}, u.pathname.endsWith('/tried') ? 204 : 200));
   }
@@ -157,6 +157,20 @@ describe('the box at home', () => {
     expect(await learn()).toBe(false);
     expect(calls.some((c) => c.includes('192.168.'))).toBe(false);
     expect(storedBox()?.name).toBe('Cabin'); // for the next time at home
+  });
+
+  it('forgets it when the main server knows no boxes, not when something else answers', async () => {
+    await learn();
+    // A proxy in front of a main server that is stopped, or a hotel's sign-in page.
+    const page = (status: number) => ({ ...ok(null, status), status, ok: status < 300, type: 'basic', json: async () => { throw new SyntaxError('Unexpected token <'); } }) as unknown as Response;
+    for (const status of [404, 200, 502]) {
+      homes = page(status);
+      expect(await learn()).toBe(false);
+      expect(await choose()).toBe('box');
+    }
+    homes = { ...page(404), json: async () => ({ error: 'not found' }) } as unknown as Response;
+    expect(await learn()).toBe(false);
+    expect(storedBox()).toBeNull();
   });
 
   it('forgets a box that is gone, or was set up again', async () => {

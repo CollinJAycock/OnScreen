@@ -51,6 +51,7 @@
   import Spinner from '#lib/components/Spinner.svelte';
   import TopNav from '#lib/components/TopNav.svelte';
   import { i18n, locale, t } from '#lib/i18n/index.svelte.ts';
+  import { onAir } from '#lib/onAir.svelte.ts';
 
   let channels = $state<Channel[]>([]);
   // Map of channel_id → [current, next] from the now-next response.
@@ -61,6 +62,10 @@
   let loading = $state(true);
 
   let mode = $state<'grid' | 'playing'>('grid');
+  $effect(() => {
+    onAir.live = mode === 'playing';
+    return () => (onAir.live = false);
+  });
   let activeChannel = $state<Channel | null>(null);
   // The row the grid gives focus back to when the player closes: the
   // channel playing then, zaps included. The grid is unmounted while a
