@@ -170,7 +170,7 @@ func buildLinks(ctx context.Context, d linkDeps) links {
 	player := linkshare.NewPlayer(mgr, d.viewer, secret, d.logger)
 	converter := linkshare.NewConverter(d.pool, player, d.converting.Sessions, d.logger)
 	syncer = linkshare.NewSyncer(d.pool, store, mgr, d.libraries, art, linkshare.Hooks{Changed: d.libList.Invalidate, Copied: d.copied, Ended: d.ended,
-		Reached: func(id uuid.UUID) { go player.Measure(ctx, id) }}, d.logger)
+		Reached: func(id uuid.UUID) { go player.Reached(ctx, id) }}, d.logger)
 	h := v1.NewLinksHandler(d.settings, store, mgr, d.cfg.ServerName, d.cfg.LinkListenAddr, d.logger).
 		WithRouter(router, mapper.Kick).
 		WithSharing(syncer).

@@ -217,6 +217,12 @@ func TestConvert_LikeAWorker(t *testing.T) {
 	if !s.p.Busy() {
 		t.Error("an outpost goes on copying meanwhile")
 	}
+	// The line has got faster: that shows in the pieces.
+	s.p.line(s.linkA).rates = []int{3000}
+	s.get("GET", sess.WorkerAddr, "/segments/"+sess.DirName()+"/seg00000.ts")
+	if kbps := s.p.line(s.linkA).kbps(); kbps < 10_000 {
+		t.Errorf("a fast line counts as one of %d kbit/s", kbps)
+	}
 	s.conv.KillSession(id)
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		s.mu.Lock()
@@ -457,12 +463,12 @@ func TestConvert_MeasuresTheLine(t *testing.T) {
 	s := newWorkshop(t, link.KindServer)
 	film := s.uhd("Alien")
 	s.exec(s.rig.b, `UPDATE links SET max_kbps = 8000`)
-	if _, known := s.conv.Room(s.as("anna"), "link://"+uuid.NewString()+"/"+uuid.NewString()); known {
-		t.Error("nothing is known about that one")
-	}
-	s.p.Measure(t.Context(), s.linkA)
+	s.p.Reached(t.Context(), s.linkA)
 	if kbps, known := s.conv.Room(s.as("anna"), s.key(film)); !known || kbps < 7000 || kbps > 9500 {
 		t.Errorf("a line of 8 Mbit/s: %d, %v", kbps, known)
+	}
+	if _, known := s.conv.Room(s.as("anna"), "link://"+uuid.NewString()+"/"+uuid.NewString()); known {
+		t.Error("nothing is known about another one")
 	}
 }
 

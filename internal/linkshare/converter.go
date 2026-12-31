@@ -87,7 +87,7 @@ func (c *Converter) Room(ctx context.Context, key string) (kbps int, known bool)
 	if !ok {
 		return 0, false
 	}
-	go c.p.Measure(context.WithoutCancel(ctx), link) // for the next one, if this is old
+	go c.p.measure(context.WithoutCancel(ctx), link, testAfter) // for the next one, if this is old
 	return c.p.Room(link, c.p.viewerOf(ctx))
 }
 
@@ -307,7 +307,8 @@ func (c *Converter) part(w http.ResponseWriter, r *http.Request) {
 
 // pass sends on what comes after the first bytes.
 func (c *Converter) pass(ctx context.Context, w http.ResponseWriter, res *http.Response, link uuid.UUID, skip int64) (n int64, err error) {
-	body := c.p.line(link).reader(c.p.watchedBody(ctx, link, res.Body))
+	line, began := c.p.line(link), time.Now()
+	body := line.reader(c.p.watchedBody(ctx, link, res.Body))
 	if skip > 0 {
 		if _, err := io.CopyN(io.Discard, body, skip); err != nil {
 			return 0, err
@@ -316,6 +317,9 @@ func (c *Converter) pass(ctx context.Context, w http.ResponseWriter, res *http.R
 		w.Header().Set("Content-Length", strconv.FormatInt(res.ContentLength, 10))
 	}
 	n, err = io.Copy(w, io.LimitReader(body, maxPart-skip))
+	if err == nil {
+		line.finish(began, n+skip) // that it is faster now, perhaps
+	}
 	return n, err
 }
 

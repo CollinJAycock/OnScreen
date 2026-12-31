@@ -24,9 +24,11 @@ const (
 	remember = 5
 	// testTime is how long a test lasts at most.
 	testTime = 5 * time.Second
-	// testAfter is how old the latest number may be before a test is made, and testEvery
-	// how long there is between two of them at least.
-	testAfter = 30 * time.Minute
+	// A test is made when the latest number is older than testAfter and somebody starts to
+	// watch something, or else than testIdle. It takes up to 16 MB of the other home's
+	// upload. testEvery is how long there is between two of them at least.
+	testAfter = 15 * time.Minute
+	testIdle  = 24 * time.Hour
 	testEvery = 3 * time.Minute
 )
 
@@ -86,8 +88,8 @@ func (l *gauge) note(now time.Time, bytes int64, took time.Duration) {
 	l.at = now
 }
 
-// finish notes what a test of its own found, if nothing was noted while it ran: a fast line
-// is done before there is anything to see.
+// finish notes what something of a known size took that was asked for anew, if nothing was
+// noted while it came: a fast line is done before there is anything to see.
 func (l *gauge) finish(began time.Time, bytes int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -117,10 +119,10 @@ func (l *gauge) reader(r io.Reader) io.Reader {
 }
 
 // due reports whether it is time for a test, and notes that there is one.
-func (l *gauge) due(now time.Time) bool {
+func (l *gauge) due(now time.Time, after time.Duration) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if now.Sub(l.at) < testAfter || now.Sub(l.tested) < testEvery {
+	if now.Sub(l.at) < after || now.Sub(l.tested) < testEvery {
 		return false
 	}
 	l.tested = now
@@ -139,11 +141,14 @@ func (p *Player) line(link uuid.UUID) *gauge {
 	return l
 }
 
-// Measure finds out how fast a link is, unless that is known. It takes a few seconds, and
-// nothing while somebody is watching.
-func (p *Player) Measure(ctx context.Context, link uuid.UUID) {
+// Reached measures a link that has just answered, once a day.
+func (p *Player) Reached(ctx context.Context, link uuid.UUID) { p.measure(ctx, link, testIdle) }
+
+// measure finds out how fast a link is, unless that was known so long ago. It takes a few
+// seconds, and nothing is done while somebody is watching.
+func (p *Player) measure(ctx context.Context, link uuid.UUID, after time.Duration) {
 	l := p.line(link)
-	if p.Busy() || !l.due(time.Now()) {
+	if p.Busy() || !l.due(time.Now(), after) {
 		return
 	}
 	p.read() // an outpost that is copying waits

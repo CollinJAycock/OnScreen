@@ -76,7 +76,7 @@ func TestGauge(t *testing.T) {
 	if got := l.kbps(); got < 19_000 {
 		t.Errorf("after a slow moment: %d", got)
 	}
-	if l.due(at) || !l.due(at.Add(time.Hour)) || l.due(at.Add(time.Hour+time.Minute)) {
+	if l.due(at, testAfter) || l.due(at.Add(time.Hour), testIdle) || !l.due(at.Add(time.Hour), testAfter) || l.due(at.Add(time.Hour+time.Minute), testAfter) {
 		t.Error("a test is made when the last number is old, and not all the time")
 	}
 }
