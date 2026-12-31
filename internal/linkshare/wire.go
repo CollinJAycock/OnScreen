@@ -59,6 +59,8 @@ type Offer struct {
 	Viewers []uuid.UUID `json:"viewers,omitempty"`
 	// Withheld: the admin doesn't let this outpost keep files from it.
 	Withheld bool `json:"withheld,omitempty"`
+	// Downloads: the admin lets the other server's viewers take files with them.
+	Downloads bool `json:"downloads,omitempty"`
 }
 
 // libraryTypes are the kinds of library links carry, and the kinds of title

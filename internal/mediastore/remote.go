@@ -22,8 +22,10 @@ type RefusedError struct {
 
 // Reasons of a RefusedError.
 const (
-	RefusedStreams = "streams" // as many are playing as that server allows
-	RefusedStopped = "stopped" // its admin stopped this one
+	RefusedStreams     = "streams"     // as many are playing as that server allows
+	RefusedStopped     = "stopped"     // its admin stopped this one
+	RefusedConversions = "conversions" // it converts for as many as it allows, or can
+	RefusedDirectOnly  = "direct_only" // it doesn't convert this
 )
 
 func (e *RefusedError) Error() string { return ErrRefused.Error() + ": " + e.Reason }

@@ -2514,7 +2514,12 @@ func (h *ItemHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	// the on-disk basename when the title is empty so the user always
 	// gets a non-empty name. Sanitised so a malicious title can't
 	// inject quote / CRLF into the header (RFC 6266 §4.3).
-	dispositionFilename := downloadFilename(item.Title, file.FilePath)
+	remote := mediastore.IsRemote(file.FilePath)
+	name := file.FilePath
+	if remote {
+		name = "title" + remoteEnding(file) // its path says nothing
+	}
+	dispositionFilename := downloadFilename(item.Title, name)
 
 	// Content-Disposition with both `filename` (ASCII fallback) and
 	// `filename*` (UTF-8) so titles with non-ASCII characters survive
@@ -2545,6 +2550,11 @@ func (h *ItemHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 		linkedFileCheck(h.logger, file, item)); err != nil {
 		// Nothing was written: the error is a JSON body, not an attachment.
 		w.Header().Del("Content-Disposition")
+		if remote {
+			w.Header().Del("Content-Type")
+			failRemote(w, r, h.logger, file, err)
+			return
+		}
 		if errors.Is(err, mediastore.ErrNotFound) {
 			respond.NotFound(w, r)
 			return

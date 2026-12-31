@@ -559,7 +559,10 @@ func (h *NativeTranscodeHandler) ABRVariantSegment(w http.ResponseWriter, r *htt
 	// restart a mid-film child from zero on every hls.js quality switch.
 	if name == "init.mp4" {
 		if !rungChildCovers(known, abrAnySeg) {
-			h.ensureRungChild(ctx, parent, *rung, childID, abrAnySeg, false)
+			if h.ensureRungChild(ctx, parent, *rung, childID, abrAnySeg, false) {
+				tryAgain(w)
+				return
+			}
 		}
 		child, ready := h.waitRungSegmentFrom(ctx, childID, "init.mp4", abrColdStartWait, known)
 		if !ready {
@@ -607,7 +610,10 @@ func (h *NativeTranscodeHandler) ABRVariantSegment(w http.ResponseWriter, r *htt
 	// return for, so it is used as is, without taking the rung lock.
 	child := known
 	if !rungChildCovers(child, globalSeg) {
-		h.ensureRungChild(ctx, parent, *rung, childID, globalSeg, false)
+		if h.ensureRungChild(ctx, parent, *rung, childID, globalSeg, false) {
+			tryAgain(w)
+			return
+		}
 		if child, err = h.sessions.GetSnapshot(ctx, childID); err != nil {
 			http.Error(w, "segment unavailable", http.StatusServiceUnavailable)
 			return
@@ -623,7 +629,10 @@ func (h *NativeTranscodeHandler) ABRVariantSegment(w http.ResponseWriter, r *htt
 	// handled by ensureRungChild above.)
 	head := rungHead(ctx, &child.Session, localSeg, ext)
 	if !abrReachableSoon(head, localSeg) {
-		h.ensureRungChild(ctx, parent, *rung, childID, globalSeg, true) // restart at globalSeg
+		if h.ensureRungChild(ctx, parent, *rung, childID, globalSeg, true) { // restart at globalSeg
+			tryAgain(w)
+			return
+		}
 		if child, err = h.sessions.GetSnapshot(ctx, childID); err != nil {
 			http.Error(w, "segment unavailable", http.StatusServiceUnavailable)
 			return
@@ -652,7 +661,10 @@ func (h *NativeTranscodeHandler) ABRVariantSegment(w http.ResponseWriter, r *htt
 	// wait a final time with the full cold-start budget.
 	served, ready := h.waitRungSegmentFrom(ctx, childID, localName, wait, child)
 	if !ready {
-		h.ensureRungChild(ctx, parent, *rung, childID, globalSeg, true)
+		if h.ensureRungChild(ctx, parent, *rung, childID, globalSeg, true) {
+			tryAgain(w)
+			return
+		}
 		if child, err = h.sessions.GetSnapshot(ctx, childID); err != nil {
 			http.Error(w, "segment unavailable", http.StatusServiceUnavailable)
 			return
@@ -676,6 +688,12 @@ func (h *NativeTranscodeHandler) ABRVariantSegment(w http.ResponseWriter, r *htt
 	}
 	h.sessions.StampActivity(ctx, served)
 	h.serveChildFile(w, r, &served.Session, childID, localName)
+}
+
+// tryAgain has a player ask once more in a moment.
+func tryAgain(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	http.Error(w, "segment unavailable", http.StatusServiceUnavailable)
 }
 
 // rungChildCovers reports whether child — as already read, nil = none — is a
@@ -813,7 +831,7 @@ func abrReachableSoon(head, localSeg int) bool {
 // dirName is the child's incarnation-scoped directory name (Session.DirName).
 func segHead(ctx context.Context, workerAddr, dirName, ext string) int {
 	if workerAddr != "" {
-		url := fmt.Sprintf("http://%s/seghead/%s?ext=%s", workerAddr, dirName, ext)
+		url := workerURL(workerAddr, "/seghead/"+dirName+"?ext="+ext)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			return -1
@@ -925,11 +943,12 @@ const abrAnySeg = -1
 // reach globalSeg by encoding forward. It (re)starts the child when none
 // exists, when globalSeg is before the child's StartSeg, or when
 // forceRestart is set (forward-seek recovery). globalSeg abrAnySeg accepts
-// any existing child (see above). Serialized per child.
-func (h *NativeTranscodeHandler) ensureRungChild(ctx context.Context, parent *transcode.Session, rung transcode.Rendition, childID string, globalSeg int, forceRestart bool) {
+// any existing child (see above). Serialized per child. failed: no worker took it, so there
+// is nothing to wait for.
+func (h *NativeTranscodeHandler) ensureRungChild(ctx context.Context, parent *transcode.Session, rung transcode.Rendition, childID string, globalSeg int, forceRestart bool) (failed bool) {
 	unlock, ok := h.lockRungChild(ctx, childID)
 	if !ok {
-		return // another instance holds this child's lock and is (re)starting it
+		return false // another instance holds this child's lock and is (re)starting it
 	}
 	defer unlock()
 
@@ -939,13 +958,13 @@ func (h *NativeTranscodeHandler) ensureRungChild(ctx context.Context, parent *tr
 		// second encode beside a live one. The caller's wait for the segment
 		// then times out into its usual 503, which the player retries.
 		h.logger.WarnContext(ctx, "ABR: rung child lookup failed", "child", childID, "err", err)
-		return
+		return false
 	}
 	if child != nil && globalSeg == abrAnySeg {
-		return // caller needs an init segment; any live incarnation has one
+		return false // caller needs an init segment; any live incarnation has one
 	}
 	if child != nil && !forceRestart && globalSeg >= child.StartSeg {
-		return // existing child covers this point (forward-sequential)
+		return false // existing child covers this point (forward-sequential)
 	}
 	// Minimum interval between FORCED restarts of the same child.
 	//
@@ -961,7 +980,7 @@ func (h *NativeTranscodeHandler) ensureRungChild(ctx context.Context, parent *tr
 	// cannot scrub faster than this, and a rejected restart simply serves from
 	// the existing child (possibly with a longer wait) rather than erroring.
 	if forceRestart && child != nil && !h.claimForcedRestart(ctx, childID) {
-		return
+		return false
 	}
 	startSeg := globalSeg
 	if startSeg == abrAnySeg {
@@ -1003,10 +1022,11 @@ func (h *NativeTranscodeHandler) ensureRungChild(ctx context.Context, parent *tr
 		StartSeg:    startSeg,
 		Incarnation: incarnation,
 		ParentID:    parent.ID, // marks this as a rung child; hidden from /sessions
+		Elsewhere:   parent.Elsewhere,
 	}
 	if err := h.sessions.Create(ctx, childSess); err != nil {
 		h.logger.ErrorContext(ctx, "create rung child session", "child", childID, "err", err)
-		return
+		return false
 	}
 	// Resurrection guard: if the parent was torn down while we held the child
 	// lock (Stop, supersede, or the progress-beacon stop), the cleanup pass may
@@ -1021,7 +1041,7 @@ func (h *NativeTranscodeHandler) ensureRungChild(ctx context.Context, parent *tr
 		h.logger.InfoContext(ctx, "parent gone during rung child start; aborting",
 			"child", childID, "parent", parent.ID)
 		_ = h.sessions.Delete(ctx, childID)
-		return
+		return false
 	}
 	job := transcode.TranscodeJob{
 		SessionID:      childID,
@@ -1073,15 +1093,29 @@ func (h *NativeTranscodeHandler) ensureRungChild(ctx context.Context, parent *tr
 		PlaybackRate:     parent.PlaybackRate,
 		OutputLimits:     parent.OutputLimits,
 		NeedsToneMap:     parent.NeedsToneMap,
+		Elsewhere:        parent.Elsewhere,
 		EnqueuedAt:       time.Now(),
 	}
-	if _, err := h.sessions.DispatchJob(ctx, job); err != nil {
+	dispatch, cancel := ctx, context.CancelFunc(func() {})
+	if job.Elsewhere {
+		// A linked server takes a moment, and a player that jumps on meanwhile still wants
+		// what comes of it.
+		dispatch, cancel = context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	}
+	defer cancel()
+	if _, err := h.sessions.DispatchJob(dispatch, job); err != nil {
 		h.logger.ErrorContext(ctx, "dispatch rung child job", "child", childID, "err", err)
-		return
+		// Without this it would look like one that is about to begin, and nobody would try
+		// again.
+		gone, cancel := teardownContext(ctx)
+		defer cancel()
+		_ = h.sessions.Delete(gone, childID)
+		return true
 	}
 	h.logger.InfoContext(ctx, "ABR rung (re)started",
 		"child", childID, "rung", rung.Label, "start_seg", startSeg,
 		"incarnation", incarnation, "offset_sec", startOffset)
+	return false
 }
 
 // cleanupRungChildren tears down every rung child of an ABR parent.

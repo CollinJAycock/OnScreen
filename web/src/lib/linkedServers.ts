@@ -72,15 +72,18 @@ export function sharesToSave(own: readonly (LinkOwnLibrary & { blocked: string }
       library_id: l.id,
       max_rating: l.max_rating,
       blocked_labels: [...new Set(l.blocked.split(',').map(normalizeLabel).filter(Boolean))],
+      direct_only: l.direct_only,
+      downloads: l.downloads,
     }));
 }
 
 /** The limits as typed: '' for no speed limit, which is in Mbit/s. null: not a limit. */
-export function playToSave(streams: number | null | undefined, mbit: number | null | undefined): LinkPlayLimits | null {
+export function playToSave(streams: number | null | undefined, mbit: number | null | undefined, conversions: number | null | undefined): LinkPlayLimits | null {
   const kbps = Math.round((mbit ?? 0) * 1000);
-  if (streams == null || !Number.isInteger(streams) || streams < 0 || streams > 100) return null;
+  const count = (n: number | null | undefined): n is number => n != null && Number.isInteger(n) && n >= 0 && n <= 100;
+  if (!count(streams) || !count(conversions)) return null;
   if (kbps !== 0 && (kbps < 500 || kbps > 10_000_000)) return null;
-  return { max_streams: streams, max_kbps: kbps };
+  return { max_streams: streams, max_kbps: kbps, max_conversions: conversions };
 }
 
 /** How a library of the other server is doing here. */

@@ -22,15 +22,16 @@ DELETE FROM link_shares WHERE link_id = $1;
 -- name: InsertLinkShare :execrows
 -- Only ordinary libraries of a type links support. A linked library can't be
 -- shared again.
-INSERT INTO link_shares (link_id, library_id, max_rating, blocked_labels)
-SELECT sqlc.arg(link_id), l.id, sqlc.narg(max_rating)::text, sqlc.arg(blocked_labels)::text[]
+INSERT INTO link_shares (link_id, library_id, max_rating, blocked_labels, direct_only, downloads)
+SELECT sqlc.arg(link_id), l.id, sqlc.narg(max_rating)::text, sqlc.arg(blocked_labels)::text[], sqlc.arg(direct_only), sqlc.arg(downloads)
 FROM libraries l
 WHERE l.id = sqlc.arg(library_id) AND l.deleted_at IS NULL AND l.link_id IS NULL
   AND l.type IN ('movie', 'show', 'anime', 'cartoons', 'music');
 
 -- name: ListShareableLibraries :many
 -- This server's own libraries, and what of them one link sees.
-SELECT l.id, l.name, l.type, (s.link_id IS NOT NULL)::bool AS shared, s.max_rating, s.blocked_labels
+SELECT l.id, l.name, l.type, (s.link_id IS NOT NULL)::bool AS shared, s.max_rating, s.blocked_labels,
+       COALESCE(s.direct_only, false)::bool AS direct_only, COALESCE(s.downloads, false)::bool AS downloads
 FROM libraries l
 LEFT JOIN link_shares s ON s.library_id = l.id AND s.link_id = $1
 WHERE l.deleted_at IS NULL AND l.link_id IS NULL AND l.type IN ('movie', 'show', 'anime', 'cartoons', 'music')
@@ -41,7 +42,8 @@ ORDER BY l.name, l.id;
 -- can open the library; empty for another admin's server.
 SELECT l.id, l.name, l.type,
        COALESCE(array_agg(v.user_id ORDER BY v.user_id) FILTER (WHERE v.user_id IS NOT NULL), '{}')::uuid[] AS viewers,
-       EXISTS (SELECT 1 FROM outpost_withheld w WHERE w.link_id = $1 AND w.library_id = l.id) AS withheld
+       EXISTS (SELECT 1 FROM outpost_withheld w WHERE w.link_id = $1 AND w.library_id = l.id) AS withheld,
+       EXISTS (SELECT 1 FROM link_shares s WHERE s.link_id = $1 AND s.library_id = l.id AND s.downloads) AS downloads
 FROM link_viewers v
 JOIN links k ON k.id = v.link_id AND k.status = 'active'
 JOIN libraries l ON l.id = v.library_id AND l.deleted_at IS NULL AND l.link_id IS NULL
@@ -629,11 +631,32 @@ LIMIT 1;
 -- ── Playing ──────────────────────────────────────────────────────────────────
 
 -- name: GetLinkLimits :one
-SELECT max_streams, max_kbps FROM links WHERE id = $1;
+SELECT max_streams, max_kbps, max_conversions FROM links WHERE id = $1;
 
 -- name: SetLinkLimits :execrows
-UPDATE links SET max_streams = sqlc.arg(max_streams), max_kbps = sqlc.arg(max_kbps), updated_at = now()
+UPDATE links SET max_streams = sqlc.arg(max_streams), max_kbps = sqlc.arg(max_kbps), max_conversions = sqlc.arg(max_conversions), updated_at = now()
 WHERE id = sqlc.arg(id) AND kind = 'server' AND status <> 'ended';
+
+-- name: IsSharedDirectOnly :one
+-- Nothing of the library that a title is in is converted for this linked server.
+SELECT EXISTS (SELECT 1 FROM link_shares s JOIN media_items mi ON mi.library_id = s.library_id
+               WHERE s.link_id = sqlc.arg(link_id) AND mi.id = sqlc.arg(item_id) AND s.direct_only);
+
+-- name: GetRateOfFile :one
+-- How many kilobits a second a file on a linked server takes. 0: not known.
+SELECT COALESCE(bitrate / 1000, 0)::int FROM media_files WHERE file_path = sqlc.arg(path) LIMIT 1;
+
+-- name: GetOriginalOfKept :one
+-- Which file on its main server an outpost keeps this one of.
+SELECT l.link_id::uuid AS link_id, f.remote_id
+FROM outpost_files f JOIN media_items mi ON mi.id = f.item_id JOIN libraries l ON l.id = mi.library_id
+WHERE f.file_id = sqlc.arg(id) AND f.used AND l.link_id IS NOT NULL;
+
+-- name: MayDownloadLinked :one
+-- The server that a title or a file comes from lets people take its files with them.
+SELECT EXISTS (
+    SELECT 1 FROM libraries l JOIN links k ON k.id = l.link_id, jsonb_array_elements(k.offers) AS o
+    WHERE l.id = sqlc.arg(library_id) AND o ->> 'id' = l.link_library_id::text AND o -> 'downloads' = 'true'::jsonb);
 
 -- name: ListStillLinked :many
 -- Those of these titles that are on a linked server.

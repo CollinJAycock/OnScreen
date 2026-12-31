@@ -10,7 +10,6 @@ import (
 	"io"
 	"log/slog"
 	"math"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -91,6 +90,7 @@ type NativeTranscodeHandler struct {
 	access     LibraryAccessChecker
 	watchLimit ItemWatchLimit        // optional; when set, Start blocks playback that's outside allowed hours / past the daily cap
 	converts   func(media.File) bool // optional; see WithConverts
+	elsewhere  Elsewhere             // optional; see WithElsewhere
 	// accruer charges watch-limit usage from segment fetches. Live HLS has no
 	// progress beacon it can rely on — a client can simply not send one — so
 	// the segment fetch itself is the accounting signal, exactly as it is the
@@ -199,7 +199,8 @@ func (h *NativeTranscodeHandler) WithLibraryAccess(a LibraryAccessChecker) *Nati
 // without it.
 func (h *NativeTranscodeHandler) LibraryAccessWired() bool { return h.access != nil }
 
-// WithConverts has a stream refused when this server can't convert the picture of its
+// WithConverts has a stream refused, or converted by the server that the title comes from
+// (WithElsewhere), when this server can't convert the picture of its
 // file fast enough.
 func (h *NativeTranscodeHandler) WithConverts(fast func(media.File) bool) *NativeTranscodeHandler {
 	h.converts = fast
@@ -319,8 +320,8 @@ func (h *NativeTranscodeHandler) buildSourceURL(ctx context.Context, claims *aut
 	if h.tokens == nil || claims == nil {
 		return ""
 	}
-	lan := detectLANIP()
-	if lan == "" {
+	host := NodeHost(h.cfg.NodeAddress, h.cfg.ListenAddr)
+	if host == "" {
 		return ""
 	}
 	tok, err := h.tokens.IssueStreamToken(*claims, fileID)
@@ -328,12 +329,7 @@ func (h *NativeTranscodeHandler) buildSourceURL(ctx context.Context, claims *aut
 		h.logger.Warn("build source url: issue stream token", "err", err)
 		return ""
 	}
-	port := "7070"
-	if _, p, err := net.SplitHostPort(h.cfg.ListenAddr); err == nil && p != "" {
-		port = p
-	}
-	return fmt.Sprintf("http://%s:%s/media/stream/%s?token=%s",
-		lan, port, fileID, url.QueryEscape(tok))
+	return fmt.Sprintf("http://%s/media/stream/%s?token=%s", host, fileID, url.QueryEscape(tok))
 }
 
 type transcodeStartRequest struct {
@@ -606,6 +602,8 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	file, parts := target.file, target.parts
+	// Where its picture is converted, if it has to be: nil is here.
+	there := h.placeFor(ctx, file, parts)
 
 	// Audio track selection. audio_stream_index counts AUDIO streams
 	// (`-map 0:a:N`), so past the file's last one ffmpeg dies at "Stream map
@@ -636,7 +634,11 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 			respond.Fail(w, r, http.StatusBadRequest, code, key, params)
 			return
 		}
-		if !h.sessions.FleetHasFeature(ctx, transcode.WorkerFeatureBurnSubtitles) {
+		if there != nil && h.ask(ctx, there) != nil {
+			h.failPlace(w, r, file, there)
+			return
+		}
+		if !h.hasFeature(ctx, there, transcode.WorkerFeatureBurnSubtitles) {
 			respond.Fail(w, r, http.StatusServiceUnavailable, codeBurnInUnavailable, "error.burnIn.noWorker", nil)
 			return
 		}
@@ -799,7 +801,7 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 	// client that skips the decision ends at the same outcome.
 	if file.HDRType != nil && strings.EqualFold(*file.HDRType, "dolby_vision") {
 		if dvCaps, _ := clientCaps(r, body); !dvCaps.SupportsDVProfile("5") {
-			if !h.dvTonemapAvailable(ctx, file) {
+			if !h.tonemapsDV5(ctx, file, there) {
 				h.logger.InfoContext(ctx, "transcode: refusing Dolby Vision (unsupported)",
 					"item_id", itemID, "file_id", file.ID)
 				respond.Fail(w, r, http.StatusUnsupportedMediaType, "DOLBY_VISION_UNSUPPORTED", "error.playback.dolbyVision", nil)
@@ -818,6 +820,10 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 	bitrateCap := resolveStreamCap(ctx, streamCaps, h.remotePolicy, audit.ClientIP(r), file)
 	// The viewer's own quality profile lowers it further, on any network.
 	bitrateCap = bitrateCap.withQuality(streamCaps.Quality, file)
+	// So does the line to the server that a title is on.
+	if there != nil && there.slow {
+		bitrateCap = bitrateCap.withLine(there.kbps)
+	}
 	streamCaps.BitrateKbps = bitrateCap.Kbps
 
 	// Night mode: a video that can't be repackaged as it is (VP9) is
@@ -922,7 +928,7 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 	// HDR on an SDR display, a picture above its or the viewer's resolution
 	// ceiling) gets the re-encode. Start used to copy whatever it was asked to.
 	if body.VideoCopy && videoCopyRefused(*file, caps, hasProfile, streamCaps.Quality,
-		transcode.ServerCaps{MaxHeight: h.cfg.TranscodeMaxHeight, DVTonemap: h.dvTonemapAvailable(ctx, file)}) {
+		transcode.ServerCaps{MaxHeight: h.cfg.TranscodeMaxHeight, DVTonemap: h.tonemapsDV5(ctx, file, there)}) {
 		h.logger.InfoContext(ctx, "transcode: video copy refused, the play decision is transcode",
 			"item_id", itemID, "file_id", file.ID)
 		body.VideoCopy = false
@@ -931,18 +937,29 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 	// metadata while tone-mapping; any other tone-map reads its IPT colour as
 	// HDR10 (green and purple). A client that lists profile 5 still reaches
 	// here when it asks for, or needs, a re-encode.
-	if !body.VideoCopy && transcode.DVProfileKey(*file) == "5" && !h.dvTonemapAvailable(ctx, file) {
+	if !body.VideoCopy && transcode.DVProfileKey(*file) == "5" && !h.tonemapsDV5(ctx, file, there) {
 		h.logger.InfoContext(ctx, "transcode: refusing a Dolby Vision profile 5 re-encode",
 			"item_id", itemID, "file_id", file.ID)
 		respond.Fail(w, r, http.StatusUnsupportedMediaType, "DOLBY_VISION_UNSUPPORTED", "error.playback.dolbyVision", nil)
 		return
 	}
 
-	// A small box, an outpost, may be too slow for that.
-	if !body.VideoCopy && file.VideoCodec != nil && h.converts != nil && !h.converts(*file) {
+	// The server that a title comes from converts it when the line is too slow for the
+	// original, or this one, a small box perhaps, for converting it.
+	if body.VideoCopy {
+		there = nil
+	}
+	if there != nil && h.ask(ctx, there) != nil {
+		h.failPlace(w, r, file, there)
+		return
+	}
+	if there == nil && !body.VideoCopy && file.VideoCodec != nil && h.converts != nil && !h.converts(*file) {
 		h.logger.InfoContext(ctx, "transcode: refused, this server converts too slowly", "item_id", itemID, "file_id", file.ID)
 		respond.Fail(w, r, http.StatusConflict, "TOO_SLOW", "outposts.tooSlow", nil)
 		return
+	}
+	if there != nil {
+		streamCaps.BitrateKbps = most(streamCaps.BitrateKbps, there.kbps)
 	}
 
 	if body.VideoCopy {
@@ -957,6 +974,11 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 			MaxBitrateKbps: maxBitrate,
 			MaxWidth:       h.cfg.TranscodeMaxWidth,
 			MaxHeight:      h.cfg.TranscodeMaxHeight,
+		}
+		if there != nil {
+			serverCaps.MaxBitrateKbps = most(serverCaps.MaxBitrateKbps, there.able.Kbps)
+			serverCaps.MaxWidth = most(serverCaps.MaxWidth, there.able.Width)
+			serverCaps.MaxHeight = most(serverCaps.MaxHeight, there.able.Height)
 		}
 		// The client's requested height (explicit quality pick) and its
 		// declared display ceiling both bound the output; SelectQuality mins
@@ -1023,6 +1045,11 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 	// A stacked movie gets one source URL per part, each with a stream token
 	// bound to that part's own file (part 1's is sourceURL itself).
 	srcParts := h.sourceParts(ctx, claims, parts, sourceURL)
+	if there != nil {
+		here := *file // the row in the database says where it is here
+		here.FilePath, sourceURL, srcParts = there.keys[0], "", there.remoteParts(srcParts)
+		file = &here
+	}
 
 	decision := "transcode"
 	if body.VideoCopy {
@@ -1179,7 +1206,7 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 		bitrateLimited := streamCaps.BitrateKbps > 0 || streamCaps.Quality.MaxAudioBitrateKbps > 0
 		audioCopy, audioPassthrough = transcodeAudioPassthrough(alias, caps, sourceAudioOnly, tsSegments,
 			bitrateLimited, audioRate, func() bool {
-				return h.sessions.FleetHasFeature(ctx, transcode.WorkerFeatureAudioPassthrough)
+				return h.hasFeature(ctx, there, transcode.WorkerFeatureAudioPassthrough)
 			})
 		if audioCopy {
 			passthroughCodec = alias
@@ -1218,7 +1245,7 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 		bitrateLimited := streamCaps.BitrateKbps > 0 || streamCaps.Quality.MaxAudioBitrateKbps > 0
 		if codec, ch := receiverAudioEncode(caps, transcode.SourceAudioChannels(file.AudioStreams, audioStreamIdx),
 			sourceAudioOnly, bitrateLimited, func() bool {
-				return h.sessions != nil && h.sessions.FleetHasFeature(ctx, transcode.WorkerFeatureAudioDolbyEncode)
+				return h.hasFeature(ctx, there, transcode.WorkerFeatureAudioDolbyEncode)
 			}); codec != "" {
 			audioEncode, audioChannels, audioKbps = codec, ch, transcode.DolbyEncodeKbps
 		}
@@ -1283,6 +1310,10 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 		playMeta.reasons = append([]transcode.ReasonMessage{transcode.NewReasonMessage("reason.burnIn")}, rest...)
 	}
 
+	if there != nil {
+		playMeta.reasons = append(playMeta.reasons, transcode.NewReasonMessage("reason.elsewhere"))
+	}
+
 	if nightMode {
 		// First, and in place of the "nothing else explains it" fallbacks.
 		rest := playMeta.reasons
@@ -1343,10 +1374,10 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 		case tsSegments:
 		case streamCaps.Quality.PreferredVideoCodec == "h264":
 		case caps.SupportsAV1 && isSourceAV1 && depthOK && streamCaps.Quality.PreferredVideoCodec != "hevc" &&
-			h.sessions.FleetCanEncode(ctx, "av1"):
+			h.canEncode(ctx, there, "av1"):
 			abrCodec = transcode.LadderAV1
 		case caps.SupportsHEVC && (isSourceHEVC || sourceH >= 2160 || streamCaps.Quality.PreferredVideoCodec == "hevc") &&
-			hevcDepthOK && h.sessions.FleetCanEncode(ctx, "hevc"):
+			hevcDepthOK && h.canEncode(ctx, there, "hevc"):
 			abrCodec = transcode.LadderHEVC
 		}
 		// Resolve the ladder height ceiling. An explicit quality pick wins;
@@ -1380,6 +1411,10 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 		if streamCaps.BitrateKbps > 0 && (abrMaxBitrate <= 0 || streamCaps.BitrateKbps < abrMaxBitrate) {
 			abrMaxBitrate = streamCaps.BitrateKbps
 		}
+		if there != nil {
+			abrMaxBitrate = most(abrMaxBitrate, there.able.Kbps)
+			ladderCap = most(ladderCap, there.able.Height)
+		}
 		if lk := transcode.LevelMaxKbps(abrCodec, ladderLevel); lk > 0 && (abrMaxBitrate <= 0 || lk < abrMaxBitrate) {
 			abrMaxBitrate = lk
 		}
@@ -1388,6 +1423,7 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 			h.startABR(w, r, sessionID, segTok, sourceURL, claims.UserID, itemID, file, ladder, audioStreamIdx, audioChannels, isSourceHDR, abrCodec, body.PositionMS, maxSessionsPerUser, playMeta.apply,
 				func(s *transcode.Session) {
 					s.Parts = srcParts
+					s.Elsewhere = there != nil
 					s.AudioBitrateKbps = audioKbps
 					// Every rung copies the same passed-through track
 					// (muxed into each rung, as the AAC is); TrueHD and DTS
@@ -1435,6 +1471,7 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 		// Playing names the copied track's codec, not the first track's.
 		AudioStreamIndex: audioStreamIdx,
 		Parts:            srcParts,
+		Elsewhere:        there != nil,
 	}
 	playMeta.apply(&sess)
 	if h.audit != nil {
@@ -1537,6 +1574,7 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 		BurnSubtitle:     burn,
 		DolbyVision:      dvMode,
 		DVProfileKey:     transcode.DVProfileKey(*file),
+		Elsewhere:        there != nil,
 		EnqueuedAt:       time.Now(),
 	}
 	h.logger.InfoContext(ctx, "transcode job created",
@@ -1585,6 +1623,10 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 		// only worker that could take this job went away.
 		if errors.Is(err, transcode.ErrNoCapableWorker) && burn != nil {
 			respond.Fail(w, r, http.StatusServiceUnavailable, codeBurnInUnavailable, "error.burnIn.noWorker", nil)
+			return
+		}
+		if there != nil {
+			failRemote(w, r, h.logger, file, err)
 			return
 		}
 		respond.InternalError(w, r)
@@ -2343,7 +2385,7 @@ func workerReady(ctx context.Context, workerAddr, sessID, name, localPath string
 	if workerAddr != "" {
 		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		url := fmt.Sprintf("http://%s/segments/%s/%s", workerAddr, sessID, name)
+		url := workerURL(workerAddr, "/segments/"+sessID+"/"+name)
 		req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
 		if err != nil {
 			return false
@@ -2385,7 +2427,7 @@ func authWorkerReq(req *http.Request) {
 // falls back to reading from the local filesystem.
 func fetchFromWorker(ctx context.Context, workerAddr, sessID, name, localPath string) ([]byte, error) {
 	if workerAddr != "" {
-		url := fmt.Sprintf("http://%s/segments/%s/%s", workerAddr, sessID, name)
+		url := workerURL(workerAddr, "/segments/"+sessID+"/"+name)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			return nil, err
@@ -2414,7 +2456,7 @@ func fetchFromWorker(ctx context.Context, workerAddr, sessID, name, localPath st
 // proxyWorkerFile streams a file from the worker's segment HTTP server to the
 // client. Used for segment (.ts) requests in multi-instance deployments.
 func proxyWorkerFile(w http.ResponseWriter, r *http.Request, workerAddr, sessID, name string) {
-	url := fmt.Sprintf("http://%s/segments/%s/%s", workerAddr, sessID, name)
+	url := workerURL(workerAddr, "/segments/"+sessID+"/"+name)
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, url, nil)
 	if err != nil {
 		http.Error(w, "bad gateway", http.StatusBadGateway)

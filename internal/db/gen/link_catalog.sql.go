@@ -605,19 +605,20 @@ func (q *Queries) GetItemsToShare(ctx context.Context, ids []uuid.UUID) ([]GetIt
 
 const getLinkLimits = `-- name: GetLinkLimits :one
 
-SELECT max_streams, max_kbps FROM links WHERE id = $1
+SELECT max_streams, max_kbps, max_conversions FROM links WHERE id = $1
 `
 
 type GetLinkLimitsRow struct {
-	MaxStreams int32 `json:"max_streams"`
-	MaxKbps    int32 `json:"max_kbps"`
+	MaxStreams     int32 `json:"max_streams"`
+	MaxKbps        int32 `json:"max_kbps"`
+	MaxConversions int32 `json:"max_conversions"`
 }
 
 // ── Playing ──────────────────────────────────────────────────────────────────
 func (q *Queries) GetLinkLimits(ctx context.Context, id uuid.UUID) (GetLinkLimitsRow, error) {
 	row := q.db.QueryRow(ctx, getLinkLimits, id)
 	var i GetLinkLimitsRow
-	err := row.Scan(&i.MaxStreams, &i.MaxKbps)
+	err := row.Scan(&i.MaxStreams, &i.MaxKbps, &i.MaxConversions)
 	return i, err
 }
 
@@ -740,6 +741,37 @@ func (q *Queries) GetMarkersToShare(ctx context.Context, ids []uuid.UUID) ([]Get
 	return items, nil
 }
 
+const getOriginalOfKept = `-- name: GetOriginalOfKept :one
+SELECT l.link_id::uuid AS link_id, f.remote_id
+FROM outpost_files f JOIN media_items mi ON mi.id = f.item_id JOIN libraries l ON l.id = mi.library_id
+WHERE f.file_id = $1 AND f.used AND l.link_id IS NOT NULL
+`
+
+type GetOriginalOfKeptRow struct {
+	LinkID   uuid.UUID `json:"link_id"`
+	RemoteID uuid.UUID `json:"remote_id"`
+}
+
+// Which file on its main server an outpost keeps this one of.
+func (q *Queries) GetOriginalOfKept(ctx context.Context, id uuid.UUID) (GetOriginalOfKeptRow, error) {
+	row := q.db.QueryRow(ctx, getOriginalOfKept, id)
+	var i GetOriginalOfKeptRow
+	err := row.Scan(&i.LinkID, &i.RemoteID)
+	return i, err
+}
+
+const getRateOfFile = `-- name: GetRateOfFile :one
+SELECT COALESCE(bitrate / 1000, 0)::int FROM media_files WHERE file_path = $1 LIMIT 1
+`
+
+// How many kilobits a second a file on a linked server takes. 0: not known.
+func (q *Queries) GetRateOfFile(ctx context.Context, path string) (int32, error) {
+	row := q.db.QueryRow(ctx, getRateOfFile, path)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getStudiosToShare = `-- name: GetStudiosToShare :many
 SELECT ms.media_item_id, s.name, s.kind, s.tmdb_id
 FROM media_item_studios ms JOIN studios s ON s.id = ms.studio_id
@@ -827,10 +859,10 @@ func (q *Queries) HideLinkedItems(ctx context.Context, arg HideLinkedItemsParams
 }
 
 const insertLinkShare = `-- name: InsertLinkShare :execrows
-INSERT INTO link_shares (link_id, library_id, max_rating, blocked_labels)
-SELECT $1, l.id, $2::text, $3::text[]
+INSERT INTO link_shares (link_id, library_id, max_rating, blocked_labels, direct_only, downloads)
+SELECT $1, l.id, $2::text, $3::text[], $4, $5
 FROM libraries l
-WHERE l.id = $4 AND l.deleted_at IS NULL AND l.link_id IS NULL
+WHERE l.id = $6 AND l.deleted_at IS NULL AND l.link_id IS NULL
   AND l.type IN ('movie', 'show', 'anime', 'cartoons', 'music')
 `
 
@@ -838,6 +870,8 @@ type InsertLinkShareParams struct {
 	LinkID        uuid.UUID `json:"link_id"`
 	MaxRating     *string   `json:"max_rating"`
 	BlockedLabels []string  `json:"blocked_labels"`
+	DirectOnly    bool      `json:"direct_only"`
+	Downloads     bool      `json:"downloads"`
 	LibraryID     uuid.UUID `json:"library_id"`
 }
 
@@ -848,6 +882,8 @@ func (q *Queries) InsertLinkShare(ctx context.Context, arg InsertLinkShareParams
 		arg.LinkID,
 		arg.MaxRating,
 		arg.BlockedLabels,
+		arg.DirectOnly,
+		arg.Downloads,
 		arg.LibraryID,
 	)
 	if err != nil {
@@ -994,6 +1030,24 @@ func (q *Queries) InsertLinkedTrackArtist(ctx context.Context, arg InsertLinkedT
 		arg.TrackID,
 	)
 	return err
+}
+
+const isSharedDirectOnly = `-- name: IsSharedDirectOnly :one
+SELECT EXISTS (SELECT 1 FROM link_shares s JOIN media_items mi ON mi.library_id = s.library_id
+               WHERE s.link_id = $1 AND mi.id = $2 AND s.direct_only)
+`
+
+type IsSharedDirectOnlyParams struct {
+	LinkID uuid.UUID `json:"link_id"`
+	ItemID uuid.UUID `json:"item_id"`
+}
+
+// Nothing of the library that a title is in is converted for this linked server.
+func (q *Queries) IsSharedDirectOnly(ctx context.Context, arg IsSharedDirectOnlyParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isSharedDirectOnly, arg.LinkID, arg.ItemID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const listEpisodeNumbers = `-- name: ListEpisodeNumbers :many
@@ -1196,7 +1250,7 @@ func (q *Queries) ListLinkItems(ctx context.Context, libraryID uuid.UUID) ([]Lis
 const listLinkShares = `-- name: ListLinkShares :many
 
 
-SELECT link_id, library_id, max_rating, blocked_labels, created_at FROM link_shares WHERE link_id = $1 ORDER BY created_at, library_id
+SELECT link_id, library_id, max_rating, blocked_labels, created_at, direct_only, downloads FROM link_shares WHERE link_id = $1 ORDER BY created_at, library_id
 `
 
 // Linked servers: what this server shares (link_shares), and the copies of
@@ -1218,6 +1272,8 @@ func (q *Queries) ListLinkShares(ctx context.Context, linkID uuid.UUID) ([]LinkS
 			&i.MaxRating,
 			&i.BlockedLabels,
 			&i.CreatedAt,
+			&i.DirectOnly,
+			&i.Downloads,
 		); err != nil {
 			return nil, err
 		}
@@ -1492,7 +1548,8 @@ func (q *Queries) ListRemovedLinkedLibraries(ctx context.Context) ([]ListRemoved
 }
 
 const listShareableLibraries = `-- name: ListShareableLibraries :many
-SELECT l.id, l.name, l.type, (s.link_id IS NOT NULL)::bool AS shared, s.max_rating, s.blocked_labels
+SELECT l.id, l.name, l.type, (s.link_id IS NOT NULL)::bool AS shared, s.max_rating, s.blocked_labels,
+       COALESCE(s.direct_only, false)::bool AS direct_only, COALESCE(s.downloads, false)::bool AS downloads
 FROM libraries l
 LEFT JOIN link_shares s ON s.library_id = l.id AND s.link_id = $1
 WHERE l.deleted_at IS NULL AND l.link_id IS NULL AND l.type IN ('movie', 'show', 'anime', 'cartoons', 'music')
@@ -1506,6 +1563,8 @@ type ListShareableLibrariesRow struct {
 	Shared        bool      `json:"shared"`
 	MaxRating     *string   `json:"max_rating"`
 	BlockedLabels []string  `json:"blocked_labels"`
+	DirectOnly    bool      `json:"direct_only"`
+	Downloads     bool      `json:"downloads"`
 }
 
 // This server's own libraries, and what of them one link sees.
@@ -1525,6 +1584,8 @@ func (q *Queries) ListShareableLibraries(ctx context.Context, linkID uuid.UUID) 
 			&i.Shared,
 			&i.MaxRating,
 			&i.BlockedLabels,
+			&i.DirectOnly,
+			&i.Downloads,
 		); err != nil {
 			return nil, err
 		}
@@ -1720,7 +1781,8 @@ func (q *Queries) ListSharedItems(ctx context.Context, arg ListSharedItemsParams
 const listSharedLibraries = `-- name: ListSharedLibraries :many
 SELECT l.id, l.name, l.type,
        COALESCE(array_agg(v.user_id ORDER BY v.user_id) FILTER (WHERE v.user_id IS NOT NULL), '{}')::uuid[] AS viewers,
-       EXISTS (SELECT 1 FROM outpost_withheld w WHERE w.link_id = $1 AND w.library_id = l.id) AS withheld
+       EXISTS (SELECT 1 FROM outpost_withheld w WHERE w.link_id = $1 AND w.library_id = l.id) AS withheld,
+       EXISTS (SELECT 1 FROM link_shares s WHERE s.link_id = $1 AND s.library_id = l.id AND s.downloads) AS downloads
 FROM link_viewers v
 JOIN links k ON k.id = v.link_id AND k.status = 'active'
 JOIN libraries l ON l.id = v.library_id AND l.deleted_at IS NULL AND l.link_id IS NULL
@@ -1730,11 +1792,12 @@ ORDER BY l.name, l.id
 `
 
 type ListSharedLibrariesRow struct {
-	ID       uuid.UUID   `json:"id"`
-	Name     string      `json:"name"`
-	Type     string      `json:"type"`
-	Viewers  []uuid.UUID `json:"viewers"`
-	Withheld bool        `json:"withheld"`
+	ID        uuid.UUID   `json:"id"`
+	Name      string      `json:"name"`
+	Type      string      `json:"type"`
+	Viewers   []uuid.UUID `json:"viewers"`
+	Withheld  bool        `json:"withheld"`
+	Downloads bool        `json:"downloads"`
 }
 
 // What a linked server is offered. viewers: for an outpost, who of the household
@@ -1754,6 +1817,7 @@ func (q *Queries) ListSharedLibraries(ctx context.Context, linkID uuid.UUID) ([]
 			&i.Type,
 			&i.Viewers,
 			&i.Withheld,
+			&i.Downloads,
 		); err != nil {
 			return nil, err
 		}
@@ -1809,6 +1873,20 @@ func (q *Queries) LockActiveLink(ctx context.Context, id uuid.UUID) (LockActiveL
 	return i, err
 }
 
+const mayDownloadLinked = `-- name: MayDownloadLinked :one
+SELECT EXISTS (
+    SELECT 1 FROM libraries l JOIN links k ON k.id = l.link_id, jsonb_array_elements(k.offers) AS o
+    WHERE l.id = $1 AND o ->> 'id' = l.link_library_id::text AND o -> 'downloads' = 'true'::jsonb)
+`
+
+// The server that a title or a file comes from lets people take its files with them.
+func (q *Queries) MayDownloadLinked(ctx context.Context, libraryID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, mayDownloadLinked, libraryID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const removeLinkedItems = `-- name: RemoveLinkedItems :exec
 WITH gone AS (
     DELETE FROM link_items i WHERE i.library_id = $1 AND i.item_id = ANY ($2::uuid[]) RETURNING i.item_id
@@ -1855,18 +1933,24 @@ func (q *Queries) RenameLinkedLibrary(ctx context.Context, arg RenameLinkedLibra
 }
 
 const setLinkLimits = `-- name: SetLinkLimits :execrows
-UPDATE links SET max_streams = $1, max_kbps = $2, updated_at = now()
-WHERE id = $3 AND kind = 'server' AND status <> 'ended'
+UPDATE links SET max_streams = $1, max_kbps = $2, max_conversions = $3, updated_at = now()
+WHERE id = $4 AND kind = 'server' AND status <> 'ended'
 `
 
 type SetLinkLimitsParams struct {
-	MaxStreams int32     `json:"max_streams"`
-	MaxKbps    int32     `json:"max_kbps"`
-	ID         uuid.UUID `json:"id"`
+	MaxStreams     int32     `json:"max_streams"`
+	MaxKbps        int32     `json:"max_kbps"`
+	MaxConversions int32     `json:"max_conversions"`
+	ID             uuid.UUID `json:"id"`
 }
 
 func (q *Queries) SetLinkLimits(ctx context.Context, arg SetLinkLimitsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setLinkLimits, arg.MaxStreams, arg.MaxKbps, arg.ID)
+	result, err := q.db.Exec(ctx, setLinkLimits,
+		arg.MaxStreams,
+		arg.MaxKbps,
+		arg.MaxConversions,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}

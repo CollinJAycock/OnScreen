@@ -341,6 +341,7 @@
   "links.offline": "This title is on another server that can't be reached right now. Try again in a moment.",
   "links.busy": "This title is on another server, and as many are watching from there as it allows. Try again later.",
   "links.stopped": "The admin of the server this title is on stopped it.",
+  "links.directOnly": "The connection to the server this title is on is too slow for it, and that server doesn't convert it for others.",
   "links.notShared": "The other server doesn't share that library any more.",
   "links.alreadyAdded": "That library has already been added.",
   "links.codeOutpost": "This code is for setting up an outpost. Paste it into the outpost's first page.",

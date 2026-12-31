@@ -286,7 +286,11 @@ func TestPlay_OnlyWhatTheyMay(t *testing.T) {
 		if err := mediastore.Serve(rec, r, c.store, c.key(film), "film.mkv", 0); err != nil || !bytes.Equal(rec.Body.Bytes(), part) {
 			t.Errorf("%q: %v, %d bytes, want %d", span, err, rec.Body.Len(), len(part))
 		}
-		if n := c.wire.count(pathPlay); n > 1 {
+		most := 1
+		if span == "" {
+			most = 2 // a small one first, in case somebody only wants to look
+		}
+		if n := c.wire.count(pathPlay); n > most {
 			t.Errorf("%q takes %d requests", span, n)
 		}
 	}
@@ -795,5 +799,43 @@ func TestPlay_ReplacedFilm(t *testing.T) {
 	}
 	if b, err := read(); err != nil || !bytes.Equal(b, c.original(film)) {
 		t.Errorf("the new one: %d bytes, %v", len(b), err)
+	}
+}
+
+// Over a slow line a film comes in pieces, so that not much is on its way when somebody
+// jumps, stops, or wants something else.
+func TestPlay_InPiecesOverASlowLine(t *testing.T) {
+	t.Parallel()
+	c := newCinema(t, link.KindOutpost)
+	film := c.film("Alien", 4*mb, "")
+	for kbps, want := range map[int]int{0: 2, 200_000: 2, 8_000: 4} { // 1.5 MB each at 8 Mbit/s
+		c.p.line(c.linkA).rates = []int{kbps}
+		c.p.mu.Lock()
+		clear(c.p.facts)
+		c.p.mu.Unlock()
+		c.wire.count("")
+		f, err := c.store.Open(c.as("anna"), c.key(film))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(f)
+		if err != nil || !bytes.Equal(b, c.original(film)) {
+			t.Errorf("at %d: %d bytes, %v", kbps, len(b), err)
+		}
+		c.p.line(c.linkA).rates = nil
+		if n := c.wire.count(pathPlay) - 1; n != want && n != want+1 { // and once for how large it is
+			t.Errorf("at %d kbit/s it takes %d requests, want %d", kbps, n, want)
+		}
+		// Somebody who jumps gets little at first again.
+		if f.(*remoteFile).row == 0 {
+			t.Error("it went on")
+		}
+		if _, err := f.Seek(2*mb, io.SeekStart); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Read(b[:10]); err != nil || !bytes.Equal(b[:10], c.original(film)[2*mb:2*mb+10]) || f.(*remoteFile).until != 2*mb+firstPiece {
+			t.Errorf("after a jump: %v, up to %d", err, f.(*remoteFile).until)
+		}
+		_ = f.Close()
 	}
 }

@@ -370,6 +370,7 @@ type Link struct {
 	Kind             string             `json:"kind"`
 	MaxStreams       int32              `json:"max_streams"`
 	MaxKbps          int32              `json:"max_kbps"`
+	MaxConversions   int32              `json:"max_conversions"`
 }
 
 type LinkAccount struct {
@@ -416,6 +417,8 @@ type LinkShare struct {
 	MaxRating     *string            `json:"max_rating"`
 	BlockedLabels []string           `json:"blocked_labels"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	DirectOnly    bool               `json:"direct_only"`
+	Downloads     bool               `json:"downloads"`
 }
 
 type LinkViewer struct {

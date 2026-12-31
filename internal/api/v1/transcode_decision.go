@@ -119,6 +119,7 @@ func (h *NativeTranscodeHandler) Decision(w http.ResponseWriter, r *http.Request
 	if h.userCaps != nil {
 		userCaps, _ = h.userCaps.GetStreamCaps(ctx, claims.UserID)
 	}
+	there := h.placeFor(ctx, file, parts)
 	caps, hasProfile := clientCaps(r, body)
 	// The viewer's resolution ceiling (quality profile) bounds the verdict
 	// like a display that can't show more.
@@ -126,7 +127,7 @@ func (h *NativeTranscodeHandler) Decision(w http.ResponseWriter, r *http.Request
 	serverCaps := transcode.ServerCaps{
 		MaxHeight: h.cfg.TranscodeMaxHeight,
 		DVConvert: h.dvConvertAvailable(ctx, file, caps),
-		DVTonemap: h.dvTonemapAvailable(ctx, file),
+		DVTonemap: h.tonemapsDV5(ctx, file, there),
 	}
 	decision := transcode.Decide(*file, caps, serverCaps)
 	if parts != nil {
@@ -167,6 +168,11 @@ func (h *NativeTranscodeHandler) Decision(w http.ResponseWriter, r *http.Request
 		if decision != transcode.DecisionTranscode && userCaps.Quality.overQuality(file) {
 			decision, reason, capKbps = transcode.DecisionTranscode, ReasonQualityProfile, bc.Kbps
 		}
+	}
+
+	// A linked server's title that the line is too slow for: that server converts it.
+	if there != nil && there.slow && (decision == transcode.DecisionDirectPlay || decision == transcode.DecisionDirectStream) {
+		decision, reason, capKbps = transcode.DecisionTranscode, ReasonLinkSpeed, there.kbps
 	}
 
 	// Optimized version: a client that declared optimized=1 and would now

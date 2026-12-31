@@ -54,6 +54,10 @@ type linkDeps struct {
 	viewer func(ctx context.Context) uuid.UUID
 	// thumbs is the folder of a title's seek pictures.
 	thumbs func(item uuid.UUID) string
+	// converting is what this server converts with for others.
+	converting linkshare.Converting
+	// address is where the other nodes of this server reach this one.
+	address func() string
 	// ended is told whose streams have to end, on an outpost.
 	ended  func(ctx context.Context, people []uuid.UUID)
 	logger *slog.Logger
@@ -73,6 +77,10 @@ type links struct {
 	// player reads films on linked servers, and extras what belongs to them.
 	player *linkshare.Player
 	extras *linkshare.Extras
+	// converter has films converted by the servers they come from.
+	converter *linkshare.Converter
+	// relay makes requests to linked servers, on whichever node has the connections.
+	relay *link.Relay
 }
 
 // buildLinks wires linked servers (Settings ▸ Linked servers). Everything is
@@ -123,7 +131,7 @@ func buildLinks(ctx context.Context, d linkDeps) links {
 			}
 		}
 		return nil
-	}, told, []byte(d.cfg.SecretKey), d.logger).WithAccounts(d.accounts, d.pairing).WithFiles(d.files).WithHistory(d.history).WithWatching(d.watching)
+	}, told, []byte(d.cfg.SecretKey), d.logger).WithAccounts(d.accounts, d.pairing).WithFiles(d.files).WithHistory(d.history).WithWatching(d.watching).WithConverting(d.converting)
 
 	shared := link.SharedStatus{KV: d.kv}
 	mgr := link.New(link.Config{
@@ -158,27 +166,30 @@ func buildLinks(ctx context.Context, d linkDeps) links {
 		Shared:  shared.Load,
 	})
 	servers.status = mgr.Status
-	art := linkshare.NewArtCache(linkArtDir(d.cfg), d.pool, mgr, d.logger)
-	syncer = linkshare.NewSyncer(d.pool, store, mgr, d.libraries, art, linkshare.Hooks{Changed: d.libList.Invalidate, Copied: d.copied, Ended: d.ended}, d.logger)
+	relay := link.NewRelay(mgr, d.kv, d.cfg.SecretKey, d.address)
+	art := linkshare.NewArtCache(linkArtDir(d.cfg), d.pool, relay, d.logger)
+	secret := []byte(d.cfg.SecretKey)
+	if d.cfg.Outpost {
+		secret = nil // its main server knows its people
+	}
+	player := linkshare.NewPlayer(relay, d.viewer, secret, d.logger)
+	converter := linkshare.NewConverter(d.pool, player, d.converting.Sessions, d.logger)
+	syncer = linkshare.NewSyncer(d.pool, store, relay, d.libraries, art, linkshare.Hooks{Changed: d.libList.Invalidate, Copied: d.copied, Ended: d.ended,
+		Reached: func(id uuid.UUID) { go player.Reached(ctx, id) }}, d.logger)
 	h := v1.NewLinksHandler(d.settings, store, mgr, d.cfg.ServerName, d.cfg.LinkListenAddr, d.logger).
 		WithRouter(router, mapper.Kick).
 		WithSharing(syncer).
 		WithOutposts(store, mgr).
 		WithAudit(d.audit)
-	secret := []byte(d.cfg.SecretKey)
-	if d.cfg.Outpost {
-		secret = nil // its main server knows its people
-	}
-	player := linkshare.NewPlayer(mgr, d.viewer, secret, d.logger)
 	extras := linkshare.NewExtras(d.pool, store, player, d.thumbs, d.logger)
-	return links{store: store, manager: mgr, mapper: mapper, sync: syncer, art: art, handler: h, servers: servers, share: share, player: player, extras: extras}
+	return links{store: store, manager: mgr, mapper: mapper, sync: syncer, art: art, handler: h, servers: servers, share: share, player: player, extras: extras, converter: converter, relay: relay}
 }
 
 // linkArtDir holds the pictures fetched from linked servers.
 func linkArtDir(cfg *config.Config) string { return cfg.CacheSubdir("link-art") }
 
 // playLinked lets this server play what is on linked servers.
-func (l links) playLinked(ctx context.Context, store *mediastore.Provider, worker *transcode.Worker, items *v1.ItemHandler, subs *v1.SubtitleHandler, thumbs *v1.TrickplayHandler) (serve func(), err error) {
+func (l links) playLinked(ctx context.Context, store *mediastore.Provider, sessions *transcode.SessionStore, worker *transcode.Worker, streams *v1.NativeTranscodeHandler, items *v1.ItemHandler, subs *v1.SubtitleHandler, thumbs *v1.TrickplayHandler) (serve func(), err error) {
 	if l.player == nil {
 		return func() {}, nil
 	}
@@ -199,10 +210,39 @@ func (l links) playLinked(ctx context.Context, store *mediastore.Provider, worke
 			return l.player.Address(linkshare.WithViewer(ctx, viewer), path)
 		})
 	}
+	v1.SetLinkedWorker(l.converter.Worker)
+	sessions.WithElsewhere(l.converter.Dispatch)
+	killers := sessionKillers{l.converter}
+	if worker != nil {
+		killers = append(killers, worker)
+	}
+	streams.WithElsewhere(l.converter).SetSessionKiller(killers)
 	items.WithRemote(v1.Remote{Prepare: l.extras.Prepare, Text: l.extras.Text})
 	subs.WithRemote(l.extras.Subtitle)
 	thumbs.WithRemote(l.extras.Thumb)
 	return serve, nil
+}
+
+// sessionKillers end a conversion wherever it runs.
+type sessionKillers []v1.SessionKiller
+
+func (k sessionKillers) KillSession(id string) {
+	for _, one := range k {
+		one.KillSession(id)
+	}
+}
+
+// convertForLinked is what this server converts with for linked servers: the workers it has
+// for its own viewers, within the same limits.
+func convertForLinked(cfg *config.Config, sessions *transcode.SessionStore, worker *transcode.Worker, sources *v1.SourceFiles) linkshare.Converting {
+	c := linkshare.Converting{Sessions: sessions, Send: v1.SendConverted, Head: v1.ConvertedHead, Source: sources.Address,
+		Most: func() (width, height, kbps int) {
+			return cfg.TranscodeMaxWidth, cfg.TranscodeMaxHeight, cfg.TranscodeMaxBitrate
+		}}
+	if worker != nil {
+		c.Kill = worker.KillSession
+	}
+	return c
 }
 
 // watchedElsewhere shows what others play from this server, and stops it when an admin says
@@ -210,10 +250,10 @@ func (l links) playLinked(ctx context.Context, store *mediastore.Provider, worke
 func watchedElsewhere(tracker *streaming.Tracker, stops *v1.PlaybackStopGuard) linkshare.Watching {
 	return linkshare.Watching{
 		Playing: func(p link.Peer, viewer, item, file uuid.UUID, path string) {
-			tracker.TouchFile(viewer, v1.LinkClient(p.ID), item, file, path, p.DisplayName())
+			tracker.TouchFile(viewer, linkshare.LinkClient(p.ID), item, file, path, p.DisplayName())
 		},
 		Stopped: func(ctx context.Context, p link.Peer, viewer, item uuid.UUID) bool {
-			_, stopped := stops.Blocked(ctx, viewer, item, v1.LinkClient(p.ID))
+			_, stopped := stops.Blocked(ctx, viewer, item, linkshare.LinkClient(p.ID))
 			return stopped
 		},
 	}
@@ -256,6 +296,7 @@ func (s *linkedServers) Info(ctx context.Context, libraryID uuid.UUID) *v1.Linke
 			return nil
 		}
 		info := s.server(ctx, l.LinkID)
+		info.Downloads, _ = s.MayDownload(ctx, l.ID)
 		if l.LinkState == linkshare.StateWithdrawn {
 			info.State = l.LinkState
 		}
@@ -298,6 +339,12 @@ func (s *linkedServers) LibraryOf(ctx context.Context, id uuid.UUID) (uuid.UUID,
 		return uuid.Nil, false, nil
 	}
 	return lib, err == nil, err
+}
+
+// MayDownload reports whether the server that a library comes from lets people take its files
+// with them.
+func (s *linkedServers) MayDownload(ctx context.Context, library uuid.UUID) (bool, error) {
+	return s.q.MayDownloadLinked(ctx, library)
 }
 
 // IsLinked reports whether a library, title or file belongs to a linked server.

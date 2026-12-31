@@ -108,6 +108,8 @@ type streamCap struct {
 	// QualityBinding reports the viewer's own quality profile sets Kbps (see
 	// QualityProfile) — a choice, so it applies on the LAN too.
 	QualityBinding bool
+	// LineBinding: the line to the linked server that the title is on sets Kbps.
+	LineBinding bool
 	// RemoteLimited reports an internet limit applies to this request at all
 	// (remote video, with the user's or the server's internet cap set). Only
 	// then does the play decision enforce Kbps: a LAN client — or a remote one
@@ -146,6 +148,14 @@ func resolveStreamCap(ctx context.Context, user StreamCaps, policies RemoteStrea
 	policy := readRemotePolicy(ctx, policies)
 	hasVideo := file != nil && file.VideoCodec != nil && *file.VideoCodec != ""
 	return effectiveStreamCap(user, policy, !policy.IsLocal(clientIP), hasVideo)
+}
+
+// withLine lowers the cap to what a line has room for.
+func (c streamCap) withLine(kbps int) streamCap {
+	if kbps > 0 && (c.Kbps == 0 || kbps < c.Kbps) {
+		c.Kbps, c.LineBinding, c.RemoteBinding, c.QualityBinding = kbps, true, false, false
+	}
+	return c
 }
 
 // overCap reports whether a file's source bitrate exceeds the cap (unknown

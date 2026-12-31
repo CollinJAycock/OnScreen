@@ -341,6 +341,7 @@
   "links.offline": "Este título está en otro servidor al que no se puede acceder ahora mismo. Vuelve a intentarlo en un momento.",
   "links.busy": "Este título está en otro servidor, y ya hay tantas personas viendo desde allí como permite. Vuelve a intentarlo más tarde.",
   "links.stopped": "El administrador del servidor donde está este título lo ha detenido.",
+  "links.directOnly": "La conexión con el servidor donde está este título es demasiado lenta para él, y ese servidor no lo convierte para otros.",
   "links.notShared": "El otro servidor ya no comparte esa biblioteca.",
   "links.alreadyAdded": "Esa biblioteca ya se ha añadido.",
   "links.codeOutpost": "Este código sirve para configurar un puesto remoto. Pégalo en la primera página del puesto remoto.",

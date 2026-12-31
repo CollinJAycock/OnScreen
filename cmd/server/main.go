@@ -1436,7 +1436,20 @@ func run() error {
 	var linkedCopied func(library uuid.UUID) // set once the music handler exists
 	playbackStops := v1.NewPlaybackStopGuard(valkeyClient, logger)
 	ender := streamEnder{tokens: segTokenMgr, sessions: sessionStore, stop: nativeTranscodeHandler, logger: logger}
+	nodeHost := func() string { return v1.NodeHost(cfg.NodeAddress, cfg.ListenAddr) }
+	linkSources := v1.NewSourceFiles(mediaSvc, mediaStoreProvider, nodeHost, cfg.SecretKey, logger)
 	links := buildLinks(ctx, linkDeps{
+		converting: convertForLinked(cfg, sessionStore, embeddedWorker, linkSources),
+		address: func() string {
+			host := nodeHost()
+			switch {
+			case host == "":
+				return ""
+			case cfg.TLSEnabled() || dbTLSConfig != nil:
+				return "https://" + host
+			}
+			return "http://" + host
+		},
 		files: linkshare.Files{Store: mediaStoreProvider, Thumbs: trickplayGen.ItemDir, Write: rwPool,
 			Kbps: settingsSvc.OutpostKbps, Text: itemHandler.EmbeddedText},
 		watching: watchedElsewhere(streamTracker, playbackStops),
@@ -1455,7 +1468,7 @@ func run() error {
 		accounts: outpostAccounts{authSvc, auditLogger},
 		pairing:  pairHandler,
 	})
-	servePlayer, err := links.playLinked(ctx, mediaStoreProvider, embeddedWorker, itemHandler, subtitleHandler, trickplayHandler)
+	servePlayer, err := links.playLinked(ctx, mediaStoreProvider, sessionStore, embeddedWorker, nativeTranscodeHandler, itemHandler, subtitleHandler, trickplayHandler)
 	if err != nil {
 		return err
 	}
@@ -1468,7 +1481,7 @@ func run() error {
 		if links.manager != nil {
 			mgr = links.manager
 			keeper = linkshare.NewKeeper(links.sync, linkshare.KeeperConfig{Dir: keepDir(cfg), Online: mainOnline(links.manager, links.store.Peers),
-				Playing: watched(sessionStore, streamTracker, logger), Busy: links.player.Busy, Thumbs: trickplayGen.ItemDir, Changed: hubHandler.InvalidateItemCaches}, logger)
+				Playing: watched(sessionStore, streamTracker, logger), Busy: links.player.Busy, Piece: links.player.Piece, Thumbs: trickplayGen.ItemDir, Changed: hubHandler.InvalidateItemCaches}, logger)
 			if err := keeper.Load(ctx); err != nil {
 				return err
 			}
@@ -2099,7 +2112,9 @@ func run() error {
 		Optimize:        optimizeHandler,
 		RemoteAccess:    remoteAccessHandler,
 		Links:           links.handler,
-		LinkedLibrary:   links.servers.LibraryOf,
+		Linked:          links.servers,
+		Sources:         linkSources,
+		LinkRelay:       links.relay,
 		Outpost:         outpostHandler,
 		Shelf:           shelfHandler,
 		OutpostPins:     outpostPins,
@@ -2405,6 +2420,10 @@ func run() error {
 			return nil
 		})
 		g.Go(func() error {
+			masterLock.RunIfMaster(gCtx, links.relay.Run)
+			return nil
+		})
+		g.Go(func() error {
 			masterLock.RunIfMaster(gCtx, links.mapper.Run)
 			return nil
 		})
@@ -2420,6 +2439,10 @@ func run() error {
 	if links.extras != nil {
 		g.Go(func() error {
 			links.extras.Run(gCtx)
+			return nil
+		})
+		g.Go(func() error {
+			links.converter.Run(gCtx)
 			return nil
 		})
 	}

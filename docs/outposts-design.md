@@ -1,8 +1,7 @@
 # Outposts: design
 
-Status: **draft 6, 2026-12-31.** All questions are [decided](#decisions). Phases 0
-to 3 are in main, and half of phase 4 is built: the box plays from the main server what it
-doesn't have. Next: the main server converts what the box or the line is too slow for.
+Status: **draft 7, 2026-12-31.** All questions are [decided](#decisions), and phases 0
+to 4 are built.
 [outposts.md](outposts.md) is the guide.
 
 An outpost is a small OnScreen server in someone's home. It belongs to one
@@ -277,7 +276,7 @@ Each is its own pull request, off by default until all of them are in.
 | **1. Pair** | The outpost setting and its first page, a link with a list of accounts, the catalog with who may see what, signing in on- and offline. In main since 2026-12-30 (#448) | L |
 | **2. Keep and play** | The lists, taking turns, copying, space, playing from the box, the check for each TV, lists while offline. In main since 2026-12-31 (#449) | L |
 | **3. History** | Both ways, clocks, scrobbles, limits. In main since 2026-12-31 (#450) | M |
-| **4. From the main server** | Playing what the box doesn't have or can't convert. The same work as phases 3 and 4 of linked servers: reading through the link, and converting on the other side | L |
+| **4. From the main server** | Playing what the box doesn't have or can't convert. The same work as phases 3 and 4 of linked servers: reading through the link, and converting on the other side. Playing in main since 2026-12-31 (#451) | L |
 | **5. Later** | A phone that switches between outpost and main server by itself; filling the box from a USB disk | M |
 
 **Phases 0 to 4 come in the next release, v3.3.0,** which waits for them.
@@ -319,6 +318,15 @@ finished along the way.
 
 ## Found while building phase 4
 
+- **The main server is one more worker** to the box. A conversion there has an address like
+  one on a worker of the transcode fleet, so quality steps, jumping and Now Playing needed no
+  code of their own. The box still decides everything; the main server gets numbers and file
+  ids, checks them, and looks up by itself what the film is like and where it is.
+- **How fast a line is** shows only while somebody waits for it. A player that has enough
+  takes less than it could, and what came meanwhile is then there at once.
+- **What is on its way keeps everything else waiting.** At 3 Mbit/s, somebody who jumped
+  waited ten seconds for what they no longer wanted. Over a slow line a film is now asked for
+  in pieces of a second and a half.
 - **A film on the main server is a path** like any other, `link://<link>/<file>`. What opens
   files asks the media store, which reads those over the link. So direct play, repackaging,
   converting, seeking and stacked films needed no code of their own.

@@ -5,9 +5,6 @@ your server. They sign in there with the same names and passwords and see the sa
 titles, also when the internet is down. How it works inside is in
 [outposts-design.md](outposts-design.md).
 
-> **Being built for v3.3.0.** Still to come: your server converting a title for a box that
-> is too slow for it, and for a line that is.
-
 | | Your server | The outpost |
 |---|---|---|
 | Runs | At your place | In their home |
@@ -120,9 +117,15 @@ Two outposts can't share a folder.
 Anything that a TV plays as it is, or that only needs another container or other sound,
 plays from any box. Converting the picture (another codec, 4K or HDR for a TV that can't)
 takes a graphics unit or a fast processor. At its first start the box converts two short
-clips to find out how fast it is, and goes by that, also for films that come from your
-server. A title it can't convert fast enough doesn't play on that TV, and the page says so
-beforehand.
+clips to find out how fast it is, and goes by that. What it can't convert fast enough, your
+server converts, also when the box keeps the title. Without internet, such a title doesn't
+play on that TV, and the page says so beforehand.
+
+### When the line is slow
+
+A film that is more than your upload can carry is converted by your server so that it fits.
+The box measures how fast the line is while something plays, and once a day with a short
+test (up to 16 MB). Kept titles play in full quality whatever the line does.
 
 ## What you watch
 

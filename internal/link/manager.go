@@ -114,6 +114,13 @@ func New(cfg Config) *Manager {
 // Fingerprint names this server.
 func (m *Manager) Fingerprint() Fingerprint { return m.id.Fingerprint }
 
+// Running reports whether this node holds the connections.
+func (m *Manager) Running() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.running
+}
+
 // Kick re-reads the settings and the peers now (they were just changed).
 func (m *Manager) Kick() {
 	m.inviteMu.Lock()

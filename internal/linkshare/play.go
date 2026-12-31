@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,9 +59,18 @@ type Player struct {
 	// address begins the addresses for ffmpeg: http://127.0.0.1:<port>/<secret>/
 	address string
 
+	// rate is how many kilobits a second a file takes, 0 when that isn't known.
+	rate func(ctx context.Context, key string) int
+	// pause is what goes before a test of the line, for what is being copied to stop.
+	pause time.Duration
+	// more is what else is answered at address; see Converter.
+	more func(mux *http.ServeMux, path string)
+
 	mu    sync.Mutex
 	facts map[factsKey]facts
 	last  time.Time // when somebody last read something
+	lines map[uuid.UUID]*gauge
+	uses  map[string]use // what is being watched, by its path or the name of its conversion
 }
 
 type factsKey struct {
@@ -71,6 +81,7 @@ type factsKey struct {
 type facts struct {
 	info mediastore.FileInfo
 	tag  string
+	kbps int
 	at   time.Time
 }
 
@@ -78,7 +89,8 @@ type facts struct {
 // nobody in particular. With a secret, other servers get ids that mean nothing outside this
 // one, and not the same for two of them. nil is for an outpost.
 func NewPlayer(conn Conn, viewer func(ctx context.Context) uuid.UUID, secret []byte, log *slog.Logger) *Player {
-	return &Player{conn: conn, viewer: viewer, mask: secret, log: log, patience: time.Minute, facts: map[factsKey]facts{}}
+	return &Player{conn: conn, viewer: viewer, mask: secret, log: log, patience: time.Minute, pause: 2 * time.Second,
+		facts: map[factsKey]facts{}, lines: map[uuid.UUID]*gauge{}, uses: map[string]use{}}
 }
 
 // called is what the other server knows a viewer as.
@@ -129,7 +141,7 @@ func (p *Player) read() {
 func playError(res *http.Response) error {
 	reason := res.Header.Get(headerRefused)
 	switch {
-	case reason == mediastore.RefusedStreams || reason == mediastore.RefusedStopped:
+	case slices.Contains([]string{mediastore.RefusedStreams, mediastore.RefusedStopped, mediastore.RefusedConversions, mediastore.RefusedDirectOnly}, reason):
 		return &mediastore.RefusedError{Reason: reason}
 	case res.StatusCode == http.StatusNotFound:
 		return mediastore.ErrNotFound
@@ -181,6 +193,9 @@ func (p *Player) factsOf(ctx context.Context, key string) (facts, error) {
 	}
 	changed, _ := http.ParseTime(res.Header.Get("Last-Modified"))
 	f = facts{info: mediastore.FileInfo{Size: size, ModTime: changed}, tag: res.Header.Get("ETag"), at: time.Now()}
+	if p.rate != nil {
+		f.kbps = p.rate(ctx, key)
+	}
 	p.mu.Lock()
 	if len(p.facts) > 1000 {
 		clear(p.facts)
@@ -204,7 +219,7 @@ func (p *Player) Open(ctx context.Context, key string) (io.ReadSeekCloser, error
 		return nil, err
 	}
 	linkID, file, _ := parseRemote(key)
-	return &remoteFile{p: p, ctx: ctx, link: linkID, path: pathPlay + "/" + file.String(), viewer: p.viewerOf(ctx), key: factsKey{key, p.viewerOf(ctx)}, facts: f}, nil
+	return &remoteFile{p: p, ctx: ctx, link: linkID, path: pathPlay + "/" + file.String(), viewer: p.viewerOf(ctx), key: factsKey{key, p.viewerOf(ctx)}, facts: f, speed: &reading{g: p.line(linkID)}}, nil
 }
 
 // remoteFile is an open file on a linked server. When the connection breaks, it goes on
@@ -229,7 +244,45 @@ type remoteFile struct {
 	body   io.ReadCloser
 	end    context.CancelFunc
 	at     int64 // where body is
+	until  int64 // and where it ends
+	speed  *reading
+	row    int // how many requests went on where the one before ended
 	broken time.Time
+}
+
+const (
+	// firstPiece is what is asked for to begin with: often nobody wants more, because it was
+	// only a look, or somebody jumps on.
+	firstPiece = 256 << 10
+	nextPiece  = 4 << 20
+	// slowLine, in kilobits a second: below that, what is on its way when somebody jumps
+	// keeps everything else waiting, so there is never more than pieceTime of it.
+	slowLine  = 60_000
+	pieceTime = 1500 * time.Millisecond
+)
+
+// piece is how much to ask for at once. 0: all the rest.
+func (f *remoteFile) piece() int64 {
+	if f.row == 0 {
+		return firstPiece
+	}
+	if n := f.p.Piece(f.link); n > 0 {
+		return n
+	}
+	if f.row == 1 {
+		return nextPiece
+	}
+	return 0
+}
+
+// Piece is how much to ask for at once over a slow line, so that whoever wants something
+// else doesn't wait long. 0: it isn't slow, or nobody knows.
+func (p *Player) Piece(link uuid.UUID) int64 {
+	kbps := p.line(link).kbps()
+	if kbps == 0 || kbps >= slowLine {
+		return 0
+	}
+	return max(int64(kbps)*1000/8*int64(pieceTime)/int64(time.Second), firstPiece)
 }
 
 func (f *remoteFile) Seek(offset int64, whence int) (int64, error) {
@@ -281,7 +334,7 @@ func (f *remoteFile) Read(b []byte) (int, error) {
 		n, err := f.some(b)
 		if n > 0 {
 			f.broken = time.Time{}
-			f.p.read()
+			f.p.using(f.key.key, use{link: f.link, viewer: f.viewer, kbps: f.kbps})
 			return n, nil
 		}
 		f.hangUp()
@@ -372,14 +425,19 @@ func (f *remoteFile) some(b []byte) (int, error) {
 		}
 		if f.at != f.pos {
 			f.hangUp()
+			f.row = 0
 		}
+	}
+	if f.body != nil && f.at >= f.until { // on with the next piece
+		f.hangUp()
+		f.row++
 	}
 	if f.body == nil {
 		if err := f.open(); err != nil {
 			return 0, err
 		}
 	}
-	n, err := f.watched(f.body).Read(b)
+	n, err := f.watched(f.body).Read(b[:min(int64(len(b)), f.until-f.at)])
 	f.at += int64(n)
 	f.pos = f.at
 	switch {
@@ -395,13 +453,21 @@ func (f *remoteFile) some(b []byte) (int, error) {
 
 func (f *remoteFile) open() error {
 	f.hangUp()
+	until := f.info.Size
+	span := fmt.Sprintf("bytes=%d-", f.pos)
+	if n := f.piece(); n > 0 && f.pos+n < until {
+		until = f.pos + n
+		span += strconv.FormatInt(until-1, 10)
+	}
 	ctx, cancel := context.WithCancel(f.ctx)
-	stop := f.watch()
+	stop := f.p.watch(f.ctx, f.link)
+	f.speed.wait(time.Now()) // over a long line, asking takes its time as well
 	res, err := f.p.conn.Do(ctx, f.link, http.MethodGet, f.path, http.Header{
 		headerViewer: {f.p.called(f.link, f.viewer)},
-		"Range":      {fmt.Sprintf("bytes=%d-", f.pos)},
+		"Range":      {span},
 		"If-Match":   {f.tag},
 	}, nil)
+	f.speed.got(time.Now(), 0, err != nil)
 	stop()
 	if err != nil {
 		cancel()
@@ -418,26 +484,30 @@ func (f *remoteFile) open() error {
 		}
 		return playError(res)
 	}
-	f.body, f.end, f.at = res.Body, cancel, f.pos
+	f.body, f.end, f.at, f.until = res.Body, cancel, f.pos, until
 	return nil
 }
 
 // watch has the connection looked at if nothing happens for a while. stop ends that.
-func (f *remoteFile) watch() (stop func()) {
-	c, ok := f.p.conn.(Checker)
+func (p *Player) watch(ctx context.Context, link uuid.UUID) (stop func()) {
+	c, ok := p.conn.(Checker)
 	if !ok {
 		return func() {}
 	}
-	t := time.AfterFunc(silence, func() { c.Check(context.WithoutCancel(f.ctx), f.link) })
+	t := time.AfterFunc(silence, func() { c.Check(context.WithoutCancel(ctx), link) })
 	return func() { t.Stop() }
 }
 
-func (f *remoteFile) watched(r io.Reader) io.Reader {
+func (p *Player) watchedBody(ctx context.Context, link uuid.UUID, r io.Reader) io.Reader {
 	return readerFunc(func(b []byte) (int, error) {
-		stop := f.watch()
+		stop := p.watch(ctx, link)
 		defer stop()
 		return r.Read(b)
 	})
+}
+
+func (f *remoteFile) watched(r io.Reader) io.Reader {
+	return f.speed.reader(f.p.watchedBody(f.ctx, f.link, r))
 }
 
 type readerFunc func(b []byte) (int, error)
@@ -462,7 +532,10 @@ func (p *Player) Listen(ctx context.Context) (serve func(), err error) {
 	path := "/" + hex.EncodeToString(secret) + "/"
 	p.address = "http://" + ln.Addr().String() + path
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+path+"{viewer}/{link}/{file}", p.forProgram)
+	mux.HandleFunc("GET "+path+"film/{viewer}/{link}/{file}", p.forProgram)
+	if p.more != nil {
+		p.more(mux, path)
+	}
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
 	return func() {
 		stop := context.AfterFunc(ctx, func() { _ = srv.Close() })
@@ -479,7 +552,7 @@ func (p *Player) Address(ctx context.Context, key string) (string, error) {
 	if !ok || p.address == "" {
 		return "", mediastore.ErrNotFound
 	}
-	return p.address + p.viewerOf(ctx).String() + "/" + linkID.String() + "/" + file.String(), nil
+	return p.address + "film/" + p.viewerOf(ctx).String() + "/" + linkID.String() + "/" + file.String(), nil
 }
 
 // IsAddress reports whether u came from Address of this process.

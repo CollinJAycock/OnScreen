@@ -67,6 +67,8 @@ func startReasonMessages(file *media.File, caps transcode.ClientCapabilities, de
 			key = "reason.overInternetLimit"
 		} else if bitrateCap.QualityBinding {
 			key = "reason.overQualitySetting"
+		} else if bitrateCap.LineBinding {
+			key = "reason.overLinkSpeed"
 		}
 		out = append(out, transcode.NewReasonMessage(key, "source", fmtMbps(srcKbps), "cap", fmtMbps(capKbps)))
 	}

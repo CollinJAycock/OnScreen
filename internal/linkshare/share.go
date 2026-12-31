@@ -60,6 +60,8 @@ type Share struct {
 
 	// watching is what this server knows about what is playing; see WithWatching.
 	watching Watching
+	// converting, for linked servers and outposts; see WithConverting.
+	converting Converting
 
 	mu      sync.Mutex
 	peers   map[uuid.UUID]*allowance
@@ -86,13 +88,15 @@ type allowance struct {
 	lists chan struct{}
 	// changes limits what an outpost can have stored about its people.
 	changes *rate.Limiter
+	// speed: one test of the line at a time.
+	speed chan struct{}
 }
 
 func newAllowance() *allowance {
 	return &allowance{
 		rate: rate.NewLimiter(30, 100), slots: make(chan struct{}, 4), signIns: rate.NewLimiter(1, 10),
 		pictures: rate.NewLimiter(20, 60), pictureSlots: make(chan struct{}, max(1, min(2, runtime.GOMAXPROCS(0)/2))),
-		lists: make(chan struct{}, 1), copies: make(chan struct{}, 2), changes: rate.NewLimiter(changesPerSecond, changesAtOnce),
+		lists: make(chan struct{}, 1), copies: make(chan struct{}, 2), changes: rate.NewLimiter(changesPerSecond, changesAtOnce), speed: make(chan struct{}, 1),
 	}
 }
 
@@ -173,6 +177,22 @@ func (s *Share) Handler(p link.Peer) http.Handler {
 		// No time limit either. It has limits of its own.
 		out.HandleFunc("GET "+pathPlay+"/{id}", func(w http.ResponseWriter, r *http.Request) { s.play(w, r, p) })
 		out.HandleFunc("GET "+pathPlay+"/{id}/text/{stream}", func(w http.ResponseWriter, r *http.Request) { s.playText(w, r, p) })
+		out.HandleFunc("GET "+pathSpeed, func(w http.ResponseWriter, r *http.Request) {
+			done, err := slot(r.Context(), a.speed)
+			if err != nil {
+				return
+			}
+			defer done()
+			s.speed(w, r, p)
+		})
+	}
+	if plays && s.converting.Sessions != nil {
+		mux.HandleFunc("GET "+pathConvert+"/{file}", func(w http.ResponseWriter, r *http.Request) { s.able(w, r, p) })
+		mux.HandleFunc("DELETE "+pathConvert+"/{name}", func(w http.ResponseWriter, r *http.Request) { s.endConversion(w, r, p) })
+		// These wait for a worker, or for the next piece. They have limits of their own.
+		out.HandleFunc("POST "+pathConvert, func(w http.ResponseWriter, r *http.Request) { s.convert(w, r, p) })
+		out.HandleFunc("GET "+pathConvert+"/{name}/files/{part}", func(w http.ResponseWriter, r *http.Request) { s.converted(w, r, p) })
+		out.HandleFunc("GET "+pathConvert+"/{name}/head", func(w http.ResponseWriter, r *http.Request) { s.convertedHead(w, r, p) })
 	}
 	return out
 }
@@ -235,7 +255,7 @@ func (s *Share) libraries(w http.ResponseWriter, r *http.Request, p link.Peer) {
 	}
 	out := make([]Offer, 0, len(rows))
 	for _, l := range rows {
-		o := Offer{ID: l.ID, Name: l.Name, Type: l.Type, Viewers: l.Viewers, Withheld: l.Withheld}
+		o := Offer{ID: l.ID, Name: l.Name, Type: l.Type, Viewers: l.Viewers, Withheld: l.Withheld, Downloads: l.Downloads}
 		for _, c := range counts {
 			if c.LibraryID == l.ID {
 				o.Items = int(c.Items)
