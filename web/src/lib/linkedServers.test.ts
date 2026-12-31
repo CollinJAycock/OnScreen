@@ -82,6 +82,15 @@ describe('portState', () => {
     expect(portState(view({ reachable: ['home.example.net:7369'] }))).toBe('unknown');
     expect(portState(view({}))).toBe('nowhere');
   });
+  it('with a web address, the port and the router do not matter', () => {
+    const web = { reachable: ['https://films.example.net'], router: { external_ip: '100.72.1.9' } as LinksView['router'], listen_error: 'in use' };
+    expect(portState(view(web))).toBe('unknown');
+    expect(portState(view({ ...web, port: { checked: true, open: true } }))).toBe('open');
+    expect(portState(view({ ...web, port: { checked: true, open: false } }))).toBe('web_closed');
+    const both = { ...web, reachable: ['home.example.net:7369', 'https://films.example.net'], listen_error: '' };
+    expect(portState(view(both))).toBe('unknown');
+    expect(portState(view({ ...both, port: { checked: true, open: false } }))).toBe('closed');
+  });
   it('a test from outside beats what the router says', () => {
     expect(portState(view({ port: { checked: true, open: true }, router: { external_ip: '10.0.0.1' } as LinksView['router'] }))).toBe('open');
   });

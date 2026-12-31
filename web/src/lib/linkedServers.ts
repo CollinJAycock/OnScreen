@@ -124,13 +124,18 @@ export function isInsideAddress(ip: string | undefined): boolean {
   return a === 10 || a === 127 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b < 128);
 }
 
-export type PortState = 'off' | 'failed' | 'shared' | 'open' | 'closed' | 'unknown' | 'nowhere';
+export type PortState = 'off' | 'failed' | 'shared' | 'open' | 'closed' | 'web_closed' | 'unknown' | 'nowhere';
 
 /** What is known about whether other servers can connect here. */
 export function portState(v: LinksView): PortState {
   if (!v.settings.enabled || !v.settings.accept) return 'off';
+  if (v.port.checked && v.port.open) return 'open';
+  // With a web address alone, whatever the port and the router do doesn't matter.
+  const web = v.reachable.length > 0 && v.reachable.every(isWebAddress);
+  if (web) return v.port.checked ? 'web_closed' : 'unknown';
   if (v.listen_error) return 'failed';
-  if (v.port.checked) return v.port.open ? 'open' : 'closed';
+  if (v.port.checked) return 'closed';
+  if (v.reachable.some(isWebAddress)) return 'unknown';
   // The router's own "public" address is private: the provider puts many
   // homes behind one address, and no port opened here can be reached.
   if (isInsideAddress(v.router?.external_ip)) return 'shared';

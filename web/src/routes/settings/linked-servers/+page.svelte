@@ -301,10 +301,11 @@
           <dd class="mono finger">{view.fingerprint}</dd>
           {#if view.settings.accept}
             <dt>{$i18n('settings.links.port')}</dt>
-            <dd class={{ ok: port === 'open', err: port === 'failed' || port === 'closed' || port === 'shared' }}>
+            <dd class={{ ok: port === 'open', err: port === 'failed' || port === 'closed' || port === 'web_closed' || port === 'shared' }}>
               {#if port === 'failed'}{$i18n('settings.links.portFailed', { port: String(view.listen_port), error: view.listen_error ?? '' })}
               {:else if port === 'open'}{$i18n('settings.links.portOpen', { address: view.port.address ?? '', name: view.port.by ?? '' })}
               {:else if port === 'closed'}{$i18n('settings.links.portClosed', { name: view.port.by ?? '' })}
+              {:else if port === 'web_closed'}{$i18n('settings.links.webClosed', { name: view.port.by ?? '' })}
               {:else if port === 'shared'}{$i18n('settings.links.portShared')}
               {:else if port === 'nowhere'}{$i18n('settings.links.portNowhere')}
               {:else}{$i18n('settings.links.portUnknown')}{/if}
