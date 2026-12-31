@@ -1,0 +1,674 @@
+// The cases of the LG app's lib/home.test.ts, as the shell has them, and the
+// ones of the messages between the page and the shell. The desktop app has the
+// same ones in clients/desktop/src-tauri/src/home_test.rs.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Windows.Data.Json;
+
+namespace OnScreen.Xbox.Tests
+{
+    [AttributeUsage(AttributeTargets.Method)]
+    internal sealed class TestAttribute : Attribute { }
+
+    internal static class Program
+    {
+        private static async Task<int> Main()
+        {
+            int failed = 0;
+            foreach (MethodInfo t in typeof(HomeTests).GetMethods().Where(m => m.GetCustomAttribute<TestAttribute>() != null))
+            {
+                try
+                {
+                    await (Task)t.Invoke(new HomeTests(), null);
+                    Console.WriteLine("ok   " + t.Name);
+                }
+                catch (Exception e)
+                {
+                    failed++;
+                    Console.WriteLine("FAIL " + t.Name + "\n     " + (e.InnerException ?? e));
+                }
+            }
+            Console.WriteLine(failed == 0 ? "all passed" : failed + " failed");
+            return failed;
+        }
+    }
+
+    internal sealed class Seen
+    {
+        public string What;
+        public string Bearer = "";
+        public JsonObject Body = new JsonObject();
+    }
+
+    /// <summary>A server on this computer. It answers from Routes ("GET /path"),
+    /// and /outpost/hello with the proof for Key if that is set.</summary>
+    internal sealed class Server
+    {
+        /// <summary>What a proxy in front of a stopped server says, or a hotel's Wi-Fi.</summary>
+        public const string Page = "<h1>Not here</h1>";
+        public readonly string At;
+        public string Key;
+        /// <summary>How long it takes to answer.</summary>
+        public int SlowMs;
+        private readonly TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
+        private readonly Dictionary<string, Queue<(int, string)>> routes = new Dictionary<string, Queue<(int, string)>>();
+        private readonly List<Seen> seen = new List<Seen>();
+
+        public Server()
+        {
+            listener.Start();
+            At = "http://" + listener.LocalEndpoint;
+            _ = Task.Run(async () =>
+            {
+                while (true)
+                {
+                    TcpClient c = await listener.AcceptTcpClientAsync();
+                    _ = Task.Run(() => Answer(c));
+                }
+            });
+        }
+
+        /// <summary>What it answers from now on; the last of them again and again.</summary>
+        public void On(string what, params (int, string)[] answers)
+        {
+            lock (routes) routes[what] = new Queue<(int, string)>(answers);
+        }
+
+        public List<Seen> Calls { get { lock (seen) return seen.ToList(); } }
+        public int Count(string what) => Calls.Count(s => s.What == what);
+        public Seen Last(string what) => Calls.Last(s => s.What == what);
+        public void ForgetCalls() { lock (seen) seen.Clear(); }
+
+        private void Answer(TcpClient c)
+        {
+            using (c)
+            {
+                Thread.Sleep(SlowMs);
+                NetworkStream s = c.GetStream();
+                var r = new StreamReader(s, new UTF8Encoding(false));
+                string[] first = (r.ReadLine() ?? "").Split(' ');
+                if (first.Length < 2) return;
+                var one = new Seen();
+                int length = 0;
+                for (string h = r.ReadLine(); !string.IsNullOrEmpty(h); h = r.ReadLine())
+                {
+                    string value = h.Substring(h.IndexOf(':') + 1).Trim();
+                    if (h.StartsWith("Authorization:", StringComparison.OrdinalIgnoreCase)) one.Bearer = value.Replace("Bearer ", "");
+                    if (h.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase)) length = int.Parse(value);
+                    if (h.StartsWith("Cookie:", StringComparison.OrdinalIgnoreCase)) one.Bearer = "a cookie";
+                }
+                var body = new char[length];
+                r.ReadBlock(body, 0, length);
+                if (length > 0) one.Body = JsonObject.Parse(new string(body));
+                var url = new Uri("http://x" + first[1]);
+                one.What = first[0] + " " + url.AbsolutePath;
+                lock (seen) seen.Add(one);
+                (int status, string data) = (404, "\"not found\"");
+                if (url.AbsolutePath == "/api/v1/outpost/hello" && Key != null)
+                {
+                    Dictionary<string, string> q = url.Query.TrimStart('?').Split('&').Select(p => p.Split('=')).ToDictionary(p => p[0], p => Uri.UnescapeDataString(p[1]));
+                    (status, data) = (200, "{\"proof\":\"" + Home.Proof(Home.Unhex(Key), q["person"], q["at"], q["nonce"]) + "\"}");
+                }
+                else
+                {
+                    lock (routes)
+                    {
+                        if (routes.TryGetValue(one.What, out Queue<(int, string)> a)) (status, data) = a.Count > 1 ? a.Dequeue() : a.Peek();
+                    }
+                }
+                // Something in front of the server answers, or its own error has an "error".
+                bool page = data == Page;
+                string extra = status >= 300 && status < 400 ? "Location: " + data + "\r\n" : "Content-Type: " + (page ? "text/html" : "application/json") + "\r\n";
+                byte[] text = Encoding.UTF8.GetBytes(page ? Page : "{\"" + (status < 400 ? "data" : "error") + "\":" + (status >= 300 && status < 400 ? "null" : data) + "}");
+                byte[] head = Encoding.UTF8.GetBytes("HTTP/1.1 " + status + " X\r\n" + extra + (status == 204 ? "" : "Content-Length: " + text.Length + "\r\n") + "Connection: close\r\n\r\n");
+                s.Write(head, 0, head.Length);
+                if (status != 204) s.Write(text, 0, text.Length);
+            }
+        }
+    }
+
+    /// <summary>What survives a restart of the app.</summary>
+    internal sealed class Memory : IHomeStore
+    {
+        /// <summary>The disk is full.</summary>
+        public bool Full;
+        /// <summary>And nothing on it can be deleted.</summary>
+        public bool Stuck;
+        public readonly Dictionary<Slot, SignIn> SignIns = new Dictionary<Slot, SignIn>();
+        public readonly Dictionary<string, string> Notes = new Dictionary<string, string>();
+        public string MainServer { get; set; }
+        public SignIn Read(Slot slot) => SignIns.TryGetValue(slot, out SignIn s) ? s : null;
+        public void Keep(Slot slot, SignIn s) { if (Stuck) return; if (s == null || Full) SignIns.Remove(slot); else SignIns[slot] = s; }
+        public string Note(string name) => Notes.TryGetValue(name, out string v) ? v : null;
+        public void SetNote(string name, string value) { if (value == null || Full) Notes.Remove(name); else Notes[name] = value; }
+    }
+
+    internal sealed class HomeTests
+    {
+        private const string KEY = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f";
+        private const long Hour = 60 * 60 * 1000;
+        private readonly Server main = new Server();
+        private readonly Server box = new Server { Key = KEY };
+        private readonly Memory kept = new Memory();
+        private bool tvApp = true;
+
+        public HomeTests()
+        {
+            kept.MainServer = main.At;
+            main.On("GET /api/v1/outposts/home", (200, "[" + Answer() + "]"));
+            main.On("POST /api/v1/outposts/o1/tried", (204, "null"));
+            main.On("POST /api/v1/auth/pair/claim", (200, "{}"));
+            main.On("POST /api/v1/auth/logout", (204, "null"));
+            main.On("POST /api/v1/auth/refresh", (200, Pair("anna", 2)));
+            main.On("GET /api/v1/system/capabilities", (200, "{}"));
+            box.On("POST /api/v1/auth/pair/code", (201, "{\"pin\":\"123456\",\"device_token\":\"device\",\"on_main\":true}"));
+            box.On("GET /api/v1/auth/pair/poll", (202, "null"), (200, Pair("anna", 1)));
+            box.On("POST /api/v1/auth/logout", (204, "null"));
+        }
+
+        /// <summary>The app is started (again).</summary>
+        private Home App() => new Home(kept, "Xbox", _ => Task.FromResult(tvApp), a => a.StartsWith("http://127.0.0.1:") || a.StartsWith("http://10.255.255.1:")) { PollWait = TimeSpan.FromMilliseconds(5) };
+
+        private static string Pair(string user, int n) =>
+            "{\"access_token\":\"access-" + user + "-" + n + "\",\"refresh_token\":\"refresh-" + user + "-" + n + "\",\"asset_token\":\"asset\",\"user_id\":\"" + user + "\",\"username\":\"" + user + "\",\"is_admin\":false}";
+
+        /// <summary>One entry of the main server's answer. The first address is nobody's.</summary>
+        private string Answer(string near = "true", string key = KEY, string at = null) =>
+            "{\"id\":\"o1\",\"name\":\"Cabin & co\",\"key\":\"" + key + "\",\"addresses\":[\"http://127.0.0.1:1\",\"" + (at ?? box.At) + "\"],\"near\":" + near + "}";
+
+        private static long Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+        private static async Task<JsonObject> Say(Home app, string message)
+        {
+            List<Act> acts = await app.HandleAsync(JsonObject.Parse(message));
+            That(acts.Count <= 1, "one thing at a time");
+            return acts.Count == 0 ? null : acts[0].Say ?? new JsonObject { ["op"] = JsonValue.CreateStringValue("go") };
+        }
+
+        private Task<JsonObject> Look(Home app, string homes, string user = "anna") =>
+            Say(app, "{\"op\":\"look\",\"device\":\"Xbox Series X #1a2b\",\"pair\":" + Pair(user, 1) + ",\"at\":" + Now() + ",\"homes\":[" + homes + "]}");
+
+        private static string OpOf(JsonObject o) => o?.GetNamedString("op");
+        private static string AccessOf(JsonObject hello) => hello.GetNamedObject("pair").GetNamedString("access_token");
+
+        /// <summary>The page has asked the main server, and moved.</summary>
+        private async Task<Home> OnBox()
+        {
+            Home app = App();
+            JsonObject ready = await Look(app, Answer());
+            Is("{\"keep\":true,\"op\":\"ready\",\"ready\":true,\"type\":\"home\"}", Sorted(ready));
+            Is(null, await Say(app, "{\"op\":\"tokens\",\"pair\":" + Pair("anna", 5) + ",\"at\":" + Now() + "}"));
+            Is("go", OpOf(await Say(app, "{\"op\":\"move\"}")));
+            Is(Slot.Box, app.Active);
+            return app;
+        }
+
+        private void Aged(long ms)
+        {
+            SignIn s = SignIn.FromPair(JsonObject.Parse(Pair("anna", 1)), Now() - ms);
+            kept.Keep(Slot.Main, s);
+        }
+
+        [Test]
+        public Task The_proof_is_the_one_that_the_server_makes()
+        {
+            // internal/linkshare/home_test.go, TestProve.
+            byte[] key = Home.Unhex("481e4d02c933a41dd29ee51089dd6ea94ec5fba514b1d25687578cf74a4411e0");
+            Is("e715a981f9acfbe238a8b5f30d237958b6b5e82be5ad38ee6385743018ca44f9",
+                Home.Proof(key, "11111111-2222-4333-8444-555555555555", "http://192.168.1.20:7070", string.Concat(Enumerable.Repeat("a1", 16))));
+            Is(null, Home.Unhex("0f"));
+            return Task.CompletedTask;
+        }
+
+        [Test]
+        public Task Goes_only_to_addresses_in_a_home()
+        {
+            foreach (string a in new[] { "http://192.168.1.20:7070", "http://10.0.0.1:80", "http://172.16.0.1:7070", "http://172.31.255.1:7070", "http://[fd00::7]:7070" })
+            {
+                That(Home.IsHomeAddress(a), a);
+            }
+            foreach (string a in new[] {
+                "http://203.0.113.7:7070", "https://192.168.1.20:7070", "http://172.32.0.1:7070", "http://192.168.1.20:7070/x",
+                "http://192.168.1.20", "http://nas:7070", "http://127.0.0.1:7070", "http://192.168.1.20.example.net:7070",
+                "http://a@192.168.1.20:7070", "http://192.168.1.20:7070?x=1", "http://3232235796:7070", "http://100.100.1.1:7070",
+                "http://[2001:db8::1]:7070", "http://[::ffff:203.0.113.7]:7070", "file:///etc/passwd", "" })
+            {
+                That(!Home.IsHomeAddress(a), a);
+            }
+            return Task.CompletedTask;
+        }
+
+        [Test]
+        public async Task Without_a_box_nothing_is_asked_and_the_page_keeps_its_sign_in()
+        {
+            Home app = App();
+            await app.DecideAsync();
+            Is(main.At, app.Server);
+            Is("&home=1", app.PageParams());
+            Is(null, await Look(app, ""));
+            Is(null, kept.Read(Slot.Main));
+            Is(0, main.Calls.Count + box.Calls.Count);
+        }
+
+        [Test]
+        public async Task Hears_of_it_signs_in_there_without_anybody_typing_and_uses_it_from_then_on()
+        {
+            Home app = await OnBox();
+            // The code is approved only as one of this box's.
+            Seen claim = main.Last("POST /api/v1/auth/pair/claim");
+            Is("access-anna-1", claim.Bearer);
+            Is("{\"device_name\":\"Xbox Series X #1a2b\",\"outpost\":\"o1\",\"pin\":\"123456\"}", Sorted(claim.Body));
+            Is("device", box.Last("GET /api/v1/auth/pair/poll").Bearer);
+            // What the main server gave the app never goes to the box.
+            That(box.Calls.All(c => !c.Bearer.Contains("anna") && !c.Body.Stringify().Contains("anna")), "a sign-in went to the box");
+            Is(box.At, app.Server);
+            Is("&home=1&signin=1&box=Cabin%20%26%20co", app.PageParams());
+            // Its page gets the one for the box.
+            JsonObject hello = await Say(app, "{\"op\":\"hello\"}");
+            Is("access-anna-1", AccessOf(hello));
+            Is(false, hello.GetNamedBoolean("out"));
+            // And what it needs to ask the box for its proof, later on.
+            Is("{\"at\":\"" + box.At + "\",\"key\":\"" + KEY + "\",\"person\":\"anna\"}", Sorted(hello.GetNamedObject("prove")));
+            Is("access-anna-5", kept.Read(Slot.Main).Access);
+            // Started again: at the box at once. Once is enough for signing in.
+            box.ForgetCalls();
+            app = App();
+            await app.DecideAsync();
+            Is(box.At, app.Server);
+            Is("GET /api/v1/outpost/hello", string.Join(", ", box.Calls.Select(c => c.What)));
+        }
+
+        [Test]
+        public async Task Uses_the_main_server_when_the_box_does_not_answer_and_finds_it_without_internet()
+        {
+            await OnBox();
+            box.Key = null; // the address is somebody else's now
+            Home app = App();
+            await app.DecideAsync();
+            Is(main.At, app.Server);
+            Is("access-anna-5", AccessOf(await Say(app, "{\"op\":\"hello\"}")));
+            Is(null, await Say(app, "{\"op\":\"check\"}"));
+            box.Key = KEY;
+            kept.MainServer = "http://127.0.0.1:1";
+            JsonObject ready = await Say(app, "{\"op\":\"check\"}");
+            Is("ready", OpOf(ready));
+            Is(true, ready.GetNamedBoolean("ready"));
+        }
+
+        [Test]
+        public async Task Does_not_wait_long_for_an_address_that_says_nothing()
+        {
+            var silent = new TcpListener(IPAddress.Loopback, 0);
+            silent.Start();
+            var b = new HomeBox { Key = KEY, Person = "anna", Addresses = { "http://" + silent.LocalEndpoint } };
+            Stopwatch w = Stopwatch.StartNew();
+            Is(null, await App().FindAsync(b, Home.FindWait));
+            That(w.ElapsedMilliseconds < 2500, w.ElapsedMilliseconds + " ms");
+        }
+
+        [Test]
+        public async Task Says_nothing_to_another_server_at_the_same_address()
+        {
+            box.Key = string.Concat(Enumerable.Repeat("ab", 32));
+            Is(null, await Look(App(), Answer()));
+            Is(null, kept.Read(Slot.Box));
+            That(box.Calls.All(c => c.What == "GET /api/v1/outpost/hello"), "it said something");
+            // Nor to one that sends the app on to the box.
+            box.Key = KEY;
+            box.ForgetCalls();
+            var other = new Server();
+            other.On("GET /api/v1/outpost/hello", (302, box.At + "/api/v1/outpost/hello"));
+            Is(null, await Look(App(), Answer(at: other.At)));
+            Is(1, other.Calls.Count);
+            Is(0, box.Calls.Count);
+        }
+
+        [Test]
+        public async Task Approves_nothing_that_the_box_says_the_main_server_does_not_know()
+        {
+            box.On("POST /api/v1/auth/pair/code", (201, "{\"pin\":\"123456\",\"device_token\":\"device\",\"on_main\":false}"));
+            Is(null, await Look(App(), Answer()));
+            Is(0, main.Count("POST /api/v1/auth/pair/claim"));
+        }
+
+        [Test]
+        public async Task Tells_the_main_server_that_this_console_cannot_reach_the_box_and_when_it_can_again()
+        {
+            box.Key = null;
+            Home app = App();
+            await Look(app, Answer("null")); // it never leaves the home, so it says so all the same
+            await Look(app, Answer("null"));
+            Is(1, main.Count("POST /api/v1/outposts/o1/tried"));
+            JsonObject said = main.Last("POST /api/v1/outposts/o1/tried").Body;
+            string id = said.GetNamedString("device_id");
+            That(id.Length == 32 && id.All(Uri.IsHexDigit), id);
+            Is("{\"address\":\"http://127.0.0.1:1\",\"device\":\"Xbox Series X #1a2b\",\"device_id\":\"" + id + "\",\"reached\":false,\"stays\":true}", Sorted(said));
+            box.Key = KEY;
+            app = App();
+            Is("ready", OpOf(await Look(app, Answer())));
+            said = main.Last("POST /api/v1/outposts/o1/tried").Body;
+            Is(id, said.GetNamedString("device_id"));
+            Is(true, said.GetNamedBoolean("reached"));
+            main.ForgetCalls();
+            await Look(app, Answer());
+            Is(0, main.Count("POST /api/v1/outposts/o1/tried"));
+        }
+
+        [Test]
+        public async Task Does_not_look_for_it_away_from_home()
+        {
+            Home app = App();
+            Is(null, await Look(app, Answer("false")));
+            Is(0, main.Calls.Count + box.Calls.Count);
+            Is("Cabin & co", app.KnownBox.Name); // for the next time at home
+        }
+
+        [Test]
+        public async Task Forgets_a_box_that_is_gone_or_was_set_up_again()
+        {
+            Home app = await OnBox();
+            string other = string.Concat(Enumerable.Repeat("cd", 32));
+            main.On("GET /api/v1/outposts/home", (200, "[" + Answer(key: other) + "]"));
+            List<Act> acts = await app.LookFromBoxAsync();
+            Is("leave", OpOf(acts.Single().Say));
+            Is(null, kept.Read(Slot.Box));
+            Is("go", OpOf(await Say(app, "{\"op\":\"idle\"}")));
+            Is(main.At, app.Server);
+            Is("access-anna-5", AccessOf(await Say(app, "{\"op\":\"hello\"}")));
+            box.Key = other; // learnt anew
+            Is("ready", OpOf(await Look(app, Answer(key: other))));
+            Is(null, await Look(app, "")); // gone
+            Is(null, app.KnownBox);
+            Is(0, kept.SignIns.Count);
+        }
+
+        [Test]
+        public async Task Never_as_somebody_else()
+        {
+            await OnBox();
+            box.Key = null;
+            Home app = App();
+            await app.DecideAsync();
+            box.Key = KEY;
+            // ben signs in on the main server: the box goes on without anna.
+            await Say(app, "{\"op\":\"tokens\",\"pair\":" + Pair("ben", 1) + ",\"at\":" + Now() + "}");
+            Is(null, kept.Read(Slot.Box));
+            await Until(() => box.Count("POST /api/v1/auth/logout") == 1, "ending her session there");
+            Is(null, await Say(app, "{\"op\":\"check\"}"));
+            Is("stay", OpOf(await Say(app, "{\"op\":\"move\"}")));
+        }
+
+        [Test]
+        public async Task Drops_a_sign_in_on_the_box_that_came_too_late()
+        {
+            box.On("GET /api/v1/auth/pair/poll", (202, "null"));
+            Home app = App();
+            Task<JsonObject> look = Look(app, Answer());
+            await Until(() => main.Count("POST /api/v1/auth/pair/claim") == 1, "the claim");
+            await Say(app, "{\"op\":\"signedOut\",\"rejected\":false}");
+            box.On("GET /api/v1/auth/pair/poll", (200, Pair("anna", 1)));
+            Is(null, await look);
+            Is(0, kept.SignIns.Count);
+            Is("refresh-anna-1", box.Last("POST /api/v1/auth/logout").Body.GetNamedString("refresh_token"));
+        }
+
+        [Test]
+        public async Task When_only_the_box_refuses_the_sign_in_the_other_one_stays()
+        {
+            Home app = await OnBox();
+            Is("go", OpOf(await Say(app, "{\"op\":\"signedOut\",\"rejected\":true}")));
+            Is(main.At, app.Server);
+            JsonObject hello = await Say(app, "{\"op\":\"hello\"}");
+            Is("access-anna-5", AccessOf(hello));
+            Is(false, hello.GetNamedBoolean("out"));
+            // No second try in this run: the two could go back and forth for good.
+            Is(null, await Look(app, Answer()));
+            Is("ready", OpOf(await Look(App(), Answer())));
+        }
+
+        [Test]
+        public async Task Renews_the_main_servers_sign_in_while_the_box_is_used()
+        {
+            Home app = await OnBox();
+            main.ForgetCalls();
+            Is(0, (await app.LookFromBoxAsync()).Count);
+            Is(1, main.Count("GET /api/v1/outposts/home"));
+            Aged(5 * Hour); // run out, but the renewal isn't due
+            await app.LookFromBoxAsync();
+            Is(0, main.Count("POST /api/v1/auth/refresh"));
+            Aged(72 * Hour);
+            await app.LookFromBoxAsync();
+            Is("refresh-anna-1", main.Last("POST /api/v1/auth/refresh").Body.GetNamedString("refresh_token"));
+            Is("access-anna-2", main.Last("GET /api/v1/outposts/home").Bearer);
+            Is("refresh-anna-2", kept.Read(Slot.Main).Refresh);
+            foreach (int status in new[] { 500, 503, 429 })
+            {
+                Aged(72 * Hour);
+                main.On("POST /api/v1/auth/refresh", (status, "null"));
+                Is(0, (await app.LookFromBoxAsync()).Count);
+                Is("refresh-anna-1", kept.Read(Slot.Main).Refresh);
+            }
+        }
+
+        [Test]
+        public async Task Signed_out_when_the_main_server_refuses_the_sign_in()
+        {
+            Home app = await OnBox();
+            Aged(72 * Hour);
+            main.On("POST /api/v1/auth/refresh", (401, "null"));
+            Is("leave", OpOf((await app.LookFromBoxAsync()).Single().Say));
+            // The page goes on until nothing plays; what it says about its
+            // tokens meanwhile doesn't bring the box back.
+            await Say(app, "{\"op\":\"tokens\",\"pair\":" + Pair("anna", 7) + ",\"at\":" + Now() + "}");
+            Is(0, kept.SignIns.Count);
+            await Say(app, "{\"op\":\"idle\"}");
+            Is("&home=1&signin=1", app.PageParams());
+            Is(true, (await Say(app, "{\"op\":\"hello\"}")).GetNamedBoolean("out"));
+            Is("&home=1", app.PageParams());
+        }
+
+        /// <summary>A proxy in front of a main server that is down answers for
+        /// it, and just then the box is needed.</summary>
+        [Test]
+        public async Task Only_the_main_server_itself_says_that_there_is_no_box()
+        {
+            Home app = await OnBox();
+            foreach ((int, string) answer in new[] { (404, Server.Page), (200, Server.Page), (200, "{}"), (200, "[{\"id\":\"o1\"}]"), (502, Server.Page), (500, "null") })
+            {
+                main.On("GET /api/v1/outposts/home", answer);
+                Is(0, (await app.LookFromBoxAsync()).Count);
+                That(app.KnownBox != null && kept.Read(Slot.Box) != null, answer + " made it forget the box");
+            }
+            // Nor that the sign-in is over.
+            foreach ((int, string) answer in new[] { (401, Server.Page), (403, Server.Page), (200, Server.Page) })
+            {
+                Aged(72 * Hour);
+                main.On("POST /api/v1/auth/refresh", answer);
+                Is(0, (await app.LookFromBoxAsync()).Count);
+                Is("refresh-anna-1", kept.Read(Slot.Main).Refresh);
+            }
+            // It is back, and an older version now: that is an answer.
+            Aged(0);
+            main.On("GET /api/v1/outposts/home", (404, "\"not found\""));
+            Is("leave", OpOf((await app.LookFromBoxAsync()).Single().Say));
+            Is(null, app.KnownBox);
+        }
+
+        [Test]
+        public async Task A_full_disk_breaks_nothing()
+        {
+            kept.Full = true;
+            Home app = App();
+            for (int i = 0; i < 2; i++)
+            {
+                Is(null, await Look(app, Answer()));
+                Is(null, await Say(app, "{\"op\":\"check\"}"));
+            }
+            await app.DecideAsync();
+            Is(main.At, app.Server);
+        }
+
+        [Test]
+        public async Task Nor_does_a_message_that_is_none()
+        {
+            Home app = App();
+            foreach (string m in new[] { "{}", "{\"op\":1}", "{\"op\":\"look\"}", "{\"op\":\"look\",\"pair\":[],\"homes\":{}}", "{\"op\":\"tokens\",\"pair\":7,\"at\":\"x\"}" })
+            {
+                Is(null, await Say(app, m));
+            }
+        }
+
+        [Test]
+        public async Task Never_two_uses_of_one_refresh_token()
+        {
+            Home app = await OnBox();
+            Aged(72 * Hour);
+            main.ForgetCalls();
+            // The page goes back while the renewal is on its way.
+            Task<List<Act>> look = app.LookFromBoxAsync();
+            await Until(() => main.Count("POST /api/v1/auth/refresh") == 1, "the renewal");
+            await Say(app, "{\"op\":\"idle\"}");
+            Is("refresh-anna-2", kept.Read(Slot.Main).Refresh);
+            await look;
+            // From here on the page renews it, and nobody else.
+            Aged(72 * Hour);
+            await app.LookFromBoxAsync();
+            Is(1, main.Count("POST /api/v1/auth/refresh"));
+        }
+
+        [Test]
+        public async Task Signs_out_on_both()
+        {
+            Home app = await OnBox();
+            Is("go", OpOf(await Say(app, "{\"op\":\"signedOut\",\"rejected\":false}")));
+            await Until(() => main.Count("POST /api/v1/auth/logout") == 1, "ending the main server's session");
+            Is("refresh-anna-5", main.Last("POST /api/v1/auth/logout").Body.GetNamedString("refresh_token"));
+            Is(0, kept.SignIns.Count);
+            // The main server's page has the old one in its own storage.
+            Is(true, (await Say(app, "{\"op\":\"hello\"}")).GetNamedBoolean("out"));
+
+            // On the main server's page, the box has to prove itself before it is told.
+            await OnBox();
+            box.Key = null;
+            app = App();
+            await app.DecideAsync();
+            box.Key = KEY;
+            box.ForgetCalls();
+            Is(null, await Say(app, "{\"op\":\"signedOut\",\"rejected\":false}"));
+            await Until(() => box.Count("POST /api/v1/auth/logout") == 1, "ending the box's session");
+            Is("GET /api/v1/outpost/hello", box.Calls[0].What);
+        }
+
+        [Test]
+        public async Task Says_so_when_a_sign_in_could_not_be_removed()
+        {
+            Home app = await OnBox();
+            kept.Stuck = true;
+            await Say(app, "{\"op\":\"signedOut\",\"rejected\":false}");
+            Is(true, app.NotRemoved);
+            kept.Stuck = false;
+            app.Forget();
+            Is(false, app.NotRemoved);
+        }
+
+        [Test]
+        public async Task Stays_on_the_box_when_the_main_server_is_not_there_either()
+        {
+            Home app = await OnBox();
+            box.Key = null;
+            main.On("GET /api/v1/system/capabilities", (502, "null"));
+            Is(null, await Say(app, "{\"op\":\"check\"}"));
+            main.On("GET /api/v1/system/capabilities", (200, "{}"));
+            Is("leave", OpOf(await Say(app, "{\"op\":\"check\"}")));
+        }
+
+        /// <summary>Where the box was when its plug was pulled: something that
+        /// still takes the connection and never answers, and an address where
+        /// nothing does.</summary>
+        [Test]
+        public async Task A_box_that_vanished_is_noticed_soon()
+        {
+            Home app = await OnBox();
+            var silent = new TcpListener(IPAddress.Loopback, 0);
+            silent.Start();
+            foreach (string at in new[] { "http://" + silent.LocalEndpoint, "http://10.255.255.1:7070" })
+            {
+                kept.SetNote("box", "{\"id\":\"o1\",\"name\":\"Cabin\",\"key\":\"" + KEY + "\",\"person\":\"anna\",\"addresses\":[\"" + at + "\"]}");
+                Stopwatch w = Stopwatch.StartNew();
+                // Several requests of the page wait for it: one of them looks.
+                JsonObject[] said = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Say(app, "{\"op\":\"check\",\"look\":false}")));
+                Is("leave", string.Join(",", said.Where(s => s != null).Select(OpOf)));
+                That(said.Single(s => s != null).GetNamedBoolean("gone"), "because it gives no answer");
+                That(w.ElapsedMilliseconds < 3500, at + ": " + w.ElapsedMilliseconds + " ms");
+            }
+        }
+
+        /// <summary>Two films at once and a scan: its answer takes longer than
+        /// the app would wait for it at the start.</summary>
+        [Test]
+        public async Task A_box_that_is_only_busy_is_not_left()
+        {
+            Home app = await OnBox();
+            box.SlowMs = 2000;
+            Is(null, await Say(app, "{\"op\":\"check\"}"));
+            // The start doesn't wait so long.
+            app = App();
+            await app.DecideAsync();
+            Is(main.At, app.Server);
+        }
+
+        [Test]
+        public async Task A_box_without_a_TV_app_is_none()
+        {
+            tvApp = false;
+            Home app = App();
+            Is(false, (await Look(app, Answer())).GetNamedBoolean("ready"));
+            await app.DecideAsync();
+            Is(Slot.Main, app.Active);
+        }
+
+        [Test]
+        public async Task Leaves_a_box_alone_whose_page_says_nothing()
+        {
+            Home app = await OnBox();
+            That((await app.UnusableAsync()).Single().Go, "back to the main server");
+            Is(main.At, app.Server);
+            Is(null, await Say(app, "{\"op\":\"check\"}"));
+        }
+
+        // ── Helpers ─────────────────────────────────────────────────────────
+
+        private static async Task Until(Func<bool> f, string what)
+        {
+            for (int i = 0; !f(); i++)
+            {
+                That(i < 1000, what + " didn't happen");
+                await Task.Delay(5);
+            }
+        }
+
+        private static string Sorted(JsonObject o)
+        {
+            return "{" + string.Join(",", o.Keys.OrderBy(k => k, StringComparer.Ordinal).Select(k => "\"" + k + "\":" + o[k].Stringify())) + "}";
+        }
+
+        private static void That(bool ok, string what)
+        {
+            if (!ok) throw new Exception(what);
+        }
+
+        private static void Is(object want, object got)
+        {
+            if (!Equals(want, got)) throw new Exception("want " + (want ?? "nothing") + ", got " + (got ?? "nothing"));
+        }
+    }
+}

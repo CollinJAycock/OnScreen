@@ -23,6 +23,14 @@
 // (src-tauri/src/tv_mode.rs). The controller comes in through the Gamepad API
 // (lib/gamepad), and there is no native player.
 //
+// Both shells also look for the household's box at home, and load this page from
+// there or from the main server (lib/home). ?home=1 says that they can, &signin=1
+// that they have the sign-in for this page, and &box=Cabin that this is the box's
+// page. What the page and the shell say to each other about that are "home"
+// messages. In the desktop app the page keeps them until it is asked:
+// onscreen-shell://home only says that there are some, since a sign-in is no
+// part of an address.
+//
 // Outside a shell (a desktop browser at <server>/tvapp/, which is how the app
 // is tested on a PC) everything degrades: no device name, display answers
 // from the browser, and no exit or server change.
@@ -44,9 +52,15 @@ export interface ShellParams {
   /** The shell has the console's own player (lib/player/nativeVideo), for
    *  the video the web view can't decode. */
   native: boolean;
+  /** The shell looks for a box at home (lib/home). */
+  home: boolean;
+  /** It has the sign-in for this page. */
+  signIn: boolean;
+  /** The name of the box whose page this is; null for the main server's. */
+  box: string | null;
 }
 
-const NONE: ShellParams = { shell: null, device: '', hdr: null, uhd: null, native: false };
+const NONE: ShellParams = { shell: null, device: '', hdr: null, uhd: null, native: false, home: false, signIn: false, box: null };
 
 function flag(v: string | null): boolean | null {
   if (v === '1' || v === 'true') return true;
@@ -70,6 +84,9 @@ export function parseShellParams(search: string): ShellParams {
     hdr: flag(q.get('hdr')),
     uhd: flag(q.get('uhd')),
     native: flag(q.get('native')) === true,
+    home: flag(q.get('home')) === true,
+    signIn: flag(q.get('signin')) === true,
+    box: q.get('box'),
   };
 }
 
@@ -100,6 +117,9 @@ export function resolveShellParams(search: string, store: Store | null): ShellPa
         hdr: typeof saved.hdr === 'boolean' ? saved.hdr : null,
         uhd: typeof saved.uhd === 'boolean' ? saved.uhd : null,
         native: saved.native === true,
+        home: saved.home === true,
+        signIn: saved.signIn === true,
+        box: typeof saved.box === 'string' ? saved.box : null,
       };
     }
   } catch {
@@ -179,6 +199,49 @@ const nativeListeners = new Set<(e: NativeEvent) => void>();
 export function onNativeEvent(fn: (e: NativeEvent) => void): () => void {
   nativeListeners.add(fn);
   return () => nativeListeners.delete(fn);
+}
+
+// ── The box at home (lib/home) ──────────────────────────────────────────────
+
+/** What is said about it, either way: an `op` and what belongs to that. */
+export interface HomeMessage {
+  op: string;
+  [k: string]: unknown;
+}
+
+/** What the desktop app hasn't collected yet. */
+let unsaid: HomeMessage[] = [];
+let hearHome: ((m: HomeMessage) => void) | null = null;
+
+/** Say something about the box to the shell. */
+export function tellHome(m: HomeMessage): void {
+  if (shellParams().shell === 'desktop') {
+    unsaid.push(m);
+    globalThis.location.assign('onscreen-shell://home');
+    return;
+  }
+  try {
+    channel()?.postMessage({ type: 'home', ...m });
+  } catch {
+    /* no shell */
+  }
+}
+
+/** Hear what the shell says about it. */
+export function onHome(fn: (m: HomeMessage) => void): void {
+  hearHome = fn;
+  if (shellParams().shell !== 'desktop') return;
+  (globalThis as { __onscreenHome?: unknown }).__onscreenHome = {
+    take: () => unsaid.splice(0),
+    receive: (m: unknown) => void homeMessage(m),
+  };
+}
+
+/** True when it was one. */
+function homeMessage(data: unknown): boolean {
+  if (!data || typeof data !== 'object' || typeof (data as HomeMessage).op !== 'string') return false;
+  hearHome?.(data as HomeMessage);
+  return true;
 }
 
 export function postToShell(type: 'exit' | 'changeServer' | 'nativeKeys' | 'webKeys'): boolean {
@@ -337,6 +400,7 @@ export function listenToShell(): void {
       if (!ownKeys) dispatchShellKey(key);
       return;
     }
+    if ((e.data as { type?: unknown } | null)?.type === 'home' && homeMessage(e.data)) return;
     if (shellCommand(e.data) !== 'back') return;
     const target = document.activeElement ?? document.body;
     for (const type of ['keydown', 'keyup']) {

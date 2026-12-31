@@ -10,6 +10,7 @@
 
   import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
+  import { atHome } from '#lib/home.ts';
   import { afterForgetServer } from '#lib/shell.ts';
   import { api, endpoints, Unauthorized } from '#lib/api/index.ts';
   import { focusable, focusScope } from '#lib/focus/focusable.ts';
@@ -336,7 +337,9 @@
         {/if}
         {#if serverUrl}
           <div class="identity-server">{serverUrl}</div>
-          {#if serverUrl.toLowerCase().startsWith('http://')}
+          {#if atHome() !== null}
+            <div class="identity-server">{$i18n('settings.atHome', { name: atHome() ?? '' })}</div>
+          {:else if serverUrl.toLowerCase().startsWith('http://')}
             <!-- Persistent reminder that this session (password, refresh
                  token) travels in cleartext; fine on a trusted LAN only. -->
             <div class="identity-insecure">{$i18n('settings.insecure')}</div>

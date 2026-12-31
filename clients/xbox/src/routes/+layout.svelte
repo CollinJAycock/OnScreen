@@ -17,11 +17,12 @@
     streamWanted,
   } from '#lib/events.ts';
   import { forgetHistory, goBack, playItem, resetStack } from '#lib/nav.ts';
+  import { check, followHome, look, settle, signedIn, signedOut, takeSignIn } from '#lib/home.ts';
   import { ensureNavGates } from '#lib/navGates.ts';
   import { forgetSearch } from '#lib/searchMemory.ts';
   import { ensureFreshAssetToken, type AssetTokenDeps } from '#lib/assetToken.ts';
   import { startGamepadKeys } from '#lib/gamepad.ts';
-  import { listenToShell } from '#lib/shell.ts';
+  import { listenToShell, shellParams } from '#lib/shell.ts';
   import { initLocale } from '#lib/i18n/index.svelte.ts';
 
   let { children } = $props();
@@ -96,8 +97,19 @@
   // to be the player's, so "play on this TV" sent to a TV on the hub (the
   // usual case) went nowhere.
   $effect(() => {
-    if (streamWanted(page.route.id, !!api.getToken())) events.start();
-    else events.stop();
+    // Not with the sign-in of an earlier page while the shell has a later one:
+    // to renew an old one signs the user out everywhere.
+    if (!booted && shellParams().signIn) return;
+    if (streamWanted(page.route.id, !!api.getToken())) {
+      events.start();
+      if (booted) signedIn(); // is there a box at home? (#lib/home)
+    } else events.stop();
+  });
+
+  // A change to the other server, or back, waits while something plays.
+  const playing = () => page.route.id?.startsWith('/watch') ?? false;
+  $effect(() => {
+    if (page.route.id && !playing()) settle();
   });
 
   // "Play on this TV" from another of the user's devices (POST
@@ -129,7 +141,11 @@
       hiddenAt = Date.now();
       return;
     }
-    if (hiddenAt && shouldRedialAfterHidden(Date.now() - hiddenAt)) events.restart();
+    if (hiddenAt && shouldRedialAfterHidden(Date.now() - hiddenAt)) {
+      events.restart();
+      check(true);
+      void look();
+    }
     hiddenAt = 0;
     // A day in the background outlives the asset token: renewed now, so the
     // next images load (the event stream's reconnect would only renew it
@@ -139,6 +155,8 @@
   }
   function onOnline() {
     events.restart();
+    check(true);
+    void look();
     void ensureNavGates();
   }
 
@@ -162,6 +180,8 @@
     events.stop();
     forgetHistory();
     forgetSearch();
+    // Refused by the box at home: the main server's page comes instead.
+    if (signedOut(reason === 'rejected')) return;
     if (reason === 'rejected') onSessionRejected();
   }
 
@@ -169,15 +189,16 @@
     // The first screen also waits for its language: this TV's saved choice,
     // else the TV's own (lib/i18n), so nothing shows in English first.
     // The account's choice follows with the first preferences read.
-    void Promise.all([ensureFreshAssetToken(assetTokenDeps).catch(() => {}), initLocale()]).finally(
-      () => (booted = true),
-    );
+    // The shell's messages: B as a system Back request (lib/shell), and the
+    // sign-in that it may have for this page (#lib/home), which comes first.
+    listenToShell();
+    const ready = takeSignIn().then(() => ensureFreshAssetToken(assetTokenDeps));
+    void Promise.all([ready.catch(() => {}), initLocale()]).finally(() => (booted = true));
     focusManager.init();
     // A controller through the Gamepad API (a PC); a console delivers its
     // own gamepad key events and this stands down (lib/gamepad).
     startGamepadKeys();
-    // The shell's messages: B as a system Back request (lib/shell).
-    listenToShell();
+    const offHome = followHome({ playing, onHub: () => page.route.id === '/hub', where: () => page.url.hash });
     const offRootBack = focusManager.setRootBack(onRootBack);
     const offTransfer = events.subscribe(PLAYBACK_TRANSFER_EVENT, onTransfer);
     const offSignedOut = api.onSignedOut(onSignedOut);
@@ -185,6 +206,7 @@
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('online', onOnline);
     return () => {
+      offHome();
       offRootBack();
       offTransfer();
       offSignedOut();

@@ -6,13 +6,24 @@ function memory() {
   return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
 }
 
+/** A shell that doesn't look for a box at home. */
+const NO_HOME = { home: false, signIn: false, box: null };
+
 describe('shell parameters', () => {
   it('reads the shell, the console model and the display flags', () => {
     expect(parseShellParams('?shell=xbox&device=Xbox%20Series%20X&native=1&hdr=1&uhd=0')).toEqual({
-      shell: 'xbox', device: 'Xbox Series X', hdr: true, uhd: false, native: true,
+      shell: 'xbox', device: 'Xbox Series X', hdr: true, uhd: false, native: true, ...NO_HOME,
     });
     // A shell without the native player (before 0.1.6).
     expect(parseShellParams('?shell=xbox').native).toBe(false);
+  });
+
+  it('reads what the shell says about the box at home, and keeps it for a reload', () => {
+    const store = memory();
+    const got = resolveShellParams('?shell=xbox&home=1&signin=1&box=Cabin%20%26%20co', store);
+    expect(got).toMatchObject({ home: true, signIn: true, box: 'Cabin & co' });
+    expect(resolveShellParams('', store)).toEqual(got);
+    expect(parseShellParams('?shell=xbox&home=1')).toMatchObject({ home: true, signIn: false, box: null });
   });
 
   it('is no shell without ?shell, and unknown flags stay unknown', () => {
@@ -24,7 +35,7 @@ describe('shell parameters', () => {
   it('keeps the parameters for a reload that lost the query string', () => {
     const store = memory();
     resolveShellParams('?shell=xbox&device=Xbox%20One&native=1', store);
-    expect(resolveShellParams('', store)).toEqual({ shell: 'xbox', device: 'Xbox One', hdr: null, uhd: null, native: true });
+    expect(resolveShellParams('', store)).toEqual({ shell: 'xbox', device: 'Xbox One', hdr: null, uhd: null, native: true, ...NO_HOME });
   });
 });
 
@@ -66,7 +77,7 @@ describe("the desktop app's TV mode (Steam Deck)", () => {
     vi.stubGlobal('location', { search: '?shell=desktop&device=Steam%20Deck', assign });
     vi.stubGlobal('sessionStorage', memory());
     const shell = await import('./shell');
-    expect(shell.shellParams()).toEqual({ shell: 'desktop', device: 'Steam Deck', hdr: null, uhd: null, native: false });
+    expect(shell.shellParams()).toEqual({ shell: 'desktop', device: 'Steam Deck', hdr: null, uhd: null, native: false, ...NO_HOME });
     expect(shell.inShell()).toBe(true);
     expect(shell.postToShell('exit')).toBe(true);
     expect(assign).toHaveBeenLastCalledWith('onscreen-shell://exit');
