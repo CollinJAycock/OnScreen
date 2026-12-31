@@ -37,6 +37,10 @@ let busy: number;
 let playing: boolean;
 let onHub: boolean;
 let screen: string;
+const login = vi.fn();
+/** What the browser and the page itself hang on to. */
+let win: EventTarget;
+let doc: EventTarget & { hidden: boolean; images: unknown[] };
 /** The key of whoever has the box's address. */
 let boxKey: string;
 let stop = () => {};
@@ -47,7 +51,9 @@ async function open(query: string, signIn?: TokenPair) {
   const page = { protocol: 'https:', origin: 'https://films.example.net', search: `?shell=xbox${query}`, assign: vi.fn() };
   vi.stubGlobal('location', page);
   vi.stubGlobal('sessionStorage', storage());
-  vi.stubGlobal('window', { addEventListener: vi.fn() });
+  vi.stubGlobal('window', (win = new EventTarget()));
+  doc = Object.assign(new EventTarget(), { hidden: false, images: [] });
+  vi.stubGlobal('document', Object.assign(doc, { querySelectorAll: () => doc.images }));
   vi.stubGlobal('chrome', {
     webview: {
       postMessage: (m: Message) => void (m.type === 'home' && said.push(m)),
@@ -60,7 +66,7 @@ async function open(query: string, signIn?: TokenPair) {
   if (signIn) api.setTokens(signIn, 1000);
   (await import('./shell')).listenToShell();
   const home = await import('./home');
-  return { api, home, follow: () => (stop = home.followHome({ playing: () => playing, onHub: () => onHub, where: () => screen })) };
+  return { api, home, follow: () => (stop = home.followHome({ playing: () => playing, onHub: () => onHub, where: () => screen, login })) };
 }
 
 const tell = (m: Message) => hear({ type: 'home', ...m });
@@ -103,9 +109,11 @@ beforeEach(() => {
   screen = '#/hub';
   boxKey = KEY;
   proofs = busy = 0;
+  login.mockClear();
 });
 afterEach(() => {
   stop();
+  stop = () => {};
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -120,7 +128,8 @@ describe('a page without a box', () => {
     await home.look();
     await after(60_000);
     expect([said, calls]).toEqual([[], []]);
-    expect(home.signedOut(false)).toBe(false);
+    expect(home.signedOut('signedOut')).toBe(false);
+    expect(said).toEqual([]);
   });
 
   it('asks the main server once, and has nothing to say when there is none', async () => {
@@ -242,12 +251,19 @@ describe('moving to the box', () => {
     await api.get('/api/v1/hub').catch(() => {});
     expect(ops()).toEqual(['check']);
     screen = '#/item/2'; // it is there again: this screen came from it
-    tell({ op: 'ready', ready: true, keep: true });
+    tell({ op: 'ready', ready: true, keep: true, gone: true });
     await after(0);
     expect(ops()).not.toContain('move');
     await after(3_000);
     await api.get('/api/v1/hub').catch(() => {});
-    tell({ op: 'ready', ready: true, keep: true });
+    expect(last()).toMatchObject({ op: 'check', silent: true });
+    // One request that failed: the main server answers when the shell asks.
+    tell({ op: 'ready', ready: true, keep: true, gone: false });
+    await after(0);
+    expect(ops()).not.toContain('move');
+    await after(3_000);
+    await api.get('/api/v1/hub').catch(() => {});
+    tell({ op: 'ready', ready: true, keep: true, gone: true });
     await after(0);
     expect(last().op).toBe('move');
   });
@@ -356,7 +372,7 @@ describe('leaving it', () => {
     await after(2_899);
     expect(said).toEqual([]);
     await after(201);
-    expect(said).toEqual([{ type: 'home', op: 'check', look: false }]);
+    expect(said).toEqual([{ type: 'home', op: 'check', silent: true, look: false }]);
     // It is there after all, and nothing changes. Still no answer: again.
     await after(2_800);
     expect(ops()).toEqual(['check', 'check']);
@@ -417,6 +433,18 @@ describe('leaving it', () => {
     expect(ops()).toEqual(['idle']);
   });
 
+  it('nor under a channel, which has a player of its own', async () => {
+    const { home } = await onBox();
+    home.channelPlays(true);
+    tell({ op: 'leave' });
+    home.settle();
+    await after(1_000);
+    expect(ops()).toEqual([]);
+    home.channelPlays(false);
+    await after(0);
+    expect(ops()).toEqual(['idle']);
+  });
+
   it('never under a film', async () => {
     const { home } = await onBox();
     playing = true;
@@ -441,12 +469,12 @@ describe('leaving it', () => {
 
   it('when the box refuses the sign-in, or the user signs out, the shell takes over', async () => {
     const { api, home } = await onBox();
-    const over = vi.fn((reason: string) => home.signedOut(reason === 'rejected'));
+    const over = vi.fn(home.signedOut);
     api.onSignedOut(over);
     answers['/api/v1/auth/refresh'] = { status: 401 };
     expect(await api.refreshTokens()).toBe(false);
     expect(over).toHaveReturnedWith(true);
-    expect(said).toEqual([{ type: 'home', op: 'signedOut', rejected: true }]);
+    expect(said).toEqual([{ type: 'home', op: 'signedOut', rejected: true, leaving: false }]);
   });
 
   it('and hears of a sign-out on the main server too, whose page stays', async () => {
@@ -454,8 +482,127 @@ describe('leaving it', () => {
     await home.takeSignIn();
     follow();
     tell({ op: 'ready', ready: false, keep: true });
-    expect(home.signedOut(false)).toBe(false);
-    expect(last()).toEqual({ type: 'home', op: 'signedOut', rejected: false });
+    expect(home.signedOut('signedOut')).toBe(false);
+    expect(last()).toEqual({ type: 'home', op: 'signedOut', rejected: false, leaving: false });
+  });
+
+  // The shell signs in on the box while it looks for it, which takes a while.
+  it('even when it has not said yet that there is one', async () => {
+    const { api, home, follow } = await open('&home=1', pair(1));
+    api.onSignedOut(home.signedOut);
+    await home.takeSignIn();
+    follow();
+    home.signedIn();
+    await after(home.LOOK_AFTER_MS);
+    expect(ops()).toEqual(['look']);
+    await api.logout();
+    expect(last()).toEqual({ type: 'home', op: 'signedOut', rejected: false, leaving: false });
+    tell({ op: 'ready', ready: true, keep: true }); // it was too late to stop this
+    await after(60_000);
+    expect(ops()).toEqual(['look', 'signedOut']);
+  });
+
+  it('is not replaced when the user changes the server, and says so before it asks for that', async () => {
+    const { api, home } = await onBox();
+    const over = vi.fn(home.signedOut);
+    api.onSignedOut(over);
+    answers['/api/v1/auth/refresh'] = { status: 200, data: pair(3) };
+    await api.forgetServer();
+    expect(over).toHaveReturnedWith(false);
+    expect(last()).toEqual({ type: 'home', op: 'signedOut', rejected: false, leaving: true });
+    expect(calls).toContain('POST /api/v1/auth/logout');
+  });
+
+  it('nor does it move any more once the user signs out', async () => {
+    const { api, home, follow } = await open('&home=1', pair(1));
+    api.onSignedOut(home.signedOut);
+    await home.takeSignIn();
+    follow();
+    let answer = (_: { status: number; data?: unknown }) => {};
+    answers['/api/v1/auth/refresh'] = new Promise((done) => (answer = done));
+    const refreshed = api.refreshTokens(); // holds the move up
+    tell({ op: 'ready', ready: true, keep: true });
+    const out = api.logout();
+    answer({ status: 200, data: pair(2) });
+    await refreshed;
+    answers['/api/v1/auth/refresh'] = { status: 200, data: pair(3) };
+    await after(1_000);
+    await out;
+    expect(ops()).not.toContain('move');
+    expect(last().op).toBe('signedOut');
+    expect(calls).toContain('POST /api/v1/auth/logout');
+    expect(api.getToken()).toBeNull();
+  });
+
+  it('and the shell hears of it at once when it is loading the other page', async () => {
+    const { api, home, follow } = await open('&home=1', pair(1));
+    await home.takeSignIn();
+    follow();
+    tell({ op: 'ready', ready: true, keep: true });
+    await after(0);
+    expect(last().op).toBe('move');
+    void api.logout();
+    await after(0);
+    expect(last().op).toBe('signedOut');
+  });
+});
+
+describe('nobody is signed in on it', () => {
+  async function toSignIn() {
+    const got = await open('&home=1&known=1&signin=1&box=Cabin', pair(1));
+    const ready = got.home.takeSignIn();
+    tell({ op: 'signIn', out: true, keep: false, pair: null, prove: { key: KEY, person: 'anna', at: BOX } });
+    await ready;
+    got.follow();
+    screen = '#/login';
+    said = [];
+    return got;
+  }
+
+  it('starts signed out, and says who signs in there', async () => {
+    const { api } = await toSignIn();
+    expect(api.getToken()).toBeNull();
+    answers['/api/v1/auth/login'] = { status: 200, data: pair(1, 'ben') };
+    await api.login('ben', 'x');
+    expect(last()).toMatchObject({ op: 'tokens', pair: { user_id: 'ben' } });
+  });
+
+  it('goes back when the main server is there again, but not while somebody types', async () => {
+    const { home } = await toSignIn();
+    home.signInBegun(true);
+    await after(60_000);
+    expect(ops()).toEqual([]);
+    home.signInBegun(false);
+    await after(30_000);
+    expect(said).toEqual([{ type: 'home', op: 'check', silent: false, look: false }]);
+    tell({ op: 'leave', gone: true });
+    await after(0);
+    expect(last().op).toBe('idle');
+  });
+
+  it('shows where to sign in after a sign-out without internet', async () => {
+    const { api, home } = await toSignIn();
+    api.onSignedOut(home.signedOut);
+    api.setTokens(pair(2, 'ben'));
+    screen = '#/settings';
+    await api.logout();
+    expect(last().op).toBe('signedOut');
+    tell({ op: 'login' });
+    expect(login).toHaveBeenCalledTimes(1);
+  });
+
+  it('is opened from the main server\'s sign-in screen when that is gone', async () => {
+    const { api, home, follow } = await open('&home=1&known=1');
+    await home.takeSignIn();
+    follow();
+    onHub = false;
+    screen = '#/login';
+    answers['/api/v1/auth/login'] = 'nothing';
+    await api.login('anna', 'x').catch(() => {});
+    expect(ops()).toEqual(['check']);
+    tell({ op: 'ready', ready: true, keep: false, gone: true });
+    await after(0);
+    expect(last().op).toBe('move');
   });
 });
 
@@ -543,7 +690,35 @@ describe('proving itself again', () => {
     expect(proofs).toBe(3);
   });
 
+  it('comes before the pictures and segments that the page loads by itself, after a sleep', async () => {
+    const { api } = await onBox();
+    const { hlsProof } = await import('./serverProof');
+    await api.get('/api/v1/hub');
+    const img = (complete: boolean) => {
+      const has = new Map([['src', `${BOX}/artwork/p.jpg?token=asset`]]);
+      return {
+        complete, getAttribute: (k: string) => has.get(k) ?? null, hasAttribute: (k: string) => has.has(k),
+        setAttribute: (k: string, v: string) => void has.set(k, v), removeAttribute: (k: string) => void has.delete(k),
+      };
+    };
+    const [seen, below] = (doc.images = [img(true), img(false)]) as ReturnType<typeof img>[];
+    busy = 1_000;
+    vi.setSystemTime(Date.now() + 60 * 60_000); // the page didn't run for an hour
+    await after(2_000);
+    expect(proofs).toBe(2);
+    expect([seen.hasAttribute('src'), below.hasAttribute('src')]).toEqual([true, false]);
+    let sent = false;
+    void hlsProof().xhrSetup?.()?.then(() => (sent = true));
+    await after(500);
+    expect(sent).toBe(false);
+    await after(500);
+    expect([sent, below.getAttribute('src')]).toEqual([true, `${BOX}/artwork/p.jpg?token=asset`]);
+    win.dispatchEvent(new Event('offline'));
+    expect(below.hasAttribute('src')).toBe(false);
+  });
+
   it('is not asked of the main server', async () => {
+    expect((await import('./serverProof')).hlsProof()).toEqual({});
     const { api, home, follow } = await open('&home=1&signin=1', pair(1));
     const ready = home.takeSignIn();
     tell({ op: 'signIn', pair: pair(2), at: 4000, out: false, keep: true, prove: null });

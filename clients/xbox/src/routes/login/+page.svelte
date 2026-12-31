@@ -6,6 +6,7 @@
   import OnScreenKeyboard from '#lib/components/OnScreenKeyboard.svelte';
   import { focusable } from '#lib/focus/focusable.ts';
   import { focusManager } from '#lib/focus/manager.ts';
+  import { signInBegun } from '#lib/home.ts';
   import { backTarget, goBack } from '#lib/nav.ts';
   import { i18n, t } from '#lib/i18n/index.svelte.ts';
 
@@ -16,6 +17,13 @@
   let challengeToken = $state('');
   let error = $state('');
   let submitting = $state(false);
+
+  // On the box at home this screen gives way to the main server's when that can
+  // be reached again, but not under somebody's hands.
+  $effect(() => {
+    signInBegun(step !== 'username' || username !== '');
+    return () => signInBegun(false);
+  });
 
   // The on-screen "back" / "change user" buttons, as the steps' own Back
   // (LG: a UI back button acts as the remote's). On the first step Back

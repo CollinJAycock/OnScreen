@@ -17,6 +17,7 @@
 
 import type { HlsConfig } from 'hls.js';
 import type { ItemDetail, ItemFile, TranscodeSession } from '../api/types';
+import { hlsProof } from '../serverProof';
 
 /** How long ←/→/◀◀/▶▶ presses keep adding to one scrub target before it
  *  commits: a burst of presses becomes one seek (and at most one session
@@ -431,6 +432,7 @@ export function firstLoadPositionSec(
  */
 export function hlsSessionConfig(startPositionSec: number): Partial<HlsConfig> {
   return {
+    ...hlsProof(),
     lowLatencyMode: false,
     autoStartLoad: false,
     startPosition: startPositionSec,

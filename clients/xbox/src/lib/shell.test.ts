@@ -7,7 +7,7 @@ function memory() {
 }
 
 /** A shell that doesn't look for a box at home. */
-const NO_HOME = { home: false, signIn: false, box: null };
+const NO_HOME = { home: false, known: false, signIn: false, box: null };
 
 describe('shell parameters', () => {
   it('reads the shell, the console model and the display flags', () => {
@@ -21,9 +21,9 @@ describe('shell parameters', () => {
   it('reads what the shell says about the box at home, and keeps it for a reload', () => {
     const store = memory();
     const got = resolveShellParams('?shell=xbox&home=1&signin=1&box=Cabin%20%26%20co', store);
-    expect(got).toMatchObject({ home: true, signIn: true, box: 'Cabin & co' });
+    expect(got).toMatchObject({ home: true, known: false, signIn: true, box: 'Cabin & co' });
     expect(resolveShellParams('', store)).toEqual(got);
-    expect(parseShellParams('?shell=xbox&home=1')).toMatchObject({ home: true, signIn: false, box: null });
+    expect(parseShellParams('?shell=xbox&home=1')).toMatchObject({ home: true, known: false, signIn: false, box: null });
   });
 
   it('is no shell without ?shell, and unknown flags stay unknown', () => {

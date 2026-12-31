@@ -28,3 +28,29 @@ export function fetchHere(url: string, init?: RequestInit): Promise<Response> {
   const wait = beforeRequest({ patient: !!init?.method && init.method !== 'GET' });
   return wait ? wait.then(() => fetch(url, init)) : fetch(url, init);
 }
+
+/** For the config of hls.js: its playlists and segments wait as well. Nothing
+ *  where there is nothing to wait for. */
+export function hlsProof(): { xhrSetup?: () => Promise<void> | undefined } {
+  return proof ? { xhrSetup: () => beforeRequest() ?? undefined } : {};
+}
+
+/** Takes the pictures that the page hasn't loaded yet away from it: it loads
+ *  them by itself, with a token, when they come near the screen. Returns what
+ *  gives them back. */
+export function holdPictures(doc: Document = document): () => void {
+  const held = Array.from(doc.querySelectorAll('img'))
+    .filter((i) => !i.complete)
+    .map((i) => ({ i, src: i.getAttribute('src'), srcset: i.getAttribute('srcset') }));
+  for (const { i } of held) {
+    i.removeAttribute('srcset');
+    i.removeAttribute('src');
+  }
+  return () => {
+    for (const { i, src, srcset } of held) {
+      if (i.hasAttribute('src')) continue; // it shows something else by now
+      if (srcset !== null) i.setAttribute('srcset', srcset);
+      if (src !== null) i.setAttribute('src', src);
+    }
+  };
+}

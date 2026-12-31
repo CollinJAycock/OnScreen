@@ -55,6 +55,8 @@ namespace OnScreen.Xbox.Tests
     {
         /// <summary>What a proxy in front of a stopped server says, or a hotel's Wi-Fi.</summary>
         public const string Page = "<h1>Not here</h1>";
+        /// <summary>It closes the connection in the place of an answer.</summary>
+        public const int Lost = 0;
         public readonly string At;
         public string Key;
         /// <summary>How long it takes to answer.</summary>
@@ -125,6 +127,7 @@ namespace OnScreen.Xbox.Tests
                         if (routes.TryGetValue(one.What, out Queue<(int, string)> a)) (status, data) = a.Count > 1 ? a.Dequeue() : a.Peek();
                     }
                 }
+                if (status == Lost) return;
                 // Something in front of the server answers, or its own error has an "error".
                 bool page = data == Page;
                 string extra = status >= 300 && status < 400 ? "Location: " + data + "\r\n" : "Content-Type: " + (page ? "text/html" : "application/json") + "\r\n";
@@ -176,7 +179,11 @@ namespace OnScreen.Xbox.Tests
         }
 
         /// <summary>The app is started (again).</summary>
-        private Home App() => new Home(kept, "Xbox", _ => Task.FromResult(tvApp), a => a.StartsWith("http://127.0.0.1:") || a.StartsWith("http://10.255.255.1:")) { PollWait = TimeSpan.FromMilliseconds(5) };
+        private Home App() => new Home(kept, "Xbox", _ => Task.FromResult(tvApp), a => a.StartsWith("http://127.0.0.1:") || a.StartsWith("http://10.255.255.1:"))
+        {
+            PollWait = TimeSpan.FromMilliseconds(5),
+            RenewAgain = Enumerable.Repeat(TimeSpan.FromMilliseconds(10), 3).ToArray(),
+        };
 
         private static string Pair(string user, int n) =>
             "{\"access_token\":\"access-" + user + "-" + n + "\",\"refresh_token\":\"refresh-" + user + "-" + n + "\",\"asset_token\":\"asset\",\"user_id\":\"" + user + "\",\"username\":\"" + user + "\",\"is_admin\":false}";
@@ -205,7 +212,7 @@ namespace OnScreen.Xbox.Tests
         {
             Home app = App();
             JsonObject ready = await Look(app, Answer());
-            Is("{\"keep\":true,\"op\":\"ready\",\"ready\":true,\"type\":\"home\"}", Sorted(ready));
+            Is("{\"gone\":false,\"keep\":true,\"op\":\"ready\",\"ready\":true,\"type\":\"home\"}", Sorted(ready));
             Is(null, await Say(app, "{\"op\":\"tokens\",\"pair\":" + Pair("anna", 5) + ",\"at\":" + Now() + "}"));
             Is("go", OpOf(await Say(app, "{\"op\":\"move\"}")));
             Is(Slot.Box, app.Active);
@@ -271,7 +278,7 @@ namespace OnScreen.Xbox.Tests
             // What the main server gave the app never goes to the box.
             That(box.Calls.All(c => !c.Bearer.Contains("anna") && !c.Body.Stringify().Contains("anna")), "a sign-in went to the box");
             Is(box.At, app.Server);
-            Is("&home=1&signin=1&box=Cabin%20%26%20co", app.PageParams());
+            Is("&home=1&known=1&signin=1&box=Cabin%20%26%20co", app.PageParams());
             // Its page gets the one for the box.
             JsonObject hello = await Say(app, "{\"op\":\"hello\"}");
             Is("access-anna-1", AccessOf(hello));
@@ -467,13 +474,13 @@ namespace OnScreen.Xbox.Tests
             main.On("POST /api/v1/auth/refresh", (401, "null"));
             Is("leave", OpOf((await app.LookFromBoxAsync()).Single().Say));
             // The page goes on until nothing plays; what it says about its
-            // tokens meanwhile doesn't bring the box back.
+            // tokens meanwhile doesn't sign anybody in again.
             await Say(app, "{\"op\":\"tokens\",\"pair\":" + Pair("anna", 7) + ",\"at\":" + Now() + "}");
             Is(0, kept.SignIns.Count);
             await Say(app, "{\"op\":\"idle\"}");
-            Is("&home=1&signin=1", app.PageParams());
+            Is("&home=1&known=1&signin=1", app.PageParams());
             Is(true, (await Say(app, "{\"op\":\"hello\"}")).GetNamedBoolean("out"));
-            Is("&home=1", app.PageParams());
+            Is("&home=1&known=1", app.PageParams());
         }
 
         /// <summary>A proxy in front of a main server that is down answers for
@@ -576,7 +583,7 @@ namespace OnScreen.Xbox.Tests
             await Say(app, "{\"op\":\"signedOut\",\"rejected\":false}");
             Is(true, app.NotRemoved);
             kept.Stuck = false;
-            app.Forget();
+            app.ForgetServer();
             Is(false, app.NotRemoved);
         }
 
@@ -643,6 +650,225 @@ namespace OnScreen.Xbox.Tests
             That((await app.UnusableAsync()).Single().Go, "back to the main server");
             Is(main.At, app.Server);
             Is(null, await Say(app, "{\"op\":\"check\"}"));
+        }
+
+        // ── Leaving, and without internet ───────────────────────────────────
+
+        /// <summary>"Forget server": the page signs out, and asks for the
+        /// server prompt next.</summary>
+        [Test]
+        public async Task A_page_that_changes_the_server_is_not_replaced_before()
+        {
+            Home app = await OnBox();
+            Is(null, await Say(app, "{\"op\":\"signedOut\",\"rejected\":false,\"leaving\":true}"));
+            Is(Slot.Box, app.Active); // it is still the page that is listened to
+            Is(0, kept.SignIns.Count);
+            app.ForgetServer();
+            Is(null, app.KnownBox);
+            // The main server's page, which wasn't there, has to be told. When it
+            // was itself, the next server's page has nothing to hear.
+            That(kept.Note("signed_out") != null, "the main server's page");
+            app = App();
+            await Say(app, "{\"op\":\"signedOut\",\"rejected\":false,\"leaving\":true}");
+            app.ForgetServer();
+            Is("&home=1", app.PageParams());
+        }
+
+        /// <summary>The user pressed "Sign out" just when the shell opened the
+        /// other page.</summary>
+        [Test]
+        public async Task A_page_that_was_just_replaced_signs_out_on_both()
+        {
+            Home app = await OnBox();
+            app.SignedOutLate();
+            await Until(() => box.Count("POST /api/v1/auth/logout") == 1, "ending the box's session");
+            Is(0, kept.SignIns.Count);
+            Is(true, (await Say(app, "{\"op\":\"hello\"}")).GetNamedBoolean("out"));
+        }
+
+        private void MainIsOff() => main.On("GET /api/v1/system/capabilities", (502, Server.Page));
+
+        [Test]
+        public async Task People_sign_in_on_the_box_without_internet()
+        {
+            Home app = await OnBox();
+            MainIsOff();
+            Is("login", OpOf(await Say(app, "{\"op\":\"signedOut\",\"rejected\":false}")));
+            // The same after a restart. What the page has in its own storage is over.
+            app = App();
+            await app.DecideAsync();
+            Is(box.At, app.Server);
+            That(app.PageParams().Contains("&signin=1&box="), app.PageParams());
+            JsonObject hello = await Say(app, "{\"op\":\"hello\"}");
+            Is(true, hello.GetNamedBoolean("out"));
+            That(!hello.ContainsKey("pair") && hello.ContainsKey("prove"), "somebody's sign-in");
+            // anna's page of the main server isn't ben's later on.
+            await Say(app, "{\"op\":\"tokens\",\"pair\":" + Pair("ben", 1) + ",\"at\":" + Now() + "}");
+            app = App();
+            await app.DecideAsync();
+            Is("access-ben-1", AccessOf(await Say(app, "{\"op\":\"hello\"}")));
+            // The internet is back, and ben is still here.
+            main.On("GET /api/v1/system/capabilities", (200, "{}"));
+            Is(null, await Say(app, "{\"op\":\"check\",\"silent\":true}"));
+            box.Key = null;
+            await app.DecideAsync();
+            Is(main.At, app.Server);
+            Is(true, (await Say(app, "{\"op\":\"hello\"}")).GetNamedBoolean("out"));
+        }
+
+        [Test]
+        public async Task Nobody_signed_in_on_the_box_goes_back_when_the_main_server_answers()
+        {
+            Home app = await OnBox();
+            MainIsOff();
+            await Say(app, "{\"op\":\"signedOut\",\"rejected\":false}");
+            Is(null, await Say(app, "{\"op\":\"check\"}"));
+            main.On("GET /api/v1/system/capabilities", (200, "{}"));
+            Is("leave", OpOf(await Say(app, "{\"op\":\"check\"}")));
+            Is("go", OpOf(await Say(app, "{\"op\":\"idle\"}")));
+            Is(main.At, app.Server);
+            // And from its sign-in screen to the box when it is gone again.
+            MainIsOff();
+            Is("{\"gone\":true,\"keep\":false,\"op\":\"ready\",\"ready\":true,\"type\":\"home\"}", Sorted(await Say(app, "{\"op\":\"check\",\"silent\":true}")));
+            Is("go", OpOf(await Say(app, "{\"op\":\"move\"}")));
+            Is(box.At, app.Server);
+        }
+
+        /// <summary>One request that failed says little.</summary>
+        [Test]
+        public async Task Has_a_second_look_before_it_leaves_the_main_server()
+        {
+            await OnBox();
+            box.Key = null;
+            Home app = App();
+            await app.DecideAsync();
+            box.Key = KEY;
+            Is(false, (await Say(app, "{\"op\":\"check\",\"silent\":true}")).GetNamedBoolean("gone"));
+            MainIsOff();
+            Is(false, (await Say(app, "{\"op\":\"check\",\"silent\":false}")).GetNamedBoolean("gone"));
+            Is(true, (await Say(app, "{\"op\":\"check\",\"silent\":true}")).GetNamedBoolean("gone"));
+        }
+
+        [Test]
+        public async Task Stays_at_the_address_that_works()
+        {
+            Home app = await OnBox();
+            var other = new Server { Key = KEY };
+            kept.SetNote("box", "{\"id\":\"o1\",\"name\":\"Cabin\",\"key\":\"" + KEY + "\",\"person\":\"anna\",\"addresses\":[\"" + other.At + "\",\"" + box.At + "\"]}");
+            box.SlowMs = 400; // the one in use is the slower one now
+            for (int i = 0; i < 5; i++) Is(null, await Say(app, "{\"op\":\"check\",\"silent\":true}"));
+            box.Key = null;
+            Is("ready", OpOf(await Say(app, "{\"op\":\"check\",\"silent\":true}")));
+            Is("go", OpOf(await Say(app, "{\"op\":\"move\"}")));
+            Is(other.At, app.Server);
+        }
+
+        // ── Renewals whose answer is lost ───────────────────────────────────
+
+        private const string Refresh = "POST /api/v1/auth/refresh";
+
+        private void Due()
+        {
+            Aged(72 * Hour);
+            main.ForgetCalls();
+        }
+
+        [Test]
+        public async Task Tries_a_renewal_again_at_once_when_its_answer_is_lost()
+        {
+            // The request never got through: the second try works.
+            Home app = await OnBox();
+            Due();
+            main.On(Refresh, (Server.Lost, ""), (200, Pair("anna", 2)));
+            await app.LookFromBoxAsync();
+            Is("refresh-anna-2", kept.Read(Slot.Main).Refresh);
+            Is(null, kept.Note("renewing"));
+            // It did, and the server refuses the old token now. That is over on
+            // this console. The box isn't, and nor is any other device.
+            Due();
+            main.On(Refresh, (Server.Lost, ""), (401, "null"));
+            Is(0, (await app.LookFromBoxAsync()).Count);
+            Is(2, main.Count(Refresh));
+            Is(null, kept.Read(Slot.Main));
+            That(kept.Read(Slot.Box) != null, "still signed in on the box");
+            // Its page has the old one too, and is told.
+            await Say(app, "{\"op\":\"idle\"}");
+            Is(true, (await Say(app, "{\"op\":\"hello\"}")).GetNamedBoolean("out"));
+        }
+
+        [Test]
+        public async Task Does_not_use_the_old_token_hours_later()
+        {
+            Home app = await OnBox();
+            Due();
+            main.On(Refresh, (Server.Lost, ""));
+            await app.LookFromBoxAsync();
+            Is(4, main.Count(Refresh));
+            main.On(Refresh, (200, Pair("anna", 2)));
+            app = App(); // soon after, it may ask once more
+            await app.DecideAsync();
+            That(kept.Read(Slot.Main) != null, "it was dropped too soon");
+            kept.SetNote("renewing", (Now() - 3 * Hour).ToString());
+            app = App();
+            await app.DecideAsync();
+            Is(Slot.Box, app.Active);
+            await app.LookFromBoxAsync();
+            Is(4, main.Count(Refresh));
+            Is(null, kept.Read(Slot.Main));
+            // Nor does the page get such a one.
+            Due();
+            kept.SetNote("renewing", Now().ToString());
+            await Say(app, "{\"op\":\"idle\"}");
+            JsonObject hello = await Say(app, "{\"op\":\"hello\"}");
+            That(!hello.ContainsKey("pair") && hello.GetNamedBoolean("out"), "the page got it");
+        }
+
+        [Test]
+        public async Task A_renewal_that_was_never_sent_is_no_reason_to_doubt()
+        {
+            Home app = await OnBox();
+            Due();
+            MainIsOff();
+            await app.LookFromBoxAsync();
+            Is(0, main.Count(Refresh));
+            kept.MainServer = "http://127.0.0.1:1";
+            await app.LookFromBoxAsync();
+            That(kept.Read(Slot.Main) != null && kept.Note("renewing") == null, "it was dropped");
+        }
+
+        [Test]
+        public async Task Renews_nothing_while_it_is_suspended_and_waits_for_what_is_under_way()
+        {
+            Home app = await OnBox();
+            Due();
+            main.SlowMs = 300;
+            Task<List<Act>> look = app.LookFromBoxAsync();
+            await Until(() => kept.Note("renewing") != null, "the renewal");
+            await app.CloseAsync();
+            Is("refresh-anna-2", kept.Read(Slot.Main).Refresh);
+            await look;
+            main.SlowMs = 0;
+            Due();
+            await app.LookFromBoxAsync();
+            Is(0, main.Count(Refresh));
+            app.Resume();
+            await app.LookFromBoxAsync();
+            Is(1, main.Count(Refresh));
+        }
+
+        [Test]
+        public async Task A_sign_out_during_a_renewal_counts()
+        {
+            Home app = await OnBox();
+            Due();
+            main.SlowMs = 300;
+            Task<List<Act>> look = app.LookFromBoxAsync();
+            await Until(() => kept.Note("renewing") != null, "the renewal");
+            await Say(app, "{\"op\":\"signedOut\",\"rejected\":false}");
+            await look;
+            Is(0, kept.SignIns.Count);
+            Is(null, kept.Note("renewing"));
+            await Until(() => main.Calls.Any(c => c.What == "POST /api/v1/auth/logout" && c.Body.GetNamedString("refresh_token") == "refresh-anna-2"), "ending the new one");
         }
 
         // ── Helpers ─────────────────────────────────────────────────────────

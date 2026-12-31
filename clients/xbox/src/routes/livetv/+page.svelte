@@ -40,6 +40,7 @@
     type TuneFailure,
     type TuneFailureCause,
   } from '#lib/liveTune.ts';
+  import { channelPlays } from '#lib/home.ts';
   import Spinner from '#lib/components/Spinner.svelte';
   import TopNav from '#lib/components/TopNav.svelte';
   import { i18n, locale, t } from '#lib/i18n/index.svelte.ts';
@@ -148,6 +149,12 @@
     if (i < 0) return;
     void play(channels[(i + dir + channels.length) % channels.length]);
   }
+
+  // The app doesn't change to the box at home, or back, under a channel.
+  $effect(() => {
+    channelPlays(mode === 'playing' && !tuneError);
+    return () => channelPlays(false);
+  });
 
   onMount(() => {
     void loadAll();

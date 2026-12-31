@@ -29,6 +29,7 @@
 
 import type { HlsConfig } from 'hls.js';
 import { t, tn } from './i18n/index.svelte';
+import { hlsProof } from './serverProof';
 import type { RemoteKey } from './focus/keys';
 
 /** The hls.js config for a channel. hls.js keeps everything already played
@@ -36,7 +37,7 @@ import type { RemoteKey } from './focus/keys';
  *  channel grew the buffer to the engine's MSE quota. Live TV can't seek
  *  back, so 30 s is kept, as the VOD player does (hlsSessionConfig). */
 export function liveHlsConfig(): Partial<HlsConfig> {
-  return { lowLatencyMode: true, backBufferLength: 30 };
+  return { ...hlsProof(), lowLatencyMode: true, backBufferLength: 30 };
 }
 
 export type LiveFatalKind = 'network' | 'media' | 'other';

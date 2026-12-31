@@ -24,9 +24,9 @@
 // (lib/gamepad), and there is no native player.
 //
 // Both shells also look for the household's box at home, and load this page from
-// there or from the main server (lib/home). ?home=1 says that they can, &signin=1
-// that they have the sign-in for this page, and &box=Cabin that this is the box's
-// page. What the page and the shell say to each other about that are "home"
+// there or from the main server (lib/home). ?home=1 says that they can, &known=1
+// that there is one, &signin=1 that they have something to say about the sign-in
+// for this page, and &box=Cabin that this is the box's page. What the page and the shell say to each other about that are "home"
 // messages. In the desktop app the page keeps them until it is asked:
 // onscreen-shell://home only says that there are some, since a sign-in is no
 // part of an address.
@@ -54,13 +54,15 @@ export interface ShellParams {
   native: boolean;
   /** The shell looks for a box at home (lib/home). */
   home: boolean;
-  /** It has the sign-in for this page. */
+  /** There is one, whoever is signed in there, or nobody. */
+  known: boolean;
+  /** It has the sign-in for this page, or knows that it is over. */
   signIn: boolean;
   /** The name of the box whose page this is; null for the main server's. */
   box: string | null;
 }
 
-const NONE: ShellParams = { shell: null, device: '', hdr: null, uhd: null, native: false, home: false, signIn: false, box: null };
+const NONE: ShellParams = { shell: null, device: '', hdr: null, uhd: null, native: false, home: false, known: false, signIn: false, box: null };
 
 function flag(v: string | null): boolean | null {
   if (v === '1' || v === 'true') return true;
@@ -85,6 +87,7 @@ export function parseShellParams(search: string): ShellParams {
     uhd: flag(q.get('uhd')),
     native: flag(q.get('native')) === true,
     home: flag(q.get('home')) === true,
+    known: flag(q.get('known')) === true,
     signIn: flag(q.get('signin')) === true,
     box: q.get('box'),
   };
@@ -118,6 +121,7 @@ export function resolveShellParams(search: string, store: Store | null): ShellPa
         uhd: typeof saved.uhd === 'boolean' ? saved.uhd : null,
         native: saved.native === true,
         home: saved.home === true,
+        known: saved.known === true,
         signIn: saved.signIn === true,
         box: typeof saved.box === 'string' ? saved.box : null,
       };

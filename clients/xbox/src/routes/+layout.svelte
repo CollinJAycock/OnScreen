@@ -180,8 +180,8 @@
     events.stop();
     forgetHistory();
     forgetSearch();
-    // Refused by the box at home: the main server's page comes instead.
-    if (signedOut(reason === 'rejected')) return;
+    // On the box at home: the main server's page comes instead.
+    if (signedOut(reason)) return;
     if (reason === 'rejected') onSessionRejected();
   }
 
@@ -198,7 +198,7 @@
     // A controller through the Gamepad API (a PC); a console delivers its
     // own gamepad key events and this stands down (lib/gamepad).
     startGamepadKeys();
-    const offHome = followHome({ playing, onHub: () => page.route.id === '/hub', where: () => page.url.hash });
+    const offHome = followHome({ playing, onHub: () => page.route.id === '/hub', where: () => page.url.hash, login: () => void goto('#/login') });
     const offRootBack = focusManager.setRootBack(onRootBack);
     const offTransfer = events.subscribe(PLAYBACK_TRANSFER_EVENT, onTransfer);
     const offSignedOut = api.onSignedOut(onSignedOut);

@@ -14,10 +14,12 @@
 // The page may be of another version than the shell, and than the other
 // server's page. A shell that says nothing about a box (?home=1) is left alone.
 
-import { ApiError, api, lastAnswerAt, NO_SUCH_PATH_CODE, noteAnswer, onSilent, onSlowAnswer, type TokenPair } from './api/client';
+import {
+  answersSoFar, ApiError, api, NO_SUCH_PATH_CODE, noteAnswer, onSignOut, onSilent, onSlowAnswer, type SignOutReason, type TokenPair,
+} from './api/client';
 import { clientName } from './device';
 import { fromHex, hmacSha256, toHex } from './hmac';
-import { onBeforeRequest, type ProofWanted } from './serverProof';
+import { beforeRequest, holdPictures, onBeforeRequest, type ProofWanted } from './serverProof';
 import { onHome, shellParams, tellHome, type HomeMessage } from './shell';
 
 /** The main server is asked after the first screen's own requests. */
@@ -43,6 +45,12 @@ const MOVE_WAIT_MS = 20_000;
 const CHECK_AGAIN_MS = 2_500;
 /** The shell's word that the box is there is good for this long. */
 const FOUND_MS = 5_000;
+/** Nobody is signed in on the box, which is only for when the main server can't
+ *  be reached: it is looked for this often. */
+export const LOOK_FOR_MAIN_MS = 30_000;
+/** A page that hasn't run for so long was asleep, and the device with it. */
+const ASLEEP_MS = 30_000;
+const TICK_MS = 2_000;
 
 export interface HomeDeps {
   /** Something plays: the page isn't changed under it. */
@@ -51,6 +59,8 @@ export interface HomeDeps {
   onHub: () => boolean;
   /** Which screen it is. */
   where: () => string;
+  /** To the sign-in screen of the server that is shown. */
+  login: () => void;
 }
 
 /** The shell keeps a copy of the sign-in, and wants to hear when it changes. */
@@ -65,6 +75,8 @@ let foundAt = 0;
  *  moves to the box even if it isn't Home. */
 let silentOn: string | null = null;
 let checkedAt = 0;
+/** How often the server had answered by then. */
+let answersThen = 0;
 let networkChanged = false;
 /** The box gives no answer: nothing is waited for. */
 let gone = false;
@@ -75,7 +87,36 @@ let first: ReturnType<typeof setTimeout> | undefined;
 let moving = false;
 let release = () => {};
 let quiet = false;
-let deps: HomeDeps = { playing: () => false, onHub: () => false, where: () => '' };
+let deps: HomeDeps = { playing: () => false, onHub: () => false, where: () => '', login: () => {} };
+/** The shell was asked to sign in on the box: it may have a sign-in there, even
+ *  if it hasn't said so. */
+let asked = false;
+/** The user is signing out: the page doesn't move any more. */
+let ending = false;
+/** The shell was told that the page is ready to go. */
+let told = false;
+/** A channel is on (/livetv has a player of its own). */
+let channel = false;
+/** Whether a request got no answer since the shell was asked last. */
+let silent = false;
+/** Pictures that wait until the box has proven itself again. */
+let giveBack: (() => void) | null = null;
+
+/** Something plays, and the page isn't changed under it. */
+const playing = () => channel || deps.playing();
+
+/** Somebody has begun to type on the sign-in screen, which says so. */
+let typing = false;
+export function signInBegun(yes: boolean): void {
+  typing = yes;
+}
+
+/** Live TV says when a channel starts and ends. */
+export function channelPlays(yes: boolean): void {
+  if (channel === yes) return;
+  channel = yes;
+  if (!yes) settle();
+}
 
 /** The name of the box when this is its page; null on the main server's. */
 export function atHome(): string | null {
@@ -97,7 +138,8 @@ export async function takeSignIn(): Promise<void> {
   clearTimeout(timer);
   gotSignIn = null;
   if (!m) return;
-  kept = m.keep === true;
+  // The shell hears of every sign-in on the box, also of the first one there.
+  kept = m.keep === true || atHome() !== null;
   const p = m.prove as Partial<ProofOf> | null | undefined;
   if (atHome() !== null && p && typeof p.key === 'string' && typeof p.person === 'string' && typeof p.at === 'string') {
     onBeforeRequest(proveBox(p as ProofOf));
@@ -129,7 +171,11 @@ function proveBox(p: ProofOf): (wanted: ProofWanted) => Promise<void> {
   const asking = new Map<number, Promise<void>>();
   const ask = async (wait: number) => {
     provenAt = (await proves(p, wait)) ? Date.now() : 0;
-    if (provenAt) return noteAnswer();
+    if (provenAt) {
+      giveBack?.();
+      giveBack = null;
+      return noteAnswer();
+    }
     check();
     throw new Error("Network error: the box at home isn't at its address");
   };
@@ -137,13 +183,29 @@ function proveBox(p: ProofOf): (wanted: ProofWanted) => Promise<void> {
     const age = Date.now() - provenAt;
     if (!fresh && age >= 0 && age < PROOF_MS && provenAt > doubtedAt) return Promise.resolve();
     const wait = patient ? PATIENT_WAIT_MS : PROOF_WAIT_MS;
-    let asked = asking.get(wait);
-    if (!asked) {
-      asked = ask(wait).finally(() => asking.delete(wait));
-      asking.set(wait, asked);
+    let answer = asking.get(wait);
+    if (!answer) {
+      answer = ask(wait).finally(() => asking.delete(wait));
+      asking.set(wait, answer);
     }
-    return asked;
+    return answer;
   };
+}
+
+/** After a sleep or a change of network: nothing is loaded from the box before
+ *  it has proven itself again, not even what the browser loads by itself, as
+ *  far as the page can help it. */
+function doubt(): void {
+  doubtedAt = Date.now();
+  const proof = beforeRequest({ fresh: true });
+  if (!proof) return; // the main server's page
+  const again = holdPictures();
+  const before = giveBack;
+  giveBack = () => {
+    before?.();
+    again();
+  };
+  proof.catch(() => {}); // check() takes it from there
 }
 
 async function proves({ key, person, at }: ProofOf, wait: number): Promise<boolean> {
@@ -178,22 +240,29 @@ function receive(m: HomeMessage): void {
       gotSignIn?.(m);
       break;
     case 'ready':
+      // Signed out meanwhile. Then only a main server that is gone is a reason
+      // to go there.
+      if (!api.getToken() && m.gone !== true) break;
       kept = m.keep === true;
       homeward = m.ready === true;
       foundAt = homeward ? Date.now() : 0;
-      if (homeward && silentOn !== null && deps.where() === silentOn) want('move');
+      if (homeward && m.gone === true && silentOn !== null && deps.where() === silentOn) want('move');
       else settle();
       silentOn = null;
       if (kept && !moving) tellTokens(); // it may have been renewed since it was given
       break;
     case 'leave':
       // Only busy: it has answered another request meanwhile.
-      if (m.gone === true && lastAnswerAt() > checkedAt) break;
+      if (m.gone === true && api.getToken() && answersSoFar() > answersThen) break;
       gone = m.gone === true;
       want('leave');
       break;
     case 'stay':
       stay();
+      break;
+    case 'login':
+      stay();
+      deps.login();
       break;
   }
 }
@@ -205,13 +274,14 @@ function want(what: 'check' | 'move' | 'leave'): void {
 
 /** Something stopped playing, or the page changed. */
 export function settle(): void {
-  if (moving || deps.playing()) return;
+  if (moving || ending || playing()) return;
   const what = waiting;
   waiting = null;
   if (what === 'check') {
     checkedAt = Date.now();
-    tellHome({ op: 'check', look: networkChanged });
-    networkChanged = false;
+    answersThen = answersSoFar();
+    tellHome({ op: 'check', silent, look: networkChanged });
+    networkChanged = silent = false;
   } else if (what === 'leave') void leave();
   else if (what === 'move') void move(deps.where());
   else if (homeward && deps.onHub()) {
@@ -226,11 +296,12 @@ async function move(from: string | null): Promise<void> {
   moving = true;
   release = await api.holdRefresh();
   // A film may have been opened meanwhile, from a phone too: it isn't replaced.
-  if (deps.playing() || (from === null ? !deps.onHub() : deps.where() !== from)) {
-    homeward = true;
+  if (ending || playing() || (from === null ? !deps.onHub() : deps.where() !== from)) {
+    homeward = !ending;
     stay();
     return;
   }
+  told = true;
   tellTokens();
   tellHome({ op: 'move' });
   setTimeout(stay, MOVE_WAIT_MS);
@@ -240,29 +311,47 @@ async function move(from: string | null): Promise<void> {
 async function leave(): Promise<void> {
   moving = true;
   if (!gone) release = await api.holdRefresh();
-  if (deps.playing()) {
-    waiting = 'leave';
+  if (ending || playing()) {
+    waiting = ending ? null : 'leave';
     stay();
     return;
   }
+  told = true;
   tellHome({ op: 'idle' });
   setTimeout(stay, MOVE_WAIT_MS);
 }
 
 function stay(): void {
   release();
-  moving = false;
+  moving = told = false;
+}
+
+/** Before the user is signed out: the page doesn't move to the other server any
+ *  more. If it is just about to, the shell hears of the sign-out at once: this
+ *  page may not be there to say so afterwards. */
+async function stopForSignOut(reason: SignOutReason): Promise<void> {
+  ending = true;
+  waiting = null;
+  homeward = false;
+  if (told) tellSignedOut(reason);
+  release(); // the sign-out renews the token once more
+  while (moving && !told) await new Promise((r) => setTimeout(r, 20));
+}
+
+function tellSignedOut(reason: SignOutReason): void {
+  tellHome({ op: 'signedOut', rejected: reason === 'rejected', leaving: reason === 'changeServer' });
 }
 
 /** The server gives no answer, or the network changed: is the box there? */
 export function check(changed = false): void {
-  if (!kept && (!shellParams().home || atHome() === null)) return;
+  if (!kept && (!shellParams().home || (atHome() === null && !shellParams().known))) return;
   doubtedAt = Date.now();
   if (changed) networkChanged = true;
   else if (Date.now() - checkedAt < CHECK_AGAIN_MS) return;
   // Under a film the main server may only be gone for a moment: afterwards its
   // page stays, and the app moves from Home.
-  silentOn = changed || deps.playing() ? null : deps.where();
+  silentOn = changed || playing() ? null : deps.where();
+  if (!changed) silent = true;
   want('check');
 }
 
@@ -273,7 +362,7 @@ export function signedIn(): void {
 
 /** Ask the main server about the box. On the box's own page the shell does that. */
 export async function look(): Promise<void> {
-  if (!shellParams().home || atHome() !== null || moving || !api.getToken()) return;
+  if (!shellParams().home || atHome() !== null || moving || ending || !api.getToken()) return;
   let homes: unknown;
   try {
     homes = await api.get<unknown>('/api/v1/outposts/home');
@@ -285,31 +374,53 @@ export async function look(): Promise<void> {
   }
   const pair = api.getPair();
   // Most households have none, and then there is nothing to say.
-  if (pair && Array.isArray(homes) && (homes.length || kept)) {
+  if (pair && !ending && Array.isArray(homes) && (homes.length || kept || shellParams().known)) {
+    asked = true;
     tellHome({ op: 'look', pair, at: api.getAssetTokenIssuedAt() ?? 0, homes, device: clientName() });
   }
 }
 
 /** The stored sign-in was cleared: by the user, or because the server refused
- *  it. True when the shell loads the main server's page now. */
-export function signedOut(rejected: boolean): boolean {
+ *  it. True when the shell says what comes next. */
+export function signedOut(reason: SignOutReason): boolean {
   clearTimeout(first);
   first = undefined;
   waiting = null;
-  homeward = false;
-  if (quiet || (!kept && (!shellParams().home || atHome() === null))) return false;
-  tellHome({ op: 'signedOut', rejected });
-  kept = false;
-  return atHome() !== null;
+  homeward = ending = false;
+  if (quiet || (!kept && !asked && (!shellParams().home || atHome() === null))) return false;
+  tellSignedOut(reason);
+  asked = false;
+  kept = atHome() !== null;
+  return atHome() !== null && reason !== 'changeServer';
 }
+
+/** Nobody is signed in on the box, and nobody is about to be. */
+const idleAtLogin = () => atHome() !== null && !api.getToken() && deps.where().startsWith('#/login') && !typing;
 
 /** Follow the box from now on. Returns what stops it. */
 export function followHome(d: HomeDeps): () => void {
   deps = d;
   const offTokens = api.onTokens(() => {
-    if (kept) tellTokens();
+    if (kept && !ending) tellTokens();
   });
   const offSilent = onSilent(() => check());
+  onSignOut(stopForSignOut);
+  const onNetwork = () => doubt();
+  const onVisible = () => {
+    if (!document.hidden) doubt();
+  };
+  window.addEventListener('offline', onNetwork);
+  window.addEventListener('online', onNetwork);
+  document.addEventListener('visibilitychange', onVisible);
+  let tick = Date.now();
+  const clock = setInterval(() => {
+    const slept = Date.now() - tick > ASLEEP_MS;
+    tick = Date.now();
+    if (slept && !document.hidden) doubt();
+  }, TICK_MS);
+  const forMain = setInterval(() => {
+    if (idleAtLogin()) want('check');
+  }, LOOK_FOR_MAIN_MS);
   // Only for the box: a slow main server is no reason to move.
   if (shellParams().home && atHome() !== null) onSlowAnswer(() => check());
   const back = setInterval(() => {
@@ -320,6 +431,12 @@ export function followHome(d: HomeDeps): () => void {
     offSilent();
     onSlowAnswer(null);
     onBeforeRequest(null);
+    onSignOut(null);
+    window.removeEventListener('offline', onNetwork);
+    window.removeEventListener('online', onNetwork);
+    document.removeEventListener('visibilitychange', onVisible);
+    clearInterval(clock);
+    clearInterval(forMain);
     clearInterval(back);
     clearTimeout(first);
     first = undefined;
