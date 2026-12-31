@@ -479,6 +479,7 @@ func (k *Keeper) follow(ctx context.Context, p link.Peer) error {
 	}
 	k.mu.Lock()
 	k.listed = true
+	k.pins = heldPins{}                                               // something may have been picked on the main server
 	k.peer, k.box.LockDays = p, int32(min(max(in.LockDays, 0), 3650)) //nolint:gosec // G115: in range
 	k.mu.Unlock()
 	if err := k.s.q.DropOldOutpostDevices(ctx); err != nil {

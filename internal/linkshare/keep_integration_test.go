@@ -355,7 +355,6 @@ func TestKeep_Picking(t *testing.T) {
 	}
 	b.follow()
 	b.wantKept("a playlist", "Lost 1x1, Lost 2x1, Lost 2x2, Lost 2x3")
-	b.k.pins = heldPins{}
 	picks, err := b.k.Picks(ctx, anna, itemlabel.Filter{})
 	if err != nil || len(picks) != 2 || picks[0].Title != "Lost 2" || picks[0].Total != 3 || picks[0].Here != 3 || !picks[1].Playlist || picks[1].Title != "Trip" {
 		t.Errorf("the page lists %+v, %v", picks, err)
@@ -523,7 +522,6 @@ func TestKeep_AnothersPlaylist(t *testing.T) {
 	b.exec(b.b, `UPDATE link_accounts SET caretaker = false`)
 	b.exec(b.b, `UPDATE link_accounts SET caretaker = true WHERE user_id = $1`, b.people["ben"])
 	b.exec(b.b, `INSERT INTO collection_items (collection_id, media_item_id, position) VALUES ($1, $2, 2)`, list, speed)
-	b.k.pins = heldPins{}
 	b.follow()
 	b.wantKept("ben looks after it now", "Heat, Ronin")
 	picks, err := b.k.Picks(ctx, b.people["ben"], itemlabel.Filter{})
@@ -555,7 +553,6 @@ func TestKeep_TakenOffWhileAway(t *testing.T) {
 	if n := folders(); n != 6 {
 		t.Fatalf("%d of 6 copies are left while the drive is away", n)
 	}
-	b.k.pins = heldPins{}
 	picks, err := b.k.Picks(ctx, b.people["anna"], itemlabel.Filter{})
 	if err != nil || len(picks) != 2 || !picks[0].Unknown || picks[0].Title != "" || picks[0].ID != here {
 		t.Errorf("the page lists %+v, %v", picks, err)
