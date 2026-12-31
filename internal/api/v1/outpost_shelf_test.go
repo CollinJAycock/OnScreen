@@ -31,6 +31,7 @@ type fakeKeeper struct {
 	pinErr    error
 	picks     []linkshare.Pick
 	lists     []uuid.UUID
+	rest      int
 	pins      map[uuid.UUID]bool
 	saw       []string
 	labels    []string
@@ -60,11 +61,19 @@ func (k *fakeKeeper) Picks(context.Context, uuid.UUID, itemlabel.Filter) ([]link
 	}
 	return k.picks, nil
 }
-func (k *fakeKeeper) Pin(_ context.Context, _, item uuid.UUID, on bool) error {
+func (k *fakeKeeper) Pin(_ context.Context, _, item uuid.UUID) error {
 	if k.pinErr == nil {
-		k.pins[item] = on
+		k.pins[item] = true
 	}
 	return k.pinErr
+}
+func (k *fakeKeeper) TakeOff(_ context.Context, _, item uuid.UUID) error {
+	k.pins[item] = false
+	return k.pinErr
+}
+func (k *fakeKeeper) TakeOffUnpicked(context.Context, uuid.UUID) error {
+	k.rest++
+	return nil
 }
 func (k *fakeKeeper) UnpinPlaylist(_ context.Context, _, list uuid.UUID) error {
 	k.lists = append(k.lists, list)
@@ -104,6 +113,7 @@ func TestShelf(t *testing.T) {
 	r.Put("/pins/{id}", h.Pin)
 	r.Delete("/pins/{id}", h.Unpin)
 	r.Delete("/pins/playlists/{id}", h.UnpinPlaylist)
+	r.Delete("/unpicked", h.UnpinRest)
 	r.Patch("/devices/{id}", h.LabelDevice)
 	r.Delete("/devices/{id}", h.ForgetDevice)
 	r.Put("/main", h.SetMain)
@@ -166,13 +176,13 @@ func TestShelf(t *testing.T) {
 	for _, c := range []struct{ method, path, body string }{
 		{"PUT", "/rules", `{"bytes":2147483648}`}, {"PATCH", dev, `{"label":"Bedroom"}`}, {"DELETE", dev, ""},
 		{"PUT", "/main", `{"address":"new.example.com"}`}, {"POST", "/disk", ""}, {"DELETE", "/main", ""},
-		{"PUT", pin, ""}, {"DELETE", pin, ""}, {"DELETE", "/pins/playlists/" + list.String(), ""},
+		{"PUT", pin, ""}, {"DELETE", pin, ""}, {"DELETE", "/pins/playlists/" + list.String(), ""}, {"DELETE", "/unpicked", ""},
 	} {
 		if code, got := call(ben, c.method, c.path, c.body); code != http.StatusForbidden || !strings.Contains(got, "NOT_CARETAKER") {
 			t.Errorf("%s %s by somebody else: %d %s", c.method, c.path, code, got)
 		}
 	}
-	if k.rules != nil || k.labels != nil || len(k.pins) != 0 || k.lists != nil || k.newDisks != 0 || len(store.peers) != 1 || store.peers[main.ID].Addresses[0] != "tv.example.com:7369" {
+	if k.rules != nil || k.labels != nil || len(k.pins) != 0 || k.lists != nil || k.rest != 0 || k.newDisks != 0 || len(store.peers) != 1 || store.peers[main.ID].Addresses[0] != "tv.example.com:7369" {
 		t.Fatal("somebody else changed something")
 	}
 	if code, _ := call(anna, "PUT", "/rules", `{"bytes":2147483648,"kbps":5000}`); code != http.StatusNoContent || *k.rules.Bytes != 2<<30 || *k.rules.Kbps != 5000 || k.rules.From != nil {
@@ -206,8 +216,11 @@ func TestShelf(t *testing.T) {
 	if code, _ := call(anna, "DELETE", "/pins/playlists/"+list.String(), ""); code != http.StatusNoContent || len(k.lists) != 1 || k.lists[0] != list {
 		t.Errorf("a playlist: %d %v", code, k.lists)
 	}
-	if code, got := call(anna, "DELETE", pin, ""); code != http.StatusOK || !strings.Contains(got, `"pinned":false`) {
-		t.Errorf("unpin: %d %s", code, got)
+	if code, got := call(anna, "DELETE", pin, ""); code != http.StatusNoContent || k.pins[film] {
+		t.Errorf("take off: %d %s", code, got)
+	}
+	if code, _ := call(anna, "DELETE", "/unpicked", ""); code != http.StatusNoContent || k.rest != 1 {
+		t.Errorf("take the rest off: %d", code)
 	}
 	for err, want := range map[error]string{linkshare.ErrOffline: "409 OUTPOST_OFFLINE", linkshare.ErrTooManyPins: "409 TOO_MANY_PINS", linkshare.ErrNotPinnable: "404 NOT_FOUND", errors.New("x"): "500 "} {
 		k.pinErr = err

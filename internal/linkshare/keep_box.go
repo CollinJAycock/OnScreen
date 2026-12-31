@@ -224,9 +224,12 @@ func (k *Keeper) ForgetDevice(ctx context.Context, id uuid.UUID) (bool, error) {
 
 // Pins is what was picked for this outpost, the newest first.
 type Pins struct {
-	Items     []uuid.UUID
+	Items     []PinnedTitle
 	Playlists []PinnedPlaylist
 }
+
+// PinnedTitle is a title that was picked: its id here, and on the main server.
+type PinnedTitle struct{ ID, Remote uuid.UUID }
 
 type heldPins struct {
 	Pins
@@ -254,13 +257,58 @@ func (k *Keeper) Pins(ctx context.Context, caretaker uuid.UUID) (Pins, error) {
 	return k.askPins(ctx, pinsRequest{Person: caretaker})
 }
 
-// Pin picks a title, or takes it off. Then it is deleted here.
-func (k *Keeper) Pin(ctx context.Context, caretaker, item uuid.UUID, on bool) error {
+// Pin picks a title.
+func (k *Keeper) Pin(ctx context.Context, caretaker, item uuid.UUID) error {
 	r, err := k.s.q.GetRemoteID(ctx, item)
 	if err != nil {
 		return err
 	}
-	return k.changePins(ctx, pinsRequest{Person: caretaker, Item: &r.RemoteID, On: on})
+	return k.changePins(ctx, pinsRequest{Person: caretaker, Item: &r.RemoteID})
+}
+
+// TakeOff takes a title off, with all that is in it. Then it is deleted here, but for what
+// another pick covers. It may be one that is gone from the catalog for now.
+func (k *Keeper) TakeOff(ctx context.Context, caretaker, item uuid.UUID) error {
+	rows, err := k.s.q.ListRemoteIDs(ctx, []uuid.UUID{item})
+	if err != nil {
+		return err
+	}
+	if len(rows) > 0 {
+		return k.changePins(ctx, pinsRequest{Person: caretaker, Off: []uuid.UUID{rows[0].RemoteID}})
+	}
+	pins, err := k.Pins(ctx, caretaker)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(pins.Items, func(t PinnedTitle) bool { return t.ID == item })
+	if i < 0 {
+		return ErrNotPinnable
+	}
+	return k.changePins(ctx, pinsRequest{Person: caretaker, Off: []uuid.UUID{pins.Items[i].Remote}})
+}
+
+// TakeOffUnpicked takes off what is on the disk and isn't picked any more.
+func (k *Keeper) TakeOffUnpicked(ctx context.Context, caretaker uuid.UUID) error {
+	k.mu.Lock()
+	listed := k.listed
+	k.mu.Unlock()
+	if !listed {
+		return ErrOffline // nobody knows yet
+	}
+	rows, err := k.s.q.ListOutpostShelf(ctx, gen.ListOutpostShelfParams{Viewer: caretaker})
+	if err != nil {
+		return err
+	}
+	var off []uuid.UUID
+	for _, r := range rows {
+		if !r.Picked && !r.Gone {
+			off = append(off, r.RemoteID)
+		}
+	}
+	if len(off) == 0 {
+		return nil
+	}
+	return k.changePins(ctx, pinsRequest{Person: caretaker, Off: off})
 }
 
 // UnpinPlaylist takes a playlist off. Its id is the main server's.
@@ -279,7 +327,7 @@ func (k *Keeper) changePins(ctx context.Context, req pinsRequest) error {
 func (k *Keeper) askPins(ctx context.Context, req pinsRequest) (Pins, error) {
 	// A page waits for this. Right after a cut nobody knows yet that there is no answer.
 	wait := pairTime
-	if req.Item != nil || req.Playlist != nil {
+	if req.Item != nil || req.Playlist != nil || len(req.Off) > 0 {
 		wait = signInTime
 	}
 	ctx, cancel := context.WithTimeout(ctx, wait)
@@ -306,7 +354,7 @@ func (k *Keeper) askPins(ctx context.Context, req pinsRequest) (Pins, error) {
 	var out Pins
 	for _, it := range first(in.Items, 2*maxPins) {
 		if slices.Contains(itemTypes, it.Type) {
-			out.Items = append(out.Items, itemID(peers[i].Fingerprint, it.Type, it.ID))
+			out.Items = append(out.Items, PinnedTitle{itemID(peers[i].Fingerprint, it.Type, it.ID), it.ID})
 		}
 	}
 	for _, p := range first(in.Playlists, 2*maxPins) {
@@ -322,8 +370,11 @@ func (k *Keeper) askPins(ctx context.Context, req pinsRequest) (Pins, error) {
 type Pick struct {
 	ShelfTitle // of a playlist only the id and the name
 	Playlist   bool
-	Total      int // titles in it that play; not of a playlist
-	Here       int // of these
+	// Unknown: it isn't in the catalog right now, or not for this person to see. It has no
+	// name then.
+	Unknown bool
+	Total   int // titles in it that play; not of a playlist
+	Here    int // of these
 }
 
 // Picks describes what was picked, for the one who looks after this outpost. ErrOffline when
@@ -333,19 +384,24 @@ func (k *Keeper) Picks(ctx context.Context, caretaker uuid.UUID, sees itemlabel.
 	if err != nil {
 		return nil, err
 	}
-	about, err := k.s.q.ListTitlesByID(ctx, gen.ListTitlesByIDParams{Ids: pins.Items, Blocked: sees.BlockedArg(), Allowed: sees.AllowedArg()})
+	ids := make([]uuid.UUID, len(pins.Items))
+	for i, t := range pins.Items {
+		ids[i] = t.ID
+	}
+	about, err := k.s.q.ListTitlesByID(ctx, gen.ListTitlesByIDParams{Ids: ids, Blocked: sees.BlockedArg(), Allowed: sees.AllowedArg()})
 	if err != nil {
 		return nil, err
 	}
-	counts, err := k.s.q.CountKeptUnderEach(ctx, pins.Items)
+	counts, err := k.s.q.CountKeptUnderEach(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
 	out := []Pick{}
-	for _, id := range pins.Items {
+	for _, id := range ids {
 		i := slices.IndexFunc(about, func(r gen.ListTitlesByIDRow) bool { return r.ID == id && r.Visible })
 		if i < 0 {
-			continue // it is gone for now, or not theirs to see any more
+			out = append(out, Pick{ShelfTitle: ShelfTitle{ID: id}, Unknown: true})
+			continue
 		}
 		p := Pick{ShelfTitle: titleOf(about[i])}
 		if i := slices.IndexFunc(counts, func(r gen.CountKeptUnderEachRow) bool { return r.ID == id }); i >= 0 {
@@ -399,6 +455,8 @@ type ShelfTitle struct {
 	Kept   bool
 	// Watched: by the one who looks at the page.
 	Watched bool
+	// Unpicked: it is here, and isn't picked any more. Nobody took it off either.
+	Unpicked bool
 	// Problem says why it isn't kept yet, or can't be.
 	Problem string
 }
@@ -429,6 +487,9 @@ type Shelf struct {
 	WaitingCount int
 	WaitingBytes int64
 	LeftCount    int // picked, and no room for it
+	// Unpicked are titles that are here, and neither picked nor taken off.
+	Unpicked      int
+	UnpickedBytes int64
 
 	Work    Work
 	Working *ShelfTitle // nil: nothing, or not for the viewer to see
@@ -457,7 +518,7 @@ func (k *Keeper) Shelf(ctx context.Context, viewer uuid.UUID, sees itemlabel.Fil
 		return Shelf{}, err
 	}
 	k.mu.Lock()
-	plan, work := k.plan, k.work
+	plan, work, listed := k.plan, k.work, k.listed
 	out := Shelf{Work: work, Rules: Rules{k.box.LimitBytes, k.box.FromMinute, k.box.UntilMinute, k.box.Kbps}, Offline: k.offline, Since: k.since,
 		Locked: k.locked(), LockDays: int(k.box.LockDays), Problem: k.disk, Converts: k.speed, Copying: within24(k.box.FromMinute, k.box.UntilMinute, k.cfg.now())}
 	k.mu.Unlock()
@@ -472,12 +533,17 @@ func (k *Keeper) Shelf(ctx context.Context, viewer uuid.UUID, sees itemlabel.Fil
 			continue
 		}
 		out.Titles++
+		unpicked := listed && !r.Picked && !r.Dropped && !r.Gone
+		if unpicked {
+			out.Unpicked++
+			out.UnpickedBytes += r.Done
+		}
 		if !r.Visible {
 			out.Hidden++
 			out.HiddenBytes += r.Size
 			continue
 		}
-		t := ShelfTitle{ID: r.ItemID, Title: r.Title, Type: r.Type, Parent: r.ParentTitle, Season: r.ParentIndex, Number: r.Index, Year: r.Year, Size: r.Size, Done: r.Done, Kept: true, Watched: r.Watched}
+		t := ShelfTitle{ID: r.ItemID, Title: r.Title, Type: r.Type, Parent: r.ParentTitle, Season: r.ParentIndex, Number: r.Index, Year: r.Year, Size: r.Size, Done: r.Done, Kept: true, Watched: r.Watched, Unpicked: unpicked}
 		out.Kept = append(out.Kept, t)
 		kept, names[r.ItemID] = append(kept, r.ItemID), t
 	}
@@ -611,7 +677,7 @@ func (k *Keeper) Title(ctx context.Context, person, item uuid.UUID, caretaker bo
 		return out, nil
 	}
 	if pins, err := k.Pins(ctx, person); err == nil {
-		out.CanPin, out.Pinned = true, slices.Contains(pins.Items, item)
+		out.CanPin, out.Pinned = true, slices.ContainsFunc(pins.Items, func(t PinnedTitle) bool { return t.ID == item })
 	}
 	out.Size, err = k.sizeUnder(ctx, item)
 	return out, err

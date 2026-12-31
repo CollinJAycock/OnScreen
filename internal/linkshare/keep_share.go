@@ -126,15 +126,36 @@ func (s *Share) wanted(w http.ResponseWriter, r *http.Request, p link.Peer) {
 		return
 	}
 	defer done()
-	out, err := s.wantedBy(r.Context(), p, first(req.Have, 10*maxWanted))
+	have := first(req.Have, 2*maxWanted)
+	out, err := s.wantedBy(r.Context(), p, have)
 	if err != nil {
 		s.fail(w, r, p, "work out what an outpost should keep", err)
 		return
 	}
+	if err := s.write.ForgetTakenOff(r.Context(), gen.ForgetTakenOffParams{LinkID: p.ID, Have: have}); err != nil {
+		s.log.WarnContext(r.Context(), "linked libraries: tidy up what was taken off", "server", p.DisplayName(), "err", err)
+	}
 	reply(w, r, out)
 }
 
-func (s *Share) wantedBy(ctx context.Context, p link.Peer, have []uuid.UUID) (wantedReply, error) {
+// wantedBy looks at everything as it is at one moment. A title that came back in the middle
+// of it would otherwise be there for one question, and not for the next.
+func (s *Share) wantedBy(ctx context.Context, p link.Peer, have []uuid.UUID) (out wantedReply, err error) {
+	db, ok := s.db.(interface {
+		BeginTx(ctx context.Context, o pgx.TxOptions) (pgx.Tx, error)
+	})
+	if !ok {
+		return s.wantedNow(ctx, p, have)
+	}
+	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return out, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	return (&Share{q: gen.New(tx), salt: s.salt, log: s.log}).wantedNow(ctx, p, have)
+}
+
+func (s *Share) wantedNow(ctx context.Context, p link.Peer, have []uuid.UUID) (wantedReply, error) {
 	out := wantedReply{Wanted: []uuid.UUID{}}
 	terms, err := s.q.ListOutpostTerms(ctx, pgtype.UUID{Bytes: p.ID, Valid: true})
 	if err != nil {
@@ -160,6 +181,9 @@ func (s *Share) wantedBy(ctx context.Context, p link.Peer, have []uuid.UUID) (wa
 			out.Wanted = append(out.Wanted, id)
 		}
 	}
+	if out.Off, err = s.q.ListTakenOff(ctx, gen.ListTakenOffParams{LinkID: p.ID, Items: have}); err != nil {
+		return out, err
+	}
 	missing := slices.DeleteFunc(slices.Clone(have), func(id uuid.UUID) bool { _, ok := out.Titles[id]; return ok })
 	if len(missing) > 0 {
 		out.Away, err = s.q.ListAwayTitles(ctx, gen.ListAwayTitlesParams{Ids: missing, LinkID: p.ID})
@@ -174,7 +198,7 @@ var pinnable = []string{"movie", "show", "season", "episode", "album", "track"}
 // who looks after it.
 func (s *Share) pins(w http.ResponseWriter, r *http.Request, p link.Peer) {
 	var req pinsRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || count(req.Item != nil, req.Playlist != nil) > 1 {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil || count(req.Item != nil, req.Playlist != nil, len(req.Off) > 0) > 1 {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -200,11 +224,11 @@ func (s *Share) pinned(ctx context.Context, p link.Peer, req pinsRequest) (pinsR
 	var err error
 	switch {
 	case req.Item != nil:
-		out.Refused, err = s.Pin(ctx, p, req.Person, Pin{Item: *req.Item}, req.On)
-	case req.Playlist != nil && req.On: // whose it is, is known only where they are signed in
-		out.Refused = refusedUnknown
+		out.Refused, err = s.Pin(ctx, p, req.Person, Pin{Item: *req.Item})
 	case req.Playlist != nil:
-		out.Refused, err = s.Pin(ctx, p, req.Person, Pin{Playlist: *req.Playlist}, false)
+		err = s.Unpin(ctx, p, nil, *req.Playlist)
+	case len(req.Off) > 0:
+		err = s.Unpin(ctx, p, req.Off, uuid.Nil)
 	}
 	if err != nil {
 		return out, err
@@ -226,14 +250,11 @@ type Pin struct {
 	Playlist uuid.UUID
 }
 
-// Pin picks something for an outpost, or takes it off. The caller has checked that this
-// person looks after it. It returns why it was refused, "" when it wasn't.
-func (s *Share) Pin(ctx context.Context, p link.Peer, person uuid.UUID, what Pin, on bool) (refused string, err error) {
+// Pin picks something for an outpost. The caller has checked that this person looks after
+// it. It returns why it was refused, "" when it wasn't.
+func (s *Share) Pin(ctx context.Context, p link.Peer, person uuid.UUID, what Pin) (refused string, err error) {
 	item := pgtype.UUID{Bytes: what.Item, Valid: what.Item != uuid.Nil}
 	playlist := pgtype.UUID{Bytes: what.Playlist, Valid: what.Playlist != uuid.Nil}
-	if !on {
-		return "", s.write.UnpinOnOutpost(ctx, gen.UnpinOnOutpostParams{LinkID: p.ID, ItemID: item, CollectionID: playlist})
-	}
 	if item.Valid {
 		sees, err := s.visible(ctx, p, []uuid.UUID{what.Item})
 		if err != nil {
@@ -247,14 +268,35 @@ func (s *Share) Pin(ctx context.Context, p link.Peer, person uuid.UUID, what Pin
 			return refusedUnknown, nil
 		}
 	}
-	n, err := s.write.CountOutpostPins(ctx, p.ID)
-	if err != nil {
+	if err := s.write.PinOnOutpost(ctx, gen.PinOnOutpostParams{LinkID: p.ID, ItemID: item, CollectionID: playlist}); err != nil {
 		return "", err
 	}
-	if n >= maxPins {
-		return refusedTooMany, nil
+	n, err := s.write.CountOutpostPins(ctx, p.ID)
+	if err != nil || n.Pins <= maxPins && n.Titles <= maxWanted {
+		return "", err
 	}
-	return "", s.write.PinOnOutpost(ctx, gen.PinOnOutpostParams{LinkID: p.ID, ItemID: item, CollectionID: playlist})
+	var items []uuid.UUID
+	if item.Valid {
+		items = []uuid.UUID{what.Item}
+	}
+	return refusedTooMany, s.write.UnpinOnOutpost(ctx, gen.UnpinOnOutpostParams{LinkID: p.ID, Items: items, CollectionID: playlist})
+}
+
+// Unpin takes titles or a playlist off. They are deleted on the outpost with all that is in
+// them, but for what another pick covers. The titles needn't have been picked.
+func (s *Share) Unpin(ctx context.Context, p link.Peer, items []uuid.UUID, playlist uuid.UUID) error {
+	if items == nil {
+		items = []uuid.UUID{}
+	}
+	list := pgtype.UUID{Bytes: playlist, Valid: playlist != uuid.Nil}
+	off, err := s.write.ListUnderPin(ctx, gen.ListUnderPinParams{Items: items, CollectionID: list})
+	if err != nil {
+		return err
+	}
+	if err := s.write.UnpinOnOutpost(ctx, gen.UnpinOnOutpostParams{LinkID: p.ID, Items: items, CollectionID: list}); err != nil {
+		return err
+	}
+	return s.write.TakeOffOutpost(ctx, gen.TakeOffOutpostParams{LinkID: p.ID, Items: off})
 }
 
 // report keeps what an outpost says about itself.

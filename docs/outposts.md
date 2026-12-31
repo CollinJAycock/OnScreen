@@ -72,11 +72,13 @@ box picks, with "Keep at home":
 What is picked is copied as original files, the newest pick first, and **stays until it's
 removed**, also when it has been watched. A whole show includes the episodes that come
 later, and a playlist what is added to it. To have only what is there now, pick seasons or
-episodes.
+episodes. What is taken out of a playlist stays on the box, marked as "Not picked any more".
 
 "Remove from this box" on the page "At home" deletes the files there as soon as nobody is
-watching them. When the disk is full, nothing is deleted for a new pick: it waits, and the
-page says so. Only if whoever looks after the box allows it less space than the picks take,
+watching them, but for what another pick covers. Only that is ever deleted. If a pick gets
+lost some other way, with a restored backup of your server for example, the copies stay, and
+the page says which. When the disk is full, nothing is deleted for a new pick: it waits, and
+the page says so. Only if whoever looks after the box allows it less space than the picks take,
 some of them go. If a title has several versions, the box keeps the best one that the TVs in
 that home can play from it. It gets to know them when they are used there, and then changes
 versions where that helps.
@@ -88,7 +90,7 @@ on the box until your server gives them up.
 rest will take, and which titles won't play on which TV without internet. Whoever looks
 after the box has the list of picks there, sets how much space it may use, at which hours it
 copies and how fast, gives the TVs names, and can disconnect it. If somebody else looks after
-it later, they take over the picks.
+it later, they take over the picks, but not playlists, which are somebody's own.
 
 **Everything else plays from your server** while the box is online. The TV doesn't notice:
 it talks to the box, and the box fetches the film. That takes your upload, as for anybody

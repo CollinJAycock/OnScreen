@@ -37,12 +37,15 @@ ORDER BY 2, k.id;
 -- What was picked for an outpost. The newest first: that is what they want to have there
 -- now. name: of a playlist.
 SELECT p.item_id, p.collection_id, COALESCE(mi.type, '')::text AS type, COALESCE(c.name, '')::text AS name
-FROM outpost_pins p LEFT JOIN media_items mi ON mi.id = p.item_id LEFT JOIN collections c ON c.id = p.collection_id
+FROM outpost_picks p LEFT JOIN media_items mi ON mi.id = p.item_id LEFT JOIN collections c ON c.id = p.collection_id
 WHERE p.link_id = sqlc.arg(link_id)
 ORDER BY p.created_at DESC, p.item_id, p.collection_id;
 
 -- name: CountOutpostPins :one
-SELECT count(*) FROM outpost_pins WHERE link_id = sqlc.arg(link_id);
+-- How many there are, and how many titles that play they cover.
+SELECT (SELECT count(*) FROM outpost_picks p WHERE p.link_id = sqlc.arg(link_id))::int AS pins,
+       (SELECT count(*) FROM outpost_covered c JOIN media_items mi ON mi.id = c.item_id AND mi.deleted_at IS NULL AND mi.type IN ('movie', 'episode', 'track', 'music_video')
+        WHERE c.link_id = sqlc.arg(link_id))::int AS titles;
 
 -- name: PinOnOutpost :exec
 -- The caller has checked that they look after it, and may see the title.
@@ -50,10 +53,41 @@ INSERT INTO outpost_pins (link_id, item_id, collection_id)
 VALUES (sqlc.arg(link_id), sqlc.narg(item_id), sqlc.narg(collection_id))
 ON CONFLICT DO NOTHING;
 
+-- name: ListUnderPin :many
+-- What a title or a playlist covers, itself too, whether its files are there or not.
+WITH top AS (
+    SELECT t.id FROM unnest(sqlc.arg(items)::uuid[]) AS t (id)
+    UNION SELECT ci.media_item_id FROM collection_items ci WHERE ci.collection_id = sqlc.narg(collection_id)::uuid
+)
+SELECT mi.id FROM top JOIN media_items mi ON mi.id = top.id
+UNION SELECT c.id FROM top JOIN media_items c ON c.parent_id = top.id
+UNION SELECT g.id FROM top JOIN media_items c ON c.parent_id = top.id JOIN media_items g ON g.parent_id = c.id;
+
 -- name: UnpinOnOutpost :exec
 DELETE FROM outpost_pins
-WHERE link_id = sqlc.arg(link_id)
-  AND item_id IS NOT DISTINCT FROM sqlc.narg(item_id)::uuid AND collection_id IS NOT DISTINCT FROM sqlc.narg(collection_id)::uuid;
+WHERE link_id = sqlc.arg(link_id) AND (item_id = ANY (sqlc.arg(items)::uuid[]) OR collection_id = sqlc.narg(collection_id)::uuid);
+
+-- name: TakeOffOutpost :exec
+-- These titles were taken off, but for those that another pick still covers.
+INSERT INTO outpost_off (link_id, item_id)
+SELECT sqlc.arg(link_id)::uuid, mi.id FROM media_items mi
+WHERE mi.id = ANY (sqlc.arg(items)::uuid[])
+  AND NOT EXISTS (SELECT 1 FROM outpost_covered c WHERE c.link_id = sqlc.arg(link_id)::uuid AND c.item_id = mi.id)
+ON CONFLICT (link_id, item_id) DO UPDATE SET at = now();
+
+-- name: ListTakenOff :many
+-- Which of these titles were taken off, and weren't picked again.
+SELECT o.item_id FROM outpost_off o
+WHERE o.link_id = sqlc.arg(link_id) AND o.item_id = ANY (sqlc.arg(items)::uuid[])
+  AND NOT EXISTS (SELECT 1 FROM outpost_covered c WHERE c.link_id = o.link_id AND c.item_id = o.item_id);
+
+-- name: ForgetTakenOff :exec
+-- What was picked again, and what the outpost doesn't have any more. That may be about to
+-- change, for a title that it is copying right now, so not at once.
+DELETE FROM outpost_off o
+WHERE o.link_id = sqlc.arg(link_id)
+  AND (EXISTS (SELECT 1 FROM outpost_covered c WHERE c.link_id = o.link_id AND c.item_id = o.item_id)
+       OR o.at < now() - interval '1 hour' AND NOT (o.item_id = ANY (sqlc.arg(have)::uuid[])));
 
 -- name: ListPlayableUnder :many
 -- What plays among these titles and under them, in the order of the ids and then the
@@ -161,8 +195,8 @@ INSERT INTO outpost_wanted (place, item_id)
 SELECT (t.ord - 1)::int, t.id FROM unnest(sqlc.arg(items)::uuid[]) WITH ORDINALITY AS t (id, ord);
 
 -- name: ListOutpostWanted :many
--- Only titles that are in the catalog here.
-SELECT w.item_id FROM outpost_wanted w JOIN media_items mi ON mi.id = w.item_id AND mi.deleted_at IS NULL ORDER BY w.place;
+-- known: it is in the catalog here right now.
+SELECT w.item_id, (mi.id IS NOT NULL)::bool AS known FROM outpost_wanted w LEFT JOIN media_items mi ON mi.id = w.item_id AND mi.deleted_at IS NULL ORDER BY w.place;
 
 -- name: ListFilesOfTitles :many
 SELECT id, media_item_id, file_path, file_size, container, video_codec, audio_codec, resolution_w, resolution_h, bitrate, hdr_type, frame_rate,
@@ -189,9 +223,11 @@ SELECT * FROM outpost_files WHERE item_id = $1 ORDER BY file_id;
 INSERT INTO outpost_titles (item_id, remote_id) VALUES (sqlc.arg(item_id), sqlc.arg(remote_id)) ON CONFLICT DO NOTHING;
 
 -- name: SetLatestOutpostTag :exec
--- dropped: it was taken off.
-UPDATE outpost_titles SET latest_tag = sqlc.arg(tag), dropped = sqlc.arg(dropped)
-WHERE item_id = sqlc.arg(item_id) AND (latest_tag, dropped) IS DISTINCT FROM (sqlc.arg(tag), sqlc.arg(dropped));
+UPDATE outpost_titles SET latest_tag = sqlc.arg(tag) WHERE item_id = sqlc.arg(item_id) AND latest_tag <> sqlc.arg(tag);
+
+-- name: SetOutpostDropped :exec
+-- These were taken off, and no others.
+UPDATE outpost_titles SET dropped = NOT dropped WHERE dropped <> (item_id = ANY (sqlc.arg(items)::uuid[]));
 
 -- name: PutOutpostFile :exec
 -- done starts again when it is another file than before. A file that was only touched on
@@ -257,7 +293,11 @@ DELETE FROM outpost_titles;
 SELECT file_id, item_id, path, size, done, used FROM outpost_files ORDER BY item_id, file_id;
 
 -- name: DropOutpostTitle :exec
-DELETE FROM outpost_titles WHERE item_id = $1;
+-- What had no room may have some now.
+WITH room AS (
+    UPDATE outpost_titles o SET retry_at = NULL, tries = 0 WHERE o.problem = 'no_room' AND o.item_id <> sqlc.arg(item_id)::uuid
+)
+DELETE FROM outpost_titles t WHERE t.item_id = sqlc.arg(item_id)::uuid;
 
 -- name: DropKeptSubtitles :exec
 WITH offsets AS (DELETE FROM subtitle_stream_offsets o USING media_files m WHERE m.id = o.file_id AND m.media_item_id = sqlc.arg(item_id))
@@ -347,6 +387,8 @@ ON CONFLICT (user_id) DO UPDATE SET daily_limit_minutes = EXCLUDED.daily_limit_m
 -- not see is only counted, and so is one that is gone from the main server for now.
 -- watched: by the viewer. What others have watched is theirs to know.
 SELECT t.item_id, EXISTS (SELECT 1 FROM outpost_here h WHERE h.item_id = t.item_id) AS kept, t.problem, t.kept_at,
+       EXISTS (SELECT 1 FROM outpost_wanted w WHERE w.item_id = t.item_id) AS picked, t.dropped,
+       (mi.id IS NULL OR mi.deleted_at IS NOT NULL)::bool AS gone, t.remote_id,
        EXISTS (SELECT 1 FROM user_watch_state w WHERE w.user_id = sqlc.arg(viewer)::uuid AND w.media_id = t.item_id AND w.status = 'watched') AS watched,
        COALESCE(mi.title, '')::text AS title, COALESCE(mi.type, '')::text AS type, mi.year, mi.index, p.index AS parent_index, COALESCE(g.title, p.title, '')::text AS parent_title,
        (mi.deleted_at IS NULL AND COALESCE(media_item_labels_permitted(mi.labels, mi.parent_id, sqlc.arg(blocked)::text[], sqlc.arg(allowed)::text[]), false) AND mi.id IS NOT NULL)::bool AS visible,
@@ -390,3 +432,8 @@ GROUP BY a.id;
 -- name: GetRemoteID :one
 -- What a title is called on the main server.
 SELECT i.remote_id, mi.type FROM link_items i JOIN media_items mi ON mi.id = i.item_id WHERE i.item_id = $1;
+
+-- name: ListRemoteIDs :many
+-- The same for titles that may be gone from the catalog, as long as they are on the disk.
+SELECT i.item_id, i.remote_id FROM link_items i WHERE i.item_id = ANY (sqlc.arg(ids)::uuid[])
+UNION SELECT t.item_id, t.remote_id FROM outpost_titles t WHERE t.item_id = ANY (sqlc.arg(ids)::uuid[]);

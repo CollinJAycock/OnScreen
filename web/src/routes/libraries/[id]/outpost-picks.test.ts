@@ -45,7 +45,7 @@ describe('Library grid on an outpost', () => {
     await waitFor(async () => { await open('Alien'); expect(screen.getByRole('menuitem', { name: 'Keep at home' })).toBeTruthy(); });
     await fireEvent.click(screen.getByRole('menuitem', { name: 'Keep at home' }));
     expect(pin).toHaveBeenCalledWith('m-1', true);
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Alien is being copied to this box (8.0 GB).'));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Alien is picked for this box (8.0 GB).'));
     await open('Alien');
     expect(screen.getByRole('menuitem', { name: 'Remove from this box' })).toBeTruthy();
     await open('Brazil');

@@ -885,7 +885,7 @@
   "settings.outposts.who": "谁住在那里？",
   "settings.outposts.whoHint": "每个人在那里看到的内容与在此处相同。个人资料会随其账户一起提供。",
   "settings.outposts.caretaker": "谁负责照看设备？",
-  "settings.outposts.caretakerHint": "此人选择要保存的内容，设置占用空间和下载时间，也可以断开连接。如果没有指定任何人，则不会保存任何内容。",
+  "settings.outposts.caretakerHint": "此人选择要保存的内容，设置占用空间和下载时间，也可以断开连接。如果没有指定任何人，则无法在那里选择或移除内容。",
   "settings.outposts.nobody": "无",
   "settings.outposts.create": "创建设置代码",
   "settings.outposts.creating": "正在创建…",

@@ -162,9 +162,10 @@ knows what is in them and who may see it, and tells the outpost which titles tha
 the room to smaller ones. The page says so. Watched titles stay until they're removed; the
 page marks what the viewer has watched.
 
-**Taken off** means deleted, as soon as nobody is watching it. The main server says so for
-each title that the outpost has. So a list that never arrived, or a drive that is unplugged
-there, deletes nothing.
+**Taken off** means deleted, as soon as nobody is watching it. The main server writes down
+what was taken off and says so for each title that the outpost has. So nothing is deleted
+because it's missing from a list: after a merge of two entries, a restored backup or with an
+unplugged drive there, the copies stay. The page shows those that aren't picked any more.
 
 **Copying** resumes where it stopped and is checked at the end. A title counts
 as kept once the file, its subtitles, artwork and markers (intro, credits,

@@ -27,7 +27,9 @@ type ShelfKeeper interface {
 	Caretaker(ctx context.Context, person uuid.UUID) (bool, error)
 	SetRules(ctx context.Context, r linkshare.Rules) error
 	Picks(ctx context.Context, caretaker uuid.UUID, sees itemlabel.Filter) ([]linkshare.Pick, error)
-	Pin(ctx context.Context, caretaker, item uuid.UUID, on bool) error
+	Pin(ctx context.Context, caretaker, item uuid.UUID) error
+	TakeOff(ctx context.Context, caretaker, item uuid.UUID) error
+	TakeOffUnpicked(ctx context.Context, caretaker uuid.UUID) error
 	UnpinPlaylist(ctx context.Context, caretaker, playlist uuid.UUID) error
 	LabelDevice(ctx context.Context, id uuid.UUID, label string) (bool, error)
 	ForgetDevice(ctx context.Context, id uuid.UUID) (bool, error)
@@ -79,12 +81,14 @@ type shelfTitleDTO struct {
 	Size    int64     `json:"size"`
 	Done    int64     `json:"done"`
 	Watched bool      `json:"watched,omitempty"`
-	Problem string    `json:"problem,omitempty"`
+	// Unpicked: it is here, and neither picked nor taken off.
+	Unpicked bool   `json:"unpicked,omitempty"`
+	Problem  string `json:"problem,omitempty"`
 }
 
 func toShelfTitle(t linkshare.ShelfTitle) shelfTitleDTO {
 	return shelfTitleDTO{ID: t.ID, Title: t.Title, Type: t.Type, Parent: t.Parent, Season: t.Season, Number: t.Number, Year: t.Year,
-		Size: t.Size, Done: t.Done, Watched: t.Watched, Problem: t.Problem}
+		Size: t.Size, Done: t.Done, Watched: t.Watched, Unpicked: t.Unpicked, Problem: t.Problem}
 }
 
 func toShelfTitles(in []linkshare.ShelfTitle) []shelfTitleDTO {
@@ -99,7 +103,7 @@ func toShelfTitles(in []linkshare.ShelfTitle) []shelfTitleDTO {
 type pickDTO struct {
 	ID     uuid.UUID `json:"id"`
 	Title  string    `json:"title"`
-	Type   string    `json:"type"` // "playlist" too
+	Type   string    `json:"type"` // "playlist" too; "" when it isn't known here right now
 	Parent string    `json:"parent,omitempty"`
 	Season *int32    `json:"season,omitempty"`
 	Number *int32    `json:"number,omitempty"`
@@ -148,6 +152,8 @@ type shelfDTO struct {
 	WaitingCount int              `json:"waiting_count"`
 	WaitingBytes int64            `json:"waiting_bytes"`
 	LeftCount    int              `json:"left_count"`
+	Unpicked     int              `json:"unpicked"`
+	UnpickedSize int64            `json:"unpicked_bytes"`
 	Copying      *shelfTitleDTO   `json:"copying,omitempty"`
 	Active       bool             `json:"active"` // something is being copied
 	Speed        int64            `json:"speed"`  // bytes a second
@@ -202,7 +208,7 @@ func (h *ShelfHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := shelfDTO{Kept: toShelfTitles(s.Kept), Waiting: toShelfTitles(s.Waiting), Left: toShelfTitles(s.Left), Hidden: s.Hidden, HiddenBytes: s.HiddenBytes,
-		Titles: s.Titles, Bytes: s.Bytes, Room: s.Room, WaitingCount: s.WaitingCount, WaitingBytes: s.WaitingBytes, LeftCount: s.LeftCount,
+		Titles: s.Titles, Bytes: s.Bytes, Room: s.Room, WaitingCount: s.WaitingCount, WaitingBytes: s.WaitingBytes, LeftCount: s.LeftCount, Unpicked: s.Unpicked, UnpickedSize: s.UnpickedBytes,
 		Active: s.Work.Item != uuid.Nil, Speed: s.Work.Speed, Paused: !s.Copying, Rules: rulesOf(s.Rules),
 		Offline: s.Offline, Locked: s.Locked, LockDays: s.LockDays, Problem: s.Problem, Caretaker: caretaker, Devices: []shelfDeviceDTO{}}
 	if s.Working != nil {
@@ -341,7 +347,8 @@ func (h *ShelfHandler) pinErr(w http.ResponseWriter, r *http.Request, err error)
 	}
 }
 
-func (h *ShelfHandler) pin(w http.ResponseWriter, r *http.Request, on bool) {
+// Pin handles PUT /api/v1/outpost/pins/{id}: keep a title.
+func (h *ShelfHandler) Pin(w http.ResponseWriter, r *http.Request) {
 	if !h.caretaker(w, r) {
 		return
 	}
@@ -349,18 +356,40 @@ func (h *ShelfHandler) pin(w http.ResponseWriter, r *http.Request, on bool) {
 	if !ok {
 		return
 	}
-	if err := h.keeper.Pin(r.Context(), claims.UserID, id, on); err != nil {
+	if err := h.keeper.Pin(r.Context(), claims.UserID, id); err != nil {
 		h.pinErr(w, r, err)
 		return
 	}
 	h.respondTitle(w, r, claims, id)
 }
 
-// Pin handles PUT /api/v1/outpost/pins/{id}: keep a title.
-func (h *ShelfHandler) Pin(w http.ResponseWriter, r *http.Request) { h.pin(w, r, true) }
+// takeOff has the caretaker take something off.
+func (h *ShelfHandler) takeOff(w http.ResponseWriter, r *http.Request, do func(caretaker uuid.UUID) error) {
+	if !h.caretaker(w, r) {
+		return
+	}
+	if err := do(middleware.ClaimsFromContext(r.Context()).UserID); err != nil {
+		h.pinErr(w, r, err)
+		return
+	}
+	respond.NoContent(w)
+}
 
-// Unpin handles DELETE /api/v1/outpost/pins/{id}: it is deleted here.
-func (h *ShelfHandler) Unpin(w http.ResponseWriter, r *http.Request) { h.pin(w, r, false) }
+// Unpin handles DELETE /api/v1/outpost/pins/{id}: it is deleted here. It can also be a title
+// that is gone from the main server for now, or that they may not see any more.
+func (h *ShelfHandler) Unpin(w http.ResponseWriter, r *http.Request) {
+	id, err := parseUUID(r, "id")
+	if err != nil {
+		respond.BadRequest(w, r, "invalid item id")
+		return
+	}
+	h.takeOff(w, r, func(caretaker uuid.UUID) error { return h.keeper.TakeOff(r.Context(), caretaker, id) })
+}
+
+// UnpinRest handles DELETE /api/v1/outpost/unpicked: what is here and isn't picked any more.
+func (h *ShelfHandler) UnpinRest(w http.ResponseWriter, r *http.Request) {
+	h.takeOff(w, r, func(caretaker uuid.UUID) error { return h.keeper.TakeOffUnpicked(r.Context(), caretaker) })
+}
 
 // UnpinPlaylist handles DELETE /api/v1/outpost/pins/playlists/{id}: a playlist that was picked
 // on the main server, by its id there.
@@ -370,14 +399,7 @@ func (h *ShelfHandler) UnpinPlaylist(w http.ResponseWriter, r *http.Request) {
 		respond.BadRequest(w, r, "invalid playlist id")
 		return
 	}
-	if !h.caretaker(w, r) {
-		return
-	}
-	if err := h.keeper.UnpinPlaylist(r.Context(), middleware.ClaimsFromContext(r.Context()).UserID, id); err != nil {
-		h.pinErr(w, r, err)
-		return
-	}
-	respond.NoContent(w)
+	h.takeOff(w, r, func(caretaker uuid.UUID) error { return h.keeper.UnpinPlaylist(r.Context(), caretaker, id) })
 }
 
 var errBadBody = errors.New("invalid request body")

@@ -7579,21 +7579,30 @@ func (q *Queries) RenameArtist(ctx context.Context, arg RenameArtistParams) (int
 }
 
 const reparentMediaFilesByItem = `-- name: ReparentMediaFilesByItem :exec
+WITH moved AS (
+    UPDATE outpost_pins p SET item_id = $1::uuid
+    WHERE p.item_id = $2::uuid
+      AND NOT EXISTS (SELECT 1 FROM outpost_pins o WHERE o.link_id = p.link_id AND o.item_id = $1::uuid)
+), twice AS (
+    DELETE FROM outpost_pins p
+    WHERE p.item_id = $2::uuid
+      AND EXISTS (SELECT 1 FROM outpost_pins o WHERE o.link_id = p.link_id AND o.item_id = $1::uuid)
+)
 UPDATE media_files
-SET media_item_id = $2,
+SET media_item_id = $1::uuid,
     scanned_at    = NOW()
-WHERE media_item_id = $1
+WHERE media_item_id = $2::uuid
 `
 
 type ReparentMediaFilesByItemParams struct {
-	MediaItemID   uuid.UUID `json:"media_item_id"`
-	MediaItemID_2 uuid.UUID `json:"media_item_id_2"`
+	ToItem   uuid.UUID `json:"to_item"`
+	FromItem uuid.UUID `json:"from_item"`
 }
 
-// Reassigns every media_file pointing at $1 to point at $2 instead.
-// Used when merging two duplicate episode rows.
+// Reassigns every media_file of one title to another, when the first is merged into the
+// second. What was picked for outposts goes with it.
 func (q *Queries) ReparentMediaFilesByItem(ctx context.Context, arg ReparentMediaFilesByItemParams) error {
-	_, err := q.db.Exec(ctx, reparentMediaFilesByItem, arg.MediaItemID, arg.MediaItemID_2)
+	_, err := q.db.Exec(ctx, reparentMediaFilesByItem, arg.ToItem, arg.FromItem)
 	return err
 }
 

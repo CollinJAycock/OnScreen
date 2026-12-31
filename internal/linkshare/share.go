@@ -38,6 +38,7 @@ type Pictures interface {
 
 // Share answers linked servers' requests about the libraries shared with them.
 type Share struct {
+	db       gen.DBTX
 	q        *gen.Queries
 	pictures Pictures
 	// folders lists a library's folders, which its art paths are relative to.
@@ -106,7 +107,7 @@ func newAllowance() *allowance {
 func NewShare(db gen.DBTX, pictures Pictures, folders func(ctx context.Context, library uuid.UUID) []string, changed func(p link.Peer), secret []byte, log *slog.Logger) *Share {
 	h := hmac.New(sha256.New, secret)
 	h.Write([]byte("onscreen linked server lists/" + format))
-	return &Share{q: gen.New(db), pictures: pictures, folders: folders, changed: changed, salt: hex.EncodeToString(h.Sum(nil)), log: log,
+	return &Share{db: db, q: gen.New(db), pictures: pictures, folders: folders, changed: changed, salt: hex.EncodeToString(h.Sum(nil)), log: log,
 		peers: map[uuid.UUID]*allowance{}, reading: map[uuid.UUID]*readers{}}
 }
 

@@ -36,6 +36,8 @@ type planned struct {
 	keep []choice
 	left []choice
 	in   map[uuid.UUID]int // place in keep
+	// picked are all of them, also those that aren't in the catalog right now.
+	picked map[uuid.UUID]bool
 }
 
 // versionsOf groups the files of a title, which are in the order of quality.

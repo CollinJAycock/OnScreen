@@ -22,8 +22,8 @@ const (
 	pathReport = "/link/v1/report"
 	pathFiles  = "/link/v1/files"
 
-	// maxWanted is how many titles are copied to one outpost at most.
-	maxWanted = 10_000
+	// maxWanted is how many titles are copied to one outpost at most. Nobody can pick more.
+	maxWanted = 50_000
 	// maxPins is how many things can be picked for one.
 	maxPins = 500
 	// maxSubtitle is the biggest subtitle or seek picture that is sent.
@@ -40,7 +40,10 @@ type wantedReply struct {
 	LockDays int `json:"lock_days"`
 	// Wanted is what was picked for this outpost, the titles that play. Never null.
 	Wanted []uuid.UUID `json:"wanted"`
-	// Titles are those, and those the outpost has, that it may keep.
+	// Off are titles that the outpost has and that were taken off. Only these are deleted
+	// there: one that is neither picked nor taken off stays.
+	Off []uuid.UUID `json:"off,omitempty"`
+	// Titles are those that are picked, and those the outpost has, that it may keep.
 	Titles map[uuid.UUID]wantedTitle `json:"titles"`
 	// Away are titles that the outpost has and that aren't here right now, but may be
 	// again. It keeps its copies.
@@ -54,12 +57,14 @@ type wantedTitle struct {
 }
 
 // pinsRequest asks what was picked for an outpost, on behalf of whoever looks after it.
-// With Item or Playlist it is changed first.
+// With Item, Playlist or Off it is changed first.
 type pinsRequest struct {
-	Person   uuid.UUID  `json:"person"`
-	Item     *uuid.UUID `json:"item,omitempty"`
-	Playlist *uuid.UUID `json:"playlist,omitempty"` // can only be taken off
-	On       bool       `json:"on,omitempty"`
+	Person uuid.UUID `json:"person"`
+	// Item is to be picked.
+	Item *uuid.UUID `json:"item,omitempty"`
+	// Off are titles to be taken off, picked or just there, and Playlist is a playlist.
+	Off      []uuid.UUID `json:"off,omitempty"`
+	Playlist *uuid.UUID  `json:"playlist,omitempty"`
 }
 
 // pinsReply has the newest first.

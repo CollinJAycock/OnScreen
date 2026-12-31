@@ -991,6 +991,7 @@ func NewRouter(h *Handlers) http.Handler {
 				r.Put("/outpost/pins/{id}", h.Shelf.Pin)
 				r.Delete("/outpost/pins/{id}", h.Shelf.Unpin)
 				r.Delete("/outpost/pins/playlists/{id}", h.Shelf.UnpinPlaylist)
+				r.Delete("/outpost/unpicked", h.Shelf.UnpinRest)
 				r.Patch("/outpost/devices/{id}", h.Shelf.LabelDevice)
 				r.Delete("/outpost/devices/{id}", h.Shelf.ForgetDevice)
 				r.Put("/outpost/main", h.Shelf.SetMain)

@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/sv
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
-  shelf: vi.fn(), setRules: vi.fn(), pin: vi.fn(), unpinPlaylist: vi.fn(), labelDevice: vi.fn(), forgetDevice: vi.fn(), setMain: vi.fn(), disconnect: vi.fn(), newDisk: vi.fn(),
+  shelf: vi.fn(), setRules: vi.fn(), takeOff: vi.fn(), takeOffRest: vi.fn(), unpinPlaylist: vi.fn(), labelDevice: vi.fn(), forgetDevice: vi.fn(), setMain: vi.fn(), disconnect: vi.fn(), newDisk: vi.fn(),
 }));
 vi.mock('#lib/api.ts', async (original) => ({ ...(await original<object>()), outpostApi: api }));
 
@@ -13,7 +13,7 @@ const GB = 1024 ** 3;
 const film = (id: string, title: string, over = {}) => ({ id, title, type: 'movie', year: 1995, size: 2 * GB, done: 2 * GB, ...over });
 const shelf = (over = {}) => ({
   kept: [film('m1', 'Heat'), { ...film('e1', 'Pilot'), type: 'episode', parent: 'Lost', season: 1, number: 1, year: undefined, watched: true }],
-  waiting: [], left: [], hidden: 0, hidden_bytes: 0, titles: 2, bytes: 4 * GB, room: 100 * GB, waiting_count: 0, waiting_bytes: 0, left_count: 0, active: false, speed: 0,
+  waiting: [], left: [], hidden: 0, hidden_bytes: 0, titles: 2, bytes: 4 * GB, room: 100 * GB, waiting_count: 0, waiting_bytes: 0, left_count: 0, unpicked: 0, unpicked_bytes: 0, active: false, speed: 0,
   paused: false, rules: { bytes: null, from: null, until: null, kbps: null }, offline: false, locked: false, lock_days: 60, devices: [], caretaker: false, main: 'Main',
   picks: null, ...over,
 });
@@ -40,16 +40,27 @@ describe('OutpostShelf', () => {
     start({ caretaker: true, picks: [
       { id: 's1', title: 'Lost', type: 'show', year: 2004, total: 9, kept: 3 }, { id: 'm1', title: 'Heat', type: 'movie', year: 1995, total: 1, kept: 1 },
       { id: 'm2', title: 'Ronin', type: 'movie', total: 1, kept: 0 }, { id: 'p1', title: 'Trip', type: 'playlist', total: 0, kept: 0 },
+      { id: 'x1', title: '', type: '', total: 0, kept: 0 },
     ] });
     expect(await screen.findByText('3 of 9 on this box')).toBeTruthy();
     expect(screen.getByText('On this box')).toBeTruthy();
     expect(screen.getByText('Being copied to this box')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Trip' })).toBeNull();
+    expect(screen.getByRole('button', { name: "Remove A title that isn't available right now from this box" })).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Remove Lost (2004) from this box' }));
-    expect(api.pin).toHaveBeenCalledWith('s1', false);
+    expect(api.takeOff).toHaveBeenCalledWith('s1');
     await waitFor(() => expect((screen.getByRole('button', { name: 'Remove Trip from this box' }) as HTMLButtonElement).disabled).toBe(false));
     await fireEvent.click(screen.getByRole('button', { name: 'Remove Trip from this box' }));
     expect(api.unpinPlaylist).toHaveBeenCalledWith('p1');
+  });
+
+  it('leaves what is not picked any more, until the caretaker says so', async () => {
+    start({ caretaker: true, picks: [], unpicked: 2, unpicked_bytes: 4 * GB, kept: [film('m1', 'Heat', { unpicked: true, watched: true })] });
+    expect(await screen.findByText(/2 titles here aren't picked any more \(4\.0 GB\)/)).toBeTruthy();
+    expect(screen.getByText('Not picked any more')).toBeTruthy();
+    expect(api.takeOffRest).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole('button', { name: "Remove what isn't picked" }));
+    expect(api.takeOffRest).toHaveBeenCalled();
   });
 
   it('says how to pick something, and when the list cannot be asked for', async () => {

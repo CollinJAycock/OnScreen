@@ -49,7 +49,15 @@ func (s *Share) PinFor(ctx context.Context, person, outpost uuid.UUID, what Pin,
 	if !slices.ContainsFunc(mine, func(o gen.ListOutpostsLookedAfterRow) bool { return o.ID == outpost }) {
 		return ErrNotPinnable
 	}
-	refused, err := s.Pin(ctx, link.Peer{ID: outpost, Kind: link.KindOutpost}, person, what, on)
+	p := link.Peer{ID: outpost, Kind: link.KindOutpost}
+	if !on {
+		var items []uuid.UUID
+		if what.Item != uuid.Nil {
+			items = []uuid.UUID{what.Item}
+		}
+		return s.Unpin(ctx, p, items, what.Playlist)
+	}
+	refused, err := s.Pin(ctx, p, person, what)
 	switch {
 	case err != nil:
 		return err

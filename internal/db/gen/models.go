@@ -670,6 +670,11 @@ type OutpostBox struct {
 	HistoryRepeat int64              `json:"history_repeat"`
 }
 
+type OutpostCovered struct {
+	LinkID uuid.UUID   `json:"link_id"`
+	ItemID pgtype.UUID `json:"item_id"`
+}
+
 type OutpostDevice struct {
 	ID       uuid.UUID          `json:"id"`
 	Platform string             `json:"platform"`
@@ -696,12 +701,25 @@ type OutpostHere struct {
 	ItemID uuid.UUID `json:"item_id"`
 }
 
+type OutpostOff struct {
+	LinkID uuid.UUID          `json:"link_id"`
+	ItemID uuid.UUID          `json:"item_id"`
+	At     pgtype.Timestamptz `json:"at"`
+}
+
 type OutpostPerson struct {
 	UserID      uuid.UUID          `json:"user_id"`
 	Caretaker   bool               `json:"caretaker"`
 	PasswordTag string             `json:"password_tag"`
 	PinTag      string             `json:"pin_tag"`
 	HistoryAt   pgtype.Timestamptz `json:"history_at"`
+}
+
+type OutpostPick struct {
+	LinkID       uuid.UUID          `json:"link_id"`
+	ItemID       pgtype.UUID        `json:"item_id"`
+	CollectionID pgtype.UUID        `json:"collection_id"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 }
 
 type OutpostPin struct {

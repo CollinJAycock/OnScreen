@@ -2993,6 +2993,8 @@ export interface ShelfTitle {
   done: number;
   /** By this account. */
   watched?: boolean;
+  /** It is here, and neither picked nor taken off. */
+  unpicked?: boolean;
   problem?: string;
 }
 
@@ -3000,7 +3002,7 @@ export interface ShelfTitle {
 export interface ShelfPick {
   id: string;
   title: string;
-  /** "playlist" too. */
+  /** "playlist" too; "" when it isn't known here right now. */
   type: string;
   parent?: string;
   season?: number;
@@ -3044,6 +3046,9 @@ export interface Shelf {
   waiting_bytes: number;
   /** Picked, and no room for it. */
   left_count: number;
+  /** Here, and neither picked nor taken off. */
+  unpicked: number;
+  unpicked_bytes: number;
   copying?: ShelfTitle;
   active: boolean;
   /** Bytes a second. */
@@ -3104,6 +3109,9 @@ export const outpostApi = {
   setRules: (rules: ShelfRules) => api.put<void>('/outpost/rules', rules),
   title: (id: string) => api.get<KeptState>(`/outpost/titles/${id}`),
   pin: (id: string, on: boolean): Promise<KeptState> => (on ? api.put<KeptState>(`/outpost/pins/${id}`, {}) : api.delete(`/outpost/pins/${id}`).then(() => outpostApi.title(id))),
+  takeOff: (id: string) => api.delete(`/outpost/pins/${id}`),
+  /** What is there and isn't picked any more. */
+  takeOffRest: () => api.delete('/outpost/unpicked'),
   unpinPlaylist: (id: string) => api.delete(`/outpost/pins/playlists/${id}`),
   labelDevice: (id: string, label: string) => api.patch<void>(`/outpost/devices/${id}`, { label }),
   forgetDevice: (id: string) => api.delete(`/outpost/devices/${id}`),

@@ -903,7 +903,7 @@
   "settings.outposts.who": "Who lives there?",
   "settings.outposts.whoHint": "Each of them sees there what they can see here. Profiles come with their account.",
   "settings.outposts.caretaker": "Who looks after the box?",
-  "settings.outposts.caretakerHint": "They pick what it keeps, set how much space it uses and when it downloads, and can disconnect it. Without anybody, nothing is kept there.",
+  "settings.outposts.caretakerHint": "They pick what it keeps, set how much space it uses and when it downloads, and can disconnect it. Without anybody, nothing can be picked or removed there.",
   "settings.outposts.nobody": "Nobody",
   "settings.outposts.create": "Create a setup code",
   "settings.outposts.creating": "Creating…",

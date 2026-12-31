@@ -99,7 +99,9 @@
       'outpost.saved',
     );
 
-  const takeOff = (p: ShelfPick) => act(() => (p.type === 'playlist' ? outpostApi.unpinPlaylist(p.id) : outpostApi.pin(p.id, false)));
+  const takeOff = (p: ShelfPick) => act(() => (p.type === 'playlist' ? outpostApi.unpinPlaylist(p.id) : outpostApi.takeOff(p.id)));
+
+  const pickName = (p: ShelfPick) => (p.type ? fullName(p) : t('outpost.unknownPick'));
 
   /** How much of a pick is here. A playlist doesn't say. */
   const progress = (p: ShelfPick) =>
@@ -188,13 +190,17 @@
           <ul class="titles">
             {#each s.picks as p (p.id)}
               <li>
-                {#if p.type === 'playlist'}<span class="name">{p.title}</span>{:else}<a href="/watch/{p.id}">{fullName(p)}</a>{/if}
+                {#if p.type === 'playlist' || !p.type}<span class="name">{pickName(p)}</span>{:else}<a href="/watch/{p.id}">{fullName(p)}</a>{/if}
                 <span class="hint">{progress(p)}</span>
-                <button class="link" disabled={busy} aria-label={$i18n('outpost.takeOffTitle', { title: fullName(p) })} onclick={() => takeOff(p)}>{$i18n('outpost.takeOff')}</button>
+                <button class="link" disabled={busy} aria-label={$i18n('outpost.takeOffTitle', { title: pickName(p) })} onclick={() => takeOff(p)}>{$i18n('outpost.takeOff')}</button>
               </li>
             {/each}
           </ul>
         {:else}<p>{$i18n('outpost.picksNone')}</p>{/if}
+        {#if s.unpicked}
+          <p class="warn">{$i18n.n('outpost.unpickedCount', s.unpicked, { size: size(s.unpicked_bytes) })}</p>
+          <button class="btn" disabled={busy || !s.picks} onclick={() => act(() => outpostApi.takeOffRest())}>{$i18n('outpost.unpickedRemove')}</button>
+        {/if}
       </section>
     {/if}
 
@@ -234,7 +240,7 @@
       <h2>{$i18n('outpost.kept')}</h2>
       {#if !s.caretaker}<p class="hint">{$i18n('outpost.keptHint')}</p>{/if}
       {#if s.kept.length}
-        {@render titles(s.kept, (x) => (x.watched ? $i18n('outpost.watched') : ''))}
+        {@render titles(s.kept, (x) => (s.caretaker && x.unpicked ? $i18n('outpost.unpicked') : x.watched ? $i18n('outpost.watched') : ''))}
       {:else}<p>{$i18n('outpost.nothing')}</p>{/if}
       {#if s.hidden}<p class="hint">{$i18n.n('outpost.hidden', s.hidden, { size: size(s.hidden_bytes) })}</p>{/if}
     </section>

@@ -58,6 +58,7 @@ type Keeper struct {
 	failed  time.Time
 	took_   time.Time
 	pins    heldPins
+	listed  bool                 // it has taken over what is picked since it started
 	seen    map[string]time.Time // devices already noted
 	// replan: something changed that matters to what is being copied.
 	replan bool
@@ -428,7 +429,7 @@ func (k *Keeper) follow(ctx context.Context, p link.Peer) error {
 	if _, err := k.s.ask(ctx, p.ID, http.MethodPost, pathWanted, req, &in, 16<<20); err != nil {
 		return fmt.Errorf("ask what to keep: %w", err)
 	}
-	if in.Wanted == nil { // an empty list is one too, and has everything here deleted
+	if in.Wanted == nil {
 		return errOldMain
 	}
 	local := map[uuid.UUID]uuid.UUID{}
@@ -437,11 +438,15 @@ func (k *Keeper) follow(ctx context.Context, p link.Peer) error {
 			local[id] = itemID(p.Fingerprint, t.Type, id)
 		}
 	}
-	wanted, picked := []uuid.UUID{}, map[uuid.UUID]bool{}
+	wanted, off := []uuid.UUID{}, []uuid.UUID{}
 	for _, id := range first(in.Wanted, maxWanted) {
-		picked[id] = true
-		if here, ok := local[id]; ok {
-			wanted = append(wanted, here)
+		if item, ok := local[id]; ok {
+			wanted = append(wanted, item)
+		}
+	}
+	for _, id := range in.Off {
+		if item, ok := here[id]; ok {
+			off = append(off, item)
 		}
 	}
 	err = pgx.BeginFunc(ctx, k.s.pool, func(tx pgx.Tx) error {
@@ -452,6 +457,9 @@ func (k *Keeper) follow(ctx context.Context, p link.Peer) error {
 		if err := q.AddOutpostWanted(ctx, wanted); err != nil {
 			return err
 		}
+		if err := q.SetOutpostDropped(ctx, off); err != nil {
+			return err
+		}
 		for remote, item := range here {
 			t, may := in.Titles[remote]
 			if !may && slices.Contains(in.Away, remote) {
@@ -460,7 +468,7 @@ func (k *Keeper) follow(ctx context.Context, p link.Peer) error {
 			if t.Tag = text(t.Tag, 64); t.Tag == "" {
 				t.Tag = tagRefused
 			}
-			if err := q.SetLatestOutpostTag(ctx, gen.SetLatestOutpostTagParams{ItemID: item, Tag: t.Tag, Dropped: may && !picked[remote]}); err != nil {
+			if err := q.SetLatestOutpostTag(ctx, gen.SetLatestOutpostTagParams{ItemID: item, Tag: t.Tag}); err != nil {
 				return err
 			}
 		}
@@ -470,6 +478,7 @@ func (k *Keeper) follow(ctx context.Context, p link.Peer) error {
 		return fmt.Errorf("keep what to keep: %w", err)
 	}
 	k.mu.Lock()
+	k.listed = true
 	k.peer, k.box.LockDays = p, int32(min(max(in.LockDays, 0), 3650)) //nolint:gosec // G115: in range
 	k.mu.Unlock()
 	if err := k.s.q.DropOldOutpostDevices(ctx); err != nil {
@@ -513,7 +522,7 @@ func (k *Keeper) unlinked(ctx context.Context) {
 		return
 	}
 	k.mu.Lock()
-	k.peer, k.away, k.pins = link.Peer{}, 0, heldPins{}
+	k.peer, k.away, k.pins, k.listed = link.Peer{}, 0, heldPins{}, false
 	k.mu.Unlock()
 	k.Kick()
 }
@@ -596,9 +605,17 @@ func (k *Keeper) devices(ctx context.Context) ([]transcode.ClientCapabilities, e
 
 // look works out what to keep right now.
 func (k *Keeper) look(ctx context.Context, titles []gen.ListOutpostTitlesRow, files []gen.ListOutpostPathsRow) (planned, error) {
-	picked, err := k.s.q.ListOutpostWanted(ctx)
+	rows, err := k.s.q.ListOutpostWanted(ctx)
 	if err != nil {
 		return planned{}, err
+	}
+	is := make(map[uuid.UUID]bool, len(rows))
+	picked := make([]uuid.UUID, 0, len(rows))
+	for _, r := range rows {
+		is[r.ItemID] = true
+		if r.Known {
+			picked = append(picked, r.ItemID)
+		}
 	}
 	all, err := k.candidates(ctx, picked)
 	if err != nil {
@@ -620,7 +637,16 @@ func (k *Keeper) look(ctx context.Context, titles []gen.ListOutpostTitlesRow, fi
 	if err != nil {
 		return planned{}, fmt.Errorf("look how much is free: %w", err)
 	}
-	return decide(picked, all, devices, k.Speed().Converts, has, room), nil
+	// What isn't picked any more, was taken off and still plays, or is away on the main
+	// server right now, takes its room as well.
+	for _, t := range titles {
+		if _, known := all[t.ItemID]; !known || !is[t.ItemID] {
+			room -= t.Done
+		}
+	}
+	plan := decide(picked, all, devices, k.Speed().Converts, has, max(room, 0))
+	plan.picked = is
+	return plan, nil
 }
 
 // step does the next thing there is to do, and reports whether there may be more.
@@ -628,7 +654,7 @@ func (k *Keeper) step(ctx context.Context) bool {
 	k.checkDisk(ctx)
 	k.mu.Lock()
 	k.replan = false
-	peer, bad := k.peer, k.disk != ""
+	peer, bad, listed := k.peer, k.disk != "", k.listed
 	k.mu.Unlock()
 	if bad {
 		return false
@@ -684,12 +710,12 @@ func (k *Keeper) step(ctx context.Context) bool {
 			used[f.ItemID] = append(used[f.ItemID], f.FileID)
 		}
 	}
-	// Begun, or replaced on the main server, and there is no room for it now. One that isn't
-	// in the catalog right now stays: the main server says when it is gone for good.
+	// Begun, and there is no room for it now, or it isn't picked any more. Not before the
+	// main server has said what is. One that isn't in the catalog right now stays: the main
+	// server says when it is gone for good.
 	if err := k.dropAll(ctx, titles, func(t gen.ListOutpostTitlesRow) bool {
-		_, fits := plan.in[t.ItemID]
-		return !fits && !t.Gone && !t.Here && !t.Dropped && !(t.Kept && plan.noRoom(t.ItemID))
-	}, "there is no room for it"); err != nil {
+		return !t.Gone && !t.Here && !t.Dropped && (!t.Kept && plan.noRoom(t.ItemID) || listed && !plan.picked[t.ItemID])
+	}, "there is no room for what was begun, or it isn't picked any more"); err != nil {
 		k.warn(ctx, "remove titles", err)
 		return false
 	}
@@ -756,10 +782,10 @@ func problemOf(err error) string {
 	return problemConnection
 }
 
-// fits removes titles when less space is allowed than they take: first those that the picks
-// leave no room for, the ones that have been here the longest first, and those that are gone
-// from the main server for now last. Never one that is playing. It reports false when it did
-// something.
+// fits removes titles when less space is allowed than they take: first those that aren't
+// picked any more, then those that the other picks leave no room for, and last those that are
+// gone from the main server for now. The ones that have been here the longest go first, and
+// never one that is playing. It reports false when it did something.
 func (k *Keeper) fits(ctx context.Context, plan planned, titles []gen.ListOutpostTitlesRow, playing map[uuid.UUID]bool) bool {
 	k.mu.Lock()
 	limit := k.box.LimitBytes
@@ -771,9 +797,18 @@ func (k *Keeper) fits(ctx context.Context, plan planned, titles []gen.ListOutpos
 	if limit == nil || used <= *limit {
 		return true
 	}
-	for _, gone := range []bool{false, true} {
+	turn := func(t gen.ListOutpostTitlesRow) int {
+		switch {
+		case t.Gone:
+			return 2
+		case plan.picked[t.ItemID]:
+			return 1
+		}
+		return 0
+	}
+	for now := range 3 {
 		for _, t := range titles {
-			if _, fits := plan.in[t.ItemID]; fits || !t.Kept || t.Gone != gone || playing[t.ItemID] {
+			if _, fits := plan.in[t.ItemID]; fits || !t.Kept || turn(t) != now || playing[t.ItemID] {
 				continue
 			}
 			if err := k.drop(ctx, t.ItemID, "to make room"); err != nil {

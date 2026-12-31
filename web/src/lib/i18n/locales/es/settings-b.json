@@ -903,7 +903,7 @@
   "settings.outposts.who": "¿Quién vive allí?",
   "settings.outposts.whoHint": "Cada persona ve allí lo mismo que puede ver aquí. Los perfiles van con su cuenta.",
   "settings.outposts.caretaker": "¿Quién se ocupa del equipo?",
-  "settings.outposts.caretakerHint": "Elige lo que guarda, decide cuánto espacio usa y cuándo descarga, y puede desconectarlo. Sin nadie, allí no se guarda nada.",
+  "settings.outposts.caretakerHint": "Elige lo que guarda, decide cuánto espacio usa y cuándo descarga, y puede desconectarlo. Sin nadie, allí no se puede elegir ni quitar nada.",
   "settings.outposts.nobody": "Nadie",
   "settings.outposts.create": "Crear un código de configuración",
   "settings.outposts.creating": "Creando…",

@@ -342,20 +342,30 @@ paths:
         '409': { description: '`OUTPOST_OFFLINE`: the main server can''t be reached. `TOO_MANY_PINS`: at most 500 for each outpost.' }
     delete:
       summary: Take a title off (caretaker)
-      description: Its files are deleted from this outpost as soon as nobody is watching it.
+      description: |
+        With all that is in it, but for what another pick covers. The files are deleted
+        from this outpost as soon as nobody is watching them. It can also be a title
+        that is there without being picked.
       tags: [System]
       responses:
-        '200':
-          description: Taken off.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/OutpostTitleEnvelope' }
+        '204': { description: Taken off. }
+        '403': { description: '`NOT_CARETAKER`: somebody else looks after this outpost.' }
         '409': { description: '`OUTPOST_OFFLINE`: the main server can''t be reached.' }
 
   /api/v1/outpost/pins/playlists/{id}:
     parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid }, description: Its id on the main server. }]
     delete:
       summary: Take a playlist off that was picked on the main server (caretaker)
+      tags: [System]
+      responses:
+        '204': { description: Taken off. }
+        '403': { description: '`NOT_CARETAKER`: somebody else looks after this outpost.' }
+        '409': { description: '`OUTPOST_OFFLINE`: the main server can''t be reached.' }
+
+  /api/v1/outpost/unpicked:
+    delete:
+      summary: Take off what is on this outpost and isn't picked any more (caretaker)
+      description: Nothing is deleted just because its pick got lost, after a restored backup for example.
       tags: [System]
       responses:
         '204': { description: Taken off. }
@@ -10647,6 +10657,7 @@ components:
         size:    { type: integer, format: int64 }
         done:    { type: integer, format: int64 }
         watched: { type: boolean, description: By the caller. }
+        unpicked: { type: boolean, description: 'It is there, and neither picked nor taken off.' }
         problem: { type: string, enum: [no_room, changed, unreadable, damaged, disk, connection] }
     OutpostShelf:
       type: object
@@ -10662,6 +10673,8 @@ components:
         waiting_count: { type: integer }
         waiting_bytes: { type: integer, format: int64 }
         left_count:    { type: integer, description: Picked, and no room for it. }
+        unpicked:      { type: integer, description: 'There, and neither picked nor taken off.' }
+        unpicked_bytes: { type: integer, format: int64 }
         copying:       { $ref: '#/components/schemas/OutpostShelfTitle' }
         active:        { type: boolean, description: Something is being copied. }
         speed:         { type: integer, format: int64, description: Bytes a second. }
@@ -10700,7 +10713,7 @@ components:
             properties:
               id:     { type: string, format: uuid, description: 'Of a playlist: its id on the main server.' }
               title:  { type: string }
-              type:   { type: string, description: 'A type of title, or `playlist`.' }
+              type:   { type: string, description: 'A type of title, or `playlist`. Empty: it isn''t known there right now, and has no title.' }
               parent: { type: string }
               season: { type: integer }
               number: { type: integer }
