@@ -102,7 +102,7 @@ func newCinema(t *testing.T, kind string) *cinema {
 			defer c.mu.Unlock()
 			c.playing[viewer.String()+" "+item.String()] = true
 		},
-		Stopped: func(_ context.Context, viewer, _ uuid.UUID) bool {
+		Stopped: func(_ context.Context, _ link.Peer, viewer, _ uuid.UUID) bool {
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			return c.stopped[viewer]
@@ -212,7 +212,7 @@ func TestPlay_OverABrokenLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.file(film, 3*mb+1)
-	if b, err := io.ReadAll(f); err == nil || len(b) > 0 {
+	if b, err := io.ReadAll(f); err == nil || !bytes.HasPrefix(want, b) {
 		t.Errorf("another film: %d bytes, %v", len(b), err)
 	}
 }
@@ -402,5 +402,128 @@ func TestPlay_ForFFmpeg(t *testing.T) {
 		if b, err := io.ReadAll(f); !errors.Is(err, mediastore.ErrReferenceObject) || len(b) > 0 {
 			t.Errorf("%s: %q, %v", name, b, err)
 		}
+	}
+}
+
+// Subtitles beside a film, their timing and the seek pictures come from the other server,
+// when somebody opens the title.
+func TestPlay_WhatBelongsToATitle(t *testing.T) {
+	t.Parallel()
+	c := newCinema(t, link.KindOutpost)
+	film := c.film("Alien", mb, "")
+	file := query[uuid.UUID](t, c.rig.b, `SELECT id FROM media_files WHERE media_item_id = $1`, film)
+	dir := t.TempDir()
+	sub := func(lang, text string) uuid.UUID {
+		path := dir + "/" + lang + ".vtt"
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return query[uuid.UUID](t, c.rig.b, `INSERT INTO external_subtitles (file_id, language, title, source, source_id, storage_path, offset_ms) VALUES ($1, $2, 'Signs', 'opensubtitles', $2, $3, 250) RETURNING id`, file, lang, path)
+	}
+	sub("en", "WEBVTT\n\nenglish")
+	german := sub("de", "WEBVTT\n\ndeutsch")
+	c.exec(c.rig.b, `INSERT INTO subtitle_stream_offsets (file_id, stream_index, offset_ms) VALUES ($1, 3, -500)`, file)
+	c.exec(c.rig.b, `INSERT INTO trickplay_status (item_id, file_id, status, sprite_count, interval_sec, thumb_width, thumb_height, grid_cols, grid_rows, chapter_thumb_count) VALUES ($1, $2, 'done', 2, 10, 320, 180, 10, 10, 1)`, film, file)
+	pictures := c.thumbs[0] + "/" + film.String()
+	if err := os.MkdirAll(pictures, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"index.vtt", "sprite_001.jpg", "sprite_002.jpg", "chapter_000.jpg", "secret.txt"} {
+		if err := os.WriteFile(pictures+"/"+name, []byte("picture "+name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.wire.share.files.Text = func(_ context.Context, f uuid.UUID, stream int) ([]byte, error) {
+		if f != file || stream != 2 {
+			return nil, mediastore.ErrNotFound
+		}
+		return []byte("WEBVTT\n\nout of the film"), nil
+	}
+	c.sync.Sync(t.Context())
+	here := c.here("Alien")
+	thumbs := t.TempDir()
+	e := NewExtras(c.rig.a, c.sync.links, c.p, func(id uuid.UUID) string { return thumbs + "/" + id.String() }, c.sync.log)
+	ctx := c.as("anna")
+	e.Prepare(ctx, here)
+
+	subs := func() string {
+		return query[string](t, c.rig.a, `SELECT COALESCE(string_agg(concat_ws(' ', s.language, s.title, s.source, s.offset_ms), ', ' ORDER BY s.language), '') FROM external_subtitles s JOIN media_files f ON f.id = s.file_id WHERE f.media_item_id = $1`, here)
+	}
+	if got := subs(); got != "de Signs opensubtitles 250, en Signs opensubtitles 250" {
+		t.Errorf("subtitles: %s", got)
+	}
+	if n := query[int](t, c.rig.a, `SELECT offset_ms FROM subtitle_stream_offsets WHERE stream_index = 3`); n != -500 {
+		t.Errorf("timing: %d", n)
+	}
+	path := query[string](t, c.rig.a, `SELECT storage_path FROM external_subtitles WHERE language = 'de'`)
+	if b, err := e.Subtitle(ctx, path); err != nil || string(b) != "WEBVTT\n\ndeutsch" {
+		t.Errorf("%s: %q, %v", path, b, err)
+	}
+	if b, err := e.Text(ctx, c.key(film), 2); err != nil || string(b) != "WEBVTT\n\nout of the film" {
+		t.Errorf("a stream: %q, %v", b, err)
+	}
+	if _, err := e.Text(ctx, c.key(film), 7); !errors.Is(err, mediastore.ErrNotFound) {
+		t.Errorf("a stream that isn't there: %v", err)
+	}
+	if err := e.Thumb(ctx, here, "sprite_002.jpg"); err != nil {
+		t.Error(err)
+	}
+	if b, _ := os.ReadFile(thumbs + "/" + here.String() + "/sprite_002.jpg"); string(b) != "picture sprite_002.jpg" {
+		t.Errorf("a picture: %q", b)
+	}
+	if err := e.Thumb(ctx, here, ""); err != nil {
+		t.Error(err)
+	}
+	if got, _ := os.ReadDir(thumbs + "/" + here.String()); len(got) != 3 {
+		t.Errorf("%d files, want the index and two sprites", len(got))
+	}
+	_ = e.Thumb(ctx, here, "../secret.txt")
+	_ = e.Thumb(ctx, here, "secret.txt")
+	if _, err := os.Stat(thumbs + "/" + here.String() + "/secret.txt"); err == nil {
+		t.Error("anything in the folder can be fetched")
+	}
+
+	// Who may not see the title gets none of it.
+	for _, who := range []string{"kid", "stranger"} {
+		if b, err := e.Subtitle(c.as(who), path); !errors.Is(err, mediastore.ErrNotFound) {
+			t.Errorf("%s reads a subtitle: %q, %v", who, b, err)
+		}
+		if b, err := e.Text(c.as(who), c.key(film), 2); !errors.Is(err, mediastore.ErrNotFound) {
+			t.Errorf("%s reads a stream: %q, %v", who, b, err)
+		}
+	}
+
+	// Later: one is gone, and it isn't asked all the time.
+	c.exec(c.rig.b, `DELETE FROM external_subtitles WHERE id = $1`, german)
+	c.exec(c.rig.b, `DELETE FROM trickplay_status`)
+	e.Prepare(ctx, here)
+	if got := subs(); !strings.HasPrefix(got, "de") {
+		t.Errorf("a moment later: %s", got)
+	}
+	e.asked[here] = time.Now().Add(-2 * extrasFor)
+	e.Prepare(ctx, here)
+	if got := subs(); got != "en Signs opensubtitles 250" {
+		t.Errorf("ten minutes later: %s", got)
+	}
+	if n := query[int](t, c.rig.a, `SELECT count(*) FROM trickplay_status`); n != 0 {
+		t.Error("the seek pictures are gone there, and not here")
+	}
+	// Without the other server it stays as it is, and nobody waits for long.
+	c.loose.down = true
+	e.asked[here] = time.Time{}
+	start := time.Now()
+	e.Prepare(ctx, here)
+	if got := subs(); got != "en Signs opensubtitles 250" || time.Since(start) > time.Second {
+		t.Errorf("offline: %s after %s", got, time.Since(start))
+	}
+	c.loose.down = false
+
+	// What is kept here is none of its business.
+	c.exec(c.rig.a, `UPDATE media_files SET file_path = '/kept/film.mkv' WHERE media_item_id = $1`, here)
+	c.exec(c.rig.b, `DELETE FROM external_subtitles`)
+	e.asked[here] = time.Time{}
+	e.Prepare(ctx, here)
+	if got := subs(); got != "en Signs opensubtitles 250" {
+		t.Errorf("a title that is kept: %s", got)
 	}
 }

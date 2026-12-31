@@ -6,10 +6,19 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/onscreen/onscreen/internal/api/respond"
 	"github.com/onscreen/onscreen/internal/domain/media"
 	"github.com/onscreen/onscreen/internal/mediastore"
 )
+
+// overLink begins the client address of what is played over a link: that has none, and an
+// admin stops a stream by it.
+const overLink = "link:"
+
+// LinkClient is that address for one linked server.
+func LinkClient(link uuid.UUID) string { return overLink + link.String() }
 
 // failRemote answers for a film on a linked server that can't be read.
 func failRemote(w http.ResponseWriter, r *http.Request, logger *slog.Logger, file *media.File, err error) {

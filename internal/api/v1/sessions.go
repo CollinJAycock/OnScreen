@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -638,6 +639,10 @@ func (h *NativeSessionsHandler) attribute(ctx context.Context, lk *sessionLookup
 			as.Username = u.username
 			as.ProfileName = u.profile
 		}
+	}
+	if strings.HasPrefix(ls.clientIP, overLink) {
+		as.Location = "remote" // its client name is the server that plays it
+		return
 	}
 	if ls.clientIP != "" {
 		as.Location = "remote"

@@ -210,10 +210,10 @@ func (l links) playLinked(ctx context.Context, store *mediastore.Provider, worke
 func watchedElsewhere(tracker *streaming.Tracker, stops *v1.PlaybackStopGuard) linkshare.Watching {
 	return linkshare.Watching{
 		Playing: func(p link.Peer, viewer, item, file uuid.UUID, path string) {
-			tracker.TouchFile(viewer, "", item, file, path, p.DisplayName())
+			tracker.TouchFile(viewer, v1.LinkClient(p.ID), item, file, path, p.DisplayName())
 		},
-		Stopped: func(ctx context.Context, viewer, item uuid.UUID) bool {
-			_, stopped := stops.Blocked(ctx, viewer, item, "")
+		Stopped: func(ctx context.Context, p link.Peer, viewer, item uuid.UUID) bool {
+			_, stopped := stops.Blocked(ctx, viewer, item, v1.LinkClient(p.ID))
 			return stopped
 		},
 	}

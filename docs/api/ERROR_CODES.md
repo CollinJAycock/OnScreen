@@ -195,7 +195,9 @@ When introducing a new stable error code:
 
 | Code | HTTP | Meaning |
 |---|---|---|
-| `NOT_KEPT` | 409 | On an outpost: the title or file isn't on its disk, so it can't be played from there. |
+| `NOT_KEPT` | 409 | On an outpost that can't reach its main server: the title or file isn't on its disk. |
+| `LINK_OFFLINE` | 503 | The title is on a linked server, or on the outpost's main server, which can't be reached right now. |
+| `LINK_BUSY` | 429 | As many are watching from that server as its admin allows (2 at a time unless changed). |
 | `TOO_SLOW` | 409 | On an outpost: the video would have to be converted for this device, and the box measured that it can't do that fast enough. |
 | `OUTPOST_LOCKED` | 409 | It hasn't reached its main server for longer than the admin allows (60 days unless changed). It opens again once it's connected. |
 | `OUTPOST_OFFLINE` | 409 / 503 | The main server is needed for this, and can't be reached. 409 for pins, 503 for signing in. |

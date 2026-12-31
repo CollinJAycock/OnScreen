@@ -24,7 +24,7 @@ type Watching struct {
 	// Playing notes that somebody at the other end of a link is reading a file.
 	Playing func(p link.Peer, viewer, item, file uuid.UUID, path string)
 	// Stopped reports whether an admin has just stopped that.
-	Stopped func(ctx context.Context, viewer, item uuid.UUID) bool
+	Stopped func(ctx context.Context, p link.Peer, viewer, item uuid.UUID) bool
 }
 
 const (
@@ -160,7 +160,7 @@ func (s *Share) play(w http.ResponseWriter, r *http.Request, p link.Peer) {
 		return
 	}
 	v := viewing{viewer, f.MediaItemID}
-	if s.stopped(ctx, v) {
+	if s.stopped(ctx, p, v) {
 		refuse(w, http.StatusForbidden, mediastore.RefusedStopped)
 		return
 	}
@@ -189,7 +189,7 @@ func (s *Share) play(w http.ResponseWriter, r *http.Request, p link.Peer) {
 		if err := s.maySee(ctx, p, v); err != nil {
 			return err
 		}
-		if s.stopped(ctx, v) {
+		if s.stopped(ctx, p, v) {
 			return mediastore.ErrRefused
 		}
 		rs.begin(v, 0)
@@ -208,8 +208,8 @@ func (s *Share) play(w http.ResponseWriter, r *http.Request, p link.Peer) {
 	}
 }
 
-func (s *Share) stopped(ctx context.Context, v viewing) bool {
-	return s.watching.Stopped != nil && s.watching.Stopped(ctx, v.viewer, v.item)
+func (s *Share) stopped(ctx context.Context, p link.Peer, v viewing) bool {
+	return s.watching.Stopped != nil && s.watching.Stopped(ctx, p, v.viewer, v.item)
 }
 
 // watchedWriter looks now and then whether it may go on.

@@ -2,7 +2,7 @@
 // about a problem. The page passes $i18n as tx so the text follows the
 // language (it defaults to the current one).
 import { get } from 'svelte/store';
-import type { LinkedInfo, LinkedServer, LinkOwnLibrary, LinkShareSetting, LinksView, LinkTheirLibrary } from '#lib/api.ts';
+import type { LinkedInfo, LinkedServer, LinkOwnLibrary, LinkPlayLimits, LinkShareSetting, LinksView, LinkTheirLibrary } from '#lib/api.ts';
 import { normalizeLabel } from '#lib/api.ts';
 import { i18n, type Translator } from '#lib/i18n/index.svelte.ts';
 
@@ -73,6 +73,14 @@ export function sharesToSave(own: readonly (LinkOwnLibrary & { blocked: string }
       max_rating: l.max_rating,
       blocked_labels: [...new Set(l.blocked.split(',').map(normalizeLabel).filter(Boolean))],
     }));
+}
+
+/** The limits as typed: '' for no speed limit, which is in Mbit/s. null: not a limit. */
+export function playToSave(streams: number | null | undefined, mbit: number | null | undefined): LinkPlayLimits | null {
+  const kbps = Math.round((mbit ?? 0) * 1000);
+  if (streams == null || !Number.isInteger(streams) || streams < 0 || streams > 100) return null;
+  if (kbps !== 0 && (kbps < 500 || kbps > 10_000_000)) return null;
+  return { max_streams: streams, max_kbps: kbps };
 }
 
 /** How a library of the other server is doing here. */

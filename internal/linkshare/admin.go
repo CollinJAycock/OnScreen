@@ -17,6 +17,8 @@ import (
 type Sharing struct {
 	Own    []OwnLibrary   `json:"own"`
 	Theirs []TheirLibrary `json:"theirs"`
+	// Play is what the other server's viewers may play from here.
+	Play PlayLimits `json:"play"`
 }
 
 // OwnLibrary is a library of this server that can be shared.
@@ -26,6 +28,17 @@ type OwnLibrary struct {
 	Type   string    `json:"type"`
 	Shared bool      `json:"shared"`
 	Limits
+}
+
+// PlayLimits are for what the other server's viewers play from here. 0: no limit.
+type PlayLimits struct {
+	Streams int32 `json:"max_streams"` // at the same time
+	Kbps    int32 `json:"max_kbps"`    // all of them together
+}
+
+// OK reports whether they can be set.
+func (l PlayLimits) OK() bool {
+	return l.Streams >= 0 && l.Streams <= 100 && (l.Kbps == 0 || l.Kbps >= 500 && l.Kbps <= 10_000_000)
 }
 
 // Limits narrow down what the other server sees of a library.
@@ -52,6 +65,13 @@ type ShareSetting struct {
 	Limits
 }
 
+// SetPlayLimits changes what the other server's viewers may play from here. It counts for
+// what is playing as well.
+func (s *Syncer) SetPlayLimits(ctx context.Context, linkID uuid.UUID, l PlayLimits) error {
+	_, err := s.q.SetLinkLimits(ctx, gen.SetLinkLimitsParams{ID: linkID, MaxStreams: l.Streams, MaxKbps: l.Kbps})
+	return err
+}
+
 // Sharing returns both sides of a link.
 func (s *Syncer) Sharing(ctx context.Context, linkID uuid.UUID) (Sharing, error) {
 	out := Sharing{Own: []OwnLibrary{}, Theirs: []TheirLibrary{}}
@@ -66,6 +86,11 @@ func (s *Syncer) Sharing(ctx context.Context, linkID uuid.UUID) (Sharing, error)
 		}
 		out.Own = append(out.Own, OwnLibrary{ID: l.ID, Name: l.Name, Type: l.Type, Shared: l.Shared, Limits: Limits{deref(l.MaxRating), labels}})
 	}
+	play, err := s.q.GetLinkLimits(ctx, linkID)
+	if err != nil {
+		return out, fmt.Errorf("read the limits of a link: %w", err)
+	}
+	out.Play = PlayLimits{play.MaxStreams, play.MaxKbps}
 	offers, err := s.Offers(ctx, linkID)
 	if err != nil {
 		return out, err

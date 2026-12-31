@@ -16,6 +16,7 @@ import (
 
 type fakeSharing struct {
 	saved []linkshare.ShareSetting
+	play  *linkshare.PlayLimits
 	added uuid.UUID
 	name  string
 	err   error
@@ -26,6 +27,10 @@ func (f *fakeSharing) Sharing(context.Context, uuid.UUID) (linkshare.Sharing, er
 }
 func (f *fakeSharing) SetShares(_ context.Context, _ uuid.UUID, s []linkshare.ShareSetting) error {
 	f.saved = s
+	return nil
+}
+func (f *fakeSharing) SetPlayLimits(_ context.Context, _ uuid.UUID, l linkshare.PlayLimits) error {
+	f.play = &l
 	return nil
 }
 func (f *fakeSharing) Add(_ context.Context, _, library uuid.UUID, name string) (uuid.UUID, error) {
@@ -64,6 +69,23 @@ func TestLinks_Shares(t *testing.T) {
 	}
 	if rec, _ := linkReq(t, h.UpdateShares, http.MethodPut, active.String(), map[string]any{}); rec.Code != http.StatusBadRequest || sh.saved != nil {
 		t.Errorf("no list: %d, must not unshare everything", rec.Code)
+	}
+	// What its viewers may play from here is saved with it, or stays as it was.
+	limits := func(play any) int {
+		sh.saved, sh.play = nil, nil
+		rec, _ := linkReq(t, h.UpdateShares, http.MethodPut, active.String(), map[string]any{"libraries": []any{}, "play": play})
+		return rec.Code
+	}
+	if code := limits(map[string]any{"max_streams": 3, "max_kbps": 20000}); code != http.StatusOK || sh.play == nil || *sh.play != (linkshare.PlayLimits{Streams: 3, Kbps: 20000}) {
+		t.Errorf("limits: %d %+v", code, sh.play)
+	}
+	if code := limits(nil); code != http.StatusOK || sh.play != nil {
+		t.Errorf("no limits: %d %+v", code, sh.play)
+	}
+	for _, bad := range []map[string]any{{"max_streams": -1}, {"max_streams": 101}, {"max_streams": 2, "max_kbps": 10}, {"max_streams": 2, "max_kbps": -5}, {"streams": 2}} {
+		if code := limits(bad); code/100 != 4 || sh.play != nil || sh.saved != nil {
+			t.Errorf("%v: %d, saved %+v %+v", bad, code, sh.play, sh.saved)
+		}
 	}
 	// Nothing is shared with a server that wasn't approved.
 	if code := put(waiting, map[string]any{"library_id": lib}); code != http.StatusNotFound || sh.saved != nil {
