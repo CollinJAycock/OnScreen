@@ -11,6 +11,7 @@ const shell = vi.hoisted(() => ({
   homeProven: vi.fn(),
   reloadApp: vi.fn(),
   reloadPage: vi.fn(),
+  homeKnown: vi.fn(),
   isTauri: vi.fn(() => true),
   setStoredTokens: vi.fn(),
   clearStoredTokens: vi.fn(),
@@ -24,9 +25,10 @@ vi.mock('#lib/stores/page.svelte.ts', async () => {
 
 import { api, apiBeacon, authApi, setApiBase, setBearerToken, SLOW_ANSWER_MS, takeAuthNotice, userApi } from './api';
 import {
-  atHome, followHome, leaveBox, LOOK_AFTER_MS, LOOK_BACK_MS, PATIENT_WAIT_MS, PAUSED_MS, PROOF_MS, PROOF_WAIT_MS, resetHome, startServer,
+  atHome, followHome, leaveBox, LOOK_AFTER_MS, LOOK_BACK_MS, PATIENT_WAIT_MS, PAUSED_MS, PROOF_MS, PROOF_WAIT_MS, resetHome,
+  STALLED_MS, startServer,
 } from './home';
-import { fetchHere } from './serverProof';
+import { fetchHere, hlsProof } from './serverProof';
 import { audio, type AudioTrack } from './stores/audio';
 import { page } from './stores/page.svelte';
 
@@ -34,6 +36,11 @@ const MAIN = 'https://films.example.net';
 const BOX = 'http://192.168.1.20:7070';
 const ANNA = { user_id: 'anna', username: 'anna', is_admin: true };
 const HOMES = [{ id: 'o1', name: 'Cabin', key: '0f'.repeat(32), addresses: [BOX], near: true }];
+/** What the shell finds: nothing new; the main server is there, and the box too; the box alone; the main server alone. */
+const STAY = { to: null, later: false };
+const BOTH = { to: null, later: true };
+const TO_BOX = { to: 'box', later: false };
+const TO_MAIN = { to: 'main', later: false };
 const LOOK = { ready: true, leave: false, signed_out: false, usable: true };
 const TRACK: AudioTrack = { id: 't', fileId: 'f', title: 'Song' };
 
@@ -82,7 +89,7 @@ beforeEach(() => {
   for (const f of Object.values(shell)) f.mockReset();
   shell.isTauri.mockReturnValue(true);
   shell.homeLook.mockResolvedValue(LOOK);
-  shell.homeCheck.mockResolvedValue(null);
+  shell.homeCheck.mockResolvedValue(STAY);
   shell.homeProven.mockResolvedValue(true);
   answers = { '/outposts/home': { status: 200, body: HOMES } };
   calls = [];
@@ -120,7 +127,7 @@ describe('the box at home: starting', () => {
 });
 
 describe('the box at home: moving there', () => {
-  beforeEach(() => void shell.homeCheck.mockResolvedValue(true)); // it is there
+  beforeEach(() => void shell.homeCheck.mockResolvedValue(BOTH)); // it is there
   it('asks the main server after the first screen, and moves from Home', async () => {
     onServer(null);
     await after(LOOK_AFTER_MS - 1);
@@ -154,6 +161,49 @@ describe('the box at home: moving there', () => {
     await after(LOOK_AFTER_MS);
     expect(shell.homeLook).toHaveBeenCalled(); // it is known for the next start
     expect(shell.homeChange).not.toHaveBeenCalled();
+  });
+
+  it('stays, and signs out on both, when the user signs out while it is about to move', async () => {
+    let decide = (_: object) => {};
+    shell.homeCheck.mockReturnValue(new Promise((done) => (decide = done)));
+    answers['/auth/refresh'] = { status: 200, body: { access_token: 'a2', refresh_token: 'r2', ...ANNA } };
+    answers['/auth/logout'] = { status: 204 };
+    onServer(null);
+    await after(LOOK_AFTER_MS);
+    const out = authApi.logout();
+    decide(BOTH);
+    await after(100);
+    await out;
+    expect(shell.homeChange).not.toHaveBeenCalled();
+    expect(shell.forgetSignIn).toHaveBeenCalledWith(`${MAIN}/api/v1`);
+    expect(shell.reloadApp).not.toHaveBeenCalled();
+  });
+
+  it('takes the move back when the shell was told already', async () => {
+    let moved = () => {};
+    shell.homeChange.mockImplementationOnce(() => new Promise<void>((done) => (moved = done)));
+    answers['/auth/refresh'] = { status: 200, body: { access_token: 'a2', refresh_token: 'r2', ...ANNA } };
+    answers['/auth/logout'] = { status: 204 };
+    onServer(null);
+    await after(LOOK_AFTER_MS);
+    expect(shell.homeChange).toHaveBeenCalledWith(true, undefined);
+    const out = authApi.logout();
+    await after(100);
+    expect(shell.forgetSignIn).not.toHaveBeenCalled(); // not before it is back
+    moved();
+    await after(100);
+    await out;
+    expect(shell.homeChange.mock.calls).toEqual([[true, undefined], [false]]);
+    expect(shell.forgetSignIn).toHaveBeenCalledTimes(1);
+    expect(shell.reloadApp).not.toHaveBeenCalled();
+    // Whoever signs in next moves as before.
+    api.setUser(null);
+    goTo('/login');
+    api.setUser(ANNA);
+    setBearerToken('a3', 'r3');
+    goTo('/');
+    await after(LOOK_AFTER_MS + 1_000);
+    expect(shell.reloadApp).toHaveBeenCalledTimes(1);
   });
 
   it('takes an older server for one without a box, and no answer for none', async () => {
@@ -214,17 +264,17 @@ describe('the box at home: moving there', () => {
   });
 
   it('does not put Home in the place of a film that was opened while it was deciding', async () => {
-    let decide = (_: boolean) => {};
+    let decide = (_: object) => {};
     shell.homeCheck.mockReturnValue(new Promise((done) => (decide = done)));
     onServer(null);
     await after(LOOK_AFTER_MS);
     film(); // "Play on this device", from a phone
-    decide(true);
+    decide(BOTH);
     await after(60_000);
     expect(shell.homeChange).not.toHaveBeenCalled();
     // Nor when it is opened at the last moment: the shell is told that it stays.
     document.body.replaceChildren();
-    shell.homeCheck.mockResolvedValue(true);
+    shell.homeCheck.mockResolvedValue(BOTH);
     shell.homeChange.mockImplementationOnce(async () => film());
     await after(15_000);
     expect(shell.homeChange.mock.calls).toEqual([[true, undefined], [false]]);
@@ -276,7 +326,7 @@ describe('the box at home: leaving it, and coming back', () => {
     await after(0);
     expect(shell.homeCheck).not.toHaveBeenCalled();
     answers['/hub'] = 'nothing';
-    shell.homeCheck.mockResolvedValue(false);
+    shell.homeCheck.mockResolvedValue(TO_MAIN);
     await expect(api.get('/hub')).rejects.toThrow();
     await after(0);
     expect(shell.homeChange).toHaveBeenCalledWith(false, undefined);
@@ -286,7 +336,7 @@ describe('the box at home: leaving it, and coming back', () => {
   it('and when the network changed: from Home, or the next time there', async () => {
     onServer(null);
     goTo('/settings');
-    shell.homeCheck.mockResolvedValue(true);
+    shell.homeCheck.mockResolvedValue(BOTH);
     window.dispatchEvent(new Event('online'));
     await after(1_000);
     expect(shell.homeChange).not.toHaveBeenCalled();
@@ -299,14 +349,14 @@ describe('the box at home: leaving it, and coming back', () => {
     onServer(null);
     goTo('/movies');
     answers['/hub'] = 'nothing';
-    let decide = (_: boolean) => {};
+    let decide = (_: object) => {};
     shell.homeCheck.mockReturnValue(new Promise((done) => (decide = done)));
     await api.get('/hub').catch(() => {});
     goTo('/watch/m1'); // it is there again: this page came from it
-    decide(true);
+    decide(TO_BOX);
     await after(1_000);
     expect(shell.homeChange).not.toHaveBeenCalled();
-    shell.homeCheck.mockResolvedValue(true);
+    shell.homeCheck.mockResolvedValue(TO_BOX);
     await api.get('/hub').catch(() => {});
     await after(0);
     expect(shell.homeChange).toHaveBeenCalledWith(true, undefined);
@@ -326,11 +376,11 @@ describe('the box at home: leaving it, and coming back', () => {
     expect(shell.homeCheck).toHaveBeenCalledTimes(1);
     expect(shell.homeChange).not.toHaveBeenCalled();
     // Its plug is pulled now.
-    let gone = (_: boolean) => {};
+    let gone = (_: object) => {};
     shell.homeCheck.mockReturnValue(new Promise((done) => (gone = done)));
     await after(SLOW_ANSWER_MS);
     expect(shell.homeCheck).toHaveBeenCalledTimes(2);
-    gone(false);
+    gone(TO_MAIN);
     await after(300);
     expect(shell.homeChange).toHaveBeenCalledWith(false, undefined);
     expect(shell.reloadApp).toHaveBeenCalledTimes(1);
@@ -340,7 +390,7 @@ describe('the box at home: leaving it, and coming back', () => {
     onServer('Cabin');
     let answer = (_: { status: number }) => {};
     answers['/hub'] = new Promise((done) => (answer = done));
-    let decide = (_: boolean) => {};
+    let decide = (_: object) => {};
     shell.homeCheck.mockReturnValue(new Promise((done) => (decide = done)));
     const asked = api.get('/hub');
     await after(SLOW_ANSWER_MS + 1_000);
@@ -348,7 +398,7 @@ describe('the box at home: leaving it, and coming back', () => {
     answer({ status: 200 });
     await asked;
     await after(2_000);
-    decide(false); // it took too long for its proof
+    decide(TO_MAIN); // it took too long for its proof
     await after(60_000);
     expect(shell.homeChange).not.toHaveBeenCalled();
   });
@@ -358,7 +408,7 @@ describe('the box at home: leaving it, and coming back', () => {
     answers['/hub'] = { status: 401 };
     let answer = (_: { status: number }) => {};
     answers['/auth/refresh'] = new Promise((done) => (answer = done));
-    shell.homeCheck.mockResolvedValue(false);
+    shell.homeCheck.mockResolvedValue(TO_MAIN);
     const asked = api.get('/hub').catch(() => {});
     await after(SLOW_ANSWER_MS + 300);
     expect(shell.reloadApp).toHaveBeenCalledTimes(1);
@@ -384,7 +434,7 @@ describe('the box at home: leaving it, and coming back', () => {
     onServer('Cabin');
     film();
     answers['/hub'] = NEVER;
-    shell.homeCheck.mockResolvedValue(false);
+    shell.homeCheck.mockResolvedValue(TO_MAIN);
     void api.get('/hub');
     await after(30_000);
     expect(shell.homeCheck).not.toHaveBeenCalled();
@@ -398,7 +448,7 @@ describe('the box at home: leaving it, and coming back', () => {
     onServer('Cabin');
     film();
     answers['/hub'] = 'nothing';
-    shell.homeCheck.mockResolvedValue(false);
+    shell.homeCheck.mockResolvedValue(TO_MAIN);
     await api.get('/hub').catch(() => {});
     await after(60_000);
     expect(shell.homeCheck).not.toHaveBeenCalled();
@@ -426,7 +476,8 @@ describe('the box at home: leaving it, and coming back', () => {
   it('and leaves the page as it is when the box only has another address', async () => {
     onServer('Cabin');
     goTo('/watch/m1');
-    shell.homeCheck.mockResolvedValue(true);
+    shell.homeCheck.mockResolvedValue(TO_BOX);
+    shell.homeProven.mockResolvedValue(false); // not where it was
     window.dispatchEvent(new Event('online'));
     await after(1_000);
     expect(shell.homeChange).toHaveBeenCalledWith(true, undefined);
@@ -438,7 +489,7 @@ describe('the box at home: leaving it, and coming back', () => {
     onServer(null);
     goTo('/watch/m1');
     film();
-    shell.homeCheck.mockResolvedValue(true);
+    shell.homeCheck.mockResolvedValue(BOTH);
     answers['/items/m1/progress'] = 'nothing';
     await api.post('/items/m1/progress', {}).catch(() => {});
     document.body.replaceChildren();
@@ -449,17 +500,93 @@ describe('the box at home: leaving it, and coming back', () => {
     expect(shell.homeChange).toHaveBeenCalledWith(true, undefined);
   });
 
-  it('nor under music, or music that was paused just now', async () => {
+  /** Music gets on, second by second. */
+  async function sounds(ms: number) {
+    for (let t = 0; t < ms; t += 1_000) {
+      audio.setPosition(t);
+      await after(1_000);
+    }
+  }
+
+  it('nor under music, but paused music does not hold it with a box that is gone', async () => {
     onServer('Cabin');
     audio.play([TRACK]);
-    shell.homeCheck.mockResolvedValue(false);
+    shell.homeCheck.mockResolvedValue(TO_MAIN);
     window.dispatchEvent(new Event('online'));
-    await after(60_000);
+    await sounds(60_000);
+    expect(shell.homeCheck).not.toHaveBeenCalled();
     audio.pause();
+    await after(20_000);
+    expect(shell.homeChange).toHaveBeenCalledWith(false, undefined);
+  });
+
+  it('nor does music that only says that it plays', async () => {
+    onServer('Cabin');
+    audio.play([TRACK]);
+    await sounds(5_000);
+    shell.homeCheck.mockResolvedValue(TO_MAIN);
+    window.dispatchEvent(new Event('online'));
+    await after(10_000);
+    expect(shell.homeCheck).not.toHaveBeenCalled();
+    await after(STALLED_MS + 15_000); // the box's plug is pulled: nothing comes any more
+    expect(shell.homeChange).toHaveBeenCalledWith(false, undefined);
+  });
+
+  it('but music that was paused just now holds it while its server answers', async () => {
+    onServer(null);
+    audio.play([TRACK]);
+    await sounds(2_000);
+    audio.pause();
+    shell.homeCheck.mockResolvedValue(BOTH);
     await after(PAUSED_MS - 60_000);
     expect(shell.homeChange).not.toHaveBeenCalled();
     await after(2 * 60_000);
+    expect(shell.homeChange).toHaveBeenCalledWith(true, undefined);
+  });
+
+  it('nor does it move under music in a minimised window, which hears of it once a minute', async () => {
+    onServer(null);
+    audio.play([TRACK]);
+    shell.homeCheck.mockResolvedValue(BOTH);
+    await after(10 * 60_000);
+    expect(shell.homeLook).toHaveBeenCalled();
+    expect(shell.homeChange).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a book', () => goTo('/books/b1')],
+    ['a form that is filled in', () => {
+      goTo('/settings');
+      const input = document.createElement('input');
+      document.body.append(input);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }],
+  ])('%s holds it while its server answers, and not when that is gone', async (_what, arrange) => {
+    onServer('Cabin');
+    arrange();
+    shell.homeLook.mockResolvedValue({ ready: false, leave: true, signed_out: false, usable: false });
+    await after(60_000); // the box isn't this household's any more, but it is there
+    expect(shell.homeChange).not.toHaveBeenCalled();
+    stop();
+    resetHome();
+    onServer('Cabin');
+    arrange();
+    answers['/hub'] = 'nothing';
+    shell.homeCheck.mockResolvedValue(TO_MAIN);
+    await api.get('/hub').catch(() => {});
+    await after(1_000);
     expect(shell.homeChange).toHaveBeenCalledWith(false, undefined);
+  });
+
+  it('stays on a page of the main server after one request that failed', async () => {
+    onServer(null);
+    goTo('/movies');
+    answers['/hub'] = 'nothing';
+    shell.homeCheck.mockResolvedValue(BOTH); // it answers when the shell asks
+    await api.get('/hub').catch(() => {});
+    await after(60_000);
+    expect(shell.homeCheck).toHaveBeenCalledWith(true); // it gave no answer, says the page
+    expect(shell.homeChange).not.toHaveBeenCalled();
   });
 
   it('asks the shell while it plays from the box, and leaves a box that is not this household\'s any more', async () => {
@@ -559,12 +686,72 @@ describe('the box at home: proving itself again', () => {
     expect(shell.homeProven).toHaveBeenCalledTimes(3);
   });
 
+  it('comes before the pictures and segments that the page loads by itself, after a sleep', async () => {
+    const seen = document.createElement('img');
+    const below = document.createElement('img');
+    for (const i of [seen, below]) i.setAttribute('src', `${BOX}/artwork/p.jpg?token=asset`);
+    Object.defineProperty(seen, 'complete', { value: true });
+    Object.defineProperty(below, 'complete', { get: () => !below.hasAttribute('src') });
+    document.body.append(seen, below);
+    let prove = (_: boolean) => {};
+    shell.homeProven.mockReturnValue(new Promise((done) => (prove = done)));
+    // The page didn't run for an hour.
+    vi.setSystemTime(Date.now() + 60 * 60_000);
+    await after(2_000);
+    expect(shell.homeProven).toHaveBeenCalledTimes(1);
+    expect([seen.hasAttribute('src'), below.hasAttribute('src')]).toEqual([true, false]);
+    let sent = false;
+    void hlsProof().xhrSetup?.()?.then(() => (sent = true));
+    await after(1_000);
+    expect(sent).toBe(false);
+    prove(true);
+    await after(0);
+    expect([sent, below.getAttribute('src')]).toEqual([true, `${BOX}/artwork/p.jpg?token=asset`]);
+  });
+
   it('is not asked of the main server', async () => {
     stop();
+    expect(hlsProof()).toEqual({});
     onServer(null);
     await api.get('/hub');
     await api.refreshSession().catch(() => {});
     expect(shell.homeProven).not.toHaveBeenCalled();
+  });
+});
+
+describe('the box at home: nobody is signed in there', () => {
+  beforeEach(() => {
+    api.setUser(null);
+    goTo('/login');
+  });
+
+  it('starts there, and not as whoever was signed in before', async () => {
+    api.setUser(ANNA);
+    shell.homeStart.mockResolvedValue({ server: BOX, box: 'Cabin', changed: false, user: null });
+    await startServer();
+    expect(api.getUser()).toBeNull();
+  });
+
+  it('goes back when the main server is there again, but not while somebody types', async () => {
+    onServer('Cabin');
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    shell.homeCheck.mockResolvedValue(TO_MAIN);
+    await after(60_000);
+    expect(shell.homeChange).not.toHaveBeenCalled();
+    input.remove();
+    await after(60_000);
+    expect(shell.homeChange).toHaveBeenCalledWith(false, undefined);
+  });
+
+  it('opens the box from the main server\'s sign-in page when that is gone', async () => {
+    onServer(null);
+    answers['/auth/oidc/enabled'] = 'nothing';
+    shell.homeCheck.mockResolvedValue(TO_BOX);
+    await authApi.oidcEnabled().catch(() => {});
+    await after(0);
+    expect(shell.homeChange).toHaveBeenCalledWith(true, undefined);
   });
 });
 

@@ -338,6 +338,16 @@ fn stream_agent(read_poll: Duration) -> ureq::Agent {
         .new_agent()
 }
 
+type MayAsk = Box<dyn Fn(&str) -> bool + Send + Sync>;
+static MAY_ASK: std::sync::OnceLock<MayAsk> = std::sync::OnceLock::new();
+
+/// Set once, when the app starts: whether the server at a URL may be asked now.
+/// The box at home proves itself first (home.rs), since a track goes on asking
+/// after the computer slept, with the token, and maybe in another network.
+pub fn ask_before_requests(may_ask: impl Fn(&str) -> bool + Send + Sync + 'static) {
+    let _ = MAY_ASK.set(Box::new(may_ask));
+}
+
 /// GET `url`, from byte `range_from` on when given. Each attempt's
 /// response headers get one STREAM_READ_POLL; a slow server (a disk
 /// spinning up) is retried until STREAM_STALL_BUDGET has passed, and
@@ -349,10 +359,30 @@ fn get_stream(
     range_from: Option<u64>,
     stop: &AtomicBool,
 ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    get_stream_if(agent, url, bearer, range_from, stop, |url| MAY_ASK.get().is_none_or(|may| may(url)))
+}
+
+fn get_stream_if(
+    agent: &ureq::Agent,
+    url: &str,
+    bearer: Option<&str>,
+    range_from: Option<u64>,
+    stop: &AtomicBool,
+    may_ask: impl Fn(&str) -> bool,
+) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
     let started = Instant::now();
     loop {
         if stop.load(Ordering::Acquire) {
             return Err(stopped_error().into());
+        }
+        // Before every request, also a repeated one. A network that is only
+        // coming back gets as much time as a slow server.
+        if !may_ask(url) {
+            if started.elapsed() < STREAM_STALL_BUDGET {
+                sleep_unless_stopped(Duration::from_millis(500), stop);
+                continue;
+            }
+            return Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "the box at home isn't at its address").into());
         }
         let mut req = agent.get(url);
         if let Some(t) = bearer {
@@ -1332,7 +1362,7 @@ pub(crate) fn enforce_url_origin<R: tauri::Runtime>(
         ));
     }
     // The box at home, after the computer slept: maybe somebody else's device.
-    if !app.state::<crate::AppHome>().proven() {
+    if !app.state::<crate::AppHome>().may_ask(url) {
         return Err("audio: the box at home isn't at its address any more".into());
     }
     Ok(())
@@ -3552,6 +3582,41 @@ mod tests {
 
     // Response headers slower than one read poll (a disk spinning up)
     // are retried rather than failing the play.
+    // The box at home, after the laptop slept: every request asks first, the
+    // repeated ones too, and none goes out before the answer is yes.
+    #[test]
+    fn no_request_goes_to_a_server_that_may_not_be_asked() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/media/stream/test", listener.local_addr().unwrap());
+        let seen = Arc::new(AtomicBool::new(false));
+        let server_seen = seen.clone();
+        std::thread::spawn(move || {
+            for mut conn in listener.incoming().flatten() {
+                read_request_head(&mut conn);
+                server_seen.store(true, Ordering::Release);
+                let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            }
+        });
+        let agent = stream_agent(Duration::from_secs(2));
+        let stop = AtomicBool::new(false);
+        let asked = std::cell::Cell::new(0);
+        let resp = get_stream_if(&agent, &url, Some("token"), Some(7), &stop, |u| {
+            assert_eq!(u, url);
+            assert!(!seen.load(Ordering::Acquire));
+            asked.set(asked.get() + 1);
+            asked.get() == 3
+        });
+        assert_eq!((resp.unwrap().status().as_u16(), asked.get()), (200, 3));
+        // Stopped meanwhile: it doesn't go on asking.
+        seen.store(false, Ordering::Release);
+        let no = get_stream_if(&agent, &url, Some("token"), None, &stop, |_| {
+            stop.store(true, Ordering::Release);
+            false
+        });
+        assert!(no.is_err() && !seen.load(Ordering::Acquire));
+    }
+
     #[test]
     fn slow_response_headers_are_retried() {
         use std::io::Write;

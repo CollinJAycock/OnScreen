@@ -28,6 +28,7 @@ vi.mock('#lib/native.ts', () => ({
 vi.mock('#lib/api.ts', () => ({
   api: { setUser: mockSetUser, getUser: mockGetUser },
   authApi: { logout: mockLogout },
+  getApiBase: () => 'https://old.example/api/v1',
 }));
 // The probing itself is covered by #lib/serverConnect's own suite.
 vi.mock('#lib/serverConnect.ts', async () => {

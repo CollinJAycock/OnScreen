@@ -17,20 +17,25 @@
 //!     tokens {pair, at}          it has renewed it
 //!     look {pair, at, homes, device}  what the main server says about the box, and
 //!                                what this one is called (for a shell that can't say)
-//!     check {look}               the server gives no answer, or the network
-//!                                changed (`look`: ask the main server as well)
+//!     check {silent, look}       the server gives no answer (`silent`), or it is
+//!                                time to look for the box; `look`: the network
+//!                                changed, so ask the main server as well
 //!     move                       it is ready to start over on the box
 //!     idle                       the answer to "leave": nothing plays any more
-//!     signedOut {rejected}       by the user, or by the server
+//!     signedOut {rejected, leaving}   by the server, or by the user; `leaving`:
+//!                                to change the server, which is the next thing
+//!                                that the page asks for
 //!   app -> page
 //!     signIn {pair, at, out, keep, prove}   the answer to hello. `out`: signed
 //!                                out meanwhile; `prove`: with what the page of
 //!                                the box asks it for its proof
-//!     ready {ready, keep}        whether the box can be used. `keep`: say when
-//!                                the sign-in is renewed
+//!     ready {ready, keep, gone}  whether the box can be used. `keep`: say when
+//!                                the sign-in is renewed; `gone`: the main server
+//!                                gives no answer, so move from any screen
 //!     leave {gone}               back to the main server when nothing plays;
 //!                                `gone`: because the box gives no answer
 //!     stay                       the answer to "move" when it can't
+//!     login                      signed out, and this is where one can sign in
 //!
 //! The two copies of a sign-in go by `at`, when it was made: the later one is
 //! the one that still works.
@@ -44,6 +49,9 @@ use crate::home::{Home, HomeAnswer, Look, SignIn, Slot, Vault};
 /// Signed out on the main server while its page wasn't there: it has to be
 /// told, or it would come back with a sign-in that is over.
 const NOTE_OUT: &str = "tv_signed_out";
+/// Who is signed in on the main server's page. The app has that sign-in itself
+/// only when there is one on the box too.
+const NOTE_MAIN_USER: &str = "tv_main_user";
 
 /// What to do about something the page said.
 #[derive(Debug, Clone, PartialEq)]
@@ -68,19 +76,31 @@ impl<V: Vault> TvShell<V> {
     }
 
     /// What the page's address says beside the server: that there is somebody
-    /// to talk to about the box, whether a sign-in waits here, and the name of
-    /// the box when it is the box's page.
+    /// to talk to about the box, whether one is known, whether something about
+    /// its sign-in waits here, and the name of the box on the box's page.
     pub fn page_params(&self) -> Vec<(&'static str, String)> {
         let mut q = vec![("home", "1".to_string())];
-        let vault = self.home.vault();
-        let out = self.home.active() == Slot::Main && vault.note(NOTE_OUT).is_some();
-        if out || vault.sign_in(self.home.active()).is_some() {
+        if self.home.known_box().is_some() {
+            q.push(("known", "1".into()));
+        }
+        let at_home = self.home.box_name();
+        if at_home.is_some() || self.signed_out_meanwhile() || self.home.vault().sign_in(Slot::Main).is_some() {
             q.push(("signin", "1".into()));
         }
-        if let Some(name) = self.home.box_name() {
+        if let Some(name) = at_home {
             q.push(("box", name));
         }
         q
+    }
+
+    /// Something the page of the server that is shown has to be told: its own
+    /// storage may still have a sign-in that is over, or somebody else's.
+    fn signed_out_meanwhile(&self) -> bool {
+        let vault = self.home.vault();
+        match self.home.active() {
+            Slot::Main => vault.note(NOTE_OUT).is_some(),
+            Slot::Box => vault.sign_in(Slot::Box).is_none(),
+        }
     }
 
     /// These ask the servers, and can take a while; the others don't.
@@ -88,16 +108,32 @@ impl<V: Vault> TvShell<V> {
         m["op"] == "look" || m["op"] == "check"
     }
 
-    /// Something the page of the active server said.
+    /// At once, in the order in which the page said it: who is signed in there.
+    /// What takes long is answered elsewhere ([`TvShell::answer`]), and the user
+    /// may sign out meanwhile.
+    pub fn hear(&self, m: &Value) {
+        if m["op"] == "look" && self.home.active() == Slot::Main {
+            if let Some(s) = said(m) {
+                self.home.keep(Slot::Main, &s);
+                self.main_user(&s);
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub fn handle(&self, m: &Value) -> Vec<Act> {
+        self.hear(m);
+        self.answer(m)
+    }
+
+    /// Something the page of the active server said, and was heard.
+    pub fn answer(&self, m: &Value) -> Vec<Act> {
         let vault = self.home.vault();
         let slot = self.home.active();
-        // The web view may write a whole number as 1.79e12.
-        let said = || SignIn::from_pair(&m["pair"], m["at"].as_f64().unwrap_or(0.0) as u64);
         match m["op"].as_str().unwrap_or("") {
             "hello" => {
-                let out = slot == Slot::Main && vault.note(NOTE_OUT).is_some();
-                if out {
+                let out = self.signed_out_meanwhile();
+                if slot == Slot::Main {
                     vault.set_note(NOTE_OUT, None);
                 }
                 let kept = vault.sign_in(slot);
@@ -108,22 +144,31 @@ impl<V: Vault> TvShell<V> {
                 }))]
             }
             "tokens" => {
-                if let Some(s) = said() {
-                    // Nothing to keep the main server's for without a box: its page has it.
-                    if slot == Slot::Main && self.home.known_box().is_none() {
-                        vault.keep(Slot::Main, None);
-                    } else {
-                        self.home.keep(slot, &s);
+                if let Some(s) = said(m) {
+                    match slot {
+                        // Nothing to keep the main server's for without one on
+                        // the box: its page has it.
+                        Slot::Main if vault.sign_in(Slot::Box).is_none() => vault.keep(Slot::Main, None),
+                        _ => self.home.keep(slot, &s),
+                    }
+                    match slot {
+                        Slot::Main => self.main_user(&s),
+                        // Somebody signed in on the box itself. The main server's
+                        // page may still be somebody else's.
+                        Slot::Box if vault.sign_in(Slot::Main).is_none() => {
+                            let theirs = s.user.as_ref().map(|u| json!(u.user_id));
+                            if vault.note(NOTE_MAIN_USER) != theirs {
+                                self.sign_main_page_out();
+                            }
+                        }
+                        Slot::Box => {}
                     }
                 }
                 vec![]
             }
             "look" if slot == Slot::Main => {
-                let (Some(s), Ok(homes)) = (said(), serde_json::from_value::<Vec<HomeAnswer>>(m["homes"].clone())) else {
-                    return vec![];
-                };
-                self.home.keep(Slot::Main, &s);
-                let mut ready = self.home.look(homes).ready;
+                let homes = serde_json::from_value::<Vec<HomeAnswer>>(m["homes"].clone());
+                let mut ready = homes.is_ok_and(|h| self.home.look(h).ready);
                 if ready && !self.home.found_at().is_some_and(|at| (self.has_tv_app)(&at)) {
                     self.home.avoid_box();
                     ready = false;
@@ -139,15 +184,20 @@ impl<V: Vault> TvShell<V> {
                 // One at a time: whoever asks meanwhile gets the same answer.
                 let Ok(_one) = self.checking.try_lock() else { return vec![] };
                 // Both at once: when the box is gone, somebody is waiting.
-                let (to, main) = std::thread::scope(|s| {
+                let (found, main) = std::thread::scope(|s| {
                     let main = s.spawn(|| slot == Slot::Box && self.home.main_answers());
-                    (self.home.check(), main.join().unwrap_or(false))
+                    (self.home.check(m["silent"] == true), main.join().unwrap_or(false))
                 });
-                match to {
-                    Some(Slot::Box) => vec![Act::Say(json!({ "op": "ready", "ready": true, "keep": true }))],
+                let ready = |gone: bool| {
+                    let keep = slot == Slot::Box || vault.sign_in(Slot::Box).is_some();
+                    vec![Act::Say(json!({ "op": "ready", "ready": true, "keep": keep, "gone": gone }))]
+                };
+                match found.to {
+                    Some(Slot::Box) => ready(true),
                     // The page comes from the server: with neither of them there,
                     // the one that is on the screen is better than none.
                     Some(Slot::Main) if main => vec![Act::Say(json!({ "op": "leave", "gone": true }))],
+                    None if found.later => ready(false),
                     _ => vec![],
                 }
             }
@@ -156,17 +206,23 @@ impl<V: Vault> TvShell<V> {
                 Err(_) => vec![Act::Say(json!({ "op": "stay" }))],
             },
             "idle" => self.go_main(),
-            "signedOut" if slot == Slot::Main => {
-                self.home.sign_out();
+            "signedOut" if m["leaving"] == true => {
+                // The page asks for the server screen next, and isn't replaced before.
+                self.sign_out();
                 vec![]
             }
-            "signedOut" if m["rejected"] == true => {
-                self.home.refused_by_box();
-                self.go_main_if_there()
+            "signedOut" if slot == Slot::Main => {
+                self.sign_out();
+                vault.set_note(NOTE_OUT, None); // it knows
+                vec![]
             }
             "signedOut" => {
-                self.forget();
-                self.go_main_if_there()
+                if m["rejected"] == true {
+                    self.home.refused_by_box();
+                } else {
+                    self.sign_out();
+                }
+                self.go_main_or_sign_in_here()
             }
             _ => vec![],
         }
@@ -175,38 +231,83 @@ impl<V: Vault> TvShell<V> {
     /// From time to time while the box's page is shown: what does the main
     /// server say?
     pub fn look_from_box(&self) -> Vec<Act> {
-        let Look { leave, signed_out, .. } = self.home.look_from_box();
-        if signed_out {
-            self.home.vault().set_note(NOTE_OUT, Some(json!(true)));
-        }
+        let Look { leave, .. } = self.minding_main_page(|| self.home.look_from_box());
         if leave { vec![Act::Say(json!({ "op": "leave" }))] } else { vec![] }
     }
 
     /// The box's page didn't come up, or never said hello.
     pub fn unusable(&self) -> Vec<Act> {
         self.home.avoid_box();
-        self.go_main_if_there()
-    }
-
-    /// Signed out on both, or another server: nothing is left of the two.
-    pub fn forget(&self) {
-        let on_box = self.home.active() == Slot::Box;
-        self.home.sign_out();
-        if on_box {
-            self.home.vault().set_note(NOTE_OUT, Some(json!(true)));
-        }
-    }
-
-    /// Nobody has asked the main server just now.
-    fn go_main_if_there(&self) -> Vec<Act> {
         let go = self.go_main();
         if self.home.main_answers() { go } else { vec![Act::Local] }
     }
 
+    /// Which server, when the app starts.
+    pub fn decide(&self) {
+        self.minding_main_page(|| self.home.decide());
+    }
+
+    /// The main server's page has what it was given last in its own storage, and
+    /// that is of no use any more once the app has renewed it. So when the app
+    /// loses its own, the page is told that nobody is signed in.
+    fn minding_main_page<T>(&self, f: impl FnOnce() -> T) -> T {
+        let had = self.home.vault().sign_in(Slot::Main).is_some();
+        let done = f();
+        if had && self.home.vault().sign_in(Slot::Main).is_none() {
+            self.sign_main_page_out();
+        }
+        done
+    }
+
+    fn main_user(&self, s: &SignIn) {
+        self.home.vault().set_note(NOTE_MAIN_USER, s.user.as_ref().map(|u| json!(u.user_id)));
+    }
+
+    /// The next page of the main server is told that its sign-in is over.
+    fn sign_main_page_out(&self) {
+        self.home.vault().set_note(NOTE_OUT, Some(json!(true)));
+        self.home.vault().set_note(NOTE_MAIN_USER, None);
+    }
+
+    /// By the user: signed out on both. What is known about the box stays.
+    fn sign_out(&self) {
+        self.home.sign_out(None);
+        self.sign_main_page_out();
+    }
+
+    /// The page that said it was replaced by the other server's just then.
+    pub fn signed_out_late(&self) {
+        let its = if self.home.active() == Slot::Main { Slot::Box } else { Slot::Main };
+        self.home.sign_out(Some(its));
+        self.sign_main_page_out();
+    }
+
+    /// Another main server: nothing is left of the two.
+    pub fn forget_server(&self) {
+        self.sign_out();
+        self.home.forget_all();
+        // A page of the main server that asked for this has cleared its own
+        // storage. The next server has nothing to be told.
+        if self.home.active() == Slot::Main {
+            self.home.vault().set_note(NOTE_OUT, None);
+        }
+    }
+
+    /// Nobody is signed in on the box any more. They can sign in there when the
+    /// main server isn't there.
+    fn go_main_or_sign_in_here(&self) -> Vec<Act> {
+        if self.home.main_answers() { self.go_main() } else { vec![Act::Say(json!({ "op": "login" }))] }
+    }
+
     fn go_main(&self) -> Vec<Act> {
-        let _ = self.home.change(Slot::Main);
+        let _ = self.minding_main_page(|| self.home.change(Slot::Main));
         vec![Act::Go(Slot::Main)]
     }
+}
+
+/// The sign-in that a message has. The web view may write a whole number as 1.79e12.
+fn said(m: &Value) -> Option<SignIn> {
+    SignIn::from_pair(&m["pair"], m["at"].as_f64().unwrap_or(0.0) as u64)
 }
 
 /// The script that collects what the page has to say. Only the page of

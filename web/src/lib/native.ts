@@ -120,10 +120,11 @@ export type StoredTokens = {
   asset_token: string | null;
 };
 
-export async function getStoredTokens(): Promise<StoredTokens> {
+/** The ones for the server at `server` (an address that the page talks to). */
+export async function getStoredTokens(server: string): Promise<StoredTokens> {
   if (!isTauri()) return { access_token: null, refresh_token: null, asset_token: null };
   const { invoke } = await import('@tauri-apps/api/core');
-  return await invoke<StoredTokens>('get_tokens');
+  return await invoke<StoredTokens>('get_tokens', { server });
 }
 
 /** `user` is whom they are for, and `server` the API base they came from: the
@@ -146,13 +147,13 @@ export async function clearStoredTokens(): Promise<void> {
   await invoke('clear_tokens');
 }
 
-/** Signed out by the user: drops what is stored, and ends the session on the
- *  other server too when there is a box at home. Rejects when the sign-in is
- *  still stored on this computer. */
-export async function forgetSignIn(): Promise<void> {
+/** Signed out by the user, on the page that talks to `server`: drops what is
+ *  stored, and ends the session on the other server too when there is a box at
+ *  home. Rejects when the sign-in is still stored on this computer. */
+export async function forgetSignIn(server: string): Promise<void> {
   if (!isTauri()) return;
   const { invoke } = await import('@tauri-apps/api/core');
-  await invoke('sign_out');
+  await invoke('sign_out', { server });
 }
 
 // ── The box at home (lib/home.ts; home.rs in the shell) ─────────────────────
@@ -167,8 +168,9 @@ export type HomeStart = {
   server: string | null;
   /** The name of the box, when that is the one. */
   box: string | null;
-  /** The last page was the other server's, and `user` is who is signed in on this one. */
+  /** The last page was the other server's. */
   changed: boolean;
+  /** Who is signed in on this one, after a change and always on the box. */
   user: SignedInUser | null;
 };
 
@@ -194,10 +196,24 @@ export async function homeLook(homes: HomeAnswer[] | null): Promise<HomeLook> {
   return await invoke<HomeLook>('home_look', { homes });
 }
 
-/** Whether to change to the box (true) or the main server (false) now; null: stay. */
-export async function homeCheck(): Promise<boolean | null> {
+export type HomeCheck = {
+  /** Change to this one now; null: stay. */
+  to: 'box' | 'main' | null;
+  /** The box can be used, and the main server is there as well. */
+  later: boolean;
+};
+
+/** `silent`: the server that is shown gave no answer. */
+export async function homeCheck(silent: boolean): Promise<HomeCheck> {
   const { invoke } = await import('@tauri-apps/api/core');
-  return (await invoke<boolean | null>('home_check')) ?? null;
+  return await invoke<HomeCheck>('home_check', { silent });
+}
+
+/** There is a box at home, whoever is signed in there, or nobody. */
+export async function homeKnown(): Promise<boolean> {
+  if (!isTauri()) return false;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return (await invoke<boolean>('home_known')) === true;
 }
 
 /** Whether the box that this page shows is still the one at its address. It has

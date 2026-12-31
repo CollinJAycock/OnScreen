@@ -14,6 +14,8 @@ use super::*;
 use crate::tv_home::{Act, TvShell};
 
 const KEY: &str = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f";
+/// It closes the connection in the place of an answer.
+const LOST: u16 = 0;
 /// What a proxy in front of a stopped server says, or a hotel's Wi-Fi.
 const PAGE: &str = "<h1>Not here</h1>";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -128,6 +130,9 @@ fn answer(
             None => (404, Value::Null),
         }
     };
+    if status == LOST {
+        return;
+    }
     // Something in front of the server answers, or its own error has an "error".
     let html = data == PAGE;
     let extra = match status {
@@ -339,7 +344,7 @@ fn uses_the_main_server_when_the_box_does_not_answer_and_finds_it_without_intern
     // It is back, and the main server can't be reached.
     *w.home.key.lock().unwrap() = Some(KEY.into());
     w.kept.0.lock().unwrap().main = Some("http://127.0.0.1:1".into());
-    assert_eq!(app.check(), Some(Slot::Box));
+    assert_eq!(app.check(true).to, Some(Slot::Box));
     assert_eq!(w.app().start().server.as_deref(), Some(w.home.at.as_str()));
 }
 
@@ -350,7 +355,7 @@ fn does_not_wait_long_for_an_address_that_says_nothing() {
     let at = format!("http://{}", silent.local_addr().unwrap());
     let b = HomeBox { id: "o1".into(), name: String::new(), key: KEY.into(), addresses: vec![at], person: "anna".into() };
     let from = Instant::now();
-    assert_eq!(find(&b, FIND_WAIT, here), None);
+    assert_eq!(find(&b, FIND_WAIT, here, None), None);
     assert!(from.elapsed() < Duration::from_millis(2500), "{:?}", from.elapsed());
 }
 
@@ -451,7 +456,7 @@ fn a_childs_profile_on_the_box_does_not_end_up_in_the_parents_account() {
     // It stays there, also when the box is gone for a moment, and approves nothing.
     assert_eq!(app.start().server.as_deref(), Some(w.home.at.as_str()));
     w.box_is_off();
-    assert_eq!(app.check(), None);
+    assert_eq!(app.check(true), Check::default());
     assert_eq!(app.look_from_box(), Look::default());
     // Its hour is over, or the app is started again: the main server, signed out.
     let again = w.app();
@@ -471,7 +476,7 @@ fn a_childs_profile_on_the_main_server_does_not_end_up_in_the_parents_account_ei
     app.start();
     *w.home.key.lock().unwrap() = Some(KEY.into());
     app.keep_from(&format!("{}/api/v1", w.main.at), &by_pin("kid"));
-    assert_eq!(app.check(), None);
+    assert_eq!(app.check(true), Check::default());
     w.home.forget_calls();
     assert!(!app.look(w.homes(json!({}))).ready);
     assert_eq!(w.home.count("POST /api/v1/auth/pair/code"), 0, "a PIN approves no code");
@@ -542,11 +547,210 @@ fn signed_out_when_the_main_server_refuses_the_sign_in() {
     w.kept.keep(Slot::Main, Some(&SignIn { at: 0, ..signed_in("anna", 1) }));
     w.main.on("POST /api/v1/auth/refresh", &[(401, Value::Null)]);
     assert_eq!(app.look_from_box(), Look { leave: true, signed_out: true, ..Look::default() });
-    assert_eq!((w.kept.sign_in(Slot::Main), w.kept.sign_in(Slot::Box), app.known_box()), (None, None, None));
+    assert_eq!((w.kept.sign_in(Slot::Main), w.kept.sign_in(Slot::Box)), (None, None));
     // The page goes on until nothing plays, and what it says about its tokens
-    // meanwhile doesn't bring the box back.
+    // meanwhile doesn't sign anybody in again.
     app.keep_from(&w.home.at, &signed_in("anna", 7));
     assert_eq!(w.kept.sign_in(Slot::Box), None);
+    app.change(Slot::Main).unwrap();
+    let s = app.start();
+    assert_eq!((s.server.as_deref(), s.user), (Some(w.main.at.as_str()), None));
+}
+
+fn main_is_off(w: &World) {
+    w.main.on("GET /api/v1/system/capabilities", &[(502, json!(PAGE))]);
+}
+
+// ── Without internet ────────────────────────────────────────────────────────
+
+/// An hour after a child's profile was opened, or after signing out: the box is
+/// there, and people can sign in on it.
+#[test]
+fn opens_the_box_to_sign_in_when_the_main_server_is_not_there() {
+    for by_the_box in [true, false] {
+        let w = World::new();
+        let app = w.on_box();
+        if by_the_box {
+            app.keep_from(&w.home.at, &by_pin("kid"));
+            app.leave_refused();
+        } else {
+            app.sign_out(Some(Slot::Box));
+        }
+        main_is_off(&w);
+        for app in [app, w.app()] {
+            let s = app.start();
+            assert_eq!((s.server.as_deref(), s.user), (Some(w.home.at.as_str()), None));
+            assert_eq!(app.slot_of(&w.home.at), Some(Slot::Box));
+        }
+        // Somebody signs in there, and is in their own account, and stays there.
+        let app = w.app();
+        app.start();
+        app.keep_from(&w.home.at, &signed_in("ben", 1));
+        assert_eq!(w.app().start().user.unwrap().user_id, "ben");
+        assert_eq!(w.kept.sign_in(Slot::Main), None);
+        // With the main server back, somebody who is signed out goes there.
+        app.sign_out(Some(Slot::Box));
+        w.main.on("GET /api/v1/system/capabilities", &[(200, json!({}))]);
+        assert_eq!(w.app().start().server.as_deref(), Some(w.main.at.as_str()));
+    }
+}
+
+#[test]
+fn goes_on_with_a_childs_profile_after_a_restart_and_never_with_the_parents() {
+    let w = World::new();
+    w.on_box().keep_from(&w.home.at, &by_pin("kid"));
+    assert_eq!(w.app().start().user.unwrap().user_id, "kid");
+    main_is_off(&w);
+    assert_eq!(w.app().start().user.unwrap().user_id, "kid");
+}
+
+#[test]
+fn a_sign_in_on_the_box_is_somebody_elses_on_the_main_server() {
+    let w = World::new();
+    w.kept.keep(Slot::Main, Some(&signed_in("anna", 1)));
+    w.kept.set_note(NOTE_BOX, Some(w.answer(json!({ "person": "anna" }))));
+    main_is_off(&w);
+    let app = w.app();
+    assert_eq!(app.start().server.as_deref(), Some(w.home.at.as_str()));
+    app.keep_from(&w.home.at, &signed_in("ben", 1));
+    assert_eq!(w.kept.sign_in(Slot::Main), None, "ben doesn't get anna's account when the internet is back");
+}
+
+#[test]
+fn only_another_main_server_forgets_the_box() {
+    let w = World::new();
+    let app = w.on_box();
+    app.sign_out(None);
+    app.drop_sign_ins();
+    assert!(app.known_box().is_some());
+    app.forget_all();
+    main_is_off(&w);
+    assert_eq!((app.known_box(), w.app().start().server.as_deref()), (None, Some(w.main.at.as_str())));
+}
+
+/// One request that failed says little.
+#[test]
+fn has_a_second_look_before_it_leaves_the_main_server() {
+    let w = World::new();
+    drop(w.on_box());
+    let app = w.app();
+    w.box_is_off();
+    app.start();
+    *w.home.key.lock().unwrap() = Some(KEY.into());
+    assert_eq!(app.check(true), Check { to: None, later: true });
+    assert_eq!(app.check(false), Check { to: None, later: true });
+    main_is_off(&w);
+    assert_eq!(app.check(false), Check { to: None, later: true }, "nobody said that something is wrong");
+    assert_eq!(app.check(true), Check { to: Some(Slot::Box), later: false });
+}
+
+#[test]
+fn stays_at_the_address_that_works() {
+    let w = World::new();
+    let app = w.on_box();
+    let other = Server::start();
+    *other.key.lock().unwrap() = Some(KEY.into());
+    w.kept.set_note(NOTE_BOX, Some(w.answer(json!({ "addresses": [other.at, w.home.at], "person": "anna" }))));
+    // The one in use is the slower one now.
+    w.home.slow.store(400, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..5 {
+        assert_eq!(app.check(true), Check::default());
+    }
+    w.box_is_off();
+    assert_eq!(app.check(true).to, Some(Slot::Box));
+    app.change(Slot::Box).unwrap();
+    assert_eq!(app.start().server.as_deref(), Some(other.at.as_str()));
+}
+
+// ── Renewals whose answer is lost ───────────────────────────────────────────
+
+fn due(w: &World) {
+    w.kept.keep(Slot::Main, Some(&SignIn { at: 0, ..signed_in("anna", 1) }));
+    w.main.forget_calls();
+}
+
+#[test]
+fn tries_a_renewal_again_at_once_when_its_answer_is_lost() {
+    // The request never got through: the second try works.
+    let w = World::new();
+    let app = w.on_box();
+    due(&w);
+    w.main.on("POST /api/v1/auth/refresh", &[(LOST, Value::Null), (200, pair("anna", 2))]);
+    assert!(app.look_from_box().ready);
+    assert_eq!(w.kept.sign_in(Slot::Main).unwrap().refresh, "refresh-anna-2");
+    // It did, and the server refuses the old token now. That is over on this
+    // device. The box isn't, and nor is anybody's other device.
+    due(&w);
+    w.main.on("POST /api/v1/auth/refresh", &[(LOST, Value::Null), (401, Value::Null)]);
+    assert_eq!(app.look_from_box(), Look::default());
+    assert_eq!(w.main.count("POST /api/v1/auth/refresh"), 2);
+    assert_eq!(w.kept.sign_in(Slot::Main), None);
+    assert!(w.kept.sign_in(Slot::Box).is_some());
+    assert_eq!(app.check(true), Check::default());
+    assert_eq!(w.app().start().user.unwrap().user_id, "anna");
+}
+
+#[test]
+fn does_not_use_the_old_token_hours_later() {
+    let w = World::new();
+    let app = w.on_box();
+    due(&w);
+    w.main.on("POST /api/v1/auth/refresh", &[(LOST, Value::Null)]);
+    app.look_from_box();
+    let tries = w.main.count("POST /api/v1/auth/refresh");
+    assert_eq!(tries, 1 + RENEW_AGAIN.len());
+    // The app is started again: soon after, it may ask once more.
+    w.main.on("POST /api/v1/auth/refresh", &[(200, pair("anna", 2))]);
+    let soon = w.app();
+    soon.start();
+    let kept = w.kept.0.lock().unwrap().notes.clone();
+    assert!(kept.contains_key(NOTE_RENEWING));
+    // Hours later it doesn't.
+    w.kept.set_note(NOTE_RENEWING, Some(json!(now_ms() - 3 * 60 * 60 * 1000)));
+    let later = w.app();
+    later.start();
+    later.look_from_box();
+    assert_eq!(w.main.count("POST /api/v1/auth/refresh"), tries);
+    assert_eq!((w.kept.sign_in(Slot::Main), later.active()), (None, Slot::Box));
+}
+
+#[test]
+fn nor_does_the_page_get_such_a_token() {
+    let w = World::new();
+    let app = w.on_box();
+    due(&w);
+    w.main.on("POST /api/v1/auth/refresh", &[(LOST, Value::Null)]);
+    app.look_from_box();
+    app.change(Slot::Main).unwrap();
+    assert_eq!(app.start().user, None);
+    assert_eq!(w.kept.sign_in(Slot::Main), None);
+}
+
+#[test]
+fn a_renewal_that_was_never_sent_is_no_reason_to_doubt() {
+    let w = World::new();
+    let app = w.on_box();
+    due(&w);
+    w.kept.0.lock().unwrap().main = Some("http://127.0.0.1:1".into());
+    assert_eq!(app.look_from_box(), Look::default());
+    assert!(w.kept.sign_in(Slot::Main).is_some() && w.kept.note(NOTE_RENEWING).is_none());
+}
+
+#[test]
+fn renews_nothing_while_the_app_is_closing_and_waits_for_what_is_under_way() {
+    let w = World::new();
+    let app = Arc::new(w.on_box());
+    due(&w);
+    w.main.slow.store(500, std::sync::atomic::Ordering::SeqCst);
+    let looking = app.clone();
+    let look = std::thread::spawn(move || looking.look_from_box());
+    until("the renewal", || w.kept.note(NOTE_RENEWING).is_some());
+    app.close();
+    assert_eq!(w.kept.sign_in(Slot::Main).unwrap().refresh, "refresh-anna-2");
+    look.join().unwrap();
+    due(&w);
+    app.look_from_box();
+    assert_eq!(w.main.count("POST /api/v1/auth/refresh"), 0);
 }
 
 /// A proxy in front of a main server that is down answers for it, and just then
@@ -581,9 +785,9 @@ fn only_the_main_server_itself_says_that_there_is_no_box() {
 fn the_box_proves_itself_again_before_it_is_told_anything() {
     let w = World::new();
     let app = w.on_box();
-    assert!(app.proven());
+    assert!(app.may_ask(&w.home.at));
     w.home.forget_calls();
-    assert!(app.proven());
+    assert!(app.may_ask(&w.home.at));
     assert!(w.home.calls().is_empty(), "a few seconds ago");
     assert!(app.proves_now(BUSY_WAIT));
     assert_eq!(w.home.calls(), ["GET /api/v1/outpost/hello"]);
@@ -591,18 +795,16 @@ fn the_box_proves_itself_again_before_it_is_told_anything() {
     app.state().proven_at -= 60_000;
     w.box_is_off();
     w.home.forget_calls();
-    assert!(!app.proven());
-    assert!(!app.proven(), "nor a moment later");
+    assert!(!app.may_ask(&w.home.at));
+    assert!(!app.may_ask(&w.home.at), "nor a moment later");
     assert!(w.home.calls().iter().all(|c| c == "GET /api/v1/outpost/hello"));
     // A child's profile on the box: the key is the parent's, and works for it.
     *w.home.key.lock().unwrap() = Some(KEY.into());
     app.keep_from(&w.home.at, &by_pin("kid"));
     assert!(app.proves_now(BUSY_WAIT));
     // Nobody has to prove anything on the main server.
-    app.refused_by_box();
-    app.change(Slot::Main).unwrap();
     w.home.forget_calls();
-    assert!(app.proves_now(BUSY_WAIT) && w.home.calls().is_empty());
+    assert!(app.may_ask(&format!("{}/media/stream/1", w.main.at)) && w.home.calls().is_empty());
 }
 
 #[test]
@@ -625,7 +827,7 @@ fn a_box_that_is_only_busy_is_not_left() {
     let w = World::new();
     let app = w.on_box();
     w.home.slow.store(2000, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(app.check(), None);
+    assert_eq!(app.check(true), Check::default());
     assert!(app.proves_now(BUSY_WAIT));
     // The start doesn't wait so long.
     assert_eq!(w.app().start().server.as_deref(), Some(w.main.at.as_str()));
@@ -638,7 +840,7 @@ fn a_full_disk_breaks_nothing() {
     let app = Home::with_allowed(full, "KITCHEN-PC (Windows)".into(), here);
     for _ in 0..2 {
         assert_eq!(app.look(w.homes(json!({}))), Look::default());
-        assert_eq!(app.check(), None);
+        assert_eq!(app.check(true), Check::default());
     }
     assert_eq!(app.start().server.as_deref(), Some(w.main.at.as_str()));
 }
@@ -680,9 +882,9 @@ fn tokens_go_to_the_server_that_they_are_from() {
 fn signs_out_on_both() {
     let w = World::new();
     let app = w.on_box();
-    app.sign_out();
+    app.sign_out(None);
     until("ending the main server's session", || w.main.count("POST /api/v1/auth/logout") == 1);
-    assert_eq!((w.kept.sign_in(Slot::Main), w.kept.sign_in(Slot::Box), app.known_box()), (None, None, None));
+    assert_eq!((w.kept.sign_in(Slot::Main), w.kept.sign_in(Slot::Box)), (None, None));
     let s = app.start();
     assert_eq!((s.server.as_deref(), s.changed, s.user), (Some(w.main.at.as_str()), true, None));
 
@@ -690,7 +892,7 @@ fn signs_out_on_both() {
     let w = World::new();
     drop(w.on_box());
     w.home.forget_calls();
-    w.app().sign_out();
+    w.app().sign_out(None);
     until("ending the box's session", || w.home.count("POST /api/v1/auth/logout") == 1);
     assert_eq!(w.home.calls()[0], "GET /api/v1/outpost/hello");
 }
@@ -699,12 +901,12 @@ fn signs_out_on_both() {
 fn follows_the_box_to_another_address() {
     let w = World::new();
     let app = w.on_box();
-    assert_eq!(app.check(), None);
+    assert_eq!(app.check(true), Check::default());
     let moved = Server::start();
     *moved.key.lock().unwrap() = Some(KEY.into());
     w.box_is_off();
     w.kept.set_note(NOTE_BOX, Some(w.answer(json!({ "addresses": [w.home.at, moved.at], "person": "anna" }))));
-    assert_eq!(app.check(), Some(Slot::Box));
+    assert_eq!(app.check(true).to, Some(Slot::Box));
     app.change(Slot::Box).unwrap();
     assert_eq!(app.start().server.as_deref(), Some(moved.at.as_str()));
 }
@@ -716,7 +918,7 @@ fn leaves_the_box_alone_for_a_while_when_the_page_cannot_use_it() {
     app.avoid_box();
     app.change(Slot::Main).unwrap();
     assert_eq!(app.start().box_name, None);
-    assert_eq!(app.check(), None);
+    assert_eq!(app.check(true), Check::default());
     assert_eq!(app.start().box_name, None);
 }
 
@@ -754,6 +956,7 @@ fn a_tv_page_without_a_box_isnt_troubled() {
     w.kept.keep(Slot::Main, None);
     let shell = tv(&w);
     assert_eq!(shell.page_params(), vec![("home", "1".to_string())]);
+    assert_eq!(shell.handle(&json!({ "op": "tokens", "pair": pair("anna", 1), "at": 1 })), vec![]);
     let look = json!({ "op": "look", "pair": pair("anna", 1), "at": 1, "homes": [] });
     assert_eq!(shell.handle(&look), vec![]);
     assert_eq!(w.kept.sign_in(Slot::Main), None, "its sign-in stays its own");
@@ -774,7 +977,7 @@ fn a_tv_page_of_the_box_gets_its_sign_in_and_never_the_other_one() {
     shell.handle(&json!({ "op": "tokens", "pair": pair("anna", 9), "at": 1.798742904433e12 }));
     assert_eq!(w.kept.sign_in(Slot::Box).unwrap().at, 1_798_742_904_433);
     let shell = tv(&w);
-    shell.home.decide();
+    shell.decide();
     assert_eq!(say(&shell.handle(&json!({ "op": "hello" })))["pair"]["refresh_token"], "refresh-anna-9");
 }
 
@@ -820,7 +1023,7 @@ fn a_box_that_vanished_is_noticed_soon() {
         assert!(from.elapsed() < BUSY_WAIT + Duration::from_millis(500), "{at}: {:?}", from.elapsed());
         // The same for the desktop UI.
         let from = Instant::now();
-        assert_eq!(shell.home.check(), Some(Slot::Main));
+        assert_eq!(shell.home.check(true).to, Some(Slot::Main));
         assert!(from.elapsed() < BUSY_WAIT + Duration::from_millis(500), "{at}: {:?}", from.elapsed());
     }
 }
@@ -831,16 +1034,116 @@ fn signing_out_on_a_tv_page_of_the_box_counts_for_both() {
     let shell = tv_on_box(&w);
     assert_eq!(shell.handle(&json!({ "op": "signedOut", "rejected": false })), vec![Act::Go(Slot::Main)]);
     until("ending the main server's session", || w.main.count("POST /api/v1/auth/logout") == 1);
-    // Offline there is no page of the main server to go to.
-    let offline = World::new();
-    let there = tv_on_box(&offline);
-    offline.main.on("GET /api/v1/system/capabilities", &[(502, json!(PAGE))]);
-    assert_eq!(there.handle(&json!({ "op": "signedOut", "rejected": false })), vec![Act::Local]);
     // The main server's page has the old one in its own storage, and is told so once.
     assert_eq!(param(&shell, "signin").as_deref(), Some("1"));
     let hello = say(&shell.handle(&json!({ "op": "hello" })));
     assert_eq!((&hello["out"], &hello["pair"]), (&json!(true), &Value::Null));
-    assert_eq!(param(&shell, "signin"), None);
+    assert_eq!((param(&shell, "signin"), param(&shell, "known").as_deref()), (None, Some("1")));
+}
+
+#[test]
+fn a_tv_page_that_changes_the_server_isnt_replaced_before() {
+    let w = World::new();
+    let shell = tv_on_box(&w);
+    // "Forget server": the page signs out, and asks for the server screen next.
+    assert_eq!(shell.handle(&json!({ "op": "signedOut", "rejected": false, "leaving": true })), vec![]);
+    assert_eq!(shell.home.active(), Slot::Box, "it is still the page that is listened to");
+    shell.forget_server();
+    assert_eq!((shell.home.known_box(), w.kept.sign_in(Slot::Main)), (None, None));
+    // The main server's page, which wasn't there, has to be told. When it was
+    // itself, the next server's page has nothing to hear.
+    let shell = tv(&w);
+    assert_eq!(param(&shell, "signin").as_deref(), Some("1"));
+    shell.handle(&json!({ "op": "signedOut", "rejected": false, "leaving": true }));
+    shell.forget_server();
+    assert_eq!(shell.page_params(), vec![("home", "1".to_string())]);
+}
+
+/// The user pressed "Sign out" just when the shell opened the other page.
+#[test]
+fn a_tv_page_that_was_just_replaced_signs_out_on_both() {
+    let w = World::new();
+    let shell = tv_on_box(&w);
+    shell.handle(&json!({ "op": "idle" }));
+    assert_eq!(shell.handle(&json!({ "op": "move" })), vec![Act::Go(Slot::Box)]);
+    shell.signed_out_late();
+    until("ending the box's session", || w.home.count("POST /api/v1/auth/logout") == 1);
+    assert_eq!((w.kept.sign_in(Slot::Main), w.kept.sign_in(Slot::Box)), (None, None));
+    assert_eq!(say(&shell.handle(&json!({ "op": "hello" })))["out"], true);
+}
+
+/// The server screen is a page of the desktop UI, whose own sign-in may be over.
+#[test]
+fn nobody_is_signed_in_where_another_server_is_entered() {
+    let w = World::new();
+    w.kept.keep(Slot::Main, Some(&signed_in("anna", 1)));
+    let s = w.app().start_on_main(true);
+    assert_eq!((s.server.as_deref(), s.changed, s.user), (Some(w.main.at.as_str()), true, None));
+    assert!(!w.app().start_on_main(false).changed);
+}
+
+#[test]
+fn a_tv_page_of_the_box_has_people_sign_in_there_without_internet() {
+    let w = World::new();
+    let shell = tv_on_box(&w);
+    main_is_off(&w);
+    assert_eq!(say(&shell.handle(&json!({ "op": "signedOut", "rejected": false }))), json!({ "op": "login" }));
+    // The same after a restart. What the page has in its own storage is over.
+    let shell = tv(&w);
+    shell.decide();
+    assert_eq!((shell.home.active(), param(&shell, "signin").as_deref()), (Slot::Box, Some("1")));
+    let hello = say(&shell.handle(&json!({ "op": "hello" })));
+    assert_eq!((&hello["out"], &hello["pair"]), (&json!(true), &Value::Null));
+    assert!(hello["prove"].is_object());
+    // anna's page of the main server isn't ben's later on.
+    shell.handle(&json!({ "op": "tokens", "pair": pair("ben", 1), "at": now_ms() }));
+    let shell = tv(&w);
+    shell.decide();
+    assert_eq!(say(&shell.handle(&json!({ "op": "hello" })))["pair"]["user_id"], "ben");
+    w.box_is_off();
+    w.main.on("GET /api/v1/system/capabilities", &[(200, json!({}))]);
+    shell.decide();
+    assert_eq!(shell.home.active(), Slot::Main);
+    assert_eq!(say(&shell.handle(&json!({ "op": "hello" })))["out"], true);
+}
+
+#[test]
+fn a_tv_page_of_the_main_server_is_told_that_what_it_has_was_renewed_and_lost() {
+    let w = World::new();
+    let shell = tv_on_box(&w);
+    due(&w);
+    w.main.on("POST /api/v1/auth/refresh", &[(LOST, Value::Null), (401, Value::Null)]);
+    assert_eq!(shell.look_from_box(), vec![]);
+    shell.handle(&json!({ "op": "idle" }));
+    assert_eq!(say(&shell.handle(&json!({ "op": "hello" })))["out"], true);
+}
+
+#[test]
+fn a_tv_page_that_signs_out_during_the_first_look_isnt_signed_in_on_the_box() {
+    let w = World::new();
+    w.kept.keep(Slot::Main, None);
+    let shell = tv(&w);
+    w.home.on("GET /api/v1/auth/pair/poll", &[(202, Value::Null)]);
+    let look = json!({ "op": "look", "pair": pair("anna", 1), "at": now_ms(), "homes": [w.answer(json!({}))] });
+    std::thread::scope(|s| {
+        let look = s.spawn(|| shell.handle(&look));
+        until("the claim", || w.main.count("POST /api/v1/auth/pair/claim") == 1);
+        assert_eq!(shell.handle(&json!({ "op": "signedOut", "rejected": false })), vec![]);
+        w.home.on("GET /api/v1/auth/pair/poll", &[(200, pair("anna", 1))]);
+        assert_eq!(look.join().unwrap(), vec![]);
+    });
+    assert_eq!((w.kept.sign_in(Slot::Main), w.kept.sign_in(Slot::Box)), (None, None));
+    let again = tv(&w);
+    again.decide();
+    assert_eq!(again.home.active(), Slot::Main);
+    // Both came at once, and the first takes longer.
+    w.main.forget_calls();
+    let (look, out) = (json!({ "op": "look", "pair": pair("anna", 1), "at": now_ms(), "homes": [w.answer(json!({}))] }), json!({ "op": "signedOut" }));
+    again.hear(&look);
+    again.hear(&out);
+    again.answer(&out);
+    assert_eq!(again.answer(&look), vec![]);
+    assert_eq!((w.kept.sign_in(Slot::Main), w.main.count("POST /api/v1/auth/pair/claim")), (None, 0));
 }
 
 #[test]
@@ -869,7 +1172,7 @@ fn a_box_without_a_tv_app_is_none_for_the_tv_page() {
     let shell = TvShell::new(w.app(), |_| false);
     let look = json!({ "op": "look", "pair": pair("anna", 1), "at": now_ms(), "homes": [w.answer(json!({}))] });
     assert_eq!(say(&shell.handle(&look))["ready"], false);
-    shell.home.decide();
+    shell.decide();
     assert_eq!(shell.home.active(), Slot::Main);
 }
 

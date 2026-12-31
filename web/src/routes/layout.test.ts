@@ -3,6 +3,7 @@ import { tick } from 'svelte';
 import { writable, type Writable } from 'svelte/store';
 import { page } from '#lib/stores/page.svelte.ts';
 import { api, authApi, type CapabilitiesResponse, type RequestQuota, type UserMeta } from '#lib/api.ts';
+import { getStoredTokens } from '#lib/native.ts';
 import { audio } from '#lib/stores/audio.ts';
 import { initNotifications, playbackTransfers, stopNotifications } from '#lib/stores/notifications.ts';
 import { startJobsPolling, stopJobsPolling } from '#lib/stores/jobs.ts';
@@ -18,6 +19,7 @@ const mockGetUser = vi.hoisted(() => vi.fn());
 const mockRefreshSession = vi.hoisted(() => vi.fn());
 const mockTrackAuthBootstrap = vi.hoisted(() => vi.fn(<T>(refresh: Promise<T>) => refresh));
 const mockStartServer = vi.hoisted(() => vi.fn());
+const mockHomeKnown = vi.hoisted(() => vi.fn(async () => false));
 const mockLeaveBox = vi.hoisted(() => vi.fn());
 const mockStopFollowing = vi.hoisted(() => vi.fn());
 const mockSetServerUrl = vi.hoisted(() => vi.fn());
@@ -63,6 +65,7 @@ vi.mock('#lib/native.ts', () => ({
   setServerUrl: mockSetServerUrl,
   getStoredTokens: vi.fn().mockResolvedValue({}),
   reloadApp: mockReloadApp,
+  homeKnown: mockHomeKnown,
   onOpenServerSettings: mockOnOpenServerSettings,
   onCloseToTray: mockOnCloseToTray,
   pauseVisibleVideos: mockPauseVisibleVideos,
@@ -524,6 +527,33 @@ describe('desktop server setup', () => {
     trayChangeServer!();
     expect(await screen.findByRole('heading', { name: 'Change server' })).toBeTruthy();
     expect(mockGoto).not.toHaveBeenCalled();
+  });
+
+  it('starts over after a sign-out when there is a box at home, which may be the only server there', async () => {
+    mockStartServer.mockResolvedValue('http://10.0.0.66:7070');
+    mockHomeKnown.mockResolvedValueOnce(true);
+    await renderShell();
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    await waitFor(() => expect(mockReloadApp).toHaveBeenCalled());
+    expect(mockGoto).not.toHaveBeenCalled();
+  });
+
+  it('asks for nothing as the last user when nobody is signed in on the server that it starts on', async () => {
+    // The box at home without internet, or the server screen of TV mode.
+    mockStartServer.mockImplementation(async () => {
+      mockGetUser.mockImplementation(() => null);
+      return 'http://192.168.1.20:7070';
+    });
+    render(Layout);
+    await waitFor(() => expect(authApi.setupStatus).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(mockLoadQuota).not.toHaveBeenCalled(); // its 401 would lead to the sign-in page
+  });
+
+  it('asks for the tokens of the server that it talks to', async () => {
+    mockStartServer.mockResolvedValue('http://192.168.1.20:7070');
+    await renderShell();
+    expect(vi.mocked(getStoredTokens)).toHaveBeenCalledWith('http://192.168.1.20:7070');
   });
 
   it('closing the window to the tray pauses a playing video', async () => {

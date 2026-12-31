@@ -27,7 +27,7 @@ use tauri::{
     AppHandle, Emitter, Manager, WebviewWindowBuilder,
 };
 use std::sync::{
-    atomic::{AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
     mpsc, Arc, OnceLock,
 };
 use std::time::Duration;
@@ -205,13 +205,27 @@ fn get_server_url(app: AppHandle) -> Result<Option<String>, String> {
         .and_then(|v| v.as_str().map(String::from)))
 }
 
+/// The box at home goes with its main server.
+async fn forget_server(app: &AppHandle) -> Result<(), String> {
+    with_home(app.clone(), |h| {
+        h.sign_out(None);
+        h.forget_all();
+    })
+    .await?;
+    if let Some(tv) = app.try_state::<TvHome>() {
+        tv.shell.forget_server();
+    }
+    Ok(())
+}
+
 /// Removes the stored server URL so the layout's first-run gate
 /// kicks in on the next reload. Symmetric with clear_tokens — the
 /// /native/server "Sign out + clear server URL" button uses both
 /// to fully reset the client without the user having to delete
 /// the appdata file by hand.
 #[tauri::command]
-fn clear_server_url(app: AppHandle) -> Result<(), String> {
+async fn clear_server_url(app: AppHandle) -> Result<(), String> {
+    forget_server(&app).await?;
     let store = app.store(STORE_FILE).map_err(|e| e.to_string())?;
     store.delete(KEY_SERVER_URL);
     store.save().map_err(|e| e.to_string())?;
@@ -633,15 +647,14 @@ async fn set_server_url(app: AppHandle, url: String) -> Result<(), String> {
         .and_then(|v| v.as_str().and_then(|s| url::Url::parse(s).ok()))
         .map(|u| u.origin());
     if prev_origin.as_ref() != Some(&parsed.origin()) {
-        // The box at home goes with its main server.
-        with_home(app.clone(), |h| h.sign_out()).await?;
-        if let Some(tv) = app.try_state::<TvHome>() {
-            tv.shell.forget();
-        }
+        forget_server(&app).await?;
         wipe_tokens(&app)?;
     }
     store.set(KEY_SERVER_URL, normalised);
     store.save().map_err(|e| e.to_string())?;
+    if let Some(tv) = app.try_state::<TvHome>() {
+        tv.choosing.store(false, Ordering::SeqCst);
+    }
     Ok(())
 }
 
@@ -656,11 +669,19 @@ pub struct StoredTokens {
     pub asset_token: Option<String>,
 }
 
-/// The tokens for the server that the page shows (home.rs).
+/// The tokens for the server at `server` (the page's API base), which is where
+/// the page sends them: none for one that isn't the main server or the box in
+/// use. It isn't asked for "the one that is shown", since what the page and
+/// home.rs take for that may differ for a moment.
 #[tauri::command]
-fn get_tokens(app: AppHandle) -> Result<StoredTokens, String> {
-    let slot = app.state::<AppHome>().active();
-    read_tokens(&app, slot)
+fn get_tokens(app: AppHandle, server: String) -> Result<StoredTokens, String> {
+    if app.try_state::<TvHome>().is_some_and(|tv| tv.choosing.load(Ordering::SeqCst)) {
+        return Ok(StoredTokens::default()); // see Home::start_on_main
+    }
+    match app.state::<AppHome>().slot_of(&server) {
+        Some(slot) => read_tokens(&app, slot),
+        None => Ok(StoredTokens::default()),
+    }
 }
 
 /// Reads tokens from the OS keychain. Falls through to the legacy
@@ -879,11 +900,11 @@ fn notify_keychain_degraded(app: &AppHandle, plaintext: bool) {
     }
 }
 
-/// The main server doesn't know the sign-in any more. What is known about the
-/// box at home goes with it.
+/// The main server doesn't know the sign-in any more. The one on the box at
+/// home goes with it.
 #[tauri::command]
 fn clear_tokens(app: AppHandle) -> Result<(), String> {
-    app.state::<AppHome>().forget_all();
+    app.state::<AppHome>().drop_sign_ins();
     wipe_tokens(&app)
 }
 
@@ -1001,8 +1022,12 @@ async fn with_home<T: Send + 'static>(
 #[tauri::command]
 async fn home_start(app: AppHandle) -> Result<home::Start, String> {
     // In TV mode it is the TV app that uses the box.
-    let tv = app.try_state::<TvHome>().is_some();
-    with_home(app, move |h| if tv { h.start_on_main() } else { h.start() }).await
+    let tv = app.try_state::<TvHome>().map(|tv| tv.choosing.load(Ordering::SeqCst));
+    with_home(app, move |h| match tv {
+        Some(choosing) => h.start_on_main(choosing),
+        None => h.start(),
+    })
+    .await
 }
 
 /// Is there a box at home, and can it be used? `homes` is what the main server
@@ -1020,11 +1045,35 @@ async fn home_look(app: AppHandle, homes: Option<Vec<home::HomeAnswer>>) -> Resu
     .await
 }
 
-/// The server that is shown gives no answer, or the network changed: whether
-/// to change to the box (true) or to the main server (false); null: stay.
+/// What `home_check` found.
+#[derive(Serialize, Default)]
+struct HomeCheck {
+    /// "box" or "main": change to that now; null: stay.
+    to: Option<&'static str>,
+    /// The box can be used, and the main server is there as well: change when
+    /// the user is on Home.
+    later: bool,
+}
+
+/// The server that is shown gave no answer (`silent`), or it is time to look
+/// for the box.
 #[tauri::command]
-async fn home_check(app: AppHandle) -> Result<Option<bool>, String> {
-    with_home(app, |h| h.check().map(|to| to == home::Slot::Box)).await
+async fn home_check(app: AppHandle, silent: bool) -> Result<HomeCheck, String> {
+    if app.try_state::<TvHome>().is_some() {
+        return Ok(HomeCheck::default()); // its TV app does that
+    }
+    with_home(app, move |h| {
+        let c = h.check(silent);
+        let to = c.to.map(|to| if to == home::Slot::Box { "box" } else { "main" });
+        HomeCheck { to, later: c.later }
+    })
+    .await
+}
+
+/// There is a box at home, whoever is signed in there, or nobody.
+#[tauri::command]
+fn home_known(app: AppHandle) -> bool {
+    app.try_state::<TvHome>().is_none() && app.state::<AppHome>().known_box().is_some()
 }
 
 /// Whether the box that the page shows is still what is at its address: asked
@@ -1039,9 +1088,15 @@ async fn home_proven(app: AppHandle, wait_ms: u64) -> Result<bool, String> {
 /// know the sign-in any more) or "unusable" (the page gets no answer).
 #[tauri::command]
 async fn home_change(app: AppHandle, to_box: bool, why: Option<String>) -> Result<(), String> {
+    if app.try_state::<TvHome>().is_some() {
+        return Err("in TV mode the TV app uses the box".into());
+    }
     with_home(app, move |h| {
         match why.as_deref() {
-            Some("refused") => h.refused_by_box(),
+            Some("refused") => {
+                h.leave_refused();
+                return Ok(());
+            }
             Some("unusable") => h.avoid_box(),
             _ => {}
         }
@@ -1051,12 +1106,12 @@ async fn home_change(app: AppHandle, to_box: bool, why: Option<String>) -> Resul
 }
 
 /// The user signed out: on both servers. The page has ended its session on the
-/// one that it shows. An error: the sign-in is still stored on this computer,
-/// and the page says so.
+/// one that it shows, at `server`. An error: the sign-in is still stored on
+/// this computer, and the page says so.
 #[tauri::command]
-async fn sign_out(app: AppHandle) -> Result<(), String> {
+async fn sign_out(app: AppHandle, server: String) -> Result<(), String> {
     let handle = app.clone();
-    with_home(app, |h| h.sign_out()).await?;
+    with_home(app, move |h| h.sign_out(h.slot_of(&server))).await?;
     wipe_tokens(&handle)
 }
 
@@ -1252,13 +1307,15 @@ impl home::Vault for TvVault {
 pub struct TvHome {
     shell: tv_home::TvShell<TvVault>,
     /// What the page said, for the one thread that acts on it in order.
-    said: mpsc::Sender<serde_json::Value>,
+    said: mpsc::Sender<(u32, serde_json::Value)>,
     device: &'static str,
     /// The local web UI, which is what there is to show without a server.
     local: Arc<OnceLock<url::Url>>,
     /// Counts the TV app's pages, and which of them said hello.
     page: AtomicU32,
     hello: AtomicU32,
+    /// The TV app asked for another server, and none was entered yet.
+    choosing: AtomicBool,
 }
 
 impl TvHome {
@@ -1279,7 +1336,7 @@ impl TvHome {
 }
 
 fn manage_tv_home(app: &AppHandle, local: Arc<OnceLock<url::Url>>) {
-    let (said, hear) = mpsc::channel::<serde_json::Value>();
+    let (said, hear) = mpsc::channel::<(u32, serde_json::Value)>();
     app.manage(TvHome {
         shell: tv_home::TvShell::new(home::Home::new(TvVault(app.clone()), tv_device_name()), tv_mode::has_tv_app),
         said,
@@ -1287,15 +1344,20 @@ fn manage_tv_home(app: &AppHandle, local: Arc<OnceLock<url::Url>>) {
         local,
         page: AtomicU32::new(0),
         hello: AtomicU32::new(0),
+        choosing: AtomicBool::new(false),
     });
     let app = app.clone();
     std::thread::spawn(move || {
-        for m in hear {
+        for (page, m) in hear {
+            let tv = app.state::<TvHome>();
+            if tv.page.load(Ordering::SeqCst) == page {
+                tv.shell.hear(&m);
+            }
             if tv_home::TvShell::<TvVault>::takes_long(&m) {
                 let app = app.clone();
-                std::thread::spawn(move || tv_handle(&app, &m));
+                std::thread::spawn(move || tv_handle(&app, page, &m));
             } else {
-                tv_handle(&app, &m);
+                tv_handle(&app, page, &m);
             }
         }
     });
@@ -1314,11 +1376,11 @@ fn tv_device_name() -> String {
 fn tv_listen(app: &AppHandle) {
     let (Some(tv), Some(win)) = (app.try_state::<TvHome>(), app.get_webview_window("main")) else { return };
     let Some(origin) = tv.origin() else { return };
-    let said = tv.said.clone();
+    let (said, page) = (tv.said.clone(), tv.page.load(Ordering::SeqCst));
     let done = win.eval_with_callback(tv_home::take_script(&origin), move |result| {
         if let Ok(serde_json::Value::Array(all)) = serde_json::from_str(&result) {
             for m in all {
-                let _ = said.send(m);
+                let _ = said.send((page, m));
             }
         }
     });
@@ -1327,20 +1389,28 @@ fn tv_listen(app: &AppHandle) {
     }
 }
 
-fn tv_handle(app: &AppHandle, m: &serde_json::Value) {
+/// `page` is the one that said it. Another one may be shown by now, or the
+/// server screen: that isn't replaced on the word of the old one. A sign-out
+/// counts, though: it was of both servers.
+fn tv_handle(app: &AppHandle, page: u32, m: &serde_json::Value) {
     let tv = app.state::<TvHome>();
+    if tv.page.load(Ordering::SeqCst) != page {
+        if m["op"] == "signedOut" && m["rejected"] != true {
+            tv.shell.signed_out_late();
+        }
+        return;
+    }
     if m["op"] == "hello" {
-        let page = tv.page.load(Ordering::SeqCst);
         let again = tv.hello.swap(page, Ordering::SeqCst) == page; // a reload of it
         if tv.on_box() && !again {
             tv_look_now_and_again(app, page);
         }
     }
-    let acts = tv.shell.handle(m);
+    let acts = tv.shell.answer(m);
     let stays = acts.is_empty();
-    tv_act(app, acts);
+    tv_act(app, page, acts);
     if m["look"] == true && stays && tv.on_box() {
-        tv_act(app, tv.shell.look_from_box());
+        tv_act(app, page, tv.shell.look_from_box());
     }
 }
 
@@ -1355,15 +1425,18 @@ fn tv_look_now_and_again(app: &AppHandle, page: u32) {
             if tv.page.load(Ordering::SeqCst) != page || !tv.on_box() {
                 return;
             }
-            tv_act(&app, tv.shell.look_from_box());
+            tv_act(&app, page, tv.shell.look_from_box());
             wait = TV_NEXT_LOOK;
         }
     });
 }
 
-fn tv_act(app: &AppHandle, acts: Vec<tv_home::Act>) {
+fn tv_act(app: &AppHandle, page: u32, acts: Vec<tv_home::Act>) {
     let (tv, Some(win)) = (app.state::<TvHome>(), app.get_webview_window("main")) else { return };
     for act in acts {
+        if tv.page.load(Ordering::SeqCst) != page {
+            return;
+        }
         match act {
             tv_home::Act::Say(what) => {
                 if let Some(origin) = tv.origin() {
@@ -1403,7 +1476,7 @@ fn tv_open(app: &AppHandle, win: &tauri::WebviewWindow, target: url::Url) {
         let tv = app.state::<TvHome>();
         if tv.page.load(Ordering::SeqCst) == page && tv.hello.load(Ordering::SeqCst) != page {
             eprintln!("tv mode: the box's TV app says nothing; back to the main server");
-            tv_act(&app, tv.shell.unusable());
+            tv_act(&app, page, tv.shell.unusable());
         }
     });
 }
@@ -1463,7 +1536,10 @@ fn build_main_window(app: &tauri::App, tv: bool) -> Result<(), Box<dyn std::erro
                     let app = nav_app.clone();
                     std::thread::spawn(move || {
                         if let Some(tv) = app.try_state::<TvHome>() {
-                            tv.shell.forget();
+                            // Whatever its page still says isn't acted on.
+                            tv.page.fetch_add(1, Ordering::SeqCst);
+                            tv.choosing.store(true, Ordering::SeqCst);
+                            tv.shell.forget_server();
                         }
                         if let Some(win) = app.get_webview_window("main") {
                             let _ = win.navigate(target);
@@ -1514,7 +1590,7 @@ fn build_main_window(app: &tauri::App, tv: bool) -> Result<(), Box<dyn std::erro
                 let tv = app.state::<TvHome>();
                 // The box, if one is known and answers within a second and a
                 // half; otherwise the main server.
-                tv.shell.home.decide();
+                tv.shell.decide();
                 let Some(target) = tv.url() else { return };
                 if !tv_mode::tvapp_answers(&target) {
                     eprintln!("tv mode: the server's TV app doesn't answer; keeping the desktop UI");
@@ -1638,6 +1714,9 @@ pub fn run() {
             let tv = tv_mode::detect(&|k| std::env::var(k).ok(), &std::env::args().collect::<Vec<_>>());
             // Before the window: its page asks for this at once.
             app.manage(AppHome::new(AppVault(app.handle().clone()), home::device_name()));
+            // The music engine's requests, which it repeats by itself.
+            let asks = app.handle().clone();
+            audio::ask_before_requests(move |url| asks.state::<AppHome>().may_ask(url));
             build_main_window(app, tv)?;
 
             // No tray in TV mode: gamescope has no panel to show one, and
@@ -1735,6 +1814,7 @@ pub fn run() {
             home_start,
             home_look,
             home_check,
+            home_known,
             home_proven,
             home_change,
             download_to_file,
@@ -1762,8 +1842,20 @@ pub fn run() {
             now_playing::now_playing_set_playback,
             now_playing::now_playing_clear,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running OnScreen desktop");
+        .build(tauri::generate_context!())
+        .expect("error while running OnScreen desktop")
+        .run(|app, event| {
+            // Not in the middle of renewing a sign-in: with the answer lost,
+            // the token that is left is of no use any more.
+            if matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
+                if let Some(h) = app.try_state::<AppHome>() {
+                    h.close();
+                }
+                if let Some(tv) = app.try_state::<TvHome>() {
+                    tv.shell.home.close();
+                }
+            }
+        });
 }
 
 

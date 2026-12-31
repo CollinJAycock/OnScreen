@@ -248,11 +248,12 @@ export function onNoAnswer(fn: () => void): () => void {
 /** Requests under way that write something: the last report of a film, say. */
 let writes = 0;
 
-/** When the server answered last, whatever it said. */
-let answeredAt = 0;
-export const lastAnswerAt = (): number => answeredAt;
+/** How often the server has answered, whatever it said. Not when: a clock that
+ *  was set back would make the last answer a new one for hours. */
+let answers = 0;
+export const answersSoFar = (): number => answers;
 export function noteAnswer(): void {
-  answeredAt = Date.now();
+  answers++;
 }
 
 /** fetch, with a word to those when it gets no answer. One that was called off isn't that. */
@@ -284,6 +285,13 @@ export function onSlowAnswer(fn: (() => void) | null): void {
 let refusedElsewhere: (() => boolean) | null = null;
 export function onRefused(fn: (() => boolean) | null): void {
   refusedElsewhere = fn;
+}
+
+/** Told before the user is signed out, and waited for: the desktop app may be
+ *  about to go on with the other server (lib/home.ts). */
+let beforeSignOut: (() => Promise<void>) | null = null;
+export function onSignOut(fn: (() => Promise<void>) | null): void {
+  beforeSignOut = fn;
 }
 
 /** The shell has the tokens of the last sign-in or refresh. */
@@ -1476,6 +1484,7 @@ export const authApi = {
   register: (username: string, password: string, email?: string) =>
     api.post<{ id: string; username: string }>('/auth/register', { username, password, email }),
   logout: async () => {
+    await beforeSignOut?.();
     try {
       // revokeSession, not a bare POST: in bearer (Tauri) mode there is no
       // cookie, and a body-less logout revoked nothing — the 30-day refresh
@@ -1489,7 +1498,7 @@ export const authApi = {
       const native = await import('./native').catch(() => null); // null: no native shell
       if (native?.isTauri()) {
         try {
-          await native.forgetSignIn();
+          await native.forgetSignIn(apiBase);
         } catch (e) {
           console.error('sign-out:', e);
           setAuthNotice('sign_in_kept'); // the sign-in page says so

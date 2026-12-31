@@ -6,14 +6,14 @@
   import type { SwitchableUser } from '#lib/api.ts';
   import {
     isTauri, setServerUrl, getStoredTokens, reloadApp, onOpenServerSettings,
-    onCloseToTray, pauseVisibleVideos,
+    onCloseToTray, pauseVisibleVideos, homeKnown,
   } from '#lib/native.ts';
   import { atHome, followHome, leaveBox, startServer } from '#lib/home.ts';
   import { connectToServer, errorText, originOf, type ConnectResult } from '#lib/serverConnect.ts';
   import { rememberSetupDone, setupKnownDone } from '#lib/setupStatusCache.ts';
   import { isOutpost } from '#lib/outpost.ts';
   import ServerConnectForm from '#lib/components/ServerConnectForm.svelte';
-  import { derived } from 'svelte/store';
+  import { derived, writable } from 'svelte/store';
   import Logo from '#lib/components/Logo.svelte';
   import ToastContainer from '#lib/components/ToastContainer.svelte';
   import NotificationBell from '#lib/components/NotificationBell.svelte';
@@ -61,7 +61,10 @@
   let serverUrlForm = false;
   let retrying = false;
 
-  const isAuthPage = derived(page, $p =>
+  // The server that the desktop app starts on says who is signed in there: maybe
+  // nobody, whatever the last page has left behind.
+  const started = writable(false);
+  const isAuthPage = derived([page, started], ([$p]) =>
     $p.url.pathname === '/login' ||
     $p.url.pathname.startsWith('/setup') ||
     $p.url.pathname === '/privacy' ||
@@ -121,6 +124,7 @@
       try {
         // The main server, or the box at home when there is one and it answers.
         stored = await startServer();
+        started.set(true);
       } catch (e) {
         // An unreadable settings file must not leave the splash up forever.
         console.warn('reading the saved server URL failed', e);
@@ -137,7 +141,7 @@
       // stored access token is expired the wrapper's auto-refresh
       // path picks up the stored refresh token and rotates both —
       // same flow as a 401 mid-session.
-      const tokens = await getStoredTokens();
+      const tokens = await getStoredTokens(stored);
       // A profile that was opened with its PIN has no refresh token: it is
       // signed in for the hour that its access token lasts.
       if (tokens.access_token) {
@@ -359,8 +363,9 @@
     ]);
     clearTimeout(capTimer);
     api.setUser(null);
-    // Signed out on both servers: the next sign-in is on the main one.
-    if ($atHome !== null) {
+    // Signed out on both servers. Where to sign in next is decided anew: on the
+    // main one, or on the box at home when that can't be reached.
+    if (desktop && ($atHome !== null || (await homeKnown().catch(() => false)))) {
       reloadApp();
       return;
     }
@@ -427,7 +432,7 @@
 
   // Re-read user info on every navigation so isAdmin updates after login.
   let signedIn = false;
-  $: if (path) {
+  $: if (path || $started) {
     const u = api.getUser();
     if (u) {
       currentUsername = u.username;

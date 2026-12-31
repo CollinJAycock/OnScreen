@@ -292,7 +292,11 @@ something plays.
 
 - Only one of the two ever renews a sign-in, because two uses of one refresh token end all of
   somebody's sessions: the page renews the one of the server that it shows, and the native part
-  the main server's while the box is shown.
+  the main server's while the box is shown. When the answer to a renewal is lost, the native
+  part tries again for up to 90 seconds: for two minutes the server only refuses a token that was
+  used already, and later that ends all of somebody's sessions. After that the sign-in isn't used
+  again, also not after a restart, and people sign in on the main server anew. The app doesn't start a renewal while it closes, or while the Xbox suspends
+  it. That a computer is going to sleep, the desktop app doesn't know.
 - **In the desktop app** the page is part of the app and talks to a server by its address. So a
   change is a reload with another address and the other sign-in, both of which stay in the
   system's keychain (`clients/desktop/src-tauri/src/home.rs`, `web/src/lib/home.ts`).
@@ -306,12 +310,35 @@ something plays.
 - **One person at a time:** when somebody else signs in on one of the two servers, or opens a
   child's profile with its PIN, the sign-in on the other is dropped. So there is no parent's
   account left to end up in.
-- **The box proves itself again** before anything with a token goes there, at most 10 seconds
-  after the last time: a laptop wakes up in another network, where somebody else's device has the
-  address.
+- **Without a sign-in** the app still knows the box: its id, its key and its addresses, but no
+  token. A PIN's session ends after an hour, and people sign out, and either can happen without
+  internet. When the main server gives no answer then and the box proves itself, the app opens
+  the box where one can sign in, and goes back once the main server answers. Only "Change
+  server" makes it forget the box, or the main server saying that there is none.
 - **A box that says nothing any more** (its plug was pulled) is left when a request has had no
-  answer for 3 seconds and it doesn't prove itself within 3 more. On the main server the app
-  looks for the box again every 5 minutes, and moves when the user is on Home.
+  answer for 3 seconds and it doesn't prove itself within 3 more. The main server is left when a
+  request got no answer and it doesn't say within 3 seconds that it is there; if it does, the
+  app moves to the box the next time that the user is on Home. It looks for the box again every
+  5 minutes. A film, a channel or music that plays is never interrupted. A paused queue, an open
+  book or a form that somebody has typed into keep the app where it is only as long as that
+  server answers.
+- **The box proves itself again** before the app sends it a token, at most 10 seconds after the
+  last time: a laptop wakes up in another network, where somebody else's device has the address.
+  That goes for the requests of the page and of the native part, for the event stream, for every
+  request of the desktop app's own music player, and for the playlists and segments of a film
+  that comes in pieces (HLS). What the web view loads by itself can't be asked first. When the
+  page notices that it slept or that the network changed, it takes the pictures that aren't
+  there yet out of the page until the box has proven itself. What remains, and can reach another
+  device at that address:
+  - a film, an audiobook, or music outside the desktop app's own player, that the web view plays
+    from the file itself: it goes on asking for the next part of the file;
+  - pictures that the page adds just then, and those that are a background (the large picture
+    behind a title, the previews in the seek bar);
+  - whatever the web view asks for before the page has noticed: up to 2 seconds after waking up.
+
+  These requests have a token in their address. It is good for a day at most, for the pictures,
+  the streams and the notifications of this person on this box, and changes nothing there. The
+  sign-in itself is never in them.
 
 **When a device can't reach the box** it isn't worse off than without one, but has nothing when
 the internet is down. So it isn't kept quiet: a device that is in the same home and gets no

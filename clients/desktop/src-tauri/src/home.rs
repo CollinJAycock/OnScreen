@@ -20,6 +20,10 @@
 //! its PIN), the sign-in on the other is dropped, so a change never ends up in
 //! the parent's account.
 //!
+//! What is known about the box outlives the sign-ins, without any token: people
+//! can sign in there when the internet is down. Only a change of the main server
+//! forgets it, or that server saying that there is no box.
+//!
 //! [`Home`] is all of it but the storage ([`Vault`]) and the window. The
 //! desktop UI drives it through the commands in lib.rs, the TV app through
 //! tv_home.rs.
@@ -38,11 +42,24 @@ pub const BUSY_WAIT: Duration = Duration::from_secs(3);
 /// with (internal/linkshare/home.go).
 const PROOF: &str = "onscreen outpost at home\n";
 const REQUEST_WAIT: Duration = Duration::from_secs(20);
-const MAIN_WAIT: Duration = Duration::from_secs(5);
+/// How long the main server has to say that it is there.
+const MAIN_WAIT: Duration = Duration::from_secs(3);
+/// Apart from the time for the answer: what never got through was never used.
+const CONNECT_WAIT: Duration = Duration::from_secs(10);
 const SIGN_IN_TRIES: u32 = 20;
 /// The main server's sign-in is renewed after this long while the box is used.
 /// It lasts 30 days, and each renewal is a chance to lose the answer.
 const RENEW_AFTER_MS: u64 = 24 * 60 * 60 * 1000;
+/// A renewal whose answer didn't come is tried again after these, all within
+/// the two minutes in which the server only refuses a token that was used
+/// already (refreshReuseGrace, cmd/server/auth_service.go). Later it takes that
+/// for theft, and signs the user out on every device.
+#[cfg(not(test))]
+const RENEW_AGAIN: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(25)];
+#[cfg(test)]
+const RENEW_AGAIN: [Duration; 3] = [Duration::from_millis(10); 3];
+/// Until when a token whose renewal had no answer may be used once more.
+const RENEW_GRACE_MS: u64 = 90 * 1000;
 /// How long an access token is sure to work (it lasts an hour).
 const ACCESS_MS: u64 = 50 * 60 * 1000;
 /// How long the box is left alone after the page couldn't use it, although it
@@ -50,12 +67,17 @@ const ACCESS_MS: u64 = 50 * 60 * 1000;
 const AVOID: Duration = Duration::from_secs(10 * 60);
 /// How long a proof is good for: a laptop that slept may be somewhere else.
 const PROOF_MS: u64 = 10_000;
+/// The longest that closing the app waits for a renewal.
+const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
 /// Settings of this module: the box, and what this device told about it.
 pub const NOTE_BOX: &str = "home_box";
 const NOTE_DEVICE: &str = "home_device_id";
 const NOTE_MISSED: &str = "home_missed";
 const NOTE_LAST: &str = "home_last";
+/// Since when the main server's sign-in is being renewed: there until the
+/// answer is, so an app that was closed meanwhile knows.
+const NOTE_RENEWING: &str = "home_renewing";
 
 /// Which of the two servers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,9 +194,21 @@ pub struct Start {
     /// The name of the box, when that is what the page starts on.
     #[serde(rename = "box")]
     pub box_name: Option<String>,
-    /// The last page was the other server's: `user` is who is signed in on this one.
+    /// The last page was the other server's.
     pub changed: bool,
+    /// Who is signed in on this one, when that isn't what the page thinks: after
+    /// a change, and always on the box.
     pub user: Option<User>,
+}
+
+/// What came of looking for the box, or of a server that gives no answer.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Check {
+    /// The one to change to now.
+    pub to: Option<Slot>,
+    /// The main server is shown and answers, and the box can be used as well:
+    /// a good moment is soon enough.
+    pub later: bool,
 }
 
 struct State {
@@ -195,6 +229,12 @@ struct State {
     /// When the box that is shown proved itself last. By the clock and not an
     /// Instant, which on Linux doesn't count while the computer sleeps.
     proven_at: u64,
+    /// The app is closing: nothing is renewed any more.
+    closing: bool,
+    /// The main server ended the sign-ins, or the box is another one now, and
+    /// the page of the old one is still there, under a film: what it renews
+    /// doesn't count any more.
+    over: bool,
 }
 
 pub struct Home<V: Vault> {
@@ -214,6 +254,9 @@ pub struct Home<V: Vault> {
 enum Renewed {
     Yes(SignIn),
     Rejected,
+    /// The answer was lost, and the old token is of no use any more. That is
+    /// over on this device, and nowhere else.
+    Lost,
     /// No verdict: offline, a time-out, a server that is starting.
     Failed,
 }
@@ -234,6 +277,8 @@ impl<V: Vault> Home<V> {
             avoid_until: None,
             refused: false,
             proven_at: 0,
+            closing: false,
+            over: false,
         };
         Home { vault, device, allowed, state: Mutex::new(state), renewing: Mutex::new(()), looking: Mutex::new(()) }
     }
@@ -252,15 +297,13 @@ impl<V: Vault> Home<V> {
 
     /// The address of the server that the page shows.
     pub fn active_server(&self) -> Option<String> {
-        let at_home = {
-            let s = self.state();
-            (s.active == Slot::Box).then(|| s.box_at.clone()).flatten()
-        };
-        at_home.or_else(|| self.vault.main_server())
+        self.box_in_use().or_else(|| self.vault.main_server())
     }
 
-    /// Which of the two a server address is, for tokens that came from it.
-    fn slot_of(&self, server: &str) -> Option<Slot> {
+    /// Which of the two a server address is. Tokens come from an address and go
+    /// to one, so it says whose they are, and not what this module takes for
+    /// the server that is shown.
+    pub fn slot_of(&self, server: &str) -> Option<Slot> {
         let origin = |u: &str| url::Url::parse(u).ok().map(|u| u.origin());
         let from = origin(server)?;
         if self.state().box_at.as_deref().and_then(origin).as_ref() == Some(&from) {
@@ -281,31 +324,62 @@ impl<V: Vault> Home<V> {
         same && !main.refresh.is_empty() && !at_home.refresh.is_empty()
     }
 
-    /// Which of the two to use now. Without a box nothing is asked, and it
-    /// costs no time.
-    fn choose(&self, wait: Duration) -> Slot {
-        let Some(b) = self.known_box() else { return Slot::Main };
-        if !self.same_person() {
-            // A child's profile that was opened on the box stays there, whether
-            // it answers or not: the main server has nobody signed in then.
-            let stays = self.active() == Slot::Box && self.vault.sign_in(Slot::Box).is_some();
-            return if stays { Slot::Box } else { Slot::Main };
+    fn box_in_use(&self) -> Option<String> {
+        let s = self.state();
+        (s.active == Slot::Box).then(|| s.box_at.clone()).flatten()
+    }
+
+    /// Where the box is. The address in use comes first: another one that works
+    /// as well is no reason to change.
+    fn find_box(&self, b: &HomeBox, wait: Duration) -> bool {
+        let found = find(b, wait, self.allowed, self.box_in_use().as_deref());
+        let ok = found.is_some();
+        if ok {
+            self.state().found_at = found;
         }
+        ok
+    }
+
+    /// Which of the two to use. Without a box nothing is asked, and it costs no
+    /// time. `leave`: also when somebody's only sign-in is on the box, and that
+    /// gives no answer.
+    fn choose(&self, wait: Duration, leave: bool) -> Slot {
+        let Some(b) = self.known_box() else { return Slot::Main };
         if self.state().avoid_until.is_some_and(|t| Instant::now() < t) {
             return Slot::Main;
         }
-        match find(&b, wait, self.allowed) {
-            Some(at) => {
-                self.state().found_at = Some(at);
-                Slot::Box
+        match (self.vault.sign_in(Slot::Main), self.vault.sign_in(Slot::Box)) {
+            (Some(_), Some(_)) if self.same_person() && self.find_box(&b, wait) => Slot::Box,
+            (Some(_), Some(_)) => Slot::Main,
+            // Only there: a child's profile that was opened with its PIN, or
+            // somebody who signed in without internet. They stay with the box.
+            (None, Some(_)) if self.find_box(&b, wait) => Slot::Box,
+            (None, Some(_)) if !leave && self.active() == Slot::Box => Slot::Box,
+            (None, Some(_)) => Slot::Main,
+            // Nobody is signed in on the box. People can do that there when the
+            // main server can't be reached.
+            (_, None) => {
+                // Both at once, but a main server that is there isn't kept waiting.
+                let (other, allowed, first) = (b.clone(), self.allowed, self.box_in_use());
+                let there = std::thread::spawn(move || find(&other, FIND_WAIT, allowed, first.as_deref()));
+                if self.main_answers() {
+                    return Slot::Main;
+                }
+                match there.join().ok().flatten() {
+                    Some(at) => {
+                        self.state().found_at = Some(at);
+                        Slot::Box
+                    }
+                    None => Slot::Main,
+                }
             }
-            None => Slot::Main,
         }
     }
 
     /// Choose, and go by it from now on.
     pub fn decide(&self) {
-        let to = self.choose(FIND_WAIT);
+        self.settle_renewal();
+        let to = self.choose(FIND_WAIT, true);
         self.set_active(to);
     }
 
@@ -318,21 +392,25 @@ impl<V: Vault> Home<V> {
         }
         let active = self.active();
         let was = if self.vault.note(NOTE_LAST).is_some() { Slot::Box } else { Slot::Main };
-        if was != active {
+        let changed = was != active;
+        if changed {
             self.vault.set_note(NOTE_LAST, (active == Slot::Box).then_some(json!(true)));
         }
+        let says_who = changed || active == Slot::Box;
         Start {
             server: self.active_server(),
             box_name: self.box_name(),
-            changed: was != active,
-            user: (was != active).then(|| self.vault.sign_in(active).and_then(|s| s.user)).flatten(),
+            changed,
+            user: says_who.then(|| self.vault.sign_in(active).and_then(|s| s.user)).flatten(),
         }
     }
 
     /// The same where the box isn't used: the desktop UI under TV mode, which
-    /// has a TV app that does.
-    pub fn start_on_main(&self) -> Start {
-        Start { server: self.vault.main_server(), box_name: None, changed: false, user: None }
+    /// has a TV app that does. `choosing`: it is there to enter another server.
+    /// Then nobody is signed in on it: a sign-in that is over would lead from
+    /// there to the sign-in page, and so back to the TV app.
+    pub fn start_on_main(&self, choosing: bool) -> Start {
+        Start { server: self.vault.main_server(), box_name: None, changed: choosing, user: None }
     }
 
     /// Where the box was found last.
@@ -346,11 +424,20 @@ impl<V: Vault> Home<V> {
     }
 
     fn set_active(&self, to: Slot) {
-        let mut s = self.state();
-        if to == Slot::Box && s.found_at.is_some() {
-            s.box_at = s.found_at.clone();
+        {
+            let mut s = self.state();
+            if to == Slot::Box && s.found_at.is_some() && s.found_at != s.box_at {
+                s.box_at = s.found_at.clone();
+                s.proven_at = 0;
+            }
+            s.active = if to == Slot::Box && s.box_at.is_none() { Slot::Main } else { to };
+            s.over = false;
         }
-        s.active = if to == Slot::Box && s.box_at.is_none() { Slot::Main } else { to };
+        // The page would use a token that maybe was renewed, and not at once.
+        if to == Slot::Main && self.vault.note(NOTE_RENEWING).is_some() {
+            self.vault.keep(Slot::Main, None);
+            self.vault.set_note(NOTE_RENEWING, None);
+        }
     }
 
     /// Whether the main server can be reached, for a page that comes from it.
@@ -359,33 +446,43 @@ impl<V: Vault> Home<V> {
         call("GET", &format!("{server}/api/v1/system/capabilities"), None, None, MAIN_WAIT).is_ok_and(|r| r.status == 200)
     }
 
-    /// The server that is shown gives no answer, or the network changed: the
-    /// one to change to, if it isn't the one that is shown.
-    pub fn check(&self) -> Option<Slot> {
-        let to = self.choose(if self.active() == Slot::Box { BUSY_WAIT } else { FIND_WAIT });
-        let s = self.state();
-        let moved = to == Slot::Box && s.found_at.is_some() && s.found_at != s.box_at;
-        (to != s.active || moved).then_some(to)
+    /// The server that is shown gave no answer (`silent`), or it is time to look
+    /// whether the box is there. One request that failed says little about the
+    /// main server: the app leaves it only when it doesn't answer this either.
+    pub fn check(&self, silent: bool) -> Check {
+        let shown = self.active();
+        let to = self.choose(if shown == Slot::Box { BUSY_WAIT } else { FIND_WAIT }, false);
+        if shown == Slot::Box {
+            let s = self.state();
+            let moved = to == Slot::Box && s.found_at.is_some() && s.found_at != s.box_at;
+            return Check { to: (to != shown || moved).then_some(to), later: false };
+        }
+        if to != Slot::Box {
+            return Check::default();
+        }
+        // With a sign-in on the box alone there is nothing to stay for, and
+        // without one the main server was asked already.
+        let both = self.vault.sign_in(Slot::Main).is_some() && self.vault.sign_in(Slot::Box).is_some();
+        let gone = !both || (silent && !self.main_answers());
+        Check { to: gone.then_some(Slot::Box), later: !gone }
     }
 
     /// Whether the box that is shown is still what is at its address. Asked
     /// before anything with a token goes there: a laptop wakes up in another
     /// network, where the address is somebody else's.
     pub fn proves_now(&self, wait: Duration) -> bool {
-        let at = {
-            let s = self.state();
-            match (&s.box_at, s.active) {
-                (Some(at), Slot::Box) => at.clone(),
-                _ => return true, // the main server
-            }
-        };
+        let Some(at) = self.state().box_at.clone() else { return true };
         let ok = self.known_box().is_some_and(|b| unhex(&b.key).is_some_and(|k| proves(&at, &k, &b.person, wait)));
         self.state().proven_at = if ok { now_ms() } else { 0 };
         ok
     }
 
-    /// The same, if it hasn't done so a few seconds ago.
-    pub fn proven(&self) -> bool {
+    /// The same before a request for `url`, unless it has done so a few seconds
+    /// ago. True for anything that isn't on the box.
+    pub fn may_ask(&self, url: &str) -> bool {
+        if self.slot_of(url) != Some(Slot::Box) {
+            return true;
+        }
         let age = now_ms().checked_sub(self.state().proven_at);
         age.is_some_and(|a| a < PROOF_MS) || self.proves_now(BUSY_WAIT)
     }
@@ -401,13 +498,22 @@ impl<V: Vault> Home<V> {
     /// of its own under way any more, and this waits for the one that this
     /// module may have.
     pub fn change(&self, to: Slot) -> Result<(), &'static str> {
-        if to == Slot::Box && !self.same_person() {
+        // With nobody signed in on one of the two there is nobody to mix up.
+        let both = self.vault.sign_in(Slot::Main).is_some() && self.vault.sign_in(Slot::Box).is_some();
+        if to == Slot::Box && both && !self.same_person() {
             return Err("not the same person on both servers");
         }
         let _mine = self.renewing.lock().unwrap_or_else(PoisonError::into_inner);
         self.set_active(to);
         self.state().settled = true;
         if self.active() == to { Ok(()) } else { Err("the box isn't there") }
+    }
+
+    /// The box doesn't know the sign-in any more. The next page starts where
+    /// one can sign in: on the main server, or there when that can't be reached.
+    pub fn leave_refused(&self) {
+        self.refused_by_box();
+        self.state().settled = false;
     }
 
     /// The page couldn't use the box, although it had proven itself: a build
@@ -427,10 +533,15 @@ impl<V: Vault> Home<V> {
     }
 
     pub fn keep(&self, slot: Slot, sign_in: &SignIn) {
-        if slot == Slot::Box && self.known_box().is_none() {
+        if slot == Slot::Box && (self.known_box().is_none() || self.state().over) {
             return; // forgotten meanwhile
         }
         self.vault.keep(slot, Some(sign_in));
+        if slot == Slot::Main {
+            self.vault.set_note(NOTE_RENEWING, None);
+        } else {
+            self.state().refused = false; // signed in there by hand
+        }
         // One person at a time (see the top of this file).
         let other = if slot == Slot::Main { Slot::Box } else { Slot::Main };
         if sign_in.person().is_some() {
@@ -455,7 +566,7 @@ impl<V: Vault> Home<V> {
             let server = match slot {
                 Slot::Main => main,
                 // The box has to prove itself first, as always.
-                Slot::Box => known.and_then(|b| find(&b, FIND_WAIT, allowed)),
+                Slot::Box => known.and_then(|b| find(&b, FIND_WAIT, allowed, None)),
             };
             if let Some(server) = server {
                 let body = json!({ "refresh_token": sign_in.refresh });
@@ -471,26 +582,33 @@ impl<V: Vault> Home<V> {
     }
 
     /// Signed out on both, by the user. The page has ended the session of the
-    /// server it shows; this ends the other.
-    pub fn sign_out(&self) {
-        let other = if self.active() == Slot::Main { Slot::Box } else { Slot::Main };
-        {
-            // A renewal that is under way replaces what would be ended here.
-            let _mine = self.renewing.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(o) = self.vault.sign_in(other) {
-                self.end(other, o);
-            }
+    /// server that it shows, which it names; this ends the other. True: there
+    /// is a box, where people can sign in too.
+    pub fn sign_out(&self, shown: Option<Slot>) -> bool {
+        let other = if shown.unwrap_or(self.active()) == Slot::Main { Slot::Box } else { Slot::Main };
+        // A renewal that is under way replaces what would be ended here.
+        let _mine = self.renewing.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(o) = self.vault.sign_in(other) {
+            self.end(other, o);
         }
-        self.forget_all();
+        self.drop_sign_ins();
+        self.known_box().is_some()
     }
 
-    /// The main server's sign-in is over, and with it everything about the box.
-    pub fn forget_all(&self) {
-        self.forget_box();
+    /// The main server's sign-in is over, and the one on the box goes with it.
+    pub fn drop_sign_ins(&self) {
+        self.vault.keep(Slot::Box, None);
         self.vault.keep(Slot::Main, None);
+        self.vault.set_note(NOTE_RENEWING, None);
         // Whoever signs in next starts afresh.
         let mut s = self.state();
-        (s.told, s.refused, s.avoid, s.avoid_until) = (false, false, AVOID, None);
+        (s.told, s.refused, s.over, s.avoid, s.avoid_until) = (false, false, false, AVOID, None);
+    }
+
+    /// Another main server: nothing is left of this one, or of its box.
+    pub fn forget_all(&self) {
+        self.forget_box();
+        self.drop_sign_ins();
     }
 
     /// Forget the box and the sign-in there.
@@ -500,6 +618,27 @@ impl<V: Vault> Home<V> {
             self.vault.keep(Slot::Box, None);
         }
         self.state().found_at = None;
+    }
+
+    /// The app is closing. A renewal that is under way gets its answer, if that
+    /// comes soon, and none starts any more.
+    pub fn close(&self) {
+        self.state().closing = true;
+        let until = Instant::now() + CLOSE_WAIT;
+        while self.renewing.try_lock().is_err() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The app was closed, or the computer slept, while the main server's
+    /// sign-in was being renewed. Within the grace the old token may be used
+    /// once more; later that would sign the user out on every device.
+    fn settle_renewal(&self) {
+        let Some(since) = self.vault.note(NOTE_RENEWING).and_then(|v| v.as_u64()) else { return };
+        if now_ms().checked_sub(since).is_none_or(|ago| ago >= RENEW_GRACE_MS) {
+            self.vault.keep(Slot::Main, None);
+            self.vault.set_note(NOTE_RENEWING, None);
+        }
     }
 
     // ── Asking the main server ──────────────────────────────────────────────
@@ -518,6 +657,7 @@ impl<V: Vault> Home<V> {
     /// however long the box is used.
     pub fn look_from_box(&self) -> Look {
         let _one = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
+        self.settle_renewal();
         let (Some(mut main), Some(server)) = (self.vault.sign_in(Slot::Main), self.vault.main_server()) else {
             return Look::default();
         };
@@ -532,7 +672,7 @@ impl<V: Vault> Home<V> {
             main = match self.renew_main(&server) {
                 Renewed::Yes(s) => s,
                 Renewed::Rejected => return self.main_is_over(),
-                Renewed::Failed => return Look::default(),
+                Renewed::Lost | Renewed::Failed => return Look::default(),
             };
         }
         let mut answer = ask(&server, &main.access);
@@ -540,7 +680,7 @@ impl<V: Vault> Home<V> {
             main = match self.renew_main(&server) {
                 Renewed::Yes(s) => s,
                 Renewed::Rejected => return self.main_is_over(),
-                Renewed::Failed => return Look::default(),
+                Renewed::Lost | Renewed::Failed => return Look::default(),
             };
             answer = ask(&server, &main.access);
         }
@@ -558,34 +698,81 @@ impl<V: Vault> Home<V> {
     }
 
     fn main_is_over(&self) -> Look {
-        self.forget_all();
+        self.drop_sign_ins();
+        self.state().over = true;
         Look { signed_out: true, leave: true, ..Look::default() }
     }
 
     /// Only while the box is shown: otherwise the page does it.
     fn renew_main(&self, server: &str) -> Renewed {
-        let _mine = self.renewing.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.active() != Slot::Box {
+        // One that is down, or hangs, gets no chance to lose the answer.
+        if !self.main_answers() {
             return Renewed::Failed;
         }
+        let mut waits = RENEW_AGAIN.iter();
+        // The answer to an earlier try was lost, so the server may have renewed it.
+        let mut doubtful = self.vault.note(NOTE_RENEWING).is_some();
+        loop {
+            match self.try_renewal(server, &mut doubtful) {
+                Some(done) => return done,
+                None => match waits.next() {
+                    Some(wait) => std::thread::sleep(*wait),
+                    // Not again before it is known what became of it: see settle_renewal.
+                    None => return Renewed::Failed,
+                },
+            }
+        }
+    }
+
+    /// None: no answer, and maybe the server has renewed it.
+    fn try_renewal(&self, server: &str, doubtful: &mut bool) -> Option<Renewed> {
+        // Not across the waits: the page may change servers meanwhile, and
+        // then it is the page's to renew.
+        let _mine = self.renewing.lock().unwrap_or_else(PoisonError::into_inner);
+        self.settle_renewal();
+        if self.active() != Slot::Box || self.state().closing {
+            return Some(Renewed::Failed);
+        }
         // Read under the lock: what was read before may have been used since.
-        let Some(old) = self.vault.sign_in(Slot::Main).filter(|s| !s.refresh.is_empty()) else { return Renewed::Failed };
+        let Some(old) = self.vault.sign_in(Slot::Main).filter(|s| !s.refresh.is_empty()) else { return Some(Renewed::Lost) };
+        if self.vault.note(NOTE_RENEWING).is_none() {
+            self.vault.set_note(NOTE_RENEWING, Some(json!(now_ms())));
+        }
         let body = json!({ "refresh_token": old.refresh });
-        match call("POST", &format!("{server}/api/v1/auth/refresh"), None, Some(&body), REQUEST_WAIT) {
+        let answer = call("POST", &format!("{server}/api/v1/auth/refresh"), None, Some(&body), REQUEST_WAIT);
+        let done = match answer {
             // Later than the old one whatever the clock does: the page goes by it.
-            Ok(r) if r.status == 200 => match SignIn::from_pair(&r.data(), now_ms().max(old.at + 1)) {
+            Ok(r) if r.status == 200 && r.json => match SignIn::from_pair(&r.data(), now_ms().max(old.at + 1)) {
                 Some(new) => {
                     self.vault.keep(Slot::Main, Some(&new));
                     Renewed::Yes(new)
                 }
-                // Renewed, and the answer was lost on the way. To use the old
-                // one again would sign the user out on every device.
-                None if r.json => Renewed::Rejected,
-                None => Renewed::Failed, // the page of a hotel's Wi-Fi
+                None => {
+                    *doubtful = true;
+                    return None;
+                }
             },
+            // The server renewed it at an earlier try, and refuses the old one now.
+            Ok(r) if r.status == 401 && r.own_error() && *doubtful => {
+                self.vault.keep(Slot::Main, None);
+                Renewed::Lost
+            }
             Ok(r) if (r.status == 401 || r.status == 403) && r.own_error() => Renewed::Rejected,
-            _ => Renewed::Failed,
-        }
+            // An answer, and none about the token; or it wasn't even sent.
+            Ok(_) => {
+                if *doubtful {
+                    return None;
+                }
+                Renewed::Failed
+            }
+            Err(e) if !*doubtful && not_sent(&e) => Renewed::Failed,
+            Err(_) => {
+                *doubtful = true;
+                return None;
+            }
+        };
+        self.vault.set_note(NOTE_RENEWING, None);
+        Some(done)
     }
 
     fn learn(&self, homes: Vec<HomeAnswer>, main: &SignIn) -> Look {
@@ -598,12 +785,14 @@ impl<V: Vault> Home<V> {
             .or_else(|| homes.first());
         let Some(h) = h else {
             self.forget_box();
+            self.state().over = shown;
             return Look { leave: shown, ..Look::default() };
         };
         // Another box, or one that was set up again.
         let replaced = known.as_ref().is_some_and(|k| k.key != h.at.key);
         if replaced {
             self.forget_box();
+            self.state().over = shown;
         }
         let person = main.person().map(String::from).unwrap_or_default();
         let b = HomeBox { person: person.clone(), ..h.at.clone() };
@@ -616,7 +805,7 @@ impl<V: Vault> Home<V> {
         if h.near == Some(false) || person.is_empty() || main.refresh.is_empty() {
             return Look::default();
         }
-        let Some(at) = find(&b, 2 * FIND_WAIT, self.allowed) else {
+        let Some(at) = find(&b, 2 * FIND_WAIT, self.allowed, None) else {
             // Whoever looks after the box sees which device can't reach it.
             if !self.state().told && !h.at.addresses.is_empty() {
                 self.tell(&h.at, false, main);
@@ -632,9 +821,12 @@ impl<V: Vault> Home<V> {
                 return Look::default();
             }
             let Some(new) = self.sign_in(&at, &h.at.id, main) else { return Look::default() };
-            // Who is signed in on the main server may have changed meanwhile.
+            // Who is signed in on the main server may have changed meanwhile, or
+            // somebody signed out: not between the question and the answer.
+            let mine = self.renewing.lock().unwrap_or_else(PoisonError::into_inner);
             let still = self.vault.sign_in(Slot::Main).is_some_and(|m| m.person() == new.person() && !m.refresh.is_empty());
             if !still || new.person() != Some(person.as_str()) {
+                drop(mine);
                 let body = json!({ "refresh_token": new.refresh });
                 let _ = call("POST", &format!("{at}/api/v1/auth/logout"), Some(&new.access), Some(&body), REQUEST_WAIT);
                 return Look::default();
@@ -697,23 +889,36 @@ const POLL_WAIT: Duration = Duration::from_secs(1);
 #[cfg(test)]
 const POLL_WAIT: Duration = Duration::from_millis(5);
 
-/// The first of its addresses at which the box answers.
-fn find(b: &HomeBox, wait: Duration, allowed: fn(&str) -> bool) -> Option<String> {
+/// An address at which the box answers: `first` if it does so there in time,
+/// and otherwise the quickest of the others.
+fn find(b: &HomeBox, wait: Duration, allowed: fn(&str) -> bool, first: Option<&str>) -> Option<String> {
     let key = unhex(&b.key)?;
     let (tx, rx) = mpsc::channel();
+    let mut first = first.filter(|f| b.addresses.iter().any(|a| a == f));
     for at in b.addresses.iter().filter(|a| allowed(a)).cloned() {
         let (tx, key, person) = (tx.clone(), key, b.person.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(proves(&at, &key, &person, wait).then_some(at));
+            let ok = proves(&at, &key, &person, wait);
+            let _ = tx.send((at, ok));
         });
     }
     drop(tx);
     let end = Instant::now() + wait;
+    let mut other = None;
     loop {
         match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-            Ok(Some(at)) => return Some(at),
-            Ok(None) => {}
-            Err(_) => return None, // all of them said no, or the time is up
+            Ok((at, true)) if first.is_none_or(|f| f == at) => return Some(at),
+            Ok((at, true)) => {
+                other.get_or_insert(at);
+            }
+            Ok((at, false)) if first == Some(at.as_str()) => {
+                if other.is_some() {
+                    return other;
+                }
+                first = None;
+            }
+            Ok(_) => {}
+            Err(_) => return other, // all of them have answered, or the time is up
         }
     }
 }
@@ -755,6 +960,21 @@ fn ask(server: &str, access: &str) -> Result<Reply, ureq::Error> {
     call("GET", &format!("{server}/api/v1/outposts/home"), Some(access), None, REQUEST_WAIT)
 }
 
+/// The request didn't get as far as the server.
+fn not_sent(e: &ureq::Error) -> bool {
+    use std::io::ErrorKind::{ConnectionRefused, HostUnreachable, NetworkUnreachable};
+    match e {
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::Tls(_) | ureq::Error::Rustls(_) => true,
+        ureq::Error::Timeout(ureq::Timeout::Resolve | ureq::Timeout::Connect) => true,
+        ureq::Error::Io(io) => {
+            matches!(io.kind(), ConnectionRefused | HostUnreachable | NetworkUnreachable)
+                || io.get_ref().is_some_and(|inner| inner.is::<rustls::Error>())
+                || crate::is_dns_failure(io)
+        }
+        _ => false,
+    }
+}
+
 struct Reply {
     status: u16,
     /// It says that it is JSON.
@@ -778,7 +998,11 @@ impl Reply {
 /// somewhere else, and an error status is an answer like any other. A body
 /// that isn't JSON is none.
 fn call(method: &str, url: &str, bearer: Option<&str>, body: Option<&Value>, wait: Duration) -> Result<Reply, ureq::Error> {
-    let mut config = crate::tls::agent_builder().max_redirects(0).http_status_as_error(false).timeout_global(Some(wait));
+    let mut config = crate::tls::agent_builder()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_connect(Some(wait.min(CONNECT_WAIT)))
+        .timeout_global(Some(wait));
     // Plain http is only ever used in the home's own network, which a proxy
     // from the environment is somewhere outside of.
     if url.starts_with("http://") {

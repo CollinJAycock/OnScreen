@@ -5,6 +5,7 @@
   import Hls from 'hls.js';
   import { hlsWorkerUrl } from '#lib/hlsWorker.ts';
   import { liveTvApi, type LiveTVChannel, type LiveTVNowNext } from '#lib/api.ts';
+  import { hlsProof } from '#lib/serverProof.ts';
   import { t, i18n } from '#lib/i18n/index.svelte.ts';
 
   $: id = $page.params.id!;
@@ -103,6 +104,7 @@
       hls = new Hls({
         // Transmux in a Web Worker, off the UI thread (#lib/hlsWorker).
         workerPath: hlsWorkerUrl,
+        ...hlsProof(),
         liveDurationInfinity: true,
         lowLatencyMode: false,
         liveSyncDurationCount: isBroadcast ? 2 : 4,

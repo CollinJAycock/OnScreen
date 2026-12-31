@@ -13,10 +13,10 @@
 // it came from.
 import { get, writable } from 'svelte/store';
 import {
-  api, ApiRequestError, lastAnswerAt, NO_SUCH_PATH_CODE, noteAnswer, onNoAnswer, onRefused, onSlowAnswer, waitForTokensKept,
+  answersSoFar, api, ApiRequestError, NO_SUCH_PATH_CODE, noteAnswer, onNoAnswer, onRefused, onSignOut, onSlowAnswer, waitForTokensKept,
 } from '#lib/api.ts';
 import { homeChange, homeCheck, homeLook, homeProven, homeStart, reloadApp, reloadPage, type HomeAnswer } from '#lib/native.ts';
-import { onBeforeRequest, type ProofWanted } from '#lib/serverProof.ts';
+import { holdPictures, onBeforeRequest, type ProofWanted } from '#lib/serverProof.ts';
 import { audio } from '#lib/stores/audio.ts';
 import { page } from '#lib/stores/page.svelte.ts';
 
@@ -30,6 +30,11 @@ export const LOOK_AGAIN_MS = 6 * 60 * 60_000;
 export const LOOK_BACK_MS = 5 * 60_000;
 /** Music that is paused may go on, so its queue isn't dropped at once. */
 export const PAUSED_MS = 10 * 60_000;
+/** Music that says it plays, and doesn't get on for so long, doesn't. */
+export const STALLED_MS = 20_000;
+/** A page that hasn't run for so long was asleep, and the computer with it. */
+const ASLEEP_MS = 30_000;
+const TICK_MS = 2_000;
 /** How long the box's proof is good for. */
 export const PROOF_MS = 10_000;
 /** How long it may take: a box that is only busy isn't given up, and for what
@@ -51,9 +56,9 @@ export const atHome = writable<string | null>(null);
  *  null before one was picked. */
 export async function startServer(): Promise<string | null> {
   const s = await homeStart();
+  // The same person as on the other, but maybe not an admin on both; or nobody.
+  if (s.changed || s.box !== null) api.setUser(s.user);
   if (s.changed) {
-    // The same person, but maybe not an admin on both.
-    api.setUser(s.user);
     api.setViewAs(null);
     sessionStorage.removeItem('onscreen_post_login_redirect'); // it may have an id
   }
@@ -63,13 +68,29 @@ export async function startServer(): Promise<string | null> {
 
 const where = () => get(page).url.pathname;
 
-/** Whether changing now would interrupt something. Only a player has a <video>
- *  on the page; that of a film has its frame while it is still starting. */
+/** Something plays: never changed under it. Only a player has a <video> on the
+ *  page; that of a film has its frame while it is still starting. */
 let quietSince = 0;
-function busy(): boolean {
-  if (document.querySelector('video, .player-container') || api.getViewAs()) return true;
-  const a = get(audio);
-  return a.playing || (a.queue.length > 0 && Date.now() - quietSince < PAUSED_MS);
+let movedAt = 0;
+function playing(): boolean {
+  if (document.querySelector('video, .player-container')) return true;
+  return get(audio).playing && Date.now() - movedAt < STALLED_MS;
+}
+
+/** What the user has typed into a form on this page. */
+let typed: Element | null = null;
+/** Changing now would interrupt something else: music that may go on, a book, a
+ *  form, or what an admin looks at as somebody else. All of it is from the
+ *  server that is shown, so it holds the app only while that answers. */
+function occupied(): boolean {
+  return (
+    playing() ||
+    get(audio).playing || // in a minimised window the page hears of it once a minute
+    api.getViewAs() !== null ||
+    (get(audio).queue.length > 0 && Date.now() - quietSince < PAUSED_MS) ||
+    where().startsWith('/books/') ||
+    (typed instanceof HTMLElement && typed.isConnected)
+  );
 }
 
 type Why = 'refused' | 'unusable';
@@ -85,6 +106,8 @@ let homeward = false;
 /** There is a box with a sign-in; undefined until the main server has said. */
 let usable: boolean | undefined;
 let checkedAt = 0;
+/** The user is signing out: the page doesn't move any more. */
+let ending = false;
 /** Lets the page renew its sign-in again, when it stays after all. */
 let release = () => {};
 
@@ -95,16 +118,17 @@ let release = () => {};
 async function change(toBox: boolean, still: () => boolean, why?: Why, holdMs?: number, samePage = false): Promise<boolean> {
   if (changing) return true;
   changing = true;
+  const go = () => !ending && still();
   release = await api.holdRefresh(holdMs);
   try {
-    if (still()) {
+    if (go()) {
       await homeChange(toBox, why);
-      if (!toBox || still()) {
+      if (!ending && (!toBox || go())) {
         if (samePage) reloadPage();
         else reloadApp();
         return true;
       }
-      await homeChange(false);
+      if (toBox) await homeChange(false);
     }
   } catch {
     // Somebody else is signed in now, or the box was forgotten meanwhile.
@@ -114,12 +138,12 @@ async function change(toBox: boolean, still: () => boolean, why?: Why, holdMs?: 
   return false;
 }
 
-/** The server that is shown gives no answer, or isn't the one any more. */
+/** The server that is shown gave no answer, or isn't the one any more. */
 async function reconsider(): Promise<void> {
   provenAt = 0;
-  if (checking || changing || waiting === 'leave' || !api.getUser()) return;
+  if (checking || changing || ending || waiting === 'leave') return;
   const shown = get(atHome) !== null;
-  if (busy()) {
+  if (playing()) {
     // The box proves itself when nothing plays any more, and is the one in use
     // until then. The main server may answer again by then, and its page stays.
     if (shown) waiting = 'check';
@@ -128,19 +152,18 @@ async function reconsider(): Promise<void> {
   }
   checking = true;
   const from = where();
-  const since = (checkedAt = Date.now());
-  // Went on to something else meanwhile, or it plays by now.
-  const still = () => !busy() && (where() === from || where() === '/');
+  checkedAt = Date.now();
+  const answers = answersSoFar();
+  // Whatever else is on the page came from a server that is gone.
+  const still = () => !playing() && (shown || where() === from || where() === '/');
   try {
-    const to = await homeCheck();
-    if (to === false) {
-      if (lastAnswerAt() > since) return; // only busy: it has answered another request
-      if (busy() || !(await change(false, () => !busy(), undefined, GONE_WAIT_MS))) waiting = 'check';
-    } else if (to && shown) {
-      if (busy() || !(await change(true, () => !busy(), undefined, GONE_WAIT_MS, true))) waiting = 'check';
-    } else if (to && !(still() && (await change(true, still)))) {
-      // If the main server is really gone, the next request says so again.
-      homeward = true;
+    const found = await homeCheck(true);
+    // Only busy, or gone for a moment: it has answered another request.
+    const back = answersSoFar() > answers;
+    if (found.to === null || back) homeward = !shown && (found.later || found.to === 'box');
+    else if (!still() || !(await change(found.to === 'box', still, undefined, shown ? GONE_WAIT_MS : undefined, shown && found.to === 'box'))) {
+      if (shown) waiting = 'check';
+      else homeward = true; // if the main server is really gone, the next request says so again
     }
   } catch {
     // the shell can't say: stay
@@ -151,13 +174,14 @@ async function reconsider(): Promise<void> {
 
 /** The box was found, and the user is on Home. */
 async function goHomeward(): Promise<void> {
-  if (checking || changing) return;
+  if (checking || changing || ending) return;
   homeward = false;
   checking = true;
-  const still = () => where() === '/' && !busy();
+  const still = () => where() === '/' && !occupied();
   try {
     // It may be a while since it was found.
-    if ((await homeCheck()) === true && !(still() && (await change(true, still)))) homeward = true;
+    const found = await homeCheck(false);
+    if ((found.to === 'box' || found.later) && !(still() && (await change(true, still)))) homeward = true;
   } catch {
     // the next time
   } finally {
@@ -172,14 +196,16 @@ function leave(why?: Why): void {
 }
 
 function settle(): void {
-  if (changing || busy()) return;
-  if (waiting === 'leave') {
-    void change(false, () => !busy(), leaveWhy).then((gone) => {
-      if (gone) waiting = null;
-    });
-  } else if (waiting === 'check') {
+  if (changing || ending || playing()) return;
+  if (waiting === 'check') {
     waiting = null;
     void reconsider();
+  } else if (occupied()) {
+    return;
+  } else if (waiting === 'leave') {
+    void change(false, () => !occupied(), leaveWhy).then((gone) => {
+      if (gone) waiting = null;
+    });
   } else if (homeward && where() === '/') void goHomeward();
 }
 
@@ -197,7 +223,8 @@ async function homes(): Promise<HomeAnswer[] | undefined> {
 
 /** Ask the main server about the box. */
 async function look(): Promise<void> {
-  if (looking || changing || !api.getUser() || api.getViewAs()) return;
+  const who = api.getUser()?.user_id;
+  if (looking || changing || ending || !who || api.getViewAs()) return;
   looking = true;
   try {
     const shown = get(atHome) !== null;
@@ -205,6 +232,7 @@ async function look(): Promise<void> {
     if (answer === undefined) return;
     await waitForTokensKept(); // the shell signs in on the box with them
     const r = await homeLook(answer);
+    if (ending || api.getUser()?.user_id !== who) return; // signed out meanwhile
     usable = r.usable;
     if (r.leave) leave();
     else if (!shown) {
@@ -223,7 +251,31 @@ export function leaveBox(): Promise<boolean> {
   return change(false, () => true, 'unusable');
 }
 
+/** Before the user is signed out: the page doesn't move to the other server any
+ *  more, and if it is about to, that is taken back first. */
+async function stopForSignOut(): Promise<void> {
+  ending = true;
+  waiting = null;
+  homeward = false;
+  release(); // the sign-out renews the token once more
+  while (changing) await new Promise((r) => setTimeout(r, 20));
+}
+
 let provenAt = 0;
+/** Pictures that wait until the box has proven itself again. */
+let giveBack: (() => void) | null = null;
+/** After a sleep or a change of network: nothing is loaded from the box, not
+ *  even what the browser loads by itself, as far as the page can help it. */
+function doubt(): void {
+  provenAt = 0;
+  const again = holdPictures();
+  const before = giveBack;
+  giveBack = () => {
+    before?.();
+    again();
+  };
+  proveBox({ fresh: true }).catch(() => {}); // reconsider() takes it from there
+}
 /** Under way, by how long the box has. */
 const proving = new Map<number, Promise<void>>();
 /** Before a request to the box: is it still the box? */
@@ -236,7 +288,11 @@ function proveBox({ fresh, patient }: ProofWanted): Promise<void> {
     asked = homeProven(wait)
       .then((yes) => {
         provenAt = yes ? Date.now() : 0;
-        if (yes) return noteAnswer();
+        if (yes) {
+          giveBack?.();
+          giveBack = null;
+          return noteAnswer();
+        }
         void reconsider();
         throw new TypeError("the box at home isn't at its address");
       })
@@ -249,44 +305,72 @@ function proveBox({ fresh, patient }: ProofWanted): Promise<void> {
 /** Follow the box from now on. Returns what stops it. */
 export function followHome(): () => void {
   let first: ReturnType<typeof setTimeout> | undefined;
-  let playing = false;
+  let sounded = false;
+  let at = '';
+  let path = '';
   const shown = get(atHome) !== null;
   const offAudio = audio.subscribe((a) => {
-    if (playing && !a.playing) quietSince = Date.now();
-    playing = a.playing;
+    if (sounded && !a.playing) quietSince = Date.now();
+    const now = `${a.index} ${a.positionMS}`;
+    if (now !== at || (a.playing && !sounded)) movedAt = Date.now();
+    at = now;
+    sounded = a.playing;
   });
+  const onInput = (e: Event) => (typed = e.target as Element);
+  const onSubmit = () => (typed = null);
+  document.addEventListener('input', onInput);
+  document.addEventListener('submit', onSubmit);
   const offPage = page.subscribe(() => {
+    if (where() !== path) typed = null;
+    path = where();
     if (waiting || homeward) setTimeout(settle, SETTLE_SOON_MS);
     // Once somebody is signed in, and again after the next sign-in.
     if (!api.getUser()) {
       clearTimeout(first);
       first = undefined;
       usable = undefined;
-      homeward = false;
+      homeward = ending = false;
     } else first ??= setTimeout(() => void look(), LOOK_AFTER_MS);
   });
+  let tick = Date.now();
   const timers = [
+    setInterval(() => {
+      const slept = Date.now() - tick > ASLEEP_MS;
+      tick = Date.now();
+      if (slept && shown && !document.hidden) doubt();
+    }, TICK_MS),
     setInterval(() => void look(), LOOK_AGAIN_MS),
     setInterval(settle, SETTLE_MS),
+    setInterval(() => {
+      // Nobody is signed in on the box: that is only for when the main server
+      // can't be reached.
+      if (shown && !api.getUser() && !occupied()) void reconsider();
+    }, SETTLE_MS),
     setInterval(() => {
       if (!shown && first !== undefined && usable !== false) void look();
     }, LOOK_BACK_MS),
   ];
   // The network changed.
   const onOnline = () => {
-    provenAt = 0;
-    if (shown) void reconsider().then(look);
-    else {
+    if (shown) {
+      doubt();
+      void reconsider().then(look);
+    } else {
       homeward = usable !== false;
       settle();
       void look();
     }
   };
   const onOffline = () => {
-    provenAt = 0;
+    if (shown) doubt();
+  };
+  const onVisible = () => {
+    if (shown && !document.hidden) doubt();
   };
   window.addEventListener('online', onOnline);
   window.addEventListener('offline', onOffline);
+  document.addEventListener('visibilitychange', onVisible);
+  onSignOut(stopForSignOut);
   const offNoAnswer = onNoAnswer(() => void reconsider());
   if (shown) {
     onBeforeRequest(proveBox);
@@ -307,6 +391,10 @@ export function followHome(): () => void {
     onRefused(null);
     onSlowAnswer(null);
     onBeforeRequest(null);
+    onSignOut(null);
+    document.removeEventListener('input', onInput);
+    document.removeEventListener('submit', onSubmit);
+    document.removeEventListener('visibilitychange', onVisible);
     clearTimeout(first);
     timers.forEach(clearInterval);
     window.removeEventListener('online', onOnline);
@@ -316,10 +404,10 @@ export function followHome(): () => void {
 
 /** Test hook. */
 export function resetHome(): void {
-  changing = looking = checking = homeward = false;
-  waiting = null;
+  changing = looking = checking = homeward = ending = false;
+  waiting = typed = giveBack = null;
   leaveWhy = usable = undefined;
-  quietSince = checkedAt = provenAt = 0;
+  quietSince = movedAt = checkedAt = provenAt = 0;
   proving.clear();
   release();
   atHome.set(null);

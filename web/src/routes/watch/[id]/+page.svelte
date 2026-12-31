@@ -10,7 +10,7 @@
   // Admin stop (Now Playing): playback.stop SSE + PLAYBACK_STOPPED refusals.
   import { playbackStops } from '#lib/stores/notifications.ts';
   import { getClientName, getRemoteAssetToken } from '#lib/api.ts';
-  import { fetchHere } from '#lib/serverProof.ts';
+  import { fetchHere, hlsProof } from '#lib/serverProof.ts';
   import { isStopForPlayer, adminStopText, PLAYBACK_STOPPED_CODE } from '#lib/playback-stop.ts';
   import { parentalBlockMessage, isParentalLimitError } from '#lib/parental.ts';
   import { parseAtParam } from '#lib/playback-transfer.ts';
@@ -3194,6 +3194,7 @@
       hlsInstance = new Hls({
         // Transmux in a Web Worker, off the UI thread (#lib/hlsWorker).
         workerPath: hlsWorkerUrl,
+        ...hlsProof(),
         // Cap the forward buffer to 60 s and lock maxMaxBufferLength to match.
         // If maxMaxBufferLength > maxBufferLength, HLS.js can expand its target
         // up to that ceiling, race ahead to FFmpeg's live edge, and stall when

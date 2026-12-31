@@ -8,7 +8,7 @@
     getStoredTokens, clearStoredTokens, reloadApp,
   } from '#lib/native.ts';
   import { nativeEngine } from '#lib/stores/nativeEngine.ts';
-  import { api, authApi } from '#lib/api.ts';
+  import { api, authApi, getApiBase } from '#lib/api.ts';
   import { atHome } from '#lib/home.ts';
   import { cleartextWarning, errorText, originOf, type ConnectResult } from '#lib/serverConnect.ts';
   import ServerConnectForm from '#lib/components/ServerConnectForm.svelte';
@@ -32,7 +32,7 @@
     signedIn = !!api.getUser();
     try {
       currentUrl = await getServerUrl();
-      const tokens = await getStoredTokens();
+      const tokens = await getStoredTokens(getApiBase());
       hasTokens = !!(tokens.access_token && tokens.refresh_token);
     } catch (e: unknown) {
       pageError = errorText(e);

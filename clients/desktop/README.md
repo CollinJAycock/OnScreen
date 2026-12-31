@@ -476,7 +476,9 @@ there by itself, and uses it when it is there (docs/outposts-design.md,
 "Finding it"). `src/home.rs` finds it and keeps the two sign-ins:
 the box's are the keychain entries with `box_` in front.
 `web/src/lib/home.ts` decides when the page changes. The server address
-in the settings stays the main server's.
+in the settings stays the main server's. Signed out, the app still knows
+the box (not its tokens): without internet it opens there to sign in.
+Changing the server forgets it.
 
 In TV mode the page comes from the server and has its own sign-in, so
 `src/tv_home.rs` hands it over. It keeps both in `tv-home.json` in the
