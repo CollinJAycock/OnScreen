@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/onscreen/onscreen/internal/domain/media"
 	"github.com/onscreen/onscreen/internal/observability"
 	"github.com/onscreen/onscreen/internal/valkey"
 )
@@ -225,6 +226,15 @@ type Session struct {
 	// OutputLimits (ABR parent): the client's profile / level ceiling, passed
 	// to every rung child's job. nil = none.
 	OutputLimits *OutputLimits `json:"output_limits,omitempty"`
+
+	// Elsewhere: the linked server that the title comes from converts it
+	// (TranscodeJob.Elsewhere); FilePath and Parts are its files. The rung
+	// children of an ABR parent are converted there too.
+	Elsewhere bool `json:"elsewhere,omitempty"`
+	// OverLink: this server converts for a viewer of a linked server. That server
+	// plays it and decides when to begin again, so a stream that the same person starts
+	// here leaves it alone (ListByUserItem), and it waits longer for a line that broke.
+	OverLink bool `json:"over_link,omitempty"`
 }
 
 // VideoOutput reads the two *Output flags back as the container question they
@@ -340,11 +350,21 @@ type SessionStore struct {
 	// that predates the per-user index aren't in one.
 	userIndexReady atomic.Bool
 	userIndexMu    sync.Mutex
+
+	elsewhere func(ctx context.Context, job TranscodeJob) (addr string, err error)
 }
 
 // NewSessionStore creates a SessionStore backed by the given Valkey client.
 func NewSessionStore(v *valkey.Client) *SessionStore {
 	return &SessionStore{v: v}
+}
+
+// WithElsewhere sets who has a job done that a linked server is to do
+// (TranscodeJob.Elsewhere). It returns once that has begun, with the address of the worker
+// (Session.WorkerAddr), which it has put on the session.
+func (s *SessionStore) WithElsewhere(dispatch func(ctx context.Context, job TranscodeJob) (addr string, err error)) *SessionStore {
+	s.elsewhere = dispatch
+	return s
 }
 
 // WithMetrics enables the onscreen_transcode_sessions_active gauge, refreshed
@@ -545,7 +565,8 @@ func (s *SessionStore) List(ctx context.Context) ([]Session, error) {
 // Used to enforce last-writer-wins semantics on Start: a fresh transcode
 // request from the same user on the same item supersedes any prior session
 // the user had for it (matches Plex/Jellyfin behavior — a new device taking
-// over kills the old playback).
+// over kills the old playback). What is converted for a linked server isn't among
+// them: that server ends it (Session.OverLink).
 func (s *SessionStore) ListByUserItem(ctx context.Context, userID, mediaItemID uuid.UUID) ([]Session, error) {
 	all, err := s.ListByUser(ctx, userID)
 	if err != nil {
@@ -553,7 +574,7 @@ func (s *SessionStore) ListByUserItem(ctx context.Context, userID, mediaItemID u
 	}
 	out := make([]Session, 0, 1)
 	for _, sess := range all {
-		if sess.MediaItemID == mediaItemID {
+		if sess.MediaItemID == mediaItemID && !sess.OverLink {
 			out = append(out, sess)
 		}
 	}
@@ -1229,6 +1250,14 @@ func (s *SessionStore) EnqueueJob(ctx context.Context, job TranscodeJob) error {
 // counter is incremented atomically here and decremented by the worker when
 // it starts processing the job.
 func (s *SessionStore) DispatchJob(ctx context.Context, job TranscodeJob) (string, error) {
+	if job.Elsewhere {
+		if s.elsewhere == nil {
+			return "", ErrNoCapableWorker
+		}
+		addr, err := s.elsewhere(ctx, job)
+		s.recordJob("elsewhere", err)
+		return addr, err
+	}
 	workers, err := s.ListWorkers(ctx)
 	if err != nil || len(workers) == 0 {
 		// Any worker, of any build, may pop the global queue, so a job that
@@ -1433,6 +1462,25 @@ func (s *SessionStore) FleetHasFeature(ctx context.Context, feature string) bool
 		return false
 	}
 	return len(workersWithFeatures(workers, []string{feature})) > 0
+}
+
+// FleetFeatures lists what this server's workers can do: the features that any of them has
+// (WorkerFeature*), and the codecs besides H.264 that any of them encodes.
+func (s *SessionStore) FleetFeatures(ctx context.Context) (features, codecs []string, err error) {
+	workers, err := s.ListWorkers(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, w := range workers {
+		features = append(features, w.Features...)
+	}
+	slices.Sort(features)
+	for _, codec := range []string{"hevc", "av1"} {
+		if s.FleetCanEncode(ctx, codec) {
+			codecs = append(codecs, codec)
+		}
+	}
+	return slices.Compact(features), codecs, nil
 }
 
 // selectWorker picks the best worker for a new job. Workers are ranked in strict
@@ -1728,6 +1776,25 @@ type TranscodeJob struct {
 	// (DVToP81).
 	DolbyVision  DVMode `json:"dolby_vision,omitempty"`
 	DVProfileKey string `json:"dv_profile_key,omitempty"`
+
+	// Elsewhere: the linked server that the title comes from does this job, because this
+	// one or the line between them is too slow. FilePath and Parts are its files
+	// (mediastore.IsRemote). See SessionStore.WithElsewhere.
+	Elsewhere bool `json:"elsewhere,omitempty"`
+}
+
+// Describe notes what the picture and the sound of the source are, for a re-encode of f.
+func (j *TranscodeJob) Describe(f media.File) {
+	codec := ""
+	if f.VideoCodec != nil {
+		codec = strings.ToLower(*f.VideoCodec)
+	}
+	j.IsHEVC = codec == "hevc" || codec == "h265"
+	j.IsAV1 = codec == "av1"
+	j.IsH264 = codec == "h264" || codec == "avc" || codec == "avc1"
+	j.NeedsToneMap = f.HDRType != nil && *f.HDRType != ""
+	j.NoAudio = f.AudioCodec == nil && f.VideoCodec != nil
+	j.DVProfileKey = DVProfileKey(f)
 }
 
 // ReshapesDolbyVision reports whether this job is a profile 5 re-encode: its

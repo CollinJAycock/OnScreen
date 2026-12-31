@@ -48,9 +48,13 @@ type readers struct {
 	texts chan struct{}
 	pace  *pacer
 
-	mu      sync.Mutex
-	may     map[viewing]time.Time // until when they may see it
-	playing map[viewing]*playing
+	// running are the jobs being handed out.
+	running chan struct{}
+
+	mu        sync.Mutex
+	may       map[viewing]time.Time // until when they may see it
+	playing   map[viewing]*playing
+	converted map[viewing]*playing // those of them that this server converts for
 }
 
 // playing is a title that somebody is watching: as long as a request for it is open, however
@@ -65,7 +69,8 @@ func (s *Share) readers(p link.Peer) *readers {
 	defer s.mu.Unlock()
 	r := s.reading[p.ID]
 	if r == nil {
-		r = &readers{slots: make(chan struct{}, maxReads), texts: make(chan struct{}, 1), may: map[viewing]time.Time{}, playing: map[viewing]*playing{}}
+		r = &readers{slots: make(chan struct{}, maxReads), texts: make(chan struct{}, 1), running: make(chan struct{}, 4), may: map[viewing]time.Time{},
+			playing: map[viewing]*playing{}, converted: map[viewing]*playing{}}
 		r.pace = &pacer{kbps: func(ctx context.Context) int {
 			l, err := s.q.GetLinkLimits(ctx, p.ID)
 			if err != nil {
@@ -80,20 +85,19 @@ func (s *Share) readers(p link.Peer) *readers {
 
 // begin counts somebody as playing a title, until done. false when that is one too many.
 func (r *readers) begin(v viewing, most int) (done func(), ok bool) {
+	return r.count(r.playing, v, most)
+}
+
+func (r *readers) count(in map[viewing]*playing, v viewing, most int) (done func(), ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for k, p := range r.playing {
-		if p.open == 0 && time.Since(p.last) > playingFor {
-			delete(r.playing, k)
-		}
-	}
-	p := r.playing[v]
+	p := among(in, v)
 	if p == nil {
-		if most > 0 && len(r.playing) >= most {
+		if most > 0 && len(in) >= most {
 			return nil, false
 		}
 		p = &playing{}
-		r.playing[v] = p
+		in[v] = p
 	}
 	p.open++
 	return func() {
@@ -102,6 +106,23 @@ func (r *readers) begin(v viewing, most int) (done func(), ok bool) {
 		p.open--
 		p.last = time.Now()
 	}, true
+}
+
+// room reports whether somebody would be let in.
+func (r *readers) room(in map[viewing]*playing, v viewing, most int) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return among(in, v) != nil || most == 0 || len(in) < most
+}
+
+// among looks somebody up, after those who have left were taken out.
+func among(in map[viewing]*playing, v viewing) *playing {
+	for k, p := range in {
+		if p.open == 0 && time.Since(p.last) > playingFor {
+			delete(in, k)
+		}
+	}
+	return in[v]
 }
 
 // mayPlay finds the file, and checks that this viewer may see its title right now, by the

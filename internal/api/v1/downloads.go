@@ -20,6 +20,7 @@ import (
 	"github.com/onscreen/onscreen/internal/domain/media"
 	"github.com/onscreen/onscreen/internal/downloads"
 	"github.com/onscreen/onscreen/internal/i18n"
+	"github.com/onscreen/onscreen/internal/mediastore"
 	"github.com/onscreen/onscreen/internal/scanner"
 )
 
@@ -307,7 +308,8 @@ func (h *DownloadsHandler) Options(w http.ResponseWriter, r *http.Request) {
 	}
 	capKbps := h.bitrateCap(r, claims.UserID, file)
 	out := DownloadOptionsJSON{FileID: file.ID.String(), BitrateCapKbps: capKbps}
-	if downloads.Convertible(file) == nil {
+	// One on a linked server is there as it is, or not at all.
+	if !mediastore.IsRemote(file.FilePath) && downloads.Convertible(file) == nil {
 		for _, q := range downloads.Qualities {
 			out.Qualities = append(out.Qualities, DownloadQualityJSON{
 				ID: q.ID, Label: q.Label, BitrateKbps: q.Profile.Bitrate, MaxHeight: q.Profile.MaxHeight,

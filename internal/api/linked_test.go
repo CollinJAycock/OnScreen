@@ -76,9 +76,10 @@ func TestLinkedRefused_CoversEveryRoute(t *testing.T) {
 func TestLinkedRefused_InTheRouter(t *testing.T) {
 	linked, own, kims := uuid.New(), uuid.New(), uuid.New()
 	var fail error
+	downloads := false
 	access := true
 	router, _, tok := newTestRouterWith(t, t.TempDir(), func(h *Handlers) {
-		h.LinkedLibrary = func(_ context.Context, id uuid.UUID) (uuid.UUID, bool, error) { return kims, id == linked, fail }
+		h.Linked = linkedStub{func(id uuid.UUID) (uuid.UUID, bool, error) { return kims, id == linked, fail }, &downloads}
 		fillHandlers(h)
 		h.LibraryAccess = libraryAccessFunc(func(library uuid.UUID) (bool, error) { return library != kims || access, nil })
 	})
@@ -106,6 +107,13 @@ func TestLinkedRefused_InTheRouter(t *testing.T) {
 			t.Errorf("%s on this server's own was refused", route)
 		}
 	}
+	// Their admin allows downloads: then these work, and nothing else that didn't.
+	downloads = true
+	for route := range linkedRefused {
+		if _, body := call(route, linked.String()); (plays[route] || taken[route]) != !strings.Contains(body, "LINKED_SERVER") {
+			t.Errorf("%s when downloads are allowed: %s", route, body)
+		}
+	}
 	// Who can't see the library isn't told that there is one.
 	access = false
 	for route := range linkedRefused {
@@ -120,6 +128,16 @@ func TestLinkedRefused_InTheRouter(t *testing.T) {
 		t.Errorf("when the lookup fails: %d, want 500", code)
 	}
 }
+
+type linkedStub struct {
+	of        func(id uuid.UUID) (uuid.UUID, bool, error)
+	downloads *bool
+}
+
+func (s linkedStub) LibraryOf(_ context.Context, id uuid.UUID) (uuid.UUID, bool, error) {
+	return s.of(id)
+}
+func (s linkedStub) MayDownload(context.Context, uuid.UUID) (bool, error) { return *s.downloads, nil }
 
 type keptStub struct {
 	id      uuid.UUID
@@ -139,7 +157,7 @@ func TestKept_InTheRouter(t *testing.T) {
 	stub := &keptStub{id: kept, offline: true}
 	access := true
 	router, _, tok := newTestRouterWith(t, t.TempDir(), func(h *Handlers) {
-		h.LinkedLibrary = func(context.Context, uuid.UUID) (uuid.UUID, bool, error) { return uuid.New(), true, nil }
+		h.Linked = linkedStub{func(uuid.UUID) (uuid.UUID, bool, error) { return uuid.New(), true, nil }, new(bool)}
 		fillHandlers(h)
 		h.Kept = stub
 		h.LibraryAccess = libraryAccessFunc(func(uuid.UUID) (bool, error) { return access, nil })

@@ -7,10 +7,10 @@ vi.mock('#lib/api.ts', async (original) => ({ ...(await original<object>()), lin
 import LinkSharing from './LinkSharing.svelte';
 
 const view = () => ({
-  play: { max_streams: 2, max_kbps: 0 },
+  play: { max_streams: 2, max_kbps: 0, max_conversions: 2 },
   own: [
-    { id: 'films', name: 'Films', type: 'movie', shared: true, max_rating: 'PG-13', blocked_labels: ['private'] },
-    { id: 'music', name: 'Music', type: 'music', shared: false, max_rating: '', blocked_labels: [] },
+    { id: 'films', name: 'Films', type: 'movie', shared: true, max_rating: 'PG-13', blocked_labels: ['private'], direct_only: false, downloads: false },
+    { id: 'music', name: 'Music', type: 'music', shared: false, max_rating: '', blocked_labels: [], direct_only: false, downloads: false },
   ],
   theirs: [
     { id: 't1', name: 'Kim films', type: 'movie', items: 12 },
@@ -38,9 +38,9 @@ describe('LinkSharing', () => {
     expect((save as HTMLButtonElement).disabled).toBe(false);
     await fireEvent.click(save);
     expect(api.updateShares).toHaveBeenCalledWith('l1', [
-      { library_id: 'films', max_rating: 'PG-13', blocked_labels: ['private'] },
-      { library_id: 'music', max_rating: '', blocked_labels: [] },
-    ], { max_streams: 2, max_kbps: 0 });
+      { library_id: 'films', max_rating: 'PG-13', blocked_labels: ['private'], direct_only: false, downloads: false },
+      { library_id: 'music', max_rating: '', blocked_labels: [], direct_only: false, downloads: false },
+    ], { max_streams: 2, max_kbps: 0, max_conversions: 2 });
     await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(true));
   });
 
@@ -54,8 +54,26 @@ describe('LinkSharing', () => {
     expect(save.disabled).toBe(true);
     await fireEvent.input(speed, { target: { value: '12.5' } });
     await fireEvent.input(streams, { target: { value: '0' } });
+    await fireEvent.input(screen.getByRole('spinbutton', { name: 'Converted for them at the same time' }), { target: { value: '1' } });
     await fireEvent.click(save);
-    expect(api.updateShares).toHaveBeenCalledWith('l1', expect.anything(), { max_streams: 0, max_kbps: 12500 });
+    expect(api.updateShares).toHaveBeenCalledWith('l1', expect.anything(), { max_streams: 0, max_kbps: 12500, max_conversions: 1 });
+  });
+
+  it('says for each library whether it is converted, and may be downloaded from', async () => {
+    render(LinkSharing, { linkId: 'l1', name: 'Kim' });
+    const save = await screen.findByRole('button', { name: 'Save' });
+    expect(screen.queryByText(/too slow for/)).toBeNull();
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Never convert it for them' }));
+    expect(screen.getByText(/too slow for/)).toBeTruthy();
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Let their viewers download from it' }));
+    // Music isn't converted at all, so there is nothing to choose.
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Music' }));
+    expect(screen.getAllByRole('checkbox', { name: 'Never convert it for them' })).toHaveLength(1);
+    await fireEvent.click(save);
+    expect(api.updateShares).toHaveBeenCalledWith('l1', [
+      { library_id: 'films', max_rating: 'PG-13', blocked_labels: ['private'], direct_only: true, downloads: true },
+      { library_id: 'music', max_rating: '', blocked_labels: [], direct_only: false, downloads: false },
+    ], expect.anything());
   });
 
   it('adds a library and says who can see it', async () => {

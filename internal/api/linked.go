@@ -63,6 +63,21 @@ var plays = map[string]bool{
 	"GET /media/subtitles/{fileId}/{streamIndex}": true,
 }
 
+// taken are those that work when the other server's admin allows downloads.
+var taken = map[string]bool{
+	"GET /api/v1/items/{id}/downloads": true,
+	"GET /media/download/{id}":         true,
+}
+
+// LinkedLibraries says what of this server comes from linked servers.
+type LinkedLibraries interface {
+	// LibraryOf returns the linked server's library that a library, title or file
+	// belongs to; false when it is this server's own.
+	LibraryOf(ctx context.Context, id uuid.UUID) (library uuid.UUID, linked bool, err error)
+	// MayDownload reports whether files of such a library may be taken along.
+	MayDownload(ctx context.Context, library uuid.UUID) (bool, error)
+}
+
 // KeptHere is what an outpost keeps on its disk. *linkshare.Keeper satisfies it.
 type KeptHere interface {
 	// Kept reports whether a title or a file is there.
@@ -73,16 +88,16 @@ type KeptHere interface {
 	Offline() bool
 }
 
-// refuseLinked answers 409 LINKED_SERVER on those routes when libraryOf says the
+// refuseLinked answers 409 LINKED_SERVER on those routes when libraries says the
 // id belongs to a linked server, and 404 to those who may not see that library.
 // Playing works. On an outpost (kept isn't nil) without its main server, only what it
 // keeps can be played, and the answer about anything else is 409 NOT_KEPT.
 //
 // Use it in a chi group, where the route is known by the time it runs, and after
 // the caller is.
-func refuseLinked(libraryOf func(ctx context.Context, id uuid.UUID) (uuid.UUID, bool, error), access v1.LibraryAccessChecker, kept KeptHere, logger *slog.Logger) func(http.Handler) http.Handler {
+func refuseLinked(libraries LinkedLibraries, access v1.LibraryAccessChecker, kept KeptHere, logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
-		if libraryOf == nil {
+		if libraries == nil {
 			return next
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +116,7 @@ func refuseLinked(libraryOf func(ctx context.Context, id uuid.UUID) (uuid.UUID, 
 				next.ServeHTTP(w, r) // the handler says what's wrong with it
 				return
 			}
-			lib, linked, err := libraryOf(r.Context(), id)
+			lib, linked, err := libraries.LibraryOf(r.Context(), id)
 			if err == nil && !linked {
 				next.ServeHTTP(w, r)
 				return
@@ -111,6 +126,9 @@ func refuseLinked(libraryOf func(ctx context.Context, id uuid.UUID) (uuid.UUID, 
 				sees, err = access.CanAccessLibrary(r.Context(), claims.UserID, lib, claims.IsAdmin)
 			}
 			play := err == nil && sees && plays[route]
+			if err == nil && sees && taken[route] {
+				play, err = libraries.MayDownload(r.Context(), lib)
+			}
 			here := true
 			if play && kept != nil && kept.Offline() {
 				here, err = kept.Kept(r.Context(), id)

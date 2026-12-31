@@ -813,7 +813,7 @@ func abrReachableSoon(head, localSeg int) bool {
 // dirName is the child's incarnation-scoped directory name (Session.DirName).
 func segHead(ctx context.Context, workerAddr, dirName, ext string) int {
 	if workerAddr != "" {
-		url := fmt.Sprintf("http://%s/seghead/%s?ext=%s", workerAddr, dirName, ext)
+		url := workerURL(workerAddr, "/seghead/"+dirName+"?ext="+ext)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			return -1
@@ -1003,6 +1003,7 @@ func (h *NativeTranscodeHandler) ensureRungChild(ctx context.Context, parent *tr
 		StartSeg:    startSeg,
 		Incarnation: incarnation,
 		ParentID:    parent.ID, // marks this as a rung child; hidden from /sessions
+		Elsewhere:   parent.Elsewhere,
 	}
 	if err := h.sessions.Create(ctx, childSess); err != nil {
 		h.logger.ErrorContext(ctx, "create rung child session", "child", childID, "err", err)
@@ -1073,6 +1074,7 @@ func (h *NativeTranscodeHandler) ensureRungChild(ctx context.Context, parent *tr
 		PlaybackRate:     parent.PlaybackRate,
 		OutputLimits:     parent.OutputLimits,
 		NeedsToneMap:     parent.NeedsToneMap,
+		Elsewhere:        parent.Elsewhere,
 		EnqueuedAt:       time.Now(),
 	}
 	if _, err := h.sessions.DispatchJob(ctx, job); err != nil {

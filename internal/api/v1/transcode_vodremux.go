@@ -476,7 +476,7 @@ func readRunPlaylist(ctx context.Context, child *transcode.Session) (string, boo
 	// the caller polls, so don't let one read eat that.
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	url := fmt.Sprintf("http://%s/segments/%s/index.m3u8", child.WorkerAddr, child.DirName())
+	url := workerURL(child.WorkerAddr, "/segments/"+child.DirName()+"/index.m3u8")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", false
@@ -591,7 +591,7 @@ func servePieces(w http.ResponseWriter, r *http.Request, child *transcode.Sessio
 // anything but a 200 with a known length (the pieces' sizes are the
 // segment's Content-Length). The caller closes the body.
 func openWorkerPiece(ctx context.Context, child *transcode.Session, name string) (io.ReadCloser, int64, error) {
-	url := fmt.Sprintf("http://%s/segments/%s/%s", child.WorkerAddr, child.DirName(), name)
+	url := workerURL(child.WorkerAddr, "/segments/"+child.DirName()+"/"+name)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, 0, fmt.Errorf("build piece request: %w", err)
@@ -620,7 +620,7 @@ func storeUnavailable(w http.ResponseWriter) {
 func workerFileSize(ctx context.Context, child *transcode.Session, name string) (int64, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	url := fmt.Sprintf("http://%s/segments/%s/%s", child.WorkerAddr, child.DirName(), name)
+	url := workerURL(child.WorkerAddr, "/segments/"+child.DirName()+"/"+name)
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
 	if err != nil {
 		return 0, false

@@ -5497,7 +5497,7 @@
              query so it works from a mobile browser that can't carry
              cookies. Gated on the public capabilities flag — admin can
              disable server-wide via Settings → General. -->
-        {#if $capabilities?.features?.web_downloads && !item.linked_from && item.files?.[0]?.id && item.files[0].stream_token}
+        {#if $capabilities?.features?.web_downloads && (!item.linked_from || item.linked_from.downloads) && item.files?.[0]?.id && item.files[0].stream_token}
           <DownloadMenu
             itemId={item.id}
             title={item.title}
@@ -5729,7 +5729,7 @@
          which quietly defeated the admin "Allow web downloads" kill switch.
          Only a fallback: when the file has a stream token the Download menu
          in the actions row already offers the original. -->
-    {#if $capabilities?.features?.web_downloads && !item.linked_from && item.files?.length && !item.files[0].stream_token}
+    {#if $capabilities?.features?.web_downloads && (!item.linked_from || item.linked_from.downloads) && item.files?.length && !item.files[0].stream_token}
       <a
         class="download-btn"
         href="{assetUrl('/media/stream/' + item.files[0].id)}"

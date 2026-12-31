@@ -111,7 +111,7 @@ func (h *LinksHandler) UpdateShares(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if body.Play != nil && !body.Play.OK() {
-		respond.ValidationError(w, r, "max_streams must be 0 to 100, and max_kbps 0 or at least 500")
+		respond.ValidationError(w, r, "max_streams and max_conversions must be 0 to 100, and max_kbps 0 or at least 500")
 		return
 	}
 	if err := h.sharing.SetShares(r.Context(), p.ID, body.Libraries); err != nil {
@@ -166,6 +166,8 @@ type LinkedInfo struct {
 	// Server is what this server's admin calls it.
 	Server string `json:"server"`
 	Online bool   `json:"online"`
+	// Downloads: its admin lets people here take files with them.
+	Downloads bool `json:"downloads,omitempty"`
 	// State is "withdrawn" when the other server stopped sharing the library.
 	State string `json:"state,omitempty"`
 }

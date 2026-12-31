@@ -11,10 +11,13 @@ const view = (o: Partial<LinksView>) =>
 
 describe('sharesToSave', () => {
   const own = (o: Partial<LinkOwnLibrary & { blocked: string }>) =>
-    ({ id: 'a', name: 'Films', type: 'movie', shared: true, max_rating: '', blocked_labels: [], blocked: '', ...o });
+    ({ id: 'a', name: 'Films', type: 'movie', shared: true, max_rating: '', blocked_labels: [], direct_only: false, downloads: false, blocked: '', ...o }) as LinkOwnLibrary & { blocked: string };
   it('sends only ticked libraries, with the labels as typed now', () => {
-    expect(sharesToSave([own({ max_rating: 'PG', blocked: ' Kids,, private ,KIDS', blocked_labels: ['old'] }), own({ id: 'b', shared: false })]))
-      .toEqual([{ library_id: 'a', max_rating: 'PG', blocked_labels: ['kids', 'private'] }]);
+    expect(sharesToSave([own({ max_rating: 'PG', blocked: ' Kids,, private ,KIDS', blocked_labels: ['old'] }), own({ id: 'b', shared: false }), own({ id: 'c', direct_only: true, downloads: true })]))
+      .toEqual([
+        { library_id: 'a', max_rating: 'PG', blocked_labels: ['kids', 'private'], direct_only: false, downloads: false },
+        { library_id: 'c', max_rating: '', blocked_labels: [], direct_only: true, downloads: true },
+      ]);
   });
 });
 

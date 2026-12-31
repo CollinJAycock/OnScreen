@@ -914,7 +914,9 @@ func (h *NativeSessionsHandler) Stop(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var blockedUntil time.Time
-	if decision != "transcode" && target.userID != uuid.Nil && target.clientIP != "" {
+	// What is converted for a linked server is in that one's hands: it would begin again.
+	overLink := strings.HasPrefix(target.clientIP, overLink)
+	if (decision != "transcode" || overLink) && target.userID != uuid.Nil && target.clientIP != "" {
 		blockedUntil = h.stops.Block(ctx, target.userID, target.itemID, target.clientIP, msg)
 	}
 	if h.tracker != nil && target.userID != uuid.Nil && target.clientIP != "" {

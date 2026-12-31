@@ -166,10 +166,10 @@ type Handlers struct {
 	Shelf *v1.ShelfHandler
 	// OutpostPins, on a main server: what people want to have on their outposts.
 	OutpostPins *v1.OutpostPinsHandler
-	// LinkedLibrary returns the library of a linked server that a library, title
-	// or file belongs to, if it does, for the routes that refuse those
-	// (linkedRefused). Nil: none do.
-	LinkedLibrary func(ctx context.Context, id uuid.UUID) (library uuid.UUID, linked bool, err error)
+	// Sources sends this server's workers the films they convert for linked servers.
+	Sources *v1.SourceFiles
+	// Linked says what comes from linked servers. Optional.
+	Linked LinkedLibraries
 	// LinkedArt gets a linked title's picture onto this server's disk.
 	LinkedArt func(ctx context.Context, relPath string) error
 	// LabelGate is the per-item label check every handler reaches through
@@ -270,7 +270,7 @@ func NewRouter(h *Handlers) http.Handler {
 	// log/Referer leak trade-off — asset routes only.
 	r.Group(func(r chi.Router) {
 		r.Use(h.Auth_mw.RequiredAllowQueryToken)
-		r.Use(refuseLinked(h.LinkedLibrary, h.LibraryAccess, h.Kept, h.Logger))
+		r.Use(refuseLinked(h.Linked, h.LibraryAccess, h.Kept, h.Logger))
 		if h.Items != nil {
 			r.Get("/media/stream/{id}", h.Items.StreamFile)
 			// Same auth + ACL + content-rating gate as StreamFile, plus a
@@ -285,6 +285,11 @@ func NewRouter(h *Handlers) http.Handler {
 			r.Get("/media/optimized/{id}", h.Items.StreamOptimized)
 		}
 	})
+	// What this server's own workers convert for a linked server, for those that can't reach
+	// its disks. The address is signed, for one file and a day.
+	if h.Sources != nil {
+		r.Get("/media/source/{id}", h.Sources.Serve)
+	}
 	// Subtitle VTT routes: the same auth as the group above, behind
 	// TokenURLCORS (Access-Control-Allow-Origin: *), because a Chromecast's
 	// Default Media Receiver fetches a cast's text track with XHR from
@@ -299,7 +304,7 @@ func NewRouter(h *Handlers) http.Handler {
 		r.Options("/media/external-subtitles/{subId}", http.NotFound)
 		r.Group(func(r chi.Router) {
 			r.Use(h.Auth_mw.RequiredAllowQueryToken)
-			r.Use(refuseLinked(h.LinkedLibrary, h.LibraryAccess, h.Kept, h.Logger))
+			r.Use(refuseLinked(h.Linked, h.LibraryAccess, h.Kept, h.Logger))
 			if h.Items != nil {
 				r.Get("/media/subtitles/{fileId}/{streamIndex}", h.Items.ServeSubtitle)
 			}
@@ -939,7 +944,7 @@ func NewRouter(h *Handlers) http.Handler {
 			if h.Impersonate != nil {
 				r.Use(h.Auth_mw.ViewAs(h.Impersonate, h.ViewAsAuditor))
 			}
-			r.Use(refuseLinked(h.LinkedLibrary, h.LibraryAccess, h.Kept, h.Logger))
+			r.Use(refuseLinked(h.Linked, h.LibraryAccess, h.Kept, h.Logger))
 			r.Use(refuseOnOutpost(h.Outpost != nil))
 			r.Use(middleware.RateLimit(h.RateLimiter, middleware.SessionLimit,
 				middleware.SessionKey("ratelimit:session")))

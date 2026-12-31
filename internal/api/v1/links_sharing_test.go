@@ -76,13 +76,13 @@ func TestLinks_Shares(t *testing.T) {
 		rec, _ := linkReq(t, h.UpdateShares, http.MethodPut, active.String(), map[string]any{"libraries": []any{}, "play": play})
 		return rec.Code
 	}
-	if code := limits(map[string]any{"max_streams": 3, "max_kbps": 20000}); code != http.StatusOK || sh.play == nil || *sh.play != (linkshare.PlayLimits{Streams: 3, Kbps: 20000}) {
+	if code := limits(map[string]any{"max_streams": 3, "max_kbps": 20000, "max_conversions": 1}); code != http.StatusOK || sh.play == nil || *sh.play != (linkshare.PlayLimits{Streams: 3, Kbps: 20000, Conversions: 1}) {
 		t.Errorf("limits: %d %+v", code, sh.play)
 	}
 	if code := limits(nil); code != http.StatusOK || sh.play != nil {
 		t.Errorf("no limits: %d %+v", code, sh.play)
 	}
-	for _, bad := range []map[string]any{{"max_streams": -1}, {"max_streams": 101}, {"max_streams": 2, "max_kbps": 10}, {"max_streams": 2, "max_kbps": -5}, {"streams": 2}} {
+	for _, bad := range []map[string]any{{"max_streams": -1}, {"max_streams": 2, "max_conversions": 101}, {"max_streams": 2, "max_conversions": -1}, {"max_streams": 101}, {"max_streams": 2, "max_kbps": 10}, {"max_streams": 2, "max_kbps": -5}, {"streams": 2}} {
 		if code := limits(bad); code/100 != 4 || sh.play != nil || sh.saved != nil {
 			t.Errorf("%v: %d, saved %+v %+v", bad, code, sh.play, sh.saved)
 		}

@@ -23,7 +23,8 @@
   // What their viewers may play from here. The speed is in Mbit/s, empty for no limit.
   let streams = $state<number | null>(2);
   let mbit = $state<number | null>(null);
-  const play = $derived(playToSave(streams, mbit));
+  let conversions = $state<number | null>(2);
+  const play = $derived(playToSave(streams, mbit, conversions));
 
   const wanted = $derived(JSON.stringify([sharesToSave(own), play]));
   const message = (e: unknown, key: Parameters<typeof t>[0]) => (e instanceof Error && e.message ? e.message : t(key));
@@ -32,6 +33,7 @@
     own = s.own.map((l) => ({ ...l, blocked: l.blocked_labels.join(', ') }));
     streams = s.play.max_streams;
     mbit = s.play.max_kbps ? s.play.max_kbps / 1000 : null;
+    conversions = s.play.max_conversions;
     saved = JSON.stringify([sharesToSave(own), s.play]);
   }
 
@@ -139,6 +141,11 @@
                   </label>
                 </div>
                 {#if l.max_rating}<p class="hint limits-note">{$i18n('settings.links.maxRatingHint')}</p>{/if}
+                <div class="limits">
+                  {#if l.type !== 'music' || l.direct_only}<label class="check"><input type="checkbox" bind:checked={l.direct_only} disabled={saving} />{$i18n('settings.links.directOnly')}</label>{/if}
+                  <label class="check"><input type="checkbox" bind:checked={l.downloads} disabled={saving} />{$i18n('settings.links.downloads')}</label>
+                </div>
+                {#if l.direct_only}<p class="hint limits-note">{$i18n('settings.links.directOnlyHint')}</p>{/if}
               {/if}
             </li>
           {/each}
@@ -147,6 +154,10 @@
           <label>
             {$i18n('settings.links.maxStreams')}
             <input type="number" min="0" max="100" step="1" bind:value={streams} disabled={saving} />
+          </label>
+          <label>
+            {$i18n('settings.links.maxConversions')}
+            <input type="number" min="0" max="100" step="1" bind:value={conversions} disabled={saving} />
           </label>
           <label>
             {$i18n('settings.links.maxSpeed')}
@@ -178,8 +189,9 @@
   .check input { width: auto; flex: none; accent-color: var(--accent); }
   .limits { display: grid; gap: 0.6rem; margin: 0.4rem 0 0 1.5rem; }
   .limits label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.75rem; color: var(--text-secondary); min-width: 0; }
+  .limits label.check { flex-direction: row; gap: 0.5rem; }
   .limits-note { margin-left: 1.5rem; }
-  .limits.play { margin: 0.6rem 0 0; grid-template-columns: 1fr 1fr; }
+  .limits.play { margin: 0.6rem 0 0; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); align-items: end; }
   select, input[type="text"], input[type="number"] {
     padding: 0.4rem 0.55rem; border-radius: 7px; border: 1px solid var(--border-strong);
     background: var(--input-bg); color: var(--text-primary); font: inherit; font-size: 0.82rem; width: 100%; box-sizing: border-box;

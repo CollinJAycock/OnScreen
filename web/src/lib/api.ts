@@ -2859,6 +2859,8 @@ export interface LinkedInfo {
   online: boolean;
   /** "withdrawn": the other server stopped sharing the library. */
   state?: 'withdrawn';
+  /** Its admin lets people here take files with them. */
+  downloads?: boolean;
 }
 
 export interface LinkShareSetting {
@@ -2866,6 +2868,10 @@ export interface LinkShareSetting {
   /** Titles rated above it, or not rated, aren't shared. "" = share all. */
   max_rating: string;
   blocked_labels: string[];
+  /** Nothing of it is converted for the other server. */
+  direct_only: boolean;
+  /** Its viewers may take files with them. */
+  downloads: boolean;
 }
 
 /** A library of this server, and what the other one sees of it. */
@@ -2876,6 +2882,10 @@ export interface LinkOwnLibrary {
   shared: boolean;
   max_rating: string;
   blocked_labels: string[];
+  /** Nothing of it is converted for the other server. */
+  direct_only: boolean;
+  /** Its viewers may take files with them. */
+  downloads: boolean;
 }
 
 /** A library the other server shares. library_id is its copy here, once added. */
@@ -2894,6 +2904,8 @@ export interface LinkTheirLibrary {
 export interface LinkPlayLimits {
   max_streams: number;
   max_kbps: number;
+  /** For how many of them this server converts something at a time. */
+  max_conversions: number;
 }
 
 export interface LinkSharingView {

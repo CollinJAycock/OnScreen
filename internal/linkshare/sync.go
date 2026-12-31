@@ -70,13 +70,15 @@ const (
 	maxPass = 10 * time.Minute
 )
 
-// Hooks tell the rest of the server. Both are optional.
+// Hooks tell the rest of the server. All are optional.
 type Hooks struct {
 	Changed func()                  // a library was added, or its state changed
 	Copied  func(library uuid.UUID) // some of its titles changed
 	// Ended: on an outpost, somebody left, was signed out or may see less. What they
 	// are watching has to end.
 	Ended func(ctx context.Context, people []uuid.UUID)
+	// Reached: a linked server has just answered.
+	Reached func(link uuid.UUID)
 }
 
 // Syncer keeps the copies of what linked servers share up to date. One node of
@@ -379,6 +381,9 @@ func (s *Syncer) peer(ctx context.Context, p link.Peer, libs []gen.ListLinkedLib
 	if err != nil {
 		s.warn(ctx, "ask what is shared", err, "server", p.DisplayName())
 		return
+	}
+	if s.hooks.Reached != nil {
+		s.hooks.Reached(p.ID)
 	}
 	stored, err := json.Marshal(offers)
 	if err == nil {

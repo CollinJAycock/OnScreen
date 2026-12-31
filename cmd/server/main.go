@@ -1436,7 +1436,9 @@ func run() error {
 	var linkedCopied func(library uuid.UUID) // set once the music handler exists
 	playbackStops := v1.NewPlaybackStopGuard(valkeyClient, logger)
 	ender := streamEnder{tokens: segTokenMgr, sessions: sessionStore, stop: nativeTranscodeHandler, logger: logger}
+	linkSources := v1.NewSourceFiles(mediaSvc, mediaStoreProvider, cfg.ListenAddr, cfg.SecretKey, logger)
 	links := buildLinks(ctx, linkDeps{
+		converting: convertForLinked(cfg, sessionStore, embeddedWorker, linkSources),
 		files: linkshare.Files{Store: mediaStoreProvider, Thumbs: trickplayGen.ItemDir, Write: rwPool,
 			Kbps: settingsSvc.OutpostKbps, Text: itemHandler.EmbeddedText},
 		watching: watchedElsewhere(streamTracker, playbackStops),
@@ -1455,7 +1457,7 @@ func run() error {
 		accounts: outpostAccounts{authSvc, auditLogger},
 		pairing:  pairHandler,
 	})
-	servePlayer, err := links.playLinked(ctx, mediaStoreProvider, embeddedWorker, itemHandler, subtitleHandler, trickplayHandler)
+	servePlayer, err := links.playLinked(ctx, mediaStoreProvider, sessionStore, embeddedWorker, nativeTranscodeHandler, itemHandler, subtitleHandler, trickplayHandler)
 	if err != nil {
 		return err
 	}
@@ -2099,7 +2101,8 @@ func run() error {
 		Optimize:        optimizeHandler,
 		RemoteAccess:    remoteAccessHandler,
 		Links:           links.handler,
-		LinkedLibrary:   links.servers.LibraryOf,
+		Linked:          links.servers,
+		Sources:         linkSources,
 		Outpost:         outpostHandler,
 		Shelf:           shelfHandler,
 		OutpostPins:     outpostPins,
