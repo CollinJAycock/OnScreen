@@ -13,6 +13,7 @@ class FakeEventSource {
 }
 
 import { initNotifications, stopNotifications, SSE_RETRY_MAX_MS, SSE_RETRY_MIN_MS } from './notifications';
+import { onBeforeRequest } from '#lib/serverProof.ts';
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -21,6 +22,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  onBeforeRequest(null);
   stopNotifications();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -55,6 +57,27 @@ describe('notifications stream reconnect', () => {
     await failAndTimeReconnect();
     last().onopen!();
     expect(await failAndTimeReconnect()).toBe(SSE_RETRY_MIN_MS);
+  });
+
+  // The address has the asset token (lib/home.ts).
+  it('waits until the box at home has proven itself, and tries again later when it does not', async () => {
+    let itIsTheBox = false;
+    onBeforeRequest(async () => { if (!itIsTheBox) throw new TypeError('not the box'); });
+    initNotifications();
+    await vi.advanceTimersByTimeAsync(SSE_RETRY_MIN_MS);
+    expect(FakeEventSource.all).toHaveLength(0);
+    itIsTheBox = true;
+    await vi.advanceTimersByTimeAsync(2 * SSE_RETRY_MIN_MS);
+    expect(FakeEventSource.all).toHaveLength(1);
+    // Signed out while it was still proving itself.
+    let proven = () => {};
+    onBeforeRequest(() => new Promise((done) => (proven = done)));
+    last().onerror!();
+    await vi.advanceTimersByTimeAsync(SSE_RETRY_MAX_MS);
+    stopNotifications();
+    proven();
+    await vi.advanceTimersByTimeAsync(SSE_RETRY_MAX_MS);
+    expect(FakeEventSource.all).toHaveLength(1);
   });
 
   it('a stop cancels the pending reconnect and resets the backoff', async () => {

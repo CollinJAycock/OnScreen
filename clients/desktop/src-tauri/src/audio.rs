@@ -1301,7 +1301,8 @@ pub fn audio_resume() -> Result<(), String> {
 /// content, malicious dev-tools eval) could call the IPC with
 /// `https://attacker.example/...` and exfiltrate the bearer to any
 /// host. We reject anything whose host or scheme doesn't match the
-/// configured server URL.
+/// server that the page shows: the configured one, or the box at home
+/// that belongs to it (home.rs).
 ///
 /// First-run state (no server URL configured) rejects all play
 /// requests — the frontend can't reach a state where it has a track
@@ -1312,14 +1313,11 @@ pub(crate) fn enforce_url_origin<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     url: &str,
 ) -> Result<(), String> {
-    use tauri_plugin_store::StoreExt;
+    use tauri::Manager;
     let parsed = url::Url::parse(url).map_err(|e| format!("audio: invalid URL: {e}"))?;
-    let store = app
-        .store(crate::STORE_FILE)
-        .map_err(|e| format!("audio: open store: {e}"))?;
-    let server_str = store
-        .get(crate::KEY_SERVER_URL)
-        .and_then(|v| v.as_str().map(String::from))
+    let server_str = app
+        .state::<crate::AppHome>()
+        .active_server()
         .ok_or_else(|| "audio: no server URL configured".to_string())?;
     let server = url::Url::parse(&server_str)
         .map_err(|e| format!("audio: stored server URL invalid: {e}"))?;
@@ -1332,6 +1330,10 @@ pub(crate) fn enforce_url_origin<R: tauri::Runtime>(
             parsed.host_str().unwrap_or("?"),
             server.host_str().unwrap_or("?"),
         ));
+    }
+    // The box at home, after the computer slept: maybe somebody else's device.
+    if !app.state::<crate::AppHome>().proven() {
+        return Err("audio: the box at home isn't at its address any more".into());
     }
     Ok(())
 }

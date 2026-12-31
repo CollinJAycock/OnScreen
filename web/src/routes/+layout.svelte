@@ -5,9 +5,10 @@
   import { api, authApi, userApi, setApiBase, setBearerToken, trackAuthBootstrap } from '#lib/api.ts';
   import type { SwitchableUser } from '#lib/api.ts';
   import {
-    isTauri, getServerUrl, setServerUrl, getStoredTokens, reloadApp, onOpenServerSettings,
+    isTauri, setServerUrl, getStoredTokens, reloadApp, onOpenServerSettings,
     onCloseToTray, pauseVisibleVideos,
   } from '#lib/native.ts';
+  import { atHome, followHome, leaveBox, startServer } from '#lib/home.ts';
   import { connectToServer, errorText, originOf, type ConnectResult } from '#lib/serverConnect.ts';
   import { rememberSetupDone, setupKnownDone } from '#lib/setupStatusCache.ts';
   import { isOutpost } from '#lib/outpost.ts';
@@ -94,6 +95,9 @@
   let switching = false;
   let notifOpen = false;
 
+  let stopFollowingHome = () => {};
+  onMount(() => () => stopFollowingHome());
+
   onMount(async () => {
     theme.init();
     // Before anything renders past the splash: this device's language (its
@@ -115,7 +119,8 @@
       void onCloseToTray(() => { pauseVisibleVideos(); });
       let stored: string | null = null;
       try {
-        stored = await getServerUrl();
+        // The main server, or the box at home when there is one and it answers.
+        stored = await startServer();
       } catch (e) {
         // An unreadable settings file must not leave the splash up forever.
         console.warn('reading the saved server URL failed', e);
@@ -133,9 +138,14 @@
       // path picks up the stored refresh token and rotates both —
       // same flow as a 401 mid-session.
       const tokens = await getStoredTokens();
-      if (tokens.access_token && tokens.refresh_token) {
+      // A profile that was opened with its PIN has no refresh token: it is
+      // signed in for the hour that its access token lasts.
+      if (tokens.access_token) {
         setBearerToken(tokens.access_token, tokens.refresh_token, tokens.asset_token);
       }
+      // From here on, whatever comes of the rest: the box may answer when the
+      // main server doesn't.
+      stopFollowingHome = followHome();
     }
 
     // Capabilities is public — kick off the fetch as soon as the API base
@@ -246,6 +256,8 @@
         try {
           await connectToServer(storedServerUrl);
         } catch (why) {
+          // The box gave the shell its proof, but the page no answer: the main server.
+          if ($atHome !== null && (await leaveBox())) return false;
           serverUnreachable = errorText(why);
           checking = false;
           return false;
@@ -347,6 +359,11 @@
     ]);
     clearTimeout(capTimer);
     api.setUser(null);
+    // Signed out on both servers: the next sign-in is on the main one.
+    if ($atHome !== null) {
+      reloadApp();
+      return;
+    }
     try {
       await goto('/login');
     } finally {

@@ -16,6 +16,7 @@
 // Subscribers: the watch page (video) and the global AudioPlayer (music).
 
 import { t } from './i18n/index.svelte';
+import { fetchHere } from './serverProof';
 
 export const PLAYBACK_STOP_EVENT = 'playback.stop';
 /** 403 code on media bytes / transcode start / progress for a stopped stream. */
@@ -83,7 +84,7 @@ export function isPlaybackStoppedError(e: unknown): e is { code: string; message
  *  network error — so the caller keeps its usual error handling. */
 export async function probePlaybackStopped(src: string): Promise<string | null> {
   try {
-    const res = await fetch(src, { headers: { Range: 'bytes=0-0' } });
+    const res = await fetchHere(src, { headers: { Range: 'bytes=0-0' } });
     if (res.status !== 403) return null;
     const body = (await res.json()) as { error?: { code?: unknown; message?: unknown } } | null;
     if (body?.error?.code !== PLAYBACK_STOPPED_CODE) return null;

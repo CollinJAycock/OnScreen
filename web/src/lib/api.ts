@@ -15,6 +15,7 @@
 // compile), so there's no runtime import cycle.
 import { clientCapabilitiesHeader } from './playback-decision';
 import { locale } from './i18n/index.svelte';
+import { beforeRequest, fetchHere, type ProofWanted } from './serverProof';
 
 let apiBase = '/api/v1';
 
@@ -234,10 +235,71 @@ function credentialsMode(): RequestCredentials {
   return 'include';
 }
 
+/** Told when the server gives no answer at all (down, or not in this network):
+ *  the desktop app then looks for another way to it (lib/home.ts). */
+const noAnswerListeners = new Set<() => void>();
+export function onNoAnswer(fn: () => void): () => void {
+  noAnswerListeners.add(fn);
+  return () => {
+    noAnswerListeners.delete(fn);
+  };
+}
+
+/** Requests under way that write something: the last report of a film, say. */
+let writes = 0;
+
+/** When the server answered last, whatever it said. */
+let answeredAt = 0;
+export const lastAnswerAt = (): number => answeredAt;
+export function noteAnswer(): void {
+  answeredAt = Date.now();
+}
+
+/** fetch, with a word to those when it gets no answer. One that was called off isn't that. */
+async function reach(doFetch: () => Promise<Response>, wanted: ProofWanted = {}): Promise<Response> {
+  try {
+    const proof = beforeRequest(wanted);
+    if (proof) await proof;
+    const resp = await doFetch();
+    noteAnswer();
+    return resp;
+  } catch (e) {
+    if (!(e instanceof DOMException && e.name === 'AbortError')) for (const fn of [...noAnswerListeners]) fn();
+    throw e;
+  }
+}
+
+/** No answer for this long is a reason to look whether the box at home is still there. */
+export const SLOW_ANSWER_MS = 3_000;
+/** Told each time that a request has waited so long, while the desktop app plays
+ *  from the box (lib/home.ts). One that lost its power refuses nothing, it only
+ *  never answers. Null everywhere else: a slow server is no reason to do anything. */
+let slowListener: (() => void) | null = null;
+export function onSlowAnswer(fn: (() => void) | null): void {
+  slowListener = fn;
+}
+
+/** The desktop app, while it plays from the box at home: the sign-in there is
+ *  over, but not the one on the main server. True when it takes care of that. */
+let refusedElsewhere: (() => boolean) | null = null;
+export function onRefused(fn: (() => boolean) | null): void {
+  refusedElsewhere = fn;
+}
+
+/** The shell has the tokens of the last sign-in or refresh. */
+let tokensKept: Promise<void> = Promise.resolve();
+export const waitForTokensKept = (): Promise<void> => tokensKept;
+
 /** Persist new tokens via the Tauri shell, no-op in the browser.
  *  Fire-and-forget — failure to persist is non-fatal because the
  *  in-memory bearer is already updated. */
-async function persistTokensIfTauri(access: string, refresh: string, asset: string = ''): Promise<void> {
+function persistTokensIfTauri(pair: TokenPair): Promise<void> {
+  tokensKept = keepTokens(pair);
+  return tokensKept;
+}
+
+async function keepTokens(pair: TokenPair): Promise<void> {
+  const { access_token: access, refresh_token: refresh, asset_token: asset = '' } = pair;
   // Same-origin browser: the httpOnly cookies set by this same response ARE
   // the credentials, shared by every tab. A per-tab in-memory copy goes stale
   // the moment another tab rotates the pair, and the server prefers a body
@@ -250,7 +312,8 @@ async function persistTokensIfTauri(access: string, refresh: string, asset: stri
   else browserAssetToken = asset || null;
   try {
     const { isTauri, setStoredTokens } = await import('./native');
-    if (isTauri()) await setStoredTokens(access, refresh, asset);
+    const user = { user_id: pair.user_id, username: pair.username, is_admin: pair.is_admin };
+    if (isTauri()) await setStoredTokens(access, refresh, asset, user, apiBase);
   } catch {
     // Tauri not present or store IPC unavailable — in-memory tokens
     // still work for this session.
@@ -352,6 +415,8 @@ const REFRESH_LEASE_CLOCK_SLACK_MS = REFRESH_LEASE_MS;
  *  anyway never ends in a refresh POST — see refreshAcrossTabs. */
 const REFRESH_WAIT_MS = 35_000;
 const REFRESH_LEASE_POLL_MS = 100;
+/** The longest a change of servers waits for a refresh (holdRefresh). */
+const HOLD_REFRESH_WAIT_MS = 5_000;
 /** Pause between claiming the lease and reading it back (see
  *  acquireRefreshLease). */
 const REFRESH_LEASE_SETTLE_MS = 50;
@@ -640,6 +705,10 @@ export class ApiRequestError extends Error {
   }
 }
 
+/** ApiRequestError code (status 404) for a path that this OnScreen server doesn't
+ *  have: it is older. Something in front of the server has no such answer. */
+export const NO_SUCH_PATH_CODE = 'NO_SUCH_PATH';
+
 /** ApiRequestError code (status 401) for a request that hit a 401 and could
  *  not get the session renewed for a reason that says nothing about the
  *  tokens — the server unreachable or failing, or another tab's refresh
@@ -658,19 +727,22 @@ export const AUTH_COOKIE_CONFLICT_CODE = 'AUTH_COOKIE_CONFLICT';
 const AUTH_NOTICE_KEY = 'onscreen_auth_notice';
 
 /** Why this tab was just signed out, for the sign-in page to show, read once:
- *  'cookie_conflict' (see AUTH_COOKIE_CONFLICT_CODE), or null. */
-export function takeAuthNotice(): 'cookie_conflict' | null {
+ *  'cookie_conflict' (see AUTH_COOKIE_CONFLICT_CODE), 'sign_in_kept' (the
+ *  desktop app: signed out, but the system's keychain didn't let go of the
+ *  tokens), or null. */
+export function takeAuthNotice(): AuthNotice | null {
   if (typeof sessionStorage === 'undefined') return null;
   try {
     const v = sessionStorage.getItem(AUTH_NOTICE_KEY);
     sessionStorage.removeItem(AUTH_NOTICE_KEY);
-    return v === 'cookie_conflict' ? v : null;
+    return v === 'cookie_conflict' || v === 'sign_in_kept' ? v : null;
   } catch {
     return null;
   }
 }
 
-function setAuthNotice(notice: 'cookie_conflict'): void {
+type AuthNotice = 'cookie_conflict' | 'sign_in_kept';
+function setAuthNotice(notice: AuthNotice): void {
   if (typeof sessionStorage === 'undefined') return;
   try { sessionStorage.setItem(AUTH_NOTICE_KEY, notice); } catch { /* storage blocked: no message */ }
 }
@@ -751,9 +823,28 @@ export class ApiClient {
     path: string,
     doFetch: () => Promise<Response>,
     parseResponse: (resp: Response) => Promise<T>,
-    retry = true
+    retry = true,
+    // Something is written: not lost because the box at home is slow (ProofWanted).
+    patient = false,
   ): Promise<T> {
-    const resp = await doFetch();
+    const slow = slowListener ? setInterval(slowListener, SLOW_ANSWER_MS) : undefined;
+    if (patient) writes++;
+    try {
+      return await this.requestOnce(path, doFetch, parseResponse, retry, patient);
+    } finally {
+      clearInterval(slow);
+      if (patient) writes--;
+    }
+  }
+
+  private async requestOnce<T>(
+    path: string,
+    doFetch: () => Promise<Response>,
+    parseResponse: (resp: Response) => Promise<T>,
+    retry: boolean,
+    patient: boolean,
+  ): Promise<T> {
+    const resp = await reach(doFetch, { patient });
 
     if (resp.status === 400 && (await peekErrorCode(resp)) === AUTH_COOKIE_CONFLICT_CODE) {
       // The browser sent the access cookie twice: another app on this host
@@ -787,7 +878,10 @@ export class ApiClient {
         );
       }
       if (refreshed) {
-        return this.requestWithRetry(path, doFetch, parseResponse, false);
+        return this.requestWithRetry(path, doFetch, parseResponse, false, patient);
+      }
+      if (refusedElsewhere?.()) {
+        throw new ApiRequestError('Not signed in on this server any more.', 401, REFRESH_UNAVAILABLE_CODE);
       }
       // Refresh rejected → tokens are dead (server-side session purge,
       // logout-on-another-device bumped session_epoch, refresh token
@@ -854,12 +948,14 @@ export class ApiClient {
           throw new ApiRequestError(
             err.error?.message ?? `HTTP ${resp.status}`,
             resp.status,
-            err.error?.code ?? '',
+            // {"error": "not found"}: the router's, not a handler's.
+            err.error?.code ?? (typeof err.error === 'string' ? NO_SUCH_PATH_CODE : ''),
           );
         }
         return (json as ApiResponse<T>).data;
       },
       retry,
+      method !== 'GET',
     );
   }
 
@@ -913,6 +1009,33 @@ export class ApiClient {
     return this.refreshPromise;
   }
 
+  /** Wait for a refresh that is under way, and let no other start: the desktop
+   *  app is about to go on with the other server (lib/home.ts). The page would
+   *  be gone before the answer, and with it the only token that still works;
+   *  the next use of the old one signs the user out everywhere. What the page is
+   *  still reporting is waited for too. Resolves to what lets them start again,
+   *  should it stay after all. */
+  async holdRefresh(waitMs = HOLD_REFRESH_WAIT_MS): Promise<() => void> {
+    const settled = async () => {
+      while (this.refreshPromise) await this.refreshPromise.catch(() => {});
+      await tokensKept;
+      while (writes > 0) await sleep(50);
+    };
+    // Not for ever: a server that is gone doesn't answer any more.
+    await Promise.race([settled(), sleep(waitMs)]);
+    const before = this.refreshPromise;
+    let refuse = () => {};
+    const held = new Promise<boolean>((_, reject) => {
+      refuse = () => reject(new Error('auth refresh: held'));
+    });
+    held.catch(() => {});
+    this.refreshPromise = held;
+    return () => {
+      if (this.refreshPromise === held) this.refreshPromise = before;
+      refuse();
+    };
+  }
+
   private tryRefresh(signal?: AbortSignal): Promise<boolean> {
     // Bearer (native) mode posts THIS window's in-memory refresh token, so
     // there is no shared credential to serialize — and another window's
@@ -947,7 +1070,7 @@ export class ApiClient {
       if (refreshTokenStore) {
         body.refresh_token = refreshTokenStore;
       }
-      resp = await fetch(apiBase + '/auth/refresh', {
+      resp = await reach(() => fetch(apiBase + '/auth/refresh', {
         method: 'POST',
         headers: authHeaders(),
         credentials: credentialsMode(),
@@ -957,7 +1080,7 @@ export class ApiClient {
         // Also bounds the body read below: aborted there, it lands in the
         // unreadable-body branch.
         signal,
-      });
+      }), { fresh: true });
     } catch (e) {
       // Network error / DNS failure / fetch aborted — propagate so
       // the caller's catch keeps the user logged in for retry. The
@@ -992,7 +1115,7 @@ export class ApiClient {
       // store update is fire-and-forget — if it fails we still have
       // the in-memory copy and the user can re-login next launch.
       this.setUser({ user_id: pair.user_id, username: pair.username, is_admin: pair.is_admin });
-      void persistTokensIfTauri(pair.access_token, pair.refresh_token, pair.asset_token ?? '');
+      void persistTokensIfTauri(pair);
       return true;
     } catch (e) {
       // A 2xx whose body didn't arrive whole or didn't parse (the POST
@@ -1043,13 +1166,13 @@ export class ApiClient {
     // Joins a refresh this window already has running rather than spending
     // the same refresh token twice (reuse).
     if (!(await withPostTimeout((signal) => this.refreshSession(signal))) || !refreshTokenStore) return;
-    await withPostTimeout((signal) => fetch(apiBase + '/auth/logout', {
+    await withPostTimeout((signal) => reach(() => fetch(apiBase + '/auth/logout', {
       method: 'POST',
       headers: authHeaders(),
       credentials: credentialsMode(),
       body: JSON.stringify({ refresh_token: refreshTokenStore }),
       signal,
-    }));
+    }), { fresh: true, patient: true }));
   }
 
   get = <T>(path: string) => this.request<T>('GET', path);
@@ -1281,7 +1404,7 @@ export function resetAuthBootstrap(): void {
  *  Tauri/bearer mode, cookie for browser/same-origin. A DELETE (the watch
  *  page ending its transcode session as the tab closes) has no body. */
 export function apiBeacon(method: 'PUT' | 'POST' | 'DELETE', path: string, body?: unknown): void {
-  fetch(apiBase + path, {
+  fetchHere(apiBase + path, {
     method,
     headers: authHeaders(),
     credentials: credentialsMode(),
@@ -1314,7 +1437,7 @@ export interface TokenPair {
  *  carry the asset token. Browser builds short-circuit (the in-memory
  *  cache is unread there since the cookie path covers auth). */
 async function captureTokens(pair: TokenPair): Promise<TokenPair> {
-  await persistTokensIfTauri(pair.access_token, pair.refresh_token, pair.asset_token ?? '');
+  await persistTokensIfTauri(pair);
   return pair;
 }
 
@@ -1363,10 +1486,15 @@ export const authApi = {
       // server-side logout succeeded — a leaked refresh token is a
       // worse outcome than a transient API error.
       setBearerToken(null, null, null);
-      try {
-        const { isTauri, clearStoredTokens } = await import('./native');
-        if (isTauri()) await clearStoredTokens();
-      } catch { /* native shell unavailable */ }
+      const native = await import('./native').catch(() => null); // null: no native shell
+      if (native?.isTauri()) {
+        try {
+          await native.forgetSignIn();
+        } catch (e) {
+          console.error('sign-out:', e);
+          setAuthNotice('sign_in_kept'); // the sign-in page says so
+        }
+      }
     }
   },
   oidcEnabled: () => api.get<{ enabled: boolean; display_name: string }>('/auth/oidc/enabled'),

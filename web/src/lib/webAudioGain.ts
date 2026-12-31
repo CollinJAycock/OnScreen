@@ -27,6 +27,7 @@
 //     click that starts an album is also the gesture that starts the graph.
 
 import { t } from './i18n/index.svelte';
+import { fetchHere } from './serverProof';
 
 export type ProbeVerdict = 'safe' | 'redirect' | 'unknown';
 
@@ -87,7 +88,7 @@ export function isSameOrigin(url: string, origin: string): boolean {
 export async function probeStream(url: string): Promise<ProbeVerdict> {
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   try {
-    const res = await fetch(url, {
+    const res = await fetchHere(url, {
       method: 'GET',
       headers: { Range: 'bytes=0-0' },
       redirect: 'manual',

@@ -9,6 +9,7 @@
   } from '#lib/native.ts';
   import { nativeEngine } from '#lib/stores/nativeEngine.ts';
   import { api, authApi } from '#lib/api.ts';
+  import { atHome } from '#lib/home.ts';
   import { cleartextWarning, errorText, originOf, type ConnectResult } from '#lib/serverConnect.ts';
   import ServerConnectForm from '#lib/components/ServerConnectForm.svelte';
   import { i18n } from '#lib/i18n/index.svelte.ts';
@@ -103,6 +104,9 @@
       <h2>{$i18n('player.subStyle.server')}</h2>
       {#if currentUrl}
         <div class="current"><span class="muted-inline">{$i18n('native.server.connectedTo')}</span> <code>{currentUrl}</code></div>
+        {#if $atHome !== null}
+          <p class="muted" data-testid="at-home">{$i18n('native.server.atHome', { name: $atHome })}</p>
+        {/if}
         {#if warning}
           <div class="warn-bar" role="note">{warning}</div>
         {/if}

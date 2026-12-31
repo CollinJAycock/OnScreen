@@ -66,7 +66,9 @@ clients/desktop/
 │   ├── build.rs                 ← tauri-build helper
 │   ├── src/
 │   │   ├── main.rs              ← entry point
-│   │   └── lib.rs               ← Tauri commands + plugins
+│   │   ├── lib.rs               ← Tauri commands + plugins
+│   │   ├── home.rs              ← the box at home (an outpost): finding it, the two sign-ins
+│   │   └── tv_home.rs           ← the same for the TV app that TV mode shows
 │   ├── capabilities/
 │   │   └── default.json         ← Tauri 2 permission model
 │   └── icons/                   ← generated from docs/store-assets/master/icon-1024.png (see its README)
@@ -465,6 +467,24 @@ inside Tauri, so the server doesn't need to opt into credentialled
 CORS — `credentials: 'omit'` keeps the preflight simple.
 Plain-http localhost servers work without the HTTPS /
 SameSite=None dance cookies would require.
+
+### The box at home
+
+A household can have an outpost, a small server at home
+(docs/outposts.md). The app hears of it from the main server, signs in
+there by itself, and uses it when it is there (docs/outposts-design.md,
+"Finding it"). `src/home.rs` finds it and keeps the two sign-ins:
+the box's are the keychain entries with `box_` in front.
+`web/src/lib/home.ts` decides when the page changes. The server address
+in the settings stays the main server's.
+
+In TV mode the page comes from the server and has its own sign-in, so
+`src/tv_home.rs` hands it over. It keeps both in `tv-home.json` in the
+app's data folder (readable by the user alone), not in the keychain,
+which gaming mode on a Steam Deck doesn't have. The web view's storage
+beside it has them as well.
+
+`cargo test home` runs both against two small servers in the test.
 
 ## What's done
 

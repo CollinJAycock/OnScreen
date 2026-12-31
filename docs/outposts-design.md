@@ -285,6 +285,34 @@ which devices have reached it, and the box's own if it knows it.
    session that was opened with a profile's PIN can't approve codes. So the app signs in on the
    box with the account that it was signed in with, and the PIN is asked for there again.
 
+**The desktop app and the Xbox app** have a native part around a web page, and that part does
+the finding: it asks for the proof, signs in on the box, keeps both sign-ins and says which
+server the page shows. The page says when it can change, since only the page knows whether
+something plays.
+
+- Only one of the two ever renews a sign-in, because two uses of one refresh token end all of
+  somebody's sessions: the page renews the one of the server that it shows, and the native part
+  the main server's while the box is shown.
+- **In the desktop app** the page is part of the app and talks to a server by its address. So a
+  change is a reload with another address and the other sign-in, both of which stay in the
+  system's keychain (`clients/desktop/src-tauri/src/home.rs`, `web/src/lib/home.ts`).
+- **On the Xbox, and in the desktop app's TV mode,** the page comes from the server. A page of
+  `https://main` can't ask `http://192.168.1.20` anything, and each has a storage of its own. So
+  a change loads the other server's page, which gets its sign-in from the native part, in a
+  message and never in an address, and says when it has renewed it
+  (`clients/xbox/shell/Home.cs`, `clients/desktop/src-tauri/src/tv_home.rs`, and
+  `clients/xbox/src/lib/home.ts` for the page). The two pages may be of different versions. The
+  shell offers what it can do, and to a page or a shell that doesn't know it nothing changes.
+- **One person at a time:** when somebody else signs in on one of the two servers, or opens a
+  child's profile with its PIN, the sign-in on the other is dropped. So there is no parent's
+  account left to end up in.
+- **The box proves itself again** before anything with a token goes there, at most 10 seconds
+  after the last time: a laptop wakes up in another network, where somebody else's device has the
+  address.
+- **A box that says nothing any more** (its plug was pulled) is left when a request has had no
+  answer for 3 seconds and it doesn't prove itself within 3 more. On the main server the app
+  looks for the box again every 5 minutes, and moves when the user is on Home.
+
 **When a device can't reach the box** it isn't worse off than without one, but has nothing when
 the internet is down. So it isn't kept quiet: a device that is in the same home and gets no
 answer says so, and the page of the box names it. Whether it is in the same home shows by the

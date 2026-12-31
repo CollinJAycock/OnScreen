@@ -17,7 +17,9 @@ const mockIsTauri = vi.hoisted(() => vi.fn(() => false));
 const mockGetUser = vi.hoisted(() => vi.fn());
 const mockRefreshSession = vi.hoisted(() => vi.fn());
 const mockTrackAuthBootstrap = vi.hoisted(() => vi.fn(<T>(refresh: Promise<T>) => refresh));
-const mockGetServerUrl = vi.hoisted(() => vi.fn());
+const mockStartServer = vi.hoisted(() => vi.fn());
+const mockLeaveBox = vi.hoisted(() => vi.fn());
+const mockStopFollowing = vi.hoisted(() => vi.fn());
 const mockSetServerUrl = vi.hoisted(() => vi.fn());
 const mockReloadApp = vi.hoisted(() => vi.fn());
 const mockConnect = vi.hoisted(() => vi.fn());
@@ -58,7 +60,6 @@ vi.mock('#lib/api.ts', () => ({
 }));
 vi.mock('#lib/native.ts', () => ({
   isTauri: mockIsTauri,
-  getServerUrl: mockGetServerUrl,
   setServerUrl: mockSetServerUrl,
   getStoredTokens: vi.fn().mockResolvedValue({}),
   reloadApp: mockReloadApp,
@@ -66,6 +67,11 @@ vi.mock('#lib/native.ts', () => ({
   onCloseToTray: mockOnCloseToTray,
   pauseVisibleVideos: mockPauseVisibleVideos,
 }));
+// Which server it is, and when it changes, is covered by #lib/home's own suite.
+vi.mock('#lib/home.ts', async () => {
+  const { writable } = await import('svelte/store');
+  return { atHome: writable(null), startServer: mockStartServer, followHome: () => mockStopFollowing, leaveBox: mockLeaveBox };
+});
 // The probing itself is covered by #lib/serverConnect's own suite.
 vi.mock('#lib/serverConnect.ts', async () => {
   const actual = await vi.importActual<typeof import('#lib/serverConnect.ts')>('#lib/serverConnect.ts');
@@ -402,7 +408,7 @@ describe('desktop server setup', () => {
       return () => {};
     });
     mockPauseVisibleVideos.mockReset();
-    mockGetServerUrl.mockResolvedValue(null);
+    mockStartServer.mockResolvedValue(null);
     mockSetServerUrl.mockResolvedValue(undefined);
     mockConnect.mockReset();
   });
@@ -440,7 +446,7 @@ describe('desktop server setup', () => {
   });
 
   it("a saved server that doesn't answer says why, with Try again and Change server", async () => {
-    mockGetServerUrl.mockResolvedValue('https://onscreen.example.com');
+    mockStartServer.mockResolvedValue('https://onscreen.example.com');
     vi.mocked(authApi.setupStatus).mockRejectedValueOnce(new TypeError('Failed to fetch'));
     mockConnect.mockRejectedValue(new Error('The OnScreen server at https://onscreen.example.com is running, but … CORS …'));
     render(Layout);
@@ -460,7 +466,7 @@ describe('desktop server setup', () => {
   // signed in must go too, or the app reopens as them (admin links and
   // all) against the new server until the first 401.
   it("switching servers from the can't-connect screen forgets the old server's user", async () => {
-    mockGetServerUrl.mockResolvedValue('https://old.example.com');
+    mockStartServer.mockResolvedValue('https://old.example.com');
     vi.mocked(authApi.setupStatus).mockRejectedValueOnce(new TypeError('Failed to fetch'));
     mockConnect
       .mockRejectedValueOnce(new Error("Couldn't connect to the server."))
@@ -479,7 +485,7 @@ describe('desktop server setup', () => {
   });
 
   it("Try again's address, saved unchanged, keeps the signed-in user", async () => {
-    mockGetServerUrl.mockResolvedValue('http://10.0.0.66:7070');
+    mockStartServer.mockResolvedValue('http://10.0.0.66:7070');
     vi.mocked(authApi.setupStatus).mockRejectedValueOnce(new TypeError('Failed to fetch'));
     mockConnect
       .mockRejectedValueOnce(new Error("Couldn't connect to the server."))
@@ -494,7 +500,7 @@ describe('desktop server setup', () => {
   });
 
   it('a saved server that answers loads the app, with a Server link in the sidebar', async () => {
-    mockGetServerUrl.mockResolvedValue('http://10.0.0.66:7070');
+    mockStartServer.mockResolvedValue('http://10.0.0.66:7070');
     await renderShell();
 
     expect(screen.getByRole('link', { name: 'Server' }).getAttribute('href')).toBe('/native/server');
@@ -502,14 +508,14 @@ describe('desktop server setup', () => {
   });
 
   it("the tray's Change server… opens the server page, or the address field when the server is down", async () => {
-    mockGetServerUrl.mockResolvedValue('http://10.0.0.66:7070');
+    mockStartServer.mockResolvedValue('http://10.0.0.66:7070');
     await renderShell();
     trayChangeServer!();
     expect(mockGoto).toHaveBeenCalledWith('/native/server');
   });
 
   it("the tray's Change server… on the can't-connect screen shows the address field", async () => {
-    mockGetServerUrl.mockResolvedValue('http://10.0.0.66:7070');
+    mockStartServer.mockResolvedValue('http://10.0.0.66:7070');
     vi.mocked(authApi.setupStatus).mockRejectedValueOnce(new TypeError('Failed to fetch'));
     mockConnect.mockRejectedValue(new Error("Couldn't connect to the server."));
     render(Layout);
@@ -521,7 +527,7 @@ describe('desktop server setup', () => {
   });
 
   it('closing the window to the tray pauses a playing video', async () => {
-    mockGetServerUrl.mockResolvedValue('http://10.0.0.66:7070');
+    mockStartServer.mockResolvedValue('http://10.0.0.66:7070');
     await renderShell();
     expect(mockPauseVisibleVideos).not.toHaveBeenCalled();
     closedToTray!();

@@ -10,6 +10,7 @@
   // Admin stop (Now Playing): playback.stop SSE + PLAYBACK_STOPPED refusals.
   import { playbackStops } from '#lib/stores/notifications.ts';
   import { getClientName, getRemoteAssetToken } from '#lib/api.ts';
+  import { fetchHere } from '#lib/serverProof.ts';
   import { isStopForPlayer, adminStopText, PLAYBACK_STOPPED_CODE } from '#lib/playback-stop.ts';
   import { parentalBlockMessage, isParentalLimitError } from '#lib/parental.ts';
   import { parseAtParam } from '#lib/playback-transfer.ts';
@@ -615,7 +616,7 @@
     try {
       // no-cache: revalidate (a 304 when unchanged) so a server offset an
       // admin just saved is picked up instead of a cached copy.
-      const resp = await fetch(url, { cache: 'no-cache' });
+      const resp = await fetchHere(url, { cache: 'no-cache' });
       if (!resp.ok || fetchId !== subtitleFetchId) return;
       const vtt = await resp.text();
       allCues = parseWebVTT(vtt);
@@ -3839,7 +3840,7 @@
       // back to the cookie, Tauri cross-origin gets `?token=` so the
       // RequiredAllowQueryToken middleware lets the static file serve
       // through.
-      const r = await fetch(assetUrl(trickplayBaseURL + 'index.vtt'));
+      const r = await fetchHere(assetUrl(trickplayBaseURL + 'index.vtt'));
       if (!r.ok) return;
       const text = await r.text();
       trickplayCues = parseTrickplayVTT(text, trickplayBaseURL);

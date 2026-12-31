@@ -3,6 +3,7 @@
   import { syncLiveSession } from '#lib/stores/liveSession.ts';
   import { t, i18n, locale } from '#lib/i18n/index.svelte.ts';
   import { getApiBase, getBearerToken, jobsApi } from '#lib/api.ts';
+  import { fetchHere } from '#lib/serverProof.ts';
   import { saveBlob } from '#lib/fileDownload.ts';
 
   // Build the request shape api.ts would use for an admin endpoint:
@@ -18,7 +19,7 @@
     if (token) headers.set('Authorization', `Bearer ${token}`);
     headers.set('Accept-Language', locale());
     const sameOrigin = base.startsWith('/');
-    return fetch(base + path, {
+    return fetchHere(base + path, {
       ...init,
       headers,
       credentials: sameOrigin ? 'same-origin' : 'omit',

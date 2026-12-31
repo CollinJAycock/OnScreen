@@ -605,6 +605,7 @@
   "native.server.intro": "El servidor de OnScreen al que se conecta esta app de escritorio. Se guarda solo en este dispositivo; no se sincroniza con el servidor.",
   "native.server.desktopOnly": "Esta página solo tiene sentido dentro del cliente de escritorio de OnScreen.",
   "native.server.connectedTo": "Conectado a",
+  "native.server.atHome": "Reproduciendo desde {name}, el equipo de casa. Lo que no está en él llega de tu servidor.",
   "native.server.switchHint": "Para cambiar de servidor, escribe la nueva dirección, por ejemplo {example1} o {example2}. Se prueba antes de cambiar nada. Al cambiar a otro servidor se cierra la sesión en este.",
   "native.server.saveReconnect": "Guardar y volver a conectar",
   "native.server.backToSignIn": "Volver a iniciar sesión",

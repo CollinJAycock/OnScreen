@@ -1,5 +1,6 @@
 import { writable, derived } from 'svelte/store';
 import { notificationApi, assetUrl, type Notification } from '#lib/api.ts';
+import { beforeRequest } from '#lib/serverProof.ts';
 import { PLAYBACK_STOP_EVENT, parsePlaybackStop, type PlaybackStopEvent } from '#lib/playback-stop.ts';
 
 export const notifications = writable<Notification[]>([]);
@@ -64,6 +65,7 @@ export function initNotifications() {
 }
 
 export function stopNotifications() {
+  wanted++;
   if (eventSource) {
     eventSource.close();
     eventSource = null;
@@ -85,8 +87,23 @@ async function loadInitial() {
   }
 }
 
+/** Counts the connections that were wanted: an older one isn't any more. */
+let wanted = 0;
+
 function connectSSE() {
   if (eventSource) eventSource.close();
+  const mine = ++wanted;
+  const proof = beforeRequest();
+  if (!proof) return openSSE();
+  proof.then(() => { if (mine === wanted) openSSE(); }, () => { if (mine === wanted) retrySSE(); });
+}
+
+function retrySSE() {
+  reconnectTimer = setTimeout(connectSSE, retryMs);
+  retryMs = Math.min(retryMs * 2, SSE_RETRY_MAX_MS);
+}
+
+function openSSE() {
   // EventSource can't attach an Authorization header — same problem
   // as <img>/<audio> tags. Route through assetUrl so the bearer
   // lands as `?token=<paseto>` for cross-origin builds; same-origin
@@ -146,8 +163,7 @@ function connectSSE() {
   eventSource.onerror = () => {
     eventSource?.close();
     eventSource = null;
-    reconnectTimer = setTimeout(connectSSE, retryMs);
-    retryMs = Math.min(retryMs * 2, SSE_RETRY_MAX_MS);
+    retrySSE();
   };
 }
 

@@ -95,6 +95,11 @@ export function reloadApp(): void {
   window.location.replace('/');
 }
 
+/** The same page again: the server has another address, and what is on it hasn't changed. */
+export function reloadPage(): void {
+  window.location.reload();
+}
+
 /**
  * Tokens persisted by the Tauri shell. Both fields are present
  * after a successful login or refresh; both are null when the user
@@ -121,16 +126,91 @@ export async function getStoredTokens(): Promise<StoredTokens> {
   return await invoke<StoredTokens>('get_tokens');
 }
 
-export async function setStoredTokens(access: string, refresh: string, asset: string = ''): Promise<void> {
+/** `user` is whom they are for, and `server` the API base they came from: the
+ *  shell keeps two sign-ins when there is a box at home (lib/home.ts). */
+export async function setStoredTokens(
+  access: string,
+  refresh: string,
+  asset: string,
+  user: SignedInUser | null,
+  server: string,
+): Promise<void> {
   if (!isTauri()) return;
   const { invoke } = await import('@tauri-apps/api/core');
-  await invoke('set_tokens', { access, refresh, asset });
+  await invoke('set_tokens', { access, refresh, asset, user, server });
 }
 
 export async function clearStoredTokens(): Promise<void> {
   if (!isTauri()) return;
   const { invoke } = await import('@tauri-apps/api/core');
   await invoke('clear_tokens');
+}
+
+/** Signed out by the user: drops what is stored, and ends the session on the
+ *  other server too when there is a box at home. Rejects when the sign-in is
+ *  still stored on this computer. */
+export async function forgetSignIn(): Promise<void> {
+  if (!isTauri()) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('sign_out');
+}
+
+// ── The box at home (lib/home.ts; home.rs in the shell) ─────────────────────
+
+export type SignedInUser = { user_id: string; username: string; is_admin: boolean };
+
+/** What the main server says about an outpost of the household. */
+export type HomeAnswer = { id: string; name: string; key: string; addresses: string[]; near: boolean | null };
+
+export type HomeStart = {
+  /** The server that this page shows; null before one was picked. */
+  server: string | null;
+  /** The name of the box, when that is the one. */
+  box: string | null;
+  /** The last page was the other server's, and `user` is who is signed in on this one. */
+  changed: boolean;
+  user: SignedInUser | null;
+};
+
+export type HomeLook = {
+  /** The box can be used now. */
+  ready: boolean;
+  /** It isn't this household's any more, or nobody is signed in on the main server. */
+  leave: boolean;
+  signed_out: boolean;
+  /** There is one with a sign-in, whether it answers now or not. */
+  usable: boolean;
+};
+
+export async function homeStart(): Promise<HomeStart> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return await invoke<HomeStart>('home_start');
+}
+
+/** `homes` is the main server's answer; null while the page shows the box, and
+ *  then the shell asks. */
+export async function homeLook(homes: HomeAnswer[] | null): Promise<HomeLook> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return await invoke<HomeLook>('home_look', { homes });
+}
+
+/** Whether to change to the box (true) or the main server (false) now; null: stay. */
+export async function homeCheck(): Promise<boolean | null> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return (await invoke<boolean | null>('home_check')) ?? null;
+}
+
+/** Whether the box that this page shows is still the one at its address. It has
+ *  so long to prove it. */
+export async function homeProven(waitMs: number): Promise<boolean> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return (await invoke<boolean>('home_proven', { waitMs })) === true;
+}
+
+/** The next page is the other server's. */
+export async function homeChange(toBox: boolean, why?: 'refused' | 'unusable'): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('home_change', { toBox, why: why ?? null });
 }
 
 /**

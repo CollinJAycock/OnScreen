@@ -1,0 +1,853 @@
+//! The box at home (an outpost, docs/outposts.md): a small server in the
+//! household's own home that keeps part of what the main server has, and plays
+//! it without internet too. The app is signed in on the main server, and hears
+//! from it where the box is. In the home it uses the box, and otherwise the
+//! main server. The LG app's lib/home.ts does the same.
+//!
+//! It is done here and not in the page for two reasons. In TV mode the page
+//! comes from the server itself, so a page of `https://main` can't ask
+//! `http://192.168.1.20`. And the page that is shown belongs to one server at
+//! a time: nobody else could keep the sign-in on the other one alive.
+//!
+//! So there is one rule about who renews a sign-in, because two uses of the
+//! same refresh token sign the user out on every device: **the page renews the
+//! one of the server it shows, and this module the one of the main server
+//! while the box is shown.** Nobody renews the box's meanwhile; that one is
+//! made anew when it has run out.
+//!
+//! The app belongs to one person at a time. When somebody else is signed in on
+//! one of the two (another account, or a child's profile that was opened with
+//! its PIN), the sign-in on the other is dropped, so a change never ends up in
+//! the parent's account.
+//!
+//! [`Home`] is all of it but the storage ([`Vault`]) and the window. The
+//! desktop UI drives it through the commands in lib.rs, the TV app through
+//! tv_home.rs.
+
+use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+/// The longest the app waits for the box before it uses the main server.
+pub const FIND_WAIT: Duration = Duration::from_millis(1500);
+/// The same while the box is in use: one that is only busy isn't left.
+pub const BUSY_WAIT: Duration = Duration::from_secs(3);
+/// What the box signs, before who asks, where, and the number it was asked
+/// with (internal/linkshare/home.go).
+const PROOF: &str = "onscreen outpost at home\n";
+const REQUEST_WAIT: Duration = Duration::from_secs(20);
+const MAIN_WAIT: Duration = Duration::from_secs(5);
+const SIGN_IN_TRIES: u32 = 20;
+/// The main server's sign-in is renewed after this long while the box is used.
+/// It lasts 30 days, and each renewal is a chance to lose the answer.
+const RENEW_AFTER_MS: u64 = 24 * 60 * 60 * 1000;
+/// How long an access token is sure to work (it lasts an hour).
+const ACCESS_MS: u64 = 50 * 60 * 1000;
+/// How long the box is left alone after the page couldn't use it, although it
+/// had proven itself. Twice as long each time.
+const AVOID: Duration = Duration::from_secs(10 * 60);
+/// How long a proof is good for: a laptop that slept may be somewhere else.
+const PROOF_MS: u64 = 10_000;
+
+/// Settings of this module: the box, and what this device told about it.
+pub const NOTE_BOX: &str = "home_box";
+const NOTE_DEVICE: &str = "home_device_id";
+const NOTE_MISSED: &str = "home_missed";
+const NOTE_LAST: &str = "home_last";
+
+/// Which of the two servers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    /// The main server, whose address was entered.
+    Main,
+    /// The box at home that belongs to it.
+    Box,
+}
+
+/// The box as it was last heard of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HomeBox {
+    pub id: String,
+    pub name: String,
+    pub key: String,
+    #[serde(default)]
+    pub addresses: Vec<String>,
+    /// Whose key it is: the box proves itself to this person.
+    #[serde(default)]
+    pub person: String,
+}
+
+/// One entry of the main server's answer (GET /api/v1/outposts/home).
+#[derive(Debug, Clone, Deserialize)]
+pub struct HomeAnswer {
+    #[serde(flatten)]
+    pub at: HomeBox,
+    /// In the same home as this device; None when that can't be told.
+    #[serde(default)]
+    pub near: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct User {
+    pub user_id: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub is_admin: bool,
+}
+
+/// A sign-in on one server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignIn {
+    pub access: String,
+    /// Empty for a profile that was opened with its PIN: it ends with the
+    /// access token, and can't approve a code either.
+    pub refresh: String,
+    pub asset: String,
+    /// None: stored by a build that didn't note who it is.
+    pub user: Option<User>,
+    /// When it was made or renewed, by this device's clock (ms).
+    pub at: u64,
+}
+
+impl SignIn {
+    fn person(&self) -> Option<&str> {
+        self.user.as_ref().map(|u| u.user_id.as_str()).filter(|id| !id.is_empty())
+    }
+
+    /// From the server's token pair.
+    pub fn from_pair(pair: &Value, at: u64) -> Option<SignIn> {
+        let text = |k: &str| pair.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        let sign_in = SignIn {
+            access: text("access_token"),
+            refresh: text("refresh_token"),
+            asset: text("asset_token"),
+            user: serde_json::from_value(pair.clone()).ok(),
+            at,
+        };
+        (!sign_in.access.is_empty()).then_some(sign_in)
+    }
+
+    /// The other way round, for the page.
+    pub fn to_pair(&self) -> Value {
+        let user = self.user.clone().unwrap_or(User { user_id: String::new(), username: String::new(), is_admin: false });
+        json!({
+            "access_token": self.access, "refresh_token": self.refresh, "asset_token": self.asset,
+            "user_id": user.user_id, "username": user.username, "is_admin": user.is_admin,
+        })
+    }
+}
+
+/// Where things are kept.
+pub trait Vault: Send + Sync {
+    /// The main server's address, as the user entered it.
+    fn main_server(&self) -> Option<String>;
+    fn sign_in(&self, slot: Slot) -> Option<SignIn>;
+    /// Keep a sign-in, or delete the one that is kept.
+    fn keep(&self, slot: Slot, sign_in: Option<&SignIn>);
+    fn note(&self, name: &str) -> Option<Value>;
+    fn set_note(&self, name: &str, value: Option<Value>);
+}
+
+/// What came of asking the main server about the box.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Look {
+    /// The box can be used, by the same person.
+    pub ready: bool,
+    /// The box that is shown isn't this household's any more: back to the main server.
+    pub leave: bool,
+    /// The main server doesn't know the sign-in any more. The box goes with it.
+    pub signed_out: bool,
+    /// There is a box with a sign-in, whether it answers now or not: worth
+    /// looking again before long.
+    pub usable: bool,
+}
+
+/// What the page starts with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Start {
+    pub server: Option<String>,
+    /// The name of the box, when that is what the page starts on.
+    #[serde(rename = "box")]
+    pub box_name: Option<String>,
+    /// The last page was the other server's: `user` is who is signed in on this one.
+    pub changed: bool,
+    pub user: Option<User>,
+}
+
+struct State {
+    active: Slot,
+    /// Where the box is that the page shows.
+    box_at: Option<String>,
+    /// Where it was found last.
+    found_at: Option<String>,
+    /// The next page is the one that was decided on, not to be decided again.
+    settled: bool,
+    /// Said that this device can't reach the box; once is enough.
+    told: bool,
+    avoid: Duration,
+    avoid_until: Option<Instant>,
+    /// The box threw the sign-in out. Another one waits for the next start:
+    /// if that fared the same, the app would change back and forth for good.
+    refused: bool,
+    /// When the box that is shown proved itself last. By the clock and not an
+    /// Instant, which on Linux doesn't count while the computer sleeps.
+    proven_at: u64,
+}
+
+pub struct Home<V: Vault> {
+    vault: V,
+    /// What to call this device on the box's page.
+    device: String,
+    /// Which addresses the app goes to by itself ([`is_home_address`]; a test
+    /// has its servers elsewhere).
+    allowed: fn(&str) -> bool,
+    state: Mutex<State>,
+    /// Held while the main server's sign-in is renewed here, and while the
+    /// page changes: then it is the page's to renew.
+    renewing: Mutex<()>,
+    looking: Mutex<()>,
+}
+
+enum Renewed {
+    Yes(SignIn),
+    Rejected,
+    /// No verdict: offline, a time-out, a server that is starting.
+    Failed,
+}
+
+impl<V: Vault> Home<V> {
+    pub fn new(vault: V, device: String) -> Self {
+        Self::with_allowed(vault, device, is_home_address)
+    }
+
+    fn with_allowed(vault: V, device: String, allowed: fn(&str) -> bool) -> Self {
+        let state = State {
+            active: Slot::Main,
+            box_at: None,
+            found_at: None,
+            settled: false,
+            told: false,
+            avoid: AVOID,
+            avoid_until: None,
+            refused: false,
+            proven_at: 0,
+        };
+        Home { vault, device, allowed, state: Mutex::new(state), renewing: Mutex::new(()), looking: Mutex::new(()) }
+    }
+
+    pub fn vault(&self) -> &V {
+        &self.vault
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn active(&self) -> Slot {
+        self.state().active
+    }
+
+    /// The address of the server that the page shows.
+    pub fn active_server(&self) -> Option<String> {
+        let at_home = {
+            let s = self.state();
+            (s.active == Slot::Box).then(|| s.box_at.clone()).flatten()
+        };
+        at_home.or_else(|| self.vault.main_server())
+    }
+
+    /// Which of the two a server address is, for tokens that came from it.
+    fn slot_of(&self, server: &str) -> Option<Slot> {
+        let origin = |u: &str| url::Url::parse(u).ok().map(|u| u.origin());
+        let from = origin(server)?;
+        if self.state().box_at.as_deref().and_then(origin).as_ref() == Some(&from) {
+            return Some(Slot::Box);
+        }
+        (self.vault.main_server().as_deref().and_then(origin) == Some(from)).then_some(Slot::Main)
+    }
+
+    pub fn known_box(&self) -> Option<HomeBox> {
+        serde_json::from_value(self.vault.note(NOTE_BOX)?).ok()
+    }
+
+    /// Never as somebody else: both sign-ins have to be the same person's, and
+    /// neither a profile that was opened with its PIN.
+    fn same_person(&self) -> bool {
+        let (Some(main), Some(at_home)) = (self.vault.sign_in(Slot::Main), self.vault.sign_in(Slot::Box)) else { return false };
+        let same = main.person().is_some() && main.person() == at_home.person();
+        same && !main.refresh.is_empty() && !at_home.refresh.is_empty()
+    }
+
+    /// Which of the two to use now. Without a box nothing is asked, and it
+    /// costs no time.
+    fn choose(&self, wait: Duration) -> Slot {
+        let Some(b) = self.known_box() else { return Slot::Main };
+        if !self.same_person() {
+            // A child's profile that was opened on the box stays there, whether
+            // it answers or not: the main server has nobody signed in then.
+            let stays = self.active() == Slot::Box && self.vault.sign_in(Slot::Box).is_some();
+            return if stays { Slot::Box } else { Slot::Main };
+        }
+        if self.state().avoid_until.is_some_and(|t| Instant::now() < t) {
+            return Slot::Main;
+        }
+        match find(&b, wait, self.allowed) {
+            Some(at) => {
+                self.state().found_at = Some(at);
+                Slot::Box
+            }
+            None => Slot::Main,
+        }
+    }
+
+    /// Choose, and go by it from now on.
+    pub fn decide(&self) {
+        let to = self.choose(FIND_WAIT);
+        self.set_active(to);
+    }
+
+    /// A page is starting: which server it shows. Decided anew each time (a
+    /// "Try again", say), unless the page was loaded to change servers.
+    pub fn start(&self) -> Start {
+        let settled = std::mem::take(&mut self.state().settled);
+        if !settled {
+            self.decide();
+        }
+        let active = self.active();
+        let was = if self.vault.note(NOTE_LAST).is_some() { Slot::Box } else { Slot::Main };
+        if was != active {
+            self.vault.set_note(NOTE_LAST, (active == Slot::Box).then_some(json!(true)));
+        }
+        Start {
+            server: self.active_server(),
+            box_name: self.box_name(),
+            changed: was != active,
+            user: (was != active).then(|| self.vault.sign_in(active).and_then(|s| s.user)).flatten(),
+        }
+    }
+
+    /// The same where the box isn't used: the desktop UI under TV mode, which
+    /// has a TV app that does.
+    pub fn start_on_main(&self) -> Start {
+        Start { server: self.vault.main_server(), box_name: None, changed: false, user: None }
+    }
+
+    /// Where the box was found last.
+    pub fn found_at(&self) -> Option<String> {
+        self.state().found_at.clone()
+    }
+
+    /// The name of the box while the page shows it.
+    pub fn box_name(&self) -> Option<String> {
+        (self.active() == Slot::Box).then(|| self.known_box().map(|b| b.name).unwrap_or_default())
+    }
+
+    fn set_active(&self, to: Slot) {
+        let mut s = self.state();
+        if to == Slot::Box && s.found_at.is_some() {
+            s.box_at = s.found_at.clone();
+        }
+        s.active = if to == Slot::Box && s.box_at.is_none() { Slot::Main } else { to };
+    }
+
+    /// Whether the main server can be reached, for a page that comes from it.
+    pub fn main_answers(&self) -> bool {
+        let Some(server) = self.vault.main_server() else { return false };
+        call("GET", &format!("{server}/api/v1/system/capabilities"), None, None, MAIN_WAIT).is_ok_and(|r| r.status == 200)
+    }
+
+    /// The server that is shown gives no answer, or the network changed: the
+    /// one to change to, if it isn't the one that is shown.
+    pub fn check(&self) -> Option<Slot> {
+        let to = self.choose(if self.active() == Slot::Box { BUSY_WAIT } else { FIND_WAIT });
+        let s = self.state();
+        let moved = to == Slot::Box && s.found_at.is_some() && s.found_at != s.box_at;
+        (to != s.active || moved).then_some(to)
+    }
+
+    /// Whether the box that is shown is still what is at its address. Asked
+    /// before anything with a token goes there: a laptop wakes up in another
+    /// network, where the address is somebody else's.
+    pub fn proves_now(&self, wait: Duration) -> bool {
+        let at = {
+            let s = self.state();
+            match (&s.box_at, s.active) {
+                (Some(at), Slot::Box) => at.clone(),
+                _ => return true, // the main server
+            }
+        };
+        let ok = self.known_box().is_some_and(|b| unhex(&b.key).is_some_and(|k| proves(&at, &k, &b.person, wait)));
+        self.state().proven_at = if ok { now_ms() } else { 0 };
+        ok
+    }
+
+    /// The same, if it hasn't done so a few seconds ago.
+    pub fn proven(&self) -> bool {
+        let age = now_ms().checked_sub(self.state().proven_at);
+        age.is_some_and(|a| a < PROOF_MS) || self.proves_now(BUSY_WAIT)
+    }
+
+    /// What a page of the box needs to ask for that proof itself.
+    pub fn proof_for_page(&self) -> Option<Value> {
+        let at = self.active_server().filter(|_| self.active() == Slot::Box)?;
+        let b = self.known_box()?;
+        Some(json!({ "key": b.key, "person": b.person, "at": at }))
+    }
+
+    /// The page is about to start over on the other server. It has no renewal
+    /// of its own under way any more, and this waits for the one that this
+    /// module may have.
+    pub fn change(&self, to: Slot) -> Result<(), &'static str> {
+        if to == Slot::Box && !self.same_person() {
+            return Err("not the same person on both servers");
+        }
+        let _mine = self.renewing.lock().unwrap_or_else(PoisonError::into_inner);
+        self.set_active(to);
+        self.state().settled = true;
+        if self.active() == to { Ok(()) } else { Err("the box isn't there") }
+    }
+
+    /// The page couldn't use the box, although it had proven itself: a build
+    /// without the TV app, say.
+    pub fn avoid_box(&self) {
+        let mut s = self.state();
+        s.avoid_until = Some(Instant::now() + s.avoid);
+        s.avoid *= 2;
+    }
+
+    /// New tokens from a server: a sign-in there, or a renewal.
+    pub fn keep_from(&self, server: &str, sign_in: &SignIn) {
+        match self.slot_of(server) {
+            Some(slot) => self.keep(slot, sign_in),
+            None => eprintln!("home: tokens of a server that isn't in use any more; dropped"),
+        }
+    }
+
+    pub fn keep(&self, slot: Slot, sign_in: &SignIn) {
+        if slot == Slot::Box && self.known_box().is_none() {
+            return; // forgotten meanwhile
+        }
+        self.vault.keep(slot, Some(sign_in));
+        // One person at a time (see the top of this file).
+        let other = if slot == Slot::Main { Slot::Box } else { Slot::Main };
+        if sign_in.person().is_some() {
+            if let Some(o) = self.vault.sign_in(other) {
+                if o.person() != sign_in.person() {
+                    self.end(other, o);
+                }
+            }
+        }
+    }
+
+    /// Drop a sign-in, and end it on its server if that can be reached.
+    fn end(&self, slot: Slot, sign_in: SignIn) {
+        self.vault.keep(slot, None);
+        if sign_in.refresh.is_empty() {
+            return;
+        }
+        let main = self.vault.main_server();
+        let known = self.known_box();
+        let allowed = self.allowed;
+        std::thread::spawn(move || {
+            let server = match slot {
+                Slot::Main => main,
+                // The box has to prove itself first, as always.
+                Slot::Box => known.and_then(|b| find(&b, FIND_WAIT, allowed)),
+            };
+            if let Some(server) = server {
+                let body = json!({ "refresh_token": sign_in.refresh });
+                let _ = call("POST", &format!("{server}/api/v1/auth/logout"), Some(&sign_in.access), Some(&body), REQUEST_WAIT);
+            }
+        });
+    }
+
+    /// The sign-in on the box is over: forget it, and nothing else.
+    pub fn refused_by_box(&self) {
+        self.vault.keep(Slot::Box, None);
+        self.state().refused = true;
+    }
+
+    /// Signed out on both, by the user. The page has ended the session of the
+    /// server it shows; this ends the other.
+    pub fn sign_out(&self) {
+        let other = if self.active() == Slot::Main { Slot::Box } else { Slot::Main };
+        {
+            // A renewal that is under way replaces what would be ended here.
+            let _mine = self.renewing.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(o) = self.vault.sign_in(other) {
+                self.end(other, o);
+            }
+        }
+        self.forget_all();
+    }
+
+    /// The main server's sign-in is over, and with it everything about the box.
+    pub fn forget_all(&self) {
+        self.forget_box();
+        self.vault.keep(Slot::Main, None);
+        // Whoever signs in next starts afresh.
+        let mut s = self.state();
+        (s.told, s.refused, s.avoid, s.avoid_until) = (false, false, AVOID, None);
+    }
+
+    /// Forget the box and the sign-in there.
+    fn forget_box(&self) {
+        if self.vault.note(NOTE_BOX).is_some() {
+            self.vault.set_note(NOTE_BOX, None);
+            self.vault.keep(Slot::Box, None);
+        }
+        self.state().found_at = None;
+    }
+
+    // ── Asking the main server ──────────────────────────────────────────────
+
+    /// The page shows the main server, and asked it for the boxes: `homes` is
+    /// the answer (none from a server without them).
+    pub fn look(&self, homes: Vec<HomeAnswer>) -> Look {
+        let Some(main) = self.vault.sign_in(Slot::Main) else { return Look::default() };
+        let _one = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
+        let look = self.learn(homes, &main);
+        Look { usable: self.known_box().is_some() && self.same_person(), ..look }
+    }
+
+    /// The page shows the box: what does the main server say about it? Its
+    /// sign-in is renewed on the way, which is what keeps it from running out
+    /// however long the box is used.
+    pub fn look_from_box(&self) -> Look {
+        let _one = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
+        let (Some(mut main), Some(server)) = (self.vault.sign_in(Slot::Main), self.vault.main_server()) else {
+            return Look::default();
+        };
+        if self.active() != Slot::Box || main.refresh.is_empty() {
+            return Look::default();
+        }
+        let age = now_ms().saturating_sub(main.at);
+        if age >= ACCESS_MS {
+            if age < RENEW_AFTER_MS {
+                return Look::default(); // asked not long ago
+            }
+            main = match self.renew_main(&server) {
+                Renewed::Yes(s) => s,
+                Renewed::Rejected => return self.main_is_over(),
+                Renewed::Failed => return Look::default(),
+            };
+        }
+        let mut answer = ask(&server, &main.access);
+        if matches!(&answer, Ok(r) if r.status == 401 && r.own_error()) {
+            main = match self.renew_main(&server) {
+                Renewed::Yes(s) => s,
+                Renewed::Rejected => return self.main_is_over(),
+                Renewed::Failed => return Look::default(),
+            };
+            answer = ask(&server, &main.access);
+        }
+        match answer {
+            Ok(r) if r.status == 200 => match serde_json::from_value(r.data()) {
+                Ok(homes) => self.learn(homes, &main),
+                Err(_) => Look::default(),
+            },
+            // A server without them. Any other 404 is somebody else's: a proxy
+            // in front of a server that is down, say, and just then the box
+            // is needed.
+            Ok(r) if r.status == 404 && r.own_error() => self.learn(Vec::new(), &main),
+            _ => Look::default(),
+        }
+    }
+
+    fn main_is_over(&self) -> Look {
+        self.forget_all();
+        Look { signed_out: true, leave: true, ..Look::default() }
+    }
+
+    /// Only while the box is shown: otherwise the page does it.
+    fn renew_main(&self, server: &str) -> Renewed {
+        let _mine = self.renewing.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.active() != Slot::Box {
+            return Renewed::Failed;
+        }
+        // Read under the lock: what was read before may have been used since.
+        let Some(old) = self.vault.sign_in(Slot::Main).filter(|s| !s.refresh.is_empty()) else { return Renewed::Failed };
+        let body = json!({ "refresh_token": old.refresh });
+        match call("POST", &format!("{server}/api/v1/auth/refresh"), None, Some(&body), REQUEST_WAIT) {
+            // Later than the old one whatever the clock does: the page goes by it.
+            Ok(r) if r.status == 200 => match SignIn::from_pair(&r.data(), now_ms().max(old.at + 1)) {
+                Some(new) => {
+                    self.vault.keep(Slot::Main, Some(&new));
+                    Renewed::Yes(new)
+                }
+                // Renewed, and the answer was lost on the way. To use the old
+                // one again would sign the user out on every device.
+                None if r.json => Renewed::Rejected,
+                None => Renewed::Failed, // the page of a hotel's Wi-Fi
+            },
+            Ok(r) if (r.status == 401 || r.status == 403) && r.own_error() => Renewed::Rejected,
+            _ => Renewed::Failed,
+        }
+    }
+
+    fn learn(&self, homes: Vec<HomeAnswer>, main: &SignIn) -> Look {
+        let known = self.known_box();
+        let shown = self.active() == Slot::Box;
+        let h = homes
+            .iter()
+            .find(|h| h.near == Some(true))
+            .or_else(|| homes.iter().find(|h| Some(&h.at.id) == known.as_ref().map(|k| &k.id)))
+            .or_else(|| homes.first());
+        let Some(h) = h else {
+            self.forget_box();
+            return Look { leave: shown, ..Look::default() };
+        };
+        // Another box, or one that was set up again.
+        let replaced = known.as_ref().is_some_and(|k| k.key != h.at.key);
+        if replaced {
+            self.forget_box();
+        }
+        let person = main.person().map(String::from).unwrap_or_default();
+        let b = HomeBox { person: person.clone(), ..h.at.clone() };
+        self.vault.set_note(NOTE_BOX, serde_json::to_value(&b).ok());
+        if shown {
+            // It is in use, or was a moment ago: nothing to look for.
+            return Look { leave: replaced, ready: !replaced, ..Look::default() };
+        }
+        // A profile's PIN approves no code (403 PAIR_SWITCHED).
+        if h.near == Some(false) || person.is_empty() || main.refresh.is_empty() {
+            return Look::default();
+        }
+        let Some(at) = find(&b, 2 * FIND_WAIT, self.allowed) else {
+            // Whoever looks after the box sees which device can't reach it.
+            if !self.state().told && !h.at.addresses.is_empty() {
+                self.tell(&h.at, false, main);
+            }
+            return Look::default();
+        };
+        if self.vault.note(NOTE_MISSED).is_some() {
+            self.tell(&h.at, true, main);
+        }
+        self.state().found_at = Some(at.clone());
+        if !self.same_person() {
+            if self.state().refused {
+                return Look::default();
+            }
+            let Some(new) = self.sign_in(&at, &h.at.id, main) else { return Look::default() };
+            // Who is signed in on the main server may have changed meanwhile.
+            let still = self.vault.sign_in(Slot::Main).is_some_and(|m| m.person() == new.person() && !m.refresh.is_empty());
+            if !still || new.person() != Some(person.as_str()) {
+                let body = json!({ "refresh_token": new.refresh });
+                let _ = call("POST", &format!("{at}/api/v1/auth/logout"), Some(&new.access), Some(&body), REQUEST_WAIT);
+                return Look::default();
+            }
+            self.vault.keep(Slot::Box, Some(&new));
+        }
+        Look { ready: self.same_person(), ..Look::default() }
+    }
+
+    /// Tell the main server whether this device could reach the box.
+    fn tell(&self, b: &HomeBox, reached: bool, main: &SignIn) {
+        let Some(server) = self.vault.main_server() else { return };
+        let known = self.vault.note(NOTE_DEVICE).and_then(|v| v.as_str().map(String::from));
+        let Some(id) = known.or_else(nonce) else { return };
+        self.vault.set_note(NOTE_DEVICE, Some(json!(id)));
+        let body = json!({
+            "device_id": id, "device": self.device, "address": b.addresses.first().cloned().unwrap_or_default(),
+            // A computer may be anywhere, so it doesn't count as being at
+            // home where the main server can't tell.
+            "reached": reached, "stays": false,
+        });
+        let url = format!("{server}/api/v1/outposts/{}/tried", b.id);
+        if call("POST", &url, Some(&main.access), Some(&body), REQUEST_WAIT).is_ok_and(|r| r.status < 300) {
+            self.state().told = !reached;
+            self.vault.set_note(NOTE_MISSED, (!reached).then_some(json!(true)));
+        }
+    }
+
+    /// Sign in on the box as the one who is signed in on the main server: the
+    /// box makes a code, and the app approves it there. It says which box the
+    /// code is for: a fake one could pass on a code of the main server, and be
+    /// signed in there.
+    fn sign_in(&self, at: &str, outpost: &str, main: &SignIn) -> Option<SignIn> {
+        let server = self.vault.main_server()?;
+        let code = call("POST", &format!("{at}/api/v1/auth/pair/code"), None, Some(&json!({})), REQUEST_WAIT).ok()?;
+        let code = (code.status == 201 || code.status == 200).then(|| code.data())?;
+        if code.get("on_main") != Some(&json!(true)) || outpost.is_empty() {
+            return None;
+        }
+        let device_token = code.get("device_token")?.as_str()?.to_string();
+        let claim = json!({ "pin": code.get("pin")?, "device_name": self.device, "outpost": outpost });
+        let claimed = call("POST", &format!("{server}/api/v1/auth/pair/claim"), Some(&main.access), Some(&claim), REQUEST_WAIT);
+        if !claimed.is_ok_and(|r| r.status == 200) {
+            return None;
+        }
+        for _ in 0..SIGN_IN_TRIES {
+            let got = call("GET", &format!("{at}/api/v1/auth/pair/poll"), Some(&device_token), None, REQUEST_WAIT).ok()?;
+            match got.status {
+                200 => return SignIn::from_pair(&got.data(), now_ms()),
+                202 => std::thread::sleep(POLL_WAIT), // the account is still on its way there
+                _ => return None,
+            }
+        }
+        None
+    }
+}
+
+#[cfg(not(test))]
+const POLL_WAIT: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const POLL_WAIT: Duration = Duration::from_millis(5);
+
+/// The first of its addresses at which the box answers.
+fn find(b: &HomeBox, wait: Duration, allowed: fn(&str) -> bool) -> Option<String> {
+    let key = unhex(&b.key)?;
+    let (tx, rx) = mpsc::channel();
+    for at in b.addresses.iter().filter(|a| allowed(a)).cloned() {
+        let (tx, key, person) = (tx.clone(), key, b.person.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(proves(&at, &key, &person, wait).then_some(at));
+        });
+    }
+    drop(tx);
+    let end = Instant::now() + wait;
+    loop {
+        match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok(Some(at)) => return Some(at),
+            Ok(None) => {}
+            Err(_) => return None, // all of them said no, or the time is up
+        }
+    }
+}
+
+/// Whether the server at an address is the box: another one in some other
+/// network can have the same address, and is told nothing.
+fn proves(at: &str, key: &[u8; 32], person: &str, wait: Duration) -> bool {
+    let Some(n) = nonce() else { return false };
+    let query: String = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("person", person)
+        .append_pair("at", at)
+        .append_pair("nonce", &n)
+        .finish();
+    let Ok(r) = call("GET", &format!("{at}/api/v1/outpost/hello?{query}"), None, None, wait) else { return false };
+    r.status == 200 && r.data().get("proof").and_then(Value::as_str) == Some(proof(key, person, at, &n).as_str())
+}
+
+fn proof(key: &[u8; 32], person: &str, at: &str, nonce: &str) -> String {
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, key);
+    hex(aws_lc_rs::hmac::sign(&key, format!("{PROOF}{person}\n{at}\n{nonce}").as_bytes()).as_ref())
+}
+
+/// Only addresses in a home: whatever the answer says, the app goes nowhere
+/// else by itself.
+pub fn is_home_address(a: &str) -> bool {
+    let Ok(u) = url::Url::parse(a) else { return false };
+    let private = match u.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_private(),
+        Some(url::Host::Ipv6(ip)) => (ip.segments()[0] & 0xfe00) == 0xfc00,
+        _ => false,
+    };
+    // Nothing but scheme, address and port, as the server writes it.
+    let bare = || format!("http://{}:{}", u.host_str().unwrap_or_default(), u.port_or_known_default().unwrap_or_default());
+    u.scheme() == "http" && private && a == bare()
+}
+
+/// GET /api/v1/outposts/home.
+fn ask(server: &str, access: &str) -> Result<Reply, ureq::Error> {
+    call("GET", &format!("{server}/api/v1/outposts/home"), Some(access), None, REQUEST_WAIT)
+}
+
+struct Reply {
+    status: u16,
+    /// It says that it is JSON.
+    json: bool,
+    body: Value,
+}
+
+impl Reply {
+    /// The answer without its envelope.
+    fn data(&self) -> Value {
+        self.body.get("data").cloned().unwrap_or(Value::Null)
+    }
+
+    /// An error of an OnScreen server, and not of something in front of it.
+    fn own_error(&self) -> bool {
+        self.json && self.body.get("error").is_some()
+    }
+}
+
+/// One request. Never follows a redirect, which would take a token or a code
+/// somewhere else, and an error status is an answer like any other. A body
+/// that isn't JSON is none.
+fn call(method: &str, url: &str, bearer: Option<&str>, body: Option<&Value>, wait: Duration) -> Result<Reply, ureq::Error> {
+    let mut config = crate::tls::agent_builder().max_redirects(0).http_status_as_error(false).timeout_global(Some(wait));
+    // Plain http is only ever used in the home's own network, which a proxy
+    // from the environment is somewhere outside of.
+    if url.starts_with("http://") {
+        config = config.proxy(None);
+    }
+    let agent = config.build().new_agent();
+    let mut resp = if method == "POST" {
+        let mut req = agent.post(url).header("Content-Type", "application/json");
+        if let Some(t) = bearer {
+            req = req.header("Authorization", format!("Bearer {t}"));
+        }
+        req.send(body.map(Value::to_string).unwrap_or_default())?
+    } else {
+        let mut req = agent.get(url).header("Cache-Control", "no-store");
+        if let Some(t) = bearer {
+            req = req.header("Authorization", format!("Bearer {t}"));
+        }
+        req.call()?
+    };
+    let status = resp.status().as_u16();
+    let json = resp.headers().get("Content-Type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("application/json"));
+    let text = resp.body_mut().with_config().limit(256 * 1024).read_to_string().unwrap_or_default();
+    Ok(Reply { status, json, body: serde_json::from_str(&text).unwrap_or(Value::Null) })
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// 32 hexadecimal digits that nobody can guess.
+fn nonce() -> Option<String> {
+    let mut b = [0u8; 16];
+    aws_lc_rs::rand::fill(&mut b).ok()?;
+    Some(hex(&b))
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<[u8; 32]> {
+    let mut out = [0u8; 32];
+    if s.len() != 64 || !s.is_ascii() {
+        return None;
+    }
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// What to call this computer where people read it: "KITCHEN-PC (Windows)".
+pub fn device_name() -> String {
+    let os = match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "Mac",
+        _ => "Linux",
+    };
+    let host = std::env::var("COMPUTERNAME")
+        .ok()
+        .or_else(|| std::fs::read_to_string("/proc/sys/kernel/hostname").ok())
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty() && h != "localhost");
+    match host {
+        Some(h) => format!("{} ({os})", h.chars().take(48).collect::<String>()),
+        None => format!("OnScreen ({os})"),
+    }
+}
+
+#[cfg(test)]
+#[path = "home_test.rs"]
+mod tests;
