@@ -57,9 +57,20 @@ type place struct {
 	// kbps is the most that the line has room for, 0 when nobody knows.
 	kbps int
 	// slow: the original is more than that, so it can't come over as it is.
-	slow bool
-	able linkshare.Able
-	err  error // why it doesn't
+	slow  bool
+	asked bool
+	able  linkshare.Able
+	err   error // why it doesn't
+}
+
+// ask finds out what that server would do, once. It is put off until the picture really has
+// to be converted: what an outpost keeps plays at once, also when nobody answers.
+func (h *NativeTranscodeHandler) ask(ctx context.Context, p *place) error {
+	if !p.asked {
+		p.asked = true
+		p.able, p.err = h.elsewhere.Able(ctx, p.keys[0])
+	}
+	return p.err
 }
 
 // headroom: a film needs more than its average in some places, and lines aren't steady.
@@ -88,19 +99,18 @@ func (h *NativeTranscodeHandler) placeFor(ctx context.Context, file *media.File,
 		p.slow = mediastore.IsRemote(file.FilePath) && needs > p.kbps
 	}
 	here := h.converts == nil || h.converts(*file)
-	if transcode.DVProfileKey(*file) == "5" && !h.dvTonemapAvailable(ctx, file) {
-		here = false
-	}
-	if here && !p.slow {
+	// The decision depends on whether that server can show it in ordinary colours.
+	colours := transcode.DVProfileKey(*file) == "5" && !h.dvTonemapAvailable(ctx, file)
+	if here && !p.slow && !colours {
 		return nil
 	}
-	if p.able, p.err = h.elsewhere.Able(ctx, p.keys[0]); p.err == nil {
+	if !p.slow && !colours || h.ask(ctx, p) == nil {
 		return p
 	}
 	var refused *mediastore.RefusedError
 	if p.slow && errors.As(p.err, &refused) && refused.Reason == mediastore.RefusedDirectOnly && needs <= room {
 		// It just about fits. That is worth a try when there is nothing else.
-		if p.slow = false; here {
+		if p.slow = false; here && !colours {
 			return nil
 		}
 	}
@@ -111,7 +121,7 @@ func (h *NativeTranscodeHandler) placeFor(ctx context.Context, file *media.File,
 // here or there.
 func (h *NativeTranscodeHandler) tonemapsDV5(ctx context.Context, file *media.File, there *place) bool {
 	return h.dvTonemapAvailable(ctx, file) ||
-		there != nil && there.err == nil && transcode.DVProfileKey(*file) == "5" && there.able.Has(transcode.WorkerFeatureDVTonemap)
+		there != nil && transcode.DVProfileKey(*file) == "5" && h.ask(ctx, there) == nil && there.able.Has(transcode.WorkerFeatureDVTonemap)
 }
 
 // hasFeature reports whether whoever converts can do something: a worker here, or there.

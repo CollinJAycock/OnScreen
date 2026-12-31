@@ -640,7 +640,7 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 			respond.Fail(w, r, http.StatusBadRequest, code, key, params)
 			return
 		}
-		if there != nil && there.err != nil {
+		if there != nil && h.ask(ctx, there) != nil {
 			h.failPlace(w, r, file, there)
 			return
 		}
@@ -955,7 +955,7 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 	if body.VideoCopy {
 		there = nil
 	}
-	if there != nil && there.err != nil {
+	if there != nil && h.ask(ctx, there) != nil {
 		h.failPlace(w, r, file, there)
 		return
 	}

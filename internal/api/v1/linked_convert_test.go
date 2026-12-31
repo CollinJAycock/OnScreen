@@ -141,8 +141,8 @@ func TestStart_WhereATitleIsConverted(t *testing.T) {
 				if code != http.StatusOK || elsewhere != nil {
 					t.Errorf("started: %d %v, there: %v", code, got, elsewhere)
 				}
-				if c.room > 0 && c.converts == nil && c.err == nil && there.asked > 0 {
-					t.Error("it was asked for nothing")
+				if c.err == nil && there.asked > 0 {
+					t.Errorf("it was asked %d times for nothing", there.asked)
 				}
 			case c.start == "there":
 				if code != http.StatusOK || elsewhere == nil {

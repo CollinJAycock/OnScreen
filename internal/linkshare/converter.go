@@ -70,6 +70,9 @@ func (c *Converter) Original(ctx context.Context, f media.File) (string, bool) {
 	if mediastore.IsRemote(f.FilePath) {
 		return f.FilePath, true
 	}
+	if c.p.mask != nil {
+		return "", false // only an outpost keeps any
+	}
 	row, err := c.q.GetOriginalOfKept(ctx, f.ID)
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
