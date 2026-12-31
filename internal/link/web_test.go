@@ -370,7 +370,7 @@ func TestWeb_Strangers(t *testing.T) {
 // through it has to go when that ends. The port isn't touched by it.
 func TestWeb_TakenAway(t *testing.T) {
 	a, b, f := behindAProxy(t)
-	port := a.cfg.ListenAddr
+	nowhere := freeAddr(t) // through the port they would find each other again, as they should
 	a.run(t)
 	b.run(t)
 	linked := func() bool { return a.up(b.Fingerprint()) && b.up(a.Fingerprint()) }
@@ -383,7 +383,7 @@ func TestWeb_TakenAway(t *testing.T) {
 	for name, off := range map[string]func(*Settings){
 		"nobody may connect": func(s *Settings) { s.Accept = false },
 		"it is off":          func(s *Settings) { s.Enabled = false },
-		"the box is cleared": func(s *Settings) { s.Addresses = []string{port} },
+		"the box is cleared": func(s *Settings) { s.Addresses = []string{nowhere} },
 	} {
 		change(func(s *Settings) { *s = Settings{Enabled: true, Accept: true, Addresses: []string{f.URL}} })
 		eventually(t, "linked", linked)
