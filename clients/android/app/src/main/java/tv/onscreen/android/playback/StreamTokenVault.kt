@@ -3,6 +3,7 @@ package tv.onscreen.android.playback
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.ResolvingDataSource
+import okhttp3.Call
 import tv.onscreen.android.data.home.HomeDataSource
 import java.io.IOException
 
@@ -154,6 +155,12 @@ object StreamTokenVault {
      */
     @Volatile
     var mayRequest: (String) -> Boolean = { true }
+
+    /** What makes the request for this url (HomeDataSource), when it has to
+     *  take another network than everything else; null: the player's own HTTP
+     *  stack. Set by ServerSwitch. */
+    @Volatile
+    var overHome: (String) -> Call.Factory? = { null }
 
     /** Internal so the eviction tests fill to the real cap. */
     internal const val MAX_ENTRIES = 64

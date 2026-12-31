@@ -44,6 +44,7 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -57,6 +58,7 @@ import tv.onscreen.mobile.ui.adaptive.readablePadding
 import tv.onscreen.mobile.ui.components.EmptyState
 import javax.inject.Inject
 import tv.onscreen.mobile.data.downloads.DownloadStatus
+import tv.onscreen.mobile.data.home.ServerSwitch
 import tv.onscreen.mobile.data.home.Slot
 import tv.onscreen.mobile.data.prefs.ServerPrefs
 
@@ -65,6 +67,7 @@ class DownloadsViewModel @Inject constructor(
     private val downloads: OnScreenDownloadManager,
     connectivity: ConnectivityObserver,
     prefs: ServerPrefs,
+    servers: ServerSwitch,
 ) : ViewModel() {
 
     /** The box at home is in use. The downloads are the main server's, so
@@ -77,7 +80,11 @@ class DownloadsViewModel @Inject constructor(
             .map { it.entries.sortedByDescending { e -> e.updated_at } }
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val isOnline: StateFlow<Boolean> = connectivity.isOnline
+    /** There is a server: the main one over the internet, or the box at home
+     *  while that is in use, which needs none. */
+    val isOnline: StateFlow<Boolean> =
+        combine(connectivity.isOnline, onBox, servers.boxAnswers) { internet, box, answers -> internet || (box && answers) }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, connectivity.isOnline.value)
 
     init {
         viewModelScope.launch { downloads.store.load() }

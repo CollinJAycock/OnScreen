@@ -94,7 +94,12 @@ class AuthInterceptor(
         // guard this one needs no 401 — the header goes on the first request,
         // so this is the primary boundary and the authenticator is the
         // backstop.
-        val slot = servers.slotOf(request.url) ?: return chain.proceed(request)
+        val slot = servers.slotOf(request.url)
+        if (slot == null) {
+            // It can have a token in it all the same.
+            if (gate().isOldBox(request.url)) throw IOException("The box at home isn't there any more")
+            return chain.proceed(request)
+        }
 
         // On another network somebody else's device can have the box's
         // address, so it is told nothing before it has proven itself on this

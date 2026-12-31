@@ -49,18 +49,24 @@ class InterruptionTest {
     }
 
     @Test
-    fun `casting counts, whatever the phone shows`() = runBlocking {
+    fun `a cast goes on without the phone, but not one in front`() = runBlocking {
         assumeTrue(BuildConfig.CAST_ENABLED) // not on a Quest
         cast.value = CastPlaybackController.State(itemId = "film")
+        assertThat(interruption.playing()).isEqualTo(Playing.WITHOUT_IT)
+        interruption.playerInFront = true
+        interruption.playerItem = "film"
+        interruption.visible = true
         assertThat(interruption.playing()).isEqualTo(Playing.NOW)
     }
 
     @Test
-    fun `a paused download is left alone wherever the phone goes`() = runBlocking {
+    fun `a download needs no server`() = runBlocking {
         interruption.playerInFront = true
         interruption.playerItem = "film"
         assertThat(interruption.playing()).isEqualTo(Playing.PAUSED)
         interruption.playerItem = "download"
-        assertThat(interruption.playing()).isEqualTo(Playing.NOW)
+        assertThat(interruption.playing()).isEqualTo(Playing.WITHOUT_IT)
+        interruption.visible = true
+        assertThat(interruption.playing()).isEqualTo(Playing.WITHOUT_IT)
     }
 }

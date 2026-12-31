@@ -20,6 +20,10 @@ enum class Playing {
      *  another app. */
     PAUSED,
 
+    /** Something that doesn't need the server in use: a download, or what a
+     *  Chromecast plays. It goes on whichever that is. */
+    WITHOUT_IT,
+
     /** Never under this. */
     NOW,
 }
@@ -60,15 +64,19 @@ open class Interruption @Inject constructor(
     @androidx.annotation.OptIn(UnstableApi::class)
     open suspend fun playing(): Playing = withContext(Dispatchers.Main) {
         val casting = BuildConfig.CAST_ENABLED && cast.get().state.value.active
+        val player = playerInFront && !isDownload(playerItem)
+        val service = !isDownload(PlaybackService.currentItemId)
         when {
-            isOpening() || casting || PlaybackService.playingNow || (playerInFront && visible) -> Playing.NOW
-            // A download plays on wherever the phone is, and there is no hurry
-            // to leave a server that it doesn't need.
-            playerInFront && playerItem?.let { items.isDownload(it) } == true -> Playing.NOW
-            PlaybackService.pausedNow || playerInFront -> Playing.PAUSED
+            isOpening() || (service && PlaybackService.playingNow) || (player && visible) -> Playing.NOW
+            (service && PlaybackService.pausedNow) || player -> Playing.PAUSED
+            // Their own server hears of these (ItemServers), and the Chromecast
+            // can go on at home for hours after the phone has left.
+            casting || playerInFront || PlaybackService.playingNow || PlaybackService.pausedNow -> Playing.WITHOUT_IT
             else -> Playing.NOTHING
         }
     }
+
+    private suspend fun isDownload(itemId: String?): Boolean = itemId != null && items.isDownload(itemId)
 
     /** PlaybackService drops its paused queue by itself when the server
      *  changes, unless that is a download's. */

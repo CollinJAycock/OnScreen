@@ -4,6 +4,7 @@ import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
 import io.mockk.coEvery
 import io.mockk.mockk
+import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import org.junit.Test
 import tv.onscreen.mobile.data.prefs.ServerPrefs
@@ -117,6 +118,21 @@ class HomeRepositoryTest {
         onMain = false
         assertThat(repository().learn()).isFalse()
         assertThat(calls.any { "/auth/pair/claim" in it }).isFalse()
+    }
+
+    @Test
+    fun `keeps nothing of it for somebody who has signed out meanwhile`() = withRig {
+        whileAnswering = { path -> if (path == "/api/v1/outposts/home") runBlocking { prefs.clearAuth() } }
+        assertThat(repository().learn()).isFalse()
+        assertThat(prefs.servers().home).isNull()
+        // Nor for the next one, and theirs isn't forgotten for the first one's
+        // sake.
+        prefs.setTokens("another", "one", null)
+        prefs.setUser("ben", "ben")
+        assertThat(prefs.servers().home).isNull()
+        assertThat(prefs.saveHomeBox(HomeBox("o2", "Bens", KEY, listOf(BOX)), "ben")).isTrue()
+        prefs.forgetHomeBox("anna")
+        assertThat(prefs.servers().home?.id).isEqualTo("o2")
     }
 
     @Test
@@ -248,7 +264,7 @@ class HomeRepositoryTest {
         val servers = prefs.servers()
         val full = mockk<ServerPrefs> {
             coEvery { servers() } returns servers
-            coEvery { saveHomeBox(any()) } throws IOException("no space left on device")
+            coEvery { saveHomeBox(any(), any()) } throws IOException("no space left on device")
         }
         assertThat(repository(full).learn()).isFalse()
         // Later on, when the sign-in on the box is to be kept.

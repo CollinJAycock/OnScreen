@@ -12,6 +12,8 @@ import tv.onscreen.mobile.data.downloads.DownloadEntry
 import tv.onscreen.mobile.data.downloads.DownloadOwner
 import tv.onscreen.mobile.data.downloads.DownloadStatus
 import tv.onscreen.mobile.data.downloads.DownloadStore
+import tv.onscreen.mobile.data.model.TranscodeRequest
+import tv.onscreen.mobile.data.repository.TranscodeRepository
 import java.nio.file.Files
 
 /** Downloads are the main server's, and stay so while the box at home is in
@@ -55,6 +57,26 @@ class DownloadsOnTheBoxTest {
         assertThat(main.all { MAIN in it && it.endsWith("Bearer ${atMain.access()}") }).isTrue()
         assertThat(calls).hasSize(3)
         assertThat(calls.all { BOX in it && it.endsWith("Bearer ${atBox.access()}") }).isTrue()
+    }
+
+    @Test
+    fun `a conversion of one for a Chromecast starts and ends on the main server`() = withRig {
+        downloaded()
+        repository().learn()
+        prefs.useBox(BOX)
+        items = ItemServers(prefs, store())
+        auth.invalidateCache()
+        calls.clear()
+        val transcodes = TranscodeRepository(api, items)
+        val session = transcodes.startFor("film", TranscodeRequest(height = 720, position_ms = 0), "chromecast")
+        transcodes.stop(session.session_id, session.token)
+        // One of the box's own, which ends there.
+        val other = transcodes.start("other", height = 720, positionMs = 0)
+        transcodes.stop(other.session_id, other.token)
+        assertThat(calls.map { it.substringBefore(" Bearer") }).containsExactly(
+            "POST $MAIN/api/v1/items/film/transcode", "DELETE $MAIN/api/v1/transcode/sessions/${session.session_id}",
+            "POST $BOX/api/v1/items/other/transcode", "DELETE $BOX/api/v1/transcode/sessions/${other.session_id}",
+        ).inOrder()
     }
 
     @Test

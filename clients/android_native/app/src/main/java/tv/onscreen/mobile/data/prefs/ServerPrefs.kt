@@ -226,20 +226,33 @@ class ServerPrefs(private val context: Context) {
         context.dataStore.edit { if (slotOf(it) == Slot.BOX) swap(it) }
     }
 
-    /** Remember [box], as the main server tells about it. */
-    suspend fun saveHomeBox(box: HomeBox) {
+    /** Remember [box], as the main server told [person] about it. Only while
+     *  they are still the one who is signed in there: the answer can have been
+     *  on its way when they signed out, and says where somebody lives. False
+     *  when it wasn't kept. */
+    suspend fun saveHomeBox(box: HomeBox, person: String): Boolean {
         val key = withContext(Dispatchers.IO) { crypto.encrypt(box.key) }
+        var kept = false
         context.dataStore.edit {
+            if (!isOnMain(it, person)) return@edit
+            kept = true
             it[KEY_HOME_ID] = box.id
             it[KEY_HOME_NAME] = box.name
             it[KEY_HOME_KEY] = key
             it[KEY_HOME_ADDRESSES] = box.addresses.joinToString("\n")
         }
+        return kept
     }
 
-    /** Forget the box and the sign-in there; the main server is in use then. */
-    suspend fun forgetHomeBox() {
-        context.dataStore.edit { removeHomeBox(it) }
+    /** Forget the box of [person], and the sign-in there; the main server is
+     *  in use then. */
+    suspend fun forgetHomeBox(person: String) {
+        context.dataStore.edit { if (isOnMain(it, person)) removeHomeBox(it) }
+    }
+
+    private fun isOnMain(p: Preferences, person: String): Boolean {
+        val main = keysOf(p, Slot.MAIN)
+        return !p[main.access].isNullOrEmpty() && p[main.userId] == person
     }
 
     /**
@@ -260,9 +273,8 @@ class ServerPrefs(private val context: Context) {
         val sealed = seal(accessToken, refreshToken, assetToken)
         var kept = false
         context.dataStore.edit { p ->
-            val main = keysOf(p, Slot.MAIN)
             if (p[KEY_HOME_ID] != box.id || p[KEY_HOME_KEY]?.let(crypto::decrypt) != box.key) return@edit
-            if (p[main.access].isNullOrEmpty() || p[main.userId] != userId) return@edit
+            if (!isOnMain(p, userId)) return@edit
             val there = keysOf(p, Slot.BOX)
             p[there.url] = url
             store(p, there, sealed, userId, username)

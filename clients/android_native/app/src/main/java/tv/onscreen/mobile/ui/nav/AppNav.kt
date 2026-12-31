@@ -31,6 +31,7 @@ import tv.onscreen.mobile.ui.adaptive.ListDetail
 import tv.onscreen.mobile.ui.adaptive.ProvideContentWidth
 import tv.onscreen.mobile.ui.adaptive.rememberWindowLayout
 import tv.onscreen.mobile.ui.components.MiniPlayerBar
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -77,6 +78,7 @@ import javax.inject.Inject
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import tv.onscreen.mobile.data.home.Interruption
+import tv.onscreen.mobile.data.home.ItemServers
 import tv.onscreen.mobile.data.home.ServerSwitch
 import tv.onscreen.mobile.data.home.Slot
 
@@ -118,6 +120,7 @@ class RootViewModel @Inject constructor(
     connectivity: ConnectivityObserver,
     private val servers: ServerSwitch,
     private val interruption: Interruption,
+    private val items: ItemServers,
 ) : ViewModel() {
     /** The server in use, main or the box at home: every id on the screens is
      *  one of this server's. Null until it is decided. */
@@ -140,12 +143,18 @@ class RootViewModel @Inject constructor(
         }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** What is in front, for ServerSwitch: it changes servers by itself only
-     *  from Home, and never under a player. */
-    fun inFront(route: String?, itemId: String?) {
-        servers.homeInFront = route == Routes.HUB
+     *  from Home, and never under a player. [first]: there is nothing behind
+     *  it. The Downloads that the app opened with, because there was no
+     *  network, are in the place of Home: once the box at home is there, Home
+     *  has something to show. */
+    fun inFront(route: String?, itemId: String?, first: Boolean) {
+        servers.homeInFront = route == Routes.HUB || (route == Routes.DOWNLOADS && first)
         interruption.playerItem = itemId.takeIf { route == Routes.PLAYER }
         interruption.playerInFront = route == Routes.PLAYER || route == Routes.PHOTO || route == Routes.BOOK
     }
+
+    /** Whether [itemId] plays on when the app changes servers. */
+    suspend fun isDownload(itemId: String): Boolean = items.isDownload(itemId)
 }
 
 @Composable
@@ -177,8 +186,11 @@ fun AppNav(vm: RootViewModel = hiltViewModel()) {
     // so a page opened from Home (a title, a library) keeps Home selected.
     val showRail = rememberWindowLayout().navigationRail && !immersive
     var section by rememberSaveable { mutableStateOf(start) }
-    LaunchedEffect(backStackEntry) {
-        vm.inFront(currentRoute, backStackEntry?.arguments?.getString("id"))
+    val currentItem = backStackEntry?.arguments?.getString("id")
+    // Also when this activity is back in front of another one of the app.
+    LifecycleStartEffect(backStackEntry) {
+        vm.inFront(currentRoute, currentItem, first = nav.previousBackStackEntry == null)
+        onStopOrDispose {}
     }
     LaunchedEffect(currentRoute) {
         if (currentRoute != null && railDestinations.any { it.route == currentRoute }) section = currentRoute
@@ -187,11 +199,16 @@ fun AppNav(vm: RootViewModel = hiltViewModel()) {
     // the app can come back to a restored back stack on the other one.
     val server by vm.server.collectAsStateWithLifecycle()
     var shownFrom by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(server) {
+    LaunchedEffect(server, backStackEntry) {
         val now = server?.name ?: return@LaunchedEffect
         val before = shownFrom
+        val changed = before != null && before != now && vm.signedIn.value == true
+        // A download plays on. The screens behind it go when it is closed.
+        if (changed && currentRoute == Routes.PLAYER && currentItem != null && vm.isDownload(currentItem)) {
+            return@LaunchedEffect
+        }
         shownFrom = now
-        if (before != null && before != now && vm.signedIn.value == true) nav.startOver()
+        if (changed) nav.startOver()
     }
     Row(modifier = Modifier.fillMaxSize()) {
         if (showRail) {

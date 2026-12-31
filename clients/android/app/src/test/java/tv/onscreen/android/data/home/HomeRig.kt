@@ -198,6 +198,8 @@ class HomeRig(filesDir: File) {
                         json("""{"status":"claimed"}""")
                     }
                     url.encodedPath == "/api/v1/slow" -> later(slow, json("{}"))
+                    url.encodedPath.endsWith("/transcode") ->
+                        json("""{"session_id":"session-${if (isMain) "main" else "box"}","playlist_url":"/p.m3u8","token":"token"}""", 201)
                     url.encodedPath.endsWith("/tried") -> MockResponse().setResponseCode(204)
                     else -> json("{}")
                 }
@@ -263,7 +265,8 @@ class HomeRig(filesDir: File) {
         .baseUrl(BaseUrlInterceptor.PLACEHOLDER_BASE_URL).client(client)
         .addConverterFactory(MoshiConverterFactory.create(moshi)).build().create(OnScreenApi::class.java)
 
-    private val baseUrl = BaseUrlInterceptor(prefs) { gate }
+    val items = ItemServers(prefs)
+    private val baseUrl = BaseUrlInterceptor(prefs, items) { gate }
     val auth = AuthInterceptor(prefs) { gate }
     private val plain = OkHttpClient.Builder().socketFactory(sockets).build()
     val authApi = api(plain.newBuilder().addInterceptor(baseUrl).build())

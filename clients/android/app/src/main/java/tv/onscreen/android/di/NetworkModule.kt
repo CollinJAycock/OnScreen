@@ -22,6 +22,7 @@ import tv.onscreen.android.data.api.TokenRefresher
 import tv.onscreen.android.data.home.BoxApi
 import tv.onscreen.android.data.home.HomeNetwork
 import tv.onscreen.android.data.home.HomeSockets
+import tv.onscreen.android.data.home.ItemServers
 import tv.onscreen.android.data.home.ServerSwitch
 import tv.onscreen.android.data.prefs.ServerPrefs
 import tv.onscreen.android.i18n.AcceptLanguageInterceptor
@@ -44,8 +45,12 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideBaseUrlInterceptor(prefs: ServerPrefs, gate: Lazy<ServerSwitch>): BaseUrlInterceptor {
-        return BaseUrlInterceptor(prefs) { gate.get() }
+    fun provideBaseUrlInterceptor(
+        prefs: ServerPrefs,
+        items: ItemServers,
+        gate: Lazy<ServerSwitch>,
+    ): BaseUrlInterceptor {
+        return BaseUrlInterceptor(prefs, items) { gate.get() }
     }
 
     /** Logcat interceptor so we can see request paths, status codes,

@@ -1,5 +1,6 @@
 package tv.onscreen.mobile.data.api
 
+import okhttp3.HttpUrl
 import tv.onscreen.mobile.data.home.Slot
 
 /**
@@ -18,6 +19,10 @@ interface ServerGate {
      *  film is told only once, so it asks again even when the box has just
      *  given no answer. */
     suspend fun boxIsAt(origin: String?, lastWord: Boolean = false): Boolean = true
+
+    /** Whether [url] is one of the box, but none that it can be sent to: it
+     *  has another address by now, or the app has forgotten it. */
+    fun isOldBox(url: HttpUrl): Boolean = false
 
     /** [slot] gave no answer at all. */
     fun silent(slot: Slot) {}

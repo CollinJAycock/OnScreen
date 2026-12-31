@@ -6,13 +6,13 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
-import okhttp3.Call
+import tv.onscreen.android.playback.StreamTokenVault
 
 /**
  * The player's requests. The [usual] source makes them, but for those to the
  * box at home while that is reached over another network than the default one:
  * the player's own HTTP stack can't be told which network to take, so OkHttp
- * makes those ([over], with [HomeSockets]). Decided for each request: the Wi-Fi
+ * makes those (StreamTokenVault.overHome, with [HomeSockets]). Decided for each request: the Wi-Fi
  * can lose the internet in the middle of a film.
  */
 @UnstableApi
@@ -34,7 +34,7 @@ class HomeDataSource private constructor(
     }
 
     override fun open(dataSpec: DataSpec): Long {
-        val client = over(dataSpec.uri.toString())
+        val client = StreamTokenVault.overHome(dataSpec.uri.toString())
         val next = if (client == null) {
             usual.createDataSource()
         } else {
@@ -57,12 +57,5 @@ class HomeDataSource private constructor(
     override fun close() {
         source?.close()
         source = null
-    }
-
-    companion object {
-        /** The client for a request to this url; null: the usual source. Set by
-         *  ServerSwitch. */
-        @Volatile
-        var over: (String) -> Call.Factory? = { null }
     }
 }

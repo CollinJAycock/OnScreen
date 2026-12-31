@@ -25,6 +25,12 @@ import javax.net.SocketFactory
  */
 data class Way(val id: Long, val network: Network? = null)
 
+/** What the device is on: the [default] network, and every Wi-Fi and cable
+ *  ([local]), with internet or without. */
+data class Nets(val default: Long?, val local: Set<Long> = emptySet()) {
+    val none get() = default == null && local.isEmpty()
+}
+
 /**
  * The networks this device is on, as far as the box at home goes.
  *
@@ -54,8 +60,11 @@ open class HomeNetwork @Inject constructor(@ApplicationContext context: Context)
     var route: Route? = null
         private set
 
-    /** Whether there is a network at all. */
-    open fun connected(): Boolean = cm == null || cm.activeNetwork != null || locals().isNotEmpty()
+    /** Which networks the device is on now. All of them, because the default
+     *  one can be a VPN: that stays the same when the Wi-Fi under it is
+     *  another one, in another place. */
+    open fun now(): Nets =
+        if (cm == null) Nets(0L) else Nets(cm.activeNetwork?.networkHandle, locals().mapTo(HashSet()) { it.networkHandle })
 
     /** The ways over which the box can be, see [waysHome]. */
     open fun ways(): List<Way> {
@@ -66,14 +75,6 @@ open class HomeNetwork @Inject constructor(@ApplicationContext context: Context)
             mobileOnly = default?.let(cm::getNetworkCapabilities).isMobileOnly(),
             local = locals().map { Way(it.networkHandle, it) },
         )
-    }
-
-    /** Whether [way] is still there: the Wi-Fi can be gone, or another network
-     *  be the default one. */
-    open fun isUp(way: Way): Boolean = when {
-        cm == null -> true
-        way.network == null -> cm.activeNetwork?.networkHandle == way.id
-        else -> cm.getNetworkCapabilities(way.network).isLocal()
     }
 
     /** From now on what goes to [place], the box, takes the way there. */

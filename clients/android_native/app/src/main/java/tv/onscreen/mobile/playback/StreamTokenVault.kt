@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.ResolvingDataSource
+import okhttp3.Call
 import tv.onscreen.mobile.data.home.HomeDataSource
 import java.io.IOException
 
@@ -145,6 +146,12 @@ object StreamTokenVault {
      */
     @Volatile
     var mayRequest: (String) -> Boolean = { true }
+
+    /** What makes the request for this url (HomeDataSource), when it has to
+     *  take another network than everything else; null: the player's own HTTP
+     *  stack. Set by ServerSwitch. */
+    @Volatile
+    var overHome: (String) -> Call.Factory? = { null }
 
     /** Internal so the eviction tests fill to the real cap. Room for a
      *  remux / transcode that side-loads every subtitle of a disc rip (each

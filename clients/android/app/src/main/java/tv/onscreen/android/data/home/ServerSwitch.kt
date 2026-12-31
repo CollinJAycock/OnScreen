@@ -21,12 +21,15 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import tv.onscreen.android.data.api.ServerGate
 import tv.onscreen.android.data.backgroundScope
 import tv.onscreen.android.data.prefs.ServerPrefs
 import tv.onscreen.android.playback.StreamTokenVault
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -73,6 +76,8 @@ class ServerSwitch @Inject constructor(
         /** How long the box may take to answer before the app looks whether
          *  it's still there, and between two such looks. */
         val slowMs: Long = 3_000L,
+        /** How long the box counts as there after its last answer. */
+        val provenMs: Long = 60_000L,
         /** How long "the box isn't here" holds for requests. */
         val refusedMs: Long = 5_000L,
         /** How often to look for the box while the main server is in use. */
@@ -112,15 +117,16 @@ class ServerSwitch @Inject constructor(
     @Volatile
     private var networkNo = 0
 
-    /** Where, how and when something was found out about the box: that says
-     *  nothing about another address or another network, nor after the device
-     *  slept, when it can be somewhere else. */
-    private class Seen(val at: String?, val ways: List<Way>, val slept: Long, val time: Long)
+    /** Where and when something was found out about the box, and what the
+     *  device was on ([Nets]): that says nothing about another address or
+     *  another network, nor after the device slept, when it can be somewhere
+     *  else. */
+    private class Seen(val at: String?, val on: Nets, val slept: Long, val time: Long)
 
-    private fun seen(at: String?, ways: List<Way>) = Seen(at, ways, network.slept(), clock())
+    private fun seen(at: String?) = Seen(at, network.now(), network.slept(), clock())
 
-    private fun holds(then: Seen?, at: String?): Boolean =
-        then != null && at != null && then.at == at && then.ways.isNotEmpty() && then.ways.all(network::isUp) &&
+    private fun holds(then: Seen?, at: String?, on: Nets = network.now()): Boolean =
+        then != null && at != null && then.at == at && !then.on.none && then.on == on &&
             network.slept() - then.slept < SLEPT_MS
 
     /** The last time the box proved itself, and the last time it didn't. */
@@ -128,20 +134,40 @@ class ServerSwitch @Inject constructor(
     private var proven: Seen? = null
         set(value) {
             field = value
-            if (value != null) way = value.ways
+            if (value != null) _boxAnswers.value = true
         }
-
-    /** The way it was reached then. */
-    @Volatile
-    private var way: List<Way> = emptyList()
 
     @Volatile
     private var refused: Seen? = null
+        set(value) {
+            field = value
+            if (value != null) _boxAnswers.value = false
+        }
     private val proving = Mutex()
 
     /** The last time it answered anything. */
     @Volatile
     private var answered: Seen? = null
+
+    /** Whether what the box proved still holds at [origin]. Not for long after
+     *  its last answer: not every change of place is one of the network. */
+    private fun isProven(origin: String?): Boolean {
+        val then = proven ?: return false
+        val on = network.now()
+        if (!holds(then, origin, on)) return false
+        val last = answered?.takeIf { holds(it, origin, on) }?.time ?: then.time
+        return clock() - maxOf(then.time, last) < timing.provenMs
+    }
+
+    private val _boxAnswers = MutableStateFlow(false)
+
+    /** Whether the box answered when it was last looked for. Then there is
+     *  something to watch, without internet too. */
+    val boxAnswers: StateFlow<Boolean> = _boxAnswers.asStateFlow()
+
+    /** The addresses that the box has had since the app started. A player can
+     *  still have an url with one of them, and a token in it. */
+    private val boxWasAt: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** Each has a loop of its own: asking the main server can take long when
      *  that is the one that is gone, and the box is not to wait for it. */
@@ -168,6 +194,7 @@ class ServerSwitch @Inject constructor(
     private var leavingBox = false
 
     private var watching = false
+    private var started = 0
     private var hiddenAt: Long? = null
     private var whileVisible: Job? = null
 
@@ -183,6 +210,7 @@ class ServerSwitch @Inject constructor(
             var before = Slot.MAIN
             var now = Slot.MAIN
             quietly {
+                prefs.servers().box.origin?.let(boxWasAt::add)
                 before = prefs.slot.first()
                 now = before
                 whereTo(HomeRepository.FIND_BOX_MS)?.let { go(it) }
@@ -216,21 +244,26 @@ class ServerSwitch @Inject constructor(
             return if (servers.inUse == Slot.BOX) Move(null) else null
         }
         // Without any network neither can be reached, and nothing can be told.
-        if (!network.connected()) return null
-        val asked = seen(null, network.ways())
+        val asked = seen(null)
+        if (asked.on.none) {
+            _boxAnswers.value = false
+            return null
+        }
         val place = home.findBox(box, person, known = servers.box.origin, withinMs = withinMs)
         if (place == null) {
+            _boxAnswers.value = false
             if (servers.inUse == Slot.MAIN) return null
             // It was looked for over other networks than the device is on by
             // now, which is a reason of its own to look again.
-            if (network.ways() != asked.ways) return null
+            if (network.now() != asked.on) return null
             // It was too busy for the question, but not for something that it
             // was asked before.
             val last = answered
             if (last != null && holds(last, servers.box.origin) && last.time >= asked.time) return null
             return Move(null)
         }
-        val proof = Seen(place.address, listOf(place.way), asked.slept, asked.time)
+        val proof = Seen(place.address, asked.on, asked.slept, asked.time)
+        _boxAnswers.value = true
         if (place.address == servers.box.origin) proven = proof
         if (servers.inUse == Slot.BOX && place.address == servers.box.origin) return null
         return Move(place.address, proof)
@@ -242,6 +275,7 @@ class ServerSwitch @Inject constructor(
             Log.i(TAG, "using the main server")
             return
         }
+        boxWasAt += to.address
         if (!prefs.useBox(to.address)) return
         proven = to.proof
         boxWaits = false
@@ -344,9 +378,9 @@ class ServerSwitch @Inject constructor(
                 if (wanted == Slot.MAIN) {
                     go(Move(null))
                 } else if (box != null && person != null && servers.samePerson) {
-                    val asked = seen(null, emptyList())
+                    val asked = seen(null)
                     val place = home.findBox(box, person, known = servers.box.origin) ?: return@withLock
-                    go(Move(place.address, Seen(place.address, listOf(place.way), asked.slept, asked.time)))
+                    go(Move(place.address, Seen(place.address, asked.on, asked.slept, asked.time)))
                 }
             }
         }
@@ -423,8 +457,10 @@ class ServerSwitch @Inject constructor(
         }
     }
 
-    /** The activity is on the screen. */
+    /** An activity is on the screen. There can be two of them for a moment:
+     *  one that is opened from outside starts before the other one stops. */
     fun onVisible() {
+        if (started++ > 0) return
         interruption.visible = true
         val away = hiddenAt?.let { clock() - it }
         hiddenAt = null
@@ -451,6 +487,8 @@ class ServerSwitch @Inject constructor(
     }
 
     fun onHidden() {
+        started = (started - 1).coerceAtLeast(0)
+        if (started > 0) return
         interruption.visible = false
         hiddenAt = clock()
         whileVisible?.cancel()
@@ -462,14 +500,22 @@ class ServerSwitch @Inject constructor(
     init {
         // The player's own requests don't go through the app's HTTP client,
         // but for those that have to take another network than everything else.
-        HomeDataSource.over = { url -> if (network.route != null && isBoxs(url)) overHome else null }
+        StreamTokenVault.overHome = { url -> if (network.route != null && isBoxs(url)) overHome else null }
+        // And one that plays on in the background can still have the box's
+        // urls when the main server is in use, wherever the device is then.
         StreamTokenVault.mayRequest = { url ->
-            _slot.value != Slot.BOX || runBlocking {
-                val target = url.toHttpUrlOrNull()
+            val target = url.toHttpUrlOrNull()
+            target == null || runBlocking {
                 val box = prefs.servers().box
-                target == null || !box.serves(target) || boxIsAt(box.origin)
+                if (box.serves(target)) boxIsAt(box.origin) else !isOldBox(target)
             }
         }
+    }
+
+    override fun isOldBox(url: HttpUrl): Boolean {
+        val was = "${url.scheme}://${url.host}:${url.port}".toHttpUrl()
+        if (boxWasAt.none { it.toHttpUrlOrNull() == was }) return false
+        return runBlocking { prefs.servers() }.slotOf(url) == null
     }
 
     private fun isBoxs(url: String): Boolean {
@@ -489,20 +535,16 @@ class ServerSwitch @Inject constructor(
     }
 
     override suspend fun boxIsAt(origin: String?, lastWord: Boolean): Boolean {
-        if (holds(proven, origin)) return true
+        if (isProven(origin)) return true
         return proving.withLock {
-            if (holds(proven, origin)) return@withLock true
+            if (isProven(origin)) return@withLock true
             val no = refused
             if (!lastWord && no != null && holds(no, origin) && clock() - no.time < timing.refusedMs) return@withLock false
-            val now = seen(origin, network.ways())
+            val now = seen(origin)
             val servers = prefs.servers()
-            val place = if (origin == null || servers.box.origin != origin) null else home.isThere(servers)
-            if (place != null) {
-                proven = Seen(origin, listOf(place.way), now.slept, now.time)
-            } else {
-                refused = seen(origin, now.ways)
-            }
-            place != null
+            val there = origin != null && servers.box.origin == origin && home.isThere(servers) != null
+            if (there) proven = now else refused = seen(origin)
+            there
         }
     }
 
@@ -516,6 +558,7 @@ class ServerSwitch @Inject constructor(
     }
 
     override fun awaitBox(origin: String?): (answered: Boolean) -> Unit {
+        val from = seen(origin)
         val watch = scope.launch {
             while (true) {
                 delay(timing.slowMs)
@@ -524,7 +567,7 @@ class ServerSwitch @Inject constructor(
         }
         return { ok ->
             watch.cancel()
-            if (ok) answered = seen(origin, way)
+            if (ok) answered = Seen(origin, from.on, from.slept, clock())
         }
     }
 

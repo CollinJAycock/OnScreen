@@ -26,7 +26,7 @@ class HomeNetworkTest {
         for (net in listOf(networks.wifi(internet = false), networks.cable(), networks.join(false, true, NetworkCapabilities.TRANSPORT_CELLULAR, NetworkCapabilities.TRANSPORT_VPN))) {
             networks.only(net)
             assertThat(network.ways()).containsExactly(Way(net.id))
-            assertThat(network.isUp(Way(net.id))).isTrue()
+            assertThat(network.now().default).isEqualTo(net.id)
         }
     }
 
@@ -34,13 +34,13 @@ class HomeNetworkTest {
     fun `not mobile data`() {
         networks.only(networks.mobile())
         assertThat(network.ways()).isEmpty()
-        assertThat(network.connected()).isTrue()
+        assertThat(network.now().none).isFalse()
     }
 
     @Test
     fun `no network at all`() {
         assertThat(network.ways()).isEmpty()
-        assertThat(network.connected()).isFalse()
+        assertThat(network.now().none).isTrue()
     }
 
     @Test
@@ -48,10 +48,10 @@ class HomeNetworkTest {
         networks.makeDefault(networks.mobile())
         val wifi = networks.wifi(internet = false)
         assertThat(network.ways()).containsExactly(way(wifi))
-        assertThat(network.isUp(way(wifi))).isTrue()
+        val before = network.now()
         networks.leave(wifi)
         assertThat(network.ways()).isEmpty()
-        assertThat(network.isUp(way(wifi))).isFalse()
+        assertThat(network.now()).isNotEqualTo(before)
     }
 
     @Test
@@ -64,9 +64,12 @@ class HomeNetworkTest {
         val vpn = networks.join(false, true, NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_VPN)
         networks.makeDefault(vpn)
         assertThat(network.ways()).containsExactly(Way(vpn.id), way(wifi), way(cable)).inOrder()
-        // What was found over the Wi-Fi when that was the default network
-        // doesn't hold any more: requests go over the VPN now.
-        assertThat(network.isUp(Way(wifi.id))).isFalse()
+        // Another Wi-Fi under the same VPN is another place.
+        val before = network.now()
+        networks.leave(wifi)
+        networks.wifi()
+        assertThat(network.now().default).isEqualTo(vpn.id)
+        assertThat(network.now()).isNotEqualTo(before)
     }
 
     @Test

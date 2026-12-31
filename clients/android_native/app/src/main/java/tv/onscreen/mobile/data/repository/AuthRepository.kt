@@ -120,6 +120,9 @@ open class AuthRepository @Inject constructor(
         claimDownloads(pair.user_id)
         prefs.setTokens(pair.access_token, pair.refresh_token, pair.asset_token)
         prefs.setUser(pair.user_id, pair.username)
+        // Again after the write: a request that went out meanwhile has loaded
+        // it as it was before, and the next ones would go without the token.
+        authInterceptor.invalidateCache()
     }
 
     // ── 2FA self-management ───────────────────────────────────────────────────
@@ -183,6 +186,7 @@ open class AuthRepository @Inject constructor(
         val was = prefs.servers()
         invalidateIdentityCaches()
         prefs.clearAuth()
+        authInterceptor.invalidateCache()
         coroutineScope {
             launch { refresher.revoke(Slot.MAIN, was.main) }
             // Only if it is here: away from home its address can be somebody
@@ -384,6 +388,9 @@ open class AuthRepository @Inject constructor(
         claimDownloads(pair.user_id)
         prefs.setTokens(pair.access_token, pair.refresh_token, pair.asset_token)
         prefs.setUser(pair.user_id, pair.username)
+        // Again after the write: a request that went out meanwhile has loaded
+        // it as it was before, and the next ones would go without the token.
+        authInterceptor.invalidateCache()
     }
 
     sealed class PollResult {

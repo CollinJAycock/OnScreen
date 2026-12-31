@@ -148,7 +148,7 @@ class HomeRepository @Inject constructor(
         } catch (e: HttpException) {
             // An older main server, or the box itself, whose address was
             // entered by hand.
-            if (e.code() == 404 && e.isOnScreens()) prefs.forgetHomeBox()
+            if (e.code() == 404 && e.isOnScreens()) prefs.forgetHomeBox(person)
             return false
         }
         // What isn't a key can't be a box: nothing to go by.
@@ -158,13 +158,13 @@ class HomeRepository @Inject constructor(
             ?: homes.firstOrNull { it.id == known?.id }
             ?: homes.firstOrNull()
         if (answer == null) {
-            if (known != null) prefs.forgetHomeBox()
+            if (known != null) prefs.forgetHomeBox(person)
             return false
         }
         // Another box, or one that was set up again: its sign-ins are gone.
-        if (known != null && known.key != answer.key) prefs.forgetHomeBox()
+        if (known != null && known.key != answer.key) prefs.forgetHomeBox(person)
         val home = answer.toHomeBox()
-        prefs.saveHomeBox(home)
+        if (!prefs.saveHomeBox(home, person)) return false // signed out meanwhile
         val now = prefs.servers()
         if (now.inUse == Slot.BOX) return true
         // Somewhere else, or on mobile data alone.

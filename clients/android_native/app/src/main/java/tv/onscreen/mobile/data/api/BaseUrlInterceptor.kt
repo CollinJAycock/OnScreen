@@ -6,6 +6,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.Response
 import tv.onscreen.mobile.data.home.ItemServers
+import tv.onscreen.mobile.data.home.Slot
 import tv.onscreen.mobile.data.prefs.ServerPrefs
 
 /**
@@ -15,8 +16,8 @@ import tv.onscreen.mobile.data.prefs.ServerPrefs
  */
 class BaseUrlInterceptor(
     private val prefs: ServerPrefs,
-    /** Which titles are the main server's while the box at home is in use;
-     *  null: none (tests). */
+    /** Which titles are of which server; null: all of the one in use
+     *  (tests). */
     private val items: ItemServers? = null,
     private val gate: () -> ServerGate = { ServerGate.NONE },
 ) : Interceptor {
@@ -36,9 +37,10 @@ class BaseUrlInterceptor(
 
         // The first request since the app started waits until it's decided
         // whether it goes to the main server or to the box at home.
+        var slot: Slot? = null
         val serverUrl = runBlocking {
             gate().settle()
-            items?.ofRequest(original.url)?.url ?: prefs.getServerUrl()
+            items?.ofRequest(original.url)?.let { slot = it; prefs.servers()[it].url } ?: prefs.getServerUrl()
         }
 
         if (serverUrl.isNullOrEmpty()) {
@@ -54,7 +56,9 @@ class BaseUrlInterceptor(
             .build()
 
         val newRequest = original.newBuilder().url(newUrl).build()
-        return chain.proceed(newRequest)
+        val response = chain.proceed(newRequest)
+        slot?.let { if (response.isSuccessful) runBlocking { items?.answered(original.url, it) } }
+        return response
     }
 
     companion object {

@@ -17,6 +17,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.mockwebserver.MockResponse
 import org.junit.Test
 import tv.onscreen.mobile.data.api.TokenRefresher
+import tv.onscreen.mobile.data.repository.TranscodeRepository
 import tv.onscreen.mobile.playback.StreamTokenVault
 import java.io.IOException
 
@@ -24,7 +25,7 @@ import java.io.IOException
 class ServerSwitchTest {
 
     /** The app, started: its switch, what plays, and the network it's on. */
-    private class App(val rig: HomeRig, lookAgainMs: Long) {
+    private class App(val rig: HomeRig, lookAgainMs: Long, provenMs: Long) {
         @Volatile var playing = Playing.NOTHING
         @Volatile var stopped = 0
         @Volatile var changes = 0
@@ -39,7 +40,7 @@ class ServerSwitchTest {
         val switch = ServerSwitch(rig.prefs, rig.repository(), rig.network, interruption, { change }).apply {
             timing = ServerSwitch.Timing(
                 pollMs = 20, learnAfterMs = 50, networkSettlesMs = 20, awayMs = 30, silentMs = 100, refusedMs = 100, slowMs = 300,
-                lookAgainMs = lookAgainMs,
+                lookAgainMs = lookAgainMs, provenMs = provenMs,
             )
             clock = { System.nanoTime() / 1_000_000 }
             scope = rig.scope
@@ -62,7 +63,8 @@ class ServerSwitchTest {
         suspend fun quiet() = delay(400)
     }
 
-    private fun start(rig: HomeRig, lookAgainMs: Long = 60_000) = App(rig, lookAgainMs).also { it.switch.onVisible() }
+    private fun start(rig: HomeRig, lookAgainMs: Long = 60_000, provenMs: Long = 60_000) =
+        App(rig, lookAgainMs, provenMs).also { it.switch.onVisible() }
 
     private suspend fun HomeRig.signedInOnBoth() {
         repository().learn()
@@ -193,9 +195,9 @@ class ServerSwitchTest {
     }
 
     /** On the box, with a connection to it that is there from before. */
-    private suspend fun HomeRig.browsing(): App {
+    private suspend fun HomeRig.browsing(provenMs: Long = 60_000): App {
         signedInOnBoth()
-        val app = start(this)
+        val app = start(this, provenMs = provenMs)
         app.switch.settle()
         app.until(Slot.BOX)
         assertThat(get("/api/v1/hub")).isEqualTo(200)
@@ -570,6 +572,41 @@ class ServerSwitchTest {
         assertThat(get("/api/v1/hub")).isEqualTo(200)
     }
 
+    @Test
+    fun `a download or a cast doesn't keep the app on a box that is gone`() = withRig {
+        val app = browsing()
+        assertThat(app.switch.boxAnswers.value).isTrue()
+        app.playing = Playing.WITHOUT_IT
+        app.switch.homeInFront = false
+        app.otherNetwork(home = false)
+        app.until(Slot.MAIN)
+        assertThat(app.stopped).isEqualTo(0) // it goes on
+        assertThat(app.switch.boxAnswers.value).isFalse()
+        // Home again: not under whatever is in front, but from Home at once.
+        app.otherNetwork(home = true)
+        app.quiet()
+        app.until(Slot.MAIN)
+        app.switch.homeInFront = true
+        app.until(Slot.BOX)
+        assertThat(app.stopped).isEqualTo(0)
+    }
+
+    @Test
+    fun `started before the Wi-Fi is there, without internet at home`() = withRig {
+        signedInOnBoth()
+        prefs.useBox(BOX)
+        networks.only(null)
+        mainUp = false
+        val app = start(this)
+        app.switch.settle()
+        app.quiet()
+        assertThat(app.switch.boxAnswers.value).isFalse()
+        networks.wifi(internet = false).let(networks::makeDefault)
+        withTimeout(5_000) { app.switch.boxAnswers.first { it } }
+        app.until(Slot.BOX)
+        assertThat(get("/api/v1/hub")).isEqualTo(200)
+    }
+
     // ── Two networks at once ────────────────────────────────────────────────
 
     /** The internet at home is gone, and Android sends everything over mobile
@@ -675,12 +712,12 @@ class ServerSwitchTest {
     @Test
     fun `the player's requests to the box take the Wi-Fi, and only those`() = withRig {
         val app = browsing()
-        assertThat(HomeDataSource.over("$BOX/media/stream/f?token=t")).isNull() // like everything else
+        assertThat(StreamTokenVault.overHome("$BOX/media/stream/f?token=t")).isNull() // like everything else
         internetGoes()
         app.quiet()
-        assertThat(HomeDataSource.over("$BOX/media/stream/f?token=t")).isNotNull()
-        assertThat(HomeDataSource.over("$MAIN/media/stream/f?token=t")).isNull()
-        assertThat(HomeDataSource.over("file:///data/x.mkv")).isNull()
+        assertThat(StreamTokenVault.overHome("$BOX/media/stream/f?token=t")).isNotNull()
+        assertThat(StreamTokenVault.overHome("$MAIN/media/stream/f?token=t")).isNull()
+        assertThat(StreamTokenVault.overHome("file:///data/x.mkv")).isNull()
     }
 
     // ── Strangers ───────────────────────────────────────────────────────────
@@ -756,6 +793,134 @@ class ServerSwitchTest {
         assertThat(prefs.servers().box.refreshToken).isEqualTo(atBox.refresh(1)) // and it is still signed in
     }
 
+    @Test
+    fun `behind a VPN another Wi-Fi is another network too`() = withRig {
+        // One that leads to the home as well: all goes through it, and it
+        // stays the same whatever is under it.
+        networks.makeDefault(networks.join(true, true, NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_VPN))
+        val app = browsing()
+        app.playing = Playing.NOW
+        boxKey = "ab".repeat(32)
+        networks.tells = false
+        val vpn = networks.default!!
+        networks.wifi()
+        sendEverything()
+        assertThat(networks.default).isSameInstanceAs(vpn)
+        assertThat(calls.filter { BOX in it }.toSet()).containsExactly("GET $BOX/api/v1/outpost/hello")
+    }
+
+    @Test
+    fun `what the box proved doesn't hold for long without another answer`() = withRig {
+        val app = browsing(provenMs = 300)
+        app.playing = Playing.NOW
+        repeat(3) {
+            delay(150)
+            assertThat(get("/api/v1/hub")).isEqualTo(200)
+        }
+        assertThat(calls.any { "/outpost/hello" in it }).isFalse() // each answer counts
+        delay(350)
+        boxKey = "ab".repeat(32)
+        calls.clear()
+        sendEverything()
+        assertThat(calls.filter { BOX in it }.toSet()).containsExactly("GET $BOX/api/v1/outpost/hello")
+    }
+
+    @Test
+    fun `a player that is left over doesn't ask for the box's urls anywhere else`() = withRig {
+        homes = home(addresses = """["$BOX","$BOX_LATER"]""")
+        val app = browsing()
+        assertThat(StreamTokenVault.mayRequest("$BOX/hls/p.m3u8?token=t")).isTrue()
+        app.otherNetwork(home = false)
+        app.until(Slot.MAIN)
+        assertThat(StreamTokenVault.mayRequest("$BOX/hls/p.m3u8?token=t")).isFalse()
+        assertThat(StreamTokenVault.mayRequest("$MAIN/hls/p.m3u8?token=t")).isTrue()
+        assertThat(StreamTokenVault.mayRequest("https://example.com/logo.png")).isTrue()
+
+        // Home again, where the box has another address by now.
+        moved = true
+        app.otherNetwork(home = true)
+        app.until(Slot.BOX)
+        assertThat(StreamTokenVault.mayRequest("$BOX_LATER/hls/p.m3u8?token=t")).isTrue()
+        assertThat(StreamTokenVault.mayRequest("$BOX/hls/p.m3u8?token=t")).isFalse()
+
+        // And when the app has forgotten it.
+        prefs.clearAuth()
+        auth.invalidateCache()
+        moved = false
+        calls.clear()
+        for (at in listOf(BOX, BOX_LATER)) {
+            assertThat(StreamTokenVault.mayRequest("$at/hls/p.m3u8?token=t")).isFalse()
+            assertThat(runCatching { get("$at/artwork/x.jpg?token=t") }.exceptionOrNull()).isInstanceOf(IOException::class.java)
+        }
+        assertThat(calls).isEmpty()
+        // Unless it is the server that somebody signs in on.
+        prefs.setServerUrl(BOX)
+        assertThat(StreamTokenVault.mayRequest("$BOX/hls/p.m3u8?token=t")).isTrue()
+    }
+
+    // ── The end of a film ───────────────────────────────────────────────────
+
+    /** Where the film stopped. */
+    private fun HomeRig.sayStopped() = runCatching {
+        val body = "{}".toRequestBody()
+        client.newCall(Request.Builder().url("http://localhost/api/v1/items/$FILM/progress").put(body).build()).execute().close()
+    }
+
+    @Test
+    fun `goes to the server that it played from, whichever is in use by then`() = withRig {
+        val app = browsing()
+        assertThat(get("/api/v1/items/$FILM")).isEqualTo(200)
+        val transcodes = TranscodeRepository(api, items)
+        val session = transcodes.start(FILM, height = 0, positionMs = 0)
+        assertThat(app.switch.use(Slot.MAIN)).isTrue()
+        app.until(Slot.MAIN)
+        calls.clear()
+        sayStopped()
+        transcodes.stop(session.session_id, session.token)
+        assertThat(calls.filter { "hello" !in it }).containsExactly(
+            "PUT $BOX/api/v1/items/$FILM/progress Bearer ${atBox.access()}",
+            "DELETE $BOX/api/v1/transcode/sessions/${session.session_id} Bearer ${atBox.access()}",
+        ).inOrder()
+    }
+
+    @Test
+    fun `and to nobody when the box isn't there, or forgotten`() = withRig {
+        val app = browsing()
+        get("/api/v1/items/$FILM")
+        val transcodes = TranscodeRepository(api, items)
+        val session = transcodes.start(FILM, height = 0, positionMs = 0)
+        app.otherNetwork(home = false)
+        app.until(Slot.MAIN)
+        repeat(2) {
+            calls.clear()
+            sayStopped()
+            transcodes.stop(session.session_id, session.token)
+            assertThat(calls.filter { "/progress" in it || "/sessions/" in it }).isEmpty()
+            prefs.forgetHomeBox("anna")
+            auth.invalidateCache()
+        }
+        // What is fetched from the main server is the main server's.
+        assertThat(get("/api/v1/items/$OTHER_FILM")).isEqualTo(200)
+        assertThat(calls.last()).startsWith("GET $MAIN/api/v1/items/$OTHER_FILM")
+    }
+
+    @Test
+    fun `a second activity that comes before the first one goes is the app still`() = withRig {
+        homes = "[]"
+        val interruption = object : Interruption(mockk(relaxed = true), mockk(relaxed = true)) {}
+        val switch = ServerSwitch(prefs, repository(), network, interruption, { mockk(relaxed = true) })
+        switch.scope = scope
+        switch.clock = { 0L }
+        switch.onVisible()
+        switch.onVisible()
+        switch.onHidden()
+        assertThat(interruption.visible).isTrue()
+        switch.onHidden()
+        assertThat(interruption.visible).isFalse()
+        switch.onVisible()
+        assertThat(interruption.visible).isTrue()
+    }
+
     // ── Opened from outside ─────────────────────────────────────────────────
 
     @Test
@@ -798,5 +963,10 @@ class ServerSwitchTest {
         app.quiet()
         app.until(Slot.MAIN)
         assertThat(app.changes).isEqualTo(0)
+    }
+
+    private companion object {
+        const val FILM = "dd96ccf9-a3b6-8866-a11e-67caf475cd09"
+        const val OTHER_FILM = "a66c7bbd-c756-4ed8-96f4-245bd83c368d"
     }
 }

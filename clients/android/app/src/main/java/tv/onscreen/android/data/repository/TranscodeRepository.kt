@@ -15,12 +15,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import tv.onscreen.android.data.home.ItemServers
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
 class TranscodeRepository @Inject constructor(
     private val api: OnScreenApi,
+    /** Where a session is ended: on the server that it runs on, whichever is
+     *  in use by then (null in tests: the one in use). */
+    private val items: ItemServers? = null,
 ) {
     suspend fun start(
         itemId: String,
@@ -50,7 +54,7 @@ class TranscodeRepository @Inject constructor(
                     night_mode = if (nightMode) true else null,
                     playback_rate = playbackRate.takeIf { it > 1f }?.toDouble(),
                 )
-            ).data
+            ).data.also { items?.started(it.session_id, itemId) }
         } catch (e: HttpException) {
             // Over the user's concurrent-stream limit: a TooManyStreamsException
             // carrying the server's sentence (StreamLimit).

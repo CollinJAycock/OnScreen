@@ -2,6 +2,7 @@ package tv.onscreen.mobile.data.home
 
 import android.content.Context
 import com.squareup.moshi.Moshi
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CoroutineScope
@@ -199,6 +200,8 @@ class HomeRig(filesDir: File) {
                         json("""{"status":"claimed"}""")
                     }
                     url.encodedPath == "/api/v1/slow" -> later(slow, json("{}"))
+                    url.encodedPath.endsWith("/transcode") ->
+                        json("""{"session_id":"session-${if (isMain) "main" else "box"}","playlist_url":"/p.m3u8","token":"token"}""", 201)
                     url.encodedPath.endsWith("/tried") -> MockResponse().setResponseCode(204)
                     else -> json("{}")
                 }
@@ -264,8 +267,8 @@ class HomeRig(filesDir: File) {
         .baseUrl("http://localhost/").client(client)
         .addConverterFactory(MoshiConverterFactory.create(moshi)).build().create(OnScreenApi::class.java)
 
-    /** Whose servers which titles are on (downloads), where a test has any. */
-    @Volatile var items: ItemServers? = null
+    /** Which titles are of which server; a test can have one with downloads. */
+    @Volatile var items = ItemServers(prefs, mockk { coEvery { holdsItem(any()) } returns false })
 
     /** Everybody whom the main server signed out. */
     val signedOut = CopyOnWriteArrayList<ServerSignIn>()

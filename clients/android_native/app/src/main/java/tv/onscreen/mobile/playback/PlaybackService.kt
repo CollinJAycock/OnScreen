@@ -380,7 +380,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /** The app changed to its other server, which it never does while this
-     *  plays (ServerSwitch). The ids of a paused queue mean nothing there, so
+     *  plays from the old one (ServerSwitch). The ids of a paused queue mean nothing there, so
      *  it goes, unless it is a download's, which is the main server's on
      *  either. And what a car lists is the old one's: it asks again from the
      *  top. */
@@ -394,7 +394,7 @@ class PlaybackService : MediaLibraryService() {
                     speedJob?.cancel()
                     speedBookId = null
                     // The heartbeat has its position from before the pause, and
-                    // a report now would go to the server that doesn't know it.
+                    // the server that it is from is mostly gone by now.
                     reportedStoppedFor = item.mediaId
                     stopAndClear(player)
                 }
