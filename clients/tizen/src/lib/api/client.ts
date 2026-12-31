@@ -28,6 +28,10 @@ export type Slot = 'main' | 'box';
 // surfaces an error instead of hanging the UI indefinitely.
 const REQUEST_TIMEOUT_MS = 20_000;
 
+// How long the box at home may take before the app asks whether it is still there. One that lost
+// its power refuses nothing, it just never answers, and the timeout above would take 40 s to say so.
+const BOX_SLOW_MS = 3000;
+
 // What a screen shows when the server can't be reached or doesn't answer:
 // what went wrong and what to do (Samsung's checklist asks for both), not
 // the browser's "Failed to fetch". Message keys: the text is the
@@ -183,7 +187,7 @@ export type RefreshOutcome = 'ok' | 'rejected' | 'failed';
  *  expired, signed out everywhere), from whichever caller found out. */
 export type SignOutReason = 'signedOut' | 'rejected';
 
-/** Told when a server gives no answer at all. */
+/** Told when a server gives no answer: not at all, or, the box at home, not for a while. */
 const silentListeners = new Set<(slot: Slot) => void>();
 export function onSilent(fn: (slot: Slot) => void): () => void {
   silentListeners.add(fn);
@@ -202,6 +206,10 @@ export class ApiClient {
   private loggingOut = false;
 
   constructor(readonly slot: Slot = 'main') {}
+
+  private silent() {
+    for (const fn of [...silentListeners]) fn(this.slot);
+  }
 
   /** Where this server's part of what is stored is. */
   private key(name: string): string {
@@ -594,6 +602,8 @@ export class ApiClient {
       const c = new AbortController();
       controller = c;
       timer = setTimeout(() => c.abort(), REQUEST_TIMEOUT_MS);
+      // The request itself goes on: a box that is there may only be slow.
+      const slow = this.slot === 'box' ? setTimeout(() => this.silent(), BOX_SLOW_MS) : undefined;
       try {
         resp = await fetch(`${origin}${path}`, {
           method,
@@ -611,12 +621,14 @@ export class ApiClient {
       } catch (e) {
         clearTimeout(timer);
         if (attempt < attempts) continue;
-        for (const fn of [...silentListeners]) fn(this.slot);
+        this.silent();
         if (c.signal.aborted) {
           throw new Error(t(TIMED_OUT_MESSAGE));
         }
         // DNS / TLS / connection-refused — normalise to a readable message.
         throw new Error(t(UNREACHABLE_MESSAGE));
+      } finally {
+        clearTimeout(slow);
       }
     }
 

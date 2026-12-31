@@ -108,11 +108,12 @@ function samePerson(): boolean {
   return !!there && !!servers.box.getToken() && there === servers.main.getUser()?.user_id;
 }
 
-/** Which of the two to use now. Without a box nothing is asked, and it costs no time. */
-export async function choose(): Promise<Slot> {
+/** Which of the two to use now. Without a box nothing is asked, and it costs no time. A box that
+ *  is in use gets twice the time: it may only be busy. */
+export async function choose(inUse = false): Promise<Slot> {
   const box = storedBox();
   if (!box || !samePerson()) return 'main';
-  const at = await findBox(box);
+  const at = await findBox(box, inUse ? 2 * FIND_BOX_MS : FIND_BOX_MS);
   if (!at) return 'main';
   servers.box.setOrigin(at);
   return 'box';
