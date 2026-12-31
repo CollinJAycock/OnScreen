@@ -235,16 +235,31 @@ func (h *SourceFiles) Address(ctx context.Context, file uuid.UUID, path string) 
 	if signed, err := h.store.SignedURL(ctx, path, sourceFor); err == nil && signed != "" {
 		return signed
 	}
-	lan := detectLANIP()
-	if lan == "" || len(h.secret) == 0 {
+	host := NodeHost("", h.listen)
+	if host == "" || len(h.secret) == 0 {
 		return ""
 	}
+	until := h.now().Add(sourceFor).Unix()
+	return fmt.Sprintf("http://%s/media/source/%s?until=%d&token=%s", host, file, until, url.QueryEscape(h.sign(file, until)))
+}
+
+// NodeHost is where another computer on the same network reaches this node, as host:port:
+// what is configured (NODE_ADDRESS), or else its address there. "" when it has none.
+func NodeHost(configured, listen string) string {
 	port := "7070"
-	if _, p, err := net.SplitHostPort(h.listen); err == nil && p != "" {
+	if _, p, err := net.SplitHostPort(listen); err == nil && p != "" {
 		port = p
 	}
-	until := h.now().Add(sourceFor).Unix()
-	return fmt.Sprintf("http://%s/media/source/%s?until=%d&token=%s", net.JoinHostPort(lan, port), file, until, url.QueryEscape(h.sign(file, until)))
+	if configured != "" {
+		if _, _, err := net.SplitHostPort(configured); err == nil {
+			return configured
+		}
+		return net.JoinHostPort(strings.Trim(configured, "[]"), port)
+	}
+	if lan := detectLANIP(); lan != "" {
+		return net.JoinHostPort(lan, port)
+	}
+	return ""
 }
 
 // Serve handles GET /media/source/{id}.

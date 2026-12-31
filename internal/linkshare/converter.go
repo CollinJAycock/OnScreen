@@ -206,6 +206,21 @@ func (c *Converter) KillSession(id string) {
 		}
 	}
 	c.mu.Unlock()
+	if len(names) == 0 {
+		// Another node of this server may have begun it.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		sess, err := c.sessions.Get(ctx, id)
+		if err != nil {
+			return
+		}
+		link, err := uuid.Parse(strings.TrimPrefix(sess.WorkerAddr, ClientPrefix))
+		if err != nil || !strings.HasPrefix(sess.WorkerAddr, ClientPrefix) {
+			return
+		}
+		names = []string{sess.DirName()}
+		c.note(sess.DirName(), conversion{link: link, viewer: sess.UserID, last: time.Now()})
+	}
 	for _, name := range names {
 		go c.end(name)
 	}

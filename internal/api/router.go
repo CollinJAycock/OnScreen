@@ -23,6 +23,7 @@ import (
 	"github.com/onscreen/onscreen/internal/artwork"
 	"github.com/onscreen/onscreen/internal/contentrating"
 	"github.com/onscreen/onscreen/internal/itemlabel"
+	"github.com/onscreen/onscreen/internal/link"
 	"github.com/onscreen/onscreen/internal/mediastore"
 	"github.com/onscreen/onscreen/internal/observability"
 	"github.com/onscreen/onscreen/internal/streaming"
@@ -166,6 +167,8 @@ type Handlers struct {
 	Shelf *v1.ShelfHandler
 	// OutpostPins, on a main server: what people want to have on their outposts.
 	OutpostPins *v1.OutpostPinsHandler
+	// LinkRelay makes the other nodes' requests to linked servers. Optional.
+	LinkRelay *link.Relay
 	// Sources sends this server's workers the films they convert for linked servers.
 	Sources *v1.SourceFiles
 	// Linked says what comes from linked servers. Optional.
@@ -285,6 +288,18 @@ func NewRouter(h *Handlers) http.Handler {
 			r.Get("/media/optimized/{id}", h.Items.StreamOptimized)
 		}
 	})
+	// The other nodes of this server ask linked servers through the one that is connected to
+	// them. The requests are signed.
+	if h.LinkRelay != nil {
+		r.HandleFunc(link.RelayPath+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+			id, err := uuid.Parse(chi.URLParam(r, "id"))
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			h.LinkRelay.Serve(middleware.StreamIdleDeadline(w, middleware.DefaultStreamIdleTimeout), r, id)
+		})
+	}
 	// What this server's own workers convert for a linked server, for those that can't reach
 	// its disks. The address is signed, for one file and a day.
 	if h.Sources != nil {

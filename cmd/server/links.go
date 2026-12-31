@@ -56,6 +56,8 @@ type linkDeps struct {
 	thumbs func(item uuid.UUID) string
 	// converting is what this server converts with for others.
 	converting linkshare.Converting
+	// address is where the other nodes of this server reach this one.
+	address func() string
 	// ended is told whose streams have to end, on an outpost.
 	ended  func(ctx context.Context, people []uuid.UUID)
 	logger *slog.Logger
@@ -77,6 +79,8 @@ type links struct {
 	extras *linkshare.Extras
 	// converter has films converted by the servers they come from.
 	converter *linkshare.Converter
+	// relay makes requests to linked servers, on whichever node has the connections.
+	relay *link.Relay
 }
 
 // buildLinks wires linked servers (Settings ▸ Linked servers). Everything is
@@ -162,14 +166,15 @@ func buildLinks(ctx context.Context, d linkDeps) links {
 		Shared:  shared.Load,
 	})
 	servers.status = mgr.Status
-	art := linkshare.NewArtCache(linkArtDir(d.cfg), d.pool, mgr, d.logger)
+	relay := link.NewRelay(mgr, d.kv, d.cfg.SecretKey, d.address)
+	art := linkshare.NewArtCache(linkArtDir(d.cfg), d.pool, relay, d.logger)
 	secret := []byte(d.cfg.SecretKey)
 	if d.cfg.Outpost {
 		secret = nil // its main server knows its people
 	}
-	player := linkshare.NewPlayer(mgr, d.viewer, secret, d.logger)
+	player := linkshare.NewPlayer(relay, d.viewer, secret, d.logger)
 	converter := linkshare.NewConverter(d.pool, player, d.converting.Sessions, d.logger)
-	syncer = linkshare.NewSyncer(d.pool, store, mgr, d.libraries, art, linkshare.Hooks{Changed: d.libList.Invalidate, Copied: d.copied, Ended: d.ended,
+	syncer = linkshare.NewSyncer(d.pool, store, relay, d.libraries, art, linkshare.Hooks{Changed: d.libList.Invalidate, Copied: d.copied, Ended: d.ended,
 		Reached: func(id uuid.UUID) { go player.Reached(ctx, id) }}, d.logger)
 	h := v1.NewLinksHandler(d.settings, store, mgr, d.cfg.ServerName, d.cfg.LinkListenAddr, d.logger).
 		WithRouter(router, mapper.Kick).
@@ -177,7 +182,7 @@ func buildLinks(ctx context.Context, d linkDeps) links {
 		WithOutposts(store, mgr).
 		WithAudit(d.audit)
 	extras := linkshare.NewExtras(d.pool, store, player, d.thumbs, d.logger)
-	return links{store: store, manager: mgr, mapper: mapper, sync: syncer, art: art, handler: h, servers: servers, share: share, player: player, extras: extras, converter: converter}
+	return links{store: store, manager: mgr, mapper: mapper, sync: syncer, art: art, handler: h, servers: servers, share: share, player: player, extras: extras, converter: converter, relay: relay}
 }
 
 // linkArtDir holds the pictures fetched from linked servers.

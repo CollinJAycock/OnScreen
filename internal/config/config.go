@@ -310,6 +310,11 @@ type Config struct {
 	// defaults to the host name at startup. This is irreducible bootstrap — a
 	// node must know who it is before it can read its own per-node config.
 	NodeID string `env:"NODE_ID"`
+	// NodeAddress is where the other nodes of this server reach this one, as
+	// host or host:port. "" finds out the address on the local network. The node that
+	// holds the connections to linked servers makes the others' requests there
+	// (link.Relay).
+	NodeAddress string `env:"NODE_ADDRESS"`
 	// IgnoreNodeDBConfig boots from env/defaults only, skipping the node_settings
 	// row entirely. Break-glass for recovering a node locked out by a bad UI
 	// value (e.g. an unreachable LISTEN_ADDR).

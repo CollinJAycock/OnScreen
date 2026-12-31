@@ -1439,6 +1439,16 @@ func run() error {
 	linkSources := v1.NewSourceFiles(mediaSvc, mediaStoreProvider, cfg.ListenAddr, cfg.SecretKey, logger)
 	links := buildLinks(ctx, linkDeps{
 		converting: convertForLinked(cfg, sessionStore, embeddedWorker, linkSources),
+		address: func() string {
+			host := v1.NodeHost(cfg.NodeAddress, cfg.ListenAddr)
+			switch {
+			case host == "":
+				return ""
+			case cfg.TLSEnabled() || dbTLSConfig != nil:
+				return "https://" + host
+			}
+			return "http://" + host
+		},
 		files: linkshare.Files{Store: mediaStoreProvider, Thumbs: trickplayGen.ItemDir, Write: rwPool,
 			Kbps: settingsSvc.OutpostKbps, Text: itemHandler.EmbeddedText},
 		watching: watchedElsewhere(streamTracker, playbackStops),
@@ -2103,6 +2113,7 @@ func run() error {
 		Links:           links.handler,
 		Linked:          links.servers,
 		Sources:         linkSources,
+		LinkRelay:       links.relay,
 		Outpost:         outpostHandler,
 		Shelf:           shelfHandler,
 		OutpostPins:     outpostPins,
@@ -2405,6 +2416,10 @@ func run() error {
 	if links.manager != nil {
 		g.Go(func() error {
 			masterLock.RunIfMaster(gCtx, links.manager.Run)
+			return nil
+		})
+		g.Go(func() error {
+			masterLock.RunIfMaster(gCtx, links.relay.Run)
 			return nil
 		})
 		g.Go(func() error {
