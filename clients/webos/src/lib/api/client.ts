@@ -650,7 +650,9 @@ export class ApiClient {
         let msg = resp.statusText;
         try {
           const j = await resp.json();
-          if (j?.error) {
+          if (typeof j?.error === 'string') {
+            code = 'NO_ROUTE'; // the server doesn't have such a path
+          } else if (j?.error) {
             code = j.error.code ?? code;
             msg = j.error.message ?? msg;
           }
