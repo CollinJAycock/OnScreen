@@ -118,7 +118,7 @@
       return;
     }
     looking = true;
-    const slot = await choose();
+    const slot = await choose(api.slot === 'box');
     looking = false;
     if (playing()) waiting = true;
     else change(slot);

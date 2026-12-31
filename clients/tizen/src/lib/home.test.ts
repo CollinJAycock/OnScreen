@@ -182,6 +182,18 @@ describe('the box at home', () => {
     expect(servers.main.getOrigin()).toBeNull();
   });
 
+  it('gives a box that is in use more time: it may only be busy', async () => {
+    await learn();
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => new Promise<Response>((done, fail) => {
+      init?.signal?.addEventListener('abort', () => fail(new DOMException('aborted', 'AbortError')));
+      setTimeout(() => serve(url, init).then(done, fail), 2000);
+    })));
+    const answer = async (p: Promise<string>) => { await vi.advanceTimersByTimeAsync(4000); return p; };
+    expect(await answer(choose())).toBe('main');
+    expect(await answer(choose(true))).toBe('box');
+  });
+
   it('is told when a server gives no answer', async () => {
     const silent = vi.fn();
     const off = onSilent(silent);
