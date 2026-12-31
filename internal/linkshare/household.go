@@ -87,7 +87,8 @@ type person struct {
 	// account out everywhere.
 	PasswordTag string `json:"password_tag,omitempty"`
 	PINTag      string `json:"pin_tag,omitempty"`
-	// Hours are a child's viewing hours, nil without any.
+	// Hours are a child's viewing hours. nil without any of their own: a profile then has
+	// those of its account.
 	Hours *hours `json:"hours,omitempty"`
 }
 
@@ -100,7 +101,7 @@ type hours struct {
 }
 
 func hoursOf(u gen.ListHouseholdRow) *hours {
-	if u.DailyLimitMinutes == nil && u.AllowedStartMinute == nil {
+	if !u.HasLimit {
 		return nil
 	}
 	return &hours{Daily: u.DailyLimitMinutes, From: u.AllowedStartMinute, Until: u.AllowedEndMinute}

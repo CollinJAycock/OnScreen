@@ -242,6 +242,17 @@ func (q *Queries) DropOutpostTitle(ctx context.Context, itemID uuid.UUID) error 
 	return err
 }
 
+const dropOutpostWatchLimit = `-- name: DropOutpostWatchLimit :exec
+DELETE FROM user_watch_limit WHERE user_id = $1
+`
+
+// A profile without viewing hours of its own goes by those of its account, and shares its
+// time (watchlimit.Store). An empty row would be hours of its own, without any limit.
+func (q *Queries) DropOutpostWatchLimit(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, dropOutpostWatchLimit, userID)
+	return err
+}
+
 const failOutpostTitle = `-- name: FailOutpostTitle :exec
 UPDATE outpost_titles SET problem = $1, tries = tries + 1,
     retry_at = now() + LEAST(interval '1 minute' * power(2, LEAST(tries, 10)), interval '6 hours')

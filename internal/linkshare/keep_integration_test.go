@@ -22,7 +22,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/onscreen/onscreen/internal/domain/watchlimit"
 	"github.com/onscreen/onscreen/internal/itemlabel"
 	"github.com/onscreen/onscreen/internal/link"
 	"github.com/onscreen/onscreen/internal/mediastore"
@@ -801,8 +803,26 @@ func TestOutpost_ViewingHours(t *testing.T) {
 	}
 	b.exec(b.b, `DELETE FROM user_watch_limit`)
 	b.follow()
-	if got := hours(); got != "- - -" {
+	if got := hours(); got != "" {
 		t.Errorf("no hours any more: %q", got)
+	}
+
+	// Without hours of their own, a profile has those of its account on both servers.
+	b.exec(b.b, `INSERT INTO user_watch_limit (user_id, daily_limit_minutes) VALUES ($1, 45)`, b.people["anna"])
+	b.follow()
+	for name, p := range map[string]*pgxpool.Pool{"the main server": b.b, "the outpost": b.a} {
+		for who, want := range map[string]int{"anna": 45, "kid": 45, "ben": 0} {
+			limit, err := watchlimit.NewStore(p).GetPolicy(t.Context(), b.people[who])
+			if err != nil || deref(limit.DailyLimitMinutes) != want {
+				t.Errorf("on %s, %s has %d minutes, %v; want %d", name, who, deref(limit.DailyLimitMinutes), err, want)
+			}
+		}
+	}
+	// And cleared ones are hours of their own.
+	b.exec(b.b, `INSERT INTO user_watch_limit (user_id) VALUES ($1)`, kid)
+	b.follow()
+	if limit, err := watchlimit.NewStore(b.a).GetPolicy(t.Context(), kid); err != nil || limit.Restricted() {
+		t.Errorf("the admin took the limit off the profile: %+v, %v", limit, err)
 	}
 }
 

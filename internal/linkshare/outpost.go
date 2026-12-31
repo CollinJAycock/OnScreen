@@ -94,10 +94,9 @@ func cleanPeople(in []person) []person {
 			seen[h.ID], names[h.Name], accounts[h.ID] = true, true, !profiles
 			h.MaxRating, h.Audio, h.Subtitles = text(h.MaxRating, 16), text(h.Audio, 16), text(h.Subtitles, 16)
 			h.PasswordTag, h.PINTag = text(h.PasswordTag, 64), text(h.PINTag, 64)
-			if h.Hours == nil {
-				h.Hours = &hours{}
+			if h.Hours != nil {
+				h.Hours.clean()
 			}
-			h.Hours.clean()
 			out = append(out, h)
 		}
 	}
@@ -200,7 +199,7 @@ func (s *Syncer) addPeople(ctx context.Context, people []person) error {
 			if err := q.UpsertOutpostPerson(ctx, h.row()); err != nil {
 				return err
 			}
-			if err := q.SetOutpostWatchLimit(ctx, h.limit()); err != nil {
+			if err := h.keepHours(ctx, q); err != nil {
 				return err
 			}
 			s.log.InfoContext(ctx, "outpost: somebody new in the household", "name", h.Name)
@@ -220,8 +219,11 @@ func lockedPIN(h person) (*string, error) {
 	return &hash, err
 }
 
-func (h person) limit() gen.SetOutpostWatchLimitParams {
-	return gen.SetOutpostWatchLimitParams{UserID: h.ID, Daily: h.Hours.Daily, FromMinute: h.Hours.From, UntilMinute: h.Hours.Until}
+func (h person) keepHours(ctx context.Context, q *gen.Queries) error {
+	if h.Hours == nil {
+		return q.DropOutpostWatchLimit(ctx, h.ID)
+	}
+	return q.SetOutpostWatchLimit(ctx, gen.SetOutpostWatchLimitParams{UserID: h.ID, Daily: h.Hours.Daily, FromMinute: h.Hours.From, UntilMinute: h.Hours.Until})
 }
 
 func (h person) row() gen.UpsertOutpostPersonParams {
@@ -234,7 +236,7 @@ func (s *Syncer) keepPerson(ctx context.Context, q *gen.Queries, h person, befor
 	if err := q.LimitOutpostUser(ctx, gen.LimitOutpostUserParams{ID: h.ID, MaxContentRating: opt(h.MaxRating)}); err != nil {
 		return err
 	}
-	if err := q.SetOutpostWatchLimit(ctx, h.limit()); err != nil {
+	if err := h.keepHours(ctx, q); err != nil {
 		return err
 	}
 	if before.PasswordTag != h.PasswordTag {

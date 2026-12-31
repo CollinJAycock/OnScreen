@@ -394,6 +394,11 @@ DELETE FROM outpost_devices WHERE id = $1;
 -- name: DropOldOutpostDevices :exec
 DELETE FROM outpost_devices WHERE seen_at < now() - interval '60 days';
 
+-- name: DropOutpostWatchLimit :exec
+-- A profile without viewing hours of its own goes by those of its account, and shares its
+-- time (watchlimit.Store). An empty row would be hours of its own, without any limit.
+DELETE FROM user_watch_limit WHERE user_id = $1;
+
 -- name: SetOutpostWatchLimit :exec
 -- A child's viewing hours, as the admin set them on the main server.
 INSERT INTO user_watch_limit (user_id, daily_limit_minutes, allowed_start_minute, allowed_end_minute)

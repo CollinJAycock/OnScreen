@@ -1044,7 +1044,7 @@ func (q *Queries) ListEpisodeNumbers(ctx context.Context, arg ListEpisodeNumbers
 const listHousehold = `-- name: ListHousehold :many
 SELECT u.id, u.parent_user_id, u.username, (a.caretaker AND u.id = a.user_id)::boolean AS caretaker,
        u.max_content_rating, u.password_hash, u.totp_enabled, so.at AS signed_out_at, u.pin, u.preferred_audio_lang, u.preferred_subtitle_lang,
-       wl.daily_limit_minutes, wl.allowed_start_minute, wl.allowed_end_minute
+       (wl.user_id IS NOT NULL)::bool AS has_limit, wl.daily_limit_minutes, wl.allowed_start_minute, wl.allowed_end_minute
 FROM link_accounts a
 JOIN links k ON k.id = a.link_id AND k.kind = 'outpost' AND k.status = 'active'
 JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
@@ -1066,6 +1066,7 @@ type ListHouseholdRow struct {
 	Pin                   *string            `json:"pin"`
 	PreferredAudioLang    *string            `json:"preferred_audio_lang"`
 	PreferredSubtitleLang *string            `json:"preferred_subtitle_lang"`
+	HasLimit              bool               `json:"has_limit"`
 	DailyLimitMinutes     *int32             `json:"daily_limit_minutes"`
 	AllowedStartMinute    *int32             `json:"allowed_start_minute"`
 	AllowedEndMinute      *int32             `json:"allowed_end_minute"`
@@ -1093,6 +1094,7 @@ func (q *Queries) ListHousehold(ctx context.Context, linkID uuid.UUID) ([]ListHo
 			&i.Pin,
 			&i.PreferredAudioLang,
 			&i.PreferredSubtitleLang,
+			&i.HasLimit,
 			&i.DailyLimitMinutes,
 			&i.AllowedStartMinute,
 			&i.AllowedEndMinute,
@@ -1528,7 +1530,7 @@ SELECT k.id AS link_id,
        (COALESCE(string_agg(concat_ws(' ', v.library_id, v.user_id, v.max_rating, v.blocked_labels, v.allowed_labels, libs.titles, libs.latest), ','
                             ORDER BY v.library_id, v.user_id), '')
         || COALESCE((SELECT md5(string_agg(concat_ws(' ', u.id, u.username, a.caretaker, u.password_hash, u.totp_enabled, so.at, u.pin,
-                                                     wl.daily_limit_minutes, wl.allowed_start_minute, wl.allowed_end_minute), ',' ORDER BY u.id))
+                                                     wl.user_id, wl.daily_limit_minutes, wl.allowed_start_minute, wl.allowed_end_minute), ',' ORDER BY u.id))
                      FROM link_accounts a JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
                      LEFT JOIN sign_outs so ON so.user_id = u.id
                      LEFT JOIN user_watch_limit wl ON wl.user_id = u.id

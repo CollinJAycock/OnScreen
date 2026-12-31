@@ -144,7 +144,7 @@ SELECT k.id AS link_id,
        (COALESCE(string_agg(concat_ws(' ', v.library_id, v.user_id, v.max_rating, v.blocked_labels, v.allowed_labels, libs.titles, libs.latest), ','
                             ORDER BY v.library_id, v.user_id), '')
         || COALESCE((SELECT md5(string_agg(concat_ws(' ', u.id, u.username, a.caretaker, u.password_hash, u.totp_enabled, so.at, u.pin,
-                                                     wl.daily_limit_minutes, wl.allowed_start_minute, wl.allowed_end_minute), ',' ORDER BY u.id))
+                                                     wl.user_id, wl.daily_limit_minutes, wl.allowed_start_minute, wl.allowed_end_minute), ',' ORDER BY u.id))
                      FROM link_accounts a JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
                      LEFT JOIN sign_outs so ON so.user_id = u.id
                      LEFT JOIN user_watch_limit wl ON wl.user_id = u.id
@@ -163,7 +163,7 @@ GROUP BY k.id;
 -- The people an outpost is for: its accounts and their profiles.
 SELECT u.id, u.parent_user_id, u.username, (a.caretaker AND u.id = a.user_id)::boolean AS caretaker,
        u.max_content_rating, u.password_hash, u.totp_enabled, so.at AS signed_out_at, u.pin, u.preferred_audio_lang, u.preferred_subtitle_lang,
-       wl.daily_limit_minutes, wl.allowed_start_minute, wl.allowed_end_minute
+       (wl.user_id IS NOT NULL)::bool AS has_limit, wl.daily_limit_minutes, wl.allowed_start_minute, wl.allowed_end_minute
 FROM link_accounts a
 JOIN links k ON k.id = a.link_id AND k.kind = 'outpost' AND k.status = 'active'
 JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
