@@ -146,7 +146,7 @@ class Service:
         self.learn_at = self.check_at = self.checked = 0.0
         self.used = None
         self.waiting = False
-        self.main_url = ""
+        self.main_url = self.ip = ""
         self.run_notes = {}
         self._looker = threading.Thread(target=self._look, name="onscreen-home", daemon=True)
         self._worker = threading.Thread(target=self._work, name="onscreen-reports", daemon=True)
@@ -154,23 +154,25 @@ class Service:
 
     def home(self):
         """The main server and the box at home, with their API clients, rebuilt
-        each minute (they carry the server URL and the capability header, which
-        follow the settings). The tokens are read from the token files on every
-        request either way."""
+        each minute (they carry the capability header, which follows the
+        settings), and at once for another main server: the tokens are read
+        from the token files on every request, so they are the new one's."""
+        url = common.server_url()
         with self.lock:
-            if self._home is None or time.monotonic() - self._home_at > 60:
+            if self._home is None or self._home.main.server_url != url or time.monotonic() - self._home_at > 60:
                 self._home = servers.servers()
                 self._home_at = time.monotonic()
             return self._home
 
     def client(self):
-        """The API client of the server in use."""
-        return servers.active(self.home(), 3 * CHECK_BOX_SEC)
+        """The API client of the server in use. check() has the box prove itself
+        each minute, and look() at once in another network."""
+        return servers.active(self.home(), CHECK_BOX_SEC + 10)
 
     def item_client(self, cur):
         """The API client of the server that a playback's item is from, or None
-        when that was a box that is no longer known. What plays stays with its
-        server, whichever is in use by now."""
+        when that was a box that is no longer known, or no longer there. What
+        plays stays with its server, whichever is in use by now."""
         h = self.home()
         if not cur.get("box"):
             return h.main
@@ -178,6 +180,9 @@ class Service:
             return None
         c = h.box.like(h.box.store)
         c.server_url = cur.get("server") or ""
+        if not h.still_at(c.server_url):
+            self.heard(api.Response(0))
+            return None
         return c
 
     def heard(self, resp):
@@ -538,9 +543,13 @@ class Service:
     def look(self):
         """Once a second: whatever is due."""
         now = time.monotonic()
+        ip = xbmc.getIPAddress()
+        if ip != self.ip:
+            self.ip = ip
+            servers.look_again()  # another network, where the box isn't, or is
         if common.server_url() != self.main_url or self.window.getProperty(common.PROP_LOOK):
             # Kodi has just started or was asleep, somebody signed in or out,
-            # or it's another main server.
+            # it's another network, or another main server.
             self.window.clearProperty(common.PROP_LOOK)
             self.run_notes.pop("away", None)
             self.main_url = common.server_url()
@@ -553,7 +562,7 @@ class Service:
         elif now >= self.check_at:
             self.check()
         used = servers.in_use()
-        if used is not None and used != self.used:
+        if used is not None and used != self.used and not self.player.isPlaying():
             before, self.used = self.used, used
             self.changed(before, used)
 
@@ -566,6 +575,8 @@ class Service:
 
     def learn(self):
         """Ask the main server about the box, and sign in there."""
+        # Not again at once when this goes wrong (a full disk, say).
+        self.learn_at = time.monotonic() + LEARN_AGAIN_SEC
         h = servers.servers(self.monitor.waitForAbort, self.run_notes)
         found = h.learn()
         if found is None or (self.run_notes.get("away") and servers.in_use()):
@@ -586,14 +597,15 @@ class Service:
             servers.keep(h, box)  # without a box there's nothing to say
 
     def changed(self, before, used):
-        """Another server is in use, whoever found out."""
+        """Another server is in use, whoever found out. Not told while
+        something plays: the folder under it is looked at afterwards."""
         servers.show(servers.servers())
         if before is None and not used:
             return  # Kodi has just started: nothing was on the screen before
         common.log("using %s" % ("the box at home" if used else "the main server"))
         root = "plugin://%s/" % common.ADDON_ID
         path = xbmc.getInfoLabel("Container.FolderPath")
-        if self.player.isPlaying() or not path.startswith(root):
+        if not path.startswith(root):
             return
         at = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(path).query))
         if "action" not in at:

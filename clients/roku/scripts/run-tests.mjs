@@ -238,6 +238,11 @@ for (const suite of suites) {
     // emitting our PASS/FAIL lines. Surface this as a failure.
     totalFail++;
     console.log(`FAIL: ${suite.name} — brs exited with status ${r.status}`);
+  } else if (!/^DONE: /m.test(out)) {
+    // An error inside a component can end Main() with status 0: the tests
+    // after it never ran.
+    totalFail++;
+    console.log(`FAIL: ${suite.name} — ended before its last test`);
   }
 }
 

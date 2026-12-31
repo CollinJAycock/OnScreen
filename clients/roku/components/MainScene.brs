@@ -108,6 +108,7 @@ end sub
 sub openDeepLink(dl as Object)
     handOffPlayer()
     useServer("main")
+    openedFromOutside()
     m.navStack = [{ name: "HomeScene", itemId: "", params: {} }, { name: "DetailScene", itemId: dl.contentId, params: {} }]
     if dl.play then m.navStack.push({ name: "PlayerScene", itemId: dl.contentId, params: {} })
     top = m.navStack.peek()
@@ -343,6 +344,7 @@ sub onClaimDone()
     print "[transfer] play "; tr.contentId; " at "; tr.positionMs
     handOffPlayer()
     if t.slot <> Prefs_Slot() then useServer(t.slot) ' the server that was asked
+    openedFromOutside()
     m.navStack = [{ name: "HomeScene", itemId: "", params: {} }, { name: "DetailScene", itemId: tr.contentId, params: {} }]
     m.navStack.push({ name: "PlayerScene", itemId: tr.contentId, params: { startPositionMs: tr.positionMs } })
     top = m.navStack.peek()
@@ -386,6 +388,10 @@ sub initHome()
     m.homeTold = false
     ' A change that waits: "any" for the player to be left, "home" for Home.
     m.homeWaiting = ""
+    ' The one that is looked for is only meant for somebody at Home.
+    m.chooseHome = false
+    ' How often homeTimer still fires until the main server is asked.
+    m.learnIn = 0
     ' The key of the box in use, "" while the main server is.
     m.boxKey = ""
 end sub
@@ -405,9 +411,28 @@ sub changeServer(slot as String)
     navigateTo("HomeScene")
 end sub
 
-' Which server to use now, on a Task; onServerChosen goes on.
-sub chooseServer()
-    if m.chooseTask <> invalid then return
+' A title was opened from outside, by a deep link or another device: what
+' is still being looked for doesn't replace it. Back at Home, the channel
+' looks for the box.
+sub openedFromOutside()
+    m.chooseTask = invalid
+    m.homeWaiting = ""
+    if Prefs_Slot() = "main" and HomeBox_Usable() then m.homeWaiting = "home"
+end sub
+
+function atHome() as Boolean
+    return m.navStack.Count() > 0 and m.navStack.peek().name = "HomeScene" and m.top.dialog = invalid
+end function
+
+' Which server to use now, on a Task; onServerChosen goes on. onlyHome:
+' nothing is wrong with the one in use, so nobody is taken away from a
+' title for it.
+sub chooseServer(onlyHome = false as Boolean)
+    if m.chooseTask <> invalid
+        m.chooseHome = m.chooseHome and onlyHome
+        return
+    end if
+    m.chooseHome = onlyHome
     m.chooseTask = createObject("roSGNode", "HomeTask")
     m.chooseTask.job = "choose"
     m.chooseTask.observeField("state", "onServerChosen")
@@ -423,12 +448,19 @@ sub onServerChosen()
         if m.pendingDeepLink = invalid then useServer(t.slot)
         route()
     else if m.navStack.Count() > 0 and not isSignedOutScene(m.navStack.peek().name)
-        if isPlaying() then m.homeWaiting = "any" else changeServer(t.slot)
+        if m.chooseHome and not atHome()
+            if t.slot <> Prefs_Slot() then m.homeWaiting = "home"
+        else if isPlaying()
+            m.homeWaiting = "any"
+        else
+            changeServer(t.slot)
+        end if
     end if
 end sub
 
 ' The server in use gave no answer, or ended the sign-in: decide again.
 sub reconsider()
+    onlyHome = (m.homeWaiting = "home")
     m.homeWaiting = ""
     if not m.started or m.navStack.Count() = 0 or isSignedOutScene(m.navStack.peek().name) then return
     if isPlaying()
@@ -436,7 +468,7 @@ sub reconsider()
     else if not Prefs_IsLoggedIn("main")
         navigateTo("LoginScene")
     else if HomeBox_Usable()
-        chooseServer()
+        chooseServer(onlyHome)
     else
         changeServer("main")
     end if
@@ -447,21 +479,28 @@ function isPlaying() as Boolean
 end function
 
 sub onServerSilent(evt as Object)
-    if evt.getData() = Prefs_Slot() and HomeBox_Stored() <> invalid then reconsider()
+    if evt.getData() <> Prefs_Slot() or HomeBox_Stored() = invalid then return
+    m.homeWaiting = "any"
+    reconsider()
 end sub
 
 ' Signed out on the box alone: the main server. On the main server: on both
 ' (Prefs_ClearAuth). Without a box the scenes deal with it, as always.
 sub onServerRejected(evt as Object)
-    if evt.getData() = "box" or Prefs_Slot() = "box" then reconsider()
+    if evt.getData() <> "box" and Prefs_Slot() <> "box" then return
+    m.homeWaiting = "any"
+    reconsider()
 end sub
 
 ' Asks the main server about the box a moment after the first Home, when
 ' that has what it needs, and every few hours after that: a sign-in there
 ' that isn't used for 30 days ends, and the box may be in use for longer.
+' In between it looks every five minutes whether a box is back that wasn't
+' there.
 sub startHomeTimer()
     if m.homeTimerOn then return
     m.homeTimerOn = true
+    m.learnIn = 0
     m.homeTimer.duration = 3
     m.homeTimer.control = "start"
 end sub
@@ -478,9 +517,17 @@ sub leaveHome()
 end sub
 
 sub onHomeTimer()
-    m.homeTimer.duration = 6 * 3600
+    m.homeTimer.duration = 5 * 60
     m.homeTimer.control = "start"
     if m.learnTask <> invalid or not Prefs_IsLoggedIn("main") then return
+    m.learnIn = m.learnIn - 1
+    if m.learnIn > 0
+        if Prefs_Slot() = "main" and m.homeWaiting <> "any" and HomeBox_Usable()
+            m.homeWaiting = "home"
+            if atHome() then reconsider()
+        end if
+        return
+    end if
     m.learnTask = createObject("roSGNode", "HomeTask")
     m.learnTask.job = "learn"
     m.learnTask.told = m.homeTold
@@ -493,13 +540,14 @@ sub onLearned()
     if t = invalid or t.state <> "done" then return
     m.learnTask = invalid
     m.homeTold = t.told
+    m.learnIn = 72 ' six hours
+    if not t.usable and HomeBox_Stored() <> invalid then m.learnIn = 6 ' half an hour: it can't be used yet
     if Prefs_Slot() = "box"
         if m.boxKey <> HomeBox_Key() then reconsider()
     else if t.usable
         ' The first time the channel moves there by itself, but only from
         ' Home: elsewhere somebody is looking at something.
-        atHome = m.navStack.Count() > 0 and m.navStack.peek().name = "HomeScene" and m.top.dialog = invalid
-        if atHome then changeServer("box") else m.homeWaiting = "home"
+        if atHome() then changeServer("box") else m.homeWaiting = "home"
     end if
 end sub
 

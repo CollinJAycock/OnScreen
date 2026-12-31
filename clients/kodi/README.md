@@ -165,10 +165,11 @@ then say "Playing from … , the box at home".
   screen; somebody who is further in stays where they are. When the box goes,
   a folder of the box gives way to the menu. What plays stays with its server,
   its progress reports too, and the add-on doesn't go over to the box while
-  something plays.
+  something plays. Before a report goes to the box, it proves itself again:
+  in another network its address can be somebody else's.
 - **Two sign-ins**, each in a file of its own with a lock of its own
-  (`auth.json`, `box.json`); `home.json` has the box. *Sign out* counts for
-  both, *Change server…* leaves the box. The main server is asked about the
+  (`auth.json`, `box.json`); `home.json` has the box. *Sign out* and
+  *Change server…* count for both. The main server is asked about the
   box a moment after Kodi starts and every six hours, which also keeps the
   sign-in there from running out while the box is used.
 - **Without an outpost** that one question is all there is.

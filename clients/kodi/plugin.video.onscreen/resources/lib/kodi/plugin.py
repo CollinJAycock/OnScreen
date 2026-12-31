@@ -473,13 +473,23 @@ class Router:
         xbmc.executebuiltin("Container.Refresh")
 
     def do_server(self):
-        before, home = common.server_url(), self.home
-        now = auth.ask_server(before)
-        if now and now != before:
-            home.leave()  # the box belongs to the one before
+        old = []
+
+        def leave():
+            # The sign-ins are the old server's and its box's: the new one
+            # mustn't get to see them.
+            self.home.leave()
+            main = self.home.main
+            old.append(main.like(api.MemoryTokenStore(main.store.load())))
+            main.forget()
+
+        now = auth.ask_server(common.server_url(), leave)
+        if old:
             servers.look_again()
         if now:
             xbmc.executebuiltin("Container.Refresh")
+        for c in old:
+            c.logout()  # last: a server that is gone takes its time
 
     def do_settings(self):
         servers.show(self.home)

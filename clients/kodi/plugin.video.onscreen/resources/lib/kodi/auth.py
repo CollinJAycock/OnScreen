@@ -37,12 +37,13 @@ def address_problem(err):
     return common.t("server_invalid")
 
 
-def ask_server(default=""):
+def ask_server(default="", leave=None):
     """Ask for the server address until it answers like an OnScreen server.
     Without a scheme the address is tried over https:// first, and over
     http:// only for a server on the local network; plain http:// to any
     other host is refused (api.server_url_candidates). Saves and returns the
-    URL that answered; "" on cancel."""
+    URL that answered; "" on cancel. leave: called before another address than
+    default is saved."""
     value = default
     while True:
         value = xbmcgui.Dialog().input(common.t("enter_server"), value)
@@ -56,6 +57,8 @@ def ask_server(default=""):
         for url in candidates:
             resp = common.client(url).check_server()
             if resp.ok and isinstance(resp.data, dict):
+                if leave and url != default:
+                    leave()
                 common.addon().setSetting("server_url", url)
                 return url
             if not resp.network_error:

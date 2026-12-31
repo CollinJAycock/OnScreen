@@ -523,7 +523,7 @@ def subtitles(c, f, stream, preferred_lang, want=""):
     def fetch(i, url, name):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": ua})
-            with urllib.request.urlopen(req, timeout=SUB_TIMEOUT) as r:
+            with c.open(req, SUB_TIMEOUT) as r:
                 data = r.read()
             if data:
                 p = os.path.join(folder, name)

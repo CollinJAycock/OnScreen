@@ -21,11 +21,13 @@ notifications = []  # JSONRPC.NotifyAll requests the add-on sent
 # Player.GetProperties' answer for the video player (None: nothing plays).
 player_props = None
 idle_seconds = 0
+ip_address = "192.168.1.40"
 
 
 def reset():
-    global player_props
+    global player_props, ip_address
     player_props = None
+    ip_address = "192.168.1.40"
     builtins.clear()
     logs.clear()
     conditions.clear()
@@ -38,6 +40,10 @@ def log(msg, level=LOGDEBUG):
 
 def getInfoLabel(name):  # noqa: N802 - Kodi's names
     return info_labels.get(name, "")
+
+
+def getIPAddress():  # noqa: N802
+    return ip_address
 
 
 def getCondVisibility(cond):  # noqa: N802

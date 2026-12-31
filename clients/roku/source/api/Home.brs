@@ -12,13 +12,16 @@
 ' Task threads only (HomeTask, LogoutTask): everything here waits for the
 ' network.
 
-' Client_RequestSync on one of the two servers.
+' Client_RequestSync on one of the two servers. json: the answer's body is
+' an object, as OnScreen's always are, errors too.
 function Home_Request(slot as String, method as String, path as String, body as Dynamic) as Object
     before = m.apiSlot
     m.apiSlot = slot
     res = Client_RequestSync(method, path, body, invalid, true)
     m.apiSlot = before
-    return ApiResult_From(res.code, res.raw)
+    result = ApiResult_From(res.code, res.raw)
+    result.json = Prefs_IsNonEmptyString(res.raw) and HomeBox_IsAA(Json_Parse(res.raw))
+    return result
 end function
 
 ' One attempt on the box with another token than the stored one, or none:
@@ -104,12 +107,14 @@ function Home_Learn(told as Boolean) as Object
     out = { usable: false, told: told }
     if not Prefs_HasServer("main") or not Prefs_IsLoggedIn("main") then return out
     res = Home_Request("main", "GET", ApiOutpostsHome(), invalid)
-    if res.code = 404
+    if res.code = 404 and res.json
         ' An older main server, or the box itself, whose address was typed in.
+        ' Only when OnScreen says so: a proxy in front of a main server that is
+        ' stopped can answer 404 too, and that is when the box is needed.
         Prefs_ForgetBox()
         return out
     end if
-    if not res.ok then return out
+    if not res.ok or type(res.data) <> "roArray" then return out
     known = HomeBox_Stored()
     pick = HomeBox_Pick(res.data, known)
     if pick = invalid

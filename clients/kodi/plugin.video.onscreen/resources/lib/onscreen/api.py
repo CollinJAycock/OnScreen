@@ -258,6 +258,21 @@ class MemoryTokenStore:
             yield
 
 
+def _replace(tmp, path):
+    """os.replace. Windows refuses it while somebody has the file open, if only
+    to read it. That takes a moment, but a new pair that isn't stored is a
+    sign-in lost: the server takes the old refresh token no more."""
+    until = time.monotonic() + 2
+    while True:
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if time.monotonic() > until:
+                raise
+            time.sleep(0.01)
+
+
 class FileTokenStore:
     """Tokens in a JSON file (the add-on's profile folder), shared by every
     Kodi Python interpreter the add-on runs in.
@@ -306,7 +321,7 @@ class FileTokenStore:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f)
-        os.replace(tmp, self.path)
+        _replace(tmp, self.path)
 
     def clear(self):
         try:
@@ -494,6 +509,10 @@ class Client:
         c = Client(self.server_url, store, headers=self.headers, timeout=self.timeout, opener=self._opener)
         c.box_id = self.box_id
         return c
+
+    def open(self, req, timeout):
+        """urlopen() the way this client reaches its server (direct_opener)."""
+        return self._opener.open(req, timeout=timeout)
 
     def url(self, path, query=None):
         """Absolute URL for a server path (which may already carry a query)."""

@@ -165,7 +165,7 @@ class Task extends types.RoSGNode {
       try {
         sub.getCallableFunction(name).call(sub);
       } catch (e) {
-        if (e.kind !== undefined || e instanceof Error) throw e; // else a plain "return"
+        if (e?.constructor?.name !== 'ReturnValue') throw e; // that is a plain "return"
       }
       return BrsInvalid.Instance;
     }, component.environment);
@@ -179,6 +179,22 @@ function runTasks(interpreter) {
   tasks = [];
   for (const t of now) t.run(interpreter);
   return now.map((t) => t.nodeSubtype);
+}
+
+/** A key of the remote. */
+function press(interpreter, node, key) {
+  const component = interpreter.environment.nodeDefMap.get(node.nodeSubtype.toLowerCase());
+  interpreter.inSubEnv((sub) => {
+    sub.environment.setM(node.m);
+    sub.environment.setRootM(node.m);
+    sub.environment.hostNode = node;
+    try {
+      sub.getCallableFunction('onKeyEvent').call(sub, str(key), yes);
+    } catch (e) {
+      if (e?.constructor?.name !== 'ReturnValue') throw e; // that is a plain "return"
+    }
+    return BrsInvalid.Instance;
+  }, component.environment);
 }
 
 /** The channel was closed: its Tasks and m.global are gone, the registry stays. */
@@ -217,4 +233,4 @@ types.BrsObjects.set('roRegistrySection', (_, section) => new RegistrySection(se
 types.BrsObjects.set('roHMAC', () => new Hmac());
 types.BrsObjects.set('roUrlTransfer', () => new UrlTransfer());
 
-module.exports = { Component, str, runTasks, closeChannel };
+module.exports = { Component, str, runTasks, press, closeChannel };

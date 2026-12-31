@@ -223,8 +223,9 @@ universal anyway.
   there as the same person (`source/api/Home.brs`, on a `HomeTask`).
   MainScene decides which server is in use: at launch it waits for the box
   for a second and a half at most, and only when one is known; later it
-  looks again when a server gives no answer. A change starts over at Home,
-  never under the player. There are two sign-ins in the registry
+  looks again when a server gives no answer, or the box takes three seconds,
+  and every five minutes for a box that wasn't there. A change starts over at
+  Home, never under the player. There are two sign-ins in the registry
   (`Prefs_Slot`), and a Task keeps the server it was made for. Settings says
   "Playing from …, the box at home". A deep link opens on the main server.
 - **Night mode (v3.3)** — quieter loud scenes, clearer speech: a row under

@@ -20,6 +20,7 @@ sub Main()
     testSlow()
     testRejected()
     testDeepLink()
+    testComesBack()
     testTransfer()
     testSignOut()
     print "DONE: MainScene_test"
@@ -268,6 +269,64 @@ sub testDeepLink()
     runStr("(on the box)", using(), "box")
     scene.deepLink = { contentId: id, mediaType: "movie" }
     runStr("a link's id is the main server's", screen(scene) + using(), "PlayerScenemain")
+    m.house.Press(scene, "back")
+    m.house.RunTasks()
+    runStr("Back leads to its title", screen(scene) + using(), "DetailScenemain")
+    m.house.Press(scene, "back")
+    m.house.RunTasks()
+    runStr("and at Home the box is in use again", screen(scene) + using(), "HomeScenebox")
+
+    ' The channel is looking for the box when the link comes in.
+    scene = launch()
+    m.house.RunTasks()
+    m.house.Set("up", false)
+    request()
+    m.house.Set("up", true)
+    scene.deepLink = { contentId: id, mediaType: "series" }
+    m.house.RunTasks()
+    runStr("nothing takes the title away", screen(scene) + using(), "DetailScenemain")
+
+    ' The box missed an answer during a film.
+    scene = launch()
+    m.house.RunTasks()
+    scene.callFunc("navigateToWithItem", "PlayerScene", "x")
+    m.house.Set("up", false)
+    request()
+    m.house.Set("up", true)
+    scene.deepLink = { contentId: id, mediaType: "series" }
+    m.house.RunTasks()
+    runStr("nor does what waited for the film", screen(scene) + using(), "DetailScenemain")
+end sub
+
+' The box was away for a moment, and is back.
+sub testComesBack()
+    signInOnBoth()
+    m.house.Set("up", false)
+    scene = launch()
+    m.house.RunTasks()
+    fire(scene, "homeTimer")
+    m.house.RunTasks()
+    runStr("(the box is away)", screen(scene) + using(), "HomeScenemain")
+    m.house.Clear()
+    fire(scene, "homeTimer")
+    m.house.RunTasks()
+    runBool("it's looked for every few minutes", asked("hello") > 0, true)
+    runStr("the main server isn't bothered", asked("outposts/home").ToStr(), "0")
+    m.house.Set("up", true)
+    scene.callFunc("navigateToWithItem", "DetailScene", "x")
+    fire(scene, "homeTimer")
+    m.house.RunTasks()
+    runStr("back while somebody looks at a title", screen(scene) + using(), "DetailScenemain")
+    scene.callFunc("navigateTo", "HomeScene")
+    scene.callFunc("navigateToWithItem", "DetailScene", "x") ' before there's an answer
+    m.house.RunTasks()
+    runStr("who has gone on stays there", screen(scene) + using(), "DetailScenemain")
+    scene.callFunc("navigateTo", "HomeScene")
+    m.house.RunTasks()
+    runStr("at Home the box is in use", screen(scene) + using(), "HomeScenebox")
+    m.house.Clear()
+    fire(scene, "homeTimer")
+    runBool("and nothing is looked for", m.house.RunTasks().Count() = 0, true)
 end sub
 
 sub testTransfer()

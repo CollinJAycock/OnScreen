@@ -106,11 +106,10 @@ class _Asked:
             resp = http.client.HTTPResponse(_Received(self.got))
             resp.begin()
             body = json.loads(resp.read().decode("utf-8")) if resp.status == 200 else None
-            said = body["data"]["proof"]
-        except (http.client.HTTPException, OSError, ValueError, KeyError, TypeError):
+            said = body["data"]["proof"].encode("ascii")
+        except (http.client.HTTPException, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             return False
-        want = proof(key, person, self.address, self.nonce)
-        return isinstance(said, str) and hmac.compare_digest(said.encode("utf-8"), want.encode("ascii"))
+        return hmac.compare_digest(said, proof(key, person, self.address, self.nonce).encode("ascii"))
 
 
 class _Received:
@@ -268,14 +267,17 @@ class Home:
         if not self.main.server_url or not self.main.signed_in():
             return False
         resp = self.main.request("GET", api.API + "/outposts/home", timeout=10)
-        if resp.status == 404:
-            self.forget()  # an older main server, or the box itself, typed in by hand
+        if resp.status == 404 and isinstance(resp.body, dict):
+            # An older main server, or the box itself, typed in by hand. Only
+            # when OnScreen says so: a proxy in front of a main server that is
+            # stopped can answer 404 too, and that is when the box is needed.
+            self.forget()
             return False
         if resp.status == 401 and not self.main.signed_in():
             return False
-        if not resp.ok or not isinstance(resp.body, dict):
+        if not resp.ok or not isinstance(resp.data, list):
             return None
-        homes = [(_box(h), h.get("near")) for h in resp.data or [] if _box(h)]
+        homes = [(_box(h), h.get("near")) for h in resp.data if _box(h)]
         before = _box(self.file.load().get("box"))
         known = [h for h in homes if before and h[0]["id"] == before["id"]]
         pick = next(iter([h for h in homes if h[1]] + known + homes), None)
@@ -358,6 +360,13 @@ class Home:
         with self.box.store.lock():
             self.box.store.save(pair)
         return True
+
+    def still_at(self, address):
+        """Whether the box is at an address where it was before. Asked before
+        something goes there that belongs to it: after a change of network
+        somebody else's device can have the address."""
+        box = self.stored()
+        return bool(box and address and ask([address], box["key"], self.person(), FIND_SEC))
 
     # ── signing out ──
 

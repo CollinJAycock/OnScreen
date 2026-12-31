@@ -3,12 +3,12 @@
 // clients/webos/src/lib/home.test.ts has as serve(). A test reaches it with
 // CreateObject("testHousehold"): Reset() for the usual state (below), Set(name,
 // value) for another one, Calls() for what was asked since Clear(), RunTasks()
-// to run the Tasks that wait, CloseChannel() before a test starts it again, and
-// Global(field) for a field of m.global.
+// to run the Tasks that wait, Press(scene, key) for the remote, CloseChannel()
+// before a test starts it again, and Global(field) for a field of m.global.
 
 const { createHmac } = require('node:crypto');
 const { types } = require('@rokucommunity/brs');
-const { Component, str, runTasks, closeChannel } = require('./device.cjs');
+const { Component, str, runTasks, press, closeChannel } = require('./device.cjs');
 
 const { ValueKind, BrsInvalid, BrsBoolean, RoArray } = types;
 
@@ -33,6 +33,7 @@ const usual = {
   mainDead: false, // renewing the sign-in is refused
   boxDead: false,
   homesCode: 200,
+  page: false, // a proxy answers for the main server, with a page of its own
   id: 'o1',
   homeKey: KEY,
   near: 'true', // "true", "false" or "null"
@@ -72,6 +73,7 @@ globalThis.rokuServe = ({ method, url, headers, body }) => {
   if (auth && auth === `Bearer ${state[`${at}Expired`]}`) return no(401);
   if (main) {
     if (u.pathname === '/api/v1/outposts/home') {
+      if (state.page) return { code: state.homesCode, body: '404 page not found' };
       if (state.homesCode !== 200) return no(state.homesCode);
       const home = { id: state.id, name: 'Cabin', key: state.homeKey, addresses: ['http://192.168.1.99:7070', BOX], near: JSON.parse(state.near) };
       return ok(Array.from({ length: state.boxes }, () => home));
@@ -100,6 +102,7 @@ class Household extends Component {
       ['Reset', [], ValueKind.Void, () => { state = { ...usual }; globalThis.rokuSpeed = 1; calls = []; sent = {}; polls = 0; used = []; return BrsInvalid.Instance; }],
       ['Clear', [], ValueKind.Void, () => { calls = []; sent = {}; return BrsInvalid.Instance; }],
       ['RunTasks', [], ValueKind.Object, function () { return new RoArray(runTasks(this.interpreter).map(str)); }],
+      ['Press', [['scene', ValueKind.Object], ['key', ValueKind.String]], ValueKind.Void, function (scene, key) { press(this.interpreter, scene, key.value); return BrsInvalid.Instance; }],
       ['CloseChannel', [], ValueKind.Void, () => (closeChannel(), BrsInvalid.Instance)],
       ['Global', [['field', ValueKind.String]], ValueKind.Dynamic, (field) => types.mGlobal.get(field)],
       ['Calls', [], ValueKind.Object, () => new RoArray(calls.map(str))],

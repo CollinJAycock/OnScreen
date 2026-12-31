@@ -56,7 +56,7 @@ class Pair:
         return dict({"id": "o1", "name": "Cabin", "key": KEY, "addresses": [self.box.url], "near": True}, **over)
 
     def _homes(self, _req):
-        return (self.homes, None) if isinstance(self.homes, int) else (200, {"data": self.homes})
+        return (self.homes, {"error": "not found"}) if isinstance(self.homes, int) else (200, {"data": self.homes})
 
     def _claim(self, _req):
         self.user = "anna"
@@ -444,6 +444,45 @@ def test_a_box_without_power_is_noticed_soon_and_a_slow_answer_is_waited_for(two
     assert box.request(*HUB).data == {"here": True}
 
 
+@pytest.mark.parametrize("status", [404, 200])
+def test_an_answer_that_is_not_the_main_servers_changes_nothing(two, status):
+    """A proxy in front of a main server that is stopped, or a hotel's sign-in page."""
+    h = signed_in(two)
+    assert h.learn()
+    two.main.routes[("GET", "/api/v1/outposts/home")] = (status, b"404 page not found", "text/html")
+    assert h.learn() is None
+    assert h.stored() and h.box.signed_in() and h.find()
+
+
+@pytest.mark.parametrize("said", ["\\ud800", None, 7, {}])
+def test_an_odd_proof_is_no_proof(two, said):
+    raw = '{"data": {"proof": %s}}' % ('"%s"' % said if isinstance(said, str) else json.dumps(said))
+    one = home._Asked.__new__(home._Asked)
+    one.address, one.nonce = two.box.url, "a1" * 16
+    one.got = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(raw) + raw.encode()
+    assert not one.proves(KEY, "anna")
+    deep = b'{"data":' * 1000
+    one.got = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(deep) + deep
+    assert not one.proves(KEY, "anna")
+
+
+def test_a_new_pair_is_stored_while_somebody_reads_the_file(tmp_path, monkeypatch):
+    """Windows refuses to replace a file that is open."""
+    store = api.FileTokenStore(str(tmp_path / "auth.json"))
+    store.save(pair("anna"))
+    replace, refused = api.os.replace, []
+
+    def busy(a, b):
+        if len(refused) < 3:
+            refused.append(b)
+            raise PermissionError(13, "Access is denied")
+        replace(a, b)
+
+    monkeypatch.setattr(api.os, "replace", busy)
+    store.save(pair("anna", 2))
+    assert refused and store.load()["refresh_token"] == "refresh-anna-2"
+
+
 def test_signed_out_on_the_main_server_is_signed_out_on_the_box(two):
     h = signed_in(two)
     h.learn()
@@ -680,12 +719,17 @@ def test_sign_out_while_on_the_box(at_home, two):
 
 
 def test_change_server_leaves_the_box(at_home, two, server):
-    from resources.lib.kodi import servers
+    from resources.lib.kodi import common, servers
 
     server.routes[("GET", "/api/v1/system/capabilities")] = (200, {"data": {"features": {}}})
     at_home["gui"].answers["input"].append(server.url)
+    two.main.requests.clear()
     run("action=server")
     assert at_home["addon"].settings["server_url"] == server.url
+    # The old sign-ins end, and the new server doesn't see them.
+    assert two.asked(two.main, "/api/v1/auth/logout")
+    assert common.token_store().load() == {}
+    assert server.requests and not [r for r in server.requests if r.headers.get("Authorization")]
     assert two.asked(two.box, "/api/v1/auth/logout")
     h = servers.servers()
     assert h.stored() is None and h.box.store.load() == {}
@@ -808,6 +852,75 @@ def test_starts_over_when_the_box_is_gone(svc, two):
     assert servers.in_use() == ""
     assert svc.kodi["xbmc"].builtins == ["Container.Update(%s?s=video,replace)" % BASE]
     assert svc.kodi["addon"].settings["at_home"] == ""
+
+
+def test_starts_over_after_the_film_when_the_box_went_during_it(svc, two):
+    from resources.lib.kodi import servers
+
+    svc.look()
+    due(svc)
+    svc.kodi["xbmc"].builtins.clear()
+    svc.kodi["xbmc"].info_labels["Container.FolderPath"] = BASE + "?action=children&id=s1&b=o1&s=video"
+    svc.player.is_playing = True
+    two.key = "ab" * 32
+    svc.learn_at, svc.check_at = float("inf"), 0
+    svc.look()
+    assert servers.in_use() == "" and svc.kodi["xbmc"].builtins == []
+    svc.player.is_playing = False
+    svc.look()
+    assert svc.kodi["xbmc"].builtins == ["Container.Update(%s?s=video,replace)" % BASE]
+
+
+def test_nothing_goes_to_another_server_at_the_address_of_the_box(svc, two):
+    """A film from the box was paused, and Kodi woke up in another network."""
+    svc.look()
+    due(svc)
+    cur = {"box": "o1", "server": two.box.url, "item_id": "m1"}
+    assert svc.item_client(cur).server_url == two.box.url
+    two.key = "ab" * 32
+    two.box.requests.clear()
+    svc._do(("progress", cur, "stopped", 1000))
+    svc._do(("stop_session", cur, {"id": "s1", "token": "t"}))
+    assert {r.path for r in two.box.requests} == {"/api/v1/outpost/hello"}
+    assert not [r for r in two.box.requests if r.headers.get("Authorization")]
+
+
+def test_in_another_network_the_box_proves_itself_again(svc, two):
+    from resources.lib.kodi import servers
+
+    svc.look()
+    due(svc)
+    svc.look()
+    two.box.requests.clear()
+    svc.look()
+    assert two.box.requests == [] and servers.in_use() == "o1"
+    two.key = "ab" * 32
+    svc.kodi["xbmc"].ip_address = "192.168.1.77"
+    svc.look()
+    assert servers.in_use() == "" and {r.path for r in two.box.requests} == {"/api/v1/outpost/hello"}
+
+
+def test_asks_the_main_server_once_when_learning_goes_wrong(svc, two, monkeypatch):
+    svc.look()
+
+    def full(*_args):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(api.FileTokenStore, "save", full)
+    svc.learn_at = 0
+    for _ in range(3):
+        try:
+            svc.look()
+        except OSError:
+            pass
+    assert len(two.asked(two.main, "/api/v1/outposts/home")) == 1
+
+
+def test_another_main_server_does_not_wait_for_the_minute(svc, two, server):
+    """Its sign-in is in the token file already."""
+    assert svc.home().main.server_url == two.main.url
+    svc.kodi["addon"].settings["server_url"] = server.url
+    assert svc.home().main.server_url == server.url
 
 
 def test_away_from_home_it_does_not_look(svc, two):

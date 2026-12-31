@@ -14,6 +14,7 @@ sub Main()
     testTold()
     testAway()
     testGone()
+    testAnotherAnswer()
     testRenewal()
     testRejected()
     testSignOut()
@@ -227,6 +228,18 @@ sub testGone()
     m.house.Set("homesCode", 503)
     runBool("a main server in trouble", Home_Learn(false).usable, false)
     runBool("signs nobody out", Prefs_IsLoggedIn("main"), true)
+end sub
+
+' A proxy answers for a main server that is stopped: the box is still known.
+sub testAnotherAnswer()
+    for each code in [404, 200]
+        fresh()
+        Home_Learn(false)
+        m.house.Set("page", true)
+        m.house.Set("homesCode", code)
+        runBool("a page with " + code.ToStr() + ": nothing learned", Home_Learn(false).usable, false)
+        runBool("a page with " + code.ToStr() + ": the box is still known", HomeBox_Usable(), true)
+    end for
 end sub
 
 sub testRenewal()
