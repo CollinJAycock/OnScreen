@@ -1345,3 +1345,20 @@ func TestKeep_StopsWithTheHour(t *testing.T) {
 	}
 	b.wantKept("past the hour", "")
 }
+
+// Over a slow line it is copied in pieces, for whoever begins to watch meanwhile.
+func TestKeep_InPiecesOverASlowLine(t *testing.T) {
+	t.Parallel()
+	b := newBox(t, "movie", 100*mb)
+	film := b.film("Alien", mb, "")
+	b.follow()
+	b.k.cfg.Piece = func(uuid.UUID) int64 { return 300_000 }
+	b.plan("anna", film)
+	b.wire.count("")
+	b.follow()
+	b.work()
+	if n := b.wire.count("GET " + pathFiles); n != 4 {
+		t.Errorf("%d requests for 1 MB", n)
+	}
+	b.wantKept("in pieces", "Alien")
+}

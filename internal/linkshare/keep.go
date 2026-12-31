@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -75,6 +74,9 @@ type KeeperConfig struct {
 	// Busy: somebody is watching something from the main server. Copying waits, so that it
 	// doesn't take the line from them. Optional.
 	Busy func() bool
+	// Piece is how much to ask for at once, so that somebody who begins to watch doesn't
+	// wait for what is on its way. 0: everything. Optional.
+	Piece func(link uuid.UUID) int64
 	// Thumbs is the folder of a title's seek pictures.
 	Thumbs func(item uuid.UUID) string
 	// Changed is told that lists have changed for everybody.
@@ -1029,21 +1031,26 @@ func (k *Keeper) copy(ctx context.Context, p link.Peer, f gen.OutpostFile) error
 	defer stop()
 	stalled := time.AfterFunc(stallTime, stop)
 	defer stalled.Stop()
-	h := http.Header{"If-Match": {`"` + f.Tag + `"`}, "Range": {"bytes=" + strconv.FormatInt(f.Done, 10) + "-"}}
-	res, err := k.s.conn.Do(ctx, p.ID, http.MethodGet, pathFiles+"/"+f.RemoteID.String(), h, nil)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-	switch res.StatusCode {
-	case http.StatusPartialContent:
-		if res.Header.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", f.Done, f.Size-1, f.Size) {
-			return errChanged
+	// ask requests a part of it.
+	ask := func(from, to int64) (io.ReadCloser, error) {
+		h := http.Header{"If-Match": {`"` + f.Tag + `"`}, "Range": {fmt.Sprintf("bytes=%d-%d", from, to-1)}}
+		res, err := k.s.conn.Do(ctx, p.ID, http.MethodGet, pathFiles+"/"+f.RemoteID.String(), h, nil)
+		if err != nil {
+			return nil, err
 		}
-	case http.StatusPreconditionFailed, http.StatusRequestedRangeNotSatisfiable:
-		return errChanged
-	default:
-		return statusError(res.StatusCode)
+		switch res.StatusCode {
+		case http.StatusPartialContent:
+			if res.Header.Get("Content-Range") == fmt.Sprintf("bytes %d-%d/%d", from, to-1, f.Size) {
+				return res.Body, nil
+			}
+			err = errChanged
+		case http.StatusPreconditionFailed, http.StatusRequestedRangeNotSatisfiable:
+			err = errChanged
+		default:
+			err = statusError(res.StatusCode)
+		}
+		_ = res.Body.Close()
+		return nil, err
 	}
 
 	done, synced := f.Done, f.Done
@@ -1065,8 +1072,32 @@ func (k *Keeper) copy(ctx context.Context, p link.Peer, f gen.OutpostFile) error
 	}
 	buf := make([]byte, paceStep)
 	mark, marked := time.Now(), done
-	for done < f.Size {
-		n, err := res.Body.Read(buf[:min(int64(len(buf)), f.Size-done)])
+	var body io.ReadCloser
+	defer func() {
+		if body != nil {
+			_ = body.Close()
+		}
+	}()
+	for until := done; done < f.Size; {
+		if done == until {
+			if body != nil {
+				_ = body.Close()
+				body = nil
+			}
+			until = f.Size
+			if k.cfg.Piece != nil {
+				if n := k.cfg.Piece(p.ID); n > 0 {
+					until = min(done+n, f.Size)
+				}
+			}
+			if body, err = ask(done, until); err != nil {
+				if done > f.Done {
+					err = errors.Join(err, save())
+				}
+				return err
+			}
+		}
+		n, err := body.Read(buf[:min(int64(len(buf)), until-done)])
 		if n > 0 {
 			stalled.Reset(stallTime)
 			if _, err := out.Write(buf[:n]); err != nil {
@@ -1093,7 +1124,7 @@ func (k *Keeper) copy(ctx context.Context, p link.Peer, f gen.OutpostFile) error
 			}
 			stalled.Reset(stallTime)
 		}
-		if err != nil && done < f.Size {
+		if err != nil && done < until {
 			if errors.Is(err, io.EOF) {
 				err = io.ErrUnexpectedEOF
 			}

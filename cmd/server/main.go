@@ -1470,7 +1470,7 @@ func run() error {
 		if links.manager != nil {
 			mgr = links.manager
 			keeper = linkshare.NewKeeper(links.sync, linkshare.KeeperConfig{Dir: keepDir(cfg), Online: mainOnline(links.manager, links.store.Peers),
-				Playing: watched(sessionStore, streamTracker, logger), Busy: links.player.Busy, Thumbs: trickplayGen.ItemDir, Changed: hubHandler.InvalidateItemCaches}, logger)
+				Playing: watched(sessionStore, streamTracker, logger), Busy: links.player.Busy, Piece: links.player.Piece, Thumbs: trickplayGen.ItemDir, Changed: hubHandler.InvalidateItemCaches}, logger)
 			if err := keeper.Load(ctx); err != nil {
 				return err
 			}

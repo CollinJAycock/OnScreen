@@ -244,7 +244,44 @@ type remoteFile struct {
 	body   io.ReadCloser
 	end    context.CancelFunc
 	at     int64 // where body is
+	until  int64 // and where it ends
+	row    int   // how many requests went on where the one before ended
 	broken time.Time
+}
+
+const (
+	// firstPiece is what is asked for to begin with: often nobody wants more, because it was
+	// only a look, or somebody jumps on.
+	firstPiece = 256 << 10
+	nextPiece  = 4 << 20
+	// slowLine, in kilobits a second: below that, what is on its way when somebody jumps
+	// keeps everything else waiting, so there is never more than pieceTime of it.
+	slowLine  = 60_000
+	pieceTime = 1500 * time.Millisecond
+)
+
+// piece is how much to ask for at once. 0: all the rest.
+func (f *remoteFile) piece() int64 {
+	if f.row == 0 {
+		return firstPiece
+	}
+	if n := f.p.Piece(f.link); n > 0 {
+		return n
+	}
+	if f.row == 1 {
+		return nextPiece
+	}
+	return 0
+}
+
+// Piece is how much to ask for at once over a slow line, so that whoever wants something
+// else doesn't wait long. 0: it isn't slow, or nobody knows.
+func (p *Player) Piece(link uuid.UUID) int64 {
+	kbps := p.line(link).kbps()
+	if kbps == 0 || kbps >= slowLine {
+		return 0
+	}
+	return max(int64(kbps)*1000/8*int64(pieceTime)/int64(time.Second), firstPiece)
 }
 
 func (f *remoteFile) Seek(offset int64, whence int) (int64, error) {
@@ -387,14 +424,19 @@ func (f *remoteFile) some(b []byte) (int, error) {
 		}
 		if f.at != f.pos {
 			f.hangUp()
+			f.row = 0
 		}
+	}
+	if f.body != nil && f.at >= f.until { // on with the next piece
+		f.hangUp()
+		f.row++
 	}
 	if f.body == nil {
 		if err := f.open(); err != nil {
 			return 0, err
 		}
 	}
-	n, err := f.watched(f.body).Read(b)
+	n, err := f.watched(f.body).Read(b[:min(int64(len(b)), f.until-f.at)])
 	f.at += int64(n)
 	f.pos = f.at
 	switch {
@@ -410,11 +452,17 @@ func (f *remoteFile) some(b []byte) (int, error) {
 
 func (f *remoteFile) open() error {
 	f.hangUp()
+	until := f.info.Size
+	span := fmt.Sprintf("bytes=%d-", f.pos)
+	if n := f.piece(); n > 0 && f.pos+n < until {
+		until = f.pos + n
+		span += strconv.FormatInt(until-1, 10)
+	}
 	ctx, cancel := context.WithCancel(f.ctx)
 	stop := f.p.watch(f.ctx, f.link)
 	res, err := f.p.conn.Do(ctx, f.link, http.MethodGet, f.path, http.Header{
 		headerViewer: {f.p.called(f.link, f.viewer)},
-		"Range":      {fmt.Sprintf("bytes=%d-", f.pos)},
+		"Range":      {span},
 		"If-Match":   {f.tag},
 	}, nil)
 	stop()
@@ -433,7 +481,7 @@ func (f *remoteFile) open() error {
 		}
 		return playError(res)
 	}
-	f.body, f.end, f.at = res.Body, cancel, f.pos
+	f.body, f.end, f.at, f.until = res.Body, cancel, f.pos, until
 	return nil
 }
 
