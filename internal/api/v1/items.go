@@ -183,6 +183,7 @@ type ItemRatingService interface {
 type ItemHandler struct {
 	// linked describes the server a linked library comes from (WithLinked).
 	linked      func(ctx context.Context, libraryID uuid.UUID) *LinkedInfo
+	mainItem    func(ctx context.Context, id uuid.UUID) (uuid.UUID, bool)
 	media       ItemMediaService
 	watch       ItemWatchService
 	sessions    ItemSessionCleaner
@@ -855,6 +856,9 @@ type ItemDetailResponse struct {
 	// v3.3). While that server is offline the title can't be played, and its
 	// details can't be changed here.
 	LinkedFrom *LinkedInfo `json:"linked_from,omitempty"`
+	// MainItemID is set on an outpost only: the title's id on the main server,
+	// where a phone at home gets a download from (additive, v3.3).
+	MainItemID string `json:"main_item_id,omitempty"`
 }
 
 // ChildItemResponse is the JSON representation of a child item (season/episode).
@@ -894,6 +898,13 @@ type ChildItemResponse struct {
 // this server's own libraries.
 func (h *ItemHandler) WithLinked(info func(ctx context.Context, libraryID uuid.UUID) *LinkedInfo) *ItemHandler {
 	h.linked = info
+	return h
+}
+
+// WithMainItem says what a title is called on the main server; false when it
+// isn't from there. For an outpost.
+func (h *ItemHandler) WithMainItem(id func(ctx context.Context, id uuid.UUID) (uuid.UUID, bool)) *ItemHandler {
+	h.mainItem = id
 	return h
 }
 
@@ -1015,6 +1026,11 @@ func (h *ItemHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.linked != nil {
 		out.LinkedFrom = h.linked(r.Context(), item.LibraryID)
+	}
+	if h.mainItem != nil {
+		if id, ok := h.mainItem(r.Context(), item.ID); ok {
+			out.MainItemID = id.String()
+		}
 	}
 	out.TMDBID = item.TMDBID
 	out.TVDBID = item.TVDBID

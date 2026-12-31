@@ -1514,6 +1514,9 @@ func run() error {
 	}
 	libHandler.WithLinked(links.servers.Info)
 	itemHandler.WithLinked(links.servers.Info)
+	if cfg.Outpost {
+		itemHandler.WithMainItem(links.servers.OnMain)
+	}
 	// Nothing is looked up for a linked title: its details come from its server.
 	notLookedUp := func(ctx context.Context, id uuid.UUID) bool {
 		linked, err := links.servers.IsLinked(ctx, id)

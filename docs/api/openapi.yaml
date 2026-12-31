@@ -10121,6 +10121,7 @@ components:
         id:             { type: string, format: uuid }
         library_id:     { type: string, format: uuid }
         linked_from:    { $ref: '#/components/schemas/LinkedInfo' }
+        main_item_id:   { type: string, format: uuid, description: 'v3.3, on an outpost only: the title''s id on the main server. A phone that uses the outpost at home gets its downloads there.' }
         title:          { type: string }
         type:           { type: string }
         year:           { type: integer, nullable: true }
