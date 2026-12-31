@@ -56,6 +56,7 @@ import (
 	"github.com/onscreen/onscreen/internal/franchise"
 	"github.com/onscreen/onscreen/internal/intromarker"
 	"github.com/onscreen/onscreen/internal/itemlabel"
+	"github.com/onscreen/onscreen/internal/linkshare"
 	"github.com/onscreen/onscreen/internal/livetv"
 	"github.com/onscreen/onscreen/internal/loudness"
 	"github.com/onscreen/onscreen/internal/lyrics"
@@ -1433,18 +1434,37 @@ func run() error {
 
 	// ── Linked servers ───────────────────────────────────────────────────────
 	var linkedCopied func(library uuid.UUID) // set once the music handler exists
+	ender := streamEnder{tokens: segTokenMgr, sessions: sessionStore, stop: nativeTranscodeHandler, logger: logger}
 	links := buildLinks(ctx, linkDeps{
-		cfg: cfg, settings: settingsSvc, pool: rwPool, kv: valkeyClient, audit: auditLogger, logger: logger,
+		files: linkshare.Files{Store: mediaStoreProvider, Thumbs: trickplayGen.ItemDir, Write: rwPool,
+			Kbps: func(ctx context.Context) int { return settingsSvc.Links(ctx).OutpostKbps }},
+		ended: ender.End,
+		cfg:   cfg, settings: settingsSvc, pool: rwPool, kv: valkeyClient, audit: auditLogger, logger: logger,
 		artwork: artworkMgr, libraries: libSvc, libList: libList,
 		copied:   func(id uuid.UUID) { linkedCopied(id) },
 		accounts: outpostAccounts{authSvc, auditLogger},
 		pairing:  pairHandler,
 	})
 	var outpostHandler *v1.OutpostHandler
+	var shelfHandler *v1.ShelfHandler
+	var keeper *linkshare.Keeper
 	if cfg.Outpost {
 		var mgr v1.LinkManager
 		if links.manager != nil {
 			mgr = links.manager
+			keeper = linkshare.NewKeeper(links.sync, linkshare.KeeperConfig{Dir: keepDir(cfg), Online: mainOnline(links.manager, links.store.Peers),
+				Playing: watched(sessionStore, streamTracker, logger), Thumbs: trickplayGen.ItemDir, Changed: hubHandler.InvalidateItemCaches}, logger)
+			if err := keeper.Load(ctx); err != nil {
+				return err
+			}
+			authMiddleware.WithHidden(func() []string {
+				if keeper.Offline() {
+					return []string{linkshare.LabelAway}
+				}
+				return nil
+			})
+			nativeTranscodeHandler.WithConverts(func(f media.File) bool { return keeper.Speed().Converts(f) })
+			shelfHandler = v1.NewShelfHandler(keeper, links.store, mgr, mediaSvc, libSvc, logger)
 			authSvc.main, authSvc.kept = links.sync, gen.New(rwPool)
 			userSvc.main, userSvc.kept = links.sync, gen.New(rwPool)
 			pairHandler.OnOutpost(links.sync)
@@ -1980,6 +2000,10 @@ func run() error {
 	if links.art != nil {
 		linkedArt = links.art.Ensure
 	}
+	var outpostPins *v1.OutpostPinsHandler
+	if links.share != nil && !cfg.Outpost {
+		outpostPins = v1.NewOutpostPinsHandler(links.share, gen.New(rwPool).GetCollection, logger)
+	}
 	h := &api.Handlers{
 		LinkedArt:       linkedArt,
 		Library:         libHandler,
@@ -2058,6 +2082,8 @@ func run() error {
 		Links:           links.handler,
 		LinkedLibrary:   links.servers.LibraryOf,
 		Outpost:         outpostHandler,
+		Shelf:           shelfHandler,
+		OutpostPins:     outpostPins,
 		Imports:         importHandler,
 		Requests:        requestsHandler,
 		Discover:        discoverHandler,
@@ -2113,6 +2139,9 @@ func run() error {
 		CORSAllowedOrigins: corsAllowedOrigins,
 		DevFrontendURL:     cfg.DevFrontendURL,
 		NotificationAgents: notifyAgentsHandler,
+	}
+	if keeper != nil {
+		h.Kept = keeper
 	}
 	// Fail fast if a security-critical handler was built without its
 	// per-library access checker — a nil checker fails open (serves every
@@ -2362,6 +2391,16 @@ func run() error {
 		})
 		g.Go(func() error {
 			masterLock.RunIfMaster(gCtx, links.sync.Run)
+			return nil
+		})
+	}
+	if keeper != nil { // an outpost is one server, not a cluster
+		g.Go(func() error {
+			keeper.Run(gCtx)
+			return nil
+		})
+		g.Go(func() error {
+			measureSpeed(gCtx, keeper, embeddedWorker, logger)
 			return nil
 		})
 	}

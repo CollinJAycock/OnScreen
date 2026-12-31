@@ -161,6 +161,11 @@ type Handlers struct {
 	// Outpost is set on an outpost (OUTPOST=true): a small server in a
 	// household's home (docs/outposts-design.md).
 	Outpost *v1.OutpostHandler
+	// Kept and Shelf are what it keeps on its disk, and the pages about that.
+	Kept  KeptHere
+	Shelf *v1.ShelfHandler
+	// OutpostPins, on a main server: what people want to have on their outposts.
+	OutpostPins *v1.OutpostPinsHandler
 	// LinkedLibrary returns the library of a linked server that a library, title
 	// or file belongs to, if it does, for the routes that refuse those
 	// (linkedRefused). Nil: none do.
@@ -265,7 +270,7 @@ func NewRouter(h *Handlers) http.Handler {
 	// log/Referer leak trade-off — asset routes only.
 	r.Group(func(r chi.Router) {
 		r.Use(h.Auth_mw.RequiredAllowQueryToken)
-		r.Use(refuseLinked(h.LinkedLibrary, h.LibraryAccess, h.Logger))
+		r.Use(refuseLinked(h.LinkedLibrary, h.LibraryAccess, h.Kept, h.Logger))
 		if h.Items != nil {
 			r.Get("/media/stream/{id}", h.Items.StreamFile)
 			// Same auth + ACL + content-rating gate as StreamFile, plus a
@@ -294,7 +299,7 @@ func NewRouter(h *Handlers) http.Handler {
 		r.Options("/media/external-subtitles/{subId}", http.NotFound)
 		r.Group(func(r chi.Router) {
 			r.Use(h.Auth_mw.RequiredAllowQueryToken)
-			r.Use(refuseLinked(h.LinkedLibrary, h.LibraryAccess, h.Logger))
+			r.Use(refuseLinked(h.LinkedLibrary, h.LibraryAccess, h.Kept, h.Logger))
 			if h.Items != nil {
 				r.Get("/media/subtitles/{fileId}/{streamIndex}", h.Items.ServeSubtitle)
 			}
@@ -934,10 +939,13 @@ func NewRouter(h *Handlers) http.Handler {
 			if h.Impersonate != nil {
 				r.Use(h.Auth_mw.ViewAs(h.Impersonate, h.ViewAsAuditor))
 			}
-			r.Use(refuseLinked(h.LinkedLibrary, h.LibraryAccess, h.Logger))
+			r.Use(refuseLinked(h.LinkedLibrary, h.LibraryAccess, h.Kept, h.Logger))
 			r.Use(refuseOnOutpost(h.Outpost != nil))
 			r.Use(middleware.RateLimit(h.RateLimiter, middleware.SessionLimit,
 				middleware.SessionKey("ratelimit:session")))
+			if h.Shelf != nil {
+				r.Use(h.Shelf.NoteDevice)
+			}
 
 			// TOTP / 2FA self-management (the verify step lives in the
 			// public auth group above). Setup stages a secret, activate
@@ -950,6 +958,26 @@ func NewRouter(h *Handlers) http.Handler {
 					r.Post("/auth/totp/activate", h.TOTP.Activate)
 					r.Post("/auth/totp/disable", h.TOTP.Disable)
 				})
+			}
+
+			if h.Shelf != nil {
+				r.Get("/outpost/shelf", h.Shelf.Get)
+				r.Put("/outpost/rules", h.Shelf.SetRules)
+				r.Get("/outpost/titles/{id}", h.Shelf.Title)
+				r.Put("/outpost/pins/{id}", h.Shelf.Pin)
+				r.Delete("/outpost/pins/{id}", h.Shelf.Unpin)
+				r.Put("/outpost/news/{id}", h.Shelf.KeepNew)
+				r.Delete("/outpost/news/{id}", h.Shelf.KeepNoNew)
+				r.Patch("/outpost/devices/{id}", h.Shelf.LabelDevice)
+				r.Delete("/outpost/devices/{id}", h.Shelf.ForgetDevice)
+				r.Put("/outpost/main", h.Shelf.SetMain)
+				r.Delete("/outpost/main", h.Shelf.Disconnect)
+				r.Post("/outpost/disk", h.Shelf.NewDisk)
+			}
+			if h.OutpostPins != nil {
+				r.Get("/outposts", h.OutpostPins.Mine)
+				r.Put("/outposts/{id}/pins/{kind}/{what}", h.OutpostPins.Pin)
+				r.Delete("/outposts/{id}/pins/{kind}/{what}", h.OutpostPins.Unpin)
 			}
 
 			// Libraries — reads are open to all authenticated users.
@@ -1243,6 +1271,7 @@ func NewRouter(h *Handlers) http.Handler {
 					r.Post("/admin/links/{id}/libraries", h.Links.AddLibrary)
 					r.Get("/admin/outposts", h.Links.Outposts)
 					r.Post("/admin/outposts/codes", h.Links.CreateSetupCode)
+					r.Put("/admin/outposts/speed", h.Links.SetOutpostSpeed)
 					r.Delete("/admin/outposts/codes/{id}", h.Links.DeleteInvite)
 					r.Patch("/admin/outposts/{id}", h.Links.UpdateOutpost)
 					r.Delete("/admin/outposts/{id}", h.Links.DeleteOutpost)

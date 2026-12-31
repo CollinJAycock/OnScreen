@@ -184,6 +184,7 @@ Bootstrap-class settings — needed before the admin Settings UI exists — live
 | `LISTEN_ADDR` | | API server bind address (default `:7070`) |
 | `LINK_LISTEN_ADDR` | | Port other homes' OnScreen servers connect to (default `:7369`; nothing listens until Settings ▸ Linked servers turns it on) |
 | `OUTPOST` | | `true` makes a new, empty server an outpost of another one (default `false`; see [docs/outposts.md](docs/outposts.md)) |
+| `KEEP_PATH` | | Where an outpost keeps films of its main server; needs a big disk (default: `kept` in `CACHE_PATH`) |
 | `METRICS_ADDR` | | Prometheus metrics + pprof bind (default `127.0.0.1:7071`; unauthenticated, so expose only on a private network) |
 | `TRUSTED_PROXIES` | | Comma-separated CIDRs / IPs allowed to set `X-Forwarded-*` (unset trusts any loopback or private-network peer; set it to your reverse proxy) |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` | | Built-in HTTPS (operator-provided PEM) |

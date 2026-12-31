@@ -55,11 +55,29 @@ var linkedRefused = map[string]string{
 	"GET /media/subtitles/{fileId}/{streamIndex}":                 "fileId",
 }
 
+// playsKept are those of the routes above that work on an outpost, for what it keeps.
+var playsKept = map[string]bool{
+	"POST /api/v1/items/{id}/transcode":           true,
+	"GET /media/stream/{id}":                      true,
+	"GET /media/subtitles/{fileId}/{streamIndex}": true,
+}
+
+// KeptHere is what an outpost keeps on its disk. *linkshare.Keeper satisfies it.
+type KeptHere interface {
+	// Kept reports whether a title or a file is there.
+	Kept(ctx context.Context, id uuid.UUID) (bool, error)
+	// Locked: it has been too long since it reached its main server.
+	Locked() bool
+}
+
 // refuseLinked answers 409 LINKED_SERVER on those routes when libraryOf says the
 // id belongs to a linked server, and 404 to those who may not see that library.
+// On an outpost (kept isn't nil) what it keeps can be played, and the answer about
+// anything else is 409 NOT_KEPT.
+//
 // Use it in a chi group, where the route is known by the time it runs, and after
 // the caller is.
-func refuseLinked(libraryOf func(ctx context.Context, id uuid.UUID) (uuid.UUID, bool, error), access v1.LibraryAccessChecker, logger *slog.Logger) func(http.Handler) http.Handler {
+func refuseLinked(libraryOf func(ctx context.Context, id uuid.UUID) (uuid.UUID, bool, error), access v1.LibraryAccessChecker, kept KeptHere, logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		if libraryOf == nil {
 			return next
@@ -69,7 +87,8 @@ func refuseLinked(libraryOf func(ctx context.Context, id uuid.UUID) (uuid.UUID, 
 			if method == http.MethodHead {
 				method = http.MethodGet
 			}
-			param, ok := linkedRefused[method+" "+chi.RouteContext(r.Context()).RoutePattern()]
+			route := method + " " + chi.RouteContext(r.Context()).RoutePattern()
+			param, ok := linkedRefused[route]
 			if !ok {
 				next.ServeHTTP(w, r)
 				return
@@ -88,11 +107,22 @@ func refuseLinked(libraryOf func(ctx context.Context, id uuid.UUID) (uuid.UUID, 
 			if claims := middleware.ClaimsFromContext(r.Context()); err == nil && access != nil && claims != nil {
 				sees, err = access.CanAccessLibrary(r.Context(), claims.UserID, lib, claims.IsAdmin)
 			}
+			plays := err == nil && sees && kept != nil && playsKept[route]
+			here := false
+			if plays {
+				here, err = kept.Kept(r.Context(), id)
+			}
 			switch {
 			case err != nil:
 				respond.ServerError(w, r, logger, err, "linked servers: look up "+param)
 			case !sees:
 				respond.NotFound(w, r)
+			case plays && kept.Locked():
+				respond.Fail(w, r, http.StatusConflict, "OUTPOST_LOCKED", "outposts.locked", nil)
+			case here:
+				next.ServeHTTP(w, r)
+			case plays:
+				respond.Fail(w, r, http.StatusConflict, "NOT_KEPT", "outposts.notKept", nil)
 			default:
 				respond.Fail(w, r, http.StatusConflict, "LINKED_SERVER", "links.notHere", nil)
 			}

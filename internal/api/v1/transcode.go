@@ -88,7 +88,8 @@ type NativeTranscodeHandler struct {
 	segToken   *transcode.SegmentTokenManager
 	media      NativeTranscodeMediaService
 	access     LibraryAccessChecker
-	watchLimit ItemWatchLimit // optional; when set, Start blocks playback that's outside allowed hours / past the daily cap
+	watchLimit ItemWatchLimit        // optional; when set, Start blocks playback that's outside allowed hours / past the daily cap
+	converts   func(media.File) bool // optional; see WithConverts
 	// accruer charges watch-limit usage from segment fetches. Live HLS has no
 	// progress beacon it can rely on — a client can simply not send one — so
 	// the segment fetch itself is the accounting signal, exactly as it is the
@@ -196,6 +197,13 @@ func (h *NativeTranscodeHandler) WithLibraryAccess(a LibraryAccessChecker) *Nati
 // ValidateLibraryAccess asserts this at startup and refuses to boot
 // without it.
 func (h *NativeTranscodeHandler) LibraryAccessWired() bool { return h.access != nil }
+
+// WithConverts has a stream refused when this server can't convert the picture of its
+// file fast enough.
+func (h *NativeTranscodeHandler) WithConverts(fast func(media.File) bool) *NativeTranscodeHandler {
+	h.converts = fast
+	return h
+}
 
 // WithUserCaps attaches the per-user streaming-cap reader. When nil, Start uses
 // only the server-wide concurrent + bitrate limits.
@@ -922,6 +930,13 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 		h.logger.InfoContext(ctx, "transcode: refusing a Dolby Vision profile 5 re-encode",
 			"item_id", itemID, "file_id", file.ID)
 		respond.Fail(w, r, http.StatusUnsupportedMediaType, "DOLBY_VISION_UNSUPPORTED", "error.playback.dolbyVision", nil)
+		return
+	}
+
+	// A small box, an outpost, may be too slow for that.
+	if !body.VideoCopy && file.VideoCodec != nil && h.converts != nil && !h.converts(*file) {
+		h.logger.InfoContext(ctx, "transcode: refused, this server converts too slowly", "item_id", itemID, "file_id", file.ID)
+		respond.Fail(w, r, http.StatusConflict, "TOO_SLOW", "outposts.tooSlow", nil)
 		return
 	}
 

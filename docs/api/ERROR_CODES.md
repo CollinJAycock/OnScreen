@@ -191,6 +191,18 @@ When introducing a new stable error code:
    replaces with its HTML page ([cloudflare-5xx.md](../cloudflare-5xx.md)).
    `TestNoGatewayStatusesOnJSONErrors` enforces it.
 
+## Outposts
+
+| Code | HTTP | Meaning |
+|---|---|---|
+| `NOT_KEPT` | 409 | On an outpost: the title or file isn't on its disk, so it can't be played from there. |
+| `TOO_SLOW` | 409 | On an outpost: the video would have to be converted for this device, and the box measured that it can't do that fast enough. |
+| `OUTPOST_LOCKED` | 409 | It hasn't reached its main server for longer than the admin allows (60 days unless changed). It opens again once it's connected. |
+| `OUTPOST_OFFLINE` | 409 / 503 | The main server is needed for this, and can't be reached. 409 for pins, 503 for signing in. |
+| `ON_MAIN_SERVER` | 409 | Accounts, passwords and the like are changed on the main server. |
+| `NOT_CARETAKER` | 403 | Only the account that looks after the outpost can change its settings. |
+| `TOO_MANY_PINS` | 409 | At most 500 for each person and outpost. |
+
 ## Podcast subscriptions (admin)
 
 | Code | HTTP | Meaning |

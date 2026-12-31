@@ -350,5 +350,12 @@
   "outposts.onMainServer": "Eso solo se puede cambiar en tu servidor principal.",
   "outposts.signInOffline": "Esta vez hace falta el servidor principal para iniciar sesión y ahora no se puede llegar a él. Inténtalo de nuevo cuando vuelva Internet.",
   "outposts.notHousehold": "El puesto remoto {name} no está configurado para tu cuenta. Quien administra el servidor puede añadirte.",
+  "outposts.notKept": "Este título aún no está en este puesto remoto, así que no se puede reproducir desde aquí.",
+  "outposts.tooSlow": "Este puesto remoto no puede convertir este título con la rapidez que necesita este dispositivo.",
+  "outposts.locked": "Este puesto remoto lleva demasiado tiempo sin conectar con su servidor principal, así que está bloqueado. Se desbloquea en cuanto vuelve a conectarse.",
+  "outposts.needsMain": "Para eso hace falta el servidor principal, que ahora no está disponible.",
+  "outposts.tooManyPins": "Son demasiados títulos fijados. Quita alguno primero.",
+  "outposts.notCaretaker": "Solo puede cambiarlo la persona que se encarga de este puesto remoto.",
+  "outposts.rules": "Esos límites no son válidos. El espacio debe ser de al menos 1 GB y la velocidad, de al menos 0,1 Mbit/s.",
   "links.otherKind": "Ese servidor ya está vinculado de otra forma. Quita antes ese vínculo."
 }

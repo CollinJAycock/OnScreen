@@ -175,3 +175,58 @@ func (s *PGStore) claimOutpost(ctx context.Context, q *gen.Queries, inv gen.Link
 	}
 	return out, nil
 }
+
+// OutpostTerms is what the admin set for an outpost, and what it last said about itself.
+type OutpostTerms struct {
+	LockDays   int
+	Withheld   []uuid.UUID // libraries it may not keep files from
+	Report     []byte      // JSON, see linkshare.Report
+	ReportedAt *time.Time
+}
+
+// OutpostLibrary is one that an outpost can keep files from.
+type OutpostLibrary struct {
+	ID   uuid.UUID
+	Name string
+	Type string
+}
+
+// Terms returns them for every outpost, by the id of its link.
+func (s *PGStore) Terms(ctx context.Context) (map[uuid.UUID]OutpostTerms, error) {
+	rows, err := s.q.ListOutpostTerms(ctx, pgtype.UUID{})
+	if err != nil {
+		return nil, fmt.Errorf("list terms of outposts: %w", err)
+	}
+	out := map[uuid.UUID]OutpostTerms{}
+	for _, r := range rows {
+		t := OutpostTerms{LockDays: int(r.LockDays), Withheld: r.Withheld, Report: r.Report}
+		if r.ReportedAt.Valid {
+			t.ReportedAt = &r.ReportedAt.Time
+		}
+		out[r.LinkID] = t
+	}
+	return out, nil
+}
+
+// SetLockDays sets after how many days without contact an outpost stops playing. 0: never.
+func (s *PGStore) SetLockDays(ctx context.Context, id uuid.UUID, days int) error {
+	return s.q.SetOutpostLock(ctx, gen.SetOutpostLockParams{LinkID: id, LockDays: int32(days)}) //nolint:gosec // G115: the caller checks it
+}
+
+// SetWithheld sets the libraries that an outpost may not keep files from.
+func (s *PGStore) SetWithheld(ctx context.Context, id uuid.UUID, libraries []uuid.UUID) error {
+	return s.q.SetOutpostWithheld(ctx, gen.SetOutpostWithheldParams{LinkID: id, Libraries: libraries})
+}
+
+// KeepableLibraries lists those an outpost can keep files from.
+func (s *PGStore) KeepableLibraries(ctx context.Context) ([]OutpostLibrary, error) {
+	rows, err := s.q.ListShareableLibraries(ctx, uuid.Nil)
+	if err != nil {
+		return nil, fmt.Errorf("list libraries: %w", err)
+	}
+	out := make([]OutpostLibrary, len(rows))
+	for i, r := range rows {
+		out[i] = OutpostLibrary{r.ID, r.Name, r.Type}
+	}
+	return out, nil
+}

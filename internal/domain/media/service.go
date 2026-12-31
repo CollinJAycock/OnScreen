@@ -24,6 +24,8 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/onscreen/onscreen/internal/itemlabel"
+
+	"github.com/onscreen/onscreen/internal/mediastore"
 )
 
 // newDiacriticStripper returns a transformer that folds characters to their
@@ -1264,10 +1266,16 @@ func (s *Service) SearchItems(ctx context.Context, libraryID uuid.UUID, query st
 // kept together in part order at their best part's place (see OrderFiles): a
 // client that plays files[0] then starts at part 1, and the stack reads as
 // one version.
+//
+// On an outpost, a version that it keeps is the only one while there is one: the
+// others are on its main server.
 func (s *Service) GetFiles(ctx context.Context, itemID uuid.UUID) ([]File, error) {
 	files, err := s.ro.ListMediaFilesForItem(ctx, itemID)
 	if err != nil {
 		return nil, fmt.Errorf("list files for item %s: %w", itemID, err)
+	}
+	if here := slices.DeleteFunc(slices.Clone(files), func(f File) bool { return mediastore.IsRemote(f.FilePath) }); len(here) > 0 {
+		files = here
 	}
 	return OrderFiles(files), nil
 }

@@ -20,7 +20,30 @@ import (
 type fakeOutposts struct {
 	*fakeLinkStore
 	homes map[uuid.UUID]link.Household
+	terms map[uuid.UUID]link.OutpostTerms
 	fail  error
+}
+
+func (f *fakeOutposts) Terms(context.Context) (map[uuid.UUID]link.OutpostTerms, error) {
+	return f.terms, nil
+}
+
+func (f *fakeOutposts) SetLockDays(_ context.Context, id uuid.UUID, days int) error {
+	t := f.terms[id]
+	t.LockDays = days
+	f.terms[id] = t
+	return nil
+}
+
+func (f *fakeOutposts) SetWithheld(_ context.Context, id uuid.UUID, libraries []uuid.UUID) error {
+	t := f.terms[id]
+	t.Withheld = libraries
+	f.terms[id] = t
+	return nil
+}
+
+func (f *fakeOutposts) KeepableLibraries(context.Context) ([]link.OutpostLibrary, error) {
+	return []link.OutpostLibrary{{Name: "Films", Type: "movie"}}, nil
 }
 
 func (f *fakeOutposts) CreateOutpostInvite(_ context.Context, _ link.Secret, _ uuid.UUID, expires time.Time, h link.Household) (link.Invite, error) {
@@ -62,7 +85,7 @@ func (f *fakeSetup) SetupCode(context.Context, uuid.UUID, link.Secret, time.Time
 
 func outpostRouter(t *testing.T, enabled bool, peers ...link.Peer) (*fakeOutposts, *fakeSetup, func(method, path, body string) (int, string)) {
 	t.Helper()
-	store := &fakeOutposts{fakeLinkStore: newFakeLinkStore(peers...), homes: map[uuid.UUID]link.Household{}}
+	store := &fakeOutposts{fakeLinkStore: newFakeLinkStore(peers...), homes: map[uuid.UUID]link.Household{}, terms: map[uuid.UUID]link.OutpostTerms{}}
 	setup := &fakeSetup{}
 	h := NewLinksHandler(&memLinkSettings{cfg: settings.LinksConfig{Enabled: enabled, Accept: true, Name: "Main"}}, store, &fakeLinkManager{}, "Main", ":7369", slog.Default()).
 		WithOutposts(store, setup)
@@ -72,6 +95,8 @@ func outpostRouter(t *testing.T, enabled bool, peers ...link.Peer) (*fakeOutpost
 	r.Delete("/links/{id}", h.Delete)
 	r.Get("/outposts", h.Outposts)
 	r.Post("/outposts/codes", h.CreateSetupCode)
+	r.Put("/outposts/speed", h.SetOutpostSpeed)
+	r.Put("/links/settings", h.UpdateSettings)
 	r.Patch("/outposts/{id}", h.UpdateOutpost)
 	r.Delete("/outposts/{id}", h.DeleteOutpost)
 	return store, setup, func(method, path, body string) (int, string) {
@@ -158,5 +183,39 @@ func TestOutposts_ApartFromLinkedServers(t *testing.T) {
 	}
 	if code, _ = call("DELETE", "/outposts/"+cabin.ID.String(), ""); code != http.StatusNoContent || len(store.peers) != 1 {
 		t.Errorf("remove: %d, %d left", code, len(store.peers))
+	}
+}
+
+// What the admin sets about the files an outpost keeps, and what it says about itself.
+func TestOutposts_Terms(t *testing.T) {
+	cabin := link.Peer{ID: uuid.New(), Name: "Cabin", Kind: link.KindOutpost, Status: link.StatusActive}
+	store, _, call := outpostRouter(t, true, cabin)
+	store.terms[cabin.ID] = link.OutpostTerms{LockDays: 60, Report: []byte(`{"titles":12}`)}
+	if _, got := call("GET", "/outposts", ""); !strings.Contains(got, `"lock_days":60`) || !strings.Contains(got, `"report":{"titles":12}`) ||
+		!strings.Contains(got, `"withheld":[]`) || !strings.Contains(got, `"name":"Films"`) {
+		t.Errorf("%s", got)
+	}
+	films := uuid.New()
+	if code, got := call("PATCH", "/outposts/"+cabin.ID.String(), `{"lock_days":0,"withheld":["`+films.String()+`"]}`); code != http.StatusOK ||
+		store.terms[cabin.ID].LockDays != 0 || len(store.terms[cabin.ID].Withheld) != 1 {
+		t.Errorf("%d %s", code, got)
+	}
+	for _, days := range []string{"-1", "4000"} {
+		if code, _ := call("PATCH", "/outposts/"+cabin.ID.String(), `{"lock_days":`+days+`}`); code != http.StatusUnprocessableEntity {
+			t.Errorf("%s days: %d", days, code)
+		}
+	}
+	if code, got := call("PUT", "/outposts/speed", `{"kbps":20000}`); code != http.StatusNoContent {
+		t.Errorf("speed: %d %s", code, got)
+	}
+	if code, _ := call("PUT", "/outposts/speed", `{"kbps":5}`); code != http.StatusUnprocessableEntity {
+		t.Errorf("a speed that makes no sense: %d", code)
+	}
+	// Saving the other settings leaves it as it is.
+	if code, got := call("PUT", "/links/settings", `{"enabled":true,"name":"Main"}`); code != http.StatusOK {
+		t.Errorf("settings: %d %s", code, got)
+	}
+	if _, got := call("GET", "/outposts", ""); !strings.Contains(got, `"kbps":20000`) {
+		t.Errorf("the speed is gone: %s", got)
 	}
 }

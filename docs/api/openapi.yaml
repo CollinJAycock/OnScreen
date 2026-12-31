@@ -278,6 +278,182 @@ paths:
         '409': { description: 'It has a main server already (`OUTPOST_HAS_MAIN`).' }
         '422': { description: 'The code is incomplete, used or expired, or is one for linking two servers.' }
 
+  /api/v1/outpost/shelf:
+    get:
+      summary: What an outpost keeps, and how it is doing
+      description: |
+        Only on a server with `OUTPOST=true`, for everybody of its household. Titles
+        that the caller may not see are only counted (`hidden`).
+      tags: [System]
+      responses:
+        '200':
+          description: What is kept, what comes next, the devices and the settings.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/OutpostShelf' }
+
+  /api/v1/outpost/rules:
+    put:
+      summary: Set an outpost's limits (caretaker)
+      tags: [System]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OutpostRules' }
+      responses:
+        '204': { description: Saved. }
+        '403': { description: '`NOT_CARETAKER`: somebody else looks after this outpost.' }
+        '422': { description: 'Limits that can''t be set: under 1 GB, under 100 kbit/s, or only one of the hours.' }
+
+  /api/v1/outpost/titles/{id}:
+    get:
+      summary: Whether an outpost keeps a title
+      description: For a show, season or album it counts what plays in it.
+      tags: [System]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200':
+          description: The state for the caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OutpostTitleEnvelope' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/outpost/pins/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    put:
+      summary: Always keep a title on this outpost
+      description: The main server remembers it, so it has to be reachable.
+      tags: [System]
+      responses:
+        '200':
+          description: Pinned.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OutpostTitleEnvelope' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: '`OUTPOST_OFFLINE`: the main server can''t be reached. `TOO_MANY_PINS`: at most 500 for each person.' }
+    delete:
+      summary: Don't always keep a title any more
+      tags: [System]
+      responses:
+        '200':
+          description: No longer pinned.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OutpostTitleEnvelope' }
+        '409': { description: '`OUTPOST_OFFLINE`: the main server can''t be reached.' }
+
+  /api/v1/outpost/news/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    put:
+      summary: Keep the newest titles of a library for the caller
+      tags: [System]
+      responses:
+        '204': { description: Saved. }
+        '409': { description: '`OUTPOST_OFFLINE`: the main server can''t be reached.' }
+    delete:
+      summary: Don't keep the newest titles of a library any more
+      tags: [System]
+      responses:
+        '204': { description: Saved. }
+
+  /api/v1/outpost/devices/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    patch:
+      summary: Name a device in the home (caretaker)
+      tags: [System]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { label: { type: string, maxLength: 60 } } }
+      responses:
+        '204': { description: Saved. }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      summary: Forget a device until it is used again (caretaker)
+      tags: [System]
+      responses:
+        '204': { description: Forgotten. }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/outpost/main:
+    put:
+      summary: Set where the main server is now (caretaker)
+      description: It has to be the same server; an outpost goes by its key. Empty goes back to the addresses it gave itself.
+      tags: [System]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { address: { type: string } } }
+      responses:
+        '204': { description: Saved. }
+        '422': { description: '`LINK_ADDRESS_INVALID`' }
+    delete:
+      summary: Disconnect an outpost from its main server (caretaker)
+      description: Everything on it is deleted. It needs a new setup code after that.
+      tags: [System]
+      responses:
+        '204': { description: Disconnected. }
+
+  /api/v1/outpost/disk:
+    post:
+      summary: Start over with an empty disk (caretaker)
+      description: Does something only while `problem` is `disk_missing`.
+      tags: [System]
+      responses:
+        '204': { description: Done. }
+
+  /api/v1/outposts:
+    get:
+      summary: The outposts the caller is on
+      description: On a main server. With `item` or `playlist`, `pinned` says whether that is pinned there.
+      tags: [System]
+      parameters:
+        - { name: item, in: query, schema: { type: string, format: uuid } }
+        - { name: playlist, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Often none.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:     { type: string, format: uuid }
+                        name:   { type: string }
+                        pinned: { type: boolean }
+
+  /api/v1/outposts/{id}/pins/{kind}/{what}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: kind, in: path, required: true, schema: { type: string, enum: [items, playlists] } }
+      - { name: what, in: path, required: true, schema: { type: string, format: uuid } }
+    put:
+      summary: Always keep a title or a playlist on one of the caller's outposts
+      tags: [System]
+      responses:
+        '204': { description: Pinned. }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: '`TOO_MANY_PINS`: at most 500 for each person.' }
+    delete:
+      summary: Take that back
+      tags: [System]
+      responses:
+        '204': { description: No longer pinned. }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /api/v1/system/capabilities:
     get:
       summary: Server capabilities
@@ -6761,7 +6937,13 @@ paths:
                         items:
                           allOf:
                             - { $ref: '#/components/schemas/LinkedServer' }
-                            - { type: object, properties: { accounts: { type: array, items: { $ref: '#/components/schemas/OutpostAccount' } } } }
+                            - type: object
+                              properties:
+                                accounts:    { type: array, items: { $ref: '#/components/schemas/OutpostAccount' } }
+                                lock_days:   { type: integer, description: 'It stops playing what it keeps after so many days without contact. 0: never.' }
+                                withheld:    { type: array, items: { type: string, format: uuid }, description: Libraries that it may not keep files from. }
+                                report:      { $ref: '#/components/schemas/OutpostReport' }
+                                reported_at: { type: string, format: date-time }
                       codes:
                         type: array
                         items:
@@ -6772,6 +6954,25 @@ paths:
                             expires_at: { type: string, format: date-time }
                             accounts:   { type: array, items: { $ref: '#/components/schemas/OutpostAccount' } }
                       people: { type: array, items: { $ref: '#/components/schemas/OutpostAccount' }, description: 'Who can be on an outpost: accounts, not profiles.' }
+                      libraries:
+                        type: array
+                        description: Those that an outpost can keep files from.
+                        items: { type: object, properties: { id: { type: string, format: uuid }, name: { type: string }, type: { type: string } } }
+                      kbps: { type: integer, description: 'How fast files are copied to all outposts together, in kbit/s. 0: no limit.' }
+
+  /api/v1/admin/outposts/speed:
+    put:
+      summary: Limit how fast files are copied to outposts (admin)
+      description: All of them together. Audited as `settings.update`.
+      tags: [Settings]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [kbps], properties: { kbps: { type: integer, description: '0 for no limit, otherwise at least 100.' } } }
+      responses:
+        '204': { description: Saved. }
+        '422': { description: A speed that makes no sense. }
 
   /api/v1/admin/outposts/codes:
     post:
@@ -6837,6 +7038,8 @@ paths:
                 label:     { type: string }
                 accounts:  { type: array, minItems: 1, maxItems: 20, items: { type: string, format: uuid } }
                 caretaker: { type: string, format: uuid, nullable: true }
+                lock_days: { type: integer, minimum: 0, maximum: 3650 }
+                withheld:  { type: array, items: { type: string, format: uuid }, description: 'Replaces the list. Files kept from these libraries are deleted there.' }
       responses:
         '200': { description: The outpost as saved. }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -10407,6 +10610,96 @@ components:
         profiles:  { type: integer, description: How many profiles come with it. }
         caretaker: { type: boolean, description: Looks after the box in the home. }
         admin:     { type: boolean, description: 'An admin of this server; only in `people`.' }
+    OutpostReport:
+      type: object
+      description: What an outpost last said about itself. Empty before that.
+      properties:
+        titles:        { type: integer, description: Kept. }
+        bytes:         { type: integer, format: int64 }
+        room:          { type: integer, format: int64, description: For what it keeps altogether. }
+        waiting:       { type: integer, description: Titles still to be copied. }
+        waiting_bytes: { type: integer, format: int64 }
+        problem:       { type: string, description: 'It couldn''t take over a change; or `disk_missing`, `disk`.' }
+        problem_at:    { type: string, format: date-time }
+        followed:      { type: string, format: date-time, description: When it last took over everything. }
+    OutpostRules:
+      type: object
+      description: null is no limit.
+      properties:
+        bytes: { type: integer, format: int64, nullable: true }
+        from:  { type: integer, nullable: true, description: 'Minutes since midnight. Files are copied from then until `until`.' }
+        until: { type: integer, nullable: true }
+        kbps:  { type: integer, nullable: true }
+    OutpostShelfTitle:
+      type: object
+      properties:
+        id:      { type: string, format: uuid }
+        title:   { type: string }
+        type:    { type: string }
+        parent:  { type: string, description: The show or the artist. }
+        season:  { type: integer }
+        number:  { type: integer }
+        year:    { type: integer }
+        size:    { type: integer, format: int64 }
+        done:    { type: integer, format: int64 }
+        pinned:  { type: boolean }
+        why:     { type: string, enum: [pin, watching, next, watchlist, new] }
+        problem: { type: string, enum: [no_room, too_big, changed, unreadable, damaged, disk, connection] }
+    OutpostShelf:
+      type: object
+      properties:
+        kept:          { type: array, items: { $ref: '#/components/schemas/OutpostShelfTitle' } }
+        waiting:       { type: array, items: { $ref: '#/components/schemas/OutpostShelfTitle' }, description: The next ones to be copied. }
+        left:          { type: array, items: { $ref: '#/components/schemas/OutpostShelfTitle' }, description: Wanted, and no room for them. }
+        hidden:        { type: integer }
+        hidden_bytes:  { type: integer, format: int64 }
+        titles:        { type: integer }
+        bytes:         { type: integer, format: int64 }
+        room:          { type: integer, format: int64 }
+        waiting_count: { type: integer }
+        waiting_bytes: { type: integer, format: int64 }
+        pins_left:     { type: integer }
+        copying:       { $ref: '#/components/schemas/OutpostShelfTitle' }
+        active:        { type: boolean, description: Something is being copied. }
+        speed:         { type: integer, format: int64, description: Bytes a second. }
+        paused:        { type: boolean, description: Files aren't copied at this hour. }
+        rules:         { $ref: '#/components/schemas/OutpostRules' }
+        offline:       { type: boolean }
+        since:         { type: string, format: date-time }
+        locked:        { type: boolean }
+        lock_days:     { type: integer }
+        problem:       { type: string, enum: [disk_missing, disk] }
+        converts:
+          type: object
+          description: 'How fast it converts video: seconds of film in a second.'
+          properties: { hd: { type: number }, uhd: { type: number }, encoder: { type: string } }
+        devices:
+          type: array
+          items:
+            type: object
+            properties:
+              id:       { type: string, format: uuid }
+              name:     { type: string }
+              label:    { type: string }
+              platform: { type: string }
+              address:  { type: string, description: Only for the caretaker. }
+              seen_at:  { type: string, format: date-time }
+              fails:    { type: array, items: { $ref: '#/components/schemas/OutpostShelfTitle' }, description: What won't play on it without the main server. }
+        caretaker: { type: boolean, description: The caller looks after this outpost. }
+        main:      { type: string }
+        addresses: { type: array, items: { type: string } }
+        news:      { type: array, nullable: true, items: { type: string, format: uuid }, description: 'Libraries whose newest titles are kept for the caller; null while the main server can''t be asked.' }
+    OutpostTitleEnvelope:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            total:   { type: integer }
+            kept:    { type: integer }
+            waiting: { type: boolean }
+            pinned:  { type: boolean }
+            can_pin: { type: boolean, description: The main server can be reached. }
     LinkSharing:
       type: object
       properties:

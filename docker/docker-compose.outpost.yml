@@ -35,9 +35,14 @@ services:
       # Nothing stands in front of it. (Otherwise anybody in the home could forge
       # the address that limits and the log go by.)
       TRUSTED_PROXIES: 127.0.0.1
-      # The home's time, for children's viewing hours: Europe/Berlin, say.
+      # The home's time, for children's viewing hours and for the hours at which films
+      # are copied: Europe/Berlin, say.
       TZ: ${TZ:-UTC}
+      KEEP_PATH: /kept
     volumes:
+      # The films and shows that it keeps. For a disk of their own, set KEEP_DIR in .env
+      # to a folder on it (docs/outposts.md, "The disk").
+      - ${KEEP_DIR:-kept}:/kept
       # Pictures of the titles, so that they show without internet.
       - cache:/var/cache/onscreen
     security_opt:
@@ -104,3 +109,4 @@ configs:
 volumes:
   postgres_data:
   cache:
+  kept:

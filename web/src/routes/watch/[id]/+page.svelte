@@ -43,6 +43,7 @@
   import OptimizePanel from '#lib/components/OptimizePanel.svelte';
   import RequestMoreSeasonsButton from '#lib/components/RequestMoreSeasonsButton.svelte';
   import LinkedFrom from '#lib/components/LinkedFrom.svelte';
+  import OutpostPin from '#lib/components/OutpostPin.svelte';
   import MetadataEditor from '#lib/components/MetadataEditor.svelte';
   import ItemMetadataEditor from '#lib/components/ItemMetadataEditor.svelte';
   import { withSavedMetadata } from '#lib/metadataEdit.ts';
@@ -5509,6 +5510,7 @@
              the wrong title. Admins work reports on Settings ▸ Library health. -->
         {#if item.type === 'movie' || item.type === 'episode' || item.type === 'show' || item.type === 'season'}
           <ReportProblemButton itemId={item.id} fileId={item.files?.[0]?.id} itemLabel={item.title} />
+          <OutpostPin kind="item" id={item.id} />
         {/if}
         <!-- Aired seasons the library is missing: request them (hidden when
              there are none, or the user can't request). -->

@@ -206,19 +206,20 @@ func (q *Queries) LimitOutpostUser(ctx context.Context, arg LimitOutpostUserPara
 
 const listOutpostPeople = `-- name: ListOutpostPeople :many
 
-SELECT p.user_id, p.caretaker, p.password_tag, p.pin_tag, u.username, u.parent_user_id, (u.password_hash IS NOT NULL)::boolean AS has_password
+SELECT p.user_id, p.caretaker, p.password_tag, p.pin_tag, u.username, u.parent_user_id, u.max_content_rating, (u.password_hash IS NOT NULL)::boolean AS has_password
 FROM outpost_people p JOIN users u ON u.id = p.user_id
 ORDER BY u.parent_user_id NULLS FIRST, u.username
 `
 
 type ListOutpostPeopleRow struct {
-	UserID       uuid.UUID   `json:"user_id"`
-	Caretaker    bool        `json:"caretaker"`
-	PasswordTag  string      `json:"password_tag"`
-	PinTag       string      `json:"pin_tag"`
-	Username     string      `json:"username"`
-	ParentUserID pgtype.UUID `json:"parent_user_id"`
-	HasPassword  bool        `json:"has_password"`
+	UserID           uuid.UUID   `json:"user_id"`
+	Caretaker        bool        `json:"caretaker"`
+	PasswordTag      string      `json:"password_tag"`
+	PinTag           string      `json:"pin_tag"`
+	Username         string      `json:"username"`
+	ParentUserID     pgtype.UUID `json:"parent_user_id"`
+	MaxContentRating *string     `json:"max_content_rating"`
+	HasPassword      bool        `json:"has_password"`
 }
 
 // On an outpost: the people of its household, and who may see which title. What the
@@ -242,6 +243,7 @@ func (q *Queries) ListOutpostPeople(ctx context.Context) ([]ListOutpostPeopleRow
 			&i.PinTag,
 			&i.Username,
 			&i.ParentUserID,
+			&i.MaxContentRating,
 			&i.HasPassword,
 		); err != nil {
 			return nil, err
@@ -300,7 +302,8 @@ func (q *Queries) SetOutpostAccess(ctx context.Context, arg SetOutpostAccessPara
 }
 
 const setOutpostLabels = `-- name: SetOutpostLabels :exec
-UPDATE media_items SET labels = $1::text[] WHERE id = $2
+UPDATE media_items SET labels = $1::text[] || CASE WHEN labels = '{}' OR labels @> ARRAY['away'] THEN ARRAY['away'] ELSE '{}'::text[] END
+WHERE id = $2
 `
 
 type SetOutpostLabelsParams struct {
@@ -308,6 +311,7 @@ type SetOutpostLabelsParams struct {
 	ID     uuid.UUID `json:"id"`
 }
 
+// 'away' is about whether it is kept (LabelAway): a new title isn't.
 func (q *Queries) SetOutpostLabels(ctx context.Context, arg SetOutpostLabelsParams) error {
 	_, err := q.db.Exec(ctx, setOutpostLabels, arg.Labels, arg.ID)
 	return err

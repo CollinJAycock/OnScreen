@@ -94,6 +94,10 @@ func cleanPeople(in []person) []person {
 			seen[h.ID], names[h.Name], accounts[h.ID] = true, true, !profiles
 			h.MaxRating, h.Audio, h.Subtitles = text(h.MaxRating, 16), text(h.Audio, 16), text(h.Subtitles, 16)
 			h.PasswordTag, h.PINTag = text(h.PasswordTag, 64), text(h.PINTag, 64)
+			if h.Hours == nil {
+				h.Hours = &hours{}
+			}
+			h.Hours.clean()
 			out = append(out, h)
 		}
 	}
@@ -105,6 +109,7 @@ func cleanPeople(in []person) []person {
 // from happening.
 func (s *Syncer) keepPeople(ctx context.Context, people []person, ids []uuid.UUID) error {
 	var renamed []person
+	var ended []uuid.UUID // whose streams end
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
 		gone, err := q.DeleteOutpostPeopleExcept(ctx, ids)
@@ -116,6 +121,7 @@ func (s *Syncer) keepPeople(ctx context.Context, people []person, ids []uuid.UUI
 				return err
 			}
 		}
+		ended = gone
 		if len(gone) > 0 {
 			s.log.InfoContext(ctx, "outpost: no longer of the household", "people", len(gone))
 		}
@@ -131,12 +137,18 @@ func (s *Syncer) keepPeople(ctx context.Context, people []person, ids []uuid.UUI
 			if err := s.keepPerson(ctx, q, people[i], h); err != nil {
 				return err
 			}
+			if h.PasswordTag != people[i].PasswordTag || deref(h.MaxContentRating) != people[i].MaxRating {
+				ended = append(ended, h.UserID)
+			}
 			if people[i].Name != h.Username {
 				renamed = append(renamed, people[i])
 			}
 		}
 		return nil
 	})
+	if err == nil && len(ended) > 0 && s.hooks.Ended != nil {
+		s.hooks.Ended(ctx, ended)
+	}
 	if err != nil || len(renamed) == 0 {
 		return err
 	}
@@ -188,6 +200,9 @@ func (s *Syncer) addPeople(ctx context.Context, people []person) error {
 			if err := q.UpsertOutpostPerson(ctx, h.row()); err != nil {
 				return err
 			}
+			if err := q.SetOutpostWatchLimit(ctx, h.limit()); err != nil {
+				return err
+			}
 			s.log.InfoContext(ctx, "outpost: somebody new in the household", "name", h.Name)
 		}
 		return nil
@@ -205,6 +220,10 @@ func lockedPIN(h person) (*string, error) {
 	return &hash, err
 }
 
+func (h person) limit() gen.SetOutpostWatchLimitParams {
+	return gen.SetOutpostWatchLimitParams{UserID: h.ID, Daily: h.Hours.Daily, FromMinute: h.Hours.From, UntilMinute: h.Hours.Until}
+}
+
 func (h person) row() gen.UpsertOutpostPersonParams {
 	return gen.UpsertOutpostPersonParams{UserID: h.ID, Caretaker: h.Caretaker, PasswordTag: h.PasswordTag, PinTag: h.PINTag}
 }
@@ -213,6 +232,9 @@ func (h person) row() gen.UpsertOutpostPersonParams {
 // the name.
 func (s *Syncer) keepPerson(ctx context.Context, q *gen.Queries, h person, before gen.ListOutpostPeopleRow) error {
 	if err := q.LimitOutpostUser(ctx, gen.LimitOutpostUserParams{ID: h.ID, MaxContentRating: opt(h.MaxRating)}); err != nil {
+		return err
+	}
+	if err := q.SetOutpostWatchLimit(ctx, h.limit()); err != nil {
 		return err
 	}
 	if before.PasswordTag != h.PasswordTag {
@@ -336,7 +358,7 @@ func (s *Syncer) checkSignIn(ctx context.Context, req signInRequest) (signInRepl
 	ctx, cancel := context.WithTimeout(ctx, signInTime)
 	defer cancel()
 	var out signInReply
-	if err := s.askMain(ctx, pathSignIn, req, &out); err != nil {
+	if err := s.askMain(ctx, pathSignIn, req, &out, 4<<10); err != nil {
 		return signInReply{Result: SignInNo}, err
 	}
 	switch {
@@ -352,7 +374,7 @@ func (s *Syncer) StartPairing(ctx context.Context, device, ip string) (pin, toke
 	ctx, cancel := context.WithTimeout(ctx, pairTime)
 	defer cancel()
 	var out pairReply
-	err = s.askMain(ctx, pathPair, pairRequest{Device: device, IP: ip}, &out)
+	err = s.askMain(ctx, pathPair, pairRequest{Device: device, IP: ip}, &out, 4<<10)
 	return out.PIN, out.Token, err
 }
 
@@ -362,7 +384,7 @@ func (s *Syncer) PollPairing(ctx context.Context, token string) (uuid.UUID, erro
 	ctx, cancel := context.WithTimeout(ctx, pairTime)
 	defer cancel()
 	var out pairPollReply
-	if err := s.askMain(ctx, pathPairPoll, pairPollRequest{Token: token}, &out); err != nil {
+	if err := s.askMain(ctx, pathPairPoll, pairPollRequest{Token: token}, &out, 4<<10); err != nil {
 		return uuid.Nil, err
 	}
 	if out.Over {
@@ -379,7 +401,7 @@ func (s *Syncer) PollPairing(ctx context.Context, token string) (uuid.UUID, erro
 
 // askMain asks the main server something that somebody is waiting for. ErrOffline
 // when there is no answer.
-func (s *Syncer) askMain(ctx context.Context, path string, req, out any) error {
+func (s *Syncer) askMain(ctx context.Context, path string, req, out any, limit int64) error {
 	peers, err := s.links.Peers(ctx)
 	if err != nil {
 		return err
@@ -388,7 +410,7 @@ func (s *Syncer) askMain(ctx context.Context, path string, req, out any) error {
 	if i < 0 {
 		return ErrOffline
 	}
-	if _, err := s.ask(ctx, peers[i].ID, http.MethodPost, path, req, out, 4<<10); err != nil {
+	if _, err := s.ask(ctx, peers[i].ID, http.MethodPost, path, req, out, limit); err != nil {
 		return fmt.Errorf("%w: %w", ErrOffline, err)
 	}
 	return nil

@@ -29,6 +29,9 @@ type LinksConfig struct {
 	MapPort bool `json:"map_port"`
 	// ExternalPort is the public port; 0 = the link's listen port.
 	ExternalPort int `json:"external_port"`
+	// OutpostKbps is how fast files are copied to all outposts together, in kilobits a
+	// second. 0: no limit.
+	OutpostKbps int `json:"outpost_kbps,omitempty"`
 }
 
 // ErrInvalidLinksConfig is returned by SetLinks.

@@ -127,6 +127,9 @@ type Config struct {
 	// household's home, set up with a code from the main server's admin
 	// (docs/outposts-design.md). For a new, empty server only.
 	Outpost bool `env:"OUTPOST" envDefault:"false"`
+	// KeepPath is where an outpost keeps files of its main server. It needs a big
+	// disk. "" is a folder of the cache.
+	KeepPath string `env:"KEEP_PATH"`
 
 	// ── Linked servers ───────────────────────────────────────────────────────
 	// The port other people's OnScreen servers connect to (internal/link).

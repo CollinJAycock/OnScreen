@@ -5,8 +5,9 @@ your server. They sign in there with the same names and passwords and see the sa
 titles, also when the internet is down. How it works inside is in
 [outposts-design.md](outposts-design.md).
 
-> **Being built for v3.3.0.** Setting one up, signing in and browsing work. Keeping
-> films on it and playing them come next, so it isn't of use yet.
+> **Being built for v3.3.0.** What the box keeps plays there, with and without internet.
+> Titles that it doesn't keep are listed while it's online, but don't play there yet, and
+> what is watched on it isn't known to the main server yet. Both come next.
 
 | | Your server | The outpost |
 |---|---|---|
@@ -24,6 +25,11 @@ titles, also when the internet is down. How it works inside is in
    looks after the box, and make a setup code. It works once, for 24 hours.
 3. Send them the code. Whoever has it can set up an outpost for those accounts, so
    send it as you would a password.
+
+4. Optional, under "Change": the libraries it may keep files from (all of them at first),
+   and after how many days without contact it stops playing (60). Below the list you can
+   limit how fast files are copied to all outposts together, so that they don't fill your
+   server's upload.
 
 They see what each of them may see on your server, no more: libraries, rating limits
 and labels apply there as here, and changes arrive within seconds. Add or remove
@@ -55,6 +61,57 @@ themselves on that network.
 
 Don't turn an existing server into an outpost: use a new, empty one.
 
+## What it keeps
+
+The box fetches files by itself, as originals, and in this order for each person:
+
+1. what they pinned: "Always keep at home" on a film, show, season, episode or album. On
+   your server the same button is there for people with an outpost, on playlists too
+2. what they are in the middle of
+3. the next three episodes of every show they watch
+4. their watchlist, films first; of a show the first three episodes
+5. the newest titles of libraries that they tick on the page "At home"
+
+People take turns, so nobody's long list crowds out the others. A title that needs more
+than a quarter of the space is kept only if it's pinned. When the disk is full, first
+goes what they have watched, then what nobody wants any more; never what is pinned or
+playing. If a title has several versions, the box keeps the best one that the TVs in that
+home can play from it.
+
+**The page "At home"** on the box shows what is kept and what comes next, how long the
+rest will take, and which titles won't play on which TV without internet. Whoever looks
+after the box sets there how much space it may use, at which hours it copies and how fast,
+gives the TVs names, and can disconnect it.
+
+**Without internet** lists and search show only what is kept, within a minute. Everything
+returns when the connection does.
+
+**Fill it at your place first.** Originals are big: 1 TB takes about 3 hours on your own
+network and almost 5 days over an upload of 20 Mbit/s. Set the box up next to your server,
+let it copy, then carry it home.
+
+### The disk
+
+Files go into a Docker volume on the system's disk. For a disk of their own, make a folder
+on it, name it in `.env`, and give it to the container once:
+
+```sh
+echo KEEP_DIR=/mnt/films/onscreen >> .env
+docker run --rm --user root -v /mnt/films/onscreen:/kept --entrypoint chown ghcr.io/collinjaycock/onscreen onscreen /kept
+docker compose -f docker-compose.outpost.yml up -d
+```
+
+If that disk isn't there after a restart, the box says so and waits; it doesn't start
+copying to the wrong place. For a new disk, press "Start over with this disk" on the page.
+
+### What it can convert
+
+Anything that a TV plays as it is, or that only needs another container or other sound,
+plays from any box. Converting the picture (another codec, 4K or HDR for a TV that can't)
+takes a graphics unit or a fast processor. At its first start the box converts two short
+clips to find out how fast it is, and goes by that. A title it can't convert fast enough
+doesn't play on that TV from the box, and the page says so beforehand.
+
 ## Signing in
 
 | | While online | Without internet |
@@ -76,8 +133,16 @@ password signs the account out on the outpost, and so does "Sign out everywhere"
 - **Lost or stolen:** remove the outpost on your server, and have the household change
   their passwords. The box holds hashes of the ones entered on it, and deletes them
   when it next gets online. If it never does, they stay on it.
+- **Without contact for 60 days** the box stops playing until it's connected again. You
+  can change the days on your server; 0 turns that off.
 - **A wrong clock** is fine. Boxes without a battery often start with an old date and
-  put it right once they are online; sign-ins survive that.
+  put it right once they are online; sign-ins survive that. If it's put right by more than
+  four hours while a film is being converted, that film stops once; press Play again.
+- **Children's viewing hours** apply on the box as well, in its own time zone (`TZ`). Time
+  watched there and elsewhere isn't added up yet.
+- **Downloads** to a phone come from your server, not from the box.
+- **The files aren't encrypted.** Whoever has the box can copy them, which is why you can
+  leave out libraries.
 - **Backups** aren't needed. A new box gets everything again.
 - **Updating:** `docker compose -f docker-compose.outpost.yml pull`, then `up -d`.
   Update your own server first.

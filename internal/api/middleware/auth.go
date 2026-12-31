@@ -71,6 +71,8 @@ type Authenticator struct {
 	tokens *auth.TokenMaker
 	epochs SessionEpochReader // optional; when nil the middleware skips the epoch check
 	keys   APIKeyResolver     // optional; when nil API keys are refused (401)
+	// hidden, if any, are the labels nobody is shown right now.
+	hidden func() []string
 	// touched throttles the last_used_at write per key (see touchAPIKey).
 	touched sync.Map // uuid.UUID → time.Time
 }
@@ -97,11 +99,27 @@ func (a *Authenticator) WithAPIKeys(r APIKeyResolver) *Authenticator {
 	return a
 }
 
+// WithHidden has every request go without the titles that have one of these labels
+// (auth.Claims.Hidden).
+func (a *Authenticator) WithHidden(labels func() []string) *Authenticator {
+	a.hidden = labels
+	return a
+}
+
 // admit authenticates the request the way Required does: an API key when one
 // is presented, otherwise the Bearer / cookie PASETO token (plus the ?token=
 // carrier when allowQuery), with the revocation check applied. A nil claims
 // result with a nil error means "no credential".
 func (a *Authenticator) admit(r *http.Request, allowQuery bool) (*auth.Claims, error) {
+	claims, err := a.credential(r, allowQuery)
+	if claims != nil && a.hidden != nil {
+		claims.Hidden = a.hidden()
+	}
+	return claims, err
+}
+
+// credential is whoever the request's credential stands for.
+func (a *Authenticator) credential(r *http.Request, allowQuery bool) (*auth.Claims, error) {
 	if key, ok := presentedAPIKey(r); ok {
 		return a.admitAPIKey(r, key)
 	}

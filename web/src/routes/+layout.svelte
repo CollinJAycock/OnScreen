@@ -10,6 +10,7 @@
   } from '#lib/native.ts';
   import { connectToServer, errorText, originOf, type ConnectResult } from '#lib/serverConnect.ts';
   import { rememberSetupDone, setupKnownDone } from '#lib/setupStatusCache.ts';
+  import { isOutpost } from '#lib/outpost.ts';
   import ServerConnectForm from '#lib/components/ServerConnectForm.svelte';
   import { derived } from 'svelte/store';
   import Logo from '#lib/components/Logo.svelte';
@@ -431,6 +432,9 @@
   // on a server without requests, no Live TV link without a tuner. Admins
   // keep both.
   $: showRequestsNav = requestsNavVisible($capabilities, $requestQuota, isAdmin);
+  // This server is an outpost: it has a page about what it keeps.
+  let onOutpost = false;
+  $: if (!checking) void isOutpost().then((yes) => (onOutpost = yes));
   $: showLiveTVNav = liveTVNavVisible($capabilities, isAdmin);
 
   // Keep the admin's pending-requests badge fresh on load and on every
@@ -627,6 +631,15 @@
               <path fill-rule="evenodd" d="M7.84 1.804A1 1 0 018.82 1h2.36a1 1 0 01.98.804l.331 1.652a6.993 6.993 0 011.929 1.115l1.598-.54a1 1 0 011.186.447l1.18 2.044a1 1 0 01-.205 1.251l-1.267 1.113a7.047 7.047 0 010 2.228l1.267 1.113a1 1 0 01.205 1.251l-1.18 2.044a1 1 0 01-1.186.447l-1.598-.54a6.993 6.993 0 01-1.929 1.115l-.33 1.652a1 1 0 01-.98.804H8.82a1 1 0 01-.98-.804l-.331-1.652a6.993 6.993 0 01-1.929-1.115l-1.598.54a1 1 0 01-1.186-.447l-1.18-2.044a1 1 0 01.205-1.251l1.267-1.113a7.047 7.047 0 010-2.228L1.808 8.465a1 1 0 01-.205-1.251l1.18-2.044a1 1 0 011.186-.447l1.598.54A6.993 6.993 0 017.51 3.456l.33-1.652zM10 13a3 3 0 100-6 3 3 0 000 6z" clip-rule="evenodd"/>
             </svg>
             {$i18n('nav.settings')}
+          </a>
+        {/if}
+        {#if onOutpost}
+          <!-- What this outpost keeps at home, for everybody who lives there. -->
+          <a href="/outpost" class="nav-link" class:active={path.startsWith('/outpost')}>
+            <svg viewBox="0 0 20 20" fill="currentColor" width="16" height="16">
+              <path fill-rule="evenodd" d="M9.293 2.293a1 1 0 011.414 0l7 7A1 1 0 0117 11h-1v6a1 1 0 01-1 1h-2a1 1 0 01-1-1v-3a1 1 0 00-1-1H9a1 1 0 00-1 1v3a1 1 0 01-1 1H5a1 1 0 01-1-1v-6H3a1 1 0 01-.707-1.707l7-7z" clip-rule="evenodd"/>
+            </svg>
+            {$i18n('nav.outpost')}
           </a>
         {/if}
         <!-- Every user, admins included: the account page also holds the

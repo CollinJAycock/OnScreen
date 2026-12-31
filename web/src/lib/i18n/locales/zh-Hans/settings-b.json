@@ -866,7 +866,7 @@
   "settings.links.keepBack": "不共享带有以下标签的内容",
   "settings.links.keepBackPlaceholder": "私人, 儿童",
   "settings.outposts.title": "分站",
-  "settings.outposts.intro": "分站是放在拥有此处账户的人家中的小型 OnScreen 服务器。它会保存一部分可观看的内容，以便断网时使用。此功能尚未完成：分站可以连接，但还不能播放内容。",
+  "settings.outposts.intro": "分站是放在拥有此处账户的人家中的小型 OnScreen 服务器。它会保存一部分可观看的内容，以便断网时使用。此功能尚未完成：未保存在分站的内容会列出，但无法在那里播放。",
   "settings.outposts.loadFailed": "无法加载分站",
   "settings.outposts.notReady": "分站目前无法连接到此服务器。请在上方开启“允许其他服务器连接到这里”并输入地址。",
   "settings.outposts.who": "谁住在那里？",
@@ -892,5 +892,17 @@
   "settings.outposts.remove": "移除",
   "settings.outposts.removeQuestion": "移除 {name}？它会立即停止工作，并在下次联网时删除其内容。",
   "settings.outposts.removeFailed": "无法移除分站",
-  "settings.outposts.adminHint": "{people}：是此服务器的管理员。密码会在他人家中的设备上输入，控制该设备的人可能会读取到。最好选择没有管理员权限的账户。"
+  "settings.outposts.adminHint": "{people}：是此服务器的管理员。密码会在他人家中的设备上输入，控制该设备的人可能会读取到。最好选择没有管理员权限的账户。",
+  "settings.outposts.keeps_other": "{count} 个内容，已用 {used}，共 {room}",
+  "settings.outposts.waits_other": "还有 {count} 个待复制（{size}）",
+  "settings.outposts.problem": "未能应用最新更改：{problem}",
+  "settings.outposts.diskMissing": "其硬盘缺失，已保存的内容无法播放。",
+  "settings.outposts.followed": "已于 {when} 同步",
+  "settings.outposts.lockDays": "多少天未联系后锁定",
+  "settings.outposts.lockHint": "锁定后将无法播放任何内容，直到重新连接。0 表示从不锁定。",
+  "settings.outposts.libraries": "可保存文件的媒体库",
+  "settings.outposts.librariesHint": "保存的是原始文件，持有设备的人可以复制它们。其他媒体库的内容仍会在那里列出。",
+  "settings.outposts.speed": "向所有分站复制的最高速度（Mbit/s）",
+  "settings.outposts.speedHint": "避免占满此服务器的上传带宽。留空则不限。",
+  "settings.outposts.speedSaved": "已保存"
 }

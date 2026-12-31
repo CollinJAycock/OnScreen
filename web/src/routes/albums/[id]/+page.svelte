@@ -8,6 +8,7 @@
   import MusicMetadataTools from '#lib/components/MusicMetadataTools.svelte';
   import TrackInfo from '#lib/components/TrackInfo.svelte';
   import LinkedFrom from '#lib/components/LinkedFrom.svelte';
+  import OutpostPin from '#lib/components/OutpostPin.svelte';
   import { replayGainFromFile } from '#lib/replaygain.ts';
   import { albumTrackOrder, discGroups } from '#lib/albumDiscs.ts';
   import { startInstantMix } from '#lib/instantMix.ts';
@@ -228,6 +229,7 @@
                   title={$i18n('albums.mixTitle')}>
             {mixing ? $i18n('albums.mixing') : $i18n('albums.instantMix')}
           </button>
+          <OutpostPin kind="item" id={album.id} />
           {#if isAdmin && !album.linked_from}
             <MusicMetadataTools item={album} onchange={(fresh) => (album = fresh)} />
           {/if}

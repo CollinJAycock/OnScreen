@@ -87,6 +87,35 @@ type person struct {
 	// account out everywhere.
 	PasswordTag string `json:"password_tag,omitempty"`
 	PINTag      string `json:"pin_tag,omitempty"`
+	// Hours are a child's viewing hours, nil without any.
+	Hours *hours `json:"hours,omitempty"`
+}
+
+// hours limit when and how long somebody watches: minutes a day, and minutes since
+// midnight.
+type hours struct {
+	Daily *int32 `json:"daily,omitempty"`
+	From  *int32 `json:"from,omitempty"`
+	Until *int32 `json:"until,omitempty"`
+}
+
+func hoursOf(u gen.ListHouseholdRow) *hours {
+	if u.DailyLimitMinutes == nil && u.AllowedStartMinute == nil {
+		return nil
+	}
+	return &hours{Daily: u.DailyLimitMinutes, From: u.AllowedStartMinute, Until: u.AllowedEndMinute}
+}
+
+// clean drops what isn't a time of day. Limits that make no sense leave nobody without
+// any: then only the daily one is dropped, or the other.
+func (h *hours) clean() {
+	minute := func(m *int32) bool { return m != nil && *m >= 0 && *m < 24*60 }
+	if !minute(h.From) || !minute(h.Until) {
+		h.From, h.Until = nil, nil
+	}
+	if h.Daily != nil && *h.Daily < 0 {
+		h.Daily = nil
+	}
 }
 
 type householdReply struct {
@@ -127,7 +156,7 @@ func (s *Share) household(w http.ResponseWriter, r *http.Request, p link.Peer) {
 	for i, u := range rows {
 		out.People[i] = person{ID: u.ID, Parent: uuidPtr(u.ParentUserID), Name: u.Username, Caretaker: u.Caretaker, MaxRating: deref(u.MaxContentRating),
 			Audio: deref(u.PreferredAudioLang), Subtitles: deref(u.PreferredSubtitleLang),
-			PasswordTag: s.passwordTag(u), PINTag: s.secretTag(u.ID, "pin", u.Pin)}
+			PasswordTag: s.passwordTag(u), PINTag: s.secretTag(u.ID, "pin", u.Pin), Hours: hoursOf(u)}
 	}
 	reply(w, r, out)
 }

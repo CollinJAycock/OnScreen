@@ -346,5 +346,12 @@
   "outposts.onMainServer": "此项只能在您的主服务器上更改。",
   "outposts.signInOffline": "此次登录需要主服务器，而目前无法连接到它。请在网络恢复后重试。",
   "outposts.notHousehold": "分站 {name} 未为您的账户设置。服务器管理员可以添加您。",
+  "outposts.notKept": "此内容尚未保存到此分站，因此无法从这里播放。",
+  "outposts.tooSlow": "此分站转换此内容的速度跟不上此设备的播放需求。",
+  "outposts.locked": "此分站已太久未连接主服务器，因此已锁定。重新连接后会立即解锁。",
+  "outposts.needsMain": "此操作需要主服务器，但目前无法连接。",
+  "outposts.tooManyPins": "固定的内容过多，请先取消一些。",
+  "outposts.notCaretaker": "只有负责管理此分站的人才能更改。",
+  "outposts.rules": "无法设置这些限制。空间至少为 1 GB，速度至少为 0.1 Mbit/s。",
   "links.otherKind": "该服务器已以其他方式关联。请先移除该关联。"
 }

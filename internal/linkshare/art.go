@@ -32,6 +32,9 @@ type ArtCache struct {
 	flight  singleflight.Group
 	storing chan struct{} // pictures decoded at the same time
 
+	// spare, on an outpost, are the titles whose pictures aren't dropped.
+	spare func(ctx context.Context) (map[uuid.UUID]bool, error)
+
 	mu       sync.Mutex
 	fetching map[uuid.UUID]chan struct{} // by link: one that is slow only delays its own
 	failed   map[string]time.Time
@@ -230,6 +233,12 @@ func (c *ArtCache) sweep(ctx context.Context, libs []gen.ListLinkedLibrariesRow)
 	for _, l := range libs {
 		keep[l.ID.String()] = l.Linked
 	}
+	var spare map[uuid.UUID]bool
+	if daily && c.spare != nil {
+		if spare, err = c.spare(ctx); err != nil {
+			daily = false
+		}
+	}
 	for _, f := range folders {
 		if ctx.Err() != nil {
 			return
@@ -241,12 +250,12 @@ func (c *ArtCache) sweep(ctx context.Context, libs []gen.ListLinkedLibrariesRow)
 		if !keep[f.Name()] {
 			_ = os.RemoveAll(path)
 		} else if daily {
-			c.dropOld(ctx, path)
+			c.dropOld(ctx, path, spare)
 		}
 	}
 }
 
-func (c *ArtCache) dropOld(ctx context.Context, library string) {
+func (c *ArtCache) dropOld(ctx context.Context, library string, spare map[uuid.UUID]bool) {
 	titles, err := os.ReadDir(library)
 	if err != nil {
 		return
@@ -254,6 +263,9 @@ func (c *ArtCache) dropOld(ctx context.Context, library string) {
 	for _, t := range titles {
 		if ctx.Err() != nil {
 			return
+		}
+		if id, err := uuid.Parse(t.Name()); err == nil && spare[id] {
+			continue
 		}
 		dir := filepath.Join(library, t.Name())
 		files, err := os.ReadDir(dir)

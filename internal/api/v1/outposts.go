@@ -22,6 +22,10 @@ type OutpostStore interface {
 	SetHousehold(ctx context.Context, id uuid.UUID, h link.Household) error
 	Households(ctx context.Context) (map[uuid.UUID][]link.OutpostAccount, error)
 	Candidates(ctx context.Context) ([]link.OutpostAccount, error)
+	Terms(ctx context.Context) (map[uuid.UUID]link.OutpostTerms, error)
+	SetLockDays(ctx context.Context, id uuid.UUID, days int) error
+	SetWithheld(ctx context.Context, id uuid.UUID, libraries []uuid.UUID) error
+	KeepableLibraries(ctx context.Context) ([]link.OutpostLibrary, error)
 }
 
 // SetupCoder makes the code for an outpost. *link.Manager satisfies it.
@@ -58,6 +62,20 @@ func toAccountDTOs(in []link.OutpostAccount) []outpostAccountDTO {
 type outpostDTO struct {
 	linkDTO
 	Accounts []outpostAccountDTO `json:"accounts"`
+	// LockDays: it stops playing what it keeps after so many days without contact. 0:
+	// never.
+	LockDays int `json:"lock_days"`
+	// Withheld are the libraries that it may not keep files from.
+	Withheld []uuid.UUID `json:"withheld"`
+	// Report is what it last said about itself (linkshare.Report), {} before that.
+	Report     json.RawMessage `json:"report"`
+	ReportedAt *time.Time      `json:"reported_at,omitempty"`
+}
+
+type outpostLibraryDTO struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+	Type string    `json:"type"`
 }
 
 type setupCodeDTO struct {
@@ -72,6 +90,10 @@ type outpostsDTO struct {
 	Codes    []setupCodeDTO `json:"codes"`
 	// People are the accounts that can be on an outpost.
 	People []outpostAccountDTO `json:"people"`
+	// Libraries are those that an outpost can keep files from.
+	Libraries []outpostLibraryDTO `json:"libraries"`
+	// Kbps is how fast files are copied to all outposts together, 0 for no limit.
+	Kbps int `json:"kbps"`
 }
 
 // householdBody is who an outpost is for, as the admin sends it.
@@ -89,7 +111,7 @@ func (b householdBody) household() link.Household {
 }
 
 func (h *LinksHandler) outpostsView(ctx context.Context) (outpostsDTO, error) {
-	out := outpostsDTO{Outposts: []outpostDTO{}, Codes: []setupCodeDTO{}}
+	out := outpostsDTO{Outposts: []outpostDTO{}, Codes: []setupCodeDTO{}, Libraries: []outpostLibraryDTO{}}
 	peers, err := h.store.Peers(ctx)
 	if err != nil {
 		return out, err
@@ -107,6 +129,18 @@ func (h *LinksHandler) outpostsView(ctx context.Context) (outpostsDTO, error) {
 		return out, err
 	}
 	out.People = toAccountDTOs(people)
+	terms, err := h.outposts.Terms(ctx)
+	if err != nil {
+		return out, err
+	}
+	libs, err := h.outposts.KeepableLibraries(ctx)
+	if err != nil {
+		return out, err
+	}
+	for _, l := range libs {
+		out.Libraries = append(out.Libraries, outpostLibraryDTO(l))
+	}
+	out.Kbps = h.settings.Links(ctx).OutpostKbps
 	live := map[uuid.UUID]link.PeerStatus{}
 	if h.settings.Links(ctx).Enabled {
 		st := h.manager.Status(ctx)
@@ -117,7 +151,9 @@ func (h *LinksHandler) outpostsView(ctx context.Context) (outpostsDTO, error) {
 	}
 	for _, p := range peers {
 		if p.Kind == link.KindOutpost {
-			out.Outposts = append(out.Outposts, outpostDTO{toLinkDTO(p, live), toAccountDTOs(homes[p.ID])})
+			t := terms[p.ID]
+			out.Outposts = append(out.Outposts, outpostDTO{linkDTO: toLinkDTO(p, live), Accounts: toAccountDTOs(homes[p.ID]),
+				LockDays: t.LockDays, Withheld: orNone(t.Withheld), Report: t.Report, ReportedAt: t.ReportedAt})
 		}
 	}
 	for _, i := range invites {
@@ -229,15 +265,55 @@ func (h *LinksHandler) outpost(w http.ResponseWriter, r *http.Request) (link.Pee
 	return p, true
 }
 
-// UpdateOutpost handles PATCH /api/v1/admin/outposts/{id}: its name here, and who
-// it is for. Taking an account off applies to the next request the outpost makes.
+func orNone(ids []uuid.UUID) []uuid.UUID {
+	if ids == nil {
+		return []uuid.UUID{}
+	}
+	return ids
+}
+
+// maxLockDays is ten years. 0 is never.
+const maxLockDays = 3650
+
+// SetOutpostSpeed handles PUT /api/v1/admin/outposts/speed {kbps}: how fast files are
+// copied to all outposts together. 0: no limit.
+func (h *LinksHandler) SetOutpostSpeed(w http.ResponseWriter, r *http.Request) {
+	if !h.ready(w, r) {
+		return
+	}
+	var body struct {
+		Kbps int `json:"kbps"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		respond.BadRequest(w, r, "invalid request body")
+		return
+	}
+	if body.Kbps != 0 && (body.Kbps < 100 || body.Kbps > 100_000_000) {
+		respond.ValidationError(w, r, "kbps must be 0, or at least 100")
+		return
+	}
+	cfg := h.settings.Links(r.Context())
+	cfg.OutpostKbps = body.Kbps
+	if err := h.settings.SetLinks(r.Context(), cfg); err != nil {
+		respond.ServerError(w, r, h.logger, err, "save the speed for outposts")
+		return
+	}
+	h.record(r, audit.ActionSettingsUpdate, "outposts", map[string]any{"kbps": body.Kbps})
+	respond.NoContent(w)
+}
+
+// UpdateOutpost handles PATCH /api/v1/admin/outposts/{id}: its name here, who it is for,
+// when it locks, and what it may not keep. Taking an account off applies to the next
+// request the outpost makes.
 func (h *LinksHandler) UpdateOutpost(w http.ResponseWriter, r *http.Request) {
 	p, ok := h.outpost(w, r)
 	if !ok {
 		return
 	}
 	var body struct {
-		Label *string `json:"label"`
+		Label    *string      `json:"label"`
+		LockDays *int         `json:"lock_days"`
+		Withheld *[]uuid.UUID `json:"withheld"`
 		householdBody
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -250,6 +326,22 @@ func (h *LinksHandler) UpdateOutpost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body.LockDays != nil {
+		if *body.LockDays < 0 || *body.LockDays > maxLockDays {
+			respond.ValidationError(w, r, "lock_days must be between 0 and 3650")
+			return
+		}
+		if err := h.outposts.SetLockDays(r.Context(), p.ID, *body.LockDays); err != nil {
+			respond.ServerError(w, r, h.logger, err, "set when an outpost locks")
+			return
+		}
+	}
+	if body.Withheld != nil {
+		if err := h.outposts.SetWithheld(r.Context(), p.ID, orNone(*body.Withheld)); err != nil {
+			respond.ServerError(w, r, h.logger, err, "set what an outpost may keep")
+			return
+		}
+	}
 	if body.Label != nil {
 		var err error
 		if p, err = h.store.Update(r.Context(), p.ID, link.CleanName(*body.Label), orEmpty(p.Addresses)); err != nil {
@@ -257,7 +349,8 @@ func (h *LinksHandler) UpdateOutpost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	h.record(r, audit.ActionOutpostUpdate, p.ID.String(), map[string]any{"name": p.DisplayName(), "accounts": body.Accounts})
+	h.record(r, audit.ActionOutpostUpdate, p.ID.String(), map[string]any{"name": p.DisplayName(), "accounts": body.Accounts,
+		"lock_days": body.LockDays, "withheld": body.Withheld})
 	v, err := h.outpostsView(r.Context())
 	if err != nil {
 		respond.ServerError(w, r, h.logger, err, "list outposts")

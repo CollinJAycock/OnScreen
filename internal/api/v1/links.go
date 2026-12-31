@@ -300,7 +300,7 @@ func (h *LinksHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	cfg := settings.LinksConfig{Enabled: body.Enabled, Name: link.CleanName(body.Name), Accept: body.Accept,
-		Addresses: []string{}, MapPort: body.MapPort, ExternalPort: body.ExternalPort}
+		Addresses: []string{}, MapPort: body.MapPort, ExternalPort: body.ExternalPort, OutpostKbps: h.settings.Links(ctx).OutpostKbps}
 	if cfg.Enabled && cfg.Name == "" {
 		respond.Fail(w, r, http.StatusUnprocessableEntity, "LINK_NAME_REQUIRED", "links.nameRequired", nil)
 		return

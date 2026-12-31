@@ -2924,7 +2924,28 @@ export interface OutpostAccount {
 }
 
 /** A small server of this one in a household's home. */
-export type Outpost = LinkedServer & { accounts: OutpostAccount[] };
+export type Outpost = LinkedServer & {
+  accounts: OutpostAccount[];
+  /** It stops playing what it keeps after so many days without contact. 0: never. */
+  lock_days: number;
+  /** Libraries that it may not keep files from. */
+  withheld: string[];
+  /** What it last said about itself; empty before that. */
+  report: Partial<OutpostReport>;
+  reported_at?: string;
+};
+
+export interface OutpostReport {
+  titles: number;
+  bytes: number;
+  room: number;
+  waiting: number;
+  waiting_bytes: number;
+  /** It couldn't take over a change, or its disk is missing. */
+  problem: string;
+  problem_at: string;
+  followed: string;
+}
 
 export interface OutpostsView {
   /** An outpost could reach this server, so a setup code can be made. */
@@ -2933,6 +2954,95 @@ export interface OutpostsView {
   codes: (LinkInvite & { accounts: OutpostAccount[] })[];
   /** Who can be on an outpost: accounts, not profiles. */
   people: OutpostAccount[];
+  /** Libraries that an outpost can keep files from. */
+  libraries: { id: string; name: string; type: string }[];
+  /** How fast files are copied to all outposts together, in kbit/s. 0: no limit. */
+  kbps: number;
+}
+
+/** A title that an outpost keeps, or doesn't yet. */
+export interface ShelfTitle {
+  id: string;
+  title: string;
+  type: string;
+  /** The show or the artist. */
+  parent?: string;
+  season?: number;
+  number?: number;
+  year?: number;
+  size: number;
+  done: number;
+  pinned: boolean;
+  why?: string;
+  problem?: string;
+}
+
+export interface ShelfDevice {
+  id: string;
+  name: string;
+  label: string;
+  platform: string;
+  address: string;
+  seen_at: string;
+  /** What won't play on it without the main server. */
+  fails: ShelfTitle[];
+}
+
+export interface ShelfRules {
+  bytes: number | null;
+  from: number | null;
+  until: number | null;
+  kbps: number | null;
+}
+
+/** On an outpost: what it keeps, and its settings. */
+export interface Shelf {
+  kept: ShelfTitle[];
+  waiting: ShelfTitle[];
+  left: ShelfTitle[];
+  /** Kept titles that this account may not see. */
+  hidden: number;
+  hidden_bytes: number;
+  titles: number;
+  bytes: number;
+  room: number;
+  waiting_count: number;
+  waiting_bytes: number;
+  pins_left: number;
+  copying?: ShelfTitle;
+  active: boolean;
+  /** Bytes a second. */
+  speed: number;
+  /** Files aren't copied at this hour. */
+  paused: boolean;
+  rules: ShelfRules;
+  offline: boolean;
+  since?: string;
+  locked: boolean;
+  lock_days: number;
+  problem?: string;
+  converts?: { hd: number; uhd: number };
+  devices: ShelfDevice[];
+  caretaker: boolean;
+  main: string;
+  addresses?: string[];
+  /** Libraries whose new titles are kept for this account; null: can't be asked now. */
+  news: string[] | null;
+}
+
+export interface KeptState {
+  total: number;
+  kept: number;
+  waiting: boolean;
+  pinned: boolean;
+  can_pin: boolean;
+}
+
+/** On a main server: an outpost that this account is on. */
+export interface MyOutpost {
+  id: string;
+  name: string;
+  pinned: boolean;
 }
 
 export interface Household {
@@ -2952,13 +3062,34 @@ export interface OutpostStatus {
 export const outpostApi = {
   status: () => api.get<OutpostStatus>('/outpost/status'),
   connect: (body: { code: string; name?: string; address?: string }) => api.post<OutpostStatus>('/outpost/connect', body),
+  shelf: () => api.get<Shelf>('/outpost/shelf'),
+  setRules: (rules: ShelfRules) => api.put<void>('/outpost/rules', rules),
+  title: (id: string) => api.get<KeptState>(`/outpost/titles/${id}`),
+  pin: (id: string, on: boolean): Promise<KeptState> => (on ? api.put<KeptState>(`/outpost/pins/${id}`, {}) : api.delete(`/outpost/pins/${id}`).then(() => outpostApi.title(id))),
+  keepNew: (library: string, on: boolean) => (on ? api.put<void>(`/outpost/news/${library}`, {}) : api.delete(`/outpost/news/${library}`)),
+  labelDevice: (id: string, label: string) => api.patch<void>(`/outpost/devices/${id}`, { label }),
+  forgetDevice: (id: string) => api.delete(`/outpost/devices/${id}`),
+  setMain: (address: string) => api.put<void>('/outpost/main', { address }),
+  disconnect: () => api.delete('/outpost/main'),
+  newDisk: () => api.post<void>('/outpost/disk', {}),
+};
+
+/** What people want to have on their outposts, chosen on the main server. */
+export const myOutpostsApi = {
+  list: (kind: 'item' | 'playlist', id: string) => api.get<MyOutpost[]>(`/outposts?${kind}=${id}`),
+  pin: (outpost: string, kind: 'item' | 'playlist', id: string, on: boolean) => {
+    const path = `/outposts/${outpost}/pins/${kind}s/${id}`;
+    return on ? api.put<void>(path, {}) : api.delete(path);
+  },
 };
 
 export const outpostsApi = {
   get: () => api.get<OutpostsView>('/admin/outposts'),
   createCode: (household: Household) => api.post<LinkInvite & { code: string }>('/admin/outposts/codes', household),
   withdrawCode: (id: string) => api.delete(`/admin/outposts/codes/${id}`),
-  update: (id: string, body: { label?: string } & Partial<Household>) => api.patch<Outpost>(`/admin/outposts/${id}`, body),
+  update: (id: string, body: { label?: string; lock_days?: number; withheld?: string[] } & Partial<Household>) =>
+    api.patch<Outpost>(`/admin/outposts/${id}`, body),
+  setSpeed: (kbps: number) => api.put<void>('/admin/outposts/speed', { kbps }),
   remove: (id: string) => api.delete(`/admin/outposts/${id}`),
 };
 

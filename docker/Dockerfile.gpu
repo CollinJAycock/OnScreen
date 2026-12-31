@@ -88,8 +88,8 @@ FROM onscreen-ffmpeg:latest
 # state location consistent across both flavours. /var/backups/onscreen is
 # the scheduled-backup default output_dir, owner-only (see docker/Dockerfile).
 RUN groupadd -r onscreen && useradd -r -g onscreen onscreen \
- && mkdir -p /var/cache/onscreen /var/backups/onscreen \
- && chown -R onscreen:onscreen /var/cache/onscreen /var/backups/onscreen \
+ && mkdir -p /var/cache/onscreen /var/backups/onscreen /kept \
+ && chown -R onscreen:onscreen /var/cache/onscreen /var/backups/onscreen /kept \
  && chmod 0700 /var/backups/onscreen
 USER onscreen
 ENV CACHE_PATH=/var/cache/onscreen
