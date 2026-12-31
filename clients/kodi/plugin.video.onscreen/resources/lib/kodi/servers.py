@@ -96,7 +96,7 @@ def active(h, sec=BOX_SEC):
 def again(h):
     """Look for the box, whatever was found before."""
     if h.recall():
-        return keep(h, h.find())
+        return keep(h, h.find(bool(in_use())))
     if in_use():
         keep(h, False)  # signed out on the main server, which ends both
     return h.main

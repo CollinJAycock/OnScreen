@@ -35,6 +35,10 @@ from resources.lib.onscreen import api
 
 # The longest the add-on waits for the box before it uses the main server.
 FIND_SEC = 1.5
+# And while it is the server in use: it may only be busy.
+IN_USE_SEC = 3
+# Before the last report of a film: as long as the report itself may take.
+STILL_SEC = 10
 # What the box signs, before who asks, where, and the number it was asked with.
 PROOF = "onscreen outpost at home\n"
 SIGN_IN_TRIES = 20
@@ -247,13 +251,13 @@ class Home:
 
     # ── which one ──
 
-    def find(self):
+    def find(self, in_use=False):
         """True when the box can be used: there is a sign-in on both, and it
         answers. Without a box nothing is asked, and it costs no time."""
         box = self.stored()
         if not box or not self.same_person():
             return False
-        at = ask(box["addresses"], box["key"], self.person(), FIND_SEC)
+        at = ask(box["addresses"], box["key"], self.person(), IN_USE_SEC if in_use else FIND_SEC)
         if at:
             self.box.server_url = at
         return bool(at)
@@ -366,7 +370,7 @@ class Home:
         something goes there that belongs to it: after a change of network
         somebody else's device can have the address."""
         box = self.stored()
-        return bool(box and address and ask([address], box["key"], self.person(), FIND_SEC))
+        return bool(box and address and ask([address], box["key"], self.person(), STILL_SEC))
 
     # ── signing out ──
 

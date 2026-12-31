@@ -570,8 +570,8 @@ class Service:
         """Look whether the box is there. Not away from home, unless it has been
         found all the same (the main server goes by the public address)."""
         h = servers.servers(self.monitor.waitForAbort, self.run_notes)
-        away = self.run_notes.get("away") and not servers.in_use()
-        self.use(h, not away and h.find())
+        used = self.in_use()
+        self.use(h, not (self.run_notes.get("away") and not used) and h.find(bool(used)))
 
     def learn(self):
         """Ask the main server about the box, and sign in there."""
@@ -579,18 +579,25 @@ class Service:
         self.learn_at = time.monotonic() + LEARN_AGAIN_SEC
         h = servers.servers(self.monitor.waitForAbort, self.run_notes)
         found = h.learn()
-        if found is None or (self.run_notes.get("away") and servers.in_use()):
-            found = h.find()
+        used = self.in_use()
+        if found is None or (self.run_notes.get("away") and used):
+            found = h.find(bool(used))
         self.use(h, found)
         known = h.box.box_id and not found
         self.learn_at = time.monotonic() + (LEARN_AGAIN_SEC if known else LEARN_SEC)
+
+    def in_use(self):
+        """servers.in_use(), or what it was until somebody had to look again: a
+        box that is found again then was in use all the time."""
+        used = servers.in_use()
+        return self.used if used is None else used
 
     def use(self, h, box):
         """Go by what was found. To the box only while nothing plays: it waits
         until that's over."""
         self.checked = time.monotonic()
         self.check_at = self.checked + (CHECK_BOX_SEC if box else CHECK_MAIN_SEC)
-        self.waiting = bool(box and not servers.in_use() and self.player.isPlaying())
+        self.waiting = bool(box and not self.in_use() and self.player.isPlaying())
         if self.waiting:
             box = False
         if h.box.box_id or self.used is not None:
@@ -610,8 +617,9 @@ class Service:
         at = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(path).query))
         if "action" not in at:
             xbmc.executebuiltin("Container.Refresh")  # the menu, now the other server's
-        elif before:
+        elif before and ("b" in at or "id" not in at):
             # What's on the screen is on the box, which is gone: start over.
+            # A folder of the main server is still good.
             menu = root + ("?s=" + at["s"] if at.get("s") else "")
             xbmc.executebuiltin("Container.Update(%s,replace)" % menu)
 

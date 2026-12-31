@@ -88,10 +88,13 @@ function Home_CameFrom(msg as Object, address as String) as Boolean
 end function
 
 ' Which server to use now, "main" or "box". Without a box, or a sign-in on
-' both, nothing is asked, and it costs no time.
-function Home_Choose() as String
+' both, nothing is asked, and it costs no time. inUse: the box is the one in
+' use, and gets twice the time, because it may only be busy.
+function Home_Choose(inUse = false as Boolean) as String
     if not HomeBox_Usable() then return "main"
-    at = Home_Ask(HomeBox_Stored(), HomeBox_FindMs())
+    ms = HomeBox_FindMs()
+    if inUse then ms = 2 * ms
+    at = Home_Ask(HomeBox_Stored(), ms)
     if at = "" then return "main"
     Prefs_Set(Prefs_KeyIn(PrefsKeyServerUrl(), "box"), at)
     return "box"

@@ -326,6 +326,14 @@ class FileTokenStore:
     def clear(self):
         try:
             os.remove(self.path)
+        except PermissionError:
+            # Windows, while somebody reads it. It can be written all the same,
+            # and what is signed out mustn't stay.
+            try:
+                with open(self.path, "w", encoding="utf-8") as f:
+                    f.write("{}")
+            except OSError:
+                pass
         except OSError:
             pass
 

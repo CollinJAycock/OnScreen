@@ -3,7 +3,10 @@
   <section id="plugin.video.onscreen">
     <category id="server" label="30006" help="">
       <group id="1" label="30007">
+        <!-- Changed with "Change server…" below only, which also ends the
+             sign-in on the old one: the new one mustn't get to see it. -->
         <setting id="server_url" type="string" label="30001" help="30002">
+          <enable>false</enable>
           <level>0</level>
           <default/>
           <constraints>

@@ -21,6 +21,7 @@ const usual = {
   hangs: false, // it isn't, and there is nobody to say so
   mainUp: true, // the main server does
   late: 0, // how long either takes for the hub, in milliseconds
+  helloLate: 0, // and the box to say that it is the one
   speed: 1, // how much faster time goes by while something waits for an answer
   key: KEY, // what the server at the box's address proves with
   ip: '192.168.1.20', // where its answers come from
@@ -83,7 +84,7 @@ globalThis.rokuServe = ({ method, url, headers, body }) => {
   }
   if (u.pathname === '/api/v1/outpost/hello') {
     const text = ['onscreen outpost at home', u.searchParams.get('person'), u.searchParams.get('at'), u.searchParams.get('nonce')].join('\n');
-    return { ...ok({ proof: createHmac('sha256', Buffer.from(state.key, 'hex')).update(text).digest('hex') }), ip: state.ip };
+    return { ...ok({ proof: createHmac('sha256', Buffer.from(state.key, 'hex')).update(text).digest('hex') }), ip: state.ip, late: state.helloLate };
   }
   if (u.pathname === '/api/v1/auth/pair/code') return ok({ pin: '123456', device_token: 'device', on_main: state.onMain }, 201);
   if (u.pathname === '/api/v1/auth/pair/poll') return ++polls < 2 || !state.approved ? { code: 202, body: '{"status":"pending"}' } : ok(pair(state.signsIn, 1));

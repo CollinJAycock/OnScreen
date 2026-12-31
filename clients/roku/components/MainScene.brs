@@ -435,6 +435,7 @@ sub chooseServer(onlyHome = false as Boolean)
     m.chooseHome = onlyHome
     m.chooseTask = createObject("roSGNode", "HomeTask")
     m.chooseTask.job = "choose"
+    m.chooseTask.inUse = (Prefs_Slot() = "box")
     m.chooseTask.observeField("state", "onServerChosen")
     m.chooseTask.control = "RUN"
 end sub
@@ -480,6 +481,9 @@ end function
 
 sub onServerSilent(evt as Object)
     if evt.getData() <> Prefs_Slot() or HomeBox_Stored() = invalid then return
+    ' Under the player, with the box to be looked for at Home anyway: the title
+    ' page after it shows whether the server is back.
+    if isPlaying() and m.homeWaiting = "home" then return
     m.homeWaiting = "any"
     reconsider()
 end sub

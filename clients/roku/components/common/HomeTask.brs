@@ -8,7 +8,7 @@ sub runHome()
         m.top.told = out.told
         m.top.usable = out.usable
     else
-        m.top.slot = Home_Choose()
+        m.top.slot = Home_Choose(m.top.inUse)
     end if
     m.top.control = "DONE"
 end sub

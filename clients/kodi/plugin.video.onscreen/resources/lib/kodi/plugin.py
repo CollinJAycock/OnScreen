@@ -486,6 +486,8 @@ class Router:
         now = auth.ask_server(common.server_url(), leave)
         if old:
             servers.look_again()
+            if old[0].signed_in():
+                common.notify(common.t("signed_out"))
         if now:
             xbmc.executebuiltin("Container.Refresh")
         for c in old:

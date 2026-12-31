@@ -4,8 +4,9 @@
     MainScene runs it and acts on the answer:
 
       job "choose": which server to use now. Asks the box that is known
-        already, for a second and a half at most; `slot` is "box" when it
-        proved to be the one, else "main".
+        already, for a second and a half at most, or three when it is the
+        one in use (`inUse`); `slot` is "box" when it proved to be the one,
+        else "main".
       job "learn": asks the main server where the box is and signs in there;
         `usable` is true when it can be used from now on. `told` goes in and
         comes out: whether the main server has heard since the channel was
@@ -16,6 +17,7 @@
     <interface>
         <field id="job" type="string" value="choose" />
         <field id="slot" type="string" value="main" />
+        <field id="inUse" type="boolean" value="false" />
         <field id="usable" type="boolean" value="false" />
         <field id="told" type="boolean" value="false" />
     </interface>

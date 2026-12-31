@@ -57,7 +57,7 @@ def ask_server(default="", leave=None):
         for url in candidates:
             resp = common.client(url).check_server()
             if resp.ok and isinstance(resp.data, dict):
-                if leave and url != default:
+                if leave and url.lower() != default.lower():
                     leave()
                 common.addon().setSetting("server_url", url)
                 return url

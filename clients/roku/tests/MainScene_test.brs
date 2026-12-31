@@ -200,6 +200,13 @@ sub testSlow()
     runBool("a slow box is asked whether it's there", asked("hello") > 0, true)
     runStr("it is: nothing changes", screen(scene) + using(), "DetailScenebox")
 
+    ' It's busy, and takes a while for that too.
+    m.house.Set("helloLate", 2000)
+    request()
+    m.house.RunTasks()
+    runStr("a busy box is still there", screen(scene) + using(), "DetailScenebox")
+    m.house.Set("helloLate", 0)
+
     m.house.Set("late", 2000)
     m.house.Clear()
     request()
@@ -296,6 +303,21 @@ sub testDeepLink()
     scene.deepLink = { contentId: id, mediaType: "series" }
     m.house.RunTasks()
     runStr("nor does what waited for the film", screen(scene) + using(), "DetailScenemain")
+
+    ' The main server misses an answer during the film of a link, and is back.
+    scene = launch()
+    m.house.RunTasks()
+    scene.deepLink = { contentId: id, mediaType: "movie" }
+    m.house.Set("mainUp", false)
+    request()
+    m.house.Set("mainUp", true)
+    m.house.Press(scene, "back")
+    m.house.RunTasks()
+    runStr("after the film its title stays", screen(scene) + using(), "DetailScenemain")
+    m.house.Set("mainUp", false)
+    request()
+    m.house.RunTasks()
+    runStr("unless the main server is gone", screen(scene) + using(), "HomeScenebox")
 end sub
 
 ' The box was away for a moment, and is back.

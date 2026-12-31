@@ -87,6 +87,7 @@ def two(monkeypatch):
     # The fake servers are on this computer, which is no address in a home.
     monkeypatch.setattr(home, "_AT_HOME", home._AT_HOME + (ipaddress.ip_network("127.0.0.0/8"),))
     monkeypatch.setattr(home, "FIND_SEC", 0.5)
+    monkeypatch.setattr(home, "IN_USE_SEC", 1)
     p = Pair()
     yield p
     p.main.close()
@@ -483,6 +484,28 @@ def test_a_new_pair_is_stored_while_somebody_reads_the_file(tmp_path, monkeypatc
     assert refused and store.load()["refresh_token"] == "refresh-anna-2"
 
 
+def test_a_box_that_is_in_use_may_be_busy(two, monkeypatch):
+    h = signed_in(two)
+    assert h.learn()
+    hello = two.box.routes[("GET", "/api/v1/outpost/hello")]
+
+    def slowly(req):
+        time.sleep(0.7)
+        return hello(req)
+
+    two.box.routes[("GET", "/api/v1/outpost/hello")] = slowly
+    assert not h.find() and h.find(in_use=True) and h.still_at(two.box.url)
+
+
+def test_signing_out_while_somebody_reads_the_file(tmp_path):
+    """Windows refuses to delete a file that is open."""
+    store = api.FileTokenStore(str(tmp_path / "auth.json"))
+    store.save(pair("anna"))
+    with open(store.path, encoding="utf-8"):
+        store.clear()
+    assert store.load() == {}
+
+
 def test_signed_out_on_the_main_server_is_signed_out_on_the_box(two):
     h = signed_in(two)
     h.learn()
@@ -735,6 +758,15 @@ def test_change_server_leaves_the_box(at_home, two, server):
     assert h.stored() is None and h.box.store.load() == {}
 
 
+def test_the_same_address_again_changes_nothing(at_home, two):
+    from resources.lib.kodi import common
+
+    two.main.routes[("GET", "/api/v1/system/capabilities")] = (200, {"data": {"features": {}}})
+    at_home["gui"].answers["input"].append(two.main.url.replace("http", "HTTP"))
+    run("action=server")
+    assert common.token_store().load() and not two.asked(two.main, "/api/v1/auth/logout")
+
+
 def test_what_is_kept_is_readable_by_its_owner_only(at_home, two):
     import os
     import stat
@@ -869,6 +901,28 @@ def test_starts_over_after_the_film_when_the_box_went_during_it(svc, two):
     svc.player.is_playing = False
     svc.look()
     assert svc.kodi["xbmc"].builtins == ["Container.Update(%s?s=video,replace)" % BASE]
+
+
+def test_a_folder_of_the_main_server_stays_when_the_box_goes(svc, two):
+    svc.look()
+    due(svc)
+    svc.kodi["xbmc"].builtins.clear()
+    svc.kodi["xbmc"].info_labels["Container.FolderPath"] = BASE + "?action=children&id=s1&s=video"
+    two.key = "ab" * 32
+    svc.learn_at, svc.check_at = float("inf"), 0
+    svc.look()
+    assert svc.used == "" and svc.kodi["xbmc"].builtins == []
+
+
+def test_another_address_under_a_film_from_the_box_changes_nothing(svc, two):
+    from resources.lib.kodi import servers
+
+    svc.look()
+    due(svc)
+    svc.player.is_playing = True
+    svc.kodi["xbmc"].ip_address = "192.168.1.77"
+    svc.look()
+    assert servers.in_use() == "o1" and not svc.waiting
 
 
 def test_nothing_goes_to_another_server_at_the_address_of_the_box(svc, two):
