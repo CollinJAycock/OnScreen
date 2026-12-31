@@ -640,27 +640,29 @@ type NotificationAgent struct {
 }
 
 type Outpost struct {
-	LinkID     uuid.UUID          `json:"link_id"`
-	LockDays   int32              `json:"lock_days"`
-	Report     []byte             `json:"report"`
-	ReportedAt pgtype.Timestamptz `json:"reported_at"`
+	LinkID      uuid.UUID          `json:"link_id"`
+	LockDays    int32              `json:"lock_days"`
+	Report      []byte             `json:"report"`
+	ReportedAt  pgtype.Timestamptz `json:"reported_at"`
+	HistoryTold int64              `json:"history_told"`
 }
 
 type OutpostBox struct {
-	One          bool               `json:"one"`
-	LockDays     int32              `json:"lock_days"`
-	ContactAt    pgtype.Timestamptz `json:"contact_at"`
-	AwaySeconds  int64              `json:"away_seconds"`
-	LimitBytes   *int64             `json:"limit_bytes"`
-	FromMinute   *int16             `json:"from_minute"`
-	UntilMinute  *int16             `json:"until_minute"`
-	Kbps         *int32             `json:"kbps"`
-	Speed        []byte             `json:"speed"`
-	DiskID       string             `json:"disk_id"`
-	ClockFix     time.Duration      `json:"clock_fix"`
-	ClockAt      pgtype.Timestamptz `json:"clock_at"`
-	HistorySent  int64              `json:"history_sent"`
-	HistoryHeard int64              `json:"history_heard"`
+	One           bool               `json:"one"`
+	LockDays      int32              `json:"lock_days"`
+	ContactAt     pgtype.Timestamptz `json:"contact_at"`
+	AwaySeconds   int64              `json:"away_seconds"`
+	LimitBytes    *int64             `json:"limit_bytes"`
+	FromMinute    *int16             `json:"from_minute"`
+	UntilMinute   *int16             `json:"until_minute"`
+	Kbps          *int32             `json:"kbps"`
+	Speed         []byte             `json:"speed"`
+	DiskID        string             `json:"disk_id"`
+	ClockFix      time.Duration      `json:"clock_fix"`
+	ClockAt       pgtype.Timestamptz `json:"clock_at"`
+	HistorySent   int64              `json:"history_sent"`
+	HistoryHeard  int64              `json:"history_heard"`
+	HistoryRepeat int64              `json:"history_repeat"`
 }
 
 type OutpostDevice struct {

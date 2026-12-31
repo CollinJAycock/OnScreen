@@ -11,10 +11,22 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Reading and taking over personal changes. Both servers have the same tables, so they do
 // it the same way. (Plain SQL, since the statements are put together for each kind.)
+
+// swapTx runs one step of the exchange. Without the compiler of PostgreSQL: it takes a
+// second to prepare the long question below, which is answered in a twentieth of that.
+func swapTx(ctx context.Context, pool *pgxpool.Pool, f func(tx pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL jit = off`); err != nil {
+			return err
+		}
+		return f(tx)
+	})
+}
 
 // onlyOne waits until nobody else exchanges changes over a link, for this transaction.
 func onlyOne(ctx context.Context, tx pgx.Tx, link uuid.UUID) error {
@@ -23,12 +35,25 @@ func onlyOne(ctx context.Context, tx pgx.Tx, link uuid.UUID) error {
 }
 
 // numberChanges gives every new change a number, and returns the highest one there is.
-// The caller holds a transaction, and until it ends nobody else hands out any: whoever
-// reads up to a number has seen all below it.
-func numberChanges(ctx context.Context, tx pgx.Tx) (int64, error) {
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('onscreen personal changes'))`); err != nil {
-		return 0, err
-	}
+// Only one at a time hands them out, so that whoever reads up to that number has seen all
+// below it. In a transaction of its own, since people who are watching wait for it.
+func numberChanges(ctx context.Context, pool *pgxpool.Pool) (last int64, err error) {
+	err = swapTx(ctx, pool, func(tx pgx.Tx) error {
+		if err := onlyNumberer(ctx, tx); err != nil {
+			return err
+		}
+		last, err = numberNew(ctx, tx)
+		return err
+	})
+	return last, err
+}
+
+func onlyNumberer(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('onscreen personal changes'))`)
+	return err
+}
+
+func numberNew(ctx context.Context, tx pgx.Tx) (int64, error) {
 	// One that is being written gets its number next time.
 	if _, err := tx.Exec(ctx, `
 		WITH new AS MATERIALIZED (
@@ -47,10 +72,11 @@ const nilID = `'00000000-0000-0000-0000-000000000000'::uuid`
 
 // In both, $1 is the link.
 //
-// changesSince are the changes of $2 with a number above $3, the first $4 of them.
+// changesSince are the changes of $2 with a number above $3 and up to $5, the first $4 of
+// them.
 const changesSince = `
 	SELECT c.user_id, c.kind, c.own_id, c.title_id, c.seq
-	FROM personal_changes c WHERE c.seq > $3::bigint AND c.user_id = ANY ($2::uuid[])
+	FROM personal_changes c WHERE c.seq > $3::bigint AND c.seq <= $5::bigint AND c.user_id = ANY ($2::uuid[])
 	ORDER BY c.seq LIMIT $4::int`
 
 // allChanges are the $4 things after the place $5 to $8 that $2 have changed since ever.
@@ -78,15 +104,49 @@ var allChanges = `
 // readChanges says what the changes in keys are now. title is how the other side calls a
 // title, NULL when it doesn't know it; with is what that needs, a list of WITH queries.
 //
+// Titles of a playlist come with the playlist, marked as extra: it may be far away in the
+// order, and the other side can't store them without it.
+//
 // The time of an event isn't known from its key alone, so that all of its partitions are
 // looked at, by their index.
 //
 // Drop those that are nothing for the other side only after looking where the page ends.
-func readChanges(ctx context.Context, tx pgx.Tx, with, keys, title string, args ...any) ([]change, []int64, error) {
+func readChanges(ctx context.Context, tx pgx.Tx, with, keys, title string, args ...any) ([]change, error) {
 	rows, err := tx.Query(ctx, `
-		WITH `+with+`k AS MATERIALIZED (`+keys+`)
-		SELECT k.user_id, k.kind, k.own_id, k.title_id, CASE WHEN k.title_id = `+nilID+` THEN k.title_id ELSE `+title+` END, k.seq,
+		WITH `+with+`asked AS MATERIALIZED (`+keys+`), k AS (
+		    SELECT user_id, kind, own_id, title_id, seq, false AS extra FROM asked
+		    UNION ALL
+		    SELECT DISTINCT a.user_id, 'list', a.own_id, `+nilID+`, a.seq * 0, true FROM asked a
+		    WHERE a.kind = 'listed' AND NOT EXISTS (SELECT 1 FROM asked l WHERE l.kind = 'list' AND l.own_id = a.own_id)
+		)
+		SELECT k.user_id, k.kind, k.own_id, k.title_id, CASE WHEN k.title_id = `+nilID+` THEN k.title_id ELSE `+title+` END, k.seq, k.extra,
 		       COALESCE(c.changed_at, v.at), v.at IS NULL, COALESCE(v.value, '{}')
+		`+changeValues+`
+		ORDER BY k.extra DESC, k.seq, k.kind COLLATE "C", k.own_id, k.title_id, k.user_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []change
+	for rows.Next() {
+		var c change
+		var theirs pgtype.UUID
+		var at pgtype.Timestamptz
+		var value []byte
+		if err := rows.Scan(&c.Person, &c.Kind, &c.Own, &c.Title, &theirs, &c.nr, &c.extra, &at, &c.Gone, &value); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(value, &c.what); err != nil {
+			return nil, err
+		}
+		c.At, c.theirs, c.unknown = at.Time, theirs.Bytes, !theirs.Valid
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// changeValues are the values of the changes in k: v.at is NULL for what isn't there.
+const changeValues = `
 		FROM k
 		LEFT JOIN personal_changes c ON (c.user_id, c.kind, c.own_id, c.title_id) = (k.user_id, k.kind, k.own_id, k.title_id)
 		LEFT JOIN LATERAL (
@@ -112,32 +172,16 @@ func readChanges(ctx context.Context, tx pgx.Tx, with, keys, title string, args 
 		    UNION ALL
 		    SELECT i.added_at, jsonb_build_object('place', i.position, 'created', i.added_at)
 		    FROM collection_items i JOIN collections l ON l.id = i.collection_id WHERE k.kind = 'listed' AND l.id = k.own_id AND l.user_id = k.user_id AND l.type = 'playlist' AND i.media_item_id = k.title_id
-		) v ON true
-		ORDER BY k.seq, k.kind COLLATE "C", k.own_id, k.title_id, k.user_id`, args...)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
-	var out []change
-	var seqs []int64
-	for rows.Next() {
-		var c change
-		var title pgtype.UUID
-		var at pgtype.Timestamptz
-		var seq int64
-		var value []byte
-		if err := rows.Scan(&c.Person, &c.Kind, &c.Own, &c.Title, &title, &seq, &at, &c.Gone, &value); err != nil {
-			return nil, nil, err
+		) v ON true`
+
+// wasAsked is how many of the changes that were read were asked for, and the last of them.
+func wasAsked(cs []change) (n int, last change) {
+	for _, c := range cs {
+		if !c.extra {
+			n, last = n+1, c
 		}
-		if err := json.Unmarshal(value, &c.what); err != nil {
-			return nil, nil, err
-		}
-		c.At = at.Time
-		c.unknown = !title.Valid
-		c.theirs = title.Bytes
-		out, seqs = append(out, c), append(seqs, seq)
 	}
-	return out, seqs, rows.Err()
+	return n, last
 }
 
 // nothing: neither side learns of titles that the other one doesn't have. And an event that
@@ -160,6 +204,7 @@ type playedThere struct {
 	person, title      uuid.UUID
 	position, duration int64
 	at                 time.Time
+	again              bool // they had finished it a moment before
 }
 
 type markedThere struct {
@@ -277,32 +322,45 @@ func asJSON(cs []change) string {
 	return string(b)
 }
 
-// ownLists leaves out playlists that belong to somebody else, or aren't here.
+// ownLists leaves out playlists that belong to somebody else, or aren't here. One that was
+// deleted stays so, on both sides, whatever somebody did with it elsewhere: what was on it
+// isn't there any more.
 func ownLists(ctx context.Context, tx pgx.Tx, cs []change, kind string) ([]change, error) {
 	if len(cs) == 0 {
 		return nil, nil
 	}
-	ids := make([]uuid.UUID, len(cs))
+	ids, owners := make([]uuid.UUID, len(cs)), make([]uuid.UUID, len(cs))
 	for i, c := range cs {
-		ids[i] = c.Own
+		ids[i], owners[i] = c.Own, c.Person
 	}
-	rows, err := tx.Query(ctx, `SELECT id, user_id, type FROM collections WHERE id = ANY ($1)`, ids)
+	rows, err := tx.Query(ctx, `
+		SELECT x.id, l.user_id, COALESCE(l.type, ''), c.changed_at FROM (SELECT DISTINCT unnest($1::uuid[]) AS id) x
+		LEFT JOIN collections l ON l.id = x.id
+		LEFT JOIN personal_changes c ON c.kind = 'list' AND c.own_id = x.id AND c.user_id = ANY ($2::uuid[]) AND (l.user_id IS NULL OR l.user_id = c.user_id)
+		WHERE l.id IS NOT NULL OR c.own_id IS NOT NULL`, ids, owners)
 	if err != nil {
 		return nil, err
 	}
 	type list struct {
 		owner pgtype.UUID
-		kind  string
+		kind  string // "": deleted
+		noted pgtype.Timestamptz
 	}
 	have := map[uuid.UUID]list{}
 	var id uuid.UUID
 	var l list
-	if _, err := pgx.ForEachRow(rows, []any{&id, &l.owner, &l.kind}, func() error { have[id] = l; return nil }); err != nil {
+	if _, err := pgx.ForEachRow(rows, []any{&id, &l.owner, &l.kind, &l.noted}, func() error { have[id] = l; return nil }); err != nil {
 		return nil, err
 	}
+	for i, c := range cs { // so that it counts as the later one
+		if l := have[c.Own]; kind == kindList && c.Gone && l.kind != "" && l.noted.Valid && !c.At.After(l.noted.Time) {
+			cs[i].At = l.noted.Time.Add(time.Microsecond)
+		}
+	}
 	return slices.DeleteFunc(cs, func(c change) bool {
-		l, here := have[c.Own]
-		if here && (!l.owner.Valid || uuid.UUID(l.owner.Bytes) != c.Person) {
+		l, known := have[c.Own]
+		here := l.kind != ""
+		if here && (!l.owner.Valid || uuid.UUID(l.owner.Bytes) != c.Person) || known && !here && !c.Gone {
 			return true
 		}
 		if kind == kindListed {
@@ -415,9 +473,20 @@ func takeEvents(ctx context.Context, tx pgx.Tx, cs []change, on bool, out *taken
 	}
 	fresh := slices.DeleteFunc(slices.Clone(cs), func(c change) bool { return !slices.Contains(added, c.Own) })
 	out.matters = out.matters || len(fresh) > 0
+	rows, err = tx.Query(ctx, incoming+`
+		SELECT own FROM i WHERE event = 'stop' AND EXISTS (
+		    SELECT 1 FROM watch_events e WHERE e.user_id = i.person AND e.media_id = i.title AND e.event_type IN ('stop', 'scrobble') AND e.id <> i.own
+		       AND e.occurred_at <= i.at AND e.occurred_at > i.at - interval '30 minutes' AND e.position_ms >= 0.8 * e.duration_ms)`, asJSON(fresh))
+	if err != nil {
+		return err
+	}
+	again, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return err
+	}
 	for _, c := range fresh {
 		if c.Event == "stop" {
-			out.plays = append(out.plays, playedThere{c.Person, c.Title, c.Position, c.Duration, c.At})
+			out.plays = append(out.plays, playedThere{c.Person, c.Title, c.Position, c.Duration, c.At, slices.Contains(again, c.Own)})
 		}
 	}
 	if !on || len(fresh) == 0 {

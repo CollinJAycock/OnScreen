@@ -57,6 +57,10 @@ type change struct {
 	// Only while reading: the title's id on the other side, unless unknown.
 	theirs  uuid.UUID
 	unknown bool
+	// nr is its place in the request, or its number while reading. extra: it is only
+	// there because others need it.
+	nr    int64
+	extra bool
 }
 
 // what is a change's value. Which fields there are depends on its kind.
@@ -97,6 +101,8 @@ type usedTime struct {
 type historyRequest struct {
 	Changes []change   `json:"changes,omitempty"`
 	Used    []usedTime `json:"used,omitempty"`
+	// Repeat: the main server had these before it was restored, so it tells nobody.
+	Repeat bool `json:"repeat,omitempty"`
 	// After is the Next of an earlier reply. nil: nothing is asked for.
 	After *int64 `json:"after,omitempty"`
 
@@ -107,7 +113,10 @@ type historyRequest struct {
 
 type historyReply struct {
 	// Now is the main server's clock. The outpost's can be wrong.
-	Now     time.Time  `json:"now"`
+	Now time.Time `json:"now"`
+	// Refused are the places of those of the request's changes that can't be stored now,
+	// but perhaps later.
+	Refused []int64    `json:"refused,omitempty"`
 	Changes []change   `json:"changes,omitempty"`
 	Used    []usedTime `json:"used,omitempty"`
 	Next    int64      `json:"next,omitempty"`
@@ -139,13 +148,13 @@ var (
 	playDecisions = []string{"directPlay", "directStream", "remux", "transcode"}
 )
 
-// cleanChanges drops what can't be, and keeps the latest of what is there twice. Nothing
-// is later than now, give or take clockSlack.
+// cleanChanges drops what can't be, and keeps the latest of what is there twice. What is
+// later than now, by more than clockSlack, was now.
 func cleanChanges(in []change, now time.Time) []change {
-	now = now.Add(clockSlack)
 	at := map[changeKey]int{}
 	out := make([]change, 0, min(len(in), maxChanges))
-	for _, c := range first(in, maxChanges) {
+	for i, c := range first(in, 2*maxChanges) {
+		c.nr = int64(i)
 		if !c.clean(now) {
 			continue
 		}
@@ -163,7 +172,7 @@ func cleanChanges(in []change, now time.Time) []change {
 
 func (c *change) clean(now time.Time) bool {
 	ok := func(t *time.Time) bool {
-		if t.After(now) {
+		if t.After(now.Add(clockSlack)) {
 			*t = now
 		}
 		// What a database can hold, and what these times can mean.

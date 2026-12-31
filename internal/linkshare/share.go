@@ -80,13 +80,15 @@ type allowance struct {
 	// what is in each. One at a time, with
 	// a rest twice as long as it took.
 	lists chan struct{}
+	// changes limits what an outpost can have stored about its people.
+	changes *rate.Limiter
 }
 
 func newAllowance() *allowance {
 	return &allowance{
 		rate: rate.NewLimiter(30, 100), slots: make(chan struct{}, 4), signIns: rate.NewLimiter(1, 10),
 		pictures: rate.NewLimiter(20, 60), pictureSlots: make(chan struct{}, max(1, min(2, runtime.GOMAXPROCS(0)/2))),
-		lists: make(chan struct{}, 1), copies: make(chan struct{}, 2),
+		lists: make(chan struct{}, 1), copies: make(chan struct{}, 2), changes: rate.NewLimiter(changesPerSecond, changesAtOnce),
 	}
 }
 

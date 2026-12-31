@@ -38,9 +38,11 @@ func (q *Queries) AskedAbout(ctx context.Context, userID uuid.UUID) error {
 }
 
 const askedAboutTitles = `-- name: AskedAboutTitles :exec
-UPDATE link_items SET history = true WHERE item_id = ANY ($1::uuid[])
+WITH asked AS (UPDATE link_items SET history = true WHERE item_id = ANY ($1::uuid[]))
+UPDATE personal_changes SET seq = NULL WHERE seq = -1 AND title_id = ANY ($1::uuid[])
 `
 
+// And what the main server didn't take while they were away is sent now.
 func (q *Queries) AskedAboutTitles(ctx context.Context, ids []uuid.UUID) error {
 	_, err := q.db.Exec(ctx, askedAboutTitles, ids)
 	return err
@@ -59,6 +61,23 @@ type BeginHistoryParams struct {
 // Nobody was asked about yet: that is done now, for all titles that are here.
 func (q *Queries) BeginHistory(ctx context.Context, arg BeginHistoryParams) error {
 	_, err := q.db.Exec(ctx, beginHistory, arg.LinkID, arg.Heard)
+	return err
+}
+
+const beginRepeat = `-- name: BeginRepeat :exec
+WITH box AS (UPDATE outpost_box SET history_heard = $1::bigint, history_repeat = $2::bigint)
+UPDATE outpost_people SET history_at = NULL
+`
+
+type BeginRepeatParams struct {
+	Heard int64 `json:"heard"`
+	UpTo  int64 `json:"up_to"`
+}
+
+// The main server was restored from a backup, so both say everything again. This is the
+// half about the main server; the other one is in Diary.repeat.
+func (q *Queries) BeginRepeat(ctx context.Context, arg BeginRepeatParams) error {
+	_, err := q.db.Exec(ctx, beginRepeat, arg.Heard, arg.UpTo)
 	return err
 }
 
@@ -170,21 +189,29 @@ func (q *Queries) ListTitlesToAskAbout(ctx context.Context, arg ListTitlesToAskA
 	return items, nil
 }
 
-const repeatHistory = `-- name: RepeatHistory :exec
-WITH box AS (UPDATE outpost_box SET history_sent = 0, history_heard = $1),
-     people AS (UPDATE outpost_people SET history_at = NULL)
-UPDATE personal_changes SET seq = NULL
+const parkChanges = `-- name: ParkChanges :exec
+UPDATE personal_changes SET seq = -1 WHERE seq = ANY ($1::bigint[])
 `
 
-// The main server was restored from a backup: both say everything again.
-func (q *Queries) RepeatHistory(ctx context.Context, heard int64) error {
-	_, err := q.db.Exec(ctx, repeatHistory, heard)
+// The main server doesn't take these right now. One that changed meanwhile has no number,
+// and is sent anyway.
+func (q *Queries) ParkChanges(ctx context.Context, seqs []int64) error {
+	_, err := q.db.Exec(ctx, parkChanges, seqs)
+	return err
+}
+
+const retryParkedChanges = `-- name: RetryParkedChanges :exec
+UPDATE personal_changes SET seq = NULL WHERE seq = -1
+`
+
+func (q *Queries) RetryParkedChanges(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, retryParkedChanges)
 	return err
 }
 
 const saveHistoryPlace = `-- name: SaveHistoryPlace :exec
 WITH box AS (UPDATE outpost_box SET history_sent = $1::bigint, history_heard = $2::bigint)
-DELETE FROM personal_changes WHERE kind = 'event' AND seq <= $1::bigint
+DELETE FROM personal_changes WHERE kind = 'event' AND seq BETWEEN 1 AND $1::bigint
 `
 
 type SaveHistoryPlaceParams struct {

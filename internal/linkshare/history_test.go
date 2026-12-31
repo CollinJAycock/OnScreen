@@ -54,9 +54,11 @@ func TestCleanChanges(t *testing.T) {
 		}
 	}
 	c := ok(change{Kind: kindProgress, Title: film, At: later, what: what{Position: -5, Duration: -1, Client: "a\nb", Played: &later, Finished: &later, Mark: "watched", Marked: &later}})[0]
-	latest := now.Add(clockSlack)
-	if !c.At.Equal(latest) || !c.Played.Equal(latest) || !c.Finished.Equal(latest) || !c.Marked.Equal(latest) || c.Position != 0 || c.Duration != 0 || c.Client != "a b" {
+	if !c.At.Equal(now) || !c.Played.Equal(now) || !c.Finished.Equal(now) || !c.Marked.Equal(now) || c.Position != 0 || c.Duration != 0 || c.Client != "a b" {
 		t.Errorf("something later than now, or less than nothing: %+v", c)
+	}
+	if soon := now.Add(clockSlack / 2); !ok(change{Kind: kindFavorite, Title: film, At: soon})[0].At.Equal(soon) {
+		t.Error("a clock that is a bit ahead is corrected, so that the two sides have two times")
 	}
 	twice := cleanChanges([]change{
 		{Person: who, Kind: kindRating, Title: film, At: before, what: what{Score: 1}},

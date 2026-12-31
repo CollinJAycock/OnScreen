@@ -34,6 +34,7 @@ type diary struct {
 	films map[string]uuid.UUID
 	plays []string // what the main server was told, for Trakt and the others
 	marks []string
+	told  int
 }
 
 func newDiary(t *testing.T, films ...string) *diary {
@@ -43,14 +44,14 @@ func newDiary(t *testing.T, films ...string) *diary {
 		return query[string](t, p, `SELECT `+map[string]string{"users": "username", "media_items": "title"}[table]+` FROM `+table+` WHERE id = $1`, id)
 	}
 	x.wire.share.WithHistory(History{Pool: x.main(),
-		Played: func(who uuid.UUID, plays []Play) {
+		Told: func(who uuid.UUID, plays []Play, marks []Mark) {
+			x.told++
 			for _, p := range plays {
-				x.plays = append(x.plays, fmt.Sprintf("%s %s %s/%s %s", name(x.main(), "users", who), name(x.main(), "media_items", p.Title), p.Position, p.Duration, ago(p.At)))
+				x.plays = append(x.plays, fmt.Sprintf("%s %s %s/%s %s%s", name(x.main(), "users", who), name(x.main(), "media_items", p.Title), p.Position, p.Duration, ago(p.At),
+					map[bool]string{true: " again"}[p.Again]))
 			}
-		},
-		Marked: func(who uuid.UUID, titles []uuid.UUID, at time.Time) {
-			for _, id := range titles {
-				x.marks = append(x.marks, fmt.Sprintf("%s %s %s", name(x.main(), "users", who), name(x.main(), "media_items", id), ago(at)))
+			for _, m := range marks {
+				x.marks = append(x.marks, fmt.Sprintf("%s %s %s", name(x.main(), "users", who), name(x.main(), "media_items", m.Title), ago(m.At)))
 			}
 		}})
 	for _, f := range films {
@@ -696,11 +697,11 @@ func TestHistory_TitlesComeAndGo(t *testing.T) {
 	if got := main.has(); got != was {
 		t.Errorf("somebody left, and with them went what they did:\n%s\nbefore:\n%s", got, was)
 	}
-	if n := query[int](t, x.main(), `SELECT count(*) FROM personal_changes WHERE user_id = $1`, x.people["stranger"]); n != 0 {
-		t.Errorf("%d changes of somebody who left are noted", n)
-	}
-	main.like("stranger", "Alien", true)
-	if n := query[int](t, x.main(), `SELECT count(*) FROM personal_changes WHERE user_id = $1`, x.people["stranger"]); n != 0 {
+	x.exec(x.main(), `INSERT INTO users (username) VALUES ('nobody')`)
+	x.people["nobody"] = query[uuid.UUID](t, x.main(), `SELECT id FROM users WHERE username = 'nobody'`)
+	main.like("nobody", "Alien", true)
+	main.watch("nobody", "Alien", "stop", 50)
+	if n := query[int](t, x.main(), `SELECT count(*) FROM personal_changes WHERE user_id = $1`, x.people["nobody"]); n != 0 {
 		t.Error("what somebody without an outpost does is noted")
 	}
 }
@@ -818,7 +819,7 @@ func TestHistory_TwoOutposts(t *testing.T) {
 	home.like("anna", "Brazil", false)
 	home.remove(list, "Alien")
 	x.swapAll()
-	if got := strings.Join(hears(), ", "); got != "anna favorite true, anna listed true" {
+	if got := strings.Join(hears(), ", "); got != "anna favorite true, anna list false, anna listed true" { // a title comes with its playlist
 		t.Errorf("and later: %s", got)
 	}
 	x.swapAll()
@@ -827,28 +828,264 @@ func TestHistory_TwoOutposts(t *testing.T) {
 	}
 }
 
-// A main server that was restored from a backup gets back what it doesn't know any more.
+// A main server that was restored from a backup gets back what it doesn't know any more:
+// also what was sent long ago, and what was done there. It notices however much was done
+// since, and tells Trakt and the others only what they haven't heard.
 func TestHistory_RestoredFromABackup(t *testing.T) {
 	t.Parallel()
-	x := newDiary(t, "Alien", "Brazil", "Clue")
+	for _, since := range []int{0, 1, 30} {
+		t.Run(fmt.Sprint(since), func(t *testing.T) { t.Parallel(); restored(t, since) })
+	}
+}
+
+func restored(t *testing.T, since int) {
+	x := newDiary(t, "Alien", "Brazil", "Clue", "Dune")
 	home, main := x.atHome(), x.onMain()
 	home.like("anna", "Alien", true)
 	x.same("before the backup")
+	tables := []string{"personal_changes", "watch_events", "watch_progress", "user_favorites", "user_ratings", "collection_items", "collections"}
+	for _, name := range tables {
+		x.exec(x.main(), `CREATE TABLE saved_`+name+` AS SELECT * FROM `+name)
+	}
 	seq := query[int64](t, x.main(), `SELECT last_value FROM personal_changes_seq`)
-	x.exec(x.main(), `CREATE TABLE saved AS SELECT * FROM personal_changes`)
+	told := query[int64](t, x.main(), `SELECT history_told FROM outposts`)
+
 	home.like("anna", "Brazil", true)
 	home.mark("ben", "Clue", "watched")
+	home.watch("anna", "Clue", "stop", 95)
+	list := home.list("anna", "Evenings", "Alien", "Dune")
 	main.rate("kid", "Clue", 5)
+	main.mark("kid", "Dune", "watched")
+	main.watch("ben", "Alien", "stop", 40)
 	x.same("after the backup")
 
-	x.exec(x.main(), `DELETE FROM user_favorites WHERE media_id = $1`, x.films["Brazil"])
-	x.exec(x.main(), `DELETE FROM watch_progress`)
-	x.exec(x.main(), `DELETE FROM user_ratings`)
-	x.exec(x.main(), `DELETE FROM personal_changes`)
-	x.exec(x.main(), `INSERT INTO personal_changes SELECT * FROM saved`)
+	for _, name := range tables {
+		x.exec(x.main(), `DELETE FROM `+name)
+	}
+	for _, name := range []string{"collections", "collection_items", "user_ratings", "user_favorites", "watch_events", "watch_progress", "personal_changes"} {
+		x.exec(x.main(), `DELETE FROM `+name) // what the triggers made of the ones before
+		x.exec(x.main(), `INSERT INTO `+name+` SELECT * FROM saved_`+name)
+	}
 	x.exec(x.main(), `SELECT setval('personal_changes_seq', $1)`, seq)
+	x.exec(x.main(), `UPDATE outposts SET history_told = $1`, told)
+	for i := range since {
+		main.rate("anna", "Dune", float64(i%10))
+		x.exec(x.main(), `SELECT nextval('personal_changes_seq')`)
+	}
+	home.watch("ben", "Dune", "stop", 95) // new, and not sent yet
 	x.plays, x.marks = nil, nil
-	x.same("restored", "anna likes Alien", "anna likes Brazil", "ben is Clue watched", "kid rates Clue 5")
+	x.same("restored", "anna likes Alien", "anna likes Brazil", "ben is Clue watched", "kid rates Clue 5", "kid is Dune watched", "ben is Alien in_progress",
+		"anna is Clue watched", "anna has on Evenings Dune")
+	if got := strings.Join(append(x.plays, x.marks...), ", "); got != "ben Dune 57m0s/1h0m0s 0h ago" {
+		t.Errorf("told: %s", got)
+	}
+	if n := query[int](t, x.main(), `SELECT count(*) FROM watch_events WHERE event_type = 'stop'`); n != 3 {
+		t.Errorf("%d plays on the main server, want 3", n)
+	}
+	home.remove(list, "Dune")
+	home.watch("anna", "Brazil", "stop", 95)
+	x.same("and afterwards", "no anna has on Evenings Dune")
+	if got := x.plays[len(x.plays)-1]; got != "anna Brazil 57m0s/1h0m0s 0h ago" {
+		t.Errorf("told: %s", got)
+	}
+}
+
+// A long playlist, made at home and renamed, so that it comes after its titles.
+func TestHistory_ALongPlaylist(t *testing.T) {
+	t.Parallel()
+	x := newDiary(t, "Alien")
+	const films = 1300
+	x.exec(x.main(), `INSERT INTO media_items (library_id, type, title, sort_title, content_rating) SELECT $1, 'movie', 'Film ' || n, 'Film ' || n, 'PG' FROM generate_series(1, $2::int) n`, x.lib, films)
+	x.exec(x.main(), `INSERT INTO media_files (media_item_id, file_path, file_size, duration_ms) SELECT id, '/films/' || id, 1000, 60000 FROM media_items WHERE title LIKE 'Film %'`)
+	x.sync.Sync(t.Context())
+	x.swapAll()
+	for name, s := range map[string]there{"At home": x.atHome(), "On the main server": x.onMain()} {
+		id := s.list("anna", name)
+		x.exec(s.p, `INSERT INTO collection_items (collection_id, media_item_id, position) SELECT $1, id, row_number() OVER (ORDER BY title) FROM media_items WHERE title LIKE 'Film %'`, id)
+		_, err := gen.New(s.p).UpdateCollection(t.Context(), gen.UpdateCollectionParams{ID: id, Name: name + "!"})
+		s.check(err)
+		x.same(name)
+		if n := query[int](t, x.a, `SELECT count(*) FROM collection_items WHERE collection_id = $1`, id); n != films {
+			t.Errorf("%s: %d titles, want %d", name, n, films)
+		}
+	}
+}
+
+// What the main server can't take because a title is away right now is sent again when it
+// is back, or later.
+func TestHistory_AwayForNow(t *testing.T) {
+	t.Parallel()
+	x := newDiary(t, "Alien", "Brazil", "Clue")
+	home, main := x.atHome(), x.onMain()
+	parked := func(want int) {
+		t.Helper()
+		if n := query[int](t, x.a, `SELECT count(*) FROM personal_changes WHERE seq = -1`); n != want {
+			t.Errorf("%d changes wait, want %d", n, want)
+		}
+	}
+	// Its files are missing, and the main server has given it up.
+	x.exec(x.main(), `UPDATE media_items SET deleted_at = now() WHERE title = 'Alien'`)
+	home.like("anna", "Alien", true)
+	home.watch("anna", "Alien", "stop", 40)
+	home.mark("ben", "Alien", "watched")
+	x.swapAll()
+	x.exec(x.main(), `UPDATE media_items SET deleted_at = NULL WHERE title = 'Alien'`)
+	x.same("it is back", "anna likes Alien", "anna is Alien in_progress", "ben is Alien watched")
+
+	// It has left the outpost's catalog when that wants to tell.
+	x.exec(x.main(), `UPDATE media_items SET deleted_at = now() WHERE title = 'Brazil'`)
+	home.like("anna", "Brazil", true)
+	home.watch("anna", "Brazil", "stop", 40)
+	x.sync.Sync(t.Context())
+	x.swapAll()
+	parked(3)
+	if n := x.wire.count(pathHistory); n > 40 {
+		t.Errorf("%d requests", n)
+	}
+	x.swapAll()
+	parked(3)
+	x.exec(x.main(), `UPDATE media_items SET deleted_at = NULL, updated_at = now() WHERE title = 'Brazil'`)
+	x.sync.Sync(t.Context())
+	x.swapAll()
+	x.same("that one too", "anna likes Brazil", "anna is Brazil in_progress")
+	parked(0)
+
+	// Somebody can't open the library for a while, and others still can.
+	x.exec(x.main(), `UPDATE libraries SET is_private = true`)
+	x.exec(x.main(), `INSERT INTO library_access (library_id, user_id) SELECT id, $1 FROM libraries`, x.people["ben"])
+	home.like("anna", "Clue", true)
+	home.like("ben", "Clue", true)
+	x.swapAll()
+	parked(1)
+	if got := main.has(); strings.Contains(got, "anna likes Clue") || !strings.Contains(got, "ben likes Clue") {
+		t.Errorf("only ben may:\n%s", got)
+	}
+	x.exec(x.main(), `UPDATE libraries SET is_private = false`)
+	x.d.retried = time.Now().Add(-2 * retryEvery) // an hour later
+	x.swapAll()
+	x.same("an hour later", "anna likes Clue")
+	parked(0)
+}
+
+// A playlist that was deleted on one side stays so, also when somebody goes on with it on
+// the other one.
+func TestHistory_DeletedPlaylists(t *testing.T) {
+	t.Parallel()
+	x := newDiary(t, "Alien", "Brazil")
+	rename := func(s there, id uuid.UUID) {
+		t.Helper()
+		_, err := gen.New(s.p).UpdateCollection(t.Context(), gen.UpdateCollectionParams{ID: id, Name: "Renamed"})
+		s.check(err)
+		s.add(id, "Brazil")
+	}
+	for i, s := range []there{x.atHome(), x.onMain()} {
+		other := []there{x.onMain(), x.atHome()}[i]
+		id := s.list("anna", "Evenings", "Alien")
+		x.same("made")
+		s.check(gen.New(s.p).DeleteCollection(t.Context(), id))
+		rename(other, id) // later
+		x.same("deleted, and renamed later elsewhere", "no anna made", "no anna has")
+		x.same("and it stays so", "no anna made", "no anna has")
+	}
+}
+
+// Somebody is taken out of the household and added again before the outpost notices.
+func TestHistory_OutAndInAgain(t *testing.T) {
+	t.Parallel()
+	x := newDiary(t, "Alien", "Brazil")
+	main := x.onMain()
+	main.like("ben", "Alien", true)
+	main.status("ben", "Alien", "plan_to_watch")
+	main.rate("ben", "Brazil", 5)
+	list := main.list("ben", "Evenings", "Alien")
+	x.same("before")
+	main.like("ben", "Alien", false)
+	x.exec(x.main(), `DELETE FROM link_accounts WHERE user_id = $1`, x.people["ben"])
+	main.status("ben", "Alien", "")
+	main.unrate("ben", "Brazil")
+	main.check(gen.New(x.main()).DeleteCollection(t.Context(), list))
+	x.exec(x.main(), `INSERT INTO link_accounts (link_id, user_id) VALUES ($1, $2)`, x.linkB, x.people["ben"])
+	x.same("in again", "no ben likes", "no ben lists", "no ben rates", "no ben has", "no ben made")
+}
+
+// Nothing stays in the future: not what somebody watched while the clock was being set, and
+// not what comes from a clock that was ahead before the last restart.
+func TestHistory_NothingInTheFuture(t *testing.T) {
+	t.Parallel()
+	x := newDiary(t, "Alien", "Brazil")
+	home, main := x.atHome(), x.onMain()
+	x.online = false
+	x.clock(-30 * 24 * time.Hour)
+	x.restart()
+	home.watch("anna", "Alien", "play", 10)
+	x.clock(0) // set by the internet, and nobody has noticed yet
+	home.watch("anna", "Alien", "play", 20)
+	home.like("anna", "Alien", true)
+	x.d.lookAtClock(t.Context())
+	x.online = true
+	x.same("the clock was set", "anna is Alien in_progress 720000")
+	home.watch("anna", "Alien", "stop", 60)
+	home.like("anna", "Alien", false)
+	x.same("and they went on", "anna is Alien in_progress 2160000", "no anna likes")
+
+	x.online = false
+	x.clock(1000 * 24 * time.Hour)
+	x.restart()
+	home.watch("ben", "Brazil", "stop", 30)
+	home.mark("kid", "Brazil", "watched")
+	home.rate("kid", "Brazil", 9)
+	x.clock(0)
+	x.restart()
+	x.online = true
+	x.same("a clock that was ahead", "ben is Brazil in_progress 1080000", "kid rates Brazil 9")
+	main.watch("ben", "Brazil", "stop", 80)
+	main.mark("kid", "Brazil", "unwatched")
+	main.rate("kid", "Brazil", 4)
+	x.same("and later there", "ben is Brazil in_progress 2880000", "kid is Brazil unwatched", "kid rates Brazil 4")
+	if late := query[bool](t, x.a, `SELECT EXISTS (SELECT 1 FROM watch_events WHERE occurred_at > now() + interval '1 minute')`); late {
+		t.Error("something was played in the future")
+	}
+}
+
+// One right after the other, on clocks that aren't quite the same: the second one counts,
+// and both sides have it.
+func TestHistory_RightAfterEachOther(t *testing.T) {
+	t.Parallel()
+	x := newDiary(t, "Alien")
+	home, main := x.atHome(), x.onMain()
+	x.clock(-1500 * time.Millisecond)
+	for i := range 3 {
+		main.rate("kid", "Alien", 3)
+		main.mark("ben", "Alien", "watched")
+		x.swapAll()
+		home.rate("kid", "Alien", 9)
+		home.mark("ben", "Alien", "unwatched")
+		x.same(fmt.Sprintf("round %d", i), "kid rates Alien 9", "ben is Alien unwatched")
+	}
+	if off := time.Since(x.d.Now()).Abs(); off > 600*time.Millisecond {
+		t.Errorf("its time is still off by %s", off)
+	}
+}
+
+// Stopped twice, a moment apart: that is one evening. And Trakt is told once about all of
+// what somebody did.
+func TestHistory_OnePlay(t *testing.T) {
+	t.Parallel()
+	x := newDiary(t, "Alien", "Brazil", "Clue")
+	home := x.atHome()
+	home.watch("anna", "Alien", "stop", 40)
+	home.watch("anna", "Alien", "stop", 85)
+	home.watch("anna", "Alien", "stop", 100)
+	home.mark("anna", "Brazil", "watched")
+	home.mark("anna", "Clue", "watched")
+	x.told = 0
+	x.swapAll()
+	home.watch("anna", "Alien", "stop", 100)
+	x.swapAll()
+	want := "anna Alien 24m0s/1h0m0s 0h ago, anna Alien 51m0s/1h0m0s 0h ago, anna Alien 1h0m0s/1h0m0s 0h ago again, anna Alien 1h0m0s/1h0m0s 0h ago again"
+	if got := strings.Join(x.plays, ", "); got != want || len(x.marks) != 2 || x.told != 2 {
+		t.Errorf("told %d times: %s; %v", x.told, got, x.marks)
+	}
 }
 
 // A lot at once, and what somebody has done before there was an outpost.

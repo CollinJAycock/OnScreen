@@ -5,14 +5,18 @@
 -- A small box often has no battery for its clock. After a power cut without internet it
 -- starts at an old date. clock_fix is what to add to its clock, clock_at the latest time
 -- it has seen, which it never goes back behind. history_* say how far it has exchanged:
--- what the main server has taken over, and what the outpost has. Both stay as they are
--- on a main server.
+-- what the main server has taken over, and what the outpost has; and up to where it only
+-- repeats what was sent before. All stay as they are on a main server.
 -- +goose StatementBegin
 ALTER TABLE public.outpost_box
     ADD COLUMN clock_fix       interval    NOT NULL DEFAULT '0',
     ADD COLUMN clock_at        timestamptz,
     ADD COLUMN history_sent    bigint      NOT NULL DEFAULT 0,
-    ADD COLUMN history_heard   bigint      NOT NULL DEFAULT 0;
+    ADD COLUMN history_heard   bigint      NOT NULL DEFAULT 0,
+    ADD COLUMN history_repeat  bigint      NOT NULL DEFAULT 0;
+-- On the main server: the highest number an outpost was told. One that knows a higher one
+-- has it from before this server was restored from a backup.
+ALTER TABLE public.outposts ADD COLUMN history_told bigint NOT NULL DEFAULT 0;
 -- When the outpost last asked for everything about somebody.
 ALTER TABLE public.outpost_people ADD COLUMN history_at timestamptz;
 -- The outpost has asked what its people did with this title before it came.
@@ -48,7 +52,8 @@ CREATE FUNCTION public.clock_now() RETURNS timestamptz
 -- What isn't used is the nil UUID. seq puts them in an order in which the other side can
 -- ask for what is new. NULL: it doesn't have a number yet; it gets one when somebody asks,
 -- since numbers handed out while writing could become visible in another order. 0: the
--- other side has it already.
+-- other side has it already. -1, on an outpost: the main server doesn't take it right now,
+-- because the title is away.
 --
 -- No foreign key to titles on purpose: what was taken away has to outlive them.
 -- +goose StatementBegin
@@ -80,6 +85,10 @@ CREATE INDEX idx_watch_usage_elsewhere_link ON public.watch_usage_elsewhere (lin
 
 -- Notes that somebody changed something, if they live with an outpost. Not while the
 -- changes of the other side are taken over: those are noted with their own times.
+--
+-- Whoever was noted once always is, except for what they play. Somebody can be taken out of
+-- a household and added again before the outpost notices, and it has to hear what they took
+-- away meanwhile.
 -- +goose StatementBegin
 CREATE FUNCTION public.note_personal_change(p_user uuid, p_kind text, p_own uuid, p_title uuid, p_at timestamptz) RETURNS void
     LANGUAGE plpgsql
@@ -92,7 +101,8 @@ BEGIN
        AND NOT EXISTS (SELECT 1 FROM public.link_accounts a
                        JOIN public.links k ON k.id = a.link_id AND k.kind = 'outpost' AND k.status <> 'ended'
                        JOIN public.users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
-                       WHERE u.id = p_user) THEN
+                       WHERE u.id = p_user)
+       AND (p_kind = 'event' OR NOT EXISTS (SELECT 1 FROM public.personal_changes c WHERE c.user_id = p_user)) THEN
         RETURN;
     END IF;
     -- They are being deleted.
@@ -102,7 +112,8 @@ BEGIN
     INSERT INTO public.personal_changes AS c (user_id, kind, own_id, title_id, changed_at)
     VALUES (p_user, p_kind, COALESCE(p_own, '00000000-0000-0000-0000-000000000000'), COALESCE(p_title, '00000000-0000-0000-0000-000000000000'), p_at)
     ON CONFLICT (user_id, kind, own_id, title_id) DO UPDATE
-        SET changed_at = GREATEST(c.changed_at, EXCLUDED.changed_at), seq = NULL;
+        -- Always later than what it replaces: that can come from a clock that is a bit ahead.
+        SET changed_at = GREATEST(c.changed_at + interval '1 microsecond', EXCLUDED.changed_at), seq = NULL;
 END;
 $$;
 -- +goose StatementEnd
@@ -119,7 +130,8 @@ DECLARE
     v_title uuid  := (v_row ->> TG_ARGV[1])::uuid;
 BEGIN
     IF TG_OP = 'DELETE' AND NOT EXISTS (SELECT 1 FROM public.media_items m WHERE m.id = v_title) THEN
-        DELETE FROM public.personal_changes c WHERE c.user_id = (v_row ->> 'user_id')::uuid AND c.kind = TG_ARGV[0] AND c.title_id = v_title;
+        DELETE FROM public.personal_changes c
+        WHERE c.user_id = (v_row ->> 'user_id')::uuid AND c.kind = TG_ARGV[0] AND c.own_id = '00000000-0000-0000-0000-000000000000' AND c.title_id = v_title;
         RETURN NULL;
     END IF;
     PERFORM public.note_personal_change((v_row ->> 'user_id')::uuid, TG_ARGV[0], NULL, v_title, public.clock_now());
@@ -207,28 +219,8 @@ CREATE TRIGGER collection_items_note_update AFTER UPDATE ON public.collection_it
     EXECUTE FUNCTION public.note_playlist_title();
 -- +goose StatementEnd
 
--- Somebody who left the household isn't noted any more, so what is noted would be old if
--- they came back. Deferred, because a household is changed by writing it anew.
--- +goose StatementBegin
-CREATE FUNCTION public.forget_personal_changes() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    DELETE FROM public.personal_changes c USING public.users u
-    WHERE c.user_id = u.id AND (u.id = OLD.user_id OR u.parent_user_id = OLD.user_id)
-      AND NOT EXISTS (SELECT 1 FROM public.link_accounts a WHERE a.user_id = OLD.user_id);
-    RETURN NULL;
-END;
-$$;
-CREATE CONSTRAINT TRIGGER link_accounts_forget AFTER DELETE ON public.link_accounts
-    DEFERRABLE INITIALLY DEFERRED
-    FOR EACH ROW EXECUTE FUNCTION public.forget_personal_changes();
--- +goose StatementEnd
-
 -- +goose Down
 -- +goose StatementBegin
-DROP TRIGGER IF EXISTS link_accounts_forget ON public.link_accounts;
-DROP FUNCTION IF EXISTS public.forget_personal_changes();
 DROP TRIGGER IF EXISTS collection_items_note_update ON public.collection_items;
 DROP TRIGGER IF EXISTS collection_items_note ON public.collection_items;
 DROP TRIGGER IF EXISTS collections_note_update ON public.collections;
@@ -253,7 +245,9 @@ DROP INDEX IF EXISTS public.idx_link_items_remote;
 DROP INDEX IF EXISTS public.idx_link_items_no_history;
 ALTER TABLE public.link_items DROP COLUMN IF EXISTS history;
 ALTER TABLE public.outpost_people DROP COLUMN IF EXISTS history_at;
+ALTER TABLE public.outposts DROP COLUMN IF EXISTS history_told;
 ALTER TABLE public.outpost_box
+    DROP COLUMN IF EXISTS history_repeat,
     DROP COLUMN IF EXISTS history_heard,
     DROP COLUMN IF EXISTS history_sent,
     DROP COLUMN IF EXISTS clock_at,

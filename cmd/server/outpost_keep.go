@@ -69,18 +69,19 @@ func watched(sessions *transcode.SessionStore, tracker *streaming.Tracker, logge
 // ListenBrainz accounts, as it does with what they watch here.
 func outpostHistory(pool *pgxpool.Pool, s *scrobble.Service, logger *slog.Logger) linkshare.History {
 	return linkshare.History{Pool: pool,
-		Played: func(person uuid.UUID, plays []linkshare.Play) {
-			out := make([]scrobble.Play, len(plays))
+		Told: func(person uuid.UUID, plays []linkshare.Play, marks []linkshare.Mark) {
+			played := make([]scrobble.Play, len(plays))
 			for i, p := range plays {
-				out[i] = scrobble.Play{MediaID: p.Title, PositionMS: p.Position.Milliseconds(), At: p.At}
+				played[i] = scrobble.Play{MediaID: p.Title, PositionMS: p.Position.Milliseconds(), At: p.At, Again: p.Again}
 				if ms := p.Duration.Milliseconds(); ms > 0 {
-					out[i].DurationMS = &ms
+					played[i].DurationMS = &ms
 				}
 			}
-			observability.SafeGo(logger, "outpost.scrobble", func() { s.OnPlayedElsewhere(context.Background(), person, out) })
-		},
-		Marked: func(person uuid.UUID, titles []uuid.UUID, at time.Time) {
-			observability.SafeGo(logger, "outpost.scrobble", func() { s.OnMarkedElsewhere(context.Background(), person, titles, at) })
+			marked := make([]scrobble.Mark, len(marks))
+			for i, m := range marks {
+				marked[i] = scrobble.Mark{MediaID: m.Title, At: m.At}
+			}
+			observability.SafeGo(logger, "outpost.scrobble", func() { s.OnElsewhere(context.Background(), person, played, marked) })
 		}}
 }
 

@@ -218,8 +218,12 @@ Both sides record what's watched, and exchange it as soon as they can.
   clock is set. The two clocks are compared before anything is sent, and what was
   noted since they last were is moved by the difference.
 - **Changes are numbered** on each side, and each asks for what comes after the last
-  number it has. After a restore from a backup the numbers don't fit any more; then
-  both say everything again, as they do once a week.
+  number it has. A main server that was restored from a backup is asked for a number that it
+  never gave out. Then both say everything again; the main server does so once a week as well.
+- **What the main server can't take now,** because the title is away or closed to that
+  person, the outpost keeps. It tries again when the title is back, and every hour.
+- **A deleted playlist stays deleted,** also when somebody goes on with it elsewhere. What
+  was on it isn't there any more to be brought back.
 - **Scrobbles** to Trakt, Last.fm and ListenBrainz go out from the main server
   only, with the original time.
 - **Watch limits** for children apply offline with what the outpost knows. Time
@@ -321,8 +325,13 @@ finished along the way.
   rows go there, and with them favorites and ratings. That isn't something anybody did, so
   the main server isn't told, and it sends them again when the title is back.
 - **The clocks of a database and its server** differ by a little, and so do those of any two
-  computers. Differences of up to two seconds are left alone, and nobody's times are changed
-  because they are a few seconds ahead: the same thing would then have two times.
+  computers. The box's time follows the main server's to a quarter of a second, and nobody's
+  times are changed because they are a few seconds ahead: the same thing would then have two.
+- **Trakt takes one request a second,** so what somebody did goes there in one. It leaves out
+  a second stop of the same film by itself only when a player tells it, so the main server
+  does that for what comes from outposts.
+- **PostgreSQL's compiler** (JIT) made the question "everything about this person" 30 times
+  slower than it is without, so it's off for the exchange.
 - **Restarted several times without internet, with a wrong clock:** only the time since the
   last start can be put right exactly. What was watched before keeps its order.
 - **A box that was away for long** needs up to a minute to connect again, since it tries less

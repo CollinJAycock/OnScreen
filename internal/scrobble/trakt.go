@@ -482,12 +482,6 @@ type traktHistoryResult struct {
 // skipped. Marking unwatched sends nothing: Trakt's history is a record of
 // plays, and removing one from it would erase plays made elsewhere.
 func (s *Service) OnMarkedWatched(ctx context.Context, userID uuid.UUID, mediaIDs []uuid.UUID) {
-	s.OnMarkedElsewhere(ctx, userID, mediaIDs, s.now())
-}
-
-// OnMarkedElsewhere is OnMarkedWatched for marks that were made on an outpost, at some
-// time.
-func (s *Service) OnMarkedElsewhere(ctx context.Context, userID uuid.UUID, mediaIDs []uuid.UUID, at time.Time) {
 	if len(mediaIDs) == 0 {
 		return
 	}
@@ -512,7 +506,7 @@ func (s *Service) OnMarkedElsewhere(ctx context.Context, userID uuid.UUID, media
 	}
 	watched := make([]watchedVideo, len(videos))
 	for i, v := range videos {
-		watched[i] = watchedVideo{v, at}
+		watched[i] = watchedVideo{v, s.now()}
 	}
 	s.addToTrakt(ctx, userID, st.Trakt, watched)
 }

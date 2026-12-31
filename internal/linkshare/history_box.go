@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"sync"
@@ -35,6 +36,11 @@ const (
 	// clockJump is a change of the clock that nobody's clock is off by just so. The clock
 	// of the database, which times come from as well, can be off this one's by less.
 	clockJump = 2 * time.Second
+	// clockNear is how near its time is to the main server's, if the connection is fast
+	// enough to tell.
+	clockNear = 250 * time.Millisecond
+	// retryEvery is how often it sends again what the main server didn't take.
+	retryEvery = time.Hour
 )
 
 // DiaryConfig is what a Diary needs from the rest of the server.
@@ -69,6 +75,7 @@ type Diary struct {
 	noted    time.Time
 	compared bool
 	asked    time.Time
+	retried  time.Time
 	wait     time.Time // after something went wrong
 	failed   int       // so many times in a row
 	want     bool      // a new list of what to keep would be another one
@@ -150,37 +157,69 @@ func (d *Diary) lookAtClock(ctx context.Context) {
 // what was noted since they were last compared. took is how long the answer took.
 func (d *Diary) compare(ctx context.Context, theirs time.Time, took time.Duration) error {
 	d.mu.Lock()
-	wall := d.cfg.now()
+	wall, before, since := d.cfg.now(), d.fix, d.since
 	off := theirs.Add(took / 2).Sub(wall.Add(d.fix))
-	since := d.since
-	if off.Abs() < max(clockJump, took) {
-		d.since = wall.Add(d.fix)
-		d.mu.Unlock()
-		d.compared = true
-		return nil
+	if off.Abs() < max(clockNear, took) {
+		off = 0
 	}
 	// From here on, so that what is noted meanwhile is right already.
 	d.fix += off
-	d.wall, d.ran = wall, d.cfg.running()
 	fix, at := d.fix, wall.Add(d.fix)
 	d.since = at
+	if off != 0 {
+		d.wall, d.ran = wall, d.cfg.running()
+	}
 	d.mu.Unlock()
-	err := pgx.BeginFunc(ctx, d.s.pool, func(tx pgx.Tx) error {
+	moved := off.Abs() >= clockJump
+	if off == 0 && d.compared {
+		return nil
+	}
+	err := swapTx(ctx, d.s.pool, func(tx pgx.Tx) error {
 		if err := d.s.q.WithTx(tx).SaveOutpostClock(ctx, gen.SaveOutpostClockParams{Fix: fix, At: pgtype.Timestamptz{Time: at, Valid: true}}); err != nil {
 			return err
 		}
-		return moveTimes(ctx, tx, since.Add(-clockJump), off)
+		if moved {
+			if err := moveTimes(ctx, tx, since.Add(-clockJump), off); err != nil {
+				return err
+			}
+		}
+		return notLater(ctx, tx, at)
 	})
 	if err != nil {
 		d.mu.Lock()
-		d.fix -= off
-		d.since = since
+		d.fix, d.since = before, since
 		d.mu.Unlock()
 		return fmt.Errorf("put the times right: %w", err)
 	}
 	d.compared, d.noted = true, at
-	d.log.InfoContext(ctx, "outpost: the clock was off, and what was watched meanwhile has the right time now", "by", off.Round(time.Second))
+	if moved {
+		d.log.InfoContext(ctx, "outpost: the clock was off, and what was watched meanwhile has the right time now", "by", off.Round(time.Second))
+	}
 	return nil
+}
+
+// notLater sets the time of everything that seems to happen in the future to now. It comes
+// from a clock that was ahead before the last restart, or from the moment before it is
+// noticed that the clock was set, and nothing newer would count until then.
+func notLater(ctx context.Context, tx pgx.Tx, now time.Time) error {
+	if _, err := tx.Exec(ctx, `SELECT set_config('onscreen.taking_over', 'on', true)`); err != nil {
+		return err
+	}
+	for _, sql := range []string{
+		`UPDATE watch_progress SET last_event_at = CASE WHEN last_event_at > $2 THEN $1 ELSE last_event_at END,
+		        last_completed_at = CASE WHEN last_completed_at > $2 THEN $1 ELSE last_completed_at END,
+		        marked_at = CASE WHEN marked_at > $2 THEN $1 ELSE marked_at END
+		 WHERE last_event_at > $2 OR last_completed_at > $2 OR marked_at > $2`,
+		`UPDATE watch_events SET occurred_at = $1 WHERE occurred_at > $2`,
+		`UPDATE continue_watching_dismissals SET dismissed_at = $1 WHERE dismissed_at > $2`,
+		`UPDATE personal_changes SET changed_at = $1 WHERE changed_at > $2`,
+	} {
+		if _, err := tx.Exec(ctx, sql, now, now.Add(clockSlack)); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(ctx, `SELECT set_config('onscreen.taking_over', '', true)`)
+	return err
 }
 
 // moveTimes moves what was noted here since a time, and not sent yet.
@@ -291,10 +330,18 @@ func (d *Diary) exchange(ctx context.Context) error {
 		return nil
 	}
 	p := peers[i]
+	again := time.Since(d.retried) >= retryEvery
 	if !d.compared { // before anything is sent
 		if _, err := d.ask(ctx, p, historyRequest{}); err != nil {
 			return err
 		}
+		again = true
+	}
+	if again {
+		if err := d.s.q.RetryParkedChanges(ctx); err != nil {
+			return err
+		}
+		d.retried = time.Now()
 	}
 	home, err := d.s.q.ListOutpostPeople(ctx)
 	if err != nil {
@@ -369,24 +416,29 @@ func (d *Diary) swap(ctx context.Context, p link.Peer, people []uuid.UUID) (bool
 	if err != nil {
 		return false, err
 	}
-	req := historyRequest{After: &box.HistoryHeard}
-	sent, more := box.HistorySent, false
-	if err := pgx.BeginFunc(ctx, d.s.pool, func(tx pgx.Tx) error {
-		last, err := numberChanges(ctx, tx)
+	last, err := numberChanges(ctx, d.s.pool)
+	if err != nil {
+		return false, fmt.Errorf("number what is new: %w", err)
+	}
+	req := historyRequest{After: &box.HistoryHeard, Repeat: box.HistorySent < box.HistoryRepeat}
+	sent := last
+	if req.Repeat {
+		sent = min(last, box.HistoryRepeat)
+	}
+	var park []int64 // the numbers of what can't be sent, or isn't taken, for now
+	if err := swapTx(ctx, d.s.pool, func(tx pgx.Tx) error {
+		cs, err := readChanges(ctx, tx, "", changesSince, thereCalled, p.ID, people, box.HistorySent, maxChanges, sent)
 		if err != nil {
 			return err
 		}
-		cs, seqs, err := readChanges(ctx, tx, "", changesSince, thereCalled, p.ID, people, box.HistorySent, maxChanges)
-		if err != nil {
-			return err
-		}
-		if n := len(cs); n < maxChanges {
-			sent = last
-		} else {
-			sent, more = seqs[n-1], true
+		if n, end := wasAsked(cs); n == maxChanges {
+			sent = end.nr
 		}
 		for _, c := range cs {
-			if !c.nothing() {
+			switch {
+			case c.unknown:
+				park = append(park, c.nr)
+			case !c.nothing():
 				c.Title = c.theirs
 				req.Changes = append(req.Changes, c)
 			}
@@ -402,16 +454,53 @@ func (d *Diary) swap(ctx context.Context, p link.Peer, people []uuid.UUID) (bool
 	}
 	if in.Again {
 		d.log.InfoContext(ctx, "outpost: the main server was restored from a backup, so all that was watched is compared again")
-		return true, d.s.q.RepeatHistory(ctx, in.Next)
+		return true, d.repeat(ctx, p, people, box, in.Next)
+	}
+	for _, i := range in.Refused {
+		if i >= 0 && i < int64(len(req.Changes)) && !req.Changes[i].extra {
+			park = append(park, req.Changes[i].nr)
+		}
 	}
 	if slices.ContainsFunc(req.Changes, change.matters) {
 		d.want = true
 	}
-	return more || in.More, d.take(ctx, p, people, in, func(ctx context.Context, tx pgx.Tx) error {
+	return sent < last || in.More, d.take(ctx, p, people, in, func(ctx context.Context, tx pgx.Tx) error {
 		if err := takeUsed(ctx, tx, p.ID, people, in.Used); err != nil {
 			return err
 		}
+		if err := d.s.q.WithTx(tx).ParkChanges(ctx, park); err != nil {
+			return err
+		}
 		return d.s.q.WithTx(tx).SaveHistoryPlace(ctx, gen.SaveHistoryPlaceParams{Sent: sent, Heard: max(in.Next, box.HistoryHeard)})
+	})
+}
+
+// repeat has everything sent again that there is, also what isn't noted any more or came
+// from the main server: it can have forgotten that too. What was never sent comes after
+// it, because of that Trakt and the others haven't heard yet.
+func (d *Diary) repeat(ctx context.Context, p link.Peer, people []uuid.UUID, box gen.OutpostBox, heard int64) error {
+	return swapTx(ctx, d.s.pool, func(tx pgx.Tx) error {
+		if err := onlyNumberer(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE personal_changes SET seq = NULL WHERE seq > $1 OR seq = -1`, box.HistorySent); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			WITH k AS MATERIALIZED (`+allChanges+`)
+			INSERT INTO personal_changes AS p (user_id, kind, own_id, title_id, changed_at, seq)
+			SELECT k.user_id, k.kind, k.own_id, k.title_id, COALESCE(c.changed_at, v.at), nextval('personal_changes_seq')
+			`+changeValues+`
+			WHERE COALESCE(c.changed_at, v.at) IS NOT NULL AND $1::uuid IS NOT NULL
+			ON CONFLICT (user_id, kind, own_id, title_id) DO UPDATE SET seq = EXCLUDED.seq WHERE p.seq IS NOT NULL`,
+			p.ID, people, nil, math.MaxInt32, "", uuid.Nil, uuid.Nil, uuid.Nil); err != nil {
+			return err
+		}
+		var last int64
+		if err := tx.QueryRow(ctx, `SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM personal_changes_seq`).Scan(&last); err != nil {
+			return err
+		}
+		return d.s.q.WithTx(tx).BeginRepeat(ctx, gen.BeginRepeatParams{Heard: heard, UpTo: last})
 	})
 }
 
@@ -471,7 +560,7 @@ func (d *Diary) take(ctx context.Context, p link.Peer, people []uuid.UUID, in hi
 		}
 	}
 	var got taken
-	if err := pgx.BeginFunc(ctx, d.s.pool, func(tx pgx.Tx) error {
+	if err := swapTx(ctx, d.s.pool, func(tx pgx.Tx) error {
 		var err error
 		if got, err = takeOver(ctx, tx, cs, false); err != nil || also == nil {
 			return err
