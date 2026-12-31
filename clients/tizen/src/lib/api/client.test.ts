@@ -80,7 +80,7 @@ describe('token refresh (ApiClient)', () => {
     expect(client.getAssetToken()).toBeNull();
     expect(client.getAssetTokenIssuedAt()).toBeNull();
     expect(signedOut).toHaveBeenCalledTimes(1);
-    expect(signedOut).toHaveBeenCalledWith('rejected');
+    expect(signedOut).toHaveBeenCalledWith('rejected', 'main');
   });
 
   it("a 401 on sign-out's own rotation is part of signing out, not a rejection", async () => {
@@ -90,11 +90,11 @@ describe('token refresh (ApiClient)', () => {
     await client.logout();
     expect(client.getToken()).toBeNull();
     expect(signedOut).toHaveBeenCalled();
-    expect(signedOut).not.toHaveBeenCalledWith('rejected');
+    expect(signedOut).not.toHaveBeenCalledWith('rejected', 'main');
     // The flag doesn't outlive the sign-out: a later rejection says so.
     client.setTokens(pair(3));
     await client.refreshTokensOutcome();
-    expect(signedOut).toHaveBeenLastCalledWith('rejected');
+    expect(signedOut).toHaveBeenLastCalledWith('rejected', 'main');
   });
 
   it('signing out (and so forgetting the server) drops the codec demotions, even offline', async () => {

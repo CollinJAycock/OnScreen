@@ -87,6 +87,7 @@
   "settings.version": "Version",
   "settings.signedInAsLabel": "Signed in as",
   "settings.server": "Server",
+  "settings.atHome": "Playing from {name}, the box at home. What isn't on it comes from your server.",
   "settings.privacy": "Privacy policy",
   "settings.privacyDesc": "Scan the code with your phone, or open this address on a phone or computer:",
   "settings.privacyQr": "Privacy policy address",

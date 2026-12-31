@@ -18,6 +18,11 @@ const ASSET_KEY = 'onscreen.asset_token';
 // stream (#lib/events) refreshes ahead of the token's expiry by it.
 const ASSET_AT_KEY = 'onscreen.asset_token_at';
 const USER_KEY = 'onscreen.user';
+// Which of the two servers is in use (lib/home).
+const SLOT_KEY = 'onscreen.slot';
+
+/** The main server, whose address was entered, or the box at home that belongs to it. */
+export type Slot = 'main' | 'box';
 // Wall-clock ceiling on a single API request. Long enough for a cold
 // transcode-start on a slow box, short enough that a dead connection
 // surfaces an error instead of hanging the UI indefinitely.
@@ -171,19 +176,41 @@ export type RefreshOutcome = 'ok' | 'rejected' | 'failed';
  *  expired, signed out everywhere), from whichever caller found out. */
 export type SignOutReason = 'signedOut' | 'rejected';
 
+/** Told when a server gives no answer at all. */
+const silentListeners = new Set<(slot: Slot) => void>();
+export function onSilent(fn: (slot: Slot) => void): () => void {
+  silentListeners.add(fn);
+  return () => {
+    silentListeners.delete(fn);
+  };
+}
+
+// For both servers: what belongs to the user goes with either.
+const signedOutListeners = new Set<(reason: SignOutReason, slot: Slot) => void>();
+
 export class ApiClient {
   private refreshing: Promise<RefreshOutcome> | null = null;
-  private signedOutListeners = new Set<(reason: SignOutReason) => void>();
   // logout() rotates before it revokes; a 401 on that rotation is part of
   // signing out, not news for the app.
   private loggingOut = false;
 
+  constructor(readonly slot: Slot = 'main') {}
+
+  /** Where this server's part of what is stored is. */
+  private key(name: string): string {
+    return this.slot === 'box' ? name.replace('onscreen.', 'onscreen.box.') : name;
+  }
+
   getOrigin(): string | null {
-    return localStorage.getItem(ORIGIN_KEY);
+    return localStorage.getItem(this.key(ORIGIN_KEY));
   }
 
   setOrigin(origin: string) {
-    localStorage.setItem(ORIGIN_KEY, origin.replace(/\/$/, ''));
+    localStorage.setItem(this.key(ORIGIN_KEY), origin.replace(/\/$/, ''));
+  }
+
+  clearOrigin() {
+    localStorage.removeItem(this.key(ORIGIN_KEY));
   }
 
   /** Sign out and forget the server, so the next launch starts at Setup
@@ -193,28 +220,28 @@ export class ApiClient {
     try {
       await this.logout();
     } finally {
-      localStorage.removeItem(ORIGIN_KEY);
+      this.clearOrigin();
     }
   }
 
   getToken(): string | null {
-    return localStorage.getItem(TOKEN_KEY);
+    return localStorage.getItem(this.key(TOKEN_KEY));
   }
 
   /** The purpose=asset token used for `?token=` on asset URLs. */
   getAssetToken(): string | null {
-    return localStorage.getItem(ASSET_KEY);
+    return localStorage.getItem(this.key(ASSET_KEY));
   }
 
   /** When the stored asset token was minted (this TV's clock, ms), or null
    *  when unknown (none stored, or stored by a build that didn't record it). */
   getAssetTokenIssuedAt(): number | null {
-    const at = Number(localStorage.getItem(ASSET_AT_KEY));
+    const at = Number(localStorage.getItem(this.key(ASSET_AT_KEY)));
     return at > 0 && Number.isFinite(at) ? at : null;
   }
 
   getUser(): UserMeta | null {
-    const raw = localStorage.getItem(USER_KEY);
+    const raw = localStorage.getItem(this.key(USER_KEY));
     if (!raw) return null;
     try {
       return JSON.parse(raw) as UserMeta;
@@ -224,17 +251,17 @@ export class ApiClient {
   }
 
   setTokens(pair: TokenPair) {
-    localStorage.setItem(TOKEN_KEY, pair.access_token);
-    localStorage.setItem(REFRESH_KEY, pair.refresh_token);
+    localStorage.setItem(this.key(TOKEN_KEY), pair.access_token);
+    localStorage.setItem(this.key(REFRESH_KEY), pair.refresh_token);
     if (pair.asset_token) {
-      localStorage.setItem(ASSET_KEY, pair.asset_token);
-      localStorage.setItem(ASSET_AT_KEY, String(Date.now()));
+      localStorage.setItem(this.key(ASSET_KEY), pair.asset_token);
+      localStorage.setItem(this.key(ASSET_AT_KEY), String(Date.now()));
     } else {
-      localStorage.removeItem(ASSET_KEY);
-      localStorage.removeItem(ASSET_AT_KEY);
+      localStorage.removeItem(this.key(ASSET_KEY));
+      localStorage.removeItem(this.key(ASSET_AT_KEY));
     }
     localStorage.setItem(
-      USER_KEY,
+      this.key(USER_KEY),
       JSON.stringify({
         user_id: pair.user_id,
         username: pair.username,
@@ -244,14 +271,14 @@ export class ApiClient {
   }
 
   clearTokens(reason: SignOutReason = 'signedOut') {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(REFRESH_KEY);
-    localStorage.removeItem(ASSET_KEY);
-    localStorage.removeItem(ASSET_AT_KEY);
-    localStorage.removeItem(USER_KEY);
-    for (const fn of [...this.signedOutListeners]) {
+    localStorage.removeItem(this.key(TOKEN_KEY));
+    localStorage.removeItem(this.key(REFRESH_KEY));
+    localStorage.removeItem(this.key(ASSET_KEY));
+    localStorage.removeItem(this.key(ASSET_AT_KEY));
+    localStorage.removeItem(this.key(USER_KEY));
+    for (const fn of [...signedOutListeners]) {
       try {
-        fn(reason);
+        fn(reason, this.slot);
       } catch {
         /* one listener can't keep the sign-out from the others */
       }
@@ -264,10 +291,10 @@ export class ApiClient {
    *  than outlive it, and a rejection sends the app to sign-in even when the
    *  caller that found out (a heartbeat mid-film) has no way to. Returns the
    *  unsubscribe. */
-  onSignedOut(fn: (reason: SignOutReason) => void): () => void {
-    this.signedOutListeners.add(fn);
+  onSignedOut(fn: (reason: SignOutReason, slot: Slot) => void): () => void {
+    signedOutListeners.add(fn);
     return () => {
-      this.signedOutListeners.delete(fn);
+      signedOutListeners.delete(fn);
     };
   }
 
@@ -306,10 +333,10 @@ export class ApiClient {
     try {
       // Share an in-flight refresh so we don't double-rotate the token.
       if (
-        (localStorage.getItem(REFRESH_KEY) || this.refreshing) &&
+        (localStorage.getItem(this.key(REFRESH_KEY)) || this.refreshing) &&
         (await this.refreshTokensOutcome()) === 'ok'
       ) {
-        const refresh = localStorage.getItem(REFRESH_KEY);
+        const refresh = localStorage.getItem(this.key(REFRESH_KEY));
         if (refresh) {
           await this.raw('POST', '/api/v1/auth/logout', { refresh_token: refresh }, true);
         }
@@ -326,7 +353,7 @@ export class ApiClient {
   }
 
   private async tryRefresh(): Promise<RefreshOutcome> {
-    const refresh = localStorage.getItem(REFRESH_KEY);
+    const refresh = localStorage.getItem(this.key(REFRESH_KEY));
     // Nothing to refresh with: no request can bring the sign-in back.
     if (!refresh) return 'rejected';
     try {
@@ -341,7 +368,7 @@ export class ApiClient {
       if (!(e instanceof Unauthorized)) return 'failed';
       // Drop the dead sign-in, as the native clients do: presenting it again
       // can't succeed. Unless a new sign-in replaced it while this was out.
-      if (localStorage.getItem(REFRESH_KEY) === refresh) {
+      if (localStorage.getItem(this.key(REFRESH_KEY)) === refresh) {
         this.clearTokens(this.loggingOut ? 'signedOut' : 'rejected');
       }
       return 'rejected';
@@ -385,6 +412,14 @@ export class ApiClient {
    *  (collection paging stops on it). Otherwise exactly get(). */
   async getEnvelope<T>(path: string): Promise<ListEnvelope<T>> {
     return this.authed<ListEnvelope<T>>('GET', path, undefined, true, true);
+  }
+
+  /** With another token than the stored one, or none: signing in on the box (lib/home). */
+  getAs<T>(token: string | null, path: string): Promise<T> {
+    return this.raw<T>('GET', path, undefined, token);
+  }
+  postAs<T>(token: string | null, path: string, body?: unknown): Promise<T> {
+    return this.raw<T>('POST', path, body, token);
   }
 
   mediaUrl(path: string): string {
@@ -515,7 +550,7 @@ export class ApiClient {
     method: string,
     path: string,
     body?: unknown,
-    auth = false,
+    auth: boolean | string | null = false,
     upgraded = false,
     envelope = false
   ): Promise<T> {
@@ -531,7 +566,7 @@ export class ApiClient {
     // (internal/i18n). The TV's own Accept-Language is its menu language.
     headers['Accept-Language'] = locale();
     if (auth) {
-      const tok = this.getToken();
+      const tok = typeof auth === 'string' ? auth : this.getToken();
       if (tok) headers['Authorization'] = `Bearer ${tok}`;
     }
 
@@ -569,6 +604,7 @@ export class ApiClient {
       } catch (e) {
         clearTimeout(timer);
         if (attempt < attempts) continue;
+        for (const fn of [...silentListeners]) fn(this.slot);
         if (c.signal.aborted) {
           throw new Error(`Request timed out after ${REQUEST_TIMEOUT_MS / 1000}s: ${method} ${path}`);
         }
@@ -638,4 +674,21 @@ export class ApiClient {
   }
 }
 
-export const api = new ApiClient();
+export const servers: Record<Slot, ApiClient> = { main: new ApiClient('main'), box: new ApiClient('box') };
+
+/** The one in use. An importer always sees the current one (a live binding): nothing may keep it
+ *  in a variable of its own. */
+export let api: ApiClient = servers[localStorageSlot()];
+
+function localStorageSlot(): Slot {
+  try {
+    return localStorage.getItem(SLOT_KEY) === 'box' ? 'box' : 'main';
+  } catch {
+    return 'main'; // no storage: a test
+  }
+}
+
+export function activate(slot: Slot): void {
+  localStorage.setItem(SLOT_KEY, slot);
+  api = servers[slot];
+}

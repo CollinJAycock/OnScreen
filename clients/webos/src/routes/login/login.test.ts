@@ -68,7 +68,7 @@ describe('Sign in', () => {
 
   it('changes server as the hub does: forget it, then Setup', () => {
     const page = source('./+page.svelte');
-    expect(page).toMatch(/await api\.forgetServer\(\);\s*goto\('#\/setup'\);/);
+    expect(page).toMatch(/await forgetServers\(\);\s*goto\('#\/setup'\);/);
   });
 
   // Back on the first step: to Setup when Setup opened Sign in (it pushes
@@ -87,7 +87,7 @@ describe('Pair (sign in with another device)', () => {
   it('offers Change server too: it is reachable signed out', () => {
     const html = render(PairPage).body;
     expect(button(html, 'Change server')).not.toBeNull();
-    expect(source('../pair/+page.svelte')).toMatch(/await api\.forgetServer\(\);\s*goto\('#\/setup'\);/);
+    expect(source('../pair/+page.svelte')).toMatch(/await forgetServers\(\);\s*goto\('#\/setup'\);/);
   });
 });
 

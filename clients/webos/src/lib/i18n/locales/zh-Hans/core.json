@@ -87,6 +87,7 @@
   "settings.version": "版本",
   "settings.signedInAsLabel": "登录账户",
   "settings.server": "服务器",
+  "settings.atHome": "正在通过家中的设备 {name} 播放。设备上没有的内容来自您的服务器。",
   "settings.privacy": "隐私政策",
   "settings.privacyDesc": "用手机扫描二维码，或在手机或电脑上打开此地址：",
   "settings.privacyQr": "隐私政策地址",

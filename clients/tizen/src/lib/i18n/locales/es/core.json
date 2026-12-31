@@ -87,6 +87,7 @@
   "settings.version": "Versión",
   "settings.signedInAsLabel": "Sesión iniciada como",
   "settings.server": "Servidor",
+  "settings.atHome": "Reproduciendo desde {name}, el equipo de casa. Lo que no está en él llega de tu servidor.",
   "settings.privacy": "Política de privacidad",
   "settings.privacyDesc": "Escanea el código con tu teléfono o abre esta dirección en un teléfono o un ordenador:",
   "settings.privacyQr": "Dirección de la política de privacidad",

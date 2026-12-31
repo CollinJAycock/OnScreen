@@ -4,7 +4,7 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { focusManager } from '#lib/focus/manager.ts';
-  import { api, type NotificationEvent, type SignOutReason } from '#lib/api/index.ts';
+  import { activate, api, onSilent, type NotificationEvent, type SignOutReason, type Slot } from '#lib/api/index.ts';
   import { closeApp, isEntryRoute, rootBackHandler } from '#lib/appExit.ts';
   import ExitPopup from '#lib/components/ExitPopup.svelte';
   import { registerTizenKeys } from '#lib/focus/keys.ts';
@@ -18,7 +18,8 @@
     streamWanted,
   } from '#lib/events.ts';
   import { forgetHistory, goBack, playItem, resetStack } from '#lib/nav.ts';
-  import { ensureNavGates } from '#lib/navGates.ts';
+  import { choose, forgetBox, learn } from '#lib/home.ts';
+  import { ensureNavGates, resetNavGates } from '#lib/navGates.ts';
   import { forgetSearch } from '#lib/searchMemory.ts';
   import { ensureFreshAssetToken, type AssetTokenDeps } from '#lib/assetToken.ts';
   import { initLocale } from '#lib/i18n/index.svelte.ts';
@@ -89,6 +90,49 @@
     void cancelExit();
   }
 
+  // The box at home, or the main server (#lib/home). What is on the screen has the ids of the
+  // one it came from, so changing starts over at Home, and waits while something plays.
+  let waiting = $state(false);
+  let looking = false;
+  const playing = () => page.route.id?.startsWith('/watch') ?? false;
+
+  function change(slot: Slot) {
+    if (api.slot === slot) return;
+    activate(slot);
+    events.stop();
+    forgetHistory();
+    forgetSearch();
+    resetNavGates();
+    void ensureFreshAssetToken(assetTokenDeps);
+    goto('#/', { replace: true });
+  }
+
+  // The one in use gave no answer, or the TV was off for a while.
+  async function reconsider() {
+    if (looking || !api.getToken()) return;
+    if (playing()) {
+      waiting = true;
+      return;
+    }
+    looking = true;
+    const slot = await choose();
+    looking = false;
+    if (playing()) waiting = true;
+    else change(slot);
+  }
+  $effect(() => {
+    if (waiting && page.route.id && !playing()) {
+      waiting = false;
+      void reconsider();
+    }
+  });
+
+  // Asks the main server where the box is. The first time, the app moves there by itself, but
+  // only from Home: elsewhere somebody is looking at something.
+  async function look() {
+    if ((await learn()) && api.slot === 'main' && page.route.id === '/hub') change('box');
+  }
+
   // The app's one event stream (#lib/events) follows the route: open on every
   // signed-in screen, closed on login / setup / pairing, where sign-out,
   // forgetting the server and every Unauthorized in the app end up. It used
@@ -130,7 +174,10 @@
       hiddenAt = Date.now();
       return;
     }
-    if (hiddenAt && shouldRedialAfterHidden(Date.now() - hiddenAt)) events.restart();
+    if (hiddenAt && shouldRedialAfterHidden(Date.now() - hiddenAt)) {
+      events.restart();
+      void reconsider().then(look);
+    }
     hiddenAt = 0;
     // A day in the background outlives the asset token: renewed now, so the
     // next images load (the event stream's reconnect would only renew it
@@ -140,6 +187,7 @@
   }
   function onOnline() {
     events.restart();
+    void reconsider().then(look);
     void ensureNavGates();
   }
 
@@ -159,7 +207,13 @@
   // (Back history, focus notes, the last search; after Change server those
   // would also point into the old server). Which top-nav pills apply is
   // dropped by lib/navGates itself, on the same signal.
-  function onSignedOut(reason: SignOutReason) {
+  function onSignedOut(reason: SignOutReason, slot: Slot) {
+    // Signed out on the box alone (it was set up again, or they moved out): the main server.
+    if (slot === 'box') {
+      if (reason === 'rejected') change('main');
+      return;
+    }
+    if (reason === 'rejected') forgetBox();
     events.stop();
     forgetHistory();
     forgetSearch();
@@ -170,9 +224,17 @@
     // The first screen also waits for its language: this TV's saved choice,
     // else the TV's own (lib/i18n), so nothing shows in English first.
     // The account's choice follows with the first preferences read.
-    void Promise.all([ensureFreshAssetToken(assetTokenDeps).catch(() => {}), initLocale()]).finally(
-      () => (booted = true),
-    );
+    const ready = choose().then((slot) => {
+      if (slot !== api.slot) {
+        activate(slot);
+        goto('#/', { replace: true }); // whatever page it would open on is the other one's
+      }
+      return ensureFreshAssetToken(assetTokenDeps);
+    });
+    void Promise.all([ready.catch(() => {}), initLocale()]).finally(() => {
+      booted = true;
+      setTimeout(() => void look(), 3000); // after the first screen's own requests
+    });
     // The media keys, colour keys and channel rocker reach the app only
     // once asked for.
     registerTizenKeys();
@@ -181,6 +243,9 @@
     const offTransfer = events.subscribe(PLAYBACK_TRANSFER_EVENT, onTransfer);
     const offSignedOut = api.onSignedOut(onSignedOut);
     const offRejected = events.onRejected(onSessionRejected);
+    const offSilent = onSilent((slot) => {
+      if (slot === api.slot) void reconsider();
+    });
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('online', onOnline);
     return () => {
@@ -188,6 +253,7 @@
       offTransfer();
       offSignedOut();
       offRejected();
+      offSilent();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('online', onOnline);
       events.stop();
