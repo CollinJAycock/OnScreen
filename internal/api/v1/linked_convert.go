@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/onscreen/onscreen/internal/api/middleware"
 	"github.com/onscreen/onscreen/internal/api/respond"
 	"github.com/onscreen/onscreen/internal/domain/media"
 	"github.com/onscreen/onscreen/internal/linkshare"
@@ -287,6 +288,7 @@ func (h *SourceFiles) Serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
+	w = middleware.StreamIdleDeadline(w, streamIdleTimeout) // a worker reads a film for hours
 	if err := mediastore.ServeWithLinkCheck(w, r, h.store, f.FilePath, "", 0, linkedFileCheck(h.log, f, nil)); err != nil {
 		h.log.WarnContext(r.Context(), "linked servers: send a worker a film", "file_id", id, "err", err)
 		respond.NotFound(w, r)

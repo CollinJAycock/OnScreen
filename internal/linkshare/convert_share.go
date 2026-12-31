@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -50,9 +51,11 @@ func (s *Share) WithConverting(c Converting) *Share {
 const (
 	// claimTime is how long a job may wait for a worker.
 	claimTime = 20 * time.Second
-	// maxRunning is how many jobs one linked server may have at once, whatever it says about
-	// its viewers. A player that changes its quality has two for a moment.
+	// maxRunning is how many jobs one linked server may have at once, whatever the admin
+	// allows, and perViewer how many somebody has for one title: a player that changes its
+	// quality has two for a moment.
 	maxRunning = 24
+	perViewer  = 2
 )
 
 // ClientPrefix begins what stands in for the address of a viewer of a linked server.
@@ -74,66 +77,83 @@ func cardOf(p link.Peer, v viewing) string {
 }
 
 // mayConvert checks that this viewer may have a file converted right now, and answers
-// otherwise. done ends their being counted.
-func (s *Share) mayConvert(w http.ResponseWriter, r *http.Request, p link.Peer, viewer, file uuid.UUID, start bool) (f gen.GetFileToKeepRow, done func(), ok bool) {
+// otherwise. jobs are those that run for this link already.
+func (s *Share) mayConvert(w http.ResponseWriter, r *http.Request, p link.Peer, viewer, file uuid.UUID) (f gen.GetFileToKeepRow, jobs []transcode.Session, streams int, ok bool) {
 	ctx := r.Context()
 	f, err := s.mayPlay(ctx, p, viewer, file)
 	switch {
 	case errors.Is(err, mediastore.ErrNotFound):
 		http.NotFound(w, r)
-		return f, nil, false
+		return f, nil, 0, false
 	case err != nil:
 		s.fail(w, r, p, "look up a file to convert", err)
-		return f, nil, false
+		return f, nil, 0, false
 	}
 	v := viewing{viewer, f.MediaItemID}
 	if s.stopped(ctx, p, v) {
 		refuse(w, http.StatusForbidden, mediastore.RefusedStopped)
-		return f, nil, false
+		return f, nil, 0, false
 	}
 	direct, err := s.q.IsSharedDirectOnly(ctx, gen.IsSharedDirectOnlyParams{LinkID: p.ID, ItemID: f.MediaItemID})
 	if err != nil {
 		s.fail(w, r, p, "read the limits of a library", err)
-		return f, nil, false
+		return f, nil, 0, false
 	}
 	if direct {
 		refuse(w, http.StatusForbidden, mediastore.RefusedDirectOnly)
-		return f, nil, false
+		return f, nil, 0, false
 	}
-	limits, err := s.q.GetLinkLimits(ctx, p.ID)
+	streams, conversions, err := s.limits(ctx, p)
+	if err == nil {
+		jobs, err = s.jobs(ctx, p)
+	}
 	if err != nil {
 		s.fail(w, r, p, "read the limits of a link", err)
-		return f, nil, false
+		return f, nil, 0, false
 	}
-	streams, conversions := int(limits.MaxStreams), int(limits.MaxConversions)
+	if rs := s.readers(p); !rs.room(rs.playing, v, streams) {
+		refuse(w, http.StatusTooManyRequests, mediastore.RefusedStreams)
+		return f, nil, 0, false
+	}
+	// For whom something is converted: by what runs, however long ago they fetched from it.
+	cards := map[string]bool{}
+	for _, j := range jobs {
+		cards[j.ParentID] = true
+	}
+	if mine := cards[cardOf(p, v)]; !mine && conversions > 0 && len(cards) >= conversions || len(jobs) >= maxRunning && !mine {
+		refuse(w, http.StatusTooManyRequests, mediastore.RefusedConversions)
+		return f, nil, 0, false
+	}
+	return f, jobs, streams, true
+}
+
+// limits are how many of a linked server's viewers may watch at a time, and for how many
+// something is converted. 0: no limit.
+func (s *Share) limits(ctx context.Context, p link.Peer) (streams, conversions int, err error) {
 	if p.Kind == link.KindOutpost {
-		streams, conversions = 0, 0 // its people have limits of their own
+		return 0, 0, nil // its people have limits of their own
 	}
-	rs := s.readers(p)
-	// Whoever is refused isn't counted.
-	if !rs.room(rs.playing, v, streams) {
-		refuse(w, http.StatusTooManyRequests, mediastore.RefusedStreams)
-		return f, nil, false
+	l, err := s.q.GetLinkLimits(ctx, p.ID)
+	return int(l.MaxStreams), int(l.MaxConversions), err
+}
+
+// jobs lists the conversions of one linked server that may still be running: the watchdog
+// ends one that nobody has fetched from for so long.
+func (s *Share) jobs(ctx context.Context, p link.Peer) ([]transcode.Session, error) {
+	all, err := s.converting.Sessions.List(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if !rs.room(rs.converted, v, conversions) {
-		refuse(w, http.StatusTooManyRequests, mediastore.RefusedConversions)
-		return f, nil, false
+	return slices.DeleteFunc(all, func(one transcode.Session) bool {
+		return !one.OverLink || one.ParentID == "" || one.ClientIP != LinkClient(p.ID) || time.Since(usedAt(one)) > transcode.IdleOverLink+10*time.Second
+	}), nil
+}
+
+func usedAt(s transcode.Session) time.Time {
+	if s.LastActivityAt.IsZero() {
+		return s.CreatedAt
 	}
-	if !start {
-		return f, func() {}, true
-	}
-	watching, ok := rs.begin(v, streams)
-	if !ok {
-		refuse(w, http.StatusTooManyRequests, mediastore.RefusedStreams)
-		return f, nil, false
-	}
-	converting, ok := rs.count(rs.converted, v, conversions)
-	if !ok {
-		watching()
-		refuse(w, http.StatusTooManyRequests, mediastore.RefusedConversions)
-		return f, nil, false
-	}
-	return f, func() { converting(); watching() }, true
+	return s.LastActivityAt
 }
 
 // able answers whether a file would be converted, and what is possible.
@@ -144,7 +164,7 @@ func (s *Share) able(w http.ResponseWriter, r *http.Request, p link.Peer) {
 		http.NotFound(w, r)
 		return
 	}
-	if _, _, ok := s.mayConvert(w, r, p, viewer, file, false); !ok {
+	if _, _, _, ok := s.mayConvert(w, r, p, viewer, file); !ok {
 		return
 	}
 	a := Able{}
@@ -186,6 +206,8 @@ func (s *Share) job(ctx context.Context, id string, a convertAsk, files []media.
 		}
 		return v
 	}
+	// Nothing is made larger than it is.
+	width, height = most(width, deref(files[0].ResolutionW)), most(height, deref(files[0].ResolutionH))
 	j := transcode.TranscodeJob{
 		SessionID: id, SessionDir: transcode.SessionDir(id), Decision: "transcode",
 		FilePath: files[0].FilePath, SourceURL: s.converting.Source(ctx, files[0].ID, files[0].FilePath),
@@ -231,37 +253,70 @@ func (s *Share) convert(w http.ResponseWriter, r *http.Request, p link.Peer) {
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
 		return
 	}
-	f, done, ok := s.mayConvert(w, r, p, viewer, a.Films[0], true)
-	if !ok {
+	sess, done, mine := s.begin(w, r, p, viewer, a)
+	if sess == nil {
 		return
 	}
 	defer done()
+	got, err := s.claimed(ctx, sess.ID)
+	switch {
+	case err == nil:
+		reply(w, r, convertReply{got.HEVCOutput, got.AV1Output})
+	case errors.Is(err, errNoWorker):
+		if mine { // and not another attempt, which may still get one
+			s.finish(ctx, p, sess)
+		}
+		refuse(w, http.StatusTooManyRequests, mediastore.RefusedConversions)
+	case r.Context().Err() == nil:
+		http.NotFound(w, r) // it was ended meanwhile
+	}
+}
+
+// begin hands out a job, unless it was already: then the answer to the first attempt got
+// lost. mine says which of the two it is. Without a session it has answered.
+func (s *Share) begin(w http.ResponseWriter, r *http.Request, p link.Peer, viewer uuid.UUID, a convertAsk) (sess *transcode.Session, done func(), mine bool) {
+	ctx := r.Context()
+	rs := s.readers(p)
+	rs.beginning.Lock() // so that two at once don't both see room for one
+	defer rs.beginning.Unlock()
+	f, jobs, streams, ok := s.mayConvert(w, r, p, viewer, a.Films[0])
+	if !ok {
+		return nil, nil, false
+	}
 	files, err := s.source(ctx, f.MediaItemID, a.Films)
 	switch {
 	case errors.Is(err, mediastore.ErrNotFound):
 		http.NotFound(w, r)
-		return
+		return nil, nil, false
 	case err != nil:
 		s.fail(w, r, p, "read what a film is like", err)
-		return
+		return nil, nil, false
+	}
+	v := viewing{viewer, f.MediaItemID}
+	if done, ok = rs.count(rs.playing, v, streams); !ok {
+		refuse(w, http.StatusTooManyRequests, mediastore.RefusedStreams)
+		return nil, nil, false
 	}
 	id := sessionOf(p.ID, "job", a.Name)
-	if old, err := s.converting.Sessions.Get(ctx, id); err == nil && old.UserID == viewer && old.WorkerAddr != "" {
-		reply(w, r, convertReply{old.HEVCOutput, old.AV1Output}) // the answer to the first attempt got lost
-		return
+	if old, err := s.converting.Sessions.Get(ctx, id); err == nil && old.UserID == viewer {
+		return old, done, false
 	}
-	if n, err := s.runningFor(ctx, p); err != nil || n >= maxRunning {
-		refuse(w, http.StatusTooManyRequests, mediastore.RefusedConversions)
-		return
-	}
-	job := s.job(ctx, id, a, files)
-	v := viewing{viewer, f.MediaItemID}
 	card := transcode.Session{
 		ID: cardOf(p, v), UserID: viewer, MediaItemID: v.item, FileID: f.ID, Decision: "transcode", FilePath: f.FilePath, OverLink: true,
 		CreatedAt: time.Now(), LastActivityAt: time.Now(), ClientName: p.DisplayName(), ClientIP: LinkClient(p.ID),
-		BitrateKbps: job.BitrateKbps, OutputWidth: job.Width, OutputHeight: job.Height, OutputAudioCodec: job.AudioCodec, OutputAudioChannels: job.AudioChannels,
 		HEVCOutput: a.HEVC, AV1Output: a.AV1, AudioStreamIndex: a.AudioStream,
 	}
+	// Somebody who changes the quality or jumps has two for a moment. More than that is what
+	// they have left behind.
+	own := slices.DeleteFunc(jobs, func(j transcode.Session) bool { return j.ParentID != card.ID })
+	slices.SortFunc(own, func(a, b transcode.Session) int { return usedAt(a).Compare(usedAt(b)) })
+	for len(own) >= perViewer {
+		s.finish(ctx, p, &own[0])
+		own = own[1:]
+	}
+	job := s.job(ctx, id, a, files)
+	card.BitrateKbps, card.OutputWidth, card.OutputHeight = job.BitrateKbps, job.Width, job.Height
+	card.OutputAudioCodec, card.OutputAudioChannels = job.AudioCodec, job.AudioChannels
 	card.SetTranscodeReasons([]transcode.ReasonMessage{transcode.NewReasonMessage("reason.forLinked", "server", p.DisplayName())})
 	if old, err := s.converting.Sessions.Get(ctx, card.ID); err == nil {
 		card.CreatedAt = old.CreatedAt
@@ -272,27 +327,22 @@ func (s *Share) convert(w http.ResponseWriter, r *http.Request, p link.Peer) {
 		HEVCOutput: a.HEVC, AV1Output: a.AV1, FMP4Segments: job.ForcesFMP4(), TSSegments: a.TS,
 	}
 	for _, one := range []transcode.Session{card, child} {
-		if err := s.converting.Sessions.Create(ctx, one); err != nil {
-			s.fail(w, r, p, "begin a conversion", err)
-			return
+		if err == nil {
+			err = s.converting.Sessions.Create(ctx, one)
 		}
 	}
-	if _, err := s.converting.Sessions.DispatchJob(ctx, job); err != nil {
-		s.finish(ctx, id)
+	if err == nil {
+		_, err = s.converting.Sessions.DispatchJob(ctx, job)
+	}
+	if err != nil {
+		done()
+		s.finish(ctx, p, &child)
 		s.fail(w, r, p, "hand out a conversion", err)
-		return
+		return nil, nil, false
 	}
 	s.log.InfoContext(ctx, "linked servers: converting a title for another server", "server", p.DisplayName(), "session", id, "item", v.item,
 		"width", job.Width, "height", job.Height, "kbps", job.BitrateKbps, "from", a.Start)
-	got, err := s.claimed(ctx, id)
-	if err != nil {
-		s.finish(ctx, id)
-		if r.Context().Err() == nil || errors.Is(err, errNoWorker) {
-			refuse(w, http.StatusTooManyRequests, mediastore.RefusedConversions)
-		}
-		return
-	}
-	reply(w, r, convertReply{got.HEVCOutput, got.AV1Output})
+	return &child, done, true
 }
 
 var errNoWorker = errors.New("linkshare: no worker took the job")
@@ -316,33 +366,27 @@ func (s *Share) claimed(ctx context.Context, id string) (*transcode.Session, err
 	return nil, errNoWorker
 }
 
-// runningFor counts the jobs of one linked server that somebody still fetches from.
-func (s *Share) runningFor(ctx context.Context, p link.Peer) (n int, err error) {
-	all, err := s.converting.Sessions.List(ctx)
-	if err != nil {
-		return 0, err
-	}
-	for _, one := range all {
-		at := one.LastActivityAt
-		if at.IsZero() {
-			at = one.CreatedAt
-		}
-		if one.OverLink && one.ParentID != "" && one.ClientIP == LinkClient(p.ID) && time.Since(at) < playingFor {
-			n++
-		}
-	}
-	return n, nil
-}
-
-// finish ends a job.
-func (s *Share) finish(ctx context.Context, id string) {
+// finish ends a job. With the last one of a viewer their card goes too, and they don't
+// count any more.
+func (s *Share) finish(ctx context.Context, p link.Peer, job *transcode.Session) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if err := s.converting.Sessions.Delete(ctx, id); err != nil {
-		s.log.WarnContext(ctx, "linked servers: end a conversion", "session", id, "err", err)
+	if err := s.converting.Sessions.Delete(ctx, job.ID); err != nil {
+		s.log.WarnContext(ctx, "linked servers: end a conversion", "session", job.ID, "err", err)
 	}
 	if s.converting.Kill != nil {
-		s.converting.Kill(id)
+		s.converting.Kill(job.ID)
+	}
+	left, err := s.jobs(ctx, p)
+	if err != nil || slices.ContainsFunc(left, func(one transcode.Session) bool { return one.ParentID == job.ParentID }) {
+		return
+	}
+	_ = s.converting.Sessions.Delete(ctx, job.ParentID)
+	rs := s.readers(p)
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	if v := (viewing{job.UserID, job.MediaItemID}); rs.playing[v] != nil && rs.playing[v].open == 0 {
+		delete(rs.playing, v)
 	}
 }
 
@@ -366,7 +410,7 @@ func (s *Share) running(w http.ResponseWriter, r *http.Request, p link.Peer) (se
 	v := viewing{sess.UserID, sess.MediaItemID}
 	switch err := s.maySee(ctx, p, v); {
 	case errors.Is(err, mediastore.ErrNotFound):
-		s.finish(ctx, sess.ID)
+		s.finish(ctx, p, sess)
 		http.NotFound(w, r)
 		return nil, nil, false
 	case err != nil:
@@ -374,17 +418,24 @@ func (s *Share) running(w http.ResponseWriter, r *http.Request, p link.Peer) (se
 		return nil, nil, false
 	}
 	if s.stopped(ctx, p, v) {
-		s.finish(ctx, sess.ID)
+		s.finish(ctx, p, sess)
 		refuse(w, http.StatusForbidden, mediastore.RefusedStopped)
 		return nil, nil, false
 	}
-	// They are counted, and were let in when it began.
+	streams, _, err := s.limits(ctx, p)
+	if err != nil {
+		s.fail(w, r, p, "read the limits of a link", err)
+		return nil, nil, false
+	}
+	// Whoever paused for long may find that others have taken their place.
 	rs := s.readers(p)
-	watching, _ := rs.count(rs.playing, v, 0)
-	converting, _ := rs.count(rs.converted, v, 0)
+	if done, ok = rs.count(rs.playing, v, streams); !ok {
+		refuse(w, http.StatusTooManyRequests, mediastore.RefusedStreams)
+		return nil, nil, false
+	}
 	s.converting.Sessions.TouchActivity(ctx, sess.ID)
 	s.converting.Sessions.TouchActivity(ctx, sess.ParentID)
-	return sess, func() { converting(); watching() }, true
+	return sess, done, true
 }
 
 // converted sends one of the files that a job has made.
@@ -428,7 +479,7 @@ func (s *Share) endConversion(w http.ResponseWriter, r *http.Request, p link.Pee
 	if name := r.PathValue("name"); conversionName.MatchString(name) {
 		id := sessionOf(p.ID, "job", name)
 		if sess, err := s.converting.Sessions.Get(r.Context(), id); err == nil {
-			s.finish(r.Context(), id)
+			s.finish(r.Context(), p, sess)
 			s.log.InfoContext(r.Context(), "linked servers: a conversion for another server ended", "server", p.DisplayName(), "session", id, "item", sess.MediaItemID)
 		}
 	}

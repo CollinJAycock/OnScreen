@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -73,6 +74,14 @@ func (h *LinksHandler) Sharing(w http.ResponseWriter, r *http.Request) {
 
 const maxSharedLibraries = 200
 
+// or is what a request says, or else what there was.
+func or[T any](said *T, was T) T {
+	if said != nil {
+		return *said
+	}
+	return was
+}
+
 // UpdateShares handles PUT /api/v1/admin/links/{id}/shares: share exactly these
 // libraries.
 func (h *LinksHandler) UpdateShares(w http.ResponseWriter, r *http.Request) {
@@ -80,16 +89,48 @@ func (h *LinksHandler) UpdateShares(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body struct {
-		Libraries []linkshare.ShareSetting `json:"libraries"`
-		// Play stays as it is when it's left out.
-		Play *linkshare.PlayLimits `json:"play"`
+	// What is left out of play stays as it is, and so does direct_only and downloads of a
+	// library: a page from before an update doesn't know all of them.
+	var in struct {
+		Libraries []struct {
+			LibraryID     uuid.UUID `json:"library_id"`
+			MaxRating     string    `json:"max_rating"`
+			BlockedLabels []string  `json:"blocked_labels"`
+			DirectOnly    *bool     `json:"direct_only"`
+			Downloads     *bool     `json:"downloads"`
+		} `json:"libraries"`
+		Play *struct {
+			Streams     *int32 `json:"max_streams"`
+			Kbps        *int32 `json:"max_kbps"`
+			Conversions *int32 `json:"max_conversions"`
+		} `json:"play"`
 	}
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&body); err != nil || body.Libraries == nil || len(body.Libraries) > maxSharedLibraries {
+	if err := dec.Decode(&in); err != nil || in.Libraries == nil || len(in.Libraries) > maxSharedLibraries {
 		respond.BadRequest(w, r, "invalid request body")
 		return
+	}
+	now, err := h.sharing.Sharing(r.Context(), p.ID)
+	if err != nil {
+		h.storeErr(w, r, err, "read sharing")
+		return
+	}
+	var body struct {
+		Libraries []linkshare.ShareSetting
+		Play      *linkshare.PlayLimits
+	}
+	body.Libraries = []linkshare.ShareSetting{}
+	for _, l := range in.Libraries {
+		had := linkshare.OwnLibrary{}
+		if i := slices.IndexFunc(now.Own, func(o linkshare.OwnLibrary) bool { return o.ID == l.LibraryID }); i >= 0 {
+			had = now.Own[i]
+		}
+		body.Libraries = append(body.Libraries, linkshare.ShareSetting{LibraryID: l.LibraryID, Limits: linkshare.Limits{MaxRating: l.MaxRating, BlockedLabels: l.BlockedLabels,
+			DirectOnly: or(l.DirectOnly, had.DirectOnly), Downloads: or(l.Downloads, had.Downloads)}})
+	}
+	if in.Play != nil {
+		body.Play = &linkshare.PlayLimits{Streams: or(in.Play.Streams, now.Play.Streams), Kbps: or(in.Play.Kbps, now.Play.Kbps), Conversions: or(in.Play.Conversions, now.Play.Conversions)}
 	}
 	seen := map[uuid.UUID]bool{}
 	for i := range body.Libraries {

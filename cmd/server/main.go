@@ -2440,6 +2440,10 @@ func run() error {
 			links.extras.Run(gCtx)
 			return nil
 		})
+		g.Go(func() error {
+			links.converter.Run(gCtx)
+			return nil
+		})
 	}
 	if keeper != nil { // an outpost is one server, not a cluster
 		g.Go(func() error {

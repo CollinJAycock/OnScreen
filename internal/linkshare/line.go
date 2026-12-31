@@ -19,8 +19,7 @@ const (
 	lookFor = time.Second
 	// enough is how much has to come in that time to say anything.
 	enough = 128 << 10
-	// remember is how many of these count. The best of them does: a line doesn't get
-	// faster by chance.
+	// remember is how many of these count.
 	remember = 5
 	// testTime is how long a test lasts at most.
 	testTime = 5 * time.Second
@@ -34,15 +33,19 @@ const (
 
 // gauge measures one link while something is read over it.
 //
-// Only what is waited for says how fast it is. A player that has enough takes less than the
-// line could give, and what was sent in the meantime is then there at once.
+// It takes one look after another. A look begins with a read that has to wait: then nothing
+// has piled up here, and all that comes from there on came in that time. Without that, what
+// was sent while a player rested would count as having come in no time. And a look says
+// something only if somebody was waiting nearly all of it: a player that has enough takes
+// less than the line could give.
 type gauge struct {
 	mu      sync.Mutex
 	waiting int       // reads that are waiting now
 	since   time.Time // since when somebody has been
+	on      bool      // a look is under way
+	look    int       // which one
+	from    time.Time // when it began
 	waited  time.Duration
-	from    time.Time // when this look began
-	last    time.Time
 	bytes   int64
 
 	rates  []int // kilobits a second, the latest last
@@ -50,82 +53,135 @@ type gauge struct {
 	tested time.Time
 }
 
-func (l *gauge) wait(now time.Time) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.waiting == 0 {
-		if now.Sub(l.last) > lookFor/2 { // nobody wanted anything
-			l.from, l.bytes, l.waited = now, 0, 0
-		}
-		l.since = now
-	}
-	l.waiting++
+// reading is one film, or a piece of one, that is read over a link.
+type reading struct {
+	g     *gauge
+	began time.Time // of the read that is waiting
+	look  int       // the look that what it reads counts in
 }
 
-func (l *gauge) got(now time.Time, n int, broken bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.last = now
-	l.bytes += int64(n)
-	l.waited += now.Sub(l.since)
-	l.since = now
-	l.waiting--
-	took := now.Sub(l.from)
-	if !broken && took < lookFor {
+// blocks is how long a read takes that had to wait.
+const blocks = 2 * time.Millisecond
+
+func (r *reading) wait(now time.Time) {
+	g := r.g
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.waiting == 0 {
+		g.since = now
+	}
+	g.waiting++
+	r.began = now
+}
+
+func (r *reading) got(now time.Time, n int, broken bool) {
+	g := r.g
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.waited += now.Sub(g.since)
+	g.since = now
+	g.waiting--
+	if broken {
+		g.on = false
 		return
 	}
-	if !broken && l.bytes >= enough && l.waited >= took*9/10 {
-		l.note(now, l.bytes, took)
+	blocked := now.Sub(r.began) >= blocks
+	switch {
+	case !g.on && !blocked:
+		return
+	case !g.on:
+		g.on, g.look, g.from, g.waited, g.bytes = true, g.look+1, r.began, now.Sub(r.began), 0
 	}
-	l.from, l.bytes, l.waited = now, 0, 0
+	if blocked {
+		r.look = g.look
+	}
+	if r.look != g.look {
+		return // it may have been here before
+	}
+	g.bytes += int64(n)
+	took := now.Sub(g.from)
+	if took < lookFor {
+		return
+	}
+	if g.bytes >= enough && g.waited >= took*9/10 {
+		g.note(now, g.bytes, took)
+	}
+	g.on = false
 }
 
-func (l *gauge) note(now time.Time, bytes int64, took time.Duration) {
-	l.rates = append(l.rates, int(float64(bytes)*8/1000/max(took, time.Millisecond).Seconds()))
-	if len(l.rates) > remember {
-		l.rates = l.rates[1:]
+func (g *gauge) note(now time.Time, bytes int64, took time.Duration) {
+	g.rates = append(g.rates, rateOf(bytes, took))
+	if len(g.rates) > remember {
+		g.rates = g.rates[1:]
 	}
-	l.at = now
+	g.at = now
 }
 
-// finish notes what something of a known size took that was asked for anew, if nothing was
-// noted while it came: a fast line is done before there is anything to see.
-func (l *gauge) finish(began time.Time, bytes int64) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if now := time.Now(); l.at.Before(began) && bytes >= enough {
-		l.note(now, bytes, now.Sub(began))
+func rateOf(bytes int64, took time.Duration) int {
+	return int(float64(bytes) * 8 / 1000 / max(took, time.Millisecond).Seconds())
+}
+
+// test notes what a test of its own found, if nothing was noted while it ran: a fast line is
+// done before there is anything to see.
+func (g *gauge) test(began time.Time, bytes int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if now := time.Now(); g.at.Before(began) && bytes >= enough {
+		g.note(now, bytes, now.Sub(began))
+	}
+}
+
+// piece notes that something small came faster than the line is known to be. That it came
+// slower says little: a connection takes a moment to get up to speed. waited is how much
+// of the time was spent waiting for it, and not on whoever gets it.
+func (g *gauge) piece(began time.Time, bytes int64, waited time.Duration) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := time.Now()
+	took := now.Sub(began)
+	if g.at.Before(began) && bytes >= enough && waited >= took*9/10 && rateOf(bytes, took) > g.best() {
+		g.note(now, bytes, took)
 	}
 }
 
 // kbps is how fast the line is, 0 when that isn't known.
-func (l *gauge) kbps() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if len(l.rates) == 0 {
+func (g *gauge) kbps() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.best()
+}
+
+// best is the second highest of the latest numbers. A line doesn't get faster by chance, but
+// one of them can be wrong.
+func (g *gauge) best() int {
+	switch n := len(g.rates); n {
+	case 0:
 		return 0
+	case 1:
+		return g.rates[0]
+	default:
+		return slices.Sorted(slices.Values(g.rates))[n-2]
 	}
-	return slices.Max(l.rates)
 }
 
 // reader has everything measured that is read from r.
-func (l *gauge) reader(r io.Reader) io.Reader {
+func (r *reading) reader(from io.Reader) io.Reader {
 	return readerFunc(func(b []byte) (int, error) {
-		l.wait(time.Now())
-		n, err := r.Read(b)
-		l.got(time.Now(), n, err != nil && err != io.EOF) //nolint:errorlint // what a Reader returns
+		r.wait(time.Now())
+		n, err := from.Read(b)
+		r.got(time.Now(), n, err != nil && err != io.EOF) //nolint:errorlint // what a Reader returns
 		return n, err
 	})
 }
 
 // due reports whether it is time for a test, and notes that there is one.
-func (l *gauge) due(now time.Time, after time.Duration) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if now.Sub(l.at) < after || now.Sub(l.tested) < testEvery {
+func (g *gauge) due(now time.Time, after time.Duration) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if now.Sub(g.at) < after || now.Sub(g.tested) < testEvery {
 		return false
 	}
-	l.tested = now
+	g.tested = now
 	return true
 }
 
@@ -171,8 +227,8 @@ func (p *Player) measure(ctx context.Context, link uuid.UUID, after time.Duratio
 	if res.StatusCode != http.StatusOK {
 		return
 	}
-	n, _ := io.Copy(io.Discard, io.LimitReader(l.reader(res.Body), speedBytes))
-	l.finish(began, n)
+	n, _ := io.Copy(io.Discard, io.LimitReader((&reading{g: l}).reader(res.Body), speedBytes))
+	l.test(began, n)
 	p.log.DebugContext(ctx, "linked servers: measured a link", "link", link, "bytes", n, "kbps", l.kbps())
 }
 

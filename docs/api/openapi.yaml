@@ -6866,8 +6866,8 @@ paths:
                       library_id:     { type: string, format: uuid }
                       max_rating:     { type: string, example: PG-13, description: 'Titles rated above it, or not rated, are held back. Empty shares everything.' }
                       blocked_labels: { type: array, items: { type: string }, description: Titles with one of these labels are held back. }
-                      direct_only:    { type: boolean, default: false, description: Nothing of it is converted for the other server. What the connection is too slow for doesn't play there. }
-                      downloads:      { type: boolean, default: false, description: The other server's viewers may download its files. }
+                      direct_only:    { type: boolean, description: Nothing of it is converted for the other server. What the connection is too slow for doesn't play there. Left out - as before. }
+                      downloads:      { type: boolean, description: The other server's viewers may download its files. Left out - as before. }
                 play: { $ref: '#/components/schemas/LinkPlayLimits' }
       responses:
         '200':
@@ -10708,12 +10708,12 @@ components:
       description: |
         What the other server's viewers may play from here. A new speed
         counts at once, also for what is playing; nobody is cut off for a
-        lower number of streams. When it's left out of a request, nothing
-        about it changes.
+        lower number of streams. What is left out of a request stays as it
+        is.
       properties:
         max_streams: { type: integer, minimum: 0, maximum: 100, default: 2, description: 'How many may watch at the same time. 0: no limit.' }
         max_kbps:    { type: integer, minimum: 0, default: 0, description: 'For all of them together, in kilobits a second, at least 500. 0: no limit.' }
-        max_conversions: { type: integer, minimum: 0, maximum: 100, default: 2, description: 'For how many of them this server converts something at the same time. 0: no limit, also when it is left out of `play`.' }
+        max_conversions: { type: integer, minimum: 0, maximum: 100, default: 2, description: 'For how many of them this server converts something at the same time. 0: no limit.' }
     LinkSharing:
       type: object
       properties:

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/onscreen/onscreen/internal/domain/media"
 	"github.com/onscreen/onscreen/internal/linkshare"
 	"github.com/onscreen/onscreen/internal/mediastore"
+	"github.com/onscreen/onscreen/internal/testvalkey"
 	"github.com/onscreen/onscreen/internal/transcode"
 )
 
@@ -279,5 +281,95 @@ func TestSourceFiles(t *testing.T) {
 	}
 	if a := NewSourceFiles(files, mediastore.Local{}, ":7070", "", nil).Address(t.Context(), film.ID, path); a != "" {
 		t.Errorf("without a secret: %s", a)
+	}
+}
+
+// rungElsewhere plays one quality step that a linked server converts. The first attempt to
+// have it begin can fail.
+func rungElsewhere(t *testing.T, fmp4 bool) (get func(name string, giveUp time.Duration) (int, time.Duration), dispatched *atomic.Int64, fail *atomic.Bool) {
+	v := testvalkey.New(t)
+	h, store, segTok := segmentTestHandler(v)
+	parent, rung := abrTestParent(t, store)
+	parent.Elsewhere = true
+	parent.FilePath = "link://there/film"
+	parent.HEVCOutput = fmp4
+	if err := store.Create(context.Background(), *parent); err != nil {
+		t.Fatal(err)
+	}
+	dispatched, fail = &atomic.Int64{}, &atomic.Bool{}
+	worker := newFakeSegmentWorker(t, 40)
+	store.WithElsewhere(func(ctx context.Context, j transcode.TranscodeJob) (string, error) {
+		dispatched.Add(1)
+		if fail.Load() {
+			return "", fmt.Errorf("have it converted: %w", mediastore.ErrOffline)
+		}
+		return worker.addr, store.SetWorkerInfo(ctx, j.SessionID, "link", worker.addr, fmp4, false)
+	})
+	tok, err := segTok.Issue(context.Background(), parent.ID, parent.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := segmentTestServer(t, h)
+	return func(name string, giveUp time.Duration) (int, time.Duration) {
+		began := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), giveUp)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/sessions/"+parent.ID+"/abr/"+rung.Label+"/seg/"+name+"?token="+tok, nil)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0, time.Since(began)
+		}
+		res.Body.Close()
+		return res.StatusCode, time.Since(began)
+	}, dispatched, fail
+}
+
+// The link breaks just when a quality step is to begin. The player is told at once to try
+// again, and then it does begin.
+func TestABR_ElsewhereAfterAFailure(t *testing.T) {
+	for _, c := range []struct {
+		fmp4         bool
+		first, again string
+	}{{true, "init.mp4", "init.mp4"}, {false, "100.ts", "102.ts"}} {
+		get, n, fail := rungElsewhere(t, c.fmp4)
+		fail.Store(true)
+		if code, took := get(c.first, 20*time.Second); code != http.StatusServiceUnavailable || took > 3*time.Second {
+			t.Errorf("%s while the link is down: %d after %s", c.first, code, took)
+		}
+		fail.Store(false)
+		if code, took := get(c.again, 20*time.Second); code != http.StatusOK || took > 3*time.Second || n.Load() != 2 {
+			t.Errorf("%s when it is back: %d after %s, begun %d times", c.again, code, took, n.Load())
+		}
+	}
+}
+
+// The server ends every answer after a minute, except those that go on. A worker reads a
+// film for hours.
+func TestSourceFiles_TakesItsTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "film.mkv")
+	if err := os.WriteFile(path, make([]byte, 20<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	film := media.File{ID: uuid.New(), FilePath: path, Status: "active", VideoCodec: strPtr("h264")}
+	h := NewSourceFiles(&mockTranscodeMedia{files: []media.File{film}}, mediastore.Local{}, "", "a secret", slog.Default())
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.Serve(w, withChiParam(r, "id", film.ID.String())) }))
+	srv.Config.WriteTimeout = 500 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+	until := time.Now().Add(time.Hour).Unix()
+	res, err := http.Get(fmt.Sprintf("%s/media/source/%s?until=%d&token=%s", srv.URL, film.ID, until, h.sign(film.ID, until))) //nolint:noctx // a test
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	n := int64(0)
+	for range 4 { // as slowly as a film is watched
+		m, _ := io.CopyN(io.Discard, res.Body, 4<<20)
+		n += m
+		time.Sleep(300 * time.Millisecond)
+	}
+	m, err := io.Copy(io.Discard, res.Body)
+	if n+m != 20<<20 || err != nil {
+		t.Errorf("%d of %d bytes, %v", n+m, 20<<20, err)
 	}
 }

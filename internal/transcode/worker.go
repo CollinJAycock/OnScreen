@@ -1506,9 +1506,9 @@ const (
 // quiet is reaped after 55–60 s of silence, never sooner.
 const idleKillThreshold = 60 * time.Second
 
-// idleKillOverLink is that for a viewer of a linked server: the line between the two can be
+// IdleOverLink is that for a viewer of a linked server: the line between the two can be
 // gone for a while, and their player goes on with it afterwards.
-const idleKillOverLink = 3 * time.Minute
+const IdleOverLink = 3 * time.Minute
 
 // watchdogVerdict decides what the heartbeat loop should do with its ffmpeg,
 // given the current stored session (or the read error). Pure so every branch is
@@ -1541,7 +1541,7 @@ func watchdogVerdict(sess *Session, getErr error, jobIncarnation int, now time.T
 	}
 	most := idleKillThreshold
 	if sess.OverLink {
-		most = idleKillOverLink
+		most = IdleOverLink
 	}
 	if !anchor.IsZero() && now.Sub(anchor) > most {
 		return watchdogIdle

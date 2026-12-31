@@ -46,6 +46,7 @@ const (
 
 	headerRelayPath   = "X-Onscreen-Relay-Path"
 	headerRelaySigned = "X-Onscreen-Relay-Signed"
+	headerRelaySum    = "X-Onscreen-Relay-Sum" // of the body
 	headerRelayGone   = "X-Onscreen-Relay-Gone"
 	// relayed begins the headers that are meant for the linked server.
 	relayed = "X-Onscreen-Relay-Header-"
@@ -144,7 +145,9 @@ func (r *Relay) Do(ctx context.Context, id uuid.UUID, method, path string, heade
 	}
 	at := strconv.FormatInt(r.now().Unix(), 10)
 	req.Header.Set(headerRelayPath, path)
-	req.Header.Set(headerRelaySigned, at+"."+r.sign(method, id, path, at, b))
+	sum := bodySum(b)
+	req.Header.Set(headerRelaySum, sum)
+	req.Header.Set(headerRelaySigned, at+"."+r.sign(method, id, path, at, sum))
 	res, err := r.client.Do(req) //nolint:gosec // G107: one of this server's own nodes
 	if err != nil {
 		if ctx.Err() != nil {
@@ -172,25 +175,36 @@ func (r *Relay) Check(ctx context.Context, id uuid.UUID) {
 	}
 }
 
-func (r *Relay) sign(method string, id uuid.UUID, path, at string, body []byte) string {
-	sum := sha256.Sum256(body)
+func bodySum(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func (r *Relay) sign(method string, id uuid.UUID, path, at, sum string) string {
 	m := hmac.New(sha256.New, r.secret)
-	fmt.Fprintf(m, "%s\n%s\n%q\n%s\n%x", method, id, path, at, sum)
+	fmt.Fprintf(m, "%s\n%s\n%q\n%s\n%q", method, id, path, at, sum)
 	return hex.EncodeToString(m.Sum(nil))
 }
 
-// signed checks that a request is from another node of this server, and from just now.
-func (r *Relay) signed(req *http.Request, id uuid.UUID, path string, body []byte) bool {
+// signed checks that a request is from another node of this server, and from just now. It
+// goes by what the request says its body is.
+func (r *Relay) signed(req *http.Request, id uuid.UUID, path string) bool {
 	at, sum, ok := strings.Cut(req.Header.Get(headerRelaySigned), ".")
 	sent, err := strconv.ParseInt(at, 10, 64)
-	return ok && err == nil && r.now().Sub(time.Unix(sent, 0)).Abs() < relayFresh && hmac.Equal([]byte(sum), []byte(r.sign(req.Method, id, path, at, body)))
+	return ok && err == nil && r.now().Sub(time.Unix(sent, 0)).Abs() < relayFresh && hmac.Equal([]byte(sum), []byte(r.sign(req.Method, id, path, at, req.Header.Get(headerRelaySum))))
 }
 
 // Serve answers another node: RelayPath/{id}.
 func (r *Relay) Serve(w http.ResponseWriter, req *http.Request, id uuid.UUID) {
 	path := req.Header.Get(headerRelayPath)
+	// Anybody can ask here. Nothing is read of a request before it's clear that it is one
+	// of this server's own.
+	if path == "" || !r.signed(req, id, path) {
+		http.NotFound(w, req)
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, relayBody))
-	if err != nil || path == "" || !r.signed(req, id, path, body) {
+	if err != nil || bodySum(body) != req.Header.Get(headerRelaySum) {
 		http.NotFound(w, req)
 		return
 	}

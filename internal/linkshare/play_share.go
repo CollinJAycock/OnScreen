@@ -50,11 +50,12 @@ type readers struct {
 
 	// running are the jobs being handed out.
 	running chan struct{}
+	// beginning: one of them is let in at a time.
+	beginning sync.Mutex
 
-	mu        sync.Mutex
-	may       map[viewing]time.Time // until when they may see it
-	playing   map[viewing]*playing
-	converted map[viewing]*playing // those of them that this server converts for
+	mu      sync.Mutex
+	may     map[viewing]time.Time // until when they may see it
+	playing map[viewing]*playing
 }
 
 // playing is a title that somebody is watching: as long as a request for it is open, however
@@ -70,7 +71,7 @@ func (s *Share) readers(p link.Peer) *readers {
 	r := s.reading[p.ID]
 	if r == nil {
 		r = &readers{slots: make(chan struct{}, maxReads), texts: make(chan struct{}, 1), running: make(chan struct{}, 4), may: map[viewing]time.Time{},
-			playing: map[viewing]*playing{}, converted: map[viewing]*playing{}}
+			playing: map[viewing]*playing{}}
 		r.pace = &pacer{kbps: func(ctx context.Context) int {
 			l, err := s.q.GetLinkLimits(ctx, p.ID)
 			if err != nil {

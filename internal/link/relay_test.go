@@ -173,7 +173,8 @@ func TestRelay_OnlyForItsOwnNodes(t *testing.T) {
 		req := httptest.NewRequest(method, RelayPath+"/"+id.String(), strings.NewReader(body))
 		stamp := strconv.FormatInt(at.Unix(), 10)
 		req.Header.Set(headerRelayPath, path)
-		req.Header.Set(headerRelaySigned, stamp+"."+signer.sign(method, id, path, stamp, []byte(body)))
+		req.Header.Set(headerRelaySum, bodySum([]byte(body)))
+		req.Header.Set(headerRelaySigned, stamp+"."+signer.sign(method, id, path, stamp, bodySum([]byte(body))))
 		if change != nil {
 			change(req)
 		}
@@ -204,4 +205,19 @@ func TestRelay_OnlyForItsOwnNodes(t *testing.T) {
 	if asked != 1 {
 		t.Errorf("a linked server was asked %d times", asked)
 	}
+	// And nothing is read of what a stranger sends, which would fill the memory.
+	req := httptest.NewRequest("POST", RelayPath+"/"+id.String(), unread{t})
+	req.Header.Set(headerRelayPath, "/a")
+	req.Header.Set(headerRelaySigned, strconv.FormatInt(now.Unix(), 10)+".00")
+	rec := httptest.NewRecorder()
+	if r.Serve(rec, req, id); rec.Code != 404 {
+		t.Errorf("a stranger's: %d", rec.Code)
+	}
+}
+
+type unread struct{ t *testing.T }
+
+func (u unread) Read([]byte) (int, error) {
+	u.t.Error("a stranger's request is read")
+	return 0, io.EOF
 }

@@ -219,7 +219,7 @@ func (p *Player) Open(ctx context.Context, key string) (io.ReadSeekCloser, error
 		return nil, err
 	}
 	linkID, file, _ := parseRemote(key)
-	return &remoteFile{p: p, ctx: ctx, link: linkID, path: pathPlay + "/" + file.String(), viewer: p.viewerOf(ctx), key: factsKey{key, p.viewerOf(ctx)}, facts: f}, nil
+	return &remoteFile{p: p, ctx: ctx, link: linkID, path: pathPlay + "/" + file.String(), viewer: p.viewerOf(ctx), key: factsKey{key, p.viewerOf(ctx)}, facts: f, speed: &reading{g: p.line(linkID)}}, nil
 }
 
 // remoteFile is an open file on a linked server. When the connection breaks, it goes on
@@ -245,7 +245,8 @@ type remoteFile struct {
 	end    context.CancelFunc
 	at     int64 // where body is
 	until  int64 // and where it ends
-	row    int   // how many requests went on where the one before ended
+	speed  *reading
+	row    int // how many requests went on where the one before ended
 	broken time.Time
 }
 
@@ -460,11 +461,13 @@ func (f *remoteFile) open() error {
 	}
 	ctx, cancel := context.WithCancel(f.ctx)
 	stop := f.p.watch(f.ctx, f.link)
+	f.speed.wait(time.Now()) // over a long line, asking takes its time as well
 	res, err := f.p.conn.Do(ctx, f.link, http.MethodGet, f.path, http.Header{
 		headerViewer: {f.p.called(f.link, f.viewer)},
 		"Range":      {span},
 		"If-Match":   {f.tag},
 	}, nil)
+	f.speed.got(time.Now(), 0, err != nil)
 	stop()
 	if err != nil {
 		cancel()
@@ -504,7 +507,7 @@ func (p *Player) watchedBody(ctx context.Context, link uuid.UUID, r io.Reader) i
 }
 
 func (f *remoteFile) watched(r io.Reader) io.Reader {
-	return f.p.line(f.link).reader(f.p.watchedBody(f.ctx, f.link, r))
+	return f.speed.reader(f.p.watchedBody(f.ctx, f.link, r))
 }
 
 type readerFunc func(b []byte) (int, error)

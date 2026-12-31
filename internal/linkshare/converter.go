@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 	"github.com/onscreen/onscreen/internal/domain/media"
 	"github.com/onscreen/onscreen/internal/mediastore"
 	"github.com/onscreen/onscreen/internal/transcode"
+	"github.com/onscreen/onscreen/internal/valkey"
 )
 
 // The side where somebody watches.
@@ -39,7 +41,10 @@ type Converter struct {
 	jobs map[string]conversion // by their name
 }
 
-type conversion = use
+type conversion struct {
+	use
+	session string // here
+}
 
 const (
 	// ableTime is how long the other server may take to say whether it converts something.
@@ -48,6 +53,8 @@ const (
 	// player asks again after that.
 	partTime = 25 * time.Second
 	maxPart  = 512 << 20
+	// lookAfter is how often it looks whether somebody still wants what is converted.
+	lookAfter = 3 * time.Second
 )
 
 // NewConverter builds it. sessions is where this server keeps its own.
@@ -175,9 +182,12 @@ func (c *Converter) Dispatch(ctx context.Context, j transcode.TranscodeJob) (str
 	}
 	var got convertReply
 	if err := c.p.request(ctx, claimTime+5*time.Second, link, sess.UserID, http.MethodPost, pathConvert, a, &got); err != nil {
+		// It may have begun, and the answer got lost.
+		c.note(a.Name, conversion{use{link: link, viewer: sess.UserID, last: time.Now()}, j.SessionID})
+		go c.end(a.Name)
 		return "", fmt.Errorf("have a film converted by a linked server: %w", err)
 	}
-	c.note(a.Name, conversion{link: link, viewer: sess.UserID, kbps: j.BitrateKbps + max(j.AudioBitrateKbps, 128), last: time.Now()})
+	c.note(a.Name, conversion{use{link: link, viewer: sess.UserID, kbps: j.BitrateKbps + max(j.AudioBitrateKbps, 128), last: time.Now()}, j.SessionID})
 	if err := c.sessions.SetWorkerInfo(ctx, j.SessionID, "link", LinkClient(link), got.HEVC, got.AV1); err != nil {
 		c.end(a.Name) // it was stopped meanwhile
 		return "", fmt.Errorf("note who converts a film: %w", err)
@@ -209,23 +219,36 @@ func (c *Converter) KillSession(id string) {
 		}
 	}
 	c.mu.Unlock()
-	if len(names) == 0 {
-		// Another node of this server may have begun it.
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		sess, err := c.sessions.Get(ctx, id)
-		if err != nil {
-			return
-		}
-		link, err := uuid.Parse(strings.TrimPrefix(sess.WorkerAddr, ClientPrefix))
-		if err != nil || !strings.HasPrefix(sess.WorkerAddr, ClientPrefix) {
-			return
-		}
-		names = []string{sess.DirName()}
-		c.note(sess.DirName(), conversion{link: link, viewer: sess.UserID, last: time.Now()})
-	}
 	for _, name := range names {
 		go c.end(name)
+	}
+}
+
+// Run ends what is converted elsewhere for sessions that are gone, or go on with another
+// attempt, however that came about: a worker of this server's own looks after that itself,
+// and a linked server can't.
+func (c *Converter) Run(ctx context.Context) {
+	t := time.NewTicker(lookAfter)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			c.sweep(ctx)
+		}
+	}
+}
+
+func (c *Converter) sweep(ctx context.Context) {
+	c.mu.Lock()
+	jobs := maps.Clone(c.jobs)
+	c.mu.Unlock()
+	for name, j := range jobs {
+		sess, err := c.sessions.Get(ctx, j.session)
+		if errors.Is(err, valkey.ErrNotFound) || err == nil && sess.DirName() != name {
+			go c.end(name)
+		}
 	}
 }
 
@@ -275,7 +298,7 @@ func (c *Converter) part(w http.ResponseWriter, r *http.Request) {
 	if j, ok := c.jobs[name]; ok {
 		j.last = time.Now()
 		c.jobs[name] = j
-		c.p.using(name, j)
+		c.p.using(name, j.use)
 	}
 	c.mu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), partTime)
@@ -325,8 +348,14 @@ func (c *Converter) part(w http.ResponseWriter, r *http.Request) {
 
 // pass sends on what comes after the first bytes.
 func (c *Converter) pass(ctx context.Context, w http.ResponseWriter, res *http.Response, link uuid.UUID, skip int64) (n int64, err error) {
-	line, began := c.p.line(link), time.Now()
-	body := line.reader(c.p.watchedBody(ctx, link, res.Body))
+	line, began, waited := c.p.line(link), time.Now(), time.Duration(0)
+	measured := (&reading{g: line}).reader(c.p.watchedBody(ctx, link, res.Body))
+	body := readerFunc(func(b []byte) (int, error) {
+		at := time.Now()
+		n, err := measured.Read(b)
+		waited += time.Since(at)
+		return n, err
+	})
 	if skip > 0 {
 		if _, err := io.CopyN(io.Discard, body, skip); err != nil {
 			return 0, err
@@ -336,7 +365,7 @@ func (c *Converter) pass(ctx context.Context, w http.ResponseWriter, res *http.R
 	}
 	n, err = io.Copy(w, io.LimitReader(body, maxPart-skip))
 	if err == nil {
-		line.finish(began, n+skip) // that it is faster now, perhaps
+		line.piece(began, n+skip, waited)
 	}
 	return n, err
 }

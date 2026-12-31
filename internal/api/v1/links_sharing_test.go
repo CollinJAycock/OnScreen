@@ -15,6 +15,7 @@ import (
 )
 
 type fakeSharing struct {
+	now   linkshare.Sharing
 	saved []linkshare.ShareSetting
 	play  *linkshare.PlayLimits
 	added uuid.UUID
@@ -23,7 +24,7 @@ type fakeSharing struct {
 }
 
 func (f *fakeSharing) Sharing(context.Context, uuid.UUID) (linkshare.Sharing, error) {
-	return linkshare.Sharing{Own: []linkshare.OwnLibrary{}, Theirs: []linkshare.TheirLibrary{}}, nil
+	return f.now, nil
 }
 func (f *fakeSharing) SetShares(_ context.Context, _ uuid.UUID, s []linkshare.ShareSetting) error {
 	f.saved = s
@@ -86,6 +87,18 @@ func TestLinks_Shares(t *testing.T) {
 		if code := limits(bad); code/100 != 4 || sh.play != nil || sh.saved != nil {
 			t.Errorf("%v: %d, saved %+v %+v", bad, code, sh.play, sh.saved)
 		}
+	}
+	// A page from before an update doesn't know everything there is to set. What it leaves out
+	// stays as it is, and doesn't turn into "no limit".
+	sh.now = linkshare.Sharing{Own: []linkshare.OwnLibrary{{ID: lib, Limits: linkshare.Limits{DirectOnly: true, Downloads: true}}}, Play: linkshare.PlayLimits{Streams: 4, Kbps: 9000, Conversions: 2}}
+	if code := limits(map[string]any{"max_streams": 3, "max_kbps": 0}); code != http.StatusOK || *sh.play != (linkshare.PlayLimits{Streams: 3, Conversions: 2}) {
+		t.Errorf("without the conversions: %d %+v", code, sh.play)
+	}
+	if code := put(active, map[string]any{"library_id": lib}); code != http.StatusOK || !sh.saved[0].DirectOnly || !sh.saved[0].Downloads {
+		t.Errorf("without the switches: %d %+v", code, sh.saved)
+	}
+	if code := put(active, map[string]any{"library_id": lib, "direct_only": false, "downloads": false}); code != http.StatusOK || sh.saved[0].DirectOnly || sh.saved[0].Downloads {
+		t.Errorf("turned off: %d %+v", code, sh.saved)
 	}
 	// Nothing is shared with a server that wasn't approved.
 	if code := put(waiting, map[string]any{"library_id": lib}); code != http.StatusNotFound || sh.saved != nil {

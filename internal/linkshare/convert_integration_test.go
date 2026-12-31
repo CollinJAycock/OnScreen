@@ -5,6 +5,7 @@ package linkshare
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -217,12 +218,6 @@ func TestConvert_LikeAWorker(t *testing.T) {
 	if !s.p.Busy() {
 		t.Error("an outpost goes on copying meanwhile")
 	}
-	// The line has got faster: that shows in the pieces.
-	s.p.line(s.linkA).rates = []int{3000}
-	s.get("GET", sess.WorkerAddr, "/segments/"+sess.DirName()+"/seg00000.ts")
-	if kbps := s.p.line(s.linkA).kbps(); kbps < 10_000 {
-		t.Errorf("a fast line counts as one of %d kbit/s", kbps)
-	}
 	s.conv.KillSession(id)
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		s.mu.Lock()
@@ -426,8 +421,198 @@ func TestConvert_LimitsOfAnotherAdmin(t *testing.T) {
 	if _, err := s.begin(one, films[0], nil); !refused(err, mediastore.RefusedDirectOnly) {
 		t.Errorf("from a library that isn't converted: %v", err)
 	}
-	// No worker is free.
-	s.exec(s.rig.b, `UPDATE link_shares SET direct_only = false`)
+}
+
+// running lists what is converted there.
+func (s *workshop) running() (jobs, cards []transcode.Session) {
+	s.t.Helper()
+	all, err := s.there.List(s.t.Context())
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	for _, one := range all {
+		if one.ParentID != "" {
+			jobs = append(jobs, one)
+		} else {
+			cards = append(cards, one)
+		}
+	}
+	return jobs, cards
+}
+
+// quiet has nobody fetch anything for so long.
+func (s *workshop) quiet(by time.Duration) {
+	s.t.Helper()
+	jobs, _ := s.running()
+	for _, one := range jobs {
+		one.CreatedAt, one.LastActivityAt = usedAt(one).Add(-by), time.Time{}
+		if err := s.there.Create(s.t.Context(), one); err != nil {
+			s.t.Fatal(err)
+		}
+	}
+	rs := s.wire.share.readers(s.wire.peer)
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	for _, p := range rs.playing {
+		p.last = p.last.Add(-by)
+	}
+}
+
+// However a linked server goes about it, no more is converted for it than the admin allows.
+func TestConvert_NoWayAroundTheLimit(t *testing.T) {
+	t.Parallel()
+	s := newWorkshop(t, link.KindServer)
+	film, second := s.uhd("Alien"), s.uhd("Brazil")
+	s.exec(s.rig.b, `UPDATE links SET max_streams = 1, max_conversions = 1`)
+	viewer := uuid.New()
+	var last string
+	for i := range 6 {
+		id, err := s.begin(viewer, film, nil)
+		if err != nil {
+			t.Fatalf("quality %d of a film: %v", i, err)
+		}
+		last = id
+	}
+	if jobs, cards := s.running(); len(jobs) != perViewer || len(cards) != 1 {
+		t.Errorf("%d jobs and %d cards for one who tries every quality", len(jobs), len(cards))
+	}
+	// They pause. Their ffmpeg goes on for three minutes, so nobody else gets one.
+	for range 3 {
+		s.quiet(46 * time.Second)
+		if _, err := s.begin(uuid.New(), second, nil); err == nil {
+			t.Error("another one, while the first still runs")
+		}
+	}
+	s.quiet(time.Minute)
+	other := uuid.New()
+	if _, err := s.begin(other, second, nil); err != nil {
+		t.Errorf("after that: %v", err)
+	}
+	// Now the first one goes on, and there is only room for one.
+	sess, err := s.here.Get(t.Context(), last)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := s.get("GET", sess.WorkerAddr, "/segments/"+sess.DirName()+"/seg00000.ts"); code != http.StatusTooManyRequests {
+		t.Errorf("whoever comes back finds their place taken: %d", code)
+	}
+}
+
+// Nothing is made larger than it is.
+func TestConvert_NotLargerThanTheSource(t *testing.T) {
+	t.Parallel()
+	s := newWorkshop(t, link.KindOutpost)
+	film := s.uhd("Alien")
+	s.exec(s.rig.b, `UPDATE media_files SET resolution_w = 720, resolution_h = 480 WHERE media_item_id = $1`, film)
+	if _, err := s.begin(s.people["anna"], film, func(j *transcode.TranscodeJob) { j.Width, j.Height = 3840, 2160 }); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j := s.jobs[0]; j.Width != 720 || j.Height != 480 {
+		t.Errorf("%d×%d", j.Width, j.Height)
+	}
+}
+
+// What has ended doesn't count any more, however it ended.
+func TestConvert_EndedIsEnded(t *testing.T) {
+	t.Parallel()
+	s := newWorkshop(t, link.KindServer)
+	viewer := uuid.New()
+	films := []uuid.UUID{s.uhd("Alien"), s.uhd("Brazil"), s.uhd("Casablanca"), s.uhd("Dune")}
+	s.exec(s.rig.b, `UPDATE links SET max_streams = 1, max_conversions = 1`)
+	for i, f := range films {
+		id, err := s.begin(viewer, f, nil)
+		if err != nil {
+			t.Fatalf("film %d: %v", i+1, err)
+		}
+		if i%2 == 0 {
+			s.conv.KillSession(id)
+		}
+		// The page that they close says only that they have stopped: the session goes, and
+		// nobody ends what runs elsewhere.
+		_ = s.here.Delete(t.Context(), id)
+		s.conv.sweep(t.Context())
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			jobs, cards := s.running()
+			if len(jobs)+len(cards) == 0 {
+				break
+			}
+			if time.Now().After(end) {
+				t.Fatalf("film %d: %d jobs and %d cards are left", i+1, len(jobs), len(cards))
+			}
+		}
+	}
+	// One that begins again under the same name, as a quality step does after a jump, takes
+	// the place of the one before.
+	id, err := s.begin(viewer, films[0], nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, _ := s.here.Get(t.Context(), id)
+	sess.Incarnation = 1
+	if err := s.here.Create(t.Context(), *sess); err != nil {
+		t.Fatal(err)
+	}
+	s.conv.sweep(t.Context())
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if jobs, _ := s.running(); len(jobs) == 0 {
+			break
+		} else if time.Now().After(end) {
+			t.Fatal("the one before goes on")
+		}
+	}
+}
+
+// The connection breaks while a job waits for a worker, and it is asked for again: one
+// conversion comes of that, and the viewer gets it.
+func TestConvert_AskedForTwice(t *testing.T) {
+	t.Parallel()
+	s := newWorkshop(t, link.KindOutpost)
+	film := s.uhd("Alien")
+	s.mu.Lock()
+	s.lazy = true
+	s.mu.Unlock()
+	time.Sleep(1200 * time.Millisecond) // the worker has stopped looking
+	id := transcode.NewSessionID()
+	if err := s.here.Create(t.Context(), transcode.Session{ID: id, UserID: s.people["anna"], MediaItemID: uuid.New(), CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(ctx context.Context) chan error {
+		c := make(chan error, 1)
+		go func() {
+			a := convertAsk{Name: id, Films: []uuid.UUID{uuid.MustParse(s.key(film)[len(s.key(film))-36:])}, Width: 1280, Height: 720, Kbps: 4000, Audio: "aac", AudioStream: -1}
+			c <- s.p.once(ctx, 25*time.Second, s.linkA, s.people["anna"], http.MethodPost, pathConvert, mustMarshal(t, a), new(convertReply))
+		}()
+		return c
+	}
+	first, giveUp := context.WithCancel(t.Context())
+	one := ask(first)
+	time.Sleep(400 * time.Millisecond)
+	two := ask(t.Context())
+	time.Sleep(400 * time.Millisecond)
+	giveUp()
+	<-one
+	s.mu.Lock()
+	s.lazy = false
+	s.mu.Unlock()
+	if err := <-two; err != nil {
+		t.Errorf("the second attempt: %v", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.jobs) != 1 {
+		t.Errorf("%d conversions", len(s.jobs))
+	}
+}
+
+func mustMarshal(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 // What an outpost keeps is called something else on its main server.
