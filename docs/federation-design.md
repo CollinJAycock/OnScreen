@@ -1,6 +1,6 @@
 # Linked servers: design (federation)
 
-Status: **draft 2, approved 2026-12-24, in progress:** phases 1 to 3 are built. All of it comes in
+Status: **draft 2, approved 2026-12-24.** Phases 1 to 4 are built and come in
 v3.3.0, together with [outposts](outposts-design.md) ([decision 9](#decisions)).
 Draft 1 (2026-11-05) is in this file's history. Its five decisions still
 stand, one of them refined ([Decisions](#decisions)); what's new is how two
@@ -151,8 +151,8 @@ containers such as ddclient.
   can't pass through one. Forward the port, or proxy it as plain TCP.
   Cloudflare also restricts video on its CDN to paid services.
 - **HA:** the node holding the master lock runs the links; the others go
-  through it. (Not built yet: until then linked titles have no pictures and
-  don't play through the other nodes.)
+  through it (`internal/link/relay.go`). It says in Valkey where it is, and
+  their requests are signed with a key made from `SECRET_KEY`.
 
 ### Testing the port
 
@@ -231,12 +231,14 @@ of switching between them.
 **On the sharing server**, for each link and library:
 
 - a **rating ceiling**: titles above it are never sent;
-- **stream cap** and **conversion cap**, 2 each by default;
+- **stream cap** and **conversion cap**, 2 each by default (both for the
+  whole link);
 - a **speed limit** for the link in Mbit/s, so a friend's film can't fill the
   home's upload;
 - **Direct play only** (off by default): this server never converts for the
   link. The home server still can, on its own hardware;
-- **Allow downloads** (off by default);
+- **Allow downloads** (off by default). It's the home server that goes by it:
+  what plays there can't be told from a download here;
 - **labels** to exclude.
 
 **On the home server**, the link page lists what the other server shares, and
@@ -329,7 +331,13 @@ file through the media store, where S3 storage plugs in today:
 - **Upload speed is the real limit.** Roughly, a 1080p web release needs 5–10
   Mbit/s, a 1080p Blu-ray 20–40, and a 4K Blu-ray 50–100. Many cable
   connections upload at 10–40. "Fast enough" is the lower of the link's speed
-  limit and what recent streams really reached.
+  limit and what recent streams really reached, less a fifth for scenes that
+  need more, and less what others are watching over it. A short test once a day
+  tells before anybody watches. As long as nobody knows, the original is tried.
+- **B converts like a worker of A's.** A sends numbers and file ids, and fetches
+  the pieces as it does from its own transcode fleet. It never sends paths or
+  arguments, and B checks every number. Playlists are written anew at A, so that
+  no address of B's gets to a player.
 - **Short drops don't stop playback.** A asks again from the byte it had
   reached. The player notices only if its buffer runs out first.
 - **Converting reads the film from A's own `/media/stream`**, as remote workers
@@ -384,7 +392,7 @@ libraries from all of them until they are updated.
 | **1. The link** | Go 1.27 for CI and the release binaries (ML-DSA needs it; the Docker images already build with it). Keys, port, invites, connecting from either side, address list, port test, status page | M |
 | **2. Browse** | Catalog copy, grants, keeping background jobs away, artwork, duplicates | L |
 | **3. Play** | Reading through the link, subtitles and seek previews from B, caps and speed limit, Now Playing on both | M |
-| **4. Slow links** | B converts to fit | M |
+| **4. Slow links** | B converts to fit. Built, with downloads, "direct play only" and all nodes of a cluster | M |
 | **5. Later** | Direct path for viewers who are away (its tokens need post-quantum signatures too, so not draft 1's PASETO v4); two closed homes introduced by a third server they're both linked to (won't work with every router); audiobooks, books, photos; search and tools for many links | L |
 
 **Phases 1–4 are the first release.** Without 4, 4K films fail for many homes.

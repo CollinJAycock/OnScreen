@@ -929,6 +929,31 @@ re-read the real admin's session.
   decoded and encoded again, only up to a size that costs little, and their
   index is written here. The pictures of one title take 300 MB at most, and are
   removed with it.
+- **Converting for a linked server** (`/link/v1/convert`): it says which files,
+  and with which numbers (size, bitrate, where to begin); every one is checked
+  against a range or a list. What the film is like and where it is comes from
+  this server's own database, so no path and no argument of ffmpeg's ever comes
+  over a link. The same checks as for playing are made for every piece, and it
+  has limits of its own: 2 viewers at a time unless the admin changes it, and 24
+  conversions whatever it says about its viewers. One that nobody fetches from
+  ends after three minutes.
+- **What a linked server converts** is fetched through the same loopback
+  address. Only files named like ffmpeg's pieces are asked for. A playlist is
+  written anew from the few kinds of lines that ffmpeg writes, so an address of
+  the other server's choosing never gets to somebody's player.
+- **Workers without this server's disks** read a film for a linked server from
+  `/media/source/{id}`, with an address that is signed (HMAC-SHA256 with
+  `SECRET_KEY`) for that file and a day. Its viewers have no account here whose
+  token they could use.
+- **Between the nodes of one server** (`/internal/link/{id}`): each request to a
+  linked server is signed with a key made from `SECRET_KEY`, with its method,
+  path and body, and is good for a minute. Anything else gets a 404. A TLS
+  certificate isn't checked there, since a node's is for the name that people
+  use: the signature gives nothing away, and what comes back is a linked
+  server's and not trusted either way.
+- **Downloads** are allowed library by library by the admin who shares, and are
+  off otherwise. That is a rule both servers keep to and no protection: whoever
+  can watch a film could keep it.
 - **The other server owns it.** Every route that would change a linked title
   or library is refused with 409 `LINKED_SERVER`; a test
   fails when a new library, item or file route is on neither the refused nor
@@ -1583,10 +1608,9 @@ What a large quantum computer would break, and where OnScreen stands
   a quantum computer that exists at the time, not after the fact. They move
   when CAs and identity providers support ML-DSA. Go 1.27 adds `crypto/mldsa`
   and ML-DSA in `crypto/x509` and `crypto/tls`; the server is on Go 1.26.
-- **Linked servers (being built).** The design
-  (docs/federation-design.md) gives each server a key that its peers pin in
-  the TLS handshake: ML-DSA-65 for identity and hybrid ML-KEM for key
-  agreement, with no classical fallback. That needs Go 1.27.
+- **Linked servers: done.** Each server has a key that its peers pin in the TLS
+  handshake: ML-DSA-65 for identity and hybrid ML-KEM for key agreement, with no
+  classical fallback (docs/federation-design.md).
 
 ## Accepted residual risks (by design)
 

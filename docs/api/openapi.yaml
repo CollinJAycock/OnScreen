@@ -3255,8 +3255,8 @@ paths:
                       file_id: { type: string, format: uuid }
                       reason:
                         type: string
-                        enum: [remote_bitrate_limit, user_bitrate_limit, quality_profile, optimized_version]
-                        description: Set only when the server overrode a capability verdict (v2.6). `optimized_version` only for `optimized=1` clients.
+                        enum: [remote_bitrate_limit, user_bitrate_limit, quality_profile, optimized_version, link_speed]
+                        description: Set only when the server overrode a capability verdict (v2.6). `link_speed` (v3.3) - the title is on a linked server, and the connection to it is too slow for the original. `optimized_version` only for `optimized=1` clients.
                       max_bitrate_kbps:
                         type: integer
                         description: The bitrate cap the transcode will be held to, with `reason` (v2.6).
@@ -6866,6 +6866,8 @@ paths:
                       library_id:     { type: string, format: uuid }
                       max_rating:     { type: string, example: PG-13, description: 'Titles rated above it, or not rated, are held back. Empty shares everything.' }
                       blocked_labels: { type: array, items: { type: string }, description: Titles with one of these labels are held back. }
+                      direct_only:    { type: boolean, default: false, description: Nothing of it is converted for the other server. What the connection is too slow for doesn't play there. }
+                      downloads:      { type: boolean, default: false, description: The other server's viewers may download its files. }
                 play: { $ref: '#/components/schemas/LinkPlayLimits' }
       responses:
         '200':
@@ -10711,6 +10713,7 @@ components:
       properties:
         max_streams: { type: integer, minimum: 0, maximum: 100, default: 2, description: 'How many may watch at the same time. 0: no limit.' }
         max_kbps:    { type: integer, minimum: 0, default: 0, description: 'For all of them together, in kilobits a second, at least 500. 0: no limit.' }
+        max_conversions: { type: integer, minimum: 0, maximum: 100, default: 2, description: 'For how many of them this server converts something at the same time. 0: no limit, also when it is left out of `play`.' }
     LinkSharing:
       type: object
       properties:
@@ -10727,6 +10730,8 @@ components:
               shared:         { type: boolean }
               max_rating:     { type: string }
               blocked_labels: { type: array, items: { type: string } }
+              direct_only:    { type: boolean }
+              downloads:      { type: boolean }
         theirs:
           type: array
           description: What the other server shares, and what it shared before if it was added here.
@@ -10750,6 +10755,7 @@ components:
         answered 409 `LINKED_SERVER`.
       properties:
         server: { type: string, description: What this server's admin calls the other one. }
+        downloads: { type: boolean, description: 'Its admin allows downloads: `/media/download/{id}` works then. Absent otherwise.' }
         online: { type: boolean }
         state:  { type: string, enum: [withdrawn], description: The other server stopped sharing the library. }
     LinksView:

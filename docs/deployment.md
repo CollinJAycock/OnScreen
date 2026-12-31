@@ -131,6 +131,7 @@ An empty, zero or unparseable value falls back to the default.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `LINK_LISTEN_ADDR` | `:7369` | Where other homes' OnScreen servers connect. Nothing listens until an admin turns on Settings ▸ General ▸ Linked servers and "Let other servers connect here". |
+| `NODE_ADDRESS` | (found out) | Only with more than one server node: where the other nodes reach this one, as `host` or `host:port`. Set it when a node has several networks, or its own address isn't reachable from the others. |
 
 Only one of the two homes needs the port. The other one connects out, and
 everything then runs over that connection in both directions.
@@ -145,13 +146,19 @@ everything then runs over that connection in both directions.
   home's public address. It matters only when the home whose port is open gets
   a new address; the other one can change freely.
 - **More than one server node:** only the active node listens. Put a plain TCP
-  load balancer in front that checks the port, never an HTTP one. Titles of
-  linked servers play only through that node.
+  load balancer in front that checks the port, never an HTTP one. The other
+  nodes use its connections, through its ordinary port (`LISTEN_ADDR`). They
+  find each other's addresses through Valkey; if that doesn't work, set
+  `NODE_ADDRESS`.
 - **What others play from here** comes over your upload. On the page of the
   other server you set how many of its viewers may watch at the same time (2
   unless you change it) and how fast all of them together may load. It shows in
   Now Playing under that server's name, without saying who it is, and you can
   stop it there.
+- **A title that is too much for the connection** is converted by the server it
+  is on, for 2 viewers of each linked server at a time unless you change it.
+  "Never convert it for them" turns that off for a library. Servers test the
+  speed of their connection once a day, with up to 16 MB.
 - **A restored backup** carries the server's key. Don't run the copy next to
   the original with linked servers on; the page on the other server warns when
   that happens.
@@ -988,8 +995,9 @@ Back up the database first (see [Database backups](#database-backups)).
 
 ### v3.2.x → v3.3.0
 
-1. **Back up** the database (above), and keep that backup. Four migrations,
-   00076 to 00079, add empty tables and columns for linked servers and outposts. They run the
+1. **Back up** the database (above), and keep that backup. Seven migrations,
+   00076 to 00082, add empty tables and columns for linked servers and outposts, and triggers
+   that do nothing for people without an outpost. They run the
    way migrations always do in your install and take a moment. You can go back to v3.2.1 if you
    need to; the tables don't disturb it (not with the full server from the
    Windows installer: its database doesn't start there). v3.2.1 refuses a backup
