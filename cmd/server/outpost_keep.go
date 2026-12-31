@@ -6,10 +6,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/onscreen/onscreen/internal/config"
 	"github.com/onscreen/onscreen/internal/link"
 	"github.com/onscreen/onscreen/internal/linkshare"
+	"github.com/onscreen/onscreen/internal/observability"
+	"github.com/onscreen/onscreen/internal/scrobble"
 	"github.com/onscreen/onscreen/internal/streaming"
 	"github.com/onscreen/onscreen/internal/transcode"
 )
@@ -60,6 +63,26 @@ func watched(sessions *transcode.SessionStore, tracker *streaming.Tracker, logge
 		}
 		return out
 	}
+}
+
+// outpostHistory stores what people watch on outposts, and tells their Trakt, Last.fm and
+// ListenBrainz accounts, as it does with what they watch here.
+func outpostHistory(pool *pgxpool.Pool, s *scrobble.Service, logger *slog.Logger) linkshare.History {
+	return linkshare.History{Pool: pool,
+		Told: func(person uuid.UUID, plays []linkshare.Play, marks []linkshare.Mark) {
+			played := make([]scrobble.Play, len(plays))
+			for i, p := range plays {
+				played[i] = scrobble.Play{MediaID: p.Title, PositionMS: p.Position.Milliseconds(), At: p.At, Again: p.Again}
+				if ms := p.Duration.Milliseconds(); ms > 0 {
+					played[i].DurationMS = &ms
+				}
+			}
+			marked := make([]scrobble.Mark, len(marks))
+			for i, m := range marks {
+				marked[i] = scrobble.Mark{MediaID: m.Title, At: m.At}
+			}
+			observability.SafeGo(logger, "outpost.scrobble", func() { s.OnElsewhere(context.Background(), person, played, marked) })
+		}}
 }
 
 // streamEnder ends what people are watching.

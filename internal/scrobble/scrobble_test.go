@@ -811,7 +811,11 @@ func TestHistoryBody_GroupsEpisodesUnderTheirShow(t *testing.T) {
 		wire(2, 1), wire(1, 2), {Title: "Heat", Year: 1995, TMDBID: 949, IMDBID: "tt0113277"}, wire(1, 1), wire(1, 2),
 		{Episode: true, Title: "Treme", Year: 2010, TVDBID: 1, Season: 0, Number: 1},
 	}
-	got, err := json.Marshal(historyBody(videos, time.Date(2026, 9, 28, 20, 0, 0, 0, time.FixedZone("x", -4*3600))))
+	watched := make([]watchedVideo, len(videos))
+	for i, v := range videos {
+		watched[i] = watchedVideo{v, time.Date(2026, 9, 28, 20, 0, 0, 0, time.FixedZone("x", -4*3600))}
+	}
+	got, err := json.Marshal(historyBody(watched))
 	if err != nil {
 		t.Fatal(err)
 	}

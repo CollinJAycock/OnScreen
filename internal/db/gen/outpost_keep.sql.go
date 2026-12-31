@@ -357,7 +357,7 @@ func (q *Queries) GetFilesToKeep(ctx context.Context, itemID uuid.UUID) ([]GetFi
 
 const getOutpostBox = `-- name: GetOutpostBox :one
 
-SELECT one, lock_days, contact_at, away_seconds, limit_bytes, from_minute, until_minute, kbps, speed, disk_id FROM outpost_box
+SELECT one, lock_days, contact_at, away_seconds, limit_bytes, from_minute, until_minute, kbps, speed, disk_id, clock_fix, clock_at, history_sent, history_heard, history_repeat FROM outpost_box
 `
 
 // ── On the outpost ───────────────────────────────────────────────────────────
@@ -375,6 +375,11 @@ func (q *Queries) GetOutpostBox(ctx context.Context) (OutpostBox, error) {
 		&i.Kbps,
 		&i.Speed,
 		&i.DiskID,
+		&i.ClockFix,
+		&i.ClockAt,
+		&i.HistorySent,
+		&i.HistoryHeard,
+		&i.HistoryRepeat,
 	)
 	return i, err
 }
@@ -1488,7 +1493,8 @@ func (q *Queries) PutOutpostFile(ctx context.Context, arg PutOutpostFileParams) 
 }
 
 const resetOutpostBox = `-- name: ResetOutpostBox :exec
-UPDATE outpost_box SET lock_days = 60, contact_at = NULL, away_seconds = 0, limit_bytes = NULL, from_minute = NULL, until_minute = NULL, kbps = NULL
+UPDATE outpost_box SET lock_days = 60, contact_at = NULL, away_seconds = 0, limit_bytes = NULL, from_minute = NULL, until_minute = NULL, kbps = NULL,
+    history_sent = 0, history_heard = 0, history_repeat = 0
 `
 
 // It has no main server any more: the next one starts afresh.

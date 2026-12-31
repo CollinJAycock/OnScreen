@@ -37,16 +37,20 @@ WITH targets AS (
       AND m.type IN ('movie', 'episode', 'music_video', 'home_video')
 )
 INSERT INTO watch_progress (user_id, media_id, mark_state, marked_at)
-SELECT sqlc.arg('user_id')::uuid, t.media_id, sqlc.arg('state')::text, now()
+SELECT sqlc.arg('user_id')::uuid, t.media_id, sqlc.arg('state')::text, clock_now()
 FROM targets t
 ON CONFLICT (user_id, media_id) DO UPDATE
     SET mark_state = EXCLUDED.mark_state,
-        marked_at  = EXCLUDED.marked_at
+        -- Later than the mark before, also when that came from an outpost whose clock is
+        -- a bit ahead.
+        marked_at  = GREATEST(EXCLUDED.marked_at, watch_progress.marked_at + interval '1 microsecond')
     WHERE watch_progress.mark_state IS DISTINCT FROM EXCLUDED.mark_state
        OR watch_progress.last_event_at > watch_progress.marked_at
 RETURNING watch_progress.media_id;
 
 -- name: DismissContinueWatching :execrows
+-- (clock_now is now(), except on an outpost whose clock is wrong.)
+--
 -- Records a Continue Watching dismissal keyed the way ListContinueWatching
 -- rolls tiles up: an episode or season resolves to its show (grandparent,
 -- else parent — the same COALESCE the Continue Watching show key uses),
@@ -59,7 +63,7 @@ SELECT sqlc.arg('user_id')::uuid,
            WHEN m.type = 'season'  THEN COALESCE(p.id, m.id)
            ELSE m.id
        END,
-       now()
+       clock_now()
 FROM media_items m
 LEFT JOIN media_items p  ON p.id = m.parent_id
 LEFT JOIN media_items gp ON gp.id = p.parent_id

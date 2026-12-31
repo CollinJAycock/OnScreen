@@ -19,9 +19,10 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 
 ### Upgrade notes
 
-- **Four small migrations, and nothing has to be configured.** 00076 to 00079 add
-  empty tables and columns for linked servers and outposts. You can go back to v3.2.1 if you need to,
-  and they don't disturb it there, except with the full server from the Windows
+- **Five small migrations, and nothing has to be configured.** 00076 to 00080 add
+  empty tables and columns for linked servers and outposts, and triggers that do nothing
+  for people without an outpost. You can go back to v3.2.1 if you need to, and none of it
+  disturbs it there, except with the full server from the Windows
   installer: its database doesn't start there. v3.2.1 then scans as it did
   before, so it deletes the entries of files that are away. It also refuses a
   backup made by v3.3, so keep the one from before the update. Coming from
@@ -132,8 +133,9 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   Nothing has to be opened in their router. The box keeps what they're watching, the next
   episodes and their watchlists as original files on its own disk, and anything they pin;
   that plays without internet. The page "At home" there shows what it keeps, and which
-  titles won't play on which TV without internet. *Being built: playing what isn't kept,
-  and one watch history on both sides, come before this version is released.* See
+  titles won't play on which TV without internet. What they watch, mark, rate and list is
+  the same there and on your server, whichever they used, and children's viewing time counts
+  together. *Being built: playing what isn't kept comes before this version is released.* See
   [docs/outposts.md](docs/outposts.md).
 - **Night mode**: quieter loud scenes and clearer speech, for watching
   late. You turn it on in the player: in the audio menu on the web and the

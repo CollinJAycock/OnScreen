@@ -1438,8 +1438,9 @@ func run() error {
 	links := buildLinks(ctx, linkDeps{
 		files: linkshare.Files{Store: mediaStoreProvider, Thumbs: trickplayGen.ItemDir, Write: rwPool,
 			Kbps: settingsSvc.OutpostKbps},
-		ended: ender.End,
-		cfg:   cfg, settings: settingsSvc, pool: rwPool, kv: valkeyClient, audit: auditLogger, logger: logger,
+		history: outpostHistory(rwPool, scrobbleSvc, logger),
+		ended:   ender.End,
+		cfg:     cfg, settings: settingsSvc, pool: rwPool, kv: valkeyClient, audit: auditLogger, logger: logger,
 		artwork: artworkMgr, libraries: libSvc, libList: libList,
 		copied:   func(id uuid.UUID) { linkedCopied(id) },
 		accounts: outpostAccounts{authSvc, auditLogger},
@@ -1448,6 +1449,7 @@ func run() error {
 	var outpostHandler *v1.OutpostHandler
 	var shelfHandler *v1.ShelfHandler
 	var keeper *linkshare.Keeper
+	var diary *linkshare.Diary
 	if cfg.Outpost {
 		var mgr v1.LinkManager
 		if links.manager != nil {
@@ -1457,6 +1459,11 @@ func run() error {
 			if err := keeper.Load(ctx); err != nil {
 				return err
 			}
+			diary = linkshare.NewDiary(links.sync, linkshare.DiaryConfig{Online: mainOnline(links.manager, links.store.Peers)}, logger)
+			if err := diary.Load(ctx); err != nil {
+				return err
+			}
+			watchLimitStore.WithClock(diary.Now)
 			authMiddleware.WithHidden(func() []string {
 				if keeper.Offline() {
 					return []string{linkshare.LabelAway}
@@ -2401,6 +2408,10 @@ func run() error {
 		})
 		g.Go(func() error {
 			measureSpeed(gCtx, keeper, embeddedWorker, logger)
+			return nil
+		})
+		g.Go(func() error {
+			diary.Run(gCtx)
 			return nil
 		})
 	}

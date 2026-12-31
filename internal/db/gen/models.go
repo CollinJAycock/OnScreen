@@ -405,6 +405,7 @@ type LinkItem struct {
 	RottenTomatoes *int16    `json:"rotten_tomatoes"`
 	Metacritic     *int16    `json:"metacritic"`
 	Duplicate      bool      `json:"duplicate"`
+	History        bool      `json:"history"`
 }
 
 type LinkShare struct {
@@ -639,23 +640,29 @@ type NotificationAgent struct {
 }
 
 type Outpost struct {
-	LinkID     uuid.UUID          `json:"link_id"`
-	LockDays   int32              `json:"lock_days"`
-	Report     []byte             `json:"report"`
-	ReportedAt pgtype.Timestamptz `json:"reported_at"`
+	LinkID      uuid.UUID          `json:"link_id"`
+	LockDays    int32              `json:"lock_days"`
+	Report      []byte             `json:"report"`
+	ReportedAt  pgtype.Timestamptz `json:"reported_at"`
+	HistoryTold int64              `json:"history_told"`
 }
 
 type OutpostBox struct {
-	One         bool               `json:"one"`
-	LockDays    int32              `json:"lock_days"`
-	ContactAt   pgtype.Timestamptz `json:"contact_at"`
-	AwaySeconds int64              `json:"away_seconds"`
-	LimitBytes  *int64             `json:"limit_bytes"`
-	FromMinute  *int16             `json:"from_minute"`
-	UntilMinute *int16             `json:"until_minute"`
-	Kbps        *int32             `json:"kbps"`
-	Speed       []byte             `json:"speed"`
-	DiskID      string             `json:"disk_id"`
+	One           bool               `json:"one"`
+	LockDays      int32              `json:"lock_days"`
+	ContactAt     pgtype.Timestamptz `json:"contact_at"`
+	AwaySeconds   int64              `json:"away_seconds"`
+	LimitBytes    *int64             `json:"limit_bytes"`
+	FromMinute    *int16             `json:"from_minute"`
+	UntilMinute   *int16             `json:"until_minute"`
+	Kbps          *int32             `json:"kbps"`
+	Speed         []byte             `json:"speed"`
+	DiskID        string             `json:"disk_id"`
+	ClockFix      time.Duration      `json:"clock_fix"`
+	ClockAt       pgtype.Timestamptz `json:"clock_at"`
+	HistorySent   int64              `json:"history_sent"`
+	HistoryHeard  int64              `json:"history_heard"`
+	HistoryRepeat int64              `json:"history_repeat"`
 }
 
 type OutpostDevice struct {
@@ -691,10 +698,11 @@ type OutpostNews struct {
 }
 
 type OutpostPerson struct {
-	UserID      uuid.UUID `json:"user_id"`
-	Caretaker   bool      `json:"caretaker"`
-	PasswordTag string    `json:"password_tag"`
-	PinTag      string    `json:"pin_tag"`
+	UserID      uuid.UUID          `json:"user_id"`
+	Caretaker   bool               `json:"caretaker"`
+	PasswordTag string             `json:"password_tag"`
+	PinTag      string             `json:"pin_tag"`
+	HistoryAt   pgtype.Timestamptz `json:"history_at"`
 }
 
 type OutpostPin struct {
@@ -750,6 +758,15 @@ type Person struct {
 	Deathday     pgtype.Date        `json:"deathday"`
 	PlaceOfBirth *string            `json:"place_of_birth"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
+type PersonalChange struct {
+	UserID    uuid.UUID          `json:"user_id"`
+	Kind      string             `json:"kind"`
+	OwnID     uuid.UUID          `json:"own_id"`
+	TitleID   uuid.UUID          `json:"title_id"`
+	ChangedAt pgtype.Timestamptz `json:"changed_at"`
+	Seq       *int64             `json:"seq"`
 }
 
 type PhotoFace struct {
@@ -1290,6 +1307,13 @@ type WatchProgress struct {
 	MarkState       *string            `json:"mark_state"`
 	MarkedAt        pgtype.Timestamptz `json:"marked_at"`
 	MediaType       *string            `json:"media_type"`
+}
+
+type WatchUsageElsewhere struct {
+	UserID         uuid.UUID   `json:"user_id"`
+	Day            pgtype.Date `json:"day"`
+	LinkID         uuid.UUID   `json:"link_id"`
+	WatchedSeconds int32       `json:"watched_seconds"`
 }
 
 type WebhookEndpoint struct {

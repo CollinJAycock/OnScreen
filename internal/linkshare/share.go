@@ -52,6 +52,8 @@ type Share struct {
 	files Files
 	pace  *pacer
 	write *gen.Queries
+	// diary, for outposts; see WithHistory.
+	diary History
 	// salt goes into every hash; see ListSharedItems.
 	salt string
 	log  *slog.Logger
@@ -78,13 +80,15 @@ type allowance struct {
 	// what is in each. One at a time, with
 	// a rest twice as long as it took.
 	lists chan struct{}
+	// changes limits what an outpost can have stored about its people.
+	changes *rate.Limiter
 }
 
 func newAllowance() *allowance {
 	return &allowance{
 		rate: rate.NewLimiter(30, 100), slots: make(chan struct{}, 4), signIns: rate.NewLimiter(1, 10),
 		pictures: rate.NewLimiter(20, 60), pictureSlots: make(chan struct{}, max(1, min(2, runtime.GOMAXPROCS(0)/2))),
-		lists: make(chan struct{}, 1), copies: make(chan struct{}, 2),
+		lists: make(chan struct{}, 1), copies: make(chan struct{}, 2), changes: rate.NewLimiter(changesPerSecond, changesAtOnce),
 	}
 }
 
@@ -126,6 +130,9 @@ func (s *Share) Handler(p link.Peer) http.Handler {
 		mux.HandleFunc("POST "+pathSignIn, func(w http.ResponseWriter, r *http.Request) { s.signIn(w, r, p) })
 		mux.HandleFunc("POST "+pathPair, func(w http.ResponseWriter, r *http.Request) { s.pair(w, r, p) })
 		mux.HandleFunc("POST "+pathPairPoll, func(w http.ResponseWriter, r *http.Request) { s.pairPoll(w, r, p) })
+	}
+	if p.Kind == link.KindOutpost && s.diary.Pool != nil {
+		mux.HandleFunc("POST "+pathHistory, func(w http.ResponseWriter, r *http.Request) { s.history(w, r, p) })
 	}
 	keeps := p.Kind == link.KindOutpost && s.files.Store != nil
 	if keeps {
