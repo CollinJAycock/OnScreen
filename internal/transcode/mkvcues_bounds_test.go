@@ -66,7 +66,7 @@ func TestLoadMKVKeyframes_ConcurrentCallersShareOneParse(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			kf, err := loadMKVKeyframes("/media/a.mkv", 123, mod)
+			kf, err := loadMKVKeyframes(t.Context(), "/media/a.mkv", 123, mod)
 			if err == nil {
 				results <- len(kf)
 			}
@@ -96,7 +96,7 @@ func TestLoadMKVKeyframes_ConcurrentCallersShareOneParse(t *testing.T) {
 		t.Errorf("%d of %d callers got a result", got, callers)
 	}
 	// A different file version is its own load.
-	if _, err := loadMKVKeyframes("/media/a.mkv", 124, mod); err != nil || calls.Load() != 2 {
+	if _, err := loadMKVKeyframes(t.Context(), "/media/a.mkv", 124, mod); err != nil || calls.Load() != 2 {
 		t.Errorf("changed size reused the old load (calls=%d, err=%v)", calls.Load(), err)
 	}
 }

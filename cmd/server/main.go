@@ -1434,10 +1434,19 @@ func run() error {
 
 	// ── Linked servers ───────────────────────────────────────────────────────
 	var linkedCopied func(library uuid.UUID) // set once the music handler exists
+	playbackStops := v1.NewPlaybackStopGuard(valkeyClient, logger)
 	ender := streamEnder{tokens: segTokenMgr, sessions: sessionStore, stop: nativeTranscodeHandler, logger: logger}
 	links := buildLinks(ctx, linkDeps{
 		files: linkshare.Files{Store: mediaStoreProvider, Thumbs: trickplayGen.ItemDir, Write: rwPool,
-			Kbps: settingsSvc.OutpostKbps},
+			Kbps: settingsSvc.OutpostKbps, Text: itemHandler.EmbeddedText},
+		watching: watchedElsewhere(streamTracker, playbackStops),
+		viewer: func(ctx context.Context) uuid.UUID {
+			if c := middleware.ClaimsFromContext(ctx); c != nil {
+				return c.UserID
+			}
+			return uuid.Nil
+		},
+		thumbs:  trickplayGen.ItemDir,
 		history: outpostHistory(rwPool, scrobbleSvc, logger),
 		ended:   ender.End,
 		cfg:     cfg, settings: settingsSvc, pool: rwPool, kv: valkeyClient, audit: auditLogger, logger: logger,
@@ -1446,6 +1455,10 @@ func run() error {
 		accounts: outpostAccounts{authSvc, auditLogger},
 		pairing:  pairHandler,
 	})
+	servePlayer, err := links.playLinked(ctx, mediaStoreProvider, embeddedWorker, itemHandler, subtitleHandler, trickplayHandler)
+	if err != nil {
+		return err
+	}
 	var outpostHandler *v1.OutpostHandler
 	var shelfHandler *v1.ShelfHandler
 	var keeper *linkshare.Keeper
@@ -1455,7 +1468,7 @@ func run() error {
 		if links.manager != nil {
 			mgr = links.manager
 			keeper = linkshare.NewKeeper(links.sync, linkshare.KeeperConfig{Dir: keepDir(cfg), Online: mainOnline(links.manager, links.store.Peers),
-				Playing: watched(sessionStore, streamTracker, logger), Thumbs: trickplayGen.ItemDir, Changed: hubHandler.InvalidateItemCaches}, logger)
+				Playing: watched(sessionStore, streamTracker, logger), Busy: links.player.Busy, Thumbs: trickplayGen.ItemDir, Changed: hubHandler.InvalidateItemCaches}, logger)
 			if err := keeper.Load(ctx); err != nil {
 				return err
 			}
@@ -1623,7 +1636,6 @@ func run() error {
 	// The guard is shared by the stop endpoint (writer) and the serving paths
 	// (StreamFile, transcode Start, progress beacons) that refuse a stopped
 	// (user, item, client) for a short window.
-	playbackStops := v1.NewPlaybackStopGuard(valkeyClient, logger)
 	itemHandler.WithPlaybackStops(playbackStops)
 	nativeTranscodeHandler.WithPlaybackStops(playbackStops)
 	downloadsHandler.WithPlaybackStops(playbackStops)
@@ -2401,6 +2413,10 @@ func run() error {
 			return nil
 		})
 	}
+	g.Go(func() error {
+		servePlayer()
+		return nil
+	})
 	if keeper != nil { // an outpost is one server, not a cluster
 		g.Go(func() error {
 			keeper.Run(gCtx)

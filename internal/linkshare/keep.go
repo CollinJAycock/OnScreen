@@ -72,6 +72,9 @@ type KeeperConfig struct {
 	Online func(ctx context.Context) bool
 	// Playing are the titles somebody is watching. They aren't removed for others.
 	Playing func(ctx context.Context) map[uuid.UUID]bool
+	// Busy: somebody is watching something from the main server. Copying waits, so that it
+	// doesn't take the line from them. Optional.
+	Busy func() bool
 	// Thumbs is the folder of a title's seek pictures.
 	Thumbs func(item uuid.UUID) string
 	// Changed is told that lists have changed for everybody.
@@ -1272,8 +1275,7 @@ func (k *Keeper) extra(ctx context.Context, p link.Peer, path string) ([]byte, e
 
 // seekPictures fetches the pictures shown while seeking. nil when there are none.
 func (k *Keeper) seekPictures(ctx context.Context, p link.Peer, item, remote uuid.UUID, t *keepThumbs) (*gen.PutKeptThumbsParams, error) {
-	if t == nil || k.cfg.Thumbs == nil || t.Sprites < 1 || t.Sprites > 999 || t.Chapters < 0 || t.Chapters > 999 ||
-		min(t.Interval, t.Width, t.Height, t.Cols, t.Rows) < 1 {
+	if !t.ok() || k.cfg.Thumbs == nil {
 		return nil, nil
 	}
 	dir := k.cfg.Thumbs(item)

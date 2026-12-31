@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -680,6 +681,10 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 		if err := h.refuseReferenceContainer(ctx, src); err != nil {
 			h.failSourceCheck(w, r, src, err)
 			return
+		}
+
+		if mediastore.IsRemote(src.FilePath) {
+			continue // the check above has just read some of it
 		}
 
 		// Pre-flight source verification — bounds the "spinner forever" case
@@ -1481,9 +1486,9 @@ func (h *NativeTranscodeHandler) Start(w http.ResponseWriter, r *http.Request) {
 		if srcParts != nil {
 			// On the combined timeline: the keyframe inside the part the
 			// position falls in, where the concat demuxer's seek lands.
-			startOffsetSec = transcode.FindPreviousKeyframeInParts(ctx, srcParts, requestedStartSec)
+			startOffsetSec = transcode.FindPreviousKeyframeInParts(ctx, h.readableParts(ctx, srcParts), requestedStartSec)
 		} else {
-			startOffsetSec = transcode.FindPreviousKeyframe(ctx, file.FilePath, requestedStartSec)
+			startOffsetSec = transcode.FindPreviousKeyframe(ctx, h.readable(ctx, file.FilePath), requestedStartSec)
 		}
 	}
 
@@ -1675,8 +1680,8 @@ func (h *NativeTranscodeHandler) lazyReprobe(ctx context.Context, file *media.Fi
 	if err := h.refuseReferenceContainer(ctx, file); err != nil {
 		return err
 	}
-	if file.VideoCodec != nil && file.ResolutionW != nil && file.ResolutionH != nil {
-		return nil
+	if file.VideoCodec != nil && file.ResolutionW != nil && file.ResolutionH != nil || mediastore.IsRemote(file.FilePath) {
+		return nil // a linked server probes its own
 	}
 	probed, perr := h.probeFile(ctx, file.FilePath)
 	if perr != nil {
@@ -1748,7 +1753,7 @@ func (h *NativeTranscodeHandler) refuseReferenceContainer(ctx context.Context, f
 		return scanner.ErrUnsafeContainer
 	}
 	store := h.mediaStore()
-	if mediastore.IsLocal(store) {
+	if mediastore.IsLocal(store) && !mediastore.IsRemote(file.FilePath) {
 		if scanner.LooksLikeReferenceContainer(file.FilePath) {
 			return scanner.ErrUnsafeContainer
 		}
@@ -1762,6 +1767,23 @@ func (h *NativeTranscodeHandler) refuseReferenceContainer(ctx context.Context, f
 		return scanner.ErrUnsafeContainer
 	}
 	return nil
+}
+
+// readable is what ffprobe is given to read a file: for one on a linked server, an address on
+// this computer.
+func (h *NativeTranscodeHandler) readable(ctx context.Context, path string) string {
+	if in, err := mediastore.Input(ctx, h.mediaStore(), path); err == nil {
+		return in
+	}
+	return path
+}
+
+func (h *NativeTranscodeHandler) readableParts(ctx context.Context, parts []transcode.SourcePart) []transcode.SourcePart {
+	out := slices.Clone(parts)
+	for i := range out {
+		out[i].FilePath = h.readable(ctx, out[i].FilePath)
+	}
+	return out
 }
 
 // stackParts returns the parts of the stacked movie file belongs to, in part

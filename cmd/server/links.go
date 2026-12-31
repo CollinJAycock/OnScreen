@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/netip"
 	"slices"
@@ -22,7 +23,10 @@ import (
 	"github.com/onscreen/onscreen/internal/domain/settings"
 	"github.com/onscreen/onscreen/internal/link"
 	"github.com/onscreen/onscreen/internal/linkshare"
+	"github.com/onscreen/onscreen/internal/mediastore"
 	"github.com/onscreen/onscreen/internal/portmap"
+	"github.com/onscreen/onscreen/internal/streaming"
+	"github.com/onscreen/onscreen/internal/transcode"
 	"github.com/onscreen/onscreen/internal/valkey"
 )
 
@@ -44,6 +48,12 @@ type linkDeps struct {
 	files linkshare.Files
 	// history is where what people watch on them goes.
 	history linkshare.History
+	// watching is what this server shows about what is played from here.
+	watching linkshare.Watching
+	// viewer is who a request is from.
+	viewer func(ctx context.Context) uuid.UUID
+	// thumbs is the folder of a title's seek pictures.
+	thumbs func(item uuid.UUID) string
 	// ended is told whose streams have to end, on an outpost.
 	ended  func(ctx context.Context, people []uuid.UUID)
 	logger *slog.Logger
@@ -60,6 +70,9 @@ type links struct {
 	handler *v1.LinksHandler
 	servers *linkedServers
 	share   *linkshare.Share
+	// player reads films on linked servers, and extras what belongs to them.
+	player *linkshare.Player
+	extras *linkshare.Extras
 }
 
 // buildLinks wires linked servers (Settings ▸ Linked servers). Everything is
@@ -110,7 +123,7 @@ func buildLinks(ctx context.Context, d linkDeps) links {
 			}
 		}
 		return nil
-	}, told, []byte(d.cfg.SecretKey), d.logger).WithAccounts(d.accounts, d.pairing).WithFiles(d.files).WithHistory(d.history)
+	}, told, []byte(d.cfg.SecretKey), d.logger).WithAccounts(d.accounts, d.pairing).WithFiles(d.files).WithHistory(d.history).WithWatching(d.watching)
 
 	shared := link.SharedStatus{KV: d.kv}
 	mgr := link.New(link.Config{
@@ -152,11 +165,59 @@ func buildLinks(ctx context.Context, d linkDeps) links {
 		WithSharing(syncer).
 		WithOutposts(store, mgr).
 		WithAudit(d.audit)
-	return links{store: store, manager: mgr, mapper: mapper, sync: syncer, art: art, handler: h, servers: servers, share: share}
+	secret := []byte(d.cfg.SecretKey)
+	if d.cfg.Outpost {
+		secret = nil // its main server knows its people
+	}
+	player := linkshare.NewPlayer(mgr, d.viewer, secret, d.logger)
+	extras := linkshare.NewExtras(d.pool, store, player, d.thumbs, d.logger)
+	return links{store: store, manager: mgr, mapper: mapper, sync: syncer, art: art, handler: h, servers: servers, share: share, player: player, extras: extras}
 }
 
 // linkArtDir holds the pictures fetched from linked servers.
 func linkArtDir(cfg *config.Config) string { return cfg.CacheSubdir("link-art") }
+
+// playLinked lets this server play what is on linked servers.
+func (l links) playLinked(ctx context.Context, store *mediastore.Provider, worker *transcode.Worker, items *v1.ItemHandler, subs *v1.SubtitleHandler, thumbs *v1.TrickplayHandler) (serve func(), err error) {
+	if l.player == nil {
+		return func() {}, nil
+	}
+	if serve, err = l.player.Listen(ctx); err != nil {
+		return nil, err
+	}
+	store.WithRemote(l.player)
+	transcode.RemoteSource = func(ctx context.Context, path string) (transcode.Remote, error) {
+		info, err := l.player.Stat(ctx, path)
+		if err != nil {
+			return transcode.Remote{}, err
+		}
+		address, err := l.player.Address(ctx, path)
+		return transcode.Remote{Info: info, Address: address, Open: func(ctx context.Context) (io.ReadSeekCloser, error) { return l.player.Open(ctx, path) }}, err
+	}
+	if worker != nil {
+		worker.WithRemote(func(ctx context.Context, viewer uuid.UUID, path string) (string, error) {
+			return l.player.Address(linkshare.WithViewer(ctx, viewer), path)
+		})
+	}
+	items.WithRemote(v1.Remote{Prepare: l.extras.Prepare, Text: l.extras.Text})
+	subs.WithRemote(l.extras.Subtitle)
+	thumbs.WithRemote(l.extras.Thumb)
+	return serve, nil
+}
+
+// watchedElsewhere shows what others play from this server, and stops it when an admin says
+// so.
+func watchedElsewhere(tracker *streaming.Tracker, stops *v1.PlaybackStopGuard) linkshare.Watching {
+	return linkshare.Watching{
+		Playing: func(p link.Peer, viewer, item, file uuid.UUID, path string) {
+			tracker.TouchFile(viewer, "", item, file, path, p.DisplayName())
+		},
+		Stopped: func(ctx context.Context, viewer, item uuid.UUID) bool {
+			_, stopped := stops.Blocked(ctx, viewer, item, "")
+			return stopped
+		},
+	}
+}
 
 // linkedServers says which linked server a library comes from, and whether
 // that server can be reached.

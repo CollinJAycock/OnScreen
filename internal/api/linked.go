@@ -22,7 +22,7 @@ import (
 // here. (Bulk edits and "Optimize" name their titles in the body: they skip
 // linked ones and say so.)
 //
-// Everything that needs the file itself is here too.
+// Everything that needs the file itself is here too; see plays.
 var linkedRefused = map[string]string{
 	"POST /api/v1/libraries/{id}/scan":                            "id",
 	"POST /api/v1/libraries/{id}/detect-intros":                   "id",
@@ -55,8 +55,9 @@ var linkedRefused = map[string]string{
 	"GET /media/subtitles/{fileId}/{streamIndex}":                 "fileId",
 }
 
-// playsKept are those of the routes above that work on an outpost, for what it keeps.
-var playsKept = map[string]bool{
+// plays are those of the routes above that work for a title on a linked server too: its
+// film is read over the link.
+var plays = map[string]bool{
 	"POST /api/v1/items/{id}/transcode":           true,
 	"GET /media/stream/{id}":                      true,
 	"GET /media/subtitles/{fileId}/{streamIndex}": true,
@@ -68,12 +69,14 @@ type KeptHere interface {
 	Kept(ctx context.Context, id uuid.UUID) (bool, error)
 	// Locked: it has been too long since it reached its main server.
 	Locked() bool
+	// Offline: its main server can't be reached.
+	Offline() bool
 }
 
 // refuseLinked answers 409 LINKED_SERVER on those routes when libraryOf says the
 // id belongs to a linked server, and 404 to those who may not see that library.
-// On an outpost (kept isn't nil) what it keeps can be played, and the answer about
-// anything else is 409 NOT_KEPT.
+// Playing works. On an outpost (kept isn't nil) without its main server, only what it
+// keeps can be played, and the answer about anything else is 409 NOT_KEPT.
 //
 // Use it in a chi group, where the route is known by the time it runs, and after
 // the caller is.
@@ -107,9 +110,9 @@ func refuseLinked(libraryOf func(ctx context.Context, id uuid.UUID) (uuid.UUID, 
 			if claims := middleware.ClaimsFromContext(r.Context()); err == nil && access != nil && claims != nil {
 				sees, err = access.CanAccessLibrary(r.Context(), claims.UserID, lib, claims.IsAdmin)
 			}
-			plays := err == nil && sees && kept != nil && playsKept[route]
-			here := false
-			if plays {
+			play := err == nil && sees && plays[route]
+			here := true
+			if play && kept != nil && kept.Offline() {
 				here, err = kept.Kept(r.Context(), id)
 			}
 			switch {
@@ -117,14 +120,14 @@ func refuseLinked(libraryOf func(ctx context.Context, id uuid.UUID) (uuid.UUID, 
 				respond.ServerError(w, r, logger, err, "linked servers: look up "+param)
 			case !sees:
 				respond.NotFound(w, r)
-			case plays && kept.Locked():
+			case !play:
+				respond.Fail(w, r, http.StatusConflict, "LINKED_SERVER", "links.notHere", nil)
+			case kept != nil && kept.Locked():
 				respond.Fail(w, r, http.StatusConflict, "OUTPOST_LOCKED", "outposts.locked", nil)
-			case here:
-				next.ServeHTTP(w, r)
-			case plays:
+			case !here:
 				respond.Fail(w, r, http.StatusConflict, "NOT_KEPT", "outposts.notKept", nil)
 			default:
-				respond.Fail(w, r, http.StatusConflict, "LINKED_SERVER", "links.notHere", nil)
+				next.ServeHTTP(w, r)
 			}
 		})
 	}

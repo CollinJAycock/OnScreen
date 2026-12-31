@@ -99,8 +99,8 @@ func TestLinkedRefused_InTheRouter(t *testing.T) {
 		return rec.Code, rec.Body.String()
 	}
 	for route := range linkedRefused {
-		if code, body := call(route, linked.String()); code != http.StatusConflict || !strings.Contains(body, "LINKED_SERVER") {
-			t.Errorf("%s on a linked server's: %d %s, want 409 LINKED_SERVER", route, code, body)
+		if code, body := call(route, linked.String()); plays[route] != !strings.Contains(body, "LINKED_SERVER") || !plays[route] && code != http.StatusConflict {
+			t.Errorf("%s on a linked server's: %d %s, want 409 LINKED_SERVER unless it plays", route, code, body)
 		}
 		if _, body := call(route, own.String()); strings.Contains(body, "LINKED_SERVER") {
 			t.Errorf("%s on this server's own was refused", route)
@@ -122,18 +122,21 @@ func TestLinkedRefused_InTheRouter(t *testing.T) {
 }
 
 type keptStub struct {
-	id     uuid.UUID
-	locked bool
-	err    error
+	id      uuid.UUID
+	locked  bool
+	offline bool
+	err     error
 }
 
 func (k *keptStub) Kept(_ context.Context, id uuid.UUID) (bool, error) { return id == k.id, k.err }
 func (k *keptStub) Locked() bool                                       { return k.locked }
+func (k *keptStub) Offline() bool                                      { return k.offline }
 
-// On an outpost, what it keeps can be played, and nothing else about it is different.
+// An outpost plays everything while its main server is there, and without it what it keeps.
+// Nothing else about its titles is different from those of any linked server.
 func TestKept_InTheRouter(t *testing.T) {
 	kept, other := uuid.New(), uuid.New()
-	stub := &keptStub{id: kept}
+	stub := &keptStub{id: kept, offline: true}
 	access := true
 	router, _, tok := newTestRouterWith(t, t.TempDir(), func(h *Handlers) {
 		h.LinkedLibrary = func(context.Context, uuid.UUID) (uuid.UUID, bool, error) { return uuid.New(), true, nil }
@@ -160,14 +163,14 @@ func TestKept_InTheRouter(t *testing.T) {
 		}
 		return "through"
 	}
-	for route := range playsKept {
+	for route := range plays {
 		if _, ok := linkedRefused[route]; !ok {
 			t.Errorf("%s isn't a route that is refused otherwise", route)
 		}
 	}
 	for route := range linkedRefused {
 		wantKept, wantOther := "LINKED_SERVER", "LINKED_SERVER"
-		if playsKept[route] {
+		if plays[route] {
 			wantKept, wantOther = "through", "NOT_KEPT"
 		}
 		if got := call(route, kept); got != wantKept {
@@ -178,7 +181,11 @@ func TestKept_InTheRouter(t *testing.T) {
 		}
 	}
 	const stream = "GET /media/stream/{id}"
-	stub.locked = true
+	stub.offline = false
+	if got := call(stream, other); got != "through" {
+		t.Errorf("not kept, with the main server there: %s", got)
+	}
+	stub.offline, stub.locked = true, true
 	if got := call(stream, kept); got != "OUTPOST_LOCKED" {
 		t.Errorf("a locked outpost: %s", got)
 	}

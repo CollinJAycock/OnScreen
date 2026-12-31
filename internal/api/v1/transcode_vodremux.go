@@ -18,6 +18,7 @@ import (
 
 	"github.com/onscreen/onscreen/internal/api/respond"
 	"github.com/onscreen/onscreen/internal/domain/media"
+	"github.com/onscreen/onscreen/internal/linkshare"
 	"github.com/onscreen/onscreen/internal/transcode"
 	"github.com/onscreen/onscreen/internal/valkey"
 )
@@ -118,7 +119,7 @@ func (h *NativeTranscodeHandler) startVODRemux(w http.ResponseWriter, r *http.Re
 
 // serveVODRemuxPlaylist writes the plan's VOD playlist for a parent.
 func (h *NativeTranscodeHandler) serveVODRemuxPlaylist(w http.ResponseWriter, r *http.Request, sess *transcode.Session, token string) {
-	plan, _, ok := transcode.LoadRemuxPlan(r.Context(), sess.FilePath, sess.DurationMS)
+	plan, _, ok := transcode.LoadRemuxPlan(linkshare.WithViewer(r.Context(), sess.UserID), sess.FilePath, sess.DurationMS)
 	if !ok {
 		// The file changed under the session (replaced, re-muxed): the plan
 		// its segments were numbered by is gone.
@@ -289,7 +290,7 @@ func (h *NativeTranscodeHandler) VODRemuxSegment(w http.ResponseWriter, r *http.
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	plan, _, ok := transcode.LoadRemuxPlan(ctx, parent.FilePath, parent.DurationMS)
+	plan, _, ok := transcode.LoadRemuxPlan(linkshare.WithViewer(ctx, parent.UserID), parent.FilePath, parent.DurationMS)
 	if !ok {
 		http.Error(w, "remux plan unavailable", http.StatusGone)
 		return

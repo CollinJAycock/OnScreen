@@ -22,6 +22,7 @@ import (
 	"github.com/onscreen/onscreen/internal/audit"
 	"github.com/onscreen/onscreen/internal/db/gen"
 	"github.com/onscreen/onscreen/internal/domain/media"
+	"github.com/onscreen/onscreen/internal/mediastore"
 	"github.com/onscreen/onscreen/internal/observability"
 	"github.com/onscreen/onscreen/internal/subtitles"
 	"github.com/onscreen/onscreen/internal/subtitles/ocr"
@@ -65,6 +66,8 @@ type SubtitleHandler struct {
 	// (success, panic, ctx cancel).
 	ocrInFlight   map[uuid.UUID]int
 	ocrInFlightMu sync.Mutex
+
+	remote func(ctx context.Context, path string) ([]byte, error) // see WithRemote
 }
 
 // MaxConcurrentOCRJobsPerUser caps how many simultaneous OCR jobs a
@@ -618,6 +621,13 @@ func (h *SubtitleHandler) ServeForFile(w http.ResponseWriter, r *http.Request) {
 	h.serveExternal(w, r, subID, fileID)
 }
 
+// WithRemote also serves subtitles beside films on linked servers, whose path is
+// mediastore.IsRemote.
+func (h *SubtitleHandler) WithRemote(read func(ctx context.Context, path string) ([]byte, error)) *SubtitleHandler {
+	h.remote = read
+	return h
+}
+
 // serveExternal writes external subtitle subID after the item gates. When
 // wantFile isn't uuid.Nil the subtitle must belong to that file.
 func (h *SubtitleHandler) serveExternal(w http.ResponseWriter, r *http.Request, subID, wantFile uuid.UUID) {
@@ -642,7 +652,12 @@ func (h *SubtitleHandler) serveExternal(w http.ResponseWriter, r *http.Request, 
 	if _, ok := loadVisibleItem(w, r, h.media, h.access, h.logger, file.MediaItemID); !ok {
 		return
 	}
-	data, err := os.ReadFile(row.StoragePath)
+	var data []byte
+	if mediastore.IsRemote(row.StoragePath) && h.remote != nil {
+		data, err = h.remote(r.Context(), row.StoragePath)
+	} else {
+		data, err = os.ReadFile(row.StoragePath)
+	}
 	if err != nil {
 		h.logger.WarnContext(r.Context(), "subtitles: read file", "id", subID, "err", err)
 		respond.NotFound(w, r)

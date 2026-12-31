@@ -109,7 +109,11 @@ func newCinema(t *testing.T, kind string) *cinema {
 		},
 	})
 	c.loose = &loose{Conn: c.sync.conn}
-	c.p = NewPlayer(c.loose, nil, c.sync.log)
+	var secret []byte
+	if kind != link.KindOutpost {
+		secret = []byte("a secret of this server")
+	}
+	c.p = NewPlayer(c.loose, nil, secret, c.sync.log)
 	serve, err := c.p.Listen(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -303,6 +307,18 @@ func TestPlay_LimitsOfAnotherAdmin(t *testing.T) {
 	if err := watch(three, films[2]); err != nil {
 		t.Errorf("when three may: %v", err)
 	}
+	c.mu.Lock()
+	for who := range c.playing {
+		for _, v := range []uuid.UUID{one, two, three} {
+			if strings.Contains(who, v.String()) {
+				t.Error("the other admin learns who is watching")
+			}
+		}
+	}
+	if len(c.playing) != 3 {
+		t.Errorf("%d viewers are shown, want 3", len(c.playing))
+	}
+	c.mu.Unlock()
 	// As fast as the admin says, and no faster.
 	c.exec(c.rig.b, `UPDATE links SET max_kbps = 4000`)
 	c.wire.share.readers(c.wire.peer).pace.at = time.Time{}
@@ -378,6 +394,13 @@ func TestPlay_ForFFmpeg(t *testing.T) {
 		clear(c.p.facts)
 		if code, b, _ := get(u, "bytes=0-"); code != http.StatusForbidden || strings.Contains(string(b), "passwd") {
 			t.Errorf("%s: %d %q", name, code, b)
+		}
+		f, err := c.store.Open(c.as("anna"), c.key(film))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, err := io.ReadAll(f); !errors.Is(err, mediastore.ErrReferenceObject) || len(b) > 0 {
+			t.Errorf("%s: %q, %v", name, b, err)
 		}
 	}
 }

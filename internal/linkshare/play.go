@@ -3,7 +3,9 @@ package linkshare
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -49,7 +51,10 @@ type Player struct {
 	conn Conn
 	// viewer says for whom something is read; see viewerOf.
 	viewer func(ctx context.Context) uuid.UUID
-	log    *slog.Logger
+	// mask hides who somebody is from another admin's server; nil on an outpost, whose
+	// people are its main server's.
+	mask []byte
+	log  *slog.Logger
 	// address begins the addresses for ffmpeg: http://127.0.0.1:<port>/<secret>/
 	address string
 
@@ -70,9 +75,23 @@ type facts struct {
 }
 
 // NewPlayer builds the playing side. viewer returns who a request is from, uuid.Nil for
-// nobody in particular.
-func NewPlayer(conn Conn, viewer func(ctx context.Context) uuid.UUID, log *slog.Logger) *Player {
-	return &Player{conn: conn, viewer: viewer, log: log, facts: map[factsKey]facts{}}
+// nobody in particular. With a secret, other servers get ids that mean nothing outside this
+// one, and not the same for two of them. nil is for an outpost.
+func NewPlayer(conn Conn, viewer func(ctx context.Context) uuid.UUID, secret []byte, log *slog.Logger) *Player {
+	return &Player{conn: conn, viewer: viewer, mask: secret, log: log, facts: map[factsKey]facts{}}
+}
+
+// called is what the other server knows a viewer as.
+func (p *Player) called(link, viewer uuid.UUID) string {
+	if p.mask == nil {
+		return viewer.String()
+	}
+	h := hmac.New(sha256.New, p.mask)
+	h.Write([]byte("onscreen viewer of a linked server\x00"))
+	h.Write(link[:])
+	h.Write(viewer[:])
+	id, _ := uuid.FromBytes(h.Sum(nil)[:16])
+	return id.String()
 }
 
 type viewerKey struct{}
@@ -145,7 +164,7 @@ func (p *Player) factsOf(ctx context.Context, key string) (facts, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, signInTime)
 	defer cancel()
-	res, err := p.conn.Do(ctx, linkID, http.MethodHead, pathPlay+"/"+file.String(), http.Header{headerViewer: {k.viewer.String()}}, nil)
+	res, err := p.conn.Do(ctx, linkID, http.MethodHead, pathPlay+"/"+file.String(), http.Header{headerViewer: {p.called(linkID, k.viewer)}}, nil)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			err = link.ErrNotConnected // it says that it is there, and doesn't answer
@@ -183,6 +202,11 @@ func (p *Player) Open(ctx context.Context, key string) (io.ReadSeekCloser, error
 
 // remoteFile is an open file on a linked server. When the connection breaks, it goes on
 // where it was as soon as there is another one.
+//
+// Its beginning is looked at before anybody gets it, and then always the same. ffmpeg
+// chooses by it how to read something, and a playlist under a film's name would have it
+// fetch whatever that lists, from this network. The other server could send something else
+// for a second request.
 type remoteFile struct {
 	p      *Player
 	ctx    context.Context //nolint:containedctx // of the request that opened it
@@ -191,7 +215,9 @@ type remoteFile struct {
 	viewer uuid.UUID
 	facts
 
-	pos    int64 // where the next Read is
+	pos    int64  // where the next Read is
+	head   []byte // the beginning, once it was looked at
+	vetted bool
 	body   io.ReadCloser
 	end    context.CancelFunc
 	at     int64 // where body is
@@ -233,6 +259,17 @@ func (f *remoteFile) Read(b []byte) (int, error) {
 		if f.pos >= f.info.Size {
 			return 0, io.EOF
 		}
+		if f.pos < int64(len(f.head)) {
+			n := copy(b, f.head[f.pos:])
+			f.pos += int64(n)
+			return n, nil
+		}
+		if f.pos == 0 && !f.vetted {
+			if err := f.vet(); err != nil {
+				return 0, err
+			}
+			continue
+		}
 		n, err := f.some(b)
 		if n > 0 {
 			f.broken = time.Time{}
@@ -246,12 +283,29 @@ func (f *remoteFile) Read(b []byte) (int, error) {
 	}
 }
 
+// vet reads the beginning, and refuses a playlist.
+func (f *remoteFile) vet() error {
+	f.vetted = true // for the reads below
+	var seen bytes.Buffer
+	playlist, err := ffsafe.SniffReference(io.TeeReader(f, &seen))
+	f.pos = 0
+	if err == nil && playlist {
+		err = mediastore.ErrReferenceObject
+	}
+	if err != nil {
+		f.vetted = false
+		return err
+	}
+	f.head = seen.Bytes()
+	return nil
+}
+
 // again waits a moment before the next attempt, or gives up with an error.
 func (f *remoteFile) again(err error) error {
 	switch {
 	case f.ctx.Err() != nil:
 		return f.ctx.Err()
-	case errors.Is(err, mediastore.ErrNotFound), errors.Is(err, mediastore.ErrRefused), errors.Is(err, errChanged):
+	case errors.Is(err, mediastore.ErrNotFound), errors.Is(err, mediastore.ErrRefused), errors.Is(err, mediastore.ErrReferenceObject), errors.Is(err, errChanged):
 		return err
 	}
 	now := time.Now()
@@ -300,7 +354,7 @@ func (f *remoteFile) open() error {
 	ctx, cancel := context.WithCancel(f.ctx)
 	stop := f.watch()
 	res, err := f.p.conn.Do(ctx, f.link, http.MethodGet, f.path, http.Header{
-		headerViewer: {f.viewer.String()},
+		headerViewer: {f.p.called(f.link, f.viewer)},
 		"Range":      {fmt.Sprintf("bytes=%d-", f.pos)},
 		"If-Match":   {f.tag},
 	}, nil)
@@ -387,11 +441,6 @@ func (p *Player) Address(ctx context.Context, key string) (string, error) {
 func (p *Player) IsAddress(u string) bool { return p.address != "" && strings.HasPrefix(u, p.address) }
 
 // forProgram sends a file to ffmpeg or ffprobe.
-//
-// Those choose how to read something by its beginning. A playlist under a film's name
-// would have them fetch whatever it lists, from this computer. So the beginning is looked
-// at on its way: the very bytes that they get, since the other server could send others
-// for a second request.
 func (p *Player) forProgram(w http.ResponseWriter, r *http.Request) {
 	viewer, err := uuid.Parse(r.PathValue("viewer"))
 	key := "link://" + r.PathValue("link") + "/" + r.PathValue("file")
@@ -417,20 +466,11 @@ func (p *Player) forProgram(w http.ResponseWriter, r *http.Request) {
 		p.failProgram(w, r, err)
 		return
 	}
-	var body io.Reader = f
-	if from == 0 && r.Method != http.MethodHead {
-		var seen bytes.Buffer
-		playlist, err := ffsafe.SniffReference(io.TeeReader(f, &seen))
-		if err != nil {
+	if from == 0 && r.Method != http.MethodHead { // before anything is said
+		if err := f.(*remoteFile).vet(); err != nil {
 			p.failProgram(w, r, err)
 			return
 		}
-		if playlist {
-			p.log.WarnContext(ctx, "linked servers: a file that is a playlist isn't played", "file", key)
-			http.Error(w, "not media", http.StatusForbidden)
-			return
-		}
-		body = io.MultiReader(&seen, f)
 	}
 	h := w.Header()
 	h.Set("Accept-Ranges", "bytes")
@@ -445,10 +485,19 @@ func (p *Player) forProgram(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	if _, err := io.CopyN(w, body, to-from); err != nil && r.Context().Err() == nil {
-		p.log.WarnContext(ctx, "linked servers: a film stopped", "file", key, "err", err)
-		// So that ffmpeg doesn't take it for the end.
-		panic(http.ErrAbortHandler)
+	var failed error // of reading, not of ffmpeg having enough
+	_, err = io.CopyN(w, readerFunc(func(b []byte) (n int, err error) {
+		n, err = f.Read(b)
+		if err != nil && !errors.Is(err, io.EOF) {
+			failed = err
+		}
+		return n, err
+	}), to-from)
+	if failed != nil && r.Context().Err() == nil {
+		p.log.WarnContext(ctx, "linked servers: a film stopped", "file", key, "err", failed)
+	}
+	if err != nil {
+		panic(http.ErrAbortHandler) // so that ffmpeg doesn't take it for the end
 	}
 }
 
@@ -457,8 +506,11 @@ func (p *Player) failProgram(w http.ResponseWriter, r *http.Request, err error) 
 		p.log.WarnContext(r.Context(), "linked servers: open a file", "err", err)
 	}
 	status := http.StatusServiceUnavailable
-	if errors.Is(err, mediastore.ErrNotFound) {
+	switch {
+	case errors.Is(err, mediastore.ErrNotFound):
 		status = http.StatusNotFound
+	case errors.Is(err, mediastore.ErrReferenceObject):
+		status = http.StatusForbidden
 	}
 	http.Error(w, "can't be read", status)
 }

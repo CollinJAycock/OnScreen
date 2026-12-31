@@ -100,6 +100,10 @@ func (h *NativeTranscodeHandler) sniffObjectReferenceOnce(ctx context.Context, s
 // 503 for one that could not be read to check.
 func (h *NativeTranscodeHandler) failSourceCheck(w http.ResponseWriter, r *http.Request, file *media.File, err error) {
 	ctx := r.Context()
+	if mediastore.IsRemote(file.FilePath) && !errors.Is(err, scanner.ErrUnsafeContainer) {
+		failRemote(w, r, h.logger, file, err)
+		return
+	}
 	switch {
 	case errors.Is(err, scanner.ErrUnsafeContainer):
 		h.logger.WarnContext(ctx, "transcode: refusing playlist/reference container",

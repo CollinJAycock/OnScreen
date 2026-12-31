@@ -126,8 +126,12 @@ func (k *Keeper) SetSpeed(ctx context.Context, s Speed) error {
 	return nil
 }
 
-// mayCopy: the main server is there, and it is a time at which copying is allowed.
+// mayCopy: the main server is there, nobody is watching from it, and it is a time at which
+// copying is allowed.
 func (k *Keeper) mayCopy(now time.Time) bool {
+	if k.cfg.Busy != nil && k.cfg.Busy() {
+		return false
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.online && within24(k.box.FromMinute, k.box.UntilMinute, now)
