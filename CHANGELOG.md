@@ -19,7 +19,7 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 
 ### Upgrade notes
 
-- **Seven small migrations, and nothing has to be configured.** 00076 to 00082 add
+- **Eight small migrations, and nothing has to be configured.** 00076 to 00083 add
   empty tables and columns for linked servers and outposts, and triggers that do nothing
   for people without an outpost. You can go back to v3.2.1 if you need to, and none of it
   disturbs it there, except with the full server from the Windows
@@ -137,9 +137,9 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   yours. You pick the accounts and make a setup code under Settings ▸ General ▸ Linked
   servers; they paste it on the box and sign in there with the names and passwords they
   have, without internet too. Each of them sees what they may see on your server.
-  Nothing has to be opened in their router. The box keeps what they're watching, the next
-  episodes and their watchlists as original files on its own disk, and anything they pin;
-  that plays without internet. The page "At home" there shows what it keeps, and which
+  Nothing has to be opened in their router. The person you name to look after the box
+  picks what it keeps: films, shows, seasons, albums. Only that is copied, as original
+  files on its own disk, and it plays without internet. The page "At home" there shows what it keeps, and which
   titles won't play on which TV without internet. What they watch, mark, rate and list is
   the same there and on your server, whichever they used, and children's viewing time counts
   together. While the box is online,

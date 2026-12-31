@@ -134,7 +134,7 @@ JOIN media_items mi ON mi.id = seen.id;
 --
 -- For an outpost it is another one as well when somebody of the household may see
 -- more, or less, than before, was renamed, has another password or other viewing
--- hours, or wants something else kept. (It never leaves this server.)
+-- hours, or when something else was picked for it. (It never leaves this server.)
 WITH libs AS (
     SELECT mi.library_id, count(*) AS titles, max(mi.updated_at) AS latest
     FROM media_items mi
@@ -153,8 +153,7 @@ SELECT k.id AS link_id,
                      WHERE a.link_id = k.id), '')
         || COALESCE((SELECT o.lock_days::text FROM outposts o WHERE o.link_id = k.id), '')
         || COALESCE((SELECT string_agg(w.library_id::text, ' ' ORDER BY w.library_id) FROM outpost_withheld w WHERE w.link_id = k.id), '')
-        || (SELECT concat_ws(' ', count(*), max(p.created_at)) FROM outpost_pins p WHERE p.link_id = k.id)
-        || COALESCE((SELECT string_agg(concat_ws(' ', n.user_id, n.library_id), ' ' ORDER BY n.user_id, n.library_id) FROM outpost_news n WHERE n.link_id = k.id), ''))::text AS mark
+        || (SELECT concat_ws(' ', count(*), max(p.created_at)) FROM outpost_pins p WHERE p.link_id = k.id))::text AS mark
 FROM links k
 LEFT JOIN link_viewers v ON v.link_id = k.id
 LEFT JOIN libs ON libs.library_id = v.library_id

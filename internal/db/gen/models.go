@@ -670,6 +670,11 @@ type OutpostBox struct {
 	HistoryRepeat int64              `json:"history_repeat"`
 }
 
+type OutpostCovered struct {
+	LinkID uuid.UUID   `json:"link_id"`
+	ItemID pgtype.UUID `json:"item_id"`
+}
+
 type OutpostDevice struct {
 	ID       uuid.UUID          `json:"id"`
 	Platform string             `json:"platform"`
@@ -696,10 +701,10 @@ type OutpostHere struct {
 	ItemID uuid.UUID `json:"item_id"`
 }
 
-type OutpostNews struct {
-	LinkID    uuid.UUID `json:"link_id"`
-	UserID    uuid.UUID `json:"user_id"`
-	LibraryID uuid.UUID `json:"library_id"`
+type OutpostOff struct {
+	LinkID uuid.UUID          `json:"link_id"`
+	ItemID uuid.UUID          `json:"item_id"`
+	At     pgtype.Timestamptz `json:"at"`
 }
 
 type OutpostPerson struct {
@@ -710,9 +715,15 @@ type OutpostPerson struct {
 	HistoryAt   pgtype.Timestamptz `json:"history_at"`
 }
 
+type OutpostPick struct {
+	LinkID       uuid.UUID          `json:"link_id"`
+	ItemID       pgtype.UUID        `json:"item_id"`
+	CollectionID pgtype.UUID        `json:"collection_id"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+}
+
 type OutpostPin struct {
 	LinkID       uuid.UUID          `json:"link_id"`
-	UserID       uuid.UUID          `json:"user_id"`
 	ItemID       pgtype.UUID        `json:"item_id"`
 	CollectionID pgtype.UUID        `json:"collection_id"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
@@ -724,19 +735,17 @@ type OutpostTitle struct {
 	Kept      bool               `json:"kept"`
 	Tag       string             `json:"tag"`
 	LatestTag string             `json:"latest_tag"`
-	Watched   bool               `json:"watched"`
 	Problem   string             `json:"problem"`
 	Tries     int32              `json:"tries"`
 	RetryAt   pgtype.Timestamptz `json:"retry_at"`
 	KeptAt    pgtype.Timestamptz `json:"kept_at"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	Dropped   bool               `json:"dropped"`
 }
 
 type OutpostWanted struct {
-	UserID uuid.UUID `json:"user_id"`
 	Place  int32     `json:"place"`
 	ItemID uuid.UUID `json:"item_id"`
-	Why    string    `json:"why"`
 }
 
 type OutpostWithheld struct {

@@ -165,7 +165,7 @@ type Handlers struct {
 	// Kept and Shelf are what it keeps on its disk, and the pages about that.
 	Kept  KeptHere
 	Shelf *v1.ShelfHandler
-	// OutpostPins, on a main server: what people want to have on their outposts.
+	// OutpostPins, on a main server: what outposts keep, for those who look after them.
 	OutpostPins *v1.OutpostPinsHandler
 	// LinkRelay makes the other nodes' requests to linked servers. Optional.
 	LinkRelay *link.Relay
@@ -990,8 +990,8 @@ func NewRouter(h *Handlers) http.Handler {
 				r.Get("/outpost/titles/{id}", h.Shelf.Title)
 				r.Put("/outpost/pins/{id}", h.Shelf.Pin)
 				r.Delete("/outpost/pins/{id}", h.Shelf.Unpin)
-				r.Put("/outpost/news/{id}", h.Shelf.KeepNew)
-				r.Delete("/outpost/news/{id}", h.Shelf.KeepNoNew)
+				r.Delete("/outpost/pins/playlists/{id}", h.Shelf.UnpinPlaylist)
+				r.Delete("/outpost/unpicked", h.Shelf.UnpinRest)
 				r.Patch("/outpost/devices/{id}", h.Shelf.LabelDevice)
 				r.Delete("/outpost/devices/{id}", h.Shelf.ForgetDevice)
 				r.Put("/outpost/main", h.Shelf.SetMain)

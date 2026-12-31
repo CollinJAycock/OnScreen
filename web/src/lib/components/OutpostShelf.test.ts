@@ -2,48 +2,80 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/sv
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
-  shelf: vi.fn(), setRules: vi.fn(), keepNew: vi.fn(), labelDevice: vi.fn(), forgetDevice: vi.fn(), setMain: vi.fn(), disconnect: vi.fn(), newDisk: vi.fn(),
+  shelf: vi.fn(), setRules: vi.fn(), takeOff: vi.fn(), takeOffRest: vi.fn(), unpinPlaylist: vi.fn(), labelDevice: vi.fn(), forgetDevice: vi.fn(), setMain: vi.fn(), disconnect: vi.fn(), newDisk: vi.fn(),
 }));
-const libs = vi.hoisted(() => ({ list: vi.fn() }));
-vi.mock('#lib/api.ts', async (original) => ({ ...(await original<object>()), outpostApi: api, libraryApi: libs }));
+vi.mock('#lib/api.ts', async (original) => ({ ...(await original<object>()), outpostApi: api }));
 
 import OutpostShelf from './OutpostShelf.svelte';
 import { duration, fromTime, toTime } from '#lib/outpost.ts';
 
 const GB = 1024 ** 3;
-const film = (id: string, title: string, over = {}) => ({ id, title, type: 'movie', year: 1995, size: 2 * GB, done: 2 * GB, pinned: false, why: 'watchlist', ...over });
+const film = (id: string, title: string, over = {}) => ({ id, title, type: 'movie', year: 1995, size: 2 * GB, done: 2 * GB, ...over });
 const shelf = (over = {}) => ({
-  kept: [film('m1', 'Heat'), { ...film('e1', 'Pilot'), type: 'episode', parent: 'Lost', season: 1, number: 1, year: undefined, why: 'next' }],
-  waiting: [], left: [], hidden: 0, hidden_bytes: 0, titles: 2, bytes: 4 * GB, room: 100 * GB, waiting_count: 0, waiting_bytes: 0, pins_left: 0, active: false, speed: 0,
+  kept: [film('m1', 'Heat'), { ...film('e1', 'Pilot'), type: 'episode', parent: 'Lost', season: 1, number: 1, year: undefined, watched: true }],
+  waiting: [], left: [], hidden: 0, hidden_bytes: 0, titles: 2, bytes: 4 * GB, room: 100 * GB, waiting_count: 0, waiting_bytes: 0, left_count: 0, unpicked: 0, unpicked_bytes: 0, active: false, speed: 0,
   paused: false, rules: { bytes: null, from: null, until: null, kbps: null }, offline: false, locked: false, lock_days: 60, devices: [], caretaker: false, main: 'Main',
-  news: [], ...over,
+  picks: null, ...over,
 });
 const start = (over = {}) => {
   api.shelf.mockResolvedValue(shelf(over));
-  libs.list.mockResolvedValue([{ id: 'l1', name: 'Films', type: 'movie' }, { id: 'l2', name: 'Music', type: 'music' }]);
   render(OutpostShelf);
 };
 
 describe('OutpostShelf', () => {
   afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
-  it('shows what is kept, and no settings to who does not look after the box', async () => {
+  it('shows what is kept, and neither settings nor picks to who does not look after the box', async () => {
     start();
     expect(await screen.findByText('2 titles, 4.0 GB of 100 GB')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Heat (1995)' }).getAttribute('href')).toBe('/watch/m1');
     expect(screen.getByRole('link', { name: 'Lost S1 E1: Pilot' })).toBeTruthy();
-    expect(screen.getByText('Next episode')).toBeTruthy();
+    expect(screen.getByText('Watched')).toBeTruthy();
+    expect(screen.getByText('The person who looks after this box picks what it keeps.')).toBeTruthy();
     expect(screen.queryByText('Looking after this box')).toBeNull();
-    await fireEvent.click(await screen.findByRole('checkbox', { name: 'Films' }));
-    expect(api.keepNew).toHaveBeenCalledWith('l1', true);
-    expect(screen.queryByRole('checkbox', { name: 'Music' })).toBeNull();
+    expect(screen.queryByText('What you picked')).toBeNull();
+  });
+
+  it('lists what the caretaker picked, and takes it off', async () => {
+    start({ caretaker: true, picks: [
+      { id: 's1', title: 'Lost', type: 'show', year: 2004, total: 9, kept: 3 }, { id: 'm1', title: 'Heat', type: 'movie', year: 1995, total: 1, kept: 1 },
+      { id: 'm2', title: 'Ronin', type: 'movie', total: 1, kept: 0 }, { id: 'p1', title: 'Trip', type: 'playlist', total: 0, kept: 0 },
+      { id: 'x1', title: '', type: '', total: 0, kept: 0 },
+    ] });
+    expect(await screen.findByText('3 of 9 on this box')).toBeTruthy();
+    expect(screen.getByText('On this box')).toBeTruthy();
+    expect(screen.getByText('Being copied to this box')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Trip' })).toBeNull();
+    expect(screen.getByRole('button', { name: "Remove A title that isn't available right now from this box" })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove Lost (2004) from this box' }));
+    expect(api.takeOff).toHaveBeenCalledWith('s1');
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Remove Trip from this box' }) as HTMLButtonElement).disabled).toBe(false));
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove Trip from this box' }));
+    expect(api.unpinPlaylist).toHaveBeenCalledWith('p1');
+  });
+
+  it('leaves what is not picked any more, until the caretaker says so', async () => {
+    start({ caretaker: true, picks: [], unpicked: 2, unpicked_bytes: 4 * GB, kept: [film('m1', 'Heat', { unpicked: true, watched: true })] });
+    expect(await screen.findByText(/2 titles here aren't picked any more \(4\.0 GB\)/)).toBeTruthy();
+    expect(screen.getByText('Not picked any more')).toBeTruthy();
+    expect(api.takeOffRest).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole('button', { name: "Remove what isn't picked" }));
+    expect(api.takeOffRest).toHaveBeenCalled();
+  });
+
+  it('says how to pick something, and when the list cannot be asked for', async () => {
+    start({ caretaker: true, picks: [], kept: [], titles: 0, bytes: 0 });
+    expect(await screen.findByText(/Only that is copied, and it stays until you remove it/)).toBeTruthy();
+    cleanup();
+    start({ caretaker: true, picks: null, offline: true });
+    expect(await screen.findByText(/this list can't be shown or changed right now/)).toBeTruthy();
   });
 
   it('says what is being copied, and how long the rest takes', async () => {
-    start({ active: true, speed: 5e6, copying: film('m2', 'Ronin', { size: 10 * GB, done: 5 * GB }), waiting_count: 4, waiting_bytes: 60 * GB, pins_left: 1, hidden: 3, hidden_bytes: GB });
+    start({ active: true, speed: 5e6, copying: film('m2', 'Ronin', { size: 10 * GB, done: 5 * GB }), waiting_count: 4, waiting_bytes: 60 * GB, left_count: 1, hidden: 3, hidden_bytes: GB });
     expect(await screen.findByText(/Copying Ronin \(1995\): 50%/)).toBeTruthy();
     expect(screen.getByText('About 3 h 35 min until all of it is here (60 GB).')).toBeTruthy();
-    expect(screen.getByText(/no room for 1 pinned title\./)).toBeTruthy();
+    expect(screen.getByText(/no room for 1 title\./)).toBeTruthy();
     expect(screen.getByText(/And 3 titles for others here/)).toBeTruthy();
   });
 

@@ -326,41 +326,51 @@ paths:
   /api/v1/outpost/pins/{id}:
     parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
     put:
-      summary: Always keep a title on this outpost
-      description: The main server remembers it, so it has to be reachable.
+      summary: Pick a title for this outpost (caretaker)
+      description: |
+        It is copied, and stays until it is taken off. Nothing else is kept. The main
+        server remembers it, so it has to be reachable.
       tags: [System]
       responses:
         '200':
-          description: Pinned.
+          description: Picked.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/OutpostTitleEnvelope' }
+        '403': { description: '`NOT_CARETAKER`: somebody else looks after this outpost.' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: '`OUTPOST_OFFLINE`: the main server can''t be reached. `TOO_MANY_PINS`: at most 500 for each person.' }
+        '409': { description: '`OUTPOST_OFFLINE`: the main server can''t be reached. `TOO_MANY_PINS`: at most 500 for each outpost.' }
     delete:
-      summary: Don't always keep a title any more
+      summary: Take a title off (caretaker)
+      description: |
+        With all that is in it, but for what another pick covers. The files are deleted
+        from this outpost as soon as nobody is watching them. It can also be a title
+        that is there without being picked.
       tags: [System]
       responses:
-        '200':
-          description: No longer pinned.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/OutpostTitleEnvelope' }
+        '204': { description: Taken off. }
+        '403': { description: '`NOT_CARETAKER`: somebody else looks after this outpost.' }
         '409': { description: '`OUTPOST_OFFLINE`: the main server can''t be reached.' }
 
-  /api/v1/outpost/news/{id}:
-    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
-    put:
-      summary: Keep the newest titles of a library for the caller
-      tags: [System]
-      responses:
-        '204': { description: Saved. }
-        '409': { description: '`OUTPOST_OFFLINE`: the main server can''t be reached.' }
+  /api/v1/outpost/pins/playlists/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid }, description: Its id on the main server. }]
     delete:
-      summary: Don't keep the newest titles of a library any more
+      summary: Take a playlist off that was picked on the main server (caretaker)
       tags: [System]
       responses:
-        '204': { description: Saved. }
+        '204': { description: Taken off. }
+        '403': { description: '`NOT_CARETAKER`: somebody else looks after this outpost.' }
+        '409': { description: '`OUTPOST_OFFLINE`: the main server can''t be reached.' }
+
+  /api/v1/outpost/unpicked:
+    delete:
+      summary: Take off what is on this outpost and isn't picked any more (caretaker)
+      description: Nothing is deleted just because its pick got lost, after a restored backup for example.
+      tags: [System]
+      responses:
+        '204': { description: Taken off. }
+        '403': { description: '`NOT_CARETAKER`: somebody else looks after this outpost.' }
+        '409': { description: '`OUTPOST_OFFLINE`: the main server can''t be reached.' }
 
   /api/v1/outpost/devices/{id}:
     parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
@@ -412,8 +422,8 @@ paths:
 
   /api/v1/outposts:
     get:
-      summary: The outposts the caller is on
-      description: On a main server. With `item` or `playlist`, `pinned` says whether that is pinned there.
+      summary: The outposts the caller looks after
+      description: On a main server. With `item` or `playlist`, `pinned` says whether that was picked for it.
       tags: [System]
       parameters:
         - { name: item, in: query, schema: { type: string, format: uuid } }
@@ -441,17 +451,17 @@ paths:
       - { name: kind, in: path, required: true, schema: { type: string, enum: [items, playlists] } }
       - { name: what, in: path, required: true, schema: { type: string, format: uuid } }
     put:
-      summary: Always keep a title or a playlist on one of the caller's outposts
+      summary: Pick a title or a playlist for an outpost that the caller looks after
       tags: [System]
       responses:
-        '204': { description: Pinned. }
+        '204': { description: Picked. }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: '`TOO_MANY_PINS`: at most 500 for each person.' }
+        '409': { description: '`TOO_MANY_PINS`: at most 500 for each outpost.' }
     delete:
-      summary: Take that back
+      summary: Take it off
       tags: [System]
       responses:
-        '204': { description: No longer pinned. }
+        '204': { description: Taken off. }
         '404': { $ref: '#/components/responses/NotFound' }
 
   /api/v1/system/capabilities:
@@ -10646,15 +10656,15 @@ components:
         year:    { type: integer }
         size:    { type: integer, format: int64 }
         done:    { type: integer, format: int64 }
-        pinned:  { type: boolean }
-        why:     { type: string, enum: [pin, watching, next, watchlist, new] }
-        problem: { type: string, enum: [no_room, too_big, changed, unreadable, damaged, disk, connection] }
+        watched: { type: boolean, description: By the caller. }
+        unpicked: { type: boolean, description: 'It is there, and neither picked nor taken off.' }
+        problem: { type: string, enum: [no_room, changed, unreadable, damaged, disk, connection] }
     OutpostShelf:
       type: object
       properties:
         kept:          { type: array, items: { $ref: '#/components/schemas/OutpostShelfTitle' } }
         waiting:       { type: array, items: { $ref: '#/components/schemas/OutpostShelfTitle' }, description: The next ones to be copied. }
-        left:          { type: array, items: { $ref: '#/components/schemas/OutpostShelfTitle' }, description: Wanted, and no room for them. }
+        left:          { type: array, items: { $ref: '#/components/schemas/OutpostShelfTitle' }, description: Picked, and no room for them. }
         hidden:        { type: integer }
         hidden_bytes:  { type: integer, format: int64 }
         titles:        { type: integer }
@@ -10662,7 +10672,9 @@ components:
         room:          { type: integer, format: int64 }
         waiting_count: { type: integer }
         waiting_bytes: { type: integer, format: int64 }
-        pins_left:     { type: integer }
+        left_count:    { type: integer, description: Picked, and no room for it. }
+        unpicked:      { type: integer, description: 'There, and neither picked nor taken off.' }
+        unpicked_bytes: { type: integer, format: int64 }
         copying:       { $ref: '#/components/schemas/OutpostShelfTitle' }
         active:        { type: boolean, description: Something is being copied. }
         speed:         { type: integer, format: int64, description: Bytes a second. }
@@ -10692,7 +10704,22 @@ components:
         caretaker: { type: boolean, description: The caller looks after this outpost. }
         main:      { type: string }
         addresses: { type: array, items: { type: string } }
-        news:      { type: array, nullable: true, items: { type: string, format: uuid }, description: 'Libraries whose newest titles are kept for the caller; null while the main server can''t be asked.' }
+        picks:
+          type: array
+          nullable: true
+          description: 'What was picked, the newest first, for the caretaker; null for others, and while the main server can''t be asked.'
+          items:
+            type: object
+            properties:
+              id:     { type: string, format: uuid, description: 'Of a playlist: its id on the main server.' }
+              title:  { type: string }
+              type:   { type: string, description: 'A type of title, or `playlist`. Empty: it isn''t known there right now, and has no title.' }
+              parent: { type: string }
+              season: { type: integer }
+              number: { type: integer }
+              year:   { type: integer }
+              total:  { type: integer, description: Titles in it that play. }
+              kept:   { type: integer, description: How many of these are here. }
     OutpostTitleEnvelope:
       type: object
       properties:
@@ -10703,7 +10730,8 @@ components:
             kept:    { type: integer }
             waiting: { type: boolean }
             pinned:  { type: boolean }
-            can_pin: { type: boolean, description: The main server can be reached. }
+            can_pin: { type: boolean, description: 'The caller looks after this outpost, and the main server can be reached.' }
+            size:    { type: integer, format: int64, description: 'What it takes in bytes, for whoever can pick it.' }
     LinkPlayLimits:
       type: object
       description: |

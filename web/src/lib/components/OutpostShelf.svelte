@@ -1,8 +1,8 @@
 <script lang="ts">
-  // What an outpost keeps at home, for everybody who lives there, and its settings, for
-  // the one who looks after it (docs/outposts.md).
+  // What an outpost keeps at home, for everybody who lives there. The one who looks after it
+  // has the list of what they picked here too, and its settings (docs/outposts.md).
   import { onDestroy, onMount } from 'svelte';
-  import { libraryApi, outpostApi, type Library, type Shelf, type ShelfDevice, type ShelfTitle } from '#lib/api.ts';
+  import { outpostApi, type Shelf, type ShelfDevice, type ShelfPick, type ShelfTitle } from '#lib/api.ts';
   import { formatBytes } from '#lib/downloads.ts';
   import { duration, fromTime, toTime } from '#lib/outpost.ts';
   import { toast } from '#lib/stores/toast.ts';
@@ -11,7 +11,6 @@
   const GB = 1024 ** 3;
 
   let shelf = $state<Shelf | null>(null);
-  let libraries = $state<Library[]>([]);
   let failed = $state('');
   let busy = $state(false);
   let opened = $state(''); // the device whose titles are shown
@@ -36,16 +35,13 @@
   const unit = (n: number, u: 'day' | 'hour' | 'minute') => t(`outpost.time.${u}`, { n });
 
   /** "Lost S1 E4: House of the Rising Sun" */
-  function fullName(x: ShelfTitle): string {
+  function fullName(x: Omit<ShelfTitle, 'size' | 'done'>): string {
     if (!x.parent) return x.year ? `${x.title} (${x.year})` : x.title;
     const place = x.type === 'episode' && x.number != null ? ` ${x.season != null ? `S${x.season} ` : ''}E${x.number}` : '';
     return `${x.parent}${place}: ${x.title}`;
   }
-  const why: Record<string, MessageKey> = {
-    pin: 'outpost.why.pin', watching: 'outpost.why.watching', next: 'outpost.why.next', watchlist: 'outpost.why.watchlist', new: 'outpost.why.new',
-  };
   const problems: Record<string, MessageKey> = {
-    no_room: 'outpost.problem.noRoom', too_big: 'outpost.problem.tooBig', changed: 'outpost.problem.changed', unreadable: 'outpost.problem.unreadable',
+    no_room: 'outpost.problem.noRoom', changed: 'outpost.problem.changed', unreadable: 'outpost.problem.unreadable',
     damaged: 'outpost.problem.damaged', disk: 'outpost.problem.disk', connection: 'outpost.problem.connection',
   };
   const deviceName = (d: ShelfDevice) => d.label || d.name;
@@ -73,7 +69,6 @@
       return;
     }
     timer = setInterval(() => void refresh().catch(() => {}), 5000);
-    libraries = ((await libraryApi.list().catch(() => null)) ?? []).filter((l) => l.type !== 'music');
   });
   onDestroy(() => {
     if (timer) clearInterval(timer);
@@ -103,6 +98,14 @@
         }),
       'outpost.saved',
     );
+
+  const takeOff = (p: ShelfPick) => act(() => (p.type === 'playlist' ? outpostApi.unpinPlaylist(p.id) : outpostApi.takeOff(p.id)));
+
+  const pickName = (p: ShelfPick) => (p.type ? fullName(p) : t('outpost.unknownPick'));
+
+  /** How much of a pick is here. A playlist doesn't say. */
+  const progress = (p: ShelfPick) =>
+    p.type === 'playlist' ? t('outpost.playlist') : !p.total ? '' : p.kept === p.total ? t('outpost.pin.kept') : p.total === 1 ? t('outpost.pin.waiting') : t('outpost.pin.keptSome', { kept: p.kept, total: p.total });
 
   const disconnect = () =>
     act(async () => {
@@ -174,8 +177,32 @@
       {:else if s.titles}
         <p class="hint">{$i18n('outpost.upToDate')}</p>
       {/if}
-      {#if s.pins_left}<p class="warn">{$i18n.n('outpost.pinsLeft', s.pins_left)}</p>{/if}
+      {#if s.left_count}<p class="warn">{$i18n.n('outpost.noRoomFor', s.left_count)}</p>{/if}
     </section>
+
+    {#if s.caretaker}
+      <section>
+        <h2>{$i18n('outpost.picks')}</h2>
+        <p class="hint">{$i18n('outpost.picksHint')}</p>
+        {#if !s.picks}
+          <p>{$i18n('outpost.picksOffline', { main: s.main })}</p>
+        {:else if s.picks.length}
+          <ul class="titles">
+            {#each s.picks as p (p.id)}
+              <li>
+                {#if p.type === 'playlist' || !p.type}<span class="name">{pickName(p)}</span>{:else}<a href="/watch/{p.id}">{fullName(p)}</a>{/if}
+                <span class="hint">{progress(p)}</span>
+                <button class="link" disabled={busy} aria-label={$i18n('outpost.takeOffTitle', { title: pickName(p) })} onclick={() => takeOff(p)}>{$i18n('outpost.takeOff')}</button>
+              </li>
+            {/each}
+          </ul>
+        {:else}<p>{$i18n('outpost.picksNone')}</p>{/if}
+        {#if s.unpicked}
+          <p class="warn">{$i18n.n('outpost.unpickedCount', s.unpicked, { size: size(s.unpicked_bytes) })}</p>
+          <button class="btn" disabled={busy || !s.picks} onclick={() => act(() => outpostApi.takeOffRest())}>{$i18n('outpost.unpickedRemove')}</button>
+        {/if}
+      </section>
+    {/if}
 
     {#if s.devices.length}
       <section>
@@ -211,9 +238,9 @@
 
     <section>
       <h2>{$i18n('outpost.kept')}</h2>
-      <p class="hint">{$i18n('outpost.keptHint')}</p>
+      {#if !s.caretaker}<p class="hint">{$i18n('outpost.keptHint')}</p>{/if}
       {#if s.kept.length}
-        {@render titles(s.kept, (x) => (x.why && why[x.why] ? $i18n(why[x.why]) : $i18n('outpost.why.none')))}
+        {@render titles(s.kept, (x) => (s.caretaker && x.unpicked ? $i18n('outpost.unpicked') : x.watched ? $i18n('outpost.watched') : ''))}
       {:else}<p>{$i18n('outpost.nothing')}</p>{/if}
       {#if s.hidden}<p class="hint">{$i18n.n('outpost.hidden', s.hidden, { size: size(s.hidden_bytes) })}</p>{/if}
     </section>
@@ -221,27 +248,13 @@
     {#if s.waiting.length}
       <section>
         <h2>{$i18n('outpost.next')}</h2>
-        {@render titles(s.waiting, (x) => (x.problem && problems[x.problem] ? $i18n(problems[x.problem]) : x.why && why[x.why] ? $i18n(why[x.why]) : ''))}
+        {@render titles(s.waiting, (x) => (x.problem && problems[x.problem] ? $i18n(problems[x.problem]) : ''))}
       </section>
     {/if}
     {#if s.left.length}
       <section>
         <h2>{$i18n('outpost.left')}</h2>
         {@render titles(s.left, (x) => (x.problem && problems[x.problem] ? $i18n(problems[x.problem]) : ''))}
-      </section>
-    {/if}
-
-    {#if s.news && libraries.length}
-      {@const news = s.news}
-      <section>
-        <h2>{$i18n('outpost.news')}</h2>
-        <p class="hint">{$i18n('outpost.newsHint')}</p>
-        {#each libraries as l (l.id)}
-          <label class="check">
-            <input type="checkbox" checked={news.includes(l.id)} disabled={busy} onchange={(e) => { const on = e.currentTarget.checked; void act(() => outpostApi.keepNew(l.id, on)); }} />
-            <span>{l.name}</span>
-          </label>
-        {/each}
       </section>
     {/if}
 
@@ -305,6 +318,7 @@
   ul { list-style: none; margin: 0.5rem 0 0; padding: 0; }
   .titles { max-height: 22rem; overflow-y: auto; }
   .titles li { display: flex; gap: 0.8rem; align-items: baseline; padding: 0.35rem 0; border-top: 1px solid var(--border); font-size: 0.85rem; }
+  .titles .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .titles a { color: var(--text-primary); text-decoration: none; flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .titles a:hover { color: var(--accent-ink); }
   .size { color: var(--text-muted); font-size: 0.78rem; white-space: nowrap; }

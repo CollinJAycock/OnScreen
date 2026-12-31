@@ -749,38 +749,6 @@ func TestHistory_ViewingTime(t *testing.T) {
 	both("in the cabin too", 50)
 }
 
-// What somebody does on either side changes what is kept, and the outpost asks about that.
-func TestHistory_AsksWhatToKeep(t *testing.T) {
-	t.Parallel()
-	x := newDiary(t, "Alien", "Brazil")
-	home, main := x.atHome(), x.onMain()
-	wants := func(what string, want bool) {
-		t.Helper()
-		x.swapAll()
-		if x.d.want != want {
-			t.Errorf("%s: a new list is wanted: %v", what, x.d.want)
-		}
-		x.d.want = false
-		x.swapAll() // it comes back from the main server
-		if x.d.want {
-			t.Errorf("%s: once more, about the same", what)
-		}
-	}
-	home.watch("anna", "Alien", "play", 10)
-	wants("in the middle of a film", false)
-	home.watch("anna", "Alien", "stop", 95)
-	wants("it is over", true)
-	home.rate("anna", "Alien", 9)
-	main.like("anna", "Alien", true)
-	wants("they liked it", false)
-	main.status("ben", "Brazil", "plan_to_watch")
-	wants("on somebody's watchlist, on the main server", true)
-	main.mark("ben", "Alien", "watched")
-	wants("a mark on the main server", true)
-	home.mark("ben", "Alien", "unwatched")
-	wants("a mark at home", true)
-}
-
 // Somebody can have two outposts, at home and in a cabin. What they do on one gets to the
 // other by way of the main server.
 func TestHistory_TwoOutposts(t *testing.T) {

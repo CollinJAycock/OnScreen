@@ -359,7 +359,7 @@
   "outposts.tooSlow": "This outpost can't convert this title fast enough for this device.",
   "outposts.locked": "This outpost hasn't reached its main server for too long, so it's locked. It opens again as soon as it's connected.",
   "outposts.needsMain": "That needs the main server, which can't be reached right now.",
-  "outposts.tooManyPins": "That's too many pins. Take some off first.",
+  "outposts.tooManyPins": "That's too many titles for one outpost. Remove some first.",
   "outposts.notCaretaker": "Only the person who looks after this outpost can change that.",
   "outposts.rules": "Those limits can't be set. The space has to be at least 1 GB, and the speed at least 0.1 Mbit/s.",
   "links.otherKind": "That server is linked in another way already. Remove that link first."

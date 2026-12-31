@@ -2991,9 +2991,26 @@ export interface ShelfTitle {
   year?: number;
   size: number;
   done: number;
-  pinned: boolean;
-  why?: string;
+  /** By this account. */
+  watched?: boolean;
+  /** It is here, and neither picked nor taken off. */
+  unpicked?: boolean;
   problem?: string;
+}
+
+/** Something that was picked for an outpost. */
+export interface ShelfPick {
+  id: string;
+  title: string;
+  /** "playlist" too; "" when it isn't known here right now. */
+  type: string;
+  parent?: string;
+  season?: number;
+  number?: number;
+  year?: number;
+  /** What plays in it, and how much of that is on the box. */
+  total: number;
+  kept: number;
 }
 
 export interface ShelfDevice {
@@ -3027,7 +3044,11 @@ export interface Shelf {
   room: number;
   waiting_count: number;
   waiting_bytes: number;
-  pins_left: number;
+  /** Picked, and no room for it. */
+  left_count: number;
+  /** Here, and neither picked nor taken off. */
+  unpicked: number;
+  unpicked_bytes: number;
   copying?: ShelfTitle;
   active: boolean;
   /** Bytes a second. */
@@ -3045,8 +3066,8 @@ export interface Shelf {
   caretaker: boolean;
   main: string;
   addresses?: string[];
-  /** Libraries whose new titles are kept for this account; null: can't be asked now. */
-  news: string[] | null;
+  /** What was picked, for the caretaker; null while the main server can't be asked. */
+  picks: ShelfPick[] | null;
 }
 
 export interface KeptState {
@@ -3054,10 +3075,13 @@ export interface KeptState {
   kept: number;
   waiting: boolean;
   pinned: boolean;
+  /** This account looks after the box, and the main server is there. */
   can_pin: boolean;
+  /** What it takes, for whoever can pick it. */
+  size?: number;
 }
 
-/** On a main server: an outpost that this account is on. */
+/** On a main server: an outpost that this account looks after. */
 export interface MyOutpost {
   id: string;
   name: string;
@@ -3085,7 +3109,10 @@ export const outpostApi = {
   setRules: (rules: ShelfRules) => api.put<void>('/outpost/rules', rules),
   title: (id: string) => api.get<KeptState>(`/outpost/titles/${id}`),
   pin: (id: string, on: boolean): Promise<KeptState> => (on ? api.put<KeptState>(`/outpost/pins/${id}`, {}) : api.delete(`/outpost/pins/${id}`).then(() => outpostApi.title(id))),
-  keepNew: (library: string, on: boolean) => (on ? api.put<void>(`/outpost/news/${library}`, {}) : api.delete(`/outpost/news/${library}`)),
+  takeOff: (id: string) => api.delete(`/outpost/pins/${id}`),
+  /** What is there and isn't picked any more. */
+  takeOffRest: () => api.delete('/outpost/unpicked'),
+  unpinPlaylist: (id: string) => api.delete(`/outpost/pins/playlists/${id}`),
   labelDevice: (id: string, label: string) => api.patch<void>(`/outpost/devices/${id}`, { label }),
   forgetDevice: (id: string) => api.delete(`/outpost/devices/${id}`),
   setMain: (address: string) => api.put<void>('/outpost/main', { address }),
@@ -3093,7 +3120,7 @@ export const outpostApi = {
   newDisk: () => api.post<void>('/outpost/disk', {}),
 };
 
-/** What people want to have on their outposts, chosen on the main server. */
+/** What outposts keep, picked on the main server. */
 export const myOutpostsApi = {
   list: (kind: 'item' | 'playlist', id: string) => api.get<MyOutpost[]>(`/outposts?${kind}=${id}`),
   pin: (outpost: string, kind: 'item' | 'playlist', id: string, on: boolean) => {

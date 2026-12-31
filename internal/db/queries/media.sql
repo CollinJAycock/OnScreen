@@ -722,12 +722,21 @@ FROM files
 ORDER BY files.retitled_id, files.book_id, files.folder, files.created_at, files.file_path;
 
 -- name: ReparentMediaFilesByItem :exec
--- Reassigns every media_file pointing at $1 to point at $2 instead.
--- Used when merging two duplicate episode rows.
+-- Reassigns every media_file of one title to another, when the first is merged into the
+-- second. What was picked for outposts goes with it.
+WITH moved AS (
+    UPDATE outpost_pins p SET item_id = sqlc.arg(to_item)::uuid
+    WHERE p.item_id = sqlc.arg(from_item)::uuid
+      AND NOT EXISTS (SELECT 1 FROM outpost_pins o WHERE o.link_id = p.link_id AND o.item_id = sqlc.arg(to_item)::uuid)
+), twice AS (
+    DELETE FROM outpost_pins p
+    WHERE p.item_id = sqlc.arg(from_item)::uuid
+      AND EXISTS (SELECT 1 FROM outpost_pins o WHERE o.link_id = p.link_id AND o.item_id = sqlc.arg(to_item)::uuid)
+)
 UPDATE media_files
-SET media_item_id = $2,
+SET media_item_id = sqlc.arg(to_item)::uuid,
     scanned_at    = NOW()
-WHERE media_item_id = $1;
+WHERE media_item_id = sqlc.arg(from_item)::uuid;
 
 -- name: ListMediaItems :many
 SELECT id, library_id, type, title, sort_title, original_title, year,

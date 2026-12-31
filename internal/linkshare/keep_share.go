@@ -47,146 +47,38 @@ func (s *Share) WithFiles(f Files) *Share {
 	return s
 }
 
-// List lengths. A person's list is what they want first, so it needn't be long.
-const (
-	wantWatching  = 50
-	wantNext      = 50
-	wantWatchlist = 200
-	wantNew       = 20 // for each library
-	aheadOf       = 3  // episodes, of each show
-	visibleChunk  = 2000
-)
+const visibleChunk = 2000
 
-type wantedOne struct {
-	id  uuid.UUID
-	why string
-}
-
-// wants is what somebody wants to have on an outpost, the most important first. It
-// doesn't look whether they may see it.
-func (s *Share) wants(ctx context.Context, person uuid.UUID, pins []gen.OutpostPin, news []uuid.UUID) ([]wantedOne, error) {
-	var out []wantedOne
-	seen := map[uuid.UUID]bool{}
-	add := func(why string, ids ...uuid.UUID) {
-		for _, id := range ids {
-			if !seen[id] && len(out) < maxWanted {
-				seen[id] = true
-				out = append(out, wantedOne{id, why})
-			}
-		}
+// wants is what was picked for an outpost: the titles that play, the newest pick first. It
+// doesn't look whether they may be kept there.
+func (s *Share) wants(ctx context.Context, outpost uuid.UUID) ([]uuid.UUID, error) {
+	pins, err := s.q.ListOutpostPins(ctx, outpost)
+	if err != nil {
+		return nil, fmt.Errorf("read what was picked: %w", err)
 	}
+	var ids []uuid.UUID
 	for _, pin := range pins {
-		if len(out) >= maxWanted {
-			break
-		}
-		ids := []uuid.UUID{uuid.UUID(pin.ItemID.Bytes)}
-		if pin.CollectionID.Valid {
-			var err error
-			if ids, err = s.q.ListPlaylistTitles(ctx, gen.ListPlaylistTitlesParams{ID: uuid.UUID(pin.CollectionID.Bytes), UserID: person, Most: maxWanted}); err != nil {
-				return nil, fmt.Errorf("read a pinned playlist: %w", err)
-			}
-		}
-		under, err := s.q.ListPlayableUnder(ctx, gen.ListPlayableUnderParams{Ids: ids, Most: maxWanted})
-		if err != nil {
-			return nil, fmt.Errorf("read what is pinned: %w", err)
-		}
-		for _, u := range under {
-			add(WhyPinned, u.ID)
-		}
-	}
-
-	watching, err := s.q.ListContinueWatching(ctx, gen.ListContinueWatchingParams{UserID: person, Limit: wantWatching})
-	if err != nil {
-		return nil, fmt.Errorf("continue watching: %w", err)
-	}
-	var episodes []uuid.UUID
-	for _, w := range watching {
-		add(WhyWatching, w.ID)
-		if w.Type == "episode" {
-			episodes = append(episodes, w.ID)
-		}
-	}
-	next, err := s.q.ListNextUp(ctx, gen.ListNextUpParams{UserID: person, ResultLimit: wantNext})
-	if err != nil {
-		return nil, fmt.Errorf("next up: %w", err)
-	}
-	starts := make([]uuid.UUID, len(next))
-	for i, n := range next {
-		starts[i] = n.ID
-		add(WhyNext, n.ID)
-	}
-	ahead, err := s.ahead(ctx, person, episodes, aheadOf)
-	if err != nil {
-		return nil, err
-	}
-	after, err := s.ahead(ctx, person, starts, aheadOf-1)
-	if err != nil {
-		return nil, err
-	}
-	// The next one of every show before the one after that.
-	for i := range aheadOf {
-		for _, shows := range [][][]uuid.UUID{ahead, after} {
-			for _, show := range shows {
-				if i < len(show) {
-					add(WhyNext, show[i])
-				}
-			}
-		}
-	}
-
-	planned := "plan_to_watch"
-	list, err := s.q.ListWatchlist(ctx, gen.ListWatchlistParams{UserID: person, Status: &planned, Lim: wantWatchlist})
-	if err != nil {
-		return nil, fmt.Errorf("watchlist: %w", err)
-	}
-	var films, shows []uuid.UUID
-	for _, w := range list {
-		if w.WatchState == "watched" {
+		if !pin.CollectionID.Valid {
+			ids = append(ids, pin.ItemID.Bytes)
 			continue
 		}
-		if w.Type == "show" {
-			shows = append(shows, w.ID)
-		} else {
-			films = append(films, w.ID)
-		}
-	}
-	under, err := s.q.ListPlayableUnder(ctx, gen.ListPlayableUnderParams{Ids: films, Most: maxWanted})
-	if err != nil {
-		return nil, fmt.Errorf("watchlist: %w", err)
-	}
-	for _, u := range under {
-		add(WhyWatchlist, u.ID)
-	}
-	begin, err := s.ahead(ctx, person, shows, aheadOf)
-	if err != nil {
-		return nil, err
-	}
-	for _, show := range begin {
-		add(WhyWatchlist, show...)
-	}
-
-	if len(news) > 0 {
-		ids, err := s.q.ListNewInLibraries(ctx, gen.ListNewInLibrariesParams{UserID: person, Libraries: news, Each: wantNew})
+		list, err := s.q.ListPlaylistTitles(ctx, gen.ListPlaylistTitlesParams{ID: pin.CollectionID.Bytes, Most: maxWanted})
 		if err != nil {
-			return nil, fmt.Errorf("what is new: %w", err)
+			return nil, fmt.Errorf("read a playlist: %w", err)
 		}
-		add(WhyNew, ids...)
+		ids = append(ids, list...)
 	}
-	return out, nil
-}
-
-// ahead returns the next episodes after each of these.
-func (s *Share) ahead(ctx context.Context, person uuid.UUID, ids []uuid.UUID, each int32) ([][]uuid.UUID, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	rows, err := s.q.ListEpisodesAhead(ctx, gen.ListEpisodesAheadParams{UserID: person, Ids: ids, Each: each})
+	under, err := s.q.ListPlayableUnder(ctx, gen.ListPlayableUnderParams{Ids: ids, Most: maxWanted})
 	if err != nil {
-		return nil, fmt.Errorf("next episodes: %w", err)
+		return nil, fmt.Errorf("read what is in it: %w", err)
 	}
-	out := make([][]uuid.UUID, len(ids))
-	for _, r := range rows {
-		out[r.Place-1] = append(out[r.Place-1], r.ID)
+	out := make([]uuid.UUID, 0, len(under))
+	seen := make(map[uuid.UUID]bool, len(under))
+	for _, u := range under {
+		if !seen[u.ID] {
+			seen[u.ID] = true
+			out = append(out, u.ID)
+		}
 	}
 	return out, nil
 }
@@ -206,23 +98,23 @@ func (s *Share) visibleAll(ctx context.Context, p link.Peer, ids []uuid.UUID) (m
 
 // toKeep says which of these titles an outpost may keep, by the same rule as
 // everything else that it sees.
-func (s *Share) toKeep(ctx context.Context, p link.Peer, ids, people []uuid.UUID) (map[uuid.UUID]wantedTitle, map[uuid.UUID]seen, error) {
+func (s *Share) toKeep(ctx context.Context, p link.Peer, ids []uuid.UUID) (map[uuid.UUID]wantedTitle, error) {
 	sees, err := s.visibleAll(ctx, p, ids)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	rows, err := s.q.ListToKeep(ctx, gen.ListToKeepParams{Salt: s.salt, People: people, Ids: slices.Collect(maps.Keys(sees)), LinkID: p.ID})
+	rows, err := s.q.ListToKeep(ctx, gen.ListToKeepParams{Salt: s.salt, Ids: slices.Collect(maps.Keys(sees)), LinkID: p.ID})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	out := make(map[uuid.UUID]wantedTitle, len(rows))
 	for _, r := range rows {
-		out[r.ID] = wantedTitle{Type: r.Type, Tag: fmt.Sprintf("%016x", uint64(s.seal(r.ID, r.Hash))), Watched: r.Watched} //nolint:gosec // G115: the bits, not the number
+		out[r.ID] = wantedTitle{Type: r.Type, Tag: fmt.Sprintf("%016x", uint64(s.seal(r.ID, r.Hash)))} //nolint:gosec // G115: the bits, not the number
 	}
-	return out, sees, nil
+	return out, nil
 }
 
-// wanted answers what each of the household wants to have on their outpost.
+// wanted answers what an outpost is to keep: what was picked for it, and nothing else.
 func (s *Share) wanted(w http.ResponseWriter, r *http.Request, p link.Peer) {
 	var req wantedRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
@@ -234,16 +126,37 @@ func (s *Share) wanted(w http.ResponseWriter, r *http.Request, p link.Peer) {
 		return
 	}
 	defer done()
-	out, err := s.wantedBy(r.Context(), p, first(req.Have, 20*maxWanted))
+	have := first(req.Have, 2*maxWanted)
+	out, err := s.wantedBy(r.Context(), p, have)
 	if err != nil {
 		s.fail(w, r, p, "work out what an outpost should keep", err)
 		return
 	}
+	if err := s.write.ForgetTakenOff(r.Context(), gen.ForgetTakenOffParams{LinkID: p.ID, Have: have}); err != nil {
+		s.log.WarnContext(r.Context(), "linked libraries: tidy up what was taken off", "server", p.DisplayName(), "err", err)
+	}
 	reply(w, r, out)
 }
 
-func (s *Share) wantedBy(ctx context.Context, p link.Peer, have []uuid.UUID) (wantedReply, error) {
-	out := wantedReply{People: []wantedList{}}
+// wantedBy looks at everything as it is at one moment. A title that came back in the middle
+// of it would otherwise be there for one question, and not for the next.
+func (s *Share) wantedBy(ctx context.Context, p link.Peer, have []uuid.UUID) (out wantedReply, err error) {
+	db, ok := s.db.(interface {
+		BeginTx(ctx context.Context, o pgx.TxOptions) (pgx.Tx, error)
+	})
+	if !ok {
+		return s.wantedNow(ctx, p, have)
+	}
+	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return out, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	return (&Share{q: gen.New(tx), salt: s.salt, log: s.log}).wantedNow(ctx, p, have)
+}
+
+func (s *Share) wantedNow(ctx context.Context, p link.Peer, have []uuid.UUID) (wantedReply, error) {
+	out := wantedReply{Wanted: []uuid.UUID{}}
 	terms, err := s.q.ListOutpostTerms(ctx, pgtype.UUID{Bytes: p.ID, Valid: true})
 	if err != nil {
 		return out, err
@@ -252,155 +165,96 @@ func (s *Share) wantedBy(ctx context.Context, p link.Peer, have []uuid.UUID) (wa
 		return out, link.ErrNotFound
 	}
 	out.LockDays = int(terms[0].LockDays)
-	home, err := s.q.ListHousehold(ctx, p.ID)
-	if err != nil {
-		return out, err
-	}
-	pins, err := s.q.ListOutpostPins(ctx, gen.ListOutpostPinsParams{LinkID: p.ID})
-	if err != nil {
-		return out, err
-	}
-	news, err := s.q.ListOutpostNews(ctx, gen.ListOutpostNewsParams{LinkID: p.ID})
+	picked, err := s.wants(ctx, p.ID)
 	if err != nil {
 		return out, err
 	}
 	ids := map[uuid.UUID]bool{}
-	for _, id := range have {
+	for _, id := range slices.Concat(have, picked) {
 		ids[id] = true
 	}
-	people := make([]uuid.UUID, len(home))
-	lists := make([][]wantedOne, len(home))
-	for i, h := range home {
-		people[i] = h.ID
-		var libs []uuid.UUID
-		for _, n := range news {
-			if n.UserID == h.ID {
-				libs = append(libs, n.LibraryID)
-			}
-		}
-		mine := slices.DeleteFunc(slices.Clone(pins), func(pin gen.OutpostPin) bool { return pin.UserID != h.ID })
-		if lists[i], err = s.wants(ctx, h.ID, mine, libs); err != nil {
-			return out, err
-		}
-		for _, t := range lists[i] {
-			ids[t.id] = true
-		}
-	}
-	titles, sees, err := s.toKeep(ctx, p, slices.Collect(maps.Keys(ids)), people)
-	if err != nil {
+	if out.Titles, err = s.toKeep(ctx, p, slices.Collect(maps.Keys(ids))); err != nil {
 		return out, err
 	}
-	out.Titles = titles
-	missing := slices.DeleteFunc(slices.Clone(have), func(id uuid.UUID) bool { _, ok := titles[id]; return ok })
+	for _, id := range picked {
+		if _, ok := out.Titles[id]; ok {
+			out.Wanted = append(out.Wanted, id)
+		}
+	}
+	if out.Off, err = s.q.ListTakenOff(ctx, gen.ListTakenOffParams{LinkID: p.ID, Items: have}); err != nil {
+		return out, err
+	}
+	missing := slices.DeleteFunc(slices.Clone(have), func(id uuid.UUID) bool { _, ok := out.Titles[id]; return ok })
 	if len(missing) > 0 {
-		if out.Away, err = s.q.ListAwayTitles(ctx, gen.ListAwayTitlesParams{Ids: missing, LinkID: p.ID}); err != nil {
-			return out, err
-		}
+		out.Away, err = s.q.ListAwayTitles(ctx, gen.ListAwayTitlesParams{Ids: missing, LinkID: p.ID})
 	}
-	for i, id := range people {
-		l := wantedList{Person: id, Titles: []uuid.UUID{}, Why: []string{}}
-		for _, t := range lists[i] {
-			if _, ok := titles[t.id]; ok && slices.Contains(sees[t.id].viewers, id) {
-				l.Titles, l.Why = append(l.Titles, t.id), append(l.Why, t.why)
-			}
-		}
-		out.People = append(out.People, l)
-	}
-	return out, nil
+	return out, err
 }
 
-// pinnable are the kinds of title that can be pinned.
+// pinnable are the kinds of title that can be picked.
 var pinnable = []string{"movie", "show", "season", "episode", "album", "track"}
 
-// pins says what somebody of the household has pinned, after changing it if asked to.
+// pins says what was picked for an outpost, after changing it if asked to. Only for the one
+// who looks after it.
 func (s *Share) pins(w http.ResponseWriter, r *http.Request, p link.Peer) {
 	var req pinsRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || count(req.Item != nil, req.Library != nil) > 1 {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil || count(req.Item != nil, req.Playlist != nil, len(req.Off) > 0) > 1 {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	ok, err := s.inHousehold(r.Context(), p.ID, req.Person)
+	home, err := s.q.ListHousehold(r.Context(), p.ID)
 	if err != nil {
 		s.fail(w, r, p, "read a household", err)
 		return
 	}
-	if !ok {
-		http.NotFound(w, r)
+	if !slices.ContainsFunc(home, func(h gen.ListHouseholdRow) bool { return h.ID == req.Person && h.Caretaker }) {
+		reply(w, r, pinsReply{Items: []pinnedItem{}, Refused: refusedUnknown})
 		return
 	}
 	out, err := s.pinned(r.Context(), p, req)
 	if err != nil {
-		s.fail(w, r, p, "change pins", err)
+		s.fail(w, r, p, "change what was picked", err)
 		return
 	}
 	reply(w, r, out)
 }
 
 func (s *Share) pinned(ctx context.Context, p link.Peer, req pinsRequest) (pinsReply, error) {
-	out := pinsReply{Items: []pinnedItem{}, Libraries: []uuid.UUID{}}
+	out := pinsReply{Items: []pinnedItem{}}
 	var err error
 	switch {
 	case req.Item != nil:
-		out.Refused, err = s.Pin(ctx, p, req.Person, Pin{Item: *req.Item}, req.On)
-	case req.Library != nil && req.On:
-		var open []gen.ListSharedLibrariesRow
-		if open, err = s.q.ListSharedLibraries(ctx, p.ID); err != nil {
-			return out, err
-		}
-		if slices.ContainsFunc(open, func(l gen.ListSharedLibrariesRow) bool {
-			return l.ID == *req.Library && slices.Contains(l.Viewers, req.Person)
-		}) {
-			err = s.write.AddOutpostNews(ctx, gen.AddOutpostNewsParams{LinkID: p.ID, UserID: req.Person, LibraryID: *req.Library})
-		} else {
-			out.Refused = refusedUnknown
-		}
-	case req.Library != nil:
-		err = s.write.DropOutpostNews(ctx, gen.DropOutpostNewsParams{LinkID: p.ID, UserID: req.Person, LibraryID: *req.Library})
+		out.Refused, err = s.Pin(ctx, p, req.Person, Pin{Item: *req.Item})
+	case req.Playlist != nil:
+		err = s.Unpin(ctx, p, nil, *req.Playlist)
+	case len(req.Off) > 0:
+		err = s.Unpin(ctx, p, req.Off, uuid.Nil)
 	}
 	if err != nil {
 		return out, err
 	}
-	one := pgtype.UUID{Bytes: req.Person, Valid: true}
-	pins, err := s.write.ListOutpostPins(ctx, gen.ListOutpostPinsParams{LinkID: p.ID, UserID: one})
-	if err != nil {
-		return out, err
-	}
-	var ids []uuid.UUID
+	pins, err := s.write.ListOutpostPins(ctx, p.ID)
 	for _, pin := range pins {
-		if pin.ItemID.Valid {
-			ids = append(ids, pin.ItemID.Bytes)
+		if pin.CollectionID.Valid {
+			out.Playlists = append(out.Playlists, PinnedPlaylist{pin.CollectionID.Bytes, pin.Name})
+		} else {
+			out.Items = append(out.Items, pinnedItem{pin.ItemID.Bytes, pin.Type})
 		}
-	}
-	kinds, err := s.q.GetItemsToShare(ctx, ids)
-	if err != nil {
-		return out, err
-	}
-	for _, id := range ids {
-		if i := slices.IndexFunc(kinds, func(k gen.GetItemsToShareRow) bool { return k.ID == id }); i >= 0 {
-			out.Items = append(out.Items, pinnedItem{id, kinds[i].Type})
-		}
-	}
-	news, err := s.write.ListOutpostNews(ctx, gen.ListOutpostNewsParams{LinkID: p.ID, UserID: one})
-	for _, n := range news {
-		out.Libraries = append(out.Libraries, n.LibraryID)
 	}
 	return out, err
 }
 
-// Pin is what somebody wants to have on an outpost: a title or a playlist.
+// Pin is what is picked for an outpost: a title or a playlist.
 type Pin struct {
 	Item     uuid.UUID
 	Playlist uuid.UUID
 }
 
-// Pin pins something for somebody of the household, or takes that back. It returns why
-// it was refused, "" when it wasn't.
-func (s *Share) Pin(ctx context.Context, p link.Peer, person uuid.UUID, what Pin, on bool) (refused string, err error) {
+// Pin picks something for an outpost. The caller has checked that this person looks after
+// it. It returns why it was refused, "" when it wasn't.
+func (s *Share) Pin(ctx context.Context, p link.Peer, person uuid.UUID, what Pin) (refused string, err error) {
 	item := pgtype.UUID{Bytes: what.Item, Valid: what.Item != uuid.Nil}
 	playlist := pgtype.UUID{Bytes: what.Playlist, Valid: what.Playlist != uuid.Nil}
-	if !on {
-		return "", s.write.UnpinOnOutpost(ctx, gen.UnpinOnOutpostParams{LinkID: p.ID, UserID: person, ItemID: item, CollectionID: playlist})
-	}
 	if item.Valid {
 		sees, err := s.visible(ctx, p, []uuid.UUID{what.Item})
 		if err != nil {
@@ -414,14 +268,35 @@ func (s *Share) Pin(ctx context.Context, p link.Peer, person uuid.UUID, what Pin
 			return refusedUnknown, nil
 		}
 	}
-	n, err := s.write.CountOutpostPins(ctx, gen.CountOutpostPinsParams{LinkID: p.ID, UserID: person})
-	if err != nil {
+	if err := s.write.PinOnOutpost(ctx, gen.PinOnOutpostParams{LinkID: p.ID, ItemID: item, CollectionID: playlist}); err != nil {
 		return "", err
 	}
-	if n >= maxPins {
-		return refusedTooMany, nil
+	n, err := s.write.CountOutpostPins(ctx, p.ID)
+	if err != nil || n.Pins <= maxPins && n.Titles <= maxWanted {
+		return "", err
 	}
-	return "", s.write.PinOnOutpost(ctx, gen.PinOnOutpostParams{LinkID: p.ID, UserID: person, ItemID: item, CollectionID: playlist})
+	var items []uuid.UUID
+	if item.Valid {
+		items = []uuid.UUID{what.Item}
+	}
+	return refusedTooMany, s.write.UnpinOnOutpost(ctx, gen.UnpinOnOutpostParams{LinkID: p.ID, Items: items, CollectionID: playlist})
+}
+
+// Unpin takes titles or a playlist off. They are deleted on the outpost with all that is in
+// them, but for what another pick covers. The titles needn't have been picked.
+func (s *Share) Unpin(ctx context.Context, p link.Peer, items []uuid.UUID, playlist uuid.UUID) error {
+	if items == nil {
+		items = []uuid.UUID{}
+	}
+	list := pgtype.UUID{Bytes: playlist, Valid: playlist != uuid.Nil}
+	off, err := s.write.ListUnderPin(ctx, gen.ListUnderPinParams{Items: items, CollectionID: list})
+	if err != nil {
+		return err
+	}
+	if err := s.write.UnpinOnOutpost(ctx, gen.UnpinOnOutpostParams{LinkID: p.ID, Items: items, CollectionID: list}); err != nil {
+		return err
+	}
+	return s.write.TakeOffOutpost(ctx, gen.TakeOffOutpostParams{LinkID: p.ID, Items: off})
 }
 
 // report keeps what an outpost says about itself.
@@ -462,7 +337,7 @@ func (s *Share) mayKeep(w http.ResponseWriter, r *http.Request, p link.Peer, ofF
 	}
 	var titles map[uuid.UUID]wantedTitle
 	if err == nil {
-		titles, _, err = s.toKeep(r.Context(), p, []uuid.UUID{item}, []uuid.UUID{})
+		titles, err = s.toKeep(r.Context(), p, []uuid.UUID{item})
 	}
 	if err != nil {
 		s.fail(w, r, p, "look up a title to keep", err)

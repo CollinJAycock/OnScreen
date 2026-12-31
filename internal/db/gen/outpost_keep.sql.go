@@ -46,39 +46,13 @@ func (q *Queries) AddKeptSubtitle(ctx context.Context, arg AddKeptSubtitleParams
 	return err
 }
 
-const addOutpostNews = `-- name: AddOutpostNews :exec
-INSERT INTO outpost_news (link_id, user_id, library_id)
-SELECT $1, $2, l.id FROM libraries l WHERE l.id = $3 AND l.deleted_at IS NULL AND l.link_id IS NULL
-ON CONFLICT DO NOTHING
-`
-
-type AddOutpostNewsParams struct {
-	LinkID    uuid.UUID `json:"link_id"`
-	UserID    uuid.UUID `json:"user_id"`
-	LibraryID uuid.UUID `json:"library_id"`
-}
-
-func (q *Queries) AddOutpostNews(ctx context.Context, arg AddOutpostNewsParams) error {
-	_, err := q.db.Exec(ctx, addOutpostNews, arg.LinkID, arg.UserID, arg.LibraryID)
-	return err
-}
-
 const addOutpostWanted = `-- name: AddOutpostWanted :exec
-INSERT INTO outpost_wanted (user_id, place, item_id, why)
-SELECT $1::uuid, (t.ord - 1)::int, t.id, w.why
-FROM unnest($2::uuid[]) WITH ORDINALITY AS t (id, ord)
-JOIN unnest($3::text[]) WITH ORDINALITY AS w (why, ord) ON w.ord = t.ord
-WHERE EXISTS (SELECT 1 FROM outpost_people p WHERE p.user_id = $1::uuid)
+INSERT INTO outpost_wanted (place, item_id)
+SELECT (t.ord - 1)::int, t.id FROM unnest($1::uuid[]) WITH ORDINALITY AS t (id, ord)
 `
 
-type AddOutpostWantedParams struct {
-	UserID uuid.UUID   `json:"user_id"`
-	Items  []uuid.UUID `json:"items"`
-	Why    []string    `json:"why"`
-}
-
-func (q *Queries) AddOutpostWanted(ctx context.Context, arg AddOutpostWantedParams) error {
-	_, err := q.db.Exec(ctx, addOutpostWanted, arg.UserID, arg.Items, arg.Why)
+func (q *Queries) AddOutpostWanted(ctx context.Context, items []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, addOutpostWanted, items)
 	return err
 }
 
@@ -97,11 +71,11 @@ func (q *Queries) BeginOutpostTitle(ctx context.Context, arg BeginOutpostTitlePa
 }
 
 const clearOutpostWanted = `-- name: ClearOutpostWanted :exec
-DELETE FROM outpost_wanted WHERE user_id = $1
+DELETE FROM outpost_wanted
 `
 
-func (q *Queries) ClearOutpostWanted(ctx context.Context, userID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, clearOutpostWanted, userID)
+func (q *Queries) ClearOutpostWanted(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, clearOutpostWanted)
 	return err
 }
 
@@ -136,20 +110,63 @@ func (q *Queries) CountKeptUnder(ctx context.Context, arg CountKeptUnderParams) 
 	return i, err
 }
 
-const countOutpostPins = `-- name: CountOutpostPins :one
-SELECT count(*) FROM outpost_pins WHERE link_id = $1 AND user_id = $2
+const countKeptUnderEach = `-- name: CountKeptUnderEach :many
+SELECT a.id::uuid AS id, count(mi.id)::int AS total, count(h.item_id)::int AS kept
+FROM unnest($1::uuid[]) AS a (id)
+CROSS JOIN LATERAL (
+    SELECT mi.id FROM media_items mi WHERE mi.id = a.id
+    UNION SELECT c.id FROM media_items c WHERE c.parent_id = a.id
+    UNION SELECT g.id FROM media_items c JOIN media_items g ON g.parent_id = c.id WHERE c.parent_id = a.id
+) x
+JOIN media_items mi ON mi.id = x.id AND mi.deleted_at IS NULL AND mi.type IN ('movie', 'episode', 'track', 'music_video')
+LEFT JOIN outpost_here h ON h.item_id = mi.id
+GROUP BY a.id
 `
 
-type CountOutpostPinsParams struct {
-	LinkID uuid.UUID `json:"link_id"`
-	UserID uuid.UUID `json:"user_id"`
+type CountKeptUnderEachRow struct {
+	ID    uuid.UUID `json:"id"`
+	Total int32     `json:"total"`
+	Kept  int32     `json:"kept"`
 }
 
-func (q *Queries) CountOutpostPins(ctx context.Context, arg CountOutpostPinsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countOutpostPins, arg.LinkID, arg.UserID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+// The same for several titles, without looking at who may see what.
+func (q *Queries) CountKeptUnderEach(ctx context.Context, ids []uuid.UUID) ([]CountKeptUnderEachRow, error) {
+	rows, err := q.db.Query(ctx, countKeptUnderEach, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountKeptUnderEachRow{}
+	for rows.Next() {
+		var i CountKeptUnderEachRow
+		if err := rows.Scan(&i.ID, &i.Total, &i.Kept); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countOutpostPins = `-- name: CountOutpostPins :one
+SELECT (SELECT count(*) FROM outpost_picks p WHERE p.link_id = $1)::int AS pins,
+       (SELECT count(*) FROM outpost_covered c JOIN media_items mi ON mi.id = c.item_id AND mi.deleted_at IS NULL AND mi.type IN ('movie', 'episode', 'track', 'music_video')
+        WHERE c.link_id = $1)::int AS titles
+`
+
+type CountOutpostPinsRow struct {
+	Pins   int32 `json:"pins"`
+	Titles int32 `json:"titles"`
+}
+
+// How many there are, and how many titles that play they cover.
+func (q *Queries) CountOutpostPins(ctx context.Context, linkID uuid.UUID) (CountOutpostPinsRow, error) {
+	row := q.db.QueryRow(ctx, countOutpostPins, linkID)
+	var i CountOutpostPinsRow
+	err := row.Scan(&i.Pins, &i.Titles)
+	return i, err
 }
 
 const dropAllOutpostTitles = `-- name: DropAllOutpostTitles :exec
@@ -218,25 +235,14 @@ func (q *Queries) DropOutpostFiles(ctx context.Context, arg DropOutpostFilesPara
 	return items, nil
 }
 
-const dropOutpostNews = `-- name: DropOutpostNews :exec
-DELETE FROM outpost_news WHERE link_id = $1 AND user_id = $2 AND library_id = $3
-`
-
-type DropOutpostNewsParams struct {
-	LinkID    uuid.UUID `json:"link_id"`
-	UserID    uuid.UUID `json:"user_id"`
-	LibraryID uuid.UUID `json:"library_id"`
-}
-
-func (q *Queries) DropOutpostNews(ctx context.Context, arg DropOutpostNewsParams) error {
-	_, err := q.db.Exec(ctx, dropOutpostNews, arg.LinkID, arg.UserID, arg.LibraryID)
-	return err
-}
-
 const dropOutpostTitle = `-- name: DropOutpostTitle :exec
-DELETE FROM outpost_titles WHERE item_id = $1
+WITH room AS (
+    UPDATE outpost_titles o SET retry_at = NULL, tries = 0 WHERE o.problem = 'no_room' AND o.item_id <> $1::uuid
+)
+DELETE FROM outpost_titles t WHERE t.item_id = $1::uuid
 `
 
+// What had no room may have some now.
 func (q *Queries) DropOutpostTitle(ctx context.Context, itemID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, dropOutpostTitle, itemID)
 	return err
@@ -280,6 +286,25 @@ func (q *Queries) ForgetOutpostDevice(ctx context.Context, id uuid.UUID) (int64,
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const forgetTakenOff = `-- name: ForgetTakenOff :exec
+DELETE FROM outpost_off o
+WHERE o.link_id = $1
+  AND (EXISTS (SELECT 1 FROM outpost_covered c WHERE c.link_id = o.link_id AND c.item_id = o.item_id)
+       OR o.at < now() - interval '1 hour' AND NOT (o.item_id = ANY ($2::uuid[])))
+`
+
+type ForgetTakenOffParams struct {
+	LinkID uuid.UUID   `json:"link_id"`
+	Have   []uuid.UUID `json:"have"`
+}
+
+// What was picked again, and what the outpost doesn't have any more. That may be about to
+// change, for a title that it is copying right now, so not at once.
+func (q *Queries) ForgetTakenOff(ctx context.Context, arg ForgetTakenOffParams) error {
+	_, err := q.db.Exec(ctx, forgetTakenOff, arg.LinkID, arg.Have)
+	return err
 }
 
 const getFileToKeep = `-- name: GetFileToKeep :one
@@ -561,69 +586,6 @@ func (q *Queries) ListAwayTitles(ctx context.Context, arg ListAwayTitlesParams) 
 	return items, nil
 }
 
-const listEpisodesAhead = `-- name: ListEpisodesAhead :many
-WITH asked AS (
-    SELECT t.id, t.ord FROM unnest($3::uuid[]) WITH ORDINALITY AS t (id, ord)
-), start AS (
-    SELECT a.ord, se.parent_id AS show_id, COALESCE(se.index, 999999) AS season_key, COALESCE(GREATEST(e.index, e.index_end), 999999) AS episode_key
-    FROM asked a JOIN media_items e ON e.id = a.id AND e.type = 'episode' JOIN media_items se ON se.id = e.parent_id AND se.type = 'season'
-    UNION ALL
-    SELECT a.ord, sh.id, -1, -1 FROM asked a JOIN media_items sh ON sh.id = a.id AND sh.type = 'show'
-)
-SELECT start.ord::int AS place, nx.id
-FROM start
-CROSS JOIN LATERAL (
-    SELECT e.id, se.index AS season, e.index AS episode
-    FROM media_items se
-    JOIN media_items e ON e.parent_id = se.id AND e.type = 'episode' AND e.deleted_at IS NULL
-    LEFT JOIN user_watch_state ws ON ws.user_id = $1::uuid AND ws.media_id = e.id
-    WHERE se.parent_id = start.show_id AND se.type = 'season' AND se.deleted_at IS NULL
-      AND (COALESCE(se.index, 999999), COALESCE(e.index, 999999)) > (start.season_key, start.episode_key)
-      AND COALESCE(ws.status, 'unwatched') <> 'watched'
-      AND (COALESCE(se.index, -1) <> 0
-           OR NOT EXISTS (SELECT 1 FROM media_items rs WHERE rs.parent_id = start.show_id AND rs.type = 'season'
-                             AND rs.deleted_at IS NULL AND COALESCE(rs.index, -1) <> 0))
-      AND EXISTS (SELECT 1 FROM media_files f WHERE f.media_item_id = e.id AND f.status = 'active')
-    ORDER BY COALESCE(se.index, 999999), COALESCE(e.index, 999999), e.sort_title, e.id
-    LIMIT $2::int
-) nx
-ORDER BY start.ord, COALESCE(nx.season, 999999), COALESCE(nx.episode, 999999), nx.id
-`
-
-type ListEpisodesAheadParams struct {
-	UserID uuid.UUID   `json:"user_id"`
-	Each   int32       `json:"each"`
-	Ids    []uuid.UUID `json:"ids"`
-}
-
-type ListEpisodesAheadRow struct {
-	Place int32     `json:"place"`
-	ID    uuid.UUID `json:"id"`
-}
-
-// For each of these, an episode or a show, the next episodes that somebody hasn't
-// watched: after that episode, or from the beginning of the show. The order is the one
-// of ListNextUp: season, then number, and specials only when there is nothing else.
-func (q *Queries) ListEpisodesAhead(ctx context.Context, arg ListEpisodesAheadParams) ([]ListEpisodesAheadRow, error) {
-	rows, err := q.db.Query(ctx, listEpisodesAhead, arg.UserID, arg.Each, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListEpisodesAheadRow{}
-	for rows.Next() {
-		var i ListEpisodesAheadRow
-		if err := rows.Scan(&i.Place, &i.ID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listFilesOfTitles = `-- name: ListFilesOfTitles :many
 SELECT id, media_item_id, file_path, file_size, container, video_codec, audio_codec, resolution_w, resolution_h, bitrate, hdr_type, frame_rate,
        audio_streams, subtitle_streams, duration_ms, video_bit_depth, dv_profile, edition, part_index, video_profile, video_level
@@ -697,46 +659,6 @@ func (q *Queries) ListFilesOfTitles(ctx context.Context, titles []uuid.UUID) ([]
 	return items, nil
 }
 
-const listNewInLibraries = `-- name: ListNewInLibraries :many
-SELECT nx.id FROM unnest($1::uuid[]) WITH ORDINALITY AS l (id, ord)
-CROSS JOIN LATERAL (
-    SELECT mi.id, mi.created_at FROM media_items mi
-    WHERE mi.library_id = l.id AND mi.type IN ('movie', 'episode') AND mi.deleted_at IS NULL
-      AND NOT EXISTS (SELECT 1 FROM user_watch_state ws WHERE ws.user_id = $2::uuid AND ws.media_id = mi.id AND ws.status = 'watched')
-      AND EXISTS (SELECT 1 FROM media_files f WHERE f.media_item_id = mi.id AND f.status = 'active')
-    ORDER BY mi.created_at DESC, mi.id LIMIT $3::int
-) nx
-ORDER BY nx.created_at DESC, nx.id
-`
-
-type ListNewInLibrariesParams struct {
-	Libraries []uuid.UUID `json:"libraries"`
-	UserID    uuid.UUID   `json:"user_id"`
-	Each      int32       `json:"each"`
-}
-
-// The newest films and episodes of each of these libraries that somebody hasn't
-// watched.
-func (q *Queries) ListNewInLibraries(ctx context.Context, arg ListNewInLibrariesParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listNewInLibraries, arg.Libraries, arg.UserID, arg.Each)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []uuid.UUID{}
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listOutpostDevices = `-- name: ListOutpostDevices :many
 SELECT id, platform, name, address, caps, label, seen_at FROM outpost_devices WHERE seen_at > now() - interval '60 days' ORDER BY COALESCE(NULLIF(label, ''), name), address, id LIMIT 50
 `
@@ -803,42 +725,6 @@ func (q *Queries) ListOutpostFiles(ctx context.Context, itemID uuid.UUID) ([]Out
 	return items, nil
 }
 
-const listOutpostNews = `-- name: ListOutpostNews :many
-SELECT n.user_id, n.library_id FROM outpost_news n
-WHERE n.link_id = $1 AND ($2::uuid IS NULL OR n.user_id = $2::uuid)
-ORDER BY n.user_id, n.library_id
-`
-
-type ListOutpostNewsParams struct {
-	LinkID uuid.UUID   `json:"link_id"`
-	UserID pgtype.UUID `json:"user_id"`
-}
-
-type ListOutpostNewsRow struct {
-	UserID    uuid.UUID `json:"user_id"`
-	LibraryID uuid.UUID `json:"library_id"`
-}
-
-func (q *Queries) ListOutpostNews(ctx context.Context, arg ListOutpostNewsParams) ([]ListOutpostNewsRow, error) {
-	rows, err := q.db.Query(ctx, listOutpostNews, arg.LinkID, arg.UserID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListOutpostNewsRow{}
-	for rows.Next() {
-		var i ListOutpostNewsRow
-		if err := rows.Scan(&i.UserID, &i.LibraryID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listOutpostPaths = `-- name: ListOutpostPaths :many
 SELECT file_id, item_id, path, size, done, used FROM outpost_files ORDER BY item_id, file_id
 `
@@ -880,32 +766,35 @@ func (q *Queries) ListOutpostPaths(ctx context.Context) ([]ListOutpostPathsRow, 
 }
 
 const listOutpostPins = `-- name: ListOutpostPins :many
-SELECT p.link_id, p.user_id, p.item_id, p.collection_id, p.created_at FROM outpost_pins p
-WHERE p.link_id = $1 AND ($2::uuid IS NULL OR p.user_id = $2::uuid)
+SELECT p.item_id, p.collection_id, COALESCE(mi.type, '')::text AS type, COALESCE(c.name, '')::text AS name
+FROM outpost_picks p LEFT JOIN media_items mi ON mi.id = p.item_id LEFT JOIN collections c ON c.id = p.collection_id
+WHERE p.link_id = $1
 ORDER BY p.created_at DESC, p.item_id, p.collection_id
 `
 
-type ListOutpostPinsParams struct {
-	LinkID uuid.UUID   `json:"link_id"`
-	UserID pgtype.UUID `json:"user_id"`
+type ListOutpostPinsRow struct {
+	ItemID       pgtype.UUID `json:"item_id"`
+	CollectionID pgtype.UUID `json:"collection_id"`
+	Type         string      `json:"type"`
+	Name         string      `json:"name"`
 }
 
-// The newest first: that is what somebody wants to have there now.
-func (q *Queries) ListOutpostPins(ctx context.Context, arg ListOutpostPinsParams) ([]OutpostPin, error) {
-	rows, err := q.db.Query(ctx, listOutpostPins, arg.LinkID, arg.UserID)
+// What was picked for an outpost. The newest first: that is what they want to have there
+// now. name: of a playlist.
+func (q *Queries) ListOutpostPins(ctx context.Context, linkID uuid.UUID) ([]ListOutpostPinsRow, error) {
+	rows, err := q.db.Query(ctx, listOutpostPins, linkID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []OutpostPin{}
+	items := []ListOutpostPinsRow{}
 	for rows.Next() {
-		var i OutpostPin
+		var i ListOutpostPinsRow
 		if err := rows.Scan(
-			&i.LinkID,
-			&i.UserID,
 			&i.ItemID,
 			&i.CollectionID,
-			&i.CreatedAt,
+			&i.Type,
+			&i.Name,
 		); err != nil {
 			return nil, err
 		}
@@ -919,8 +808,11 @@ func (q *Queries) ListOutpostPins(ctx context.Context, arg ListOutpostPinsParams
 
 const listOutpostShelf = `-- name: ListOutpostShelf :many
 SELECT t.item_id, EXISTS (SELECT 1 FROM outpost_here h WHERE h.item_id = t.item_id) AS kept, t.problem, t.kept_at,
+       EXISTS (SELECT 1 FROM outpost_wanted w WHERE w.item_id = t.item_id) AS picked, t.dropped,
+       (mi.id IS NULL OR mi.deleted_at IS NOT NULL)::bool AS gone, t.remote_id,
+       EXISTS (SELECT 1 FROM user_watch_state w WHERE w.user_id = $1::uuid AND w.media_id = t.item_id AND w.status = 'watched') AS watched,
        COALESCE(mi.title, '')::text AS title, COALESCE(mi.type, '')::text AS type, mi.year, mi.index, p.index AS parent_index, COALESCE(g.title, p.title, '')::text AS parent_title,
-       (mi.deleted_at IS NULL AND COALESCE(media_item_labels_permitted(mi.labels, mi.parent_id, $1::text[], $2::text[]), false) AND mi.id IS NOT NULL)::bool AS visible,
+       (mi.deleted_at IS NULL AND COALESCE(media_item_labels_permitted(mi.labels, mi.parent_id, $2::text[], $3::text[]), false) AND mi.id IS NOT NULL)::bool AS visible,
        COALESCE((SELECT sum(f.size) FROM outpost_files f WHERE f.item_id = t.item_id AND (f.used OR NOT t.kept)), 0)::bigint AS size,
        COALESCE((SELECT sum(f.done) FROM outpost_files f WHERE f.item_id = t.item_id), 0)::bigint AS done
 FROM outpost_titles t LEFT JOIN media_items mi ON mi.id = t.item_id
@@ -929,8 +821,9 @@ ORDER BY COALESCE(g.sort_title, p.sort_title, mi.sort_title), p.index NULLS FIRS
 `
 
 type ListOutpostShelfParams struct {
-	Blocked []string `json:"blocked"`
-	Allowed []string `json:"allowed"`
+	Viewer  uuid.UUID `json:"viewer"`
+	Blocked []string  `json:"blocked"`
+	Allowed []string  `json:"allowed"`
 }
 
 type ListOutpostShelfRow struct {
@@ -938,6 +831,11 @@ type ListOutpostShelfRow struct {
 	Kept        bool               `json:"kept"`
 	Problem     string             `json:"problem"`
 	KeptAt      pgtype.Timestamptz `json:"kept_at"`
+	Picked      bool               `json:"picked"`
+	Dropped     bool               `json:"dropped"`
+	Gone        bool               `json:"gone"`
+	RemoteID    uuid.UUID          `json:"remote_id"`
+	Watched     bool               `json:"watched"`
 	Title       string             `json:"title"`
 	Type        string             `json:"type"`
 	Year        *int32             `json:"year"`
@@ -951,8 +849,9 @@ type ListOutpostShelfRow struct {
 
 // What this outpost keeps or is about to, for its page. A title that the viewer may
 // not see is only counted, and so is one that is gone from the main server for now.
+// watched: by the viewer. What others have watched is theirs to know.
 func (q *Queries) ListOutpostShelf(ctx context.Context, arg ListOutpostShelfParams) ([]ListOutpostShelfRow, error) {
-	rows, err := q.db.Query(ctx, listOutpostShelf, arg.Blocked, arg.Allowed)
+	rows, err := q.db.Query(ctx, listOutpostShelf, arg.Viewer, arg.Blocked, arg.Allowed)
 	if err != nil {
 		return nil, err
 	}
@@ -965,6 +864,11 @@ func (q *Queries) ListOutpostShelf(ctx context.Context, arg ListOutpostShelfPara
 			&i.Kept,
 			&i.Problem,
 			&i.KeptAt,
+			&i.Picked,
+			&i.Dropped,
+			&i.Gone,
+			&i.RemoteID,
+			&i.Watched,
 			&i.Title,
 			&i.Type,
 			&i.Year,
@@ -1033,7 +937,7 @@ func (q *Queries) ListOutpostTerms(ctx context.Context, linkID pgtype.UUID) ([]L
 }
 
 const listOutpostTitles = `-- name: ListOutpostTitles :many
-SELECT t.item_id, t.remote_id, t.kept, t.tag, t.latest_tag, t.watched, t.problem, t.tries, t.retry_at, t.kept_at, t.created_at, mi.library_id,
+SELECT t.item_id, t.remote_id, t.kept, t.tag, t.latest_tag, t.problem, t.tries, t.retry_at, t.kept_at, t.created_at, t.dropped, mi.library_id,
        COALESCE((SELECT sum(f.size) FROM outpost_files f WHERE f.item_id = t.item_id), 0)::bigint AS size,
        COALESCE((SELECT sum(f.done) FROM outpost_files f WHERE f.item_id = t.item_id), 0)::bigint AS done,
        EXISTS (SELECT 1 FROM outpost_here h WHERE h.item_id = t.item_id) AS here,
@@ -1050,12 +954,12 @@ type ListOutpostTitlesRow struct {
 	Kept      bool               `json:"kept"`
 	Tag       string             `json:"tag"`
 	LatestTag string             `json:"latest_tag"`
-	Watched   bool               `json:"watched"`
 	Problem   string             `json:"problem"`
 	Tries     int32              `json:"tries"`
 	RetryAt   pgtype.Timestamptz `json:"retry_at"`
 	KeptAt    pgtype.Timestamptz `json:"kept_at"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	Dropped   bool               `json:"dropped"`
 	LibraryID pgtype.UUID        `json:"library_id"`
 	Size      int64              `json:"size"`
 	Done      int64              `json:"done"`
@@ -1079,12 +983,12 @@ func (q *Queries) ListOutpostTitles(ctx context.Context) ([]ListOutpostTitlesRow
 			&i.Kept,
 			&i.Tag,
 			&i.LatestTag,
-			&i.Watched,
 			&i.Problem,
 			&i.Tries,
 			&i.RetryAt,
 			&i.KeptAt,
 			&i.CreatedAt,
+			&i.Dropped,
 			&i.LibraryID,
 			&i.Size,
 			&i.Done,
@@ -1102,22 +1006,15 @@ func (q *Queries) ListOutpostTitles(ctx context.Context) ([]ListOutpostTitlesRow
 }
 
 const listOutpostWanted = `-- name: ListOutpostWanted :many
-SELECT w.user_id, w.item_id, w.why, mi.library_id
-FROM outpost_wanted w
-JOIN users u ON u.id = w.user_id
-JOIN media_items mi ON mi.id = w.item_id AND mi.deleted_at IS NULL
-WHERE mi.labels @> ARRAY['for:' || w.user_id::text]
-ORDER BY u.parent_user_id NULLS FIRST, u.username, w.place
+SELECT w.item_id, (mi.id IS NOT NULL)::bool AS known FROM outpost_wanted w LEFT JOIN media_items mi ON mi.id = w.item_id AND mi.deleted_at IS NULL ORDER BY w.place
 `
 
 type ListOutpostWantedRow struct {
-	UserID    uuid.UUID `json:"user_id"`
-	ItemID    uuid.UUID `json:"item_id"`
-	Why       string    `json:"why"`
-	LibraryID uuid.UUID `json:"library_id"`
+	ItemID uuid.UUID `json:"item_id"`
+	Known  bool      `json:"known"`
 }
 
-// Only titles that are here, and that this person may (still) see.
+// known: it is in the catalog here right now.
 func (q *Queries) ListOutpostWanted(ctx context.Context) ([]ListOutpostWantedRow, error) {
 	rows, err := q.db.Query(ctx, listOutpostWanted)
 	if err != nil {
@@ -1127,12 +1024,7 @@ func (q *Queries) ListOutpostWanted(ctx context.Context) ([]ListOutpostWantedRow
 	items := []ListOutpostWantedRow{}
 	for rows.Next() {
 		var i ListOutpostWantedRow
-		if err := rows.Scan(
-			&i.UserID,
-			&i.ItemID,
-			&i.Why,
-			&i.LibraryID,
-		); err != nil {
+		if err := rows.Scan(&i.ItemID, &i.Known); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1143,28 +1035,28 @@ func (q *Queries) ListOutpostWanted(ctx context.Context) ([]ListOutpostWantedRow
 	return items, nil
 }
 
-const listOutpostsOf = `-- name: ListOutpostsOf :many
+const listOutpostsLookedAfter = `-- name: ListOutpostsLookedAfter :many
 SELECT k.id, COALESCE(NULLIF(k.label, ''), k.peer_name)::text AS name
-FROM links k JOIN link_accounts a ON a.link_id = k.id JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
-WHERE u.id = $1 AND k.kind = 'outpost' AND k.status = 'active'
+FROM links k JOIN link_accounts a ON a.link_id = k.id
+WHERE a.user_id = $1 AND a.caretaker AND k.kind = 'outpost' AND k.status = 'active'
 ORDER BY 2, k.id
 `
 
-type ListOutpostsOfRow struct {
+type ListOutpostsLookedAfterRow struct {
 	ID   uuid.UUID `json:"id"`
 	Name string    `json:"name"`
 }
 
-// The outposts that somebody, or the account their profile belongs to, is on.
-func (q *Queries) ListOutpostsOf(ctx context.Context, userID uuid.UUID) ([]ListOutpostsOfRow, error) {
-	rows, err := q.db.Query(ctx, listOutpostsOf, userID)
+// The outposts that somebody looks after, and picks titles for.
+func (q *Queries) ListOutpostsLookedAfter(ctx context.Context, userID uuid.UUID) ([]ListOutpostsLookedAfterRow, error) {
+	rows, err := q.db.Query(ctx, listOutpostsLookedAfter, userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListOutpostsOfRow{}
+	items := []ListOutpostsLookedAfterRow{}
 	for rows.Next() {
-		var i ListOutpostsOfRow
+		var i ListOutpostsLookedAfterRow
 		if err := rows.Scan(&i.ID, &i.Name); err != nil {
 			return nil, err
 		}
@@ -1234,19 +1126,17 @@ func (q *Queries) ListPlayableUnder(ctx context.Context, arg ListPlayableUnderPa
 
 const listPlaylistTitles = `-- name: ListPlaylistTitles :many
 SELECT ci.media_item_id FROM collection_items ci JOIN collections c ON c.id = ci.collection_id
-WHERE c.id = $1 AND c.type = 'playlist' AND (c.user_id IS NULL OR c.user_id = $2::uuid)
-ORDER BY ci.position, ci.id LIMIT $3::int
+WHERE c.id = $1 AND c.type = 'playlist'
+ORDER BY ci.position, ci.id LIMIT $2::int
 `
 
 type ListPlaylistTitlesParams struct {
-	ID     uuid.UUID `json:"id"`
-	UserID uuid.UUID `json:"user_id"`
-	Most   int32     `json:"most"`
+	ID   uuid.UUID `json:"id"`
+	Most int32     `json:"most"`
 }
 
-// The titles of a playlist, for its owner or, when it has none, for everybody.
 func (q *Queries) ListPlaylistTitles(ctx context.Context, arg ListPlaylistTitlesParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listPlaylistTitles, arg.ID, arg.UserID, arg.Most)
+	rows, err := q.db.Query(ctx, listPlaylistTitles, arg.ID, arg.Most)
 	if err != nil {
 		return nil, err
 	}
@@ -1258,6 +1148,69 @@ func (q *Queries) ListPlaylistTitles(ctx context.Context, arg ListPlaylistTitles
 			return nil, err
 		}
 		items = append(items, media_item_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRemoteIDs = `-- name: ListRemoteIDs :many
+SELECT i.item_id, i.remote_id FROM link_items i WHERE i.item_id = ANY ($1::uuid[])
+UNION SELECT t.item_id, t.remote_id FROM outpost_titles t WHERE t.item_id = ANY ($1::uuid[])
+`
+
+type ListRemoteIDsRow struct {
+	ItemID   uuid.UUID `json:"item_id"`
+	RemoteID uuid.UUID `json:"remote_id"`
+}
+
+// The same for titles that may be gone from the catalog, as long as they are on the disk.
+func (q *Queries) ListRemoteIDs(ctx context.Context, ids []uuid.UUID) ([]ListRemoteIDsRow, error) {
+	rows, err := q.db.Query(ctx, listRemoteIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRemoteIDsRow{}
+	for rows.Next() {
+		var i ListRemoteIDsRow
+		if err := rows.Scan(&i.ItemID, &i.RemoteID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTakenOff = `-- name: ListTakenOff :many
+SELECT o.item_id FROM outpost_off o
+WHERE o.link_id = $1 AND o.item_id = ANY ($2::uuid[])
+  AND NOT EXISTS (SELECT 1 FROM outpost_covered c WHERE c.link_id = o.link_id AND c.item_id = o.item_id)
+`
+
+type ListTakenOffParams struct {
+	LinkID uuid.UUID   `json:"link_id"`
+	Items  []uuid.UUID `json:"items"`
+}
+
+// Which of these titles were taken off, and weren't picked again.
+func (q *Queries) ListTakenOff(ctx context.Context, arg ListTakenOffParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listTakenOff, arg.LinkID, arg.Items)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var item_id uuid.UUID
+		if err := rows.Scan(&item_id); err != nil {
+			return nil, err
+		}
+		items = append(items, item_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1329,38 +1282,29 @@ SELECT mi.id, mi.type,
               FROM media_files f JOIN subtitle_stream_offsets o ON o.file_id = f.id WHERE f.media_item_id = mi.id AND f.status = 'active'),
            (SELECT ROW(t.file_id, t.sprite_count, t.chapter_thumb_count, t.generated_at)::text
               FROM trickplay_status t WHERE t.item_id = mi.id AND t.status = 'done')
-       ), 0)::bigint AS hash,
-       (EXISTS (SELECT 1 FROM user_watch_state w WHERE w.media_id = mi.id AND w.user_id = ANY ($2::uuid[]) AND w.status = 'watched')
-        AND NOT EXISTS (SELECT 1 FROM user_watch_state w WHERE w.media_id = mi.id AND w.user_id = ANY ($2::uuid[]) AND w.resumable))::bool AS watched
+       ), 0)::bigint AS hash
 FROM media_items mi
-WHERE mi.id = ANY ($3::uuid[])
-  AND NOT EXISTS (SELECT 1 FROM outpost_withheld h WHERE h.link_id = $4 AND h.library_id = mi.library_id)
+WHERE mi.id = ANY ($2::uuid[])
+  AND NOT EXISTS (SELECT 1 FROM outpost_withheld h WHERE h.link_id = $3 AND h.library_id = mi.library_id)
 `
 
 type ListToKeepParams struct {
 	Salt   string      `json:"salt"`
-	People []uuid.UUID `json:"people"`
 	Ids    []uuid.UUID `json:"ids"`
 	LinkID uuid.UUID   `json:"link_id"`
 }
 
 type ListToKeepRow struct {
-	ID      uuid.UUID `json:"id"`
-	Type    string    `json:"type"`
-	Hash    int64     `json:"hash"`
-	Watched bool      `json:"watched"`
+	ID   uuid.UUID `json:"id"`
+	Type string    `json:"type"`
+	Hash int64     `json:"hash"`
 }
 
 // Which of these titles an outpost may keep, and a number that is another one when a
 // file, a subtitle or the seek pictures change. Only for ids that came out of
-// ListSharedItems. watched: one of these people has, and none is in the middle of it.
+// ListSharedItems.
 func (q *Queries) ListToKeep(ctx context.Context, arg ListToKeepParams) ([]ListToKeepRow, error) {
-	rows, err := q.db.Query(ctx, listToKeep,
-		arg.Salt,
-		arg.People,
-		arg.Ids,
-		arg.LinkID,
-	)
+	rows, err := q.db.Query(ctx, listToKeep, arg.Salt, arg.Ids, arg.LinkID)
 	if err != nil {
 		return nil, err
 	}
@@ -1368,15 +1312,46 @@ func (q *Queries) ListToKeep(ctx context.Context, arg ListToKeepParams) ([]ListT
 	items := []ListToKeepRow{}
 	for rows.Next() {
 		var i ListToKeepRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Type,
-			&i.Hash,
-			&i.Watched,
-		); err != nil {
+		if err := rows.Scan(&i.ID, &i.Type, &i.Hash); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnderPin = `-- name: ListUnderPin :many
+WITH top AS (
+    SELECT t.id FROM unnest($1::uuid[]) AS t (id)
+    UNION SELECT ci.media_item_id FROM collection_items ci WHERE ci.collection_id = $2::uuid
+)
+SELECT mi.id FROM top JOIN media_items mi ON mi.id = top.id
+UNION SELECT c.id FROM top JOIN media_items c ON c.parent_id = top.id
+UNION SELECT g.id FROM top JOIN media_items c ON c.parent_id = top.id JOIN media_items g ON g.parent_id = c.id
+`
+
+type ListUnderPinParams struct {
+	Items        []uuid.UUID `json:"items"`
+	CollectionID pgtype.UUID `json:"collection_id"`
+}
+
+// What a title or a playlist covers, itself too, whether its files are there or not.
+func (q *Queries) ListUnderPin(ctx context.Context, arg ListUnderPinParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listUnderPin, arg.Items, arg.CollectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1399,26 +1374,20 @@ func (q *Queries) MarkOutpostTitleKept(ctx context.Context, arg MarkOutpostTitle
 }
 
 const pinOnOutpost = `-- name: PinOnOutpost :exec
-INSERT INTO outpost_pins (link_id, user_id, item_id, collection_id)
-VALUES ($1, $2, $3, $4)
+INSERT INTO outpost_pins (link_id, item_id, collection_id)
+VALUES ($1, $2, $3)
 ON CONFLICT DO NOTHING
 `
 
 type PinOnOutpostParams struct {
 	LinkID       uuid.UUID   `json:"link_id"`
-	UserID       uuid.UUID   `json:"user_id"`
 	ItemID       pgtype.UUID `json:"item_id"`
 	CollectionID pgtype.UUID `json:"collection_id"`
 }
 
-// The caller has checked that they may see it, and live there.
+// The caller has checked that they look after it, and may see the title.
 func (q *Queries) PinOnOutpost(ctx context.Context, arg PinOnOutpostParams) error {
-	_, err := q.db.Exec(ctx, pinOnOutpost,
-		arg.LinkID,
-		arg.UserID,
-		arg.ItemID,
-		arg.CollectionID,
-	)
+	_, err := q.db.Exec(ctx, pinOnOutpost, arg.LinkID, arg.ItemID, arg.CollectionID)
 	return err
 }
 
@@ -1568,18 +1537,16 @@ func (q *Queries) SawOutpostDevice(ctx context.Context, arg SawOutpostDevicePara
 }
 
 const setLatestOutpostTag = `-- name: SetLatestOutpostTag :exec
-UPDATE outpost_titles SET latest_tag = $1, watched = $2
-WHERE item_id = $3 AND (latest_tag, watched) IS DISTINCT FROM ($1, $2)
+UPDATE outpost_titles SET latest_tag = $1 WHERE item_id = $2 AND latest_tag <> $1
 `
 
 type SetLatestOutpostTagParams struct {
-	Tag     string    `json:"tag"`
-	Watched bool      `json:"watched"`
-	ItemID  uuid.UUID `json:"item_id"`
+	Tag    string    `json:"tag"`
+	ItemID uuid.UUID `json:"item_id"`
 }
 
 func (q *Queries) SetLatestOutpostTag(ctx context.Context, arg SetLatestOutpostTagParams) error {
-	_, err := q.db.Exec(ctx, setLatestOutpostTag, arg.Tag, arg.Watched, arg.ItemID)
+	_, err := q.db.Exec(ctx, setLatestOutpostTag, arg.Tag, arg.ItemID)
 	return err
 }
 
@@ -1589,6 +1556,16 @@ UPDATE outpost_box SET disk_id = $1
 
 func (q *Queries) SetOutpostDisk(ctx context.Context, diskID string) error {
 	_, err := q.db.Exec(ctx, setOutpostDisk, diskID)
+	return err
+}
+
+const setOutpostDropped = `-- name: SetOutpostDropped :exec
+UPDATE outpost_titles SET dropped = NOT dropped WHERE dropped <> (item_id = ANY ($1::uuid[]))
+`
+
+// These were taken off, and no others.
+func (q *Queries) SetOutpostDropped(ctx context.Context, items []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, setOutpostDropped, items)
 	return err
 }
 
@@ -1705,6 +1682,25 @@ func (q *Queries) SetOutpostWithheld(ctx context.Context, arg SetOutpostWithheld
 	return err
 }
 
+const takeOffOutpost = `-- name: TakeOffOutpost :exec
+INSERT INTO outpost_off (link_id, item_id)
+SELECT $1::uuid, mi.id FROM media_items mi
+WHERE mi.id = ANY ($2::uuid[])
+  AND NOT EXISTS (SELECT 1 FROM outpost_covered c WHERE c.link_id = $1::uuid AND c.item_id = mi.id)
+ON CONFLICT (link_id, item_id) DO UPDATE SET at = now()
+`
+
+type TakeOffOutpostParams struct {
+	LinkID uuid.UUID   `json:"link_id"`
+	Items  []uuid.UUID `json:"items"`
+}
+
+// These titles were taken off, but for those that another pick still covers.
+func (q *Queries) TakeOffOutpost(ctx context.Context, arg TakeOffOutpostParams) error {
+	_, err := q.db.Exec(ctx, takeOffOutpost, arg.LinkID, arg.Items)
+	return err
+}
+
 const unmarkOutpostTitle = `-- name: UnmarkOutpostTitle :exec
 UPDATE outpost_titles SET kept = false WHERE item_id = $1
 `
@@ -1716,24 +1712,17 @@ func (q *Queries) UnmarkOutpostTitle(ctx context.Context, itemID uuid.UUID) erro
 
 const unpinOnOutpost = `-- name: UnpinOnOutpost :exec
 DELETE FROM outpost_pins
-WHERE link_id = $1 AND user_id = $2
-  AND item_id IS NOT DISTINCT FROM $3::uuid AND collection_id IS NOT DISTINCT FROM $4::uuid
+WHERE link_id = $1 AND (item_id = ANY ($2::uuid[]) OR collection_id = $3::uuid)
 `
 
 type UnpinOnOutpostParams struct {
 	LinkID       uuid.UUID   `json:"link_id"`
-	UserID       uuid.UUID   `json:"user_id"`
-	ItemID       pgtype.UUID `json:"item_id"`
+	Items        []uuid.UUID `json:"items"`
 	CollectionID pgtype.UUID `json:"collection_id"`
 }
 
 func (q *Queries) UnpinOnOutpost(ctx context.Context, arg UnpinOnOutpostParams) error {
-	_, err := q.db.Exec(ctx, unpinOnOutpost,
-		arg.LinkID,
-		arg.UserID,
-		arg.ItemID,
-		arg.CollectionID,
-	)
+	_, err := q.db.Exec(ctx, unpinOnOutpost, arg.LinkID, arg.Items, arg.CollectionID)
 	return err
 }
 

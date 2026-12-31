@@ -763,10 +763,7 @@ func (a *mediaAdapter) ListRetitledArtists(ctx context.Context, libraryID uuid.U
 }
 
 func (a *mediaAdapter) ReparentMediaFilesByItem(ctx context.Context, fromItemID, toItemID uuid.UUID) error {
-	return a.q.ReparentMediaFilesByItem(ctx, gen.ReparentMediaFilesByItemParams{
-		MediaItemID:   fromItemID,
-		MediaItemID_2: toItemID,
-	})
+	return a.q.ReparentMediaFilesByItem(ctx, gen.ReparentMediaFilesByItemParams{FromItem: fromItemID, ToItem: toItemID})
 }
 
 func (a *mediaAdapter) GetMediaFile(ctx context.Context, id uuid.UUID) (media.File, error) {

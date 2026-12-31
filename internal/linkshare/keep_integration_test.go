@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/onscreen/onscreen/internal/db/gen"
 	"github.com/onscreen/onscreen/internal/domain/watchlimit"
 	"github.com/onscreen/onscreen/internal/itemlabel"
 	"github.com/onscreen/onscreen/internal/link"
@@ -105,11 +106,22 @@ func (b *box) file(item uuid.UUID, size int) string {
 	return path
 }
 
-func (b *box) plan(who string, titles ...uuid.UUID) {
+// pick has the caretaker pick titles, the first one last, and so to be copied first.
+func (b *box) pick(titles ...uuid.UUID) {
 	b.t.Helper()
-	for i, id := range titles {
-		b.exec(b.b, `INSERT INTO user_watch_status (user_id, media_item_id, status, updated_at) VALUES ($1, $2, 'plan_to_watch', now() - $3 * interval '1 minute')
-			ON CONFLICT (user_id, media_item_id) DO UPDATE SET status = 'plan_to_watch'`, b.people[who], id, i)
+	for _, id := range slices.Backward(titles) {
+		if err := b.wire.share.PinFor(b.t.Context(), b.people["anna"], b.linkB, Pin{Item: id}, true); err != nil {
+			b.t.Fatal(err)
+		}
+	}
+}
+
+func (b *box) takeOff(titles ...uuid.UUID) {
+	b.t.Helper()
+	for _, id := range titles {
+		if err := b.wire.share.PinFor(b.t.Context(), b.people["anna"], b.linkB, Pin{Item: id}, false); err != nil {
+			b.t.Fatal(err)
+		}
 	}
 }
 
@@ -191,14 +203,13 @@ func (b *box) offline(who string) string {
 		WHERE u.id = $1 AND mi.deleted_at IS NULL AND media_item_id_labels_permitted(mi.id, u.blocked_labels || $2, u.allowed_labels)`, b.people[who], []string{LabelAway})
 }
 
-func TestKeep_FilmsOfTheWatchlist(t *testing.T) {
+func TestKeep_WhatWasPicked(t *testing.T) {
 	b := newBox(t, "movie", 100*mb)
 	heat, bear := b.film("Heat", 13*mb, `content_rating = 'R'`), b.film("Bear", 2*mb, `content_rating = 'PG'`)
 	b.film("Ronin", mb, `content_rating = 'R'`)
-	b.plan("anna", heat)
-	b.plan("kid", heat, bear) // the kid may not see Heat, so it isn't on their list
+	b.pick(heat, bear)
 	b.follow()
-	b.wantKept("the watchlists", "Bear, Heat")
+	b.wantKept("the picks", "Bear, Heat")
 
 	src := query[string](t, b.b, `SELECT file_path FROM media_files WHERE media_item_id = $1`, heat)
 	dst := query[string](t, b.a, `SELECT f.file_path FROM media_files f WHERE f.media_item_id = $1`, b.here("Heat"))
@@ -206,9 +217,6 @@ func TestKeep_FilmsOfTheWatchlist(t *testing.T) {
 	y, _ := os.ReadFile(dst)
 	if !bytes.Equal(x, y) || len(x) != 13*mb {
 		t.Error("the copy isn't like the original")
-	}
-	if n := query[int](t, b.a, `SELECT count(*) FROM outpost_wanted w JOIN media_items mi ON mi.id = w.item_id WHERE w.user_id = $1 AND mi.title = 'Heat'`, b.people["kid"]); n != 0 {
-		t.Error("the kid's list has a film they may not see")
 	}
 
 	// Offline, everybody sees what is kept of what they may see, and online all of it.
@@ -236,12 +244,54 @@ func TestKeep_FilmsOfTheWatchlist(t *testing.T) {
 		t.Errorf("the summary: %q", got)
 	}
 
-	// Off all lists, it stays for as long as there is room.
-	b.exec(b.b, `DELETE FROM user_watch_status`)
+	// Taken off, it is deleted, once nobody is watching it.
+	b.playing[b.here("Heat")] = true
+	b.takeOff(heat)
 	b.follow()
-	b.wantKept("off all lists", "Bear, Heat")
-	if n := query[int](t, b.a, `SELECT count(*) FROM outpost_wanted`); n != 0 {
-		t.Errorf("%d titles are still wanted", n)
+	b.wantKept("taken off while somebody watches it", "Bear, Heat")
+	clear(b.playing)
+	b.work()
+	b.wantKept("and when they are done", "Bear")
+}
+
+// Nothing comes by itself, whatever people watch, list or like.
+func TestKeep_NothingByItself(t *testing.T) {
+	b := newBox(t, "show", 100*mb)
+	lost, dark, west := b.series("Lost", 2, 4), b.series("Dark", 1, 5), b.series("West", 1, 5)
+	b.at("anna", lost["1x2"], 100)
+	b.at("ben", dark["1x2"], 40)
+	b.exec(b.b, `INSERT INTO user_watch_status (user_id, media_item_id, status) SELECT u.id, mi.id, 'plan_to_watch' FROM users u, media_items mi WHERE mi.type IN ('show', 'episode')`)
+	b.exec(b.b, `INSERT INTO user_favorites (user_id, media_id) SELECT u.id, mi.id FROM users u, media_items mi`)
+	b.wire.count("")
+	b.follow()
+	b.follow()
+	b.wantKept("without a pick", "")
+	for _, r := range b.wire.requests {
+		if strings.Contains(r, pathFiles) || strings.HasSuffix(r, "/files") {
+			t.Errorf("it asked for files: %s", r)
+		}
+	}
+	b.pick(west["1x3"])
+	b.follow()
+	b.wantKept("one episode was picked", "West 1x3")
+	b.at("anna", west["1x3"], 100)
+	b.follow()
+	b.wantKept("and watched", "West 1x3")
+	if got := b.offline("anna"); got != "West, West 1, West 1x3" {
+		t.Errorf("offline: %s", got)
+	}
+
+	// A main server from before says who wants what, and has no list of picks.
+	b.wire.edit = func(path string, body []byte) []byte {
+		if strings.HasPrefix(path, pathWanted) {
+			return []byte(`{"lock_days":60,"people":[],"titles":{}}`)
+		}
+		return body
+	}
+	b.follow()
+	b.wantKept("the main server is an older one", "West 1x3")
+	if b.k.problem == "" {
+		t.Error("nobody is told that it has to be updated")
 	}
 }
 
@@ -263,109 +313,322 @@ func (b *box) series(name string, seasons, episodes int) map[string]uuid.UUID {
 	return out
 }
 
-// The next three episodes of every show that somebody watches are kept.
-func TestKeep_NextEpisodes(t *testing.T) {
-	b := newBox(t, "show", 100*mb)
-	lost, dark, west := b.series("Lost", 2, 4), b.series("Dark", 1, 5), b.series("West", 1, 5)
-	b.at("anna", lost["1x2"], 100) // finished: the next three, across the end of the season
-	b.at("ben", dark["1x2"], 40)   // in the middle: that one and the next three
-	b.plan("teen", west[""])       // the teen sees only what has the label
-	b.plan("ben", west[""])        // hasn't begun: the first three, and no specials
-	b.follow()
-	b.wantKept("what they watch", "Dark 1x2, Dark 1x3, Dark 1x4, Dark 1x5, Lost 1x3, Lost 1x4, Lost 2x1, West 1x1, West 1x2, West 1x3")
-
-	// Offline, a show and a season are listed when something in them is kept.
-	if got := b.offline("anna"); got != "Dark, Dark 1, Dark 1x2, Dark 1x3, Dark 1x4, Dark 1x5, Lost, Lost 1, Lost 1x3, Lost 1x4, Lost 2, Lost 2x1, West, West 1, West 1x1, West 1x2, West 1x3" {
-		t.Errorf("offline: %s", got)
-	}
-	if got := b.offline("teen"); got != "" {
-		t.Errorf("the teen, offline: %s", got)
-	}
-
-	// Anna goes on: the next one comes, and what she has seen is only removed when
-	// there is no room.
-	b.at("anna", lost["1x3"], 100)
-	b.follow()
-	if got := b.kept(); !strings.Contains(got, "Lost 2x2") || !strings.Contains(got, "Lost 1x3") {
-		t.Errorf("after another episode: %s", got)
-	}
-}
-
-func TestKeep_Pins(t *testing.T) {
+func TestKeep_Picking(t *testing.T) {
 	b := newBox(t, "show", 100*mb)
 	lost := b.series("Lost", 2, 3)
 	b.follow()
 	ctx := t.Context()
 	anna := b.people["anna"]
-	if err := b.k.Pin(ctx, anna, b.here("Lost 2"), true); err != nil {
+	st, err := b.k.Title(ctx, anna, b.here("Lost 2"), true, itemlabel.Filter{})
+	if want := int64(1020 + 1021 + 1022); err != nil || st.Pinned || !st.CanPin || st.Size != want {
+		t.Errorf("before: %+v, %v; want %d bytes", st, err, want)
+	}
+	if err := b.k.Pin(ctx, anna, b.here("Lost 2")); err != nil {
 		t.Fatal(err)
 	}
 	b.follow()
-	b.wantKept("a pinned season", "Lost 2x1, Lost 2x2, Lost 2x3")
-	st, err := b.k.Title(ctx, anna, b.here("Lost 2"), itemlabel.Filter{})
-	if err != nil || !st.Pinned || !st.CanPin || st.Kept != 3 || st.Total != 3 {
+	b.wantKept("a season", "Lost 2x1, Lost 2x2, Lost 2x3")
+	if st, err = b.k.Title(ctx, anna, b.here("Lost 2"), true, itemlabel.Filter{}); err != nil || !st.Pinned || !st.CanPin || st.Kept != 3 || st.Total != 3 {
 		t.Errorf("the season: %+v, %v", st, err)
 	}
-	if st, _ = b.k.Title(ctx, anna, b.here("Lost"), itemlabel.Filter{}); st.Pinned || st.Kept != 3 || st.Total != 9 {
+	if st, _ = b.k.Title(ctx, anna, b.here("Lost"), true, itemlabel.Filter{}); st.Pinned || st.Kept != 3 || st.Total != 9 {
 		t.Errorf("the show: %+v", st)
 	}
-	if st, _ = b.k.Title(ctx, b.people["ben"], b.here("Lost 2"), itemlabel.Filter{}); st.Pinned {
-		t.Error("ben sees anna's pin")
+	if st, _ = b.k.Title(ctx, b.people["ben"], b.here("Lost 2"), false, itemlabel.Filter{}); st.Pinned || st.CanPin || st.Kept != 3 {
+		t.Errorf("for ben: %+v", st)
 	}
 
-	// On the main server, too: a playlist, in which she may see everything.
+	// On the main server, too: a playlist.
 	list := query[uuid.UUID](t, b.b, `INSERT INTO collections (name, type, user_id) VALUES ('Trip', 'playlist', $1) RETURNING id`, anna)
 	b.exec(b.b, `INSERT INTO collection_items (collection_id, media_item_id, position) VALUES ($1, $2, 1)`, list, lost["1x1"])
 	if err := b.wire.share.PinFor(ctx, anna, b.linkB, Pin{Playlist: list}, true); err != nil {
 		t.Fatal(err)
 	}
-	mine, err := b.wire.share.MyOutposts(ctx, b.people["kid"], Pin{Item: lost["2"]})
-	if err != nil || len(mine) != 1 || mine[0].Pinned || mine[0].Name != "Sam's server" {
-		t.Errorf("the kid's outposts: %+v, %v", mine, err)
+	mine, err := b.wire.share.MyOutposts(ctx, anna, Pin{Item: lost["2"]})
+	if err != nil || len(mine) != 1 || !mine[0].Pinned || mine[0].Name != "Sam's server" {
+		t.Errorf("anna's outposts: %+v, %v", mine, err)
 	}
-	if mine, _ = b.wire.share.MyOutposts(ctx, anna, Pin{Item: lost["2"]}); len(mine) != 1 || !mine[0].Pinned {
-		t.Errorf("anna's outposts: %+v", mine)
-	}
-	if mine, _ = b.wire.share.MyOutposts(ctx, b.people["stranger"], Pin{}); len(mine) != 0 {
-		t.Errorf("the stranger's outposts: %+v", mine)
+	for _, who := range []string{"ben", "kid", "stranger"} { // they don't look after it
+		if mine, _ = b.wire.share.MyOutposts(ctx, b.people[who], Pin{}); len(mine) != 0 {
+			t.Errorf("%s's outposts: %+v", who, mine)
+		}
 	}
 	b.follow()
-	b.wantKept("a pinned playlist", "Lost 1x1, Lost 2x1, Lost 2x2, Lost 2x3")
+	b.wantKept("a playlist", "Lost 1x1, Lost 2x1, Lost 2x2, Lost 2x3")
+	picks, err := b.k.Picks(ctx, anna, itemlabel.Filter{})
+	if err != nil || len(picks) != 2 || picks[0].Title != "Lost 2" || picks[0].Total != 3 || picks[0].Here != 3 || !picks[1].Playlist || picks[1].Title != "Trip" {
+		t.Errorf("the page lists %+v, %v", picks, err)
+	}
 
-	// Not somebody who doesn't live there, nor what they may not see.
+	// Only the one who looks after it, and only what they may see.
 	for what, err := range map[string]error{
-		"a stranger":       b.wire.share.PinFor(ctx, b.people["stranger"], b.linkB, Pin{Item: lost["1"]}, true),
-		"another's teen":   b.wire.share.PinFor(ctx, b.people["teen"], b.linkB, Pin{Item: lost["1"]}, true),
-		"on the box, teen": b.k.Pin(ctx, b.people["teen"], b.here("Lost 1"), true),
-		"no such outpost":  b.wire.share.PinFor(ctx, anna, uuid.New(), Pin{Item: lost["1"]}, true),
+		"somebody else there":            b.wire.share.PinFor(ctx, b.people["ben"], b.linkB, Pin{Item: lost["1"]}, true),
+		"a child":                        b.wire.share.PinFor(ctx, b.people["kid"], b.linkB, Pin{Item: lost["1"]}, true),
+		"a stranger":                     b.wire.share.PinFor(ctx, b.people["stranger"], b.linkB, Pin{Item: lost["1"]}, true),
+		"on the box, somebody else":      b.k.Pin(ctx, b.people["ben"], b.here("Lost 1")),
+		"on the box, somebody else, off": b.k.TakeOff(ctx, b.people["ben"], b.here("Lost 2")),
+		"no such outpost":                b.wire.share.PinFor(ctx, anna, uuid.New(), Pin{Item: lost["1"]}, true),
+		"no such title":                  b.wire.share.PinFor(ctx, anna, b.linkB, Pin{Item: uuid.New()}, true),
 	} {
 		if !errors.Is(err, ErrNotPinnable) {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
 	b.wire.down = true
-	if err := b.k.Pin(ctx, anna, b.here("Lost 1"), true); !errors.Is(err, ErrOffline) {
+	if err := b.k.Pin(ctx, anna, b.here("Lost 1")); !errors.Is(err, ErrOffline) {
 		t.Errorf("offline: %v", err)
 	}
 	b.wire.down = false
-	if err := b.k.Pin(ctx, anna, b.here("Lost 2"), false); err != nil {
+	if err := b.k.TakeOff(ctx, anna, b.here("Lost 2")); err != nil {
 		t.Fatal(err)
-	}
-	if n := query[int](t, b.b, `SELECT count(*) FROM outpost_pins WHERE item_id IS NOT NULL`); n != 0 {
-		t.Errorf("%d pins left", n)
-	}
-
-	// What is new in a library, for who asked for it.
-	lib := query[uuid.UUID](t, b.a, `SELECT id FROM libraries WHERE link_id IS NOT NULL`)
-	if err := b.k.KeepNew(ctx, b.people["ben"], lib, true); err != nil {
-		t.Fatal(err)
-	}
-	if p, err := b.k.Pins(ctx, b.people["ben"]); err != nil || !p.Libraries[lib] {
-		t.Errorf("ben's libraries: %+v, %v", p, err)
 	}
 	b.follow()
-	if got := query[int](t, b.a, `SELECT count(*) FROM outpost_wanted WHERE why = 'new' AND user_id = $1`, b.people["ben"]); got != 9 {
-		t.Errorf("%d new titles, want 9", got)
+	b.wantKept("the season is taken off", "Lost 1x1")
+	if err := b.k.UnpinPlaylist(ctx, anna, list); err != nil {
+		t.Fatal(err)
+	}
+	b.follow()
+	b.wantKept("and the playlist", "")
+
+	// Whoever looks after it from now on has the same picks.
+	b.pick(lost["1"])
+	b.exec(b.b, `UPDATE link_accounts SET caretaker = false`)
+	b.exec(b.b, `UPDATE link_accounts SET caretaker = true WHERE user_id = $1`, b.people["ben"])
+	b.follow()
+	b.wantKept("somebody else looks after it", "Lost 1x1, Lost 1x2, Lost 1x3")
+	if err := b.k.TakeOff(ctx, b.people["ben"], b.here("Lost 1")); err != nil {
+		t.Fatal(err)
+	}
+	b.follow()
+	b.wantKept("and takes it off", "")
+}
+
+// Only what was taken off is deleted. A copy that no pick covers any more, for whatever reason,
+// stays until somebody says so.
+func TestKeep_OnlyWhatWasTakenOffGoes(t *testing.T) {
+	b := newBox(t, "show", 100*mb)
+	ctx := t.Context()
+	lost, dark := b.series("Lost", 1, 2), b.series("Dark", 1, 2)
+	b.pick(lost["1"], dark["1"])
+	b.follow()
+	b.wantKept("at first", "Dark 1x1, Dark 1x2, Lost 1x1, Lost 1x2")
+	page := func() Shelf {
+		t.Helper()
+		s, err := b.k.Shelf(ctx, b.people["anna"], itemlabel.Filter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	// A backup of the main server from before was restored: it knows nothing of the picks.
+	pins := query[int](t, b.b, `WITH gone AS (DELETE FROM outpost_pins RETURNING 1) SELECT count(*)::int FROM gone`)
+	b.follow()
+	b.wantKept("the picks are lost", "Dark 1x1, Dark 1x2, Lost 1x1, Lost 1x2")
+	if s := page(); pins != 2 || s.Unpicked != 4 || s.UnpickedBytes == 0 || !s.Kept[0].Unpicked {
+		t.Errorf("the page says that %d titles aren't picked any more", s.Unpicked)
+	}
+	b.pick(lost["1"])
+	b.follow()
+	if s := page(); s.Unpicked != 2 {
+		t.Errorf("one was picked again, and %d aren't", s.Unpicked)
+	}
+	if err := b.k.TakeOffUnpicked(ctx, b.people["anna"]); err != nil {
+		t.Fatal(err)
+	}
+	b.follow()
+	b.wantKept("the rest is taken off", "Lost 1x1, Lost 1x2")
+
+	// Two picks cover an episode, and one is taken off.
+	b.pick(lost["1x1"])
+	b.takeOff(lost["1"])
+	b.follow()
+	b.wantKept("one episode is picked by itself", "Lost 1x1")
+	b.pick(lost["1"])
+	b.follow()
+	b.wantKept("picked again", "Lost 1x1, Lost 1x2")
+}
+
+// Merged into another entry, a show and a film take their pick along.
+func TestKeep_MergedTitles(t *testing.T) {
+	b := newBox(t, "show", 100*mb)
+	lost, again := b.series("Lost", 1, 2), b.series("Lost (2004)", 0, 0)
+	b.pick(lost[""])
+	b.follow()
+	b.wantKept("at first", "Lost 0x1, Lost 0x2, Lost 1x1, Lost 1x2")
+	// What the scan does with two of the same (media.Service.applyDedupePairs).
+	b.exec(b.b, `UPDATE media_items SET parent_id = $2, index = index + 5, updated_at = now() WHERE parent_id = $1`, lost[""], again[""])
+	if err := gen.New(b.b).ReparentMediaFilesByItem(t.Context(), gen.ReparentMediaFilesByItemParams{FromItem: lost[""], ToItem: again[""]}); err != nil {
+		t.Fatal(err)
+	}
+	b.exec(b.b, `UPDATE media_items SET deleted_at = now(), updated_at = now() WHERE id = $1`, lost[""])
+	b.follow()
+	b.wantKept("after the merge", "Lost 0x1, Lost 0x2, Lost 1x1, Lost 1x2")
+	mine, err := b.wire.share.MyOutposts(t.Context(), b.people["anna"], Pin{Item: again[""]})
+	if err != nil || len(mine) != 1 || !mine[0].Pinned {
+		t.Errorf("the other entry is picked: %+v, %v", mine, err)
+	}
+	if s, err := b.k.Shelf(t.Context(), b.people["anna"], itemlabel.Filter{}); err != nil || s.Unpicked != 0 {
+		t.Errorf("%d titles aren't picked any more, %v", s.Unpicked, err)
+	}
+}
+
+// Files come back on the main server while it works out its answer. Nothing goes because of it.
+func TestShare_AnswersAsOfOneMoment(t *testing.T) {
+	b := newBox(t, "movie", 100*mb)
+	b.exec(b.b, `INSERT INTO media_items (library_id, type, title, sort_title) SELECT $1, 'movie', 'Film ' || n, 'Film ' || n FROM generate_series(1, 1500) n`, b.lib)
+	b.exec(b.b, `INSERT INTO media_files (media_item_id, file_path, file_size, status) SELECT id, '/x/' || id, 5, 'missing' FROM media_items`)
+	b.exec(b.b, `INSERT INTO outpost_pins (link_id, item_id) SELECT $1, id FROM media_items`, b.linkB)
+	have := query[[]uuid.UUID](t, b.b, `SELECT array_agg(id) FROM media_items`)
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+				_, _ = b.b.Exec(context.Background(), `UPDATE media_files SET status = $1 WHERE media_item_id = ANY ($2)`, []string{"active", "missing"}[i/30%2], have[i*50%1500:i*50%1500+50])
+			}
+		}
+	}()
+	for range 8 {
+		out, err := b.wire.share.wantedBy(t.Context(), b.wire.peer, have)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := len(out.Titles) + len(out.Away); n != len(have) || len(out.Off) != 0 || len(out.Wanted) != len(out.Titles) {
+			t.Errorf("of %d titles, %d may be kept, %d are picked, %d are away, %d were taken off", len(have), len(out.Titles), len(out.Wanted), len(out.Away), len(out.Off))
+		}
+	}
+	close(stop)
+	<-done
+}
+
+// Whoever looks after it from now on takes over the picks, but not somebody's playlist. What
+// was copied for that stays.
+func TestKeep_AnothersPlaylist(t *testing.T) {
+	b := newBox(t, "movie", 100*mb)
+	ctx := t.Context()
+	heat, ronin, speed := b.film("Heat", mb, ""), b.film("Ronin", mb, ""), b.film("Speed", mb, "")
+	list := query[uuid.UUID](t, b.b, `INSERT INTO collections (name, type, user_id) VALUES ('Surprise for Ben', 'playlist', $1) RETURNING id`, b.people["anna"])
+	b.exec(b.b, `INSERT INTO collection_items (collection_id, media_item_id, position) VALUES ($1, $2, 1)`, list, heat)
+	if err := b.wire.share.PinFor(ctx, b.people["anna"], b.linkB, Pin{Playlist: list}, true); err != nil {
+		t.Fatal(err)
+	}
+	b.pick(ronin)
+	b.follow()
+	b.wantKept("anna's", "Heat, Ronin")
+	b.exec(b.b, `UPDATE link_accounts SET caretaker = false`)
+	b.exec(b.b, `UPDATE link_accounts SET caretaker = true WHERE user_id = $1`, b.people["ben"])
+	b.exec(b.b, `INSERT INTO collection_items (collection_id, media_item_id, position) VALUES ($1, $2, 2)`, list, speed)
+	b.follow()
+	b.wantKept("ben looks after it now", "Heat, Ronin")
+	picks, err := b.k.Picks(ctx, b.people["ben"], itemlabel.Filter{})
+	if err != nil || len(picks) != 1 || picks[0].Title != "Ronin" {
+		t.Errorf("his picks: %+v, %v", picks, err)
+	}
+	b.exec(b.b, `DELETE FROM collections`)
+	b.follow()
+	b.wantKept("the playlist is deleted", "Heat, Ronin")
+	if err := b.k.TakeOff(ctx, b.people["ben"], b.here("Heat")); err != nil {
+		t.Fatal(err)
+	}
+	b.follow()
+	b.wantKept("and he takes it off", "Ronin")
+}
+
+// A pick can be taken off while its drive is away on the main server.
+func TestKeep_TakenOffWhileAway(t *testing.T) {
+	b := newBox(t, "show", 100*mb)
+	ctx := t.Context()
+	lost, dark := b.series("Lost", 1, 2), b.series("Dark", 1, 2)
+	b.pick(lost[""], dark["1"])
+	b.follow()
+	here := b.here("Lost")
+	b.exec(b.b, `UPDATE media_files SET status = 'missing', missing_since = now()`)
+	b.exec(b.b, `UPDATE media_items SET deleted_at = now(), updated_at = now()`)
+	b.follow()
+	folders := func() int { d, _ := b.k.folders(); return len(d) }
+	if n := folders(); n != 6 {
+		t.Fatalf("%d of 6 copies are left while the drive is away", n)
+	}
+	picks, err := b.k.Picks(ctx, b.people["anna"], itemlabel.Filter{})
+	if err != nil || len(picks) != 2 || !picks[0].Unknown || picks[0].Title != "" || picks[0].ID != here {
+		t.Errorf("the page lists %+v, %v", picks, err)
+	}
+	if err := b.k.TakeOff(ctx, b.people["anna"], here); err != nil {
+		t.Fatal(err)
+	}
+	b.follow()
+	if n := folders(); n != 2 {
+		t.Errorf("%d copies are left, want the 2 of the other show", n)
+	}
+	b.exec(b.b, `UPDATE media_files SET status = 'active', missing_since = NULL`)
+	b.exec(b.b, `UPDATE media_items SET deleted_at = NULL, updated_at = now()`)
+	b.follow()
+	b.wantKept("the drive is back", "Dark 1x1, Dark 1x2")
+}
+
+// A pick that waits for room gets it as soon as there is some.
+func TestKeep_RoomComesFree(t *testing.T) {
+	b := newBox(t, "movie", 50*mb)
+	a, c := b.film("A", 30*mb, ""), b.film("C", 30*mb, "")
+	b.pick(a)
+	b.follow()
+	b.playing[b.here("A")] = true
+	b.takeOff(a)
+	b.pick(c)
+	for range 3 {
+		b.follow()
+	}
+	b.wantKept("A is being watched", "A")
+	clear(b.playing)
+	b.work()
+	b.wantKept("and is over", "C")
+}
+
+// What was half copied before an update is still there after it.
+func TestKeep_HalfCopiedAcrossAnUpdate(t *testing.T) {
+	b := newBox(t, "movie", 500*mb)
+	b.pick(b.film("Heat", 100*mb, ""))
+	b.wire.edit = func(path string, body []byte) []byte {
+		if strings.HasPrefix(path, pathFiles) {
+			return body[:len(body)*3/4]
+		}
+		return body
+	}
+	b.sync.Sync(t.Context())
+	b.k.step(t.Context())
+	done := func() int64 { return query[int64](t, b.a, `SELECT COALESCE(sum(done), 0) FROM outpost_files`) }
+	if done() < 70*mb {
+		t.Fatalf("%d MB are there", done()/mb)
+	}
+	b.exec(b.a, `DELETE FROM outpost_wanted`) // the migration does that
+	b.start()
+	b.work()
+	if done() < 70*mb {
+		t.Error("it was thrown away before anybody said what is picked")
+	}
+	b.wire.edit = nil
+	b.exec(b.a, `UPDATE outpost_titles SET retry_at = NULL`)
+	b.follow()
+	b.wantKept("afterwards", "Heat")
+}
+
+// More than an outpost can have is refused, and what is there stays.
+func TestShare_TooManyPicks(t *testing.T) {
+	b := newBox(t, "movie", 100*mb)
+	b.pick(b.film("Heat", mb, ""))
+	b.exec(b.b, `INSERT INTO media_items (library_id, type, title, sort_title) SELECT $1, 'movie', 'Film ' || n, 'Film ' || n FROM generate_series(1, $2) n`, b.lib, maxPins)
+	b.exec(b.b, `INSERT INTO outpost_pins (link_id, item_id) SELECT $1, id FROM media_items WHERE title LIKE 'Film %' AND title <> 'Film 1'`, b.linkB)
+	one := query[uuid.UUID](t, b.b, `SELECT id FROM media_items WHERE title = 'Film 1'`)
+	b.exec(b.b, `INSERT INTO media_files (media_item_id, file_path, file_size) VALUES ($1, '/x', 5)`, one)
+	if err := b.wire.share.PinFor(t.Context(), b.people["anna"], b.linkB, Pin{Item: one}, true); !errors.Is(err, ErrTooManyPins) {
+		t.Errorf("one too many: %v", err)
+	}
+	if n := query[int](t, b.b, `SELECT count(*) FROM outpost_pins`); n != maxPins {
+		t.Errorf("%d are picked", n)
 	}
 }
 
@@ -373,7 +636,7 @@ func TestKeep_Pins(t *testing.T) {
 func TestKeep_Resumes(t *testing.T) {
 	b := newBox(t, "movie", 1000*mb)
 	heat := b.film("Heat", 150*mb, "")
-	b.plan("anna", heat)
+	b.pick(heat)
 	cut := 100 * mb
 	b.wire.edit = func(path string, body []byte) []byte {
 		if strings.HasPrefix(path, pathFiles) && len(body) > cut {
@@ -420,7 +683,7 @@ func TestKeep_Resumes(t *testing.T) {
 func TestKeep_ReplacedFiles(t *testing.T) {
 	b := newBox(t, "movie", 1000*mb)
 	heat := b.film("Heat", 3*mb, "")
-	b.plan("anna", heat)
+	b.pick(heat)
 	b.follow()
 	b.wantKept("at first", "Heat")
 
@@ -434,7 +697,7 @@ func TestKeep_ReplacedFiles(t *testing.T) {
 
 	// Replaced while it is copied.
 	ronin := b.film("Ronin", 100*mb, "")
-	b.plan("anna", ronin)
+	b.pick(ronin)
 	b.wire.edit = func(p string, body []byte) []byte {
 		if strings.HasPrefix(p, pathFiles) {
 			return body[:len(body)/2]
@@ -456,7 +719,7 @@ func TestKeep_ReplacedFiles(t *testing.T) {
 	_ = path
 
 	// Something arrives that isn't what was sent.
-	b.plan("anna", b.film("Speed", 2*mb, ""))
+	b.pick(b.film("Speed", 2*mb, ""))
 	b.wire.edit = func(p string, body []byte) []byte {
 		if strings.HasPrefix(p, pathFiles) {
 			body[mb]++
@@ -470,56 +733,51 @@ func TestKeep_ReplacedFiles(t *testing.T) {
 	b.wantKept("damaged on the way", "Heat, Ronin")
 }
 
-// When the disk is full, first goes what they have watched, then what nobody wants any
-// more. Never what somebody is watching, or wants.
-func TestKeep_MakesRoom(t *testing.T) {
+// When the disk is full, nothing is deleted to make room: a new pick waits.
+func TestKeep_Room(t *testing.T) {
 	b := newBox(t, "movie", 100*mb)
 	id := map[string]uuid.UUID{}
-	for _, n := range []string{"A", "B", "C", "D"} {
+	for _, n := range []string{"A", "B", "C", "D", "E"} {
 		id[n] = b.film(n, 25*mb, "")
 	}
-	b.plan("anna", id["A"], id["B"], id["C"], id["D"])
+	b.pick(id["A"], id["B"], id["C"], id["D"])
 	b.follow()
 	b.wantKept("full", "A, B, C, D")
-
-	b.exec(b.b, `DELETE FROM user_watch_status WHERE media_item_id <> $1`, id["D"])
-	b.at("anna", id["B"], 100)
-	b.playing[b.here("A")] = true
+	b.exec(b.a, `INSERT INTO watch_progress (user_id, media_id, position_ms, duration_ms, last_event_at, last_completed_at) VALUES ($1, $2, 60000, 60000, now(), now())`, b.people["anna"], b.here("B"))
+	b.pick(id["E"])
 	b.follow()
-	b.wantKept("nothing else is wanted", "A, B, C, D")
-
-	e := b.film("E", 25*mb, "")
-	b.plan("ben", e)
-	b.follow()
-	b.wantKept("the watched one goes first", "A, C, D, E")
-	f := b.film("F", 25*mb, "")
-	b.plan("ben", f)
-	b.follow()
-	b.wantKept("then the oldest that isn't playing", "A, D, E, F")
-	b.plan("ben", b.film("G", 25*mb, ""))
-	b.follow()
-	b.wantKept("the last one is being watched", "A, D, E, F")
-	if p := query[string](t, b.a, `SELECT t.problem FROM outpost_titles t JOIN media_items mi ON mi.id = t.item_id WHERE mi.title = 'G'`); p != problemNoRoom {
-		t.Errorf("problem %q", p)
+	b.wantKept("another pick", "A, B, C, D")
+	s, err := b.k.Shelf(t.Context(), b.people["anna"], itemlabel.Filter{})
+	if err != nil || s.LeftCount != 1 || len(s.Left) != 1 || s.Left[0].Title != "E" || s.Left[0].Problem != problemNoRoom {
+		t.Errorf("the page says that there's no room for %+v, %v", s.Left, err)
 	}
-	clear(b.playing)
-	b.exec(b.a, `UPDATE outpost_titles SET retry_at = NULL`)
-	b.work()
-	b.wantKept("until they are done", "D, E, F, G")
-
-	// The caretaker allows less.
-	if err := b.k.SetRules(t.Context(), Rules{Bytes: ptr(int64(1 << 30))}); err != nil {
-		t.Fatal(err)
+	watched := func(who string) (out string) {
+		s, _ := b.k.Shelf(t.Context(), b.people[who], itemlabel.Filter{})
+		for _, k := range s.Kept {
+			if k.Watched {
+				out += k.Title
+			}
+		}
+		return out
 	}
-	b.exec(b.b, `DELETE FROM user_watch_status WHERE media_item_id = $1`, id["D"])
-	b.exec(b.a, `UPDATE outpost_box SET limit_bytes = $1`, 75*mb)
+	if watched("anna") != "B" || watched("ben") != "" {
+		t.Errorf("anna has watched %q, says her page, and ben %q", watched("anna"), watched("ben"))
+	}
+	b.takeOff(id["B"])
+	b.follow()
+	b.wantKept("one was taken off", "A, C, D, E")
+
+	// The caretaker allows less than the picks take: that is their decision.
+	b.playing[b.here("A")], b.playing[b.here("C")] = true, true
+	b.exec(b.a, `UPDATE outpost_box SET limit_bytes = $1`, 60*mb)
 	if err := b.k.Load(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	b.follow()
-	if n := query[int64](t, b.a, `SELECT sum(done) FROM outpost_files`); n > 75*mb {
-		t.Errorf("%d MB are kept, of 75 allowed", n/mb)
-	}
+	b.wantKept("less space, and two are being watched", "A, C, E")
+	clear(b.playing)
+	b.work()
+	b.wantKept("when they are done", "A, E")
 }
 
 // What somebody may no longer have is off the disk at once.
@@ -528,7 +786,7 @@ func TestKeep_EndsWithAccess(t *testing.T) {
 	films := b.library(b.b, "movie")
 	heat, bear, home := b.film("Heat", mb, ""), b.film("Bear", mb, ""), b.add(b.b, films, "movie", "Home", nil, 0, "")
 	b.file(home, mb)
-	b.plan("anna", heat, bear, home)
+	b.pick(heat, bear, home)
 	b.follow()
 	b.wantKept("at first", "Bear, Heat, Home")
 
@@ -565,7 +823,7 @@ func TestKeep_EndsWithAccess(t *testing.T) {
 func TestKeep_WhatBelongsToATitle(t *testing.T) {
 	b := newBox(t, "movie", 1000*mb)
 	heat := b.film("Heat", mb, "")
-	b.plan("anna", heat)
+	b.pick(heat)
 	file := query[uuid.UUID](t, b.b, `SELECT id FROM media_files`)
 	vtt := filepath.Join(b.folder, "heat.vtt")
 	_ = os.WriteFile(vtt, []byte("WEBVTT\n\n00:01.000 --> 00:02.000\nHello\n"), 0o600)
@@ -621,7 +879,7 @@ func TestKeep_WhatBelongsToATitle(t *testing.T) {
 // A disk that isn't there after a restart isn't an empty one.
 func TestKeep_MissingDisk(t *testing.T) {
 	b := newBox(t, "movie", 1000*mb)
-	b.plan("anna", b.film("Heat", mb, ""))
+	b.pick(b.film("Heat", mb, ""))
 	b.follow()
 	b.wantKept("at first", "Heat")
 
@@ -669,7 +927,7 @@ func TestKeep_MissingDisk(t *testing.T) {
 
 func TestKeep_HoursAndOffline(t *testing.T) {
 	b := newBox(t, "movie", 1000*mb)
-	b.plan("anna", b.film("Heat", mb, ""))
+	b.pick(b.film("Heat", mb, ""))
 	noon := time.Date(2026, 12, 30, 12, 0, 0, 0, time.Local)
 	b.k.cfg.now = func() time.Time { return noon }
 	if err := b.k.SetRules(t.Context(), Rules{From: ptr(int16(60)), Until: ptr(int16(300)), Kbps: ptr(int32(50_000))}); err != nil {
@@ -731,8 +989,8 @@ func TestKeep_ShelfAndDevices(t *testing.T) {
 	heat, bear, uhd := b.film("Heat", 2*mb, `content_rating = 'R'`), b.film("Bear", mb, `content_rating = 'PG'`), b.film("Dune", 3*mb, `content_rating = 'PG'`)
 	b.exec(b.b, `UPDATE media_files SET video_codec = 'hevc', container = 'matroska', resolution_w = 3840, resolution_h = 2160, hdr_type = 'hdr10' WHERE media_item_id = $1`, uhd)
 	b.exec(b.b, `UPDATE media_files SET video_codec = 'h264', container = 'matroska', resolution_w = 1920, resolution_h = 1080 WHERE media_item_id <> $1`, uhd)
-	big := b.film("Long", 30*mb, `content_rating = 'PG'`)
-	b.plan("anna", heat, bear, uhd, big)
+	big := b.film("Long", 35*mb, `content_rating = 'PG'`)
+	b.pick(heat, bear, uhd, big)
 	ctx := t.Context()
 	b.follow()
 	caps := "videoDecoder=h264,audioDecoder=aac:eac3,protocols=mkv:mp4:matroska,maxWidth=1920,maxHeight=1080"
@@ -750,14 +1008,14 @@ func TestKeep_ShelfAndDevices(t *testing.T) {
 		return strings.Join(out, " ")
 	}
 	kid := itemlabel.Filter{Blocked: []string{hiddenLabel(b.people["kid"])}, Allowed: []string{viewerLabel(b.people["kid"])}}
-	s, err := b.k.Shelf(ctx, kid)
+	s, err := b.k.Shelf(ctx, b.people["kid"], kid)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if names(s.Kept) != "Bear Dune" || s.Hidden != 1 || s.HiddenBytes != 2*mb || s.Titles != 3 || s.Bytes != 6*mb {
 		t.Errorf("the kid sees %q and %d hidden with %d bytes, of %d", names(s.Kept), s.Hidden, s.HiddenBytes, s.Titles)
 	}
-	if names(s.Left) != "Long" || s.Left[0].Problem != leftTooBig {
+	if names(s.Left) != "Long" || s.Left[0].Problem != problemNoRoom {
 		t.Errorf("no room for %+v", s.Left)
 	}
 	if len(s.Devices) != 1 || names(s.Devices[0].Fails) != "Dune" {
@@ -766,7 +1024,7 @@ func TestKeep_ShelfAndDevices(t *testing.T) {
 	if ok, err := b.k.LabelDevice(ctx, s.Devices[0].ID, " Bedroom\nTV "); !ok || err != nil {
 		t.Errorf("a name for it: %v %v", ok, err)
 	}
-	if s, _ = b.k.Shelf(ctx, kid); s.Devices[0].Label != "Bedroom TV" {
+	if s, _ = b.k.Shelf(ctx, b.people["kid"], kid); s.Devices[0].Label != "Bedroom TV" {
 		t.Errorf("its name: %q", s.Devices[0].Label)
 	}
 	if ok, _ := b.k.ForgetDevice(ctx, s.Devices[0].ID); !ok {
@@ -921,8 +1179,7 @@ func TestKeep_AllAtOnce(t *testing.T) {
 	for i := range 12 {
 		films = append(films, b.film(fmt.Sprintf("Film %02d", i), 4*mb+i, `content_rating = 'PG'`))
 	}
-	b.plan("anna", films[:8]...)
-	b.plan("ben", films[4:]...)
+	b.pick(films...)
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	ran := make(chan struct{})
@@ -934,8 +1191,13 @@ func TestKeep_AllAtOnce(t *testing.T) {
 	var all sync.WaitGroup
 	for _, f := range []func(i int) error{
 		func(int) error { b.sync.Sync(ctx); return nil },
-		func(int) error { _, err := b.k.Shelf(ctx, itemlabel.Filter{}); return err },
-		func(i int) error { return b.k.Pin(ctx, b.people["anna"], b.here("Film 11"), i%2 == 0) },
+		func(int) error { _, err := b.k.Shelf(ctx, b.people["anna"], itemlabel.Filter{}); return err },
+		func(i int) error {
+			if i%2 == 1 {
+				return b.k.Pin(ctx, b.people["anna"], b.here("Film 11"))
+			}
+			return b.k.TakeOff(ctx, b.people["anna"], b.here("Film 11"))
+		},
 		func(i int) error { return b.k.SetRules(ctx, Rules{Kbps: ptr(int32(1_000_000 + i))}) },
 		func(i int) error {
 			b.k.Saw(ctx, "web", fmt.Sprint("Browser ", i%3), "192.168.1.4", "videoDecoder=h264")
@@ -987,7 +1249,7 @@ func TestKeep_Artwork(t *testing.T) {
 		b.picture(name)
 		b.exec(b.b, `UPDATE media_items SET poster_path = $2, updated_at = now() WHERE id = $1`, id, name)
 	}
-	b.plan("anna", lost["1x1"])
+	b.pick(lost["1x1"])
 	b.follow()
 	b.wantKept("an episode", "Lost 1x1")
 	b.wire.down = true
@@ -1042,7 +1304,7 @@ func TestShare_PlantedLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	b.plan("anna", real, planted, swapped, honest)
+	b.pick(real, planted, swapped, honest)
 	b.follow()
 	b.wantKept("only films", "Honest, Real")
 	for _, id := range []uuid.UUID{planted, swapped} {
@@ -1075,7 +1337,7 @@ func hashOf(t *testing.T, path string) string {
 func TestKeep_AwayOnTheMainServer(t *testing.T) {
 	b := newBox(t, "movie", 1000*mb)
 	heat, bear := b.film("Heat", 2*mb, ""), b.film("Bear", mb, "")
-	b.plan("anna", heat, bear)
+	b.pick(heat, bear)
 	b.follow()
 	b.wantKept("at first", "Bear, Heat")
 	disk := func() int {
@@ -1091,7 +1353,7 @@ func TestKeep_AwayOnTheMainServer(t *testing.T) {
 	if disk() != 2 {
 		t.Fatal("the copy was deleted")
 	}
-	if s, err := b.k.Shelf(t.Context(), itemlabel.Filter{}); err != nil || s.Bytes != 3*mb {
+	if s, err := b.k.Shelf(t.Context(), b.people["anna"], itemlabel.Filter{}); err != nil || s.Bytes != 3*mb {
 		t.Errorf("the page counts %d bytes, %v", s.Bytes, err)
 	}
 	b.exec(b.b, `UPDATE media_files SET status = 'active', missing_since = NULL`)
@@ -1117,42 +1379,21 @@ func TestKeep_AwayOnTheMainServer(t *testing.T) {
 	b.wantKept("given up", "Bear")
 }
 
-// A new pin never pushes out an old one, whoever's it is.
-func TestKeep_PinsStay(t *testing.T) {
+// A new pick never pushes out an old one, and one that doesn't fit leaves the room to others.
+func TestKeep_OldPicksStay(t *testing.T) {
 	b := newBox(t, "movie", 100*mb)
-	ctx := t.Context()
 	old, more, small := b.film("Old", 60*mb, ""), b.film("New", 61*mb, ""), b.film("Small", 20*mb, "")
-	b.sync.Sync(ctx)
-	pin := func(who string, item uuid.UUID, on bool) {
-		t.Helper()
-		if err := b.wire.share.PinFor(ctx, b.people[who], b.linkB, Pin{Item: item}, on); err != nil {
-			t.Fatal(err)
-		}
-		b.follow()
-	}
-	pin("ben", old, true)
-	b.wantKept("ben's", "Old")
-	pin("anna", more, true)
-	b.wantKept("anna's doesn't fit", "Old")
-	pin("ben", more, true)
-	b.wantKept("nor does his own new one", "Old")
-	s, err := b.k.Shelf(ctx, itemlabel.Filter{})
-	if err != nil || s.PinsLeft != 1 {
-		t.Errorf("the page says %d pins don't fit, %v", s.PinsLeft, err)
-	}
-	b.plan("anna", small)
+	b.pick(old)
+	b.follow()
+	b.pick(more)
+	b.follow()
+	b.wantKept("the new one doesn't fit", "Old")
+	b.pick(small)
 	b.follow()
 	b.wantKept("room for something small", "Old, Small")
-	pin("ben", old, false)
-	b.wantKept("once the old one is taken off", "New, Small")
-
-	// Less space than the pins take: that is the caretaker's decision.
-	b.exec(b.a, `UPDATE outpost_box SET limit_bytes = $1`, 30*mb)
-	if err := b.k.Load(ctx); err != nil {
-		t.Fatal(err)
-	}
+	b.takeOff(old)
 	b.follow()
-	b.wantKept("less space", "")
+	b.wantKept("once the old one is taken off", "New, Small")
 }
 
 // When a TV turns up that can't play the version that is here, another one comes. Until
@@ -1168,7 +1409,7 @@ func TestKeep_AnotherVersionForAnotherTV(t *testing.T) {
 	}
 	b.exec(b.b, `INSERT INTO media_files (media_item_id, file_path, file_size, container, video_codec, audio_codec, resolution_w, resolution_h, bitrate)
 		VALUES ($1, $2, $3, 'mkv', 'h264', 'aac', 1920, 1080, 1000)`, film, small, 4*mb)
-	b.plan("anna", film)
+	b.pick(film)
 	if err := b.k.SetSpeed(ctx, Speed{HD: 2, UHD: 0.2, At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
@@ -1210,9 +1451,7 @@ func TestKeep_AnotherVersionForAnotherTV(t *testing.T) {
 func TestKeep_AnotherVersionWithoutRoom(t *testing.T) {
 	b := newBox(t, "movie", 50*mb)
 	film := b.film("Heat", 40*mb, "")
-	if err := b.wire.share.PinFor(t.Context(), b.people["anna"], b.linkB, Pin{Item: film}, true); err != nil {
-		t.Fatal(err)
-	}
+	b.pick(film)
 	b.follow()
 	b.wantKept("the only one", "Heat")
 	better := filepath.Join(b.folder, "better.mkv")
@@ -1232,7 +1471,7 @@ func TestKeep_AnotherVersionWithoutRoom(t *testing.T) {
 func TestKeep_ReplacedAndNotHereYet(t *testing.T) {
 	b := newBox(t, "movie", 1000*mb)
 	heat := b.film("Heat", 3*mb, "")
-	b.plan("anna", heat)
+	b.pick(heat)
 	b.follow()
 	if got := b.offline("anna"); got != "Heat" {
 		t.Fatalf("offline: %q", got)
@@ -1272,7 +1511,7 @@ func TestKeep_ReplacedAndNotHereYet(t *testing.T) {
 // A folder with somebody else's films isn't taken over, or emptied, without asking.
 func TestKeep_AnothersDisk(t *testing.T) {
 	b := newBox(t, "movie", 1000*mb)
-	b.plan("anna", b.film("Heat", mb, ""))
+	b.pick(b.film("Heat", mb, ""))
 	dir := filepath.Join(t.TempDir(), "shared")
 	theirs := filepath.Join(dir, uuid.NewString())
 	if err := os.MkdirAll(theirs, 0o755); err != nil {
@@ -1304,7 +1543,7 @@ func TestKeep_AnothersDisk(t *testing.T) {
 // Copying waits while somebody watches something from the main server.
 func TestKeep_WaitsForWhoIsWatching(t *testing.T) {
 	b := newBox(t, "movie", 1000*mb)
-	b.plan("anna", b.film("Heat", 40*mb, ""), b.film("Alien", mb, ""))
+	b.pick(b.film("Heat", 40*mb, ""), b.film("Alien", mb, ""))
 	if err := b.k.SetRules(t.Context(), Rules{Kbps: ptr(int32(40_000))}); err != nil {
 		t.Fatal(err)
 	}
@@ -1328,7 +1567,7 @@ func TestKeep_WaitsForWhoIsWatching(t *testing.T) {
 
 func TestKeep_StopsWithTheHour(t *testing.T) {
 	b := newBox(t, "movie", 1000*mb)
-	b.plan("anna", b.film("Heat", 40*mb, ""))
+	b.pick(b.film("Heat", 40*mb, ""))
 	if err := b.k.SetRules(t.Context(), Rules{From: ptr(int16(0)), Until: ptr(int16(60)), Kbps: ptr(int32(40_000))}); err != nil {
 		t.Fatal(err)
 	}
@@ -1353,7 +1592,7 @@ func TestKeep_InPiecesOverASlowLine(t *testing.T) {
 	film := b.film("Alien", mb, "")
 	b.follow()
 	b.k.cfg.Piece = func(uuid.UUID) int64 { return 300_000 }
-	b.plan("anna", film)
+	b.pick(film)
 	b.wire.count("")
 	b.follow()
 	b.work()

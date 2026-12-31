@@ -26,45 +26,68 @@ INSERT INTO outpost_withheld (link_id, library_id)
 SELECT sqlc.arg(link_id)::uuid, l.id FROM libraries l WHERE l.id = ANY (sqlc.arg(libraries)::uuid[]) AND l.link_id IS NULL
 ON CONFLICT DO NOTHING;
 
--- name: ListOutpostsOf :many
--- The outposts that somebody, or the account their profile belongs to, is on.
+-- name: ListOutpostsLookedAfter :many
+-- The outposts that somebody looks after, and picks titles for.
 SELECT k.id, COALESCE(NULLIF(k.label, ''), k.peer_name)::text AS name
-FROM links k JOIN link_accounts a ON a.link_id = k.id JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
-WHERE u.id = sqlc.arg(user_id) AND k.kind = 'outpost' AND k.status = 'active'
+FROM links k JOIN link_accounts a ON a.link_id = k.id
+WHERE a.user_id = sqlc.arg(user_id) AND a.caretaker AND k.kind = 'outpost' AND k.status = 'active'
 ORDER BY 2, k.id;
 
 -- name: ListOutpostPins :many
--- The newest first: that is what somebody wants to have there now.
-SELECT p.* FROM outpost_pins p
-WHERE p.link_id = sqlc.arg(link_id) AND (sqlc.narg(user_id)::uuid IS NULL OR p.user_id = sqlc.narg(user_id)::uuid)
+-- What was picked for an outpost. The newest first: that is what they want to have there
+-- now. name: of a playlist.
+SELECT p.item_id, p.collection_id, COALESCE(mi.type, '')::text AS type, COALESCE(c.name, '')::text AS name
+FROM outpost_picks p LEFT JOIN media_items mi ON mi.id = p.item_id LEFT JOIN collections c ON c.id = p.collection_id
+WHERE p.link_id = sqlc.arg(link_id)
 ORDER BY p.created_at DESC, p.item_id, p.collection_id;
 
 -- name: CountOutpostPins :one
-SELECT count(*) FROM outpost_pins WHERE link_id = sqlc.arg(link_id) AND user_id = sqlc.arg(user_id);
+-- How many there are, and how many titles that play they cover.
+SELECT (SELECT count(*) FROM outpost_picks p WHERE p.link_id = sqlc.arg(link_id))::int AS pins,
+       (SELECT count(*) FROM outpost_covered c JOIN media_items mi ON mi.id = c.item_id AND mi.deleted_at IS NULL AND mi.type IN ('movie', 'episode', 'track', 'music_video')
+        WHERE c.link_id = sqlc.arg(link_id))::int AS titles;
 
 -- name: PinOnOutpost :exec
--- The caller has checked that they may see it, and live there.
-INSERT INTO outpost_pins (link_id, user_id, item_id, collection_id)
-VALUES (sqlc.arg(link_id), sqlc.arg(user_id), sqlc.narg(item_id), sqlc.narg(collection_id))
+-- The caller has checked that they look after it, and may see the title.
+INSERT INTO outpost_pins (link_id, item_id, collection_id)
+VALUES (sqlc.arg(link_id), sqlc.narg(item_id), sqlc.narg(collection_id))
 ON CONFLICT DO NOTHING;
+
+-- name: ListUnderPin :many
+-- What a title or a playlist covers, itself too, whether its files are there or not.
+WITH top AS (
+    SELECT t.id FROM unnest(sqlc.arg(items)::uuid[]) AS t (id)
+    UNION SELECT ci.media_item_id FROM collection_items ci WHERE ci.collection_id = sqlc.narg(collection_id)::uuid
+)
+SELECT mi.id FROM top JOIN media_items mi ON mi.id = top.id
+UNION SELECT c.id FROM top JOIN media_items c ON c.parent_id = top.id
+UNION SELECT g.id FROM top JOIN media_items c ON c.parent_id = top.id JOIN media_items g ON g.parent_id = c.id;
 
 -- name: UnpinOnOutpost :exec
 DELETE FROM outpost_pins
-WHERE link_id = sqlc.arg(link_id) AND user_id = sqlc.arg(user_id)
-  AND item_id IS NOT DISTINCT FROM sqlc.narg(item_id)::uuid AND collection_id IS NOT DISTINCT FROM sqlc.narg(collection_id)::uuid;
+WHERE link_id = sqlc.arg(link_id) AND (item_id = ANY (sqlc.arg(items)::uuid[]) OR collection_id = sqlc.narg(collection_id)::uuid);
 
--- name: ListOutpostNews :many
-SELECT n.user_id, n.library_id FROM outpost_news n
-WHERE n.link_id = sqlc.arg(link_id) AND (sqlc.narg(user_id)::uuid IS NULL OR n.user_id = sqlc.narg(user_id)::uuid)
-ORDER BY n.user_id, n.library_id;
+-- name: TakeOffOutpost :exec
+-- These titles were taken off, but for those that another pick still covers.
+INSERT INTO outpost_off (link_id, item_id)
+SELECT sqlc.arg(link_id)::uuid, mi.id FROM media_items mi
+WHERE mi.id = ANY (sqlc.arg(items)::uuid[])
+  AND NOT EXISTS (SELECT 1 FROM outpost_covered c WHERE c.link_id = sqlc.arg(link_id)::uuid AND c.item_id = mi.id)
+ON CONFLICT (link_id, item_id) DO UPDATE SET at = now();
 
--- name: AddOutpostNews :exec
-INSERT INTO outpost_news (link_id, user_id, library_id)
-SELECT sqlc.arg(link_id), sqlc.arg(user_id), l.id FROM libraries l WHERE l.id = sqlc.arg(library_id) AND l.deleted_at IS NULL AND l.link_id IS NULL
-ON CONFLICT DO NOTHING;
+-- name: ListTakenOff :many
+-- Which of these titles were taken off, and weren't picked again.
+SELECT o.item_id FROM outpost_off o
+WHERE o.link_id = sqlc.arg(link_id) AND o.item_id = ANY (sqlc.arg(items)::uuid[])
+  AND NOT EXISTS (SELECT 1 FROM outpost_covered c WHERE c.link_id = o.link_id AND c.item_id = o.item_id);
 
--- name: DropOutpostNews :exec
-DELETE FROM outpost_news WHERE link_id = sqlc.arg(link_id) AND user_id = sqlc.arg(user_id) AND library_id = sqlc.arg(library_id);
+-- name: ForgetTakenOff :exec
+-- What was picked again, and what the outpost doesn't have any more. That may be about to
+-- change, for a title that it is copying right now, so not at once.
+DELETE FROM outpost_off o
+WHERE o.link_id = sqlc.arg(link_id)
+  AND (EXISTS (SELECT 1 FROM outpost_covered c WHERE c.link_id = o.link_id AND c.item_id = o.item_id)
+       OR o.at < now() - interval '1 hour' AND NOT (o.item_id = ANY (sqlc.arg(have)::uuid[])));
 
 -- name: ListPlayableUnder :many
 -- What plays among these titles and under them, in the order of the ids and then the
@@ -92,59 +115,14 @@ ORDER BY tree.ord, tree.outer_place, tree.disc, tree.inner_place, tree.id
 LIMIT sqlc.arg(most)::int;
 
 -- name: ListPlaylistTitles :many
--- The titles of a playlist, for its owner or, when it has none, for everybody.
 SELECT ci.media_item_id FROM collection_items ci JOIN collections c ON c.id = ci.collection_id
-WHERE c.id = sqlc.arg(id) AND c.type = 'playlist' AND (c.user_id IS NULL OR c.user_id = sqlc.arg(user_id)::uuid)
+WHERE c.id = sqlc.arg(id) AND c.type = 'playlist'
 ORDER BY ci.position, ci.id LIMIT sqlc.arg(most)::int;
-
--- name: ListEpisodesAhead :many
--- For each of these, an episode or a show, the next episodes that somebody hasn't
--- watched: after that episode, or from the beginning of the show. The order is the one
--- of ListNextUp: season, then number, and specials only when there is nothing else.
-WITH asked AS (
-    SELECT t.id, t.ord FROM unnest(sqlc.arg(ids)::uuid[]) WITH ORDINALITY AS t (id, ord)
-), start AS (
-    SELECT a.ord, se.parent_id AS show_id, COALESCE(se.index, 999999) AS season_key, COALESCE(GREATEST(e.index, e.index_end), 999999) AS episode_key
-    FROM asked a JOIN media_items e ON e.id = a.id AND e.type = 'episode' JOIN media_items se ON se.id = e.parent_id AND se.type = 'season'
-    UNION ALL
-    SELECT a.ord, sh.id, -1, -1 FROM asked a JOIN media_items sh ON sh.id = a.id AND sh.type = 'show'
-)
-SELECT start.ord::int AS place, nx.id
-FROM start
-CROSS JOIN LATERAL (
-    SELECT e.id, se.index AS season, e.index AS episode
-    FROM media_items se
-    JOIN media_items e ON e.parent_id = se.id AND e.type = 'episode' AND e.deleted_at IS NULL
-    LEFT JOIN user_watch_state ws ON ws.user_id = sqlc.arg(user_id)::uuid AND ws.media_id = e.id
-    WHERE se.parent_id = start.show_id AND se.type = 'season' AND se.deleted_at IS NULL
-      AND (COALESCE(se.index, 999999), COALESCE(e.index, 999999)) > (start.season_key, start.episode_key)
-      AND COALESCE(ws.status, 'unwatched') <> 'watched'
-      AND (COALESCE(se.index, -1) <> 0
-           OR NOT EXISTS (SELECT 1 FROM media_items rs WHERE rs.parent_id = start.show_id AND rs.type = 'season'
-                             AND rs.deleted_at IS NULL AND COALESCE(rs.index, -1) <> 0))
-      AND EXISTS (SELECT 1 FROM media_files f WHERE f.media_item_id = e.id AND f.status = 'active')
-    ORDER BY COALESCE(se.index, 999999), COALESCE(e.index, 999999), e.sort_title, e.id
-    LIMIT sqlc.arg(each)::int
-) nx
-ORDER BY start.ord, COALESCE(nx.season, 999999), COALESCE(nx.episode, 999999), nx.id;
-
--- name: ListNewInLibraries :many
--- The newest films and episodes of each of these libraries that somebody hasn't
--- watched.
-SELECT nx.id FROM unnest(sqlc.arg(libraries)::uuid[]) WITH ORDINALITY AS l (id, ord)
-CROSS JOIN LATERAL (
-    SELECT mi.id, mi.created_at FROM media_items mi
-    WHERE mi.library_id = l.id AND mi.type IN ('movie', 'episode') AND mi.deleted_at IS NULL
-      AND NOT EXISTS (SELECT 1 FROM user_watch_state ws WHERE ws.user_id = sqlc.arg(user_id)::uuid AND ws.media_id = mi.id AND ws.status = 'watched')
-      AND EXISTS (SELECT 1 FROM media_files f WHERE f.media_item_id = mi.id AND f.status = 'active')
-    ORDER BY mi.created_at DESC, mi.id LIMIT sqlc.arg(each)::int
-) nx
-ORDER BY nx.created_at DESC, nx.id;
 
 -- name: ListToKeep :many
 -- Which of these titles an outpost may keep, and a number that is another one when a
 -- file, a subtitle or the seek pictures change. Only for ids that came out of
--- ListSharedItems. watched: one of these people has, and none is in the middle of it.
+-- ListSharedItems.
 SELECT mi.id, mi.type,
        hashtextextended(concat_ws('|', sqlc.arg(salt)::text, mi.id,
            (SELECT string_agg(ROW(f.id, f.file_size, f.file_hash, f.container)::text, '|' ORDER BY f.id)
@@ -155,9 +133,7 @@ SELECT mi.id, mi.type,
               FROM media_files f JOIN subtitle_stream_offsets o ON o.file_id = f.id WHERE f.media_item_id = mi.id AND f.status = 'active'),
            (SELECT ROW(t.file_id, t.sprite_count, t.chapter_thumb_count, t.generated_at)::text
               FROM trickplay_status t WHERE t.item_id = mi.id AND t.status = 'done')
-       ), 0)::bigint AS hash,
-       (EXISTS (SELECT 1 FROM user_watch_state w WHERE w.media_id = mi.id AND w.user_id = ANY (sqlc.arg(people)::uuid[]) AND w.status = 'watched')
-        AND NOT EXISTS (SELECT 1 FROM user_watch_state w WHERE w.media_id = mi.id AND w.user_id = ANY (sqlc.arg(people)::uuid[]) AND w.resumable))::bool AS watched
+       ), 0)::bigint AS hash
 FROM media_items mi
 WHERE mi.id = ANY (sqlc.arg(ids)::uuid[])
   AND NOT EXISTS (SELECT 1 FROM outpost_withheld h WHERE h.link_id = sqlc.arg(link_id) AND h.library_id = mi.library_id);
@@ -212,23 +188,15 @@ UPDATE outpost_box SET lock_days = 60, contact_at = NULL, away_seconds = 0, limi
     history_sent = 0, history_heard = 0, history_repeat = 0;
 
 -- name: ClearOutpostWanted :exec
-DELETE FROM outpost_wanted WHERE user_id = $1;
+DELETE FROM outpost_wanted;
 
 -- name: AddOutpostWanted :exec
-INSERT INTO outpost_wanted (user_id, place, item_id, why)
-SELECT sqlc.arg(user_id)::uuid, (t.ord - 1)::int, t.id, w.why
-FROM unnest(sqlc.arg(items)::uuid[]) WITH ORDINALITY AS t (id, ord)
-JOIN unnest(sqlc.arg(why)::text[]) WITH ORDINALITY AS w (why, ord) ON w.ord = t.ord
-WHERE EXISTS (SELECT 1 FROM outpost_people p WHERE p.user_id = sqlc.arg(user_id)::uuid);
+INSERT INTO outpost_wanted (place, item_id)
+SELECT (t.ord - 1)::int, t.id FROM unnest(sqlc.arg(items)::uuid[]) WITH ORDINALITY AS t (id, ord);
 
 -- name: ListOutpostWanted :many
--- Only titles that are here, and that this person may (still) see.
-SELECT w.user_id, w.item_id, w.why, mi.library_id
-FROM outpost_wanted w
-JOIN users u ON u.id = w.user_id
-JOIN media_items mi ON mi.id = w.item_id AND mi.deleted_at IS NULL
-WHERE mi.labels @> ARRAY['for:' || w.user_id::text]
-ORDER BY u.parent_user_id NULLS FIRST, u.username, w.place;
+-- known: it is in the catalog here right now.
+SELECT w.item_id, (mi.id IS NOT NULL)::bool AS known FROM outpost_wanted w LEFT JOIN media_items mi ON mi.id = w.item_id AND mi.deleted_at IS NULL ORDER BY w.place;
 
 -- name: ListFilesOfTitles :many
 SELECT id, media_item_id, file_path, file_size, container, video_codec, audio_codec, resolution_w, resolution_h, bitrate, hdr_type, frame_rate,
@@ -255,8 +223,11 @@ SELECT * FROM outpost_files WHERE item_id = $1 ORDER BY file_id;
 INSERT INTO outpost_titles (item_id, remote_id) VALUES (sqlc.arg(item_id), sqlc.arg(remote_id)) ON CONFLICT DO NOTHING;
 
 -- name: SetLatestOutpostTag :exec
-UPDATE outpost_titles SET latest_tag = sqlc.arg(tag), watched = sqlc.arg(watched)
-WHERE item_id = sqlc.arg(item_id) AND (latest_tag, watched) IS DISTINCT FROM (sqlc.arg(tag), sqlc.arg(watched));
+UPDATE outpost_titles SET latest_tag = sqlc.arg(tag) WHERE item_id = sqlc.arg(item_id) AND latest_tag <> sqlc.arg(tag);
+
+-- name: SetOutpostDropped :exec
+-- These were taken off, and no others.
+UPDATE outpost_titles SET dropped = NOT dropped WHERE dropped <> (item_id = ANY (sqlc.arg(items)::uuid[]));
 
 -- name: PutOutpostFile :exec
 -- done starts again when it is another file than before. A file that was only touched on
@@ -322,7 +293,11 @@ DELETE FROM outpost_titles;
 SELECT file_id, item_id, path, size, done, used FROM outpost_files ORDER BY item_id, file_id;
 
 -- name: DropOutpostTitle :exec
-DELETE FROM outpost_titles WHERE item_id = $1;
+-- What had no room may have some now.
+WITH room AS (
+    UPDATE outpost_titles o SET retry_at = NULL, tries = 0 WHERE o.problem = 'no_room' AND o.item_id <> sqlc.arg(item_id)::uuid
+)
+DELETE FROM outpost_titles t WHERE t.item_id = sqlc.arg(item_id)::uuid;
 
 -- name: DropKeptSubtitles :exec
 WITH offsets AS (DELETE FROM subtitle_stream_offsets o USING media_files m WHERE m.id = o.file_id AND m.media_item_id = sqlc.arg(item_id))
@@ -410,7 +385,11 @@ ON CONFLICT (user_id) DO UPDATE SET daily_limit_minutes = EXCLUDED.daily_limit_m
 -- name: ListOutpostShelf :many
 -- What this outpost keeps or is about to, for its page. A title that the viewer may
 -- not see is only counted, and so is one that is gone from the main server for now.
+-- watched: by the viewer. What others have watched is theirs to know.
 SELECT t.item_id, EXISTS (SELECT 1 FROM outpost_here h WHERE h.item_id = t.item_id) AS kept, t.problem, t.kept_at,
+       EXISTS (SELECT 1 FROM outpost_wanted w WHERE w.item_id = t.item_id) AS picked, t.dropped,
+       (mi.id IS NULL OR mi.deleted_at IS NOT NULL)::bool AS gone, t.remote_id,
+       EXISTS (SELECT 1 FROM user_watch_state w WHERE w.user_id = sqlc.arg(viewer)::uuid AND w.media_id = t.item_id AND w.status = 'watched') AS watched,
        COALESCE(mi.title, '')::text AS title, COALESCE(mi.type, '')::text AS type, mi.year, mi.index, p.index AS parent_index, COALESCE(g.title, p.title, '')::text AS parent_title,
        (mi.deleted_at IS NULL AND COALESCE(media_item_labels_permitted(mi.labels, mi.parent_id, sqlc.arg(blocked)::text[], sqlc.arg(allowed)::text[]), false) AND mi.id IS NOT NULL)::bool AS visible,
        COALESCE((SELECT sum(f.size) FROM outpost_files f WHERE f.item_id = t.item_id AND (f.used OR NOT t.kept)), 0)::bigint AS size,
@@ -437,6 +416,24 @@ JOIN media_items mi ON mi.id = x.id AND mi.deleted_at IS NULL AND mi.type IN ('m
 LEFT JOIN outpost_here h ON h.item_id = mi.id
 WHERE media_item_labels_permitted(mi.labels, mi.parent_id, sqlc.arg(blocked)::text[], sqlc.arg(allowed)::text[]);
 
+-- name: CountKeptUnderEach :many
+-- The same for several titles, without looking at who may see what.
+SELECT a.id::uuid AS id, count(mi.id)::int AS total, count(h.item_id)::int AS kept
+FROM unnest(sqlc.arg(ids)::uuid[]) AS a (id)
+CROSS JOIN LATERAL (
+    SELECT mi.id FROM media_items mi WHERE mi.id = a.id
+    UNION SELECT c.id FROM media_items c WHERE c.parent_id = a.id
+    UNION SELECT g.id FROM media_items c JOIN media_items g ON g.parent_id = c.id WHERE c.parent_id = a.id
+) x
+JOIN media_items mi ON mi.id = x.id AND mi.deleted_at IS NULL AND mi.type IN ('movie', 'episode', 'track', 'music_video')
+LEFT JOIN outpost_here h ON h.item_id = mi.id
+GROUP BY a.id;
+
 -- name: GetRemoteID :one
 -- What a title is called on the main server.
 SELECT i.remote_id, mi.type FROM link_items i JOIN media_items mi ON mi.id = i.item_id WHERE i.item_id = $1;
+
+-- name: ListRemoteIDs :many
+-- The same for titles that may be gone from the catalog, as long as they are on the disk.
+SELECT i.item_id, i.remote_id FROM link_items i WHERE i.item_id = ANY (sqlc.arg(ids)::uuid[])
+UNION SELECT t.item_id, t.remote_id FROM outpost_titles t WHERE t.item_id = ANY (sqlc.arg(ids)::uuid[]);

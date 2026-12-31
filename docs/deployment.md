@@ -1024,8 +1024,8 @@ Back up the database first (see [Database backups](#database-backups)).
 
 ### v3.2.x → v3.3.0
 
-1. **Back up** the database (above), and keep that backup. Seven migrations,
-   00076 to 00082, add empty tables and columns for linked servers and outposts, and triggers
+1. **Back up** the database (above), and keep that backup. Eight migrations,
+   00076 to 00083, add empty tables and columns for linked servers and outposts, and triggers
    that do nothing for people without an outpost. They run the
    way migrations always do in your install and take a moment. You can go back to v3.2.1 if you
    need to; the tables don't disturb it (not with the full server from the

@@ -10,6 +10,7 @@ titles, also when the internet is down. How it works inside is in
 | Runs | At your place | In their home |
 | Has an admin | Yes, you | No |
 | Accounts | All | Theirs, and their profiles |
+| Picks what is copied to it | | One of them, who looks after it |
 | Port to open in the router | None, if it has a web address (https://…) | None |
 
 ## On your server
@@ -60,29 +61,36 @@ Don't turn an existing server into an outpost: use a new, empty one.
 
 ## What it keeps
 
-The box fetches files by itself, as originals, and in this order for each person:
+**Only what is picked for it.** Nothing is copied by itself. The person who looks after the
+box picks, with "Keep at home":
 
-1. what they pinned: "Always keep at home" on a film, show, season, episode or album. On
-   your server the same button is there for people with an outpost, on playlists too
-2. what they are in the middle of
-3. the next three episodes of every show they watch
-4. their watchlist, films first; of a show the first three episodes
-5. the newest titles of libraries that they tick on the page "At home"
+- on the box: on the page of a film, a show, a season, an episode or an album, which also
+  says how big it is, or in the ⋯ menu of a library
+- on your server, signed in with the same account: "Keep on" and the name of the box, on
+  playlists too
 
-People take turns, so nobody's long list crowds out the others. A title that needs more
-than a quarter of the space is kept only if it's pinned. When the disk is full, first
-goes what they have watched, then what nobody wants any more; never what is playing, and
-never what is pinned, unless you allow the box less space than the pins take. If a title has
-several versions, the box keeps the best one that the TVs in that home can play from it. It
-gets to know them when they are used there, and then changes versions where that helps.
+What is picked is copied as original files, the newest pick first, and **stays until it's
+removed**, also when it has been watched. A whole show includes the episodes that come
+later, and a playlist what is added to it. To have only what is there now, pick seasons or
+episodes. What is taken out of a playlist stays on the box, marked as "Not picked any more".
+
+"Remove from this box" on the page "At home" deletes the files there as soon as nobody is
+watching them, but for what another pick covers. Only that is ever deleted. If a pick gets
+lost some other way, with a restored backup of your server for example, the copies stay, and
+the page says which. When the disk is full, nothing is deleted for a new pick: it waits, and
+the page says so. Only if whoever looks after the box allows it less space than the picks take,
+some of them go. If a title has several versions, the box keeps the best one that the TVs in
+that home can play from it. It gets to know them when they are used there, and then changes
+versions where that helps.
 
 Files that are missing on your server for a while, with an unplugged drive for example, stay
 on the box until your server gives them up.
 
-**The page "At home"** on the box shows what is kept and what comes next, how long the
+**The page "At home"** on the box shows what is kept and what is being copied, how long the
 rest will take, and which titles won't play on which TV without internet. Whoever looks
-after the box sets there how much space it may use, at which hours it copies and how fast,
-gives the TVs names, and can disconnect it.
+after the box has the list of picks there, sets how much space it may use, at which hours it
+copies and how fast, gives the TVs names, and can disconnect it. If somebody else looks after
+it later, they take over the picks, but not playlists, which are somebody's own.
 
 **Everything else plays from your server** while the box is online. The TV doesn't notice:
 it talks to the box, and the box fetches the film. That takes your upload, as for anybody
@@ -96,7 +104,7 @@ returns when the connection does.
 
 **Fill it at your place first.** Originals are big: 1 TB takes about 3 hours on your own
 network and almost 5 days over an upload of 20 Mbit/s. Set the box up next to your server,
-let it copy, then carry it home.
+pick, let it copy, then carry it home.
 
 ### The disk
 
@@ -139,8 +147,6 @@ film at home, and go on with it on your phone somewhere else.
 - **Without internet** everything goes on. When the connection is back, the two are put
   together: for each title the later one counts, whether that was at home or elsewhere.
   Titles added to the same playlist on both sides are all on it.
-- **What is kept moves on** with what was watched at home: the next episodes come by
-  themselves.
 - **Trakt, Last.fm and ListenBrainz** hear of it from your server, with the time it was
   watched, also when that was days ago. (Last.fm takes nothing older than two weeks.)
   They are linked there, not on the box.

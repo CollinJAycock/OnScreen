@@ -1053,6 +1053,9 @@ re-read the real admin's session.
   server, and a symbolic link in a library folder is followed only to the file that the
   scan found media in, as for streams. A copy that is cut short goes on only if the file is
   still the same one, and is compared with the original at the end.
+- **Only the person who looks after a box picks what it keeps.** The main server checks
+  that for each change, whether it comes from the box or from its own pages, and that they
+  may see the title. What somebody has watched isn't shown to them.
 - **What is kept is checked like any library file:** the same limits, labels and tokens
   apply when it is played. When a title, a library or a person's access is taken away, it
   is deleted from the box as soon as that is known, and that person's streams end. After
