@@ -3,8 +3,10 @@
   import { onMount } from 'svelte';
   import { authApi, settingsApi, api } from '#lib/api.ts';
   import { t, i18n } from '#lib/i18n/index.svelte.ts';
+  import OutpostSetup from '#lib/components/OutpostSetup.svelte';
 
   let ready = false; // false until we confirm setup is still needed
+  let outpost = false; // a box in a household's home: a setup code, no admin account
   let step = 1; // 1 = create account, 2 = enrichment keys (optional), 3 = done
 
   onMount(async () => {
@@ -14,6 +16,7 @@
         goto('/login');
         return;
       }
+      outpost = !!status.outpost;
     } catch {
       // If the endpoint fails, allow setup to proceed
     }
@@ -94,6 +97,9 @@
       <h1>OnScreen</h1>
     </div>
 
+    {#if outpost}
+      <OutpostSetup onready={() => goto('/login')} />
+    {:else}
     <div class="steps">
       <div class="step" class:active={step === 1} class:done={step > 1}>
         <span class="step-dot">{step > 1 ? '✓' : '1'}</span>
@@ -181,6 +187,7 @@
         <p class="step-desc">{#each $i18n.rich('setup.doneDesc', { path: $i18n('setup.librariesPath') }) as seg}{#if seg.param}<strong>{seg.text}</strong>{:else}{seg.text}{/if}{/each}</p>
         <button class="btn-primary" on:click={finish}>{$i18n('setup.goToDashboard')}</button>
       </div>
+    {/if}
     {/if}
   </div>
 </div>

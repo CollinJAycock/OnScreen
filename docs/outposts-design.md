@@ -1,7 +1,8 @@
 # Outposts: design
 
-Status: **draft 3, 2026-12-30.** All seven questions are
-[decided](#decisions). Being built: phase 0, on `claude/link-2-browse`.
+Status: **draft 3, 2026-12-30.** All questions are [decided](#decisions). Phase 0
+is in main, and phase 1 is built: [outposts.md](outposts.md) is the guide. Next:
+phase 2, keeping and playing.
 
 An outpost is a small OnScreen server in someone's home. It belongs to one
 **household** with accounts on your server, and keeps part of what they can
@@ -129,11 +130,19 @@ goes for the PINs of profiles. The hash stored on the main server never leaves
 it.
 
 - Only accounts on the list can sign in, and their profiles.
-- Whoever signs in with two-factor or through a provider (Google, SAML) pairs
-  the TV with a code while online. It stays signed in after that.
+- Two-factor sign-in works while online: the main server checks both steps. Whoever
+  signs in through a provider (Google, SAML) uses a code, on the TV or in the browser,
+  and approves it on the main server. Both stay signed in after that, offline too.
 - TVs stay signed in for 30 days after last use, as today, offline too.
 - History, favorites and ratings stay private to each account, as on the main
   server.
+- **Sign-ins must survive a wrong clock.** A sign-in is valid from the moment it is
+  made, for 30 days. A small box often starts with an old date and puts it right
+  once it has internet, which can be a jump of weeks: a step back makes a sign-in
+  "not valid yet", and a big step forward ends it. So on an outpost they go by how
+  long the box has been running as well. Seen on 2026-12-30: a step back of one
+  second was enough for a refusal. (Not covered: a box that was off for more than 30
+  days, starts without internet, and is restarted before it gets the right time.)
 - A changed password, a new rating limit or a closed account reaches the
   outpost when it's next online. When someone moves out, the admin takes their
   account off, and their data on the box is deleted.
@@ -254,7 +263,7 @@ Each is its own pull request, off by default until all of them are in.
 
 | Phase | Contents | Size |
 |---|---|---|
-| **0. Linked servers, phase 2** | The catalog copy. In progress on `claude/link-2-browse`: up to date with main since 2026-12-30, and its tests pass. Still to do: two whole servers end to end, and a security review | L |
+| **0. Linked servers, phase 2** | The catalog copy. In main since 2026-12-30 (#447) | L |
 | **1. Pair** | The outpost setting and its first page, a link with a list of accounts, the catalog with who may see what, signing in on- and offline | L |
 | **2. Keep and play** | The lists, taking turns, copying, space, playing from the box, the check for each TV, lists while offline | L |
 | **3. History** | Both ways, clocks, scrobbles, limits | M |
@@ -287,10 +296,18 @@ finished along the way.
 
 ## Not known yet
 
-- Whether PostgreSQL stays small enough on a Raspberry Pi with a large catalog.
+- Whether PostgreSQL stays small enough on a Raspberry Pi with a large catalog. On a
+  PC, 64,000 titles labelled for a household of four open a library in 78 ms (12 ms
+  without labels) and page 1,000 of it in 152 ms.
 - Whether converting on Intel's graphics works in our image. The drivers are in
   it since v3.1, but haven't been tried on hardware.
 - Which TV apps need the internet for anything else when they start.
 - Amazon's rules: the Fire TV app hides linked libraries, because they come from
-  a third party. An outpost has the household's own server behind it, so this may
-  not apply. To be checked before phase 1.
+  a third party. On an outpost it shows them, as it shows the same titles when it is
+  connected to the main server directly: they come from the household's own server.
+  Amazon hasn't been asked.
+- Before anything plays, in phase 2: the viewing hours of children have to reach the
+  outpost, and playing has to end where access does (segment tokens). The admin should
+  see when an outpost couldn't take over a change, and when it last did.
+- A jump of the clock ends what Valkey keeps for a limited time, such as a running
+  conversion. To be looked at in phase 2, with a film playing.

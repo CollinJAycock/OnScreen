@@ -18,7 +18,7 @@
   // Authorise stays disabled until they are on screen: a mistyped PIN (or one
   // of the codes someone else is holding) would otherwise authorise a
   // stranger's device with nothing shown to give it away.
-  let pending: { ip?: string; user_agent?: string; requested_at?: string } | null = null;
+  let pending: { ip?: string; user_agent?: string; requested_at?: string; outpost?: string } | null = null;
   // The PIN that /auth/pair/pending answered 404 for, so the page can say so.
   let unknownPin = '';
   // The PIN whose lookup failed for any other reason (rate limited, server
@@ -177,6 +177,9 @@
           <div class="attest">
             <strong>{$i18n('pair.aboutTo')}</strong>
             <dl>
+              {#if pending.outpost}
+                <dt>{$i18n('pair.onOutpost')}</dt><dd>{pending.outpost}</dd>
+              {/if}
               {#if hintedDevice}
                 <dt>{$i18n('pair.claimsToBe')}</dt><dd>{hintedDevice}</dd>
               {/if}

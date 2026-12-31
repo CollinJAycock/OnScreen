@@ -1144,6 +1144,9 @@ export class ApiClient {
    *  pre-session auth steps (TOTP verify) where a 401 means "wrong
    *  code, retry", not "session dead, bounce to /login". */
   postNoRefresh = <T>(path: string, body?: unknown) => this.request<T>('POST', path, body, false);
+  /** GET with a one-time token in place of the session, and no refresh. */
+  getWithBearer = <T>(path: string, token: string) =>
+    this.request<T>('GET', path, undefined, false, undefined, { Authorization: `Bearer ${token}` });
   put = <T>(path: string, body?: unknown) => this.request<T>('PUT', path, body);
   patch = <T>(path: string, body?: unknown) => this.request<T>('PATCH', path, body);
   del = (path: string, body?: unknown) => this.request<void>('DELETE', path, body);
@@ -1316,7 +1319,8 @@ async function captureTokens(pair: TokenPair): Promise<TokenPair> {
 }
 
 export const authApi = {
-  setupStatus: () => api.get<{ setup_required: boolean }>('/setup/status'),
+  /** outpost: a small server in a household's home, set up with a code. */
+  setupStatus: () => api.get<{ setup_required: boolean; outpost?: boolean }>('/setup/status'),
   login: async (username: string, password: string) => {
     // postNoRefresh, NOT post: on the login endpoint a 401 means "wrong
     // credentials — show the error", not "session expired, silently refresh".
@@ -1375,6 +1379,15 @@ export const authApi = {
   forgotPasswordEnabled: () => api.get<{ enabled: boolean }>('/auth/forgot-password/enabled'),
   forgotPassword: (email: string) => api.post<{ message: string }>('/auth/forgot-password', { email }),
   resetPassword: (token: string, password: string) => api.post<{ message: string }>('/auth/reset-password', { token, password }),
+  // This browser signs in with a code that somebody approves elsewhere (on an
+  // outpost). on_main: the code can be approved on the main server too.
+  startPair: () =>
+    api.postNoRefresh<{ pin: string; device_token: string; poll_after: number; on_main?: boolean }>('/auth/pair/code', { web: true }),
+  /** null while nobody approved it; throws PAIR_EXPIRED when it is over. */
+  pollPair: async (deviceToken: string): Promise<TokenPair | null> => {
+    const r = await api.getWithBearer<TokenPair | { status: string }>('/auth/pair/poll', deviceToken);
+    return 'access_token' in r ? captureTokens(r) : null;
+  },
   // Native client device pairing.
   claimPair: (pin: string, device_name?: string) =>
     api.post<{ status: string; device_name: string }>('/auth/pair/claim', { pin, device_name }),
@@ -1382,7 +1395,7 @@ export const authApi = {
   // the confirmation screen can describe what is being authorised rather than
   // showing a bare six-digit number. Returns 404 for an unknown or spent code.
   pendingPair: (pin: string) =>
-    api.get<{ ip?: string; user_agent?: string; requested_at?: string }>(
+    api.get<{ ip?: string; user_agent?: string; requested_at?: string; outpost?: string }>(
       `/auth/pair/pending?pin=${encodeURIComponent(pin)}`
     )
 };
@@ -2897,6 +2910,56 @@ export const linksApi = {
     api.put<LinkSharingView>(`/admin/links/${id}/shares`, { libraries }),
   addLibrary: (id: string, library: string, name = '') =>
     api.post<{ library_id: string }>(`/admin/links/${id}/libraries`, { id: library, name }),
+};
+
+/** An account of a household; its profiles come with it. */
+export interface OutpostAccount {
+  id: string;
+  username: string;
+  profiles: number;
+  /** Looks after the box in the home. */
+  caretaker: boolean;
+  /** An admin of this server; only said about who can be picked. */
+  admin?: boolean;
+}
+
+/** A small server of this one in a household's home. */
+export type Outpost = LinkedServer & { accounts: OutpostAccount[] };
+
+export interface OutpostsView {
+  /** An outpost could reach this server, so a setup code can be made. */
+  ready: boolean;
+  outposts: Outpost[];
+  codes: (LinkInvite & { accounts: OutpostAccount[] })[];
+  /** Who can be on an outpost: accounts, not profiles. */
+  people: OutpostAccount[];
+}
+
+export interface Household {
+  accounts: string[];
+  caretaker: string | null;
+}
+
+/** On an outpost: how far its setup is. */
+export interface OutpostStatus {
+  state: 'new' | 'connecting' | 'copying' | 'ready';
+  main?: string;
+  problem?: LinkProblem;
+  /** The main server that removed this outpost. */
+  ended?: string;
+}
+
+export const outpostApi = {
+  status: () => api.get<OutpostStatus>('/outpost/status'),
+  connect: (body: { code: string; name?: string; address?: string }) => api.post<OutpostStatus>('/outpost/connect', body),
+};
+
+export const outpostsApi = {
+  get: () => api.get<OutpostsView>('/admin/outposts'),
+  createCode: (household: Household) => api.post<LinkInvite & { code: string }>('/admin/outposts/codes', household),
+  withdrawCode: (id: string) => api.delete(`/admin/outposts/codes/${id}`),
+  update: (id: string, body: { label?: string } & Partial<Household>) => api.patch<Outpost>(`/admin/outposts/${id}`, body),
+  remove: (id: string) => api.delete(`/admin/outposts/${id}`),
 };
 
 // ── Filesystem browser ────────────────────────────────────────────────────────

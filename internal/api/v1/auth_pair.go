@@ -7,16 +7,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/time/rate"
 
 	"github.com/onscreen/onscreen/internal/api/middleware"
 	"github.com/onscreen/onscreen/internal/api/respond"
 	"github.com/onscreen/onscreen/internal/audit"
+	"github.com/onscreen/onscreen/internal/linkshare"
 )
 
 // PairStore is the small key/value contract the pairing flow needs. Backed
@@ -82,7 +86,18 @@ type pairRecord struct {
 	// Room TV lost its link, go to /pair and enter 481920" — with nothing on
 	// screen to contradict the story. Surfacing the requesting IP and client
 	// lets a user notice that the request came from somewhere they are not.
-	RequestIP   string    `json:"request_ip,omitempty"`
+	RequestIP string `json:"request_ip,omitempty"`
+	// Outpost: on the main server, the outpost that asked for the code, and what
+	// it is called. Such a code signs somebody in there, and never here.
+	Outpost     uuid.UUID `json:"outpost,omitzero"`
+	OutpostName string    `json:"outpost_name,omitempty"`
+	// MainToken: on an outpost, what to ask the main server with whether
+	// somebody approved the code there.
+	MainToken string `json:"main_token,omitempty"`
+	// ApprovedOnMain: that is where it was approved.
+	ApprovedOnMain bool `json:"approved_on_main,omitempty"`
+	// Web: a browser asked, and is signed in with cookies.
+	Web         bool      `json:"web,omitempty"`
 	UserAgent   string    `json:"user_agent,omitempty"`
 	RequestedAt time.Time `json:"requested_at,omitempty"`
 }
@@ -102,6 +117,35 @@ type PairHandler struct {
 	issuer PairTokenIssuer
 	logger *slog.Logger
 	audit  *audit.Logger
+	main   MainPairing // on an outpost
+	// member reports whether an account is one of an outpost's people.
+	member func(ctx context.Context, outpost, user uuid.UUID) (bool, error)
+	// live reports whether a sign-in still stands.
+	live func(ctx context.Context, user, session uuid.UUID) (bool, error)
+
+	mu     sync.Mutex
+	limits map[uuid.UUID]*rate.Limiter // codes for each outpost
+}
+
+// MainPairing is how an outpost gets codes that can be approved on its main server
+// too: accounts that sign in through a provider have no password to enter here.
+// *linkshare.Syncer satisfies it.
+type MainPairing interface {
+	StartPairing(ctx context.Context, device, ip string) (pin, token string, err error)
+	PollPairing(ctx context.Context, token string) (uuid.UUID, error)
+}
+
+// OnOutpost makes codes that the main server knows as well, while it can be reached.
+func (h *PairHandler) OnOutpost(m MainPairing) *PairHandler {
+	h.main = m
+	return h
+}
+
+// WithHousehold lets this server's outposts ask for codes. member reports whether an
+// account is one of an outpost's people, and live whether a sign-in still stands.
+func (h *PairHandler) WithHousehold(member func(ctx context.Context, outpost, user uuid.UUID) (bool, error), live func(ctx context.Context, user, session uuid.UUID) (bool, error)) *PairHandler {
+	h.member, h.live = member, live
+	return h
 }
 
 // NewPairHandler constructs a PairHandler.
@@ -123,68 +167,170 @@ func (h *PairHandler) WithAudit(a *audit.Logger) *PairHandler {
 // No auth required — the native client (TV, phone) calls this on its own to
 // kick off pairing. Returns a 6-digit PIN to display on screen plus an
 // opaque device_token the client uses to poll.
+//
+// The body is optional: {"web": true} from a browser, which Poll then signs in with
+// cookies. On an outpost, on_main says that the code can be approved on the main
+// server too.
 func (h *PairHandler) CreateCode(w http.ResponseWriter, r *http.Request) {
-	deviceToken := uuid.NewString()
-	expires := time.Now().Add(pairCodeTTL)
-
-	// Retry on PIN collision; with ~10⁶ PINs and 10-min TTL collisions are
-	// rare but not impossible on a busy server.
-	var pin string
+	var body struct {
+		Web bool `json:"web"`
+	}
+	// Apps send no body, or an empty one.
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&body)
 	rec := pairRecord{
-		Status:      pairStatusOpen,
-		ExpiresAt:   expires,
-		RequestIP:   audit.ClientIP(r),
-		UserAgent:   truncate(r.UserAgent(), 200),
-		RequestedAt: time.Now(),
+		RequestIP: audit.ClientIP(r),
+		UserAgent: truncate(r.UserAgent(), 200),
+		Web:       body.Web,
 	}
-	for i := 0; i < pairPINMaxTry; i++ {
-		candidate, err := pinSource()
-		if err != nil {
-			h.logger.ErrorContext(r.Context(), "pair: generate pin", "err", err)
-			respond.InternalError(w, r)
-			return
-		}
-		// Reserve the PIN in ONE atomic step. The old Get-then-Set let a code
-		// created in the gap overwrite a live PIN's reverse index, re-pointing
-		// the PIN another TV is showing at a different device token.
-		ok, err := h.store.SetNX(r.Context(), pairKeyPIN+candidate, deviceToken, pairCodeTTL)
-		if err != nil {
-			h.logger.ErrorContext(r.Context(), "pair: store reserve pin", "err", err)
-			respond.InternalError(w, r)
-			return
-		}
-		if ok {
-			pin = candidate
-			break
+	var pin string
+	if h.main != nil {
+		var err error
+		if pin, rec.MainToken, err = h.main.StartPairing(r.Context(), rec.UserAgent, rec.RequestIP); err != nil || !validPIN(pin) {
+			h.logger.InfoContext(r.Context(), "pair: no code from the main server; this one can be approved here only", "err", err)
+			pin, rec.MainToken = "", ""
 		}
 	}
-	if pin == "" {
+	deviceToken, rec, err := h.create(r.Context(), rec, pin)
+	if errors.Is(err, errPairBusy) {
 		h.logger.ErrorContext(r.Context(), "pair: pin space exhausted")
 		respond.Fail(w, r, http.StatusServiceUnavailable, "PAIR_BUSY", "error.pair.busy", nil)
 		return
 	}
-
-	rec.PIN = pin
-	body, err := json.Marshal(rec)
 	if err != nil {
-		_ = h.store.Del(r.Context(), pairKeyPIN+pin)
+		h.logger.ErrorContext(r.Context(), "pair: create code", "err", err)
 		respond.InternalError(w, r)
 		return
 	}
-	if err := h.store.Set(r.Context(), pairKeyDev+deviceToken, string(body), pairCodeTTL); err != nil {
-		// Release the PIN we reserved.
-		_ = h.store.Del(r.Context(), pairKeyPIN+pin)
-		h.logger.ErrorContext(r.Context(), "pair: store set dev", "err", err)
-		respond.InternalError(w, r)
-		return
-	}
-
 	respond.Created(w, r, map[string]any{
-		"pin":          pin,
+		"pin":          rec.PIN,
 		"device_token": deviceToken,
-		"expires_at":   expires,
+		"expires_at":   rec.ExpiresAt,
 		"poll_after":   2, // seconds — hint for client polling cadence
+		"on_main":      rec.MainToken != "",
 	})
+}
+
+var errPairBusy = errors.New("pair: no free code")
+
+// create stores a new pending record under a code: pin, or one of its own if that is
+// empty or taken.
+func (h *PairHandler) create(ctx context.Context, rec pairRecord, pin string) (string, pairRecord, error) {
+	deviceToken := uuid.NewString()
+	rec.Status, rec.RequestedAt = pairStatusOpen, time.Now()
+	rec.ExpiresAt = rec.RequestedAt.Add(pairCodeTTL)
+
+	// Retry on PIN collision; with ~10⁶ PINs and 10-min TTL collisions are
+	// rare but not impossible on a busy server.
+	for i := 0; i < pairPINMaxTry && rec.PIN == ""; i++ {
+		candidate := pin
+		if i > 0 || candidate == "" {
+			var err error
+			if candidate, err = pinSource(); err != nil {
+				return "", rec, fmt.Errorf("generate pin: %w", err)
+			}
+			rec.MainToken = "" // the main server doesn't know this one
+		}
+		// Reserve the PIN in ONE atomic step. The old Get-then-Set let a code
+		// created in the gap overwrite a live PIN's reverse index, re-pointing
+		// the PIN another TV is showing at a different device token.
+		ok, err := h.store.SetNX(ctx, pairKeyPIN+candidate, deviceToken, pairCodeTTL)
+		if err != nil {
+			return "", rec, fmt.Errorf("reserve pin: %w", err)
+		}
+		if ok {
+			rec.PIN = candidate
+		}
+	}
+	if rec.PIN == "" {
+		return "", rec, errPairBusy
+	}
+	body, err := json.Marshal(rec)
+	if err == nil {
+		err = h.store.Set(ctx, pairKeyDev+deviceToken, string(body), pairCodeTTL)
+	}
+	if err != nil {
+		_ = h.store.Del(ctx, pairKeyPIN+rec.PIN) // release the one we reserved
+		return "", rec, fmt.Errorf("store code: %w", err)
+	}
+	return deviceToken, rec, nil
+}
+
+// record reads what a device token stands for.
+func (h *PairHandler) record(ctx context.Context, deviceToken string) (rec pairRecord, err error) {
+	raw, err := h.store.Get(ctx, pairKeyDev+deviceToken)
+	if err != nil {
+		return rec, err
+	}
+	return rec, json.Unmarshal([]byte(raw), &rec)
+}
+
+// An outpost gets at most this many codes: as many at once, and one more each
+// interval. So a box that somebody tampered with can't use up the codes.
+const (
+	outpostCodes        = 20
+	outpostCodeInterval = 30 * time.Second
+)
+
+var errTooManyCodes = errors.New("pair: this outpost asked for too many codes")
+
+// StartOutpostPairing makes a code that signs somebody in on an outpost once they
+// approve it on this server; see linkshare.Pairing.
+func (h *PairHandler) StartOutpostPairing(ctx context.Context, outpost uuid.UUID, name, device, ip string) (pin, token string, err error) {
+	h.mu.Lock()
+	l := h.limits[outpost]
+	if l == nil {
+		if h.limits == nil {
+			h.limits = map[uuid.UUID]*rate.Limiter{}
+		}
+		l = rate.NewLimiter(rate.Every(outpostCodeInterval), outpostCodes)
+		h.limits[outpost] = l
+	}
+	h.mu.Unlock()
+	if !l.Allow() {
+		return "", "", errTooManyCodes
+	}
+	token, rec, err := h.create(ctx, pairRecord{Outpost: outpost, OutpostName: name, UserAgent: truncate(device, 200), RequestIP: truncate(ip, 64)}, "")
+	return rec.PIN, token, err
+}
+
+// PollOutpostPairing returns who approved such a code; see linkshare.Pairing.
+func (h *PairHandler) PollOutpostPairing(ctx context.Context, outpost uuid.UUID, token string) (uuid.UUID, error) {
+	rec, err := h.record(ctx, token)
+	switch {
+	case errors.Is(err, ErrPairNotFound), err == nil && (rec.Outpost == uuid.Nil || rec.Outpost != outpost):
+		return uuid.Nil, linkshare.ErrPairingOver
+	case err != nil:
+		return uuid.Nil, err
+	case rec.Status != pairStatusDone:
+		return uuid.Nil, nil
+	}
+	user, err := uuid.Parse(rec.UserID)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	// The sign-in that approved it may have been ended since, as a stolen one.
+	by, err := uuid.Parse(rec.ClaimedBySession)
+	if err != nil || h.live == nil {
+		return uuid.Nil, linkshare.ErrPairingOver
+	}
+	if ok, err := h.live(ctx, user, by); err != nil {
+		return uuid.Nil, err
+	} else if !ok {
+		h.logger.WarnContext(ctx, "pair: the session that approved an outpost's code is gone", "user_id", user, "claimed_by_session", by)
+		return uuid.Nil, linkshare.ErrPairingOver
+	}
+	// Once: whoever asks again gets ErrPairingOver.
+	return user, h.store.Del(ctx, pairKeyDev+token, pairKeyPIN+rec.PIN)
+}
+
+// askMain looks whether a code of an outpost was approved on the main server, and
+// marks the record then.
+func (h *PairHandler) askMain(ctx context.Context, rec *pairRecord) {
+	user, err := h.main.PollPairing(ctx, rec.MainToken)
+	if err != nil || user == uuid.Nil {
+		return // it can still be approved here
+	}
+	rec.Status, rec.UserID, rec.ClaimedBySession = pairStatusDone, user.String(), ""
 }
 
 // Poll handles GET /api/v1/auth/pair/poll.
@@ -229,6 +375,22 @@ func (h *PairHandler) Poll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if rec.Outpost != uuid.Nil {
+		// It signs somebody in on that outpost, which asks over its link.
+		respond.Fail(w, r, http.StatusGone, "PAIR_EXPIRED", "error.pair.expiredOrUsed", nil)
+		return
+	}
+	if rec.Status != pairStatusDone && h.main != nil && rec.MainToken != "" {
+		h.askMain(r.Context(), &rec)
+		// Kept, since the main server says it only once and the account may still
+		// be on its way here.
+		if rec.Status == pairStatusDone {
+			rec.ApprovedOnMain, rec.ExpiresAt = true, time.Now().Add(pairClaimTTL)
+			if body, err := json.Marshal(rec); err == nil {
+				_ = h.store.Set(r.Context(), pairKeyDev+deviceToken, string(body), pairClaimTTL)
+			}
+		}
+	}
 	if rec.Status != pairStatusDone {
 		respond.JSON(w, r, http.StatusAccepted, map[string]any{
 			"status":     rec.Status,
@@ -250,6 +412,11 @@ func (h *PairHandler) Poll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	pair, err := h.issuer(r.Context(), uid, claimedBy)
+	if err != nil && rec.ApprovedOnMain && r.Context().Err() == nil {
+		h.logger.InfoContext(r.Context(), "pair: approved on the main server; the account isn't here yet", "user_id", uid, "err", err)
+		respond.JSON(w, r, http.StatusAccepted, map[string]any{"status": pairStatusOpen, "expires_at": rec.ExpiresAt})
+		return
+	}
 	if err != nil {
 		if errors.Is(err, ErrPairClaimRevoked) {
 			// The sign-in that authorised this device was signed out or burned
@@ -269,6 +436,14 @@ func (h *PairHandler) Poll(w http.ResponseWriter, r *http.Request) {
 	// One-shot: delete both keys so the same device_token can't redeem twice.
 	_ = h.store.Del(r.Context(), pairKeyDev+deviceToken, pairKeyPIN+rec.PIN)
 
+	if rec.ApprovedOnMain && h.audit != nil { // Claim, which logs it otherwise, ran there
+		h.audit.Log(r.Context(), &uid, audit.ActionLoginSuccess, pair.Username, map[string]any{
+			"method": "device_pair", "approved_on": "main_server", "device_ip": rec.RequestIP, "device_agent": rec.UserAgent,
+		}, audit.ClientIP(r))
+	}
+	if rec.Web {
+		setAuthCookies(w, r, pair)
+	}
 	respond.Success(w, r, pair)
 }
 
@@ -324,6 +499,7 @@ func (h *PairHandler) Pending(w http.ResponseWriter, r *http.Request) {
 		"ip":           rec.RequestIP,
 		"user_agent":   rec.UserAgent,
 		"requested_at": rec.RequestedAt,
+		"outpost":      rec.OutpostName, // empty: a device of this server
 	})
 }
 
@@ -393,6 +569,21 @@ func (h *PairHandler) Claim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if rec.Outpost != uuid.Nil {
+		ok := false
+		if h.member != nil {
+			if ok, err = h.member(r.Context(), rec.Outpost, claims.UserID); err != nil {
+				h.logger.ErrorContext(r.Context(), "pair: read a household", "err", err)
+				respond.InternalError(w, r)
+				return
+			}
+		}
+		if !ok {
+			respond.Fail(w, r, http.StatusForbidden, "PAIR_NOT_HOUSEHOLD", "outposts.notHousehold", map[string]any{"name": rec.OutpostName})
+			return
+		}
+	}
+
 	rec.Status = pairStatusDone
 	rec.UserID = claims.UserID.String()
 	// The device's session will descend from this sign-in: if it turns out
@@ -420,14 +611,17 @@ func (h *PairHandler) Claim(w http.ResponseWriter, r *http.Request) {
 	// authorised it and what the requesting device looked like, so "when did
 	// this device get access, and from where" is answerable after the fact.
 	if h.audit != nil {
-		h.audit.Log(r.Context(), &claims.UserID, audit.ActionLoginSuccess, claims.UserID.String(),
-			map[string]any{
-				"method":         "device_pair",
-				"device_name":    rec.DeviceName,
-				"device_ip":      rec.RequestIP,
-				"device_agent":   rec.UserAgent,
-				"code_requested": rec.RequestedAt,
-			}, audit.ClientIP(r))
+		detail := map[string]any{
+			"method":         "device_pair",
+			"device_name":    rec.DeviceName,
+			"device_ip":      rec.RequestIP,
+			"device_agent":   rec.UserAgent,
+			"code_requested": rec.RequestedAt,
+		}
+		if rec.Outpost != uuid.Nil {
+			detail["outpost"] = rec.OutpostName
+		}
+		h.audit.Log(r.Context(), &claims.UserID, audit.ActionLoginSuccess, claims.UserID.String(), detail, audit.ClientIP(r))
 	}
 
 	respond.Success(w, r, map[string]any{

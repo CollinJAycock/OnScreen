@@ -7,11 +7,14 @@
 -- name: ListLinkShares :many
 SELECT * FROM link_shares WHERE link_id = $1 ORDER BY created_at, library_id;
 
+-- name: RenameLinkedLibrary :exec
+UPDATE libraries SET name = sqlc.arg(name), updated_at = now() WHERE id = sqlc.arg(id) AND link_id IS NOT NULL;
+
 -- name: LockActiveLink :one
 -- Before the shares of a link are replaced: no rows when it has ended. It can't
 -- end until they are saved, so nothing is left behind for the next time the two
 -- are linked. (Ending one locks the link and then its shares, in that order too.)
-SELECT id FROM links WHERE id = $1 AND status = 'active' FOR SHARE;
+SELECT id, kind FROM links WHERE id = $1 AND status = 'active' FOR SHARE;
 
 -- name: DeleteLinkShares :exec
 DELETE FROM link_shares WHERE link_id = $1;
@@ -34,12 +37,15 @@ WHERE l.deleted_at IS NULL AND l.link_id IS NULL AND l.type IN ('movie', 'show',
 ORDER BY l.name, l.id;
 
 -- name: ListSharedLibraries :many
--- What a linked server is offered.
-SELECT l.id, l.name, l.type
-FROM link_shares s
-JOIN links k ON k.id = s.link_id AND k.status = 'active'
-JOIN libraries l ON l.id = s.library_id AND l.deleted_at IS NULL AND l.link_id IS NULL
-WHERE s.link_id = $1
+-- What a linked server is offered. viewers: for an outpost, who of the household
+-- can open the library; empty for another admin's server.
+SELECT l.id, l.name, l.type,
+       COALESCE(array_agg(v.user_id ORDER BY v.user_id) FILTER (WHERE v.user_id IS NOT NULL), '{}')::uuid[] AS viewers
+FROM link_viewers v
+JOIN links k ON k.id = v.link_id AND k.status = 'active'
+JOIN libraries l ON l.id = v.library_id AND l.deleted_at IS NULL AND l.link_id IS NULL
+WHERE v.link_id = $1
+GROUP BY l.id, l.name, l.type
 ORDER BY l.name, l.id;
 
 -- name: ListSharedItems :many
@@ -47,6 +53,8 @@ ORDER BY l.name, l.id;
 -- through this query. ids NULL lists a library; otherwise only those titles.
 --
 --  * the library is shared with this link, and the link is active;
+--  * somebody at the other end may see it, by the limits of link_viewers: another
+--    admin's server as a whole, or at least one person of an outpost's household;
 --  * the title and everything above it exist;
 --  * a title that is itself a file has one that is there;
 --  * the strictest rating of the title and what it belongs to is within the
@@ -55,9 +63,40 @@ ORDER BY l.name, l.id;
 --    none. So nothing is shared from a show that is held back;
 --  * neither it nor what it belongs to has a label the share excludes.
 --
+-- viewers says who of the household may see the title. An outpost gets that and not
+-- the rules, so nothing has to be worked out again there. It is empty for another
+-- admin's server.
+--
 -- hash covers everything that is sent, so any change shows up in it. salt is
 -- this server's secret: hashes can't be used to check a guess at a path.
-SELECT mi.id, mi.type,
+WITH seen AS (
+    SELECT mi.id, array_agg(v.user_id ORDER BY v.user_id) FILTER (WHERE v.user_id IS NOT NULL) AS viewers
+    FROM link_viewers v
+    JOIN links k ON k.id = v.link_id AND k.status = 'active'
+    JOIN libraries l ON l.id = v.library_id AND l.deleted_at IS NULL AND l.link_id IS NULL
+    JOIN media_items mi ON mi.library_id = l.id
+    LEFT JOIN media_items p ON p.id = mi.parent_id
+    LEFT JOIN media_items g ON g.id = p.parent_id
+    WHERE v.link_id = sqlc.arg(link_id)
+      AND (sqlc.narg(library_id)::uuid IS NULL OR v.library_id = sqlc.narg(library_id)::uuid)
+      AND (sqlc.narg(ids)::uuid[] IS NULL OR mi.id = ANY (sqlc.narg(ids)::uuid[]))
+      AND mi.type IN ('movie', 'show', 'season', 'episode', 'artist', 'album', 'track', 'music_video')
+      AND mi.deleted_at IS NULL AND p.deleted_at IS NULL AND g.deleted_at IS NULL
+      AND (mi.type IN ('show', 'season', 'artist', 'album')
+           OR EXISTS (SELECT 1 FROM media_files f WHERE f.media_item_id = mi.id AND f.status = 'active'))
+      AND (v.max_rating IS NULL
+           OR GREATEST(
+                  CASE WHEN mi.content_rating <> '' THEN content_rating_rank(mi.content_rating) END,
+                  CASE WHEN p.content_rating <> '' THEN content_rating_rank(p.content_rating) END,
+                  CASE WHEN g.content_rating <> '' THEN content_rating_rank(g.content_rating) END,
+                  CASE WHEN CASE WHEN g.id IS NOT NULL THEN g.content_rating
+                                 WHEN p.id IS NOT NULL THEN p.content_rating
+                                 ELSE mi.content_rating END <> '' THEN 0 ELSE 4 END)
+              <= content_rating_rank(v.max_rating))
+      AND media_item_labels_permitted(mi.labels, mi.parent_id, v.blocked_labels, v.allowed_labels)
+    GROUP BY mi.id
+)
+SELECT mi.id, mi.type, COALESCE(seen.viewers, '{}')::uuid[] AS viewers,
        hashtextextended(concat_ws('|', sqlc.arg(salt)::text,
            ROW(mi.type, mi.title, mi.sort_title, mi.original_title, mi.year, mi.summary, mi.tagline, mi.rating,
                mi.audience_rating, mi.content_rating, mi.duration_ms, mi.genres, mi.tags, mi.tmdb_id, mi.tvdb_id,
@@ -79,58 +118,60 @@ SELECT mi.id, mi.type,
            (SELECT string_agg(ROW(ta.artist_id, ta.role, ta.position)::text, '|' ORDER BY ta.position, ta.artist_id)
               FROM track_artists ta WHERE ta.track_id = mi.id),
            (SELECT ROW(er.imdb_rating, er.imdb_votes, er.rotten_tomatoes, er.metacritic)::text
-              FROM external_ratings er WHERE er.imdb_id = mi.imdb_id AND er.found)
+              FROM external_ratings er WHERE er.imdb_id = mi.imdb_id AND er.found),
+           seen.viewers::text
        ), 0)::bigint AS hash
-FROM link_shares s
-JOIN links k ON k.id = s.link_id AND k.status = 'active'
-JOIN libraries l ON l.id = s.library_id AND l.deleted_at IS NULL AND l.link_id IS NULL
-JOIN media_items mi ON mi.library_id = l.id
-LEFT JOIN media_items p ON p.id = mi.parent_id
-LEFT JOIN media_items g ON g.id = p.parent_id
-WHERE s.link_id = sqlc.arg(link_id)
-  AND (sqlc.narg(library_id)::uuid IS NULL OR s.library_id = sqlc.narg(library_id)::uuid)
-  AND (sqlc.narg(ids)::uuid[] IS NULL OR mi.id = ANY (sqlc.narg(ids)::uuid[]))
-  AND mi.type IN ('movie', 'show', 'season', 'episode', 'artist', 'album', 'track', 'music_video')
-  AND mi.deleted_at IS NULL AND p.deleted_at IS NULL AND g.deleted_at IS NULL
-  AND (mi.type IN ('show', 'season', 'artist', 'album')
-       OR EXISTS (SELECT 1 FROM media_files f WHERE f.media_item_id = mi.id AND f.status = 'active'))
-  AND (s.max_rating IS NULL
-       OR GREATEST(
-              CASE WHEN mi.content_rating <> '' THEN content_rating_rank(mi.content_rating) END,
-              CASE WHEN p.content_rating <> '' THEN content_rating_rank(p.content_rating) END,
-              CASE WHEN g.content_rating <> '' THEN content_rating_rank(g.content_rating) END,
-              CASE WHEN CASE WHEN g.id IS NOT NULL THEN g.content_rating
-                             WHEN p.id IS NOT NULL THEN p.content_rating
-                             ELSE mi.content_rating END <> '' THEN 0 ELSE 4 END)
-          <= content_rating_rank(s.max_rating))
-  AND media_item_labels_permitted(mi.labels, mi.parent_id, s.blocked_labels, NULL);
+FROM seen
+JOIN media_items mi ON mi.id = seen.id;
 
 -- name: ListSharedContentMarks :many
 -- For each link, a text that is another one when a title in one of the libraries
 -- shared over it was added, removed or changed. It covers the titles that are held
 -- back as well: it only says when to look, never what is there.
+--
+-- For an outpost it is another one as well when somebody of the household may see
+-- more, or less, than before, or was renamed or has another password. (It never
+-- leaves this server.)
 WITH libs AS (
     SELECT mi.library_id, count(*) AS titles, max(mi.updated_at) AS latest
     FROM media_items mi
     WHERE mi.deleted_at IS NULL
-      AND mi.library_id IN (SELECT sh.library_id FROM link_shares sh)
+      AND mi.library_id IN (SELECT lv.library_id FROM link_viewers lv)
     GROUP BY mi.library_id
 )
-SELECT s.link_id, string_agg(s.library_id::text || ' ' || COALESCE(libs.titles, 0)::text || ' ' || COALESCE(libs.latest::text, ''), ',' ORDER BY s.library_id)::text AS mark
-FROM link_shares s
-JOIN links k ON k.id = s.link_id AND k.status = 'active'
-LEFT JOIN libs ON libs.library_id = s.library_id
-GROUP BY s.link_id;
+SELECT k.id AS link_id,
+       (COALESCE(string_agg(concat_ws(' ', v.library_id, v.user_id, v.max_rating, v.blocked_labels, v.allowed_labels, libs.titles, libs.latest), ','
+                            ORDER BY v.library_id, v.user_id), '')
+        || COALESCE((SELECT md5(string_agg(concat_ws(' ', u.id, u.username, a.caretaker, u.password_hash, u.totp_enabled, so.at, u.pin), ',' ORDER BY u.id))
+                     FROM link_accounts a JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
+                     LEFT JOIN sign_outs so ON so.user_id = u.id
+                     WHERE a.link_id = k.id), ''))::text AS mark
+FROM links k
+LEFT JOIN link_viewers v ON v.link_id = k.id
+LEFT JOIN libs ON libs.library_id = v.library_id
+WHERE k.status = 'active'
+GROUP BY k.id;
+
+-- name: ListHousehold :many
+-- The people an outpost is for: its accounts and their profiles.
+SELECT u.id, u.parent_user_id, u.username, (a.caretaker AND u.id = a.user_id)::boolean AS caretaker,
+       u.max_content_rating, u.password_hash, u.totp_enabled, so.at AS signed_out_at, u.pin, u.preferred_audio_lang, u.preferred_subtitle_lang
+FROM link_accounts a
+JOIN links k ON k.id = a.link_id AND k.kind = 'outpost' AND k.status = 'active'
+JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
+LEFT JOIN sign_outs so ON so.user_id = u.id
+WHERE a.link_id = $1
+ORDER BY u.parent_user_id NULLS FIRST, u.username;
 
 -- name: CountSharedTopLevel :many
 -- How many films, shows or artists each shared library has, for the offer.
-SELECT s.library_id, count(mi.id)::int AS items
-FROM link_shares s
-LEFT JOIN media_items mi ON mi.library_id = s.library_id AND mi.parent_id IS NULL AND mi.deleted_at IS NULL
-     AND (s.max_rating IS NULL OR COALESCE(CASE WHEN mi.content_rating <> '' THEN content_rating_rank(mi.content_rating) END, 4) <= content_rating_rank(s.max_rating))
-     AND NOT COALESCE(mi.labels && s.blocked_labels, false)
-WHERE s.link_id = $1
-GROUP BY s.library_id;
+SELECT v.library_id, count(DISTINCT mi.id)::int AS items
+FROM link_viewers v
+LEFT JOIN media_items mi ON mi.library_id = v.library_id AND mi.parent_id IS NULL AND mi.deleted_at IS NULL
+     AND (v.max_rating IS NULL OR COALESCE(CASE WHEN mi.content_rating <> '' THEN content_rating_rank(mi.content_rating) END, 4) <= content_rating_rank(v.max_rating))
+     AND media_item_labels_permitted(mi.labels, NULL, v.blocked_labels, v.allowed_labels)
+WHERE v.link_id = $1
+GROUP BY v.library_id;
 
 -- name: GetItemsToShare :many
 -- Only for ids that came out of ListSharedItems.
@@ -270,7 +311,8 @@ USING libraries l
 WHERE mi.id = ANY (sqlc.arg(ids)::uuid[]) AND mi.library_id = sqlc.arg(library_id) AND mi.deleted_at IS NOT NULL
   AND l.id = mi.library_id AND l.link_id IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM link_items i WHERE i.item_id = mi.id)
-  AND mi.labels = '{}' AND mi.locked_fields = '{}'
+  AND NOT EXISTS (SELECT 1 FROM unnest(mi.labels) l WHERE l !~ '^(for|not):[0-9a-f-]{36}$') -- those are an outpost's own
+  AND mi.locked_fields = '{}'
   AND NOT EXISTS (SELECT 1 FROM watch_events x WHERE x.media_id = mi.id)
   AND NOT EXISTS (SELECT 1 FROM watch_progress x WHERE x.media_id = mi.id)
   AND NOT EXISTS (SELECT 1 FROM user_watch_status x WHERE x.media_item_id = mi.id)

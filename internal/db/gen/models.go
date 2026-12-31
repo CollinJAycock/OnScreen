@@ -367,6 +367,14 @@ type Link struct {
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 	Offers           []byte             `json:"offers"`
+	Kind             string             `json:"kind"`
+}
+
+type LinkAccount struct {
+	LinkID    uuid.UUID          `json:"link_id"`
+	UserID    uuid.UUID          `json:"user_id"`
+	Caretaker bool               `json:"caretaker"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
 type LinkInvite struct {
@@ -377,6 +385,13 @@ type LinkInvite struct {
 	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
 	UsedBy     []byte             `json:"used_by"`
 	UsedAt     pgtype.Timestamptz `json:"used_at"`
+	Kind       string             `json:"kind"`
+}
+
+type LinkInviteAccount struct {
+	InviteID  uuid.UUID `json:"invite_id"`
+	UserID    uuid.UUID `json:"user_id"`
+	Caretaker bool      `json:"caretaker"`
 }
 
 type LinkItem struct {
@@ -398,6 +413,15 @@ type LinkShare struct {
 	MaxRating     *string            `json:"max_rating"`
 	BlockedLabels []string           `json:"blocked_labels"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
+type LinkViewer struct {
+	LinkID        uuid.UUID   `json:"link_id"`
+	LibraryID     uuid.UUID   `json:"library_id"`
+	UserID        pgtype.UUID `json:"user_id"`
+	MaxRating     *string     `json:"max_rating"`
+	BlockedLabels []string    `json:"blocked_labels"`
+	AllowedLabels []string    `json:"allowed_labels"`
 }
 
 type MediaCredit struct {
@@ -614,6 +638,13 @@ type NotificationAgent struct {
 	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
 }
 
+type OutpostPerson struct {
+	UserID      uuid.UUID `json:"user_id"`
+	Caretaker   bool      `json:"caretaker"`
+	PasswordTag string    `json:"password_tag"`
+	PinTag      string    `json:"pin_tag"`
+}
+
 type PasswordResetToken struct {
 	ID        uuid.UUID          `json:"id"`
 	UserID    uuid.UUID          `json:"user_id"`
@@ -777,6 +808,11 @@ type Recording struct {
 	CaptureHeartbeatAt pgtype.Timestamptz `json:"capture_heartbeat_at"`
 }
 
+type RemovedOutpost struct {
+	PeerFingerprint []byte             `json:"peer_fingerprint"`
+	RemovedAt       pgtype.Timestamptz `json:"removed_at"`
+}
+
 type Schedule struct {
 	ID             uuid.UUID          `json:"id"`
 	UserID         uuid.UUID          `json:"user_id"`
@@ -832,6 +868,11 @@ type Session struct {
 	PrevTokenHash      *string            `json:"prev_token_hash"`
 	AbsoluteExpiresAt  pgtype.Timestamptz `json:"absolute_expires_at"`
 	PairedBySessionIds []uuid.UUID        `json:"paired_by_session_ids"`
+}
+
+type SignOut struct {
+	UserID uuid.UUID          `json:"user_id"`
+	At     pgtype.Timestamptz `json:"at"`
 }
 
 type Studio struct {

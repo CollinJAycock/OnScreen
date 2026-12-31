@@ -10,7 +10,6 @@
   "forgotPassword.emailPlaceholder": "tu@ejemplo.com",
   "forgotPassword.sending": "Enviando...",
   "forgotPassword.send": "Enviar enlace",
-
   "resetPassword.pageTitle": "OnScreen — Restablecer contraseña",
   "resetPassword.mismatch": "Las contraseñas no coinciden.",
   "resetPassword.tooShort": "La contraseña debe tener al menos 8 caracteres.",
@@ -29,7 +28,6 @@
   "resetPassword.confirmPlaceholder": "Repite la contraseña",
   "resetPassword.resetting": "Restableciendo...",
   "resetPassword.submit": "Restablecer contraseña",
-
   "invite.pageTitle": "OnScreen — Aceptar invitación",
   "invite.mismatch": "Las contraseñas no coinciden.",
   "invite.tooShort": "La contraseña debe tener al menos 8 caracteres.",
@@ -50,7 +48,6 @@
   "invite.confirmPlaceholder": "Repite la contraseña",
   "invite.creating": "Creando la cuenta...",
   "invite.create": "Crear cuenta",
-
   "pair.pageTitle": "OnScreen — Vincular dispositivo",
   "pair.enterCode": "Escribe el código de 6 dígitos que aparece en tu TV.",
   "pair.failed": "No se pudo autorizar este dispositivo.",
@@ -74,7 +71,6 @@
   "pair.checkAgain": "Volver a comprobar",
   "pair.authorising": "Autorizando…",
   "pair.authorise": "Autorizar dispositivo",
-
   "accountDeletion.pageTitle": "OnScreen — Eliminación de cuenta y datos",
   "accountDeletion.metaDescription": "Cómo pedir que se eliminen tu cuenta de OnScreen y los datos asociados.",
   "accountDeletion.title": "Eliminación de cuenta y datos",
@@ -110,7 +106,6 @@
   "accountDeletion.retention": "Las cuentas eliminadas se quitan de inmediato de la base de datos activa. Las copias de seguridad, que se conservan hasta 30 días para recuperación ante desastres, se sobrescriben al rotar; las cuentas eliminadas no se restauran desde las copias.",
   "accountDeletion.contactHeading": "Contacto",
   "accountDeletion.contact": "¿Preguntas? Escribe a {email} o abre un issue en {issues}.",
-
   "account.copyFailed": "No se pudo copiar; selecciona la dirección y cópiala tú.",
   "account.exportFailed": "No se pudo generar la exportación de tus datos.",
   "account.pageTitle": "Cuenta — OnScreen",
@@ -147,7 +142,6 @@
   "account.dataDesc": "Descarga un ZIP con lo que este servidor guarda sobre tu cuenta: perfil y preferencias, historial y progreso, calificaciones, favoritos, listas de reproducción, posiciones de lectura, solicitudes y dispositivos con sesión iniciada. Nunca se incluyen contraseñas, secretos de verificación en dos pasos ni claves.",
   "account.preparing": "Preparando…",
   "account.downloadData": "Descargar mis datos",
-
   "account.scrobble.loadFailed": "No se pudo cargar el estado del scrobbling.",
   "account.scrobble.lbLinked": "Cuenta de ListenBrainz vinculada.",
   "account.scrobble.linkFailed": "No se pudo vincular la cuenta.",
@@ -199,7 +193,6 @@
   "account.scrobble.traktDisconnectHint": "Al desconectar también se revoca el acceso de OnScreen en Trakt.",
   "account.scrobble.traktUnavailable": "Trakt aún no está configurado en este servidor: un administrador debe agregar una app de API de Trakt en Ajustes.",
   "account.scrobble.traktStep": "En cualquier dispositivo, ve a {url} y escribe este código:",
-
   "profiles.failed": "Error",
   "profiles.loadLibrariesFailed": "No se pudieron cargar las bibliotecas",
   "profiles.loadGrantsFailed": "No se pudieron cargar los permisos",
@@ -228,7 +221,6 @@
   "profiles.pickLibraries": "Elegir bibliotecas…",
   "profiles.edit": "Editar",
   "profiles.delete": "Eliminar",
-
   "setup.mismatch": "Las contraseñas no coinciden.",
   "setup.registerFailed": "No se pudo crear la cuenta.",
   "setup.saveKeysFailed": "No se pudieron guardar las claves.",
@@ -262,17 +254,14 @@
   "setup.doneDesc": "Agrega bibliotecas desde {path} para empezar a escanear.",
   "setup.librariesPath": "Ajustes → Bibliotecas",
   "setup.goToDashboard": "Ir al panel",
-
   "analytics.loadFailed": "No se pudieron cargar las estadísticas. Comprueba que el servidor esté accesible.",
   "analytics.stopFailed": "No se pudo detener la transmisión.",
-
   "analytics.duration.zero": "0 min",
   "analytics.duration.daysHours": "{d} d {h} h",
   "analytics.duration.days": "{d} d",
   "analytics.duration.minutes": "{m} min",
   "analytics.duration.hours": "{h} h",
   "analytics.duration.hoursMinutes": "{h} h {m} min",
-
   "analytics.hourAm": "{h} a. m.",
   "analytics.hourPm": "{h} p. m.",
   "analytics.title": "Estadísticas",
@@ -322,14 +311,12 @@
   "analytics.libItems_other": "{count} elementos",
   "analytics.mostPlayed": "Lo más reproducido",
   "analytics.recentPlays": "Reproducciones recientes",
-
   "analytics.col.title": "Título",
   "analytics.col.type": "Tipo",
   "analytics.col.user": "Usuario",
   "analytics.col.client": "Cliente",
   "analytics.col.duration": "Duración",
   "analytics.col.played": "Reproducido",
-
   "analytics.stream.notReportedNote": "Sin informar: reproducciones registradas antes de que el servidor asignara tipos de transmisión (historial antiguo) o de un cliente que no informó ninguno.",
   "analytics.stream.directPlay": "Reproducción directa",
   "analytics.stream.directPlayHint": "Reproducción directa: el archivo original, servido tal cual.",
@@ -354,12 +341,10 @@
   "analytics.stream.shareNone": "{label}: no hay reproducciones informadas en este periodo",
   "analytics.stream.daysAria_one": "Reproducciones diarias por tipo de transmisión (reproducción directa, transmisión directa, transcodificación, sin informar) del último {count} día.",
   "analytics.stream.daysAria_other": "Reproducciones diarias por tipo de transmisión (reproducción directa, transmisión directa, transcodificación, sin informar) de los últimos {count} días.",
-
   "analytics.decision.directPlay": "Reproducción directa",
   "analytics.decision.directStream": "Transmisión directa",
   "analytics.decision.remux": "Remux",
   "analytics.decision.transcoding": "Transcodificando",
-
   "analytics.optimizedLabel": "Optimizada · {label}",
   "analytics.optimizedVersion": "Versión optimizada",
   "analytics.passthrough": "Paso directo de audio",
@@ -370,7 +355,6 @@
   "analytics.mono": "Mono",
   "analytics.stereo": "Estéreo",
   "analytics.originalFile": "Archivo original",
-
   "analytics.stop.tooLong": "El mensaje debe tener menos de {max} caracteres ({count}).",
   "analytics.stop.thisViewer": "este espectador",
   "analytics.stop.title": "¿Detener esta transmisión?",
@@ -384,7 +368,6 @@
   "analytics.stop.cancel": "Cancelar",
   "analytics.stop.stopping": "Deteniendo…",
   "analytics.stop.confirm": "Detener transmisión",
-
   "analytics.np.onDevice": "en {device}",
   "analytics.np.clientAddress": "Dirección del cliente {ip}",
   "analytics.np.optimizedTitle": "Se reproduce una versión optimizada creada de antemano en lugar del archivo original",
@@ -394,7 +377,6 @@
   "analytics.np.stopTitle": "Detener esta transmisión",
   "analytics.np.stopping": "Deteniendo…",
   "analytics.np.stop": "Detener",
-
   "requests.pageTitle": "Solicitudes — OnScreen",
   "requests.title": "Solicitudes",
   "requests.unavailable": "Las solicitudes no están disponibles en este servidor.",
@@ -405,7 +387,6 @@
   "requests.search": "Buscar",
   "requests.filterMine": "Filtrar mis solicitudes por estado",
   "requests.filterQueue": "Filtrar la cola por estado",
-
   "requests.status.all": "Todas",
   "requests.status.pending": "Pendiente",
   "requests.status.approved": "Aprobada",
@@ -413,7 +394,6 @@
   "requests.status.available": "Disponible",
   "requests.status.declined": "Rechazada",
   "requests.status.failed": "Con error",
-
   "requests.empty": "Todavía no hay solicitudes: ve a {search} para pedir algo.",
   "requests.partial": "Disponible en parte",
   "requests.autoApproved": "Aprobada automáticamente",
@@ -448,7 +428,6 @@
   "requests.deleted": "Solicitud eliminada",
   "requests.deleteFailed": "No se pudo eliminar",
   "requests.noFailureReason": "Radarr / Sonarr no informó ningún motivo.",
-
   "requests.seasons.all": "Todas las temporadas",
   "requests.seasons.specials": "Especiales",
   "requests.seasons.list_one": "Temporada {list}",
@@ -457,21 +436,18 @@
   "requests.seasons.listWithSpecials_other": "Temporadas {list} + especiales",
   "requests.seasons.progressOf": "{seasons} ({done} de {asked} disponibles)",
   "requests.seasons.progress": "{seasons} ({done} disponibles)",
-
   "requests.eta.underMinute": "<1 min",
   "requests.eta.minutes": "~{min} min",
   "requests.eta.hoursMinutes": "~{hr} h {min} min",
   "requests.eta.hours": "~{hr} h",
   "requests.eta.days_one": "~{count} día",
   "requests.eta.days_other": "~{count} días",
-
   "requests.ago.justNow": "justo ahora",
   "requests.ago.minutes": "hace {min} min",
   "requests.ago.hours": "hace {hr} h",
   "requests.ago.yesterday": "ayer",
   "requests.ago.days_one": "hace {count} día",
   "requests.ago.days_other": "hace {count} días",
-
   "requests.dl.searching": "Buscando",
   "requests.dl.queued": "En cola",
   "requests.dl.downloading": "Descargando",
@@ -482,7 +458,6 @@
   "requests.dl.unknown": "Desconocido",
   "requests.dl.updated": "actualizado {ago}",
   "requests.dl.progress": "Progreso de la descarga",
-
   "requests.approve.wrongKindUsing": "La instancia solicitada «{name}» es de otro tipo: se usará {fallback}.",
   "requests.approve.wrongKind": "La instancia solicitada «{name}» es de otro tipo.",
   "requests.approve.disabledUsing": "La instancia solicitada «{name}» está desactivada: se usará {fallback}.",
@@ -520,7 +495,6 @@
   "requests.approve.withDefaults": "Aprobar con valores predeterminados",
   "requests.approve.approving": "Aprobando…",
   "requests.approve.approve": "Aprobar",
-
   "requests.upcoming.filterAll": "Todo",
   "requests.upcoming.filterMovies": "Películas",
   "requests.upcoming.filterTv": "TV",
@@ -558,5 +532,20 @@
   "requests.upcoming.release": "Estreno",
   "requests.upcoming.network": "Cadena",
   "requests.upcoming.from": "Desde",
-  "requests.upcoming.open": "Abrir en OnScreen"
+  "requests.upcoming.open": "Abrir en OnScreen",
+  "setup.outpost.title": "Configura este puesto remoto",
+  "setup.outpost.intro": "Este equipo guarda en casa películas y series de tu servidor OnScreen, para cuando no haya Internet. Pide un código de configuración a quien administra el servidor.",
+  "setup.outpost.code": "Código de configuración",
+  "setup.outpost.name": "Nombre de este equipo",
+  "setup.outpost.namePlaceholder": "Salón",
+  "setup.outpost.address": "El servidor tiene otra dirección",
+  "setup.outpost.addressHint": "Solo si te han dado una, o mientras el equipo siga donde está el servidor.",
+  "setup.outpost.connect": "Conectar",
+  "setup.outpost.connecting": "Conectando…",
+  "setup.outpost.failed": "No se pudo conectar",
+  "setup.outpost.waiting": "Conectado a {main}. Obteniendo la lista de lo que puedes ver…",
+  "setup.outpost.waitingHint": "Tarda uno o dos minutos. Podrás iniciar sesión en cuanto termine.",
+  "setup.outpost.unreachable": "Esperando a {main}: ahora mismo no se puede llegar a él.",
+  "pair.onOutpost": "En el puesto remoto",
+  "setup.outpost.ended": "{main} ha quitado este puesto remoto, así que se ha borrado todo lo que tenía. Introduce un código solo si sabes de quién es."
 }

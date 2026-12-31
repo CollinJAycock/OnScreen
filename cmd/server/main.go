@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -347,6 +348,12 @@ func run() error {
 	tokenMaker, err := auth.NewTokenMaker(secretKey)
 	if err != nil {
 		return fmt.Errorf("token maker: %w", err)
+	}
+	var box *clockKeeper
+	if cfg.Outpost {
+		box = &clockKeeper{clock: auth.NewClock(), q: gen.New(rwPool), uptime: boxUptime, logger: logger}
+		tokenMaker.WithClock(box.clock.Now)
+		go box.Run(ctx)
 	}
 	encryptor, err := auth.NewEncryptor(secretKey)
 	if err != nil {
@@ -776,7 +783,12 @@ func run() error {
 		&pairStore{v: valkeyClient},
 		pairTokenIssuer(authSvc, gen.New(rwPool)),
 		logger,
-	).WithAudit(auditLogger)
+	).WithAudit(auditLogger).WithHousehold(func(ctx context.Context, outpost, user uuid.UUID) (bool, error) {
+		people, err := gen.New(rwPool).ListHousehold(ctx, outpost)
+		return slices.ContainsFunc(people, func(p gen.ListHouseholdRow) bool { return p.ID == user }), err
+	}, func(ctx context.Context, user, session uuid.UUID) (bool, error) {
+		return gen.New(rwPool).IsSessionLive(ctx, gen.IsSessionLiveParams{ID: session, UserID: user})
+	})
 
 	userSvc := newUserService(gen.New(rwPool))
 
@@ -1424,8 +1436,23 @@ func run() error {
 	links := buildLinks(ctx, linkDeps{
 		cfg: cfg, settings: settingsSvc, pool: rwPool, kv: valkeyClient, audit: auditLogger, logger: logger,
 		artwork: artworkMgr, libraries: libSvc, libList: libList,
-		copied: func(id uuid.UUID) { linkedCopied(id) },
+		copied:   func(id uuid.UUID) { linkedCopied(id) },
+		accounts: outpostAccounts{authSvc, auditLogger},
+		pairing:  pairHandler,
 	})
+	var outpostHandler *v1.OutpostHandler
+	if cfg.Outpost {
+		var mgr v1.LinkManager
+		if links.manager != nil {
+			mgr = links.manager
+			authSvc.main, authSvc.kept = links.sync, gen.New(rwPool)
+			userSvc.main, userSvc.kept = links.sync, gen.New(rwPool)
+			pairHandler.OnOutpost(links.sync)
+		}
+		authSvc.box = box
+		authHandler.OnOutpost()
+		outpostHandler = v1.NewOutpostHandler(settingsSvc, links.store, mgr, authSvc.UserCount, cfg.AllowPublicSetup, logger)
+	}
 	libHandler.WithLinked(links.servers.Info)
 	itemHandler.WithLinked(links.servers.Info)
 	// Nothing is looked up for a linked title: its details come from its server.
@@ -1868,7 +1895,7 @@ func run() error {
 	// notifications and run history (seeded hourly). Runs here so a
 	// server-only install cleans up too; cmd/worker's hourly session purge
 	// is the same idempotent delete.
-	schedRegistry.Register("retention_purge", scheduler.NewRetentionHandler(gen.New(rwPool)))
+	schedRegistry.Register("retention_purge", scheduler.NewRetentionHandler(settledRetention{gen.New(rwPool), box}))
 	// Static-ABR pre-encode (HA roadmap §5). Off by default — wired only when
 	// STATIC_ABR_ENABLED is set, since each pass spawns ffmpeg encodes and is
 	// really worthwhile only with object storage + a CDN. It pre-encodes the
@@ -1911,6 +1938,11 @@ func run() error {
 	// Without it, a fresh install has handlers registered in memory but
 	// nothing to trigger them — DVR silently stops recording.
 	seedSystemTasks(ctx, gen.New(rwPool), logger)
+	if cfg.Outpost {
+		if err := gen.New(rwPool).DropBackupTask(ctx); err != nil {
+			logger.WarnContext(ctx, "outpost: drop the backup task", "err", err)
+		}
+	}
 	// Task-role plugins: one plugin_task row each, created with the plugin;
 	// the sync adds rows for plugins registered before v2.7 and drops rows
 	// whose plugin is gone.
@@ -2025,6 +2057,7 @@ func run() error {
 		RemoteAccess:    remoteAccessHandler,
 		Links:           links.handler,
 		LinkedLibrary:   links.servers.LibraryOf,
+		Outpost:         outpostHandler,
 		Imports:         importHandler,
 		Requests:        requestsHandler,
 		Discover:        discoverHandler,

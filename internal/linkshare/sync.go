@@ -108,6 +108,9 @@ type Syncer struct {
 	swept  map[uuid.UUID]bool
 	copied map[uuid.UUID]*copied
 	names  time.Time // when unused people and studios were last removed
+	// people: on an outpost, the household as of the last pass. Titles are
+	// labelled for them.
+	people map[uuid.UUID][]uuid.UUID
 }
 
 // copied is how much was copied into a library since a time.
@@ -129,7 +132,7 @@ var everyLink = uuid.Nil
 func NewSyncer(pool *pgxpool.Pool, links Links, conn Conn, libraries Libraries, art *ArtCache, hooks Hooks, log *slog.Logger) *Syncer {
 	return &Syncer{pool: pool, q: gen.New(pool), links: links, conn: conn, libraries: libraries, art: art, hooks: hooks,
 		log: log, every: syncEvery, wake: make(chan struct{}, 1), slots: make(chan struct{}, 4), due: map[uuid.UUID]bool{},
-		busy: map[uuid.UUID]bool{}, told: map[uuid.UUID]*told{}, tags: map[uuid.UUID]string{}, dirty: map[uuid.UUID]bool{},
+		busy: map[uuid.UUID]bool{}, told: map[uuid.UUID]*told{}, tags: map[uuid.UUID]string{}, dirty: map[uuid.UUID]bool{}, people: map[uuid.UUID][]uuid.UUID{},
 		swept: map[uuid.UUID]bool{}, copied: map[uuid.UUID]*copied{}}
 }
 
@@ -237,6 +240,14 @@ func (s *Syncer) start(ctx context.Context, due map[uuid.UUID]bool) {
 	if err != nil {
 		s.warn(ctx, "list linked servers", err)
 		return
+	}
+	if !slices.ContainsFunc(peers, func(p link.Peer) bool { return p.Kind == link.KindMain && p.Status != link.StatusEnded }) {
+		// Not an outpost, or not any more: then nobody lives here either.
+		if gone, err := s.q.DeleteOutpostPeopleExcept(ctx, []uuid.UUID{}); err != nil {
+			s.warn(ctx, "remove the household", err)
+		} else if len(gone) > 0 {
+			s.log.InfoContext(ctx, "outpost: disconnected, the household is removed", "people", len(gone))
+		}
 	}
 	for _, p := range peers {
 		if p.Status == link.StatusActive && (due[everyLink] || due[p.ID]) {
@@ -365,6 +376,18 @@ func (s *Syncer) peer(ctx context.Context, p link.Peer, libs []gen.ListLinkedLib
 	if err != nil {
 		s.warn(ctx, "keep what is shared", err, "server", p.DisplayName())
 	}
+	if p.Kind == link.KindMain {
+		if err := s.main(ctx, p, offers); err != nil && !errors.Is(err, link.ErrNotConnected) && ctx.Err() == nil {
+			s.warn(ctx, "follow the main server", err)
+		}
+		return
+	}
+	s.copyLibraries(ctx, p, libs, offers)
+}
+
+// copyLibraries copies what is offered of a server's libraries that are used here.
+func (s *Syncer) copyLibraries(ctx context.Context, p link.Peer, libs []gen.ListLinkedLibrariesRow, offers []Offer) {
+	var err error
 	for _, l := range libs {
 		if ctx.Err() != nil {
 			return
@@ -400,7 +423,11 @@ func (s *Syncer) peer(ctx context.Context, p link.Peer, libs []gen.ListLinkedLib
 // offers asks what the other server shares.
 func (s *Syncer) offers(ctx context.Context, p link.Peer) ([]Offer, error) {
 	var in []Offer
-	if _, err := s.ask(ctx, p.ID, http.MethodGet, pathLibraries, nil, &in, 256<<10); err != nil {
+	limit := int64(256 << 10)
+	if p.Kind == link.KindMain {
+		limit = 8 << 20 // with who may open each
+	}
+	if _, err := s.ask(ctx, p.ID, http.MethodGet, pathLibraries, nil, &in, limit); err != nil {
 		return nil, err
 	}
 	out := []Offer{}
@@ -570,16 +597,17 @@ func (s *Syncer) library(ctx context.Context, p link.Peer, l gen.ListLinkedLibra
 	}
 	// Shows before seasons before episodes.
 	slices.SortStableFunc(need, func(a, b entry) int { return cmp.Compare(a.kind, b.kind) })
-	missed, pages := 0, 0
+	missed, changed, pages := 0, 0, 0
 	for page := range slices.Chunk(need, pageItems) {
 		if size > maxLibrary {
 			return errTooMuch
 		}
-		n, bytes, err := s.page(ctx, p, l, page)
+		n, later, bytes, err := s.page(ctx, p, l, page)
 		if err != nil {
 			return err
 		}
 		missed += len(page) - n
+		changed += later
 		size += bytes
 		// On a new server the tables were empty when PostgreSQL chose how to
 		// run these statements. Without a look at how they've grown it keeps
@@ -597,8 +625,10 @@ func (s *Syncer) library(ctx context.Context, p link.Peer, l gen.ListLinkedLibra
 		s.log.InfoContext(ctx, "linked libraries: copied", "server", p.DisplayName(), "library", l.Name,
 			"titles", len(seen), "new_or_changed", len(need)-missed, "removed", len(gone), "skipped", missed)
 	}
-	// Remembered only when nothing was missed, so the next pass looks again.
-	if missed > 0 {
+	// Remembered only when what is here is what the list says, so the next pass looks
+	// again: nothing was missed, and nothing has changed since the list was made. (It
+	// may be back to how it was by then, and the list the same as this one.)
+	if missed+changed > 0 {
 		tag = ""
 	}
 	s.setTag(l.ID, tag)
@@ -723,8 +753,9 @@ type ready struct {
 	kind   byte
 }
 
-// page fetches and stores some titles, and returns how many, and their size.
-func (s *Syncer) page(ctx context.Context, p link.Peer, l gen.ListLinkedLibrariesRow, want []entry) (stored int, size int64, err error) {
+// page fetches and stores some titles. It returns how many, how many of all are other
+// ones by now than in the list, and their size.
+func (s *Syncer) page(ctx context.Context, p link.Peer, l gen.ListLinkedLibrariesRow, want []entry) (stored, changed int, size int64, err error) {
 	ids := make([]uuid.UUID, len(want))
 	asked := make(map[uuid.UUID]entry, len(want))
 	for i, e := range want {
@@ -732,7 +763,7 @@ func (s *Syncer) page(ctx context.Context, p link.Peer, l gen.ListLinkedLibrarie
 	}
 	got, err := s.details(ctx, p, l.ID, ids)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	now := time.Now().UTC()
 	var in []ready
@@ -746,8 +777,11 @@ func (s *Syncer) page(ctx context.Context, p link.Peer, l gen.ListLinkedLibrarie
 			continue
 		}
 		delete(asked, it.ID)
+		if it.Hash != e.hash {
+			changed++
+		}
 		size += int64(len(raw))
-		r := ready{item: it, id: itemID(p.Fingerprint, it.Type, it.ID), hash: e.hash, kind: e.kind, bytes: int32(len(raw))} //nolint:gosec // G115: at most maxPage
+		r := ready{item: it, id: itemID(p.Fingerprint, it.Type, it.ID), hash: it.Hash, kind: e.kind, bytes: int32(len(raw))} //nolint:gosec // G115: at most maxPage
 		if it.Parent != nil {
 			parent := itemID(p.Fingerprint, it.ParentType, *it.Parent)
 			r.parent = &parent
@@ -755,17 +789,17 @@ func (s *Syncer) page(ctx context.Context, p link.Peer, l gen.ListLinkedLibrarie
 		in = append(in, r)
 	}
 	if len(in) == 0 {
-		return 0, 0, nil
+		return 0, changed, 0, nil
 	}
 	// A title is stored only when what it belongs to is there.
 	slices.SortStableFunc(in, func(a, b ready) int { return cmp.Compare(a.kind, b.kind) })
 	stored, err = s.store(ctx, p, l.ID, in)
 	if err == nil {
-		return stored, size, nil
+		return stored, changed, size, nil
 	}
 	var pg *pgconn.PgError
 	if !errors.As(err, &pg) {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	// One title the database refuses shouldn't keep out the other 99.
 	stored = 0
@@ -773,20 +807,21 @@ func (s *Syncer) page(ctx context.Context, p link.Peer, l gen.ListLinkedLibrarie
 		one, err := s.store(ctx, p, l.ID, in[i:i+1])
 		if err != nil {
 			if ctx.Err() != nil {
-				return stored, size, ctx.Err()
+				return stored, changed, size, ctx.Err()
 			}
 			s.log.DebugContext(ctx, "linked libraries: title skipped", "server", p.DisplayName(), "title", in[i].Title, "err", err)
 			continue
 		}
 		stored += one
 	}
-	return stored, size, nil
+	return stored, changed, size, nil
 }
 
 // store writes titles in one transaction, and returns how many it took: not
 // one whose parent isn't here.
 func (s *Syncer) store(ctx context.Context, p link.Peer, library uuid.UUID, items []ready) (int, error) {
 	stored := 0
+	people := s.household(p.ID)
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		took := map[int]bool{} // which statements in the batch say so
 		batch := &pgx.Batch{}
@@ -812,6 +847,9 @@ func (s *Syncer) store(ctx context.Context, p link.Peer, library uuid.UUID, item
 				row.ImdbRating, row.ImdbVotes, row.RottenTomatoes, row.Metacritic = e.IMDBRating, e.IMDBVotes, e.RottenTomatoes, e.Metacritic
 			}
 			_ = q.UpsertLinkItem(ctx, row)
+			if people != nil {
+				_ = q.SetOutpostLabels(ctx, gen.SetOutpostLabelsParams{ID: it.id, Labels: labelsFor(people, it.Viewers)})
+			}
 		}
 		_ = q.ClearLinkedDetails(ctx, ids)
 		_ = q.DeleteLinkedFilesExcept(ctx, gen.DeleteLinkedFilesExceptParams{LibraryID: library, ItemIds: ids, Keep: keep})
@@ -941,8 +979,9 @@ func (s *Syncer) Add(ctx context.Context, linkID, remote uuid.UUID, name string)
 // them was added, removed or changed since the last call. It asks the database, so
 // it doesn't matter what changed the title, or on which node of a cluster.
 //
-// The first call only takes note: a server compares everything by itself when the
-// link comes up, and so a message that is lost with the connection isn't missed.
+// A server that is new here is told as well, the first time. It compares everything by
+// itself when the link comes up, but something may have changed between that and this
+// look. (A message that is lost with the connection isn't missed: it compares again.)
 func (s *Syncer) announce(ctx context.Context) {
 	rows, err := s.q.ListSharedContentMarks(ctx)
 	if err != nil {
@@ -956,7 +995,7 @@ func (s *Syncer) announce(ctx context.Context) {
 	s.mu.Lock()
 	for _, r := range rows {
 		marks[r.LinkID] = r.Mark
-		if before, known := s.marks[r.LinkID]; known && before != r.Mark {
+		if s.marks[r.LinkID] != r.Mark { // "": nothing is shared with it, or it is new
 			changed = append(changed, r.LinkID)
 		}
 	}

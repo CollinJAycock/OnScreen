@@ -264,7 +264,7 @@ func candidates(p Peer) []candidate {
 
 // worse keeps the more informative of two reasons.
 func worse(a, b string) string {
-	rank := map[string]int{ReasonNoAddress: 0, ReasonUnreachable: 1, ReasonNotOnScreen: 2, ReasonWrongServer: 3, ReasonRefused: 4}
+	rank := map[string]int{ReasonNoAddress: 0, ReasonUnreachable: 1, ReasonNotOnScreen: 2, ReasonWrongServer: 3, ReasonRefused: 4, ReasonRemoved: 5}
 	if rank[b] > rank[a] {
 		return b
 	}
@@ -335,12 +335,33 @@ func (m *Manager) keepConnected(ctx context.Context, p *peerState) {
 			if ctx.Err() != nil {
 				return
 			}
+			if reasonOf(err) == ReasonRemoved {
+				m.removedByMain(ctx, p)
+			}
 			p.setProblem(reasonOf(err))
 			sleep(backoff())
 		} else if !p.connected() {
 			sleep(m.t.retryMin)
 		}
 	}
+}
+
+// removedByMain ends the link of an outpost whose main server says that it was
+// removed. The connection has proven that server's key.
+func (m *Manager) removedByMain(ctx context.Context, p *peerState) {
+	row := p.snapshot()
+	if row.Kind != KindMain {
+		return
+	}
+	if err := m.cfg.Store.End(ctx, row.ID); err != nil {
+		m.log.WarnContext(ctx, "outpost: end the link", "err", err)
+		return // it calls again
+	}
+	p.mu.Lock()
+	p.told = true
+	p.mu.Unlock()
+	m.log.InfoContext(ctx, "outpost: removed by its main server", "server", row.DisplayName())
+	m.Kick()
 }
 
 // connect opens whichever directions are missing, at the first address that
@@ -738,6 +759,11 @@ func (m *Manager) accepted(ctx context.Context, t *tls.Conn) {
 		return
 	}
 	p := m.peer(fp)
+	if p == nil && m.wasRemoved(fp) {
+		_ = answer(t, removed)
+		_ = c.Close()
+		return
+	}
 	if p == nil || !greenLight(t) {
 		_ = c.Close()
 		return
@@ -759,9 +785,11 @@ func (m *Manager) accepted(ctx context.Context, t *tls.Conn) {
 }
 
 // greenLight tells the caller it was let in.
-func greenLight(t *tls.Conn) bool {
+func greenLight(t *tls.Conn) bool { return answer(t, accepted) }
+
+func answer(t *tls.Conn, b byte) bool {
 	_ = t.SetWriteDeadline(time.Now().Add(handshakeTimeout))
-	_, err := t.Write([]byte{accepted})
+	_, err := t.Write([]byte{b})
 	return err == nil && t.SetWriteDeadline(time.Time{}) == nil
 }
 
@@ -790,7 +818,10 @@ func (m *Manager) pairHandler(fp Fingerprint, c *conn) http.Handler {
 			http.Error(w, "invite not valid", http.StatusForbidden)
 			return
 		}
-		p := Peer{Name: CleanName(req.Hello.Name), Fingerprint: fp, Version: cleanVersion(req.Hello.Version)}
+		p := Peer{Name: CleanName(req.Hello.Name), Fingerprint: fp, Version: cleanVersion(req.Hello.Version), Kind: KindServer}
+		if req.Outpost {
+			p.Kind = KindOutpost
+		}
 		if req.Hello.Accepts {
 			addrs := req.Hello.Addresses
 			if len(addrs) > 2*maxAddresses {
@@ -807,8 +838,11 @@ func (m *Manager) pairHandler(fp Fingerprint, c *conn) http.Handler {
 			http.Error(w, "try again", http.StatusServiceUnavailable)
 			return
 		}
-		m.log.InfoContext(r.Context(), "linked servers: another server used an invite and is waiting for approval",
-			"server", p.Name, "from", c.remote.String())
+		what := "linked servers: another server used an invite and is waiting for approval"
+		if req.Outpost {
+			what = "outposts: a new one used its setup code"
+		}
+		m.log.InfoContext(r.Context(), what, "server", p.Name, "from", c.remote.String())
 		m.Kick()
 		writeJSON(w, pairReply{Name: CleanName(m.cfg.Name(r.Context()))})
 	})

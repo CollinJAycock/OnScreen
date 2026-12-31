@@ -227,6 +227,9 @@ func loginDelay(n int) time.Duration {
 // loginSource is the network an attempt came from: the IPv4 /24 or IPv6 /48
 // of the trusted client address, or "unknown" when none was captured.
 func loginSource(ctx context.Context) string {
+	if src, ok := ctx.Value(loginSourceKey{}).(string); ok {
+		return src
+	}
 	c, ok := SessionClientFromContext(ctx)
 	if !ok || c.IP == nil {
 		return "unknown"
@@ -241,6 +244,14 @@ func loginSource(ctx context.Context) string {
 		return "unknown"
 	}
 	return p.String()
+}
+
+type loginSourceKey struct{}
+
+// WithLoginSource says where an attempt comes from when that isn't a client's network:
+// one of this server's outposts.
+func WithLoginSource(ctx context.Context, src string) context.Context {
+	return context.WithValue(ctx, loginSourceKey{}, src)
 }
 
 // knownSourceMember is how a source network is stored in an account's

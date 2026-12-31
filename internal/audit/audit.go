@@ -58,8 +58,14 @@ const (
 	ActionLinkRemove         = "link.remove"
 	ActionLinkShare          = "link.share"
 	ActionLinkLibraryAdd     = "link.library_add"
-	ActionLoginSuccess       = "auth.login_success"
-	ActionLoginFailed        = "auth.login_failed"
+
+	// ActionOutpost*: outposts (/admin/outposts). target is the setup code or
+	// the outpost.
+	ActionOutpostInvite = "outpost.invite"
+	ActionOutpostUpdate = "outpost.update"
+	ActionOutpostRemove = "outpost.remove"
+	ActionLoginSuccess  = "auth.login_success"
+	ActionLoginFailed   = "auth.login_failed"
 	// ActionLoginThrottled: a password sign-in (local or LDAP) refused by the
 	// brute-force throttle before the password was checked. target is the
 	// attempted name; detail.scope is "source" (this name from this /24 or

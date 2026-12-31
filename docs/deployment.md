@@ -150,6 +150,12 @@ everything then runs over that connection in both directions.
   the original with linked servers on; the page on the other server warns when
   that happens.
 
+### Outposts
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `OUTPOST` | `false` | Makes this server an outpost of another one: a small server in a household's home. Its first page asks for a setup code in place of an admin account. For a new, empty server only; see [outposts.md](outposts.md). |
+
 ### DVR post-processing
 
 The rest of DVR post-processing (remux, transcode, delete original, commercials) is set under **Settings ▸ Live TV**. The programs it runs can only be set here, never in the web UI: a program path an admin session could change would be code execution for anyone holding one. The settings page shows them read-only.
@@ -975,8 +981,8 @@ Back up the database first (see [Database backups](#database-backups)).
 
 ### v3.2.x → v3.3.0
 
-1. **Back up** the database (above), and keep that backup. Two migrations,
-   00076 and 00077, add empty tables and columns for linked servers. They run the
+1. **Back up** the database (above), and keep that backup. Three migrations,
+   00076 to 00078, add empty tables and columns for linked servers and outposts. They run the
    way migrations always do in your install and take a moment. You can go back to v3.2.1 if you
    need to; the tables don't disturb it (not with the full server from the
    Windows installer: its database doesn't start there). v3.2.1 refuses a backup
@@ -1051,7 +1057,7 @@ Back up the database first (see [Database backups](#database-backups)).
     for them yet.
 
 Coming from v3.1.x, follow the v3.1.x → v3.2.0 steps below as well, with the
-v3.3 image: migrations 00068 to 00077 run then, and you can't go back past v3.2.
+v3.3 image: migrations 00068 to 00078 run then, and you can't go back past v3.2.
 
 ### v3.2.0 → v3.2.1
 

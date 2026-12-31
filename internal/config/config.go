@@ -122,6 +122,12 @@ type Config struct {
 	RTMPListenAddr string `env:"RTMP_LISTEN_ADDR" envDefault:":1935"`
 	RTMPPublicHost string `env:"RTMP_PUBLIC_HOST"`
 
+	// ── Outposts ─────────────────────────────────────────────────────────────
+	// Outpost makes this server an outpost of another one: a small server in a
+	// household's home, set up with a code from the main server's admin
+	// (docs/outposts-design.md). For a new, empty server only.
+	Outpost bool `env:"OUTPOST" envDefault:"false"`
+
 	// ── Linked servers ───────────────────────────────────────────────────────
 	// The port other people's OnScreen servers connect to (internal/link).
 	// Nothing listens on it until an admin turns on Settings ▸ Linked servers

@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -29,7 +30,7 @@ func peerFromRow(l gen.Link) (Peer, error) {
 	if err != nil {
 		return Peer{}, err
 	}
-	p := Peer{ID: l.ID, Name: l.PeerName, Label: l.Label, Fingerprint: fp, Status: l.Status, Addresses: l.Addresses,
+	p := Peer{ID: l.ID, Name: l.PeerName, Label: l.Label, Fingerprint: fp, Status: l.Status, Kind: l.Kind, Addresses: l.Addresses,
 		Learned: l.LearnedAddresses, LastAddress: l.LastAddress, Version: l.PeerVersion, CreatedAt: l.CreatedAt.Time.UTC()}
 	if l.LastSeenAt.Valid {
 		p.LastSeen = l.LastSeenAt.Time.UTC()
@@ -95,10 +96,25 @@ func (s *PGStore) UsableInvites(ctx context.Context, now time.Time) ([]OpenInvit
 
 // SavePeer implements Store.
 func (s *PGStore) SavePeer(ctx context.Context, p Peer) (Peer, error) {
-	return one(s.q.SaveLinkFromCode(ctx, gen.SaveLinkFromCodeParams{
+	out, err := one(s.q.SaveLinkFromCode(ctx, gen.SaveLinkFromCodeParams{
 		PeerFingerprint: p.Fingerprint[:], PeerName: p.Name, Addresses: strs(p.Addresses),
-		LearnedAddresses: strs(p.Learned), LastAddress: p.LastAddress,
+		LearnedAddresses: strs(p.Learned), LastAddress: p.LastAddress, Kind: kindOf(p),
 	}))
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.ConstraintName == "links_one_main" {
+		return Peer{}, ErrHasMain
+	}
+	if errors.Is(err, ErrNotFound) {
+		return Peer{}, ErrOtherKind
+	}
+	return out, err
+}
+
+func kindOf(p Peer) string {
+	if p.Kind == "" {
+		return KindServer
+	}
+	return p.Kind
 }
 
 // ClaimInvite implements Store.
@@ -113,7 +129,7 @@ func (s *PGStore) ClaimInvite(ctx context.Context, id uuid.UUID, secret Secret, 
 		if err != nil {
 			return err
 		}
-		if !secret.Matches(inv.SecretHash) || !now.Before(inv.ExpiresAt.Time) {
+		if !secret.Matches(inv.SecretHash) || !now.Before(inv.ExpiresAt.Time) || inv.Kind != kindOf(p) {
 			return ErrInviteInvalid
 		}
 		if inv.UsedBy != nil {
@@ -125,10 +141,17 @@ func (s *PGStore) ClaimInvite(ctx context.Context, id uuid.UUID, secret Secret, 
 		if err := q.UseLinkInvite(ctx, gen.UseLinkInviteParams{ID: id, UsedBy: p.Fingerprint[:], Now: ts(now)}); err != nil {
 			return err
 		}
+		if inv.Kind == KindOutpost {
+			out, err = s.claimOutpost(ctx, q, inv, p, now)
+			return err
+		}
 		out, err = one(q.SaveLinkFromInvite(ctx, gen.SaveLinkFromInviteParams{
 			PeerFingerprint: p.Fingerprint[:], PeerName: p.Name, PeerVersion: p.Version,
 			Addresses: strs(p.Addresses), LearnedAddresses: strs(p.Learned), Now: ts(now),
 		}))
+		if errors.Is(err, ErrNotFound) {
+			return ErrInviteInvalid // it is an outpost of this server
+		}
 		return err
 	})
 	return out, err
@@ -173,6 +196,9 @@ func (s *PGStore) finish(ctx context.Context, do func(*gen.Queries) (gen.Link, e
 		if err := q.DeleteLinkShares(ctx, out.ID); err != nil {
 			return err
 		}
+		if err := q.DeleteLinkAccounts(ctx, out.ID); err != nil {
+			return err
+		}
 		return q.DeleteLinkInvitesUsedBy(ctx, out.Fingerprint[:])
 	})
 	return out, err
@@ -195,25 +221,51 @@ func (s *PGStore) Peer(ctx context.Context, id uuid.UUID) (Peer, error) {
 
 // Remove ends a link from this side and forgets the peer.
 func (s *PGStore) Remove(ctx context.Context, id uuid.UUID) (Peer, error) {
-	return s.finish(ctx, func(q *gen.Queries) (gen.Link, error) { return q.DeleteLink(ctx, id) })
+	return s.finish(ctx, func(q *gen.Queries) (gen.Link, error) {
+		l, err := q.DeleteLink(ctx, id)
+		if err != nil || l.Kind != KindOutpost {
+			return l, err
+		}
+		return l, q.RememberRemovedOutpost(ctx, l.PeerFingerprint)
+	})
+}
+
+// Removed implements Store.
+func (s *PGStore) Removed(ctx context.Context) ([]Fingerprint, error) {
+	rows, err := s.q.ListRemovedOutposts(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list removed outposts: %w", err)
+	}
+	out := make([]Fingerprint, 0, len(rows))
+	for _, r := range rows {
+		if fp, err := ParseFingerprint(r); err == nil {
+			out = append(out, fp)
+		}
+	}
+	return out, nil
 }
 
 // Invite is one that hasn't been used yet.
 type Invite struct {
 	ID        uuid.UUID
+	Kind      string // what it is for: KindServer or KindOutpost
 	CreatedAt time.Time
 	ExpiresAt time.Time
+}
+
+func inviteFromRow(r gen.LinkInvite) Invite {
+	return Invite{ID: r.ID, Kind: r.Kind, CreatedAt: r.CreatedAt.Time.UTC(), ExpiresAt: r.ExpiresAt.Time.UTC()}
 }
 
 // CreateInvite stores a new invite and clears out long-expired ones.
 func (s *PGStore) CreateInvite(ctx context.Context, secret Secret, by uuid.UUID, expires time.Time) (Invite, error) {
 	_ = s.q.DeleteOldLinkInvites(ctx)
 	r, err := s.q.CreateLinkInvite(ctx, gen.CreateLinkInviteParams{SecretHash: secret.Hash(),
-		CreatedBy: pgtype.UUID{Bytes: by, Valid: by != uuid.Nil}, ExpiresAt: ts(expires)})
+		CreatedBy: pgtype.UUID{Bytes: by, Valid: by != uuid.Nil}, ExpiresAt: ts(expires), Kind: KindServer})
 	if err != nil {
 		return Invite{}, fmt.Errorf("create invite: %w", err)
 	}
-	return Invite{ID: r.ID, CreatedAt: r.CreatedAt.Time.UTC(), ExpiresAt: r.ExpiresAt.Time.UTC()}, nil
+	return inviteFromRow(r), nil
 }
 
 // OpenInvites lists the invites that could still be used.
@@ -224,7 +276,7 @@ func (s *PGStore) OpenInvites(ctx context.Context) ([]Invite, error) {
 	}
 	out := make([]Invite, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, Invite{ID: r.ID, CreatedAt: r.CreatedAt.Time.UTC(), ExpiresAt: r.ExpiresAt.Time.UTC()})
+		out = append(out, inviteFromRow(r))
 	}
 	return out, nil
 }

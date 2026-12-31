@@ -951,6 +951,55 @@ re-read the real admin's session.
 - The play decision offers a version only to clients that declare
   `optimized=1` and only within the viewer's bitrate cap and internet limit.
 
+**Outposts** (`OUTPOST=true`, `/api/v1/admin/outposts`, `docs/outposts.md`)
+
+- **An outpost is a link with a list of accounts**, and its key can ask only for what
+  those accounts and their profiles may see. The main server works that out per title
+  and person on every request, in the same query as for shared libraries. The household,
+  sign-ins and pairing codes are answered only over a link of that kind; another
+  admin's server gets a 404.
+- **Setup codes** are invites that need no second approval, because the admin named the
+  accounts when making them: whoever has one can connect a box for that household. They
+  work once, and carry no password. The box takes one from its local network only, as
+  the first-run setup of any server does, and only while it has no main server.
+- **Password and PIN hashes never leave the main server.** The box passes on what
+  somebody entered, over the link, and gets a yes or no. Wrong passwords and codes
+  count towards the same limits as on the main server itself, each outpost as a
+  network of its own, and one outpost can have about one sign-in a second checked.
+  PINs have a limit of their own there (10 wrong ones in 15 minutes for each outpost), so
+  a tampered box could find a four-digit PIN in days; it can't do more with it than
+  show what it has anyway. All of it is in the main server's audit log, with the
+  outpost's name.
+- **After a yes the box keeps a bcrypt hash of its own,** for when there is no internet.
+  That is dropped, with every sign-in and API key of that person there, when the
+  password changes on the main server, two-factor sign-in is turned on or off, or the
+  account is signed out everywhere. The box is told by a keyed tag, which can't be used
+  to test guesses. Who took the box can try passwords against the hashes on it, and a
+  tampered box can read what is typed on it: the page warns before an admin's account is
+  put in a household.
+- **Two-factor sign-in** is checked by the main server, both steps. Nothing is kept for
+  offline: the password alone is never enough.
+- **Pairing codes** of an outpost that are approved on the main server sign somebody in
+  on that outpost only. The main server gives no session for one, refuses to approve it
+  for anyone outside the household, and says on the approval page which outpost asks.
+  A code counts for nothing once the sign-in that approved it has ended.
+  An outpost can have about 20 open at a time.
+- **Nobody is an admin on an outpost**, whoever they are on the main server. What the
+  household may see is kept there as labels, which the existing checks go by; a title
+  that says nothing about somebody is hidden from them.
+- **What takes access away comes first.** The box saves removals, new passwords and lower
+  limits by themselves, before names, libraries and titles, so that nothing else can hold
+  them up. A title is stored with the hash that belongs to who may see it.
+- **Removing one reaches it later as well.** The main server keeps the keys of removed
+  outposts and says so when one calls, after both keys are proven. Then the box deletes
+  the household and its titles. One that never calls keeps what it has.
+- **Known limits:** without internet, somebody at home can tell from the answer whether
+  an account exists on the box. After its main server removed it, the box asks for a
+  code again, and anybody on that network could enter one of their own; the setup and
+  sign-in pages name the server it belonged or belongs to.
+- **Its clock isn't trusted.** Tokens go by how long the program has been running, and
+  stored sign-ins move along when the clock is put right.
+
 ## 2026-12 server scan
 
 A whole-server security and performance scan (two rounds of reviewers by

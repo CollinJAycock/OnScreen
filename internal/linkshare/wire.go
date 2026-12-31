@@ -55,6 +55,8 @@ type Offer struct {
 	Name  string    `json:"name"`
 	Type  string    `json:"type"`
 	Items int       `json:"items"`
+	// Viewers, for an outpost, are those of the household who can open it.
+	Viewers []uuid.UUID `json:"viewers,omitempty"`
 }
 
 // libraryTypes are the kinds of library links carry, and the kinds of title
@@ -180,7 +182,10 @@ type itemsReceived struct {
 // item is a title's details. Paths, labels, accounts and history are never in
 // it.
 type item struct {
-	ID         uuid.UUID  `json:"id"`
+	ID uuid.UUID `json:"id"`
+	// Hash is the one that the list has for it, from the same look at who may
+	// see it.
+	Hash       int64      `json:"hash"`
 	Type       string     `json:"type"`
 	Parent     *uuid.UUID `json:"parent,omitempty"`
 	ParentType string     `json:"parent_type,omitempty"`
@@ -224,6 +229,9 @@ type item struct {
 
 	Added   time.Time `json:"added"`
 	Updated time.Time `json:"updated"`
+
+	// Viewers, for an outpost, are those of the household who may see it.
+	Viewers []uuid.UUID `json:"viewers,omitempty"`
 
 	// Art has a short tag for each picture there is. A new tag is a new
 	// picture.

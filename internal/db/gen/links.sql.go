@@ -37,17 +37,23 @@ func (q *Queries) ApproveLink(ctx context.Context, id uuid.UUID) (int64, error) 
 }
 
 const createLinkInvite = `-- name: CreateLinkInvite :one
-INSERT INTO link_invites (secret_hash, created_by, expires_at) VALUES ($1, $2, $3) RETURNING id, secret_hash, created_by, created_at, expires_at, used_by, used_at
+INSERT INTO link_invites (secret_hash, created_by, expires_at, kind) VALUES ($1, $2, $3, $4) RETURNING id, secret_hash, created_by, created_at, expires_at, used_by, used_at, kind
 `
 
 type CreateLinkInviteParams struct {
 	SecretHash []byte             `json:"secret_hash"`
 	CreatedBy  pgtype.UUID        `json:"created_by"`
 	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
+	Kind       string             `json:"kind"`
 }
 
 func (q *Queries) CreateLinkInvite(ctx context.Context, arg CreateLinkInviteParams) (LinkInvite, error) {
-	row := q.db.QueryRow(ctx, createLinkInvite, arg.SecretHash, arg.CreatedBy, arg.ExpiresAt)
+	row := q.db.QueryRow(ctx, createLinkInvite,
+		arg.SecretHash,
+		arg.CreatedBy,
+		arg.ExpiresAt,
+		arg.Kind,
+	)
 	var i LinkInvite
 	err := row.Scan(
 		&i.ID,
@@ -57,12 +63,13 @@ func (q *Queries) CreateLinkInvite(ctx context.Context, arg CreateLinkInvitePara
 		&i.ExpiresAt,
 		&i.UsedBy,
 		&i.UsedAt,
+		&i.Kind,
 	)
 	return i, err
 }
 
 const deleteLink = `-- name: DeleteLink :one
-DELETE FROM links WHERE id = $1 RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers
+DELETE FROM links WHERE id = $1 RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind
 `
 
 func (q *Queries) DeleteLink(ctx context.Context, id uuid.UUID) (Link, error) {
@@ -83,8 +90,18 @@ func (q *Queries) DeleteLink(ctx context.Context, id uuid.UUID) (Link, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Offers,
+		&i.Kind,
 	)
 	return i, err
+}
+
+const deleteLinkAccounts = `-- name: DeleteLinkAccounts :exec
+DELETE FROM link_accounts WHERE link_id = $1
+`
+
+func (q *Queries) DeleteLinkAccounts(ctx context.Context, linkID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteLinkAccounts, linkID)
+	return err
 }
 
 const deleteLinkInvite = `-- name: DeleteLinkInvite :execrows
@@ -120,7 +137,7 @@ func (q *Queries) DeleteOldLinkInvites(ctx context.Context) error {
 }
 
 const endLink = `-- name: EndLink :one
-UPDATE links SET status = 'ended', updated_at = now() WHERE id = $1 RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers
+UPDATE links SET status = 'ended', updated_at = now() WHERE id = $1 RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind
 `
 
 func (q *Queries) EndLink(ctx context.Context, id uuid.UUID) (Link, error) {
@@ -141,12 +158,50 @@ func (q *Queries) EndLink(ctx context.Context, id uuid.UUID) (Link, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Offers,
+		&i.Kind,
+	)
+	return i, err
+}
+
+const forgetRemovedOutpost = `-- name: ForgetRemovedOutpost :exec
+DELETE FROM removed_outposts WHERE peer_fingerprint = $1
+`
+
+// It was set up again.
+func (q *Queries) ForgetRemovedOutpost(ctx context.Context, peerFingerprint []byte) error {
+	_, err := q.db.Exec(ctx, forgetRemovedOutpost, peerFingerprint)
+	return err
+}
+
+const getActiveOutpost = `-- name: GetActiveOutpost :one
+SELECT id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind FROM links WHERE peer_fingerprint = $1 AND kind = 'outpost' AND status = 'active'
+`
+
+func (q *Queries) GetActiveOutpost(ctx context.Context, peerFingerprint []byte) (Link, error) {
+	row := q.db.QueryRow(ctx, getActiveOutpost, peerFingerprint)
+	var i Link
+	err := row.Scan(
+		&i.ID,
+		&i.PeerKeyType,
+		&i.PeerFingerprint,
+		&i.PeerName,
+		&i.Label,
+		&i.PeerVersion,
+		&i.Status,
+		&i.Addresses,
+		&i.LearnedAddresses,
+		&i.LastAddress,
+		&i.LastSeenAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Offers,
+		&i.Kind,
 	)
 	return i, err
 }
 
 const getLink = `-- name: GetLink :one
-SELECT id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers FROM links WHERE id = $1
+SELECT id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind FROM links WHERE id = $1
 `
 
 func (q *Queries) GetLink(ctx context.Context, id uuid.UUID) (Link, error) {
@@ -167,12 +222,91 @@ func (q *Queries) GetLink(ctx context.Context, id uuid.UUID) (Link, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Offers,
+		&i.Kind,
 	)
 	return i, err
 }
 
+const insertInviteAccount = `-- name: InsertInviteAccount :execrows
+INSERT INTO link_invite_accounts (invite_id, user_id, caretaker)
+SELECT $1, u.id, $2 FROM users u WHERE u.id = $3 AND u.parent_user_id IS NULL
+`
+
+type InsertInviteAccountParams struct {
+	InviteID  uuid.UUID `json:"invite_id"`
+	Caretaker bool      `json:"caretaker"`
+	UserID    uuid.UUID `json:"user_id"`
+}
+
+// Only accounts of their own: a profile comes with the account it belongs to.
+func (q *Queries) InsertInviteAccount(ctx context.Context, arg InsertInviteAccountParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertInviteAccount, arg.InviteID, arg.Caretaker, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const insertLinkAccount = `-- name: InsertLinkAccount :execrows
+INSERT INTO link_accounts (link_id, user_id, caretaker)
+SELECT k.id, u.id, $1 FROM links k, users u
+WHERE k.id = $2 AND k.kind = 'outpost' AND k.status = 'active' AND u.id = $3 AND u.parent_user_id IS NULL
+`
+
+type InsertLinkAccountParams struct {
+	Caretaker bool      `json:"caretaker"`
+	LinkID    uuid.UUID `json:"link_id"`
+	UserID    uuid.UUID `json:"user_id"`
+}
+
+func (q *Queries) InsertLinkAccount(ctx context.Context, arg InsertLinkAccountParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertLinkAccount, arg.Caretaker, arg.LinkID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const listHouseholdCandidates = `-- name: ListHouseholdCandidates :many
+SELECT u.id, u.username, u.is_admin, (SELECT count(*) FROM users p WHERE p.parent_user_id = u.id)::int AS profiles
+FROM users u WHERE u.parent_user_id IS NULL ORDER BY u.username LIMIT 1000
+`
+
+type ListHouseholdCandidatesRow struct {
+	ID       uuid.UUID `json:"id"`
+	Username string    `json:"username"`
+	IsAdmin  bool      `json:"is_admin"`
+	Profiles int32     `json:"profiles"`
+}
+
+// Who can be on an outpost: accounts of their own. Profiles come with them.
+func (q *Queries) ListHouseholdCandidates(ctx context.Context) ([]ListHouseholdCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, listHouseholdCandidates)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListHouseholdCandidatesRow{}
+	for rows.Next() {
+		var i ListHouseholdCandidatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Username,
+			&i.IsAdmin,
+			&i.Profiles,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLinks = `-- name: ListLinks :many
-SELECT id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers FROM links ORDER BY created_at, id
+SELECT id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind FROM links ORDER BY created_at, id
 `
 
 func (q *Queries) ListLinks(ctx context.Context) ([]Link, error) {
@@ -199,6 +333,7 @@ func (q *Queries) ListLinks(ctx context.Context) ([]Link, error) {
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Offers,
+			&i.Kind,
 		); err != nil {
 			return nil, err
 		}
@@ -211,7 +346,7 @@ func (q *Queries) ListLinks(ctx context.Context) ([]Link, error) {
 }
 
 const listOpenLinkInvites = `-- name: ListOpenLinkInvites :many
-SELECT id, secret_hash, created_by, created_at, expires_at, used_by, used_at FROM link_invites WHERE used_by IS NULL AND expires_at > now() ORDER BY created_at
+SELECT id, secret_hash, created_by, created_at, expires_at, used_by, used_at, kind FROM link_invites WHERE used_by IS NULL AND expires_at > now() ORDER BY created_at
 `
 
 func (q *Queries) ListOpenLinkInvites(ctx context.Context) ([]LinkInvite, error) {
@@ -231,10 +366,80 @@ func (q *Queries) ListOpenLinkInvites(ctx context.Context) ([]LinkInvite, error)
 			&i.ExpiresAt,
 			&i.UsedBy,
 			&i.UsedAt,
+			&i.Kind,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOutpostAccounts = `-- name: ListOutpostAccounts :many
+SELECT a.link_id AS owner_id, u.id, u.username, a.caretaker,
+       (SELECT count(*) FROM users p WHERE p.parent_user_id = u.id)::int AS profiles
+FROM link_accounts a JOIN users u ON u.id = a.user_id
+UNION ALL
+SELECT i.invite_id, u.id, u.username, i.caretaker, (SELECT count(*) FROM users p WHERE p.parent_user_id = u.id)::int
+FROM link_invite_accounts i JOIN users u ON u.id = i.user_id
+ORDER BY username
+`
+
+type ListOutpostAccountsRow struct {
+	OwnerID   uuid.UUID `json:"owner_id"`
+	ID        uuid.UUID `json:"id"`
+	Username  string    `json:"username"`
+	Caretaker bool      `json:"caretaker"`
+	Profiles  int32     `json:"profiles"`
+}
+
+// The households of all outposts, and those of the setup codes not used yet.
+func (q *Queries) ListOutpostAccounts(ctx context.Context) ([]ListOutpostAccountsRow, error) {
+	rows, err := q.db.Query(ctx, listOutpostAccounts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListOutpostAccountsRow{}
+	for rows.Next() {
+		var i ListOutpostAccountsRow
+		if err := rows.Scan(
+			&i.OwnerID,
+			&i.ID,
+			&i.Username,
+			&i.Caretaker,
+			&i.Profiles,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRemovedOutposts = `-- name: ListRemovedOutposts :many
+SELECT peer_fingerprint FROM removed_outposts
+`
+
+func (q *Queries) ListRemovedOutposts(ctx context.Context) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, listRemovedOutposts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := [][]byte{}
+	for rows.Next() {
+		var peer_fingerprint []byte
+		if err := rows.Scan(&peer_fingerprint); err != nil {
+			return nil, err
+		}
+		items = append(items, peer_fingerprint)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -278,7 +483,7 @@ func (q *Queries) ListUsableLinkInvites(ctx context.Context, arg ListUsableLinkI
 }
 
 const lockLinkInvite = `-- name: LockLinkInvite :one
-SELECT id, secret_hash, created_by, created_at, expires_at, used_by, used_at FROM link_invites WHERE id = $1 FOR UPDATE
+SELECT id, secret_hash, created_by, created_at, expires_at, used_by, used_at, kind FROM link_invites WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockLinkInvite(ctx context.Context, id uuid.UUID) (LinkInvite, error) {
@@ -292,6 +497,7 @@ func (q *Queries) LockLinkInvite(ctx context.Context, id uuid.UUID) (LinkInvite,
 		&i.ExpiresAt,
 		&i.UsedBy,
 		&i.UsedAt,
+		&i.Kind,
 	)
 	return i, err
 }
@@ -327,17 +533,28 @@ func (q *Queries) RecordLinkSeen(ctx context.Context, arg RecordLinkSeenParams) 
 	return err
 }
 
+const rememberRemovedOutpost = `-- name: RememberRemovedOutpost :exec
+INSERT INTO removed_outposts (peer_fingerprint) VALUES ($1) ON CONFLICT (peer_fingerprint) DO UPDATE SET removed_at = now()
+`
+
+func (q *Queries) RememberRemovedOutpost(ctx context.Context, peerFingerprint []byte) error {
+	_, err := q.db.Exec(ctx, rememberRemovedOutpost, peerFingerprint)
+	return err
+}
+
 const saveLinkFromCode = `-- name: SaveLinkFromCode :one
-INSERT INTO links (peer_fingerprint, peer_name, status, addresses, learned_addresses, last_address)
-VALUES ($1, $2, 'awaiting_peer', $3, $4, $5)
+INSERT INTO links (peer_fingerprint, peer_name, status, addresses, learned_addresses, last_address, kind)
+VALUES ($1, $2, 'awaiting_peer', $3, $4, $5, $6)
 ON CONFLICT (peer_fingerprint) DO UPDATE
 SET peer_name         = EXCLUDED.peer_name,
+    kind              = EXCLUDED.kind,
     addresses         = CASE WHEN cardinality(EXCLUDED.addresses) > 0 THEN EXCLUDED.addresses ELSE links.addresses END,
     learned_addresses = EXCLUDED.learned_addresses,
     last_address      = EXCLUDED.last_address,
     status            = CASE WHEN links.status IN ('active', 'awaiting_approval') THEN 'active' ELSE 'awaiting_peer' END,
     updated_at        = now()
-RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers
+WHERE links.kind = EXCLUDED.kind OR links.status = 'ended' -- it can't become something else while it is linked
+RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind
 `
 
 type SaveLinkFromCodeParams struct {
@@ -346,6 +563,7 @@ type SaveLinkFromCodeParams struct {
 	Addresses        []string `json:"addresses"`
 	LearnedAddresses []string `json:"learned_addresses"`
 	LastAddress      string   `json:"last_address"`
+	Kind             string   `json:"kind"`
 }
 
 // An admin here used the peer's code. If the peer had already used one of
@@ -357,6 +575,7 @@ func (q *Queries) SaveLinkFromCode(ctx context.Context, arg SaveLinkFromCodePara
 		arg.Addresses,
 		arg.LearnedAddresses,
 		arg.LastAddress,
+		arg.Kind,
 	)
 	var i Link
 	err := row.Scan(
@@ -374,6 +593,7 @@ func (q *Queries) SaveLinkFromCode(ctx context.Context, arg SaveLinkFromCodePara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Offers,
+		&i.Kind,
 	)
 	return i, err
 }
@@ -388,8 +608,10 @@ SET peer_name         = EXCLUDED.peer_name,
     learned_addresses = EXCLUDED.learned_addresses,
     last_seen_at      = EXCLUDED.last_seen_at,
     status            = CASE WHEN links.status IN ('active', 'awaiting_peer') THEN 'active' ELSE 'awaiting_approval' END,
+    kind              = 'server',
     updated_at        = now()
-RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers
+WHERE links.kind = 'server' OR links.status = 'ended' -- it can't become something else while it is linked
+RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind
 `
 
 type SaveLinkFromInviteParams struct {
@@ -428,14 +650,81 @@ func (q *Queries) SaveLinkFromInvite(ctx context.Context, arg SaveLinkFromInvite
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Offers,
+		&i.Kind,
 	)
 	return i, err
+}
+
+const saveOutpostFromInvite = `-- name: SaveOutpostFromInvite :one
+INSERT INTO links (peer_fingerprint, peer_name, peer_version, status, addresses, learned_addresses, last_seen_at, kind)
+VALUES ($1, $2, $3, 'active', '{}', '{}', $4::timestamptz, 'outpost')
+ON CONFLICT (peer_fingerprint) DO UPDATE
+SET peer_name = EXCLUDED.peer_name, peer_version = EXCLUDED.peer_version, addresses = '{}', learned_addresses = '{}',
+    last_seen_at = EXCLUDED.last_seen_at, status = 'active', kind = 'outpost', updated_at = now()
+RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind
+`
+
+type SaveOutpostFromInviteParams struct {
+	PeerFingerprint []byte             `json:"peer_fingerprint"`
+	PeerName        string             `json:"peer_name"`
+	PeerVersion     string             `json:"peer_version"`
+	Now             pgtype.Timestamptz `json:"now"`
+}
+
+// An outpost used its setup code. The admin chose the household when making the
+// code, so there is nothing left to approve. Whatever this server's key was linked
+// as before, it is an outpost now.
+func (q *Queries) SaveOutpostFromInvite(ctx context.Context, arg SaveOutpostFromInviteParams) (Link, error) {
+	row := q.db.QueryRow(ctx, saveOutpostFromInvite,
+		arg.PeerFingerprint,
+		arg.PeerName,
+		arg.PeerVersion,
+		arg.Now,
+	)
+	var i Link
+	err := row.Scan(
+		&i.ID,
+		&i.PeerKeyType,
+		&i.PeerFingerprint,
+		&i.PeerName,
+		&i.Label,
+		&i.PeerVersion,
+		&i.Status,
+		&i.Addresses,
+		&i.LearnedAddresses,
+		&i.LastAddress,
+		&i.LastSeenAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Offers,
+		&i.Kind,
+	)
+	return i, err
+}
+
+const takeInviteAccounts = `-- name: TakeInviteAccounts :execrows
+INSERT INTO link_accounts (link_id, user_id, caretaker)
+SELECT $1, a.user_id, a.caretaker FROM link_invite_accounts a WHERE a.invite_id = $2
+`
+
+type TakeInviteAccountsParams struct {
+	LinkID   uuid.UUID `json:"link_id"`
+	InviteID uuid.UUID `json:"invite_id"`
+}
+
+// The household of a setup code becomes that of the outpost that used it.
+func (q *Queries) TakeInviteAccounts(ctx context.Context, arg TakeInviteAccountsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, takeInviteAccounts, arg.LinkID, arg.InviteID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateLink = `-- name: UpdateLink :one
 UPDATE links SET label = $1, addresses = $2, updated_at = now()
 WHERE id = $3
-RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers
+RETURNING id, peer_key_type, peer_fingerprint, peer_name, label, peer_version, status, addresses, learned_addresses, last_address, last_seen_at, created_at, updated_at, offers, kind
 `
 
 type UpdateLinkParams struct {
@@ -462,6 +751,7 @@ func (q *Queries) UpdateLink(ctx context.Context, arg UpdateLinkParams) (Link, e
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Offers,
+		&i.Kind,
 	)
 	return i, err
 }

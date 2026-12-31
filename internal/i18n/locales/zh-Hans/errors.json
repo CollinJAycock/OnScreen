@@ -335,5 +335,16 @@
   "links.peerFailed": "已连接到另一台服务器，但未能完成。请稍后重试。",
   "links.notHere": "此内容位于已关联的服务器上，只能在那里执行此操作。",
   "links.notShared": "对方服务器已不再共享该媒体库。",
-  "links.alreadyAdded": "该媒体库已添加。"
+  "links.alreadyAdded": "该媒体库已添加。",
+  "links.codeOutpost": "此代码用于设置分站。请将其粘贴到分站的首页。",
+  "links.codeServer": "此邀请用于其他服务器，而不是分站。请向管理员索取分站的设置代码。",
+  "outposts.noAccounts": "请为分站至少选择一个账户。",
+  "outposts.accountInvalid": "其中一个账户无法用于分站：它已被删除，或者是个人资料。个人资料会随其账户一起提供。",
+  "outposts.notReachable": "分站目前无法连接到此服务器。请先开启“允许其他服务器连接到这里”并输入地址。",
+  "outposts.mainUnreachable": "无法连接到主服务器。请检查此处的网络连接，并询问管理员其端口是否已开放。",
+  "outposts.hasMain": "此分站已属于某个服务器。请先断开连接。",
+  "outposts.onMainServer": "此项只能在您的主服务器上更改。",
+  "outposts.signInOffline": "此次登录需要主服务器，而目前无法连接到它。请在网络恢复后重试。",
+  "outposts.notHousehold": "分站 {name} 未为您的账户设置。服务器管理员可以添加您。",
+  "links.otherKind": "该服务器已以其他方式关联。请先移除该关联。"
 }

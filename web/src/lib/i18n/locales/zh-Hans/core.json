@@ -4,12 +4,10 @@
   "common.retrying": "正在重试…",
   "common.close": "关闭",
   "common.admin": "管理员",
-
   "language.label": "语言",
   "language.device": "跟随设备语言",
   "language.help": "OnScreen 菜单和按钮使用的语言。此设置保存在你的账户中，你的其他设备也会使用它。",
   "language.saveFailed": "无法将语言保存到你的账户，但此设备仍会使用该语言。",
-
   "nav.home": "首页",
   "nav.search": "搜索",
   "nav.analytics": "服务器统计",
@@ -28,7 +26,6 @@
   "nav.server": "服务器",
   "nav.settings": "设置",
   "nav.account": "账户",
-
   "shell.toggleTheme": "切换主题",
   "shell.darkMode": "深色模式",
   "shell.lightMode": "浅色模式",
@@ -38,21 +35,18 @@
   "shell.signingOut": "正在退出登录…",
   "shell.viewingAs": "正在以 {name} 的身份查看（只读）。在此期间，修改和管理工具均不可用。",
   "shell.exitViewAs": "退出以他人身份查看",
-
   "switcher.title": "切换用户",
   "switcher.close": "关闭用户切换",
   "switcher.noPin": "未设置 PIN 码",
   "switcher.enterPin": "输入 4 位 PIN 码",
   "switcher.switching": "正在切换…",
   "switcher.invalidPin": "PIN 码错误",
-
   "server.connectTitle": "连接到你的 OnScreen 服务器",
   "server.changeTitle": "更换服务器",
   "server.help": "输入你在浏览器中打开 OnScreen 时使用的地址，例如 {example1}、{example2} 或 {example3}。未写 {https} 或 {http} 时，会先尝试安全连接。不加密的 {http} 只用于本地网络中的服务器。",
   "server.savedNote": "仅保存在此设备上。以后要更改，请使用登录界面上的“{changeServer}”或侧边栏中的“{server}”。",
   "server.cantConnect": "无法连接到你的服务器",
   "server.change": "更换服务器",
-
   "login.pageTitle": "OnScreen — 登录",
   "login.subtitle": "登录你的媒体服务器",
   "login.twoFactor": "两步验证",
@@ -88,5 +82,12 @@
   "login.oidcDisabled": "尚未配置 OIDC 登录。",
   "login.samlDisabled": "尚未配置 SAML 登录。",
   "login.emailUnverified": "你的电子邮箱尚未验证。",
-  "login.failedTryAgain": "登录失败，请重试。"
+  "login.failedTryAgain": "登录失败，请重试。",
+  "login.withCode": "使用代码登录",
+  "login.withPassword": "使用密码登录",
+  "login.codeOnMain": "请在已登录的 {main} 上打开 {path}，然后输入此代码：",
+  "login.codeHereOnly": "目前无法连接到 {main}。已在此分站登录的人可以在 {path} 输入此代码：",
+  "login.codeWaiting": "正在等待批准…",
+  "login.codeFailed": "无法获取代码。请稍后重试。",
+  "login.outpostOf": "{main} 的分站"
 }

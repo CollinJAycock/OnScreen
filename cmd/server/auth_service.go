@@ -79,6 +79,11 @@ type authQuerier interface {
 }
 
 type authService struct {
+	// main is set on an outpost: its main server knows the passwords. kept
+	// stores what is needed to sign in without it.
+	main   mainServer
+	kept   outpostUsers
+	box    *clockKeeper // on an outpost
 	db     authQuerier
 	tokens *auth.TokenMaker
 	enc    *auth.Encryptor // at-rest encryption for the TOTP secret
@@ -437,6 +442,42 @@ func (s *authService) loginThrottle() *v1.LoginThrottle {
 }
 
 func (s *authService) LoginLocal(ctx context.Context, username, password string) (*v1.TokenPair, error) {
+	user, onMain, err := s.checkPassword(ctx, username, password)
+	if err != nil {
+		return nil, err
+	}
+	if onMain != "" { // an outpost, and its main server wants the code
+		return &v1.TokenPair{
+			TOTPRequired:        true,
+			LoginChallengeToken: user.ID.String() + "." + onMain,
+			UserID:              user.ID,
+			Username:            user.Username,
+		}, nil
+	}
+	// Second-factor gate: a TOTP-enabled local account doesn't get a
+	// session from the password alone. Mint a short-lived challenge token
+	// and tell the client to collect a code; /auth/totp/verify completes
+	// the login. (Federated accounts never have totp_enabled set.)
+	if user.TotpEnabled {
+		challenge, err := s.tokens.IssueTOTPChallengeToken(user.ID, user.SessionEpoch)
+		if err != nil {
+			return nil, fmt.Errorf("issue totp challenge: %w", err)
+		}
+		return &v1.TokenPair{
+			TOTPRequired:        true,
+			LoginChallengeToken: challenge,
+			UserID:              user.ID,
+			Username:            user.Username,
+		}, nil
+	}
+	return s.issueTokenPair(ctx, user)
+}
+
+// checkPassword returns the account that username and password belong to. Wrong
+// ones count towards the limits, whoever asks: LoginLocal, or an outpost for one
+// of its household (outpostAccounts). On an outpost there may be a challenge of the
+// main server's as well: the account has two-factor sign-in.
+func (s *authService) checkPassword(ctx context.Context, username, password string) (_ gen.User, challenge string, _ error) {
 	// Brute-force throttle on top of the per-IP route limit, which a botnet
 	// or CGNAT pool defeats. Failure-only: CheckFailures atomically compares
 	// AND reserves a slot (so a concurrent burst can't all pass before any
@@ -463,7 +504,7 @@ func (s *authService) LoginLocal(ctx context.Context, username, password string)
 	if username != "" {
 		a, err := s.loginThrottle().Begin(ctx, uHash)
 		if err != nil {
-			return nil, err
+			return gen.User{}, "", err
 		}
 		attempt = a
 	}
@@ -477,9 +518,20 @@ func (s *authService) LoginLocal(ctx context.Context, username, password string)
 			// exists, enabling enumeration ahead of credential stuffing.
 			_ = bcrypt.CompareHashAndPassword(dummyBcryptHash, []byte(password))
 			recordFailure()
-			return nil, fmt.Errorf("invalid credentials")
+			return gen.User{}, "", errInvalidCredentials
 		}
-		return nil, fmt.Errorf("login: %w", err)
+		return gen.User{}, "", fmt.Errorf("login: %w", err)
+	}
+	if s.main != nil {
+		challenge, err := s.askMain(ctx, user, password)
+		if err != nil {
+			if errors.Is(err, errInvalidCredentials) {
+				recordFailure()
+			}
+			return gen.User{}, "", err
+		}
+		attempt.Succeeded(ctx)
+		return user, challenge, nil
 	}
 	if user.PasswordHash == nil {
 		// Federated user (OIDC/SAML/LDAP) trying to log in via password —
@@ -487,35 +539,24 @@ func (s *authService) LoginLocal(ctx context.Context, username, password string)
 		// "user does not exist" or "wrong password" by timing.
 		_ = bcrypt.CompareHashAndPassword(dummyBcryptHash, []byte(password))
 		recordFailure()
-		return nil, fmt.Errorf("invalid credentials")
+		return gen.User{}, "", errInvalidCredentials
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(*user.PasswordHash), []byte(password)); err != nil {
 		recordFailure()
-		return nil, fmt.Errorf("invalid credentials")
+		return gen.User{}, "", errInvalidCredentials
 	}
 	// Success: clear the failure counters so a user who eventually got
 	// their password right starts fresh next time.
 	attempt.Succeeded(ctx)
-	// Second-factor gate: a TOTP-enabled local account doesn't get a
-	// session from the password alone. Mint a short-lived challenge token
-	// and tell the client to collect a code; /auth/totp/verify completes
-	// the login. (Federated accounts never have totp_enabled set.)
-	if user.TotpEnabled {
-		challenge, err := s.tokens.IssueTOTPChallengeToken(user.ID, user.SessionEpoch)
-		if err != nil {
-			return nil, fmt.Errorf("issue totp challenge: %w", err)
-		}
-		return &v1.TokenPair{
-			TOTPRequired:        true,
-			LoginChallengeToken: challenge,
-			UserID:              user.ID,
-			Username:            user.Username,
-		}, nil
-	}
-	return s.issueTokenPair(ctx, user)
+	return user, "", nil
 }
 
 func (s *authService) Refresh(ctx context.Context, refreshToken string) (*v1.TokenPair, error) {
+	if s.box != nil {
+		if err := s.box.Settle(ctx); err != nil {
+			return nil, fmt.Errorf("refresh: %w", err)
+		}
+	}
 	hash := auth.HashToken(refreshToken)
 	// Resolve by the current hash OR the immediately-previous one. Rotation
 	// rewrites token_hash in place, so a SUPERSEDED token used to match no row
@@ -1038,22 +1079,35 @@ func (s *authService) AdminResetTOTP(ctx context.Context, userID uuid.UUID) (v1.
 // issues the real token pair. A challenge is single-use and dies with the
 // user's session epoch — see the checks below.
 func (s *authService) VerifyTOTPLogin(ctx context.Context, challengeToken, code string) (*v1.TokenPair, error) {
+	check := s.checkSecondFactor
+	if s.main != nil {
+		check = s.askMainCode
+	}
+	user, err := check(ctx, challengeToken, code)
+	if err != nil {
+		return nil, err
+	}
+	return s.issueTokenPair(ctx, user)
+}
+
+// checkSecondFactor returns the account that a challenge and its code belong to, once.
+func (s *authService) checkSecondFactor(ctx context.Context, challengeToken, code string) (gen.User, error) {
 	claims, err := s.tokens.ValidateAccessToken(challengeToken)
 	// No jti = minted before challenges became single-use; refuse rather
 	// than let it bypass the burn below (it ages out in TOTPChallengeTTL).
 	if err != nil || claims == nil || claims.Purpose != "totp_challenge" || claims.TokenID == "" {
-		return nil, v1.ErrInvalidTOTPChallenge
+		return gen.User{}, v1.ErrInvalidTOTPChallenge
 	}
 	user, err := s.db.GetUser(ctx, claims.UserID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, v1.ErrInvalidTOTPChallenge // deleted since the password step
+		return gen.User{}, v1.ErrInvalidTOTPChallenge // deleted since the password step
 	}
 	if err != nil {
-		return nil, fmt.Errorf("verify totp: get user: %w", err)
+		return gen.User{}, fmt.Errorf("verify totp: get user: %w", err)
 	}
 	// 2FA disabled between password and verify → the challenge is stale.
 	if !user.TotpEnabled {
-		return nil, v1.ErrInvalidTOTPChallenge
+		return gen.User{}, v1.ErrInvalidTOTPChallenge
 	}
 	// Session epoch moved since the password step (password reset, admin
 	// force-logout, demote, refresh-theft burn) → the challenge is revoked
@@ -1061,12 +1115,12 @@ func (s *authService) VerifyTOTPLogin(ctx context.Context, challengeToken, code 
 	// password step (a real-time phishing relay, say) could still finish the
 	// login for the challenge's full TTL after the victim reset the password.
 	if claims.SessionEpoch != user.SessionEpoch {
-		return nil, v1.ErrInvalidTOTPChallenge
+		return gen.User{}, v1.ErrInvalidTOTPChallenge
 	}
 
 	secret, uncheckable := s.openTOTPSecret(ctx, user, code)
 	if uncheckable {
-		return nil, &v1.TOTPFailedError{UserID: user.ID, Username: user.Username, SecretUnreadable: true}
+		return gen.User{}, &v1.TOTPFailedError{UserID: user.ID, Username: user.Username, SecretUnreadable: true}
 	}
 
 	// Per-user second-factor brute-force throttle. Keyed by user ID (not
@@ -1077,9 +1131,9 @@ func (s *authService) VerifyTOTPLogin(ctx context.Context, challengeToken, code 
 		return &v1.TOTPFailedError{UserID: user.ID, Username: user.Username, Locked: locked}
 	}
 	if err := s.reserveStepUp(ctx, loginTOTPFailureKey(claims.UserID), claims.UserID); errors.Is(err, errStepUpLocked) {
-		return nil, failed(true)
+		return gen.User{}, failed(true)
 	} else if err != nil {
-		return nil, fmt.Errorf("verify totp: %w", err)
+		return gen.User{}, fmt.Errorf("verify totp: %w", err)
 	}
 	// Long-horizon cap, shared with step-up: past it only a recovery code is
 	// checked.
@@ -1088,19 +1142,19 @@ func (s *authService) VerifyTOTPLogin(ctx context.Context, challengeToken, code 
 		// stolen an admin's session, and with it the log, that the password was
 		// right.
 		s.logger.WarnContext(ctx, "daily TOTP cap hit; recovery code or admin reset required", "user_id", user.ID)
-		return nil, &v1.TOTPFailedError{UserID: user.ID, Username: user.Username, Locked: true, DailyCap: true}
+		return gen.User{}, &v1.TOTPFailedError{UserID: user.ID, Username: user.Username, Locked: true, DailyCap: true}
 	} else if err != nil {
-		return nil, fmt.Errorf("verify totp: %w", err)
+		return gen.User{}, fmt.Errorf("verify totp: %w", err)
 	}
 
 	ok, err := s.validateSecondFactor(ctx, user.ID, secret, code)
 	if err != nil {
-		return nil, err
+		return gen.User{}, err
 	}
 	if !ok {
 		s.recordStepUpFailure(ctx, loginTOTPFailureKey(claims.UserID))
 		s.recordTOTPDailyFailure(ctx, user.ID)
-		return nil, failed(false)
+		return gen.User{}, failed(false)
 	}
 	s.resetStepUpFailures(ctx, loginTOTPFailureKey(claims.UserID))
 	s.resetStepUpFailures(ctx, totpDailyKey(user.ID))
@@ -1109,9 +1163,9 @@ func (s *authService) VerifyTOTPLogin(ctx context.Context, challengeToken, code 
 	// never mint a second session, even with a fresh code. Atomic, so two
 	// concurrent verifies of one challenge can't both get here and pass.
 	if !s.redeemTOTPChallenge(ctx, claims.TokenID, claims.ExpiresAt) {
-		return nil, v1.ErrInvalidTOTPChallenge
+		return gen.User{}, v1.ErrInvalidTOTPChallenge
 	}
-	return s.issueTokenPair(ctx, user)
+	return user, nil
 }
 
 // TOTPStatus reports enablement + how many unused recovery codes remain.

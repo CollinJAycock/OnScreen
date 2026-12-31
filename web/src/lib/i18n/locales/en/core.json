@@ -4,12 +4,10 @@
   "common.retrying": "Retrying…",
   "common.close": "Close",
   "common.admin": "Admin",
-
   "language.label": "Language",
   "language.device": "Device language",
   "language.help": "The language of OnScreen's menus and buttons. Saved to your account, so your other devices use it too.",
   "language.saveFailed": "Couldn't save the language to your account. It's still used on this device.",
-
   "nav.home": "Home",
   "nav.search": "Search",
   "nav.analytics": "Analytics",
@@ -29,7 +27,6 @@
   "nav.server": "Server",
   "nav.settings": "Settings",
   "nav.account": "Account",
-
   "shell.toggleTheme": "Toggle theme",
   "shell.darkMode": "Dark mode",
   "shell.lightMode": "Light mode",
@@ -39,21 +36,18 @@
   "shell.signingOut": "Signing out…",
   "shell.viewingAs": "Viewing as {name}: read-only. Changes and admin tools are off while you view as another user.",
   "shell.exitViewAs": "Exit view-as",
-
   "switcher.title": "Switch user",
   "switcher.close": "Close user switcher",
   "switcher.noPin": "No PIN set",
   "switcher.enterPin": "Enter 4-digit PIN",
   "switcher.switching": "Switching…",
   "switcher.invalidPin": "Invalid PIN",
-
   "server.connectTitle": "Connect to your OnScreen server",
   "server.changeTitle": "Change server",
   "server.help": "Enter the address you use to open OnScreen in a browser, for example {example1}, {example2} or {example3}. Without {https} or {http}, a secure connection is tried first. Plain {http} is only used for servers on your local network.",
   "server.savedNote": "Saved on this device only. To change it later, use {changeServer} on the sign-in screen or {server} in the sidebar.",
   "server.cantConnect": "Can't connect to your server",
   "server.change": "Change server",
-
   "login.pageTitle": "OnScreen — Sign in",
   "login.subtitle": "Sign in to your media server",
   "login.twoFactor": "Two-factor authentication",
@@ -89,5 +83,12 @@
   "login.oidcDisabled": "OIDC sign-in is not configured.",
   "login.samlDisabled": "SAML sign-in is not configured.",
   "login.emailUnverified": "Your email is not verified.",
-  "login.failedTryAgain": "Sign-in failed. Please try again."
+  "login.failedTryAgain": "Sign-in failed. Please try again.",
+  "login.withCode": "Sign in with a code",
+  "login.withPassword": "Sign in with a password",
+  "login.codeOnMain": "Open {path} on {main} while signed in there, and enter this code:",
+  "login.codeHereOnly": "{main} can't be reached right now. Somebody who is signed in on this outpost can enter this code at {path}:",
+  "login.codeWaiting": "Waiting for it to be approved…",
+  "login.codeFailed": "Couldn't get a code. Try again in a moment.",
+  "login.outpostOf": "An outpost of {main}"
 }
