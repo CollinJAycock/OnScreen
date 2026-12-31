@@ -676,6 +676,12 @@ type OutpostFile struct {
 	Size     int64     `json:"size"`
 	Done     int64     `json:"done"`
 	Tag      string    `json:"tag"`
+	Hash     string    `json:"hash"`
+	Used     bool      `json:"used"`
+}
+
+type OutpostHere struct {
+	ItemID uuid.UUID `json:"item_id"`
 }
 
 type OutpostNews struct {
@@ -701,6 +707,7 @@ type OutpostPin struct {
 
 type OutpostTitle struct {
 	ItemID    uuid.UUID          `json:"item_id"`
+	RemoteID  uuid.UUID          `json:"remote_id"`
 	Kept      bool               `json:"kept"`
 	Tag       string             `json:"tag"`
 	LatestTag string             `json:"latest_tag"`

@@ -11,6 +11,7 @@ import (
 
 const (
 	keyLinks        = "links_config"
+	keyOutpostKbps  = "outpost_kbps"
 	keyLinkIdentity = "link_identity"
 )
 
@@ -29,9 +30,6 @@ type LinksConfig struct {
 	MapPort bool `json:"map_port"`
 	// ExternalPort is the public port; 0 = the link's listen port.
 	ExternalPort int `json:"external_port"`
-	// OutpostKbps is how fast files are copied to all outposts together, in kilobits a
-	// second. 0: no limit.
-	OutpostKbps int `json:"outpost_kbps,omitempty"`
 }
 
 // ErrInvalidLinksConfig is returned by SetLinks.
@@ -53,6 +51,19 @@ func (s *Service) SetLinks(ctx context.Context, cfg LinksConfig) error {
 		return fmt.Errorf("%w: external_port must be 1-65535, or 0 for the listen port", ErrInvalidLinksConfig)
 	}
 	return s.setJSON(ctx, keyLinks, cfg)
+}
+
+// OutpostKbps is how fast files are copied to all outposts together, in kilobits a second.
+// 0: no limit.
+func (s *Service) OutpostKbps(ctx context.Context) int {
+	n := 0
+	s.getJSON(ctx, keyOutpostKbps, &n)
+	return max(n, 0)
+}
+
+// SetOutpostKbps sets it.
+func (s *Service) SetOutpostKbps(ctx context.Context, kbps int) error {
+	return s.setJSON(ctx, keyOutpostKbps, kbps)
 }
 
 // LinkIdentity is this server's key for linked servers, encrypted at rest.

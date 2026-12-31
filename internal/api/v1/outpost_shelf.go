@@ -354,6 +354,8 @@ func (h *ShelfHandler) KeepNew(w http.ResponseWriter, r *http.Request) { h.news(
 // KeepNoNew handles DELETE /api/v1/outpost/news/{id}.
 func (h *ShelfHandler) KeepNoNew(w http.ResponseWriter, r *http.Request) { h.news(w, r, false) }
 
+var errBadBody = errors.New("invalid request body")
+
 func (h *ShelfHandler) device(w http.ResponseWriter, r *http.Request, change func(id uuid.UUID) (bool, error)) {
 	if !h.caretaker(w, r) {
 		return
@@ -364,6 +366,8 @@ func (h *ShelfHandler) device(w http.ResponseWriter, r *http.Request, change fun
 		return
 	}
 	switch ok, err := change(id); {
+	case errors.Is(err, errBadBody):
+		respond.BadRequest(w, r, "invalid request body")
 	case err != nil:
 		respond.ServerError(w, r, h.logger, err, "change a device")
 	case !ok:
@@ -375,12 +379,13 @@ func (h *ShelfHandler) device(w http.ResponseWriter, r *http.Request, change fun
 
 // LabelDevice handles PATCH /api/v1/outpost/devices/{id} {label}.
 func (h *ShelfHandler) LabelDevice(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Label string `json:"label"`
+	}
+	bad := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body)
 	h.device(w, r, func(id uuid.UUID) (bool, error) {
-		var body struct {
-			Label string `json:"label"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil {
-			return false, nil
+		if bad != nil {
+			return false, errBadBody
 		}
 		return h.keeper.LabelDevice(r.Context(), id, body.Label)
 	})

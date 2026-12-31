@@ -134,9 +134,9 @@
     {@const s = shelf}
     <p class="hint">{$i18n('outpost.intro', { main: s.main })}</p>
 
-    {#if s.problem === 'disk_missing'}
+    {#if s.problem === 'disk_missing' || s.problem === 'disk_other'}
       <div class="notice bad" role="alert">
-        <p>{$i18n('outpost.diskMissing')}</p>
+        <p>{$i18n(s.problem === 'disk_other' ? 'outpost.diskOther' : 'outpost.diskMissing')}</p>
         {#if s.caretaker}<button class="btn" disabled={busy} onclick={() => act(() => outpostApi.newDisk())}>{$i18n('outpost.newDisk')}</button>{/if}
       </div>
     {:else if s.problem}

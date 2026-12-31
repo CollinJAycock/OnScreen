@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/onscreen/onscreen/internal/db/gen"
@@ -98,6 +99,9 @@ const (
 	problemConnection = "connection"
 	// DiskMissing: the folder isn't the one that the files are in.
 	DiskMissing = "disk_missing"
+	// DiskOther: it has the files of another outpost, or of this one before it was set up
+	// again.
+	DiskOther = "disk_other"
 )
 
 const (
@@ -229,17 +233,18 @@ func (k *Keeper) checkDisk(ctx context.Context) {
 }
 
 func (k *Keeper) lookAtDisk(ctx context.Context) (string, error) {
-	if err := os.MkdirAll(k.cfg.Dir, 0o755); err != nil {
-		return "", err
-	}
-	name := filepath.Join(k.cfg.Dir, diskFile)
-	found, err := os.ReadFile(name)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
 	k.mu.Lock()
 	id := k.box.DiskID
 	k.mu.Unlock()
+	if id == "" { // the first start
+		if err := os.MkdirAll(k.cfg.Dir, 0o755); err != nil {
+			return "", err
+		}
+	}
+	found, err := os.ReadFile(filepath.Join(k.cfg.Dir, diskFile))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
 	if id != "" && strings.TrimSpace(string(found)) == id {
 		return "", nil
 	}
@@ -251,14 +256,39 @@ func (k *Keeper) lookAtDisk(ctx context.Context) (string, error) {
 		if len(paths) > 0 {
 			return DiskMissing, nil
 		}
+		if err := os.MkdirAll(k.cfg.Dir, 0o755); err != nil {
+			return "", err
+		}
+	}
+	folders, err := k.folders()
+	if err != nil {
+		return "", err
+	}
+	if len(folders) > 0 {
+		return DiskOther, nil
 	}
 	return "", k.markDisk(ctx)
+}
+
+// folders are those of titles on the disk.
+func (k *Keeper) folders() ([]uuid.UUID, error) {
+	dirs, err := os.ReadDir(k.cfg.Dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []uuid.UUID
+	for _, d := range dirs {
+		if id, err := uuid.Parse(d.Name()); err == nil && d.IsDir() {
+			out = append(out, id)
+		}
+	}
+	return out, nil
 }
 
 // markDisk makes this folder the one for the files.
 func (k *Keeper) markDisk(ctx context.Context) error {
 	id := uuid.NewString()
-	if err := os.WriteFile(filepath.Join(k.cfg.Dir, diskFile), []byte(id+"\n"), 0o600); err != nil {
+	if err := writeFile(filepath.Join(k.cfg.Dir, diskFile), []byte(id+"\n")); err != nil {
 		return err
 	}
 	if err := k.s.q.SetOutpostDisk(ctx, id); err != nil {
@@ -270,13 +300,17 @@ func (k *Keeper) markDisk(ctx context.Context) error {
 	return nil
 }
 
-// NewDisk starts over with whatever disk is there now.
+// NewDisk starts over with whatever disk is there now. What an outpost kept on it before is
+// deleted.
 func (k *Keeper) NewDisk(ctx context.Context) error {
 	k.mu.Lock()
-	missing := k.disk == DiskMissing
+	asks := k.disk == DiskMissing || k.disk == DiskOther
 	k.mu.Unlock()
-	if !missing { // nothing uses the files right now, or it couldn't be done here
+	if !asks { // nothing uses the files right now, or it couldn't be done here
 		return nil
+	}
+	if err := os.MkdirAll(k.cfg.Dir, 0o755); err != nil {
+		return err
 	}
 	if err := k.s.q.DropAllOutpostTitles(ctx); err != nil {
 		return err
@@ -284,6 +318,7 @@ func (k *Keeper) NewDisk(ctx context.Context) error {
 	if err := k.markDisk(ctx); err != nil {
 		return err
 	}
+	k.sweep(ctx, map[uuid.UUID]bool{})
 	k.relabel(ctx)
 	k.checkDisk(ctx)
 	k.Kick()
@@ -303,9 +338,9 @@ func (k *Keeper) checkFiles(ctx context.Context) {
 		k.warn(ctx, "list the files", err)
 		return
 	}
-	known := map[string]bool{}
+	known := map[uuid.UUID]bool{}
 	for _, f := range files {
-		known[f.ItemID.String()] = true
+		known[f.ItemID] = true
 		if fi, err := os.Stat(f.Path); f.Done == 0 || err == nil && fi.Size() >= f.Done {
 			continue
 		}
@@ -318,15 +353,20 @@ func (k *Keeper) checkFiles(ctx context.Context) {
 			k.warn(ctx, "copy a file again", err)
 		}
 	}
-	// What a removal that was cut short left behind.
-	dirs, err := os.ReadDir(k.cfg.Dir)
+	k.sweep(ctx, known)
+}
+
+// sweep removes the folders of titles it doesn't know: a removal that was cut short leaves
+// them behind. Only on a disk that is this outpost's own.
+func (k *Keeper) sweep(ctx context.Context, known map[uuid.UUID]bool) {
+	folders, err := k.folders()
 	if err != nil {
 		k.warn(ctx, "read the folder", err)
 		return
 	}
-	for _, d := range dirs {
-		if _, err := uuid.Parse(d.Name()); err == nil && d.IsDir() && !known[d.Name()] {
-			k.removeFiles(ctx, uuid.MustParse(d.Name()))
+	for _, id := range folders {
+		if !known[id] {
+			k.removeFiles(ctx, id)
 		}
 	}
 }
@@ -375,10 +415,8 @@ func (k *Keeper) follow(ctx context.Context, p link.Peer) error {
 	var req wantedRequest
 	here := map[uuid.UUID]uuid.UUID{}
 	for _, t := range titles {
-		if t.RemoteID.Valid {
-			here[t.RemoteID.Bytes] = t.ItemID
-			req.Have = append(req.Have, t.RemoteID.Bytes)
-		}
+		here[t.RemoteID] = t.ItemID
+		req.Have = append(req.Have, t.RemoteID)
 	}
 	var in wantedReply
 	if _, err := k.s.ask(ctx, p.ID, http.MethodPost, pathWanted, req, &in, 16<<20); err != nil {
@@ -410,7 +448,10 @@ func (k *Keeper) follow(ctx context.Context, p link.Peer) error {
 			}
 		}
 		for remote, item := range here {
-			t := in.Titles[remote]
+			t, may := in.Titles[remote]
+			if !may && slices.Contains(in.Away, remote) {
+				continue // its drive may be back tomorrow
+			}
 			if t.Tag = text(t.Tag, 64); t.Tag == "" {
 				t.Tag = tagRefused
 			}
@@ -426,6 +467,9 @@ func (k *Keeper) follow(ctx context.Context, p link.Peer) error {
 	k.mu.Lock()
 	k.peer, k.box.LockDays = p, int32(min(max(in.LockDays, 0), 3650)) //nolint:gosec // G115: in range
 	k.mu.Unlock()
+	if err := k.s.q.DropOldOutpostDevices(ctx); err != nil {
+		k.warn(ctx, "forget old devices", err)
+	}
 	k.relabel(ctx)
 	k.Kick()
 	return nil
@@ -474,6 +518,13 @@ func (k *Keeper) relabel(ctx context.Context) {
 	k.news = true
 	k.mu.Unlock()
 	n, err := k.s.q.LabelAway(ctx)
+	for range 3 { // the catalog may be written to at the same time
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "40P01" {
+			break
+		}
+		n, err = k.s.q.LabelAway(ctx)
+	}
 	if err != nil {
 		k.warn(ctx, "note what is kept", err)
 		return
@@ -539,7 +590,7 @@ func (k *Keeper) devices(ctx context.Context) ([]transcode.ClientCapabilities, e
 }
 
 // look works out what to keep right now.
-func (k *Keeper) look(ctx context.Context, titles []gen.ListOutpostTitlesRow) (planned, error) {
+func (k *Keeper) look(ctx context.Context, titles []gen.ListOutpostTitlesRow, files []gen.ListOutpostPathsRow) (planned, error) {
 	rows, err := k.s.q.ListOutpostWanted(ctx)
 	if err != nil {
 		return planned{}, err
@@ -571,11 +622,7 @@ func (k *Keeper) look(ctx context.Context, titles []gen.ListOutpostTitlesRow) (p
 		used += t.Done
 	}
 	has := map[uuid.UUID]bool{}
-	paths, err := k.s.q.ListOutpostPaths(ctx)
-	if err != nil {
-		return planned{}, err
-	}
-	for _, f := range paths {
+	for _, f := range files {
 		has[f.FileID] = f.Done > 0
 	}
 	room, _, err := k.room(used)
@@ -587,6 +634,7 @@ func (k *Keeper) look(ctx context.Context, titles []gen.ListOutpostTitlesRow) (p
 
 // step does the next thing there is to do, and reports whether there may be more.
 func (k *Keeper) step(ctx context.Context) bool {
+	k.checkDisk(ctx)
 	k.mu.Lock()
 	k.replan = false
 	peer, bad := k.peer, k.disk != ""
@@ -599,13 +647,25 @@ func (k *Keeper) step(ctx context.Context) bool {
 		k.warn(ctx, "list what is kept", err)
 		return false
 	}
-	ended := func(t gen.ListOutpostTitlesRow) bool { return t.Gone || t.LatestTag == tagRefused }
+	alone := false
+	if peer.ID == uuid.Nil && len(titles) > 0 {
+		if alone, err = k.alone(ctx); err != nil {
+			k.warn(ctx, "look for the main server", err)
+			return false
+		}
+	}
+	ended := func(t gen.ListOutpostTitlesRow) bool { return alone || t.LatestTag == tagRefused }
 	if err := k.dropAll(ctx, titles, ended, "it's gone, or may not be kept"); err != nil {
 		k.warn(ctx, "remove titles", err)
 		return false
 	}
 	titles = slices.DeleteFunc(titles, ended)
-	plan, err := k.look(ctx, titles)
+	files, err := k.s.q.ListOutpostPaths(ctx)
+	if err != nil {
+		k.warn(ctx, "list the files", err)
+		return false
+	}
+	plan, err := k.look(ctx, titles, files)
 	if err != nil {
 		k.warn(ctx, "work out what to keep", err)
 		return false
@@ -617,10 +677,17 @@ func (k *Keeper) step(ctx context.Context) bool {
 	for _, t := range titles {
 		state[t.ItemID] = t
 	}
-	// Begun, or replaced on the main server, and nobody wants it now.
+	used := map[uuid.UUID][]uuid.UUID{}
+	for _, f := range files {
+		if f.Used {
+			used[f.ItemID] = append(used[f.ItemID], f.FileID)
+		}
+	}
+	// Begun, or replaced on the main server, and nobody wants it now. One that isn't in the
+	// catalog right now stays: the main server says when it is gone for good.
 	if err := k.dropAll(ctx, titles, func(t gen.ListOutpostTitlesRow) bool {
 		_, wanted := plan.in[t.ItemID]
-		return !wanted && (!t.Kept || !t.Here)
+		return !wanted && !t.Gone && !t.Here && !(t.Kept && plan.leftPin(t.ItemID))
 	}, "nobody wants it any more"); err != nil {
 		k.warn(ctx, "remove titles", err)
 		return false
@@ -633,7 +700,7 @@ func (k *Keeper) step(ctx context.Context) bool {
 	}
 	for _, c := range plan.keep {
 		t, begun := state[c.item]
-		if t.Kept && t.Here && t.Tag == t.LatestTag || begun && t.RetryAt.Valid && t.RetryAt.Time.After(time.Now()) {
+		if t.Here && t.Tag == t.LatestTag && sameFiles(used[c.item], c.files) || begun && t.RetryAt.Valid && t.RetryAt.Time.After(time.Now()) {
 			continue
 		}
 		err := k.keep(ctx, peer, c, plan)
@@ -657,6 +724,16 @@ func (k *Keeper) step(ctx context.Context) bool {
 		return true
 	}
 	return false
+}
+
+// alone reports whether this outpost has no main server any more.
+func (k *Keeper) alone(ctx context.Context) (bool, error) {
+	peers, err := k.s.links.Peers(ctx)
+	return err == nil && !slices.ContainsFunc(peers, func(p link.Peer) bool { return p.Kind == link.KindMain && p.Status != link.StatusEnded }), err
+}
+
+func sameFiles(a, b []uuid.UUID) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(a, func(id uuid.UUID) bool { return !slices.Contains(b, id) })
 }
 
 func problemOf(err error) string {
@@ -691,7 +768,7 @@ func (k *Keeper) fits(ctx context.Context, plan planned, titles []gen.ListOutpos
 	if limit == nil || used <= *limit {
 		return true
 	}
-	freed, err := k.evict(ctx, plan, titles)
+	freed, err := k.evict(ctx, plan, titles, true)
 	if err != nil {
 		k.warn(ctx, "make room", err)
 	}
@@ -699,15 +776,21 @@ func (k *Keeper) fits(ctx context.Context, plan planned, titles []gen.ListOutpos
 }
 
 // evict removes one title that isn't to be kept: first what they have watched, then what
-// has been here the longest. Never one that is playing.
-func (k *Keeper) evict(ctx context.Context, plan planned, titles []gen.ListOutpostTitlesRow) (bool, error) {
+// has been here the longest, then what is gone from the main server for now. Never one that
+// is playing, and a pinned one only when less space is allowed than before (pins).
+func (k *Keeper) evict(ctx context.Context, plan planned, titles []gen.ListOutpostTitlesRow, pins bool) (bool, error) {
 	playing := map[uuid.UUID]bool{}
 	if k.cfg.Playing != nil {
 		playing = k.cfg.Playing(ctx)
 	}
-	for _, watched := range []bool{true, false} {
+	for _, turn := range []func(t gen.ListOutpostTitlesRow) bool{
+		func(t gen.ListOutpostTitlesRow) bool { return t.Watched && !t.Gone && !plan.leftPin(t.ItemID) },
+		func(t gen.ListOutpostTitlesRow) bool { return !t.Watched && !t.Gone && !plan.leftPin(t.ItemID) },
+		func(t gen.ListOutpostTitlesRow) bool { return t.Gone },
+		func(t gen.ListOutpostTitlesRow) bool { return pins && plan.leftPin(t.ItemID) },
+	} {
 		for _, t := range titles { // the oldest first
-			if _, wanted := plan.in[t.ItemID]; !wanted && t.Kept && t.Watched == watched && !playing[t.ItemID] {
+			if _, wanted := plan.in[t.ItemID]; !wanted && t.Kept && turn(t) && !playing[t.ItemID] {
 				err := k.drop(ctx, t.ItemID, "to make room")
 				k.relabel(ctx)
 				return err == nil, err
@@ -735,7 +818,7 @@ func (k *Keeper) makeRoom(ctx context.Context, plan planned, need int64) error {
 		if free >= need {
 			return nil
 		}
-		if freed, err := k.evict(ctx, plan, titles); err != nil || !freed {
+		if freed, err := k.evict(ctx, plan, titles, false); err != nil || !freed {
 			return errors.Join(errNoRoom, err)
 		}
 	}
@@ -807,7 +890,7 @@ func (k *Keeper) keep(ctx context.Context, p link.Peer, c choice, plan planned) 
 	if err != nil {
 		return fmt.Errorf("look up a title: %w", err)
 	}
-	if err := k.s.q.BeginOutpostTitle(ctx, c.item); err != nil {
+	if err := k.s.q.BeginOutpostTitle(ctx, gen.BeginOutpostTitleParams{ItemID: c.item, RemoteID: remote.RemoteID}); err != nil {
 		return err
 	}
 	var about keepReply
@@ -820,52 +903,42 @@ func (k *Keeper) keep(ctx context.Context, p link.Peer, c choice, plan planned) 
 		if i < 0 {
 			return errGone
 		}
-		if f := about.Files[i]; !fileExt.MatchString(f.Ext) || f.Size <= 0 || f.Tag == "" || len(f.Tag) > 64 {
+		if f := about.Files[i]; !fileExt.MatchString(f.Ext) || f.Size <= 0 || f.Tag == "" || len(f.Tag) > 64 || f.Hash == "" || len(f.Hash) > 128 {
 			return errBadData
 		}
 		files = append(files, about.Files[i])
 	}
-	before, err := k.s.q.ListOutpostFiles(ctx, c.item)
-	if err != nil {
-		return err
-	}
 	dir := k.dirOf(c.item)
-	need, same := int64(0), len(before) == len(files)
-	for _, f := range files {
-		i := slices.IndexFunc(before, func(b gen.OutpostFile) bool {
-			return b.RemoteID == f.ID && b.Tag == f.Tag && b.Size == f.Size && b.Path == k.pathOf(dir, p, f)
-		})
-		need += f.Size
-		if i >= 0 {
-			need -= before[i].Done
-		} else {
-			same = false
-		}
-	}
-	if !same {
-		// It doesn't play from here again until all of the new files are there.
-		if len(before) > 0 {
-			if err := k.unkeep(ctx, c.item); err != nil {
-				return err
-			}
-		}
-		if err := k.replaceFiles(ctx, p, c, files, before, dir); err != nil {
-			return err
-		}
-	}
-	if err := k.makeRoom(ctx, plan, need); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	old, err := k.note(ctx, p, c, files, dir)
+	if err != nil {
 		return err
 	}
 	now, err := k.s.q.ListOutpostFiles(ctx, c.item)
 	if err != nil {
 		return err
 	}
+	now = slices.DeleteFunc(now, func(f gen.OutpostFile) bool { return !slices.Contains(c.files, f.FileID) })
 	total, done := int64(0), int64(0)
 	for _, f := range now {
 		total, done = total+f.Size, done+f.Done
+	}
+	err = k.makeRoom(ctx, plan, total-done)
+	if errors.Is(err, errNoRoom) && old {
+		// Both versions don't fit. The one from before goes.
+		if err := k.unkeep(ctx, c.item); err != nil {
+			return err
+		}
+		if _, err := k.note(ctx, p, c, files, dir); err != nil {
+			return err
+		}
+		err = k.makeRoom(ctx, plan, total-done)
+	}
+	if err != nil {
+		return err
+	}
+	// Not the folders above it: without them, the disk is gone.
+	if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
 	}
 	k.mu.Lock()
 	k.work = Work{Item: c.item, Done: done, Size: total}
@@ -877,8 +950,7 @@ func (k *Keeper) keep(ctx context.Context, p link.Peer, c choice, plan planned) 
 		if err := k.copy(ctx, p, f); err != nil {
 			return err
 		}
-		i := slices.IndexFunc(files, func(r keepFile) bool { return r.ID == f.RemoteID })
-		if err := k.check(ctx, f, files[i].Hash); err != nil {
+		if err := k.check(ctx, f); err != nil {
 			return err
 		}
 	}
@@ -889,32 +961,50 @@ func (k *Keeper) pathOf(dir string, p link.Peer, f keepFile) string {
 	return filepath.Join(dir, fileID(p.Fingerprint, f.ID).String()+"."+f.Ext)
 }
 
-// replaceFiles notes which files a title has now, and removes the others.
-func (k *Keeper) replaceFiles(ctx context.Context, p link.Peer, c choice, files []keepFile, before []gen.OutpostFile, dir string) error {
-	err := pgx.BeginFunc(ctx, k.s.pool, func(tx pgx.Tx) error {
+// note writes down which files of a title to copy, and removes what is left of others. The
+// version that plays now stays until the new one is here, unless one of its files is another
+// one on the main server now. old: there is such a version.
+func (k *Keeper) note(ctx context.Context, p link.Peer, c choice, files []keepFile, dir string) (old bool, err error) {
+	before, err := k.s.q.ListOutpostFiles(ctx, c.item)
+	if err != nil {
+		return false, err
+	}
+	stays := func(b gen.OutpostFile, f keepFile) bool {
+		return b.Size == f.Size && b.Path == k.pathOf(dir, p, f) && (b.Tag == f.Tag || b.Done == b.Size && b.Hash == f.Hash)
+	}
+	for _, b := range before {
+		i := slices.IndexFunc(files, func(f keepFile) bool { return f.ID == b.RemoteID })
+		if b.Used && i >= 0 && !stays(b, files[i]) {
+			if err := k.unkeep(ctx, c.item); err != nil {
+				return false, err
+			}
+			break
+		}
+	}
+	var gone []string
+	err = pgx.BeginFunc(ctx, k.s.pool, func(tx pgx.Tx) error {
 		q := k.s.q.WithTx(tx)
-		if err := q.DropOutpostFilesExcept(ctx, gen.DropOutpostFilesExceptParams{ItemID: c.item, Keep: c.files}); err != nil {
+		if gone, err = q.DropOutpostFiles(ctx, gen.DropOutpostFilesParams{ItemID: c.item, Keep: c.files, KeepUsed: true}); err != nil {
 			return err
 		}
 		for _, f := range files {
 			if err := q.PutOutpostFile(ctx, gen.PutOutpostFileParams{FileID: fileID(p.Fingerprint, f.ID), ItemID: c.item, RemoteID: f.ID,
-				Path: k.pathOf(dir, p, f), Size: f.Size, Tag: f.Tag}); err != nil {
+				Path: k.pathOf(dir, p, f), Size: f.Size, Tag: f.Tag, Hash: f.Hash}); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
-	for _, b := range before {
-		if !slices.ContainsFunc(files, func(f keepFile) bool { return b.RemoteID == f.ID && b.Tag == f.Tag && b.Path == k.pathOf(dir, p, f) }) {
-			if err := os.Remove(b.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
+	for _, path := range gone {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, err
 		}
 	}
-	return nil
+	after, err := k.s.q.ListOutpostFiles(ctx, c.item)
+	return slices.ContainsFunc(after, func(f gen.OutpostFile) bool { return f.Used && !slices.Contains(c.files, f.FileID) }), err
 }
 
 // copy fetches a file, or the rest of it.
@@ -962,6 +1052,14 @@ func (k *Keeper) copy(ctx context.Context, p link.Peer, f gen.OutpostFile) error
 		// Also when the server is stopping: it is on the disk.
 		return k.s.q.SetOutpostFileDone(context.WithoutCancel(ctx), gen.SetOutpostFileDoneParams{FileID: f.FileID, Done: done})
 	}
+	// Hours at which copying is allowed end, and something may come first now.
+	pause := func() error {
+		err := k.goOn()
+		if err != nil {
+			err = errors.Join(err, save())
+		}
+		return err
+	}
 	buf := make([]byte, paceStep)
 	mark, marked := time.Now(), done
 	for done < f.Size {
@@ -975,14 +1073,14 @@ func (k *Keeper) copy(ctx context.Context, p link.Peer, f gen.OutpostFile) error
 			if since := time.Since(mark); since > 2*time.Second {
 				k.progress(int64(n), done-marked, since)
 				mark, marked = time.Now(), done
+				if err := pause(); err != nil && done < f.Size {
+					return err
+				}
 			} else {
 				k.progress(int64(n), 0, 0)
 			}
 			if done-synced >= syncPiece {
 				if err := save(); err != nil {
-					return err
-				}
-				if err := k.goOn(); err != nil {
 					return err
 				}
 			}
@@ -999,7 +1097,7 @@ func (k *Keeper) copy(ctx context.Context, p link.Peer, f gen.OutpostFile) error
 			return errors.Join(err, save())
 		}
 	}
-	return save()
+	return out.Sync() // it counts as here once it was compared (check)
 }
 
 // goOn reports errPaused when copying has to stop, or something else may come first.
@@ -1028,8 +1126,9 @@ func (k *Keeper) progress(n, moved int64, in time.Duration) {
 	}
 }
 
-// check compares a copy with the original.
-func (k *Keeper) check(ctx context.Context, f gen.OutpostFile, hash string) error {
+// check compares a copy with the original. Only then all of it counts as here, so one that a
+// power cut came in between of is looked at again.
+func (k *Keeper) check(ctx context.Context, f gen.OutpostFile) error {
 	in, err := os.Open(f.Path)
 	if err != nil {
 		return err
@@ -1043,13 +1142,11 @@ func (k *Keeper) check(ctx context.Context, f gen.OutpostFile, hash string) erro
 	if err != nil {
 		return err
 	}
-	if fi.Size() == f.Size && got == hash {
-		return nil
+	done := f.Size
+	if fi.Size() != f.Size || got != f.Hash {
+		done, err = 0, errDamaged
 	}
-	if err := k.s.q.SetOutpostFileDone(ctx, gen.SetOutpostFileDoneParams{FileID: f.FileID, Done: 0}); err != nil {
-		return err
-	}
-	return errDamaged
+	return errors.Join(err, k.s.q.SetOutpostFileDone(context.WithoutCancel(ctx), gen.SetOutpostFileDoneParams{FileID: f.FileID, Done: done}))
 }
 
 // finish fetches the small things that belong to a title, and then has it play from here.
@@ -1087,6 +1184,7 @@ func (k *Keeper) finish(ctx context.Context, p link.Peer, c choice, remote uuid.
 			offsets = append(offsets, gen.UpsertSubtitleStreamOffsetParams{FileID: id, StreamIndex: o.Stream, OffsetMs: o.MS})
 		}
 	}
+	syncDir(dir)
 	seek, err := k.seekPictures(ctx, p, c.item, remote, about.Seek)
 	if err != nil {
 		return err
@@ -1096,7 +1194,14 @@ func (k *Keeper) finish(ctx context.Context, p link.Peer, c choice, remote uuid.
 	}
 	err = pgx.BeginFunc(ctx, k.s.pool, func(tx pgx.Tx) error {
 		q := k.s.q.WithTx(tx)
-		n, err := q.UseOutpostFiles(ctx, c.item)
+		// The version from before.
+		if err := q.LeaveOutpostFiles(ctx, c.item); err != nil {
+			return err
+		}
+		if _, err := q.DropOutpostFiles(ctx, gen.DropOutpostFilesParams{ItemID: c.item, Keep: c.files}); err != nil {
+			return err
+		}
+		n, err := q.UseOutpostFiles(ctx, gen.UseOutpostFilesParams{ItemID: c.item, Files: c.files})
 		if err != nil {
 			return err
 		}
@@ -1200,6 +1305,7 @@ func (k *Keeper) seekPictures(ctx context.Context, p link.Peer, item, remote uui
 			return nil, err
 		}
 	}
+	syncDir(dir)
 	return &gen.PutKeptThumbsParams{ItemID: item, FileID: pgtype.UUID{Bytes: fileID(p.Fingerprint, t.File), Valid: true}, SpriteCount: t.Sprites, IntervalSec: t.Interval,
 		ThumbWidth: t.Width, ThumbHeight: t.Height, GridCols: t.Cols, GridRows: t.Rows, ChapterThumbCount: t.Chapters}, nil
 }
@@ -1254,13 +1360,29 @@ func (k *Keeper) pictured(ctx context.Context) (map[uuid.UUID]bool, error) {
 	return out, nil
 }
 
-// writeFile replaces a small file as a whole.
+// writeFile replaces a small file as a whole, and makes sure that it is on the disk.
 func writeFile(path string, b []byte) error {
 	tmp := path + ".new"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// syncDir makes sure that the names in a folder are on the disk, where the system can.
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
 }
 
 // token2 allows the short names that languages and sources of subtitles have.

@@ -37,6 +37,8 @@ const (
 type LinkSettings interface {
 	Links(ctx context.Context) settings.LinksConfig
 	SetLinks(ctx context.Context, cfg settings.LinksConfig) error
+	OutpostKbps(ctx context.Context) int
+	SetOutpostKbps(ctx context.Context, kbps int) error
 }
 
 // LinkStore keeps peers and invites. *link.PGStore satisfies it.
@@ -300,7 +302,7 @@ func (h *LinksHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	cfg := settings.LinksConfig{Enabled: body.Enabled, Name: link.CleanName(body.Name), Accept: body.Accept,
-		Addresses: []string{}, MapPort: body.MapPort, ExternalPort: body.ExternalPort, OutpostKbps: h.settings.Links(ctx).OutpostKbps}
+		Addresses: []string{}, MapPort: body.MapPort, ExternalPort: body.ExternalPort}
 	if cfg.Enabled && cfg.Name == "" {
 		respond.Fail(w, r, http.StatusUnprocessableEntity, "LINK_NAME_REQUIRED", "links.nameRequired", nil)
 		return

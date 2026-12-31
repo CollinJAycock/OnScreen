@@ -88,6 +88,7 @@ func (v version) plays(caps transcode.ClientCapabilities, converts func(media.Fi
 		return true
 	case transcode.DecisionTranscode:
 		return converts(f)
+	case transcode.DecisionUnsupported, transcode.DecisionDamaged:
 	}
 	return false
 }
@@ -127,15 +128,26 @@ type want struct {
 
 // decide fills the room by turns: everybody's first title, then everybody's second, and
 // so on. So a long list doesn't crowd out the others. What is pinned comes before
-// everything else.
+// everything else, and what is pinned and here already before other pins: a new one never
+// pushes out an old one.
+//
+// has are the files that are here, or have begun to be.
 func decide(lists [][]want, titles map[uuid.UUID]candidate, devices []transcode.ClientCapabilities, converts func(media.File) bool, has map[uuid.UUID]bool, room int64) planned {
 	out := planned{in: map[uuid.UUID]int{}}
 	left := map[uuid.UUID]bool{}
 	used := int64(0)
-	for _, pins := range []bool{true, false} {
+	begun := func(item uuid.UUID) bool {
+		return slices.ContainsFunc(titles[item].versions, func(v version) bool {
+			return slices.ContainsFunc(v.files, func(f media.File) bool { return has[f.ID] })
+		})
+	}
+	for _, round := range []struct{ pins, here bool }{{true, true}, {true, false}, {false, false}} {
+		pins := round.pins
 		var turns [][]want
 		for _, l := range lists {
-			turns = append(turns, slices.DeleteFunc(slices.Clone(l), func(w want) bool { return (w.why == WhyPinned) != pins }))
+			turns = append(turns, slices.DeleteFunc(slices.Clone(l), func(w want) bool {
+				return (w.why == WhyPinned) != pins || pins && begun(w.item) != round.here
+			}))
 		}
 		for place := 0; ; place++ {
 			more := false
@@ -184,4 +196,9 @@ func boolTo[T int | int64](b bool) T {
 		return 1
 	}
 	return 0
+}
+
+// leftPin reports whether a title is pinned, and there is no room for it.
+func (p planned) leftPin(item uuid.UUID) bool {
+	return slices.ContainsFunc(p.left, func(l leftOut) bool { return l.item == item && l.pinned })
 }

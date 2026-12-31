@@ -140,7 +140,7 @@ func (h *LinksHandler) outpostsView(ctx context.Context) (outpostsDTO, error) {
 	for _, l := range libs {
 		out.Libraries = append(out.Libraries, outpostLibraryDTO(l))
 	}
-	out.Kbps = h.settings.Links(ctx).OutpostKbps
+	out.Kbps = h.settings.OutpostKbps(ctx)
 	live := map[uuid.UUID]link.PeerStatus{}
 	if h.settings.Links(ctx).Enabled {
 		st := h.manager.Status(ctx)
@@ -292,9 +292,7 @@ func (h *LinksHandler) SetOutpostSpeed(w http.ResponseWriter, r *http.Request) {
 		respond.ValidationError(w, r, "kbps must be 0, or at least 100")
 		return
 	}
-	cfg := h.settings.Links(r.Context())
-	cfg.OutpostKbps = body.Kbps
-	if err := h.settings.SetLinks(r.Context(), cfg); err != nil {
+	if err := h.settings.SetOutpostKbps(r.Context(), body.Kbps); err != nil {
 		respond.ServerError(w, r, h.logger, err, "save the speed for outposts")
 		return
 	}

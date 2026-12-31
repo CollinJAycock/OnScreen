@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -286,6 +288,12 @@ func (s *Share) wantedBy(ctx context.Context, p link.Peer, have []uuid.UUID) (wa
 		return out, err
 	}
 	out.Titles = titles
+	missing := slices.DeleteFunc(slices.Clone(have), func(id uuid.UUID) bool { _, ok := titles[id]; return ok })
+	if len(missing) > 0 {
+		if out.Away, err = s.q.ListAwayTitles(ctx, gen.ListAwayTitlesParams{Ids: missing, LinkID: p.ID}); err != nil {
+			return out, err
+		}
+	}
 	for i, id := range people {
 		l := wantedList{Person: id, Titles: []uuid.UUID{}, Why: []string{}}
 		for _, t := range lists[i] {
@@ -486,6 +494,11 @@ func (s *Share) filesOf(ctx context.Context, item uuid.UUID) (keepReply, error) 
 		return out, err
 	}
 	for _, f := range files {
+		row := gen.GetFileToKeepRow(f)
+		if mediastore.IsSymlink(s.files.Store, f.FilePath) && (!f.Probed || f.FileHash == nil) {
+			s.log.WarnContext(ctx, "outposts: a link that the scan found no media in isn't sent", "path", f.FilePath)
+			continue
+		}
 		info, err := mediastore.StatFile(ctx, s.files.Store, f.FilePath)
 		if err != nil {
 			s.log.WarnContext(ctx, "outposts: a file can't be read, so it isn't sent", "path", f.FilePath, "err", err)
@@ -494,6 +507,10 @@ func (s *Share) filesOf(ctx context.Context, item uuid.UUID) (keepReply, error) 
 		hash, err := scanner.HashFileStore(ctx, s.files.Store, f.FilePath, info.Size, info.ModTime)
 		if err != nil {
 			return out, fmt.Errorf("read %s: %w", f.FilePath, err)
+		}
+		if mediastore.IsSymlink(s.files.Store, f.FilePath) && *hash != *row.FileHash {
+			s.log.WarnContext(ctx, "outposts: a link that leads to another file than the scan saw isn't sent", "path", f.FilePath)
+			continue
 		}
 		k := keepFile{ID: f.ID, Size: info.Size, Ext: extOf(f.FilePath), Tag: s.fileTag(f.ID, info), Hash: *hash}
 		subs, err := s.q.ListExternalSubtitlesForFile(ctx, f.ID)
@@ -547,15 +564,36 @@ func (s *Share) file(w http.ResponseWriter, r *http.Request, p link.Peer) {
 		http.NotFound(w, r)
 		return
 	}
-	body, err := s.files.Store.Open(r.Context(), f.FilePath)
-	if err != nil {
-		s.fail(w, r, p, "open a file for an outpost", err)
-		return
-	}
-	defer body.Close()
 	w.Header().Set("ETag", `"`+s.fileTag(f.ID, info)+`"`)
 	w.Header().Set("Content-Type", "application/octet-stream")
-	http.ServeContent(pacedWriter{w, r.Context(), s.pace}, r, "", time.Time{}, body)
+	switch err := mediastore.ServeWithLinkCheck(pacedWriter{w, r.Context(), s.pace}, r, s.files.Store, f.FilePath, "", 0, vouched(f)); {
+	case errors.Is(err, mediastore.ErrNotFound):
+		s.log.WarnContext(r.Context(), "outposts: a file isn't sent", "path", f.FilePath, "err", err)
+		w.Header().Del("ETag")
+		http.NotFound(w, r)
+	case err != nil:
+		s.fail(w, r, p, "open a file for an outpost", err)
+	}
+}
+
+// vouched is the check for a file that is reached through a symbolic link, the same as for
+// streams and downloads (v1.linkedFileCheck). Anybody who can write to a library folder can
+// have a link there lead to any file that the server can read, its keys for example. So it
+// has to be the one in which the scan found media.
+func vouched(f gen.GetFileToKeepRow) mediastore.LinkCheck {
+	return func(ctx context.Context, in io.ReadSeeker, info fs.FileInfo) error {
+		if !f.Probed || f.FileHash == nil || info.Size() != f.FileSize {
+			return fmt.Errorf("%w: a link to a file that the scan doesn't vouch for", mediastore.ErrNotFound)
+		}
+		hash, err := scanner.HashReader(ctx, in, info.Size())
+		if err != nil {
+			return err
+		}
+		if hash != *f.FileHash {
+			return fmt.Errorf("%w: a link to another file than the scan saw", mediastore.ErrNotFound)
+		}
+		return nil
+	}
 }
 
 func (s *Share) subtitle(w http.ResponseWriter, r *http.Request, p link.Peer) {

@@ -83,11 +83,16 @@ func (q *Queries) AddOutpostWanted(ctx context.Context, arg AddOutpostWantedPara
 }
 
 const beginOutpostTitle = `-- name: BeginOutpostTitle :exec
-INSERT INTO outpost_titles (item_id) VALUES ($1) ON CONFLICT DO NOTHING
+INSERT INTO outpost_titles (item_id, remote_id) VALUES ($1, $2) ON CONFLICT DO NOTHING
 `
 
-func (q *Queries) BeginOutpostTitle(ctx context.Context, itemID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, beginOutpostTitle, itemID)
+type BeginOutpostTitleParams struct {
+	ItemID   uuid.UUID `json:"item_id"`
+	RemoteID uuid.UUID `json:"remote_id"`
+}
+
+func (q *Queries) BeginOutpostTitle(ctx context.Context, arg BeginOutpostTitleParams) error {
+	_, err := q.db.Exec(ctx, beginOutpostTitle, arg.ItemID, arg.RemoteID)
 	return err
 }
 
@@ -101,14 +106,14 @@ func (q *Queries) ClearOutpostWanted(ctx context.Context, userID uuid.UUID) erro
 }
 
 const countKeptUnder = `-- name: CountKeptUnder :one
-SELECT count(*)::int AS total, count(*) FILTER (WHERE t.kept)::int AS kept
+SELECT count(*)::int AS total, count(h.item_id)::int AS kept
 FROM (
     SELECT mi.id FROM media_items mi WHERE mi.id = $1
     UNION SELECT c.id FROM media_items c WHERE c.parent_id = $1
     UNION SELECT g.id FROM media_items c JOIN media_items g ON g.parent_id = c.id WHERE c.parent_id = $1
 ) x
 JOIN media_items mi ON mi.id = x.id AND mi.deleted_at IS NULL AND mi.type IN ('movie', 'episode', 'track', 'music_video')
-LEFT JOIN outpost_titles t ON t.item_id = mi.id
+LEFT JOIN outpost_here h ON h.item_id = mi.id
 WHERE media_item_labels_permitted(mi.labels, mi.parent_id, $2::text[], $3::text[])
 `
 
@@ -181,18 +186,36 @@ func (q *Queries) DropOldOutpostDevices(ctx context.Context) error {
 	return err
 }
 
-const dropOutpostFilesExcept = `-- name: DropOutpostFilesExcept :exec
-DELETE FROM outpost_files WHERE item_id = $1 AND NOT (file_id = ANY ($2::uuid[]))
+const dropOutpostFiles = `-- name: DropOutpostFiles :many
+DELETE FROM outpost_files WHERE item_id = $1 AND NOT (file_id = ANY ($2::uuid[])) AND (NOT used OR NOT $3::bool)
+RETURNING path
 `
 
-type DropOutpostFilesExceptParams struct {
-	ItemID uuid.UUID   `json:"item_id"`
-	Keep   []uuid.UUID `json:"keep"`
+type DropOutpostFilesParams struct {
+	ItemID   uuid.UUID   `json:"item_id"`
+	Keep     []uuid.UUID `json:"keep"`
+	KeepUsed bool        `json:"keep_used"`
 }
 
-func (q *Queries) DropOutpostFilesExcept(ctx context.Context, arg DropOutpostFilesExceptParams) error {
-	_, err := q.db.Exec(ctx, dropOutpostFilesExcept, arg.ItemID, arg.Keep)
-	return err
+// All but these, and the ones that play right now if they are to stay.
+func (q *Queries) DropOutpostFiles(ctx context.Context, arg DropOutpostFilesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, dropOutpostFiles, arg.ItemID, arg.Keep, arg.KeepUsed)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return nil, err
+		}
+		items = append(items, path)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const dropOutpostNews = `-- name: DropOutpostNews :exec
@@ -249,7 +272,9 @@ func (q *Queries) ForgetOutpostDevice(ctx context.Context, id uuid.UUID) (int64,
 }
 
 const getFileToKeep = `-- name: GetFileToKeep :one
-SELECT id, media_item_id, file_path, file_size FROM media_files WHERE id = $1 AND status = 'active'
+SELECT id, media_item_id, file_path, file_size, file_hash,
+       (video_codec IS NOT NULL OR audio_codec IS NOT NULL OR resolution_w IS NOT NULL)::bool AS probed
+FROM media_files WHERE id = $1 AND status = 'active'
 `
 
 type GetFileToKeepRow struct {
@@ -257,6 +282,8 @@ type GetFileToKeepRow struct {
 	MediaItemID uuid.UUID `json:"media_item_id"`
 	FilePath    string    `json:"file_path"`
 	FileSize    int64     `json:"file_size"`
+	FileHash    *string   `json:"file_hash"`
+	Probed      bool      `json:"probed"`
 }
 
 func (q *Queries) GetFileToKeep(ctx context.Context, id uuid.UUID) (GetFileToKeepRow, error) {
@@ -267,13 +294,16 @@ func (q *Queries) GetFileToKeep(ctx context.Context, id uuid.UUID) (GetFileToKee
 		&i.MediaItemID,
 		&i.FilePath,
 		&i.FileSize,
+		&i.FileHash,
+		&i.Probed,
 	)
 	return i, err
 }
 
 const getFilesToKeep = `-- name: GetFilesToKeep :many
-SELECT id, media_item_id, file_path, file_size FROM media_files
-WHERE media_item_id = $1 AND status = 'active' ORDER BY id
+SELECT id, media_item_id, file_path, file_size, file_hash,
+       (video_codec IS NOT NULL OR audio_codec IS NOT NULL OR resolution_w IS NOT NULL)::bool AS probed
+FROM media_files WHERE media_item_id = $1 AND status = 'active' ORDER BY id
 `
 
 type GetFilesToKeepRow struct {
@@ -281,9 +311,12 @@ type GetFilesToKeepRow struct {
 	MediaItemID uuid.UUID `json:"media_item_id"`
 	FilePath    string    `json:"file_path"`
 	FileSize    int64     `json:"file_size"`
+	FileHash    *string   `json:"file_hash"`
+	Probed      bool      `json:"probed"`
 }
 
 // Where the files of a title are, for sending them. Paths never leave this server.
+// probed: the scan found media in it.
 func (q *Queries) GetFilesToKeep(ctx context.Context, itemID uuid.UUID) ([]GetFilesToKeepRow, error) {
 	rows, err := q.db.Query(ctx, getFilesToKeep, itemID)
 	if err != nil {
@@ -298,6 +331,8 @@ func (q *Queries) GetFilesToKeep(ctx context.Context, itemID uuid.UUID) ([]GetFi
 			&i.MediaItemID,
 			&i.FilePath,
 			&i.FileSize,
+			&i.FileHash,
+			&i.Probed,
 		); err != nil {
 			return nil, err
 		}
@@ -352,11 +387,9 @@ func (q *Queries) GetRemoteID(ctx context.Context, itemID uuid.UUID) (GetRemoteI
 
 const isKept = `-- name: IsKept :one
 SELECT EXISTS (
-    SELECT 1 FROM outpost_titles t WHERE t.kept AND t.item_id = $1
+    SELECT 1 FROM outpost_here h WHERE h.item_id = $1
     UNION ALL
-    SELECT 1 FROM outpost_files f JOIN outpost_titles t ON t.item_id = f.item_id AND t.kept
-    JOIN media_files m ON m.id = f.file_id AND m.file_path = f.path
-    WHERE f.file_id = $1)::bool
+    SELECT 1 FROM outpost_files f JOIN outpost_here h ON h.item_id = f.item_id WHERE f.file_id = $1 AND f.used)::bool
 `
 
 // Whether a title, or a file, plays from this outpost's disk.
@@ -369,7 +402,7 @@ func (q *Queries) IsKept(ctx context.Context, id uuid.UUID) (bool, error) {
 
 const labelAway = `-- name: LabelAway :execrows
 WITH here AS (
-    SELECT t.item_id AS id FROM outpost_titles t WHERE t.kept
+    SELECT h.item_id AS id FROM outpost_here h
 ), up AS (
     SELECT id FROM here
     UNION SELECT p.parent_id FROM here JOIN media_items p ON p.id = here.id
@@ -411,9 +444,12 @@ func (q *Queries) LabelOutpostDevice(ctx context.Context, arg LabelOutpostDevice
 }
 
 const leaveOutpostFiles = `-- name: LeaveOutpostFiles :exec
+WITH left_alone AS (
+    UPDATE outpost_files f SET used = false WHERE f.item_id = $1 AND f.used RETURNING f.file_id, f.remote_id
+)
 UPDATE media_files m SET file_path = 'link://' || l.link_id || '/' || f.remote_id, file_hash = NULL
-FROM outpost_files f, libraries l, media_items mi
-WHERE f.file_id = m.id AND f.item_id = $1 AND mi.id = m.media_item_id AND l.id = mi.library_id AND l.link_id IS NOT NULL
+FROM left_alone f, libraries l, media_items mi
+WHERE f.file_id = m.id AND mi.id = m.media_item_id AND l.id = mi.library_id AND l.link_id IS NOT NULL
 `
 
 // And from here on it doesn't.
@@ -465,6 +501,43 @@ func (q *Queries) ListArtOfTitles(ctx context.Context, titles []uuid.UUID) ([]Li
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAwayTitles = `-- name: ListAwayTitles :many
+SELECT mi.id FROM media_items mi
+JOIN libraries l ON l.id = mi.library_id AND l.deleted_at IS NULL AND l.link_id IS NULL
+WHERE mi.id = ANY ($1::uuid[])
+  AND EXISTS (SELECT 1 FROM link_viewers v WHERE v.link_id = $2 AND v.library_id = l.id)
+  AND NOT EXISTS (SELECT 1 FROM outpost_withheld h WHERE h.link_id = $2 AND h.library_id = l.id)
+  AND EXISTS (SELECT 1 FROM media_files f WHERE f.media_item_id = mi.id AND f.status = 'missing')
+  AND NOT EXISTS (SELECT 1 FROM media_files f WHERE f.media_item_id = mi.id AND f.status = 'active')
+`
+
+type ListAwayTitlesParams struct {
+	Ids    []uuid.UUID `json:"ids"`
+	LinkID uuid.UUID   `json:"link_id"`
+}
+
+// Which of these titles are only gone for now: their files are missing, and may be back
+// with their drive. An outpost keeps its copies until this server gives them up.
+func (q *Queries) ListAwayTitles(ctx context.Context, arg ListAwayTitlesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listAwayTitles, arg.Ids, arg.LinkID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -681,7 +754,7 @@ func (q *Queries) ListOutpostDevices(ctx context.Context) ([]OutpostDevice, erro
 }
 
 const listOutpostFiles = `-- name: ListOutpostFiles :many
-SELECT file_id, item_id, remote_id, path, size, done, tag FROM outpost_files WHERE item_id = $1 ORDER BY file_id
+SELECT file_id, item_id, remote_id, path, size, done, tag, hash, used FROM outpost_files WHERE item_id = $1 ORDER BY file_id
 `
 
 func (q *Queries) ListOutpostFiles(ctx context.Context, itemID uuid.UUID) ([]OutpostFile, error) {
@@ -701,6 +774,8 @@ func (q *Queries) ListOutpostFiles(ctx context.Context, itemID uuid.UUID) ([]Out
 			&i.Size,
 			&i.Done,
 			&i.Tag,
+			&i.Hash,
+			&i.Used,
 		); err != nil {
 			return nil, err
 		}
@@ -749,7 +824,7 @@ func (q *Queries) ListOutpostNews(ctx context.Context, arg ListOutpostNewsParams
 }
 
 const listOutpostPaths = `-- name: ListOutpostPaths :many
-SELECT f.file_id, f.item_id, f.path, f.size, f.done, t.kept FROM outpost_files f JOIN outpost_titles t ON t.item_id = f.item_id
+SELECT file_id, item_id, path, size, done, used FROM outpost_files ORDER BY item_id, file_id
 `
 
 type ListOutpostPathsRow struct {
@@ -758,7 +833,7 @@ type ListOutpostPathsRow struct {
 	Path   string    `json:"path"`
 	Size   int64     `json:"size"`
 	Done   int64     `json:"done"`
-	Kept   bool      `json:"kept"`
+	Used   bool      `json:"used"`
 }
 
 func (q *Queries) ListOutpostPaths(ctx context.Context) ([]ListOutpostPathsRow, error) {
@@ -776,7 +851,7 @@ func (q *Queries) ListOutpostPaths(ctx context.Context) ([]ListOutpostPathsRow, 
 			&i.Path,
 			&i.Size,
 			&i.Done,
-			&i.Kept,
+			&i.Used,
 		); err != nil {
 			return nil, err
 		}
@@ -827,13 +902,14 @@ func (q *Queries) ListOutpostPins(ctx context.Context, arg ListOutpostPinsParams
 }
 
 const listOutpostShelf = `-- name: ListOutpostShelf :many
-SELECT t.item_id, t.kept, t.problem, t.kept_at, mi.title, mi.type, mi.year, mi.index, p.index AS parent_index, COALESCE(g.title, p.title, '')::text AS parent_title,
-       media_item_labels_permitted(mi.labels, mi.parent_id, $1::text[], $2::text[]) AS visible,
-       COALESCE((SELECT sum(f.size) FROM outpost_files f WHERE f.item_id = t.item_id), 0)::bigint AS size,
+SELECT t.item_id, EXISTS (SELECT 1 FROM outpost_here h WHERE h.item_id = t.item_id) AS kept, t.problem, t.kept_at,
+       COALESCE(mi.title, '')::text AS title, COALESCE(mi.type, '')::text AS type, mi.year, mi.index, p.index AS parent_index, COALESCE(g.title, p.title, '')::text AS parent_title,
+       (mi.deleted_at IS NULL AND COALESCE(media_item_labels_permitted(mi.labels, mi.parent_id, $1::text[], $2::text[]), false) AND mi.id IS NOT NULL)::bool AS visible,
+       COALESCE((SELECT sum(f.size) FROM outpost_files f WHERE f.item_id = t.item_id AND (f.used OR NOT t.kept)), 0)::bigint AS size,
        COALESCE((SELECT sum(f.done) FROM outpost_files f WHERE f.item_id = t.item_id), 0)::bigint AS done
-FROM outpost_titles t JOIN media_items mi ON mi.id = t.item_id
+FROM outpost_titles t LEFT JOIN media_items mi ON mi.id = t.item_id
 LEFT JOIN media_items p ON p.id = mi.parent_id LEFT JOIN media_items g ON g.id = p.parent_id
-ORDER BY COALESCE(g.sort_title, p.sort_title, mi.sort_title), p.index NULLS FIRST, mi.index NULLS FIRST, mi.sort_title, mi.id
+ORDER BY COALESCE(g.sort_title, p.sort_title, mi.sort_title), p.index NULLS FIRST, mi.index NULLS FIRST, mi.sort_title, t.item_id
 `
 
 type ListOutpostShelfParams struct {
@@ -858,7 +934,7 @@ type ListOutpostShelfRow struct {
 }
 
 // What this outpost keeps or is about to, for its page. A title that the viewer may
-// not see is only counted.
+// not see is only counted, and so is one that is gone from the main server for now.
 func (q *Queries) ListOutpostShelf(ctx context.Context, arg ListOutpostShelfParams) ([]ListOutpostShelfRow, error) {
 	rows, err := q.db.Query(ctx, listOutpostShelf, arg.Blocked, arg.Allowed)
 	if err != nil {
@@ -941,24 +1017,20 @@ func (q *Queries) ListOutpostTerms(ctx context.Context, linkID pgtype.UUID) ([]L
 }
 
 const listOutpostTitles = `-- name: ListOutpostTitles :many
-SELECT t.item_id, t.kept, t.tag, t.latest_tag, t.watched, t.problem, t.tries, t.retry_at, t.kept_at, t.created_at, mi.library_id, li.remote_id, COALESCE(mi.type, '')::text AS type,
-       COALESCE(s.size, 0)::bigint AS size, COALESCE(s.done, 0)::bigint AS done,
-       COALESCE(s.here, false)::bool AS here,
-       (l.id IS NULL OR li.item_id IS NULL OR COALESCE(s.missing, false))::bool AS gone
+SELECT t.item_id, t.remote_id, t.kept, t.tag, t.latest_tag, t.watched, t.problem, t.tries, t.retry_at, t.kept_at, t.created_at, mi.library_id,
+       COALESCE((SELECT sum(f.size) FROM outpost_files f WHERE f.item_id = t.item_id), 0)::bigint AS size,
+       COALESCE((SELECT sum(f.done) FROM outpost_files f WHERE f.item_id = t.item_id), 0)::bigint AS done,
+       EXISTS (SELECT 1 FROM outpost_here h WHERE h.item_id = t.item_id) AS here,
+       (l.id IS NULL)::bool AS gone
 FROM outpost_titles t
 LEFT JOIN media_items mi ON mi.id = t.item_id AND mi.deleted_at IS NULL
 LEFT JOIN libraries l ON l.id = mi.library_id AND l.deleted_at IS NULL
-LEFT JOIN link_items li ON li.item_id = t.item_id
-LEFT JOIN LATERAL (
-    SELECT sum(f.size) AS size, sum(f.done) AS done, bool_or(m.id IS NULL) AS missing, bool_and(m.file_path = f.path) AS here
-    FROM outpost_files f LEFT JOIN media_files m ON m.id = f.file_id AND m.media_item_id = f.item_id
-    WHERE f.item_id = t.item_id
-) s ON true
 ORDER BY t.kept_at NULLS LAST, t.item_id
 `
 
 type ListOutpostTitlesRow struct {
 	ItemID    uuid.UUID          `json:"item_id"`
+	RemoteID  uuid.UUID          `json:"remote_id"`
 	Kept      bool               `json:"kept"`
 	Tag       string             `json:"tag"`
 	LatestTag string             `json:"latest_tag"`
@@ -969,16 +1041,13 @@ type ListOutpostTitlesRow struct {
 	KeptAt    pgtype.Timestamptz `json:"kept_at"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	LibraryID pgtype.UUID        `json:"library_id"`
-	RemoteID  pgtype.UUID        `json:"remote_id"`
-	Type      string             `json:"type"`
 	Size      int64              `json:"size"`
 	Done      int64              `json:"done"`
 	Here      bool               `json:"here"`
 	Gone      bool               `json:"gone"`
 }
 
-// here: every one of its files is where it should be, so it plays. gone: the title, or
-// one of its files, isn't in the catalog any more.
+// here: it plays from the disk. gone: it isn't in the catalog (right now).
 func (q *Queries) ListOutpostTitles(ctx context.Context) ([]ListOutpostTitlesRow, error) {
 	rows, err := q.db.Query(ctx, listOutpostTitles)
 	if err != nil {
@@ -990,6 +1059,7 @@ func (q *Queries) ListOutpostTitles(ctx context.Context) ([]ListOutpostTitlesRow
 		var i ListOutpostTitlesRow
 		if err := rows.Scan(
 			&i.ItemID,
+			&i.RemoteID,
 			&i.Kept,
 			&i.Tag,
 			&i.LatestTag,
@@ -1000,8 +1070,6 @@ func (q *Queries) ListOutpostTitles(ctx context.Context) ([]ListOutpostTitlesRow
 			&i.KeptAt,
 			&i.CreatedAt,
 			&i.LibraryID,
-			&i.RemoteID,
-			&i.Type,
 			&i.Size,
 			&i.Done,
 			&i.Here,
@@ -1375,10 +1443,12 @@ func (q *Queries) PutKeptThumbs(ctx context.Context, arg PutKeptThumbsParams) er
 }
 
 const putOutpostFile = `-- name: PutOutpostFile :exec
-INSERT INTO outpost_files (file_id, item_id, remote_id, path, size, tag)
-VALUES ($1, $2, $3, $4, $5, $6)
-ON CONFLICT (file_id) DO UPDATE SET item_id = EXCLUDED.item_id, remote_id = EXCLUDED.remote_id, path = EXCLUDED.path, size = EXCLUDED.size, tag = EXCLUDED.tag,
-    done = CASE WHEN outpost_files.tag = EXCLUDED.tag AND outpost_files.size = EXCLUDED.size AND outpost_files.path = EXCLUDED.path THEN outpost_files.done ELSE 0 END
+INSERT INTO outpost_files (file_id, item_id, remote_id, path, size, tag, hash)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (file_id) DO UPDATE SET item_id = EXCLUDED.item_id, remote_id = EXCLUDED.remote_id, path = EXCLUDED.path, size = EXCLUDED.size, tag = EXCLUDED.tag, hash = EXCLUDED.hash,
+    done = CASE WHEN outpost_files.size = EXCLUDED.size AND outpost_files.path = EXCLUDED.path
+                 AND (outpost_files.tag = EXCLUDED.tag OR outpost_files.done = outpost_files.size AND outpost_files.hash = EXCLUDED.hash)
+                THEN outpost_files.done ELSE 0 END
 `
 
 type PutOutpostFileParams struct {
@@ -1388,9 +1458,11 @@ type PutOutpostFileParams struct {
 	Path     string    `json:"path"`
 	Size     int64     `json:"size"`
 	Tag      string    `json:"tag"`
+	Hash     string    `json:"hash"`
 }
 
-// done starts again when it is another file than before.
+// done starts again when it is another file than before. A file that was only touched on
+// the main server has another tag, and the same hash.
 func (q *Queries) PutOutpostFile(ctx context.Context, arg PutOutpostFileParams) error {
 	_, err := q.db.Exec(ctx, putOutpostFile,
 		arg.FileID,
@@ -1399,6 +1471,7 @@ func (q *Queries) PutOutpostFile(ctx context.Context, arg PutOutpostFileParams) 
 		arg.Path,
 		arg.Size,
 		arg.Tag,
+		arg.Hash,
 	)
 	return err
 }
@@ -1648,13 +1721,22 @@ func (q *Queries) UnpinOnOutpost(ctx context.Context, arg UnpinOnOutpostParams) 
 }
 
 const useOutpostFiles = `-- name: UseOutpostFiles :execrows
-UPDATE media_files m SET file_path = f.path, integrity_status = 'unchecked', integrity_checked_at = NULL, integrity_detail = NULL
-FROM outpost_files f WHERE f.file_id = m.id AND f.item_id = $1 AND f.done = f.size AND m.media_item_id = f.item_id AND m.file_size = f.size
+WITH now_used AS (
+    UPDATE outpost_files f SET used = true WHERE f.item_id = $1 AND f.file_id = ANY ($2::uuid[]) AND f.done = f.size
+    RETURNING f.file_id, f.item_id, f.path, f.size
+)
+UPDATE media_files m SET file_path = n.path, integrity_status = 'unchecked', integrity_checked_at = NULL, integrity_detail = NULL
+FROM now_used n WHERE n.file_id = m.id AND m.media_item_id = n.item_id AND m.file_size = n.size
 `
 
-// From here on the title plays from the disk.
-func (q *Queries) UseOutpostFiles(ctx context.Context, itemID uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, useOutpostFiles, itemID)
+type UseOutpostFilesParams struct {
+	ItemID uuid.UUID   `json:"item_id"`
+	Files  []uuid.UUID `json:"files"`
+}
+
+// From here on the title plays from the disk, with these files.
+func (q *Queries) UseOutpostFiles(ctx context.Context, arg UseOutpostFilesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, useOutpostFiles, arg.ItemID, arg.Files)
 	if err != nil {
 		return 0, err
 	}

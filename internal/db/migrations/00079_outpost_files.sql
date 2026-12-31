@@ -94,6 +94,8 @@ CREATE INDEX idx_outpost_wanted_item ON public.outpost_wanted (item_id);
 -- +goose StatementBegin
 CREATE TABLE public.outpost_titles (
     item_id    uuid        PRIMARY KEY,
+    -- The title on the main server.
+    remote_id  uuid        NOT NULL,
     kept       boolean     NOT NULL DEFAULT false,
     -- Stands for its files, subtitles and seek pictures as they are here, and as
     -- they are on the main server.
@@ -113,11 +115,27 @@ CREATE TABLE public.outpost_files (
     remote_id uuid    NOT NULL,
     path      text    NOT NULL,
     size      bigint  NOT NULL,
-    -- How much of it is safely on the disk.
+    -- How much of it is safely on the disk. All of it only once it was compared with
+    -- the original.
     done      bigint  NOT NULL DEFAULT 0,
-    tag       text    NOT NULL DEFAULT ''
+    tag       text    NOT NULL DEFAULT '',
+    hash      text    NOT NULL DEFAULT '',
+    -- It is what plays. While another version is copied, the one from before still does.
+    used      boolean NOT NULL DEFAULT false
 );
 CREATE INDEX idx_outpost_files_item ON public.outpost_files (item_id);
+-- +goose StatementEnd
+
+-- The titles that play from this disk right now. One whose file was replaced on the main
+-- server doesn't, until the new one is here.
+-- +goose StatementBegin
+CREATE VIEW public.outpost_here AS
+SELECT t.item_id
+FROM public.outpost_titles t
+WHERE t.kept
+  AND EXISTS (SELECT 1 FROM public.outpost_files f WHERE f.item_id = t.item_id AND f.used)
+  AND NOT EXISTS (SELECT 1 FROM public.outpost_files f LEFT JOIN public.media_files m ON m.id = f.file_id
+                  WHERE f.item_id = t.item_id AND f.used AND m.file_path IS DISTINCT FROM f.path);
 -- +goose StatementEnd
 
 -- What people watch on here, for telling beforehand what will play without the
@@ -137,6 +155,7 @@ CREATE TABLE public.outpost_devices (
 
 -- +goose Down
 -- +goose StatementBegin
+DROP VIEW IF EXISTS public.outpost_here;
 DROP TABLE IF EXISTS public.outpost_devices;
 DROP TABLE IF EXISTS public.outpost_files;
 DROP TABLE IF EXISTS public.outpost_titles;

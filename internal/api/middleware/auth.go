@@ -112,10 +112,14 @@ func (a *Authenticator) WithHidden(labels func() []string) *Authenticator {
 // result with a nil error means "no credential".
 func (a *Authenticator) admit(r *http.Request, allowQuery bool) (*auth.Claims, error) {
 	claims, err := a.credential(r, allowQuery)
+	a.hide(claims)
+	return claims, err
+}
+
+func (a *Authenticator) hide(claims *auth.Claims) {
 	if claims != nil && a.hidden != nil {
 		claims.Hidden = a.hidden()
 	}
-	return claims, err
 }
 
 // credential is whoever the request's credential stands for.
@@ -363,6 +367,7 @@ func (a *Authenticator) Optional(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		claims, _ := a.extractClaims(r)
 		if claims != nil && a.epochValid(r.Context(), claims) {
+			a.hide(claims)
 			ctx := context.WithValue(r.Context(), claimsKey{}, claims)
 			ctx = observability.ContextWithUserID(ctx, claims.UserID.String())
 			r = r.WithContext(ctx)

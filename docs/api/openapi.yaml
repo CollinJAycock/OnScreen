@@ -405,7 +405,7 @@ paths:
   /api/v1/outpost/disk:
     post:
       summary: Start over with an empty disk (caretaker)
-      description: Does something only while `problem` is `disk_missing`.
+      description: Does something only while `problem` is `disk_missing` or `disk_other`. What an outpost kept on that disk before is deleted.
       tags: [System]
       responses:
         '204': { description: Done. }
@@ -10619,7 +10619,7 @@ components:
         room:          { type: integer, format: int64, description: For what it keeps altogether. }
         waiting:       { type: integer, description: Titles still to be copied. }
         waiting_bytes: { type: integer, format: int64 }
-        problem:       { type: string, description: 'It couldn''t take over a change; or `disk_missing`, `disk`.' }
+        problem:       { type: string, description: 'It couldn''t take over a change; or `disk_missing`, `disk_other`, `disk`.' }
         problem_at:    { type: string, format: date-time }
         followed:      { type: string, format: date-time, description: When it last took over everything. }
     OutpostRules:
@@ -10668,7 +10668,7 @@ components:
         since:         { type: string, format: date-time }
         locked:        { type: boolean }
         lock_days:     { type: integer }
-        problem:       { type: string, enum: [disk_missing, disk] }
+        problem:       { type: string, enum: [disk_missing, disk_other, disk] }
         converts:
           type: object
           description: 'How fast it converts video: seconds of film in a second.'

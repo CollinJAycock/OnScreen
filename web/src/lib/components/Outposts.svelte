@@ -167,7 +167,7 @@
               </p>
             {/if}
             {#if o.report?.problem}
-              <p class="warn">{o.report.problem === 'disk_missing' ? $i18n('settings.outposts.diskMissing') : $i18n('settings.outposts.problem', { problem: o.report.problem })}</p>
+              <p class="warn">{o.report.problem === 'disk_missing' || o.report.problem === 'disk_other' ? $i18n('settings.outposts.diskMissing') : $i18n('settings.outposts.problem', { problem: o.report.problem })}</p>
             {/if}
             {#if editing === o.id}
               <label class="field">{$i18n('settings.outposts.name')}<input type="text" maxlength="64" bind:value={label} placeholder={o.peer_name} disabled={busy} /></label>

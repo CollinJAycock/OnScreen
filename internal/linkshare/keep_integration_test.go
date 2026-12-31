@@ -8,12 +8,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +26,7 @@ import (
 	"github.com/onscreen/onscreen/internal/itemlabel"
 	"github.com/onscreen/onscreen/internal/link"
 	"github.com/onscreen/onscreen/internal/mediastore"
+	"github.com/onscreen/onscreen/internal/scanner"
 )
 
 // box is an outpost with a disk of its own.
@@ -887,4 +892,411 @@ func TestShare_FilesOnlyForWhoMayKeepThem(t *testing.T) {
 			t.Errorf("a linked server, %s: %d", p, got)
 		}
 	}
+}
+
+// Copying, looking at the main server and people using the page go on at the same time.
+func TestKeep_AllAtOnce(t *testing.T) {
+	b := newBox(t, "movie", 60*mb)
+	var films []uuid.UUID
+	for i := range 12 {
+		films = append(films, b.film(fmt.Sprintf("Film %02d", i), 4*mb+i, `content_rating = 'PG'`))
+	}
+	b.plan("anna", films[:8]...)
+	b.plan("ben", films[4:]...)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	ran := make(chan struct{})
+	go func() {
+		defer close(ran)
+		b.k.Run(ctx)
+	}()
+	b.sync.Sync(ctx)
+	var all sync.WaitGroup
+	for _, f := range []func(i int) error{
+		func(int) error { b.sync.Sync(ctx); return nil },
+		func(int) error { _, err := b.k.Shelf(ctx, itemlabel.Filter{}); return err },
+		func(i int) error { return b.k.Pin(ctx, b.people["anna"], b.here("Film 11"), i%2 == 0) },
+		func(i int) error { return b.k.SetRules(ctx, Rules{Kbps: ptr(int32(1_000_000 + i))}) },
+		func(i int) error {
+			b.k.Saw(ctx, "web", fmt.Sprint("Browser ", i%3), "192.168.1.4", "videoDecoder=h264")
+			b.k.tick(ctx)
+			_, err := b.k.Kept(ctx, b.here("Film 01"))
+			return err
+		},
+	} {
+		all.Go(func() {
+			for i := range 12 {
+				if err := f(i); err != nil {
+					t.Errorf("%v", err)
+				}
+			}
+		})
+	}
+	all.Wait()
+	b.sync.Sync(ctx)
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		if n := query[int](t, b.a, `SELECT count(*) FROM outpost_titles WHERE kept`); n == 12 {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("%d of 12 films are kept", n)
+		}
+	}
+	stop()
+	<-ran
+	if n := strings.Count(b.kept(), "Film"); n != 12 {
+		t.Errorf("%d films play from the disk", n)
+	}
+}
+
+func (b *box) picture(name string) {
+	b.t.Helper()
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 200, 300)), nil); err != nil {
+		b.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(b.folder, name), buf.Bytes(), 0o600); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+// The artwork of what is kept is on the disk too, also of the show it's in, and stays.
+func TestKeep_Artwork(t *testing.T) {
+	b := newBox(t, "show", 100*mb)
+	lost := b.series("Lost", 1, 1)
+	for name, id := range map[string]uuid.UUID{"show.jpg": lost[""], "episode.jpg": lost["1x1"]} {
+		b.picture(name)
+		b.exec(b.b, `UPDATE media_items SET poster_path = $2, updated_at = now() WHERE id = $1`, id, name)
+	}
+	b.plan("anna", lost["1x1"])
+	b.follow()
+	b.wantKept("an episode", "Lost 1x1")
+	b.wire.down = true
+	for _, title := range []string{"Lost", "Lost 1x1"} {
+		rel := query[string](t, b.a, `SELECT poster_path FROM media_items WHERE title = $1`, title)
+		if err := b.art.Ensure(t.Context(), rel); err != nil {
+			t.Errorf("the picture of %s, offline: %v", title, err)
+		}
+		old := time.Now().Add(-60 * 24 * time.Hour)
+		if err := os.Chtimes(filepath.Join(b.art.Dir(), filepath.FromSlash(rel)), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.art.swept = time.Time{}
+	b.sync.Sync(t.Context()) // sweeps old pictures once a day
+	for _, title := range []string{"Lost", "Lost 1x1"} {
+		if _, err := os.Stat(filepath.Join(b.art.Dir(), filepath.FromSlash(query[string](t, b.a, `SELECT poster_path FROM media_items WHERE title = $1`, title)))); err != nil {
+			t.Errorf("the picture of %s after two months: %v", title, err)
+		}
+	}
+}
+
+// Anybody who can write to a library folder can put a link there that leads to a file of the
+// server's own. It isn't sent, whatever its name is.
+func TestShare_PlantedLinks(t *testing.T) {
+	b := newBox(t, "movie", 100*mb)
+	secret := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(secret, []byte("SECRET_KEY=hunter2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(b.folder, "probe")); err != nil {
+		t.Skip("no symbolic links here:", err)
+	}
+	real := b.film("Real", mb, "")
+	b.exec(b.b, `UPDATE media_files SET video_codec = 'h264'`)
+	hash := func(item uuid.UUID) string {
+		return query[string](t, b.b, `SELECT file_path FROM media_files WHERE media_item_id = $1`, item)
+	}
+	// One that never was a film, one that was when it was scanned, and an honest one.
+	planted, swapped, honest := b.film("Planted", 18, ""), b.film("Swapped", 18, ""), b.film("Honest", mb, "")
+	b.exec(b.b, `UPDATE media_files SET video_codec = NULL, audio_codec = NULL WHERE media_item_id = $1`, planted)
+	for _, id := range []uuid.UUID{swapped, honest} {
+		b.exec(b.b, `UPDATE media_files SET video_codec = 'h264', file_hash = $2 WHERE media_item_id = $1`, id, hashOf(t, hash(id)))
+	}
+	target := filepath.Join(t.TempDir(), "honest.mkv")
+	if err := os.Rename(hash(honest), target); err != nil {
+		t.Fatal(err)
+	}
+	for id, to := range map[uuid.UUID]string{planted: secret, swapped: secret, honest: target} {
+		_ = os.Remove(hash(id))
+		if err := os.Symlink(to, hash(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.plan("anna", real, planted, swapped, honest)
+	b.follow()
+	b.wantKept("only films", "Honest, Real")
+	for _, id := range []uuid.UUID{planted, swapped} {
+		file := query[uuid.UUID](t, b.b, `SELECT id FROM media_files WHERE media_item_id = $1`, id)
+		res, err := b.wire.Do(t.Context(), uuid.Nil, http.MethodGet, pathFiles+"/"+file.String(), nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		if res.StatusCode != http.StatusNotFound || bytes.Contains(body, []byte("hunter2")) || res.Header.Get("ETag") != "" {
+			t.Errorf("asked for directly: %d %s", res.StatusCode, body)
+		}
+	}
+}
+
+func hashOf(t *testing.T, path string) string {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := scanner.HashFile(t.Context(), path, fi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *h
+}
+
+// A drive that is unplugged on the main server for a day doesn't cost the copies.
+func TestKeep_AwayOnTheMainServer(t *testing.T) {
+	b := newBox(t, "movie", 1000*mb)
+	heat, bear := b.film("Heat", 2*mb, ""), b.film("Bear", mb, "")
+	b.plan("anna", heat, bear)
+	b.follow()
+	b.wantKept("at first", "Bear, Heat")
+	disk := func() int {
+		dirs, _ := b.k.folders()
+		return len(dirs)
+	}
+	b.exec(b.b, `UPDATE media_files SET status = 'missing', missing_since = now() WHERE media_item_id = $1`, heat)
+	b.exec(b.b, `UPDATE media_items SET deleted_at = now(), updated_at = now() WHERE id = $1`, heat)
+	b.follow()
+	if got := b.sees(b.people["anna"]); got != "Bear" {
+		t.Errorf("while its drive is away: %s", got)
+	}
+	if disk() != 2 {
+		t.Fatal("the copy was deleted")
+	}
+	if s, err := b.k.Shelf(t.Context(), itemlabel.Filter{}); err != nil || s.Bytes != 3*mb {
+		t.Errorf("the page counts %d bytes, %v", s.Bytes, err)
+	}
+	b.exec(b.b, `UPDATE media_files SET status = 'active', missing_since = NULL`)
+	b.exec(b.b, `UPDATE media_items SET deleted_at = NULL, updated_at = now()`)
+	b.wire.count("")
+	b.follow()
+	b.wantKept("the drive is back", "Bear, Heat")
+	if n := b.wire.count("GET " + pathFiles); n != 0 {
+		t.Errorf("%d files were copied again", n)
+	}
+
+	// The box hides a title for a moment while another takes its place.
+	b.exec(b.a, `UPDATE media_items SET deleted_at = now() WHERE title = 'Bear'`)
+	b.work()
+	if disk() != 2 {
+		t.Error("a title that is being replaced in the catalog was removed")
+	}
+	b.exec(b.a, `UPDATE media_items SET deleted_at = NULL`)
+
+	// And given up for good.
+	b.exec(b.b, `DELETE FROM media_items WHERE id = $1`, heat)
+	b.follow()
+	b.wantKept("given up", "Bear")
+}
+
+// A new pin never pushes out an old one, whoever's it is.
+func TestKeep_PinsStay(t *testing.T) {
+	b := newBox(t, "movie", 100*mb)
+	ctx := t.Context()
+	old, more, small := b.film("Old", 60*mb, ""), b.film("New", 61*mb, ""), b.film("Small", 20*mb, "")
+	b.sync.Sync(ctx)
+	pin := func(who string, item uuid.UUID, on bool) {
+		t.Helper()
+		if err := b.wire.share.PinFor(ctx, b.people[who], b.linkB, Pin{Item: item}, on); err != nil {
+			t.Fatal(err)
+		}
+		b.follow()
+	}
+	pin("ben", old, true)
+	b.wantKept("ben's", "Old")
+	pin("anna", more, true)
+	b.wantKept("anna's doesn't fit", "Old")
+	pin("ben", more, true)
+	b.wantKept("nor does his own new one", "Old")
+	s, err := b.k.Shelf(ctx, itemlabel.Filter{})
+	if err != nil || s.PinsLeft != 1 {
+		t.Errorf("the page says %d pins don't fit, %v", s.PinsLeft, err)
+	}
+	b.plan("anna", small)
+	b.follow()
+	b.wantKept("room for something small", "Old, Small")
+	pin("ben", old, false)
+	b.wantKept("once the old one is taken off", "New, Small")
+
+	// Less space than the pins take: that is the caretaker's decision.
+	b.exec(b.a, `UPDATE outpost_box SET limit_bytes = $1`, 30*mb)
+	if err := b.k.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b.follow()
+	b.wantKept("less space", "")
+}
+
+// When a TV turns up that can't play the version that is here, another one comes. Until
+// then the one from before plays.
+func TestKeep_AnotherVersionForAnotherTV(t *testing.T) {
+	b := newBox(t, "movie", 1000*mb)
+	ctx := t.Context()
+	film := b.film("Heat", 40*mb, "")
+	b.exec(b.b, `UPDATE media_files SET video_codec = 'hevc', container = 'mkv', resolution_w = 3840, resolution_h = 2160, hdr_type = 'hdr10', video_bit_depth = 10, audio_codec = 'aac'`)
+	small := filepath.Join(b.folder, "small.mkv")
+	if err := os.WriteFile(small, bytes.Repeat([]byte("s"), 4*mb), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.exec(b.b, `INSERT INTO media_files (media_item_id, file_path, file_size, container, video_codec, audio_codec, resolution_w, resolution_h, bitrate)
+		VALUES ($1, $2, $3, 'mkv', 'h264', 'aac', 1920, 1080, 1000)`, film, small, 4*mb)
+	b.plan("anna", film)
+	if err := b.k.SetSpeed(ctx, Speed{HD: 2, UHD: 0.2, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	size := func() int64 {
+		return query[int64](t, b.a, `SELECT COALESCE(sum(file_size), 0) FROM media_files WHERE file_path NOT LIKE 'link://%'`)
+	}
+	b.follow()
+	if size() != 40*mb {
+		t.Fatalf("with no TV known, %d MB", size()/mb)
+	}
+	b.k.Saw(ctx, "webos", "LG TV", "192.168.1.7", "videoDecoder=h264,audioDecoder=aac,protocols=mkv,maxWidth=1920,maxHeight=1080")
+	b.wire.edit = func(path string, body []byte) []byte { // half of it arrives
+		if strings.HasPrefix(path, pathFiles) {
+			return body[:len(body)/2]
+		}
+		return body
+	}
+	b.work()
+	if size() != 40*mb {
+		t.Errorf("while the other one is copied, %d MB play", size()/mb)
+	}
+	b.wire.edit = nil
+	b.exec(b.a, `UPDATE outpost_titles SET retry_at = NULL`)
+	b.work()
+	if size() != 4*mb {
+		t.Errorf("for that TV, %d MB", size()/mb)
+	}
+	if files, _ := os.ReadDir(b.k.dirOf(b.here("Heat"))); len(files) != 1 {
+		t.Errorf("%d files are left of it", len(files))
+	}
+	b.wire.count("")
+	b.follow()
+	if n := b.wire.count(pathFiles); n != 0 {
+		t.Errorf("it is copied over and over: %d requests", n)
+	}
+}
+
+// Both versions don't fit: then the old one goes first.
+func TestKeep_AnotherVersionWithoutRoom(t *testing.T) {
+	b := newBox(t, "movie", 50*mb)
+	film := b.film("Heat", 40*mb, "")
+	if err := b.wire.share.PinFor(t.Context(), b.people["anna"], b.linkB, Pin{Item: film}, true); err != nil {
+		t.Fatal(err)
+	}
+	b.follow()
+	b.wantKept("the only one", "Heat")
+	better := filepath.Join(b.folder, "better.mkv")
+	if err := os.WriteFile(better, bytes.Repeat([]byte("b"), 30*mb), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.exec(b.b, `DELETE FROM media_files`)
+	b.exec(b.b, `INSERT INTO media_files (media_item_id, file_path, file_size, container, video_codec) VALUES ($1, $2, $3, 'mkv', 'h264')`, film, better, 30*mb)
+	b.follow()
+	b.wantKept("replaced by another file", "Heat")
+	if got := query[int64](t, b.a, `SELECT sum(done) FROM outpost_files`); got != 30*mb {
+		t.Errorf("%d MB are on the disk", got/mb)
+	}
+}
+
+// Whatever doesn't play from the disk right now isn't listed offline either.
+func TestKeep_ReplacedAndNotHereYet(t *testing.T) {
+	b := newBox(t, "movie", 1000*mb)
+	heat := b.film("Heat", 3*mb, "")
+	b.plan("anna", heat)
+	b.follow()
+	if got := b.offline("anna"); got != "Heat" {
+		t.Fatalf("offline: %q", got)
+	}
+	b.file(heat, 5*mb)
+	b.online = false // the catalog came, and then the connection went
+	b.k.tick(t.Context())
+	b.sync.Sync(t.Context())
+	b.k.relabel(t.Context())
+	if got := b.offline("anna"); got != "" {
+		t.Errorf("listed offline, and doesn't play: %q", got)
+	}
+	if ok, err := b.k.Kept(t.Context(), b.here("Heat")); ok || err != nil {
+		t.Errorf("it is said to be here: %v %v", ok, err)
+	}
+	b.online = true
+	b.k.tick(t.Context())
+	b.follow()
+	b.wantKept("copied again", "Heat")
+
+	// Only touched there: another time, the same film.
+	path := query[string](t, b.b, `SELECT file_path FROM media_files`)
+	if err := os.Chtimes(path, time.Now(), time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	b.exec(b.b, `INSERT INTO subtitle_stream_offsets (file_id, stream_index, offset_ms) SELECT id, 3, 100 FROM media_files`)
+	b.wire.count("")
+	b.follow()
+	if n := b.wire.count("GET " + pathFiles); n != 0 {
+		t.Errorf("a film that was only touched is copied again (%d requests)", n)
+	}
+	if n := query[int](t, b.a, `SELECT count(*) FROM subtitle_stream_offsets`); n != 1 {
+		t.Error("what changed about it didn't come")
+	}
+}
+
+// A folder with somebody else's films isn't taken over, or emptied, without asking.
+func TestKeep_AnothersDisk(t *testing.T) {
+	b := newBox(t, "movie", 1000*mb)
+	b.plan("anna", b.film("Heat", mb, ""))
+	dir := filepath.Join(t.TempDir(), "shared")
+	theirs := filepath.Join(dir, uuid.NewString())
+	if err := os.MkdirAll(theirs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, mark := range []string{"", uuid.NewString()} {
+		if mark != "" {
+			_ = os.WriteFile(filepath.Join(dir, diskFile), []byte(mark), 0o600)
+		}
+		b.exec(b.a, `UPDATE outpost_box SET disk_id = ''`)
+		b.k.cfg.Dir = dir
+		b.start()
+		b.follow()
+		if _, err := os.Stat(theirs); err != nil || b.k.disk != DiskOther {
+			t.Fatalf("mark %q: problem %q, their films: %v", mark, b.k.disk, err)
+		}
+	}
+	if err := b.k.NewDisk(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	b.follow()
+	b.wantKept("after asking", "Heat")
+	if _, err := os.Stat(theirs); !errors.Is(err, os.ErrNotExist) {
+		t.Error("it didn't start over")
+	}
+}
+
+// Copying stops soon after the hours for it end, also when it is slow.
+func TestKeep_StopsWithTheHour(t *testing.T) {
+	b := newBox(t, "movie", 1000*mb)
+	b.plan("anna", b.film("Heat", 40*mb, ""))
+	if err := b.k.SetRules(t.Context(), Rules{From: ptr(int16(0)), Until: ptr(int16(60)), Kbps: ptr(int32(40_000))}); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	b.k.cfg.now = func() time.Time { // 0:59:59 and so on
+		return time.Date(2026, 12, 30, 0, 59, 59, 0, time.Local).Add(time.Since(began))
+	}
+	b.follow()
+	if d := time.Since(began); d > 7*time.Second {
+		t.Errorf("it went on for %s", d)
+	}
+	if done := query[int64](t, b.a, `SELECT done FROM outpost_files`); done == 0 || done >= 40*mb {
+		t.Errorf("%d bytes are there", done)
+	}
+	b.wantKept("past the hour", "")
 }

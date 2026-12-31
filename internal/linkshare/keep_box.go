@@ -39,7 +39,8 @@ func (k *Keeper) tick(ctx context.Context) {
 		if k.since.IsZero() {
 			k.since = now
 		}
-		k.offline = now.Sub(k.since) >= lookAway
+		// One that was never connected has nothing to leave out.
+		k.offline = k.box.ContactAt.Valid && now.Sub(k.since) >= lookAway
 	}
 	// Nothing to remember before the first contact.
 	save := k.box.ContactAt.Valid && (came || left || now.Sub(k.saved) >= saveEvery)
@@ -279,7 +280,12 @@ func (k *Keeper) changePins(ctx context.Context, req pinsRequest) error {
 }
 
 func (k *Keeper) askPins(ctx context.Context, req pinsRequest) (Pins, error) {
-	ctx, cancel := context.WithTimeout(ctx, signInTime)
+	// A page waits for this. Right after a cut nobody knows yet that there is no answer.
+	wait := pairTime
+	if req.Item != nil || req.Library != nil {
+		wait = signInTime
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	var in pinsReply
 	if err := k.s.askMain(ctx, pathPins, req, &in, 256<<10); err != nil {
@@ -569,7 +575,7 @@ func (k *Keeper) report(ctx context.Context) {
 	kept := map[uuid.UUID]int64{}
 	for _, t := range titles {
 		out.Bytes += t.Done
-		if t.Kept {
+		if t.Here {
 			out.Titles++
 			kept[t.ItemID] = t.Size
 		}

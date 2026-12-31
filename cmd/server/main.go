@@ -1437,7 +1437,7 @@ func run() error {
 	ender := streamEnder{tokens: segTokenMgr, sessions: sessionStore, stop: nativeTranscodeHandler, logger: logger}
 	links := buildLinks(ctx, linkDeps{
 		files: linkshare.Files{Store: mediaStoreProvider, Thumbs: trickplayGen.ItemDir, Write: rwPool,
-			Kbps: func(ctx context.Context) int { return settingsSvc.Links(ctx).OutpostKbps }},
+			Kbps: settingsSvc.OutpostKbps},
 		ended: ender.End,
 		cfg:   cfg, settings: settingsSvc, pool: rwPool, kv: valkeyClient, audit: auditLogger, logger: logger,
 		artwork: artworkMgr, libraries: libSvc, libList: libList,

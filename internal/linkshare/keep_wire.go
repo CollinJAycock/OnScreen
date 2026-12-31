@@ -50,6 +50,9 @@ type wantedReply struct {
 	People   []wantedList `json:"people"`
 	// Titles are those of the lists, and those the outpost has, that it may keep.
 	Titles map[uuid.UUID]wantedTitle `json:"titles"`
+	// Away are titles that the outpost has and that aren't here right now, but may be
+	// again. It keeps its copies.
+	Away []uuid.UUID `json:"away,omitempty"`
 }
 
 // wantedList is what one person wants, the most important first.
@@ -180,7 +183,8 @@ func (p *pacer) wait(ctx context.Context, n int) error {
 	p.mu.Lock()
 	if p.kbps != nil && time.Since(p.at) > 5*time.Second {
 		p.at = time.Now()
-		switch l := rate.Limit(p.kbps(ctx)) * 125; {
+		// Also for the others who wait: not with a request that may just have ended.
+		switch l := rate.Limit(p.kbps(context.WithoutCancel(ctx))) * 125; {
 		case l <= 0:
 			p.limit = nil
 		case p.limit == nil:

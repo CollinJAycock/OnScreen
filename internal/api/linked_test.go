@@ -121,6 +121,77 @@ func TestLinkedRefused_InTheRouter(t *testing.T) {
 	}
 }
 
+type keptStub struct {
+	id     uuid.UUID
+	locked bool
+	err    error
+}
+
+func (k *keptStub) Kept(_ context.Context, id uuid.UUID) (bool, error) { return id == k.id, k.err }
+func (k *keptStub) Locked() bool                                       { return k.locked }
+
+// On an outpost, what it keeps can be played, and nothing else about it is different.
+func TestKept_InTheRouter(t *testing.T) {
+	kept, other := uuid.New(), uuid.New()
+	stub := &keptStub{id: kept}
+	access := true
+	router, _, tok := newTestRouterWith(t, t.TempDir(), func(h *Handlers) {
+		h.LinkedLibrary = func(context.Context, uuid.UUID) (uuid.UUID, bool, error) { return uuid.New(), true, nil }
+		fillHandlers(h)
+		h.Kept = stub
+		h.LibraryAccess = libraryAccessFunc(func(uuid.UUID) (bool, error) { return access, nil })
+	})
+	// what a route answers: a code of ours, or "through" when its handler was reached.
+	call := func(route string, id uuid.UUID) (got string) {
+		method, path, _ := strings.Cut(route, " ")
+		path = strings.ReplaceAll(path, "{"+linkedRefused[route]+"}", id.String())
+		path = regexp.MustCompile(`\{[^}]+\}`).ReplaceAllString(path, "0")
+		req := httptest.NewRequest(method, path, strings.NewReader("{}"))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		defer func() {
+			if recover() != nil {
+				got = "through"
+			}
+		}()
+		router.ServeHTTP(rec, req)
+		if m := regexp.MustCompile(`"code":"([A-Z_]+)"`).FindStringSubmatch(rec.Body.String()); m != nil {
+			return m[1]
+		}
+		return "through"
+	}
+	for route := range playsKept {
+		if _, ok := linkedRefused[route]; !ok {
+			t.Errorf("%s isn't a route that is refused otherwise", route)
+		}
+	}
+	for route := range linkedRefused {
+		wantKept, wantOther := "LINKED_SERVER", "LINKED_SERVER"
+		if playsKept[route] {
+			wantKept, wantOther = "through", "NOT_KEPT"
+		}
+		if got := call(route, kept); got != wantKept {
+			t.Errorf("%s, kept: %s, want %s", route, got, wantKept)
+		}
+		if got := call(route, other); got != wantOther {
+			t.Errorf("%s, not kept: %s, want %s", route, got, wantOther)
+		}
+	}
+	const stream = "GET /media/stream/{id}"
+	stub.locked = true
+	if got := call(stream, kept); got != "OUTPOST_LOCKED" {
+		t.Errorf("a locked outpost: %s", got)
+	}
+	stub.locked, access = false, false
+	if got := call(stream, kept); got != "NOT_FOUND" {
+		t.Errorf("without access to the library: %s", got)
+	}
+	access, stub.err = true, errors.New("database is down")
+	if got := call(stream, kept); got != "INTERNAL" && got != "INTERNAL_ERROR" {
+		t.Errorf("when it can't be told: %s", got)
+	}
+}
+
 type libraryAccessFunc func(library uuid.UUID) (bool, error)
 
 func (f libraryAccessFunc) CanAccessLibrary(_ context.Context, _, library uuid.UUID, _ bool) (bool, error) {

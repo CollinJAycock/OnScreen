@@ -74,9 +74,13 @@ The box fetches files by itself, as originals, and in this order for each person
 
 People take turns, so nobody's long list crowds out the others. A title that needs more
 than a quarter of the space is kept only if it's pinned. When the disk is full, first
-goes what they have watched, then what nobody wants any more; never what is pinned or
-playing. If a title has several versions, the box keeps the best one that the TVs in that
-home can play from it.
+goes what they have watched, then what nobody wants any more; never what is playing, and
+never what is pinned, unless you allow the box less space than the pins take. If a title has
+several versions, the box keeps the best one that the TVs in that home can play from it. It
+gets to know them when they are used there, and then changes versions where that helps.
+
+Files that are missing on your server for a while, with an unplugged drive for example, stay
+on the box until your server gives them up.
 
 **The page "At home"** on the box shows what is kept and what comes next, how long the
 rest will take, and which titles won't play on which TV without internet. Whoever looks
@@ -103,6 +107,7 @@ docker compose -f docker-compose.outpost.yml up -d
 
 If that disk isn't there after a restart, the box says so and waits; it doesn't start
 copying to the wrong place. For a new disk, press "Start over with this disk" on the page.
+Two outposts can't share a folder.
 
 ### What it can convert
 

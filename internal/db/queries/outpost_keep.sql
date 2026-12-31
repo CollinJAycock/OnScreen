@@ -162,13 +162,28 @@ FROM media_items mi
 WHERE mi.id = ANY (sqlc.arg(ids)::uuid[])
   AND NOT EXISTS (SELECT 1 FROM outpost_withheld h WHERE h.link_id = sqlc.arg(link_id) AND h.library_id = mi.library_id);
 
+-- name: ListAwayTitles :many
+-- Which of these titles are only gone for now: their files are missing, and may be back
+-- with their drive. An outpost keeps its copies until this server gives them up.
+SELECT mi.id FROM media_items mi
+JOIN libraries l ON l.id = mi.library_id AND l.deleted_at IS NULL AND l.link_id IS NULL
+WHERE mi.id = ANY (sqlc.arg(ids)::uuid[])
+  AND EXISTS (SELECT 1 FROM link_viewers v WHERE v.link_id = sqlc.arg(link_id) AND v.library_id = l.id)
+  AND NOT EXISTS (SELECT 1 FROM outpost_withheld h WHERE h.link_id = sqlc.arg(link_id) AND h.library_id = l.id)
+  AND EXISTS (SELECT 1 FROM media_files f WHERE f.media_item_id = mi.id AND f.status = 'missing')
+  AND NOT EXISTS (SELECT 1 FROM media_files f WHERE f.media_item_id = mi.id AND f.status = 'active');
+
 -- name: GetFilesToKeep :many
 -- Where the files of a title are, for sending them. Paths never leave this server.
-SELECT id, media_item_id, file_path, file_size FROM media_files
-WHERE media_item_id = sqlc.arg(item_id) AND status = 'active' ORDER BY id;
+-- probed: the scan found media in it.
+SELECT id, media_item_id, file_path, file_size, file_hash,
+       (video_codec IS NOT NULL OR audio_codec IS NOT NULL OR resolution_w IS NOT NULL)::bool AS probed
+FROM media_files WHERE media_item_id = sqlc.arg(item_id) AND status = 'active' ORDER BY id;
 
 -- name: GetFileToKeep :one
-SELECT id, media_item_id, file_path, file_size FROM media_files WHERE id = $1 AND status = 'active';
+SELECT id, media_item_id, file_path, file_size, file_hash,
+       (video_codec IS NOT NULL OR audio_codec IS NOT NULL OR resolution_w IS NOT NULL)::bool AS probed
+FROM media_files WHERE id = $1 AND status = 'active';
 
 -- ── On the outpost ───────────────────────────────────────────────────────────
 
@@ -221,56 +236,62 @@ FROM media_files WHERE media_item_id = ANY (sqlc.arg(titles)::uuid[]) AND status
 ORDER BY media_item_id, (resolution_w * resolution_h * COALESCE(bitrate, 0)) DESC, id;
 
 -- name: ListOutpostTitles :many
--- here: every one of its files is where it should be, so it plays. gone: the title, or
--- one of its files, isn't in the catalog any more.
-SELECT t.*, mi.library_id, li.remote_id, COALESCE(mi.type, '')::text AS type,
-       COALESCE(s.size, 0)::bigint AS size, COALESCE(s.done, 0)::bigint AS done,
-       COALESCE(s.here, false)::bool AS here,
-       (l.id IS NULL OR li.item_id IS NULL OR COALESCE(s.missing, false))::bool AS gone
+-- here: it plays from the disk. gone: it isn't in the catalog (right now).
+SELECT t.*, mi.library_id,
+       COALESCE((SELECT sum(f.size) FROM outpost_files f WHERE f.item_id = t.item_id), 0)::bigint AS size,
+       COALESCE((SELECT sum(f.done) FROM outpost_files f WHERE f.item_id = t.item_id), 0)::bigint AS done,
+       EXISTS (SELECT 1 FROM outpost_here h WHERE h.item_id = t.item_id) AS here,
+       (l.id IS NULL)::bool AS gone
 FROM outpost_titles t
 LEFT JOIN media_items mi ON mi.id = t.item_id AND mi.deleted_at IS NULL
 LEFT JOIN libraries l ON l.id = mi.library_id AND l.deleted_at IS NULL
-LEFT JOIN link_items li ON li.item_id = t.item_id
-LEFT JOIN LATERAL (
-    SELECT sum(f.size) AS size, sum(f.done) AS done, bool_or(m.id IS NULL) AS missing, bool_and(m.file_path = f.path) AS here
-    FROM outpost_files f LEFT JOIN media_files m ON m.id = f.file_id AND m.media_item_id = f.item_id
-    WHERE f.item_id = t.item_id
-) s ON true
 ORDER BY t.kept_at NULLS LAST, t.item_id;
 
 -- name: ListOutpostFiles :many
 SELECT * FROM outpost_files WHERE item_id = $1 ORDER BY file_id;
 
 -- name: BeginOutpostTitle :exec
-INSERT INTO outpost_titles (item_id) VALUES ($1) ON CONFLICT DO NOTHING;
+INSERT INTO outpost_titles (item_id, remote_id) VALUES (sqlc.arg(item_id), sqlc.arg(remote_id)) ON CONFLICT DO NOTHING;
 
 -- name: SetLatestOutpostTag :exec
 UPDATE outpost_titles SET latest_tag = sqlc.arg(tag), watched = sqlc.arg(watched)
 WHERE item_id = sqlc.arg(item_id) AND (latest_tag, watched) IS DISTINCT FROM (sqlc.arg(tag), sqlc.arg(watched));
 
 -- name: PutOutpostFile :exec
--- done starts again when it is another file than before.
-INSERT INTO outpost_files (file_id, item_id, remote_id, path, size, tag)
-VALUES (sqlc.arg(file_id), sqlc.arg(item_id), sqlc.arg(remote_id), sqlc.arg(path), sqlc.arg(size), sqlc.arg(tag))
-ON CONFLICT (file_id) DO UPDATE SET item_id = EXCLUDED.item_id, remote_id = EXCLUDED.remote_id, path = EXCLUDED.path, size = EXCLUDED.size, tag = EXCLUDED.tag,
-    done = CASE WHEN outpost_files.tag = EXCLUDED.tag AND outpost_files.size = EXCLUDED.size AND outpost_files.path = EXCLUDED.path THEN outpost_files.done ELSE 0 END;
+-- done starts again when it is another file than before. A file that was only touched on
+-- the main server has another tag, and the same hash.
+INSERT INTO outpost_files (file_id, item_id, remote_id, path, size, tag, hash)
+VALUES (sqlc.arg(file_id), sqlc.arg(item_id), sqlc.arg(remote_id), sqlc.arg(path), sqlc.arg(size), sqlc.arg(tag), sqlc.arg(hash))
+ON CONFLICT (file_id) DO UPDATE SET item_id = EXCLUDED.item_id, remote_id = EXCLUDED.remote_id, path = EXCLUDED.path, size = EXCLUDED.size, tag = EXCLUDED.tag, hash = EXCLUDED.hash,
+    done = CASE WHEN outpost_files.size = EXCLUDED.size AND outpost_files.path = EXCLUDED.path
+                 AND (outpost_files.tag = EXCLUDED.tag OR outpost_files.done = outpost_files.size AND outpost_files.hash = EXCLUDED.hash)
+                THEN outpost_files.done ELSE 0 END;
 
 -- name: SetOutpostFileDone :exec
 UPDATE outpost_files SET done = sqlc.arg(done) WHERE file_id = sqlc.arg(file_id);
 
--- name: DropOutpostFilesExcept :exec
-DELETE FROM outpost_files WHERE item_id = sqlc.arg(item_id) AND NOT (file_id = ANY (sqlc.arg(keep)::uuid[]));
+-- name: DropOutpostFiles :many
+-- All but these, and the ones that play right now if they are to stay.
+DELETE FROM outpost_files WHERE item_id = sqlc.arg(item_id) AND NOT (file_id = ANY (sqlc.arg(keep)::uuid[])) AND (NOT used OR NOT sqlc.arg(keep_used)::bool)
+RETURNING path;
 
 -- name: UseOutpostFiles :execrows
--- From here on the title plays from the disk.
-UPDATE media_files m SET file_path = f.path, integrity_status = 'unchecked', integrity_checked_at = NULL, integrity_detail = NULL
-FROM outpost_files f WHERE f.file_id = m.id AND f.item_id = sqlc.arg(item_id) AND f.done = f.size AND m.media_item_id = f.item_id AND m.file_size = f.size;
+-- From here on the title plays from the disk, with these files.
+WITH now_used AS (
+    UPDATE outpost_files f SET used = true WHERE f.item_id = sqlc.arg(item_id) AND f.file_id = ANY (sqlc.arg(files)::uuid[]) AND f.done = f.size
+    RETURNING f.file_id, f.item_id, f.path, f.size
+)
+UPDATE media_files m SET file_path = n.path, integrity_status = 'unchecked', integrity_checked_at = NULL, integrity_detail = NULL
+FROM now_used n WHERE n.file_id = m.id AND m.media_item_id = n.item_id AND m.file_size = n.size;
 
 -- name: LeaveOutpostFiles :exec
 -- And from here on it doesn't.
+WITH left_alone AS (
+    UPDATE outpost_files f SET used = false WHERE f.item_id = sqlc.arg(item_id) AND f.used RETURNING f.file_id, f.remote_id
+)
 UPDATE media_files m SET file_path = 'link://' || l.link_id || '/' || f.remote_id, file_hash = NULL
-FROM outpost_files f, libraries l, media_items mi
-WHERE f.file_id = m.id AND f.item_id = sqlc.arg(item_id) AND mi.id = m.media_item_id AND l.id = mi.library_id AND l.link_id IS NOT NULL;
+FROM left_alone f, libraries l, media_items mi
+WHERE f.file_id = m.id AND mi.id = m.media_item_id AND l.id = mi.library_id AND l.link_id IS NOT NULL;
 
 -- name: MarkOutpostTitleKept :exec
 UPDATE outpost_titles SET kept = true, tag = sqlc.arg(tag), latest_tag = sqlc.arg(tag), problem = '', tries = 0, retry_at = NULL, kept_at = COALESCE(kept_at, now()) WHERE item_id = sqlc.arg(item_id);
@@ -297,7 +318,7 @@ WITH back AS (
 DELETE FROM outpost_titles;
 
 -- name: ListOutpostPaths :many
-SELECT f.file_id, f.item_id, f.path, f.size, f.done, t.kept FROM outpost_files f JOIN outpost_titles t ON t.item_id = f.item_id;
+SELECT file_id, item_id, path, size, done, used FROM outpost_files ORDER BY item_id, file_id;
 
 -- name: DropOutpostTitle :exec
 DELETE FROM outpost_titles WHERE item_id = $1;
@@ -323,7 +344,7 @@ ON CONFLICT (item_id) DO UPDATE SET file_id = EXCLUDED.file_id, status = 'done',
 -- server can't be reached. A show, season, artist or album has it when nothing in it
 -- is kept: a label also hides what is under it.
 WITH here AS (
-    SELECT t.item_id AS id FROM outpost_titles t WHERE t.kept
+    SELECT h.item_id AS id FROM outpost_here h
 ), up AS (
     SELECT id FROM here
     UNION SELECT p.parent_id FROM here JOIN media_items p ON p.id = here.id
@@ -338,11 +359,9 @@ WHERE l.id = mi.library_id AND l.link_id IS NOT NULL
 -- name: IsKept :one
 -- Whether a title, or a file, plays from this outpost's disk.
 SELECT EXISTS (
-    SELECT 1 FROM outpost_titles t WHERE t.kept AND t.item_id = sqlc.arg(id)
+    SELECT 1 FROM outpost_here h WHERE h.item_id = sqlc.arg(id)
     UNION ALL
-    SELECT 1 FROM outpost_files f JOIN outpost_titles t ON t.item_id = f.item_id AND t.kept
-    JOIN media_files m ON m.id = f.file_id AND m.file_path = f.path
-    WHERE f.file_id = sqlc.arg(id))::bool;
+    SELECT 1 FROM outpost_files f JOIN outpost_here h ON h.item_id = f.item_id WHERE f.file_id = sqlc.arg(id) AND f.used)::bool;
 
 -- name: ListArtOfTitles :many
 -- The pictures that these titles are shown with: their own, and those of what they
@@ -384,14 +403,15 @@ ON CONFLICT (user_id) DO UPDATE SET daily_limit_minutes = EXCLUDED.daily_limit_m
 
 -- name: ListOutpostShelf :many
 -- What this outpost keeps or is about to, for its page. A title that the viewer may
--- not see is only counted.
-SELECT t.item_id, t.kept, t.problem, t.kept_at, mi.title, mi.type, mi.year, mi.index, p.index AS parent_index, COALESCE(g.title, p.title, '')::text AS parent_title,
-       media_item_labels_permitted(mi.labels, mi.parent_id, sqlc.arg(blocked)::text[], sqlc.arg(allowed)::text[]) AS visible,
-       COALESCE((SELECT sum(f.size) FROM outpost_files f WHERE f.item_id = t.item_id), 0)::bigint AS size,
+-- not see is only counted, and so is one that is gone from the main server for now.
+SELECT t.item_id, EXISTS (SELECT 1 FROM outpost_here h WHERE h.item_id = t.item_id) AS kept, t.problem, t.kept_at,
+       COALESCE(mi.title, '')::text AS title, COALESCE(mi.type, '')::text AS type, mi.year, mi.index, p.index AS parent_index, COALESCE(g.title, p.title, '')::text AS parent_title,
+       (mi.deleted_at IS NULL AND COALESCE(media_item_labels_permitted(mi.labels, mi.parent_id, sqlc.arg(blocked)::text[], sqlc.arg(allowed)::text[]), false) AND mi.id IS NOT NULL)::bool AS visible,
+       COALESCE((SELECT sum(f.size) FROM outpost_files f WHERE f.item_id = t.item_id AND (f.used OR NOT t.kept)), 0)::bigint AS size,
        COALESCE((SELECT sum(f.done) FROM outpost_files f WHERE f.item_id = t.item_id), 0)::bigint AS done
-FROM outpost_titles t JOIN media_items mi ON mi.id = t.item_id
+FROM outpost_titles t LEFT JOIN media_items mi ON mi.id = t.item_id
 LEFT JOIN media_items p ON p.id = mi.parent_id LEFT JOIN media_items g ON g.id = p.parent_id
-ORDER BY COALESCE(g.sort_title, p.sort_title, mi.sort_title), p.index NULLS FIRST, mi.index NULLS FIRST, mi.sort_title, mi.id;
+ORDER BY COALESCE(g.sort_title, p.sort_title, mi.sort_title), p.index NULLS FIRST, mi.index NULLS FIRST, mi.sort_title, t.item_id;
 
 -- name: ListTitlesByID :many
 SELECT mi.id, mi.title, mi.type, mi.year, mi.index, p.index AS parent_index, COALESCE(g.title, p.title, '')::text AS parent_title,
@@ -401,14 +421,14 @@ WHERE mi.id = ANY (sqlc.arg(ids)::uuid[]);
 
 -- name: CountKeptUnder :one
 -- How many of what plays under a title, or is that title, is kept.
-SELECT count(*)::int AS total, count(*) FILTER (WHERE t.kept)::int AS kept
+SELECT count(*)::int AS total, count(h.item_id)::int AS kept
 FROM (
     SELECT mi.id FROM media_items mi WHERE mi.id = sqlc.arg(id)
     UNION SELECT c.id FROM media_items c WHERE c.parent_id = sqlc.arg(id)
     UNION SELECT g.id FROM media_items c JOIN media_items g ON g.parent_id = c.id WHERE c.parent_id = sqlc.arg(id)
 ) x
 JOIN media_items mi ON mi.id = x.id AND mi.deleted_at IS NULL AND mi.type IN ('movie', 'episode', 'track', 'music_video')
-LEFT JOIN outpost_titles t ON t.item_id = mi.id
+LEFT JOIN outpost_here h ON h.item_id = mi.id
 WHERE media_item_labels_permitted(mi.labels, mi.parent_id, sqlc.arg(blocked)::text[], sqlc.arg(allowed)::text[]);
 
 -- name: GetRemoteID :one
