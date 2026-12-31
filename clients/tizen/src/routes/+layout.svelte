@@ -19,6 +19,7 @@
   } from '#lib/events.ts';
   import { forgetHistory, goBack, playItem, resetStack } from '#lib/nav.ts';
   import { choose, forgetBox, learn } from '#lib/home.ts';
+  import { onAir } from '#lib/onAir.svelte.ts';
   import { ensureNavGates, resetNavGates } from '#lib/navGates.ts';
   import { forgetSearch } from '#lib/searchMemory.ts';
   import { ensureFreshAssetToken, type AssetTokenDeps } from '#lib/assetToken.ts';
@@ -94,7 +95,7 @@
   // one it came from, so changing starts over at Home, and waits while something plays.
   let waiting = $state(false);
   let looking = false;
-  const playing = () => page.route.id?.startsWith('/watch') ?? false;
+  const playing = () => onAir.live || (page.route.id?.startsWith('/watch') ?? false);
 
   function change(slot: Slot) {
     if (api.slot === slot) return;
