@@ -27,7 +27,8 @@ const (
 	notedEvery = time.Minute
 	// wantEvery is how often something that was watched gets a new list of what to keep.
 	wantEvery = 2 * time.Minute
-	// clockJump is a change of the clock that nobody's clock is off by just so.
+	// clockJump is a change of the clock that nobody's clock is off by just so. The clock
+	// of the database, which times come from as well, can be off this one's by less.
 	clockJump = 2 * time.Second
 )
 
@@ -162,7 +163,7 @@ func (d *Diary) compare(ctx context.Context, theirs time.Time, took time.Duratio
 		if err := d.s.q.WithTx(tx).SaveOutpostClock(ctx, gen.SaveOutpostClockParams{Fix: fix, At: pgtype.Timestamptz{Time: at, Valid: true}}); err != nil {
 			return err
 		}
-		return moveTimes(ctx, tx, since, off)
+		return moveTimes(ctx, tx, since.Add(-clockJump), off)
 	})
 	if err != nil {
 		d.mu.Lock()
@@ -430,7 +431,7 @@ func (d *Diary) about(ctx context.Context, p link.Peer, people []uuid.UUID, req 
 // take stores what the main server says. Titles that aren't here are asked about when
 // they come.
 func (d *Diary) take(ctx context.Context, p link.Peer, people []uuid.UUID, in historyReply, also func(ctx context.Context, tx pgx.Tx) error) error {
-	cs := cleanChanges(in.Changes, d.Now().Add(time.Minute))
+	cs := cleanChanges(in.Changes, d.Now())
 	var titles []uuid.UUID
 	for _, c := range cs {
 		if c.Title != uuid.Nil {
@@ -454,14 +455,17 @@ func (d *Diary) take(ctx context.Context, p link.Peer, people []uuid.UUID, in hi
 			cs[i].Title = here[cs[i].Title]
 		}
 	}
+	var got taken
 	if err := pgx.BeginFunc(ctx, d.s.pool, func(tx pgx.Tx) error {
-		if _, err := takeOver(ctx, tx, cs, false); err != nil || also == nil {
+		var err error
+		if got, err = takeOver(ctx, tx, cs, false); err != nil || also == nil {
 			return err
 		}
 		return also(ctx, tx)
 	}); err != nil {
 		return fmt.Errorf("take over what the main server says: %w", err)
 	}
+	d.want = d.want || got.matters && also != nil // not when all is new anyway
 	return nil
 }
 

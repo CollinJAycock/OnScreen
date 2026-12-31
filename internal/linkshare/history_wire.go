@@ -33,6 +33,9 @@ const (
 	aboutTitles = 2000
 	// maxEvents is how much of somebody's history a new outpost gets.
 	maxEvents = 2000
+	// clockSlack is how much later than now something can have been: two clocks are never
+	// quite the same, and a time that one side changes would be another one on each.
+	clockSlack = 15 * time.Second
 	// maxPlaylistRules is far more than the page for smart playlists makes.
 	maxPlaylistRules = 8 << 10
 )
@@ -137,8 +140,9 @@ var (
 )
 
 // cleanChanges drops what can't be, and keeps the latest of what is there twice. Nothing
-// is later than now.
+// is later than now, give or take clockSlack.
 func cleanChanges(in []change, now time.Time) []change {
+	now = now.Add(clockSlack)
 	at := map[changeKey]int{}
 	out := make([]change, 0, min(len(in), maxChanges))
 	for _, c := range first(in, maxChanges) {

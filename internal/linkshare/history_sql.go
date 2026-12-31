@@ -152,6 +152,8 @@ func (c change) place() *place { return &place{c.Kind, c.Own, c.Title, c.Person}
 type taken struct {
 	plays []playedThere
 	marks []markedThere
+	// matters: something else is to be kept on an outpost because of it.
+	matters bool
 }
 
 type playedThere struct {
@@ -251,6 +253,7 @@ func takeOver(ctx context.Context, tx pgx.Tx, in []change, on bool) (taken, erro
 		if err != nil {
 			return out, fmt.Errorf("compare %s: %w", r.kind, err)
 		}
+		out.matters = out.matters || slices.ContainsFunc(won, change.matters)
 		gone := func(c change) bool { return c.Gone }
 		put, drop := slices.DeleteFunc(slices.Clone(won), gone), slices.DeleteFunc(slices.Clone(won), func(c change) bool { return !gone(c) })
 		for _, do := range []struct {
@@ -379,6 +382,7 @@ func takeProgress(ctx context.Context, tx pgx.Tx, cs []change, on bool, out *tak
 		if deref(state) == "watched" && mark.Valid && !before[k].Time.Equal(mark.Time) {
 			out.marks = append(out.marks, markedThere{k.person, k.title, mark.Time})
 		}
+		out.matters = out.matters || mark.Valid && !before[k].Time.Equal(mark.Time)
 		return nil
 	}); err != nil {
 		return err
@@ -410,6 +414,7 @@ func takeEvents(ctx context.Context, tx pgx.Tx, cs []change, on bool, out *taken
 		return err
 	}
 	fresh := slices.DeleteFunc(slices.Clone(cs), func(c change) bool { return !slices.Contains(added, c.Own) })
+	out.matters = out.matters || len(fresh) > 0
 	for _, c := range fresh {
 		if c.Event == "stop" {
 			out.plays = append(out.plays, playedThere{c.Person, c.Title, c.Position, c.Duration, c.At})

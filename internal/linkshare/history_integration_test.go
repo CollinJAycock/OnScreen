@@ -28,6 +28,7 @@ type diary struct {
 	*box
 	d     *Diary
 	wrong time.Duration // how far the outpost's clock is off
+	skew  time.Duration // and its database's from that
 	ran   time.Duration // how long it has been running, besides the test
 	films map[string]uuid.UUID
 	plays []string // what the main server was told, for Trakt and the others
@@ -65,7 +66,7 @@ func newDiary(t *testing.T, films ...string) *diary {
 func (x *diary) main() *pgxpool.Pool { return x.rig.b }
 
 // ago says when something was, in whole hours.
-func ago(t time.Time) string { return fmt.Sprintf("%.0fh ago", time.Since(t).Hours()) }
+func ago(t time.Time) string { return fmt.Sprintf("%dh ago", int(time.Since(t).Round(time.Hour).Hours())) }
 
 // restart is one of the outpost.
 func (x *diary) restart() {
@@ -82,7 +83,7 @@ func (x *diary) restart() {
 func (x *diary) clock(off time.Duration) {
 	x.t.Helper()
 	x.wrong = off
-	x.exec(x.a, `UPDATE test_clock SET off = $1`, off)
+	x.exec(x.a, `UPDATE test_clock SET off = $1`, off+x.skew)
 }
 
 // swapAll exchanges all there is.
@@ -120,7 +121,7 @@ func (s there) now() time.Time {
 	s.x.t.Helper()
 	now := query[time.Time](s.x.t, s.p, `SELECT clock_timestamp()`)
 	if s.here {
-		now = now.Add(s.x.wrong)
+		now = now.Add(s.x.wrong + s.x.skew)
 	}
 	return now
 }
@@ -412,7 +413,15 @@ func TestHistory_SentTwice(t *testing.T) {
 // After a power cut without internet, a box can think that it is years ago.
 func TestHistory_WrongClock(t *testing.T) {
 	t.Parallel()
+	for _, skew := range []time.Duration{0, -500 * time.Millisecond, 500 * time.Millisecond} {
+		t.Run(skew.String(), func(t *testing.T) { t.Parallel(); wrongClock(t, skew) })
+	}
+}
+
+func wrongClock(t *testing.T, skew time.Duration) {
 	x := newDiary(t, "Alien", "Brazil", "Clue", "Dune")
+	x.skew = skew
+	x.clock(0)
 	home, main := x.atHome(), x.onMain()
 	home.watch("anna", "Alien", "stop", 20)
 	x.same("before")
@@ -484,6 +493,7 @@ func TestHistory_WrongClock(t *testing.T) {
 	if got := x.plays[len(x.plays)-1]; got != "anna Clue 30m0s/1h0m0s 0h ago" {
 		t.Errorf("played: %s", got)
 	}
+	time.Sleep(skew.Abs()) // later by both clocks
 	main.watch("anna", "Clue", "stop", 70)
 	x.same("and later there", "anna is Clue in_progress 2520000")
 }
@@ -623,6 +633,21 @@ func TestHistory_TitlesComeAndGo(t *testing.T) {
 	x.same("somebody new", "stranger is Alien in_progress", "stranger rates Brazil 6")
 	main.unrate("stranger", "Brazil")
 	x.same("they belong to it now", "no stranger rates")
+	if err := pgx.BeginFunc(t.Context(), x.main(), func(tx pgx.Tx) error { // as an admin does who changes something else about the household
+		if _, err := tx.Exec(t.Context(), `CREATE TEMP TABLE home AS SELECT * FROM link_accounts`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `WITH gone AS (DELETE FROM link_accounts RETURNING 1) SELECT count(*) FROM gone`)
+		if err == nil {
+			_, err = tx.Exec(t.Context(), `INSERT INTO link_accounts SELECT * FROM home`)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := query[int](t, x.main(), `SELECT count(*) FROM personal_changes WHERE user_id = $1 AND kind = 'rating'`, x.people["stranger"]); n != 1 {
+		t.Errorf("after the household was saved again, %d ratings are noted, want 1", n)
+	}
 	was = main.has()
 	x.exec(x.main(), `DELETE FROM link_accounts WHERE user_id = $1`, x.people["stranger"])
 	x.follow()
@@ -680,6 +705,38 @@ func TestHistory_ViewingTime(t *testing.T) {
 	other := query[uuid.UUID](t, x.main(), `INSERT INTO links (peer_fingerprint, peer_name, kind, status) SELECT decode(repeat('ab', 32), 'hex'), 'Cabin', 'outpost', 'active' RETURNING id`)
 	x.exec(x.main(), `INSERT INTO watch_usage_elsewhere (user_id, day, link_id, watched_seconds) VALUES ($1, $2, $3, 300)`, x.people["anna"], watchlimit.LocalDay(time.Now()), other)
 	both("in the cabin too", 50)
+}
+
+// What somebody does on either side changes what is kept, and the outpost asks about that.
+func TestHistory_AsksWhatToKeep(t *testing.T) {
+	t.Parallel()
+	x := newDiary(t, "Alien", "Brazil")
+	home, main := x.atHome(), x.onMain()
+	wants := func(what string, want bool) {
+		t.Helper()
+		x.swapAll()
+		if x.d.want != want {
+			t.Errorf("%s: a new list is wanted: %v", what, x.d.want)
+		}
+		x.d.want = false
+		x.swapAll() // it comes back from the main server
+		if x.d.want {
+			t.Errorf("%s: once more, about the same", what)
+		}
+	}
+	home.watch("anna", "Alien", "play", 10)
+	wants("in the middle of a film", false)
+	home.watch("anna", "Alien", "stop", 95)
+	wants("it is over", true)
+	home.rate("anna", "Alien", 9)
+	main.like("anna", "Alien", true)
+	wants("they liked it", false)
+	main.status("ben", "Brazil", "plan_to_watch")
+	wants("on somebody's watchlist, on the main server", true)
+	main.mark("ben", "Alien", "watched")
+	wants("a mark on the main server", true)
+	home.mark("ben", "Alien", "unwatched")
+	wants("a mark at home", true)
 }
 
 // A main server that was restored from a backup gets back what it doesn't know any more.

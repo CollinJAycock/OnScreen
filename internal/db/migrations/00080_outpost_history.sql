@@ -208,7 +208,7 @@ CREATE TRIGGER collection_items_note_update AFTER UPDATE ON public.collection_it
 -- +goose StatementEnd
 
 -- Somebody who left the household isn't noted any more, so what is noted would be old if
--- they came back.
+-- they came back. Deferred, because a household is changed by writing it anew.
 -- +goose StatementBegin
 CREATE FUNCTION public.forget_personal_changes() RETURNS trigger
     LANGUAGE plpgsql
@@ -220,7 +220,8 @@ BEGIN
     RETURN NULL;
 END;
 $$;
-CREATE TRIGGER link_accounts_forget AFTER DELETE ON public.link_accounts
+CREATE CONSTRAINT TRIGGER link_accounts_forget AFTER DELETE ON public.link_accounts
+    DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION public.forget_personal_changes();
 -- +goose StatementEnd
 

@@ -134,6 +134,11 @@ func answer(ctx context.Context, tx pgx.Tx, link uuid.UUID, people []uuid.UUID, 
 				return nil
 			}
 			people = []uuid.UUID{*req.About}
+			// An outpost that was away for more than a week asks for everything, so
+			// nobody needs these notes any more.
+			if _, err := tx.Exec(ctx, `DELETE FROM personal_changes WHERE kind = 'event' AND changed_at < now() - interval '30 days' AND user_id = ANY ($1)`, people); err != nil {
+				return err
+			}
 		}
 		from := deref(req.From)
 		out.Changes, _, err = readChanges(ctx, tx, opens, allChanges, opened, link, people, req.Titles, maxChanges, from.Kind, from.Own, from.Title, from.Person)
