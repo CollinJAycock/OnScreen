@@ -146,6 +146,15 @@
     if ((await learn()) && api.slot === 'main') toBox();
   }
 
+  // Once for each sign-in, whether it is from before or was just made, and after the first
+  // screen's own requests.
+  let looked = false;
+  $effect(() => {
+    if (!booted || page.route.id !== '/hub' || !api.getToken() || looked) return;
+    looked = true;
+    setTimeout(() => void look(), 3000);
+  });
+
   // Looks for a box that wasn't there. Without one nothing is asked.
   const COME_BACK_MS = 5 * 60_000;
   async function comeBack() {
@@ -237,6 +246,7 @@
       return;
     }
     if (reason === 'rejected') forgetBox();
+    looked = false;
     events.stop();
     forgetHistory();
     forgetSearch();
@@ -256,7 +266,6 @@
     });
     void Promise.all([ready.catch(() => {}), initLocale()]).finally(() => {
       booted = true;
-      setTimeout(() => void look(), 3000); // after the first screen's own requests
     });
     // The media keys, colour keys and channel rocker reach the app only
     // once asked for.
