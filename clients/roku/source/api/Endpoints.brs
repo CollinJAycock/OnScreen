@@ -143,6 +143,33 @@ function ApiPairPoll() as String
     return "/api/v1/auth/pair/poll"
 end function
 
+' POST { pin, device_name, outpost }: approve a code on the server where this
+' Roku is signed in. outpost is the box whose code it has to be
+' (source/api/Home.brs), and is never left out.
+function ApiPairClaim() as String
+    return "/api/v1/auth/pair/claim"
+end function
+
+' ── The box at home (source/api/Home.brs) ─────────────────────────────
+
+' GET on the main server: the household's outposts, [{ id, name, addresses,
+' key, near }].
+function ApiOutpostsHome() as String
+    return "/api/v1/outposts/home"
+end function
+
+' POST { device_id, device, address, reached, stays }: whether this Roku
+' could reach the box there.
+function ApiOutpostTried(id as String) as String
+    return "/api/v1/outposts/" + UrlEncodePath(id) + "/tried"
+end function
+
+' GET at an address in the home, without credentials: is this the box?
+' { proof }.
+function ApiOutpostHello(person as String, address as String, nonce as String) as String
+    return "/api/v1/outpost/hello?person=" + UrlEncodePath(person) + "&at=" + UrlEncodePath(address) + "&nonce=" + nonce
+end function
+
 ' Transcode session endpoints. Start POSTs a per-session ffmpeg job
 ' and returns { session_id, playlist_url, token, … } — the playlist
 ' URL is relative, so callers must prepend the configured server

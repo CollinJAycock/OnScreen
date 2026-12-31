@@ -256,6 +256,7 @@
   "settings.signedInAs": "Sesión iniciada como {username}",
   "settings.signedIn": "Sesión iniciada",
   "settings.serverLine": "Servidor: {url}",
+  "settings.atHome": "Reproduciendo desde {name}, el equipo de casa. Lo que no está en él llega de tu servidor.",
   "settings.insecure": "Sin cifrar (http://). Usa https:// fuera de casa.",
   "settings.signOut": "Cerrar sesión",
   "settings.forgetServer": "Olvidar el servidor",

@@ -43,6 +43,55 @@ function PrefsKeyUsername() as String
     return "username"
 end function
 
+' Who is signed in. The same on the main server and on the box at home.
+function PrefsKeyUserId() as String
+    return "user_id"
+end function
+
+' ── Two servers ────────────────────────────────────────────────────
+'
+' The main server, whose address was typed in, and the box at home that
+' belongs to it (source/api/Home.brs). Each has its own address and
+' sign-in: the main server's under the plain keys, as always, the box's
+' under "box_". In the functions below, slot says which: "main", "box", or
+' "" for the one in use.
+
+' The box as it was last heard of (JSON, HomeBox_Stored).
+function PrefsKeyBox() as String
+    return "home_box"
+end function
+
+' What this Roku calls itself to the page of the box (made up, kept), and
+' whether that page lists it as one that couldn't reach the box ("1").
+function PrefsKeyDeviceId() as String
+    return "home_device_id"
+end function
+
+function PrefsKeyMissed() as String
+    return "home_missed"
+end function
+
+' The server in use: "main" or "box". MainScene decides, and has it in
+' m.global.serverSlot. A Task keeps the one that was in use when it was made
+' (m.apiSlot, set in its init): what it asks for, and a token it renews on
+' the way, belong to that server, whichever is in use by the time it's done.
+function Prefs_Slot() as String
+    if Prefs_IsNonEmptyString(m.apiSlot) then return m.apiSlot
+    g = m.global
+    if g <> invalid
+        slot = g.serverSlot
+        if Prefs_IsNonEmptyString(slot) then return slot
+    end if
+    return "main"
+end function
+
+' Where a server's part of what is stored is.
+function Prefs_KeyIn(key as String, slot = "" as String) as String
+    if slot = "" then slot = Prefs_Slot()
+    if slot = "box" then return "box_" + key
+    return key
+end function
+
 ' The interface language chosen for this Roku: "en" or "es", from Settings ›
 ' Language or the account's ui_language (source/util/I18n.brs); absent =
 ' the device's language. A device setting: signing out keeps it.
@@ -93,17 +142,17 @@ end function
 ' Convenience helpers — typed accessors for the well-known keys
 ' rather than scattering string literals across the codebase.
 
-function Prefs_GetServerUrl() as Dynamic
-    return Prefs_Get(PrefsKeyServerUrl())
+function Prefs_GetServerUrl(slot = "" as String) as Dynamic
+    return Prefs_Get(Prefs_KeyIn(PrefsKeyServerUrl(), slot))
 end function
 
-function Prefs_HasServer() as Boolean
-    url = Prefs_GetServerUrl()
+function Prefs_HasServer(slot = "" as String) as Boolean
+    url = Prefs_GetServerUrl(slot)
     return url <> invalid and url <> ""
 end function
 
-function Prefs_GetAccessToken() as Dynamic
-    return Prefs_Get(PrefsKeyAccessToken())
+function Prefs_GetAccessToken(slot = "" as String) as Dynamic
+    return Prefs_Get(Prefs_KeyIn(PrefsKeyAccessToken(), slot))
 end function
 
 ' The purpose=asset token for `?token=` on asset URLs. Falls back to
@@ -111,14 +160,14 @@ end function
 ' user hasn't logged in since the upgrade — callers treat invalid as
 ' "no token" and let the resulting 401 trigger re-auth.
 function Prefs_GetAssetToken() as Dynamic
-    return Prefs_Get(PrefsKeyAssetToken())
+    return Prefs_Get(Prefs_KeyIn(PrefsKeyAssetToken()))
 end function
 
 ' String form of the asset token for direct use in URL builders that
 ' take a `String` param (AssetArtwork / AssetStream). Returns "" when
 ' unset so callers don't have to coerce invalid at every call site.
 function Prefs_GetAssetTokenStr() as String
-    t = Prefs_Get(PrefsKeyAssetToken())
+    t = Prefs_GetAssetToken()
     if t = invalid then return ""
     return t
 end function
@@ -133,8 +182,8 @@ function Prefs_SetNightMode(on as Boolean) as Boolean
     return Prefs_Delete(PrefsKeyNightMode())
 end function
 
-function Prefs_IsLoggedIn() as Boolean
-    token = Prefs_GetAccessToken()
+function Prefs_IsLoggedIn(slot = "" as String) as Boolean
+    token = Prefs_GetAccessToken(slot)
     return token <> invalid and token <> ""
 end function
 
@@ -145,17 +194,37 @@ end function
 ' The refresh token goes first: another Task that just lost a refresh
 ' race checks it to see the pair was rotated (Client_RefreshRotated), and
 ' written last it looked unchanged while the new access token was in.
-function Prefs_SetTokens(access as String, refresh as String, asset as String) as Boolean
-    b = Prefs_Set(PrefsKeyRefreshToken(), refresh)
-    a = Prefs_Set(PrefsKeyAccessToken(), access)
-    c = Prefs_Set(PrefsKeyAssetToken(), asset)
+function Prefs_SetTokens(access as String, refresh as String, asset as String, slot = "main" as String) as Boolean
+    b = Prefs_Set(Prefs_KeyIn(PrefsKeyRefreshToken(), slot), refresh)
+    a = Prefs_Set(Prefs_KeyIn(PrefsKeyAccessToken(), slot), access)
+    c = Prefs_Set(Prefs_KeyIn(PrefsKeyAssetToken(), slot), asset)
     return a and b and c
 end function
 
-function Prefs_ClearAuth() as Boolean
-    Prefs_Delete(PrefsKeyAccessToken())
-    Prefs_Delete(PrefsKeyRefreshToken())
-    Prefs_Delete(PrefsKeyAssetToken())
-    Prefs_Delete(PrefsKeyUsername())
+' Who a sign-in is for: user_id of the token pair (invalid from a server
+' that doesn't say).
+sub Prefs_SetUserId(userId as Dynamic, slot = "main" as String)
+    if not Prefs_IsNonEmptyString(userId) then return
+    key = Prefs_KeyIn(PrefsKeyUserId(), slot)
+    known = Prefs_Get(key)
+    if Prefs_IsString(known) and known = userId then return
+    Prefs_Set(key, userId)
+end sub
+
+' Forget the sign-in on a server. Signed out on the main server is signed
+' out on the box too, whoever finds out.
+function Prefs_ClearAuth(slot = "main" as String) as Boolean
+    for each key in [PrefsKeyAccessToken(), PrefsKeyRefreshToken(), PrefsKeyAssetToken(), PrefsKeyUsername(), PrefsKeyUserId()]
+        Prefs_Delete(Prefs_KeyIn(key, slot))
+    end for
+    if slot = "main" then Prefs_ForgetBox()
     return true
 end function
+
+' Forget the box at home, and the sign-in there.
+sub Prefs_ForgetBox()
+    if Prefs_Get(PrefsKeyBox()) = invalid and Prefs_Get(Prefs_KeyIn(PrefsKeyRefreshToken(), "box")) = invalid then return
+    Prefs_Delete(PrefsKeyBox())
+    Prefs_ClearAuth("box")
+    Prefs_Delete(Prefs_KeyIn(PrefsKeyServerUrl(), "box"))
+end sub

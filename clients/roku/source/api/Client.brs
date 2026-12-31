@@ -23,6 +23,10 @@
 ' goes false and the UI routes back to LoginScene instead of leaving
 ' the user in a dead session.
 '
+' Two servers: everything here goes to the one that Prefs_Slot() names,
+' with its address and its sign-in. In a Task that is fixed when the Task
+' is made (m.apiSlot).
+'
 ' SSL / cert validation: roUrlTransfer's defaults are sane on RokuOS
 ' 11+ — system trust store, hostname verification on. No equivalent
 ' to the OCSP soft-fail dance the Android client needed; Roku's
@@ -255,8 +259,18 @@ function Client_RequestSync(method as String, path as String, body as Dynamic, h
         ' Rebuilt inside SendOnce, so the replay carries the new bearer.
         res = Client_SendOnce(method, path, body, headers, auth)
     end if
+    ' No answer at all: MainScene may have another server (onServerSilent).
+    if res.code <= 0 then Client_TellApp("serverSilent")
     return res
 end function
+
+' Tell MainScene about the server of this Task through a field of m.global,
+' which exists only while the channel runs.
+sub Client_TellApp(field as String)
+    g = m.global
+    if m.leaving = true or g = invalid then return
+    if g.hasField(field) then g.setField(field, Prefs_Slot())
+end sub
 
 ' One attempt, no refresh. Fired async on a private port and waited on,
 ' because the synchronous PostFromString discards the response body; GET /
@@ -323,10 +337,10 @@ end function
 ' Synchronous, same rules as the other *Sync helpers: fine inside a
 ' Task thread, never on the render thread.
 function Client_RefreshSync() as Boolean
-    refresh = Prefs_Get(PrefsKeyRefreshToken())
+    refresh = Client_StoredRefresh()
     if not Prefs_IsNonEmptyString(refresh)
         ' Nothing to refresh with — the session is unrecoverable.
-        Prefs_ClearAuth()
+        Prefs_ClearAuth(Prefs_Slot())
         return false
     end if
 
@@ -339,7 +353,7 @@ function Client_RefreshSync() as Boolean
         Client_WaitForRefresh(gate)
         if Client_RefreshRotated(refresh, false) then return true
         ' It ended the session (cleared the tokens).
-        if not Prefs_IsNonEmptyString(Prefs_Get(PrefsKeyRefreshToken())) then return false
+        if not Prefs_IsNonEmptyString(Client_StoredRefresh()) then return false
         ' It failed without rotating (a network error): try ourselves.
         ticket = gate.callFunc("tryBeginRefresh", {})
         if not Client_IsTicket(ticket) then return false
@@ -347,7 +361,7 @@ function Client_RefreshSync() as Boolean
 
     ' Re-read under the gate: a refresh may have finished between our read
     ' and taking it.
-    current = Prefs_Get(PrefsKeyRefreshToken())
+    current = Client_StoredRefresh()
     if not Prefs_IsNonEmptyString(current)
         ok = false
     else if current <> refresh
@@ -359,13 +373,18 @@ function Client_RefreshSync() as Boolean
     return ok
 end function
 
-' The render-thread gate MainScene publishes on m.global (AuthGate.xml).
-' invalid in the brs tests and before MainScene has made it; the refresh
-' then runs ungated.
+' The refresh token stored for this Task's server.
+function Client_StoredRefresh() as Dynamic
+    return Prefs_Get(Prefs_KeyIn(PrefsKeyRefreshToken()))
+end function
+
+' The render-thread gate MainScene publishes on m.global (AuthGate.xml), one
+' for each server. invalid in the brs tests and before MainScene has made
+' it; the refresh then runs ungated.
 function Client_AuthGate() as Dynamic
     g = m.global
     if g = invalid then return invalid
-    gate = g.authGate
+    if Prefs_Slot() = "box" then gate = g.boxAuthGate else gate = g.authGate
     if type(gate) <> "roSGNode" then return invalid
     return gate
 end function
@@ -399,7 +418,7 @@ function Client_RefreshRotated(used as String, settle as Boolean) as Boolean
     tries = 1
     if settle then tries = 16
     for i = 1 to tries
-        current = Prefs_Get(PrefsKeyRefreshToken())
+        current = Client_StoredRefresh()
         if Prefs_IsNonEmptyString(current) and current <> used then return true
         if i < tries then sleep(100)
     end for
@@ -425,7 +444,10 @@ function Client_RefreshWith(refresh as String) as Boolean
         ' 401 is the server's definitive "this refresh token is dead" —
         ' end the session. Anything else (5xx, curl-level network code)
         ' keeps the tokens so a flaky LAN doesn't log the user out.
-        if code = HttpUnauthorized() then Prefs_ClearAuth()
+        if code = HttpUnauthorized()
+            Prefs_ClearAuth(Prefs_Slot())
+            Client_TellApp("serverRejected")
+        end if
         return false
     end if
 
@@ -437,9 +459,14 @@ function Client_RefreshWith(refresh as String) as Boolean
     ' (same pattern LoginScene's persistAndGoHome uses) — a partial
     ' response would otherwise be a Type Mismatch crash.
     if not Prefs_IsNonEmptyString(access) or not Prefs_IsNonEmptyString(newRefresh) then return false
+    ' Signed out, or in again, while this was out: the pair is nobody's now.
+    current = Client_StoredRefresh()
+    if not Prefs_IsNonEmptyString(current) then return false
+    if current <> refresh then return true
     assetTok = pair["asset_token"]
     if not Prefs_IsString(assetTok) then assetTok = ""
-    Prefs_SetTokens(access, newRefresh, assetTok)
+    Prefs_SetTokens(access, newRefresh, assetTok, Prefs_Slot())
+    Prefs_SetUserId(pair["user_id"], Prefs_Slot())
     return true
 end function
 
@@ -453,16 +480,16 @@ end function
 ' the server that issued the token. Synchronous (same rules as the
 ' other *Sync helpers).
 sub Client_LogoutSync()
-    if Prefs_IsNonEmptyString(Prefs_Get(PrefsKeyRefreshToken()))
+    if Prefs_IsNonEmptyString(Client_StoredRefresh())
         if Client_RefreshSync()
-            refresh = Prefs_Get(PrefsKeyRefreshToken())
+            refresh = Client_StoredRefresh()
             if Prefs_IsNonEmptyString(refresh)
                 transfer = Client_BuildTransfer(ApiAuthLogout(), true)
                 if transfer <> invalid then transfer.PostFromString(FormatJson({ refresh_token: refresh }))
             end if
         end if
     end if
-    Prefs_ClearAuth()
+    Prefs_ClearAuth(Prefs_Slot())
 end sub
 
 ' Async GET. Caller provides a message port (typically the Task

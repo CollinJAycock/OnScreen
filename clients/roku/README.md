@@ -47,6 +47,7 @@ roku/
 │   ├── main.brs                     # entry point — instantiates MainScene
 │   ├── api/
 │   │   ├── Client.brs               # roUrlTransfer wrapper w/ Bearer auth
+│   │   ├── Home.brs                 # the box at home: finding it, signing in there
 │   │   └── Endpoints.brs            # path constants matching the Go server
 │   └── util/
 │       ├── Prefs.brs                # roRegistrySection-backed prefs (URL, tokens)
@@ -54,7 +55,7 @@ roku/
 ├── components/
 │   ├── MainScene.xml + .brs         # root scene; swaps Setup → Login → Home
 │   ├── setup/                       # first-run server URL + login
-│   ├── common/                      # ApiCallTask, menu dialog, card fields
+│   ├── common/                      # ApiCallTask, HomeTask, menu dialog, card fields
 │   ├── browse/                      # hub rows + RowList item presenters
 │   └── playback/                    # Video-node-backed player scene
 ├── images/                          # channel art (icons, splash) — see images/README.md
@@ -101,7 +102,11 @@ header, the detail meta line, the music queue, the transcode request
 body (relative audio index, subtitle burn-in) and the subtitle pick plan.
 Anything that depends on `roUrlTransfer`, `roRegistrySection`, or
 SceneGraph nodes can only be exercised on real Roku hardware, so keep
-logic in `source/` and scenes thin.
+logic in `source/` and scenes thin. The suites about signing in and the box
+at home (Refresh, HomeBox, MainScene) come close: `tests/support` gives brs
+stand-ins for the registry, `roHMAC`, `roUrlTransfer` and Task nodes, and two
+servers to talk to. They show that the code does what is meant, not that a
+Roku does what the stand-ins do.
 
 **Translations (v3):** the channel ships English and Spanish (no Chinese:
 Roku's system fonts have no CJK, and the package limit is 4 MB). Every
@@ -210,6 +215,18 @@ universal anyway.
   Metacritic scores on the detail page's meta line, after the title's own
   rating (`external_ratings` on `GET /items/{id}`): "IMDb 9.3 · RT 91% ·
   Metacritic 82", only the ones the server has.
+- **The box at home (v3.3)** — when the household has an outpost
+  ([docs/outposts.md](../../docs/outposts.md)), a small server at home that
+  keeps part of the main server's titles, the channel finds it by itself and
+  uses it there, without internet too. Nobody types anything: the main server
+  says where it is, it proves that it is the one, and the channel signs in
+  there as the same person (`source/api/Home.brs`, on a `HomeTask`).
+  MainScene decides which server is in use: at launch it waits for the box
+  for a second and a half at most, and only when one is known; later it
+  looks again when a server gives no answer. A change starts over at Home,
+  never under the player. There are two sign-ins in the registry
+  (`Prefs_Slot`), and a Task keeps the server it was made for. Settings says
+  "Playing from …, the box at home". A deep link opens on the main server.
 - **Night mode (v3.3)** — quieter loud scenes, clearer speech: a row under
   Settings › Playback and an Off / On page in the player's picker (Down,
   then Right past the tracks), for any video with sound. Kept on the Roku,

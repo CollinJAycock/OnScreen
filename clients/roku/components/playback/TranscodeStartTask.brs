@@ -1,8 +1,10 @@
 sub init()
     m.top.functionName = "runTranscodeStart"
+    m.top.slot = Prefs_Slot()
 end sub
 
 sub runTranscodeStart()
+    m.apiSlot = m.top.slot
     ' audio_stream_index is relative (the track's position among the audio
     ' streams); burn_subtitle_stream_index is absolute and forces a full
     ' re-encode. See source/playback/TranscodeRequest.brs.

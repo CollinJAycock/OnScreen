@@ -1,5 +1,6 @@
 sub init()
     m.top.functionName = "runPreferencesFetch"
+    m.apiSlot = Prefs_Slot()
 end sub
 
 sub runPreferencesFetch()

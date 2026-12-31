@@ -22,6 +22,9 @@
 '   by AppDialogInitiate / AppDialogComplete, and doesn't count.
 ' - Deep links (onDeepLink): open the linked title, playing it for movies
 '   and episodes, with Home under it so Back leads there.
+'
+' The server in use is the main one, or the box at home (see "The box at
+' home" below, and source/api/Home.brs).
 
 sub init()
     ' The interface language, before any screen is created: this Roku's
@@ -31,7 +34,9 @@ sub init()
     I18n_Install(I18n_Resolve(Prefs_Get(PrefsKeyUiLanguage()), I18n_DeviceLocale()))
     ' One token refresh at a time across the Tasks: Client_RefreshSync takes
     ' this gate (components/common/AuthGate) before it rotates the tokens.
-    if not m.global.hasField("authGate") then m.global.addFields({ authGate: CreateObject("roSGNode", "AuthGate") })
+    ' Each server has its own.
+    if not m.global.hasField("authGate") then m.global.addFields({ authGate: CreateObject("roSGNode", "AuthGate"), boxAuthGate: CreateObject("roSGNode", "AuthGate") })
+    initHome()
     ' The Settings › Language save in flight, and a newer choice to send
     ' once it lands.
     m.uiLangTask = invalid
@@ -47,17 +52,30 @@ sub init()
     m.launchDialog = false
     ' A parsed deep link waiting for start() or for sign-in to finish.
     m.pendingDeepLink = invalid
+    m.starting = false
     m.started = false
 end sub
 
-' The first routing, called by main.brs after it has set any launch deep
-' link (init runs inside CreateScene, before that).
+' Called by main.brs after it has set any launch deep link (init runs inside
+' CreateScene, before that). With a box at home that is known, the first
+' screen waits for whether it's there, a second and a half at most. A deep
+' link doesn't (openDeepLink), and without a box there's nothing to wait for.
 sub start()
-    if m.started then return
-    m.started = true
+    if m.starting then return
+    m.starting = true
     m.transferTimer = m.top.findNode("transferTimer")
     m.transferTimer.observeField("fire", "onTransferTimer")
     m.transferTimer.control = "start"
+    if m.pendingDeepLink = invalid and HomeBox_Usable()
+        chooseServer()
+    else
+        route()
+    end if
+end sub
+
+' The first routing.
+sub route()
+    m.started = true
     if not Prefs_HasServer()
         navigateTo("ServerSetupScene")
     else if not Prefs_IsLoggedIn()
@@ -84,8 +102,12 @@ end sub
 ' Mount the linked title over a stack of Home → title page (→ player), so
 ' Back from playback reaches the title's page and then Home, which exits.
 ' Only the top frame is mounted; the others mount when Back reaches them.
+'
+' The id in a link is taken to be the main server's, whose address people
+' know, so the link opens there also while the box at home is in use.
 sub openDeepLink(dl as Object)
     handOffPlayer()
+    useServer("main")
     m.navStack = [{ name: "HomeScene", itemId: "", params: {} }, { name: "DetailScene", itemId: dl.contentId, params: {} }]
     if dl.play then m.navStack.push({ name: "PlayerScene", itemId: dl.contentId, params: {} })
     top = m.navStack.peek()
@@ -131,6 +153,11 @@ end sub
 ' fileId for a chosen version). Fields the scene doesn't declare are
 ' skipped. Kept on the frame, so Back re-mounts the scene the same way.
 sub navigateToWithParams(name as String, itemId as String, params as Object)
+    if isSignedOutScene(name)
+        leaveHome()
+    else if name = "HomeScene"
+        startHomeTimer()
+    end if
     ' Setup or sign-in before the channel has launched is a launch dialog.
     if not m.launchReported
         if name = "ServerSetupScene" or name = "LoginScene"
@@ -202,13 +229,20 @@ sub mountScene(name as String, itemId as String, params as Dynamic)
     else
         child.setFocus(true)
     end if
+    ' A change of server that waited (reconsider, onLearned).
+    if m.homeWaiting = "any" and name <> "PlayerScene"
+        reconsider()
+    else if m.homeWaiting = "home" and name = "HomeScene"
+        reconsider()
+    end if
 end sub
 
 ' Fire-and-forget API call that must outlive the scene asking for it —
 ' the player's final progress report and its transcode-session DELETE go
 ' out right before the player unmounts. req is { method, path, body?,
-' auth? }. The ApiCallTask is parented here (MainScene lives as long as
-' the channel) and dropped once it finishes; nobody reads the result.
+' auth?, slot? } (slot: the server, when it isn't the one in use). The
+' ApiCallTask is parented here (MainScene lives as long as the channel) and
+' dropped once it finishes; nobody reads the result.
 sub runDetachedCall(req as Object)
     if req = invalid or req.path = invalid or req.path = "" then return
     t = createObject("roSGNode", "ApiCallTask")
@@ -216,6 +250,7 @@ sub runDetachedCall(req as Object)
     t.path = req.path
     if req.body <> invalid then t.body = req.body
     if req.auth <> invalid then t.auth = req.auth
+    if req.slot <> invalid then t.slot = req.slot
     t.observeField("state", "onDetachedCallState")
     m.detached.appendChild(t)
     t.control = "RUN"
@@ -253,7 +288,7 @@ sub reapTranscodeStart(task as Object)
     if r = invalid or not Prefs_IsNonEmptyString(r.session_id) then return
     token = r.token
     if not Prefs_IsString(token) then token = ""
-    runDetachedCall({ method: "DELETE", path: ApiTranscodeStop(r.session_id, token), auth: true })
+    runDetachedCall({ method: "DELETE", path: ApiTranscodeStop(r.session_id, token), auth: true, slot: task.slot })
 end sub
 
 ' Back handling for the whole channel. Child scenes (Group-based) sit
@@ -307,6 +342,7 @@ sub onClaimDone()
     if tr = invalid then return
     print "[transfer] play "; tr.contentId; " at "; tr.positionMs
     handOffPlayer()
+    if t.slot <> Prefs_Slot() then useServer(t.slot) ' the server that was asked
     m.navStack = [{ name: "HomeScene", itemId: "", params: {} }, { name: "DetailScene", itemId: tr.contentId, params: {} }]
     m.navStack.push({ name: "PlayerScene", itemId: tr.contentId, params: { startPositionMs: tr.positionMs } })
     top = m.navStack.peek()
@@ -322,6 +358,150 @@ end sub
 function isSignedOutScene(name as String) as Boolean
     return name = "ServerSetupScene" or name = "LoginScene" or name = "PairScene"
 end function
+
+' ── The box at home (source/api/Home.brs) ─────────────────────────
+'
+' The channel uses the box when it's there, and the main server otherwise.
+' Whatever has an id is only good on the server it came from, so a change
+' starts over at Home, and never happens under the player: it waits until
+' that is left. m.global.serverSlot has the server in use (Prefs_Slot). The
+' Tasks say in m.global.serverSilent when a server gave no answer, and in
+' serverRejected when one ended the sign-in.
+
+sub initHome()
+    if not m.global.hasField("serverSlot")
+        m.global.addField("serverSlot", "string", false)
+        m.global.addField("serverSilent", "string", true)
+        m.global.addField("serverRejected", "string", true)
+    end if
+    m.global.serverSlot = "main"
+    m.global.observeField("serverSilent", "onServerSilent")
+    m.global.observeField("serverRejected", "onServerRejected")
+    m.homeTimer = m.top.findNode("homeTimer")
+    m.homeTimer.observeField("fire", "onHomeTimer")
+    m.homeTimerOn = false
+    m.chooseTask = invalid
+    m.learnTask = invalid
+    ' The main server has heard in this run that the box wasn't reached.
+    m.homeTold = false
+    ' A change that waits: "any" for the player to be left, "home" for Home.
+    m.homeWaiting = ""
+    ' The key of the box in use, "" while the main server is.
+    m.boxKey = ""
+end sub
+
+sub useServer(slot as String)
+    m.boxKey = ""
+    if slot = "box" then m.boxKey = HomeBox_Key()
+    if m.global.serverSlot <> slot then print "[home] using "; slot
+    m.global.serverSlot = slot
+end sub
+
+' Use the other server from now on (or the box after it was set up again).
+sub changeServer(slot as String)
+    if slot = Prefs_Slot() and (slot = "main" or m.boxKey = HomeBox_Key()) then return
+    useServer(slot)
+    if m.top.dialog <> invalid then m.top.dialog.close = true
+    navigateTo("HomeScene")
+end sub
+
+' Which server to use now, on a Task; onServerChosen goes on.
+sub chooseServer()
+    if m.chooseTask <> invalid then return
+    m.chooseTask = createObject("roSGNode", "HomeTask")
+    m.chooseTask.job = "choose"
+    m.chooseTask.observeField("state", "onServerChosen")
+    m.chooseTask.control = "RUN"
+end sub
+
+sub onServerChosen()
+    t = m.chooseTask
+    if t = invalid or t.state <> "done" then return
+    m.chooseTask = invalid
+    if not m.started
+        ' Launch. A deep link that came in meanwhile is the main server's.
+        if m.pendingDeepLink = invalid then useServer(t.slot)
+        route()
+    else if m.navStack.Count() > 0 and not isSignedOutScene(m.navStack.peek().name)
+        if isPlaying() then m.homeWaiting = "any" else changeServer(t.slot)
+    end if
+end sub
+
+' The server in use gave no answer, or ended the sign-in: decide again.
+sub reconsider()
+    m.homeWaiting = ""
+    if not m.started or m.navStack.Count() = 0 or isSignedOutScene(m.navStack.peek().name) then return
+    if isPlaying()
+        m.homeWaiting = "any"
+    else if not Prefs_IsLoggedIn("main")
+        navigateTo("LoginScene")
+    else if HomeBox_Usable()
+        chooseServer()
+    else
+        changeServer("main")
+    end if
+end sub
+
+function isPlaying() as Boolean
+    return m.navStack.Count() > 0 and m.navStack.peek().name = "PlayerScene"
+end function
+
+sub onServerSilent(evt as Object)
+    if evt.getData() = Prefs_Slot() and HomeBox_Stored() <> invalid then reconsider()
+end sub
+
+' Signed out on the box alone: the main server. On the main server: on both
+' (Prefs_ClearAuth). Without a box the scenes deal with it, as always.
+sub onServerRejected(evt as Object)
+    if evt.getData() = "box" or Prefs_Slot() = "box" then reconsider()
+end sub
+
+' Asks the main server about the box a moment after the first Home, when
+' that has what it needs, and every few hours after that: a sign-in there
+' that isn't used for 30 days ends, and the box may be in use for longer.
+sub startHomeTimer()
+    if m.homeTimerOn then return
+    m.homeTimerOn = true
+    m.homeTimer.duration = 3
+    m.homeTimer.control = "start"
+end sub
+
+' Signed out: there is the main server only, and nothing to look for. What
+' the Tasks still find is no longer waited for.
+sub leaveHome()
+    useServer("main")
+    m.chooseTask = invalid
+    m.learnTask = invalid
+    m.homeWaiting = ""
+    m.homeTimerOn = false
+    m.homeTimer.control = "stop"
+end sub
+
+sub onHomeTimer()
+    m.homeTimer.duration = 6 * 3600
+    m.homeTimer.control = "start"
+    if m.learnTask <> invalid or not Prefs_IsLoggedIn("main") then return
+    m.learnTask = createObject("roSGNode", "HomeTask")
+    m.learnTask.job = "learn"
+    m.learnTask.told = m.homeTold
+    m.learnTask.observeField("state", "onLearned")
+    m.learnTask.control = "RUN"
+end sub
+
+sub onLearned()
+    t = m.learnTask
+    if t = invalid or t.state <> "done" then return
+    m.learnTask = invalid
+    m.homeTold = t.told
+    if Prefs_Slot() = "box"
+        if m.boxKey <> HomeBox_Key() then reconsider()
+    else if t.usable
+        ' The first time the channel moves there by itself, but only from
+        ' Home: elsewhere somebody is looking at something.
+        atHome = m.navStack.Count() > 0 and m.navStack.peek().name = "HomeScene" and m.top.dialog = invalid
+        if atHome then changeServer("box") else m.homeWaiting = "home"
+    end if
+end sub
 
 ' ── Interface language (source/util/I18n.brs) ──────────────────────
 '

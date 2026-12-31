@@ -3,6 +3,6 @@ sub init()
 end sub
 
 sub runLogout()
-    Client_LogoutSync()
+    Home_SignOut()
     m.top.control = "DONE"
 end sub

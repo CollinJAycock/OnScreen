@@ -22,6 +22,9 @@
     <script type="text/brightscript" uri="SettingsScene.brs" />
     <script type="text/brightscript" uri="pkg:/source/util/I18n.brs" />
     <script type="text/brightscript" uri="pkg:/source/util/Prefs.brs" />
+    <script type="text/brightscript" uri="pkg:/source/util/HomeBox.brs" />
+    <script type="text/brightscript" uri="pkg:/source/util/DeepLink.brs" />
+    <script type="text/brightscript" uri="pkg:/source/util/Json.brs" />
     <script type="text/brightscript" uri="pkg:/source/util/Strings.brs" />
     <script type="text/brightscript" uri="pkg:/source/util/SettingsPrefs.brs" />
     <script type="text/brightscript" uri="pkg:/source/api/Endpoints.brs" />
@@ -48,6 +51,16 @@
                translation="[80, 315]"
                width="840"
                color="0xF0B860FF"
+               visible="false" />
+        <!-- In place of the two lines above while the channel uses the box
+             at home. -->
+        <Label id="atHomeLine"
+               translation="[80, 272]"
+               width="840"
+               wrap="true"
+               maxLines="3"
+               font="font:SmallSystemFont"
+               color="0xC8C8D0FF"
                visible="false" />
         <LayoutGroup id="accountButtons"
                      translation="[80, 370]"
