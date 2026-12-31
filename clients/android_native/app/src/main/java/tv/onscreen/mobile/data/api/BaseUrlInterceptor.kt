@@ -1,9 +1,11 @@
 package tv.onscreen.mobile.data.api
 
 import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.Response
+import tv.onscreen.mobile.data.home.ItemServers
 import tv.onscreen.mobile.data.prefs.ServerPrefs
 
 /**
@@ -11,7 +13,13 @@ import tv.onscreen.mobile.data.prefs.ServerPrefs
  * server URL stored in preferences. This allows Retrofit to be created
  * at DI time before the user configures a server.
  */
-class BaseUrlInterceptor(private val prefs: ServerPrefs) : Interceptor {
+class BaseUrlInterceptor(
+    private val prefs: ServerPrefs,
+    /** Which titles are the main server's while the box at home is in use;
+     *  null: none (tests). */
+    private val items: ItemServers? = null,
+    private val gate: () -> ServerGate = { ServerGate.NONE },
+) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
@@ -22,11 +30,16 @@ class BaseUrlInterceptor(private val prefs: ServerPrefs) : Interceptor {
         // otherwise their host gets rewritten to the configured server, the
         // image 404s, and AuthInterceptor (which runs after this) attaches the
         // Bearer to that mis-routed external request.
-        if (!original.url.host.equals(PLACEHOLDER_HOST, ignoreCase = true)) {
+        if (!isPlaceholder(original.url)) {
             return chain.proceed(original)
         }
 
-        val serverUrl = runBlocking { prefs.getServerUrl() }
+        // The first request since the app started waits until it's decided
+        // whether it goes to the main server or to the box at home.
+        val serverUrl = runBlocking {
+            gate().settle()
+            items?.ofRequest(original.url)?.url ?: prefs.getServerUrl()
+        }
 
         if (serverUrl.isNullOrEmpty()) {
             return chain.proceed(original)
@@ -44,8 +57,12 @@ class BaseUrlInterceptor(private val prefs: ServerPrefs) : Interceptor {
         return chain.proceed(newRequest)
     }
 
-    private companion object {
-        // The placeholder host Retrofit's baseUrl ("http://localhost/") uses.
-        const val PLACEHOLDER_HOST = "localhost"
+    companion object {
+        /** The placeholder Retrofit's baseUrl ("http://localhost/") uses.
+         *  Only that very address: `http://localhost:7070` is a server (an
+         *  emulator behind `adb reverse`), and an absolute URL to it names
+         *  that one, whichever is in use by then. */
+        fun isPlaceholder(url: HttpUrl): Boolean =
+            url.host.equals("localhost", ignoreCase = true) && url.port == 80 && !url.isHttps
     }
 }

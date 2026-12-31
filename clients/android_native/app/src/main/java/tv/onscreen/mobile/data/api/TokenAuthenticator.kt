@@ -2,74 +2,31 @@ package tv.onscreen.mobile.data.api
 
 import kotlinx.coroutines.runBlocking
 import okhttp3.Authenticator
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.Route
-import retrofit2.HttpException
-import tv.onscreen.mobile.data.downloads.DownloadOwner
-import tv.onscreen.mobile.data.downloads.OnScreenDownloadManager
-import tv.onscreen.mobile.data.model.RefreshRequest
 import tv.onscreen.mobile.data.prefs.ServerPrefs
 
-
 /**
- * Handles 401 responses by refreshing the access token. If the refresh
- * also fails, clears auth state so the UI can redirect to login.
+ * Handles 401 responses by refreshing the access token of the server that
+ * answered: the main one, or the box at home. [TokenRefresher] does it, one
+ * at a time for each server; when the server rejects the refresh it ends the
+ * sign-in there, so the UI can go to login (or back to the main server).
  *
- * Synchronized to prevent concurrent refreshes from racing.
+ * On the main server that is the INVOLUNTARY sign-out. What else goes with
+ * it: the downloads are locked (NetworkModule, OnScreenDownloadManager.
+ * lockForSignOut); PlaybackService, StreamTokenVault and the identity caches
+ * need Android and AuthRepository, which this OkHttp-graph class cannot
+ * depend on, and are done by playback/SignOutTeardown (and PlaybackService
+ * itself), both of which observe the logged-in → logged-out edge.
  */
 class TokenAuthenticator(
     private val prefs: ServerPrefs,
-    private val apiProvider: () -> OnScreenApi,
-    // Every token write here has to drop AuthInterceptor's bearer cache.
-    // Its doc claims ServerPrefs does this from setTokens/clearAuth — it
-    // does not, and this class writes prefs directly (bypassing
-    // AuthRepository, the only caller that invalidates). Without it, for
-    // up to the 5 s TTL after each rotation every new request — including
-    // bursts of Coil artwork fetches — carries the just-rotated dead
-    // bearer, 401s, and serializes back through this authenticator; after
-    // a definitive rejection the revoked bearer keeps being sent.
-    private val authInterceptor: AuthInterceptor,
-    // Involuntary sign-out has to stop and lock offline media too — see
-    // clearAuthAndCache. Lazy provider rather than the manager itself: this
-    // class is constructed inside the OkHttp graph, and the download manager
-    // pulls in Moshi and the API, which would close a Hilt dependency cycle.
-    private val downloadsProvider: () -> OnScreenDownloadManager,
+    private val refresher: TokenRefresher,
 ) : Authenticator {
 
-    private val lock = Any()
-
-    /** Clear auth AND the bearer cache, so the next request re-reads.
-     *
-     *  This is the INVOLUNTARY sign-out path (no refresh token, or a
-     *  definitively-rejected refresh) — the one a remote revoke after a phone
-     *  is lost, sold, or handed on actually travels down, but also a refresh
-     *  whose answer was lost in a network handoff (the next refresh presents
-     *  the superseded token and is refused). So downloads are not wiped here,
-     *  but they cannot stay usable either: offline playback falls back to the
-     *  local file whenever the item fetch throws, and the next person to pair
-     *  — a second household member, a restricted child profile — would play
-     *  everything the previous account had. They are locked to the identity
-     *  read here, before the wipe: queued and running work is cancelled now,
-     *  completed files are hidden until the same server + user signs in
-     *  again, and a different sign-in erases them
-     *  (OnScreenDownloadManager.lockForSignOut / claimFor).
-     *
-     *  The rest of the teardown — stopping PlaybackService, clearing
-     *  StreamTokenVault and the identity caches — needs Android and
-     *  AuthRepository, which this OkHttp-graph class cannot depend on. It is
-     *  done by playback/SignOutTeardown (and PlaybackService itself), both of
-     *  which observe the logged-in → logged-out edge clearAuth() produces. */
-    private suspend fun clearAuthAndCache() {
-        val owner = runCatching { DownloadOwner.of(prefs.getServerUrl(), prefs.getUserId()) }.getOrNull()
-        prefs.clearAuth()
-        authInterceptor.invalidateCache()
-        runCatching { downloadsProvider().lockForSignOut(owner) }
-    }
-
     override fun authenticate(route: Route?, response: Response): Request? {
-        // Scope auth to our own server — the same guard AuthInterceptor
+        // Scope auth to our own servers — the same guard AuthInterceptor
         // applies, and it must be repeated here. This client is also Coil's
         // image backend and fetches third-party URLs (any absolute foreign
         // image URL a server response carries — BaseUrlInterceptor passes
@@ -93,16 +50,7 @@ class TokenAuthenticator(
         // to a neighbouring service that answered 401; and a cleartext URL on
         // an https server's own host and explicit port must not get it either.
         // Ported from clients/android/.../TokenAuthenticator.kt — keep in step.
-        val serverUrl = runBlocking { prefs.getServerUrl()?.toHttpUrlOrNull() }
-        if (serverUrl != null) {
-            val target = response.request.url
-            if (target.scheme != serverUrl.scheme ||
-                !target.host.equals(serverUrl.host, ignoreCase = true) ||
-                target.port != serverUrl.port
-            ) {
-                return null
-            }
-        }
+        val slot = runBlocking { prefs.servers() }.slotOf(response.request.url) ?: return null
 
         // Don't retry refresh or login failures.
         val path = response.request.url.encodedPath
@@ -115,51 +63,11 @@ class TokenAuthenticator(
             return null
         }
 
-        synchronized(lock) {
-            // Another thread may have already refreshed — check if the token changed.
-            val currentToken = runBlocking { prefs.getAccessToken() }
-            val usedToken = response.request.header("Authorization")?.removePrefix("Bearer ")
-
-            if (currentToken != null && currentToken != usedToken) {
-                // Token was refreshed by another thread — retry with the new one.
-                return response.request.newBuilder()
-                    .header("Authorization", "Bearer $currentToken")
-                    .build()
-            }
-
-            // Attempt refresh.
-            val refreshToken = runBlocking { prefs.getRefreshToken() } ?: run {
-                runBlocking { clearAuthAndCache() }
-                return null
-            }
-
-            return try {
-                val pair = runBlocking {
-                    apiProvider().refresh(RefreshRequest(refreshToken))
-                }.data
-
-                runBlocking {
-                    prefs.setTokens(pair.access_token, pair.refresh_token, pair.asset_token)
-                    prefs.setUser(pair.user_id, pair.username)
-                    authInterceptor.invalidateCache()
-                }
-
-                response.request.newBuilder()
-                    .header("Authorization", "Bearer ${pair.access_token}")
-                    .build()
-            } catch (e: Exception) {
-                // Only a DEFINITIVE rejection invalidates the session. A
-                // timeout, a dropped Wi-Fi frame, or a 502 while the server
-                // restarts is transient — wiping tokens there logged the user
-                // out mid-playback and forced a full re-pair, from a blip the
-                // next request would have survived. 401/403 from the refresh
-                // endpoint means the refresh token really is dead (expired,
-                // revoked, or reuse-detected), and only then do we clear.
-                val definitive = (e as? HttpException)?.code() in setOf(401, 403)
-                if (definitive) runBlocking { clearAuthAndCache() }
-                null
-            }
-        }
+        val used = response.request.header("Authorization")?.removePrefix("Bearer ")
+        val renewed = runBlocking { refresher.renew(slot, used) } as? TokenRefresher.Result.Renewed ?: return null
+        return response.request.newBuilder()
+            .header("Authorization", "Bearer ${renewed.accessToken}")
+            .build()
     }
 
     private fun responseCount(response: Response): Int {

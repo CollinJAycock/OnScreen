@@ -18,13 +18,14 @@ import tv.onscreen.mobile.data.prefs.ServerPrefs
 import java.io.File
 import java.io.FileNotFoundException
 import java.security.MessageDigest
+import tv.onscreen.mobile.data.home.Slot
 
 /**
  * Artwork for the car. Android Auto draws browse tiles and the now-playing
  * cover itself, from the uri in each item's metadata — but the server's
  * /artwork needs the account's credential, and a credential in a uri handed
  * to another app (or published on the platform media session) is readable
- * by whoever holds it. So the uri is `content://<package>.carart/a?p=<path>&w=&v=`
+ * by whoever holds it. So the uri is `content://<package>.carart/a?p=<path>&w=&v=&b=`
  * and this provider fetches the image with the app's authenticated client
  * (Bearer header, as Coil does), caching it under cacheDir.
  *
@@ -52,7 +53,10 @@ class CarArtworkProvider : ContentProvider() {
         val version = uri.getQueryParameter(PARAM_VERSION).orEmpty()
         val width = uri.getQueryParameter(PARAM_WIDTH)?.toIntOrNull()?.coerceIn(MIN_WIDTH, MAX_WIDTH) ?: DEFAULT_WIDTH
         val deps = EntryPointAccessors.fromApplication(ctx.applicationContext, Deps::class.java)
-        val server = runBlocking { deps.serverPrefs().getServerUrl() }?.trimEnd('/')
+        // The server that the path is of. The app may have changed to its other
+        // one since the car was given this uri.
+        val servers = runBlocking { deps.serverPrefs().servers() }
+        val server = servers[if (uri.getQueryParameter(PARAM_BOX) == "1") Slot.BOX else Slot.MAIN].origin
             ?: throw FileNotFoundException("signed out")
 
         val dir = cacheDir(ctx).apply { mkdirs() }
@@ -98,6 +102,7 @@ class CarArtworkProvider : ContentProvider() {
         private const val PARAM_PATH = "p"
         private const val PARAM_WIDTH = "w"
         private const val PARAM_VERSION = "v"
+        private const val PARAM_BOX = "b"
         private const val CACHE_DIR = "car-art"
         private const val MAX_FILES = 400
         private const val KEEP_FILES = 300
@@ -115,13 +120,21 @@ class CarArtworkProvider : ContentProvider() {
         fun rootUri(context: Context): Uri =
             Uri.Builder().scheme("content").authority(authority(context)).build()
 
-        /** [version] is the updated_at that came with the path (artworkUrl). */
-        fun uri(context: Context, artworkPath: String, version: String? = null, width: Int = DEFAULT_WIDTH): Uri =
+        /** [version] is the updated_at that came with the path (artworkUrl);
+         *  [fromBox]: the path is one of the box at home. */
+        fun uri(
+            context: Context,
+            artworkPath: String,
+            version: String? = null,
+            width: Int = DEFAULT_WIDTH,
+            fromBox: Boolean = false,
+        ): Uri =
             Uri.Builder().scheme("content").authority(authority(context))
                 .appendPath(PATH)
                 .appendQueryParameter(PARAM_PATH, artworkPath)
                 .appendQueryParameter(PARAM_WIDTH, width.toString())
                 .appendQueryParameter(PARAM_VERSION, version.orEmpty())
+                .apply { if (fromBox) appendQueryParameter(PARAM_BOX, "1") }
                 .build()
 
         /** The server artwork path in [uri], or null when it isn't one of

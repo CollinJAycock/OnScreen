@@ -30,6 +30,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import tv.onscreen.mobile.data.home.Interruption
+import tv.onscreen.mobile.data.home.ServerSwitch
 import tv.onscreen.mobile.data.prefs.ServerPrefs
 import tv.onscreen.mobile.data.repository.AuthRepository
 import tv.onscreen.mobile.i18n.AppLocales
@@ -51,6 +53,10 @@ class MainActivity : FragmentActivity() {
     @Inject lateinit var authRepo: AuthRepository
 
     @Inject lateinit var prefs: ServerPrefs
+
+    @Inject lateinit var servers: ServerSwitch
+
+    @Inject lateinit var interruption: Interruption
 
     // PiP state hoisted to Compose via LocalInPipMode. Updated only
     // from onPictureInPictureModeChanged so the source of truth stays
@@ -150,6 +156,7 @@ class MainActivity : FragmentActivity() {
      *  background player once signed in (VoicePlay). */
     private fun playFromSearch(intent: Intent?) {
         val query = tv.onscreen.mobile.playback.VoicePlay.query(intent) ?: return
+        interruption.opening()
         lifecycleScope.launch {
             if (prefs.isLoggedIn.first()) tv.onscreen.mobile.playback.VoicePlay.play(this@MainActivity, query)
         }
@@ -184,6 +191,16 @@ class MainActivity : FragmentActivity() {
         } catch (_: Exception) {
             // Some skins reject PiP outright — swallow.
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        servers.onVisible()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        servers.onHidden()
     }
 
     override fun onResume() {

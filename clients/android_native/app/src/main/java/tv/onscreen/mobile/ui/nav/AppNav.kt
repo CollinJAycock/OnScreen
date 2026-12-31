@@ -47,7 +47,6 @@ import androidx.navigation.navArgument
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import tv.onscreen.mobile.data.network.ConnectivityObserver
 import tv.onscreen.mobile.data.prefs.ServerPrefs
@@ -75,6 +74,11 @@ import tv.onscreen.mobile.ui.settings.SecurityScreen
 import tv.onscreen.mobile.ui.settings.SettingsScreen
 import tv.onscreen.mobile.ui.watchlist.WatchlistScreen
 import javax.inject.Inject
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import tv.onscreen.mobile.data.home.Interruption
+import tv.onscreen.mobile.data.home.ServerSwitch
+import tv.onscreen.mobile.data.home.Slot
 
 /**
  * Debounced navigation. A fast double-tap on a list row can fire two
@@ -112,17 +116,36 @@ private fun NavController.popBackDebounced() {
 class RootViewModel @Inject constructor(
     prefs: ServerPrefs,
     connectivity: ConnectivityObserver,
+    private val servers: ServerSwitch,
+    private val interruption: Interruption,
 ) : ViewModel() {
-    val signedIn: StateFlow<Boolean?> =
-        prefs.isLoggedIn
-            .map<Boolean, Boolean?> { it }
-            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    /** The server in use, main or the box at home: every id on the screens is
+     *  one of this server's. Null until it is decided. */
+    val server: StateFlow<Slot?> = servers.slot
 
-    /** Cold-start online state. Captured once at construction so the
-     *  start destination doesn't flap if the network comes up while
-     *  the user is on the splash. Live state for screens to react to
-     *  comes from [ConnectivityObserver.isOnline] directly. */
-    val coldStartOnline: Boolean = connectivity.isOnline.value
+    /** Whether the app starts with the library. Captured once, when the
+     *  server is decided, so the start destination doesn't flap if the
+     *  network comes up while the user is on the splash. The box at home is
+     *  there without internet too. Live state for screens to react to comes
+     *  from [ConnectivityObserver.isOnline] directly. */
+    var coldStartOnline: Boolean = true
+        private set
+
+    val signedIn: StateFlow<Boolean?> =
+        flow<Boolean?> {
+            // Which of the two servers it is; no time at all without a box.
+            servers.settle()
+            coldStartOnline = connectivity.isOnline.value || servers.onBox()
+            emitAll(prefs.isLoggedIn)
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** What is in front, for ServerSwitch: it changes servers by itself only
+     *  from Home, and never under a player. */
+    fun inFront(route: String?, itemId: String?) {
+        servers.homeInFront = route == Routes.HUB
+        interruption.playerItem = itemId.takeIf { route == Routes.PLAYER }
+        interruption.playerInFront = route == Routes.PLAYER || route == Routes.PHOTO || route == Routes.BOOK
+    }
 }
 
 @Composable
@@ -154,8 +177,21 @@ fun AppNav(vm: RootViewModel = hiltViewModel()) {
     // so a page opened from Home (a title, a library) keeps Home selected.
     val showRail = rememberWindowLayout().navigationRail && !immersive
     var section by rememberSaveable { mutableStateOf(start) }
+    LaunchedEffect(backStackEntry) {
+        vm.inFront(currentRoute, backStackEntry?.arguments?.getString("id"))
+    }
     LaunchedEffect(currentRoute) {
         if (currentRoute != null && railDestinations.any { it.route == currentRoute }) section = currentRoute
+    }
+    // The server that the screens on the back stack are from. Saved with them:
+    // the app can come back to a restored back stack on the other one.
+    val server by vm.server.collectAsStateWithLifecycle()
+    var shownFrom by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(server) {
+        val now = server?.name ?: return@LaunchedEffect
+        val before = shownFrom
+        shownFrom = now
+        if (before != null && before != now && vm.signedIn.value == true) nav.startOver()
     }
     Row(modifier = Modifier.fillMaxSize()) {
         if (showRail) {
@@ -210,6 +246,18 @@ private fun NavController.navigateTopLevel(route: String) {
         launchSingleTop = true
         restoreState = true
     }
+}
+
+/**
+ * The app changed to its other server, whose ids are other ones: back to Home,
+ * with nothing behind it, and nothing kept of the rail's sections. Downloads
+ * are the main server's on either, so whoever is there stays there.
+ */
+private fun NavController.startOver() {
+    val stay = currentDestination?.route?.takeIf { it == Routes.DOWNLOADS }
+    railDestinations.forEach { clearBackStack(it.route) }
+    navigate(Routes.HUB) { popUpTo(graph.id) { inclusive = true } }
+    if (stay != null) navigate(stay)
 }
 
 /**

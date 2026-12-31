@@ -12,6 +12,9 @@ import tv.onscreen.mobile.data.api.ApiResponse
 import tv.onscreen.mobile.data.api.OnScreenApi
 import tv.onscreen.mobile.data.downloads.DownloadOwner
 import tv.onscreen.mobile.data.downloads.OnScreenDownloadManager
+import tv.onscreen.mobile.data.home.ServerSignIn
+import tv.onscreen.mobile.data.home.Servers
+import tv.onscreen.mobile.data.home.Slot
 import tv.onscreen.mobile.data.model.TokenPair
 import tv.onscreen.mobile.data.prefs.ServerPrefs
 
@@ -23,11 +26,13 @@ class AuthRepositoryIdentityTest {
     private val api = mockk<OnScreenApi>(relaxed = true)
     private val prefs = mockk<ServerPrefs>(relaxed = true).also {
         coEvery { it.getServerUrl() } returns "https://media.example.com"
+        coEvery { it.servers() } returns Servers(Slot.MAIN, ServerSignIn.of("https://media.example.com"))
     }
     private val caches = mockk<IdentityCaches>(relaxed = true)
     private val downloads = mockk<OnScreenDownloadManager>(relaxed = true)
     private val repo = AuthRepository(
         api, prefs, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), caches, downloads,
+        mockk(relaxed = true), mockk(relaxed = true),
     )
 
     private fun pair(totp: Boolean = false) = TokenPair(

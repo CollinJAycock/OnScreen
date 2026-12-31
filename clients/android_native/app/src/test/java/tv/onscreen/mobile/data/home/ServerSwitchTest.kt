@@ -1,0 +1,705 @@
+package tv.onscreen.mobile.data.home
+
+import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.mockwebserver.MockResponse
+import org.junit.Test
+import tv.onscreen.mobile.playback.StreamTokenVault
+import java.io.IOException
+
+/** When the app uses which of the two servers. */
+class ServerSwitchTest {
+
+    /** The app, started: its switch, what plays, and the network it's on. */
+    private class App(val rig: HomeRig, lookAgainMs: Long) {
+        @Volatile var playing = Playing.NOTHING
+        @Volatile var stopped = 0
+        /** Which network the device is on; null: none. */
+        @Volatile var networkId: Long? = 1L
+        @Volatile var slept = 0L
+        @Volatile var mayBeHome = true
+        @Volatile var changes = 0
+        private lateinit var networkChanged: () -> Unit
+
+        private val network = mockk<HomeNetwork> {
+            every { current() } answers { networkId }
+            every { slept() } answers { slept }
+            every { mayBeHome() } answers { mayBeHome }
+            every { watch(any()) } answers { networkChanged = firstArg() }
+        }
+        private val interruption = object : Interruption(mockk(relaxed = true), mockk(relaxed = true)) {
+            override suspend fun playing() = playing
+            override suspend fun stopPaused() { stopped++; playing = Playing.NOTHING }
+        }
+        private val change = mockk<ServerChange> {
+            every { serverChanged() } answers { changes++; rig.auth.invalidateCache() }
+        }
+        val switch = ServerSwitch(rig.prefs, rig.repository(), network, interruption, { change }).apply {
+            timing = ServerSwitch.Timing(
+                pollMs = 20, learnAfterMs = 50, networkSettlesMs = 20, awayMs = 30, silentMs = 100, refusedMs = 100, slowMs = 300,
+                lookAgainMs = lookAgainMs,
+            )
+            clock = { System.nanoTime() / 1_000_000 }
+            scope = rig.scope
+        }
+
+        init {
+            rig.gate = switch
+            switch.homeInFront = true
+        }
+
+        fun otherNetwork(home: Boolean) {
+            mayBeHome = home
+            rig.boxUp = home
+            networkId = (networkId ?: 0L) + 1
+            networkChanged()
+        }
+
+        fun noNetwork() {
+            networkId = null
+            rig.boxUp = false
+            networkChanged()
+        }
+
+        suspend fun until(slot: Slot) {
+            withTimeout(5_000) { switch.slot.first { it == slot } }
+            assertThat(rig.prefs.slot.first()).isEqualTo(slot)
+        }
+
+        /** Long enough for anything that is going to happen. */
+        suspend fun quiet() = delay(400)
+    }
+
+    private fun start(rig: HomeRig, lookAgainMs: Long = 60_000) = App(rig, lookAgainMs).also { it.switch.onVisible() }
+
+    private suspend fun HomeRig.signedInOnBoth() {
+        repository().learn()
+        calls.clear()
+    }
+
+    @Test
+    fun `without a box nothing is asked at home, and the first request doesn't wait`() = withRig {
+        homes = "[]"
+        val app = start(this)
+        assertThat(get("/api/v1/hub")).isEqualTo(200)
+        app.until(Slot.MAIN)
+        app.quiet()
+        assertThat(calls).containsExactly(
+            "GET $MAIN/api/v1/hub Bearer ${atMain.access()}", "GET $MAIN/api/v1/outposts/home Bearer ${atMain.access()}",
+        ).inOrder()
+        assertThat(app.changes).isEqualTo(0)
+    }
+
+    @Test
+    fun `the first time it moves to the box by itself, from Home`() = withRig {
+        val app = start(this)
+        app.switch.settle()
+        app.until(Slot.MAIN)
+        app.until(Slot.BOX)
+        assertThat(app.changes).isEqualTo(1)
+        assertThat(get("/api/v1/hub")).isEqualTo(200)
+        assertThat(calls.last()).isEqualTo("GET $BOX/api/v1/hub Bearer ${atBox.access()}")
+    }
+
+    @Test
+    fun `but not when something else is open`() = withRig {
+        val app = start(this)
+        app.switch.homeInFront = false
+        app.switch.settle()
+        while (!prefs.servers().samePerson) delay(20) // it's ready, for the next time
+        app.quiet()
+        app.until(Slot.MAIN)
+    }
+
+    @Test
+    fun `the next start uses the box at once, also without internet`() = withRig {
+        signedInOnBoth()
+        mainUp = false
+        val app = start(this)
+        // The app's very first request, whoever makes it.
+        assertThat(get("/api/v1/hub")).isEqualTo(200)
+        assertThat(calls.last()).isEqualTo("GET $BOX/api/v1/hub Bearer ${atBox.access()}")
+        app.until(Slot.BOX)
+    }
+
+    @Test
+    fun `and the main server when it isn't there`() = withRig {
+        signedInOnBoth()
+        prefs.useBox(BOX)
+        boxUp = false
+        val app = start(this)
+        app.switch.settle()
+        app.until(Slot.MAIN)
+        assertThat(get("/api/v1/hub")).isEqualTo(200)
+        assertThat(calls.last()).isEqualTo("GET $MAIN/api/v1/hub Bearer ${atMain.access()}")
+        assertThat(app.changes).isEqualTo(1)
+    }
+
+    @Test
+    fun `leaving home and coming back`() = withRig {
+        signedInOnBoth()
+        val app = start(this)
+        app.switch.settle()
+        app.until(Slot.BOX)
+        app.otherNetwork(home = false)
+        app.until(Slot.MAIN)
+        assertThat(calls.any { BOX in it && "Bearer" in it }).isFalse()
+        app.otherNetwork(home = true)
+        app.until(Slot.BOX)
+    }
+
+    @Test
+    fun `somebody else's server at the box's address on another network is told nothing`() = withRig {
+        signedInOnBoth()
+        val app = start(this)
+        app.switch.settle()
+        app.until(Slot.BOX)
+        boxKey = "ab".repeat(32)
+        calls.clear()
+        app.otherNetwork(home = true)
+        // At once, before the app has changed to the main server.
+        try {
+            get("$BOX/api/v1/hub")
+        } catch (_: IOException) {
+        }
+        app.until(Slot.MAIN)
+        assertThat(calls.filter { BOX in it && "/outpost/hello" !in it }).isEmpty()
+    }
+
+    @Test
+    fun `without any network it stays with the one it has`() = withRig {
+        signedInOnBoth()
+        val app = start(this)
+        app.switch.settle()
+        app.until(Slot.BOX)
+        app.noNetwork()
+        app.quiet()
+        app.until(Slot.BOX)
+        app.otherNetwork(home = true)
+        app.quiet()
+        app.until(Slot.BOX)
+        assertThat(app.changes).isEqualTo(1) // the one of the start
+    }
+
+    @Test
+    fun `a server that gives no answer`() = withRig {
+        signedInOnBoth()
+        val app = start(this)
+        app.switch.settle()
+        app.until(Slot.BOX)
+        boxUp = false
+        runCatching { get("/api/v1/hub") }
+        app.until(Slot.MAIN)
+
+        // And the other way round: no internet, and the box is on again.
+        boxUp = true
+        mainUp = false
+        app.switch.homeInFront = false
+        delay(150)
+        runCatching { get("/api/v1/hub") }
+        app.until(Slot.BOX)
+    }
+
+    /** On the box, with a connection to it that is there from before. */
+    private suspend fun HomeRig.browsing(): App {
+        signedInOnBoth()
+        val app = start(this)
+        app.switch.settle()
+        app.until(Slot.BOX)
+        assertThat(get("/api/v1/hub")).isEqualTo(200)
+        calls.clear()
+        return app
+    }
+
+    /** As a screen asks: several things at once. */
+    private fun HomeRig.ask(n: Int, path: String = "/api/v1/hub") =
+        List(n) { scope.async(Dispatchers.IO) { runCatching { get(path) }.getOrNull() } }
+
+    @Test
+    fun `a box that never answers is left at once, not after the client's own timeout`() = withRig {
+        for (gone in listOf(Gone.HANGS, Gone.VANISHED)) {
+            box = Gone.NO
+            val app = browsing()
+            box = gone
+            val from = System.nanoTime()
+            ask(6)
+            app.until(Slot.MAIN)
+            // The wait (0.3 s here, 3 s in the app), and the longest that the
+            // box is asked for.
+            val took = (System.nanoTime() - from) / 1_000_000
+            assertWithMessage("$gone").that(took).isLessThan(HomeRepository.BUSY_BOX_MS + 1_500)
+            prefs.useMain()
+            unanswered.clear()
+        }
+    }
+
+    @Test
+    fun `many slow requests are one look, and a box that is there keeps them`() = withRig {
+        val app = browsing()
+        slow = 700
+        val answers = ask(8, "/api/v1/slow").awaitAll()
+        assertThat(answers.toSet()).containsExactly(200) // each went on waiting, and got its answer
+        app.quiet()
+        app.until(Slot.BOX)
+        // One when they have waited for 0.3 s, one more 0.3 s after that.
+        assertThat(calls.count { "/outpost/hello" in it }).isIn(1..2)
+    }
+
+    @Test
+    fun `a box that is only busy is kept`() = withRig {
+        val app = browsing()
+        slow = 5_000
+        helloTakes = 2_000 // too long for the start, not for one that is in use
+        val answers = ask(3, "/api/v1/slow").awaitAll()
+        assertThat(answers.toSet()).containsExactly(200)
+        app.until(Slot.BOX)
+        assertThat(app.changes).isEqualTo(1) // the one of the start
+    }
+
+    @Test
+    fun `also when it is too busy for that, but answers what it was asked before`() = withRig {
+        val app = browsing()
+        slow = 1_500
+        helloTakes = 20_000
+        assertThat(ask(1, "/api/v1/slow").awaitAll()).containsExactly(200)
+        delay(HomeRepository.BUSY_BOX_MS + 500) // the question was out for that long
+        app.until(Slot.BOX)
+        assertThat(app.changes).isEqualTo(1)
+    }
+
+    @Test
+    fun `at the start nobody waits that long for it`() = withRig {
+        signedInOnBoth()
+        helloTakes = 2_000
+        val app = start(this)
+        app.switch.settle()
+        app.until(Slot.MAIN)
+    }
+
+    @Test
+    fun `where a film stopped isn't lost because the box is slow to prove itself`() = withRig {
+        val app = browsing()
+        app.playing = Playing.NOW
+        app.slept = 60_000 // it has to prove itself again
+        boxUp = false
+        runCatching { get("/api/v1/hub") } // and it has just been found missing
+        boxUp = true
+        helloTakes = 4_000
+        calls.clear()
+        val body = "{}".toRequestBody()
+        for (request in listOf(
+            Request.Builder().url("http://localhost/api/v1/items/x/progress").put(body),
+            Request.Builder().url("http://localhost/api/v1/transcode/sessions/s?token=t").delete(),
+        )) client.newCall(request.build()).execute().close()
+        assertThat(calls.filter { "hello" !in it }).containsExactly(
+            "PUT $BOX/api/v1/items/x/progress Bearer ${atBox.access()}",
+            "DELETE $BOX/api/v1/transcode/sessions/s Bearer ${atBox.access()}",
+        ).inOrder()
+    }
+
+    @Test
+    fun `a request that was given up doesn't wait for the box`() = withRig {
+        val app = browsing()
+        app.playing = Playing.NOW
+        app.slept = 60_000
+        box = Gone.HANGS
+        val call = client.newCall(Request.Builder().url("http://localhost/api/v1/hub").build())
+        val answer = scope.async(Dispatchers.IO) { runCatching { call.execute().close() }.exceptionOrNull() }
+        delay(300)
+        val from = System.nanoTime()
+        call.cancel()
+        assertThat(answer.await()).isInstanceOf(IOException::class.java)
+        assertThat((System.nanoTime() - from) / 1_000_000).isLessThan(1_000)
+    }
+
+    @Test
+    fun `another network or address under a film from the box is still the box`() = withRig {
+        homes = home(addresses = """["$BOX","$BOX_LATER"]""")
+        val app = browsing()
+        app.playing = Playing.NOW
+        app.otherNetwork(home = true)
+        app.quiet()
+        app.until(Slot.BOX)
+        assertThat(get("/api/v1/hub")).isEqualTo(200)
+
+        moved = true
+        app.otherNetwork(home = true)
+        while (prefs.getServerUrl() != BOX_LATER) delay(20)
+        app.until(Slot.BOX)
+        calls.clear()
+        assertThat(get("/api/v1/items/x/progress")).isEqualTo(200)
+        assertThat(calls.last()).isEqualTo("GET $BOX_LATER/api/v1/items/x/progress Bearer ${atBox.access()}")
+        assertThat(calls.any { MAIN in it }).isFalse()
+
+        // And the film's end is no reason to leave it.
+        app.playing = Playing.NOTHING
+        app.quiet()
+        app.until(Slot.BOX)
+    }
+
+    @Test
+    fun `a box that was gone only while the film played stays`() = withRig {
+        val app = browsing()
+        app.playing = Playing.NOW
+        boxUp = false
+        runCatching { get("/api/v1/hub") }
+        app.quiet()
+        boxUp = true
+        app.playing = Playing.NOTHING
+        app.quiet()
+        app.until(Slot.BOX)
+        assertThat(app.changes).isEqualTo(1)
+    }
+
+    @Test
+    fun `a box that vanishes under a film is left after it`() = withRig {
+        val app = browsing()
+        app.playing = Playing.NOW
+        box = Gone.HANGS
+        ask(2)
+        app.quiet()
+        app.quiet()
+        app.until(Slot.BOX)
+        app.playing = Playing.NOTHING
+        app.until(Slot.MAIN)
+    }
+
+    @Test
+    fun `a slow main server is no reason to leave it`() = withRig {
+        signedInOnBoth()
+        boxUp = false
+        val app = start(this)
+        app.switch.homeInFront = false
+        app.switch.settle()
+        app.until(Slot.MAIN)
+        app.quiet()
+        boxUp = true
+        calls.clear()
+        slow = 1_000
+        assertThat(ask(3, "/api/v1/slow").awaitAll().toSet()).containsExactly(200)
+        app.quiet()
+        app.until(Slot.MAIN)
+        assertThat(calls.any { "/outpost/hello" in it }).isFalse()
+    }
+
+    @Test
+    fun `a main server that is gone doesn't hold up leaving the box`() = withRig {
+        val app = browsing()
+        // It's time to renew the main server's sign-in, which hangs.
+        prefs.clock = { System.currentTimeMillis() - HomeRepository.RENEW_AFTER_MS - 1 }
+        prefs.renewTokens(atMain.refresh(), atMain.access(), atMain.refresh(), null, "anna", "anna")
+        main = Gone.HANGS
+        app.switch.onHidden()
+        delay(50)
+        app.switch.onVisible()
+        while (unanswered.none { MAIN in it }) delay(20)
+        box = Gone.HANGS
+        ask(1)
+        app.until(Slot.MAIN)
+    }
+
+    @Test
+    fun `an error is an answer`() = withRig {
+        signedInOnBoth()
+        val app = start(this)
+        app.switch.settle()
+        app.until(Slot.BOX)
+        atBox.no = 7
+        atBox.user = "nobody"
+        boxKey = "ab".repeat(32) // it would be left if it was looked for
+        prefs.renewTokens("refresh-anna-box-1", "x", "y", null, "anna", "anna")
+        app.quiet()
+        app.until(Slot.BOX)
+    }
+
+    @Test
+    fun `never under something that plays`() = withRig {
+        signedInOnBoth()
+        val app = start(this)
+        app.switch.settle()
+        app.until(Slot.BOX)
+        app.playing = Playing.NOW
+        app.otherNetwork(home = false)
+        app.quiet()
+        app.until(Slot.BOX)
+        app.playing = Playing.NOTHING
+        app.until(Slot.MAIN)
+        assertThat(app.stopped).isEqualTo(0)
+    }
+
+    @Test
+    fun `paused music waits for the box, but doesn't hold the app on one that is gone`() = withRig {
+        signedInOnBoth()
+        boxUp = false
+        val app = start(this)
+        app.switch.settle()
+        app.until(Slot.MAIN)
+        app.playing = Playing.PAUSED
+        app.otherNetwork(home = true)
+        app.quiet()
+        app.until(Slot.MAIN)
+        assertThat(app.stopped).isEqualTo(0)
+        app.playing = Playing.NOTHING
+        app.until(Slot.BOX)
+
+        app.playing = Playing.PAUSED
+        app.otherNetwork(home = false)
+        app.until(Slot.MAIN)
+        assertThat(app.stopped).isEqualTo(1)
+    }
+
+    @Test
+    fun `refused by the box, it goes back to the main server and signs in there anew`() = withRig {
+        signedInOnBoth()
+        val app = start(this)
+        app.switch.settle()
+        app.until(Slot.BOX)
+        app.quiet()
+        app.playing = Playing.NOW
+        atBox.no = 20 // somebody ended that sign-in
+        assertThat(get("/api/v1/hub")).isEqualTo(401)
+        app.quiet()
+        app.until(Slot.BOX) // a film plays on
+        polls = 0
+        app.playing = Playing.NOTHING
+        app.until(Slot.MAIN)
+        app.until(Slot.BOX)
+        assertThat(prefs.servers().box.refreshToken).isEqualTo(atBox.refresh(20))
+        assertThat(atMain.refreshes).isEqualTo(0)
+    }
+
+    @Test
+    fun `signing out on the box`() = withRig {
+        signedInOnBoth()
+        val app = start(this)
+        app.switch.settle()
+        app.until(Slot.BOX)
+        prefs.clearAuth()
+        app.until(Slot.MAIN)
+        assertThat(prefs.isLoggedIn.first()).isFalse()
+        assertThat(prefs.getServerUrl()).isEqualTo(MAIN)
+        assertThat(prefs.servers().home).isNull()
+
+        // Whoever signs in next hears of the box again.
+        prefs.setTokens(atMain.access(), atMain.refresh())
+        prefs.setUser("anna", "anna")
+        polls = 0
+        app.until(Slot.BOX)
+    }
+
+    @Test
+    fun `coming back after a while looks again`() = withRig {
+        signedInOnBoth()
+        boxUp = false
+        val app = start(this)
+        app.switch.settle()
+        app.quiet()
+        app.until(Slot.MAIN)
+        app.switch.onHidden()
+        boxUp = true
+        app.quiet()
+        app.until(Slot.MAIN) // nobody looks
+        app.switch.onVisible()
+        app.until(Slot.BOX)
+    }
+
+    // ── Finding the way back ────────────────────────────────────────────────
+
+    @Test
+    fun `back to the box once that was restarted, without anybody doing anything`() = withRig {
+        signedInOnBoth()
+        boxUp = false
+        val app = start(this, lookAgainMs = 100)
+        app.switch.settle()
+        app.quiet()
+        app.until(Slot.MAIN)
+        boxUp = true
+        app.until(Slot.BOX)
+    }
+
+    @Test
+    fun `from Home, or when somebody is there the next time`() = withRig {
+        signedInOnBoth()
+        boxUp = false
+        val app = start(this, lookAgainMs = 100)
+        app.switch.settle()
+        app.until(Slot.MAIN)
+        app.switch.homeInFront = false
+        boxUp = true
+        app.quiet()
+        app.until(Slot.MAIN)
+        app.switch.homeInFront = true
+        app.until(Slot.BOX)
+    }
+
+    @Test
+    fun `not under something that plays, nor behind another app`() = withRig {
+        signedInOnBoth()
+        boxUp = false
+        val app = start(this, lookAgainMs = 100)
+        app.switch.settle()
+        app.until(Slot.MAIN)
+        app.playing = Playing.NOW
+        boxUp = true
+        app.quiet()
+        app.until(Slot.MAIN)
+        boxUp = false
+        app.playing = Playing.NOTHING
+        app.quiet()
+        app.switch.onHidden()
+        app.quiet()
+        boxUp = true
+        calls.clear()
+        app.quiet()
+        app.until(Slot.MAIN)
+        assertThat(calls.any { BOX in it }).isFalse()
+    }
+
+    @Test
+    fun `without a box nobody looks for one`() = withRig {
+        homes = "[]"
+        val app = start(this, lookAgainMs = 50)
+        app.switch.settle()
+        app.quiet()
+        app.quiet()
+        assertThat(calls).containsExactly("GET $MAIN/api/v1/outposts/home Bearer ${atMain.access()}")
+    }
+
+    @Test
+    fun `nor does a failure make it ask again and again`() = withRig {
+        homesAnswer = MockResponse().setHeader("Content-Type", "application/json").setBody("""{"data":""" + "[".repeat(100_000))
+        val app = start(this, lookAgainMs = 50)
+        app.switch.settle()
+        app.quiet()
+        app.quiet()
+        assertThat(calls).hasSize(1)
+        app.until(Slot.MAIN)
+        assertThat(get("/api/v1/hub")).isEqualTo(200)
+    }
+
+    // ── Strangers ───────────────────────────────────────────────────────────
+
+    /** What the app sends the server in use, to its own address and to "the
+     *  server": progress, the end of a session, the event stream, a picture. */
+    private fun HomeRig.sendEverything() {
+        val body = "{}".toRequestBody()
+        val requests = listOf("http://localhost", BOX).flatMap { at ->
+            listOf(
+                Request.Builder().url("$at/api/v1/items/x/progress").put(body),
+                Request.Builder().url("$at/api/v1/transcode/sessions/s?token=t").delete(),
+                Request.Builder().url("$at/api/v1/notifications/stream"),
+                Request.Builder().url("$at/artwork/x.jpg"),
+            )
+        }
+        for (request in requests) runCatching { client.newCall(request.build()).execute().close() }
+    }
+
+    @Test
+    fun `after a change of network the box proves itself before it is sent anything`() = withRig {
+        val app = browsing()
+        boxKey = "ab".repeat(32)
+        // The device has changed, and nobody has told the app yet.
+        app.networkId = 2L
+        app.playing = Playing.NOW // so it stays with the box
+        sendEverything()
+        assertThat(calls.filter { BOX in it }.toSet()).containsExactly("GET $BOX/api/v1/outpost/hello")
+        // The player's own requests.
+        assertThat(StreamTokenVault.mayRequest("$BOX/media/stream/f?token=t")).isFalse()
+        assertThat(StreamTokenVault.mayRequest("$MAIN/media/stream/f?token=t")).isTrue()
+
+        // Home again.
+        boxKey = KEY
+        app.networkId = 3L
+        assertThat(get("/api/v1/hub")).isEqualTo(200)
+        assertThat(StreamTokenVault.mayRequest("$BOX/media/stream/f?token=t")).isTrue()
+    }
+
+    @Test
+    fun `and after the device slept`() = withRig {
+        val app = browsing()
+        app.playing = Playing.NOW
+        app.slept = 60_000
+        assertThat(get("/api/v1/hub")).isEqualTo(200)
+        assertThat(calls.first()).isEqualTo("GET $BOX/api/v1/outpost/hello")
+        calls.clear()
+        assertThat(get("/api/v1/hub")).isEqualTo(200)
+        assertThat(calls).hasSize(1) // once is enough
+        boxKey = "ab".repeat(32)
+        app.slept = 120_000
+        sendEverything()
+        assertThat(calls.drop(1).filter { BOX in it }.toSet()).containsExactly("GET $BOX/api/v1/outpost/hello")
+    }
+
+    @Test
+    fun `a stranger that answers 401 doesn't get the refresh token`() = withRig {
+        val app = browsing()
+        app.playing = Playing.NOW
+        // While the request is out, the device goes to another network, and
+        // the answer is somebody else's.
+        whileAnswering = { path ->
+            if (path == "/api/v1/hub") {
+                app.networkId = 2L
+                boxKey = "ab".repeat(32)
+                atBox.no = 7
+            }
+        }
+        assertThat(get("/api/v1/hub")).isEqualTo(401)
+        assertThat(calls.any { "/auth/refresh" in it }).isFalse()
+        assertThat(prefs.servers().box.refreshToken).isEqualTo(atBox.refresh(1)) // and it is still signed in
+    }
+
+    // ── Opened from outside ─────────────────────────────────────────────────
+
+    @Test
+    fun `what is opened from outside plays from its own server, whatever is being decided`() = withRig {
+        signedInOnBoth()
+        val app = start(this)
+        // The launcher's tile is from the main server; the box is there.
+        assertThat(app.switch.use(Slot.MAIN)).isTrue()
+        app.until(Slot.MAIN)
+        app.playing = Playing.NOW
+        app.quiet()
+        app.until(Slot.MAIN)
+        app.playing = Playing.NOTHING
+        app.switch.onHidden()
+        delay(50)
+        app.switch.onVisible()
+        app.until(Slot.BOX) // it finds its way back
+
+        assertThat(app.switch.use(Slot.BOX)).isTrue()
+        boxUp = false
+        assertThat(app.switch.use(Slot.MAIN)).isTrue()
+        assertThat(app.switch.use(Slot.BOX)).isFalse()
+        app.until(Slot.MAIN)
+    }
+
+    @Test
+    fun `a decision that is under way doesn't come after it`() = withRig {
+        signedInOnBoth()
+        boxUp = false
+        val app = start(this)
+        app.switch.settle()
+        app.until(Slot.MAIN)
+        boxUp = true
+        // The box answers just when somebody presses a tile.
+        whileAnswering = { path -> if (path == "/api/v1/outpost/hello") app.playing = Playing.NOW }
+        app.switch.onHidden()
+        delay(50)
+        app.switch.onVisible()
+        assertThat(app.switch.use(Slot.MAIN)).isTrue()
+        app.quiet()
+        app.until(Slot.MAIN)
+        assertThat(app.changes).isEqualTo(0)
+    }
+}

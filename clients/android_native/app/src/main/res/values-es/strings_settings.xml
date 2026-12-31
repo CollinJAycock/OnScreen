@@ -17,6 +17,8 @@
     <string name="settings_quality_desc">Resolución y tasa de bits máximas, y el formato que se usa al convertir. Se guarda en tu cuenta y se aplica en todos tus dispositivos.</string>
 
     <string name="settings_signed_in_as">Sesión iniciada como %1$s</string>
+    <string name="settings_at_home">Reproduciendo desde %1$s, el equipo de casa. Lo que no está en él llega de tu servidor.</string>
+    <string name="settings_sign_out_failed">No se pudo cerrar la sesión: este dispositivo no pudo guardar el cambio. Libera espacio e inténtalo de nuevo.</string>
     <string name="settings_sign_out_title">Cerrar sesión</string>
     <string name="settings_sign_out_desc">Borra tu sesión en este dispositivo. La URL del servidor se conserva para que puedas volver a iniciar sesión con la misma cuenta.</string>
     <string name="settings_forget_title">Olvidar el servidor</string>

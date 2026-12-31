@@ -45,6 +45,7 @@ import tv.onscreen.mobile.ui.player.SubtitleTracks
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+import tv.onscreen.mobile.data.home.ItemServers
 
 /**
  * Casts an item to the connected Chromecast (Google's Default Media Receiver)
@@ -78,6 +79,9 @@ class CastPlaybackController @Inject constructor(
     private val playbackPrefs: PlaybackPrefs,
     private val serverCapabilities: ServerCapabilitiesRepository,
     private val http: OkHttpClient,
+    /** Which server a title is on: a download is the main server's while the
+     *  box at home is in use too (null in tests: the one in use). */
+    private val itemServers: ItemServers? = null,
 ) {
 
     /** What the phone asks to cast. */
@@ -273,6 +277,9 @@ class CastPlaybackController @Inject constructor(
 
     fun consumeEnded() = _state.update { it.copy(ended = null) }
 
+    private suspend fun assetTokenFor(req: Request): String? =
+        if (itemServers == null) serverPrefs.getAssetToken() else itemServers.of(req.item.id).assetToken
+
     // ── start ────────────────────────────────────────────────────────────────
 
     private suspend fun castNow(
@@ -290,7 +297,8 @@ class CastPlaybackController @Inject constructor(
             notice(null, UiText.res(R.string.chromecast_pick_device))
             return
         }
-        val origin = serverPrefs.getServerUrl()?.trimEnd('/').orEmpty()
+        val origin = (if (itemServers == null) serverPrefs.getServerUrl() else itemServers.of(req.item.id).url)
+            ?.trimEnd('/').orEmpty()
         if (origin.isEmpty()) return
         val device = session.castDevice
         val profile = profileOverride ?: ChromecastCaps.forDevice(
@@ -391,7 +399,7 @@ class CastPlaybackController @Inject constructor(
             CastHls.Route.Direct -> {
                 val built = CastMediaInfo.build(
                     req.item, castFileOf(req.file), origin, req.positionMs / 1000.0,
-                    assetToken = serverPrefs.getAssetToken(),
+                    assetToken = assetTokenFor(req),
                 )
                 if (built == null) {
                     fail(null, UiText.res(R.string.chromecast_cant_be_cast))
@@ -478,7 +486,7 @@ class CastPlaybackController @Inject constructor(
                     sessionId = session.session_id,
                     baseUrl = origin,
                     textTrack = text,
-                    assetToken = serverPrefs.getAssetToken(),
+                    assetToken = assetTokenFor(req),
                 )
                 next = Active(
                     req, origin, profile, route, CastHls.decisionOf(route, burning), clientName,

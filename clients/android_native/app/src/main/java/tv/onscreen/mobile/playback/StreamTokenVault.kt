@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.ResolvingDataSource
+import java.io.IOException
 
 /**
  * Keeps playback credentials OUT of the URLs we hand to ExoPlayer, and
@@ -101,7 +102,9 @@ object StreamTokenVault {
     @UnstableApi
     fun resolverFactory(upstream: DataSource.Factory): DataSource.Factory =
         ResolvingDataSource.Factory(upstream) { dataSpec ->
-            val token = resolve(dataSpec.uri.toString())
+            val url = dataSpec.uri.toString()
+            if (!mayRequest(url)) throw IOException("The box at home isn't on this network")
+            val token = resolve(url)
             if (token.isNullOrEmpty()) {
                 dataSpec
             } else {
@@ -129,6 +132,16 @@ object StreamTokenVault {
         }.build().toString()
         return cleaned to token
     }
+
+    /**
+     * Whether a request to this url may go out: false for one to the box at
+     * home on a network where that hasn't proven itself. The player keeps
+     * asking for its film there after the device left home, and somebody
+     * else's device can have the address. Set by ServerSwitch; may take a
+     * moment, on a loader thread.
+     */
+    @Volatile
+    var mayRequest: (String) -> Boolean = { true }
 
     /** Internal so the eviction tests fill to the real cap. Room for a
      *  remux / transcode that side-loads every subtitle of a disc rip (each

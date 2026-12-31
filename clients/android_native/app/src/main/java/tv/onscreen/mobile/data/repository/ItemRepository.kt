@@ -16,10 +16,14 @@ import tv.onscreen.mobile.data.model.WatchStatusRequest
 import javax.inject.Inject
 import javax.inject.Singleton
 import tv.onscreen.mobile.data.backgroundScope
+import tv.onscreen.mobile.data.home.ItemServers
 
 @Singleton
 open class ItemRepository @Inject constructor(
     private val api: OnScreenApi,
+    /** Told what comes with a title of a download (null in tests that don't
+     *  care about it). */
+    private val servers: ItemServers? = null,
 ) {
     /** App-lifetime scope for fire-and-forget writes that must outlive
      *  the caller. The terminal 'stopped' progress event is the
@@ -40,7 +44,10 @@ open class ItemRepository @Inject constructor(
     }
 
     open suspend fun getItem(id: String): ItemDetail =
-        api.getItem(id).data.also { item -> synchronized(recentItems) { recentItems[id] = item } }
+        api.getItem(id).data.also { item ->
+            synchronized(recentItems) { recentItems[id] = item }
+            servers?.cameWith(id, listOfNotNull(item.parent_id))
+        }
 
     /**
      * The copy of [id] that [getItem] last fetched in this process, or null.
@@ -59,7 +66,7 @@ open class ItemRepository @Inject constructor(
     }
 
     open suspend fun getChildren(id: String): List<ChildItem> =
-        api.getChildren(id).data
+        api.getChildren(id).data.also { children -> servers?.cameWith(id, children.map { it.id }) }
 
     /** What sizes a download of [fileId] can come in (v2.6 converted
      *  downloads). Throws the HttpException: 403 DOWNLOADS_DISABLED while

@@ -107,6 +107,8 @@ import tv.onscreen.mobile.ui.watch.isWatchContainerType
 import tv.onscreen.mobile.ui.watch.isWatchLeafType
 import tv.onscreen.mobile.ui.watch.leafPlayLabel
 import javax.inject.Inject
+import kotlinx.coroutines.flow.map
+import tv.onscreen.mobile.data.home.Slot
 
 @HiltViewModel
 class ItemDetailViewModel @Inject constructor(
@@ -115,6 +117,11 @@ class ItemDetailViewModel @Inject constructor(
     private val favorites: FavoritesRepository,
     private val serverPrefs: ServerPrefs,
 ) : ViewModel() {
+
+    /** Whether this title can be downloaded: the box at home gives out no
+     *  files, and it can't be told which title of the main server this is. */
+    val downloadsOffered: StateFlow<Boolean> =
+        serverPrefs.slot.map { it == Slot.MAIN }.stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     private val _state = MutableStateFlow(ItemDetailUi())
     val state: StateFlow<ItemDetailUi> = _state.asStateFlow()
@@ -777,6 +784,7 @@ fun ItemDetailScreen(
                 ui.detail != null -> {
                     val d = ui.detail!!
                     val downloadStates by vm.downloadState.collectAsStateWithLifecycle()
+                    val downloadsOffered by vm.downloadsOffered.collectAsStateWithLifecycle()
                     val chapters = d.files.firstOrNull()?.chapters.orEmpty()
                     val showChapters = d.type == "audiobook" && chapters.isNotEmpty()
                     // A multi-disc album's tracks, disc by disc. Display
@@ -992,7 +1000,7 @@ fun ItemDetailScreen(
                                     // Multi-file items (audiobooks with
                                     // chapters) would need a per-file picker,
                                     // scoped out for v1 of offline.
-                                    version?.let { v ->
+                                    version?.takeIf { downloadsOffered }?.let { v ->
                                         Spacer(Modifier.width(8.dp))
                                         DownloadButton(
                                             state = downloadStates[v.fileId] ?: DownloadButtonState.NotDownloaded,

@@ -56,12 +56,21 @@ import tv.onscreen.mobile.i18n.asString
 import tv.onscreen.mobile.ui.adaptive.readablePadding
 import tv.onscreen.mobile.ui.components.EmptyState
 import javax.inject.Inject
+import tv.onscreen.mobile.data.downloads.DownloadStatus
+import tv.onscreen.mobile.data.home.Slot
+import tv.onscreen.mobile.data.prefs.ServerPrefs
 
 @HiltViewModel
 class DownloadsViewModel @Inject constructor(
     private val downloads: OnScreenDownloadManager,
     connectivity: ConnectivityObserver,
+    prefs: ServerPrefs,
 ) : ViewModel() {
+
+    /** The box at home is in use. The downloads are the main server's, so
+     *  their title pages, which show the one in use, aren't theirs. */
+    val onBox: StateFlow<Boolean> =
+        prefs.slot.map { it == Slot.BOX }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     val entries: StateFlow<List<DownloadEntry>> =
         downloads.store.state
@@ -76,6 +85,23 @@ class DownloadsViewModel @Inject constructor(
 
     fun delete(fileId: String) {
         viewModelScope.launch { downloads.delete(fileId) }
+    }
+
+    /** Try a failed download again, as the title page does. */
+    fun retry(entry: DownloadEntry) {
+        if (entry.status != DownloadStatus.FAILED) return
+        viewModelScope.launch {
+            downloads.enqueue(
+                fileId = entry.file_id,
+                itemId = entry.item_id,
+                itemTitle = entry.item_title,
+                itemType = entry.item_type,
+                container = entry.container,
+                posterPath = entry.poster_path,
+                quality = entry.quality,
+                qualityLabel = entry.quality_label,
+            )
+        }
     }
 }
 
@@ -93,6 +119,7 @@ fun DownloadsScreen(
 ) {
     val entries by vm.entries.collectAsStateWithLifecycle()
     val online by vm.isOnline.collectAsStateWithLifecycle()
+    val onBox by vm.onBox.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { /* triggers recomposition on first frame */ }
 
     // Delete is destructive (it removes the on-disk file), so gate it
@@ -170,9 +197,12 @@ fun DownloadsScreen(
                                 // manifest when getItem fails offline.
                                 // Non-completed entries open ItemDetail
                                 // (only useful when online — needs the
-                                // network to retry the download).
+                                // network to retry the download). While the
+                                // box at home is in use there is no page for
+                                // them, so a failed one is retried at once.
                                 onOpen = {
                                     if (e.status == "completed") onPlay(e.item_id)
+                                    else if (online && onBox) vm.retry(e)
                                     else if (online) onOpenItem(e.item_id)
                                 },
                                 onDelete = { pendingDelete = e },

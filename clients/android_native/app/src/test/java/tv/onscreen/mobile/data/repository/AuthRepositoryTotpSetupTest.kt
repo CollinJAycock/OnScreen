@@ -18,7 +18,7 @@ class AuthRepositoryTotpSetupTest {
     private val api = mockk<OnScreenApi>(relaxed = true)
     private val repo = AuthRepository(
         api, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
-        mockk(relaxed = true), mockk(relaxed = true),
+        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
     )
 
     @Test

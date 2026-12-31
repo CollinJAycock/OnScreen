@@ -18,6 +18,9 @@ import tv.onscreen.mobile.data.downloads.DownloadOwner
 import tv.onscreen.mobile.data.downloads.OnScreenDownloadManager
 import tv.onscreen.mobile.data.prefs.ServerPrefs
 import java.io.IOException
+import tv.onscreen.mobile.data.home.ServerSignIn
+import tv.onscreen.mobile.data.home.Servers
+import tv.onscreen.mobile.data.home.Slot
 
 /**
  * The involuntary sign-out: a refresh the server definitively rejects clears
@@ -44,16 +47,18 @@ class TokenAuthenticatorSignOutTest {
     private fun run(refreshFailure: Exception): ServerPrefs {
         val origin = server.url("/").toString().trimEnd('/')
         val prefs = mockk<ServerPrefs>(relaxed = true).also {
-            coEvery { it.getServerUrl() } returns origin
-            coEvery { it.getAccessToken() } returns "at"
-            coEvery { it.getRefreshToken() } returns "rt"
-            coEvery { it.getUserId() } returns "u1"
+            coEvery { it.servers() } returns Servers(Slot.MAIN, ServerSignIn.of(origin, "at", "rt", userId = "u1"))
+            coEvery { it.dropSignIn(Slot.MAIN, "rt") } returns true
         }
-        val api = mockk<OnScreenApi>().also { coEvery { it.refresh(any()) } throws refreshFailure }
+        val api = mockk<OnScreenApi>().also { coEvery { it.refreshAt(any(), any()) } throws refreshFailure }
         val interceptor = AuthInterceptor(prefs)
+        // As in NetworkModule.
+        val refresher = TokenRefresher(prefs, { api }, interceptor) { was ->
+            downloads.lockForSignOut(DownloadOwner.of(was.url, was.userId))
+        }
         val client = OkHttpClient.Builder()
             .addInterceptor(interceptor)
-            .authenticator(TokenAuthenticator(prefs, { api }, interceptor) { downloads })
+            .authenticator(TokenAuthenticator(prefs, refresher))
             .build()
         server.enqueue(MockResponse().setResponseCode(401))
         client.newCall(Request.Builder().url(server.url("/api/v1/hub")).build()).execute().close()
@@ -68,8 +73,8 @@ class TokenAuthenticatorSignOutTest {
         val owner = DownloadOwner.of(server.url("/").toString(), "u1")
 
         coVerifyOrder {
-            prefs.getUserId()
-            prefs.clearAuth()
+            prefs.servers()
+            prefs.dropSignIn(Slot.MAIN, "rt")
             downloads.lockForSignOut(owner)
         }
         coVerify(exactly = 0) { downloads.cancelAllAndClear() }
@@ -79,7 +84,7 @@ class TokenAuthenticatorSignOutTest {
     fun `a transient refresh failure leaves auth and downloads alone`() {
         val prefs = run(IOException("handoff"))
 
-        coVerify(exactly = 0) { prefs.clearAuth() }
+        coVerify(exactly = 0) { prefs.dropSignIn(any(), any()) }
         coVerify(exactly = 0) { downloads.lockForSignOut(any()) }
     }
 }

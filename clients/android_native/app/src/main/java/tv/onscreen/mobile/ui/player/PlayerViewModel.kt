@@ -60,6 +60,8 @@ import tv.onscreen.mobile.playback.StopAfterItem
 import tv.onscreen.mobile.playback.StreamTokenVault
 import tv.onscreen.mobile.trickplay.TrickplayVtt
 import javax.inject.Inject
+import kotlinx.coroutines.flow.distinctUntilChanged
+import tv.onscreen.mobile.data.home.ItemServers
 
 sealed class PlaybackSource {
     /** [container]: the container of what [url] serves when it isn't the
@@ -287,6 +289,10 @@ class PlayerViewModel @Inject constructor(
     private val watchLimitRepo: WatchLimitRepository,
     private val audiobooks: AudiobookRepository,
     private val serverCapabilities: ServerCapabilitiesRepository,
+    /** Which server a title is on: a download is the main server's while the
+     *  box at home is in use too (null in tests that don't care about it:
+     *  the one in use). */
+    private val itemServers: ItemServers? = null,
 ) : ViewModel() {
 
     /** Whether to gate video playback behind a "you're on cellular,
@@ -475,7 +481,7 @@ class PlayerViewModel @Inject constructor(
             parentId?.let { id -> itemRepo.cachedItem(id) ?: orNull { itemRepo.getItem(id) } } ?: return null
         }
         val path = owner.poster_path ?: return null
-        val server = serverPrefs.getServerUrl()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return null
+        val server = originOf(item.id).takeIf { it.isNotEmpty() } ?: return null
         return artworkUrl(server, path, width = ARTWORK_WIDTH, version = owner.updated_at)
     }
 
@@ -719,15 +725,26 @@ class PlayerViewModel @Inject constructor(
      *  before the auth flow completes. Pulled synchronously off the
      *  Flow's last value via runBlocking { first() } would block; we
      *  instead surface it as a one-shot snapshot the UI grabs at click
-     *  time. The server URL doesn't change during a session, so caching
-     *  the latest emit is safe. */
+     *  time. The server URL doesn't change while something plays, so caching
+     *  the latest emit is safe; [prepare] sets it to the item's server. */
     private var lastServerOrigin: String? = null
     init {
         viewModelScope.launch {
-            serverPrefs.serverUrl.collect { lastServerOrigin = it }
+            serverPrefs.serverUrl.distinctUntilChanged().collect { lastServerOrigin = it }
         }
     }
     fun serverOrigin(): String? = lastServerOrigin
+
+    /** The address of the server that [itemId] is on, empty when there is
+     *  none. */
+    private suspend fun originOf(itemId: String): String =
+        (if (itemServers == null) serverPrefs.getServerUrl() else itemServers.of(itemId).url)?.trimEnd('/').orEmpty()
+
+    /** The asset token of the server that the prepared item is on. */
+    private suspend fun assetToken(): String? {
+        val id = preparedItemId
+        return if (itemServers == null || id == null) serverPrefs.getAssetToken() else itemServers.of(id).assetToken
+    }
 
     /** Cross-device resume signal. Emits a seek-to position (ms)
      *  whenever the server reports new progress for the currently-
@@ -937,7 +954,8 @@ class PlayerViewModel @Inject constructor(
                     orNull { transcodeRepo.decide(itemId, file.id, nightModeWanted) } ?: PlayDecisionResult.Unavailable
                 }
                 val markersCall = async { orNull { itemRepo.getMarkers(itemId) }.orEmpty() }
-                val serverUrl = serverPrefs.getServerUrl()?.trimEnd('/').orEmpty()
+                val serverUrl = originOf(itemId)
+                lastServerOrigin = serverUrl
                 val explicitStart = startAtMs?.takeIf { it >= 0 && resolvedId == requestedId }
                 val startMs = explicitStart ?: if (fromStart) 0L else item.view_offset_ms
 
@@ -2333,7 +2351,7 @@ class PlayerViewModel @Inject constructor(
         val file = fresh.files.firstOrNull { it.id == fileId } ?: return
         // Another prepare() took over meanwhile.
         if (_state.value.item?.files?.firstOrNull()?.id != fileId) return
-        val serverUrl = serverPrefs.getServerUrl()?.trimEnd('/').orEmpty()
+        val serverUrl = originOf(itemId)
         val hls = _state.value.source is PlaybackSource.Hls
         val tracks = SubtitleTracks.build(
             serverUrl, file, subtitleAssetToken(file, hls), sideLoadEmbedded = hls,
@@ -2352,7 +2370,7 @@ class PlayerViewModel @Inject constructor(
         if (file.external_subtitles.isNotEmpty() ||
             (hls && file.stream_token.isNullOrEmpty() && file.subtitle_streams.isNotEmpty())
         ) {
-            orNull { serverPrefs.getAssetToken() }
+            orNull { assetToken() }
         } else {
             null
         }
@@ -2492,7 +2510,7 @@ class PlayerViewModel @Inject constructor(
         streamPath: String,
         streamToken: String?,
     ): String {
-        val token = if (!streamToken.isNullOrEmpty()) streamToken else serverPrefs.getAssetToken()
+        val token = if (!streamToken.isNullOrEmpty()) streamToken else assetToken()
         return StreamTokenVault.register("$serverUrl$streamPath", token)
     }
 

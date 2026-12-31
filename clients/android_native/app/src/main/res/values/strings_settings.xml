@@ -18,6 +18,9 @@
     <string name="settings_quality_desc">Maximum resolution and bitrate, and the format used when converting. Saved to your account and applied on every device.</string>
 
     <string name="settings_signed_in_as">Signed in as %1$s</string>
+    <!-- Under the account. %1$s: what its caretaker calls the box. -->
+    <string name="settings_at_home">Playing from %1$s, the box at home. What isn\'t on it comes from your server.</string>
+    <string name="settings_sign_out_failed">Couldn\'t sign out: this device couldn\'t save the change. Free up some space and try again.</string>
     <string name="settings_sign_out_title">Sign out</string>
     <string name="settings_sign_out_desc">Clear your session on this device. The server URL is kept so you can sign in again with the same account.</string>
     <string name="settings_forget_title">Forget server</string>

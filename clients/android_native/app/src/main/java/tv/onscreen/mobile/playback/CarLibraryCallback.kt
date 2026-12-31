@@ -46,12 +46,19 @@ open class CarLibraryCallback(
     private val scope: CoroutineScope,
     private val signedIn: suspend () -> Boolean,
     private val packageFacts: CarHosts.PackageFacts = CarHosts.Installed(context),
+    /** Whether the box at home is in use: the pictures come from there then. */
+    private val onBox: () -> Boolean = { false },
+    /** A tap in the car, or something asked of it, is about to play. */
+    private val opening: () -> Unit = {},
 ) : FullAccessSessionCallback(), MediaLibrarySession.Callback {
 
     /** Search results by query, for the paging calls after onSearch. */
     private val searchResults = object : LinkedHashMap<String, List<CarNode>>(4, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<CarNode>>?) = size > 4
     }
+
+    /** They hold ids, which mean nothing on the app's other server. */
+    fun forgetSearches() = synchronized(searchResults) { searchResults.clear() }
 
     override fun onConnectAsync(
         session: MediaSession,
@@ -222,6 +229,7 @@ open class CarLibraryCallback(
                 MediaSession.MediaItemsWithStartPosition(queue, player.currentMediaItemIndex, player.currentPosition),
             )
         }
+        opening()
         return scope.future {
             if (!signedIn()) throw IllegalStateException("signed out")
             val queue = (if (browseId != null) browse.queueFor(browseId) else browse.queueForVoice(spoken!!))
@@ -274,7 +282,7 @@ open class CarLibraryCallback(
                     .setIsBrowsable(node.browsable)
                     .setIsPlayable(node.playable)
                     .setMediaType(mediaType(node.type))
-                    .setArtworkUri(node.artworkPath?.let { CarArtworkProvider.uri(context, it, node.artworkVersion) })
+                    .setArtworkUri(node.artworkPath?.let { CarArtworkProvider.uri(context, it, node.artworkVersion, fromBox = onBox()) })
                     .setExtras(extras)
                     .build(),
             )
@@ -293,7 +301,7 @@ open class CarLibraryCallback(
             setArtist(entry.artist)
             setAlbumTitle(entry.album)
             setMediaType(mediaType(entry.type))
-            setArtworkUri(entry.artworkPath?.let { CarArtworkProvider.uri(context, it, entry.artworkVersion) })
+            setArtworkUri(entry.artworkPath?.let { CarArtworkProvider.uri(context, it, entry.artworkVersion, fromBox = onBox()) })
         }
 
     private fun mediaType(type: String): Int = when (type) {

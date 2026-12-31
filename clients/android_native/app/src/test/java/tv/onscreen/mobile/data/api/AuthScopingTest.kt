@@ -10,7 +10,9 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
-import tv.onscreen.mobile.data.downloads.OnScreenDownloadManager
+import tv.onscreen.mobile.data.home.ServerSignIn
+import tv.onscreen.mobile.data.home.Servers
+import tv.onscreen.mobile.data.home.Slot
 import tv.onscreen.mobile.data.prefs.ServerPrefs
 
 /**
@@ -54,20 +56,17 @@ class AuthScopingTest {
     }
 
     private fun prefs(serverUrl: String): ServerPrefs = mockk<ServerPrefs>(relaxed = true).also {
-        coEvery { it.getServerUrl() } returns serverUrl
-        coEvery { it.getAccessToken() } returns TOKEN
-        coEvery { it.getRefreshToken() } returns "refresh-tok"
+        coEvery { it.servers() } returns Servers(Slot.MAIN, ServerSignIn.of(serverUrl, TOKEN, "refresh-tok"))
     }
 
     private fun client(prefs: ServerPrefs): OkHttpClient {
         val interceptor = AuthInterceptor(prefs)
         val api = mockk<OnScreenApi>().also {
-            coEvery { it.refresh(any()) } throws RuntimeException("refresh rejected")
+            coEvery { it.refreshAt(any(), any()) } throws RuntimeException("refresh rejected")
         }
-        val store = mockk<OnScreenDownloadManager>(relaxed = true)
         return OkHttpClient.Builder()
             .addInterceptor(interceptor)
-            .authenticator(TokenAuthenticator(prefs, { api }, interceptor) { store })
+            .authenticator(TokenAuthenticator(prefs, TokenRefresher(prefs, { api }, interceptor)))
             .build()
     }
 

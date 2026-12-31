@@ -70,6 +70,7 @@ fun SettingsScreen(
     val warnOnCellularStream by vm.warnOnCellularStream.collectAsStateWithLifecycle(initialValue = true)
     val username by vm.username.collectAsStateWithLifecycle(initialValue = null)
     val serverUrl by vm.serverUrl.collectAsStateWithLifecycle(initialValue = null)
+    val boxInUse by vm.boxInUse.collectAsStateWithLifecycle(initialValue = null)
     val replayGainMode by vm.replayGainMode.collectAsStateWithLifecycle(initialValue = ReplayGainMode.OFF)
     val replayGainPreampDb by vm.replayGainPreampDb.collectAsStateWithLifecycle(initialValue = 0.0)
     val castQuality by vm.castQuality.collectAsStateWithLifecycle(initialValue = ChromecastCaps.Quality.AUTO)
@@ -177,6 +178,13 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    boxInUse?.let { name ->
+                        Text(
+                            stringResource(R.string.settings_at_home, name),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }

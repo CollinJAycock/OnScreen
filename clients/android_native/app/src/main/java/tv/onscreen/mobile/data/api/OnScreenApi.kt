@@ -1,5 +1,6 @@
 package tv.onscreen.mobile.data.api
 
+import okhttp3.RequestBody
 import retrofit2.Response
 import retrofit2.http.*
 import tv.onscreen.mobile.data.model.*
@@ -99,6 +100,43 @@ interface OnScreenApi {
      *  pass it pre-formatted as "Bearer <token>". */
     @GET("api/v1/auth/pair/poll")
     suspend fun pollPairCode(
+        @Header("Authorization") deviceTokenHeader: String,
+    ): Response<PairPollResponse>
+
+    // ── The box at home (docs/outposts.md) ──────────────────────────────────
+    // All by absolute URL: they name the server they're for, whichever is in
+    // use. See HomeRepository.
+
+    /** Main server: where the household's boxes are. 404 on an older one, and
+     *  on a box. */
+    @GET
+    suspend fun outpostHomes(@Url url: String): HomeAnswers
+
+    /** Main server: whether this device could reach the box. */
+    @POST
+    suspend fun outpostTried(@Url url: String, @Body body: TriedRequest)
+
+    /** The box: it proves that it is the one. */
+    @GET
+    suspend fun outpostHello(
+        @Url url: String,
+        @Query("person") person: String,
+        @Query("at") address: String,
+        @Query("nonce") nonce: String,
+    ): ApiResponse<HelloAnswer>
+
+    /** The box: a code to sign in with. */
+    @POST
+    suspend fun createPairCodeAt(@Url url: String, @Body body: RequestBody): ApiResponse<PairCodeResponse>
+
+    /** Main server: approve a code of the box. */
+    @POST
+    suspend fun claimPairAt(@Url url: String, @Body body: PairClaimRequest)
+
+    /** The box: the sign-in, once the code is approved (202 until then). */
+    @GET
+    suspend fun pollPairCodeAt(
+        @Url url: String,
         @Header("Authorization") deviceTokenHeader: String,
     ): Response<PairPollResponse>
 

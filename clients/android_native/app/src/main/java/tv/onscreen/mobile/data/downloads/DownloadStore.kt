@@ -48,7 +48,17 @@ class DownloadStore @Inject constructor(
 
     private val manifestFile: File get() = File(downloadsDir, "manifest.json")
 
+    @Volatile private var loaded = false
+
+    /** Whether the title [itemId] is among the downloads, finished or not.
+     *  Reads the manifest if nobody has yet. */
+    suspend fun holdsItem(itemId: String): Boolean {
+        if (!loaded) load()
+        return _state.value.entries.any { it.item_id == itemId }
+    }
+
     private fun publish(next: DownloadManifest) {
+        loaded = true
         full = next
         _state.value = if (next.locked) DownloadManifest(owner = next.owner, locked = true) else next
     }
