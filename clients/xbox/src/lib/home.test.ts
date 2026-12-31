@@ -662,6 +662,34 @@ describe('nobody is signed in on it', () => {
     expect(login).toHaveBeenCalledTimes(1);
   });
 
+  it('is opened again for who is signed in there alone, as soon as it answers, but not while somebody types', async () => {
+    const { home, follow } = await open('&home=1&known=1');
+    await home.takeSignIn();
+    follow();
+    onHub = false;
+    screen = '#/login';
+    home.signInBegun(true);
+    await after(60_000);
+    expect(ops()).toEqual([]);
+    home.signInBegun(false);
+    await after(30_000);
+    expect(said).toEqual([{ type: 'home', op: 'check', silent: false, look: false }]);
+    expect(calls).toEqual([]);
+    tell({ op: 'ready', ready: true, keep: false, gone: true });
+    await after(0);
+    expect(last().op).toBe('move');
+  });
+
+  it('is not asked for where there is none', async () => {
+    const { home, follow } = await open('&home=1');
+    await home.takeSignIn();
+    follow();
+    onHub = false;
+    screen = '#/login';
+    await after(120_000);
+    expect(said).toEqual([]);
+  });
+
   it('is opened from the main server\'s sign-in screen when that is gone', async () => {
     const { api, home, follow } = await open('&home=1&known=1');
     await home.takeSignIn();

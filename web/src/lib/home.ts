@@ -244,6 +244,23 @@ async function goHomeward(): Promise<void> {
   }
 }
 
+/** Somebody may be signed in on the box alone: a child's profile, or who signed
+ *  in there without internet. The app left it because it gave no answer, and it
+ *  was only restarted, say. On the main server's sign-in page nothing else asks. */
+async function backToBox(): Promise<void> {
+  if (checking || changing || ending) return;
+  checking = true;
+  const still = () => api.getUser() === null && where() === '/login' && !occupied();
+  try {
+    // The shell asks nobody when there is no such sign-in.
+    if (still() && (await homeCheck(false)).to === 'box' && still()) await change(true, still);
+  } catch {
+    // the next time
+  } finally {
+    checking = false;
+  }
+}
+
 function leave(why?: Why): void {
   waiting = 'leave';
   leaveWhy = why;
@@ -397,6 +414,7 @@ export function followHome(): () => void {
   // be reached. The shell may have been wrong about that, so at once as well.
   const lookAgain = () => {
     if (mainSilent || (shown && !api.getUser() && !occupied())) void reconsider();
+    else if (!shown) void backToBox();
   };
   const soon = setTimeout(lookAgain, 0);
   let tick = Date.now();

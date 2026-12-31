@@ -49,9 +49,10 @@ const SHELL_ASKS_MS = 5_000;
 const CHECK_AGAIN_MS = 2_500;
 /** The shell's word that the box is there is good for this long. */
 const FOUND_MS = 5_000;
-/** Nobody is signed in on the box, which is only for when the main server can't
- *  be reached: it is looked for this often. */
-export const LOOK_FOR_MAIN_MS = 30_000;
+/** Nobody is signed in on the server that is shown. On the box, that is only for
+ *  when the main server can't be reached; and somebody may be signed in on the
+ *  box alone, which gave no answer. The other is looked for this often. */
+export const LOOK_FOR_OTHER_MS = 30_000;
 /** A page that hasn't run for so long was asleep, and the device with it. */
 const ASLEEP_MS = 30_000;
 const TICK_MS = 2_000;
@@ -439,8 +440,9 @@ export function signedOut(reason: SignOutReason): boolean {
   return atHome() !== null && reason !== 'changeServer';
 }
 
-/** Nobody is signed in on the box, and nobody is about to be. */
-const idleAtLogin = () => atHome() !== null && !api.getToken() && deps.where().startsWith('#/login') && !typing;
+/** Nobody is signed in on the server that is shown, and nobody is about to be. */
+const idleAtLogin = () =>
+  !!shellParams().home && (atHome() !== null || shellParams().known) && !api.getToken() && deps.where().startsWith('#/login') && !typing;
 
 /** Follow the box from now on. Returns what stops it. */
 export function followHome(d: HomeDeps): () => void {
@@ -463,9 +465,12 @@ export function followHome(d: HomeDeps): () => void {
     tick = Date.now();
     if (slept && !document.hidden) doubt();
   }, TICK_MS);
-  const forMain = setInterval(() => {
-    if (idleAtLogin()) want('check');
-  }, LOOK_FOR_MAIN_MS);
+  const forOther = setInterval(() => {
+    if (!idleAtLogin()) return;
+    // The shell asks nobody when nobody is signed in on the box.
+    if (atHome() === null) silentOn = deps.where();
+    want('check');
+  }, LOOK_FOR_OTHER_MS);
   // Only for the box: a slow main server is no reason to move.
   if (shellParams().home && atHome() !== null) onSlowAnswer(() => check());
   const back = setInterval(() => {
@@ -481,7 +486,7 @@ export function followHome(d: HomeDeps): () => void {
     window.removeEventListener('online', onNetwork);
     document.removeEventListener('visibilitychange', onVisible);
     clearInterval(clock);
-    clearInterval(forMain);
+    clearInterval(forOther);
     clearInterval(back);
     clearTimeout(first);
     first = undefined;

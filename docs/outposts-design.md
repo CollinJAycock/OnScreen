@@ -337,7 +337,9 @@ something plays.
   looks for the box again every 5 minutes. A film, a channel or music isn't interrupted as long as
   it goes on; music that has had nothing to play for 20 seconds doesn't count any more. A paused
   queue, an open book or a form that somebody has typed into keep the app where it is only as long
-  as that server answers.
+  as that server answers. Who is signed in on the box alone, with a child's profile for
+  example, comes to the main server's sign-in page then, and is back on the box within half a
+  minute after it answers again.
 - **The box proves itself again** before the app sends it a token, at most 10 seconds after the
   last time: a laptop wakes up in another network, where somebody else's device has the address.
   That goes for the requests of the page and of the native part, for the event stream, for every

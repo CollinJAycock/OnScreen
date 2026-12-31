@@ -896,6 +896,36 @@ describe('the box at home: nobody is signed in there', () => {
     expect(shell.homeChange).toHaveBeenCalledWith(false, undefined);
   });
 
+  it('goes back to who is signed in on the box alone as soon as that answers, but not while somebody types', async () => {
+    onServer(null);
+    await after(60_000);
+    expect(shell.homeCheck).toHaveBeenCalledWith(false);
+    expect(shell.homeChange).not.toHaveBeenCalled(); // it is only starting, or nobody is signed in there
+    expect(calls).toEqual([]);
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    shell.homeCheck.mockResolvedValue(TO_BOX);
+    await after(60_000);
+    expect(shell.homeChange).not.toHaveBeenCalled();
+    input.remove();
+    await after(15_000);
+    expect(shell.homeChange).toHaveBeenCalledWith(true, undefined);
+    expect(shell.reloadApp).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for nothing on other pages, nor when somebody is signed in', async () => {
+    goTo('/setup');
+    onServer(null);
+    shell.homeCheck.mockResolvedValue(TO_BOX);
+    await after(60_000);
+    expect(shell.homeCheck).not.toHaveBeenCalled();
+    api.setUser(ANNA);
+    goTo('/login');
+    await after(LOOK_AFTER_MS - 1);
+    expect(shell.homeCheck).not.toHaveBeenCalled();
+  });
+
   it('opens the box from the main server\'s sign-in page when that is gone', async () => {
     onServer(null);
     answers['/auth/oidc/enabled'] = 'nothing';
