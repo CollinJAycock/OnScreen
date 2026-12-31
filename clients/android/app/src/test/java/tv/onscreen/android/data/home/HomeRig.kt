@@ -98,7 +98,8 @@ fun json(data: String, code: Int = 200): MockResponse =
 /**
  * The app's whole HTTP stack, put together as in NetworkModule, against two
  * local servers that stand at the addresses [MAIN] and [BOX]: the box has to
- * have an address in a home. Everything that is sent is in [calls].
+ * have an address in a home, and is reached only over the network there.
+ * Everything that is sent is in [calls].
  */
 class HomeRig(filesDir: File) {
     val calls = CopyOnWriteArrayList<String>()
@@ -204,27 +205,42 @@ class HomeRig(filesDir: File) {
         }
     }
 
-    /** Sockets to the two addresses end at the two servers; anything else
-     *  isn't there. */
-    private val sockets = object : SocketFactory() {
-        override fun createSocket(): Socket = object : Socket() {
-            override fun connect(endpoint: SocketAddress, timeout: Int) {
-                val to = endpoint as InetSocketAddress
-                val (server, gone) = when ("http://${to.address.hostAddress}:${to.port}") {
-                    MAIN -> mainServer to main
-                    BOX -> boxServer to if (moved) Gone.REFUSES else box
-                    BOX_LATER -> boxServer to if (moved) box else Gone.REFUSES
-                    else -> null to Gone.REFUSES
-                }
-                if (gone == Gone.VANISHED) {
-                    val until = System.nanoTime() + timeout * 1_000_000L
-                    while (System.nanoTime() < until && !isClosed) Thread.sleep(5)
-                    throw SocketTimeoutException("no answer from $to")
-                }
-                val port = server?.port?.takeIf { gone != Gone.REFUSES } ?: throw ConnectException("nothing at $to")
-                super.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), port), timeout)
+    /** At first the device is in the Wi-Fi at home. */
+    val networks = Networks { homeSocket() }.apply { makeDefault(wifi()) }
+
+    /** How long the device has slept. */
+    @Volatile var slept = 0L
+    val network: HomeNetwork = object : HomeNetwork(
+        mockk { every { getSystemService(Context.CONNECTIVITY_SERVICE) } returns networks.manager },
+    ) {
+        override fun slept() = this@HomeRig.slept
+    }
+
+    /** Sockets to the two addresses end at the two servers, if they go over
+     *  the right network; anything else isn't there. */
+    private fun homeSocket(): Socket = object : Socket() {
+        override fun connect(endpoint: SocketAddress, timeout: Int) {
+            network.route?.takeIf { it.leadsTo(endpoint) }?.take(this) // as HomeSockets does
+            val to = endpoint as InetSocketAddress
+            val via = networks.of(this)
+            val (server, gone) = when ("http://${to.address.hostAddress}:${to.port}") {
+                MAIN -> mainServer to if (via?.internet == true) main else Gone.REFUSES
+                BOX -> boxServer to if (moved || via?.home != true) Gone.REFUSES else box
+                BOX_LATER -> boxServer to if (moved && via?.home == true) box else Gone.REFUSES
+                else -> null to Gone.REFUSES
             }
+            if (gone == Gone.VANISHED) {
+                val until = System.nanoTime() + timeout * 1_000_000L
+                while (System.nanoTime() < until && !isClosed) Thread.sleep(5)
+                throw SocketTimeoutException("no answer from $to")
+            }
+            val port = server?.port?.takeIf { gone != Gone.REFUSES } ?: throw ConnectException("nothing at $to")
+            super.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), port), timeout)
         }
+    }
+
+    private val sockets = object : SocketFactory() {
+        override fun createSocket(): Socket = homeSocket()
         override fun createSocket(host: String, port: Int) = throw UnsupportedOperationException()
         override fun createSocket(host: String, port: Int, local: InetAddress, localPort: Int) = throw UnsupportedOperationException()
         override fun createSocket(host: InetAddress, port: Int) = throw UnsupportedOperationException()
@@ -255,12 +271,13 @@ class HomeRig(filesDir: File) {
     val client: OkHttpClient = plain.newBuilder().addInterceptor(baseUrl).addInterceptor(auth)
         .authenticator(TokenAuthenticator(prefs, refresher)).build()
     val api: OnScreenApi = api(client)
-    private val boxApi = api(
-        plain.newBuilder().followRedirects(false).connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build(),
-    )
+    private val boxApi = BoxApi { tied ->
+        val client = plain.newBuilder().followRedirects(false).connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+        api(client.socketFactory(tied ?: sockets).build())
+    }
 
     fun repository(prefs: ServerPrefs = this.prefs): HomeRepository =
-        HomeRepository(prefs, { api }, boxApi, refresher, deviceName())
+        HomeRepository(prefs, { api }, boxApi, network, refresher, deviceName())
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 

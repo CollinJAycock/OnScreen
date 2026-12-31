@@ -187,7 +187,7 @@ open class AuthRepository @Inject constructor(
             launch { refresher.revoke(Slot.MAIN, was.main) }
             // Only if it is here: away from home its address can be somebody
             // else's, who would be handed the token.
-            if (was.box.signedIn) launch { refresher.revoke(Slot.BOX, was.box) { home.isThere(was) } }
+            if (was.box.signedIn) launch { refresher.revoke(Slot.BOX, was.box) { home.isThere(was) != null } }
         }
         return was.main.origin
     }

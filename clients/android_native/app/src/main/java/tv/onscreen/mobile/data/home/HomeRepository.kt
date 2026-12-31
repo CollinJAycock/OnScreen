@@ -20,10 +20,26 @@ import tv.onscreen.mobile.data.model.HomeAnswer
 import tv.onscreen.mobile.data.model.PairClaimRequest
 import tv.onscreen.mobile.data.model.TriedRequest
 import tv.onscreen.mobile.data.prefs.ServerPrefs
-import tv.onscreen.mobile.di.BoxClient
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
+import javax.net.SocketFactory
+
+/** Where the box is: its address, and the way there. */
+data class Place(val address: String, val way: Way)
+
+/** What talks to an address in the home before it is known whose that is: it
+ *  attaches nothing and follows no redirects. [build] makes one with the
+ *  sockets of a network (null: ordinary ones). */
+class BoxApi(private val build: (SocketFactory?) -> OnScreenApi) {
+    private val made = HashMap<Long?, OnScreenApi>()
+
+    @Synchronized
+    fun over(way: Way): OnScreenApi {
+        if (made.size > 4) made.clear() // of networks that are long gone
+        return made.getOrPut(way.network?.let { way.id }) { build(way.network?.socketFactory) }
+    }
+}
 
 /**
  * Finds the box at home, and signs in there (docs/outposts-design.md,
@@ -40,9 +56,8 @@ class HomeRepository @Inject constructor(
     // an absolute URL on it, whichever server is in use. Lazy: it asks
     // ServerSwitch about the box, which is made of this.
     private val api: Lazy<OnScreenApi>,
-    // Attaches nothing and follows no redirects: for an address in the home,
-    // which can be anybody's.
-    @BoxClient private val box: OnScreenApi,
+    private val boxApi: BoxApi,
+    private val network: HomeNetwork,
     private val refresher: TokenRefresher,
     private val deviceName: DeviceName,
 ) {
@@ -51,14 +66,15 @@ class HomeRepository @Inject constructor(
     @Volatile
     private var told = false
 
-    /** Whether the server at [address] is the box: another one in some other
+    /** Whether the server at [place] is the box: another one in some other
      *  network can have the same address, and is told nothing. */
-    suspend fun proves(address: String, key: String, person: String, withinMs: Long = FIND_BOX_MS): Boolean {
+    suspend fun proves(place: Place, key: String, person: String, withinMs: Long = FIND_BOX_MS): Boolean {
+        val address = place.address
         val nonce = HomeProof.nonce()
         val proof = HomeProof.of(key, person, address, nonce) ?: return false
         return try {
             withTimeoutOrNull(withinMs) {
-                box.outpostHello("$address/api/v1/outpost/hello", person, address, nonce).data.proof
+                boxApi.over(place.way).outpostHello("$address/api/v1/outpost/hello", person, address, nonce).data.proof
             } == proof
         } catch (e: CancellationException) {
             throw e
@@ -67,52 +83,61 @@ class HomeRepository @Inject constructor(
         }
     }
 
-    /** The first of [home]'s addresses at which it answers, or null. All are
-     *  asked at once. [known] is the one it was last found at, and stays the
-     *  one if it still answers: the pictures on the screen come from there. */
-    suspend fun findBox(home: HomeBox, person: String, known: String? = null, withinMs: Long = FIND_BOX_MS): String? =
-        coroutineScope {
-            val asked = home.addresses.filter(HomeProof::isHomeAddress).associateWith { address ->
-                async { proves(address, home.key, person, withinMs) }
-            }
-            val waiting = asked.toMutableMap()
-            var found: String? = null
-            if (waiting.remove(known)?.await() == true) found = known
-            while (found == null && waiting.isNotEmpty()) {
-                val (address, ok) = select {
-                    waiting.forEach { (address, answer) -> answer.onAwait { address to it } }
-                }
-                waiting.remove(address)
-                if (ok) found = address
-            }
-            coroutineContext.cancelChildren()
-            found
-        }
+    /** The first place where [home] answers, or null. It is asked at each of
+     *  its addresses over each way there is, all at once. [known] is the
+     *  address it was last found at, and stays the one if it still answers: the
+     *  pictures on the screen come from there. What the app sends to the box
+     *  takes the way that was found from then on. */
+    suspend fun findBox(home: HomeBox, person: String, known: String? = null, withinMs: Long = FIND_BOX_MS): Place? =
+        find(home.addresses.filter(HomeProof::isHomeAddress), home.key, person, known, withinMs)
 
-    /** Whether the box in [servers] is at the address it was last used at. Asked
-     *  before something is sent there, in the background, so the box has as
-     *  long to answer as it would have for that: a box that is busy converting
-     *  a film can be slow. */
-    suspend fun isThere(servers: Servers): Boolean {
-        val home = servers.home ?: return false
-        val address = servers.box.origin?.takeIf(HomeProof::isHomeAddress) ?: return false
-        return proves(address, home.key, servers.main.userId ?: return false, BEFORE_SENDING_MS)
+    /** Where the box in [servers] is, if it is at the address it was last used
+     *  at. Asked before something is sent there, in the background, so the box
+     *  has as long to answer as it would have for that: a box that is busy
+     *  converting a film can be slow. */
+    suspend fun isThere(servers: Servers): Place? {
+        val home = servers.home ?: return null
+        val address = servers.box.origin?.takeIf(HomeProof::isHomeAddress) ?: return null
+        return find(listOf(address), home.key, servers.main.userId ?: return null, address, BEFORE_SENDING_MS)
+    }
+
+    private suspend fun find(
+        addresses: List<String>,
+        key: String,
+        person: String,
+        known: String?,
+        withinMs: Long,
+    ): Place? = coroutineScope {
+        val waiting = network.ways().flatMap { way -> addresses.map { Place(it, way) } }
+            .associateWithTo(LinkedHashMap()) { async { proves(it, key, person, withinMs) } }
+        suspend fun first(wanted: (Place) -> Boolean): Place? {
+            while (true) {
+                val asked = waiting.filterKeys(wanted).ifEmpty { return null }
+                val (place, there) = select {
+                    asked.forEach { (place, answer) -> answer.onAwait { place to it } }
+                }
+                waiting.remove(place)
+                if (there) return place
+            }
+        }
+        val found = first { it.address == known } ?: first { true }
+        coroutineContext.cancelChildren()
+        found?.also(network::goOver)
     }
 
     /**
      * Ask the main server about the box, and sign in there if it can be
-     * reached. True when the box can be used. [nearby]: whether this device is
-     * on a network that can be a home at all.
+     * reached. True when the box can be used.
      */
-    suspend fun learn(nearby: Boolean = true): Boolean = try {
-        learnNow(nearby)
+    suspend fun learn(): Boolean = try {
+        learnNow()
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
         false // the next time
     }
 
-    private suspend fun learnNow(nearby: Boolean): Boolean {
+    private suspend fun learnNow(): Boolean {
         val servers = prefs.servers()
         val main = servers.main
         val origin = main.origin ?: return false
@@ -142,7 +167,8 @@ class HomeRepository @Inject constructor(
         prefs.saveHomeBox(home)
         val now = prefs.servers()
         if (now.inUse == Slot.BOX) return true
-        if (answer.near == false || !nearby) return false
+        // Somewhere else, or on mobile data alone.
+        if (answer.near == false || network.ways().isEmpty()) return false
         val at = findBox(home, person, known = now.box.origin, withinMs = 2 * FIND_BOX_MS)
         if (at == null) {
             // Whoever looks after the box sees which device can't reach it.
@@ -199,7 +225,9 @@ class HomeRepository @Inject constructor(
      * code is for: a fake one could pass on a code of the main server, and be
      * signed in there.
      */
-    private suspend fun signIn(home: HomeBox, at: String, main: String, person: String): Boolean {
+    private suspend fun signIn(home: HomeBox, place: Place, main: String, person: String): Boolean {
+        val at = place.address
+        val box = boxApi.over(place.way)
         val code = box.createPairCodeAt("$at/api/v1/auth/pair/code", "{}".toRequestBody(JSON)).data
         if (!code.on_main) return false
         api.get().claimPairAt(

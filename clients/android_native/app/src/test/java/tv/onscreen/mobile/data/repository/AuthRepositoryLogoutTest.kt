@@ -11,9 +11,11 @@ import tv.onscreen.mobile.data.api.ApiResponse
 import tv.onscreen.mobile.data.api.OnScreenApi
 import tv.onscreen.mobile.data.api.TokenRefresher
 import tv.onscreen.mobile.data.home.HomeRepository
+import tv.onscreen.mobile.data.home.Place
 import tv.onscreen.mobile.data.home.ServerSignIn
 import tv.onscreen.mobile.data.home.Servers
 import tv.onscreen.mobile.data.home.Slot
+import tv.onscreen.mobile.data.home.Way
 import tv.onscreen.mobile.data.model.LogoutRequest
 import tv.onscreen.mobile.data.model.TokenPair
 import tv.onscreen.mobile.data.prefs.ServerPrefs
@@ -50,12 +52,12 @@ class AuthRepositoryLogoutTest {
         coEvery { prefs.servers() } returns onBoth
 
         // Elsewhere that address can be somebody else's.
-        repo(api, prefs, mockk { coEvery { isThere(onBoth) } returns false }).logout()
+        repo(api, prefs, mockk { coEvery { isThere(onBoth) } returns null }).logout()
         coVerify { api.logoutAt("https://old.example:8443/api/v1/auth/logout", LogoutRequest("rt-old"), "Bearer at-old") }
         coVerify(exactly = 0) { api.refreshAt(match { "192.168." in it }, any()) }
         coVerify(exactly = 0) { api.logoutAt(match { "192.168." in it }, any(), any()) }
 
-        repo(api, prefs, mockk { coEvery { isThere(onBoth) } returns true }).logout()
+        repo(api, prefs, mockk { coEvery { isThere(onBoth) } returns Place("http://192.168.1.20:7070", Way(1L)) }).logout()
         coVerify { api.logoutAt("http://192.168.1.20:7070/api/v1/auth/logout", LogoutRequest("rt-box"), "Bearer at-box") }
     }
 

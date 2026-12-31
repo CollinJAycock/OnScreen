@@ -15,9 +15,11 @@ import tv.onscreen.android.data.api.AuthInterceptor
 import tv.onscreen.android.data.api.OnScreenApi
 import tv.onscreen.android.data.api.TokenRefresher
 import tv.onscreen.android.data.home.HomeRepository
+import tv.onscreen.android.data.home.Place
 import tv.onscreen.android.data.home.ServerSignIn
 import tv.onscreen.android.data.home.Servers
 import tv.onscreen.android.data.home.Slot
+import tv.onscreen.android.data.home.Way
 import tv.onscreen.android.data.model.LogoutRequest
 import tv.onscreen.android.data.model.TokenPair
 import tv.onscreen.android.data.prefs.ServerPrefs
@@ -217,7 +219,7 @@ class AuthRepositoryTest {
         val authApi = mockk<OnScreenApi>(relaxed = true).also {
             coEvery { it.refreshAt(any(), any()) } throws java.io.IOException("no rotation")
         }
-        repo(prefs(onBoth), authApi, home = mockk { coEvery { isThere(onBoth) } returns true }).logout()
+        repo(prefs(onBoth), authApi, home = mockk { coEvery { isThere(onBoth) } returns Place("http://192.168.1.20:7070", Way(1L)) }).logout()
 
         coVerify(timeout = 5_000) {
             authApi.logoutAt("https://old.example/api/v1/auth/logout", LogoutRequest("refresh-1"), "Bearer access-1")
@@ -230,7 +232,7 @@ class AuthRepositoryTest {
         val authApi = mockk<OnScreenApi>(relaxed = true).also {
             coEvery { it.refreshAt(any(), any()) } throws java.io.IOException("no rotation")
         }
-        repo(prefs(onBoth), authApi, home = mockk { coEvery { isThere(onBoth) } returns false }).logout()
+        repo(prefs(onBoth), authApi, home = mockk { coEvery { isThere(onBoth) } returns null }).logout()
 
         coVerify(timeout = 5_000) { authApi.logoutAt("https://old.example/api/v1/auth/logout", any(), any()) }
         delay(200)

@@ -1805,6 +1805,7 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
                 // Timeouts and warm-up retries: see TranscodeHls.
                 val factory = tv.onscreen.android.playback.StreamTokenVault.resolverFactory(
                     tv.onscreen.android.playback.TranscodeHls.httpFactory(),
+                    tv.onscreen.android.playback.TranscodeHls.USER_AGENT,
                 )
                 // The item pins a start at 0 to the playlist's head (see
                 // TranscodeHls.mediaItem).

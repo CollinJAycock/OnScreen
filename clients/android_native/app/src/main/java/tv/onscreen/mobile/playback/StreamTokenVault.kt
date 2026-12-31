@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.ResolvingDataSource
+import tv.onscreen.mobile.data.home.HomeDataSource
 import java.io.IOException
 
 /**
@@ -98,10 +99,12 @@ object StreamTokenVault {
      * Wraps [upstream] so each request gains its `?token=` immediately before
      * the socket opens. Unknown URLs (offline `file://`, HLS transcode URLs
      * that already carry their own credential) pass through untouched.
+     * [userAgent] is [upstream]'s (null: the device's), for when
+     * [HomeDataSource] makes the request instead.
      */
     @UnstableApi
-    fun resolverFactory(upstream: DataSource.Factory): DataSource.Factory =
-        ResolvingDataSource.Factory(upstream) { dataSpec ->
+    fun resolverFactory(upstream: DataSource.Factory, userAgent: String? = null): DataSource.Factory =
+        ResolvingDataSource.Factory(HomeDataSource.Factory(upstream, userAgent)) { dataSpec ->
             val url = dataSpec.uri.toString()
             if (!mayRequest(url)) throw IOException("The box at home isn't on this network")
             val token = resolve(url)

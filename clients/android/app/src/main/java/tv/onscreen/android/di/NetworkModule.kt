@@ -19,6 +19,9 @@ import tv.onscreen.android.data.api.BaseUrlInterceptor
 import tv.onscreen.android.data.api.OnScreenApi
 import tv.onscreen.android.data.api.TokenAuthenticator
 import tv.onscreen.android.data.api.TokenRefresher
+import tv.onscreen.android.data.home.BoxApi
+import tv.onscreen.android.data.home.HomeNetwork
+import tv.onscreen.android.data.home.HomeSockets
 import tv.onscreen.android.data.home.ServerSwitch
 import tv.onscreen.android.data.prefs.ServerPrefs
 import tv.onscreen.android.i18n.AcceptLanguageInterceptor
@@ -30,13 +33,6 @@ import javax.inject.Singleton
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
 annotation class AuthClient
-
-/** For an address in the home before (and while) the app signs in on the box
- *  there: it says nothing about the app or the person, and goes nowhere
- *  else. See HomeRepository. */
-@Qualifier
-@Retention(AnnotationRetention.BINARY)
-annotation class BoxClient
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -82,8 +78,10 @@ object NetworkModule {
     fun provideAuthOkHttpClient(
         baseUrlInterceptor: BaseUrlInterceptor,
         acceptLanguage: AcceptLanguageInterceptor,
+        network: HomeNetwork,
     ): OkHttpClient {
         return OkHttpClient.Builder()
+            .socketFactory(HomeSockets { network.route })
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             // Whole-call ceiling. read/connect timeouts only bound a single
@@ -133,10 +131,12 @@ object NetworkModule {
         gate: Lazy<ServerSwitch>,
     ): TokenRefresher = TokenRefresher(prefs, { authApi }, authInterceptor, { gate.get() })
 
+    /** For an address in the home before (and while) the app signs in on the
+     *  box there: it says nothing about the app or the person, and goes nowhere
+     *  else. See HomeRepository. */
     @Provides
     @Singleton
-    @BoxClient
-    fun provideBoxApi(moshi: Moshi): OnScreenApi {
+    fun provideBoxApi(moshi: Moshi): BoxApi {
         // Not to be sent on to somewhere else, and nobody waits long: the
         // caller asks several addresses at once, for a second or two.
         val client = OkHttpClient.Builder()
@@ -151,12 +151,14 @@ object NetworkModule {
             .followSslRedirects(false)
             .addInterceptor(loggingInterceptor())
             .build()
-        return Retrofit.Builder()
-            .baseUrl(BaseUrlInterceptor.PLACEHOLDER_BASE_URL)
-            .client(client)
-            .addConverterFactory(MoshiConverterFactory.create(moshi))
-            .build()
-            .create(OnScreenApi::class.java)
+        return BoxApi { sockets ->
+            Retrofit.Builder()
+                .baseUrl(BaseUrlInterceptor.PLACEHOLDER_BASE_URL)
+                .client(if (sockets == null) client else client.newBuilder().socketFactory(sockets).build())
+                .addConverterFactory(MoshiConverterFactory.create(moshi))
+                .build()
+                .create(OnScreenApi::class.java)
+        }
     }
 
     /** Main client with auth interceptor and token refresh authenticator. */
@@ -168,6 +170,7 @@ object NetworkModule {
         authInterceptor: AuthInterceptor,
         acceptLanguage: AcceptLanguageInterceptor,
         refresher: TokenRefresher,
+        network: HomeNetwork,
     ): OkHttpClient {
         // OkHttp's default Dispatcher caps concurrent requests per
         // host at 5. The shared client is also Coil's HTTP backend,
@@ -180,6 +183,10 @@ object NetworkModule {
             maxRequestsPerHost = 16
         }
         val builder = OkHttpClient.Builder()
+            // To the box at home over the Wi-Fi, also when everything else
+            // goes over mobile data. The clients made from this one (the event
+            // stream, the pictures) do the same.
+            .socketFactory(HomeSockets { network.route })
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)

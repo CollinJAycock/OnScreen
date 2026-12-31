@@ -22,10 +22,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import tv.onscreen.android.data.api.ServerGate
 import tv.onscreen.android.data.backgroundScope
 import tv.onscreen.android.data.prefs.ServerPrefs
 import tv.onscreen.android.playback.StreamTokenVault
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -110,20 +112,28 @@ class ServerSwitch @Inject constructor(
     @Volatile
     private var networkNo = 0
 
-    /** Where and when something was found out about the box: that says nothing
-     *  about another address or another network, nor after the device slept,
-     *  when it can be somewhere else. */
-    private class Seen(val at: String?, val network: Long?, val slept: Long, val time: Long)
+    /** Where, how and when something was found out about the box: that says
+     *  nothing about another address or another network, nor after the device
+     *  slept, when it can be somewhere else. */
+    private class Seen(val at: String?, val ways: List<Way>, val slept: Long, val time: Long)
 
-    private fun seen(at: String?) = Seen(at, network.current(), network.slept(), clock())
+    private fun seen(at: String?, ways: List<Way>) = Seen(at, ways, network.slept(), clock())
 
     private fun holds(then: Seen?, at: String?): Boolean =
-        then != null && at != null && then.at == at && then.network != null && then.network == network.current() &&
+        then != null && at != null && then.at == at && then.ways.isNotEmpty() && then.ways.all(network::isUp) &&
             network.slept() - then.slept < SLEPT_MS
 
     /** The last time the box proved itself, and the last time it didn't. */
     @Volatile
     private var proven: Seen? = null
+        set(value) {
+            field = value
+            if (value != null) way = value.ways
+        }
+
+    /** The way it was reached then. */
+    @Volatile
+    private var way: List<Way> = emptyList()
 
     @Volatile
     private var refused: Seen? = null
@@ -206,24 +216,24 @@ class ServerSwitch @Inject constructor(
             return if (servers.inUse == Slot.BOX) Move(null) else null
         }
         // Without any network neither can be reached, and nothing can be told.
-        if (network.current() == null) return null
-        val asked = seen(null)
-        val address = if (network.mayBeHome()) home.findBox(box, person, known = servers.box.origin, withinMs = withinMs) else null
-        if (address == null) {
+        if (!network.connected()) return null
+        val asked = seen(null, network.ways())
+        val place = home.findBox(box, person, known = servers.box.origin, withinMs = withinMs)
+        if (place == null) {
             if (servers.inUse == Slot.MAIN) return null
-            // It was looked for on a network that the device has left since,
-            // which is a reason of its own to look again.
-            if (network.current() != asked.network) return null
+            // It was looked for over other networks than the device is on by
+            // now, which is a reason of its own to look again.
+            if (network.ways() != asked.ways) return null
             // It was too busy for the question, but not for something that it
             // was asked before.
             val last = answered
             if (last != null && holds(last, servers.box.origin) && last.time >= asked.time) return null
             return Move(null)
         }
-        val proof = Seen(address, asked.network, asked.slept, asked.time)
-        if (address == servers.box.origin) proven = proof
-        if (servers.inUse == Slot.BOX && address == servers.box.origin) return null
-        return Move(address, proof)
+        val proof = Seen(place.address, listOf(place.way), asked.slept, asked.time)
+        if (place.address == servers.box.origin) proven = proof
+        if (servers.inUse == Slot.BOX && place.address == servers.box.origin) return null
+        return Move(place.address, proof)
     }
 
     private suspend fun go(to: Move) {
@@ -333,10 +343,10 @@ class ServerSwitch @Inject constructor(
                 if (servers.inUse == wanted) return@withLock
                 if (wanted == Slot.MAIN) {
                     go(Move(null))
-                } else if (box != null && person != null && servers.samePerson && network.mayBeHome()) {
-                    val asked = seen(null)
-                    val at = home.findBox(box, person, known = servers.box.origin) ?: return@withLock
-                    go(Move(at, Seen(at, asked.network, asked.slept, asked.time)))
+                } else if (box != null && person != null && servers.samePerson) {
+                    val asked = seen(null, emptyList())
+                    val place = home.findBox(box, person, known = servers.box.origin) ?: return@withLock
+                    go(Move(place.address, Seen(place.address, listOf(place.way), asked.slept, asked.time)))
                 }
             }
         }
@@ -366,7 +376,7 @@ class ServerSwitch @Inject constructor(
         if (servers.inUse == Slot.BOX) {
             // It can end the sign-in, or forget the box.
             if (interruption.playing() == Playing.NOTHING) home.keepMainSignIn()
-        } else if (home.learn(nearby = network.mayBeHome())) {
+        } else if (home.learn()) {
             decideSoon()
         }
     }
@@ -378,7 +388,6 @@ class ServerSwitch @Inject constructor(
         val box = servers.home ?: return
         val person = servers.main.userId ?: return
         if (servers.inUse == Slot.BOX || !servers.samePerson) return
-        if (network.current() == null || !network.mayBeHome()) return
         if (home.findBox(box, person, known = servers.box.origin) != null) decideSoon()
     }
 
@@ -403,6 +412,7 @@ class ServerSwitch @Inject constructor(
     private fun onNetworkChanged() {
         networkNo++
         proven = null
+        refused = null
         if (!settled) return
         scope.launch {
             val on = networkNo
@@ -450,7 +460,9 @@ class ServerSwitch @Inject constructor(
     // ── What the network stack asks and tells ───────────────────────────────
 
     init {
-        // The player's own requests don't go through the app's HTTP client.
+        // The player's own requests don't go through the app's HTTP client,
+        // but for those that have to take another network than everything else.
+        HomeDataSource.over = { url -> if (network.route != null && isBoxs(url)) overHome else null }
         StreamTokenVault.mayRequest = { url ->
             _slot.value != Slot.BOX || runBlocking {
                 val target = url.toHttpUrlOrNull()
@@ -460,18 +472,37 @@ class ServerSwitch @Inject constructor(
         }
     }
 
+    private fun isBoxs(url: String): Boolean {
+        val target = url.toHttpUrlOrNull() ?: return false
+        return runBlocking { prefs.servers() }.box.serves(target)
+    }
+
+    /** For the player. Patient: the first piece of a film that is converted
+     *  waits for the converting to start, and a subtitle for the whole film to
+     *  be read. */
+    private val overHome: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .socketFactory(HomeSockets { network.route })
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
     override suspend fun boxIsAt(origin: String?, lastWord: Boolean): Boolean {
         if (holds(proven, origin)) return true
         return proving.withLock {
             if (holds(proven, origin)) return@withLock true
             val no = refused
             if (!lastWord && no != null && holds(no, origin) && clock() - no.time < timing.refusedMs) return@withLock false
-            val now = seen(origin)
+            val now = seen(origin, network.ways())
             val servers = prefs.servers()
-            val there = origin != null && servers.box.origin == origin && now.network != null &&
-                network.mayBeHome() && home.isThere(servers)
-            if (there) proven = now else refused = seen(origin)
-            there
+            val place = if (origin == null || servers.box.origin != origin) null else home.isThere(servers)
+            if (place != null) {
+                proven = Seen(origin, listOf(place.way), now.slept, now.time)
+            } else {
+                refused = seen(origin, now.ways)
+            }
+            place != null
         }
     }
 
@@ -493,7 +524,7 @@ class ServerSwitch @Inject constructor(
         }
         return { ok ->
             watch.cancel()
-            if (ok) answered = seen(origin)
+            if (ok) answered = seen(origin, way)
         }
     }
 

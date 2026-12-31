@@ -26,8 +26,10 @@ object TranscodeHls {
             .setConnectTimeoutMs(30_000)
             .setReadTimeoutMs(60_000)
             .setAllowCrossProtocolRedirects(true)
-            .setUserAgent("OnScreen-Android/1.0 (ExoPlayer)")
+            .setUserAgent(USER_AGENT)
             .setDefaultRequestProperties(mapOf())
+
+    const val USER_AGENT = "OnScreen-Android/1.0 (ExoPlayer)"
 
     /** Retry HTTP / IO failures 6 times before the error reaches the player.
      *  DefaultLoadErrorHandlingPolicy's backoff is linear, not exponential:
@@ -91,7 +93,7 @@ object TranscodeHls {
      *  playlist's `?token=` back on the wire, and segment URIs carry their
      *  own server-embedded token. */
     fun mediaSource(playlistUrl: String): HlsMediaSource =
-        HlsMediaSource.Factory(StreamTokenVault.resolverFactory(httpFactory()))
+        HlsMediaSource.Factory(StreamTokenVault.resolverFactory(httpFactory(), USER_AGENT))
             .setLoadErrorHandlingPolicy(errorPolicy())
             .createMediaSource(mediaItem(playlistUrl))
 }

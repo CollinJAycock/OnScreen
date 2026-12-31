@@ -12,9 +12,12 @@ import java.io.IOException
 /** The same cases as clients/webos/src/lib/home.test.ts. */
 class HomeRepositoryTest {
 
+    /** The box's address, over the network the device is on. */
+    private val HomeRig.here get() = Place(BOX, network.ways().single())
+
     private suspend fun HomeRig.find(home: HomeRepository): String? {
         val s = prefs.servers()
-        return home.findBox(s.home!!, s.main.userId!!, s.box.origin)
+        return home.findBox(s.home!!, s.main.userId!!, s.box.origin)?.address
     }
 
     @Test
@@ -57,7 +60,7 @@ class HomeRepositoryTest {
     fun `says nothing to another server at the same address`() = withRig {
         boxKey = "ab".repeat(32)
         val home = repository()
-        assertThat(home.proves(BOX, KEY, "anna")).isFalse()
+        assertThat(home.proves(here, KEY, "anna")).isFalse()
         assertThat(home.learn()).isFalse()
         assertThat(prefs.servers().box.signedIn).isFalse()
         assertThat(calls.filter { BOX in it && "/outpost/hello" !in it }).isEmpty()
@@ -68,16 +71,16 @@ class HomeRepositoryTest {
     fun `the answer of another person's box is none`() = withRig {
         // Each person has a key of their own, and the box signs who asked.
         val home = repository()
-        assertThat(home.proves(BOX, KEY, "anna")).isTrue()
+        assertThat(home.proves(here, KEY, "anna")).isTrue()
         boxKey = KEY.reversed()
-        assertThat(home.proves(BOX, KEY, "anna")).isFalse()
+        assertThat(home.proves(here, KEY, "anna")).isFalse()
     }
 
     @Test
     fun `stays at the address it was found at while that answers`() = withRig {
         val box = HomeBox("o1", "Cabin", KEY, listOf("http://192.168.1.99:7070", BOX))
-        assertThat(repository().findBox(box, "anna", known = BOX)).isEqualTo(BOX)
-        assertThat(repository().findBox(box, "anna", known = "http://192.168.1.99:7070")).isEqualTo(BOX)
+        assertThat(repository().findBox(box, "anna", known = BOX)?.address).isEqualTo(BOX)
+        assertThat(repository().findBox(box, "anna", known = "http://192.168.1.99:7070")?.address).isEqualTo(BOX)
         assertThat(repository().findBox(box.copy(addresses = emptyList()), "anna", known = BOX)).isNull()
     }
 
@@ -124,7 +127,8 @@ class HomeRepositoryTest {
         assertThat(prefs.servers().home?.name).isEqualTo("Cabin") // for the next time at home
 
         homes = home(near = "null")
-        assertThat(repository().learn(nearby = false)).isFalse() // on mobile data
+        networks.only(networks.mobile())
+        assertThat(repository().learn()).isFalse()
         assertThat(calls.any { "192.168." in it || "/tried" in it }).isFalse()
     }
 
@@ -232,10 +236,10 @@ class HomeRepositoryTest {
         )
         for (body in odd) {
             helloAnswer = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
-            assertWithMessage(body.take(40)).that(repository().proves(BOX, KEY, "anna")).isFalse()
+            assertWithMessage(body.take(40)).that(repository().proves(here, KEY, "anna")).isFalse()
         }
         helloAnswer = MockResponse().setResponseCode(302).setHeader("Location", "$MAIN/api/v1/hub")
-        assertThat(repository().proves(BOX, KEY, "anna")).isFalse()
+        assertThat(repository().proves(here, KEY, "anna")).isFalse()
         assertThat(calls.any { "/hub" in it }).isFalse()
     }
 

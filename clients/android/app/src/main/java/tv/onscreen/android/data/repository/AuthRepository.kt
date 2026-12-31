@@ -126,7 +126,7 @@ class AuthRepository @Inject constructor(
             StreamTokenVault.clear()
             if (was.main.signedIn) detachedScope.launch { refresher.revoke(Slot.MAIN, was.main) }
             if (was.box.signedIn) {
-                detachedScope.launch { refresher.revoke(Slot.BOX, was.box) { home.isThere(was) } }
+                detachedScope.launch { refresher.revoke(Slot.BOX, was.box) { home.isThere(was) != null } }
             }
         }
     }

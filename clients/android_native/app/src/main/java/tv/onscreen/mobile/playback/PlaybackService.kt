@@ -216,10 +216,11 @@ class PlaybackService : MediaLibraryService() {
         //  2. StreamTokenVault re-attaches that url's `?token=` below the
         //     session, so it never reaches the platform MediaSession metadata;
         //  3. DefaultDataSource (http / file) with a named User-Agent.
+        val userAgent = streamUserAgent(this)
         val http = DefaultHttpDataSource.Factory()
-            .setUserAgent(streamUserAgent(this))
+            .setUserAgent(userAgent)
         val dsFactory = ResolvingDataSource.Factory(
-            StreamTokenVault.resolverFactory(DefaultDataSource.Factory(this, http)),
+            StreamTokenVault.resolverFactory(DefaultDataSource.Factory(this, http), userAgent),
         ) { dataSpec ->
             val id = MusicQueue.itemIdFromPlaceholder(dataSpec.uri.toString())
             if (id == null) dataSpec else dataSpec.withUri(Uri.parse(resolveQueueItem(id)))

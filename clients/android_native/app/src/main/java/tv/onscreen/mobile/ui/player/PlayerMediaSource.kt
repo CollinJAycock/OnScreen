@@ -56,6 +56,7 @@ internal fun playerMediaSource(
     val userAgent = streamUserAgent(context)
     val dsFactory = StreamTokenVault.resolverFactory(
         DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory().setUserAgent(userAgent)),
+        userAgent,
     )
     val media: MediaSource = when (source) {
         is PlaybackSource.DirectPlay -> {
@@ -83,6 +84,7 @@ internal fun playerMediaSource(
                 .setConnectTimeoutMs(SUBTITLE_CONNECT_TIMEOUT_MS)
                 .setReadTimeoutMs(SUBTITLE_READ_TIMEOUT_MS),
         ),
+        userAgent,
     )
     // Cue times are content time; a resumed session's timeline starts at its
     // offset (see ShiftedVttDataSource). Direct play is already content time.
