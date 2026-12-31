@@ -208,7 +208,8 @@ UPDATE outpost_box SET lock_days = sqlc.arg(lock_days)::int WHERE lock_days <> s
 
 -- name: ResetOutpostBox :exec
 -- It has no main server any more: the next one starts afresh.
-UPDATE outpost_box SET lock_days = 60, contact_at = NULL, away_seconds = 0, limit_bytes = NULL, from_minute = NULL, until_minute = NULL, kbps = NULL;
+UPDATE outpost_box SET lock_days = 60, contact_at = NULL, away_seconds = 0, limit_bytes = NULL, from_minute = NULL, until_minute = NULL, kbps = NULL,
+    history_sent = 0, history_heard = 0;
 
 -- name: ClearOutpostWanted :exec
 DELETE FROM outpost_wanted WHERE user_id = $1;

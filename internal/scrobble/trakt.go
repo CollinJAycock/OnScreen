@@ -2,6 +2,7 @@ package scrobble
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -417,20 +419,26 @@ type traktHistoryEpisode struct {
 	WatchedAt string `json:"watched_at"`
 }
 
-// historyBody names every video to Trakt's history as watched at one moment.
+// watchedVideo is a video, and when somebody watched it.
+type watchedVideo struct {
+	Video
+	at time.Time
+}
+
+// historyBody names every video to Trakt's history as watched when it was.
 // An episode is sent under its show and season, as scrobbles are; a show's
 // episodes are grouped under a single show entry, in season and episode
 // order.
-func historyBody(videos []Video, at time.Time) traktHistory {
-	watchedAt := at.UTC().Format(time.RFC3339)
+func historyBody(videos []watchedVideo) traktHistory {
 	var body traktHistory
 	type seasonKey struct {
 		show   traktMedia
 		season int
 	}
 	showAt := map[traktMedia]int{}
-	episodes := map[seasonKey][]int{}
+	episodes := map[seasonKey][]traktHistoryEpisode{}
 	for _, v := range videos {
+		watchedAt := v.at.UTC().Format(time.RFC3339)
 		media := traktMedia{Title: v.Title, Year: v.Year, IDs: traktIDs{TMDB: v.TMDBID, IMDB: v.IMDBID}}
 		if !v.Episode {
 			body.Movies = append(body.Movies, traktHistoryMovie{traktMedia: media, WatchedAt: watchedAt})
@@ -442,14 +450,13 @@ func historyBody(videos []Video, at time.Time) traktHistory {
 			body.Shows = append(body.Shows, traktHistoryShow{traktMedia: media})
 		}
 		key := seasonKey{media, v.Season}
-		episodes[key] = append(episodes[key], v.Number)
+		episodes[key] = append(episodes[key], traktHistoryEpisode{Number: v.Number, WatchedAt: watchedAt})
 	}
-	for key, numbers := range episodes {
-		slices.Sort(numbers)
-		season := traktHistorySeason{Number: key.season}
-		for _, n := range slices.Compact(numbers) {
-			season.Episodes = append(season.Episodes, traktHistoryEpisode{Number: n, WatchedAt: watchedAt})
-		}
+	for key, eps := range episodes {
+		slices.SortFunc(eps, func(a, b traktHistoryEpisode) int {
+			return cmp.Or(a.Number-b.Number, strings.Compare(a.WatchedAt, b.WatchedAt))
+		})
+		season := traktHistorySeason{Number: key.season, Episodes: slices.Compact(eps)}
 		show := &body.Shows[showAt[key.show]]
 		show.Seasons = append(show.Seasons, season)
 	}
@@ -475,6 +482,12 @@ type traktHistoryResult struct {
 // skipped. Marking unwatched sends nothing: Trakt's history is a record of
 // plays, and removing one from it would erase plays made elsewhere.
 func (s *Service) OnMarkedWatched(ctx context.Context, userID uuid.UUID, mediaIDs []uuid.UUID) {
+	s.OnMarkedElsewhere(ctx, userID, mediaIDs, s.now())
+}
+
+// OnMarkedElsewhere is OnMarkedWatched for marks that were made on an outpost, at some
+// time.
+func (s *Service) OnMarkedElsewhere(ctx context.Context, userID uuid.UUID, mediaIDs []uuid.UUID, at time.Time) {
 	if len(mediaIDs) == 0 {
 		return
 	}
@@ -489,8 +502,7 @@ func (s *Service) OnMarkedWatched(ctx context.Context, userID uuid.UUID, mediaID
 	if !st.Trakt.linked() {
 		return
 	}
-	app := s.apps.Trakt(ctx)
-	if !app.configured() {
+	if !s.apps.Trakt(ctx).configured() {
 		return
 	}
 	videos, err := s.media.Videos(ctx, mediaIDs)
@@ -498,11 +510,20 @@ func (s *Service) OnMarkedWatched(ctx context.Context, userID uuid.UUID, mediaID
 		s.warn(ctx, "scrobble: resolve videos", "user_id", userID, "err", err)
 		return
 	}
-	if len(videos) == 0 {
+	watched := make([]watchedVideo, len(videos))
+	for i, v := range videos {
+		watched[i] = watchedVideo{v, at}
+	}
+	s.addToTrakt(ctx, userID, st.Trakt, watched)
+}
+
+func (s *Service) addToTrakt(ctx context.Context, userID uuid.UUID, link TraktLink, videos []watchedVideo) {
+	app := s.apps.Trakt(ctx)
+	if !app.configured() || len(videos) == 0 {
 		return
 	}
 	var res traktHistoryResult
-	status, err := s.traktPost(ctx, app, userID, st.Trakt, "/sync/history", historyBody(videos, s.now()), &res)
+	status, err := s.traktPost(ctx, app, userID, link, "/sync/history", historyBody(videos), &res)
 	switch {
 	case err != nil:
 		s.warn(ctx, "scrobble: trakt /sync/history", "user_id", userID, "err", err)

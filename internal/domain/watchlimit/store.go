@@ -25,6 +25,7 @@ const maxTickSeconds = 30
 type Store struct {
 	db   *pgxpool.Pool
 	zone func(ctx context.Context) *time.Location // nil = the process zone
+	now  func() time.Time                         // nil = this computer's clock
 }
 
 // NewStore builds a Store over the read-write pool.
@@ -39,11 +40,21 @@ func (s *Store) WithZone(zone func(ctx context.Context) *time.Location) *Store {
 	return s
 }
 
+// WithClock has Now go by another clock: an outpost's own one can be wrong, and then a
+// child could watch at night.
+func (s *Store) WithClock(now func() time.Time) *Store {
+	s.now = now
+	return s
+}
+
 // Now is the current time in the household zone. Every gate takes its "now"
 // from here, so Evaluate reads the allowed hours and LocalDay picks the usage
 // row's date in that zone: both use the location of the time they are given.
 func (s *Store) Now(ctx context.Context) time.Time {
 	now := time.Now()
+	if s.now != nil {
+		now = s.now()
+	}
 	if s.zone != nil {
 		if loc := s.zone(ctx); loc != nil {
 			return now.In(loc)
@@ -115,14 +126,16 @@ func (s *Store) SetPolicy(ctx context.Context, userID uuid.UUID, p Policy) error
 }
 
 // TodayUsageSeconds returns the active watch seconds accumulated for the given
-// local day. A missing row is 0.
+// local day, here and on the outposts (on an outpost: also on the main server). A
+// missing row is 0.
 func (s *Store) TodayUsageSeconds(ctx context.Context, userID uuid.UUID, day time.Time) (int, error) {
 	var sec int
 	// Same effective owner as GetPolicy, so a household shares one daily
 	// budget and a user cannot mint a fresh allowance per profile.
 	err := s.db.QueryRow(ctx,
-		`SELECT watched_seconds FROM user_watch_usage
-		  WHERE user_id = (`+effectiveOwnerSQL+`$1) AND day = $2`,
+		`WITH owner AS (SELECT (`+effectiveOwnerSQL+`$1) AS id)
+		 SELECT COALESCE((SELECT u.watched_seconds FROM user_watch_usage u, owner WHERE u.user_id = owner.id AND u.day = $2), 0)
+		      + COALESCE((SELECT sum(e.watched_seconds) FROM watch_usage_elsewhere e, owner WHERE e.user_id = owner.id AND e.day = $2), 0)::int`,
 		userID, day).Scan(&sec)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

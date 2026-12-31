@@ -1,6 +1,8 @@
 -- Watch event queries for Phase 2 playback recording.
 
 -- name: InsertWatchEvent :one
+-- occurred_at is by this server's clock. An outpost's can be wrong, and clock_fix makes
+-- up for it; everywhere else it is 0.
 INSERT INTO watch_events (
     user_id, media_id, file_id, session_id,
     event_type, position_ms, duration_ms,
@@ -8,7 +10,7 @@ INSERT INTO watch_events (
 ) VALUES (
     @user_id, @media_id, @file_id, @session_id,
     @event_type, @position_ms, @duration_ms,
-    @client_id, @client_name, @client_ip, @decision, @occurred_at
+    @client_id, @client_name, @client_ip, @decision, sqlc.arg(occurred_at)::timestamptz + clock_fix()
 ) RETURNING id, occurred_at;
 
 -- name: GetWatchState :one

@@ -1,0 +1,468 @@
+package linkshare
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/onscreen/onscreen/internal/db/gen"
+	"github.com/onscreen/onscreen/internal/link"
+)
+
+const (
+	// diaryEvery is how often it looks for something new to send.
+	diaryEvery = 5 * time.Second
+	// askEvery is how often it asks for what is new on the main server.
+	askEvery = 20 * time.Second
+	// notedEvery is how often it stores what time it is.
+	notedEvery = time.Minute
+	// wantEvery is how often something that was watched gets a new list of what to keep.
+	wantEvery = 2 * time.Minute
+	// clockJump is a change of the clock that nobody's clock is off by just so.
+	clockJump = 2 * time.Second
+)
+
+// DiaryConfig is what a Diary needs from the rest of the server.
+type DiaryConfig struct {
+	// Online reports whether the main server can be reached right now.
+	Online func(ctx context.Context) bool
+
+	now     func() time.Time
+	running func() time.Duration
+}
+
+// Diary keeps what people watched, marked, rated and listed on an outpost the same as on
+// its main server (docs/outposts-design.md, section 7).
+//
+// It also knows what time it is. The clock of a small box can be wrong until it is on the
+// internet, and then somebody's evening would seem to have been years ago, before
+// everything else they did. So what is noted has the time of clock_now(), which goes on
+// evenly and never goes back; and when the main server can be reached again, the two
+// clocks are compared, and the times since then are put right before they are sent.
+type Diary struct {
+	s   *Syncer
+	cfg DiaryConfig
+	log *slog.Logger
+
+	mu    sync.Mutex
+	fix   time.Duration // what to add to this server's clock
+	wall  time.Time     // the clock, and how long the box had been running, at the last look
+	ran   time.Duration
+	since time.Time // times after this one were never compared with the main server's
+
+	// Only Run uses these.
+	noted    time.Time
+	compared bool
+	asked    time.Time
+	wait     time.Time // after something went wrong
+	want     bool      // a new list of what to keep would be another one
+	wanted   time.Time
+}
+
+// NewDiary builds the outpost's side of the exchange. Call Load before anything is
+// recorded.
+func NewDiary(s *Syncer, cfg DiaryConfig, log *slog.Logger) *Diary {
+	if cfg.now == nil {
+		cfg.now = time.Now
+	}
+	if cfg.running == nil {
+		cfg.running = uptime
+	}
+	return &Diary{s: s, cfg: cfg, log: log}
+}
+
+// Load reads how wrong the clock was. After a power cut it can be behind the time it
+// showed before, and then it goes on from there.
+func (d *Diary) Load(ctx context.Context) error {
+	box, err := d.s.q.GetOutpostBox(ctx)
+	if err != nil {
+		return fmt.Errorf("read what this outpost remembers: %w", err)
+	}
+	d.mu.Lock()
+	d.wall, d.ran = d.cfg.now(), d.cfg.running()
+	d.fix = box.ClockFix
+	// It was noted once a minute, so it can have been that much later when it stopped.
+	if at := d.wall.Add(d.fix); box.ClockAt.Valid && at.Before(box.ClockAt.Time) {
+		d.fix += box.ClockAt.Time.Add(notedEvery).Sub(at)
+		d.log.WarnContext(ctx, "outpost: the clock is behind, so it goes on from the last known time", "clock", d.wall, "last", box.ClockAt.Time)
+	}
+	d.since = d.wall.Add(d.fix)
+	d.mu.Unlock()
+	return d.note(ctx)
+}
+
+// Now is what time it is, as far as this outpost knows.
+func (d *Diary) Now() time.Time {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.cfg.now().Add(d.fix)
+}
+
+func (d *Diary) note(ctx context.Context) error {
+	d.mu.Lock()
+	fix, at := d.fix, d.wall.Add(d.fix)
+	d.mu.Unlock()
+	d.noted = at
+	return d.s.q.SaveOutpostClock(ctx, gen.SaveOutpostClockParams{Fix: fix, At: pgtype.Timestamptz{Time: at, Valid: true}})
+}
+
+// lookAtClock notices when the clock was set. The time goes on as before, until the main
+// server says what it really is.
+func (d *Diary) lookAtClock(ctx context.Context) {
+	d.mu.Lock()
+	wall, ran := d.cfg.now(), d.cfg.running()
+	jump := wall.Round(0).Sub(d.wall.Round(0)) - (ran - d.ran)
+	d.wall, d.ran = wall, ran
+	set := jump.Abs() >= clockJump
+	if set {
+		d.fix -= jump
+	}
+	at := wall.Add(d.fix)
+	d.mu.Unlock()
+	if set {
+		d.log.InfoContext(ctx, "outpost: the clock was set", "by", jump.Round(time.Second))
+		d.compared = false
+	}
+	if set || at.Sub(d.noted) >= notedEvery {
+		if err := d.note(ctx); err != nil {
+			d.warn(ctx, "note the time", err)
+		}
+	}
+}
+
+// compare puts this outpost's time right by the main server's, and with it the times of
+// what was noted since they were last compared. took is how long the answer took.
+func (d *Diary) compare(ctx context.Context, theirs time.Time, took time.Duration) error {
+	d.mu.Lock()
+	wall := d.cfg.now()
+	off := theirs.Add(took / 2).Sub(wall.Add(d.fix))
+	since := d.since
+	if off.Abs() < max(clockJump, took) {
+		d.since = wall.Add(d.fix)
+		d.mu.Unlock()
+		d.compared = true
+		return nil
+	}
+	// From here on, so that what is noted meanwhile is right already.
+	d.fix += off
+	d.wall, d.ran = wall, d.cfg.running()
+	fix, at := d.fix, wall.Add(d.fix)
+	d.since = at
+	d.mu.Unlock()
+	err := pgx.BeginFunc(ctx, d.s.pool, func(tx pgx.Tx) error {
+		if err := d.s.q.WithTx(tx).SaveOutpostClock(ctx, gen.SaveOutpostClockParams{Fix: fix, At: pgtype.Timestamptz{Time: at, Valid: true}}); err != nil {
+			return err
+		}
+		return moveTimes(ctx, tx, since, off)
+	})
+	if err != nil {
+		d.mu.Lock()
+		d.fix -= off
+		d.since = since
+		d.mu.Unlock()
+		return fmt.Errorf("put the times right: %w", err)
+	}
+	d.compared, d.noted = true, at
+	d.log.InfoContext(ctx, "outpost: the clock was off, and what was watched meanwhile has the right time now", "by", off.Round(time.Second))
+	return nil
+}
+
+// moveTimes moves what was noted here since a time, and not sent yet.
+func moveTimes(ctx context.Context, tx pgx.Tx, since time.Time, by time.Duration) error {
+	if _, err := tx.Exec(ctx, `SELECT set_config('onscreen.taking_over', 'on', true)`); err != nil {
+		return err
+	}
+	for _, sql := range []string{
+		`UPDATE watch_progress SET last_event_at = last_event_at + CASE WHEN last_event_at >= $1 THEN $2::interval ELSE '0' END,
+		        last_completed_at = last_completed_at + CASE WHEN last_completed_at >= $1 THEN $2::interval ELSE '0' END,
+		        marked_at = marked_at + CASE WHEN marked_at >= $1 THEN $2::interval ELSE '0' END
+		 WHERE last_event_at >= $1 OR last_completed_at >= $1 OR marked_at >= $1`,
+		// After it: the trigger there puts how far somebody is at the time of their events.
+		`UPDATE watch_events SET occurred_at = occurred_at + $2::interval WHERE occurred_at >= $1`,
+		`UPDATE continue_watching_dismissals SET dismissed_at = dismissed_at + $2::interval WHERE dismissed_at >= $1`,
+		`UPDATE personal_changes SET changed_at = changed_at + $2::interval WHERE changed_at >= $1 AND (seq IS NULL OR seq > (SELECT history_sent FROM outpost_box))`,
+	} {
+		if _, err := tx.Exec(ctx, sql, since, by); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(ctx, `SELECT set_config('onscreen.taking_over', '', true)`)
+	return err
+}
+
+func (d *Diary) warn(ctx context.Context, what string, err error) {
+	if ctx.Err() == nil {
+		d.log.WarnContext(ctx, "outpost: "+what, "err", err)
+	}
+}
+
+// Run exchanges what is new for as long as the server runs.
+func (d *Diary) Run(ctx context.Context) {
+	t := time.NewTicker(diaryEvery)
+	defer t.Stop()
+	for {
+		d.tick(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (d *Diary) tick(ctx context.Context) {
+	d.lookAtClock(ctx)
+	if !d.cfg.Online(ctx) {
+		d.compared, d.wait = false, time.Time{}
+		return
+	}
+	if d.want && time.Since(d.wanted) >= wantEvery {
+		d.want, d.wanted = false, time.Now()
+		d.s.look(everyLink)
+	}
+	if time.Now().Before(d.wait) {
+		return
+	}
+	if d.compared && time.Since(d.asked) < askEvery {
+		fresh, err := d.s.q.AnyNewChanges(ctx)
+		if err != nil {
+			d.warn(ctx, "look for something new to send", err)
+			return
+		}
+		if !fresh {
+			return
+		}
+	}
+	d.asked = time.Now()
+	if err := d.exchange(ctx); err != nil {
+		d.wait = time.Now().Add(time.Minute)
+		if !errors.Is(err, link.ErrNotConnected) {
+			d.warn(ctx, "exchange with the main server what was watched", err)
+		}
+	}
+}
+
+// ask makes one request, and has a look at the main server's clock.
+func (d *Diary) ask(ctx context.Context, p link.Peer, req historyRequest) (historyReply, error) {
+	var out historyReply
+	start := d.cfg.running()
+	if _, err := d.s.ask(ctx, p.ID, http.MethodPost, pathHistory, req, &out, 8<<20); err != nil {
+		return out, err
+	}
+	if out.Now.Year() < 2020 {
+		return out, errBadData
+	}
+	return out, d.compare(ctx, out.Now, d.cfg.running()-start)
+}
+
+// exchange sends what is new here, and takes over what is new on the main server.
+func (d *Diary) exchange(ctx context.Context) error {
+	peers, err := d.s.links.Peers(ctx)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(peers, func(p link.Peer) bool { return p.Kind == link.KindMain && p.Status == link.StatusActive })
+	if i < 0 {
+		return nil
+	}
+	p := peers[i]
+	if !d.compared { // before anything is sent
+		if _, err := d.ask(ctx, p, historyRequest{}); err != nil {
+			return err
+		}
+	}
+	home, err := d.s.q.ListOutpostPeople(ctx)
+	if err != nil {
+		return err
+	}
+	if len(home) == 0 { // it was connected a moment ago
+		return nil
+	}
+	people := make([]uuid.UUID, len(home))
+	for i, h := range home {
+		people[i] = h.UserID
+	}
+	known, err := d.s.q.CountAskedAbout(ctx)
+	if err != nil {
+		return err
+	}
+	if known == 0 {
+		from := int64(-1)
+		in, err := d.ask(ctx, p, historyRequest{After: &from})
+		if err != nil {
+			return err
+		}
+		if err := d.s.q.BeginHistory(ctx, gen.BeginHistoryParams{Heard: in.Next, LinkID: p.ID}); err != nil {
+			return err
+		}
+	}
+	for more := true; more; {
+		if more, err = d.swap(ctx, p, people); err != nil {
+			return err
+		}
+	}
+	who, err := d.s.q.ListPeopleToAskAbout(ctx)
+	if err != nil {
+		return err
+	}
+	for _, person := range who {
+		if err := d.about(ctx, p, people, historyRequest{About: &person}); err != nil {
+			return err
+		}
+		if err := d.s.q.AskedAbout(ctx, person); err != nil {
+			return err
+		}
+	}
+	for {
+		titles, err := d.s.q.ListTitlesToAskAbout(ctx, gen.ListTitlesToAskAboutParams{LinkID: p.ID, Most: aboutTitles})
+		if err != nil || len(titles) == 0 {
+			return err
+		}
+		req := historyRequest{Titles: make([]uuid.UUID, len(titles))}
+		here := make([]uuid.UUID, len(titles))
+		for i, t := range titles {
+			req.Titles[i], here[i] = t.RemoteID, t.ItemID
+		}
+		if err := d.about(ctx, p, people, req); err != nil {
+			return err
+		}
+		if err := d.s.q.AskedAboutTitles(ctx, here); err != nil {
+			return err
+		}
+	}
+}
+
+// thereCalled is what the main server calls a title. One that isn't in the catalog any
+// more can still be on the disk.
+const thereCalled = `COALESCE((SELECT x.remote_id FROM link_items x JOIN libraries l ON l.id = x.library_id AND l.link_id = $1 WHERE x.item_id = k.title_id),
+	(SELECT x.remote_id FROM outpost_titles x WHERE x.item_id = k.title_id))`
+
+// swap sends some of what is new here for some of what is new there, and reports whether
+// there is more.
+func (d *Diary) swap(ctx context.Context, p link.Peer, people []uuid.UUID) (bool, error) {
+	box, err := d.s.q.GetOutpostBox(ctx)
+	if err != nil {
+		return false, err
+	}
+	req := historyRequest{After: &box.HistoryHeard}
+	sent, more := box.HistorySent, false
+	if err := pgx.BeginFunc(ctx, d.s.pool, func(tx pgx.Tx) error {
+		last, err := numberChanges(ctx, tx)
+		if err != nil {
+			return err
+		}
+		cs, seqs, err := readChanges(ctx, tx, "", changesSince, thereCalled, p.ID, people, box.HistorySent, maxChanges)
+		if err != nil {
+			return err
+		}
+		if n := len(cs); n < maxChanges {
+			sent = last
+		} else {
+			sent, more = seqs[n-1], true
+		}
+		for _, c := range cs {
+			if !c.nothing() {
+				c.Title = c.theirs
+				req.Changes = append(req.Changes, c)
+			}
+		}
+		req.Used, err = usedHere(ctx, tx, people, nil)
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read what is new: %w", err)
+	}
+	in, err := d.ask(ctx, p, req)
+	if err != nil {
+		return false, err
+	}
+	if in.Again {
+		d.log.InfoContext(ctx, "outpost: the main server was restored from a backup, so all that was watched is compared again")
+		return true, d.s.q.RepeatHistory(ctx, in.Next)
+	}
+	if slices.ContainsFunc(req.Changes, change.matters) {
+		d.want = true
+	}
+	return more || in.More, d.take(ctx, p, people, in, func(ctx context.Context, tx pgx.Tx) error {
+		if err := takeUsed(ctx, tx, p.ID, people, in.Used); err != nil {
+			return err
+		}
+		return d.s.q.WithTx(tx).SaveHistoryPlace(ctx, gen.SaveHistoryPlaceParams{Sent: sent, Heard: max(in.Next, box.HistoryHeard)})
+	})
+}
+
+// matters reports whether something else is to be kept because of it.
+func (c change) matters() bool {
+	switch c.Kind {
+	case kindFavorite, kindRating:
+		return false
+	case kindProgress: // a mark. When somebody stops playing, there is an event too.
+		return c.Marked != nil && c.At.Sub(*c.Marked) < time.Minute
+	}
+	return true
+}
+
+// about asks for all there is about somebody, or about some titles.
+func (d *Diary) about(ctx context.Context, p link.Peer, people []uuid.UUID, req historyRequest) error {
+	for {
+		in, err := d.ask(ctx, p, req)
+		if err != nil {
+			return err
+		}
+		if err := d.take(ctx, p, people, in, nil); err != nil {
+			return err
+		}
+		if !in.More || in.To == nil || req.From != nil && *in.To == *req.From {
+			return nil
+		}
+		req.From = in.To
+	}
+}
+
+// take stores what the main server says. Titles that aren't here are asked about when
+// they come.
+func (d *Diary) take(ctx context.Context, p link.Peer, people []uuid.UUID, in historyReply, also func(ctx context.Context, tx pgx.Tx) error) error {
+	cs := cleanChanges(in.Changes, d.Now().Add(time.Minute))
+	var titles []uuid.UUID
+	for _, c := range cs {
+		if c.Title != uuid.Nil {
+			titles = append(titles, c.Title)
+		}
+	}
+	rows, err := d.s.q.ListTitlesHere(ctx, gen.ListTitlesHereParams{LinkID: p.ID, Ids: titles})
+	if err != nil {
+		return err
+	}
+	here := make(map[uuid.UUID]uuid.UUID, len(rows))
+	for _, r := range rows {
+		here[r.RemoteID] = r.ItemID
+	}
+	cs = slices.DeleteFunc(cs, func(c change) bool {
+		_, ok := here[c.Title]
+		return !slices.Contains(people, c.Person) || c.Title != uuid.Nil && !ok
+	})
+	for i := range cs {
+		if cs[i].Title != uuid.Nil {
+			cs[i].Title = here[cs[i].Title]
+		}
+	}
+	if err := pgx.BeginFunc(ctx, d.s.pool, func(tx pgx.Tx) error {
+		if _, err := takeOver(ctx, tx, cs, false); err != nil || also == nil {
+			return err
+		}
+		return also(ctx, tx)
+	}); err != nil {
+		return fmt.Errorf("take over what the main server says: %w", err)
+	}
+	return nil
+}
+
+var started = time.Now()

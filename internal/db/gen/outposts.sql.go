@@ -138,7 +138,7 @@ func (q *Queries) ForgetPassword(ctx context.Context, userID uuid.UUID) error {
 }
 
 const getOutpostPerson = `-- name: GetOutpostPerson :one
-SELECT p.user_id, p.caretaker, p.password_tag, p.pin_tag FROM outpost_people p WHERE p.user_id = $1
+SELECT p.user_id, p.caretaker, p.password_tag, p.pin_tag, p.history_at FROM outpost_people p WHERE p.user_id = $1
 `
 
 func (q *Queries) GetOutpostPerson(ctx context.Context, userID uuid.UUID) (OutpostPerson, error) {
@@ -149,6 +149,7 @@ func (q *Queries) GetOutpostPerson(ctx context.Context, userID uuid.UUID) (Outpo
 		&i.Caretaker,
 		&i.PasswordTag,
 		&i.PinTag,
+		&i.HistoryAt,
 	)
 	return i, err
 }
@@ -206,20 +207,21 @@ func (q *Queries) LimitOutpostUser(ctx context.Context, arg LimitOutpostUserPara
 
 const listOutpostPeople = `-- name: ListOutpostPeople :many
 
-SELECT p.user_id, p.caretaker, p.password_tag, p.pin_tag, u.username, u.parent_user_id, u.max_content_rating, (u.password_hash IS NOT NULL)::boolean AS has_password
+SELECT p.user_id, p.caretaker, p.password_tag, p.pin_tag, p.history_at, u.username, u.parent_user_id, u.max_content_rating, (u.password_hash IS NOT NULL)::boolean AS has_password
 FROM outpost_people p JOIN users u ON u.id = p.user_id
 ORDER BY u.parent_user_id NULLS FIRST, u.username
 `
 
 type ListOutpostPeopleRow struct {
-	UserID           uuid.UUID   `json:"user_id"`
-	Caretaker        bool        `json:"caretaker"`
-	PasswordTag      string      `json:"password_tag"`
-	PinTag           string      `json:"pin_tag"`
-	Username         string      `json:"username"`
-	ParentUserID     pgtype.UUID `json:"parent_user_id"`
-	MaxContentRating *string     `json:"max_content_rating"`
-	HasPassword      bool        `json:"has_password"`
+	UserID           uuid.UUID          `json:"user_id"`
+	Caretaker        bool               `json:"caretaker"`
+	PasswordTag      string             `json:"password_tag"`
+	PinTag           string             `json:"pin_tag"`
+	HistoryAt        pgtype.Timestamptz `json:"history_at"`
+	Username         string             `json:"username"`
+	ParentUserID     pgtype.UUID        `json:"parent_user_id"`
+	MaxContentRating *string            `json:"max_content_rating"`
+	HasPassword      bool               `json:"has_password"`
 }
 
 // On an outpost: the people of its household, and who may see which title. What the
@@ -241,6 +243,7 @@ func (q *Queries) ListOutpostPeople(ctx context.Context) ([]ListOutpostPeopleRow
 			&i.Caretaker,
 			&i.PasswordTag,
 			&i.PinTag,
+			&i.HistoryAt,
 			&i.Username,
 			&i.ParentUserID,
 			&i.MaxContentRating,

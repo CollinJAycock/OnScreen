@@ -42,6 +42,8 @@ type linkDeps struct {
 	pairing  linkshare.Pairing
 	// files is what outposts copy from.
 	files linkshare.Files
+	// history is where what people watch on them goes.
+	history linkshare.History
 	// ended is told whose streams have to end, on an outpost.
 	ended  func(ctx context.Context, people []uuid.UUID)
 	logger *slog.Logger
@@ -108,7 +110,7 @@ func buildLinks(ctx context.Context, d linkDeps) links {
 			}
 		}
 		return nil
-	}, told, []byte(d.cfg.SecretKey), d.logger).WithAccounts(d.accounts, d.pairing).WithFiles(d.files)
+	}, told, []byte(d.cfg.SecretKey), d.logger).WithAccounts(d.accounts, d.pairing).WithFiles(d.files).WithHistory(d.history)
 
 	shared := link.SharedStatus{KV: d.kv}
 	mgr := link.New(link.Config{

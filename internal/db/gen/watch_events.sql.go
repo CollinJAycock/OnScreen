@@ -136,7 +136,7 @@ INSERT INTO watch_events (
 ) VALUES (
     $1, $2, $3, $4,
     $5, $6, $7,
-    $8, $9, $10, $11, $12
+    $8, $9, $10, $11, $12::timestamptz + clock_fix()
 ) RETURNING id, occurred_at
 `
 
@@ -161,6 +161,8 @@ type InsertWatchEventRow struct {
 }
 
 // Watch event queries for Phase 2 playback recording.
+// occurred_at is by this server's clock. An outpost's can be wrong, and clock_fix makes
+// up for it; everywhere else it is 0.
 func (q *Queries) InsertWatchEvent(ctx context.Context, arg InsertWatchEventParams) (InsertWatchEventRow, error) {
 	row := q.db.QueryRow(ctx, insertWatchEvent,
 		arg.UserID,
