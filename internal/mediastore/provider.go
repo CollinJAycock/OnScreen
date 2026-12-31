@@ -20,8 +20,9 @@ import (
 // happen per stream request; the read-lock is uncontended except during the
 // rare Set.
 type Provider struct {
-	mu  sync.RWMutex
-	cur Store
+	mu     sync.RWMutex
+	cur    Store
+	remote Remote // files on linked servers; see WithRemote
 
 	// presignBehindCDN lets ClientURL presign client URLs for a backend
 	// that has a CDN base (see ClientPresigns); env S3_CLIENT_PRESIGN.
@@ -89,16 +90,30 @@ func IsLocal(s Store) bool {
 
 // Open implements Store.
 func (p *Provider) Open(ctx context.Context, key string) (io.ReadSeekCloser, error) {
+	if r, err := p.remoteFor(key); err != nil {
+		return nil, err
+	} else if r != nil {
+		return r.Open(ctx, key)
+	}
 	return p.current().Open(ctx, key)
 }
 
 // Stat implements Store.
 func (p *Provider) Stat(ctx context.Context, key string) (FileInfo, error) {
+	if r, err := p.remoteFor(key); err != nil {
+		return FileInfo{}, err
+	} else if r != nil {
+		return r.Stat(ctx, key)
+	}
 	return p.current().Stat(ctx, key)
 }
 
-// SignedURL implements Store.
+// SignedURL implements Store. There is none for a file on a linked server: Input gives
+// an address that only this computer can use.
 func (p *Provider) SignedURL(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	if IsRemote(key) {
+		return "", nil
+	}
 	return p.current().SignedURL(ctx, key, ttl)
 }
 
@@ -106,6 +121,9 @@ func (p *Provider) SignedURL(ctx context.Context, key string, ttl time.Duration)
 // may presign for clients (ClientPresigns); otherwise "" (stream through the
 // app), never its SignedURL.
 func (p *Provider) PresignedURL(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	if IsRemote(key) {
+		return "", nil
+	}
 	return ClientURL(ctx, p, key, ttl)
 }
 

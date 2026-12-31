@@ -1,0 +1,383 @@
+//go:build integration
+
+package linkshare
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/onscreen/onscreen/internal/link"
+	"github.com/onscreen/onscreen/internal/mediastore"
+)
+
+// cinema is an outpost, or another admin's server, that plays from the other one.
+type cinema struct {
+	*box
+	p     *Player
+	store *mediastore.Provider
+	loose *loose
+
+	mu      sync.Mutex
+	playing map[string]bool // what the main server shows as playing
+	stopped map[uuid.UUID]bool
+}
+
+// loose is a connection that breaks.
+type loose struct {
+	Conn
+	mu     sync.Mutex
+	after  int  // bytes after which it breaks; 0: it doesn't
+	silent bool // it says nothing then, until somebody looks
+	down   bool
+	looked int
+	hung   []chan struct{}
+}
+
+func (l *loose) Do(ctx context.Context, id uuid.UUID, method, path string, h http.Header, body io.Reader) (*http.Response, error) {
+	l.mu.Lock()
+	down, after, silent := l.down, l.after, l.silent
+	l.mu.Unlock()
+	if down {
+		return nil, link.ErrNotConnected
+	}
+	res, err := l.Conn.Do(ctx, id, method, path, h, body)
+	if err != nil || after == 0 || method == http.MethodHead {
+		return res, err
+	}
+	hung := make(chan struct{})
+	l.mu.Lock()
+	l.hung = append(l.hung, hung)
+	l.mu.Unlock()
+	res.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(io.LimitReader(res.Body, int64(after)), readerFunc(func([]byte) (int, error) {
+		if silent {
+			select {
+			case <-hung:
+			case <-ctx.Done():
+			}
+		}
+		return 0, errors.New("the connection broke")
+	})), res.Body}
+	return res, nil
+}
+
+func (l *loose) Check(context.Context, uuid.UUID) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.looked++
+	l.silent = false
+	for _, h := range l.hung {
+		close(h)
+	}
+	l.hung = nil
+}
+
+func newCinema(t *testing.T, kind string) *cinema {
+	t.Helper()
+	c := &cinema{box: newBox(t, "movie", 100*mb), playing: map[string]bool{}, stopped: map[uuid.UUID]bool{}}
+	if kind != link.KindOutpost { // another admin's server
+		c.exec(c.rig.b, `UPDATE links SET kind = 'server'`)
+		c.exec(c.rig.a, `UPDATE links SET kind = 'server'`)
+		c.wire.peer.Kind = kind
+		c.share("")
+	}
+	c.wire.share.WithWatching(Watching{
+		Playing: func(_ link.Peer, viewer, item, _ uuid.UUID, _ string) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.playing[viewer.String()+" "+item.String()] = true
+		},
+		Stopped: func(_ context.Context, viewer, _ uuid.UUID) bool {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			return c.stopped[viewer]
+		},
+	})
+	c.loose = &loose{Conn: c.sync.conn}
+	c.p = NewPlayer(c.loose, nil, c.sync.log)
+	serve, err := c.p.Listen(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	go serve()
+	c.store = mediastore.NewProvider(nil).WithRemote(c.p)
+	return c
+}
+
+// key is a film's path on the side that plays it.
+func (c *cinema) key(film uuid.UUID) string {
+	c.t.Helper()
+	return "link://" + c.linkA.String() + "/" + query[uuid.UUID](c.t, c.rig.b, `SELECT id FROM media_files WHERE media_item_id = $1`, film).String()
+}
+
+func (c *cinema) original(film uuid.UUID) []byte {
+	c.t.Helper()
+	b, err := os.ReadFile(query[string](c.t, c.rig.b, `SELECT file_path FROM media_files WHERE media_item_id = $1`, film))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return b
+}
+
+func (c *cinema) as(who string) context.Context { return WithViewer(c.t.Context(), c.people[who]) }
+
+// Somebody plays a film that is on the other server: every byte is the same, wherever they
+// seek, and whatever happens to the connection.
+func TestPlay_OverABrokenLink(t *testing.T) {
+	t.Parallel()
+	c := newCinema(t, link.KindOutpost)
+	film := c.film("Alien", 3*mb, "")
+	want := c.original(film)
+	for name, set := range map[string]func(){
+		"a good connection":            func() { c.loose.after = 0 },
+		"one that breaks all the time": func() { c.loose.after = 300_000 },
+		"one that dies in silence":     func() { c.loose.after, c.loose.silent = 2*mb, true },
+	} {
+		c.loose.mu.Lock()
+		set()
+		c.loose.looked = 0
+		c.loose.mu.Unlock()
+		f, err := c.store.Open(c.as("anna"), c.key(film))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		start := time.Now()
+		got, err := io.ReadAll(f)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s: %d bytes of %d, %v", name, len(got), len(want), err)
+		}
+		if took := time.Since(start); took > silence+4*time.Second {
+			t.Errorf("%s: it took %s", name, took)
+		}
+		for range 30 {
+			at := rand.IntN(len(want)) //nolint:gosec // a test
+			if _, err := f.Seek(int64(at), io.SeekStart); err != nil {
+				t.Fatal(err)
+			}
+			b := make([]byte, min(50_000, len(want)-at))
+			if _, err := io.ReadFull(f, b); err != nil || !bytes.Equal(b, want[at:at+len(b)]) {
+				t.Errorf("%s: from %d: %v", name, at, err)
+			}
+		}
+		_ = f.Close()
+	}
+
+	// Gone for a while, in the middle of it.
+	c.loose.after = 1 * mb
+	f, err := c.store.Open(c.as("anna"), c.key(film))
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(1500*time.Millisecond, func() {
+		c.loose.mu.Lock()
+		defer c.loose.mu.Unlock()
+		c.loose.down, c.loose.after = false, 0
+	})
+	head := make([]byte, mb)
+	if _, err := io.ReadFull(f, head); err != nil {
+		t.Fatal(err)
+	}
+	c.loose.mu.Lock()
+	c.loose.down = true
+	c.loose.mu.Unlock()
+	rest, err := io.ReadAll(f)
+	if err != nil || !bytes.Equal(append(head, rest...), want) {
+		t.Errorf("after a second and a half without the other server: %d bytes, %v", len(head)+len(rest), err)
+	}
+	if !c.p.Busy() {
+		t.Error("nobody notices that something is playing")
+	}
+
+	// Replaced while somebody watches it: nothing of the new one is mixed in.
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	c.file(film, 3*mb+1)
+	if b, err := io.ReadAll(f); err == nil || len(b) > 0 {
+		t.Errorf("another film: %d bytes, %v", len(b), err)
+	}
+}
+
+// Everybody of a household gets what they may see, as of now. Another admin's server gets
+// what is shared with it, so many at a time.
+func TestPlay_OnlyWhatTheyMay(t *testing.T) {
+	t.Parallel()
+	c := newCinema(t, link.KindOutpost)
+	film := c.film("Alien", mb, "content_rating = 'R'")
+	try := func(who string, film uuid.UUID) error {
+		f, err := c.store.Open(c.as(who), c.key(film))
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		_, err = f.Read(make([]byte, 10))
+		return err
+	}
+	if err := try("anna", film); err != nil {
+		t.Errorf("anna: %v", err)
+	}
+	for _, who := range []string{"kid", "stranger"} {
+		if err := try(who, film); !errors.Is(err, mediastore.ErrNotFound) {
+			t.Errorf("%s gets a film that they may not see: %v", who, err)
+		}
+	}
+	if f, err := c.store.Open(c.t.Context(), c.key(film)); err == nil {
+		_ = f.Close()
+		t.Error("nobody in particular gets a film")
+	}
+	c.mu.Lock()
+	if !c.playing[c.people["anna"].String()+" "+film.String()] || len(c.playing) != 1 {
+		t.Errorf("shown as playing: %v", c.playing)
+	}
+	// Its admin stops it.
+	c.stopped[c.people["anna"]] = true
+	c.mu.Unlock()
+	var refused *mediastore.RefusedError
+	if err := try("anna", film); !errors.As(err, &refused) || refused.Reason != mediastore.RefusedStopped {
+		t.Errorf("stopped: %v", err)
+	}
+	c.mu.Lock()
+	clear(c.stopped)
+	c.mu.Unlock()
+	c.loose.down = true
+	clear(c.p.facts)
+	if err := try("anna", film); !errors.Is(err, mediastore.ErrOffline) {
+		t.Errorf("without a connection: %v", err)
+	}
+	c.loose.down = false
+	c.exec(c.rig.b, `DELETE FROM link_accounts WHERE user_id = $1`, c.people["anna"])
+	clear(c.p.facts)
+	clear(c.wire.share.readers(c.wire.peer).may) // 20 seconds later
+	if err := try("anna", film); !errors.Is(err, mediastore.ErrNotFound) {
+		t.Errorf("no longer of the household: %v", err)
+	}
+	for _, key := range []string{"link://x/y", "/etc/passwd", "link://" + uuid.NewString() + "/../" + uuid.NewString()} {
+		if _, err := c.p.Open(c.as("anna"), key); !errors.Is(err, mediastore.ErrNotFound) {
+			t.Errorf("%s: %v", key, err)
+		}
+	}
+}
+
+func TestPlay_LimitsOfAnotherAdmin(t *testing.T) {
+	t.Parallel()
+	c := newCinema(t, link.KindServer)
+	films := []uuid.UUID{c.film("Alien", mb, ""), c.film("Brazil", mb, ""), c.film("Clue", mb, "")}
+	watch := func(viewer uuid.UUID, film uuid.UUID) error {
+		f, err := c.store.Open(WithViewer(t.Context(), viewer), c.key(film))
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		_, err = f.Read(make([]byte, 10))
+		return err
+	}
+	one, two, three := uuid.New(), uuid.New(), uuid.New()
+	for i, v := range []uuid.UUID{one, two} {
+		if err := watch(v, films[i]); err != nil {
+			t.Errorf("viewer %d: %v", i, err)
+		}
+	}
+	var refused *mediastore.RefusedError
+	if err := watch(three, films[2]); !errors.As(err, &refused) || refused.Reason != mediastore.RefusedStreams {
+		t.Errorf("a third one: %v", err)
+	}
+	if err := watch(one, films[0]); err != nil {
+		t.Errorf("the first one goes on: %v", err)
+	}
+	c.exec(c.rig.b, `UPDATE links SET max_streams = 3`)
+	if err := watch(three, films[2]); err != nil {
+		t.Errorf("when three may: %v", err)
+	}
+	// As fast as the admin says, and no faster.
+	c.exec(c.rig.b, `UPDATE links SET max_kbps = 4000`)
+	c.wire.share.readers(c.wire.peer).pace.at = time.Time{}
+	f, err := c.store.Open(WithViewer(t.Context(), one), c.key(films[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	start := time.Now()
+	if n, err := io.Copy(io.Discard, f); err != nil || n != mb {
+		t.Errorf("%d bytes, %v", n, err)
+	}
+	if took := time.Since(start); took < 1500*time.Millisecond || took > 5*time.Second {
+		t.Errorf("1 MB at 4 Mbit/s took %s", took)
+	}
+}
+
+// ffmpeg reads through an address that only this computer can reach, and never gets a
+// playlist, whatever the other server sends.
+func TestPlay_ForFFmpeg(t *testing.T) {
+	t.Parallel()
+	c := newCinema(t, link.KindOutpost)
+	film := c.film("Alien", 2*mb, "")
+	want := c.original(film)
+	u, err := mediastore.Input(c.as("anna"), c.store, c.key(film))
+	if err != nil || !strings.HasPrefix(u, "http://127.0.0.1:") || !c.p.IsAddress(u) {
+		t.Fatalf("%q, %v", u, err)
+	}
+	get := func(u, span string) (int, []byte, http.Header) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if span != "" {
+			req.Header.Set("Range", span)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res.StatusCode, b, res.Header
+	}
+	for span, part := range map[string][]byte{"": want, "bytes=0-": want, "bytes=100-199": want[100:200], "bytes=2000000-": want[2000000:], "bytes=-50": want[len(want)-50:], "bytes=2097000-9999999": want[2097000:]} {
+		code, b, h := get(u, span)
+		if (code != 206 && span != "") || (code != 200 && span == "") || sha256.Sum256(b) != sha256.Sum256(part) || h.Get("Content-Length") != fmt.Sprint(len(part)) {
+			t.Errorf("%q: %d, %d bytes, want %d, %v", span, code, len(b), len(part), h)
+		}
+	}
+	for _, span := range []string{"bytes=9999999-", "bytes=5-2", "bytes=a-b", "bytes=0-1,5-9", "lines=1-2"} {
+		if code, _, _ := get(u, span); code != http.StatusRequestedRangeNotSatisfiable {
+			t.Errorf("%q: %d", span, code)
+		}
+	}
+	if code, _, _ := get(strings.Replace(u, c.people["anna"].String(), c.people["stranger"].String(), 1), ""); code != http.StatusNotFound {
+		t.Errorf("for somebody else: %d", code)
+	}
+	host, rest, _ := strings.Cut(strings.TrimPrefix(u, "http://"), "/")
+	_, rest, _ = strings.Cut(rest, "/")
+	if code, _, _ := get("http://"+host+"/"+strings.Repeat("0", 64)+"/"+rest, ""); code != http.StatusNotFound {
+		t.Errorf("without the secret: %d", code)
+	}
+
+	// The other server sends a playlist, but only to whoever starts at the beginning.
+	path := query[string](t, c.rig.b, `SELECT file_path FROM media_files WHERE media_item_id = $1`, film)
+	for name, evil := range map[string]string{"HLS": "#EXTM3U\n#EXTINF:1,\nhttp://127.0.0.1/admin\n", "DASH": "<?xml version=\"1.0\"?>\n<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"></MPD>", "a list of files": "ffconcat version 1.0\nfile /etc/passwd\n"} {
+		if err := os.WriteFile(path, []byte(evil), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c.exec(c.rig.b, `UPDATE media_files SET file_size = $2 WHERE media_item_id = $1`, film, len(evil))
+		clear(c.p.facts)
+		if code, b, _ := get(u, "bytes=0-"); code != http.StatusForbidden || strings.Contains(string(b), "passwd") {
+			t.Errorf("%s: %d %q", name, code, b)
+		}
+	}
+}

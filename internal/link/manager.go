@@ -366,6 +366,39 @@ func (m *Manager) Do(ctx context.Context, id uuid.UUID, method, path string, hea
 	return c.cc.RoundTrip(req)
 }
 
+// checkAnswer is how long a connection has to answer Check. Even on a slow line that is
+// full of video, a ping gets through in less.
+const checkAnswer = 5 * time.Second
+
+// Check looks whether a peer still answers on the connection that Do uses. If not, both
+// are closed, so that it connects again at once: noticing that by itself takes up to 40
+// seconds, and somebody is waiting for their film.
+func (m *Manager) Check(ctx context.Context, id uuid.UUID) {
+	m.mu.Lock()
+	var p *peerState
+	for _, q := range m.peers {
+		if q.snapshot().ID == id {
+			p = q
+		}
+	}
+	m.mu.Unlock()
+	if p == nil || !p.checking.TryLock() {
+		return
+	}
+	defer p.checking.Unlock()
+	c := p.outgoing()
+	if c == nil {
+		return
+	}
+	at := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, checkAnswer)
+	defer cancel()
+	if err := c.cc.Ping(ctx); err != nil {
+		m.log.InfoContext(ctx, "linked servers: a connection doesn't answer any more", "server", p.snapshot().DisplayName())
+		p.hangUp(at)
+	}
+}
+
 // usableInvites is what the link port accepts right now, read from the
 // database at most every few seconds: strangers can trigger this.
 func (m *Manager) usableInvites() []OpenInvite {

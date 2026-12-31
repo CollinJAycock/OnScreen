@@ -625,3 +625,12 @@ WHERE l.link_id IS NOT NULL AND l.id IN (
         UNION ALL SELECT mi.library_id FROM media_items mi WHERE mi.id = sqlc.arg(id)::uuid
         UNION ALL SELECT mi.library_id FROM media_files f JOIN media_items mi ON mi.id = f.media_item_id WHERE f.id = sqlc.arg(id)::uuid)
 LIMIT 1;
+
+-- ── Playing ──────────────────────────────────────────────────────────────────
+
+-- name: GetLinkLimits :one
+SELECT max_streams, max_kbps FROM links WHERE id = $1;
+
+-- name: SetLinkLimits :execrows
+UPDATE links SET max_streams = sqlc.arg(max_streams), max_kbps = sqlc.arg(max_kbps), updated_at = now()
+WHERE id = sqlc.arg(id) AND kind = 'server' AND status <> 'ended';

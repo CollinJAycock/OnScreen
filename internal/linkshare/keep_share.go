@@ -32,6 +32,8 @@ type Files struct {
 	Store mediastore.Store
 	// Thumbs is the folder of a title's seek pictures.
 	Thumbs func(item uuid.UUID) string
+	// Text reads a text subtitle stream out of a file, as WebVTT.
+	Text func(ctx context.Context, file uuid.UUID, stream int) ([]byte, error)
 	// Kbps limits all outposts together, in kilobits a second. 0: no limit.
 	Kbps func(ctx context.Context) int
 	// Write saves pins and reports. It has to be the writable database.
@@ -513,35 +515,49 @@ func (s *Share) filesOf(ctx context.Context, item uuid.UUID) (keepReply, error) 
 			continue
 		}
 		k := keepFile{ID: f.ID, Size: info.Size, Ext: extOf(f.FilePath), Tag: s.fileTag(f.ID, info), Hash: *hash}
-		subs, err := s.q.ListExternalSubtitlesForFile(ctx, f.ID)
-		if err != nil {
+		if k.Subtitles, k.Offsets, err = s.subtitlesOf(ctx, f.ID); err != nil {
 			return out, err
-		}
-		for _, sub := range subs {
-			if fi, err := os.Stat(sub.StoragePath); err != nil || fi.Size() > maxExtra {
-				continue
-			}
-			k.Subtitles = append(k.Subtitles, keepSubtitle{ID: sub.ID, Language: sub.Language, Title: deref(sub.Title), Forced: sub.Forced, SDH: sub.Sdh,
-				Source: sub.Source, SourceID: deref(sub.SourceID), OffsetMS: sub.OffsetMs})
-		}
-		offsets, err := s.q.ListSubtitleStreamOffsets(ctx, []uuid.UUID{f.ID})
-		if err != nil {
-			return out, err
-		}
-		for _, o := range offsets {
-			k.Offsets = append(k.Offsets, keepOffset{o.StreamIndex, o.OffsetMs})
 		}
 		out.Files = append(out.Files, k)
 	}
+	out.Seek, err = s.seekOf(ctx, item)
+	return out, err
+}
+
+// subtitlesOf lists the subtitles beside a file, and the timing of those in it.
+func (s *Share) subtitlesOf(ctx context.Context, file uuid.UUID) (subs []keepSubtitle, offsets []keepOffset, err error) {
+	rows, err := s.q.ListExternalSubtitlesForFile(ctx, file)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, sub := range rows {
+		if fi, err := os.Stat(sub.StoragePath); err != nil || fi.Size() > maxExtra {
+			continue
+		}
+		subs = append(subs, keepSubtitle{ID: sub.ID, Language: sub.Language, Title: deref(sub.Title), Forced: sub.Forced, SDH: sub.Sdh,
+			Source: sub.Source, SourceID: deref(sub.SourceID), OffsetMS: sub.OffsetMs})
+	}
+	moved, err := s.q.ListSubtitleStreamOffsets(ctx, []uuid.UUID{file})
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, o := range moved {
+		offsets = append(offsets, keepOffset{o.StreamIndex, o.OffsetMs})
+	}
+	return subs, offsets, nil
+}
+
+// seekOf describes the pictures shown while seeking in a title; nil without any.
+func (s *Share) seekOf(ctx context.Context, item uuid.UUID) (*keepThumbs, error) {
 	seek, err := s.q.GetTrickplayStatus(ctx, item)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return out, err
+		return nil, err
 	}
-	if err == nil && seek.Status == "done" && seek.FileID.Valid && seek.SpriteCount > 0 && s.files.Thumbs != nil {
-		out.Seek = &keepThumbs{File: seek.FileID.Bytes, Sprites: seek.SpriteCount, Interval: seek.IntervalSec, Width: seek.ThumbWidth, Height: seek.ThumbHeight,
-			Cols: seek.GridCols, Rows: seek.GridRows, Chapters: deref(seek.ChapterThumbCount)}
+	if err != nil || seek.Status != "done" || !seek.FileID.Valid || seek.SpriteCount <= 0 || s.files.Thumbs == nil {
+		return nil, nil
 	}
-	return out, nil
+	return &keepThumbs{File: seek.FileID.Bytes, Sprites: seek.SpriteCount, Interval: seek.IntervalSec, Width: seek.ThumbWidth, Height: seek.ThumbHeight,
+		Cols: seek.GridCols, Rows: seek.GridRows, Chapters: deref(seek.ChapterThumbCount)}, nil
 }
 
 // fileTag is another one when a file is another one.
@@ -606,8 +622,12 @@ func (s *Share) subtitle(w http.ResponseWriter, r *http.Request, p link.Peer) {
 		http.NotFound(w, r)
 		return
 	}
+	s.sendSubtitle(w, r, f.ID, id)
+}
+
+func (s *Share) sendSubtitle(w http.ResponseWriter, r *http.Request, file, id uuid.UUID) {
 	sub, err := s.q.GetExternalSubtitle(r.Context(), id)
-	if err != nil || sub.FileID != f.ID {
+	if err != nil || sub.FileID != file {
 		http.NotFound(w, r)
 		return
 	}
@@ -619,6 +639,10 @@ func (s *Share) thumb(w http.ResponseWriter, r *http.Request, p link.Peer) {
 	if !ok {
 		return
 	}
+	s.sendThumb(w, r, item)
+}
+
+func (s *Share) sendThumb(w http.ResponseWriter, r *http.Request, item uuid.UUID) {
 	name := r.PathValue("name")
 	if !thumbName.MatchString(name) || s.files.Thumbs == nil {
 		http.NotFound(w, r)

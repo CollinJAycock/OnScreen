@@ -91,6 +91,9 @@ type Presigner interface {
 // library ACL, rating ceiling, labels and watch limit, for ever. Until a CDN
 // URL signer exists, a CDN base serves only server-side reads.
 func ClientURL(ctx context.Context, s Store, key string, ttl time.Duration) (string, error) {
+	if IsRemote(key) {
+		return "", nil // the bucket doesn't have it
+	}
 	p, ok := clientPresigner(s)
 	if !ok {
 		return "", nil
