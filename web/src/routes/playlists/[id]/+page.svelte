@@ -1,4 +1,5 @@
 <script lang="ts">
+  import OutpostPin from '#lib/components/OutpostPin.svelte';
   import { onMount } from 'svelte';
   import { page } from '#lib/stores/page.svelte.ts';
   import { goto } from '$app/navigation';
@@ -165,6 +166,7 @@
           <input type="checkbox" bind:checked={exportAbsolute} />
           {$i18n('playlist.fullPaths')}
         </label>
+        <OutpostPin kind="playlist" {id} />
         <button class="btn-delete" on:click={deletePlaylist}>{$i18n('browse.delete')}</button>
       {/if}
       <span class="count">{$i18n.n('browse.items', items.length)}</span>

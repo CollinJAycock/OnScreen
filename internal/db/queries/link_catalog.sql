@@ -40,7 +40,8 @@ ORDER BY l.name, l.id;
 -- What a linked server is offered. viewers: for an outpost, who of the household
 -- can open the library; empty for another admin's server.
 SELECT l.id, l.name, l.type,
-       COALESCE(array_agg(v.user_id ORDER BY v.user_id) FILTER (WHERE v.user_id IS NOT NULL), '{}')::uuid[] AS viewers
+       COALESCE(array_agg(v.user_id ORDER BY v.user_id) FILTER (WHERE v.user_id IS NOT NULL), '{}')::uuid[] AS viewers,
+       EXISTS (SELECT 1 FROM outpost_withheld w WHERE w.link_id = $1 AND w.library_id = l.id) AS withheld
 FROM link_viewers v
 JOIN links k ON k.id = v.link_id AND k.status = 'active'
 JOIN libraries l ON l.id = v.library_id AND l.deleted_at IS NULL AND l.link_id IS NULL
@@ -130,8 +131,8 @@ JOIN media_items mi ON mi.id = seen.id;
 -- back as well: it only says when to look, never what is there.
 --
 -- For an outpost it is another one as well when somebody of the household may see
--- more, or less, than before, or was renamed or has another password. (It never
--- leaves this server.)
+-- more, or less, than before, was renamed, has another password or other viewing
+-- hours, or wants something else kept. (It never leaves this server.)
 WITH libs AS (
     SELECT mi.library_id, count(*) AS titles, max(mi.updated_at) AS latest
     FROM media_items mi
@@ -142,10 +143,16 @@ WITH libs AS (
 SELECT k.id AS link_id,
        (COALESCE(string_agg(concat_ws(' ', v.library_id, v.user_id, v.max_rating, v.blocked_labels, v.allowed_labels, libs.titles, libs.latest), ','
                             ORDER BY v.library_id, v.user_id), '')
-        || COALESCE((SELECT md5(string_agg(concat_ws(' ', u.id, u.username, a.caretaker, u.password_hash, u.totp_enabled, so.at, u.pin), ',' ORDER BY u.id))
+        || COALESCE((SELECT md5(string_agg(concat_ws(' ', u.id, u.username, a.caretaker, u.password_hash, u.totp_enabled, so.at, u.pin,
+                                                     wl.user_id, wl.daily_limit_minutes, wl.allowed_start_minute, wl.allowed_end_minute), ',' ORDER BY u.id))
                      FROM link_accounts a JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
                      LEFT JOIN sign_outs so ON so.user_id = u.id
-                     WHERE a.link_id = k.id), ''))::text AS mark
+                     LEFT JOIN user_watch_limit wl ON wl.user_id = u.id
+                     WHERE a.link_id = k.id), '')
+        || COALESCE((SELECT o.lock_days::text FROM outposts o WHERE o.link_id = k.id), '')
+        || COALESCE((SELECT string_agg(w.library_id::text, ' ' ORDER BY w.library_id) FROM outpost_withheld w WHERE w.link_id = k.id), '')
+        || (SELECT concat_ws(' ', count(*), max(p.created_at)) FROM outpost_pins p WHERE p.link_id = k.id)
+        || COALESCE((SELECT string_agg(concat_ws(' ', n.user_id, n.library_id), ' ' ORDER BY n.user_id, n.library_id) FROM outpost_news n WHERE n.link_id = k.id), ''))::text AS mark
 FROM links k
 LEFT JOIN link_viewers v ON v.link_id = k.id
 LEFT JOIN libs ON libs.library_id = v.library_id
@@ -155,11 +162,13 @@ GROUP BY k.id;
 -- name: ListHousehold :many
 -- The people an outpost is for: its accounts and their profiles.
 SELECT u.id, u.parent_user_id, u.username, (a.caretaker AND u.id = a.user_id)::boolean AS caretaker,
-       u.max_content_rating, u.password_hash, u.totp_enabled, so.at AS signed_out_at, u.pin, u.preferred_audio_lang, u.preferred_subtitle_lang
+       u.max_content_rating, u.password_hash, u.totp_enabled, so.at AS signed_out_at, u.pin, u.preferred_audio_lang, u.preferred_subtitle_lang,
+       (wl.user_id IS NOT NULL)::bool AS has_limit, wl.daily_limit_minutes, wl.allowed_start_minute, wl.allowed_end_minute
 FROM link_accounts a
 JOIN links k ON k.id = a.link_id AND k.kind = 'outpost' AND k.status = 'active'
 JOIN users u ON u.id = a.user_id OR u.parent_user_id = a.user_id
 LEFT JOIN sign_outs so ON so.user_id = u.id
+LEFT JOIN user_watch_limit wl ON wl.user_id = u.id
 WHERE a.link_id = $1
 ORDER BY u.parent_user_id NULLS FIRST, u.username;
 
@@ -311,7 +320,7 @@ USING libraries l
 WHERE mi.id = ANY (sqlc.arg(ids)::uuid[]) AND mi.library_id = sqlc.arg(library_id) AND mi.deleted_at IS NOT NULL
   AND l.id = mi.library_id AND l.link_id IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM link_items i WHERE i.item_id = mi.id)
-  AND NOT EXISTS (SELECT 1 FROM unnest(mi.labels) l WHERE l !~ '^(for|not):[0-9a-f-]{36}$') -- those are an outpost's own
+  AND NOT EXISTS (SELECT 1 FROM unnest(mi.labels) l WHERE l !~ '^(away|(for|not):[0-9a-f-]{36})$') -- those are an outpost's own
   AND mi.locked_fields = '{}'
   AND NOT EXISTS (SELECT 1 FROM watch_events x WHERE x.media_id = mi.id)
   AND NOT EXISTS (SELECT 1 FROM watch_progress x WHERE x.media_id = mi.id)
@@ -436,7 +445,11 @@ SELECT sqlc.arg(id)::uuid, mi.id, 'link://' || l.link_id || '/' || sqlc.arg(remo
 FROM media_items mi JOIN libraries l ON l.id = mi.library_id AND l.link_id IS NOT NULL
 WHERE mi.id = sqlc.arg(media_item_id)::uuid AND mi.library_id = sqlc.arg(library_id)::uuid
 ON CONFLICT (id) DO UPDATE SET
-    media_item_id = EXCLUDED.media_item_id, file_path = EXCLUDED.file_path, file_size = EXCLUDED.file_size,
+    media_item_id = EXCLUDED.media_item_id, file_size = EXCLUDED.file_size,
+    -- One that an outpost keeps stays where it is, unless it is another file now.
+    file_path = CASE WHEN EXISTS (SELECT 1 FROM outpost_files k WHERE k.file_id = media_files.id AND k.path = media_files.file_path
+                                     AND k.size = EXCLUDED.file_size AND k.item_id = EXCLUDED.media_item_id)
+                     THEN media_files.file_path ELSE EXCLUDED.file_path END,
     container = EXCLUDED.container, video_codec = EXCLUDED.video_codec, audio_codec = EXCLUDED.audio_codec,
     resolution_w = EXCLUDED.resolution_w, resolution_h = EXCLUDED.resolution_h, bitrate = EXCLUDED.bitrate,
     hdr_type = EXCLUDED.hdr_type, frame_rate = EXCLUDED.frame_rate, audio_streams = EXCLUDED.audio_streams,
@@ -448,7 +461,7 @@ ON CONFLICT (id) DO UPDATE SET
     video_bit_depth = EXCLUDED.video_bit_depth, dv_profile = EXCLUDED.dv_profile, edition = EXCLUDED.edition,
     part_index = EXCLUDED.part_index, video_profile = EXCLUDED.video_profile, video_level = EXCLUDED.video_level,
     status = 'active', missing_since = NULL
-WHERE media_files.file_path LIKE 'link://%';
+WHERE media_files.file_path LIKE 'link://%' OR EXISTS (SELECT 1 FROM outpost_files k WHERE k.file_id = media_files.id);
 
 -- name: ClearLinkedDetails :exec
 -- Markers, cast and studios are replaced as a whole.

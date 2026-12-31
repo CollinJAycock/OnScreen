@@ -19,7 +19,7 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 
 ### Upgrade notes
 
-- **Three small migrations, and nothing has to be configured.** 00076 to 00078 add
+- **Four small migrations, and nothing has to be configured.** 00076 to 00079 add
   empty tables and columns for linked servers and outposts. You can go back to v3.2.1 if you need to,
   and they don't disturb it there, except with the full server from the Windows
   installer: its database doesn't start there. v3.2.1 then scans as it did
@@ -129,8 +129,12 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
   yours. You pick the accounts and make a setup code under Settings ▸ General ▸ Linked
   servers; they paste it on the box and sign in there with the names and passwords they
   have, without internet too. Each of them sees what they may see on your server.
-  Nothing has to be opened in their router. *Being built: keeping and playing films
-  comes before this version is released.* See [docs/outposts.md](docs/outposts.md).
+  Nothing has to be opened in their router. The box keeps what they're watching, the next
+  episodes and their watchlists as original files on its own disk, and anything they pin;
+  that plays without internet. The page "At home" there shows what it keeps, and which
+  titles won't play on which TV without internet. *Being built: playing what isn't kept,
+  and one watch history on both sides, come before this version is released.* See
+  [docs/outposts.md](docs/outposts.md).
 - **Night mode**: quieter loud scenes and clearer speech, for watching
   late. You turn it on in the player: in the audio menu on the web and the
   phone, with a button of its own on Android TV, Fire TV, LG, Samsung and

@@ -90,5 +90,6 @@
   "login.codeHereOnly": "{main} can't be reached right now. Somebody who is signed in on this outpost can enter this code at {path}:",
   "login.codeWaiting": "Waiting for it to be approved…",
   "login.codeFailed": "Couldn't get a code. Try again in a moment.",
-  "login.outpostOf": "An outpost of {main}"
+  "login.outpostOf": "An outpost of {main}",
+  "nav.outpost": "At home"
 }

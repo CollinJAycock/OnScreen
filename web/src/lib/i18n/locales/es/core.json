@@ -90,5 +90,6 @@
   "login.codeHereOnly": "Ahora no se puede llegar a {main}. Quien tenga la sesión iniciada en este puesto remoto puede introducir este código en {path}:",
   "login.codeWaiting": "Esperando la aprobación…",
   "login.codeFailed": "No se pudo obtener un código. Inténtalo de nuevo en un momento.",
-  "login.outpostOf": "Un puesto remoto de {main}"
+  "login.outpostOf": "Un puesto remoto de {main}",
+  "nav.outpost": "En casa"
 }

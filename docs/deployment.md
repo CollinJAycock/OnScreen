@@ -155,6 +155,7 @@ everything then runs over that connection in both directions.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `OUTPOST` | `false` | Makes this server an outpost of another one: a small server in a household's home. Its first page asks for a setup code in place of an admin account. For a new, empty server only; see [outposts.md](outposts.md). |
+| `KEEP_PATH` | `$CACHE_PATH/kept` | On an outpost: where it keeps films and shows of its main server. It needs a big disk. |
 
 ### DVR post-processing
 
@@ -981,8 +982,8 @@ Back up the database first (see [Database backups](#database-backups)).
 
 ### v3.2.x → v3.3.0
 
-1. **Back up** the database (above), and keep that backup. Three migrations,
-   00076 to 00078, add empty tables and columns for linked servers and outposts. They run the
+1. **Back up** the database (above), and keep that backup. Four migrations,
+   00076 to 00079, add empty tables and columns for linked servers and outposts. They run the
    way migrations always do in your install and take a moment. You can go back to v3.2.1 if you
    need to; the tables don't disturb it (not with the full server from the
    Windows installer: its database doesn't start there). v3.2.1 refuses a backup

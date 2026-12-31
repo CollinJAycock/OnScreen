@@ -37,6 +37,8 @@ const (
 type LinkSettings interface {
 	Links(ctx context.Context) settings.LinksConfig
 	SetLinks(ctx context.Context, cfg settings.LinksConfig) error
+	OutpostKbps(ctx context.Context) int
+	SetOutpostKbps(ctx context.Context, kbps int) error
 }
 
 // LinkStore keeps peers and invites. *link.PGStore satisfies it.

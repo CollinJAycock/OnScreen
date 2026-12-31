@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"time"
 
 	"aidanwoods.dev/go-paseto"
@@ -67,11 +68,15 @@ type Claims struct {
 	// (itemlabel.Filter), carried in the token exactly like the rating
 	// ceiling so every surface can apply it without a user lookup. Changing
 	// them bumps the session epoch, as a ceiling change does. Empty = none.
-	BlockedLabels []string  `json:"blocked_labels,omitempty"`
-	AllowedLabels []string  `json:"allowed_labels,omitempty"`
-	SessionEpoch  int64     `json:"session_epoch"`
-	IssuedAt      time.Time `json:"iat"`
-	ExpiresAt     time.Time `json:"exp"`
+	BlockedLabels []string `json:"blocked_labels,omitempty"`
+	AllowedLabels []string `json:"allowed_labels,omitempty"`
+	// Hidden are labels that nobody is shown right now, whoever they are: on an outpost
+	// without its main server, what it doesn't keep. Not in the token: it is said of
+	// each request.
+	Hidden       []string  `json:"-"`
+	SessionEpoch int64     `json:"session_epoch"`
+	IssuedAt     time.Time `json:"iat"`
+	ExpiresAt    time.Time `json:"exp"`
 	// Purpose narrows what a token is allowed to do. Empty for the
 	// classic 1 h access token (Bearer + asset query both work).
 	// "stream" for the 24 h streaming token: rejected on Bearer
@@ -203,7 +208,11 @@ func (c *Claims) LabelFilter() itemlabel.Filter {
 	if c == nil {
 		return itemlabel.Filter{}
 	}
-	return itemlabel.Filter{Blocked: c.BlockedLabels, Allowed: c.AllowedLabels}
+	blocked := c.BlockedLabels
+	if len(c.Hidden) > 0 {
+		blocked = append(slices.Clone(blocked), c.Hidden...)
+	}
+	return itemlabel.Filter{Blocked: blocked, Allowed: c.AllowedLabels}
 }
 
 // IssueStreamToken creates a Paseto v4 local token with the longer

@@ -990,6 +990,20 @@ re-read the real admin's session.
 - **What takes access away comes first.** The box saves removals, new passwords and lower
   limits by themselves, before names, libraries and titles, so that nothing else can hold
   them up. A title is stored with the hash that belongs to who may see it.
+- **Files go only to an outpost, and only what its people may see.** Each request for a
+  file, subtitle or seek picture goes through the same query as everything else, and
+  leaves out the libraries that the admin doesn't let it keep. Paths stay on the main
+  server, and a symbolic link in a library folder is followed only to the file that the
+  scan found media in, as for streams. A copy that is cut short goes on only if the file is
+  still the same one, and is compared with the original at the end.
+- **What is kept is checked like any library file:** the same limits, labels and tokens
+  apply when it is played. When a title, a library or a person's access is taken away, it
+  is deleted from the box as soon as that is known, and that person's streams end. After
+  60 days without contact (set by the admin) nothing plays. All of this binds the
+  program, not somebody who takes the disk out: the files are originals, not encrypted.
+- **Only the one who looks after the box** changes its limits and the main server's
+  address, and disconnects it. The address can't lead to another server: the box goes by
+  the key. Its page shows others only titles that they may see, and counts the rest.
 - **Removing one reaches it later as well.** The main server keeps the keys of removed
   outposts and says so when one calls, after both keys are proven. Then the box deletes
   the household and its titles. One that never calls keeps what it has.

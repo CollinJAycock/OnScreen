@@ -19,7 +19,16 @@ import (
 	"github.com/onscreen/onscreen/internal/link"
 )
 
-type memLinkSettings struct{ cfg settings.LinksConfig }
+type memLinkSettings struct {
+	cfg  settings.LinksConfig
+	kbps int
+}
+
+func (m *memLinkSettings) OutpostKbps(context.Context) int { return m.kbps }
+func (m *memLinkSettings) SetOutpostKbps(_ context.Context, kbps int) error {
+	m.kbps = kbps
+	return nil
+}
 
 func (m *memLinkSettings) Links(context.Context) settings.LinksConfig { return m.cfg }
 func (m *memLinkSettings) SetLinks(_ context.Context, c settings.LinksConfig) error {

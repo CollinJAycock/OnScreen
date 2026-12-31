@@ -638,11 +638,97 @@ type NotificationAgent struct {
 	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
 }
 
+type Outpost struct {
+	LinkID     uuid.UUID          `json:"link_id"`
+	LockDays   int32              `json:"lock_days"`
+	Report     []byte             `json:"report"`
+	ReportedAt pgtype.Timestamptz `json:"reported_at"`
+}
+
+type OutpostBox struct {
+	One         bool               `json:"one"`
+	LockDays    int32              `json:"lock_days"`
+	ContactAt   pgtype.Timestamptz `json:"contact_at"`
+	AwaySeconds int64              `json:"away_seconds"`
+	LimitBytes  *int64             `json:"limit_bytes"`
+	FromMinute  *int16             `json:"from_minute"`
+	UntilMinute *int16             `json:"until_minute"`
+	Kbps        *int32             `json:"kbps"`
+	Speed       []byte             `json:"speed"`
+	DiskID      string             `json:"disk_id"`
+}
+
+type OutpostDevice struct {
+	ID       uuid.UUID          `json:"id"`
+	Platform string             `json:"platform"`
+	Name     string             `json:"name"`
+	Address  string             `json:"address"`
+	Caps     string             `json:"caps"`
+	Label    string             `json:"label"`
+	SeenAt   pgtype.Timestamptz `json:"seen_at"`
+}
+
+type OutpostFile struct {
+	FileID   uuid.UUID `json:"file_id"`
+	ItemID   uuid.UUID `json:"item_id"`
+	RemoteID uuid.UUID `json:"remote_id"`
+	Path     string    `json:"path"`
+	Size     int64     `json:"size"`
+	Done     int64     `json:"done"`
+	Tag      string    `json:"tag"`
+	Hash     string    `json:"hash"`
+	Used     bool      `json:"used"`
+}
+
+type OutpostHere struct {
+	ItemID uuid.UUID `json:"item_id"`
+}
+
+type OutpostNews struct {
+	LinkID    uuid.UUID `json:"link_id"`
+	UserID    uuid.UUID `json:"user_id"`
+	LibraryID uuid.UUID `json:"library_id"`
+}
+
 type OutpostPerson struct {
 	UserID      uuid.UUID `json:"user_id"`
 	Caretaker   bool      `json:"caretaker"`
 	PasswordTag string    `json:"password_tag"`
 	PinTag      string    `json:"pin_tag"`
+}
+
+type OutpostPin struct {
+	LinkID       uuid.UUID          `json:"link_id"`
+	UserID       uuid.UUID          `json:"user_id"`
+	ItemID       pgtype.UUID        `json:"item_id"`
+	CollectionID pgtype.UUID        `json:"collection_id"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+}
+
+type OutpostTitle struct {
+	ItemID    uuid.UUID          `json:"item_id"`
+	RemoteID  uuid.UUID          `json:"remote_id"`
+	Kept      bool               `json:"kept"`
+	Tag       string             `json:"tag"`
+	LatestTag string             `json:"latest_tag"`
+	Watched   bool               `json:"watched"`
+	Problem   string             `json:"problem"`
+	Tries     int32              `json:"tries"`
+	RetryAt   pgtype.Timestamptz `json:"retry_at"`
+	KeptAt    pgtype.Timestamptz `json:"kept_at"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type OutpostWanted struct {
+	UserID uuid.UUID `json:"user_id"`
+	Place  int32     `json:"place"`
+	ItemID uuid.UUID `json:"item_id"`
+	Why    string    `json:"why"`
+}
+
+type OutpostWithheld struct {
+	LinkID    uuid.UUID `json:"link_id"`
+	LibraryID uuid.UUID `json:"library_id"`
 }
 
 type PasswordResetToken struct {

@@ -1,8 +1,8 @@
 # Outposts: design
 
-Status: **draft 3, 2026-12-30.** All questions are [decided](#decisions). Phase 0
-is in main, and phase 1 is built: [outposts.md](outposts.md) is the guide. Next:
-phase 2, keeping and playing.
+Status: **draft 4, 2026-12-31.** All questions are [decided](#decisions). Phases 0
+and 1 are in main, and phase 2 is built: [outposts.md](outposts.md) is the guide. Next:
+phase 3, history.
 
 An outpost is a small OnScreen server in someone's home. It belongs to one
 **household** with accounts on your server, and keeps part of what they can
@@ -306,8 +306,22 @@ finished along the way.
   a third party. On an outpost it shows them, as it shows the same titles when it is
   connected to the main server directly: they come from the household's own server.
   Amazon hasn't been asked.
-- Before anything plays, in phase 2: the viewing hours of children have to reach the
-  outpost, and playing has to end where access does (segment tokens). The admin should
-  see when an outpost couldn't take over a change, and when it last did.
-- A jump of the clock ends what Valkey keeps for a limited time, such as a running
-  conversion. To be looked at in phase 2, with a film playing.
+- For phase 3: pins and lists come from the main server, so what is watched on the outpost
+  only moves them on once history goes both ways.
+
+## Found while building phase 2
+
+- **A title that is kept has its place on the outpost's disk as its file's path.** So
+  playing, converting, subtitles and seek pictures needed no code of their own. Every
+  scheduled task goes by the library and not the path, so none of them touches it.
+- **"Kept" is a label too:** everything else has the label `away`, which is hidden from
+  everybody while the main server can't be reached. One flag in the program does that, so
+  going offline and back changes nothing in the database.
+- **A clock that jumps** ends what Valkey keeps for a limited time. Tried with a film
+  playing: up to about four hours nothing is noticed. Beyond that, a film that is being
+  converted stops with an error, and goes on after pressing Play. Boxes save their clock,
+  so that takes a power cut of hours, followed by internet that returns in mid-film.
+- **An empty folder isn't an empty disk.** A USB disk that isn't there after a restart
+  leaves one. The disk has a mark, and without it nothing is copied or forgotten.
+- **Subtitle files next to a film** aren't kept, because the main server doesn't list them
+  either. The ones it lists, downloaded or read from pictures, are.

@@ -48,6 +48,10 @@ type Share struct {
 	// WithAccounts.
 	accounts Accounts
 	pairing  Pairing
+	// files, for outposts; see WithFiles.
+	files Files
+	pace  *pacer
+	write *gen.Queries
 	// salt goes into every hash; see ListSharedItems.
 	salt string
 	log  *slog.Logger
@@ -65,6 +69,8 @@ type allowance struct {
 	// keeps them, so it asks for each only once.
 	pictures     *rate.Limiter
 	pictureSlots chan struct{}
+	// copies are the files being sent.
+	copies chan struct{}
 	// signIns: checking a password is meant to be slow. Wrong ones have limits of
 	// their own.
 	signIns *rate.Limiter
@@ -78,7 +84,7 @@ func newAllowance() *allowance {
 	return &allowance{
 		rate: rate.NewLimiter(30, 100), slots: make(chan struct{}, 4), signIns: rate.NewLimiter(1, 10),
 		pictures: rate.NewLimiter(20, 60), pictureSlots: make(chan struct{}, max(1, min(2, runtime.GOMAXPROCS(0)/2))),
-		lists: make(chan struct{}, 1),
+		lists: make(chan struct{}, 1), copies: make(chan struct{}, 2),
 	}
 }
 
@@ -121,11 +127,31 @@ func (s *Share) Handler(p link.Peer) http.Handler {
 		mux.HandleFunc("POST "+pathPair, func(w http.ResponseWriter, r *http.Request) { s.pair(w, r, p) })
 		mux.HandleFunc("POST "+pathPairPoll, func(w http.ResponseWriter, r *http.Request) { s.pairPoll(w, r, p) })
 	}
+	keeps := p.Kind == link.KindOutpost && s.files.Store != nil
+	if keeps {
+		mux.HandleFunc("POST "+pathWanted, func(w http.ResponseWriter, r *http.Request) { s.wanted(w, r, p) })
+		mux.HandleFunc("POST "+pathPins, func(w http.ResponseWriter, r *http.Request) { s.pins(w, r, p) })
+		mux.HandleFunc("POST "+pathReport, func(w http.ResponseWriter, r *http.Request) { s.report(w, r, p) })
+		mux.HandleFunc("GET "+pathItems+"/{id}/files", func(w http.ResponseWriter, r *http.Request) { s.titleFiles(w, r, p) })
+		mux.HandleFunc("GET "+pathItems+"/{id}/seek/{name}", func(w http.ResponseWriter, r *http.Request) { s.thumb(w, r, p) })
+		mux.HandleFunc("GET "+pathFiles+"/{id}/subtitles/{sub}", func(w http.ResponseWriter, r *http.Request) { s.subtitle(w, r, p) })
+	}
 	a := s.allowance(p.ID)
 	out := http.NewServeMux()
 	out.Handle("/", limited(a.rate, a.slots, mux))
 	out.Handle("GET "+pathItems+"/{id}/art/{kind}", limited(a.pictures, a.pictureSlots,
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.art(w, r, p) })))
+	if keeps {
+		// A film takes hours, so this has no time limit.
+		out.HandleFunc("GET "+pathFiles+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+			done, err := slot(r.Context(), a.copies)
+			if err != nil {
+				return
+			}
+			defer done()
+			s.file(w, r, p)
+		})
+	}
 	return out
 }
 
@@ -187,7 +213,7 @@ func (s *Share) libraries(w http.ResponseWriter, r *http.Request, p link.Peer) {
 	}
 	out := make([]Offer, 0, len(rows))
 	for _, l := range rows {
-		o := Offer{ID: l.ID, Name: l.Name, Type: l.Type, Viewers: l.Viewers}
+		o := Offer{ID: l.ID, Name: l.Name, Type: l.Type, Viewers: l.Viewers, Withheld: l.Withheld}
 		for _, c := range counts {
 			if c.LibraryID == l.ID {
 				o.Items = int(c.Items)

@@ -40,7 +40,11 @@ type linkDeps struct {
 	// accounts answers this server's outposts about their households.
 	accounts linkshare.Accounts
 	pairing  linkshare.Pairing
-	logger   *slog.Logger
+	// files is what outposts copy from.
+	files linkshare.Files
+	// ended is told whose streams have to end, on an outpost.
+	ended  func(ctx context.Context, people []uuid.UUID)
+	logger *slog.Logger
 }
 
 // links is what linked servers are made of. manager, mapper, sync and art are
@@ -53,6 +57,7 @@ type links struct {
 	art     *linkshare.ArtCache
 	handler *v1.LinksHandler
 	servers *linkedServers
+	share   *linkshare.Share
 }
 
 // buildLinks wires linked servers (Settings ▸ Linked servers). Everything is
@@ -103,7 +108,7 @@ func buildLinks(ctx context.Context, d linkDeps) links {
 			}
 		}
 		return nil
-	}, told, []byte(d.cfg.SecretKey), d.logger).WithAccounts(d.accounts, d.pairing)
+	}, told, []byte(d.cfg.SecretKey), d.logger).WithAccounts(d.accounts, d.pairing).WithFiles(d.files)
 
 	shared := link.SharedStatus{KV: d.kv}
 	mgr := link.New(link.Config{
@@ -139,13 +144,13 @@ func buildLinks(ctx context.Context, d linkDeps) links {
 	})
 	servers.status = mgr.Status
 	art := linkshare.NewArtCache(linkArtDir(d.cfg), d.pool, mgr, d.logger)
-	syncer = linkshare.NewSyncer(d.pool, store, mgr, d.libraries, art, linkshare.Hooks{Changed: d.libList.Invalidate, Copied: d.copied}, d.logger)
+	syncer = linkshare.NewSyncer(d.pool, store, mgr, d.libraries, art, linkshare.Hooks{Changed: d.libList.Invalidate, Copied: d.copied, Ended: d.ended}, d.logger)
 	h := v1.NewLinksHandler(d.settings, store, mgr, d.cfg.ServerName, d.cfg.LinkListenAddr, d.logger).
 		WithRouter(router, mapper.Kick).
 		WithSharing(syncer).
 		WithOutposts(store, mgr).
 		WithAudit(d.audit)
-	return links{store: store, manager: mgr, mapper: mapper, sync: syncer, art: art, handler: h, servers: servers}
+	return links{store: store, manager: mgr, mapper: mapper, sync: syncer, art: art, handler: h, servers: servers, share: share}
 }
 
 // linkArtDir holds the pictures fetched from linked servers.

@@ -113,10 +113,11 @@ RUN apk add --no-cache mesa-va-gallium && \
 # the env var pins the application path regardless of $HOME.
 # /var/backups/onscreen is the scheduled-backup task's default output_dir;
 # the runtime user can't create it under root-owned /var, and dumps hold the
-# whole database, so it is owner-only.
+# whole database, so it is owner-only. /kept is where an outpost keeps films
+# (docs/outposts.md).
 RUN addgroup -S onscreen && adduser -S onscreen -G onscreen \
- && mkdir -p /var/cache/onscreen /var/backups/onscreen \
- && chown -R onscreen:onscreen /var/cache/onscreen /var/backups/onscreen \
+ && mkdir -p /var/cache/onscreen /var/backups/onscreen /kept \
+ && chown -R onscreen:onscreen /var/cache/onscreen /var/backups/onscreen /kept \
  && chmod 0700 /var/backups/onscreen
 USER onscreen
 ENV CACHE_PATH=/var/cache/onscreen

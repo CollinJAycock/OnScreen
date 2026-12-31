@@ -176,6 +176,12 @@ func TestBackgroundJobsLeaveLinkedTitlesAlone(t *testing.T) {
 			if n, err := j.find(t.Context(), gen.New(r.a), r.a); err != nil || n != 0 {
 				t.Errorf("found %d linked ones to work on (%v), want none", n, err)
 			}
+			// Nor on an outpost, that has the files on its own disk.
+			r.exec(r.a, `UPDATE media_files SET file_path = replace(file_path, 'link://', '/kept/')`)
+			if n, err := j.find(t.Context(), gen.New(r.a), r.a); err != nil || n != 0 {
+				t.Errorf("found %d kept ones to work on (%v), want none", n, err)
+			}
+			r.exec(r.a, `UPDATE media_files SET file_path = replace(file_path, '/kept/', 'link://')`)
 		})
 	}
 }

@@ -6,9 +6,11 @@
   import { toast } from '#lib/stores/toast.ts';
   import { i18n, t } from '#lib/i18n/index.svelte.ts';
   import { linkProblem, linkStateLabel, linkTone } from '#lib/linkedServers.ts';
+  import { formatBytes } from '#lib/downloads.ts';
 
   let view = $state<OutpostsView | null>(null);
   const people = $derived(view?.people ?? []);
+  const libraries = $derived(view?.libraries ?? []);
   let failed = $state('');
 
   // The household being picked: for a new code, or for the outpost `editing`.
@@ -16,6 +18,9 @@
   let caretaker = $state('');
   let editing = $state('');
   let label = $state('');
+  let lockDays = $state(60);
+  let allowed = $state<string[]>([]); // libraries it may keep files from
+  let speed = $state(''); // Mbit/s for all of them together, '' for no limit
   let removing = $state('');
   let busy = $state(false);
   let code = $state<(LinkInvite & { code: string }) | null>(null);
@@ -34,6 +39,7 @@
   onMount(async () => {
     try {
       await refresh();
+      speed = view?.kbps ? String(view.kbps / 1000) : '';
     } catch (e) {
       failed = message(e, 'settings.outposts.loadFailed');
       return;
@@ -66,6 +72,8 @@
     removing = '';
     editing = o.id;
     label = o.label;
+    lockDays = o.lock_days;
+    allowed = libraries.filter((l) => !o.withheld.includes(l.id)).map((l) => l.id);
     pick(o.accounts);
   }
 
@@ -85,8 +93,15 @@
 
   const save = (id: string) =>
     act(async () => {
-      await outpostsApi.update(id, { label, ...household() });
+      const withheld = libraries.filter((l) => !allowed.includes(l.id)).map((l) => l.id);
+      await outpostsApi.update(id, { label, lock_days: Math.max(0, Math.round(Number(lockDays) || 0)), withheld, ...household() });
       stop();
+    }, 'settings.outposts.saveFailed');
+
+  const saveSpeed = () =>
+    act(async () => {
+      await outpostsApi.setSpeed(Number(speed) > 0 ? Math.round(Number(speed) * 1000) : 0);
+      toast.success(t('settings.outposts.speedSaved'));
     }, 'settings.outposts.saveFailed');
 
   async function copy(text: string) {
@@ -143,9 +158,34 @@
               {#if !o.connected && o.last_seen_at}· {$i18n('settings.links.lastSeen', { when: when(o.last_seen_at) })}{/if}
               {#if o.version}· OnScreen {o.version}{/if}
             </p>
+            {#if o.report?.room}
+              {@const r = o.report}
+              <p class="hint">
+                {$i18n.n('settings.outposts.keeps', r.titles ?? 0, { used: formatBytes(r.bytes) || '0 B', room: formatBytes(r.room) })}
+                {#if r.waiting}· {$i18n.n('settings.outposts.waits', r.waiting, { size: formatBytes(r.waiting_bytes) || '0 B' })}{/if}
+                {#if r.followed}· {$i18n('settings.outposts.followed', { when: when(r.followed) })}{/if}
+              </p>
+            {/if}
+            {#if o.report?.problem}
+              <p class="warn">{o.report.problem === 'disk_missing' || o.report.problem === 'disk_other' ? $i18n('settings.outposts.diskMissing') : $i18n('settings.outposts.problem', { problem: o.report.problem })}</p>
+            {/if}
             {#if editing === o.id}
               <label class="field">{$i18n('settings.outposts.name')}<input type="text" maxlength="64" bind:value={label} placeholder={o.peer_name} disabled={busy} /></label>
               {@render picker()}
+              {#if libraries.length}
+                <fieldset>
+                  <legend>{$i18n('settings.outposts.libraries')}</legend>
+                  <p class="hint">{$i18n('settings.outposts.librariesHint')}</p>
+                  {#each libraries as l (l.id)}
+                    <label class="check"><input type="checkbox" value={l.id} bind:group={allowed} disabled={busy} /><span>{l.name}</span></label>
+                  {/each}
+                </fieldset>
+              {/if}
+              <label class="field">
+                {$i18n('settings.outposts.lockDays')}
+                <input type="number" min="0" max="3650" step="1" bind:value={lockDays} disabled={busy} />
+                <span class="hint">{$i18n('settings.outposts.lockHint')}</span>
+              </label>
               <div class="actions">
                 <button class="btn btn-primary" disabled={busy || !chosen.length} onclick={() => save(o.id)}>{$i18n('settings.outposts.save')}</button>
                 <button class="btn" onclick={stop}>{$i18n('settings.outposts.cancel')}</button>
@@ -165,6 +205,14 @@
           </li>
         {/each}
       </ul>
+      <form class="speed" onsubmit={(e) => { e.preventDefault(); void saveSpeed(); }}>
+        <label class="field">
+          {$i18n('settings.outposts.speed')}
+          <input type="number" min="0.1" step="any" bind:value={speed} disabled={busy} />
+          <span class="hint">{$i18n('settings.outposts.speedHint')}</span>
+        </label>
+        <div class="actions"><button class="btn" disabled={busy}>{$i18n('settings.outposts.save')}</button></div>
+      </form>
     {/if}
 
     {#if !view.ready}
@@ -213,7 +261,8 @@
   .field { display: flex; flex-direction: column; gap: 0.3rem; margin-top: 0.9rem; max-width: 24rem; }
   .check { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.4rem; font-size: 0.85rem; color: var(--text-primary); cursor: pointer; }
   .check input { accent-color: var(--accent); }
-  input[type='text'], select, textarea {
+  .speed { border-top: 1px solid var(--border); margin-bottom: 1rem; }
+  input[type='text'], input[type='number'], select, textarea {
     padding: 0.48rem 0.7rem; border-radius: 7px; border: 1px solid var(--border-strong); background: var(--input-bg);
     color: var(--text-primary); font-family: inherit; font-size: 0.85rem; width: 100%; box-sizing: border-box;
   }

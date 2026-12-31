@@ -57,6 +57,8 @@ type Offer struct {
 	Items int       `json:"items"`
 	// Viewers, for an outpost, are those of the household who can open it.
 	Viewers []uuid.UUID `json:"viewers,omitempty"`
+	// Withheld: the admin doesn't let this outpost keep files from it.
+	Withheld bool `json:"withheld,omitempty"`
 }
 
 // libraryTypes are the kinds of library links carry, and the kinds of title

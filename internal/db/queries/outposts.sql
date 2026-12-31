@@ -5,7 +5,7 @@
 -- has the first, and nothing in or under anything that has the second.
 
 -- name: ListOutpostPeople :many
-SELECT p.*, u.username, u.parent_user_id, (u.password_hash IS NOT NULL)::boolean AS has_password
+SELECT p.*, u.username, u.parent_user_id, u.max_content_rating, (u.password_hash IS NOT NULL)::boolean AS has_password
 FROM outpost_people p JOIN users u ON u.id = p.user_id
 ORDER BY u.parent_user_id NULLS FIRST, u.username;
 
@@ -86,7 +86,9 @@ SELECT p.user_id, sqlc.arg(library_id)::uuid FROM outpost_people p WHERE p.user_
 ON CONFLICT DO NOTHING;
 
 -- name: SetOutpostLabels :exec
-UPDATE media_items SET labels = sqlc.arg(labels)::text[] WHERE id = sqlc.arg(id);
+-- 'away' is about whether it is kept (LabelAway): a new title isn't.
+UPDATE media_items SET labels = sqlc.arg(labels)::text[] || CASE WHEN labels = '{}' OR labels @> ARRAY['away'] THEN ARRAY['away'] ELSE '{}'::text[] END
+WHERE id = sqlc.arg(id);
 
 -- name: CloseOutpostTitles :execrows
 -- Every title that doesn't say that this person may see it says that they may not.

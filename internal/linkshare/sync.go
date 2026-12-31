@@ -74,6 +74,9 @@ const (
 type Hooks struct {
 	Changed func()                  // a library was added, or its state changed
 	Copied  func(library uuid.UUID) // some of its titles changed
+	// Ended: on an outpost, somebody left, was signed out or may see less. What they
+	// are watching has to end.
+	Ended func(ctx context.Context, people []uuid.UUID)
 }
 
 // Syncer keeps the copies of what linked servers share up to date. One node of
@@ -111,6 +114,8 @@ type Syncer struct {
 	// people: on an outpost, the household as of the last pass. Titles are
 	// labelled for them.
 	people map[uuid.UUID][]uuid.UUID
+	// keeper, on an outpost, keeps files.
+	keeper *Keeper
 }
 
 // copied is how much was copied into a library since a time.
@@ -247,6 +252,12 @@ func (s *Syncer) start(ctx context.Context, due map[uuid.UUID]bool) {
 			s.warn(ctx, "remove the household", err)
 		} else if len(gone) > 0 {
 			s.log.InfoContext(ctx, "outpost: disconnected, the household is removed", "people", len(gone))
+			if s.hooks.Ended != nil {
+				s.hooks.Ended(ctx, gone)
+			}
+		}
+		if s.keeper != nil {
+			s.keeper.unlinked(ctx)
 		}
 	}
 	for _, p := range peers {
@@ -377,7 +388,14 @@ func (s *Syncer) peer(ctx context.Context, p link.Peer, libs []gen.ListLinkedLib
 		s.warn(ctx, "keep what is shared", err, "server", p.DisplayName())
 	}
 	if p.Kind == link.KindMain {
-		if err := s.main(ctx, p, offers); err != nil && !errors.Is(err, link.ErrNotConnected) && ctx.Err() == nil {
+		err := s.main(ctx, p, offers)
+		if err == nil && s.keeper != nil {
+			err = s.keeper.follow(ctx, p)
+		}
+		if s.keeper != nil {
+			s.keeper.took(err)
+		}
+		if err != nil && !errors.Is(err, link.ErrNotConnected) && ctx.Err() == nil {
 			s.warn(ctx, "follow the main server", err)
 		}
 		return
@@ -716,6 +734,19 @@ func (s *Syncer) ask(ctx context.Context, id uuid.UUID, method, path string, in,
 		return int64(len(b)), fmt.Errorf("%w: %w", errBadData, err)
 	}
 	return int64(len(b)), nil
+}
+
+// post sends something that needs no answer.
+func (s *Syncer) post(ctx context.Context, id uuid.UUID, path string, body []byte) error {
+	res, err := s.conn.Do(ctx, id, http.MethodPost, path, http.Header{"Content-Type": {"application/json"}}, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	_ = res.Body.Close()
+	if res.StatusCode >= 300 {
+		return statusError(res.StatusCode)
+	}
+	return nil
 }
 
 // details fetches titles, in smaller parts when a reply is too big. One that is
