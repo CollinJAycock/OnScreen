@@ -23,7 +23,7 @@ const (
 	// diaryEvery is how often it looks for something new to send.
 	diaryEvery = 5 * time.Second
 	// askEvery is how often it asks for what is new on the main server.
-	askEvery = 20 * time.Second
+	askEvery = 10 * time.Second
 	// askTime is how long it waits for an answer. After a cut there is none, and nobody
 	// knows yet.
 	askTime = 30 * time.Second
