@@ -161,6 +161,7 @@ const (
 	ReasonWrongServer = "wrong_server" // some other server is at that address
 	ReasonNotOnScreen = "not_onscreen"
 	ReasonNoWebSocket = "no_websocket" // a proxy in front of it doesn't pass WebSockets on
+	ReasonCertificate = "certificate"  // its web address has none that is valid
 	ReasonDuplicate   = "duplicate"    // two copies of the peer are running
 )
 

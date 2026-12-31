@@ -89,7 +89,9 @@ type Manager struct {
 
 	mu        sync.Mutex
 	running   bool
-	ctx       context.Context //nolint:containedctx // of Run, for connections that come in at the web address
+	ctx       context.Context //nolint:containedctx // of Run
+	way       context.Context //nolint:containedctx // of connections that come in at the web address; nil while none may
+	wayOff    context.CancelFunc
 	set       Settings
 	peers     map[Fingerprint]*peerState
 	removed   map[Fingerprint]bool // outposts that an admin removed
@@ -146,6 +148,7 @@ func (m *Manager) Run(ctx context.Context) {
 	defer func() {
 		m.stop()
 		m.mu.Lock()
+		m.setWay(Settings{})
 		m.running = false
 		m.mu.Unlock()
 	}()
@@ -196,6 +199,7 @@ func (m *Manager) sync(ctx context.Context) {
 	if !set.Enabled {
 		m.mu.Lock()
 		m.set, m.listenErr, m.port = set, "", PortCheck{}
+		m.setWay(set)
 		m.mu.Unlock()
 		m.stop()
 		return
@@ -296,6 +300,7 @@ func (m *Manager) listen(ctx context.Context, set Settings) {
 	m.mu.Lock()
 	changed := m.set.Accept != set.Accept || m.set.Port != set.Port || !slices.Equal(m.set.Addresses, set.Addresses)
 	m.set = set
+	m.setWay(set)
 	if changed {
 		m.port = PortCheck{}
 	}

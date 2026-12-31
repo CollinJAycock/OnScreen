@@ -816,18 +816,22 @@ re-read the real admin's session.
 **Linked servers** (Settings ▸ General ▸ Linked servers, `internal/link`,
 `/api/v1/admin/links`)
 
-- Off by default. Two OnScreen servers in different homes connect directly to
-  each other, without a VPN and with no third party in between. The link port
+- Off by default. Two OnScreen servers in different homes connect to each
+  other, without a VPN and with no service of ours in between. The link port
   (`LINK_LISTEN_ADDR`, `:7369`) opens only when an admin lets others connect
   here; a server that only connects out opens nothing.
 - **Through the web address** (`GET /link/connect` on the ordinary port): a
   WebSocket that carries the same TLS connection, with the same keys and the
-  same limits. It is there under the same setting, and answers 404 otherwise. A
+  same limits. It is there only while others may connect here and an `https://`
+  address is among the ones they are given; taking that out closes the
+  connections that came in this way. Otherwise it answers 404. A
   reverse proxy or Cloudflare in front sees two addresses, when they are
   connected and how much they send; the outer connection's own encryption and
   certificate aren't relied on. Requests from a browser (any `Origin`) are
-  refused. The limits per address use the caller's address as for sign-ins, so
-  set `TRUSTED_PROXIES` if your proxy isn't on a private network. The connecting
+  refused. The limits per address use the caller's address as for sign-ins. So
+  set `TRUSTED_PROXIES` if your proxy isn't on a private network, and also if
+  strangers can reach the server from a private address without a proxy (some
+  Docker setups do that with IPv6): otherwise they choose their own. The connecting
   server follows no redirects, uses no proxy from its environment, checks the
   resolved IP like any other address, and takes only `https://` addresses from
   peers. In a cluster, the node that is reached passes the connection to the one

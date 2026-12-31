@@ -1137,6 +1137,7 @@
   "lib.links.wrongServer": "En su dirección respondió otro servidor OnScreen.",
   "lib.links.notOnScreen": "Algo respondió en su dirección, pero no deja entrar a los servidores vinculados.",
   "lib.links.noWebSocket": "Un proxy delante de él no deja pasar las conexiones WebSocket. Su administrador tiene que permitirlas ahí.",
+  "lib.links.certificate": "El certificado de su dirección web no es válido: ha caducado, es para otro nombre o se envía sin los certificados intermedios.",
   "ui.bulkEdit.skippedLinked": "{n} en un servidor vinculado",
   "ui.bulkEdit.reason.linked": "en un servidor vinculado",
   "lib.links.from": "De {server}",

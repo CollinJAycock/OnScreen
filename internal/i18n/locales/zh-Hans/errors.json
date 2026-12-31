@@ -324,7 +324,7 @@
   "links.addressLocal": "{address} 只能在您家中使用。请使用公网地址，或指向该地址的域名。",
   "links.addressInvalid": "{address} 不是有效的主机名、地址，也不是 https://films.example.net 这样的网址。",
   "links.addressPlain": "{address} 的外层连接未加密。请使用以 https:// 开头的网址。",
-  "links.theirAddressInvalid": "这不是有效的主机名或地址。",
+  "links.theirAddressInvalid": "这不是有效的主机名、地址或网址。",
   "links.tooManyAddresses": "最多使用 {max} 个地址。",
   "links.tooManyInvites": "已有 {max} 个未使用的邀请。请先撤回一个。",
   "links.codeInvalid": "此代码不完整。请完整复制后重新粘贴。",

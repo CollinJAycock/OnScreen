@@ -328,7 +328,7 @@
   "links.addressLocal": "{address} only works inside your home. Use your public address, or a name that points to it.",
   "links.addressInvalid": "{address} isn't a host name, an address, or a web address like https://films.example.net.",
   "links.addressPlain": "{address} isn't encrypted on the outside. Use the address that begins with https://.",
-  "links.theirAddressInvalid": "That isn't a host name or an address.",
+  "links.theirAddressInvalid": "That isn't a host name, an address, or a web address.",
   "links.tooManyAddresses": "Use at most {max} addresses.",
   "links.tooManyInvites": "There are already {max} open invites. Withdraw one first.",
   "links.codeInvalid": "This code isn't complete. Copy all of it and paste it again.",

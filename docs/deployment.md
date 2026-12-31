@@ -143,11 +143,12 @@ nothing to open or forward.
 
 - It works through a reverse proxy and through a Cloudflare Tunnel, if they pass
   WebSocket connections on. Cloudflare and Caddy do so without being asked; for
-  nginx see the two lines with `Upgrade` in the
+  nginx see the `map` block and the two lines with `Upgrade` in the
   [example below](#reverse-proxy-nginx).
 - The encryption between the two servers runs inside that connection, from one
   server to the other. The proxy can't read or change what they send.
-- The address has to have a certificate that browsers accept, and must not ask for
+- The address has to have a valid certificate, sent with the ones in between (Let's
+  Encrypt's `fullchain.pem`, not `cert.pem`), and must not ask for
   a sign-in of its own (Cloudflare Access, basic authentication): let
   `/link/connect` through without one.
 - Films that the other home plays take the same way. Cloudflare's terms restrict
@@ -156,7 +157,9 @@ nothing to open or forward.
 - Restarting the proxy interrupts the connection. It comes back by itself, and
   what is playing goes on.
 
-**On a port of its own.** Faster, because nothing is in between.
+**On a port of its own.** Faster, because nothing is in between. Where a server has
+both, the port is tried first each time they connect. After opening the port later,
+untick the web address, or the link stays on it until the next time it breaks.
 
 - **Docker:** publish the port (`7369:7369`; the compose files here do). A
   compose file you copied earlier needs that line.
@@ -1435,10 +1438,11 @@ server {
 }
 ```
 
-OnScreen uses no WebSockets. The one long-lived connection is the
-server-sent events stream at `/api/v1/notifications/stream`, which needs
-`proxy_buffering off` (set above; the server also sends
-`X-Accel-Buffering: no`) and a read timeout well above a few minutes.
+Two kinds of connection stay open for long. The server-sent events stream at
+`/api/v1/notifications/stream` needs `proxy_buffering off` (set above; the server
+also sends `X-Accel-Buffering: no`) and a read timeout well above a few minutes.
+And linked servers and outposts that connect through the web address use a
+WebSocket at `/link/connect`; nothing else does.
 
 For a fuller nginx setup, start from `docker/nginx.conf` in the repository. It
 keeps every `proxy_set_header` at server level: nginx drops inherited

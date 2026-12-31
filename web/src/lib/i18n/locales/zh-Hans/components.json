@@ -1094,6 +1094,7 @@
   "lib.links.wrongServer": "在对方地址响应的是另一台 OnScreen 服务器。",
   "lib.links.notOnScreen": "对方地址有响应，但不接受已关联的服务器。",
   "lib.links.noWebSocket": "对方前面的代理没有转发 WebSocket 连接，需要对方的管理员在代理中允许。",
+  "lib.links.certificate": "对方网址的证书无效：已过期、域名不符，或缺少中间证书。",
   "ui.bulkEdit.skippedLinked": "{n} 个位于已关联的服务器上",
   "ui.bulkEdit.reason.linked": "位于已关联的服务器上",
   "lib.links.from": "来自 {server}",

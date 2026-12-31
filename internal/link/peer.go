@@ -147,12 +147,15 @@ func (p *peerState) outgoing() *conn { return p.find(true) }
 
 func (p *peerState) connected() bool { return p.find(true) != nil && p.find(false) != nil }
 
-func (p *peerState) setProblem(reason string) {
+// setProblem reports whether it is a new one.
+func (p *peerState) setProblem(reason string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.problem != reason {
-		p.problem, p.problemAt = reason, time.Now()
+	if p.problem == reason {
+		return false
 	}
+	p.problem, p.problemAt = reason, time.Now()
+	return true
 }
 
 func (p *peerState) status() PeerStatus {
@@ -243,7 +246,8 @@ type candidate struct {
 }
 
 // candidates lists where to try a peer: what last worked, what the admin
-// typed, then what the peer told us.
+// typed, then what the peer told us. Web addresses come after all others, even
+// if one worked last: the port may have been opened since, and is faster.
 func candidates(p Peer) []candidate {
 	var out []candidate
 	add := func(a string, typed bool) {
@@ -260,12 +264,21 @@ func candidates(p Peer) []candidate {
 	for _, a := range p.Learned {
 		add(a, false)
 	}
+	slices.SortStableFunc(out, func(a, b candidate) int {
+		switch {
+		case isWeb(a.address) == isWeb(b.address):
+			return 0
+		case isWeb(a.address):
+			return 1
+		}
+		return -1
+	})
 	return out
 }
 
 // worse keeps the more informative of two reasons.
 func worse(a, b string) string {
-	rank := map[string]int{ReasonNoAddress: 0, ReasonUnreachable: 1, ReasonNotOnScreen: 2, ReasonNoWebSocket: 3, ReasonWrongServer: 4, ReasonRefused: 5, ReasonRemoved: 6}
+	rank := map[string]int{ReasonNoAddress: 0, ReasonUnreachable: 1, ReasonNotOnScreen: 2, ReasonNoWebSocket: 3, ReasonCertificate: 4, ReasonWrongServer: 5, ReasonRefused: 6, ReasonRemoved: 7}
 	if rank[b] > rank[a] {
 		return b
 	}
@@ -339,7 +352,10 @@ func (m *Manager) keepConnected(ctx context.Context, p *peerState) {
 			if reasonOf(err) == ReasonRemoved {
 				m.removedByMain(ctx, p)
 			}
-			p.setProblem(reasonOf(err))
+			// Without an address it is always the other side that connects.
+			if reason := reasonOf(err); p.setProblem(reason) && reason != ReasonNoAddress {
+				m.log.InfoContext(ctx, "linked servers: can't connect", "server", p.snapshot().DisplayName(), "err", err)
+			}
 			sleep(backoff())
 		} else if !p.connected() {
 			sleep(m.t.retryMin)

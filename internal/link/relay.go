@@ -20,6 +20,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 )
 
 // One node of a cluster holds the connections to linked servers (Manager). Relay lets the
@@ -46,7 +47,9 @@ const (
 	relayEvery = 5 * time.Second
 	// relayFor is how long an address is used again, and relayFresh how old a request may
 	// be: the clocks of two nodes aren't the same.
-	relayFor   = 3 * time.Second
+	relayFor = 3 * time.Second
+	// relayFind is how long finding it may take.
+	relayFind  = 2 * time.Second
 	relayFresh = time.Minute
 	relayBody  = 32 << 20
 
@@ -113,15 +116,21 @@ func (r *Relay) Run(ctx context.Context) {
 	}
 }
 
-// find returns the node that holds the connections, "" when there is none.
+// find returns the node that holds the connections, "" when there is none. What it finds is
+// for everyone, so it doesn't matter whether the one who asked is still there.
 func (r *Relay) find(ctx context.Context) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.kv == nil || r.now().Sub(r.at) < relayFor {
 		return r.holder
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), relayFind)
+	defer cancel()
 	a, err := r.kv.Get(ctx, relayKey)
-	if err != nil || r.address != nil && a == r.address() {
+	switch {
+	case err != nil && !errors.Is(err, redis.Nil):
+		a = r.holder // most likely it still is
+	case err != nil, r.address != nil && a == r.address():
 		a = "" // it was this one until a moment ago
 	}
 	r.holder, r.at = a, r.now()

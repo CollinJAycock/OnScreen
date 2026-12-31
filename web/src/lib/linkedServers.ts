@@ -51,6 +51,8 @@ export function linkProblemReason(p: LinkedServer['problem'], tx: Translator = g
       return tx('lib.links.notOnScreen');
     case 'no_websocket':
       return tx('lib.links.noWebSocket');
+    case 'certificate':
+      return tx('lib.links.certificate');
     default:
       return '';
   }

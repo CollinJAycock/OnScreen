@@ -328,7 +328,7 @@
   "links.addressLocal": "{address} solo funciona dentro de tu casa. Usa tu dirección pública o un nombre que apunte a ella.",
   "links.addressInvalid": "{address} no es un nombre de host, una dirección ni una dirección web como https://films.example.net.",
   "links.addressPlain": "{address} no va cifrada por fuera. Usa la dirección que empieza por https://.",
-  "links.theirAddressInvalid": "Eso no es un nombre de host ni una dirección.",
+  "links.theirAddressInvalid": "Eso no es un nombre de host, una dirección ni una dirección web.",
   "links.tooManyAddresses": "Usa como máximo {max} direcciones.",
   "links.tooManyInvites": "Ya hay {max} invitaciones abiertas. Retira una primero.",
   "links.codeInvalid": "El código no está completo. Cópialo entero y pégalo de nuevo.",

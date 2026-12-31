@@ -6673,9 +6673,10 @@ paths:
     put:
       summary: Change the linked-servers setting (admin)
       description: |
-        `accept` opens the link port (`LINK_LISTEN_ADDR`) so others can
-        connect here. `addresses` are this server's public names or
-        addresses, at most four. Audited as `settings.update`. Not available
+        `accept` lets others connect here, on the link port
+        (`LINK_LISTEN_ADDR`) and, while an `https://` address is among
+        `addresses`, through that (`/link/connect`). `addresses` are this
+        server's public names or addresses, at most four. Audited as `settings.update`. Not available
         to API keys.
       tags: [Settings]
       requestBody:
@@ -10603,7 +10604,7 @@ components:
         address:           { type: string }
         since:             { type: string, format: date-time }
         rtt_ms:            { type: integer }
-        problem:           { type: string, enum: [no_address, unreachable, refused, wrong_server, not_onscreen, no_websocket, duplicate] }
+        problem:           { type: string, enum: [no_address, unreachable, refused, wrong_server, not_onscreen, no_websocket, certificate, duplicate] }
         problem_at:        { type: string, format: date-time }
     OutpostAccount:
       type: object

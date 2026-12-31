@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -135,7 +136,10 @@ func (m *Manager) dialWeb(ctx context.Context, address string, typed bool) (net.
 	})
 	if err != nil {
 		reason := ReasonUnreachable
+		var bad *tls.CertificateVerificationError
 		switch {
+		case errors.As(err, &bad):
+			reason = ReasonCertificate
 		case res == nil || res.StatusCode >= 500 || res.StatusCode == http.StatusTooManyRequests: // what a proxy says when nobody is behind it
 		case res.StatusCode == http.StatusUpgradeRequired:
 			reason = ReasonNoWebSocket
@@ -155,9 +159,9 @@ func (m *Manager) dialWeb(ctx context.Context, address string, typed bool) (net.
 // has ended. What happens on it is the same as on the link port, and so are the limits.
 func (m *Manager) ServeWeb(w http.ResponseWriter, r *http.Request, from netip.Addr) {
 	m.mu.Lock()
-	ctx, open := m.ctx, m.running && m.set.Enabled && m.set.Accept
+	ctx := m.way
 	m.mu.Unlock()
-	if !open {
+	if ctx == nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -177,14 +181,29 @@ func (m *Manager) ServeWeb(w http.ResponseWriter, r *http.Request, from netip.Ad
 	}
 	c := newWebConn(ws, net.TCPAddrFromAddrPort(netip.AddrPortFrom(from, 0)))
 	defer c.Close()
+	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
 	if ws.Subprotocol() != webProtocol {
 		done()
 		return
 	}
 	m.shake(ctx, c, from, done)
-	select {
-	case <-c.closed:
-	case <-ctx.Done():
+	<-c.closed
+}
+
+// setWay lets others in through the web address, or no longer, in line with the settings:
+// only while it is among the addresses that the admin gives them. Those who came in that way
+// are hung up on when it ends. m.mu is held.
+func (m *Manager) setWay(set Settings) {
+	on := m.ctx != nil && set.Enabled && set.Accept && slices.ContainsFunc(set.Addresses, func(a string) bool {
+		n, err := NormalizeAddress(a)
+		return err == nil && IsWebAddress(n)
+	})
+	switch {
+	case on && m.way == nil:
+		m.way, m.wayOff = context.WithCancel(m.ctx)
+	case !on && m.way != nil:
+		m.wayOff()
+		m.way, m.wayOff = nil, nil
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/redis/go-redis/v9"
 )
 
 // front is a proxy as many have in front of their server, Cloudflare's for example: it ends
@@ -256,6 +258,7 @@ func TestWeb_ComesBack(t *testing.T) {
 // Whatever else is at an address, the admin is told what it is.
 func TestWeb_WhatIsThere(t *testing.T) {
 	a, b, other := newHome(t, "A", true), newHome(t, "B", false), newHome(t, "C", true)
+	other.set.Addresses = []string{"https://other.example.net"}
 	other.run(t)
 	eventually(t, "it is open", func() bool { return other.Status(t.Context()).Listening })
 	for name, c := range map[string]struct {
@@ -274,6 +277,7 @@ func TestWeb_WhatIsThere(t *testing.T) {
 			r.Header.Del("Connection")
 			other.serveWeb(w, r)
 		}, ReasonNoWebSocket},
+		"it isn't open there": {newHome(t, "D", true).serveWeb, ReasonNotOnScreen},
 		"another WebSocket": {func(w http.ResponseWriter, r *http.Request) {
 			if c, err := websocket.Accept(w, r, nil); err == nil {
 				_ = c.CloseNow()
@@ -289,8 +293,8 @@ func TestWeb_WhatIsThere(t *testing.T) {
 	// Nobody vouches for this one's certificate.
 	f := inFront(t, a.serveWeb)
 	b.roots = nil
-	if _, err := b.dialPeer(t.Context(), f.URL, true, a.Fingerprint(), protoForward); err == nil {
-		t.Error("a certificate that nobody knows is good enough")
+	if _, err := b.dialPeer(t.Context(), f.URL, true, a.Fingerprint(), protoForward); reasonOf(err) != ReasonCertificate {
+		t.Errorf("a certificate that nobody knows: %v", err)
 	}
 }
 
@@ -298,6 +302,7 @@ func TestWeb_WhatIsThere(t *testing.T) {
 func TestWeb_Strangers(t *testing.T) {
 	a := newHome(t, "A", true)
 	f := inFront(t, a.serveWeb)
+	a.set.Addresses = []string{f.URL}
 	client := f.Client()
 	get := func(h http.Header) int {
 		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, f.URL+WebPath, nil)
@@ -359,11 +364,101 @@ func TestWeb_Strangers(t *testing.T) {
 		t.Error("anybody can try as often as they like")
 	}
 	eventually(t, "nothing is left of them", func() bool { open, _ := f.count(); return open == 0 })
+}
+
+// It is open only while the admin gives others that address, and whoever is connected
+// through it has to go when that ends. The port isn't touched by it.
+func TestWeb_TakenAway(t *testing.T) {
+	a, b, f := behindAProxy(t)
+	port := a.cfg.ListenAddr
+	a.run(t)
+	b.run(t)
+	linked := func() bool { return a.up(b.Fingerprint()) && b.up(a.Fingerprint()) }
+	change := func(set func(*Settings)) {
+		a.mu.Lock()
+		set(&a.set)
+		a.mu.Unlock()
+		a.Kick()
+	}
+	for name, off := range map[string]func(*Settings){
+		"nobody may connect": func(s *Settings) { s.Accept = false },
+		"it is off":          func(s *Settings) { s.Enabled = false },
+		"the box is cleared": func(s *Settings) { s.Addresses = []string{port} },
+	} {
+		change(func(s *Settings) { *s = Settings{Enabled: true, Accept: true, Addresses: []string{f.URL}} })
+		eventually(t, "linked", linked)
+		change(off)
+		eventually(t, name, func() bool { open, _ := f.count(); return open == 0 && !b.up(a.Fingerprint()) })
+		_, before := f.count()
+		eventually(t, name+": it is refused", func() bool {
+			_, now := f.count()
+			return now > before && b.Status(t.Context()).Peers[0].Problem == ReasonNotOnScreen
+		})
+	}
+}
+
+// A port that has been opened since is used the next time they connect, though the web
+// address worked last.
+func TestWeb_ThePortComesFirst(t *testing.T) {
+	a, b, f := behindAProxy(t)
+	a.run(t)
+	b.run(t)
+	at := func() string { return b.Status(t.Context()).Peers[0].Address }
+	eventually(t, "through the web address", func() bool { return a.up(b.Fingerprint()) && at() == f.URL && b.store.only(t).LastAddress == f.URL })
 	a.mu.Lock()
-	a.set.Accept = false
+	a.set.Addresses = []string{f.URL, a.cfg.ListenAddr}
 	a.mu.Unlock()
 	a.Kick()
-	eventually(t, "turned off", func() bool { return get(upgrade()) == 404 })
+	eventually(t, "it is told", func() bool { return len(b.store.only(t).Learned) == 2 })
+	f.hangUp()
+	eventually(t, "directly", func() bool { return a.up(b.Fingerprint()) && b.up(a.Fingerprint()) && at() == a.cfg.ListenAddr })
+
+	got := candidates(Peer{Addresses: []string{"https://b", "c:1"}, Learned: []string{"https://a", "d:1", "e:1"}, LastAddress: "https://a"})
+	var order []string
+	for _, c := range got {
+		order = append(order, c.address)
+	}
+	if s := strings.Join(order, " "); s != "c:1 d:1 e:1 https://a https://b" {
+		t.Error(s)
+	}
+}
+
+// slowStore is what the nodes have in common, a moment away or gone.
+type slowStore struct {
+	memory
+	fail error
+}
+
+func (s *slowStore) Get(ctx context.Context, key string) (string, error) {
+	if s.fail != nil {
+		return "", s.fail
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return s.memory.Get(ctx, key)
+}
+
+// Whoever asks and hangs up doesn't keep a node from finding the one with the links.
+func TestWeb_HangingUpOnANode(t *testing.T) {
+	kv := &slowStore{memory: memory{m: map[string]string{relayKey: "http://first"}}}
+	now := time.Now()
+	r := NewRelay(&holds{}, kv, "secret", func() string { return "http://second" })
+	r.now = func() time.Time { return now }
+	gone, stop := context.WithCancel(t.Context())
+	stop()
+	r.Connect(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, WebPath, nil).WithContext(gone))
+	if got := r.find(t.Context()); got != "http://first" {
+		t.Errorf("after a stranger hung up: %q", got)
+	}
+	now, kv.fail = now.Add(relayFor), errors.New("no route to host")
+	if got := r.find(t.Context()); got != "http://first" {
+		t.Errorf("while the store can't be asked: %q", got)
+	}
+	now, kv.fail = now.Add(relayFor), redis.Nil
+	if got := r.find(t.Context()); got != "" {
+		t.Errorf("when there is none: %q", got)
+	}
 }
 
 // The web address of a cluster leads to a node that doesn't hold the links.
