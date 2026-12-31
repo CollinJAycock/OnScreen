@@ -279,6 +279,7 @@ function persistAndGoHome(pair as Object) as Boolean
     if not Prefs_IsString(username) then username = ""
 
     Prefs_SetTokens(access, refresh, assetTok)
+    Prefs_SetUserId(pair["user_id"])
     Prefs_Set(PrefsKeyUsername(), username)
 
     getMainScene().callFunc("navigateTo", "HomeScene")

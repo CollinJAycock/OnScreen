@@ -10,6 +10,7 @@
 
 sub init()
     m.top.functionName = "runHubFetch"
+    m.apiSlot = Prefs_Slot()
 end sub
 
 sub runHubFetch()

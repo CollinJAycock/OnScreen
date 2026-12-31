@@ -10,7 +10,10 @@ Its jobs:
   player is up, and handing the next episode to the Up Next add-on;
 - receiving "Play on <this Kodi>" from the other OnScreen apps: it asks the
   server for a waiting transfer every few seconds, as the Roku does, since
-  Kodi can't hold the server's event stream open for it either.
+  Kodi can't hold the server's event stream open for it either;
+- looking for the box at home (onscreen/home.py): asking the main server where
+  it is, signing in there, and noticing when it comes and goes, so the plugin
+  finds the answer ready (kodi/servers.py).
 
 The plugin leaves what it resolved in Window(10000) property
 onscreen.playback; the service adopts it when Kodi's player starts that URL.
@@ -22,11 +25,12 @@ import json
 import queue
 import threading
 import time
+import urllib.parse
 
 import xbmc
 import xbmcgui
 
-from resources.lib.kodi import common, listitems
+from resources.lib.kodi import common, listitems, servers
 from resources.lib.onscreen import api, artproxy, playback, upnext
 
 HEARTBEAT_SEC = 10
@@ -41,6 +45,18 @@ REPICK_SETTLE_SEC = 3
 # How often the service looks at the subtitles between onAVChange calls:
 # turning them off in the player sends none (Kodi 21.3).
 REPICK_POLL_SEC = 2
+# The box at home. The main server is asked about it a moment after Kodi has
+# started, when the first screens have what they need, and then only now and
+# then: more often while there is a box that can't be used yet.
+LEARN_AFTER_SEC = 3
+LEARN_SEC = 6 * 3600
+LEARN_AGAIN_SEC = 1800
+# How often to look whether the box is there: while it's the server in use,
+# and while the main server is (servers.MAIN_SEC is longer).
+CHECK_BOX_SEC = 60
+CHECK_MAIN_SEC = 300
+# At the soonest, after a server gave no answer.
+CHECK_SILENT_SEC = 30
 
 
 def _expected(select):
@@ -99,9 +115,19 @@ class Tracker(xbmc.Player):
         self.service.finish(ended=False)
 
 
+class Monitor(xbmc.Monitor):
+    def __init__(self, service):
+        super().__init__()
+        self.service = service
+
+    def onNotification(self, sender, method, data):  # noqa: N802 - Kodi's callback name
+        if method == "System.OnWake":
+            servers.look_again()  # it may be somewhere else now
+
+
 class Service:
     def __init__(self):
-        self.monitor = xbmc.Monitor()
+        self.monitor = Monitor(self)
         self.window = xbmcgui.Window(10000)
         self.lock = threading.Lock()
         self.current = None
@@ -112,20 +138,58 @@ class Service:
         self.av_changed = False
         self._repick_polled = 0.0
         self.proxy = None
-        self._client = None
-        self._client_at = 0.0
+        self._home = None
+        self._home_at = 0.0
+        # The box at home: when to ask the main server and when to look, which
+        # server was in use the last time (servers.in_use), a change that waits
+        # until nothing plays, and what home.Home remembers.
+        self.learn_at = self.check_at = self.checked = 0.0
+        self.used = None
+        self.waiting = False
+        self.main_url = self.ip = ""
+        self.run_notes = {}
+        self._looker = threading.Thread(target=self._look, name="onscreen-home", daemon=True)
         self._worker = threading.Thread(target=self._work, name="onscreen-reports", daemon=True)
         self._poller = threading.Thread(target=self._poll_transfers, name="onscreen-transfers", daemon=True)
 
-    def client(self):
-        """An API client, rebuilt each minute (it carries the server URL and
-        the capability header, which follow the settings). The tokens are
-        read from the token file on every request either way."""
+    def home(self):
+        """The main server and the box at home, with their API clients, rebuilt
+        each minute (they carry the capability header, which follows the
+        settings), and at once for another main server: the tokens are read
+        from the token files on every request, so they are the new one's."""
+        url = common.server_url()
         with self.lock:
-            if self._client is None or time.monotonic() - self._client_at > 60:
-                self._client = common.client()
-                self._client_at = time.monotonic()
-            return self._client
+            if self._home is None or self._home.main.server_url != url or time.monotonic() - self._home_at > 60:
+                self._home = servers.servers()
+                self._home_at = time.monotonic()
+            return self._home
+
+    def client(self):
+        """The API client of the server in use. check() has the box prove itself
+        each minute, and look() at once in another network."""
+        return servers.active(self.home(), CHECK_BOX_SEC + 10)
+
+    def item_client(self, cur):
+        """The API client of the server that a playback's item is from, or None
+        when that was a box that is no longer known, or no longer there. What
+        plays stays with its server, whichever is in use by now."""
+        h = self.home()
+        if not cur.get("box"):
+            return h.main
+        if cur["box"] != h.recall():
+            return None
+        c = h.box.like(h.box.store)
+        c.server_url = cur.get("server") or ""
+        if not h.still_at(c.server_url):
+            self.heard(api.Response(0))
+            return None
+        return c
+
+    def heard(self, resp):
+        """A server gave no answer: look whether it's the other one's turn."""
+        if resp.network_error:
+            self.check_at = min(self.check_at, self.checked + CHECK_SILENT_SEC)
+        return resp
 
     # ── lifecycle ──
 
@@ -133,6 +197,7 @@ class Service:
         common.log("service started")
         self._worker.start()
         self._poller.start()
+        self._looker.start()
         self.start_proxy()
         try:
             while not self.monitor.abortRequested():
@@ -153,8 +218,15 @@ class Service:
             self.window.clearProperty(common.PROP_ART_PORT)
             return
 
-        def fetch(path):
-            c = self.client()
+        def fetch(path, box):
+            h = self.home()
+            c = h.main
+            if box:
+                # Only while the box is in use: looking for it is too slow to
+                # do for each picture.
+                c = self.client()
+                if c.box_id != box:
+                    return 404, "text/plain", b""
             if not c.server_url or not c.signed_in():
                 return 401, "text/plain", b""
             return c.fetch_artwork(path)
@@ -352,7 +424,7 @@ class Service:
         self.jobs.put(("progress", cur, "stopped", pos))
         session = cur.get("session")
         if session and session.get("id"):
-            self.jobs.put(("stop_session", session))
+            self.jobs.put(("stop_session", cur, session))
         self.jobs.put(("refresh",))
 
     # ── the report thread ──
@@ -379,12 +451,17 @@ class Service:
                 "decision": cur.get("decision") or "",
                 "file_id": cur.get("file_id") or "",
             }
-            resp = self.client().report_progress(cur["item_id"], body)
+            c = self.item_client(cur)
+            if c is None:
+                return
+            resp = self.heard(c.report_progress(cur["item_id"], body))
             if state != "stopped":
                 self._check_refusal(cur, resp)
         elif kind == "stop_session":
-            session = job[1]
-            self.client().transcode_stop(session["id"], session.get("token") or "")
+            _, cur, session = job
+            c = self.item_client(cur)
+            if c is not None:
+                c.transcode_stop(session["id"], session.get("token") or "")
         elif kind == "upnext":
             self._send_upnext(job[1])
         elif kind == "refresh":
@@ -394,7 +471,9 @@ class Service:
     def _send_upnext(self, cur):
         """Hand Up Next the current and next episode (after a lookup that
         takes a few requests, so on this thread)."""
-        c = self.client()
+        c = self.item_client(cur)
+        if c is None:
+            return
         item = dict(cur.get("item") or {}, id=cur.get("item_id"))
         try:
             nxt, next_season = upnext.find_next(c, item)
@@ -410,12 +489,12 @@ class Service:
         with self.lock:
             if self.current is not cur:
                 return  # playback moved on meanwhile
-        art = listitems.ArtResolver(c.server_url, c.store.load().get("asset_token", ""))
+        art = listitems.ArtResolver(c)
         req = upnext.notification(
             common.ADDON_ID,
             upnext.episode_info(current, show, season.get("index"), art.url),
             upnext.episode_info(nxt, show, next_season, art.url),
-            listitems.plugin_url("play", id=nxt["id"], s="video"),
+            listitems.plugin_url("play", id=nxt["id"], s="video", b=c.box_id),
         )
         xbmc.executeJSONRPC(json.dumps(req))
         common.log("up next: %s after %s" % (nxt.get("id"), item.get("id")))
@@ -439,15 +518,110 @@ class Service:
         c = self.client()
         if not c.server_url or not c.signed_in():
             return
-        resp = c.claim_transfer(common.device_name())
+        resp = self.heard(c.claim_transfer(common.device_name()))
         if resp.status != 200 or not isinstance(resp.data, dict) or not resp.data.get("item_id"):
             return
         start = resp.data.get("position_ms")
-        params = {"id": resp.data["item_id"]}
+        params = {"id": resp.data["item_id"], "b": c.box_id}
         if isinstance(start, int) and start > 0:
             params["start"] = str(start)
         common.log("play-on transfer: %s at %s ms" % (params["id"], start))
         xbmc.executebuiltin("PlayMedia(%s)" % listitems.plugin_url("play", **params))
+
+    # ── the box at home ──
+
+    def _look(self):
+        while not self.monitor.abortRequested():
+            try:
+                self.look()
+            except Exception as e:  # noqa: BLE001 - keep looking
+                common.log("box at home: %s" % e, xbmc.LOGWARNING)
+                self.check_at = time.monotonic() + CHECK_MAIN_SEC
+            if self.monitor.waitForAbort(1):
+                return
+
+    def look(self):
+        """Once a second: whatever is due."""
+        now = time.monotonic()
+        ip = xbmc.getIPAddress()
+        if ip != self.ip:
+            self.ip = ip
+            servers.look_again()  # another network, where the box isn't, or is
+        if common.server_url() != self.main_url or self.window.getProperty(common.PROP_LOOK):
+            # Kodi has just started or was asleep, somebody signed in or out,
+            # it's another network, or another main server.
+            self.window.clearProperty(common.PROP_LOOK)
+            self.run_notes.pop("away", None)
+            self.main_url = common.server_url()
+            self.check_at, self.learn_at = now, now + LEARN_AFTER_SEC
+        if self.waiting and not self.player.isPlaying():
+            self.waiting = False
+            self.check_at = now
+        if now >= self.learn_at:
+            self.learn()
+        elif now >= self.check_at:
+            self.check()
+        used = servers.in_use()
+        if used is not None and used != self.used and not self.player.isPlaying():
+            before, self.used = self.used, used
+            self.changed(before, used)
+
+    def check(self):
+        """Look whether the box is there. Not away from home, unless it has been
+        found all the same (the main server goes by the public address)."""
+        h = servers.servers(self.monitor.waitForAbort, self.run_notes)
+        used = self.in_use()
+        self.use(h, not (self.run_notes.get("away") and not used) and h.find(bool(used)))
+
+    def learn(self):
+        """Ask the main server about the box, and sign in there."""
+        # Not again at once when this goes wrong (a full disk, say).
+        self.learn_at = time.monotonic() + LEARN_AGAIN_SEC
+        h = servers.servers(self.monitor.waitForAbort, self.run_notes)
+        found = h.learn()
+        used = self.in_use()
+        if found is None or (self.run_notes.get("away") and used):
+            found = h.find(bool(used))
+        self.use(h, found)
+        known = h.box.box_id and not found
+        self.learn_at = time.monotonic() + (LEARN_AGAIN_SEC if known else LEARN_SEC)
+
+    def in_use(self):
+        """servers.in_use(), or what it was until somebody had to look again: a
+        box that is found again then was in use all the time."""
+        used = servers.in_use()
+        return self.used if used is None else used
+
+    def use(self, h, box):
+        """Go by what was found. To the box only while nothing plays: it waits
+        until that's over."""
+        self.checked = time.monotonic()
+        self.check_at = self.checked + (CHECK_BOX_SEC if box else CHECK_MAIN_SEC)
+        self.waiting = bool(box and not self.in_use() and self.player.isPlaying())
+        if self.waiting:
+            box = False
+        if h.box.box_id or self.used is not None:
+            servers.keep(h, box)  # without a box there's nothing to say
+
+    def changed(self, before, used):
+        """Another server is in use, whoever found out. Not told while
+        something plays: the folder under it is looked at afterwards."""
+        servers.show(servers.servers())
+        if before is None and not used:
+            return  # Kodi has just started: nothing was on the screen before
+        common.log("using %s" % ("the box at home" if used else "the main server"))
+        root = "plugin://%s/" % common.ADDON_ID
+        path = xbmc.getInfoLabel("Container.FolderPath")
+        if not path.startswith(root):
+            return
+        at = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(path).query))
+        if "action" not in at:
+            xbmc.executebuiltin("Container.Refresh")  # the menu, now the other server's
+        elif before and ("b" in at or "id" not in at):
+            # What's on the screen is on the box, which is gone: start over.
+            # A folder of the main server is still good.
+            menu = root + ("?s=" + at["s"] if at.get("s") else "")
+            xbmc.executebuiltin("Container.Update(%s,replace)" % menu)
 
     def _check_refusal(self, cur, resp):
         plan = playback.refusal(resp)

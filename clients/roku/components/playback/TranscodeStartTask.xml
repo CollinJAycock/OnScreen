@@ -38,6 +38,8 @@
         <!-- Night mode (night_mode): the server filters the sound and says
              so with night_mode in the result. -->
         <field id="nightMode" type="boolean" value="false" />
+        <!-- The server the session is on (Prefs_Slot). -->
+        <field id="slot" type="string" />
         <field id="result" type="assocArray" />
         <!-- Set when the server refused the start because an admin
              stopped this stream (403 PLAYBACK_STOPPED): the sentence to

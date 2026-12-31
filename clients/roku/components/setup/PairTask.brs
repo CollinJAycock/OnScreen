@@ -19,6 +19,7 @@
 
 sub init()
     m.top.functionName = "runPairing"
+    m.apiSlot = "main" ' the box at home needs nobody to sign in (source/api/Home.brs)
 end sub
 
 sub runPairing()
@@ -105,6 +106,7 @@ function pollOnce(deviceToken as String) as String
         assetTok = pair["asset_token"]
         if not Prefs_IsString(assetTok) then assetTok = ""
         Prefs_SetTokens(access, refresh, assetTok)
+        Prefs_SetUserId(pair["user_id"])
         username = pair["username"]
         if Prefs_IsString(username) then Prefs_Set(PrefsKeyUsername(), username)
         return "done"

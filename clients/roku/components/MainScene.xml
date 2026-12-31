@@ -41,6 +41,8 @@
     <script type="text/brightscript" uri="MainScene.brs" />
     <script type="text/brightscript" uri="pkg:/source/util/I18n.brs" />
     <script type="text/brightscript" uri="pkg:/source/util/Prefs.brs" />
+    <script type="text/brightscript" uri="pkg:/source/util/HomeBox.brs" />
+    <script type="text/brightscript" uri="pkg:/source/util/Json.brs" />
     <script type="text/brightscript" uri="pkg:/source/util/DeepLink.brs" />
     <script type="text/brightscript" uri="pkg:/source/api/Endpoints.brs" />
 
@@ -58,6 +60,10 @@
         <!-- "Play on this TV": asks the server every 5 s for a transfer
              sent to this channel (claimTransfer). -->
         <Timer id="transferTimer" duration="5" repeat="true" />
+
+        <!-- The box at home: when to ask the main server about it
+             (onHomeTimer). -->
+        <Timer id="homeTimer" duration="3" repeat="false" />
     </children>
 
 </component>

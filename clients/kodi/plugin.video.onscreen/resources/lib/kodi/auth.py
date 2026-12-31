@@ -11,7 +11,7 @@ import time
 import xbmc
 import xbmcgui
 
-from resources.lib.kodi import common
+from resources.lib.kodi import common, servers
 from resources.lib.onscreen import api
 
 
@@ -37,12 +37,13 @@ def address_problem(err):
     return common.t("server_invalid")
 
 
-def ask_server(default=""):
+def ask_server(default="", leave=None):
     """Ask for the server address until it answers like an OnScreen server.
     Without a scheme the address is tried over https:// first, and over
     http:// only for a server on the local network; plain http:// to any
     other host is refused (api.server_url_candidates). Saves and returns the
-    URL that answered; "" on cancel."""
+    URL that answered; "" on cancel. leave: called before another address than
+    default is saved."""
     value = default
     while True:
         value = xbmcgui.Dialog().input(common.t("enter_server"), value)
@@ -56,6 +57,8 @@ def ask_server(default=""):
         for url in candidates:
             resp = common.client(url).check_server()
             if resp.ok and isinstance(resp.data, dict):
+                if leave and url.lower() != default.lower():
+                    leave()
                 common.addon().setSetting("server_url", url)
                 return url
             if not resp.network_error:
@@ -88,10 +91,13 @@ def sign_in(force=False):
     else:
         return False
     if ok and switching:
-        c.logout()  # revoke the old sign-in on the server, then forget it
+        # Revoke the old sign-in on the server, and on the box at home, then
+        # forget it.
+        servers.servers().sign_out()
         with c.store.lock():
             c.store.save(target.store.load())
     if ok:
+        servers.look_again()
         common.notify(common.t("signed_in", user=c.username()))
     return ok
 
@@ -165,5 +171,6 @@ def sign_out():
         return
     if not xbmcgui.Dialog().yesno("OnScreen", common.t("sign_out_confirm", user=c.username())):
         return
-    c.logout()
+    servers.servers().sign_out()
+    servers.look_again()
     common.notify(common.t("signed_out"))

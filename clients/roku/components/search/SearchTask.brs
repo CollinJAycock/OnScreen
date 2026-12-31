@@ -1,5 +1,6 @@
 sub init()
     m.top.functionName = "runSearch"
+    m.apiSlot = Prefs_Slot()
 end sub
 
 sub runSearch()

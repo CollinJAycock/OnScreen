@@ -50,6 +50,15 @@ sub init()
     if url = invalid then url = ""
     m.top.findNode("serverLine").text = I18n_TP("settings.serverLine", { url: url })
     m.top.findNode("insecureLine").visible = (LCase(Left(url, 7)) = "http://")
+    ' On the box at home: that it plays from there, instead of its address.
+    outpost = invalid
+    if Prefs_Slot() = "box" then outpost = HomeBox_Stored()
+    if outpost <> invalid
+        m.top.findNode("atHomeLine").text = I18n_TP("settings.atHome", { name: outpost.name })
+        m.top.findNode("atHomeLine").visible = true
+        m.top.findNode("serverLine").visible = false
+        m.top.findNode("insecureLine").visible = false
+    end if
     m.top.findNode("versionLine").text = I18n_TP("settings.versionLine", { version: CreateObject("roAppInfo").GetVersion() })
 
     m.signOutBtn.observeField("buttonSelected", "onSignOutPressed")

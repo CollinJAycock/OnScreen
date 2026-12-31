@@ -32,6 +32,8 @@ const brsCli = join(root, 'node_modules', '@rokucommunity', 'brs', 'bin', 'cli.j
 // file; sources contribute the functions under test. Every suite also
 // loads source/util/I18n.brs (commonSources): the helpers take their text
 // from the catalogs in locale/, which brs reads through pkg:/ (--root).
+// preload: a file that gives brs parts of a Roku it doesn't have
+// (tests/support), for suites that make requests.
 const commonSources = ['source/util/I18n.brs'];
 const suites = [
   {
@@ -133,10 +135,32 @@ const suites = [
     test: 'tests/PausedSync_test.brs',
   },
   {
-    // Prefs.brs left out on purpose: the test fakes the registry.
     name: 'Refresh',
-    sources: ['source/api/Client.brs'],
+    sources: ['source/util/Prefs.brs', 'source/util/Json.brs', 'source/api/Endpoints.brs', 'source/api/Client.brs'],
     test: 'tests/Refresh_test.brs',
+    preload: 'tests/support/household.cjs',
+  },
+  {
+    name: 'HomeBox',
+    sources: [
+      'source/util/Prefs.brs',
+      'source/util/Json.brs',
+      'source/util/DeepLink.brs',
+      'source/util/HomeBox.brs',
+      'source/api/ApiResult.brs',
+      'source/api/Endpoints.brs',
+      'source/api/Client.brs',
+      'source/api/Home.brs',
+    ],
+    test: 'tests/HomeBox_test.brs',
+    preload: 'tests/support/household.cjs',
+  },
+  {
+    // The scene itself, from components/.
+    name: 'MainScene',
+    sources: ['source/util/Prefs.brs', 'source/util/Json.brs', 'source/util/DeepLink.brs', 'source/util/HomeBox.brs'],
+    test: 'tests/MainScene_test.brs',
+    preload: 'tests/support/household.cjs',
   },
   {
     name: 'Trickplay',
@@ -195,6 +219,7 @@ let totalFail = 0;
 
 for (const suite of suites) {
   const args = [brsCli, '--root', root, ...[...commonSources, ...suite.sources].map((s) => join(root, s)), join(root, suite.test)];
+  if (suite.preload) args.unshift('-r', join(root, suite.preload));
   const r = spawnSync(process.execPath, args, { encoding: 'utf8' });
   const out = (r.stdout ?? '') + (r.stderr ?? '');
 
@@ -213,6 +238,11 @@ for (const suite of suites) {
     // emitting our PASS/FAIL lines. Surface this as a failure.
     totalFail++;
     console.log(`FAIL: ${suite.name} — brs exited with status ${r.status}`);
+  } else if (!/^DONE: /m.test(out)) {
+    // An error inside a component can end Main() with status 0: the tests
+    // after it never ran.
+    totalFail++;
+    console.log(`FAIL: ${suite.name} — ended before its last test`);
   }
 }
 

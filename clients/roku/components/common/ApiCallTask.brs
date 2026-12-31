@@ -1,8 +1,10 @@
 sub init()
     m.top.functionName = "runApiCall"
+    m.top.slot = Prefs_Slot()
 end sub
 
 sub runApiCall()
+    m.apiSlot = m.top.slot
     p = m.top.path
     if p = invalid or p = ""
         m.top.result = ApiResult_From(0, "")

@@ -13,6 +13,7 @@ PROFILE = ""
 settings = {}
 DEFAULTS = {
     "server_url": "",
+    "at_home": "",
     "max_resolution": "2160",
     "hevc": True,
     "av1": True,

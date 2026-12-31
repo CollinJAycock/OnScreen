@@ -3,7 +3,10 @@
   <section id="plugin.video.onscreen">
     <category id="server" label="30006" help="">
       <group id="1" label="30007">
+        <!-- Changed with "Change server…" below only, which also ends the
+             sign-in on the old one: the new one mustn't get to see it. -->
         <setting id="server_url" type="string" label="30001" help="30002">
+          <enable>false</enable>
           <level>0</level>
           <default/>
           <constraints>
@@ -11,6 +14,22 @@
           </constraints>
           <control type="edit" format="string">
             <heading>30001</heading>
+          </control>
+        </setting>
+        <!-- Says that the add-on plays from the box at home; the service fills
+             it in (kodi/servers.py). -->
+        <setting id="at_home" type="string" label="30008" help="">
+          <enable>false</enable>
+          <level>0</level>
+          <default/>
+          <constraints>
+            <allowempty>true</allowempty>
+          </constraints>
+          <dependencies>
+            <dependency type="visible" operator="!is" setting="at_home"/>
+          </dependencies>
+          <control type="edit" format="string">
+            <heading>30008</heading>
           </control>
         </setting>
         <setting id="change_server" type="action" label="30005" help="30002">

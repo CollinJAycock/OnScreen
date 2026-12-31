@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+    Looks for the box at home (source/api/Home.brs) on a Task thread.
+    MainScene runs it and acts on the answer:
+
+      job "choose": which server to use now. Asks the box that is known
+        already, for a second and a half at most, or three when it is the
+        one in use (`inUse`); `slot` is "box" when it proved to be the one,
+        else "main".
+      job "learn": asks the main server where the box is and signs in there;
+        `usable` is true when it can be used from now on. `told` goes in and
+        comes out: whether the main server has heard since the channel was
+        started that the box couldn't be reached.
+-->
+<component name="HomeTask" extends="Task">
+
+    <interface>
+        <field id="job" type="string" value="choose" />
+        <field id="slot" type="string" value="main" />
+        <field id="inUse" type="boolean" value="false" />
+        <field id="usable" type="boolean" value="false" />
+        <field id="told" type="boolean" value="false" />
+    </interface>
+
+    <script type="text/brightscript" uri="HomeTask.brs" />
+    <script type="text/brightscript" uri="pkg:/source/util/I18n.brs" />
+    <script type="text/brightscript" uri="pkg:/source/api/Home.brs" />
+    <script type="text/brightscript" uri="pkg:/source/util/HomeBox.brs" />
+    <script type="text/brightscript" uri="pkg:/source/api/Client.brs" />
+    <script type="text/brightscript" uri="pkg:/source/api/ApiResult.brs" />
+    <script type="text/brightscript" uri="pkg:/source/api/Endpoints.brs" />
+    <script type="text/brightscript" uri="pkg:/source/util/DeepLink.brs" />
+    <script type="text/brightscript" uri="pkg:/source/util/Json.brs" />
+    <script type="text/brightscript" uri="pkg:/source/util/Prefs.brs" />
+
+</component>

@@ -256,6 +256,7 @@
   "settings.signedInAs": "Signed in as {username}",
   "settings.signedIn": "Signed in",
   "settings.serverLine": "Server: {url}",
+  "settings.atHome": "Playing from {name}, the box at home. What isn't on it comes from your server.",
   "settings.insecure": "Not encrypted (http://). Use https:// away from home.",
   "settings.signOut": "Sign out",
   "settings.forgetServer": "Forget server",

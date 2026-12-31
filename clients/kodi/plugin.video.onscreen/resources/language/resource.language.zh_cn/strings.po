@@ -41,6 +41,10 @@ msgctxt "#30007"
 msgid "Server and account"
 msgstr "服务器和账户"
 
+msgctxt "#30008"
+msgid "At home"
+msgstr "在家"
+
 msgctxt "#30010"
 msgid "Playback"
 msgstr "播放"
@@ -592,3 +596,11 @@ msgstr "要在转换后的视频中跳转，Kodi 需要 InputStream Adaptive。K
 msgctxt "#30320"
 msgid "Night mode isn't available for this video on this server."
 msgstr "此服务器无法为该视频启用夜间模式。"
+
+msgctxt "#30321"
+msgid "Playing from {name}, the box at home. What isn't on it comes from your server."
+msgstr "正在通过家中的设备 {name} 播放。设备上没有的内容来自你的服务器。"
+
+msgctxt "#30322"
+msgid "This is from the box at home, which can't be used right now. Look for it in OnScreen again."
+msgstr "此内容来自家中的设备，该设备目前无法使用。请在 OnScreen 中重新查找。"

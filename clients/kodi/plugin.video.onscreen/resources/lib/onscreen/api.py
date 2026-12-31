@@ -13,9 +13,15 @@ sign-in, so two interpreters must never refresh with the same token: the
 refresh runs under a file lock and re-reads the stored token first. If
 another interpreter already rotated it, this one just replays with the new
 pair instead of spending the old one.
+
+There can be two sign-ins, one on the main server and one on the box at home
+(home.py). Each has a store of its own, so its own file and its own lock, and
+a client goes with one server and one store: a refresh that is under way when
+the add-on changes to the other server still ends in the right place.
 """
 
 import contextlib
+import http.client
 import json
 import os
 import re
@@ -229,7 +235,8 @@ class ApiError(Exception):
 class MemoryTokenStore:
     """Tokens in memory, for the tests and for a client that never persists."""
 
-    def __init__(self, tokens=None):
+    def __init__(self, tokens=None, fields=TOKEN_FIELDS):
+        self.fields = fields
         self._tokens = dict(tokens or {})
         self._lock = threading.RLock()
 
@@ -239,7 +246,7 @@ class MemoryTokenStore:
 
     def save(self, tokens):
         with self._lock:
-            self._tokens = {k: tokens[k] for k in TOKEN_FIELDS if tokens.get(k) not in (None, "")}
+            self._tokens = {k: tokens[k] for k in self.fields if tokens.get(k) not in (None, "")}
 
     def clear(self):
         with self._lock:
@@ -249,6 +256,21 @@ class MemoryTokenStore:
     def lock(self):
         with self._lock:
             yield
+
+
+def _replace(tmp, path):
+    """os.replace. Windows refuses it while somebody has the file open, if only
+    to read it. That takes a moment, but a new pair that isn't stored is a
+    sign-in lost: the server takes the old refresh token no more."""
+    until = time.monotonic() + 2
+    while True:
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if time.monotonic() > until:
+                raise
+            time.sleep(0.01)
 
 
 class FileTokenStore:
@@ -265,10 +287,13 @@ class FileTokenStore:
     request, Client.timeout) and shorter than `lock_timeout`.
 
     The token file holds a 30-day refresh token: it is written readable by
-    its owner only (0600), whatever the process umask."""
+    its owner only (0600), whatever the process umask.
 
-    def __init__(self, path, lock_timeout=40.0, stale=30.0):
+    fields: what the file holds, when it isn't a sign-in (home.py)."""
+
+    def __init__(self, path, lock_timeout=40.0, stale=30.0, fields=TOKEN_FIELDS):
         self.path = path
+        self.fields = fields
         self.lock_path = path + ".lock"
         self.lock_timeout = lock_timeout
         self.stale = stale
@@ -281,10 +306,10 @@ class FileTokenStore:
             return {}
         if not isinstance(data, dict):
             return {}
-        return {k: data[k] for k in TOKEN_FIELDS if k in data}
+        return {k: data[k] for k in self.fields if k in data}
 
     def save(self, tokens):
-        data = {k: tokens[k] for k in TOKEN_FIELDS if tokens.get(k) not in (None, "")}
+        data = {k: tokens[k] for k in self.fields if tokens.get(k) not in (None, "")}
         folder = os.path.dirname(self.path)
         if folder:
             os.makedirs(folder, exist_ok=True)
@@ -296,11 +321,19 @@ class FileTokenStore:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f)
-        os.replace(tmp, self.path)
+        _replace(tmp, self.path)
 
     def clear(self):
         try:
             os.remove(self.path)
+        except PermissionError:
+            # Windows, while somebody reads it. It can be written all the same,
+            # and what is signed out mustn't stay.
+            try:
+                with open(self.path, "w", encoding="utf-8") as f:
+                    f.write("{}")
+            except OSError:
+                pass
         except OSError:
             pass
 
@@ -429,6 +462,38 @@ def default_opener():
     return urllib.request.build_opener(_RedirectHandler())
 
 
+# The longest the add-on waits for a connection to the box at home.
+NEAR_SEC = 3
+
+
+class _NearConnection(http.client.HTTPConnection):
+    """A connection to the box, which is in the same home: there at once, or
+    not at all. One that lost its power refuses nothing, it just never answers,
+    and the whole timeout is long to look at an empty folder. Once there is a
+    connection it applies as ever: the answer may take a while."""
+
+    def connect(self):
+        whole = self.timeout
+        self.timeout = NEAR_SEC
+        try:
+            super().connect()
+        finally:
+            self.timeout = whole
+        self.sock.settimeout(whole)
+
+
+class _NearHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_NearConnection, req)
+
+
+def direct_opener():
+    """default_opener() for the box at home: a connection is there soon or not
+    at all, and never through a proxy, which couldn't reach the box and needn't
+    hear about it."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NearHandler(), _RedirectHandler())
+
+
 class Client:
     """The API. headers are added to every request: Accept-Language,
     X-Client-Capabilities, X-Device-Name and the User-Agent (the Kodi glue
@@ -440,8 +505,22 @@ class Client:
         self.headers = dict(headers or {})
         self.timeout = timeout
         self._opener = opener or default_opener()
+        # The id of the box at home that this client talks to; "" is the main server.
+        self.box_id = ""
+        # Called when the server refuses to renew the sign-in, which ends it.
+        self.on_rejected = None
 
     # ── plumbing ──
+
+    def like(self, store):
+        """A client for the same server with another store."""
+        c = Client(self.server_url, store, headers=self.headers, timeout=self.timeout, opener=self._opener)
+        c.box_id = self.box_id
+        return c
+
+    def open(self, req, timeout):
+        """urlopen() the way this client reaches its server (direct_opener)."""
+        return self._opener.open(req, timeout=timeout)
 
     def url(self, path, query=None):
         """Absolute URL for a server path (which may already carry a query)."""
@@ -526,7 +605,9 @@ class Client:
                 return True
             if resp.status == 401:
                 self.store.clear()
-            return False
+        if resp.status == 401 and self.on_rejected:
+            self.on_rejected()
+        return False
 
     def call(self, method, path, body=None, query=None, auth=True, headers=None, timeout=None):
         """request(), raising ApiError unless it succeeded. Returns the Response."""
@@ -599,7 +680,16 @@ class Client:
             if resp.status == 401 and self.refresh(rt):
                 tokens = self.store.load()
                 self.send("POST", API + "/auth/logout", {"refresh_token": tokens.get("refresh_token")}, tokens=tokens)
-        self.store.clear()
+        self.forget()
+
+    def forget(self):
+        """Forget the sign-in. Under the lock: a refresh that is under way in
+        another interpreter would otherwise bring it back."""
+        try:
+            with self.store.lock():
+                self.store.clear()
+        except TimeoutError:
+            self.store.clear()
 
     def _store_pair(self, resp):
         pair = _token_pair(resp)

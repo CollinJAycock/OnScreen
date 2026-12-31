@@ -21,9 +21,10 @@ class ArtResolver:
     proxy when it runs (stable URLs, see onscreen/artproxy.py), else straight
     from the server with the 24 h asset token."""
 
-    def __init__(self, server_url, asset_token):
-        self.server_url = server_url
-        self.asset_token = asset_token
+    def __init__(self, client):
+        self.server_url = client.server_url
+        self.asset_token = client.store.load().get("asset_token", "")
+        self.box = client.box_id
         self.port = 0
         if common.setting_bool("art_proxy"):
             try:
@@ -38,14 +39,14 @@ class ArtResolver:
         if path.startswith("http://") or path.startswith("https://"):
             return path
         if self.port:
-            return artproxy.proxy_url(self.port, path, width, version)
+            return artproxy.proxy_url(self.port, path, width, version, self.box)
         url = self.server_url + "/artwork/" + urllib.parse.quote(path.lstrip("/"), safe="/")
         return self._with_query(url, width, version)
 
     def photo_url(self, item_id, width=0):
         """A photo item's image, resized to width (JPEG)."""
         if self.port:
-            return artproxy.photo_url(self.port, item_id, width)
+            return artproxy.photo_url(self.port, item_id, width, self.box)
         url = self.server_url + "/api/v1/items/%s/image" % urllib.parse.quote(item_id, safe="")
         return self._with_query(url, width)
 
@@ -133,10 +134,11 @@ def music_tag(li, info, mediatype):
 
 
 def from_entry(e, art):
-    """(url, ListItem, is_folder) for an Entry. A resumable entry's URL says
-    so (r=1): the play action then knows Kodi showed its own resume
-    dialog."""
-    params = dict(e.params)
+    """(url, ListItem, is_folder) for an Entry of the server that art is for;
+    its URLs say when that is the box at home (b, see kodi/servers.py). A
+    resumable entry's URL says so (r=1): the play action then knows Kodi
+    showed its own resume dialog."""
+    params = dict(e.params, b=art.box)
     if e.resume:
         params["r"] = "1"
     url = plugin_url(e.action, **params)
@@ -160,7 +162,7 @@ def from_entry(e, art):
         li.setProperty("IsPlayable", "true")
     menu = []
     for key, action, params in e.context:
-        target = plugin_url(action, **params)
+        target = plugin_url(action, **dict(params, b=art.box))
         if action == "children":
             menu.append((common.t(key), "Container.Update(%s)" % target))
         elif action == "play":

@@ -32,6 +32,9 @@
         <field id="headers" type="assocArray" />
         <!-- Attach the stored bearer (and refresh once on 401). -->
         <field id="auth" type="boolean" value="true" />
+        <!-- The server it goes to, "main" or "box" (Prefs_Slot): the one in
+             use when the Task was made, unless its maker says otherwise. -->
+        <field id="slot" type="string" />
         <field id="context" type="assocArray" />
         <field id="result" type="assocArray" />
     </interface>

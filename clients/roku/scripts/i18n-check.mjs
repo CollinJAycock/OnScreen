@@ -36,6 +36,7 @@ const ALLOWED_LITERALS = new Map([
   [' kbps', 'unit'],
   ['main 10', 'HEVC profile for roDeviceInfo.CanDecodeVideo'],
   ['Bearer ', 'Authorization scheme'],
+  ['onscreen outpost at home', 'what the box at home signs (HomeBox_Proof)'],
   ['Accept', 'HTTP header name'],
   ['Accept-Language', 'HTTP header name'],
   ['Content-Type', 'HTTP header name'],
