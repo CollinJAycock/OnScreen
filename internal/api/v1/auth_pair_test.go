@@ -652,6 +652,47 @@ func (l *throughLink) PollPairing(ctx context.Context, token string) (uuid.UUID,
 	return l.main.PollOutpostPairing(ctx, l.outpost, token)
 }
 
+// An app that found the outpost at home approves its code by itself, and nobody looks at it.
+// Somebody who poses as the outpost passes on a code of the main server: that one isn't approved.
+func TestPair_AnAppApproves(t *testing.T) {
+	anna, cabin := uuid.New(), uuid.New()
+	main := newPairHandler(newMemPairStore(), func(context.Context, uuid.UUID, uuid.UUID) (*TokenPair, error) {
+		t.Error("the main server signs somebody in")
+		return nil, errors.New("no")
+	}).WithHousehold(func(context.Context, uuid.UUID, uuid.UUID) (bool, error) { return true, nil }, func(context.Context, uuid.UUID, uuid.UUID) (bool, error) { return true, nil })
+	claim := func(pin, outpost string) int {
+		req := httptest.NewRequest("POST", "/api/v1/auth/pair/claim", strings.NewReader(`{"pin":"`+pin+`","outpost":"`+outpost+`"}`))
+		rec := httptest.NewRecorder()
+		main.Claim(rec, req.WithContext(middleware.WithClaims(req.Context(), &auth.Claims{UserID: anna, SessionID: uuid.New()})))
+		return rec.Code
+	}
+	rec := httptest.NewRecorder()
+	main.CreateCode(rec, httptest.NewRequest("POST", "/api/v1/auth/pair/code", nil))
+	own := decodePairData(t, rec.Body.Bytes())
+	for _, outpost := range []string{cabin.String(), uuid.Nil.String()} {
+		if code := claim(own["pin"].(string), outpost); code != http.StatusNotFound {
+			t.Errorf("a code of the main server itself, for %s: %d", outpost, code)
+		}
+	}
+	rec = httptest.NewRecorder()
+	if main.Poll(rec, pollRequest(own["device_token"].(string))); rec.Code != http.StatusAccepted {
+		t.Errorf("whoever made it hears %d %s", rec.Code, rec.Body.String())
+	}
+	pin, token, err := main.StartOutpostPairing(t.Context(), cabin, "Cabin", "TV", "192.168.1.5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := claim(pin, uuid.NewString()); code != http.StatusNotFound {
+		t.Errorf("a code of another outpost: %d", code)
+	}
+	if code := claim(pin, cabin.String()); code != http.StatusOK {
+		t.Errorf("the right one: %d", code)
+	}
+	if who, err := main.PollOutpostPairing(t.Context(), cabin, token); err != nil || who != anna {
+		t.Errorf("the outpost hears %v, %v", who, err)
+	}
+}
+
 func TestPair_OnOutpost(t *testing.T) {
 	anna, cleo := uuid.New(), uuid.New()
 	cabin, other := uuid.New(), uuid.New()

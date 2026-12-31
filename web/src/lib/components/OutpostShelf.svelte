@@ -242,12 +242,13 @@
       <section>
         <h2>{$i18n('outpost.reach')}</h2>
         {#if at.addresses.length}<p>{$i18n('outpost.reachAt', { addresses: at.addresses.join(', '), main: s.main })}</p>
+        {:else if at.secure}<p>{$i18n('outpost.reachSecure')}</p>
         {:else}<p>{$i18n('outpost.reachUnknown')}</p>{/if}
         {#if at.misses.length}
           <div class="notice" role="alert">
             <p>{$i18n('outpost.misses', { main: s.main })}</p>
             <ul class="misses">
-              {#each at.misses as m (m.device)}<li>{$i18n('outpost.missed', { device: m.device, when: when(m.at) })}</li>{/each}
+              {#each at.misses as m, i (i)}<li>{$i18n('outpost.missed', { device: m.device, when: when(m.at) })}</li>{/each}
             </ul>
             <p class="hint">{$i18n('outpost.missesWhy', { port: portOf(at.misses[0].address) })}</p>
           </div>

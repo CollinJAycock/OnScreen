@@ -64,6 +64,8 @@ type Keeper struct {
 	misses  []Miss
 	// homeTold is when the main server was last told where this outpost is.
 	homeTold time.Time
+	mine     []string // where it is, as of mineAt
+	mineAt   time.Time
 	// replan: something changed that matters to what is being copied.
 	replan bool
 }
@@ -87,6 +89,8 @@ type KeeperConfig struct {
 	// Addresses are where this server can be reached in the home, as far as it can tell by
 	// itself. Optional: it notes where it has been reached.
 	Addresses func() []string
+	// Secure: it speaks HTTPS.
+	Secure bool
 	// Changed is told that lists have changed for everybody.
 	Changed func()
 
@@ -521,6 +525,10 @@ func (k *Keeper) unlinked(ctx context.Context) {
 	if fresh {
 		return
 	}
+	if err := k.s.q.ForgetOutpostAddresses(ctx); err != nil {
+		k.warn(ctx, "forget where it was", err)
+		return
+	}
 	if err := k.s.q.ResetOutpostBox(ctx); err != nil {
 		k.warn(ctx, "forget the main server", err)
 		return
@@ -531,6 +539,8 @@ func (k *Keeper) unlinked(ctx context.Context) {
 	}
 	k.mu.Lock()
 	k.peer, k.away, k.pins, k.listed = link.Peer{}, 0, heldPins{}, false
+	k.misses, k.mine, k.homeTold = nil, nil, time.Time{}
+	clear(k.at)
 	k.mu.Unlock()
 	k.Kick()
 }

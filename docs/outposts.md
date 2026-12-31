@@ -66,7 +66,9 @@ isolation", keeps devices apart as well.
 **In the apps there is nothing to enter.** An app that is signed in to your server hears from it
 where the box is, and uses it by itself at home. Away from home, or when the box doesn't answer,
 it uses your server. If a device is at home and can't reach the box, the page "At home" on the
-box names it. This needs the version of the app that comes with v3.3; until then, choose "Change
+box names it. (Not for a box with HTTPS of its own: the apps need to be told its address then. And
+in Docker Desktop, where the box can't tell its own address, whoever looks after it has to open
+it once at the address of the computer, http://192.168.… and its port.) This needs the version of the app that comes with v3.3; until then, choose "Change
 server" in the app and enter the address of the box.
 
 Don't turn an existing server into an outpost: use a new, empty one.

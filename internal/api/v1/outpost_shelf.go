@@ -35,9 +35,9 @@ type ShelfKeeper interface {
 	ForgetDevice(ctx context.Context, id uuid.UUID) (bool, error)
 	NewDisk(ctx context.Context) error
 	Saw(ctx context.Context, platform, name, address, caps string)
-	SawAt(ctx context.Context, address string)
+	SawAt(ctx context.Context, person uuid.UUID, address string)
 	AtHome(ctx context.Context) (linkshare.HomeInfo, error)
-	Prove(nonce string) (string, bool)
+	Prove(ctx context.Context, person uuid.UUID, address, nonce string) (string, bool)
 }
 
 // ShelfHandler serves an outpost's page about itself: what it keeps, for anybody of the
@@ -61,15 +61,16 @@ func NewShelfHandler(k ShelfKeeper, store LinkStore, m LinkManager, media ItemMe
 // come as one of those.
 func (h *ShelfHandler) NoteDevice(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if caps := r.Header.Get("X-Client-Capabilities"); caps != "" && r.Method == http.MethodGet && middleware.ClaimsFromContext(r.Context()) != nil {
+		claims := middleware.ClaimsFromContext(r.Context())
+		if caps := r.Header.Get("X-Client-Capabilities"); caps != "" && r.Method == http.MethodGet && claims != nil {
 			c := describeSessionClient(r)
 			address := ""
 			if c.IP != nil {
 				address = c.IP.String()
 			}
 			h.keeper.Saw(r.Context(), c.Platform, c.ClientName, address, caps)
-			if r.TLS == nil && c.IP != nil && (c.IP.IsPrivate() || c.IP.IsLoopback()) {
-				h.keeper.SawAt(r.Context(), "http://"+r.Host)
+			if r.TLS == nil {
+				h.keeper.SawAt(r.Context(), claims.UserID, "http://"+r.Host)
 			}
 		}
 		next.ServeHTTP(w, r)
@@ -139,12 +140,18 @@ type shelfDeviceDTO struct {
 	Fails    []shelfTitleDTO `json:"fails"`
 }
 
-// Hello handles GET /api/v1/outpost/hello?nonce=: an app that is signed in on the main server
-// asks whether this is the outpost of its household, before it says anything about itself.
+// Hello handles GET /api/v1/outpost/hello?person=&at=&nonce=: an app that is signed in on the
+// main server asks whether this is the outpost of its household. at is the address it has.
 func (h *ShelfHandler) Hello(w http.ResponseWriter, r *http.Request) {
-	proof, ok := h.keeper.Prove(r.URL.Query().Get("nonce"))
+	q := r.URL.Query()
+	person, err := uuid.Parse(q.Get("person"))
+	if err != nil {
+		respond.BadRequest(w, r, "invalid person")
+		return
+	}
+	proof, ok := h.keeper.Prove(r.Context(), person, q.Get("at"), q.Get("nonce"))
 	if !ok {
-		respond.BadRequest(w, r, "nonce has to be 32 to 128 hexadecimal digits")
+		respond.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -154,6 +161,8 @@ func (h *ShelfHandler) Hello(w http.ResponseWriter, r *http.Request) {
 type shelfHomeDTO struct {
 	// Addresses are where devices in the home reach it.
 	Addresses []string `json:"addresses"`
+	// Secure: it speaks HTTPS, and the apps don't find it by themselves.
+	Secure bool `json:"secure,omitempty"`
 	// Misses are the ones that couldn't.
 	Misses []linkshare.Miss `json:"misses"`
 }
@@ -269,7 +278,7 @@ func (h *ShelfHandler) Get(w http.ResponseWriter, r *http.Request) {
 			respond.ServerError(w, r, h.logger, err, "say where the outpost is")
 			return
 		}
-		out.Home = &shelfHomeDTO{Addresses: orEmpty(home.Addresses), Misses: home.Misses}
+		out.Home = &shelfHomeDTO{Addresses: orEmpty(home.Addresses), Secure: home.Secure, Misses: home.Misses}
 		if out.Home.Misses == nil {
 			out.Home.Misses = []linkshare.Miss{}
 		}

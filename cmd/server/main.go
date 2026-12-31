@@ -1482,7 +1482,12 @@ func run() error {
 			mgr = links.manager
 			keeper = linkshare.NewKeeper(links.sync, linkshare.KeeperConfig{Dir: keepDir(cfg), Online: mainOnline(links.manager, links.store.Peers),
 				Playing: watched(sessionStore, streamTracker, logger), Busy: links.player.Busy, Piece: links.player.Piece, Thumbs: trickplayGen.ItemDir, Changed: hubHandler.InvalidateItemCaches,
-				Addresses: homeAddresses(cfg)}, logger)
+				Secure: cfg.TLSCertFile != "", Addresses: func() []string {
+					if cfg.TLSCertFile != "" {
+						return nil
+					}
+					return linkshare.LocalAddress(cfg.ListenAddr)
+				}}, logger)
 			if err := keeper.Load(ctx); err != nil {
 				return err
 			}

@@ -585,6 +585,7 @@
   "outpost.reachAt": "Los dispositivos de tu casa llegan a él en {addresses}. Las aplicaciones con sesión iniciada en {main} lo usan solas cuando están en casa.",
   "outpost.reachNobody": "Ningún otro dispositivo ha usado todavía este equipo. Compruébalo ahora y no cuando falle Internet: abre {address} en tu teléfono, en la misma red wifi.",
   "outpost.reachUnknown": "Todavía no se sabe en qué dirección llegan a él los dispositivos de tu casa. Abre esta página una vez en la dirección del propio equipo, http://192.168.… con su puerto.",
+  "outpost.reachSecure": "Este equipo usa HTTPS. Así las aplicaciones no pueden encontrarlo solas: elige «Cambiar de servidor» en ellas y escribe su dirección.",
   "outpost.misses": "Estos dispositivos están en casa y no pudieron llegar a él. Usan {main} en su lugar y se quedan sin nada cuando falla Internet:",
   "outpost.missed": "{device}, último intento: {when}",
   "outpost.missesWhy": "Lo más habitual es que los bloquee el cortafuegos del ordenador donde está instalado: permite el puerto {port} a los dispositivos de tu casa. Una red wifi de invitados, o una que aísla los dispositivos, hace lo mismo: ponlos en la misma red.",

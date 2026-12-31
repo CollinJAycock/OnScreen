@@ -424,13 +424,16 @@ paths:
     get:
       summary: Ask an outpost to prove that it is the one
       description: |
-        For apps, before they say anything to an address in the home. `proof` is
-        HMAC-SHA256 over the text `onscreen outpost at home`, a line break and the
-        nonce, with the `key` from `GET /api/v1/outposts/home` (its 32 bytes, not the
-        text), in lower-case hexadecimal. Anything else at that address is another server.
+        For apps, before they say anything about themselves to an address in the home.
+        `proof` is HMAC-SHA256 in lower-case hexadecimal, with the `key` from
+        `GET /api/v1/outposts/home` (its 32 bytes, not the text), over four lines without a
+        line break at the end: `onscreen outpost at home`, the person, the address and the
+        nonce, as they were sent. Anything else at that address is another server.
       tags: [System]
       security: []
       parameters:
+        - { name: person, in: query, required: true, schema: { type: string, format: uuid }, description: Who is signed in on the app. The same on both servers. }
+        - { name: at, in: query, required: true, schema: { type: string }, example: 'http://192.168.1.20:7070', description: One of the outpost's addresses, as the main server gave it. }
         - { name: nonce, in: query, required: true, schema: { type: string, pattern: '^[0-9a-f]{32,128}$' }, description: Made up by the app for each question. }
       responses:
         '200':
@@ -438,7 +441,7 @@ paths:
           content:
             application/json:
               schema: { type: object, properties: { data: { type: object, properties: { proof: { type: string } } } } }
-        '400': { description: No nonce, or not one like this. }
+        '404': { description: That isn't an address of this outpost, or not a nonce. }
 
   /api/v1/outposts/home:
     get:
@@ -447,7 +450,8 @@ paths:
         On a main server. An app at home uses the outpost: it checks one of the `addresses`
         with `GET /api/v1/outpost/hello` there, and signs in with a code of the outpost
         (`POST /api/v1/auth/pair/code` there) that it approves here
-        (`POST /api/v1/auth/pair/claim`).
+        (`POST /api/v1/auth/pair/claim` with `outpost`, which is important: see there). It
+        goes by `on_main` in the first answer: false is a code that can't be approved here.
       tags: [System]
       responses:
         '200':
@@ -465,20 +469,30 @@ paths:
                         id:        { type: string, format: uuid }
                         name:      { type: string }
                         addresses: { type: array, items: { type: string }, example: ['http://192.168.1.20:7070'], description: Only private addresses. }
-                        key:       { type: string, description: What the outpost proves with that it is this one. }
+                        key:       { type: string, description: 'What the outpost proves with that it is this one, to this person.' }
                         near:      { type: boolean, nullable: true, description: 'Whether the caller is in the same home, by the public address of both. null: that can''t be told.' }
 
-  /api/v1/outposts/{id}/missed:
+  /api/v1/outposts/{id}/tried:
     post:
-      summary: Say that the caller is at home and couldn't reach an outpost there
-      description: The page of the outpost names the device then. Not noted while `near` isn't true.
+      summary: Say whether the caller could reach an outpost in the home
+      description: |
+        If it couldn't, the page of the outpost names the device, until it says that it could.
+        Not noted for a device that isn't at home, or when that can't be told, unless it `stays`.
       tags: [System]
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       requestBody:
         required: true
         content:
           application/json:
-            schema: { type: object, properties: { address: { type: string } } }
+            schema:
+              type: object
+              required: [device_id]
+              properties:
+                device_id: { type: string, pattern: '^[0-9a-zA-Z-]{8,64}$', description: Made up by the app, and kept. }
+                device:    { type: string, description: What to call it on the page. }
+                address:   { type: string, description: The one that it tried. }
+                reached:   { type: boolean }
+                stays:     { type: boolean, description: 'It never leaves the home: a TV.' }
       responses:
         '204': { description: Noted, or not at home. }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -1194,6 +1208,7 @@ paths:
               properties:
                 pin:         { type: string, minLength: 6, maxLength: 6 }
                 device_name: { type: string }
+                outpost:     { type: string, format: uuid, description: 'The code has to be one of this outpost. An app that approves a code by itself always sends this: otherwise a fake outpost can pass on a code of this server, and is signed in here.' }
       responses:
         '200':
           description: Claimed. The polling device collects its tokens on its next poll.
@@ -10772,6 +10787,7 @@ components:
           description: For the caretaker.
           properties:
             addresses: { type: array, items: { type: string }, description: Where devices in the home reach it. }
+            secure:    { type: boolean, description: 'It speaks HTTPS, so the apps don''t find it by themselves.' }
             misses:
               type: array
               description: Devices that are at home and couldn't reach it.

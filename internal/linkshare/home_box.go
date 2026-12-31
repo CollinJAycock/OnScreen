@@ -2,7 +2,6 @@ package linkshare
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,7 +10,12 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"slices"
 	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/onscreen/onscreen/internal/link"
 )
 
 // homeEvery is how often an outpost says where it is without a reason to.
@@ -41,69 +45,98 @@ func (k *Keeper) makeHomeKey(ctx context.Context) error {
 	return nil
 }
 
-// Prove answers an app that wants to know whether this is the outpost of its household: with
-// something that only that one can work out from what the app made up. false: it asks for
-// something else.
-func (k *Keeper) Prove(nonce string) (string, bool) {
+// Prove answers an app that wants to know whether this is the outpost of its household. The
+// answer says for whom and for which address it is, and there is none for an address that isn't
+// this outpost's. false: no answer.
+func (k *Keeper) Prove(ctx context.Context, person uuid.UUID, address, nonce string) (string, bool) {
 	k.mu.Lock()
-	key := k.box.HomeKey
+	key := personKey(k.box.HomeKey, person)
 	k.mu.Unlock()
-	b, err := hex.DecodeString(key)
-	if err != nil || key == "" || !homeNonce.MatchString(nonce) {
+	if key == nil || !homeNonce.MatchString(nonce) {
 		return "", false
 	}
-	h := hmac.New(sha256.New, b)
-	h.Write([]byte(homeProof + nonce))
-	return hex.EncodeToString(h.Sum(nil)), true
+	mine, err := k.homeAddresses(ctx)
+	if err != nil || !slices.Contains(mine, address) {
+		return "", false
+	}
+	return hex.EncodeToString(homeMAC(key, homeProof+person.String()+"\n"+address+"\n"+nonce)), true
 }
 
-// SawAt notes an address at which somebody of the household has reached this outpost.
-func (k *Keeper) SawAt(ctx context.Context, address string) {
+// SawAt notes an address at which somebody has reached this outpost, as their request says. That
+// can say anything, so it counts only from the one who looks after the box. It is for a box
+// that can't tell its own address, in a container with a network of its own.
+func (k *Keeper) SawAt(ctx context.Context, person uuid.UUID, address string) {
 	address, ok := HomeAddress(address)
 	if !ok {
 		return
 	}
+	who := person.String() + " " + address
 	k.mu.Lock()
-	last, known := k.at[address]
+	last, known := k.at[who]
 	if known && time.Since(last) < time.Hour {
 		k.mu.Unlock()
 		return
 	}
-	if len(k.at) > 100 {
+	if len(k.at) > 200 {
 		clear(k.at)
 	}
-	k.at[address] = time.Now()
+	k.at[who] = time.Now()
 	k.mu.Unlock()
-	if err := k.s.q.SawOutpostAddress(ctx, address); err != nil {
+	caretaker, err := k.Caretaker(ctx, person)
+	if err == nil && !caretaker {
+		return
+	}
+	if err == nil {
+		err = k.s.q.SawOutpostAddress(ctx, address)
+	}
+	if err != nil {
 		k.warn(ctx, "note an address", err)
 		return
 	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.mine = nil
 	if !known {
-		k.mu.Lock()
 		k.homeTold = time.Time{} // the main server should know at once
-		k.mu.Unlock()
 	}
 }
 
 // HomeInfo is where this outpost is in the home, and who couldn't reach it there.
 type HomeInfo struct {
 	Addresses []string
-	Misses    []Miss
+	// Secure: it speaks HTTPS, which the apps can't use with a number for an address. They
+	// don't find it by themselves then.
+	Secure bool
+	Misses []Miss
 }
 
+// homeAddresses is where this outpost is. What it knows about itself is better than where it
+// was seen, which may be an address from last week.
 func (k *Keeper) homeAddresses(ctx context.Context) ([]string, error) {
-	rows, err := k.s.q.ListOutpostAddresses(ctx)
-	if err != nil {
-		return nil, err
+	k.mu.Lock()
+	mine, at := k.mine, k.mineAt
+	k.mu.Unlock()
+	if mine != nil && time.Since(at) < pinsFor {
+		return mine, nil
 	}
 	var all []string
-	for _, r := range rows {
-		all = append(all, r.Address)
-	}
 	if k.cfg.Addresses != nil {
-		all = append(all, k.cfg.Addresses()...)
+		all = k.cfg.Addresses()
 	}
-	return cleanHomes(all), nil
+	if len(all) == 0 && !k.cfg.Secure {
+		rows, err := k.s.q.ListOutpostAddresses(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			all = append(all, r.Address)
+		}
+	}
+	mine = cleanHomes(all)
+	k.mu.Lock()
+	k.mine, k.mineAt = mine, time.Now()
+	k.mu.Unlock()
+	return mine, nil
 }
 
 // AtHome says where this outpost is and who couldn't reach it, as of a minute ago at most
@@ -119,71 +152,75 @@ func (k *Keeper) AtHome(ctx context.Context) (HomeInfo, error) {
 	if err != nil {
 		return HomeInfo{}, err
 	}
-	out := HomeInfo{Addresses: addresses}
-	devices, err := k.s.q.ListOutpostDevices(ctx)
-	if err != nil {
-		return out, err
-	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	for _, m := range k.misses {
-		// It has been here since.
-		here := false
-		for _, d := range devices {
-			here = here || d.Name == m.Device && d.SeenAt.Time.After(m.At)
-		}
-		if !here {
-			out.Misses = append(out.Misses, m)
-		}
-	}
-	return out, nil
+	return HomeInfo{Addresses: addresses, Secure: k.cfg.Secure, Misses: slices.Clone(k.misses)}, nil
 }
 
 // tellHome tells the main server where this outpost is.
 func (k *Keeper) tellHome(ctx context.Context) {
-	addresses, err := k.homeAddresses(ctx)
-	if err != nil {
-		k.warn(ctx, "list where it is", err)
-		return
-	}
 	k.mu.Lock()
 	key := k.box.HomeKey
-	k.homeTold = time.Now()
+	k.homeTold = time.Now() // before the addresses are read: one that is new after that counts
 	k.mu.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, pairTime)
-	defer cancel()
-	var in homeReply
-	if err := k.s.askMain(ctx, pathHome, homeRequest{Key: key, Addresses: addresses}, &in, 64<<10); err != nil {
-		if !errors.Is(err, ErrOffline) {
-			k.warn(ctx, "say where it is", err)
+	in, err := k.askHome(ctx, key)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if err != nil {
+		// Again in a minute. The apps go by what the main server knows.
+		if again := time.Now().Add(pinsFor - homeEvery); k.homeTold.After(again) {
+			k.homeTold = again
+		}
+		if !errors.Is(err, link.ErrNotConnected) && ctx.Err() == nil {
+			k.log.WarnContext(ctx, "outpost: tell the main server where it is", "err", err)
 		}
 		return
 	}
-	misses := make([]Miss, 0, len(in.Misses))
+	k.misses = nil
 	for _, m := range first(in.Misses, 50) {
-		misses = append(misses, Miss{line(m.Device, 80), line(m.Address, 80), m.At})
+		k.misses = append(k.misses, Miss{line(m.Device, 80), line(m.Address, 80), m.At})
 	}
-	k.mu.Lock()
-	k.misses = misses
-	k.mu.Unlock()
 }
 
-// LocalAddress is where this server is on the network that leads to the internet, with a
-// port. Nothing for a container with a network of its own: that address leads nowhere outside.
-func LocalAddress(port string) []string {
-	c, err := net.Dial("udp4", "192.0.2.1:9") //nolint:noctx // it sends nothing
+func (k *Keeper) askHome(ctx context.Context, key string) (in homeReply, err error) {
+	addresses, err := k.homeAddresses(ctx)
+	if err != nil {
+		return in, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, pairTime)
+	defer cancel()
+	return in, k.s.askMain(ctx, pathHome, homeRequest{Key: key, Addresses: addresses}, &in, 64<<10)
+}
+
+// LocalAddress is where this server is in the home, by the address that it listens at: on the
+// network that leads to the internet when that is every one. Nothing for a container with a
+// network of its own, whose address leads nowhere outside, and for a server that only programs
+// on the same computer can reach, such as a proxy.
+func LocalAddress(listen string) []string {
+	host, port, err := net.SplitHostPort(listen)
 	if err != nil {
 		return nil
 	}
-	defer c.Close()
-	a, err := netip.ParseAddrPort(c.LocalAddr().String())
-	if err != nil {
+	ip, err := netip.ParseAddr(host)
+	if host != "" && err != nil {
 		return nil
 	}
-	if _, err := os.Stat("/.dockerenv"); err == nil && (dockerNet.Contains(a.Addr()) || dockerDesktop.Contains(a.Addr())) {
+	if host == "" || ip.IsUnspecified() {
+		c, err := net.Dial("udp4", "192.0.2.1:9") //nolint:noctx // it sends nothing
+		if err != nil {
+			return nil
+		}
+		defer c.Close()
+		a, err := netip.ParseAddrPort(c.LocalAddr().String())
+		if err != nil {
+			return nil
+		}
+		ip = a.Addr()
+	}
+	if _, err := os.Stat("/.dockerenv"); err == nil && (dockerNet.Contains(ip) || dockerDesktop.Contains(ip)) {
 		return nil
 	}
-	return []string{"http://" + net.JoinHostPort(a.Addr().String(), port)}
+	return cleanHomes([]string{"http://" + net.JoinHostPort(ip.String(), port)})
 }
 
 var (

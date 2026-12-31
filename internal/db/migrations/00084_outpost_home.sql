@@ -12,10 +12,12 @@ ALTER TABLE public.outposts
 -- Devices that are at home and couldn't reach it there.
 CREATE TABLE public.outpost_misses (
     link_id   uuid        NOT NULL REFERENCES public.links (id) ON DELETE CASCADE,
+    -- What an app calls itself, for as long as it is installed.
+    device_id text        NOT NULL,
     device    text        NOT NULL,
     address   text        NOT NULL,
     missed_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (link_id, device)
+    PRIMARY KEY (link_id, device_id)
 );
 -- +goose StatementEnd
 

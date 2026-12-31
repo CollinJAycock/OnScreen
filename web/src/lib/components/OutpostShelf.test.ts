@@ -76,6 +76,9 @@ describe('OutpostShelf', () => {
     cleanup();
     start({ caretaker: true, picks: [], home: { addresses: [], misses: [] } });
     expect(await screen.findByText(/It isn't known yet where devices/)).toBeTruthy();
+    cleanup();
+    start({ caretaker: true, picks: [], home: { addresses: [], secure: true, misses: [] } });
+    expect(await screen.findByText(/This box speaks HTTPS/)).toBeTruthy();
   });
 
   it('says how to pick something, and when the list cannot be asked for', async () => {

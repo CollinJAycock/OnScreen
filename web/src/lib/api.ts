@@ -3069,7 +3069,7 @@ export interface Shelf {
   /** What was picked, for the caretaker; null while the main server can't be asked. */
   picks: ShelfPick[] | null;
   /** For the caretaker: where devices at home reach the box, and which couldn't. */
-  home?: { addresses: string[]; misses: { device: string; address: string; at: string }[] };
+  home?: { addresses: string[]; secure?: boolean; misses: { device: string; address: string; at: string }[] };
 }
 
 export interface KeptState {

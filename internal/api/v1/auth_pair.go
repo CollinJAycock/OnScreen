@@ -529,6 +529,10 @@ func (h *PairHandler) Claim(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		PIN        string `json:"pin"`
 		DeviceName string `json:"device_name"`
+		// Outpost is sent by an app that approves a code by itself, which nobody has looked
+		// at: it has to be one of that outpost. Whoever is at the outpost's address could
+		// otherwise pass on a code of this server, and be signed in here.
+		Outpost *uuid.UUID `json:"outpost"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		respond.BadRequest(w, r, "invalid request body")
@@ -569,6 +573,11 @@ func (h *PairHandler) Claim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if body.Outpost != nil && (*body.Outpost == uuid.Nil || rec.Outpost != *body.Outpost) {
+		h.logger.WarnContext(r.Context(), "pair: an app asked to approve a code that isn't its outpost's", "user_id", claims.UserID, "outpost", *body.Outpost)
+		respond.Fail(w, r, http.StatusNotFound, "PAIR_INVALID", "error.pair.notRecognised", nil)
+		return
+	}
 	if rec.Outpost != uuid.Nil {
 		ok := false
 		if h.member != nil {

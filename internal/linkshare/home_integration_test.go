@@ -3,11 +3,15 @@
 package linkshare
 
 import (
+	"encoding/hex"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/onscreen/onscreen/internal/link"
 )
 
 // An outpost says where it is in the home, and the apps of its household hear of it from the
@@ -28,69 +32,104 @@ func TestHome(t *testing.T) {
 	if h := homes("anna"); len(h) != 0 {
 		t.Errorf("before anybody has reached it: %+v", h)
 	}
-	b.k.SawAt(ctx, "http://203.0.113.7:7070") // not in a home
-	b.k.SawAt(ctx, "http://192.168.1.20:7070")
+	b.k.SawAt(ctx, b.people["anna"], "http://203.0.113.7:7070") // not in a home
+	b.k.SawAt(ctx, b.people["kid"], "http://192.168.1.66:8080") // says somebody who doesn't look after it
+	b.k.SawAt(ctx, b.people["anna"], "http://192.168.1.20:7070")
 	b.k.tick(ctx)
 	h := homes("anna")
 	if len(h) != 1 || h[0].ID != b.linkB || h[0].Name != "Sam's server" || strings.Join(h[0].Addresses, " ") != "http://192.168.1.20:7070" {
 		t.Fatalf("anna's app hears of %+v", h)
 	}
-	// It is the one that the box proves itself with.
-	other := *b.k
-	other.box.HomeKey = h[0].Key //nolint:govet // a copy to compare with
+	// What the box proves is what anna's app expects, and not what ben's does.
 	nonce := strings.Repeat("7", 32)
-	if got, ok := b.k.Prove(nonce); !ok {
-		t.Error("it proves nothing")
-	} else if want, _ := other.Prove(nonce); got != want {
-		t.Error("the apps have another key")
+	proof, ok := b.k.Prove(ctx, b.people["anna"], h[0].Addresses[0], nonce)
+	expect := func(who string) string {
+		key, _ := hex.DecodeString(homes(who)[0].Key)
+		return hex.EncodeToString(homeMAC(key, homeProof+b.people["anna"].String()+"\n"+h[0].Addresses[0]+"\n"+nonce))
 	}
-	for who, n := range map[string]int{"ben": 1, "kid": 1, "stranger": 0} {
-		if got := homes(who); len(got) != n {
-			t.Errorf("%s's app hears of %d outposts, want %d", who, len(got), n)
-		}
+	if !ok || proof != expect("anna") || proof == expect("ben") || proof == expect("kid") {
+		t.Error("the proof isn't anna's alone")
+	}
+	if len(homes("stranger")) != 0 {
+		t.Error("a stranger's app hears of it")
 	}
 
 	// Another address: the main server knows at once, and after a restart too.
-	b.k.SawAt(ctx, "http://192.168.1.30:7070")
+	b.k.SawAt(ctx, b.people["anna"], "http://192.168.1.30:7070")
 	b.k.tick(ctx)
 	if h := homes("ben"); strings.Join(h[0].Addresses, " ") != "http://192.168.1.30:7070 http://192.168.1.20:7070" {
 		t.Errorf("after it has moved: %v", h[0].Addresses)
 	}
 	key := h[0].Key
 	b.start()
-	if h := homes("ben"); h[0].Key != key || len(h[0].Addresses) != 2 {
+	if h := homes("anna"); h[0].Key != key || len(h[0].Addresses) != 2 {
 		t.Errorf("after a restart: %+v", h)
 	}
+	// One that knows its own address goes by that alone.
+	b.k.cfg.Addresses = func() []string { return []string{"http://192.168.1.40:7070"} }
+	b.k.mine, b.k.homeTold = nil, time.Time{}
+	b.k.tick(ctx)
+	if h := homes("anna"); strings.Join(h[0].Addresses, " ") != "http://192.168.1.40:7070" {
+		t.Errorf("its own: %v", h[0].Addresses)
+	}
 
-	// Who couldn't reach it.
-	miss := func(who string, id uuid.UUID, address string) bool {
+	// The main server doesn't take it: again in a minute, not in an hour.
+	b.wire.down, b.k.homeTold = true, time.Time{}
+	b.k.tick(ctx)
+	if d := time.Until(b.k.homeTold.Add(homeEvery)); d > pinsFor+time.Second {
+		t.Errorf("the next try is in %s", d)
+	}
+	b.wire.down = false
+
+	// Who couldn't reach it. Two of the same name are two.
+	const at = "http://192.168.1.40:7070"
+	try := func(who, id, address string, reached bool, outpost uuid.UUID) bool {
 		t.Helper()
-		ok, err := share.Missed(ctx, b.people[who], id, " Living\nroom TV ", address)
+		ok, err := share.Tried(ctx, b.people[who], outpost, HomeDevice{id, " Android\nTV ", reached}, address)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return ok
 	}
-	if miss("stranger", b.linkB, "http://192.168.1.20:7070") || miss("anna", uuid.New(), "http://192.168.1.20:7070") || miss("anna", b.linkB, "http://192.168.1.99:7070") {
+	if try("stranger", "device-1", at, false, b.linkB) || try("anna", "device-1", at, false, uuid.New()) || try("anna", "device-1", "http://192.168.1.99:7070", false, b.linkB) || try("anna", "x", at, false, b.linkB) {
 		t.Error("something was noted that can't be")
 	}
-	if !miss("kid", b.linkB, "http://192.168.1.20:7070") {
-		t.Error("a miss wasn't noted")
+	if !try("kid", "device-1", at, false, b.linkB) || !try("anna", "device-2", at, false, b.linkB) || !try("anna", "device-2", at, false, b.linkB) {
+		t.Error("it wasn't noted")
 	}
-	b.k.homeTold = time.Now().Add(-2 * pinsFor)
-	at, err := b.k.AtHome(ctx)
-	if err != nil || len(at.Misses) != 1 || at.Misses[0].Device != "Living room TV" || len(at.Addresses) != 2 {
-		t.Errorf("the page says %+v, %v", at, err)
+	page := func() []Miss {
+		t.Helper()
+		b.k.homeTold = time.Now().Add(-2 * pinsFor)
+		home, err := b.k.AtHome(ctx)
+		if err != nil || strings.Join(home.Addresses, " ") != at {
+			t.Fatalf("%+v, %v", home, err)
+		}
+		return home.Misses
 	}
-	b.k.Saw(ctx, "webos", "Living room TV", "192.168.1.7", "videoDecoder=h264")
-	if at, _ = b.k.AtHome(ctx); len(at.Misses) != 0 {
-		t.Errorf("it has been here since, and the page says %+v", at.Misses)
+	if m := page(); len(m) != 2 || m[0].Device != "Android TV" {
+		t.Errorf("the page says %+v", m)
+	}
+	if !try("anna", "device-1", "", true, b.linkB) || len(page()) != 1 {
+		t.Error("one has reached it since, and is still there")
 	}
 	for i := range 60 {
-		_, _ = share.Missed(ctx, b.people["anna"], b.linkB, strings.Repeat("x", i+1), "http://192.168.1.20:7070")
+		try("anna", fmt.Sprintf("device-%03d", i), at, false, b.linkB)
 	}
 	if n := query[int](t, b.b, `SELECT count(*) FROM outpost_misses`); n > 50 {
 		t.Errorf("%d are noted", n)
+	}
+
+	// The box goes to another household: nothing of this one is left on it.
+	page()
+	if _, err := link.NewPGStore(b.a).Remove(ctx, b.linkA); err != nil {
+		t.Fatal(err)
+	}
+	b.follow()
+	if n := query[int](t, b.a, `SELECT count(*) FROM outpost_addresses`); n != 0 || len(b.k.misses) != 0 || b.k.box.HomeKey == "" {
+		t.Errorf("%d addresses, %d devices, key %q", n, len(b.k.misses), b.k.box.HomeKey)
+	}
+	if again := hex.EncodeToString(personKey(b.k.box.HomeKey, b.people["anna"])); again == key {
+		t.Error("it has the same key as before")
 	}
 
 	// Disconnected, it is nobody's, and proves nothing of before.

@@ -235,6 +235,21 @@ func (q *Queries) DropOutpostFiles(ctx context.Context, arg DropOutpostFilesPara
 	return items, nil
 }
 
+const dropOutpostMiss = `-- name: DropOutpostMiss :exec
+DELETE FROM outpost_misses WHERE link_id = $1 AND device_id = $2
+`
+
+type DropOutpostMissParams struct {
+	LinkID   uuid.UUID `json:"link_id"`
+	DeviceID string    `json:"device_id"`
+}
+
+// It has reached it after all.
+func (q *Queries) DropOutpostMiss(ctx context.Context, arg DropOutpostMissParams) error {
+	_, err := q.db.Exec(ctx, dropOutpostMiss, arg.LinkID, arg.DeviceID)
+	return err
+}
+
 const dropOutpostTitle = `-- name: DropOutpostTitle :exec
 WITH room AS (
     UPDATE outpost_titles o SET retry_at = NULL, tries = 0 WHERE o.problem = 'no_room' AND o.item_id <> $1::uuid
@@ -273,6 +288,15 @@ type FailOutpostTitleParams struct {
 // It is tried again: after a minute, and then less and less often.
 func (q *Queries) FailOutpostTitle(ctx context.Context, arg FailOutpostTitleParams) error {
 	_, err := q.db.Exec(ctx, failOutpostTitle, arg.Problem, arg.ItemID)
+	return err
+}
+
+const forgetOutpostAddresses = `-- name: ForgetOutpostAddresses :exec
+DELETE FROM outpost_addresses
+`
+
+func (q *Queries) ForgetOutpostAddresses(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, forgetOutpostAddresses)
 	return err
 }
 
@@ -794,7 +818,7 @@ func (q *Queries) ListOutpostHomes(ctx context.Context, userID uuid.UUID) ([]Lis
 
 const listOutpostMisses = `-- name: ListOutpostMisses :many
 WITH old AS (DELETE FROM outpost_misses o WHERE o.missed_at < now() - interval '14 days')
-SELECT m.device, m.address, m.missed_at FROM outpost_misses m WHERE m.link_id = $1 AND m.missed_at >= now() - interval '14 days' ORDER BY m.missed_at DESC, m.device
+SELECT m.device, m.address, m.missed_at FROM outpost_misses m WHERE m.link_id = $1 AND m.missed_at >= now() - interval '14 days' ORDER BY m.missed_at DESC, m.device, m.device_id
 `
 
 type ListOutpostMissesRow struct {
@@ -1473,22 +1497,28 @@ func (q *Queries) MarkOutpostTitleKept(ctx context.Context, arg MarkOutpostTitle
 }
 
 const noteOutpostMiss = `-- name: NoteOutpostMiss :exec
-INSERT INTO outpost_misses (link_id, device, address)
-SELECT $1::uuid, $2::text, $3::text
+INSERT INTO outpost_misses (link_id, device_id, device, address)
+SELECT $1::uuid, $2::text, $3::text, $4::text
 WHERE (SELECT count(*) FROM outpost_misses m WHERE m.link_id = $1::uuid) < 50
-   OR EXISTS (SELECT 1 FROM outpost_misses m WHERE m.link_id = $1::uuid AND m.device = $2::text)
-ON CONFLICT (link_id, device) DO UPDATE SET address = EXCLUDED.address, missed_at = now()
+   OR EXISTS (SELECT 1 FROM outpost_misses m WHERE m.link_id = $1::uuid AND m.device_id = $2::text)
+ON CONFLICT (link_id, device_id) DO UPDATE SET device = EXCLUDED.device, address = EXCLUDED.address, missed_at = now()
 `
 
 type NoteOutpostMissParams struct {
-	LinkID  uuid.UUID `json:"link_id"`
-	Device  string    `json:"device"`
-	Address string    `json:"address"`
+	LinkID   uuid.UUID `json:"link_id"`
+	DeviceID string    `json:"device_id"`
+	Device   string    `json:"device"`
+	Address  string    `json:"address"`
 }
 
-// Whoever is signed in can call a device something new, so there is an end to it.
+// Whoever is signed in can make up devices, so there is an end to it.
 func (q *Queries) NoteOutpostMiss(ctx context.Context, arg NoteOutpostMissParams) error {
-	_, err := q.db.Exec(ctx, noteOutpostMiss, arg.LinkID, arg.Device, arg.Address)
+	_, err := q.db.Exec(ctx, noteOutpostMiss,
+		arg.LinkID,
+		arg.DeviceID,
+		arg.Device,
+		arg.Address,
+	)
 	return err
 }
 

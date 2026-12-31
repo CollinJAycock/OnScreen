@@ -12,13 +12,14 @@ import (
 	"github.com/onscreen/onscreen/internal/api/middleware"
 	"github.com/onscreen/onscreen/internal/api/respond"
 	"github.com/onscreen/onscreen/internal/audit"
+	"github.com/onscreen/onscreen/internal/link"
 	"github.com/onscreen/onscreen/internal/linkshare"
 )
 
 // OutpostHomes knows where outposts are in their homes. *linkshare.Share satisfies it.
 type OutpostHomes interface {
 	Homes(ctx context.Context, person uuid.UUID) ([]linkshare.Home, error)
-	Missed(ctx context.Context, person, outpost uuid.UUID, device, address string) (bool, error)
+	Tried(ctx context.Context, person, outpost uuid.UUID, d linkshare.HomeDevice, address string) (bool, error)
 }
 
 // OutpostHomeHandler tells the apps of a household, on the main server, where its outpost is in
@@ -53,8 +54,7 @@ func ConnectedFrom(m LinkManager) func(ctx context.Context) map[uuid.UUID]netip.
 // part of an IPv6 one.
 func sameHome(a, b netip.Addr) *bool {
 	a, b = a.Unmap(), b.Unmap()
-	public := func(x netip.Addr) bool { return x.IsGlobalUnicast() && !x.IsPrivate() }
-	if !public(a) || !public(b) || a.Is4() != b.Is4() {
+	if !link.IsPublicIP(a) || !link.IsPublicIP(b) || a.Is4() != b.Is4() {
 		return nil
 	}
 	same := a == b
@@ -78,7 +78,7 @@ type outpostHomeDTO struct {
 	ID        uuid.UUID `json:"id"`
 	Name      string    `json:"name"`
 	Addresses []string  `json:"addresses"`
-	// Key is what the outpost proves with that it is this one; see Hello.
+	// Key is what the outpost proves with that it is this one, to this person; see Hello.
 	Key string `json:"key"`
 	// Near: the caller is in the same home. nil: that can't be told.
 	Near *bool `json:"near"`
@@ -108,10 +108,10 @@ func (h *OutpostHomeHandler) Get(w http.ResponseWriter, r *http.Request) {
 	respond.Success(w, r, out)
 }
 
-// Missed handles POST /api/v1/outposts/{id}/missed {address}: the caller is at home, and
-// couldn't reach the outpost there. Whoever looks after it sees that. Away from home it means
-// nothing, and isn't noted.
-func (h *OutpostHomeHandler) Missed(w http.ResponseWriter, r *http.Request) {
+// Tried handles POST /api/v1/outposts/{id}/tried: the caller looked for the outpost in the home.
+// If it couldn't reach it there, whoever looks after the box sees that. Away from home it means
+// nothing, and isn't noted: where that can't be told, only for a device that never leaves.
+func (h *OutpostHomeHandler) Tried(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.ClaimsFromContext(r.Context())
 	if claims == nil {
 		respond.Unauthorized(w, r)
@@ -123,20 +123,27 @@ func (h *OutpostHomeHandler) Missed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Address string `json:"address"`
+		DeviceID string `json:"device_id"`
+		Device   string `json:"device"`
+		Address  string `json:"address"`
+		Reached  bool   `json:"reached"`
+		Stays    bool   `json:"stays"` // a TV
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil {
 		respond.BadRequest(w, r, "invalid request body")
 		return
 	}
-	if near := h.near(r, h.from(r.Context()), id); near == nil || !*near {
+	if near := h.near(r, h.from(r.Context()), id); !body.Reached && (near == nil && !body.Stays || near != nil && !*near) {
 		respond.NoContent(w)
 		return
 	}
-	ok, err := h.homes.Missed(r.Context(), claims.UserID, id, describeSessionClient(r).ClientName, body.Address)
+	if body.Device == "" {
+		body.Device = describeSessionClient(r).ClientName
+	}
+	ok, err := h.homes.Tried(r.Context(), claims.UserID, id, linkshare.HomeDevice{ID: body.DeviceID, Name: body.Device, Reached: body.Reached}, body.Address)
 	switch {
 	case err != nil:
-		respond.ServerError(w, r, h.logger, err, "note that an outpost couldn't be reached")
+		respond.ServerError(w, r, h.logger, err, "note whether an outpost was reached")
 	case !ok:
 		respond.NotFound(w, r)
 	default:

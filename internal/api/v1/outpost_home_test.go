@@ -3,6 +3,7 @@ package v1
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -20,16 +21,16 @@ import (
 )
 
 type fakeHomes struct {
-	homes  []linkshare.Home
-	missed []string
+	homes []linkshare.Home
+	tried []string
 }
 
 func (f *fakeHomes) Homes(context.Context, uuid.UUID) ([]linkshare.Home, error) { return f.homes, nil }
-func (f *fakeHomes) Missed(_ context.Context, _, outpost uuid.UUID, device, address string) (bool, error) {
+func (f *fakeHomes) Tried(_ context.Context, _, outpost uuid.UUID, d linkshare.HomeDevice, address string) (bool, error) {
 	if outpost != f.homes[0].ID {
 		return false, nil
 	}
-	f.missed = append(f.missed, device+"|"+address)
+	f.tried = append(f.tried, fmt.Sprintf("%s|%s|%s|%v", d.ID, d.Name, address, d.Reached))
 	return true, nil
 }
 
@@ -39,9 +40,9 @@ func TestSameHome(t *testing.T) {
 		a, b string
 		want *bool
 	}{
-		{"203.0.113.7", "203.0.113.7", &yes}, {"203.0.113.7", "::ffff:203.0.113.7", &yes}, {"203.0.113.7", "203.0.113.8", &no},
-		{"2001:db8:1:100::7", "2001:db8:1:1ff::9", &yes}, {"2001:db8:1:100::7", "2001:db8:1:200::7", &no},
-		{"203.0.113.7", "2001:db8::7", nil}, {"192.168.1.2", "192.168.1.3", nil}, {"203.0.113.7", "10.0.0.1", nil}, {"203.0.113.7", "", nil},
+		{"8.8.4.7", "8.8.4.7", &yes}, {"8.8.4.7", "::ffff:8.8.4.7", &yes}, {"8.8.4.7", "8.8.4.8", &no},
+		{"2a00:1450:1:100::7", "2a00:1450:1:1ff::9", &yes}, {"2a00:1450:1:100::7", "2a00:1450:1:200::7", &no},
+		{"8.8.4.7", "2a00:1450::7", nil}, {"192.168.1.2", "192.168.1.3", nil}, {"8.8.4.7", "10.0.0.1", nil}, {"8.8.4.7", "", nil}, {"100.74.1.1", "100.80.2.2", nil},
 	} {
 		a, _ := netip.ParseAddr(c.a)
 		b, _ := netip.ParseAddr(c.b)
@@ -55,11 +56,11 @@ func TestSameHome(t *testing.T) {
 func TestOutpostHome(t *testing.T) {
 	box := uuid.New()
 	homes := &fakeHomes{homes: []linkshare.Home{{ID: box, Name: "Cabin", Key: "ab", Addresses: []string{"http://192.168.1.20:7070"}}}}
-	mgr := &fakeLinkManager{status: link.Status{Peers: []link.PeerStatus{{ID: box, Connected: true, Address: "203.0.113.7"}}}}
+	mgr := &fakeLinkManager{status: link.Status{Peers: []link.PeerStatus{{ID: box, Connected: true, Address: "8.8.4.7"}}}}
 	h := NewOutpostHomeHandler(homes, ConnectedFrom(mgr), slog.Default())
 	r := chi.NewRouter()
 	r.Get("/home", h.Get)
-	r.Post("/{id}/missed", h.Missed)
+	r.Post("/{id}/tried", h.Tried)
 	call := func(from, method, path, body string) (int, string) {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -75,28 +76,39 @@ func TestOutpostHome(t *testing.T) {
 	if code, _ := call("198.51.100.1", "GET", "/home", ""); code != http.StatusUnauthorized {
 		t.Errorf("signed out: %d", code)
 	}
-	for from, want := range map[string]string{"203.0.113.7": "true", "203.0.113.99": "false", "192.168.1.2": "null"} {
+	for from, want := range map[string]string{"8.8.4.7": "true", "8.8.4.99": "false", "192.168.1.2": "null"} {
 		code, got := call(from, "GET", "/home", "")
 		var v struct{ Data []outpostHomeDTO }
 		if err := json.Unmarshal([]byte(got), &v); err != nil || code != http.StatusOK || len(v.Data) != 1 || v.Data[0].Name != "Cabin" || !strings.Contains(got, `"near":`+want) {
 			t.Errorf("from %s: %d %s, want near %s", from, code, got, want)
 		}
 	}
-	missed := "/" + box.String() + "/missed"
-	body := `{"address":"http://192.168.1.20:7070"}`
-	for _, from := range []string{"203.0.113.99", "192.168.1.2"} { // away, or nobody knows
-		if code, _ := call(from, "POST", missed, body); code != http.StatusNoContent || homes.missed != nil {
-			t.Errorf("from %s: %d, and noted %v", from, code, homes.missed)
+	tried := "/" + box.String() + "/tried"
+	try := func(from, more string) string {
+		t.Helper()
+		homes.tried = nil
+		code, got := call(from, "POST", tried, `{"device_id":"abcdefgh","address":"http://192.168.1.20:7070"`+more+`}`)
+		if code != http.StatusNoContent {
+			t.Errorf("from %s with %s: %d %s", from, more, code, got)
+		}
+		return strings.Join(homes.tried, " ")
+	}
+	const noted = "abcdefgh|Roku|http://192.168.1.20:7070|false"
+	for _, c := range []struct{ what, from, more, want string }{
+		{"at home", "8.8.4.7", "", noted}, {"away", "8.8.4.99", "", ""}, {"a TV, away", "8.8.4.99", `,"stays":true`, ""},
+		{"nobody knows", "192.168.1.2", "", ""}, {"nobody knows, and it is a TV", "192.168.1.2", `,"stays":true`, noted},
+		{"it has a name", "8.8.4.7", `,"device":"LG TV"`, "abcdefgh|LG TV|http://192.168.1.20:7070|false"},
+		{"it has reached it", "192.168.1.2", `,"reached":true`, "abcdefgh|Roku|http://192.168.1.20:7070|true"},
+	} {
+		if got := try(c.from, c.more); got != c.want {
+			t.Errorf("%s: noted %q, want %q", c.what, got, c.want)
 		}
 	}
-	if code, _ := call("203.0.113.7", "POST", missed, body); code != http.StatusNoContent || len(homes.missed) != 1 || homes.missed[0] != "Roku|http://192.168.1.20:7070" {
-		t.Errorf("at home: %d %v", code, homes.missed)
-	}
-	if code, _ := call("203.0.113.7", "POST", missed, "x"); code != http.StatusBadRequest {
+	if code, _ := call("8.8.4.7", "POST", tried, "x"); code != http.StatusBadRequest {
 		t.Errorf("not a request: %d", code)
 	}
 	mgr.status.Peers[0].Connected = false
-	if _, got := call("203.0.113.7", "GET", "/home", ""); !strings.Contains(got, `"near":null`) {
+	if _, got := call("8.8.4.7", "GET", "/home", ""); !strings.Contains(got, `"near":null`) {
 		t.Errorf("while it is offline: %s", got)
 	}
 }

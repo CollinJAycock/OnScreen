@@ -1,11 +1,11 @@
 package linkshare
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
 	"encoding/hex"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/onscreen/onscreen/internal/db/gen"
 )
@@ -31,23 +31,45 @@ func TestHomeAddress(t *testing.T) {
 	}
 }
 
-// What the apps work out as well: the text is part of what they rely on, and can't change.
+// What the apps work out as well: this is part of what they rely on, and can't change.
 func TestProve(t *testing.T) {
-	key, nonce := strings.Repeat("0f", 32), strings.Repeat("a1", 16)
-	k := &Keeper{box: gen.OutpostBox{HomeKey: key}}
-	raw, _ := hex.DecodeString(key)
-	h := hmac.New(sha256.New, raw)
-	h.Write([]byte("onscreen outpost at home\n" + nonce))
-	got, ok := k.Prove(nonce)
-	if !ok || got != hex.EncodeToString(h.Sum(nil)) || got != "a9903b9dc88934ce622fbe376fd8eab0d68d30eac4fbbe09b7daea4149ed1a2e" {
+	ctx := t.Context()
+	box, nonce := strings.Repeat("0f", 32), strings.Repeat("a1", 16)
+	anna, ben := uuid.MustParse("11111111-2222-4333-8444-555555555555"), uuid.New()
+	const at = "http://192.168.1.20:7070"
+	k := &Keeper{box: gen.OutpostBox{HomeKey: box}, cfg: KeeperConfig{Addresses: func() []string { return []string{at} }}}
+	if got := hex.EncodeToString(personKey(box, anna)); got != "481e4d02c933a41dd29ee51089dd6ea94ec5fba514b1d25687578cf74a4411e0" {
+		t.Errorf("anna's key: %s", got)
+	}
+	got, ok := k.Prove(ctx, anna, at, nonce)
+	if !ok || got != "e715a981f9acfbe238a8b5f30d237958b6b5e82be5ad38ee6385743018ca44f9" {
 		t.Errorf("%s %v", got, ok)
 	}
+	if other, _ := k.Prove(ctx, ben, at, nonce); other == got || other == "" {
+		t.Error("ben's apps get the same answer as anna's")
+	}
+	if _, ok := k.Prove(ctx, anna, "http://192.168.1.66:7070", nonce); ok {
+		t.Error("it proves that it is somewhere else")
+	}
 	for _, bad := range []string{"", "a1", strings.ToUpper(nonce), nonce + "g", strings.Repeat("a", 129)} {
-		if _, ok := k.Prove(bad); ok {
+		if _, ok := k.Prove(ctx, anna, at, bad); ok {
 			t.Errorf("it proves something for %q", bad)
 		}
 	}
-	if _, ok := (&Keeper{}).Prove(nonce); ok {
+	if _, ok := (&Keeper{cfg: k.cfg}).Prove(ctx, anna, at, nonce); ok {
 		t.Error("it proves something without a key")
+	}
+}
+
+func TestLocalAddress(t *testing.T) {
+	for in, want := range map[string]string{"192.168.1.20:7070": "http://192.168.1.20:7070", "127.0.0.1:7070": "", "[::1]:7070": "", "203.0.113.7:7070": "", "films.example.net:7070": "", "7070": ""} {
+		if got := strings.Join(LocalAddress(in), " "); got != want {
+			t.Errorf("%s: %q, want %q", in, got, want)
+		}
+	}
+	for _, a := range LocalAddress(":7070") {
+		if _, ok := HomeAddress(a); !ok {
+			t.Errorf("this computer: %s", a)
+		}
 	}
 }

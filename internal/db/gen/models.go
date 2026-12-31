@@ -711,6 +711,7 @@ type OutpostHere struct {
 
 type OutpostMiss struct {
 	LinkID   uuid.UUID          `json:"link_id"`
+	DeviceID string             `json:"device_id"`
 	Device   string             `json:"device"`
 	Address  string             `json:"address"`
 	MissedAt pgtype.Timestamptz `json:"missed_at"`

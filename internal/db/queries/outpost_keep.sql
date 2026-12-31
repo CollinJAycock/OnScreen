@@ -104,17 +104,21 @@ WHERE k.kind = 'outpost' AND k.status = 'active' AND o.home_key <> '' AND cardin
 ORDER BY 2, k.id;
 
 -- name: NoteOutpostMiss :exec
--- Whoever is signed in can call a device something new, so there is an end to it.
-INSERT INTO outpost_misses (link_id, device, address)
-SELECT sqlc.arg(link_id)::uuid, sqlc.arg(device)::text, sqlc.arg(address)::text
+-- Whoever is signed in can make up devices, so there is an end to it.
+INSERT INTO outpost_misses (link_id, device_id, device, address)
+SELECT sqlc.arg(link_id)::uuid, sqlc.arg(device_id)::text, sqlc.arg(device)::text, sqlc.arg(address)::text
 WHERE (SELECT count(*) FROM outpost_misses m WHERE m.link_id = sqlc.arg(link_id)::uuid) < 50
-   OR EXISTS (SELECT 1 FROM outpost_misses m WHERE m.link_id = sqlc.arg(link_id)::uuid AND m.device = sqlc.arg(device)::text)
-ON CONFLICT (link_id, device) DO UPDATE SET address = EXCLUDED.address, missed_at = now();
+   OR EXISTS (SELECT 1 FROM outpost_misses m WHERE m.link_id = sqlc.arg(link_id)::uuid AND m.device_id = sqlc.arg(device_id)::text)
+ON CONFLICT (link_id, device_id) DO UPDATE SET device = EXCLUDED.device, address = EXCLUDED.address, missed_at = now();
+
+-- name: DropOutpostMiss :exec
+-- It has reached it after all.
+DELETE FROM outpost_misses WHERE link_id = sqlc.arg(link_id) AND device_id = sqlc.arg(device_id);
 
 -- name: ListOutpostMisses :many
 -- The old ones go: whether they still count, nobody knows.
 WITH old AS (DELETE FROM outpost_misses o WHERE o.missed_at < now() - interval '14 days')
-SELECT m.device, m.address, m.missed_at FROM outpost_misses m WHERE m.link_id = sqlc.arg(link_id) AND m.missed_at >= now() - interval '14 days' ORDER BY m.missed_at DESC, m.device;
+SELECT m.device, m.address, m.missed_at FROM outpost_misses m WHERE m.link_id = sqlc.arg(link_id) AND m.missed_at >= now() - interval '14 days' ORDER BY m.missed_at DESC, m.device, m.device_id;
 
 -- name: ListPlayableUnder :many
 -- What plays among these titles and under them, in the order of the ids and then the
@@ -199,6 +203,9 @@ UPDATE outpost_box SET limit_bytes = sqlc.narg(limit_bytes), from_minute = sqlc.
 
 -- name: SetOutpostHomeKey :exec
 UPDATE outpost_box SET home_key = sqlc.arg(home_key);
+
+-- name: ForgetOutpostAddresses :exec
+DELETE FROM outpost_addresses;
 
 -- name: SawOutpostAddress :exec
 INSERT INTO outpost_addresses (address) VALUES (sqlc.arg(address)) ON CONFLICT (address) DO UPDATE SET seen_at = now();

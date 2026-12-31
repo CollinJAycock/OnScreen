@@ -1005,7 +1005,7 @@ func NewRouter(h *Handlers) http.Handler {
 			}
 			if h.OutpostHome != nil {
 				r.Get("/outposts/home", h.OutpostHome.Get)
-				r.Post("/outposts/{id}/missed", h.OutpostHome.Missed)
+				r.Post("/outposts/{id}/tried", h.OutpostHome.Tried)
 			}
 			if h.OutpostPins != nil {
 				r.Get("/outposts", h.OutpostPins.Mine)
