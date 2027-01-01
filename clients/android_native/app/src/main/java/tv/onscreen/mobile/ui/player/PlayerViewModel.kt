@@ -904,6 +904,7 @@ class PlayerViewModel @Inject constructor(
                 val prefsCall = async { orNull { preferencesRepo.get() } }
                 val limitCall = async { orNull { watchLimitRepo.get() } }
                 val nightModeCall = async { orNull { playbackPrefs.getNightMode() } ?: false }
+                val placeCall = async { if (fromStart) null else orNull { placeOnBox(requestedId) } }
                 // Container items (show / season / album / artist /
                 // audiobook / podcast / anime) carry no files of their
                 // own — only their children do. Hitting Play on a show
@@ -929,7 +930,7 @@ class PlayerViewModel @Inject constructor(
                     // Such errors fall through to the catch below and surface
                     // the restricted / not-found message instead.
                     if (isServerRefusal(e)) throw e
-                    val offline = playFromLocalIfDownloaded(resolvedId, startAtMs)
+                    val offline = playFromLocalIfDownloaded(resolvedId, startAtMs ?: placeCall.await())
                     if (offline != null) return@launch
                     throw e
                 }
@@ -971,7 +972,7 @@ class PlayerViewModel @Inject constructor(
                 val serverUrl = originOf(itemId)
                 lastServerOrigin = serverUrl
                 val explicitStart = startAtMs?.takeIf { it >= 0 && resolvedId == requestedId }
-                val startMs = explicitStart ?: if (fromStart) 0L else item.view_offset_ms
+                val startMs = explicitStart ?: if (fromStart) 0L else placeCall.await() ?: item.view_offset_ms
 
                 // Offline-first: if the user has a completed download
                 // for this file, play the local copy. Skips even the
@@ -1522,6 +1523,11 @@ class PlayerViewModel @Inject constructor(
         if (itemServers?.isElsewhere(itemId) != true || !isDownloaded(itemId)) return itemRepo.getItem(itemId)
         return withTimeoutOrNull(ELSEWHERE_MS) { itemRepo.getItem(itemId) } ?: throw IOException("The main server doesn't answer")
     }
+
+    /** Where to go on with a download that was opened from the page of the box
+     *  at home: the box hears where it is, not the main server. */
+    private suspend fun placeOnBox(itemId: String): Long? =
+        if (itemServers?.onBox(itemId) == null) null else itemRepo.placeOnBox(itemId)
 
     private suspend fun isDownloaded(itemId: String): Boolean {
         downloads.store.load()

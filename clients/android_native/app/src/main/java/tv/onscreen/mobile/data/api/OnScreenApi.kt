@@ -230,6 +230,13 @@ interface OnScreenApi {
         @Body body: ProgressRequest,
     )
 
+    /** [updateProgress] with a body that knows whether it went out. */
+    @PUT("api/v1/items/{id}/progress")
+    suspend fun updateProgressWith(
+        @Path("id") id: String,
+        @Body body: RequestBody,
+    )
+
     @GET("api/v1/items/{id}/markers")
     suspend fun getMarkers(@Path("id") id: String): ApiListResponse<Marker>
 

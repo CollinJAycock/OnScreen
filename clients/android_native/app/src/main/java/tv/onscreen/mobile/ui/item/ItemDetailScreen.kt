@@ -234,11 +234,13 @@ class ItemDetailViewModel @Inject constructor(
         val id = detail.main_item_id ?: return
         // Nothing of these can be downloaded, only what is in them.
         if (isWatchContainerType(detail.type) || MusicQueue.startsFromContainer(detail.type)) return
-        if (_state.value.mainDetail?.id == id) return
         mainJob?.cancel()
         mainJob = viewModelScope.launch {
             if (serverPrefs.slot.first() != Slot.BOX) return@launch
-            itemServers.isOn(Slot.MAIN, id)
+            // Its download is played by the main server's id, and the box hears
+            // of that under its own.
+            itemServers.sameOnBox(mainId = id, boxId = detail.id)
+            if (_state.value.mainDetail?.id == id) return@launch
             val main = attempt { repo.getItem(id) }.getOrNull() ?: return@launch
             if (_state.value.detail?.id == detail.id) _state.value = _state.value.copy(mainDetail = main)
         }
@@ -987,9 +989,8 @@ fun ItemDetailScreen(
                                     // VM's copy wins once bound: a mark
                                     // clears the resume point.
                                     val bound = watchUi.itemId == d.id
-                                    val resumeMs = if (bound) watchUi.resumeMs else d.view_offset_ms
                                     val leafLabel = leafPlayLabel(
-                                        resumeMs = resumeMs,
+                                        resumeMs = if (bound) watchUi.resumeMs else d.view_offset_ms,
                                         watched = if (bound) watchUi.itemWatched
                                             else d.watch_state == WatchStateValue.WATCHED,
                                     ).asString()
@@ -1007,7 +1008,7 @@ fun ItemDetailScreen(
                                         Button(onClick = {
                                             when {
                                                 isBook -> onOpenBook(itemId)
-                                                onPhone != null -> onPlayAt(onPhone.itemId, resumeMs)
+                                                onPhone != null -> onPlay(onPhone.itemId)
                                                 // A version picked among several.
                                                 versions.size > 1 && version != null ->
                                                     onPlayVersion(itemId, version.fileId)

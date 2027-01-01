@@ -380,15 +380,15 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /** The app changed to its other server, which it never does while this
-     *  plays from the old one (ServerSwitch). The ids of a paused queue mean nothing there, so
-     *  it goes, unless it is a download's, which is the main server's on
-     *  either. And what a car lists is the old one's: it asks again from the
-     *  top. */
+     *  plays from the old one (ServerSwitch). A paused queue of that one goes,
+     *  unless it stands at a download: then the rest of it comes from its own
+     *  server still (ItemServers). And what a car lists is the old one's: it
+     *  asks again from the top. */
     private fun watchServer(player: ExoPlayer) {
         scope.launch {
             servers.slot.filterNotNull().drop(1).collect {
                 val item = player.currentMediaItem
-                if (item != null && !playingNow && !itemServers.isDownload(item.mediaId)) {
+                if (item != null && !playingNow && !itemServers.playsOn(item.mediaId)) {
                     expandJob?.cancel()
                     extendJob?.cancel()
                     speedJob?.cancel()
@@ -534,7 +534,12 @@ class PlaybackService : MediaLibraryService() {
 
     private fun playerListener(player: ExoPlayer) = object : Player.Listener {
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) maybeExpandQueue(player)
+            if (reason != Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) return
+            maybeExpandQueue(player)
+            // Whose they are is said now: by the time that one of them is
+            // fetched, the app can have changed to its other server.
+            val ids = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
+            scope.launch { itemServers.queued(ids) }
         }
 
         override fun onPositionDiscontinuity(

@@ -1,9 +1,19 @@
 package tv.onscreen.mobile.data.repository
 
+import android.os.SystemClock
+import com.squareup.moshi.JsonAdapter
+import com.squareup.moshi.Moshi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody
+import okio.BufferedSink
+import okio.ByteString.Companion.encodeUtf8
 import retrofit2.HttpException
 import tv.onscreen.mobile.data.api.OnScreenApi
 import tv.onscreen.mobile.data.model.ChildItem
@@ -13,16 +23,18 @@ import tv.onscreen.mobile.data.model.ProgressRequest
 import tv.onscreen.mobile.data.model.SearchResult
 import tv.onscreen.mobile.data.model.WatchStatus
 import tv.onscreen.mobile.data.model.WatchStatusRequest
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 import tv.onscreen.mobile.data.backgroundScope
 import tv.onscreen.mobile.data.home.ItemServers
+import tv.onscreen.mobile.data.home.Slot
 
 @Singleton
 open class ItemRepository @Inject constructor(
     private val api: OnScreenApi,
-    /** Told what comes with a title of a download (null in tests that don't
-     *  care about it). */
+    /** Which server a title is on; told what comes with it (null in tests
+     *  that don't care about it). */
     private val servers: ItemServers? = null,
 ) {
     /** App-lifetime scope for fire-and-forget writes that must outlive
@@ -83,7 +95,105 @@ open class ItemRepository @Inject constructor(
         state: String,
         decision: String? = null,
     ) {
-        api.updateProgress(itemId, ProgressRequest(offsetMs, durationMs, state, decision))
+        report(itemId, ProgressRequest(offsetMs, durationMs, state, decision))
+    }
+
+    /**
+     * Where [itemId] is, told to its own server, or, for a download that was
+     * opened from the page of the box at home, to the box while that is in
+     * reach: it is asked where to go on the next time, and passes it on to the
+     * main server, which is often away then. To the main server when the box
+     * isn't there (any more). Never to both, which would count the same moment
+     * twice: once a report has gone out to the box, nobody else gets it,
+     * whatever became of it.
+     */
+    private suspend fun report(itemId: String, request: ProgressRequest) {
+        val told = Told(itemId, request, clock())
+        last = told
+        val there = servers?.onBox(itemId)
+        if (there != null) {
+            val body = Outgoing(request)
+            try {
+                api.updateProgressWith(there, body)
+                told.to = Slot.BOX
+                return
+            } catch (e: IOException) {
+                if (body.out) throw e
+            } catch (e: HttpException) {
+                // Not among the box's titles any more.
+                if (e.code() != 404) throw e
+            }
+        }
+        api.updateProgress(itemId, request)
+        told.to = Slot.MAIN
+    }
+
+    /** The last report of all, for [placeOnBox], which asks only about titles
+     *  of the main server. */
+    private class Told(val itemId: String, val request: ProgressRequest, val at: Long) {
+        /** Who has it; null: nobody (yet), as far as is known. */
+        @Volatile
+        var to: Slot? = null
+
+        /** Where to go on after it: the servers take a film for watched past
+         *  90 %, and begin it anew. */
+        fun place(): Long {
+            val whole = request.duration_ms ?: return request.view_offset_ms
+            return if (request.view_offset_ms >= whole * 9 / 10) 0L else request.view_offset_ms
+        }
+    }
+
+    @Volatile
+    private var last: Told? = null
+
+    /** The last [reportProgressDetached], which can still be on its way. */
+    @Volatile
+    private var lastDetached: Pair<String, Job>? = null
+
+    internal var clock: () -> Long = { SystemClock.elapsedRealtime() }
+
+    /**
+     * Where to go on with [itemId], a download that was opened from the page of
+     * the box at home: what the box says, once it has the last report, which may
+     * have been sent only a moment ago; or that one, when the box doesn't have
+     * it (yet); or what its page said. Null when it is no such download.
+     */
+    open suspend fun placeOnBox(itemId: String): Long? {
+        val there = servers?.onBox(itemId) ?: return null
+        withTimeoutOrNull(LAST_REPORT_MS) { lastDetached?.takeIf { it.first == itemId }?.second?.join() }
+        val told = last?.takeIf { it.itemId == itemId }
+        val passedOn = told?.to == Slot.BOX || (told?.to == Slot.MAIN && clock() - told.at > PASSED_ON_MS)
+        if (told != null && !passedOn) return told.place()
+        val item = try {
+            withTimeoutOrNull(BOX_MS) { api.getItem(there).data }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        return item?.view_offset_ms ?: told?.place() ?: cachedItem(there)?.view_offset_ms
+    }
+
+    /** A progress report, and whether any of it was sent: OkHttp asks for it
+     *  only when there is a connection. */
+    private class Outgoing(request: ProgressRequest) : RequestBody() {
+        private val json = ADAPTER.toJson(request).encodeUtf8()
+
+        @Volatile
+        var out = false
+            private set
+
+        override fun contentType() = JSON
+        override fun contentLength() = json.size.toLong()
+        override fun writeTo(sink: BufferedSink) {
+            out = true
+            sink.write(json)
+        }
+
+        private companion object {
+            val JSON = "application/json; charset=utf-8".toMediaType()
+            val ADAPTER: JsonAdapter<ProgressRequest> by lazy { Moshi.Builder().build().adapter(ProgressRequest::class.java) }
+        }
     }
 
     /** [updateProgress] for another device the phone drives — the
@@ -96,7 +206,11 @@ open class ItemRepository @Inject constructor(
         state: String,
         decision: String?,
     ) {
-        api.updateProgress(itemId, ProgressRequest(offsetMs, durationMs, state, decision, clientName))
+        val request = ProgressRequest(offsetMs, durationMs, state, decision, clientName)
+        val told = Told(itemId, request, clock()).also { last = it }
+        // The Chromecast plays it from its own server, which counts it.
+        api.updateProgress(itemId, request)
+        told.to = Slot.MAIN
     }
 
     /** [reportProgressDetached] for another device (see [updateProgressFor]). */
@@ -128,7 +242,7 @@ open class ItemRepository @Inject constructor(
         state: String,
         decision: String? = null,
     ) {
-        detachedScope.launch {
+        lastDetached = itemId to detachedScope.launch {
             try {
                 updateProgress(itemId, offsetMs, durationMs, state, decision)
             } catch (_: Exception) { }
@@ -234,5 +348,13 @@ open class ItemRepository @Inject constructor(
         /** An album's worth of queue entries plus what the user browsed to
          *  reach it; the items are small. */
         const val RECENT_ITEMS_MAX = 64
+
+        /** How long [placeOnBox] waits for the last report, and for the box. */
+        const val LAST_REPORT_MS = 3_000L
+        const val BOX_MS = 3_000L
+
+        /** By then the box has heard from the main server what that was told
+         *  (docs/outposts.md: within half a minute). */
+        const val PASSED_ON_MS = 60_000L
     }
 }

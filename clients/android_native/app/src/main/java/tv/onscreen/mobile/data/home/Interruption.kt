@@ -20,7 +20,8 @@ enum class Playing {
      *  another app. */
     PAUSED,
 
-    /** Something that doesn't need the server in use: a download, or what a
+    /** Something that doesn't need the server in use: a download, a title of
+     *  the other server (the rest of a downloaded track's album), or what a
      *  Chromecast plays. It goes on whichever that is. */
     WITHOUT_IT,
 
@@ -64,8 +65,8 @@ open class Interruption @Inject constructor(
     @androidx.annotation.OptIn(UnstableApi::class)
     open suspend fun playing(): Playing = withContext(Dispatchers.Main) {
         val casting = BuildConfig.CAST_ENABLED && cast.get().state.value.active
-        val player = playerInFront && !isDownload(playerItem)
-        val service = !isDownload(PlaybackService.currentItemId)
+        val player = playerInFront && !playsWithout(playerItem)
+        val service = !playsWithout(PlaybackService.currentItemId)
         when {
             isOpening() || (service && PlaybackService.playingNow) || (player && visible) -> Playing.NOW
             (service && PlaybackService.pausedNow) || player -> Playing.PAUSED
@@ -76,7 +77,7 @@ open class Interruption @Inject constructor(
         }
     }
 
-    private suspend fun isDownload(itemId: String?): Boolean = itemId != null && items.isDownload(itemId)
+    private suspend fun playsWithout(itemId: String?): Boolean = itemId != null && items.playsWithout(itemId)
 
     /** PlaybackService drops its paused queue by itself when the server
      *  changes, unless that is a download's. */

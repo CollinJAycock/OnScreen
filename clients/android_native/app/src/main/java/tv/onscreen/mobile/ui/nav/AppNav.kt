@@ -153,8 +153,8 @@ class RootViewModel @Inject constructor(
         interruption.playerInFront = route == Routes.PLAYER || route == Routes.PHOTO || route == Routes.BOOK
     }
 
-    /** Whether [itemId] plays on when the app changes servers. */
-    suspend fun isDownload(itemId: String): Boolean = items.isDownload(itemId)
+    /** Whether [itemId] plays on now that the app has changed servers. */
+    suspend fun playsOn(itemId: String): Boolean = items.playsOn(itemId)
 }
 
 @Composable
@@ -203,8 +203,9 @@ fun AppNav(vm: RootViewModel = hiltViewModel()) {
         val now = server?.name ?: return@LaunchedEffect
         val before = shownFrom
         val changed = before != null && before != now && vm.signedIn.value == true
-        // A download plays on. The screens behind it go when it is closed.
-        if (changed && currentRoute == Routes.PLAYER && currentItem != null && vm.isDownload(currentItem)) {
+        // A download plays on, and so does what comes after it. The screens
+        // behind the player go when it is closed.
+        if (changed && currentRoute == Routes.PLAYER && currentItem != null && vm.playsOn(currentItem)) {
             return@LaunchedEffect
         }
         shownFrom = now

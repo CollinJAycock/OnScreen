@@ -22,7 +22,7 @@ import tv.onscreen.mobile.cast.CastPlaybackController
 class InterruptionTest {
     private var now = 1_000L
     private val cast = MutableStateFlow(CastPlaybackController.State())
-    private val items = mockk<ItemServers> { coEvery { isDownload(any()) } answers { firstArg<String>() == "download" } }
+    private val items = mockk<ItemServers> { coEvery { playsWithout(any()) } answers { firstArg<String>() == "download" } }
     private val interruption = Interruption({ mockk { every { state } returns cast } }, items).apply { clock = { now } }
 
     @Before fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())

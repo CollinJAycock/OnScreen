@@ -101,7 +101,7 @@ class ItemDetailViewModelTest {
         val download = vm.download.value!!
         assertThat(download.itemId to download.fileId).isEqualTo("main" to "main-file")
         assertThat(download.state).isEqualTo(DownloadButtonState.NotDownloaded)
-        coVerifyOrder { itemServers.isOn(Slot.MAIN, "main"); repo.getItem("main") }
+        coVerifyOrder { itemServers.sameOnBox(mainId = "main", boxId = "m"); repo.getItem("main") }
 
         coEvery { repo.downloadOptions("main", "main-file") } returns
             tv.onscreen.mobile.data.model.DownloadOptions(file_id = "main-file", qualities = emptyList())

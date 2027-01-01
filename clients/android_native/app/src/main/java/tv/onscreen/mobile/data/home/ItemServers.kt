@@ -4,7 +4,6 @@ import okhttp3.HttpUrl
 import tv.onscreen.mobile.data.downloads.DownloadStore
 import tv.onscreen.mobile.data.prefs.ServerPrefs
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -15,26 +14,27 @@ import javax.inject.Singleton
  *  - A title keeps the server that it was fetched from. When the app has
  *    changed to the other one meanwhile, where the film stopped and the end of
  *    its session still go to the one it played from.
+ *    And whatever came with it is of the same server: the rest of an album is
+ *    fetched only when it is about to play.
  *  - The downloads are always the main server's (a box doesn't give any out),
- *    and they stay, and play, while the box at home is in use. Their
- *    positions, their album or their season, and whatever is still being
- *    downloaded, have to go to the main server then.
+ *    and they stay, and play, while the box at home is in use. Their album or
+ *    their season, and whatever is still being downloaded, come from the main
+ *    server then.
  */
 @Singleton
 open class ItemServers @Inject constructor(
     private val prefs: ServerPrefs,
     private val downloads: DownloadStore,
 ) {
-    /** What belongs with a download: its album, and the other tracks of it
-     *  that play after it. */
-    private val related: MutableSet<String> = ConcurrentHashMap.newKeySet()
-
     /** The server that a title was fetched from, and the one that a
      *  conversion runs on. */
     private val titles = Newest<Slot>(MAX_TITLES)
     private val sessions = Newest<Slot>(MAX_SESSIONS)
 
-    /** Whose [titles] these are: after signing in somewhere else the same
+    /** What a title of the main server is called on the box at home. */
+    private val boxIds = Newest<String>(MAX_BOX_IDS)
+
+    /** Whose these are: after signing in somewhere else the same
      *  address can be another server's. */
     private var titlesOf: String? = null
 
@@ -70,16 +70,53 @@ open class ItemServers @Inject constructor(
     /** Whether [itemId] is on the server that isn't in use. */
     suspend fun isElsewhere(itemId: String): Boolean = prefs.servers().let { slotOf(it, itemId) != it.inUse }
 
-    /** [ids] came with [itemId], so they are on the same server. */
-    suspend fun cameWith(itemId: String, ids: List<String>) {
-        if (ids.isEmpty() || prefs.servers().inUse != Slot.BOX || !isDownload(itemId)) return
-        if (related.size > MAX_RELATED) related.clear()
-        related += ids
+    /** Whether [itemId] doesn't need the server in use: a download, or a title
+     *  of the other one. */
+    suspend fun playsWithout(itemId: String): Boolean = isDownload(itemId) || isElsewhere(itemId)
+
+    /** Whether [itemId] can go on after the app has changed servers: a download,
+     *  or a title of the server in use now. */
+    suspend fun playsOn(itemId: String): Boolean {
+        if (isDownload(itemId)) return true
+        val servers = prefs.servers()
+        return titles(servers)[itemId] == servers.inUse
     }
 
-    /** Whether [itemId] is a download, or came with one: the main server's,
-     *  whichever is in use. */
-    open suspend fun isDownload(itemId: String): Boolean = itemId in related || downloads.holdsItem(itemId)
+    /** [ids] came with [itemId], so they are on the same server. */
+    suspend fun cameWith(itemId: String, ids: List<String>) {
+        val servers = prefs.servers()
+        val slot = slotOf(servers, itemId)
+        val titles = titles(servers)
+        ids.forEach { if (UUID.matches(it)) titles[it] = slot }
+    }
+
+    /** [ids] wait to be played: as long as nothing else is known about them,
+     *  they are of the server that is in use now. */
+    suspend fun queued(ids: List<String>) {
+        val servers = prefs.servers()
+        val titles = titles(servers)
+        ids.forEach { if (UUID.matches(it) && titles[it] == null) titles[it] = slotOf(servers, it) }
+    }
+
+    /** The box at home calls [mainId], a title of the main server, [boxId]. */
+    suspend fun sameOnBox(mainId: String, boxId: String) {
+        isOn(Slot.MAIN, mainId)
+        isOn(Slot.BOX, boxId)
+        boxIds[mainId] = boxId
+    }
+
+    /** What the box at home calls the download [itemId], while the box is in
+     *  use; null: it isn't, or nobody has said so ([sameOnBox]). */
+    suspend fun onBox(itemId: String): String? {
+        val servers = prefs.servers()
+        if (servers.inUse != Slot.BOX) return null
+        titles(servers) // forgets somebody else's
+        return boxIds[itemId]?.takeIf { isDownload(itemId) }
+    }
+
+    /** Whether [itemId] is a download: the main server's, whichever is in
+     *  use. */
+    open suspend fun isDownload(itemId: String): Boolean = downloads.holdsItem(itemId)
 
     private suspend fun slotOf(servers: Servers, itemId: String): Slot = titles(servers)[itemId]
         ?: if (servers.inUse == Slot.BOX && isDownload(itemId)) Slot.MAIN else servers.inUse
@@ -99,14 +136,17 @@ open class ItemServers @Inject constructor(
 
     private fun titles(servers: Servers): Newest<Slot> = synchronized(titles) {
         val of = servers.main.let { "${it.origin} ${it.userId}" }
-        if (of != titlesOf) titles.clear()
+        if (of != titlesOf) {
+            titles.clear()
+            boxIds.clear()
+        }
         titlesOf = of
         titles
     }
 
     private companion object {
-        const val MAX_RELATED = 5_000
-        const val MAX_TITLES = 2_000
+        const val MAX_TITLES = 5_000
+        const val MAX_BOX_IDS = 500
         const val MAX_SESSIONS = 100
         val UUID = Regex("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
     }

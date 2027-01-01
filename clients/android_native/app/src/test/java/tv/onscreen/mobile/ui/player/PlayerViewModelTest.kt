@@ -1529,20 +1529,37 @@ class PlayerViewModelTest {
     }
 
     @Test
-    fun `a download on the box at home doesn't wait long for the main server, and starts where the page says`() = runTest(dispatcher) {
+    fun `a download on the box at home doesn't wait long for the main server, and starts where the box has it`() = runTest(dispatcher) {
         val itemRepo = itemRepo()
         coEvery { itemRepo.getItem("movie-1") } coAnswers { kotlinx.coroutines.awaitCancellation() }
         val servers = mockk<tv.onscreen.mobile.data.home.ItemServers>(relaxed = true)
         coEvery { servers.isElsewhere("movie-1") } returns true
+        coEvery { servers.onBox("movie-1") } returns "on-the-box"
+        coEvery { itemRepo.placeOnBox("movie-1") } returns 20_000L
 
         val vm = PlayerViewModel(itemRepo, mockk(relaxed = true), prefs(), serverPrefs(), subPrefs(), playbackPrefs(), downloadsWithMovie(), emptyNotifications(), stubSubtitles(), stubTrickplay(), stubWatchLimit(), stubAudiobooks(), stubCapabilities(), servers)
-        vm.prepare("movie-1", startAtMs = 20_000L)
+        vm.prepare("movie-1")
         advanceUntilIdle()
 
         val src = vm.state.value.source as PlaybackSource.DirectPlay
         assertThat(src.url).startsWith("file://")
         assertThat(src.startMs).isEqualTo(20_000L)
         assertThat(testScheduler.currentTime).isLessThan(5_000L)
+
+        // With the main server there, too: the box knows better where it is.
+        coEvery { itemRepo.getItem("movie-1") } returns movieDetail(transcodeFile()).copy(view_offset_ms = 5_000L)
+        vm.prepare("movie-1")
+        advanceUntilIdle()
+        assertThat(vm.state.value.source!!.startsAt()).isEqualTo(20_000L)
+        // What is asked for by name still goes first.
+        vm.prepare("movie-1", startAtMs = 30_000L)
+        advanceUntilIdle()
+        assertThat(vm.state.value.source!!.startsAt()).isEqualTo(30_000L)
+    }
+
+    private fun PlaybackSource.startsAt() = when (this) {
+        is PlaybackSource.DirectPlay -> startMs
+        is PlaybackSource.Hls -> requestedMs
     }
 
     @Test
