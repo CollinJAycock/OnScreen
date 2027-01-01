@@ -865,7 +865,7 @@ namespace OnScreen.Xbox
                 var body = new JsonObject();
                 Json.Set(body, "refresh_token", old.Refresh);
                 bool sent = true;
-                Reply r = await CallAsync(HttpMethod.Post, server + "/api/v1/auth/refresh", null, body, RequestWait, e => sent = !NeverSent(e));
+                Reply r = await CallAsync(HttpMethod.Post, server + "/api/v1/auth/refresh", null, body, RequestWait, e => sent = !NeverSent(e), named: true);
                 // Later than the old one whatever the clock does: the page goes by it.
                 SignIn made = r?.Status == 200 && r.IsJson ? SignIn.FromPair(r.Data, Math.Max(Now(), old.At + 1)) : null;
                 if (store.Read(Slot.Main)?.Refresh != old.Refresh)
@@ -995,7 +995,7 @@ namespace OnScreen.Xbox
             if (claimed?.Status != 200) return null;
             for (int i = 0; i < SignInTries; i++)
             {
-                Reply got = await CallAsync(HttpMethod.Get, at + "/api/v1/auth/pair/poll", Json.Text(made, "device_token"), null, RequestWait);
+                Reply got = await CallAsync(HttpMethod.Get, at + "/api/v1/auth/pair/poll", Json.Text(made, "device_token"), null, RequestWait, named: true);
                 if (got?.Status == 200) return SignIn.FromPair(got.Data, Now());
                 if (got?.Status != 202) return null;
                 await Task.Delay(PollWait); // the account is still on its way there
@@ -1081,12 +1081,17 @@ namespace OnScreen.Xbox
 
         /// <summary>One request; null when it gets no answer, and then <paramref
         /// name="failed"/> hears why.</summary>
-        private static async Task<Reply> CallAsync(HttpMethod method, string url, string bearer, JsonObject body, TimeSpan wait, Action<Exception> failed = null)
+        /// <param name="named">It says that this is an Xbox. The server notes that
+        /// with the sign-in that it makes or renews, for the list of signed-in
+        /// devices. Only for those: another server at the box's address isn't told
+        /// who is asking.</param>
+        private static async Task<Reply> CallAsync(HttpMethod method, string url, string bearer, JsonObject body, TimeSpan wait, Action<Exception> failed = null, bool named = false)
         {
             using (var cts = new CancellationTokenSource(wait))
             using (var req = new HttpRequestMessage(method, url))
             {
                 req.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
+                if (named) req.Headers.UserAgent.ParseAdd("OnScreen-Xbox");
                 if (bearer != null) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
                 if (body != null) req.Content = new StringContent(body.Stringify(), Encoding.UTF8, "application/json");
                 try

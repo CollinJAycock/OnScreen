@@ -49,6 +49,8 @@ namespace OnScreen.Xbox.Tests
     {
         public string What;
         public string Bearer = "";
+        /// <summary>What the app calls itself.</summary>
+        public string Name = "";
         public JsonObject Body = new JsonObject();
     }
 
@@ -142,6 +144,7 @@ namespace OnScreen.Xbox.Tests
                 {
                     string value = h.Substring(h.IndexOf(':') + 1).Trim();
                     if (h.StartsWith("Authorization:", StringComparison.OrdinalIgnoreCase)) one.Bearer = value.Replace("Bearer ", "");
+                    if (h.StartsWith("User-Agent:", StringComparison.OrdinalIgnoreCase)) one.Name = value;
                     if (h.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase)) length = int.Parse(value);
                     if (h.StartsWith("Cookie:", StringComparison.OrdinalIgnoreCase)) one.Bearer = "a cookie";
                 }
@@ -316,6 +319,10 @@ namespace OnScreen.Xbox.Tests
             Is("access-anna-1", claim.Bearer);
             Is("{\"device_name\":\"Xbox Series X #1a2b\",\"outpost\":\"o1\",\"pin\":\"123456\"}", Sorted(claim.Body));
             Is("device", box.Last("GET /api/v1/auth/pair/poll").Bearer);
+            // The list of signed-in devices there says what it is; the question
+            // whether it is the box at all doesn't.
+            Is("OnScreen-Xbox", box.Last("GET /api/v1/auth/pair/poll").Name);
+            Is("", box.Last("GET /api/v1/outpost/hello").Name);
             // What the main server gave the app never goes to the box.
             That(box.Calls.All(c => !c.Bearer.Contains("anna") && !c.Body.Stringify().Contains("anna")), "a sign-in went to the box");
             Is(box.At, app.Server);
@@ -496,6 +503,7 @@ namespace OnScreen.Xbox.Tests
             Aged(72 * Hour);
             await app.LookFromBoxAsync();
             Is("refresh-anna-1", main.Last("POST /api/v1/auth/refresh").Body.GetNamedString("refresh_token"));
+            Is("OnScreen-Xbox", main.Last("POST /api/v1/auth/refresh").Name);
             Is("access-anna-2", main.Last("GET /api/v1/outposts/home").Bearer);
             Is("refresh-anna-2", kept.Read(Slot.Main).Refresh);
             foreach (int status in new[] { 500, 503, 429 })

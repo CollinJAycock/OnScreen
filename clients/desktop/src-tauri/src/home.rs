@@ -805,7 +805,7 @@ impl<V: Vault> Home<V> {
             self.vault.set_note(NOTE_RENEWING, Some(json!(now_ms())));
         }
         let body = json!({ "refresh_token": old.refresh });
-        let answer = call("POST", &format!("{server}/api/v1/auth/refresh"), None, Some(&body), REQUEST_WAIT);
+        let answer = call_as(Some(&self.device), "POST", &format!("{server}/api/v1/auth/refresh"), None, Some(&body), REQUEST_WAIT);
         let done = match answer {
             // Later than the old one whatever the clock does: the page goes by it.
             Ok(r) if r.status == 200 && r.json => match SignIn::from_pair(&r.data(), now_ms().max(old.at + 1)) {
@@ -952,7 +952,7 @@ impl<V: Vault> Home<V> {
             return None;
         }
         for _ in 0..SIGN_IN_TRIES {
-            let got = call("GET", &format!("{at}/api/v1/auth/pair/poll"), Some(&device_token), None, REQUEST_WAIT).ok()?;
+            let got = call_as(Some(&self.device), "GET", &format!("{at}/api/v1/auth/pair/poll"), Some(&device_token), None, REQUEST_WAIT).ok()?;
             match got.status {
                 200 => return SignIn::from_pair(&got.data(), now_ms()),
                 202 => std::thread::sleep(POLL_WAIT), // the account is still on its way there
@@ -1086,6 +1086,20 @@ impl Reply {
 /// somewhere else, and an error status is an answer like any other. A body
 /// that isn't JSON is none.
 fn call(method: &str, url: &str, bearer: Option<&str>, body: Option<&Value>, wait: Duration) -> Result<Reply, ureq::Error> {
+    call_as(None, method, url, bearer, body, wait)
+}
+
+/// The same, with the name of this computer. The server notes it with the
+/// sign-in that it makes or renews, for the list of signed-in devices. Only for
+/// those: another server at the box's address isn't told who is asking.
+fn call_as(
+    device: Option<&str>,
+    method: &str,
+    url: &str,
+    bearer: Option<&str>,
+    body: Option<&Value>,
+    wait: Duration,
+) -> Result<Reply, ureq::Error> {
     let mut config = crate::tls::agent_builder()
         .max_redirects(0)
         .http_status_as_error(false)
@@ -1102,11 +1116,17 @@ fn call(method: &str, url: &str, bearer: Option<&str>, body: Option<&Value>, wai
         if let Some(t) = bearer {
             req = req.header("Authorization", format!("Bearer {t}"));
         }
+        if let Some(d) = device {
+            req = req.header("X-Device-Name", for_a_header(d));
+        }
         req.send(body.map(Value::to_string).unwrap_or_default())?
     } else {
         let mut req = agent.get(url).header("Cache-Control", "no-store");
         if let Some(t) = bearer {
             req = req.header("Authorization", format!("Bearer {t}"));
+        }
+        if let Some(d) = device {
+            req = req.header("X-Device-Name", for_a_header(d));
         }
         req.call()?
     };
@@ -1114,6 +1134,16 @@ fn call(method: &str, url: &str, bearer: Option<&str>, body: Option<&Value>, wai
     let json = resp.headers().get("Content-Type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("application/json"));
     let text = resp.body_mut().with_config().limit(256 * 1024).read_to_string().unwrap_or_default();
     Ok(Reply { status, json, body: serde_json::from_str(&text).unwrap_or(Value::Null) })
+}
+
+/// A header takes plain letters only, and with others the request wouldn't be
+/// sent at all.
+fn for_a_header(name: &str) -> &str {
+    if !name.is_empty() && name.bytes().all(|b| matches!(b, b' '..=b'~')) {
+        name
+    } else {
+        "OnScreen"
+    }
 }
 
 pub fn now_ms() -> u64 {
