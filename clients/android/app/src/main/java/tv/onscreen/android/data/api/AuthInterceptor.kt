@@ -137,6 +137,22 @@ class AuthInterceptor(
         else -> false
     }
 
+    /**
+     * Whether the server that [request] is for has given [response], and not
+     * something on the way there. With the internet down a router can answer
+     * plain http itself, with a page of its own or by sending on to one, and a
+     * proxy answers for a server that is down. Asked only of the API, which
+     * never does either: OkHttp has followed any redirect by now, and OnScreen
+     * answers in JSON when something is wrong.
+     */
+    private fun isServers(request: Request, response: Response): Boolean {
+        if (!request.url.encodedPath.startsWith("/api/")) return true
+        if (!response.request.url.host.equals(request.url.host, ignoreCase = true)) return false
+        val type = response.header("Content-Type").orEmpty()
+        return !type.startsWith("text/html", ignoreCase = true) &&
+            (response.code !in 502..504 || type.startsWith("application/json", ignoreCase = true))
+    }
+
     /** [Interceptor.Chain.proceed], and word of it when the server gives no
      *  answer at all, or none for a while: the other one may (ServerSwitch).
      *  The box is in the same home, so a connection to it is there at once or
@@ -147,7 +163,10 @@ class AuthInterceptor(
         try {
             val patient = slot != Slot.BOX || isLastWord(request)
             val with = if (patient) chain else chain.withConnectTimeout(BOX_CONNECT_S, TimeUnit.SECONDS)
-            return with.proceed(request).also { answered = true }
+            val response = with.proceed(request)
+            answered = isServers(request, response)
+            if (!answered) gate().silent(slot)
+            return response
         } catch (e: IOException) {
             if (!chain.call().isCanceled()) gate().silent(slot)
             throw e

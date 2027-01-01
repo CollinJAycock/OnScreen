@@ -65,7 +65,12 @@ class TokenAuthenticatorSignOutTest {
         return prefs
     }
 
-    private fun rejected(code: Int) = HttpException(Response.error<Any>(code, "".toResponseBody(null)))
+    /** As the server says it; anything else isn't its word. */
+    private fun rejected(code: Int) = HttpException(
+        Response.error<Any>(
+            code, """{"error":{"code":"UNAUTHORIZED","message":"authentication required"}}""".toResponseBody(null),
+        ),
+    )
 
     @Test
     fun `a rejected refresh locks the downloads to the signed-out identity`() {

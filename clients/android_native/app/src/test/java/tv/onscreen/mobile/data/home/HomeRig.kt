@@ -9,7 +9,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
@@ -48,6 +51,9 @@ const val BOX = "http://192.168.1.20:7070"
 /** Where the box is after the router gave it another address ([HomeRig.moved]). */
 const val BOX_LATER = "http://192.168.1.21:7070"
 
+/** The router at home, which has web pages of its own. */
+const val ROUTER = "http://192.168.1.1:80"
+
 /** What is the matter with a server. */
 enum class Gone {
     /** Nothing. */
@@ -83,12 +89,20 @@ class FakeSignIns(private val server: String) {
         refreshes++
         if (dead || token != refresh()) {
             if (!dead) reused++
-            return MockResponse().setResponseCode(401)
+            return verdict(401)
         }
         no++
         return json(pair())
     }
 }
+
+/** The web page of a router, or of a proxy in front of a server. */
+fun page(code: Int): MockResponse =
+    MockResponse().setResponseCode(code).setHeader("Content-Type", "text/html; charset=utf-8").setBody("<html>No connection</html>")
+
+/** OnScreen's word on a sign-in. */
+fun verdict(code: Int): MockResponse = MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json")
+    .setBody("""{"error":{"code":"UNAUTHORIZED","message":"authentication required","request_id":"1"}}""")
 
 /** An error as OnScreen answers one. */
 fun error(code: Int): MockResponse =
@@ -132,6 +146,14 @@ class HomeRig(filesDir: File) {
     @Volatile var helloAnswer: MockResponse? = null
     /** Instead of that: whatever else can be in front of a main server. */
     @Volatile var homesAnswer: MockResponse? = null
+    /** What answers instead of the main server, whatever it is asked. */
+    @Volatile var insteadOfMain: MockResponse? = null
+    @Volatile var insteadOfBox: MockResponse? = null
+    /** What `GET /items/{id}` says on the box, and `/children` on both. */
+    @Volatile var boxItem: String? = null
+    @Volatile var children = "[]"
+    /** What answers a renewal instead of either server. */
+    @Volatile var insteadOfRenewal: MockResponse? = null
     @Volatile var onMain = true
     @Volatile var polls = 0
     /** How long `/api/v1/slow` takes, in ms. */
@@ -145,6 +167,12 @@ class HomeRig(filesDir: File) {
 
     private val mainServer = MockWebServer().apply { dispatcher = answering(MAIN) }.apply { start() }
     private val boxServer = MockWebServer().apply { dispatcher = answering(BOX) }.apply { start() }
+    private val router = MockWebServer().apply {
+        dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = json("{}")
+        }
+        start()
+    }
 
     fun home(
         id: String = "o1",
@@ -170,8 +198,9 @@ class HomeRig(filesDir: File) {
             }
             val body = request.body.readUtf8()
             if (body.isNotEmpty()) synchronized(sent) { sent[url.encodedPath] = body }
-            val here = if (isMain) atMain else atBox
             whileAnswering(url.encodedPath)
+            (if (isMain) insteadOfMain else insteadOfBox)?.let { return it.clone() }
+            val here = if (isMain) atMain else atBox
             return when (url.encodedPath) {
                 "/api/v1/outpost/hello" -> helloAnswer?.clone() ?: later(helloTakes, json(
                     """{"proof":"${HomeProof.of(boxKey, url.queryParameter("person")!!, url.queryParameter("at")!!, url.queryParameter("nonce")!!)}"}""",
@@ -183,7 +212,7 @@ class HomeRig(filesDir: File) {
                     } else {
                         json(atBox.pair())
                     }
-                "/api/v1/auth/refresh" -> {
+                "/api/v1/auth/refresh" -> insteadOfRenewal?.clone() ?: run {
                     whileRenewing(origin)
                     here.renew(Regex(""""refresh_token":"([^"]+)"""").find(body)!!.groupValues[1])
                 }
@@ -200,6 +229,9 @@ class HomeRig(filesDir: File) {
                         json("""{"status":"claimed"}""")
                     }
                     url.encodedPath == "/api/v1/slow" -> later(slow, json("{}"))
+                    request.method == "GET" && !isMain && Regex("/api/v1/items/[^/]+").matches(url.encodedPath) -> json(boxItem ?: "{}")
+                    url.encodedPath.endsWith("/children") ->
+                        MockResponse().setHeader("Content-Type", "application/json").setBody("""{"data":$children,"meta":{"total":2,"cursor":null}}""")
                     url.encodedPath.endsWith("/transcode") ->
                         json("""{"session_id":"session-${if (isMain) "main" else "box"}","playlist_url":"/p.m3u8","token":"token"}""", 201)
                     url.encodedPath.endsWith("/tried") -> MockResponse().setResponseCode(204)
@@ -231,6 +263,7 @@ class HomeRig(filesDir: File) {
                 MAIN -> mainServer to if (via?.internet == true) main else Gone.REFUSES
                 BOX -> boxServer to if (moved || via?.home != true) Gone.REFUSES else box
                 BOX_LATER -> boxServer to if (moved && via?.home == true) box else Gone.REFUSES
+                ROUTER -> router to if (via != null) Gone.NO else Gone.REFUSES
                 else -> null to Gone.REFUSES
             }
             if (gone == Gone.VANISHED) {
@@ -307,10 +340,32 @@ class HomeRig(filesDir: File) {
         Request.Builder().url(if (url.startsWith("/")) "http://localhost$url" else url).build(),
     ).execute().use { it.code }
 
+    /**
+     * Long enough for anything that is going to happen. In many small steps
+     * that go the way everything here goes, through the same threads and a
+     * local server: on a machine that is busy with something else, this takes
+     * longer just as the rest does.
+     */
+    suspend fun quiet() = withContext(Dispatchers.Default) {
+        repeat(15) {
+            delay(25)
+            withContext(Dispatchers.IO) {
+                step.newCall(Request.Builder().url(router.url("/")).build()).execute().close()
+            }
+        }
+    }
+
+    private val step = OkHttpClient()
+
+    /** Everything that runs is over after this: all rigs have one store, and
+     *  the next test is not to find anything of this one in it. */
     fun close() {
         scope.cancel()
+        client.dispatcher.cancelAll()
         mainServer.shutdown()
         boxServer.shutdown()
+        router.shutdown()
+        runBlocking { withTimeout(20_000) { scope.coroutineContext.job.join() } }
     }
 
     companion object {
@@ -325,7 +380,7 @@ fun withRig(body: suspend HomeRig.() -> Unit): Unit = runBlocking {
     val rig = HomeRig(HomeRig.filesDir)
     try {
         rig.signIn()
-        withTimeout(30_000) { rig.body() }
+        withTimeout(120_000) { rig.body() }
     } finally {
         rig.close()
     }

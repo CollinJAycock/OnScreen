@@ -223,10 +223,13 @@ class HomeRepositoryTest {
         val home = repository()
         home.learn()
         prefs.useBox(BOX)
-        home.keepMainSignIn()
+        // By the time that it was stored with: this machine's clock can be put
+        // back while the test runs.
+        val stored = prefs.servers().main.renewedAt
+        home.keepMainSignIn(stored + 1)
         assertThat(atMain.refreshes).isEqualTo(0)
 
-        val later = System.currentTimeMillis() + HomeRepository.RENEW_AFTER_MS + 1
+        val later = stored + HomeRepository.RENEW_AFTER_MS + 1
         mainUp = false
         home.keepMainSignIn(later) // not there: the next time
         assertThat(prefs.servers().main.refreshToken).isEqualTo(atMain.refresh(1))

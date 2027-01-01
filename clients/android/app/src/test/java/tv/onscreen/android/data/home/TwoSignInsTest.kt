@@ -7,6 +7,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import okhttp3.mockwebserver.MockResponse
 import org.junit.Test
 import tv.onscreen.android.data.api.ServerGate
 import tv.onscreen.android.data.api.TokenRefresher
@@ -16,6 +17,7 @@ class TwoSignInsTest {
 
     /** Signed in on both, with the main server in use. */
     private fun withBoth(body: suspend HomeRig.() -> Unit) = withRig {
+        polls = 1 // the box has the sign-in ready at once
         repository().learn()
         calls.clear()
         body()
@@ -133,6 +135,35 @@ class TwoSignInsTest {
         assertThat(s.box.signedIn).isFalse()
         assertThat(s.home?.name).isEqualTo("Cabin") // to sign in there anew
         assertThat(prefs.isLoggedIn.first()).isTrue()
+    }
+
+    @Test
+    fun `a refusal that isn't OnScreen's changes nothing`() = withBoth {
+        prefs.useBox(BOX)
+        val refused = ArrayList<String?>()
+        gate = object : ServerGate {
+            override fun refusedByBox(refreshToken: String?) { refused += refreshToken }
+        }
+        for (answer in listOf(
+            page(403), page(401), MockResponse().setResponseCode(403),
+            MockResponse().setResponseCode(403).setHeader("Content-Type", "application/json").setBody("""{"error":"access denied"}"""),
+        )) {
+            insteadOfRenewal = answer
+            for (slot in Slot.entries) {
+                val used = prefs.servers()[slot].accessToken
+                assertThat(refresher.renew(slot, used)).isEqualTo(TokenRefresher.Result.Failed)
+            }
+        }
+        val s = prefs.servers()
+        assertThat(s.inUse).isEqualTo(Slot.BOX)
+        assertThat(s.samePerson).isTrue()
+        assertThat(s.home?.name).isEqualTo("Cabin")
+        assertThat(refused).isEmpty()
+
+        // And OnScreen's own is one, 403 like 401.
+        insteadOfRenewal = verdict(403)
+        assertThat(refresher.renew(Slot.MAIN, s.main.accessToken)).isEqualTo(TokenRefresher.Result.Rejected)
+        assertThat(prefs.isLoggedIn.first()).isFalse()
     }
 
     @Test

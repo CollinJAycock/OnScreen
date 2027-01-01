@@ -92,8 +92,10 @@ class TokenRefresher(
             // and forced a new sign-in, from a blip the next request would
             // have survived. 401/403 from the refresh endpoint means the
             // refresh token really is dead (expired, revoked, or
-            // reuse-detected).
-            val definitive = (e as? HttpException)?.code() in setOf(401, 403)
+            // reuse-detected), when it is OnScreen that says so, with a code
+            // of its own: a proxy or a router in front of it can refuse too,
+            // with a page or an error of theirs.
+            val definitive = e is HttpException && e.code() in setOf(401, 403) && e.apiError()?.code != null
             return if (definitive) rejected(slot, there, token) else Result.Failed
         }
         val kept = prefs.renewTokens(

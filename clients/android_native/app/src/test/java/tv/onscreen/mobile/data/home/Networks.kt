@@ -48,8 +48,13 @@ class Networks(private val socket: () -> Socket) {
     /** Whether the app hears of a change; a real one takes a moment. */
     @Volatile var tells = true
 
+    /** Android has taken the network away from the app, as it does in the
+     *  background while the phone is locked. What there is still shows, and
+     *  nobody is told. */
+    @Volatile var locked = false
+
     val manager: ConnectivityManager = mockk {
-        every { activeNetwork } answers { default?.network }
+        every { activeNetwork } answers { default?.network?.takeIf { !locked } }
         @Suppress("DEPRECATION")
         every { allNetworks } answers { connected.map { it.network }.toTypedArray() }
         every { getNetworkCapabilities(any()) } answers { connected.find { it.network === firstArg<Network>() }?.caps }
@@ -72,6 +77,7 @@ class Networks(private val socket: () -> Socket) {
 
     /** What [socket] goes over. */
     fun of(socket: Socket): Net? {
+        if (locked) return null
         val tied = ties[socket] ?: return default
         return tied.takeIf { it in connected }
     }

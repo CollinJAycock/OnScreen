@@ -354,7 +354,10 @@ class TokenAuthenticatorTest {
         val prefs = prefs(serverUrl = "https://media.example.com", accessToken = "old", refreshToken = "old-refresh")
         val rejecting = mockk<OnScreenApi>().also {
             coEvery { it.refreshAt(any(), any()) } throws retrofit2.HttpException(
-                retrofit2.Response.error<Unit>(401, "".toResponseBody(null)),
+                // As the server says it; anything else isn't its word.
+                retrofit2.Response.error<Unit>(
+                    401, """{"error":{"code":"UNAUTHORIZED","message":"authentication required"}}""".toResponseBody(null),
+                ),
             )
         }
         val auth = authenticator(prefs, rejecting)

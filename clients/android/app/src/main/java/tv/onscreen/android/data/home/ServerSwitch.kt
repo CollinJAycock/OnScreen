@@ -108,6 +108,11 @@ class ServerSwitch @Inject constructor(
     @Volatile
     private var boxWaits = false
 
+    /** The box wasn't found, but the app had no network of its own just then:
+     *  that says nothing, and it has to be looked for again. */
+    @Volatile
+    private var inTheDark = false
+
     private val deciding = Mutex()
 
     @Volatile
@@ -227,6 +232,7 @@ class ServerSwitch @Inject constructor(
             // Somebody signed in: learn where their box is.
             scope.launch { prefs.isLoggedIn.distinctUntilChanged().drop(1).collect { if (it) learnSoon() } }
             learnSoon()
+            if (inTheDark) decideSoon()
         }
     }
 
@@ -243,19 +249,21 @@ class ServerSwitch @Inject constructor(
         if (box == null || person == null || !servers.samePerson) {
             return if (servers.inUse == Slot.BOX) Move(null) else null
         }
-        // Without any network neither can be reached, and nothing can be told.
         val asked = seen(null)
-        if (asked.on.none) {
-            _boxAnswers.value = false
-            return null
-        }
-        val place = home.findBox(box, person, known = servers.box.origin, withinMs = withinMs)
+        val place = if (asked.on.none) null else home.findBox(box, person, known = servers.box.origin, withinMs = withinMs)
+        // Without a default network neither can be reached, and nothing can be
+        // told. That is so not only on a plane: Android takes the network away
+        // from an app that is in the background while the phone is locked, and
+        // the Wi-Fi still shows. (The box can be found all the same, over a
+        // Wi-Fi that Android doesn't make the default one.)
+        val after = if (place == null) network.now() else asked.on
+        inTheDark = place == null && (asked.on.default == null || after.default == null)
         if (place == null) {
             _boxAnswers.value = false
-            if (servers.inUse == Slot.MAIN) return null
+            if (servers.inUse == Slot.MAIN || inTheDark) return null
             // It was looked for over other networks than the device is on by
             // now, which is a reason of its own to look again.
-            if (network.now() != asked.on) return null
+            if (after != asked.on) return null
             // It was too busy for the question, but not for something that it
             // was asked before.
             val last = answered
@@ -276,13 +284,16 @@ class ServerSwitch @Inject constructor(
             return
         }
         boxWasAt += to.address
+        // Before it is stored: the screens can hear of that ([followStore])
+        // before the next line here runs.
+        val wasOnBox = _slot.value == Slot.BOX
         if (!prefs.useBox(to.address)) return
         proven = to.proof
         boxWaits = false
         Log.i(TAG, "using the box at home")
         // The same server at another address: the ids are good still, but not
         // the connections.
-        if (_slot.value == Slot.BOX) change.get().serverChanged()
+        if (wasOnBox) change.get().serverChanged()
     }
 
     /** Whoever changed it (this class, a refused sign-in, a sign-out): what
@@ -322,6 +333,7 @@ class ServerSwitch @Inject constructor(
             val to = whereTo(if (onBox) HomeRepository.BUSY_BOX_MS else HomeRepository.FIND_BOX_MS)
             if (to == null) {
                 boxWaits = false
+                if (lightAgain()) continue
                 return
             }
             // The same server at another address: whatever plays, its ids are
@@ -357,6 +369,18 @@ class ServerSwitch @Inject constructor(
             // The player's last report goes to the server it played from.
             delay(timing.pollMs / 2)
         }
+    }
+
+    /** After a look [inTheDark], while the app is on the screen: waits until it
+     *  has a network again, which can take a moment after the phone is unlocked,
+     *  and nobody tells. True when it's time for another look. On the way back
+     *  to the screen there is one anyway ([onVisible]). */
+    private suspend fun lightAgain(): Boolean {
+        while (inTheDark && interruption.visible) {
+            if (decideDue || network.now().default != null) return true
+            delay(timing.pollMs)
+        }
+        return false
     }
 
     /**
@@ -464,7 +488,7 @@ class ServerSwitch @Inject constructor(
         interruption.visible = true
         val away = hiddenAt?.let { clock() - it }
         hiddenAt = null
-        if (away != null && away > timing.awayMs) {
+        if (away != null && (away > timing.awayMs || inTheDark)) {
             proven = null
             decideSoon()
             learnNow()
