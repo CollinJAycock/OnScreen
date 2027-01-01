@@ -707,6 +707,26 @@ class ServerSwitchTest {
     }
 
     @Test
+    fun `a moment without any network is no reason to leave the main server`() = withRig {
+        val app = onMainServer()
+        app.playing = Playing.PAUSED
+        networks.only(null)
+        client.connectionPool.evictAll()
+        assertThat(ask(1).awaitAll()).containsExactly(null)
+        app.quiet()
+        app.otherNetwork(home = true)
+        eventually { app.switch.boxAnswers.value }
+        app.quiet()
+        app.until(Slot.MAIN)
+        assertThat(app.stopped).isEqualTo(0)
+        // But one that gives no answer now is.
+        mainUp = false
+        ask(1).awaitAll()
+        app.until(Slot.BOX)
+        assertThat(app.stopped).isEqualTo(1)
+    }
+
+    @Test
     fun `without a default network the box is found all the same`() = withRig {
         signedInOnBoth()
         // A Wi-Fi without internet that Android doesn't use by itself.

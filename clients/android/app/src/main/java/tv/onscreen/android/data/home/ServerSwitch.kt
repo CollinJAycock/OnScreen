@@ -333,6 +333,9 @@ class ServerSwitch @Inject constructor(
             val to = whereTo(if (onBox) HomeRepository.BUSY_BOX_MS else HomeRepository.FIND_BOX_MS)
             if (to == null) {
                 boxWaits = false
+                // Without a network an answer that didn't come says nothing
+                // about the main server.
+                if (inTheDark) unanswered = false
                 if (lightAgain()) continue
                 return
             }
