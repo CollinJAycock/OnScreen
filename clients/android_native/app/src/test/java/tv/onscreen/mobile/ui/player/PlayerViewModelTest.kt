@@ -1529,6 +1529,55 @@ class PlayerViewModelTest {
     }
 
     @Test
+    fun `a download on the box at home doesn't wait long for the main server, and starts where the box has it`() = runTest(dispatcher) {
+        val itemRepo = itemRepo()
+        coEvery { itemRepo.getItem("movie-1") } coAnswers { kotlinx.coroutines.awaitCancellation() }
+        val servers = mockk<tv.onscreen.mobile.data.home.ItemServers>(relaxed = true)
+        coEvery { servers.isElsewhere("movie-1") } returns true
+        coEvery { servers.onBox("movie-1") } returns "on-the-box"
+        coEvery { itemRepo.placeOnBox("movie-1") } returns 20_000L
+
+        val vm = PlayerViewModel(itemRepo, mockk(relaxed = true), prefs(), serverPrefs(), subPrefs(), playbackPrefs(), downloadsWithMovie(), emptyNotifications(), stubSubtitles(), stubTrickplay(), stubWatchLimit(), stubAudiobooks(), stubCapabilities(), servers)
+        vm.prepare("movie-1")
+        advanceUntilIdle()
+
+        val src = vm.state.value.source as PlaybackSource.DirectPlay
+        assertThat(src.url).startsWith("file://")
+        assertThat(src.startMs).isEqualTo(20_000L)
+        assertThat(testScheduler.currentTime).isLessThan(5_000L)
+
+        // With the main server there, too: the box knows better where it is.
+        coEvery { itemRepo.getItem("movie-1") } returns movieDetail(transcodeFile()).copy(view_offset_ms = 5_000L)
+        vm.prepare("movie-1")
+        advanceUntilIdle()
+        assertThat(vm.state.value.source!!.startsAt()).isEqualTo(20_000L)
+        // What is asked for by name still goes first.
+        vm.prepare("movie-1", startAtMs = 30_000L)
+        advanceUntilIdle()
+        assertThat(vm.state.value.source!!.startsAt()).isEqualTo(30_000L)
+    }
+
+    private fun PlaybackSource.startsAt() = when (this) {
+        is PlaybackSource.DirectPlay -> startMs
+        is PlaybackSource.Hls -> requestedMs
+    }
+
+    @Test
+    fun `mobile data is asked about only for what goes over it`() = runTest(dispatcher) {
+        val playback = playbackPrefs()
+        coEvery { playback.getWarnOnCellularStream() } returns true
+        val vm = PlayerViewModel(itemRepo(), mockk(relaxed = true), prefs(), serverPrefs(), subPrefs(), playback, emptyDownloads(), emptyNotifications(), stubSubtitles(), stubTrickplay(), stubWatchLimit(), stubAudiobooks(), stubCapabilities())
+        StreamTokenVault.overHome = { url -> if ("192.168." in url) mockk() else null }
+        try {
+            assertThat(vm.shouldWarnCellular(PlaybackSource.DirectPlay("https://main.example/media/stream/f", 0L))).isTrue()
+            assertThat(vm.shouldWarnCellular(PlaybackSource.Hls("http://192.168.1.20:7070/p.m3u8", 0L, 0L))).isFalse()
+            assertThat(vm.shouldWarnCellular(PlaybackSource.DirectPlay("file:///data/f.mkv", 0L))).isFalse()
+        } finally {
+            StreamTokenVault.overHome = { null }
+        }
+    }
+
+    @Test
     fun `any 403 on a playing heartbeat stops playback`() = runTest(dispatcher) {
         val itemRepo = itemRepo()
         val transcodeRepo = mockk<TranscodeRepository>(relaxed = true)

@@ -2,11 +2,13 @@ package tv.onscreen.mobile.di
 
 import android.content.Context
 import com.squareup.moshi.Moshi
+import dagger.Lazy
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -21,6 +23,14 @@ import tv.onscreen.mobile.i18n.AppLocales
 import java.util.concurrent.TimeUnit
 import javax.inject.Qualifier
 import javax.inject.Singleton
+import tv.onscreen.mobile.data.api.TokenRefresher
+import tv.onscreen.mobile.data.downloads.DownloadOwner
+import tv.onscreen.mobile.data.downloads.OnScreenDownloadManager
+import tv.onscreen.mobile.data.home.BoxApi
+import tv.onscreen.mobile.data.home.HomeNetwork
+import tv.onscreen.mobile.data.home.HomeSockets
+import tv.onscreen.mobile.data.home.ItemServers
+import tv.onscreen.mobile.data.home.ServerSwitch
 
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
@@ -42,8 +52,12 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideBaseUrlInterceptor(prefs: ServerPrefs): BaseUrlInterceptor {
-        return BaseUrlInterceptor(prefs)
+    fun provideBaseUrlInterceptor(
+        prefs: ServerPrefs,
+        items: ItemServers,
+        gate: Lazy<ServerSwitch>,
+    ): BaseUrlInterceptor {
+        return BaseUrlInterceptor(prefs, items) { gate.get() }
     }
 
     /** Logcat interceptor so we can see request paths, status codes,
@@ -76,8 +90,10 @@ object NetworkModule {
     fun provideAuthOkHttpClient(
         baseUrlInterceptor: BaseUrlInterceptor,
         acceptLanguage: AcceptLanguageInterceptor,
+        network: HomeNetwork,
     ): OkHttpClient {
         return OkHttpClient.Builder()
+            .socketFactory(HomeSockets { network.route })
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .addInterceptor(baseUrlInterceptor)
@@ -108,7 +124,66 @@ object NetworkModule {
      *  drop its token cache (see AuthInterceptor.invalidateCache). */
     @Provides
     @Singleton
-    fun provideAuthInterceptor(prefs: ServerPrefs): AuthInterceptor = AuthInterceptor(prefs)
+    fun provideAuthInterceptor(prefs: ServerPrefs, gate: Lazy<ServerSwitch>): AuthInterceptor =
+        AuthInterceptor(prefs) { gate.get() }
+
+    /** The one place that renews a sign-in, for both servers. */
+    @Provides
+    @Singleton
+    fun provideTokenRefresher(
+        prefs: ServerPrefs,
+        @AuthClient authApi: OnScreenApi,
+        authInterceptor: AuthInterceptor,
+        gate: Lazy<ServerSwitch>,
+        // Lazy, not the instance: the download manager needs Moshi and the
+        // API, and both need the client that this is part of. Deferring the
+        // lookup to the moment of an involuntary sign-out breaks that cycle.
+        downloads: Lazy<OnScreenDownloadManager>,
+    ): TokenRefresher = TokenRefresher(prefs, { authApi }, authInterceptor, { gate.get() }) { was ->
+        // The main server refused to renew: the path a remote revoke after a
+        // phone is lost, sold, or handed on actually travels down, but also a
+        // refresh whose answer was lost in a network handoff (the next refresh
+        // presents the superseded token and is refused). So downloads are not
+        // wiped here, but they cannot stay usable either: offline playback
+        // falls back to the local file whenever the item fetch throws, and the
+        // next person to pair (a second household member, a restricted child
+        // profile) would play everything the previous account had. They are
+        // locked to the identity that was signed in: queued and running work is
+        // cancelled now, completed files are hidden until the same server +
+        // user signs in again, and a different sign-in erases them
+        // (OnScreenDownloadManager.lockForSignOut / claimFor).
+        runCatching { downloads.get().lockForSignOut(DownloadOwner.of(was.url, was.userId)) }
+    }
+
+    /** For an address in the home before (and while) the app signs in on the
+     *  box there: it says nothing about the app or the person, and goes nowhere
+     *  else. See HomeRepository. */
+    @Provides
+    @Singleton
+    fun provideBoxApi(moshi: Moshi): BoxApi {
+        // Not to be sent on to somewhere else, and nobody waits long: the
+        // caller asks several addresses at once, for a second or two.
+        val client = OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            // A new connection for every question. One that is left from
+            // before can be dead without anybody knowing, and "is the box
+            // there" would be answered with no.
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(loggingInterceptor())
+            .build()
+        return BoxApi { sockets ->
+            Retrofit.Builder()
+                .baseUrl("http://localhost/")
+                .client(if (sockets == null) client else client.newBuilder().socketFactory(sockets).build())
+                .addConverterFactory(MoshiConverterFactory.create(moshi))
+                .build()
+                .create(OnScreenApi::class.java)
+        }
+    }
 
     /** Main client with auth interceptor and token refresh authenticator. */
     @Provides
@@ -118,11 +193,8 @@ object NetworkModule {
         baseUrlInterceptor: BaseUrlInterceptor,
         authInterceptor: AuthInterceptor,
         acceptLanguage: AcceptLanguageInterceptor,
-        @AuthClient authApi: OnScreenApi,
-        // Lazy, not the instance: the download manager needs Moshi and the
-        // API, and both need this client. Deferring the lookup to the moment
-        // of an involuntary sign-out breaks that cycle.
-        downloads: dagger.Lazy<tv.onscreen.mobile.data.downloads.OnScreenDownloadManager>,
+        refresher: TokenRefresher,
+        network: HomeNetwork,
     ): OkHttpClient {
         // OkHttp's default Dispatcher caps concurrent requests per
         // host at 5. The shared client is also Coil's HTTP backend,
@@ -135,6 +207,10 @@ object NetworkModule {
             maxRequestsPerHost = 16
         }
         val builder = OkHttpClient.Builder()
+            // To the box at home over the Wi-Fi, also when everything else
+            // goes over mobile data. The clients made from this one (the event
+            // stream, the pictures) do the same.
+            .socketFactory(HomeSockets { network.route })
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
@@ -151,9 +227,7 @@ object NetworkModule {
             .addInterceptor(authInterceptor)
             .addInterceptor(acceptLanguage)
             .addInterceptor(loggingInterceptor())
-            .authenticator(
-                TokenAuthenticator(prefs, { authApi }, authInterceptor) { downloads.get() },
-            )
+            .authenticator(TokenAuthenticator(prefs, refresher))
 
         return builder.build()
     }

@@ -27,6 +27,16 @@
             android:textColor="@color/text_secondary"
             android:textSize="14sp" />
 
+        <!-- While the app plays from the box at home. -->
+        <TextView
+            android:id="@+id/settings_at_home"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textColor="@color/text_secondary"
+            android:textSize="14sp"
+            android:visibility="gone" />
+
         <!-- App language (v3): the account's ui_language, else this TV's
              choice, else the TV's own language. SettingsFragment wires it. -->
         <TextView

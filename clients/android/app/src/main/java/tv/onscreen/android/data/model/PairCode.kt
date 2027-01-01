@@ -17,6 +17,9 @@ data class PairCodeResponse(
     val device_token: String,
     val expires_at: String, // ISO8601
     val poll_after: Int = 2, // seconds
+    /** On a box at home: its main server knows the code too, so it can be
+     *  approved there. Servers from before that leave it out. */
+    val on_main: Boolean = false,
 )
 
 /**

@@ -299,6 +299,10 @@ dependencies {
     // foreground while the UI is foreground (playback starts on a tap),
     // avoiding the start-FGS-on-teardown crash the old handoff hit.
     implementation("androidx.media3:media3-session:$media3")
+    // The box at home over the Wi-Fi while everything else goes over mobile
+    // data (HomeDataSource): the player's own HTTP stack can't be told which
+    // network to take.
+    implementation("androidx.media3:media3-datasource-okhttp:$media3")
 
     // Google Cast SDK — `MediaRouteButton` for the Cast picker, plus
     // `CastContext` / `CastSession` for sending LOAD requests to the

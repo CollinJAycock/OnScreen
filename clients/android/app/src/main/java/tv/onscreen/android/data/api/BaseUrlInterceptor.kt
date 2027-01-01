@@ -1,9 +1,12 @@
 package tv.onscreen.android.data.api
 
 import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.Response
+import tv.onscreen.android.data.home.ItemServers
+import tv.onscreen.android.data.home.Slot
 import tv.onscreen.android.data.prefs.ServerPrefs
 
 /**
@@ -17,16 +20,28 @@ import tv.onscreen.android.data.prefs.ServerPrefs
  * rewriting those would mis-route them to the media server (404 →
  * placeholder tile). Anything with a real host passes through untouched.
  */
-class BaseUrlInterceptor(private val prefs: ServerPrefs) : Interceptor {
+class BaseUrlInterceptor(
+    private val prefs: ServerPrefs,
+    /** Which titles are of which server; null: all of the one in use
+     *  (tests). */
+    private val items: ItemServers? = null,
+    private val gate: () -> ServerGate = { ServerGate.NONE },
+) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
 
-        if (!original.url.host.equals(PLACEHOLDER_HOST, ignoreCase = true)) {
+        if (!isPlaceholder(original.url)) {
             return chain.proceed(original)
         }
 
-        val serverUrl = runBlocking { prefs.getServerUrl() }
+        // The first request since the app started waits until it's decided
+        // whether it goes to the main server or to the box at home.
+        var slot: Slot? = null
+        val serverUrl = runBlocking {
+            gate().settle()
+            items?.ofRequest(original.url)?.let { slot = it; prefs.servers()[it].url } ?: prefs.getServerUrl()
+        }
 
         if (serverUrl.isNullOrEmpty()) {
             return chain.proceed(original)
@@ -41,12 +56,19 @@ class BaseUrlInterceptor(private val prefs: ServerPrefs) : Interceptor {
             .build()
 
         val newRequest = original.newBuilder().url(newUrl).build()
-        return chain.proceed(newRequest)
+        val response = chain.proceed(newRequest)
+        slot?.let { if (response.isSuccessful) runBlocking { items?.answered(original.url, it) } }
+        return response
     }
 
     companion object {
         /** Placeholder base URL Retrofit is built with at DI time — see NetworkModule. */
         const val PLACEHOLDER_BASE_URL = "http://localhost/"
-        private const val PLACEHOLDER_HOST = "localhost"
+
+        /** Only that very address: `http://localhost:7070` is a server (an
+         *  emulator behind `adb reverse`), and an absolute URL to it names
+         *  that one, whichever is in use by then. */
+        fun isPlaceholder(url: HttpUrl): Boolean =
+            url.host.equals("localhost", ignoreCase = true) && url.port == 80 && !url.isHttps
     }
 }

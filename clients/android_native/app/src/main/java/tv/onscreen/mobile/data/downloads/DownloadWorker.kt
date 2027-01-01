@@ -215,7 +215,10 @@ class DownloadWorker @AssistedInject constructor(
             markFailed(fileId, text(R.string.download_error_file_gone))
             return Result.failure()
         }
-        val server = prefs.getServerUrl()?.trimEnd('/').orEmpty()
+        // Downloads are the main server's, also while the box at home is in
+        // use (ItemServers sends the calls about this title there too).
+        val main = prefs.servers().main
+        val server = main.origin.orEmpty()
         // A converted copy (v2.6) is always an MP4 of the whole item.
         val container = if (quality != null) OnScreenDownloadManager.CONVERTED_CONTAINER else file.container
 
@@ -248,7 +251,7 @@ class DownloadWorker @AssistedInject constructor(
             // realistic download; fall back to the 24h purpose=asset token
             // (NOT the access token, which the server rejects in a `?token=`
             // URL).
-            val token = file.stream_token ?: prefs.getAssetToken().orEmpty()
+            val token = file.stream_token ?: main.assetToken.orEmpty()
             if (server.isEmpty() || token.isEmpty()) {
                 markFailed(fileId, text(R.string.download_error_signed_out))
                 return Result.failure()
@@ -265,7 +268,7 @@ class DownloadWorker @AssistedInject constructor(
                 is Conversion.Ready -> {
                     // The file route takes the Bearer the shared client adds,
                     // or the 24 h asset token, which outlives a long transfer.
-                    val asset = prefs.getAssetToken()
+                    val asset = prefs.servers().main.assetToken
                     val sep = if (c.fileUrl.contains("?")) "&" else "?"
                     "$server${c.fileUrl}" + if (asset.isNullOrEmpty()) "" else "${sep}token=$asset"
                 }

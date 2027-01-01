@@ -1,6 +1,7 @@
 package tv.onscreen.android.ui.settings
 
 import android.content.Context
+import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
 import androidx.media3.common.util.UnstableApi
 import tv.onscreen.android.playback.AudioHandoff
@@ -19,12 +20,14 @@ import tv.onscreen.android.data.api.apiError
 import tv.onscreen.android.data.model.QualityProfileBody
 import tv.onscreen.android.data.model.UserPreferences
 import tv.onscreen.android.R
+import tv.onscreen.android.data.prefs.ServerPrefs
 import tv.onscreen.android.data.repository.AuthRepository
 import tv.onscreen.android.data.repository.LanguageRepository
 import tv.onscreen.android.data.repository.PreferencesRepository
 import tv.onscreen.android.data.repository.ScrobbleRepository
 import tv.onscreen.android.i18n.AppLanguage
 import tv.onscreen.android.i18n.UiText
+import java.io.IOException
 import javax.inject.Inject
 
 data class SettingsUiState(
@@ -59,6 +62,7 @@ class SettingsViewModel @Inject constructor(
     private val watchNext: WatchNextManager,
     @ApplicationContext private val appContext: Context,
     private val language: LanguageRepository,
+    private val prefs: ServerPrefs,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -229,15 +233,29 @@ class SettingsViewModel @Inject constructor(
      *   - A parked audio player. Backgrounded music keeps playing after sign-out
      *     — streaming on the now-signed-out user's stream token — because the
      *     MediaSession service holds the player independently of the UI.
+     *
+     *  False when the TV couldn't store that ([R.string.sign_out_failed] says
+     *  so): it is still signed in then, and nothing was revoked.
      */
-    suspend fun logout() {
+    suspend fun logout(): Boolean {
         // Provider query + one delete per row = cross-process binder IPC —
         // off the main thread, or sign-out visibly janks on a loaded strip.
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             watchNext.removeAll()
         }
         stopBackgroundAudio()
-        authRepo.logout()
+        return forgetting { authRepo.logout() }
+    }
+
+    /** [logout], and forget the server as well. */
+    suspend fun forgetServer(): Boolean = logout() && forgetting { prefs.clearAll() }
+
+    private suspend fun forgetting(change: suspend () -> Unit): Boolean = try {
+        change()
+        true
+    } catch (e: IOException) {
+        Log.w("SettingsViewModel", "can't store the sign-out", e)
+        false
     }
 
     // OnScreenMediaSessionService is annotated @UnstableApi (it extends

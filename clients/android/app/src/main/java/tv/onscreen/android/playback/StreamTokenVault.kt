@@ -3,6 +3,9 @@ package tv.onscreen.android.playback
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.ResolvingDataSource
+import okhttp3.Call
+import tv.onscreen.android.data.home.HomeDataSource
+import java.io.IOException
 
 /**
  * Keeps playback credentials OUT of the URLs handed to ExoPlayer, and
@@ -93,11 +96,15 @@ object StreamTokenVault {
      * Wraps [upstream] so each request gains its `?token=` immediately before
      * the socket opens. Unknown URLs (HLS children that already carry their own
      * credential, subtitle side-loads) pass through untouched.
+     * [userAgent] is [upstream]'s (null: the device's), for when
+     * [HomeDataSource] makes the request instead.
      */
     @UnstableApi
-    fun resolverFactory(upstream: DataSource.Factory): DataSource.Factory =
-        ResolvingDataSource.Factory(upstream) { dataSpec ->
-            val token = resolve(dataSpec.uri.toString())
+    fun resolverFactory(upstream: DataSource.Factory, userAgent: String? = null): DataSource.Factory =
+        ResolvingDataSource.Factory(HomeDataSource.Factory(upstream, userAgent)) { dataSpec ->
+            val url = dataSpec.uri.toString()
+            if (!mayRequest(url)) throw IOException("The box at home isn't on this network")
+            val token = resolve(url)
             if (token.isNullOrEmpty()) {
                 dataSpec
             } else {
@@ -138,6 +145,22 @@ object StreamTokenVault {
         val cleaned = if (kept.isEmpty()) base + fragment else base + "?" + kept.joinToString("&") + fragment
         return cleaned to token
     }
+
+    /**
+     * Whether a request to this url may go out: false for one to the box at
+     * home on a network where that hasn't proven itself. The player keeps
+     * asking for its film there after the device left home, and somebody
+     * else's device can have the address. Set by ServerSwitch; may take a
+     * moment, on a loader thread.
+     */
+    @Volatile
+    var mayRequest: (String) -> Boolean = { true }
+
+    /** What makes the request for this url (HomeDataSource), when it has to
+     *  take another network than everything else; null: the player's own HTTP
+     *  stack. Set by ServerSwitch. */
+    @Volatile
+    var overHome: (String) -> Call.Factory? = { null }
 
     /** Internal so the eviction tests fill to the real cap. */
     internal const val MAX_ENTRIES = 64

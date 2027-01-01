@@ -60,6 +60,12 @@ import tv.onscreen.mobile.playback.StopAfterItem
 import tv.onscreen.mobile.playback.StreamTokenVault
 import tv.onscreen.mobile.trickplay.TrickplayVtt
 import javax.inject.Inject
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import tv.onscreen.mobile.data.home.ItemServers
+import java.io.IOException
 
 sealed class PlaybackSource {
     /** [container]: the container of what [url] serves when it isn't the
@@ -287,12 +293,26 @@ class PlayerViewModel @Inject constructor(
     private val watchLimitRepo: WatchLimitRepository,
     private val audiobooks: AudiobookRepository,
     private val serverCapabilities: ServerCapabilitiesRepository,
+    /** Which server a title is on: a download is the main server's while the
+     *  box at home is in use too (null in tests that don't care about it:
+     *  the one in use). */
+    private val itemServers: ItemServers? = null,
 ) : ViewModel() {
 
     /** Whether to gate video playback behind a "you're on cellular,
      *  continue?" confirmation. Reads the user pref; PlayerScreen
-     *  pairs this with a connectivity check before deciding. */
-    suspend fun shouldWarnCellular(): Boolean = playbackPrefs.getWarnOnCellularStream()
+     *  pairs this with a connectivity check before deciding. Not for what
+     *  doesn't go over the network that everything else takes: a download,
+     *  and the box at home, reached over a Wi-Fi without internet. */
+    suspend fun shouldWarnCellular(source: PlaybackSource): Boolean {
+        val url = when (source) {
+            is PlaybackSource.DirectPlay -> source.url
+            is PlaybackSource.Hls -> source.playlistUrl
+        }
+        if (url.startsWith("file:")) return false
+        if (withContext(Dispatchers.IO) { StreamTokenVault.overHome(url) } != null) return false
+        return playbackPrefs.getWarnOnCellularStream()
+    }
 
     /** Per-session sprite-sheet cache. Trickplay sheets are typically
      *  10x10 grids of small JPGs, so the whole movie's worth is just a
@@ -475,7 +495,7 @@ class PlayerViewModel @Inject constructor(
             parentId?.let { id -> itemRepo.cachedItem(id) ?: orNull { itemRepo.getItem(id) } } ?: return null
         }
         val path = owner.poster_path ?: return null
-        val server = serverPrefs.getServerUrl()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return null
+        val server = originOf(item.id).takeIf { it.isNotEmpty() } ?: return null
         return artworkUrl(server, path, width = ARTWORK_WIDTH, version = owner.updated_at)
     }
 
@@ -719,15 +739,26 @@ class PlayerViewModel @Inject constructor(
      *  before the auth flow completes. Pulled synchronously off the
      *  Flow's last value via runBlocking { first() } would block; we
      *  instead surface it as a one-shot snapshot the UI grabs at click
-     *  time. The server URL doesn't change during a session, so caching
-     *  the latest emit is safe. */
+     *  time. The server URL doesn't change while something plays, so caching
+     *  the latest emit is safe; [prepare] sets it to the item's server. */
     private var lastServerOrigin: String? = null
     init {
         viewModelScope.launch {
-            serverPrefs.serverUrl.collect { lastServerOrigin = it }
+            serverPrefs.serverUrl.distinctUntilChanged().collect { lastServerOrigin = it }
         }
     }
     fun serverOrigin(): String? = lastServerOrigin
+
+    /** The address of the server that [itemId] is on, empty when there is
+     *  none. */
+    private suspend fun originOf(itemId: String): String =
+        (if (itemServers == null) serverPrefs.getServerUrl() else itemServers.of(itemId).url)?.trimEnd('/').orEmpty()
+
+    /** The asset token of the server that the prepared item is on. */
+    private suspend fun assetToken(): String? {
+        val id = preparedItemId
+        return if (itemServers == null || id == null) serverPrefs.getAssetToken() else itemServers.of(id).assetToken
+    }
 
     /** Cross-device resume signal. Emits a seek-to position (ms)
      *  whenever the server reports new progress for the currently-
@@ -873,6 +904,7 @@ class PlayerViewModel @Inject constructor(
                 val prefsCall = async { orNull { preferencesRepo.get() } }
                 val limitCall = async { orNull { watchLimitRepo.get() } }
                 val nightModeCall = async { orNull { playbackPrefs.getNightMode() } ?: false }
+                val placeCall = async { if (fromStart) null else orNull { placeOnBox(requestedId) } }
                 // Container items (show / season / album / artist /
                 // audiobook / podcast / anime) carry no files of their
                 // own — only their children do. Hitting Play on a show
@@ -880,7 +912,7 @@ class PlayerViewModel @Inject constructor(
                 // a leaf before doing anything else.
                 var resolvedId = itemId
                 var item = try {
-                    itemRepo.getItem(resolvedId)
+                    fetch(resolvedId)
                 } catch (e: Exception) {
                     // Offline path: server unreachable, but the user
                     // may have downloaded this exact item. Look in the
@@ -898,7 +930,7 @@ class PlayerViewModel @Inject constructor(
                     // Such errors fall through to the catch below and surface
                     // the restricted / not-found message instead.
                     if (isServerRefusal(e)) throw e
-                    val offline = playFromLocalIfDownloaded(resolvedId)
+                    val offline = playFromLocalIfDownloaded(resolvedId, startAtMs ?: placeCall.await())
                     if (offline != null) return@launch
                     throw e
                 }
@@ -937,9 +969,10 @@ class PlayerViewModel @Inject constructor(
                     orNull { transcodeRepo.decide(itemId, file.id, nightModeWanted) } ?: PlayDecisionResult.Unavailable
                 }
                 val markersCall = async { orNull { itemRepo.getMarkers(itemId) }.orEmpty() }
-                val serverUrl = serverPrefs.getServerUrl()?.trimEnd('/').orEmpty()
+                val serverUrl = originOf(itemId)
+                lastServerOrigin = serverUrl
                 val explicitStart = startAtMs?.takeIf { it >= 0 && resolvedId == requestedId }
-                val startMs = explicitStart ?: if (fromStart) 0L else item.view_offset_ms
+                val startMs = explicitStart ?: if (fromStart) 0L else placeCall.await() ?: item.view_offset_ms
 
                 // Offline-first: if the user has a completed download
                 // for this file, play the local copy. Skips even the
@@ -1483,6 +1516,24 @@ class PlayerViewModel @Inject constructor(
                 ?: START_FAILED_MESSAGE
         }
 
+    /** The item to play. While the box at home is in use a download is the
+     *  other server's, which is often away just then: the film is on the phone
+     *  already, so that one has only a moment to answer. */
+    private suspend fun fetch(itemId: String): ItemDetail {
+        if (itemServers?.isElsewhere(itemId) != true || !isDownloaded(itemId)) return itemRepo.getItem(itemId)
+        return withTimeoutOrNull(ELSEWHERE_MS) { itemRepo.getItem(itemId) } ?: throw IOException("The main server doesn't answer")
+    }
+
+    /** Where to go on with a download that was opened from the page of the box
+     *  at home: the box hears where it is, not the main server. */
+    private suspend fun placeOnBox(itemId: String): Long? =
+        if (itemServers?.onBox(itemId) == null) null else itemRepo.placeOnBox(itemId)
+
+    private suspend fun isDownloaded(itemId: String): Boolean {
+        downloads.store.load()
+        return downloads.store.state.value.entries.any { it.item_id == itemId && it.status == "completed" }
+    }
+
     /** Offline fallback: walk the download manifest for a completed
      *  entry whose item_id matches [itemId], and if one exists, build
      *  a minimal PlayerUiState pointing at the on-disk file. Returns
@@ -1492,7 +1543,7 @@ class PlayerViewModel @Inject constructor(
      *  The synthesised ItemFile carries no audio/subtitle stream
      *  metadata since the manifest doesn't store it — pickers just
      *  hide the buttons, which matches Plex's offline-mode UI. */
-    private suspend fun playFromLocalIfDownloaded(itemId: String): PlayerUiState? {
+    private suspend fun playFromLocalIfDownloaded(itemId: String, startAtMs: Long?): PlayerUiState? {
         downloads.store.load()
         val entry = downloads.store.state.value.entries.firstOrNull {
             it.item_id == itemId && it.status == "completed"
@@ -1542,7 +1593,7 @@ class PlayerViewModel @Inject constructor(
         )
         val state = PlayerUiState(
             loading = false,
-            source = PlaybackSource.DirectPlay("file://${localFile.absolutePath}", 0L),
+            source = PlaybackSource.DirectPlay("file://${localFile.absolutePath}", startAtMs?.coerceAtLeast(0L) ?: 0L),
             item = syntheticItem,
             videoSpeed = wantedSpeed,
         )
@@ -2333,7 +2384,7 @@ class PlayerViewModel @Inject constructor(
         val file = fresh.files.firstOrNull { it.id == fileId } ?: return
         // Another prepare() took over meanwhile.
         if (_state.value.item?.files?.firstOrNull()?.id != fileId) return
-        val serverUrl = serverPrefs.getServerUrl()?.trimEnd('/').orEmpty()
+        val serverUrl = originOf(itemId)
         val hls = _state.value.source is PlaybackSource.Hls
         val tracks = SubtitleTracks.build(
             serverUrl, file, subtitleAssetToken(file, hls), sideLoadEmbedded = hls,
@@ -2352,7 +2403,7 @@ class PlayerViewModel @Inject constructor(
         if (file.external_subtitles.isNotEmpty() ||
             (hls && file.stream_token.isNullOrEmpty() && file.subtitle_streams.isNotEmpty())
         ) {
-            orNull { serverPrefs.getAssetToken() }
+            orNull { assetToken() }
         } else {
             null
         }
@@ -2492,7 +2543,7 @@ class PlayerViewModel @Inject constructor(
         streamPath: String,
         streamToken: String?,
     ): String {
-        val token = if (!streamToken.isNullOrEmpty()) streamToken else serverPrefs.getAssetToken()
+        val token = if (!streamToken.isNullOrEmpty()) streamToken else assetToken()
         return StreamTokenVault.register("$serverUrl$streamPath", token)
     }
 
@@ -2532,6 +2583,9 @@ private val PARENT_ART_TYPES = setOf("track", "audiobook_chapter", "podcast_epis
  *  width. The album and book pages ask the same, so the player finds the
  *  cover they showed in the image cache. */
 private const val ARTWORK_WIDTH = 1080
+
+/** How long the server that isn't in use has to answer for a download. */
+private const val ELSEWHERE_MS = 4_000L
 
 /** A failed start that carries no message of its own. */
 internal val START_FAILED_MESSAGE: UiText = UiText.res(R.string.player_start_failed)

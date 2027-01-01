@@ -1,15 +1,19 @@
 package tv.onscreen.mobile.ui.settings
 
 import android.content.Context
+import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import tv.onscreen.mobile.R
 import tv.onscreen.mobile.data.backgroundScope
 import tv.onscreen.mobile.cast.ChromecastCaps
 import tv.onscreen.mobile.data.downloads.OnScreenDownloadManager
@@ -17,6 +21,7 @@ import tv.onscreen.mobile.data.prefs.PlaybackPrefs
 import tv.onscreen.mobile.data.prefs.ServerPrefs
 import tv.onscreen.mobile.data.repository.AuthRepository
 import tv.onscreen.mobile.data.repository.PreferencesRepository
+import tv.onscreen.mobile.i18n.AppLocales
 import tv.onscreen.mobile.i18n.LanguageController
 import tv.onscreen.mobile.playback.ReplayGainMode
 import tv.onscreen.mobile.playback.SignOutTeardown
@@ -93,6 +98,10 @@ class SettingsViewModel @Inject constructor(
     val serverUrl: Flow<String?> = server.serverUrl
     val username: Flow<String?> = server.username
 
+    /** The name of the box at home while the app plays from there, else null.
+     *  [serverUrl] is that one's address then, which nobody entered. */
+    val boxInUse: Flow<String?> = server.boxInUse
+
     fun setDownloadOnWifiOnly(value: Boolean) {
         viewModelScope.launch { prefs.setDownloadOnWifiOnly(value) }
     }
@@ -132,7 +141,7 @@ class SettingsViewModel @Inject constructor(
         // Downloads are erased too: the manifest is a process-wide singleton
         // with no owner field, so anything left behind is listed — and
         // playable offline — for whoever signs in next.
-        auth.logoutDetached(andThen = { downloads.cancelAllAndClear() })
+        auth.logoutDetached(onFailed = ::sayNotSignedOut, andThen = { downloads.cancelAllAndClear() })
     }
 
     /** Forget the server entirely (URL + tokens + user). Used when
@@ -144,7 +153,7 @@ class SettingsViewModel @Inject constructor(
         // Revoke + drop caches while the server URL still resolves, THEN
         // forget the URL — order matters, the logout call needs it. Media
         // downloaded from this server goes with it.
-        auth.logoutDetached(andThen = { origin ->
+        auth.logoutDetached(onFailed = ::sayNotSignedOut, andThen = { origin ->
             downloads.cancelAllAndClear()
             // Compare-and-clear, not clearAll(): the revoke above can run for
             // many seconds against a dead server, during which the user may
@@ -152,6 +161,13 @@ class SettingsViewModel @Inject constructor(
             // forget the server this action was about.
             server.clearAllIfUnchanged(origin)
         })
+    }
+
+    /** The sign-out couldn't be stored, so the phone is still signed in. A
+     *  toast: the screen this was asked on is closed by then. */
+    private suspend fun sayNotSignedOut() = withContext(Dispatchers.Main) {
+        val text = AppLocales.localized(appContext).getString(R.string.settings_sign_out_failed)
+        Toast.makeText(appContext, text, Toast.LENGTH_LONG).show()
     }
 
     /** Tear down the background-audio service and drop any cached playback

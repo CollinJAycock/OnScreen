@@ -332,6 +332,8 @@
     <string name="up_next_countdown">A CONTINUACIÓN · %1$d s</string>
 
     <string name="account_unknown_user">desconocido</string>
+    <string name="settings_at_home">Reproduciendo desde %1$s, el equipo de casa. Lo que no está en él llega de tu servidor.</string>
+    <string name="sign_out_failed">No se pudo cerrar la sesión: este dispositivo no pudo guardar el cambio. Libera espacio e inténtalo de nuevo.</string>
     <string name="error_save_failed">error al guardar</string>
     <string name="error_save_failed_http">No se pudo guardar (HTTP %1$d)</string>
     <string name="lang_system_default">Predeterminado del sistema</string>

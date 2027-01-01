@@ -12,6 +12,7 @@ import tv.onscreen.mobile.data.model.PlaybackDecision
 import tv.onscreen.mobile.data.model.PlaybackDecisionRequest
 import tv.onscreen.mobile.data.model.TranscodeRequest
 import tv.onscreen.mobile.data.model.TranscodeSession
+import tv.onscreen.mobile.data.home.ItemServers
 import javax.inject.Inject
 import javax.inject.Singleton
 import tv.onscreen.mobile.data.backgroundScope
@@ -19,6 +20,9 @@ import tv.onscreen.mobile.data.backgroundScope
 @Singleton
 class TranscodeRepository @Inject constructor(
     private val api: OnScreenApi,
+    /** Where a session is ended: on the server that it runs on, whichever is
+     *  in use by then (null in tests: the one in use). */
+    private val items: ItemServers? = null,
 ) {
     /** [nightMode] and a [playbackRate] above 1 are what the session must do;
      *  the answer says what it does (TranscodeSession.night_mode /
@@ -48,7 +52,7 @@ class TranscodeRepository @Inject constructor(
                 night_mode = nightMode.orOmitted(),
                 playback_rate = playbackRate.takeIf { it > 1f },
             )
-        ).data
+        ).data.also { items?.started(it.session_id, itemId) }
     }
 
     /** Server-authoritative play decision (capability profiles). The device's
@@ -107,7 +111,7 @@ class TranscodeRepository @Inject constructor(
      *  Throws like [start]: 429 TOO_MANY_SESSIONS is the caller's to read
      *  (StreamLimit.messageOf). */
     suspend fun startFor(itemId: String, request: TranscodeRequest, capabilities: String): TranscodeSession =
-        api.startTranscodeFor(itemId, request, capabilities).data
+        api.startTranscodeFor(itemId, request, capabilities).data.also { items?.started(it.session_id, itemId) }
 
     suspend fun stop(sessionId: String, token: String) {
         try {

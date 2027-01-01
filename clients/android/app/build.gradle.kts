@@ -378,6 +378,10 @@ dependencies {
     // channel surface.
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-session:$media3")
+    // The box at home over the Wi-Fi while everything else goes over mobile
+    // data (HomeDataSource): the player's own HTTP stack can't be told which
+    // network to take.
+    implementation("androidx.media3:media3-datasource-okhttp:$media3")
 
     // Networking
     implementation("com.squareup.retrofit2:retrofit:3.0.0")

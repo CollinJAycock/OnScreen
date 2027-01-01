@@ -44,6 +44,7 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -56,19 +57,34 @@ import tv.onscreen.mobile.i18n.asString
 import tv.onscreen.mobile.ui.adaptive.readablePadding
 import tv.onscreen.mobile.ui.components.EmptyState
 import javax.inject.Inject
+import tv.onscreen.mobile.data.downloads.DownloadStatus
+import tv.onscreen.mobile.data.home.ServerSwitch
+import tv.onscreen.mobile.data.home.Slot
+import tv.onscreen.mobile.data.prefs.ServerPrefs
 
 @HiltViewModel
 class DownloadsViewModel @Inject constructor(
     private val downloads: OnScreenDownloadManager,
     connectivity: ConnectivityObserver,
+    prefs: ServerPrefs,
+    servers: ServerSwitch,
 ) : ViewModel() {
+
+    /** The box at home is in use. The downloads are the main server's, so
+     *  their title pages, which show the one in use, aren't theirs. */
+    val onBox: StateFlow<Boolean> =
+        prefs.slot.map { it == Slot.BOX }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     val entries: StateFlow<List<DownloadEntry>> =
         downloads.store.state
             .map { it.entries.sortedByDescending { e -> e.updated_at } }
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val isOnline: StateFlow<Boolean> = connectivity.isOnline
+    /** There is a server: the main one over the internet, or the box at home
+     *  while that is in use, which needs none. */
+    val isOnline: StateFlow<Boolean> =
+        combine(connectivity.isOnline, onBox, servers.boxAnswers) { internet, box, answers -> internet || (box && answers) }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, connectivity.isOnline.value)
 
     init {
         viewModelScope.launch { downloads.store.load() }
@@ -76,6 +92,23 @@ class DownloadsViewModel @Inject constructor(
 
     fun delete(fileId: String) {
         viewModelScope.launch { downloads.delete(fileId) }
+    }
+
+    /** Try a failed download again, as the title page does. */
+    fun retry(entry: DownloadEntry) {
+        if (entry.status != DownloadStatus.FAILED) return
+        viewModelScope.launch {
+            downloads.enqueue(
+                fileId = entry.file_id,
+                itemId = entry.item_id,
+                itemTitle = entry.item_title,
+                itemType = entry.item_type,
+                container = entry.container,
+                posterPath = entry.poster_path,
+                quality = entry.quality,
+                qualityLabel = entry.quality_label,
+            )
+        }
     }
 }
 
@@ -93,6 +126,7 @@ fun DownloadsScreen(
 ) {
     val entries by vm.entries.collectAsStateWithLifecycle()
     val online by vm.isOnline.collectAsStateWithLifecycle()
+    val onBox by vm.onBox.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { /* triggers recomposition on first frame */ }
 
     // Delete is destructive (it removes the on-disk file), so gate it
@@ -170,9 +204,12 @@ fun DownloadsScreen(
                                 // manifest when getItem fails offline.
                                 // Non-completed entries open ItemDetail
                                 // (only useful when online — needs the
-                                // network to retry the download).
+                                // network to retry the download). While the
+                                // box at home is in use there is no page for
+                                // them, so a failed one is retried at once.
                                 onOpen = {
                                     if (e.status == "completed") onPlay(e.item_id)
+                                    else if (online && onBox) vm.retry(e)
                                     else if (online) onOpenItem(e.item_id)
                                 },
                                 onDelete = { pendingDelete = e },

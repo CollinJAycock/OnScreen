@@ -35,7 +35,7 @@ class AuthRepositoryPairPollTest {
             .addConverterFactory(MoshiConverterFactory.create(Moshi.Builder().build()))
             .build()
             .create(OnScreenApi::class.java)
-        repo = AuthRepository(api, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true))
+        repo = AuthRepository(api, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true))
     }
 
     @After

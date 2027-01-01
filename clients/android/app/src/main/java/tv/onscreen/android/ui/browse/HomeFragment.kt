@@ -182,11 +182,10 @@ class HomeFragment : BrowseSupportFragment() {
                                     // mid-flow, which would cancel the revoke
                                     // half-way (the same reason SettingsFragment
                                     // uses the activity scope here).
-                                    (activity as? MainActivity)?.lifecycleScope?.launch {
-                                        settingsViewModel.logout()
-                                        prefs.clearAll()
-                                        (activity as? MainActivity)
-                                            ?.navigateTo(NavigationDestination.SERVER_SETUP)
+                                    val act = activity as? MainActivity
+                                    act?.lifecycleScope?.launch {
+                                        if (!settingsViewModel.forgetServer()) return@launch act.sayNotSignedOut()
+                                        act.navigateTo(NavigationDestination.SERVER_SETUP)
                                     }
                                 }
                                 .setNegativeButton(R.string.cancel) { d, _ -> d.dismiss() }

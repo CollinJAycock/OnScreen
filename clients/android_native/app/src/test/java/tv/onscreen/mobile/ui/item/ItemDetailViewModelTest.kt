@@ -3,6 +3,7 @@ package tv.onscreen.mobile.ui.item
 import com.google.common.truth.Truth.assertThat
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.coVerifyOrder
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
@@ -19,9 +20,12 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
+import tv.onscreen.mobile.data.downloads.DownloadEntry
 import tv.onscreen.mobile.data.downloads.DownloadManifest
 import tv.onscreen.mobile.data.downloads.DownloadStore
 import tv.onscreen.mobile.data.downloads.OnScreenDownloadManager
+import tv.onscreen.mobile.data.home.ItemServers
+import tv.onscreen.mobile.data.home.Slot
 import tv.onscreen.mobile.data.model.ChildItem
 import tv.onscreen.mobile.data.model.ItemDetail
 import tv.onscreen.mobile.data.prefs.ServerPrefs
@@ -56,7 +60,9 @@ class ItemDetailViewModelTest {
         coEvery { it.getServerUrl() } returns "http://srv/"
     }
 
-    private fun vm() = ItemDetailViewModel(repo, downloads, mockk<FavoritesRepository>(relaxed = true), prefs)
+    private val itemServers = mockk<ItemServers>(relaxed = true)
+
+    private fun vm() = ItemDetailViewModel(repo, downloads, mockk<FavoritesRepository>(relaxed = true), prefs, itemServers)
 
     private fun detail(id: String, type: String, offset: Long = 0) =
         ItemDetail(id = id, library_id = "lib", title = "T-$id", type = type, view_offset_ms = offset)
@@ -65,6 +71,117 @@ class ItemDetailViewModelTest {
 
     private fun chapter(id: String, index: Int) =
         ChildItem(id = id, title = "Ch-$id", type = "audiobook_chapter", index = index)
+
+    // ── Download on the page of the box at home ─────────────────────────
+
+    /** The page of the box shows [box]; the main server, whose id for it is
+     *  "main", answers with [main]. */
+    private fun boxVm(
+        box: ItemDetail = movieWith(file("box-file")).copy(main_item_id = "main"),
+        inUse: Slot = Slot.BOX,
+        main: () -> ItemDetail,
+    ): ItemDetailViewModel {
+        every { prefs.slot } returns MutableStateFlow(inUse)
+        coEvery { repo.getItem("main") } answers { main() }
+        return loadedVm(box)
+    }
+
+    private fun mainMovie(vararg files: tv.onscreen.mobile.data.model.ItemFile) =
+        movieWith(*files).copy(id = "main", title = "On the main server", poster_path = "main.jpg")
+
+    private fun entry(status: String, fileId: String = "main-file") = DownloadEntry(
+        file_id = fileId, item_id = "main", item_title = "x", item_type = "movie", container = "mkv",
+        size_bytes = 1, downloaded_bytes = 1, status = status,
+    )
+
+    @Test
+    fun `the box's page offers what the main server offers, by its ids`() = runTest(dispatcher) {
+        val vm = boxVm { mainMovie(file("main-file")) }
+        advanceUntilIdle()
+        val download = vm.download.value!!
+        assertThat(download.itemId to download.fileId).isEqualTo("main" to "main-file")
+        assertThat(download.state).isEqualTo(DownloadButtonState.NotDownloaded)
+        coVerifyOrder { itemServers.sameOnBox(mainId = "main", boxId = "m"); repo.getItem("main") }
+
+        coEvery { repo.downloadOptions("main", "main-file") } returns
+            tv.onscreen.mobile.data.model.DownloadOptions(file_id = "main-file", qualities = emptyList())
+        vm.requestDownload(download.itemId, download.version!!)
+        advanceUntilIdle()
+        coVerify { downloads.enqueue("main-file", "main", "On the main server", "movie", "mkv", "main.jpg", null, null) }
+    }
+
+    @Test
+    fun `the page doesn't wait for the main server, and without it there is no button`() = runTest(dispatcher) {
+        val answer = CompletableDeferred<ItemDetail>()
+        val vm = boxVm { error("asked below") }
+        coEvery { repo.getItem("main") } coAnswers { answer.await() }
+        advanceUntilIdle()
+        assertThat(vm.state.value.detail?.id).isEqualTo("m")
+        assertThat(vm.state.value.loading).isFalse()
+        assertThat(vm.download.value).isNull()
+        answer.completeExceptionally(java.io.IOException("no internet"))
+        advanceUntilIdle()
+        assertThat(vm.download.value).isNull()
+        assertThat(vm.state.value.error).isNull()
+        // Back from the player: it is asked again.
+        coEvery { repo.getItem("main") } returns mainMovie(file("main-file"))
+        vm.load("m")
+        advanceUntilIdle()
+        assertThat(vm.download.value?.fileId).isEqualTo("main-file")
+    }
+
+    @Test
+    fun `no button for a title that the main server doesn't know, on an older box, or for a show`() = runTest(dispatcher) {
+        val gone = boxVm { throw http(404, """{"error":{"code":"NOT_FOUND","message":"x"}}""") }
+        advanceUntilIdle()
+        assertThat(gone.download.value).isNull()
+
+        val older = boxVm(movieWith(file("box-file"))) { error("nobody asks") }
+        advanceUntilIdle()
+        assertThat(older.download.value).isNull()
+
+        val show = boxVm(detail("m", "show").copy(main_item_id = "show")) { error("nobody asks") }
+        advanceUntilIdle()
+        assertThat(show.download.value).isNull()
+        coVerify(exactly = 0) { repo.getItem("show") }
+    }
+
+    @Test
+    fun `what is on the phone already is recognised, with the main server and without`() = runTest(dispatcher) {
+        every { store.state } returns MutableStateFlow(DownloadManifest(entries = listOf(entry("completed", "second"))))
+        val with = boxVm { mainMovie(file("first"), file("second")) }
+        advanceUntilIdle()
+        assertThat(with.download.value?.state).isEqualTo(DownloadButtonState.Completed)
+        assertThat(with.download.value?.fileId).isEqualTo("second")
+
+        val without = boxVm { throw java.io.IOException("no internet") }
+        advanceUntilIdle()
+        assertThat(without.download.value).isEqualTo(DownloadUi("main", "second", DownloadButtonState.Completed))
+        without.deleteDownload("second")
+
+        // One that failed can't be tried again without it.
+        every { store.state } returns MutableStateFlow(DownloadManifest(entries = listOf(entry("failed"))))
+        val failed = boxVm { throw java.io.IOException("no internet") }
+        advanceUntilIdle()
+        assertThat(failed.download.value).isNull()
+    }
+
+    @Test
+    fun `of several versions the one like the page's`() = runTest(dispatcher) {
+        val uhd = file("uhd").copy(resolution_w = 3840, video_codec = "hevc")
+        val hd = file("hd").copy(resolution_w = 1920, video_codec = "h264")
+        val vm = boxVm(movieWith(hd.copy(id = "box-hd")).copy(main_item_id = "main")) { mainMovie(uhd, hd) }
+        advanceUntilIdle()
+        assertThat(vm.download.value?.fileId).isEqualTo("hd")
+    }
+
+    @Test
+    fun `on the main server the page is about its own ids, as ever`() = runTest(dispatcher) {
+        // An outpost whose address was entered by hand.
+        val vm = boxVm(inUse = Slot.MAIN) { error("nobody asks") }
+        advanceUntilIdle()
+        assertThat(vm.download.value?.let { it.itemId to it.fileId }).isEqualTo("m" to "box-file")
+    }
 
     // ── Download → original or a converted copy (v2.6) ──────────────────
 

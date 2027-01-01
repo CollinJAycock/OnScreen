@@ -49,7 +49,13 @@ import tv.onscreen.mobile.ui.player.playbackStoppedMessage
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNotNull
 import tv.onscreen.mobile.data.backgroundScope
+import tv.onscreen.mobile.data.home.Interruption
+import tv.onscreen.mobile.data.home.ItemServers
+import tv.onscreen.mobile.data.home.ServerSwitch
+import tv.onscreen.mobile.data.home.Slot
 
 /**
  * Background-audio session for music / audiobook / podcast playback.
@@ -105,8 +111,12 @@ class PlaybackService : MediaLibraryService() {
     @Inject lateinit var notifications: NotificationsRepository
     @Inject lateinit var audiobooks: AudiobookRepository
     @Inject lateinit var libraries: LibraryRepository
+    @Inject lateinit var itemServers: ItemServers
+    @Inject lateinit var servers: ServerSwitch
+    @Inject lateinit var interruption: Interruption
 
     private var session: MediaLibrarySession? = null
+    private var carCallback: CarLibraryCallback? = null
     private val scope = backgroundScope("PlaybackService", Dispatchers.Main)
     private var progressJob: Job? = null
     /** The 'playing' heartbeat's PUTs: bounded, never awaited by the loop. */
@@ -180,6 +190,16 @@ class PlaybackService : MediaLibraryService() {
         @Volatile
         var currentItemId: String? = null
             private set
+
+        /** The service's player is playing, or about to. */
+        @Volatile
+        var playingNow: Boolean = false
+            private set
+
+        /** It is paused in the middle of something. */
+        @Volatile
+        var pausedNow: Boolean = false
+            private set
     }
 
     override fun onCreate() {
@@ -196,10 +216,11 @@ class PlaybackService : MediaLibraryService() {
         //  2. StreamTokenVault re-attaches that url's `?token=` below the
         //     session, so it never reaches the platform MediaSession metadata;
         //  3. DefaultDataSource (http / file) with a named User-Agent.
+        val userAgent = streamUserAgent(this)
         val http = DefaultHttpDataSource.Factory()
-            .setUserAgent(streamUserAgent(this))
+            .setUserAgent(userAgent)
         val dsFactory = ResolvingDataSource.Factory(
-            StreamTokenVault.resolverFactory(DefaultDataSource.Factory(this, http)),
+            StreamTokenVault.resolverFactory(DefaultDataSource.Factory(this, http), userAgent),
         ) { dataSpec ->
             val id = MusicQueue.itemIdFromPlaceholder(dataSpec.uri.toString())
             if (id == null) dataSpec else dataSpec.withUri(Uri.parse(resolveQueueItem(id)))
@@ -223,7 +244,9 @@ class PlaybackService : MediaLibraryService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         player.addListener(playerListener(player))
-        session = MediaLibrarySession.Builder(this, player, sessionCallback()).build()
+        val callback = sessionCallback()
+        carCallback = callback
+        session = MediaLibrarySession.Builder(this, player, callback).build()
         // Car queue entries carry CarArtworkProvider uris, and the phone's own
         // media notification / lock screen (System UI) reads the platform
         // session's art uri too: without a grant it logged a permission
@@ -235,6 +258,7 @@ class PlaybackService : MediaLibraryService() {
         )
         startProgressReporter(player)
         watchSignOut(player)
+        watchServer(player)
         watchReplayGainSettings()
     }
 
@@ -257,6 +281,8 @@ class PlaybackService : MediaLibraryService() {
         browse = CarBrowse(carSource()) { id -> AppLocales.localized(this@PlaybackService).getString(id) },
         scope = scope,
         signedIn = { prefs.isLoggedIn.first() },
+        onBox = { servers.slot.value == Slot.BOX },
+        opening = { interruption.opening() },
     ) {
         override fun onMediaButtonEvent(
             session: MediaSession,
@@ -318,7 +344,7 @@ class PlaybackService : MediaLibraryService() {
                     val item = itemRepo.getItem(id)
                     val file = item.files.firstOrNull() ?: throw IOException("no playable file for $id")
                     resolvedTags[id] = ReplayGain.fromFile(file)
-                    buildDirectPlayUrl(file.stream_url, file.stream_token)
+                    buildDirectPlayUrl(id, file.stream_url, file.stream_token)
                         ?: throw IOException("no server url")
                 }
             }
@@ -353,6 +379,40 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /** The app changed to its other server, which it never does while this
+     *  plays from the old one (ServerSwitch). A paused queue of that one goes,
+     *  unless it stands at a download: then the rest of it comes from its own
+     *  server still (ItemServers). And what a car lists is the old one's: it
+     *  asks again from the top. */
+    private fun watchServer(player: ExoPlayer) {
+        scope.launch {
+            servers.slot.filterNotNull().drop(1).collect {
+                val item = player.currentMediaItem
+                if (item != null && !playingNow && !itemServers.playsOn(item.mediaId)) {
+                    expandJob?.cancel()
+                    extendJob?.cancel()
+                    speedJob?.cancel()
+                    speedBookId = null
+                    // The heartbeat has its position from before the pause, and
+                    // the server that it is from is mostly gone by now.
+                    reportedStoppedFor = item.mediaId
+                    stopAndClear(player)
+                }
+                forgetResolved()
+                carCallback?.forgetSearches()
+                session?.notifyChildrenChanged(CarIds.ROOT, Int.MAX_VALUE, null)
+            }
+        }
+    }
+
+    /** The stream urls and tags of the queue belong to one account on one
+     *  server. */
+    private fun forgetResolved() {
+        resolvedUrls.clear()
+        resolvedTags.clear()
+        knownDurations.clear()
+    }
+
     /** The next sign-in while this instance lives on (Android Auto keeps it
      *  bound across a sign-out): [haltForSignOut]'s latch and cancelled
      *  heartbeat were never undone, so the new account's audio sent no
@@ -376,9 +436,7 @@ class PlaybackService : MediaLibraryService() {
         speedBookId = null
         // The previous account's resolved stream urls / tags must not serve
         // the next one.
-        resolvedUrls.clear()
-        resolvedTags.clear()
-        knownDurations.clear()
+        forgetResolved()
         stopAndClear(player)
     }
 
@@ -463,6 +521,8 @@ class PlaybackService : MediaLibraryService() {
         progressJob?.cancel()
         scope.cancel()
         currentItemId = null
+        playingNow = false
+        pausedNow = false
         BackgroundAudioEvents.publishReplayGainDb(null)
         session?.run {
             player.release()
@@ -474,7 +534,12 @@ class PlaybackService : MediaLibraryService() {
 
     private fun playerListener(player: ExoPlayer) = object : Player.Listener {
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) maybeExpandQueue(player)
+            if (reason != Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) return
+            maybeExpandQueue(player)
+            // Whose they are is said now: by the time that one of them is
+            // fetched, the app can have changed to its other server.
+            val ids = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
+            scope.launch { itemServers.queued(ids) }
         }
 
         override fun onPositionDiscontinuity(
@@ -711,6 +776,9 @@ class PlaybackService : MediaLibraryService() {
             playbackState = player.playbackState,
             hasItem = player.currentMediaItem != null,
         )
+        playingNow = active
+        pausedNow = !player.playWhenReady && player.currentMediaItem != null &&
+            (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
         if (!active) {
             stopEventsJob?.cancel()
             stopEventsJob = null
@@ -891,7 +959,7 @@ class PlaybackService : MediaLibraryService() {
         val player = session?.player ?: return
         val item = try { itemRepo.getItem(nextId) } catch (_: Exception) { return }
         val file = item.files.firstOrNull() ?: return
-        val url = buildDirectPlayUrl(file.stream_url, file.stream_token) ?: return
+        val url = buildDirectPlayUrl(nextId, file.stream_url, file.stream_token) ?: return
 
         val extras = Bundle().apply {
             putString(EXTRA_TYPE, item.type)
@@ -924,9 +992,10 @@ class PlaybackService : MediaLibraryService() {
      *  MediaSession player, and media3 before 1.8 republished that uri into the
      *  platform session's METADATA_KEY_MEDIA_URI, where any notification-
      *  listener app can read it (see StreamTokenVault). */
-    private suspend fun buildDirectPlayUrl(streamPath: String, streamToken: String?): String? {
-        val server = prefs.getServerUrl()?.trimEnd('/') ?: return null
-        val token = if (!streamToken.isNullOrEmpty()) streamToken else prefs.getAssetToken()
-        return StreamTokenVault.register("$server$streamPath", token)
+    private suspend fun buildDirectPlayUrl(itemId: String, streamPath: String, streamToken: String?): String? {
+        val server = itemServers.of(itemId)
+        val origin = server.origin ?: return null
+        val token = if (!streamToken.isNullOrEmpty()) streamToken else server.assetToken
+        return StreamTokenVault.register("$origin$streamPath", token)
     }
 }

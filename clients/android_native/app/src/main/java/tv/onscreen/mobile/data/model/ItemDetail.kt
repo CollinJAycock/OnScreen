@@ -52,6 +52,9 @@ data class ItemDetail(
      *  only when the server knows any. Null otherwise, and from older
      *  servers. */
     val external_ratings: ExternalRatings? = null,
+    /** On a box at home: this title's id on the main server that the box
+     *  belongs to. Null everywhere else, and on older boxes. */
+    val main_item_id: String? = null,
 )
 
 /** Review scores from other sites, each one optional. Shown by

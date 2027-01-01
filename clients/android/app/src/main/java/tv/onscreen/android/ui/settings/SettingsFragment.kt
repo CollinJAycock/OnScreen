@@ -82,6 +82,7 @@ class SettingsFragment : Fragment() {
         viewModel = ViewModelProvider(this)[SettingsViewModel::class.java]
 
         val accountText = view.findViewById<TextView>(R.id.settings_account)
+        val atHomeText = view.findViewById<TextView>(R.id.settings_at_home)
         val appLanguageBtn = view.findViewById<Button>(R.id.btn_app_language)
         val appLanguageNote = view.findViewById<TextView>(R.id.app_language_note)
         val audioBtn = view.findViewById<Button>(R.id.btn_audio_lang)
@@ -98,6 +99,14 @@ class SettingsFragment : Fragment() {
         val videoKbpsBtn = view.findViewById<Button>(R.id.btn_quality_video_bitrate)
         val audioKbpsBtn = view.findViewById<Button>(R.id.btn_quality_audio_bitrate)
         val codecBtn = view.findViewById<Button>(R.id.btn_quality_codec)
+
+        viewLifecycleOwner.lifecycleScope.launch {
+            // The address above is the box's then, which nobody entered.
+            prefs.boxInUse.collectLatest { name ->
+                atHomeText.visibility = if (name == null) View.GONE else View.VISIBLE
+                atHomeText.text = name?.let { getString(R.string.settings_at_home, it) }
+            }
+        }
 
         viewLifecycleOwner.lifecycleScope.launch {
             val username = prefs.username.first()
@@ -266,8 +275,7 @@ class SettingsFragment : Fragment() {
             confirm(R.string.change_server, R.string.confirm_change_server) {
                 val act = activity as? MainActivity ?: return@confirm
                 act.lifecycleScope.launch {
-                    viewModel.logout()
-                    prefs.clearAll()
+                    if (!viewModel.forgetServer()) return@launch act.sayNotSignedOut()
                     act.navigateTo(NavigationDestination.SERVER_SETUP)
                 }
             }
@@ -277,7 +285,7 @@ class SettingsFragment : Fragment() {
             confirm(R.string.log_out, R.string.confirm_log_out) {
                 val act = activity as? MainActivity ?: return@confirm
                 act.lifecycleScope.launch {
-                    viewModel.logout()
+                    if (!viewModel.logout()) return@launch act.sayNotSignedOut()
                     act.navigateTo(NavigationDestination.LOGIN)
                 }
             }
