@@ -31,6 +31,8 @@ struct Seen {
     /// "POST /api/v1/auth/pair/claim"
     what: String,
     bearer: String,
+    /// What the computer calls itself.
+    device: String,
     body: Value,
 }
 
@@ -125,7 +127,7 @@ fn answer(
     }
     let mut parts = line.split_whitespace();
     let (method, target) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
-    let (mut bearer, mut len) = (String::new(), 0usize);
+    let (mut bearer, mut device, mut len) = (String::new(), String::new(), 0usize);
     loop {
         let mut h = String::new();
         r.read_line(&mut h).unwrap();
@@ -136,6 +138,7 @@ fn answer(
         let (k, v) = h.split_once(':').unwrap();
         match k.to_ascii_lowercase().as_str() {
             "authorization" => bearer = v.trim().trim_start_matches("Bearer ").to_string(),
+            "x-device-name" => device = v.trim().to_string(),
             "content-length" => len = v.trim().parse().unwrap(),
             "cookie" => panic!("a cookie"),
             _ => {}
@@ -145,7 +148,7 @@ fn answer(
     r.read_exact(&mut body).unwrap();
     let url = url::Url::parse(&format!("http://x{target}")).unwrap();
     let what = format!("{method} {}", url.path());
-    seen.lock().unwrap().push(Seen { what: what.clone(), bearer, body: serde_json::from_slice(&body).unwrap_or(Value::Null) });
+    seen.lock().unwrap().push(Seen { what: what.clone(), bearer, device, body: serde_json::from_slice(&body).unwrap_or(Value::Null) });
     let (status, data) = if url.path() == "/api/v1/outpost/hello" && key.lock().unwrap().is_some() {
         let q: HashMap<_, _> = url.query_pairs().into_owned().collect();
         let k = unhex(key.lock().unwrap().as_ref().unwrap()).unwrap();
@@ -345,6 +348,10 @@ fn hears_of_it_signs_in_there_without_anybody_typing_and_uses_it_from_then_on() 
     assert_eq!(claim.bearer, "access-anna-1");
     assert_eq!(claim.body, json!({ "pin": "123456", "device_name": "KITCHEN-PC (Windows)", "outpost": "o1" }));
     assert_eq!(w.home.last("GET /api/v1/auth/pair/poll").bearer, "device");
+    // The list of signed-in devices there says which one it is; the question
+    // whether it is the box at all doesn't.
+    assert_eq!(w.home.last("GET /api/v1/auth/pair/poll").device, "KITCHEN-PC (Windows)");
+    assert_eq!(w.home.last("GET /api/v1/outpost/hello").device, "");
     // What the main server gave the app never goes to the box.
     assert!(w.home.seen.lock().unwrap().iter().all(|s| !s.bearer.contains("access-anna") && !s.body.to_string().contains("anna")));
 
@@ -544,6 +551,16 @@ fn when_only_the_box_refuses_the_sign_in_the_other_one_stays() {
 }
 
 #[test]
+fn a_computers_name_that_a_header_cannot_take_does_not_stop_a_request() {
+    for (name, sent) in [("KITCHEN-PC (Windows)", "KITCHEN-PC (Windows)"), ("KÜCHE (Windows)", "OnScreen"), ("a\r\nb", "OnScreen"), ("", "OnScreen")] {
+        let s = Server::start();
+        s.on(REFRESH, &[(200, Value::Null)]);
+        assert!(call_as(Some(name), "POST", &format!("{}/api/v1/auth/refresh", s.at), None, None, REQUEST_WAIT).is_ok(), "{name:?}");
+        assert_eq!(s.last(REFRESH).device, sent, "{name:?}");
+    }
+}
+
+#[test]
 fn renews_the_main_servers_sign_in_while_the_box_is_used() {
     let w = World::new();
     let app = w.on_box();
@@ -560,6 +577,7 @@ fn renews_the_main_servers_sign_in_while_the_box_is_used() {
     aged(3 * DAY_MS);
     assert!(app.look_from_box().ready);
     assert_eq!(w.main.last("POST /api/v1/auth/refresh").body, json!({ "refresh_token": "refresh-anna-1" }));
+    assert_eq!(w.main.last("POST /api/v1/auth/refresh").device, "KITCHEN-PC (Windows)");
     assert_eq!(w.main.last("GET /api/v1/outposts/home").bearer, "access-anna-2");
     assert_eq!(w.kept.sign_in(Slot::Main).unwrap().refresh, "refresh-anna-2");
     // Can't be reached, or has a bad day: later, with the same token.
