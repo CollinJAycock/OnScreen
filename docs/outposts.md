@@ -180,6 +180,10 @@ and of the history the latest 2,000 plays.
 | Through Google, SAML and so on | With a code (below) | No, but devices that are signed in stay so |
 | PIN of a profile | Yes | Yes, once it was entered there while online |
 
+**The apps sign in on the box by themselves,** so nobody enters a password there. To be able
+to sign in without internet as well, after signing out for example, enter it once in a browser
+at the address of the box while it is online. The same goes for the PIN of a profile.
+
 **With a code:** "Sign in with a code" on the outpost's sign-in page shows six digits.
 Open `/pair` on the main server, where you are signed in, and enter them. A TV that
 shows a code can be approved there as well, or on the outpost.
