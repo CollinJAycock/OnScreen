@@ -605,6 +605,7 @@
   "native.server.intro": "The OnScreen server this desktop app connects to. Saved on this device only — not synced to the server.",
   "native.server.desktopOnly": "This page is only meaningful inside the OnScreen desktop client.",
   "native.server.connectedTo": "Connected to",
+  "native.server.atHome": "Playing from {name}, the box at home. What isn't on it comes from your server.",
   "native.server.switchHint": "To switch servers, enter the new address — for example {example1} or {example2}. It's tested before anything changes. Switching to another server signs you out of this one.",
   "native.server.saveReconnect": "Save and reconnect",
   "native.server.backToSignIn": "Back to sign in",

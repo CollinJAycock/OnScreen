@@ -23,6 +23,7 @@
 // the Tizen and webOS apps.
 
 import { t } from './i18n/index.svelte';
+import { fetchHere } from './serverProof';
 
 export const PLAYBACK_STOP_EVENT = 'playback.stop';
 /** 403 code on media bytes / transcode start / progress for a stopped stream. */
@@ -114,7 +115,7 @@ export function isPlaybackStoppedError(e: unknown): e is { code: string; message
  *  rather than downloaded. */
 export async function probePlaybackStopped(
   src: string,
-  fetchFn: typeof fetch = fetch,
+  fetchFn: (url: string, init?: RequestInit) => Promise<Response> = fetchHere,
 ): Promise<string | null> {
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   try {

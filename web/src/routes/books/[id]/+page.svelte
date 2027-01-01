@@ -6,6 +6,7 @@
     itemApi, assetUrl, getBearerToken, getClientName, readingProgressApi,
     type ItemDetail, type ReadingProgress, type ReadingProgressSave,
   } from '#lib/api.ts';
+  import { fetchHere } from '#lib/serverProof.ts';
   import { confirmAction } from '#lib/native.ts';
   import { toast } from '#lib/stores/toast.ts';
   import {
@@ -317,7 +318,7 @@
       const token = getBearerToken();
       const headers: Record<string, string> = {};
       if (token) headers['Authorization'] = 'Bearer ' + token;
-      const resp = await fetch(assetUrl(`/media/stream/${fileId}`), { headers });
+      const resp = await fetchHere(assetUrl(`/media/stream/${fileId}`), { headers });
       if (!resp.ok) {
         error = t('books.epubFetchFailed', { status: String(resp.status) });
         return;

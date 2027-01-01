@@ -111,6 +111,9 @@ ureq = { version = "3.6", default-features = false, features = ["rustls-no-provi
 # provider through an API it marks unstable across rustls versions, so this
 # must stay the 0.23 line ureq links: bump the two together.
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+# The provider that rustls brings along, for the HMAC with which the box at
+# home proves that it is the one (src/home.rs). Not another crate in the build.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 
 # OS now-playing widget: SystemMediaTransportControls on Windows,
 # MPNowPlayingInfoCenter / MPRemoteCommandCenter on macOS, MPRIS

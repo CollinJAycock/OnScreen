@@ -97,6 +97,7 @@
   "settings.diagnosticsDesc": "此主机能播放的内容，以及手柄发送的按键。",
   "settings.signOutTitle": "退出登录？",
   "settings.signOutBody": "你需要重新登录才能继续在此电视上使用 OnScreen。",
+  "settings.signOutOffline": "你的服务器目前没有响应。如果退出登录，在服务器恢复之前，你可能无法在这里重新登录。",
   "settings.signingOut": "正在退出登录…",
   "settings.forgetTitle": "忘记服务器？",
   "settings.forgetBody": "这会移除服务器网址和所有会话状态。你将从输入服务器网址的步骤重新开始。",

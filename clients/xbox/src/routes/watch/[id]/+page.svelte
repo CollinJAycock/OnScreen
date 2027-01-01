@@ -172,6 +172,7 @@
   } from '#lib/player/videoSpeed.ts';
   import { artworkPath, logoArtworkPath, showsLogo } from '#lib/artwork.ts';
   import { clientName } from '#lib/device.ts';
+  import { fetchHere } from '#lib/serverProof.ts';
   import {
     PLAYBACK_STOP_EVENT,
     adminStopText,
@@ -2772,7 +2773,7 @@
     subtitleFetch = ctrl;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), SUBTITLE_FETCH_TIMEOUT_MS) : null;
     try {
-      const res = await fetch(api.assetUrl(path), { signal: ctrl?.signal });
+      const res = await fetchHere(api.assetUrl(path), { signal: ctrl?.signal });
       // With the server's error code: its SUBTITLE_PREPARING means the extraction failed.
       if (!res.ok) throw await subtitleFetchError(res);
       return await res.text();

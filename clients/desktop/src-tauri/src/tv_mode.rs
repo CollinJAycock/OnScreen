@@ -9,12 +9,14 @@
 //
 // The page is loaded from the server, so it shares the API's origin (as on
 // Xbox) and gets no Tauri IPC: the capability file lists only local pages. It
-// asks for the two things it can't do itself by navigating to a URL this
+// asks for the things it can't do itself by navigating to a URL this
 // module intercepts before the webview acts on it:
 //
 //   onscreen-shell://exit          the exit popup's Exit: quit the app
 //   onscreen-shell://changeServer  Settings' Forget server: the local
 //                                  server screen (/native/server)
+//   onscreen-shell://home          it has something to say about the box at
+//                                  home (tv_home.rs)
 //
 // When: Steam's gaming mode sets SteamGamepadUI=1, and gamescope sessions set
 // XDG_CURRENT_DESKTOP=gamescope (both reach a Flatpak's sandbox). Desktop
@@ -64,8 +66,9 @@ pub fn device_name(env: &dyn Fn(&str) -> Option<String>) -> &'static str {
 }
 
 /// <server>/tvapp/ with the shell parameters the TV app reads at boot
-/// (clients/xbox/src/lib/shell.ts). None for a URL that isn't http(s).
-pub fn tvapp_url(server: &str, device: &str) -> Option<Url> {
+/// (clients/xbox/src/lib/shell.ts), and `more` of them (tv_home.rs). None for
+/// a URL that isn't http(s).
+pub fn tvapp_url(server: &str, device: &str, more: &[(&str, String)]) -> Option<Url> {
     let mut base = Url::parse(server.trim()).ok()?;
     if base.scheme() != "http" && base.scheme() != "https" {
         return None;
@@ -84,6 +87,9 @@ pub fn tvapp_url(server: &str, device: &str) -> Option<Url> {
         if !device.is_empty() {
             q.append_pair("device", device);
         }
+        for (k, v) in more {
+            q.append_pair(k, v);
+        }
     }
     Some(u)
 }
@@ -93,6 +99,7 @@ pub fn tvapp_url(server: &str, device: &str) -> Option<Url> {
 pub enum ShellRequest {
     Exit,
     ChangeServer,
+    Home,
 }
 
 /// The request in a navigation to an onscreen-shell: URL; None for any
@@ -112,6 +119,7 @@ pub fn shell_request(url: &Url) -> Option<ShellRequest> {
     match what.as_str() {
         "exit" => Some(ShellRequest::Exit),
         "changeserver" => Some(ShellRequest::ChangeServer),
+        "home" => Some(ShellRequest::Home),
         _ => None,
     }
 }
@@ -147,6 +155,19 @@ pub fn tvapp_answers(url: &Url) -> bool {
         Ok(r) => r.status() == 200,
         Err(_) => false,
     }
+}
+
+/// The server at `server` has a TV app, and not only the page that says it was
+/// built without one (internal/tvui/placeholder). Blocking, as above.
+pub fn has_tv_app(server: &str) -> bool {
+    let Some(url) = tvapp_url(server, "", &[]) else { return false };
+    let agent = crate::tls::agent_builder()
+        .max_redirects(0)
+        .timeout_global(Some(std::time::Duration::from_secs(6)))
+        .build()
+        .new_agent();
+    let Ok(r) = agent.get(url.as_str()).call() else { return false };
+    r.status() == 200 && r.into_body().read_to_string().is_ok_and(|page| !page.contains("TV app isn't included"))
 }
 
 #[cfg(test)]
@@ -201,19 +222,23 @@ mod tests {
     #[test]
     fn tvapp_urls() {
         assert_eq!(
-            tvapp_url("https://media.example.com", "Steam Deck").unwrap().as_str(),
+            tvapp_url("https://media.example.com", "Steam Deck", &[]).unwrap().as_str(),
             "https://media.example.com/tvapp/?shell=desktop&device=Steam+Deck"
         );
         assert_eq!(
-            tvapp_url("http://10.0.0.5:7070/", "").unwrap().as_str(),
+            tvapp_url("http://10.0.0.5:7070/", "", &[]).unwrap().as_str(),
             "http://10.0.0.5:7070/tvapp/?shell=desktop"
         );
         assert_eq!(
-            tvapp_url("https://host/onscreen", "").unwrap().as_str(),
+            tvapp_url("https://host/onscreen", "", &[]).unwrap().as_str(),
             "https://host/onscreen/tvapp/?shell=desktop"
         );
-        assert!(tvapp_url("file:///etc/passwd", "").is_none());
-        assert!(tvapp_url("not a url", "").is_none());
+        assert_eq!(
+            tvapp_url("http://192.168.1.20:7070", "", &[("home", "1".into()), ("box", "Cabin & co".into())]).unwrap().as_str(),
+            "http://192.168.1.20:7070/tvapp/?shell=desktop&home=1&box=Cabin+%26+co"
+        );
+        assert!(tvapp_url("file:///etc/passwd", "", &[]).is_none());
+        assert!(tvapp_url("not a url", "", &[]).is_none());
     }
 
     #[test]
@@ -222,6 +247,7 @@ mod tests {
         assert_eq!(r("onscreen-shell://exit"), Some(ShellRequest::Exit));
         assert_eq!(r("onscreen-shell://changeServer"), Some(ShellRequest::ChangeServer));
         assert_eq!(r("onscreen-shell:exit"), Some(ShellRequest::Exit));
+        assert_eq!(r("onscreen-shell://home"), Some(ShellRequest::Home));
         assert_eq!(r("onscreen-shell://reboot"), None);
         assert_eq!(r("https://exit/"), None);
     }

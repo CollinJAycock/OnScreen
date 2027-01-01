@@ -8,7 +8,8 @@
     getStoredTokens, clearStoredTokens, reloadApp,
   } from '#lib/native.ts';
   import { nativeEngine } from '#lib/stores/nativeEngine.ts';
-  import { api, authApi } from '#lib/api.ts';
+  import { api, authApi, getApiBase } from '#lib/api.ts';
+  import { atHome, withoutMain } from '#lib/home.ts';
   import { cleartextWarning, errorText, originOf, type ConnectResult } from '#lib/serverConnect.ts';
   import ServerConnectForm from '#lib/components/ServerConnectForm.svelte';
   import { i18n } from '#lib/i18n/index.svelte.ts';
@@ -19,6 +20,8 @@
   let signedIn = false;
   let pageError = '';
   let disconnecting = false;
+  // On the box at home, and the main server gives no answer.
+  let offline = false;
   // Disconnect asks for a second click in the page itself: window.confirm
   // doesn't block in the desktop webview (the dialog plugin replaces it
   // with an async call), so `if (!confirm(…)) return` never stopped it.
@@ -31,7 +34,7 @@
     signedIn = !!api.getUser();
     try {
       currentUrl = await getServerUrl();
-      const tokens = await getStoredTokens();
+      const tokens = await getStoredTokens(getApiBase());
       hasTokens = !!(tokens.access_token && tokens.refresh_token);
     } catch (e: unknown) {
       pageError = errorText(e);
@@ -62,7 +65,11 @@
   }
 
   async function disconnect() {
-    if (!confirmingDisconnect) { confirmingDisconnect = true; return; }
+    if (!confirmingDisconnect) {
+      confirmingDisconnect = true;
+      offline = await withoutMain();
+      return;
+    }
     disconnecting = true;
     pageError = '';
     try {
@@ -103,6 +110,9 @@
       <h2>{$i18n('player.subStyle.server')}</h2>
       {#if currentUrl}
         <div class="current"><span class="muted-inline">{$i18n('native.server.connectedTo')}</span> <code>{currentUrl}</code></div>
+        {#if $atHome !== null}
+          <p class="muted" data-testid="at-home">{$i18n('native.server.atHome', { name: $atHome })}</p>
+        {/if}
         {#if warning}
           <div class="warn-bar" role="note">{warning}</div>
         {/if}
@@ -144,6 +154,7 @@
       </p>
       {#if confirmingDisconnect}
         <p class="confirm-text">{currentUrl ? $i18n('native.server.confirmForget', { server: currentUrl }) : $i18n('native.server.confirmForgetThis')}</p>
+        {#if offline}<p class="confirm-text" role="alert">{$i18n('shell.signOutOffline')}</p>{/if}
         <div class="row">
           <button type="button" class="danger" disabled={disconnecting} on:click={disconnect}>
             {disconnecting ? $i18n('native.server.disconnecting') : $i18n('native.server.yesDisconnect')}

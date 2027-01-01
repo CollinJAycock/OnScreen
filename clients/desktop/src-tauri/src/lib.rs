@@ -9,8 +9,10 @@
 
 mod audio;
 mod dsd;
+mod home;
 mod now_playing;
 mod tls;
+mod tv_home;
 mod tv_mode;
 #[cfg(target_os = "windows")]
 mod windows_exclusive;
@@ -24,7 +26,11 @@ use tauri::{
     webview::PageLoadEvent,
     AppHandle, Emitter, Manager, WebviewWindowBuilder,
 };
-use std::sync::{Arc, OnceLock};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU32, Ordering},
+    mpsc, Arc, OnceLock,
+};
+use std::time::Duration;
 use tauri_plugin_store::StoreExt;
 
 /// Returned by `get_app_version` so the frontend can branch on
@@ -74,6 +80,19 @@ const KEY_REFRESH_TOKEN: &str = "refresh_token";
 // can't send an Authorization header. Persisted so a cold start can
 // render posters before the first /auth/refresh mints a new one.
 const KEY_ASSET_TOKEN: &str = "asset_token";
+// The sign-in on the box at home (home.rs) has the same three with this in
+// front. Who is signed in and since when isn't secret, and is in the store:
+// `user`, `box_user`.
+const BOX_PREFIX: &str = "box_";
+const KEY_USER: &str = "user";
+
+/// The name of one of the entries above for one of the two servers.
+fn entry(slot: home::Slot, key: &str) -> String {
+    match slot {
+        home::Slot::Main => key.to_string(),
+        home::Slot::Box => format!("{BOX_PREFIX}{key}"),
+    }
+}
 
 // Keychain entry identifiers. Service is the bundle identifier so
 // "OnScreen" doesn't collide with another app named OnScreen on a
@@ -129,14 +148,18 @@ fn keychain_set(account: &str, value: &str) -> bool {
 }
 
 /// Delete a credential. Treats NoEntry as success — the goal is
-/// "after this returns, no entry exists for this account."
-fn keychain_clear(account: &str) {
-    if let Ok(entry) = keyring::Entry::new(KEYCHAIN_SERVICE, account) {
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => {}
-            Err(e) => eprintln!("keychain: delete {account}: {e}"),
-        }
+/// "after this returns, no entry exists for this account." False: the
+/// keychain kept it.
+fn keychain_clear(account: &str) -> bool {
+    let Ok(entry) = keyring::Entry::new(KEYCHAIN_SERVICE, account) else { return true };
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => return true,
+        Err(e) => eprintln!("keychain: delete {account}: {e}"),
     }
+    // An entry that can't be deleted may still be emptied. Without a keychain
+    // (headless Linux) there is none, and nothing was ever stored there.
+    entry.set_password("").is_ok()
+        || !matches!(entry.get_password(), Ok(_) | Err(keyring::Error::NoStorageAccess(_)))
 }
 
 /// `onscreen-desktop --clear-credentials` deletes this user's stored
@@ -155,14 +178,25 @@ pub fn is_clear_credentials_run<I: IntoIterator<Item = String>>(args: I) -> bool
 /// What `--clear-credentials` does: the keychain half of `wipe_tokens`,
 /// which needs no running app.
 pub fn clear_stored_credentials() {
-    keychain_clear(KEY_ACCESS_TOKEN);
-    keychain_clear(KEY_REFRESH_TOKEN);
-    keychain_clear(KEY_ASSET_TOKEN);
+    for slot in [home::Slot::Main, home::Slot::Box] {
+        clear_keychain_of(slot);
+    }
+}
+
+/// False: some of it is still there.
+fn clear_keychain_of(slot: home::Slot) -> bool {
+    // All of them, whatever becomes of the first.
+    let kept = [KEY_ACCESS_TOKEN, KEY_REFRESH_TOKEN, KEY_ASSET_TOKEN]
+        .iter()
+        .filter(|key| !keychain_clear(&entry(slot, key)))
+        .count();
+    kept == 0
 }
 
 /// Returns the configured OnScreen server URL, or None when the user
-/// hasn't completed the first-run setup. The frontend uses None to
-/// gate the URL-picker UI.
+/// hasn't completed the first-run setup. That is the main server's, also
+/// while the app plays from the box at home (`home_start` says which of the
+/// two a page starts on).
 #[tauri::command]
 fn get_server_url(app: AppHandle) -> Result<Option<String>, String> {
     let store = app.store(STORE_FILE).map_err(|e| e.to_string())?;
@@ -171,13 +205,27 @@ fn get_server_url(app: AppHandle) -> Result<Option<String>, String> {
         .and_then(|v| v.as_str().map(String::from)))
 }
 
+/// The box at home goes with its main server.
+async fn forget_server(app: &AppHandle) -> Result<(), String> {
+    with_home(app.clone(), |h| {
+        h.sign_out(None);
+        h.forget_all();
+    })
+    .await?;
+    if let Some(tv) = app.try_state::<TvHome>() {
+        tv.shell.forget_server();
+    }
+    Ok(())
+}
+
 /// Removes the stored server URL so the layout's first-run gate
 /// kicks in on the next reload. Symmetric with clear_tokens — the
 /// /native/server "Sign out + clear server URL" button uses both
 /// to fully reset the client without the user having to delete
 /// the appdata file by hand.
 #[tauri::command]
-fn clear_server_url(app: AppHandle) -> Result<(), String> {
+async fn clear_server_url(app: AppHandle) -> Result<(), String> {
+    forget_server(&app).await?;
     let store = app.store(STORE_FILE).map_err(|e| e.to_string())?;
     store.delete(KEY_SERVER_URL);
     store.save().map_err(|e| e.to_string())?;
@@ -585,7 +633,7 @@ fn describe_request_error(e: &ureq::Error, loopback: bool) -> String {
 /// `resolve_server_input` (this is the authoritative check: the webview has
 /// no store permission, so it can't write `settings.json` around it).
 #[tauri::command]
-fn set_server_url(app: AppHandle, url: String) -> Result<(), String> {
+async fn set_server_url(app: AppHandle, url: String) -> Result<(), String> {
     let (normalised, parsed) = parse_server_url(&url)?;
     let store = app.store(STORE_FILE).map_err(|e| e.to_string())?;
     // Tokens are bound to the server that issued them. When the origin
@@ -599,10 +647,14 @@ fn set_server_url(app: AppHandle, url: String) -> Result<(), String> {
         .and_then(|v| v.as_str().and_then(|s| url::Url::parse(s).ok()))
         .map(|u| u.origin());
     if prev_origin.as_ref() != Some(&parsed.origin()) {
+        forget_server(&app).await?;
         wipe_tokens(&app)?;
     }
     store.set(KEY_SERVER_URL, normalised);
     store.save().map_err(|e| e.to_string())?;
+    if let Some(tv) = app.try_state::<TvHome>() {
+        tv.choosing.store(false, Ordering::SeqCst);
+    }
     Ok(())
 }
 
@@ -617,17 +669,34 @@ pub struct StoredTokens {
     pub asset_token: Option<String>,
 }
 
+/// The tokens for the server at `server` (the page's API base), which is where
+/// the page sends them: none for one that isn't the main server or the box in
+/// use. It isn't asked for "the one that is shown", since what the page and
+/// home.rs take for that may differ for a moment.
+#[tauri::command]
+fn get_tokens(app: AppHandle, server: String) -> Result<StoredTokens, String> {
+    if app.try_state::<TvHome>().is_some_and(|tv| tv.choosing.load(Ordering::SeqCst)) {
+        return Ok(StoredTokens::default()); // see Home::start_on_main
+    }
+    match app.state::<AppHome>().slot_of(&server) {
+        Some(slot) => read_tokens(&app, slot),
+        None => Ok(StoredTokens::default()),
+    }
+}
+
 /// Reads tokens from the OS keychain. Falls through to the legacy
 /// JSON store on first launch after upgrading (one-shot migration)
 /// or when the keychain is unavailable (headless Linux without
 /// secret-service). On a successful migration, the values move into
 /// the keychain and the store entries are wiped — subsequent reads
 /// hit the keychain directly.
-#[tauri::command]
-fn get_tokens(app: AppHandle) -> Result<StoredTokens, String> {
-    let access_kc = keychain_get(KEY_ACCESS_TOKEN);
-    let refresh_kc = keychain_get(KEY_REFRESH_TOKEN);
-    let asset_kc = keychain_get(KEY_ASSET_TOKEN);
+fn read_tokens(app: &AppHandle, slot: home::Slot) -> Result<StoredTokens, String> {
+    let key_access = entry(slot, KEY_ACCESS_TOKEN);
+    let key_refresh = entry(slot, KEY_REFRESH_TOKEN);
+    let key_asset = entry(slot, KEY_ASSET_TOKEN);
+    let access_kc = keychain_get(&key_access);
+    let refresh_kc = keychain_get(&key_refresh);
+    let asset_kc = keychain_get(&key_asset);
     if access_kc.is_some() || refresh_kc.is_some() {
         return Ok(StoredTokens {
             access_token: access_kc,
@@ -641,36 +710,36 @@ fn get_tokens(app: AppHandle) -> Result<StoredTokens, String> {
     // store entries intact so the next run tries again.
     let store = app.store(STORE_FILE).map_err(|e| e.to_string())?;
     let access_store = store
-        .get(KEY_ACCESS_TOKEN)
+        .get(&key_access)
         .and_then(|v| v.as_str().map(String::from));
     let refresh_store = store
-        .get(KEY_REFRESH_TOKEN)
+        .get(&key_refresh)
         .and_then(|v| v.as_str().map(String::from));
     let asset_store = store
-        .get(KEY_ASSET_TOKEN)
+        .get(&key_asset)
         .and_then(|v| v.as_str().map(String::from));
     if access_store.is_none() && refresh_store.is_none() {
         return Ok(StoredTokens::default());
     }
     let migrated_access = match access_store.as_deref() {
-        Some(a) => keychain_set(KEY_ACCESS_TOKEN, a),
+        Some(a) => keychain_set(&key_access, a),
         None => true, // nothing to migrate counts as success
     };
     let migrated_refresh = match refresh_store.as_deref() {
-        Some(r) => keychain_set(KEY_REFRESH_TOKEN, r),
+        Some(r) => keychain_set(&key_refresh, r),
         None => true,
     };
     let migrated_asset = match asset_store.as_deref() {
-        Some(a) => keychain_set(KEY_ASSET_TOKEN, a),
+        Some(a) => keychain_set(&key_asset, a),
         None => true,
     };
     // Migrated, or keychain unavailable and the user has NOT opted into
     // plaintext storage: either way the on-disk plaintext copy goes.
     // The values are returned below, so this session still works.
     if (migrated_access && migrated_refresh && migrated_asset) || !plaintext_tokens_opted_in() {
-        store.delete(KEY_ACCESS_TOKEN);
-        store.delete(KEY_REFRESH_TOKEN);
-        store.delete(KEY_ASSET_TOKEN);
+        store.delete(&key_access);
+        store.delete(&key_refresh);
+        store.delete(&key_asset);
         let _ = store.save();
     }
     Ok(StoredTokens {
@@ -680,24 +749,43 @@ fn get_tokens(app: AppHandle) -> Result<StoredTokens, String> {
     })
 }
 
+/// New tokens from the server at `server` (the page's API base): a sign-in
+/// there, or a renewal. `user` is whom they are for. The page may be about to
+/// change to the other server, so it is the address that says which of the two
+/// they belong to, not which one is shown.
+#[tauri::command]
+async fn set_tokens(
+    app: AppHandle,
+    access: String,
+    refresh: String,
+    asset: String,
+    user: Option<home::User>,
+    server: String,
+) {
+    let sign_in = home::SignIn { access, refresh, asset, user, at: home::now_ms() };
+    app.state::<AppHome>().keep_from(&server, &sign_in);
+}
+
 /// Writes tokens to the OS keychain, with the legacy JSON store as
 /// a degraded-platform fallback. On platforms where the keychain
 /// works, the store is wiped on every set so we never have a stale
 /// plaintext copy of a rotated refresh token sitting on disk.
-#[tauri::command]
-fn set_tokens(app: AppHandle, access: String, refresh: String, asset: String) -> Result<(), String> {
-    let kc_access_ok = keychain_set(KEY_ACCESS_TOKEN, &access);
-    let kc_refresh_ok = keychain_set(KEY_REFRESH_TOKEN, &refresh);
+fn store_tokens(app: &AppHandle, slot: home::Slot, access: String, refresh: String, asset: String) -> Result<(), String> {
+    let key_access = entry(slot, KEY_ACCESS_TOKEN);
+    let key_refresh = entry(slot, KEY_REFRESH_TOKEN);
+    let key_asset = entry(slot, KEY_ASSET_TOKEN);
+    let kc_access_ok = keychain_set(&key_access, &access);
+    let kc_refresh_ok = keychain_set(&key_refresh, &refresh);
     // The asset token is optional (empty when talking to a pre-asset-
     // token server). Treat empty as "nothing to store, success" so a
     // missing asset token doesn't trip the keychain-degraded path.
-    let kc_asset_ok = asset.is_empty() || keychain_set(KEY_ASSET_TOKEN, &asset);
+    let kc_asset_ok = asset.is_empty() || keychain_set(&key_asset, &asset);
     let store = app.store(STORE_FILE).map_err(|e| e.to_string())?;
     if kc_access_ok && kc_refresh_ok && kc_asset_ok {
         // All landed in the keychain — strip any legacy entries.
-        store.delete(KEY_ACCESS_TOKEN);
-        store.delete(KEY_REFRESH_TOKEN);
-        store.delete(KEY_ASSET_TOKEN);
+        store.delete(&key_access);
+        store.delete(&key_refresh);
+        store.delete(&key_asset);
         store.save().map_err(|e| e.to_string())?;
     } else {
         // Keychain partially or fully unavailable (headless Linux
@@ -712,9 +800,9 @@ fn set_tokens(app: AppHandle, access: String, refresh: String, asset: String) ->
         // ONSCREEN_ALLOW_PLAINTEXT_TOKENS=1 (file is chmod 0600 on Unix).
         let allow_plaintext = plaintext_tokens_opted_in();
         for (ok, key, value) in [
-            (kc_access_ok, KEY_ACCESS_TOKEN, access),
-            (kc_refresh_ok, KEY_REFRESH_TOKEN, refresh),
-            (kc_asset_ok, KEY_ASSET_TOKEN, asset),
+            (kc_access_ok, &key_access, access),
+            (kc_refresh_ok, &key_refresh, refresh),
+            (kc_asset_ok, &key_asset, asset),
         ] {
             if !ok && allow_plaintext {
                 store.set(key, value);
@@ -731,7 +819,7 @@ fn set_tokens(app: AppHandle, access: String, refresh: String, asset: String) ->
         }
         store.save().map_err(|e| e.to_string())?;
         if allow_plaintext {
-            restrict_store_permissions(&app);
+            restrict_store_permissions(app, STORE_FILE);
         }
         eprintln!(
             "auth: keychain unavailable (access_ok={kc_access_ok} refresh_ok={kc_refresh_ok} asset_ok={kc_asset_ok}) — {}",
@@ -750,7 +838,7 @@ fn set_tokens(app: AppHandle, access: String, refresh: String, asset: String) ->
                 "plaintext": allow_plaintext,
             }),
         );
-        notify_keychain_degraded(&app, allow_plaintext);
+        notify_keychain_degraded(app, allow_plaintext);
     }
     Ok(())
 }
@@ -764,23 +852,23 @@ fn plaintext_tokens_opted_in() -> bool {
     )
 }
 
-/// Best-effort chmod 0600 on the settings store when it holds
+/// Best-effort chmod 0600 on a store file when it holds
 /// plaintext credentials, so other local users can't read them.
 /// tauri-plugin-store resolves relative store paths against the app
 /// data dir. No-op on Windows (per-user profile ACLs already apply).
-fn restrict_store_permissions(app: &AppHandle) {
+fn restrict_store_permissions(app: &AppHandle, file: &str) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         if let Ok(dir) = app.path().app_data_dir() {
-            let p = dir.join(STORE_FILE);
+            let p = dir.join(file);
             if let Err(e) = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)) {
                 eprintln!("auth: chmod 0600 {}: {e}", p.display());
             }
         }
     }
     #[cfg(not(unix))]
-    let _ = app;
+    let _ = (app, file);
 }
 
 /// Surfaces keychain degradation to the user instead of failing
@@ -812,21 +900,227 @@ fn notify_keychain_degraded(app: &AppHandle, plaintext: bool) {
     }
 }
 
-/// Wipes tokens from both the keychain and the legacy store so a
-/// logout doesn't leave a stranded copy in either place.
+/// The main server doesn't know the sign-in any more. The one on the box at
+/// home goes with it.
 #[tauri::command]
 fn clear_tokens(app: AppHandle) -> Result<(), String> {
+    app.state::<AppHome>().drop_sign_ins();
     wipe_tokens(&app)
 }
 
+/// Signed out in TV mode, and the sign-in is still on the disk.
+fn notify_sign_in_kept(app: &AppHandle) {
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app
+        .notification()
+        .builder()
+        .title("OnScreen: signed out, but not removed")
+        .body("Your sign-in couldn't be deleted from this device. Delete the app's data to remove it.")
+        .show();
+}
+
+/// Wipes tokens from both the keychain and the legacy store so a
+/// logout doesn't leave a stranded copy in either place.
 fn wipe_tokens(app: &AppHandle) -> Result<(), String> {
-    clear_stored_credentials();
+    let [main, at_home] = [home::Slot::Main, home::Slot::Box].map(|slot| wipe_tokens_of(app, slot));
+    main.and(at_home)
+}
+
+fn wipe_tokens_of(app: &AppHandle, slot: home::Slot) -> Result<(), String> {
+    let gone = clear_keychain_of(slot);
     let store = app.store(STORE_FILE).map_err(|e| e.to_string())?;
-    store.delete(KEY_ACCESS_TOKEN);
-    store.delete(KEY_REFRESH_TOKEN);
-    store.delete(KEY_ASSET_TOKEN);
+    for key in [KEY_ACCESS_TOKEN, KEY_REFRESH_TOKEN, KEY_ASSET_TOKEN, KEY_USER] {
+        store.delete(entry(slot, key));
+    }
     store.save().map_err(|e| e.to_string())?;
-    Ok(())
+    if gone { Ok(()) } else { Err("The system's keychain didn't let go of the sign-in.".into()) }
+}
+
+// ── The box at home (home.rs) ───────────────────────────────────────────────
+
+/// Where the desktop UI's two sign-ins are: the keychain, as before there were
+/// two, and the settings store for the rest.
+pub struct AppVault(AppHandle);
+
+/// The one that the commands below use.
+pub type AppHome = home::Home<AppVault>;
+
+/// What the store has beside a sign-in's tokens.
+#[derive(Serialize, serde::Deserialize)]
+struct KeptUser {
+    #[serde(flatten)]
+    user: Option<home::User>,
+    at: u64,
+}
+
+impl home::Vault for AppVault {
+    fn main_server(&self) -> Option<String> {
+        get_server_url(self.0.clone()).ok().flatten()
+    }
+
+    fn sign_in(&self, slot: home::Slot) -> Option<home::SignIn> {
+        let tokens = read_tokens(&self.0, slot).ok()?;
+        let kept: Option<KeptUser> = self.note(&entry(slot, KEY_USER)).and_then(|v| serde_json::from_value(v).ok());
+        Some(home::SignIn {
+            access: tokens.access_token.filter(|t| !t.is_empty())?,
+            refresh: tokens.refresh_token.unwrap_or_default(),
+            asset: tokens.asset_token.unwrap_or_default(),
+            at: kept.as_ref().map(|k| k.at).unwrap_or(0),
+            user: kept.and_then(|k| k.user),
+        })
+    }
+
+    fn keep(&self, slot: home::Slot, sign_in: Option<&home::SignIn>) {
+        let done = match sign_in {
+            Some(s) => {
+                let user = serde_json::to_value(KeptUser { user: s.user.clone(), at: s.at }).ok();
+                self.set_note(&entry(slot, KEY_USER), user);
+                store_tokens(&self.0, slot, s.access.clone(), s.refresh.clone(), s.asset.clone())
+            }
+            None => wipe_tokens_of(&self.0, slot),
+        };
+        if let Err(e) = done {
+            eprintln!("auth: keep a sign-in: {e}");
+        }
+    }
+
+    fn note(&self, name: &str) -> Option<serde_json::Value> {
+        self.0.store(STORE_FILE).ok()?.get(name)
+    }
+
+    fn set_note(&self, name: &str, value: Option<serde_json::Value>) {
+        write_note(&self.0, STORE_FILE, name, value);
+    }
+}
+
+/// False: it isn't on the disk.
+fn write_note(app: &AppHandle, file: &str, name: &str, value: Option<serde_json::Value>) -> bool {
+    let Ok(store) = app.store(file) else { return false };
+    match value {
+        Some(v) => store.set(name, v),
+        None => {
+            store.delete(name);
+        }
+    }
+    store.save().is_ok()
+}
+
+/// Runs something of home.rs that asks a server: off the main thread, which
+/// draws the window.
+async fn with_home<T: Send + 'static>(
+    app: AppHandle,
+    f: impl FnOnce(&AppHome) -> T + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || f(&app.state::<AppHome>()))
+        .await
+        .map_err(|e| format!("home: {e}"))
+}
+
+/// A page starts: on which server, and as whom. Takes up to a second and a
+/// half when a box at home is known and doesn't answer, and no time without
+/// one.
+#[tauri::command]
+async fn home_start(app: AppHandle) -> Result<home::Start, String> {
+    // In TV mode it is the TV app that uses the box.
+    let tv = app.try_state::<TvHome>().map(|tv| tv.choosing.load(Ordering::SeqCst));
+    with_home(app, move |h| match tv {
+        Some(choosing) => h.start_on_main(choosing),
+        None => h.start(),
+    })
+    .await
+}
+
+/// Is there a box at home, and can it be used? `homes` is what the main server
+/// answered to the page (GET /outposts/home); null while the page shows the
+/// box, and then the main server is asked here.
+#[tauri::command]
+async fn home_look(app: AppHandle, homes: Option<Vec<home::HomeAnswer>>) -> Result<home::Look, String> {
+    if app.try_state::<TvHome>().is_some() {
+        return Ok(home::Look::default());
+    }
+    with_home(app, move |h| match homes {
+        Some(homes) => h.look(homes),
+        None => h.look_from_box(),
+    })
+    .await
+}
+
+/// What `home_check` found.
+#[derive(Serialize, Default)]
+struct HomeCheck {
+    /// "box" or "main": change to that now; null: stay.
+    to: Option<&'static str>,
+    /// The box can be used, and the main server is there as well: change when
+    /// the user is on Home.
+    later: bool,
+}
+
+/// The server that is shown gave no answer (`silent`), or it is time to look
+/// for the box. `heard`: whether the page got an answer from the main server
+/// when it asked that once more.
+#[tauri::command]
+async fn home_check(app: AppHandle, silent: bool, heard: Option<bool>) -> Result<HomeCheck, String> {
+    if app.try_state::<TvHome>().is_some() {
+        // The TV app does that, once it is shown. This is the desktop UI, and
+        // it is there because the app couldn't tell whether the server is.
+        match heard {
+            Some(false) => tauri::async_runtime::spawn_blocking(move || tv_without_main(&app)).await.map_err(|e| e.to_string())?,
+            Some(true) => app.state::<TvHome>().shell.main_is_heard(),
+            None => {}
+        }
+        return Ok(HomeCheck::default());
+    }
+    with_home(app, move |h| {
+        let c = h.check(silent, heard);
+        let to = c.to.map(|to| if to == home::Slot::Box { "box" } else { "main" });
+        HomeCheck { to, later: c.later }
+    })
+    .await
+}
+
+/// There is a box at home, whoever is signed in there, or nobody.
+#[tauri::command]
+fn home_known(app: AppHandle) -> bool {
+    app.try_state::<TvHome>().is_none() && app.state::<AppHome>().known_box().is_some()
+}
+
+/// Whether the box that the page shows is still what is at its address: asked
+/// before the page sends anything with a token there (web/src/lib/home.ts).
+#[tauri::command]
+async fn home_proven(app: AppHandle, wait_ms: u64) -> Result<bool, String> {
+    with_home(app, move |h| h.proves_now(Duration::from_millis(wait_ms.min(30_000)))).await
+}
+
+/// Start over on the other server: the page reloads right after this. `why`
+/// is set when it leaves the box because of the box: "refused" (it doesn't
+/// know the sign-in any more) or "unusable" (the page gets no answer).
+#[tauri::command]
+async fn home_change(app: AppHandle, to_box: bool, why: Option<String>) -> Result<(), String> {
+    if app.try_state::<TvHome>().is_some() {
+        return Err("in TV mode the TV app uses the box".into());
+    }
+    with_home(app, move |h| {
+        match why.as_deref() {
+            Some("refused") => {
+                h.leave_refused();
+                return Ok(());
+            }
+            Some("unusable") => h.avoid_box(),
+            _ => {}
+        }
+        h.change(if to_box { home::Slot::Box } else { home::Slot::Main }).map_err(String::from)
+    })
+    .await?
+}
+
+/// The user signed out: on both servers. The page has ended its session on the
+/// one that it shows, at `server`. An error: the sign-in is still stored on
+/// this computer, and the page says so.
+#[tauri::command]
+async fn sign_out(app: AppHandle, server: String) -> Result<(), String> {
+    let handle = app.clone();
+    with_home(app, move |h| h.sign_out(h.slot_of(&server))).await?;
+    wipe_tokens(&handle)
 }
 
 /// Downloads a URL to a user-chosen file path. Shows a native save-as
@@ -962,6 +1256,255 @@ async fn confirm_dialog(window: tauri::WebviewWindow, message: String) -> bool {
     rx.recv().await.unwrap_or(false)
 }
 
+// ── The box at home, for the TV app (tv_home.rs) ─────────────────────────────
+
+/// Where TV mode keeps what it knows about the box, and the two sign-ins. A
+/// file and not the keychain, which gaming mode on a Steam Deck doesn't have.
+/// The TV app keeps its own sign-in in the web view's storage, which is a file
+/// beside this one.
+const TV_STORE_FILE: &str = "tv-home.json";
+/// A page of the box that says nothing in this time isn't one that can be used.
+const TV_HELLO_WAIT: Duration = Duration::from_secs(15);
+/// When the main server is asked while the box's page is shown: after its
+/// first screen, and from then on now and again.
+const TV_FIRST_LOOK: Duration = Duration::from_secs(3);
+const TV_NEXT_LOOK: Duration = Duration::from_secs(6 * 60 * 60);
+
+struct TvVault(AppHandle);
+
+impl home::Vault for TvVault {
+    fn main_server(&self) -> Option<String> {
+        get_server_url(self.0.clone()).ok().flatten()
+    }
+
+    fn sign_in(&self, slot: home::Slot) -> Option<home::SignIn> {
+        let kept = self.note(&entry(slot, "sign_in"))?;
+        home::SignIn::from_pair(&kept, kept["at"].as_u64().unwrap_or(0))
+    }
+
+    fn keep(&self, slot: home::Slot, sign_in: Option<&home::SignIn>) {
+        let kept = sign_in.map(|s| {
+            let mut pair = s.to_pair();
+            pair["at"] = s.at.into();
+            pair
+        });
+        let gone = kept.is_none();
+        if !write_note(&self.0, TV_STORE_FILE, &entry(slot, "sign_in"), kept) && gone {
+            // A full disk, say. A file can be deleted all the same.
+            let file = self.0.path().app_data_dir().map(|d| d.join(TV_STORE_FILE)).unwrap_or_default();
+            if let Err(e) = std::fs::remove_file(&file) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("tv mode: the sign-in is still in {}: {e}", file.display());
+                    notify_sign_in_kept(&self.0);
+                }
+            }
+        }
+        restrict_store_permissions(&self.0, TV_STORE_FILE);
+    }
+
+    fn note(&self, name: &str) -> Option<serde_json::Value> {
+        self.0.store(TV_STORE_FILE).ok()?.get(name)
+    }
+
+    fn set_note(&self, name: &str, value: Option<serde_json::Value>) {
+        write_note(&self.0, TV_STORE_FILE, name, value);
+    }
+}
+
+/// TV mode's side of the TV app's page. Only managed in TV mode.
+pub struct TvHome {
+    shell: tv_home::TvShell<TvVault>,
+    /// What the page said, for the one thread that acts on it in order.
+    said: mpsc::Sender<(u32, serde_json::Value)>,
+    device: &'static str,
+    /// The local web UI, which is what there is to show without a server.
+    local: Arc<OnceLock<url::Url>>,
+    /// Counts the TV app's pages, and which of them said hello.
+    page: AtomicU32,
+    hello: AtomicU32,
+    /// The TV app asked for another server, and none was entered yet.
+    choosing: AtomicBool,
+}
+
+impl TvHome {
+    /// The origin of the server whose page is shown.
+    fn origin(&self) -> Option<String> {
+        let server = url::Url::parse(&self.shell.home.active_server()?).ok()?;
+        Some(server.origin().ascii_serialization())
+    }
+
+    /// The TV app of the server that is in use now.
+    fn url(&self) -> Option<url::Url> {
+        tv_mode::tvapp_url(&self.shell.home.active_server()?, self.device, &self.shell.page_params())
+    }
+
+    fn on_box(&self) -> bool {
+        self.shell.home.active() == home::Slot::Box
+    }
+}
+
+fn manage_tv_home(app: &AppHandle, local: Arc<OnceLock<url::Url>>) {
+    let (said, hear) = mpsc::channel::<(u32, serde_json::Value)>();
+    app.manage(TvHome {
+        shell: tv_home::TvShell::new(home::Home::new(TvVault(app.clone()), tv_device_name()), tv_mode::has_tv_app),
+        said,
+        device: tv_mode::device_name(&|k| std::env::var(k).ok()),
+        local,
+        page: AtomicU32::new(0),
+        hello: AtomicU32::new(0),
+        choosing: AtomicBool::new(false),
+    });
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for (page, m) in hear {
+            let tv = app.state::<TvHome>();
+            if tv.page.load(Ordering::SeqCst) == page {
+                tv.shell.hear(&m);
+            }
+            if tv_home::TvShell::<TvVault>::takes_long(&m) {
+                let app = app.clone();
+                std::thread::spawn(move || tv_handle(&app, page, &m));
+            } else {
+                tv_handle(&app, page, &m);
+            }
+        }
+    });
+}
+
+/// What the box's page calls this device: "Steam Deck (steamdeck)".
+fn tv_device_name() -> String {
+    let named = home::device_name();
+    match tv_mode::device_name(&|k| std::env::var(k).ok()) {
+        "" => named,
+        model => format!("{model}, {named}"),
+    }
+}
+
+/// The page has something to say (onscreen-shell://home).
+fn tv_listen(app: &AppHandle) {
+    let (Some(tv), Some(win)) = (app.try_state::<TvHome>(), app.get_webview_window("main")) else { return };
+    let Some(origin) = tv.origin() else { return };
+    let (said, page) = (tv.said.clone(), tv.page.load(Ordering::SeqCst));
+    let done = win.eval_with_callback(tv_home::take_script(&origin), move |result| {
+        if let Ok(serde_json::Value::Array(all)) = serde_json::from_str(&result) {
+            for m in all {
+                let _ = said.send((page, m));
+            }
+        }
+    });
+    if let Err(e) = done {
+        eprintln!("tv mode: asking the page failed: {e}");
+    }
+}
+
+/// `page` is the one that said it. Another one may be shown by now, or the
+/// server screen: that isn't replaced on the word of the old one. A sign-out
+/// counts, though: it was of both servers.
+fn tv_handle(app: &AppHandle, page: u32, m: &serde_json::Value) {
+    let tv = app.state::<TvHome>();
+    if tv.page.load(Ordering::SeqCst) != page {
+        if m["op"] == "signedOut" && m["rejected"] != true {
+            tv.shell.signed_out_late();
+        }
+        return;
+    }
+    if m["op"] == "hello" {
+        let again = tv.hello.swap(page, Ordering::SeqCst) == page; // a reload of it
+        if tv.on_box() && !again {
+            tv_look_now_and_again(app, page);
+        }
+    }
+    let acts = tv.shell.answer(m);
+    let stays = acts.is_empty();
+    tv_act(app, page, acts);
+    if m["look"] == true && stays && tv.on_box() {
+        tv_act(app, page, tv.shell.look_from_box());
+    }
+}
+
+/// The desktop UI got no answer from the main server: the box, if it is there.
+fn tv_without_main(app: &AppHandle) {
+    let (tv, Some(win)) = (app.state::<TvHome>(), app.get_webview_window("main")) else { return };
+    let page = tv.page.load(Ordering::SeqCst);
+    if tv.choosing.load(Ordering::SeqCst) || !tv.shell.main_is_silent() {
+        return;
+    }
+    let local = |u: &url::Url| tv.local.get().is_some_and(|l| tv_mode::hand_over(u, l));
+    if tv.page.load(Ordering::SeqCst) == page && win.url().is_ok_and(|now| local(&now)) {
+        if let Some(target) = tv.url() {
+            tv_open(app, &win, target);
+        }
+    }
+}
+
+/// While this page of the box is shown.
+fn tv_look_now_and_again(app: &AppHandle, page: u32) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let tv = app.state::<TvHome>();
+        let mut wait = TV_FIRST_LOOK;
+        loop {
+            std::thread::sleep(wait);
+            if tv.page.load(Ordering::SeqCst) != page || !tv.on_box() {
+                return;
+            }
+            tv_act(&app, page, tv.shell.look_from_box());
+            wait = TV_NEXT_LOOK;
+        }
+    });
+}
+
+fn tv_act(app: &AppHandle, page: u32, acts: Vec<tv_home::Act>) {
+    let (tv, Some(win)) = (app.state::<TvHome>(), app.get_webview_window("main")) else { return };
+    for act in acts {
+        if tv.page.load(Ordering::SeqCst) != page {
+            return;
+        }
+        match act {
+            tv_home::Act::Say(what) => {
+                if let Some(origin) = tv.origin() {
+                    let _ = win.eval(tv_home::say_script(&origin, &what));
+                }
+            }
+            // At once: the page is ready for it, and nothing plays there now.
+            tv_home::Act::Go(_) => {
+                if let Some(target) = tv.url() {
+                    tv_open(app, &win, target);
+                }
+            }
+            // It says that it can't connect, and has a "Try again".
+            tv_home::Act::Local => {
+                if let Some(local) = tv.local.get() {
+                    tv.page.fetch_add(1, Ordering::SeqCst);
+                    let _ = win.navigate(local.clone());
+                }
+            }
+        }
+    }
+}
+
+/// Loads the TV app of the server in use. If that is the box and its page says
+/// nothing, it's back to the main server.
+fn tv_open(app: &AppHandle, win: &tauri::WebviewWindow, target: url::Url) {
+    let tv = app.state::<TvHome>();
+    let page = tv.page.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Err(e) = win.navigate(target) {
+        eprintln!("tv mode: opening the TV app failed: {e}");
+    }
+    if !tv.on_box() {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(TV_HELLO_WAIT);
+        let tv = app.state::<TvHome>();
+        if tv.page.load(Ordering::SeqCst) == page && tv.hello.load(Ordering::SeqCst) != page {
+            eprintln!("tv mode: the box's TV app says nothing; back to the main server");
+            tv_act(&app, page, tv.shell.unusable());
+        }
+    });
+}
+
 /// Whether a new-window request (`target="_blank"`, window.open()) goes to
 /// the default browser: web pages only. Anything else — file:, javascript:,
 /// the TV app's shell scheme, custom protocols — is never handed to the OS.
@@ -996,6 +1539,14 @@ fn build_main_window(app: &tauri::App, tv: bool) -> Result<(), Box<dyn std::erro
     // build() the window's URL is still about:blank.)
     let local: Arc<OnceLock<url::Url>> = Arc::new(OnceLock::new());
 
+    /// Whatever page comes next.
+    fn new_page(win: &tauri::WebviewWindow) {
+        audio::stop_for_new_page();
+        if let Some(Err(e)) = win.try_state::<now_playing::NowPlayingState>().map(|s| now_playing::clear(&s)) {
+            eprintln!("{e}");
+        }
+    }
+
     let nav_app = app.handle().clone();
     let nav_local = local.clone();
     let mut builder = WebviewWindowBuilder::from_config(app, &config)?.on_navigation(move |url| {
@@ -1008,10 +1559,20 @@ fn build_main_window(app: &tauri::App, tv: bool) -> Result<(), Box<dyn std::erro
                 let app = nav_app.clone();
                 std::thread::spawn(move || app.exit(0));
             }
+            Some(tv_mode::ShellRequest::Home) => {
+                let app = nav_app.clone();
+                std::thread::spawn(move || tv_listen(&app));
+            }
             Some(tv_mode::ShellRequest::ChangeServer) => {
                 if let Some(target) = nav_local.get().and_then(|l| l.join("native/server").ok()) {
                     let app = nav_app.clone();
                     std::thread::spawn(move || {
+                        if let Some(tv) = app.try_state::<TvHome>() {
+                            // Whatever its page still says isn't acted on.
+                            tv.page.fetch_add(1, Ordering::SeqCst);
+                            tv.choosing.store(true, Ordering::SeqCst);
+                            tv.shell.forget_server();
+                        }
                         if let Some(win) = app.get_webview_window("main") {
                             let _ = win.navigate(target);
                         }
@@ -1036,10 +1597,13 @@ fn build_main_window(app: &tauri::App, tv: bool) -> Result<(), Box<dyn std::erro
     });
 
     if tv {
-        let device = tv_mode::device_name(&|k| std::env::var(k).ok());
+        manage_tv_home(app.handle(), local.clone());
         let load_app = app.handle().clone();
         let load_local = local.clone();
         builder = builder.fullscreen(true).on_page_load(move |win, payload| {
+            if payload.event() == PageLoadEvent::Started {
+                new_page(&win);
+            }
             if payload.url().scheme() != "about" {
                 let _ = load_local.set(payload.url().clone());
             }
@@ -1050,20 +1614,37 @@ fn build_main_window(app: &tauri::App, tv: bool) -> Result<(), Box<dyn std::erro
             if !tv_mode::hand_over(payload.url(), local) {
                 return;
             }
-            let Ok(Some(server)) = get_server_url(load_app.clone()) else { return };
-            let Some(target) = tv_mode::tvapp_url(&server, device) else { return };
+            if !matches!(get_server_url(load_app.clone()), Ok(Some(_))) {
+                return;
+            }
             let local = local.clone();
+            let app = load_app.clone();
             // Probe off the main thread; hand over only if the user is
             // still on a local page that may be handed over when it answers.
             std::thread::spawn(move || {
-                if !tv_mode::tvapp_answers(&target) {
-                    eprintln!("tv mode: {target} doesn't answer; keeping the desktop UI");
+                let tv = app.state::<TvHome>();
+                // The box, if one is known and answers within a second and a
+                // half; otherwise the main server.
+                tv.shell.decide();
+                let Some(target) = tv.url() else { return };
+                // A router's page says 200 as well, while the internet is down.
+                let there = || tv.on_box() || tv.shell.home.main_state() == home::MainServer::There;
+                if !(there() && tv_mode::tvapp_answers(&target)) {
+                    eprintln!("tv mode: the server's TV app doesn't answer; keeping the desktop UI");
                     return;
                 }
                 if win.url().is_ok_and(|now| tv_mode::hand_over(&now, &local)) {
-                    let _ = win.navigate(target);
+                    tv_open(&app, &win, target);
                 }
             });
+        });
+    }
+
+    if !tv {
+        builder = builder.on_page_load(|win, payload| {
+            if payload.event() == PageLoadEvent::Started {
+                new_page(&win);
+            }
         });
     }
 
@@ -1176,6 +1757,11 @@ pub fn run() {
             // and, in TV mode (tv_mode.rs: Steam Deck gaming mode), start
             // full screen and hand the local web UI over to the TV app.
             let tv = tv_mode::detect(&|k| std::env::var(k).ok(), &std::env::args().collect::<Vec<_>>());
+            // Before the window: its page asks for this at once.
+            app.manage(AppHome::new(AppVault(app.handle().clone()), home::device_name()));
+            // The music engine's requests, which it repeats by itself.
+            let asks = app.handle().clone();
+            audio::ask_before_requests(move |url| asks.state::<AppHome>().may_ask(url));
             build_main_window(app, tv)?;
 
             // No tray in TV mode: gamescope has no panel to show one, and
@@ -1269,6 +1855,13 @@ pub fn run() {
             get_tokens,
             set_tokens,
             clear_tokens,
+            sign_out,
+            home_start,
+            home_look,
+            home_check,
+            home_known,
+            home_proven,
+            home_change,
             download_to_file,
             confirm_dialog,
             audio::list_audio_devices,
@@ -1278,6 +1871,7 @@ pub fn run() {
             audio::audio_preload_url,
             audio::audio_seek,
             audio::audio_state,
+            audio::audio_sounds,
             audio::audio_pause,
             audio::audio_resume,
             audio::replay_gain_set_mode,
@@ -1294,8 +1888,20 @@ pub fn run() {
             now_playing::now_playing_set_playback,
             now_playing::now_playing_clear,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running OnScreen desktop");
+        .build(tauri::generate_context!())
+        .expect("error while running OnScreen desktop")
+        .run(|app, event| {
+            // Not in the middle of renewing a sign-in: with the answer lost,
+            // the token that is left is of no use any more.
+            if matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
+                if let Some(h) = app.try_state::<AppHome>() {
+                    h.close();
+                }
+                if let Some(tv) = app.try_state::<TvHome>() {
+                    tv.shell.home.close();
+                }
+            }
+        });
 }
 
 

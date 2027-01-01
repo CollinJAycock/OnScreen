@@ -56,6 +56,22 @@ jobs:
       - name: Same translations in webOS, Tizen and Xbox
         run: node scripts/tv-i18n.mjs
 
+  # The part of the Xbox shell that finds the box at home, which needs Windows
+  # for its types but neither the UWP workload nor a console. The shell itself
+  # isn't built in CI.
+  xbox-shell:
+    name: xbox shell (Home.cs)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test
+        working-directory: clients/xbox/shell/tests
+        run: dotnet run
+
   test:
     name: ${{ matrix.client }}
     runs-on: ubuntu-latest

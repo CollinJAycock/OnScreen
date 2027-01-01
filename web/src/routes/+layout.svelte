@@ -5,14 +5,16 @@
   import { api, authApi, userApi, setApiBase, setBearerToken, trackAuthBootstrap } from '#lib/api.ts';
   import type { SwitchableUser } from '#lib/api.ts';
   import {
-    isTauri, getServerUrl, setServerUrl, getStoredTokens, reloadApp, onOpenServerSettings,
-    onCloseToTray, pauseVisibleVideos,
+    isTauri, setServerUrl, getStoredTokens, reloadApp, onOpenServerSettings,
+    onCloseToTray, pauseVisibleVideos, homeKnown,
   } from '#lib/native.ts';
+  import { atHome, followHome, leaveBox, startServer, withoutMain } from '#lib/home.ts';
+  import OfflineWarning from '#lib/components/OfflineWarning.svelte';
   import { connectToServer, errorText, originOf, type ConnectResult } from '#lib/serverConnect.ts';
   import { rememberSetupDone, setupKnownDone } from '#lib/setupStatusCache.ts';
   import { isOutpost } from '#lib/outpost.ts';
   import ServerConnectForm from '#lib/components/ServerConnectForm.svelte';
-  import { derived } from 'svelte/store';
+  import { derived, writable } from 'svelte/store';
   import Logo from '#lib/components/Logo.svelte';
   import ToastContainer from '#lib/components/ToastContainer.svelte';
   import NotificationBell from '#lib/components/NotificationBell.svelte';
@@ -36,7 +38,7 @@
   import { audio } from '#lib/stores/audio.ts';
   import { currentTrack } from '#lib/stores/audio.ts';
   import { transferAction } from '#lib/playback-transfer.ts';
-  import { applyAccountLocale, initLocale, t, i18n } from '#lib/i18n/index.svelte.ts';
+  import { applyAccountLocale, initLocale, t, i18n, type MessageKey } from '#lib/i18n/index.svelte.ts';
 
   $: hasAudio = $currentTrack !== null;
 
@@ -60,7 +62,10 @@
   let serverUrlForm = false;
   let retrying = false;
 
-  const isAuthPage = derived(page, $p =>
+  // The server that the desktop app starts on says who is signed in there: maybe
+  // nobody, whatever the last page has left behind.
+  const started = writable(false);
+  const isAuthPage = derived([page, started], ([$p]) =>
     $p.url.pathname === '/login' ||
     $p.url.pathname.startsWith('/setup') ||
     $p.url.pathname === '/privacy' ||
@@ -94,6 +99,9 @@
   let switching = false;
   let notifOpen = false;
 
+  let stopFollowingHome = () => {};
+  onMount(() => () => stopFollowingHome());
+
   onMount(async () => {
     theme.init();
     // Before anything renders past the splash: this device's language (its
@@ -115,7 +123,9 @@
       void onCloseToTray(() => { pauseVisibleVideos(); });
       let stored: string | null = null;
       try {
-        stored = await getServerUrl();
+        // The main server, or the box at home when there is one and it answers.
+        stored = await startServer();
+        started.set(true);
       } catch (e) {
         // An unreadable settings file must not leave the splash up forever.
         console.warn('reading the saved server URL failed', e);
@@ -132,10 +142,15 @@
       // stored access token is expired the wrapper's auto-refresh
       // path picks up the stored refresh token and rotates both —
       // same flow as a 401 mid-session.
-      const tokens = await getStoredTokens();
-      if (tokens.access_token && tokens.refresh_token) {
+      const tokens = await getStoredTokens(stored);
+      // A profile that was opened with its PIN has no refresh token: it is
+      // signed in for the hour that its access token lasts.
+      if (tokens.access_token) {
         setBearerToken(tokens.access_token, tokens.refresh_token, tokens.asset_token);
       }
+      // From here on, whatever comes of the rest: the box may answer when the
+      // main server doesn't.
+      stopFollowingHome = followHome();
     }
 
     // Capabilities is public — kick off the fetch as soon as the API base
@@ -246,6 +261,8 @@
         try {
           await connectToServer(storedServerUrl);
         } catch (why) {
+          // The box gave the shell its proof, but the page no answer: the main server.
+          if ($atHome !== null && (await leaveBox())) return false;
           serverUnreachable = errorText(why);
           checking = false;
           return false;
@@ -296,10 +313,25 @@
     }
   }
 
+  // On the box at home, while the main server gives no answer: the way back into
+  // this account may be closed until it does. Asked then, and only then.
+  let warning: { text: string; action: string; onanswer: (goOn: boolean) => void } | null = null;
+  async function agreed(text: MessageKey, action: MessageKey): Promise<boolean> {
+    if ($atHome === null || !(await withoutMain())) return true;
+    const goOn = await new Promise<boolean>((onanswer) => (warning = { text: t(text), action: t(action), onanswer }));
+    warning = null;
+    return goOn;
+  }
+
   async function submitPinSwitch() {
     if (!switchTarget || pinDigits.length !== 4) return;
     switching = true;
     pinError = '';
+    if (!(await agreed('switcher.offline', 'switcher.anyway'))) {
+      switching = false;
+      closeSwitcher();
+      return;
+    }
     try {
       const pair = await userApi.pinSwitch(switchTarget.id, pinDigits);
       const newUser = { user_id: pair.user_id, username: pair.username, is_admin: pair.is_admin };
@@ -332,8 +364,15 @@
   // "Signing out…" until a reload.
   const LOGOUT_SETTLE_CAP_MS = 60_000;
 
+  let asking = false;
   async function logout() {
-    if (signingOut) return;
+    if (signingOut || asking) return;
+    if ($atHome !== null) {
+      asking = true;
+      const goOn = await agreed('shell.signOutOffline', 'shell.signOutAnyway');
+      asking = false;
+      if (!goOn) return;
+    }
     signingOut = true;
     // Stopped now, not after the revoke; syncLiveFeeds leaves them stopped
     // while signingOut holds.
@@ -347,6 +386,12 @@
     ]);
     clearTimeout(capTimer);
     api.setUser(null);
+    // Signed out on both servers. Where to sign in next is decided anew: on the
+    // main one, or on the box at home when that can't be reached.
+    if (desktop && ($atHome !== null || (await homeKnown().catch(() => false)))) {
+      reloadApp();
+      return;
+    }
     try {
       await goto('/login');
     } finally {
@@ -410,7 +455,7 @@
 
   // Re-read user info on every navigation so isAdmin updates after login.
   let signedIn = false;
-  $: if (path) {
+  $: if (path || $started) {
     const u = api.getUser();
     if (u) {
       currentUsername = u.username;
@@ -710,6 +755,9 @@
     <AudioPlayer />
   </div>
 
+  {#if warning}
+    <OfflineWarning {...warning} />
+  {/if}
   {#if switcherOpen}
     <!-- svelte-ignore a11y-click-events-have-key-events -- backdrop dismiss does not need keyboard equivalent; Escape is handled elsewhere -->
     <!-- svelte-ignore a11y-no-static-element-interactions -- backdrop is a click-to-dismiss overlay, not interactive content -->

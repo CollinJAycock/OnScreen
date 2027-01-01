@@ -95,6 +95,11 @@ export function reloadApp(): void {
   window.location.replace('/');
 }
 
+/** The same page again: the server has another address, and what is on it hasn't changed. */
+export function reloadPage(): void {
+  window.location.reload();
+}
+
 /**
  * Tokens persisted by the Tauri shell. Both fields are present
  * after a successful login or refresh; both are null when the user
@@ -115,22 +120,116 @@ export type StoredTokens = {
   asset_token: string | null;
 };
 
-export async function getStoredTokens(): Promise<StoredTokens> {
+/** The ones for the server at `server` (an address that the page talks to). */
+export async function getStoredTokens(server: string): Promise<StoredTokens> {
   if (!isTauri()) return { access_token: null, refresh_token: null, asset_token: null };
   const { invoke } = await import('@tauri-apps/api/core');
-  return await invoke<StoredTokens>('get_tokens');
+  return await invoke<StoredTokens>('get_tokens', { server });
 }
 
-export async function setStoredTokens(access: string, refresh: string, asset: string = ''): Promise<void> {
+/** `user` is whom they are for, and `server` the API base they came from: the
+ *  shell keeps two sign-ins when there is a box at home (lib/home.ts). */
+export async function setStoredTokens(
+  access: string,
+  refresh: string,
+  asset: string,
+  user: SignedInUser | null,
+  server: string,
+): Promise<void> {
   if (!isTauri()) return;
   const { invoke } = await import('@tauri-apps/api/core');
-  await invoke('set_tokens', { access, refresh, asset });
+  await invoke('set_tokens', { access, refresh, asset, user, server });
 }
 
 export async function clearStoredTokens(): Promise<void> {
   if (!isTauri()) return;
   const { invoke } = await import('@tauri-apps/api/core');
   await invoke('clear_tokens');
+}
+
+/** Signed out by the user, on the page that talks to `server`: drops what is
+ *  stored, and ends the session on the other server too when there is a box at
+ *  home. Rejects when the sign-in is still stored on this computer. */
+export async function forgetSignIn(server: string): Promise<void> {
+  if (!isTauri()) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('sign_out', { server });
+}
+
+// ── The box at home (lib/home.ts; home.rs in the shell) ─────────────────────
+
+export type SignedInUser = { user_id: string; username: string; is_admin: boolean };
+
+/** What the main server says about an outpost of the household. */
+export type HomeAnswer = { id: string; name: string; key: string; addresses: string[]; near: boolean | null };
+
+export type HomeStart = {
+  /** The server that this page shows; null before one was picked. */
+  server: string | null;
+  /** The main server, whichever is shown. */
+  main: string | null;
+  /** The name of the box, when that is the one. */
+  box: string | null;
+  /** The last page was the other server's. */
+  changed: boolean;
+  /** Who is signed in on this one, after a change and always on the box. */
+  user: SignedInUser | null;
+};
+
+export type HomeLook = {
+  /** The box can be used now. */
+  ready: boolean;
+  /** It isn't this household's any more, or nobody is signed in on the main server. */
+  leave: boolean;
+  signed_out: boolean;
+  /** There is one with a sign-in, whether it answers now or not. */
+  usable: boolean;
+};
+
+export async function homeStart(): Promise<HomeStart> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return await invoke<HomeStart>('home_start');
+}
+
+/** `homes` is the main server's answer; null while the page shows the box, and
+ *  then the shell asks. */
+export async function homeLook(homes: HomeAnswer[] | null): Promise<HomeLook> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return await invoke<HomeLook>('home_look', { homes });
+}
+
+export type HomeCheck = {
+  /** Change to this one now; null: stay. */
+  to: 'box' | 'main' | null;
+  /** The box can be used, and the main server is there as well. */
+  later: boolean;
+};
+
+/** `silent`: the server that is shown gave no answer. `heard`: whether the main
+ *  server gave this page one when it asked that once more. */
+export async function homeCheck(silent: boolean, heard?: boolean): Promise<HomeCheck> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return await invoke<HomeCheck>('home_check', { silent, heard: heard ?? null });
+}
+
+/** There is a box at home, whoever is signed in there, or nobody. */
+export async function homeKnown(): Promise<boolean> {
+  if (!isTauri()) return false;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return (await invoke<boolean>('home_known')) === true;
+}
+
+/** Whether the box that this page shows is still the one at its address. It has
+ *  so long to prove it. */
+export async function homeProven(waitMs: number): Promise<boolean> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return (await invoke<boolean>('home_proven', { waitMs })) === true;
+}
+
+/** The next page is the other server's. */
+export async function homeChange(toBox: boolean, why?: 'refused' | 'unusable'): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('home_change', { toBox, why: why ?? null });
 }
 
 /**
@@ -232,6 +331,14 @@ export async function audioState(): Promise<PlaybackStatus> {
   }
   const { invoke } = await import('@tauri-apps/api/core');
   return await invoke<PlaybackStatus>('audio_state');
+}
+
+/** Whether the native engine plays and gets on. For when this page hears of it
+ *  too seldom to tell, in a minimised window. */
+export async function audioSounds(): Promise<boolean> {
+  if (!isTauri()) return false;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return (await invoke<boolean>('audio_sounds')) === true;
 }
 
 /** Pauses the active stream. cpal callback writes silence; decoder

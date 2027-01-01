@@ -9,6 +9,7 @@
 
 import { clearCodecDemotions, clientCapabilitiesHeader } from './capabilities';
 import { locale } from '../i18n/index.svelte';
+import { beforeRequest } from '../serverProof';
 import { servedOrigin } from '../shell';
 
 const ORIGIN_KEY = 'onscreen.api_origin';
@@ -111,7 +112,12 @@ export async function fetchWithin<T>(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
   try {
-    return await read(await fetch(url, { ...init, signal: controller.signal }));
+    return await noticeSlow(async () => {
+      await beforeRequest();
+      const resp = await fetch(url, { ...init, signal: controller.signal });
+      noteResponse(resp);
+      return read(resp);
+    });
   } catch (e) {
     if (controller.signal.aborted && !(e instanceof ApiError)) throw new RequestTimedOut(`Request timed out after ${ms / 1000}s: ${url}`);
     throw e;
@@ -142,6 +148,10 @@ async function bufferedResponse(resp: Response): Promise<Response | null> {
   return new Response(body, { status: resp.status, statusText: resp.statusText, headers: resp.headers });
 }
 
+/** ApiError code (status 404) for a path that this OnScreen server doesn't have:
+ *  it is older. Something in front of the server has no such answer. */
+export const NO_SUCH_PATH_CODE = 'NO_SUCH_PATH';
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -169,17 +179,76 @@ export class Unauthorized extends ApiError {
  *  good for a later retry. */
 export type RefreshOutcome = 'ok' | 'rejected' | 'failed';
 
-/** Why the stored sign-in was cleared: the user signed out (Settings, Change
- *  server), or a refresh got the server's verdict that it is dead (revoked,
- *  expired, signed out everywhere), from whichever caller found out. */
-export type SignOutReason = 'signedOut' | 'rejected';
+/** Told when the server gives no answer at all: the shell may know another way
+ *  to it (lib/home). */
+const silentListeners = new Set<() => void>();
+export function onSilent(fn: () => void): () => void {
+  silentListeners.add(fn);
+  return () => {
+    silentListeners.delete(fn);
+  };
+}
+
+/** No answer for this long is a reason to look whether the box at home is still there. */
+export const SLOW_ANSWER_MS = 3_000;
+/** Told each time that a request has waited so long, on the page of the box
+ *  (lib/home). One that lost its power refuses nothing, it only never answers.
+ *  Null everywhere else: a slow server is no reason to do anything. */
+let slowListener: (() => void) | null = null;
+export function onSlowAnswer(fn: (() => void) | null): void {
+  slowListener = fn;
+}
+/** How often the server has answered, whatever it said. Not when: a clock that
+ *  was set back would make the last answer a new one for hours. */
+let answers = 0;
+export const answersSoFar = (): number => answers;
+export function noteAnswer(): void {
+  answers++;
+}
+/** The same for a response, or a word to those who want to know when there is
+ *  none: something in front of a server that is down answered, or a router while
+ *  the internet is. The server itself may say 503 too; whoever hears of it asks. */
+function noteResponse(resp: Response): void {
+  const somebodyElses = (resp.status >= 502 && resp.status <= 504) || !!resp.headers?.get('content-type')?.startsWith('text/html');
+  if (!somebodyElses) return noteAnswer();
+  for (const fn of [...silentListeners]) fn();
+}
+
+async function noticeSlow<T>(request: () => Promise<T>): Promise<T> {
+  const slow = slowListener ? setInterval(slowListener, SLOW_ANSWER_MS) : undefined;
+  try {
+    return await request();
+  } finally {
+    clearInterval(slow);
+  }
+}
+
+/** The longest a change of servers waits for a refresh (holdRefresh). */
+const HOLD_REFRESH_WAIT_MS = 5_000;
+const HOLD_POLL_MS = 50;
+
+/** Told before the user is signed out, and waited for: the app may be about to
+ *  go on with the other server's page (lib/home). */
+let beforeSignOut: ((reason: SignOutReason) => Promise<void>) | null = null;
+export function onSignOut(fn: ((reason: SignOutReason) => Promise<void>) | null): void {
+  beforeSignOut = fn;
+}
+
+/** Why the stored sign-in was cleared: the user signed out, or did so to change
+ *  the server (the shell's server prompt comes next), or a refresh got the
+ *  server's verdict that it is dead (revoked, expired, signed out everywhere),
+ *  from whichever caller found out. */
+export type SignOutReason = 'signedOut' | 'changeServer' | 'rejected';
 
 export class ApiClient {
   private refreshing: Promise<RefreshOutcome> | null = null;
   private signedOutListeners = new Set<(reason: SignOutReason) => void>();
+  private tokensListeners = new Set<() => void>();
+  /** Under way: the last report of a film, say, or the end of its session. */
+  private writes = 0;
   // logout() rotates before it revokes; a 401 on that rotation is part of
-  // signing out, not news for the app.
-  private loggingOut = false;
+  // signing out, not news for the app. What for, while it does.
+  private loggingOut: SignOutReason | null = null;
 
   /** The API's origin: the server this page was served from (lib/shell:
    *  the Xbox app loads <server>/tvapp/), or, in vite dev only, the one Setup
@@ -204,7 +273,7 @@ export class ApiClient {
    *  server prompt (lib/shell changeServer). */
   async forgetServer(): Promise<void> {
     try {
-      await this.logout();
+      await this.logout('changeServer');
     } finally {
       localStorage.removeItem(ORIGIN_KEY);
     }
@@ -236,12 +305,21 @@ export class ApiClient {
     }
   }
 
-  setTokens(pair: TokenPair) {
+  /** The stored sign-in as the server gave it, for the shell (lib/home);
+   *  null when signed out. */
+  getPair(): TokenPair | null {
+    const [access, refresh, user] = [this.getToken(), localStorage.getItem(REFRESH_KEY), this.getUser()];
+    if (!access || !refresh || !user) return null;
+    return { access_token: access, refresh_token: refresh, asset_token: this.getAssetToken() ?? undefined, expires_at: '', ...user };
+  }
+
+  /** `at`: when they were minted, for ones that come from the shell. */
+  setTokens(pair: TokenPair, at = Date.now()) {
     localStorage.setItem(TOKEN_KEY, pair.access_token);
     localStorage.setItem(REFRESH_KEY, pair.refresh_token);
     if (pair.asset_token) {
       localStorage.setItem(ASSET_KEY, pair.asset_token);
-      localStorage.setItem(ASSET_AT_KEY, String(Date.now()));
+      localStorage.setItem(ASSET_AT_KEY, String(at));
     } else {
       localStorage.removeItem(ASSET_KEY);
       localStorage.removeItem(ASSET_AT_KEY);
@@ -254,6 +332,15 @@ export class ApiClient {
         is_admin: pair.is_admin
       })
     );
+    for (const fn of [...this.tokensListeners]) fn();
+  }
+
+  /** Told when there are new tokens: a sign-in, or a refresh. */
+  onTokens(fn: () => void): () => void {
+    this.tokensListeners.add(fn);
+    return () => {
+      this.tokensListeners.delete(fn);
+    };
   }
 
   clearTokens(reason: SignOutReason = 'signedOut') {
@@ -314,9 +401,10 @@ export class ApiClient {
    *  local tokens are always cleared, and errors never block sign-out.
    *  Must run BEFORE the caller clears/changes the origin so the revoke
    *  goes to the server that issued the token. */
-  async logout(): Promise<void> {
-    this.loggingOut = true;
+  async logout(reason: SignOutReason = 'signedOut'): Promise<void> {
+    this.loggingOut = reason;
     try {
+      await beforeSignOut?.(reason);
       // Share an in-flight refresh so we don't double-rotate the token.
       if (
         (localStorage.getItem(REFRESH_KEY) || this.refreshing) &&
@@ -330,8 +418,8 @@ export class ApiClient {
     } catch {
       // Unreachable server / network error — still sign out locally.
     } finally {
-      this.loggingOut = false;
-      this.clearTokens();
+      this.loggingOut = null;
+      this.clearTokens(reason);
       // Sign-out and Forget server both come here: a codec demotion
       // (lib/player/demotion) is tried again from scratch.
       clearCodecDemotions();
@@ -355,7 +443,7 @@ export class ApiClient {
       // Drop the dead sign-in, as the native clients do: presenting it again
       // can't succeed. Unless a new sign-in replaced it while this was out.
       if (localStorage.getItem(REFRESH_KEY) === refresh) {
-        this.clearTokens(this.loggingOut ? 'signedOut' : 'rejected');
+        this.clearTokens(this.loggingOut ?? 'rejected');
       }
       return 'rejected';
     }
@@ -379,6 +467,28 @@ export class ApiClient {
       this.refreshing = this.tryRefresh().finally(() => (this.refreshing = null));
     }
     return this.refreshing;
+  }
+
+  /** Wait for a refresh that is under way, and let no other start: the shell is
+   *  about to load the other server's page (lib/home). This one would be gone
+   *  before the answer, and with it the only token that still works; the next
+   *  use of the old one signs the user out everywhere. What the page is still
+   *  reporting is waited for too. Resolves to what lets them start again,
+   *  should the page stay after all. */
+  async holdRefresh(): Promise<() => void> {
+    // Not for ever: a server that is gone doesn't answer any more.
+    const until = Date.now() + HOLD_REFRESH_WAIT_MS;
+    while ((this.refreshing || this.writes > 0) && Date.now() < until) {
+      const soon = new Promise((r) => setTimeout(r, HOLD_POLL_MS));
+      await (this.refreshing ? Promise.race([this.refreshing, soon]) : soon);
+    }
+    let release: (r: RefreshOutcome) => void = () => {};
+    const held = new Promise<RefreshOutcome>((r) => (release = r));
+    this.refreshing = held;
+    return () => {
+      if (this.refreshing === held) this.refreshing = null;
+      release('failed');
+    };
   }
 
   async get<T>(path: string): Promise<T> {
@@ -524,13 +634,30 @@ export class ApiClient {
     }
   }
 
-  private async raw<T>(
+  private raw<T>(
     method: string,
     path: string,
     body?: unknown,
     auth = false,
     upgraded = false,
     envelope = false
+  ): Promise<T> {
+    const sent = noticeSlow(() => this.send<T>(method, path, body, auth, upgraded, envelope));
+    if (method !== 'GET') {
+      this.writes++;
+      const done = () => void this.writes--;
+      sent.then(done, done);
+    }
+    return sent;
+  }
+
+  private async send<T>(
+    method: string,
+    path: string,
+    body: unknown,
+    auth: boolean,
+    upgraded: boolean,
+    envelope: boolean
   ): Promise<T> {
     const origin = this.getOrigin();
     if (!origin) throw new Error('API origin not configured');
@@ -547,6 +674,11 @@ export class ApiClient {
       const tok = this.getToken();
       if (tok) headers['Authorization'] = `Bearer ${tok}`;
     }
+
+    // The box at home proves itself first, and with the refresh token at stake
+    // by a proof of this moment (lib/home).
+    const proof = beforeRequest({ fresh: path.startsWith('/api/v1/auth/'), patient: method !== 'GET' });
+    if (proof) await proof;
 
     // Abort a hung request so a stalled TCP connection (TV dropped Wi-Fi,
     // server wedged) doesn't leave the caller waiting forever. A timeout
@@ -578,10 +710,12 @@ export class ApiClient {
           // redirects; a stale http origin is healed below via a probe.
           redirect: 'manual'
         });
+        noteResponse(resp);
         break;
       } catch (e) {
         clearTimeout(timer);
         if (attempt < attempts) continue;
+        for (const fn of [...silentListeners]) fn();
         if (c.signal.aborted) {
           throw new Error(`Request timed out after ${REQUEST_TIMEOUT_MS / 1000}s: ${method} ${path}`);
         }
@@ -597,7 +731,7 @@ export class ApiClient {
       // with an unauthenticated probe, adopt the same-host https origin and
       // replay once against it — credentials never ride a redirect.
       if (!upgraded && (await this.probeTlsUpgrade(origin))) {
-        return this.raw<T>(method, path, body, auth, true, envelope);
+        return this.send<T>(method, path, body, auth, true, envelope);
       }
       throw new ApiError(resp.status, 'REDIRECT', 'server redirected the request; not following it with credentials');
     }
@@ -627,7 +761,9 @@ export class ApiClient {
         let msg = resp.statusText;
         try {
           const j = await resp.json();
-          if (j?.error) {
+          if (typeof j?.error === 'string') {
+            code = NO_SUCH_PATH_CODE; // {"error": "not found"}: the router's
+          } else if (j?.error) {
             code = j.error.code ?? code;
             msg = j.error.message ?? msg;
           }

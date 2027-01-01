@@ -5,6 +5,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Web.WebView2.Core;
+using Windows.ApplicationModel;
 using Windows.Data.Json;
 using Windows.Graphics.Display;
 using Windows.Graphics.Display.Core;
@@ -12,6 +13,7 @@ using Windows.Security.ExchangeActiveSyncProvisioning;
 using Windows.Storage;
 using Windows.System.Profile;
 using Windows.UI.Core;
+using Windows.UI.Popups;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Input;
@@ -22,7 +24,8 @@ namespace OnScreen.Xbox
 {
     /// <summary>
     /// The whole shell: ask for the OnScreen server, then show its TV app
-    /// (<server>/tvapp/) in a WebView2. The page tells the shell when to exit
+    /// (<server>/tvapp/) in a WebView2, or that of the box at home that
+    /// belongs to it (Home.cs). The page tells the shell when to exit
     /// and when to change server; the shell tells the page the console model
     /// and what the TV takes (query string, see ../src/lib/shell.ts), and
     /// passes on the system's Back request.
@@ -34,6 +37,16 @@ namespace OnScreen.Xbox
         // The server's page when it was built without the TV app
         // (internal/tvui/placeholder).
         private const string PlaceholderMarker = "TV app isn't included";
+        // A page of the box that says nothing in this time isn't one that can
+        // be used.
+        private static readonly TimeSpan HelloWait = TimeSpan.FromSeconds(15);
+        // The same for a page that is loaded: it says hello as its first thing,
+        // and a router's page never does.
+        private static readonly TimeSpan LoadedWait = TimeSpan.FromSeconds(5);
+        // When the main server is asked about the box while the box's page is
+        // shown: after its first screen, and from then on now and again.
+        private static readonly TimeSpan FirstLook = TimeSpan.FromSeconds(3);
+        private static readonly TimeSpan NextLook = TimeSpan.FromHours(6);
 
         private readonly ApplicationDataContainer settings = ApplicationData.Current.LocalSettings;
         private bool webReady;
@@ -57,10 +70,23 @@ namespace OnScreen.Xbox
         // a typo'd host) would otherwise own the bridge (load, exit, change
         // server, the key forwarding).
         private Uri serverOrigin;
+        // The one before.
+        private Uri lastOrigin;
+        // Which of the two servers that is: the one that was entered, or the
+        // box at home.
+        private readonly Home home;
+        // Counts the TV app's pages, and which of them said hello (Home.cs).
+        private int page;
+        private int helloFrom;
+        // The web view's own number for the last one.
+        private ulong navigation;
+        // The main server's page is asked for the second time.
+        private bool again;
 
         public MainPage()
         {
             InitializeComponent();
+            home = new Home(new HomeStore(settings), DeviceModel(), async server => server != null && await CheckServerAsync(server) == null);
         }
 
         protected override async void OnNavigatedTo(NavigationEventArgs e)
@@ -70,12 +96,27 @@ namespace OnScreen.Xbox
             CoreWindow window = Window.Current.CoreWindow;
             window.KeyDown += (s, a) => ForwardKey(a, "keydown");
             window.KeyUp += (s, a) => ForwardKey(a, "keyup");
+            // Not in the middle of renewing a sign-in: with the answer lost,
+            // the token that is left is of no use any more.
+            Application.Current.Suspending += async (s, a) =>
+            {
+                SuspendingDeferral wait = a.SuspendingOperation.GetDeferral();
+                try
+                {
+                    await home.CloseAsync();
+                }
+                finally
+                {
+                    wait.Complete();
+                }
+            };
+            Application.Current.Resuming += (s, a) => home.Resume();
             native = new NativePlayer(Native, PostToPage, IsServerUri);
             _ = WriteDisplayReportAsync();
             if (settings.Values[ServerKey] is string saved && saved.Length > 0)
             {
                 ServerBox.Text = saved;
-                await OpenAsync(saved);
+                await StartAsync();
             }
             else
             {
@@ -115,14 +156,29 @@ namespace OnScreen.Xbox
             }
             ConnectButton.IsEnabled = false;
             Status.Text = "Checking the server…";
+            // The same server again, after it gave no answer: the box at home
+            // may be there meanwhile.
+            string saved = settings.Values[ServerKey] as string;
+            if (saved != null && Candidates(typed).Contains(saved))
+            {
+                await home.DecideAsync();
+                // Or the web view gets through where the check below doesn't.
+                if (home.Active == Slot.Box || home.Unsure)
+                {
+                    await OpenAsync(home.Server);
+                    return;
+                }
+            }
             string lastError = "The server didn't answer.";
             foreach (string candidate in Candidates(typed))
             {
                 string error = await CheckServerAsync(candidate);
                 if (error == null)
                 {
+                    // The box goes with its main server.
+                    if (saved != null && saved != candidate) home.ForgetServer();
                     settings.Values[ServerKey] = candidate;
-                    await OpenAsync(candidate);
+                    await StartAsync();
                     return;
                 }
                 lastError = error;
@@ -183,13 +239,24 @@ namespace OnScreen.Xbox
 
         // ── The TV app ──────────────────────────────────────────────────────
 
-        private async Task OpenAsync(string server)
+        /// <summary>The TV app of the box at home, if one is known and answers
+        /// within a second and a half; otherwise the main server's.</summary>
+        private async Task StartAsync()
         {
+            await home.DecideAsync();
+            await OpenAsync(home.Server);
+        }
+
+        /// <param name="secondTime">Its page didn't come up a moment ago.</param>
+        private async Task OpenAsync(string server, bool secondTime = false)
+        {
+            again = secondTime;
             if (!Uri.TryCreate(server, UriKind.Absolute, out Uri origin) || !IsHttp(origin))
             {
                 ShowPrompt("That isn't a server address.");
                 return;
             }
+            lastOrigin = serverOrigin;
             serverOrigin = origin;
             Prompt.Visibility = Visibility.Collapsed;
             Web.Visibility = Visibility.Visible;
@@ -220,8 +287,11 @@ namespace OnScreen.Xbox
                     webReady = true;
                 }
                 forwardBack = true;
-                Web.CoreWebView2.Navigate(TvAppUrl(server));
+                page++;
+                Web.CoreWebView2.Navigate(TvAppUrl(server) + home.PageParams());
                 Web.Focus(FocusState.Programmatic);
+                if (home.Active == Slot.Box) _ = LeaveSilentBoxAsync(page);
+                else if (home.Unsure || again) _ = LeaveSilentMainAsync(page, HelloWait);
             }
             catch (Exception ex)
             {
@@ -234,9 +304,11 @@ namespace OnScreen.Xbox
 
         /// <summary>Whether <paramref name="uri"/> is an http(s) address on
         /// the server (scheme, host and port).</summary>
-        private bool IsServerUri(Uri uri) =>
-            uri != null && serverOrigin != null && uri.IsAbsoluteUri && IsHttp(uri) &&
-            Uri.Compare(uri, serverOrigin, UriComponents.SchemeAndServer, UriFormat.SafeUnescaped,
+        private bool IsServerUri(Uri uri) => IsAt(uri, serverOrigin);
+
+        private static bool IsAt(Uri uri, Uri origin) =>
+            uri != null && origin != null && uri.IsAbsoluteUri && IsHttp(uri) &&
+            Uri.Compare(uri, origin, UriComponents.SchemeAndServer, UriFormat.SafeUnescaped,
                 StringComparison.OrdinalIgnoreCase) == 0;
 
         private bool IsServerUri(string uri) => Uri.TryCreate(uri, UriKind.Absolute, out Uri u) && IsServerUri(u);
@@ -247,6 +319,8 @@ namespace OnScreen.Xbox
         private bool AdoptTlsUpgrade(CoreWebView2NavigationStartingEventArgs args)
         {
             if (!args.IsRedirected || serverOrigin == null || serverOrigin.Scheme != Uri.UriSchemeHttp) return false;
+            // Only the server that was entered: the box is where it proved to be.
+            if (home.Active == Slot.Box) return false;
             if (!Uri.TryCreate(args.Uri, UriKind.Absolute, out Uri to) || to.Scheme != Uri.UriSchemeHttps) return false;
             if (!string.Equals(to.Host, serverOrigin.Host, StringComparison.OrdinalIgnoreCase)) return false;
             string upgraded = to.GetLeftPart(UriPartial.Authority);
@@ -257,6 +331,7 @@ namespace OnScreen.Xbox
 
         private async void OnNavigationStarting(CoreWebView2 sender, CoreWebView2NavigationStartingEventArgs args)
         {
+            navigation = args.NavigationId;
             // Only the server's pages, and the blank page Change server leaves.
             if (args.Uri != "about:blank" && !IsServerUri(args.Uri) && !AdoptTlsUpgrade(args))
             {
@@ -275,10 +350,42 @@ namespace OnScreen.Xbox
             await native.StopAsync();
         }
 
-        private void OnNavigationCompleted(CoreWebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
+        private async void OnNavigationCompleted(CoreWebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
         {
-            if (args.IsSuccess || Prompt.Visibility == Visibility.Visible) return;
-            ShowPrompt($"Couldn't load the TV app ({args.WebErrorStatus}). Check the server, or enter another.");
+            if (Prompt.Visibility == Visibility.Visible) return;
+            // The box's page, say, given up for the main server's before it was there.
+            if (args.NavigationId != navigation) return;
+            if (args.IsSuccess)
+            {
+                // A router's page, maybe, while the internet is down.
+                if (home.Active == Slot.Main && (home.Unsure || again)) await LeaveSilentMainAsync(page, LoadedWait);
+            }
+            else if (home.Active == Slot.Box) await ActAsync(await home.UnusableAsync(), page);
+            else await MainIsSilentAsync(page, $"Couldn't load the TV app ({args.WebErrorStatus}). Check the server, or enter another.");
+        }
+
+        private async Task LeaveSilentMainAsync(int from, TimeSpan wait)
+        {
+            await Task.Delay(wait);
+            if (from == page && helloFrom != from) await MainIsSilentAsync(from, "The server didn't answer. Check it, or enter another.");
+        }
+
+        /// <summary>The main server's page didn't come up. It is asked once more;
+        /// then the box, if there is one: without internet that is there.</summary>
+        private async Task MainIsSilentAsync(int from, string why)
+        {
+            if (from != page || Prompt.Visibility == Visibility.Visible) return;
+            if (home.Known && !again)
+            {
+                await OpenAsync(home.Server, true);
+                return;
+            }
+            page++; // only once, whoever noticed it
+            from = page;
+            if (home.Known) await home.DecideAsync(true);
+            if (from != page) return;
+            if (home.Active == Slot.Box) await OpenAsync(home.Server);
+            else ShowPrompt(why);
         }
 
         /// <summary><server>/tvapp/index.html with what only native code
@@ -383,6 +490,145 @@ namespace OnScreen.Xbox
             (m.IsSmpte2084Supported ? " 2084" : "") + (m.Is2086MetadataSupported ? " 2086" : "") +
             (m.IsSdrLuminanceSupported ? " sdr" : "") + (m.IsDolbyVisionLowLatencySupported ? " dv-ll" : "") + (m.StereoEnabled ? " stereo" : "");
 
+        // ── The box at home (Home.cs) ───────────────────────────────────────
+
+        private async Task OnHomeMessageAsync(JsonObject message)
+        {
+            int from = page;
+            string op = Json.Text(message, "op");
+            if (op == "hello" && helloFrom != from) // and not a reload of it
+            {
+                helloFrom = from;
+                if (home.Active == Slot.Main) home.MainIsHeard();
+                if (home.Active == Slot.Box) _ = LookNowAndAgainAsync(from);
+            }
+            List<Act> acts = await home.HandleAsync(message);
+            await ActAsync(acts, from);
+            // "changeServer" comes next otherwise, and says it.
+            if (op == "signedOut" && !Json.IsTrue(message, "leaving")) await SayNotRemovedAsync();
+            if (Json.IsTrue(message, "look") && acts.Count == 0 && home.Active == Slot.Box) await ActAsync(await home.LookFromBoxAsync(), from);
+        }
+
+        /// <summary>Signed out, and a sign-in is still stored on the console.</summary>
+        private async Task SayNotRemovedAsync()
+        {
+            if (!home.NotRemoved) return;
+            try
+            {
+                await new MessageDialog(
+                    "Your sign-in couldn't be deleted from this console. To remove it, delete the app's saved data in the console's settings.",
+                    "Signed out, but not removed").ShowAsync();
+            }
+            catch (Exception)
+            {
+                // It is on the screen already.
+            }
+        }
+
+        /// <summary>For the page that was shown then: another one isn't meant.</summary>
+        private async Task ActAsync(List<Act> acts, int from)
+        {
+            foreach (Act act in acts)
+            {
+                if (from != page || Web.Visibility != Visibility.Visible) return;
+                if (act.Go) await OpenAsync(home.Server);
+                else PostToPage(act.Say);
+            }
+        }
+
+        private async Task LookNowAndAgainAsync(int from)
+        {
+            TimeSpan wait = FirstLook;
+            while (true)
+            {
+                await Task.Delay(wait);
+                if (from != page || home.Active != Slot.Box) return;
+                await ActAsync(await home.LookFromBoxAsync(), from);
+                wait = NextLook;
+            }
+        }
+
+        /// <summary>Back to the main server when the box's page says nothing.</summary>
+        private async Task LeaveSilentBoxAsync(int from)
+        {
+            await Task.Delay(HelloWait);
+            if (from == page && helloFrom != from && home.Active == Slot.Box) await ActAsync(await home.UnusableAsync(), from);
+        }
+
+        /// <summary>Home's part of the app's settings.</summary>
+        private sealed class HomeStore : IHomeStore
+        {
+            private readonly ApplicationDataContainer settings;
+            private readonly ApplicationDataContainer kept;
+
+            public HomeStore(ApplicationDataContainer settings)
+            {
+                this.settings = settings;
+                kept = settings.CreateContainer("home", ApplicationDataCreateDisposition.Always);
+            }
+
+            public string MainServer => settings.Values[ServerKey] as string;
+
+            public string Note(string name) => kept.Values[name] as string;
+
+            public void SetNote(string name, string value) => Set(name, value);
+
+            /// <summary>A value that can't be kept (a full disk) isn't there:
+            /// what it replaces has no meaning any more.</summary>
+            private void Set(string name, object value)
+            {
+                try
+                {
+                    if (value == null) kept.Values.Remove(name);
+                    else kept.Values[name] = value;
+                }
+                catch (Exception)
+                {
+                    try
+                    {
+                        kept.Values.Remove(name);
+                    }
+                    catch (Exception)
+                    {
+                        // Nothing more to be done about it.
+                    }
+                }
+            }
+
+            public SignIn Read(Slot slot)
+            {
+                if (!(kept.Values[Name(slot)] is ApplicationDataCompositeValue v) || !(v["access"] is string access)) return null;
+                return new SignIn
+                {
+                    Access = access,
+                    Refresh = v["refresh"] as string ?? "",
+                    Asset = v["asset"] as string ?? "",
+                    UserId = v["user"] as string ?? "",
+                    Username = v["name"] as string ?? "",
+                    IsAdmin = v["admin"] as bool? ?? false,
+                    At = v["at"] as long? ?? 0,
+                };
+            }
+
+            public void Keep(Slot slot, SignIn s)
+            {
+                // One value of its own each: a setting takes 8 KB, and a
+                // composite 64.
+                Set(Name(slot), s == null ? null : new ApplicationDataCompositeValue
+                {
+                    ["access"] = s.Access,
+                    ["refresh"] = s.Refresh,
+                    ["asset"] = s.Asset,
+                    ["user"] = s.UserId,
+                    ["name"] = s.Username,
+                    ["admin"] = s.IsAdmin,
+                    ["at"] = s.At,
+                });
+            }
+
+            private static string Name(Slot slot) => slot == Slot.Main ? "main_sign_in" : "box_sign_in";
+        }
+
         /// <summary>A message for the page (UI thread).</summary>
         private void PostToPage(JsonObject o)
         {
@@ -391,8 +637,10 @@ namespace OnScreen.Xbox
 
         private async void OnWebMessage(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
         {
-            // Only the server's own page drives the shell.
-            if (!IsServerUri(args.Source)) return;
+            // Only the server's own page drives the shell. The one that was
+            // replaced just now may still say that the user signed out.
+            bool late = !IsServerUri(args.Source);
+            if (late && !(Uri.TryCreate(args.Source, UriKind.Absolute, out Uri source) && IsAt(source, lastOrigin))) return;
             JsonObject message;
             string type;
             try
@@ -402,6 +650,13 @@ namespace OnScreen.Xbox
             }
             catch
             {
+                return;
+            }
+            if (late)
+            {
+                if (type != "home" || Json.Text(message, "op") != "signedOut" || Json.IsTrue(message, "rejected")) return;
+                home.SignedOutLate();
+                await SayNotRemovedAsync();
                 return;
             }
             switch (type)
@@ -415,12 +670,18 @@ namespace OnScreen.Xbox
                 case "exit":
                     Application.Current.Exit();
                     break;
+                case "home":
+                    await OnHomeMessageAsync(message);
+                    break;
                 case "changeServer":
+                    page++; // whatever the page still says isn't acted on
                     await native.StopAsync();
+                    home.ForgetServer();
                     settings.Values.Remove(ServerKey);
                     Web.CoreWebView2.Navigate("about:blank");
                     await Task.Yield();
                     ShowPrompt(null);
+                    await SayNotRemovedAsync();
                     break;
                 case "nativeKeys":
                     forwardBack = false;

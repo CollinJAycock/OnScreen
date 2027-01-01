@@ -20,6 +20,7 @@ the console showed is under "Phase 1 results" at the end.
 |---|---|
 | `src/lib/shell.ts` | The page ↔ shell bridge. The shell passes `?shell=xbox&device=…&uhd=…&hdr=…`; the page posts `exit`, `changeServer`, `nativeKeys` and `webKeys` through `window.chrome.webview`, and receives `back` and the controller's keys (`key`, played as key events with their gamepad codes). The API origin is the page's own (`servedOrigin`). |
 | `src/lib/focus/keys.ts` | The controller: Windows' gamepad key codes 195–218 (A = OK, B = Back, X / Y = Subtitles / Audio pickers, bumpers = next / previous, triggers = skip, left stick = D-pad). |
+| `shell/Home.cs`, `src/lib/home.ts` | The box at home (an outpost, docs/outposts-design.md, "Finding it"). The shell finds it, signs in there, keeps both sign-ins and loads the TV app of the server to use; the page says when nothing plays, and when it has renewed its sign-in. A shell that can do this says so with `?home=1`, and that it knows a box with `&known=1`. |
 | `src/lib/gamepad.ts` | The Gamepad API as the same key events, for a PC with a controller; stands down for good once the platform sends gamepad key events itself. |
 | `src/lib/appExit.ts` | B on a first screen: the Exit / Cancel popup; Exit asks the shell to close the app. |
 | `src/lib/device.ts`, `src/lib/platform.ts` | The device name ("Xbox Series X #1a2b") and the display's 4K / HDR, from the shell. |
@@ -119,6 +120,10 @@ ships. Tiles, logos and the splash come in every scale, made from
 On a PC, a UWP app can't reach the PC's own loopback address. To point the
 shell at a server running on the same PC, exempt it once (admin):
 `CheckNetIsolation LoopbackExempt -a -n=OnScreen.OnScreen_d8tnyqrgg61zm`.
+
+`shell/tests` runs the part that finds the box (`Home.cs`) without the app, on
+any Windows PC with the .NET SDK, against two small servers in the test:
+`dotnet run` in that folder.
 
 Known: the Debug configuration crashes at start on this PC (an unhandled .NET
 exception before the app's own code runs, likely its debug runtime set-up);

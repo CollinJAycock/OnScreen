@@ -17,6 +17,7 @@
 
 import { api, type RefreshOutcome } from './api/client';
 import type { NotificationEvent } from './api/types';
+import { beforeRequest } from './serverProof';
 
 export const PROGRESS_UPDATED_EVENT = 'progress.updated';
 export const PLAYBACK_TRANSFER_EVENT = 'playback.transfer';
@@ -189,6 +190,9 @@ export interface EventStreamDeps {
   /** False when the browser knows there is no network (navigator.onLine). */
   online(): boolean;
   now(): number;
+  /** What to wait for before a dial: the box at home proves itself, since the
+   *  URL has the asset token (lib/serverProof). null: nothing. */
+  proof?(): Promise<void> | null;
   connect(url: string): EventSourceLike;
   setTimer(fn: () => void, ms: number): unknown;
   clearTimer(handle: unknown): void;
@@ -321,6 +325,24 @@ export class EventStream {
       this.stop();
       return;
     }
+    const proof = this.deps.proof?.();
+    if (proof) {
+      const gen = this.gen;
+      const wanted = () => this.running && gen === this.gen && !this.source;
+      proof.then(
+        () => {
+          if (wanted()) this.open(origin, tok);
+        },
+        () => {
+          if (wanted()) this.scheduleReconnect();
+        },
+      );
+      return;
+    }
+    this.open(origin, tok);
+  }
+
+  private open(origin: string, tok: string): void {
     this.dialedToken = tok;
     this.openedAt = null;
     let es: EventSourceLike;
@@ -425,6 +447,7 @@ export const events = new EventStream({
   refresh: () => api.refreshTokensOutcome(),
   online: () => typeof navigator === 'undefined' || navigator.onLine !== false,
   now: () => Date.now(),
+  proof: () => beforeRequest(),
   connect: (url) => new EventSource(url) as unknown as EventSourceLike,
   setTimer: (fn, ms) => setTimeout(fn, ms),
   clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),

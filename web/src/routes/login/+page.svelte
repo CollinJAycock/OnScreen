@@ -60,7 +60,9 @@
     // Signed out because the browser sent the sign-in cookie twice (another
     // app on this host or domain set one): signing in again won't stick until
     // the cookies are cleared, so say that rather than nothing.
-    if (takeAuthNotice() === 'cookie_conflict') error = t('login.cookieConflict');
+    const notice = takeAuthNotice();
+    if (notice === 'cookie_conflict') error = t('login.cookieConflict');
+    if (notice === 'sign_in_kept') error = t('login.signInKept');
     // Redirect to setup if no users exist yet.
     try {
       const status = await authApi.setupStatus();

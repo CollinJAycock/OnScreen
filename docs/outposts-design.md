@@ -285,6 +285,79 @@ which devices have reached it, and the box's own if it knows it.
    session that was opened with a profile's PIN can't approve codes. So the app signs in on the
    box with the account that it was signed in with, and the PIN is asked for there again.
 
+**The desktop app and the Xbox app** have a native part around a web page, and that part does
+the finding: it asks for the proof, signs in on the box, keeps both sign-ins and says which
+server the page shows. The page says when it can change, since only the page knows whether
+something plays.
+
+- Only one of the two ever renews a sign-in, because two uses of one refresh token end all of
+  somebody's sessions: the page renews the one of the server that it shows, and the native part
+  the main server's while the box is shown. When the answer to a renewal is lost, the native
+  part tries again for up to 90 seconds: for two minutes the server only refuses a token that was
+  used already, and later that ends all of somebody's sessions. After that the sign-in isn't used
+  again, also not after a restart, and people sign in on the main server anew. A proxy's 502, 503
+  or 504 is no answer either. The app doesn't start a renewal while it closes, or while the Xbox
+  suspends it. That a computer is going to sleep, the desktop app doesn't know.
+- **In the desktop app** the page is part of the app and talks to a server by its address. So a
+  change is a reload with another address and the other sign-in, both of which stay in the
+  system's keychain (`clients/desktop/src-tauri/src/home.rs`, `web/src/lib/home.ts`).
+- **On the Xbox, and in the desktop app's TV mode,** the page comes from the server. A page of
+  `https://main` can't ask `http://192.168.1.20` anything, and each has a storage of its own. So
+  a change loads the other server's page, which gets its sign-in from the native part, in a
+  message and never in an address, and says when it has renewed it
+  (`clients/xbox/shell/Home.cs`, `clients/desktop/src-tauri/src/tv_home.rs`, and
+  `clients/xbox/src/lib/home.ts` for the page). The two pages may be of different versions. The
+  shell offers what it can do, and to a page or a shell that doesn't know it nothing changes.
+- **One person at a time:** when somebody else signs in on one of the two servers, or opens a
+  child's profile with its PIN, the sign-in on the other is dropped. So there is no parent's
+  account left to end up in.
+- **Without a sign-in** the app still knows the box: its id, its key and its addresses, but no
+  token. A PIN's session ends after an hour, and people sign out, and either can happen without
+  internet. When the main server gives no answer then and the box proves itself, the app opens
+  the box's sign-in page. There one can sign in if the password was entered on that box before,
+  while it was online: it can't check another one alone. As the app signs in by itself, that is
+  often not so. So before somebody signs out on the box, or switches to a profile with its PIN,
+  while the main server gives no answer, the app says what that means, and Cancel is chosen. As
+  long as nobody has signed in there, the app goes back once the main server answers. Only
+  "Change server" makes it forget the box, or the main server saying that there is none.
+- **Is the main server there?** Its own answer says yes, and no answer or a proxy's 502 to 504 says
+  no. Anything else is unclear to the native part, which knows neither a home's own certificates
+  nor how to pass for a browser: a TLS error or somebody else's page may be a server that the web
+  view reaches, or a router that answers for everybody while the internet is down. Then the app
+  starts on the main server and believes the page, which asks a second time before it leaves for
+  the box. The way back is the same: the desktop app's page asks the main server itself, every 15
+  seconds; the TV app's page can't, so now and then the app opens the main server's page (in TV
+  mode the desktop UI) to find out, after half a minute and then less and less often, at least
+  every 10 minutes. With such a certificate the native part can't sign in on the box by itself
+  either, so there the app stays on the main server.
+- **A box that says nothing any more** (its plug was pulled) is left when a request has had no
+  answer for 3 seconds and it doesn't prove itself within 3 more, but only if the main server is
+  there. The main server is left when a request got no answer and it doesn't say within 3 seconds
+  that it is there; if it does, the app moves to the box the next time that the user is on Home. It
+  looks for the box again every 5 minutes. A film, a channel or music isn't interrupted as long as
+  it goes on; music that has had nothing to play for 20 seconds doesn't count any more. A paused
+  queue, an open book or a form that somebody has typed into keep the app where it is only as long
+  as that server answers. Who is signed in on the box alone, with a child's profile for
+  example, comes to the main server's sign-in page then, and is back on the box within half a
+  minute after it answers again.
+- **The box proves itself again** before the app sends it a token, at most 10 seconds after the
+  last time: a laptop wakes up in another network, where somebody else's device has the address.
+  That goes for the requests of the page and of the native part, for the event stream, for every
+  request of the desktop app's own music player, and for the playlists and segments of a film
+  that comes in pieces (HLS). What the web view loads by itself can't be asked first. When the
+  page notices that it slept or that the network changed, it takes the pictures that aren't
+  there yet out of the page until the box has proven itself. What remains, and can reach another
+  device at that address:
+  - a film, an audiobook, or music outside the desktop app's own player, that the web view plays
+    from the file itself: it goes on asking for the next part of the file;
+  - pictures that the page adds just then, and those that are a background (the large picture
+    behind a title, the previews in the seek bar);
+  - whatever the web view asks for before the page has noticed: up to 2 seconds after waking up.
+
+  These requests have a token in their address. It is good for a day at most, for the pictures,
+  the streams and the notifications of this person on this box, and changes nothing there. The
+  sign-in itself is never in them.
+
 **When a device can't reach the box** it isn't worse off than without one, but has nothing when
 the internet is down. So it isn't kept quiet: a device that is in the same home and gets no
 answer says so, and the page of the box names it. Whether it is in the same home shows by the

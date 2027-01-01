@@ -600,6 +600,7 @@
   "native.server.intro": "此桌面应用连接的 OnScreen 服务器。仅保存在此设备上，不会同步到服务器。",
   "native.server.desktopOnly": "此页面仅在 OnScreen 桌面客户端中有意义。",
   "native.server.connectedTo": "已连接到",
+  "native.server.atHome": "正在通过家中的设备 {name} 播放。设备上没有的内容来自您的服务器。",
   "native.server.switchHint": "要切换服务器，请输入新地址，例如 {example1} 或 {example2}。在做出任何更改前会先进行测试。切换到其他服务器会退出当前服务器的登录。",
   "native.server.saveReconnect": "保存并重新连接",
   "native.server.backToSignIn": "返回登录",

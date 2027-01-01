@@ -338,6 +338,16 @@ fn stream_agent(read_poll: Duration) -> ureq::Agent {
         .new_agent()
 }
 
+type MayAsk = Box<dyn Fn(&str) -> bool + Send + Sync>;
+static MAY_ASK: std::sync::OnceLock<MayAsk> = std::sync::OnceLock::new();
+
+/// Set once, when the app starts: whether the server at a URL may be asked now.
+/// The box at home proves itself first (home.rs), since a track goes on asking
+/// after the computer slept, with the token, and maybe in another network.
+pub fn ask_before_requests(may_ask: impl Fn(&str) -> bool + Send + Sync + 'static) {
+    let _ = MAY_ASK.set(Box::new(may_ask));
+}
+
 /// GET `url`, from byte `range_from` on when given. Each attempt's
 /// response headers get one STREAM_READ_POLL; a slow server (a disk
 /// spinning up) is retried until STREAM_STALL_BUDGET has passed, and
@@ -349,10 +359,30 @@ fn get_stream(
     range_from: Option<u64>,
     stop: &AtomicBool,
 ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    get_stream_if(agent, url, bearer, range_from, stop, |url| MAY_ASK.get().is_none_or(|may| may(url)))
+}
+
+fn get_stream_if(
+    agent: &ureq::Agent,
+    url: &str,
+    bearer: Option<&str>,
+    range_from: Option<u64>,
+    stop: &AtomicBool,
+    may_ask: impl Fn(&str) -> bool,
+) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
     let started = Instant::now();
     loop {
         if stop.load(Ordering::Acquire) {
             return Err(stopped_error().into());
+        }
+        // Before every request, also a repeated one. A network that is only
+        // coming back gets as much time as a slow server.
+        if !may_ask(url) {
+            if started.elapsed() < STREAM_STALL_BUDGET {
+                sleep_unless_stopped(Duration::from_millis(500), stop);
+                continue;
+            }
+            return Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "the box at home isn't at its address").into());
         }
         let mut req = agent.get(url);
         if let Some(t) = bearer {
@@ -1191,17 +1221,60 @@ pub fn audio_state() -> Result<PlaybackStatus, String> {
 
 #[tauri::command]
 pub async fn stop_audio() -> Result<(), String> {
-    // A stop is the newest call for both slots: it supersedes any play,
-    // seek or preload still fetching, so none of them installs after it.
+    off_main_thread(begin_stop()).await
+}
+
+/// A stop is the newest call for both slots from here on: it supersedes any
+/// play, seek or preload still fetching, so none of them installs after it. The
+/// stop itself is what this returns.
+fn begin_stop() -> impl FnOnce() -> Result<(), String> + Send + 'static {
     let current_gen = CURRENT_GEN.begin();
     let preload_gen = PRELOAD_GEN.begin();
-    off_main_thread(move || {
+    move || {
         let result = stop_now(&current_gen, &preload_gen);
         CURRENT_GEN.end(&current_gen);
         PRELOAD_GEN.end(&preload_gen);
         result
-    })
-    .await
+    }
+}
+
+/// The window has a new page: the player of the old one is gone, whatever took
+/// it away (a sign-out, a change of server, F5), and it had no chance to stop
+/// the engine. Without this a track went on with nobody signed in and nothing
+/// to stop it with, or began again when its server was back. What the new page
+/// plays comes later, and isn't stopped by this.
+pub fn stop_for_new_page() {
+    let stop = begin_stop();
+    std::thread::spawn(move || {
+        if let Err(e) = stop() {
+            eprintln!("{e}");
+        }
+    });
+}
+
+/// How long the engine's position is watched.
+const SOUNDS_WAIT: Duration = Duration::from_millis(1000);
+
+/// Whether music plays and gets on. Its position moves only with real samples:
+/// not when it is paused, and not when its server gives none any more. For the
+/// page in a minimised window, whose own clock runs once a minute there.
+#[tauri::command]
+pub async fn audio_sounds() -> Result<bool, String> {
+    off_main_thread(|| gets_on(audio_state, SOUNDS_WAIT)).await
+}
+
+fn gets_on(state: impl Fn() -> Result<PlaybackStatus, String>, wait: Duration) -> Result<bool, String> {
+    let before = state()?;
+    if !before.playing || before.paused {
+        return Ok(false);
+    }
+    // Between two tracks: the page starts the next one when it hears of it.
+    if before.ended {
+        return Ok(true);
+    }
+    std::thread::sleep(wait);
+    let now = state()?;
+    Ok(now.playing && (now.ended || now.position_ms != before.position_ms || now.source_url != before.source_url))
 }
 
 fn stop_now(current_gen: &AtomicBool, preload_gen: &AtomicBool) -> Result<(), String> {
@@ -1301,7 +1374,8 @@ pub fn audio_resume() -> Result<(), String> {
 /// content, malicious dev-tools eval) could call the IPC with
 /// `https://attacker.example/...` and exfiltrate the bearer to any
 /// host. We reject anything whose host or scheme doesn't match the
-/// configured server URL.
+/// server that the page shows: the configured one, or the box at home
+/// that belongs to it (home.rs).
 ///
 /// First-run state (no server URL configured) rejects all play
 /// requests — the frontend can't reach a state where it has a track
@@ -1312,14 +1386,11 @@ pub(crate) fn enforce_url_origin<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     url: &str,
 ) -> Result<(), String> {
-    use tauri_plugin_store::StoreExt;
+    use tauri::Manager;
     let parsed = url::Url::parse(url).map_err(|e| format!("audio: invalid URL: {e}"))?;
-    let store = app
-        .store(crate::STORE_FILE)
-        .map_err(|e| format!("audio: open store: {e}"))?;
-    let server_str = store
-        .get(crate::KEY_SERVER_URL)
-        .and_then(|v| v.as_str().map(String::from))
+    let server_str = app
+        .state::<crate::AppHome>()
+        .active_server()
         .ok_or_else(|| "audio: no server URL configured".to_string())?;
     let server = url::Url::parse(&server_str)
         .map_err(|e| format!("audio: stored server URL invalid: {e}"))?;
@@ -1332,6 +1403,10 @@ pub(crate) fn enforce_url_origin<R: tauri::Runtime>(
             parsed.host_str().unwrap_or("?"),
             server.host_str().unwrap_or("?"),
         ));
+    }
+    // The box at home, after the computer slept: maybe somebody else's device.
+    if !app.state::<crate::AppHome>().may_ask(url) {
+        return Err("audio: the box at home isn't at its address any more".into());
     }
     Ok(())
 }
@@ -3550,6 +3625,78 @@ mod tests {
 
     // Response headers slower than one read poll (a disk spinning up)
     // are retried rather than failing the play.
+    fn status(playing: bool, paused: bool, ended: bool, position_ms: u64) -> PlaybackStatus {
+        PlaybackStatus { playing, paused, ended, position_ms, source_url: None, sample_rate_hz: None, bit_depth: None, channels: None }
+    }
+
+    // What the page of a minimised window goes by: the position moves or it
+    // doesn't, whatever the engine says about itself.
+    #[test]
+    fn music_gets_on_when_its_position_moves() {
+        let watch = |before: (bool, bool, bool, u64), after: (bool, bool, bool, u64)| {
+            let asked = std::cell::Cell::new(0);
+            let state = || {
+                let (p, z, e, at) = if asked.replace(asked.get() + 1) == 0 { before } else { after };
+                Ok(status(p, z, e, at))
+            };
+            gets_on(state, Duration::ZERO).unwrap()
+        };
+        assert!(watch((true, false, false, 5_000), (true, false, false, 6_000)));
+        assert!(!watch((true, false, false, 5_000), (true, false, false, 5_000)), "its server gives nothing any more");
+        assert!(!watch((true, true, false, 5_000), (true, true, false, 5_000)), "paused");
+        assert!(!watch((false, false, false, 0), (false, false, false, 0)));
+        assert!(watch((true, false, true, 9_000), (true, false, true, 9_000)), "between two tracks");
+    }
+
+    // The page of the player is gone: a play that is still fetching is called
+    // off, and what the next page plays isn't.
+    #[test]
+    fn a_new_page_stops_what_the_old_one_played() {
+        let theirs = CURRENT_GEN.begin();
+        let next = PRELOAD_GEN.begin();
+        stop_for_new_page();
+        assert!(theirs.load(Ordering::Acquire) && next.load(Ordering::Acquire), "at once, and not when the thread gets to it");
+        let mine = CURRENT_GEN.begin();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!mine.load(Ordering::Acquire));
+        CURRENT_GEN.end(&mine);
+    }
+
+    // The box at home, after the laptop slept: every request asks first, the
+    // repeated ones too, and none goes out before the answer is yes.
+    #[test]
+    fn no_request_goes_to_a_server_that_may_not_be_asked() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/media/stream/test", listener.local_addr().unwrap());
+        let seen = Arc::new(AtomicBool::new(false));
+        let server_seen = seen.clone();
+        std::thread::spawn(move || {
+            for mut conn in listener.incoming().flatten() {
+                read_request_head(&mut conn);
+                server_seen.store(true, Ordering::Release);
+                let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            }
+        });
+        let agent = stream_agent(Duration::from_secs(2));
+        let stop = AtomicBool::new(false);
+        let asked = std::cell::Cell::new(0);
+        let resp = get_stream_if(&agent, &url, Some("token"), Some(7), &stop, |u| {
+            assert_eq!(u, url);
+            assert!(!seen.load(Ordering::Acquire));
+            asked.set(asked.get() + 1);
+            asked.get() == 3
+        });
+        assert_eq!((resp.unwrap().status().as_u16(), asked.get()), (200, 3));
+        // Stopped meanwhile: it doesn't go on asking.
+        seen.store(false, Ordering::Release);
+        let no = get_stream_if(&agent, &url, Some("token"), None, &stop, |_| {
+            stop.store(true, Ordering::Release);
+            false
+        });
+        assert!(no.is_err() && !seen.load(Ordering::Acquire));
+    }
+
     #[test]
     fn slow_response_headers_are_retried() {
         use std::io::Write;

@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Runs ../Home.cs on a PC, against two small servers in the same process: the
+    UWP app itself can't be tested without a console or its own window.
+
+      dotnet run (in this folder)
+
+    No test framework: nothing to restore but the Windows types.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <RootNamespace>OnScreen.Xbox.Tests</RootNamespace>
+    <!-- As the app has it, so nothing newer gets into Home.cs. -->
+    <LangVersion>7.3</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Home.cs" Link="Home.cs" />
+  </ItemGroup>
+</Project>

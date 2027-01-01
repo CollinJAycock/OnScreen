@@ -58,7 +58,8 @@ export function errorText(e: unknown): string {
   return String(e);
 }
 
-function isOnScreenCapabilities(body: unknown): boolean {
+/** An OnScreen server's own answer about itself, and not a router's or a proxy's. */
+export function isOnScreenCapabilities(body: unknown): boolean {
   const server = (body as { data?: { server?: unknown } } | null)?.data?.server;
   return typeof server === 'object' && server !== null;
 }
