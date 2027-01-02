@@ -1101,7 +1101,7 @@ Back up the database first (see [Database backups](#database-backups)).
     for them yet.
 
 Coming from v3.1.x, follow the v3.1.x → v3.2.0 steps below as well, with the
-v3.3 image: migrations 00068 to 00078 run then, and you can't go back past v3.2.
+v3.3 image: migrations 00068 to 00084 run then, and you can't go back past v3.2.
 
 ### v3.2.0 → v3.2.1
 

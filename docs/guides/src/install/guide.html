@@ -149,7 +149,7 @@
     <p><strong>Audience:</strong> people who install, configure and run an OnScreen server.</p>
     <p><strong>Covers:</strong> the Go server and its transcode workers, PostgreSQL and Valkey, the web admin pages, and the settings the TV, phone, Roku, Xbox and desktop apps depend on.</p>
     <p><strong>Written:</strong> October 2026, against the v2.6 release candidate, and updated since. Where a setting is described as &ldquo;new in v2.6&rdquo; it does not exist in v2.5.x.</p>
-    <p><strong>Updated:</strong> December 2026 for v3.3: installing with an ordinary database role (<a href="#s2-2">2.2</a>, <a href="#s3-4">3.4</a>), Dolby Vision (<a href="#s6-10">6.10</a>), night mode and video speed (<a href="#s6-11">6.11</a>) and upgrading (<a href="#s10-3">10.3</a>). Earlier in December, for v3.2: subtitles by language, two-factor, backup downloads, sign-in caps, RTMP, object storage, linked media, <code>NODE_ID</code> and the missing-art task. The rest was written for v2.6; <a href="https://github.com/CollinJAycock/OnScreen/blob/main/CHANGELOG.md">CHANGELOG.md</a> and <code>docs/deployment.md</code> cover every release since.</p>
+    <p><strong>Updated:</strong> January 2027 for v3.3: linked servers (<a href="#s4-9">4.9</a>), outposts (<a href="#s4-10">4.10</a>), installing with an ordinary database role (<a href="#s2-2">2.2</a>, <a href="#s3-4">3.4</a>), Dolby Vision (<a href="#s6-10">6.10</a>), night mode and video speed (<a href="#s6-11">6.11</a>) and upgrading (<a href="#s10-3">10.3</a>). Earlier in December, for v3.2: subtitles by language, two-factor, backup downloads, sign-in caps, RTMP, object storage, linked media, <code>NODE_ID</code> and the missing-art task. The rest was written for v2.6; <a href="https://github.com/CollinJAycock/OnScreen/blob/main/CHANGELOG.md">CHANGELOG.md</a> and <code>docs/deployment.md</code> cover every release since.</p>
     <p class="small">Screens in this guide come from a development server; names and addresses in them are placeholders.</p>
   </div>
 </section>
@@ -193,6 +193,8 @@
         <li><a href="#s4-6"><span class="n">4.6</span>Automatic router port mapping</a></li>
         <li><a href="#s4-7"><span class="n">4.7</span>The home network and the internet limit</a></li>
         <li><a href="#s4-8"><span class="n">4.8</span>LAN discovery and CORS</a></li>
+        <li><a href="#s4-9"><span class="n">4.9</span>Linked servers</a></li>
+        <li><a href="#s4-10"><span class="n">4.10</span>Outposts</a></li>
       </ol></li>
     <li><a href="#ch5"><span class="n">5</span>Libraries</a>
       <ol>
@@ -297,7 +299,7 @@
   <tr><td>PostgreSQL</td><td>16 or newer</td><td>The first migration creates the <code>pg_trgm</code>, <code>pgcrypto</code> and <code>unaccent</code> extensions, which ship with PostgreSQL.</td></tr>
   <tr><td>Valkey or Redis</td><td>7 or newer</td><td>Sessions, job queue, rate limiting.</td></tr>
   <tr><td>FFmpeg (+ ffprobe)</td><td>latest stable</td><td>Bundled in the Docker images and the Windows packages; the Linux tarball uses the distribution's FFmpeg.</td></tr>
-  <tr><td>Go</td><td>1.26+</td><td>Only to build from source.</td></tr>
+  <tr><td>Go</td><td>1.27+</td><td>Only to build from source.</td></tr>
   <tr><td>Node.js</td><td>26+</td><td>Only to build the web app from source.</td></tr>
   <tr><td>goose</td><td>v3</td><td>Migration runner. Bundled in the Docker image; the server binary can also apply migrations itself (<code>server migrate</code>).</td></tr>
 </table>
@@ -335,7 +337,7 @@
   <li><strong>Android TV / Google TV and Fire TV</strong>, <strong>Android phone</strong>, <strong>Samsung (Tizen)</strong>, <strong>LG (webOS)</strong>, <strong>Roku</strong>, <strong>Xbox</strong> (a shell over the TV web app the server serves at <code>/tvapp/</code>) the <strong>desktop</strong> app (Windows and Linux) and an add-on for <strong>Kodi</strong>.</li>
   <li><strong><code>onscreen-cli</code></strong>: a terminal client that browses a server and plays through mpv.</li>
 </ul>
-<p>TV apps sign in by showing a pairing code that a signed-in user claims from the web app or phone. Since v2.6 every app plays the server's play decision (<a href="#s6-1">6.1</a>), so the admin settings in this guide apply on all of them.</p>
+<p>TV apps sign in by showing a pairing code that a signed-in user claims from the web app or phone. Since v2.6 every app plays the server's play decision (<a href="#s6-1">6.1</a>), so the admin settings in this guide apply on all of them. If a household has an outpost (<a href="#s4-10">4.10</a>), the apps find it by themselves.</p>
 
 <!-- ═══════════════════════════ 2 INSTALLATION ═══════════════════════════ -->
 <h1 class="chapter" id="ch2"><span class="num">2</span>Installation</h1>
@@ -664,6 +666,10 @@ WantedBy=multi-user.target</code></pre>
   <tr><td><code>SERVER_NAME</code></td><td><code>OnScreen</code></td><td>Name shown in LAN discovery and capability responses.</td></tr>
   <tr><td><code>DISCOVERY_ENABLED</code></td><td><code>true</code></td><td>Answer LAN auto-discovery broadcasts.</td></tr>
   <tr><td><code>DISCOVERY_PORT</code></td><td><code>7368</code></td><td>UDP port for LAN discovery.</td></tr>
+  <tr><td><code>LINK_LISTEN_ADDR</code></td><td><code>:7369</code></td><td>Where the servers of other homes connect. Nothing listens until you turn on linked servers and &ldquo;Let other servers connect here&rdquo; (<a href="#s4-9">4.9</a>).</td></tr>
+  <tr><td><code>NODE_ADDRESS</code></td><td>(found out)</td><td>Only with more than one server node, or with workers that can't reach the media folders, if they can't find this node: its address for them, as <code>host</code> or <code>host:port</code>.</td></tr>
+  <tr><td><code>OUTPOST</code></td><td><code>false</code></td><td>Makes a new, empty server an outpost of another one (<a href="#s4-10">4.10</a>).</td></tr>
+  <tr><td><code>KEEP_PATH</code></td><td><code>CACHE_PATH/kept</code></td><td>On an outpost: where it keeps the titles that were picked. Needs a big disk.</td></tr>
   <tr><td><code>TZ</code></td><td>host zone (images: UTC)</td><td>Household time zone for parental watch limits, e.g. <code>America/Chicago</code>. Settings &#9656; System &#9656; Time zone overrides it.</td></tr>
   <tr><td><code>RETAIN_MONTHS</code></td><td><code>24</code></td><td>Months of watch history to keep.</td></tr>
 </table>
@@ -815,6 +821,7 @@ docker compose start server</code></pre>
   <tr><td><code>7073/tcp</code></td><td><code>WORKER_ADDR</code></td><td>Standalone worker segment server</td><td>Reachable from the server; needs the <code>SECRET_KEY</code> bearer.</td></tr>
   <tr><td><code>7074/tcp</code></td><td><code>WORKER_HEALTH_ADDR</code></td><td>Worker health checks</td><td>Private.</td></tr>
   <tr><td><code>7368/udp</code></td><td><code>DISCOVERY_PORT</code></td><td>LAN auto-discovery</td><td>LAN only; disable on untrusted segments.</td></tr>
+  <tr><td><code>7369/tcp</code></td><td><code>LINK_LISTEN_ADDR</code></td><td>Linked servers and outposts</td><td>Closed until you turn it on, and not needed if they connect through the web address (<a href="#s4-9">4.9</a>). It lets in linked servers only.</td></tr>
 </table>
 
 <h2 id="s4-2"><span class="num">4.2</span>Reverse proxy</h2>
@@ -907,6 +914,61 @@ server {
 <h2 id="s4-8"><span class="num">4.8</span>LAN discovery and CORS</h2>
 <p>The server answers LAN discovery on UDP 7368 so apps can find it. It replies only to loopback, private and link-local senders, with the server name, machine ID and version, unauthenticated. Turn it off with <code>DISCOVERY_ENABLED=false</code> (or in Settings &#9656; System) on untrusted networks.</p>
 <p><strong>CORS allowed origins</strong> (Settings &#9656; General &#9656; Server) controls cross-origin browser access to the API. The TV and desktop apps' origins are always allowed and don't need to be listed. The list is read at startup.</p>
+
+<h2 id="s4-9"><span class="num">4.9</span>Linked servers</h2>
+<div class="new v33"><p>Your server can be linked with an OnScreen server in another home. They stay two servers, each with its own accounts and libraries; you choose which of your libraries the other home sees, and they do the same. It is off until you turn it on under Settings &#9656; General &#9656; Linked Servers.</p></div>
+<figure class="short"><img src="img/settings-linked-servers.jpg" alt="Linked servers settings page"><figcaption><b>Figure 4-2.</b> Settings &#9656; General &#9656; Linked Servers, connecting through the web address.</figcaption></figure>
+<p>Only one of the two homes has to be reachable. The other one connects out, and everything runs over that connection in both directions, encrypted from one server to the other with post-quantum encryption. There is no VPN. There are two ways to be reachable, and you can use both:</p>
+<ul>
+  <li><strong>Through the web address.</strong> If people already open your server at an address like <code>https://films.example.net</code>, tick <em>Through this server's web address</em>. There is nothing to open in the router. It works behind a reverse proxy or a Cloudflare Tunnel that passes WebSockets on; Cloudflare and Caddy do so by themselves, for nginx see <a href="#s4-2">4.2</a>. The address needs a valid certificate with its chain (<code>fullchain.pem</code>), and <code>/link/connect</code> must not ask for another sign-in, such as Cloudflare Access.</li>
+  <li><strong>On port 7369.</strong> Faster, because nothing is in between. Publish the port in Docker (<code>"7369:7369"</code>) and forward it in the router, or tick <em>Ask my router to open the port automatically</em>, which needs host networking as in <a href="#s4-6">4.6</a>. Enter your public address, or a dynamic DNS name if it changes.</li>
+</ul>
+<h3>Linking two servers</h3>
+<ol>
+  <li>Turn linked servers on at both, and give each a name. At one of them, also tick <em>Let other servers connect here</em>.</li>
+  <li>On that one, <strong>Create an invite</strong> and send the code to the other admin, in a message only they can read.</li>
+  <li>The other admin pastes it under <em>Use a code you were sent</em>.</li>
+  <li>Approve them on your page. Compare the fingerprints, for example on the phone.</li>
+  <li>Each admin picks what to share: movie, show, anime, cartoon and music libraries, if you like only up to a rating or without titles that have certain labels. The other admin adds the libraries they want, and gives their own users access.</li>
+</ol>
+<p>The titles then show up in the other home's rows, search and libraries, marked with your server's name, and play in every app except the one for Fire TV, where a store rule doesn't allow it. Neither your users nor your folders or labels are sent.</p>
+<h3>What it costs you</h3>
+<p>What they play comes over your upload. On the page of the other server you set how many of its viewers may watch at once, for how many of them your server converts a title that is too much for the line (2 each unless you change it), and how fast it sends to all of them together. You see them in Now Playing under the other server's name, without learning who it is, and can stop them there. For each library you can turn converting off and allow downloads.</p>
+
+<h2 id="s4-10"><span class="num">4.10</span>Outposts</h2>
+<div class="new v33"><p>An outpost is a small OnScreen server in the home of people who have accounts on yours. They sign in there as they do on your server and see the same titles. What one of them picks for it is copied to its own disk, and that plays without internet too; everything else comes from your server. It is built on linked servers, and nothing has to be opened in their router.</p></div>
+<figure class="short"><img src="img/settings-outposts.jpg" alt="Outposts part of the linked servers page"><figcaption><b>Figure 4-3.</b> Outposts, at the bottom of the same page. A setup code that hasn't been used yet can be withdrawn.</figcaption></figure>
+<h3>On your server</h3>
+<ol>
+  <li>Turn on linked servers and <em>Let other servers connect here</em> (<a href="#s4-9">4.9</a>).</li>
+  <li>Under <strong>Outposts</strong>, tick the accounts of the household and say who looks after the box. Profiles come with their account. Better not an admin's: passwords are typed on a box in somebody else's home.</li>
+  <li><strong>Create a setup code</strong> and send it to them as you would a password. It works once, for 24 hours.</li>
+</ol>
+<p>Afterwards, <em>Change</em> has the libraries the box may keep files from, and after how many days without contact it stops playing (60). Below the list you can limit how fast files are copied to all outposts together.</p>
+<h3>In their home</h3>
+<p>A small PC or a Raspberry Pi 5 is enough, with 64-bit Linux and Docker Compose 2.23.1 or later. Use a new, empty server, never one that is in use. Put <code>docker-compose.outpost.yml</code> from the <code>docker</code> folder of the repository in an empty folder, with an <code>.env</code> beside it:</p>
+<pre><code>cat &gt; .env &lt;&lt;EOF
+DB_PASS=$(openssl rand -hex 24)
+SECRET_KEY=$(openssl rand -hex 32)
+TZ=America/Chicago
+EOF
+docker compose -f docker-compose.outpost.yml up -d</code></pre>
+<ol>
+  <li>Open <code>http://&lt;address of the box&gt;:7070</code> on the same network and paste the code. A minute later the household can sign in there.</li>
+  <li><strong>Open the same address on a phone,</strong> on the same Wi-Fi. If nothing answers, it is most often the firewall of the box: on Ubuntu, for example, <code>sudo ufw allow from 192.168.1.0/24 to any port 7070 proto tcp</code>. Guest Wi-Fi and &ldquo;client isolation&rdquo; keep devices apart as well.</li>
+  <li>Whoever looks after the box picks what it keeps with <strong>Keep at home</strong>, on the page of a film, show, season, episode or album, or in a library's &#8943; menu. On your server the same account has <strong>Keep on</strong> and the name of the box, also for playlists. Nothing is copied that nobody picked, and only what is taken off the list is ever deleted.</li>
+</ol>
+<p>Originals are big: 1 TB takes about 3 hours on your own network and almost 5 days over an upload of 20 Mbit/s. So set the box up at your place, pick, let it copy, and carry it home then.</p>
+<h3>Good to know</h3>
+<ul>
+  <li><strong>The apps find the box by themselves</strong> and use it at home, and your server everywhere else, from the versions that come with v3.3. In a browser, open its address. If a device is at home and can't reach the box, the page <strong>At home</strong> on the box names it. With Docker Desktop, where the box can't tell its own address, whoever looks after it has to open it once, signed in, at the address of the computer.</li>
+  <li><strong>If the box falls silent during a film,</strong> the film plays on from its buffer for up to a minute or so and then stops. Back on the home screen, the app uses your server, and the film goes on from about where the box was last heard.</li>
+  <li><strong>Watch progress, marks, ratings, favorites and playlists</strong> are the same on both, whichever was used, and are put together after an outage.</li>
+  <li><strong>Without internet,</strong> a password works on the box only if it was entered there before. The apps are signed in already.</li>
+  <li><strong>Lost or stolen:</strong> remove the outpost on your server, and have the household change their passwords. The files on it aren't encrypted.</li>
+  <li><strong>Updating:</strong> your own server first, then <code>docker compose -f docker-compose.outpost.yml pull</code> and <code>up -d</code> on the box. It needs no backups: a new one gets everything again.</li>
+</ul>
+<p>More on the disk, slow lines and signing in is in <code>docs/outposts.md</code>.</p>
 
 <!-- ═══════════════════════════ 5 LIBRARIES ═══════════════════════════ -->
 <h1 class="chapter" id="ch5"><span class="num">5</span>Libraries</h1>
@@ -1253,6 +1315,7 @@ Audiobooks/Book.m4b                              a single-file book</code></pre>
   <li>Set a strong <code>DB_PASS</code>.</li>
   <li>Behind a reverse proxy, forward <code>X-Forwarded-For</code>/<code>-Proto</code> on every route and set <code>TRUSTED_PROXIES</code> to the proxy.</li>
   <li>Before turning on automatic port mapping: HTTPS, two-factor sign-in for every admin, and a test from outside. Prefer a VPN when you don't need the server open to the internet.</li>
+  <li>Link only with servers of people you trust: what you share with one can be watched by everybody its admin lets in. Send invites and setup codes as you would a password, and don't put an admin's account in an outpost's household.</li>
   <li>Use an SMTP relay with TLS (port 465 or STARTTLS): cleartext to a remote relay is refused.</li>
   <li>Disable LAN discovery on untrusted networks; leave LDAP <em>skip TLS verify</em> off.</li>
   <li>Allow a notification agent to reach private addresses only for a self-hosted ntfy/Gotify on your LAN.</li>
@@ -1430,11 +1493,14 @@ dropdb -U postgres onscreen &amp;&amp; createdb -U postgres -O onscreen onscreen
   <li><strong>Update the apps</strong> as their stores offer it. Xbox and Steam Deck TV mode get their screens from the server.</li>
 </ol>
 <h3>To v3.3</h3>
-<p>From v3.2 there are no migrations and nothing you have to change, and you can go back to v3.2.1 if you need to, except with the Windows installer's full server.</p>
+<p>From v3.2 there are nine small migrations, which take a moment, and nothing you have to change. You can go back to v3.2.1 if you need to, except with the Windows installer's full server. Keep a backup from before the update for that: v3.2.1 refuses one made by v3.3.</p>
 <ul>
   <li><strong>Windows installer:</strong> run the new one over the old. If its full server never came up, as in every version before, uninstall it first, answer Yes to deleting its data, which is still empty, and give any other PostgreSQL on the PC another port than 5432. If it uses a PostgreSQL of your own, have that running.</li>
   <li><strong>Before you update,</strong> copy the nightly backups out of the container if nothing is mounted at <code>/var/backups/onscreen</code>, as with <code>docker-compose.truenas.yml</code>, <code>docker-compose.ha.yml</code> and the Compose file in this guide until now (<a href="#s10-2">10.2</a>). Updating deletes them, and so does adding a mount, because either replaces the container.</li>
   <li><strong>In a Compose file of your own,</strong> or one copied from an earlier version of this guide, add <code>restart: unless-stopped</code> to <code>postgres</code> and <code>valkey</code>. Without it they stay off after a reboot, and OnScreen with them.</li>
+  <li><strong>Scan the libraries</strong> afterwards. The first full scan takes apart entries that older versions have mixed up, such as two albums with one title.</li>
+  <li><strong>Missing files are remembered for 30 days</strong> now. If you have ever saved Settings &#9656; System, it is still 15 minutes there: change <em>Remember missing files for</em>.</li>
+  <li><strong>For linked servers on a port of their own,</strong> add <code>"7369:7369"</code> to the server's <code>ports</code> in your Compose file. Through the web address, nothing is needed, but an nginx in front has to pass WebSockets on (<a href="#s4-2">4.2</a>).</li>
   <li><strong>Optional:</strong> stop the database role being a superuser (<a href="#s3-4">3.4</a>).</li>
   <li><strong>The Compose files in <code>docker/</code> mount <code>postgres/init-app-role.sql</code></strong> from the folder they are in. If you copy one of them elsewhere, copy that file to the same place beside it and leave it there. A Compose file you already have keeps working as it is.</li>
   <li><strong>Update the desktop app</strong> too. The apps from a store, except Xbox, get night mode, the scores and, where the device can do it, playback speed with a later update of their own.</li>
@@ -1584,6 +1650,7 @@ docker compose up -d</code></pre>
   <tr><td><code>7073/tcp</code></td><td><code>WORKER_ADDR</code></td><td>Standalone worker segment server</td></tr>
   <tr><td><code>7074/tcp</code></td><td><code>WORKER_HEALTH_ADDR</code></td><td>Standalone worker health</td></tr>
   <tr><td><code>7368/udp</code></td><td><code>DISCOVERY_PORT</code></td><td>LAN discovery</td></tr>
+  <tr><td><code>7369/tcp</code></td><td><code>LINK_LISTEN_ADDR</code></td><td>Linked servers and outposts, once turned on</td></tr>
   <tr><td><code>5432</code>, <code>6379</code></td><td>(Compose)</td><td>PostgreSQL and Valkey, published to 127.0.0.1 only</td></tr>
 </table>
 
@@ -1593,6 +1660,7 @@ docker compose up -d</code></pre>
   <tr><td>Cache root (Docker images)</td><td><code>/var/cache/onscreen</code> (<code>CACHE_PATH</code>); GPU image also <code>CUDA_CACHE_PATH=/var/cache/onscreen/nv</code></td></tr>
   <tr><td>Cache root (binaries, default)</td><td><code>~/.onscreen/cache/artwork</code></td></tr>
   <tr><td>Converted downloads / optimized versions</td><td><code>CACHE_PATH/downloads</code>, <code>CACHE_PATH/optimized</code></td></tr>
+  <tr><td>Titles kept on an outpost</td><td><code>/kept</code> in <code>docker-compose.outpost.yml</code> (a volume, or the folder in <code>KEEP_DIR</code>); otherwise <code>KEEP_PATH</code></td></tr>
   <tr><td>Backup directory (Docker images)</td><td><code>/var/backups/onscreen</code> (mode 0700)</td></tr>
   <tr><td>Migrations</td><td>Image: <code>/migrations</code>; source: <code>internal/db/migrations</code>; embedded in the server binary</td></tr>
   <tr><td>Binaries (image)</td><td><code>/usr/local/bin/server</code>, <code>/usr/local/bin/worker</code>, <code>/usr/local/bin/goose</code></td></tr>
@@ -1620,6 +1688,7 @@ docker compose up -d</code></pre>
   <li>Error codes: <code>docs/api/ERROR_CODES.md</code> (for example <code>TRANSCODE_REQUIRED</code>, <code>TOO_MANY_SESSIONS</code>, <code>FILE_DAMAGED</code>, <code>UNSUPPORTED_CONTAINER</code>, <code>BURN_IN_UNAVAILABLE</code>).</li>
   <li>Personal API keys: <code>docs/api/api-keys.md</code>. OPDS: <code>docs/opds.md</code>. Plugins: <code>docs/plugins.md</code>.</li>
   <li>Client capability profiles (how apps describe what they can play): <code>docs/capability-profiles.md</code>.</li>
+  <li>Linked servers and outposts: <code>docs/outposts.md</code>, and &ldquo;Linked servers&rdquo; in <code>docs/deployment.md</code>.</li>
   <li>Deployment details, HA and security: <code>docs/deployment.md</code>, <code>docs/dr-runbook.md</code>, <code>docs/security.md</code>, <code>docs/key-rotation.md</code>.</li>
 </ul>
 
