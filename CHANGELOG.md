@@ -703,6 +703,9 @@ its superuser. Release note: [docs/releases/v3.3.0.md](docs/releases/v3.3.0.md).
 - **Phone app, with a later update of the app:** Now Playing names a video
   the phone plays directly "OnScreenPhone" instead of "Dalvik", and an
   admin's Stop ends it at once.
+- **Android TV and Fire TV: when the server stops answering during a film, the
+  player says so in the app's language.** It used to show an internal message,
+  always in English.
 
 ## [v3.2.1] — 2026-12-22
 

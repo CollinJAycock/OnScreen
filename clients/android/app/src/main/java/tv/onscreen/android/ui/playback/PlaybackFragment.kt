@@ -1610,7 +1610,11 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
             val urlPart = if (cause is androidx.media3.datasource.HttpDataSource.HttpDataSourceException) {
                 "\n${PlaybackHelper.sanitizeUriForDisplay(cause.dataSpec.uri)}"
             } else ""
-            val msg = getString(R.string.playback_error_detail, error.errorCodeName, error.message.toString(), urlPart)
+            val msg = if (PlaybackHelper.isNoConnection(error)) {
+                PlaybackViewModel.NO_CONNECTION_SENTINEL
+            } else {
+                getString(R.string.playback_error_detail, error.errorCodeName, error.message.toString(), urlPart)
+            }
             // A stopped remux/transcode dies as a playlist/segment 403/404 —
             // usually before the playback.stop event, or instead of it when
             // the SSE stream was down. The player pausing has already paused
@@ -3157,6 +3161,8 @@ class PlaybackFragment : VideoSupportFragment(), KeyEventHandler {
                 getString(R.string.file_damaged_title) to getString(R.string.file_damaged_message)
             message == PlaybackViewModel.NO_PLAYABLE_FILE_SENTINEL ->
                 getString(R.string.playback_error) to getString(R.string.no_playable_file)
+            message == PlaybackViewModel.NO_CONNECTION_SENTINEL ->
+                getString(R.string.playback_error) to getString(R.string.error_connection)
             message == PlaybackViewModel.PLAYBACK_FAILED_SENTINEL ->
                 getString(R.string.playback_error) to getString(R.string.playback_failed)
             else -> getString(R.string.playback_error) to message

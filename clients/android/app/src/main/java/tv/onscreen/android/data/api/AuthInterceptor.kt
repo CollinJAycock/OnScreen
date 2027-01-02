@@ -8,6 +8,7 @@ import okhttp3.Request
 import okhttp3.Response
 import tv.onscreen.android.BuildConfig
 import tv.onscreen.android.data.device.isFireTv
+import tv.onscreen.android.data.home.NoBoxException
 import tv.onscreen.android.data.home.Servers
 import tv.onscreen.android.data.home.Slot
 import tv.onscreen.android.data.prefs.ServerPrefs
@@ -84,7 +85,7 @@ class AuthInterceptor(
         val slot = servers.slotOf(request.url)
         if (slot == null) {
             // It can have a token in it all the same.
-            if (gate().isOldBox(request.url)) throw IOException("The box at home isn't there any more")
+            if (gate().isOldBox(request.url)) throw NoBoxException("The box at home isn't there any more")
             return chain.proceed(request)
         }
 
@@ -93,7 +94,7 @@ class AuthInterceptor(
         // one.
         if (slot == Slot.BOX && !boxIsAt(servers.box.origin, chain)) {
             gate().silent(slot)
-            throw IOException("The box at home isn't on this network")
+            throw NoBoxException("The box at home isn't on this network")
         }
 
         if (skipPaths.any { path.contains(it) }) {

@@ -686,6 +686,30 @@ class PlaybackHelperTest {
         assertThat(PlaybackHelper.screenHdrTypes(intArrayOf(2), sdk = 36)!!.toList()).containsExactly(2)
     }
 
+    @Test
+    fun `no answer is told apart from a file that fails`() {
+        fun failed(code: Int, cause: Throwable? = null) =
+            androidx.media3.common.PlaybackException("Source error", cause, code)
+        val unspecified = androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+
+        // The box went silent under the film: the request isn't even sent.
+        val noBox = tv.onscreen.android.data.home.NoBoxException("gone")
+        assertThat(PlaybackHelper.isNoConnection(failed(unspecified, java.io.IOException(noBox)))).isTrue()
+        assertThat(
+            PlaybackHelper.isNoConnection(
+                failed(androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT),
+            ),
+        ).isTrue()
+
+        // These keep the player's own words: they say what is wrong.
+        assertThat(PlaybackHelper.isNoConnection(failed(unspecified, java.io.IOException("x")))).isFalse()
+        assertThat(
+            PlaybackHelper.isNoConnection(
+                failed(androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS),
+            ),
+        ).isFalse()
+    }
+
     // ── isContainerFailure / canRemux: the direct-play failures a remux fixes ──
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)

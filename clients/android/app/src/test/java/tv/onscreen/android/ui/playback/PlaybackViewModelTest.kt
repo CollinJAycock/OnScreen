@@ -554,6 +554,20 @@ class PlaybackViewModelTest {
     }
 
     @Test
+    fun `a server that gives no answer is no message in English`() = runTest(dispatcher) {
+        val itemRepo = itemRepo()
+        coEvery { itemRepo.getItem(any()) } throws java.io.IOException("The box at home isn't on this network")
+
+        val vm = PlaybackViewModel(
+            itemRepo, transcodeRepoMock(), prefs(), watchLimitRepo(), serverPrefs(), audiobooks(),
+        )
+        vm.prepare("movie-1", 0L, "http://srv")
+        advanceUntilIdle()
+
+        assertThat(vm.uiState.value.error).isEqualTo(PlaybackViewModel.NO_CONNECTION_SENTINEL)
+    }
+
+    @Test
     fun `episode load fetches next episode by index plus one`() = runTest(dispatcher) {
         val itemRepo = itemRepo()
         val transcodeRepo = transcodeRepoMock()
