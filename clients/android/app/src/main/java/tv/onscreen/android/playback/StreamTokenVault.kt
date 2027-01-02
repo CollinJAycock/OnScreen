@@ -5,7 +5,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.ResolvingDataSource
 import okhttp3.Call
 import tv.onscreen.android.data.home.HomeDataSource
-import java.io.IOException
+import tv.onscreen.android.data.home.NoBoxException
 
 /**
  * Keeps playback credentials OUT of the URLs handed to ExoPlayer, and
@@ -103,7 +103,7 @@ object StreamTokenVault {
     fun resolverFactory(upstream: DataSource.Factory, userAgent: String? = null): DataSource.Factory =
         ResolvingDataSource.Factory(HomeDataSource.Factory(upstream, userAgent)) { dataSpec ->
             val url = dataSpec.uri.toString()
-            if (!mayRequest(url)) throw IOException("The box at home isn't on this network")
+            if (!mayRequest(url)) throw NoBoxException("The box at home isn't on this network")
             val token = resolve(url)
             if (token.isNullOrEmpty()) {
                 dataSpec

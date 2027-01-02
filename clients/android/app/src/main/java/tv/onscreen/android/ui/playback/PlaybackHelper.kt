@@ -3,6 +3,7 @@ package tv.onscreen.android.ui.playback
 import android.net.Uri
 import androidx.leanback.media.PlayerAdapter
 import androidx.media3.common.Player
+import tv.onscreen.android.data.home.NoBoxException
 import tv.onscreen.android.data.model.ItemFile
 
 /**
@@ -496,6 +497,21 @@ object PlaybackHelper {
             cause = cause.cause
         }
         return false
+    }
+
+    /**
+     * True when the player got no answer: the box at home that went silent,
+     * or no network. Its own words for that ("ERROR_CODE_IO_UNSPECIFIED:
+     * Source error") help nobody.
+     */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun isNoConnection(error: Throwable): Boolean {
+        if (error is androidx.media3.common.PlaybackException && error.errorCode in setOf(
+                androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            )
+        ) return true
+        return generateSequence(error) { it.cause }.any { it is NoBoxException }
     }
 
     /** Whether the server can copy [file]'s video into a remux (its HLS

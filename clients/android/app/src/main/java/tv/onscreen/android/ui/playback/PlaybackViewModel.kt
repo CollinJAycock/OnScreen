@@ -41,6 +41,7 @@ import tv.onscreen.android.playback.NowPlaying
 import tv.onscreen.android.playback.StreamSession
 import tv.onscreen.android.playback.StreamTokenVault
 import tv.onscreen.android.playback.VideoSpeed
+import java.io.IOException
 import javax.inject.Inject
 
 sealed class PlaybackSource {
@@ -624,6 +625,9 @@ class PlaybackViewModel @Inject constructor(
                 else -> "content_restricted"
             }
         }
+        // No answer at all: the box at home that went silent, or no network.
+        // What the exception says is for the log, in English only.
+        e is IOException -> NO_CONNECTION_SENTINEL
         else -> e.message
     }
 
@@ -1566,6 +1570,10 @@ class PlaybackViewModel @Inject constructor(
         /** The error sentinel for an item with no file to play ("No playable
          *  file" on the fragment's error dialog). */
         const val NO_PLAYABLE_FILE_SENTINEL = "no_playable_file"
+
+        /** The error sentinel for a server that gives no answer ("Could not
+         *  connect to server"). */
+        const val NO_CONNECTION_SENTINEL = "no_connection"
 
         /** The error sentinel for a fallback that failed with no message of
          *  its own ("Playback failed"). */
